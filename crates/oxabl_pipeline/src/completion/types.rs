@@ -193,7 +193,7 @@ struct Own {
 
 impl Engine<'_, '_, '_, '_> {
     /// The types of a type position `slot`, and whether the list can miss
-    /// items. It always can: a .NET type is not listed.
+    /// items. It always can: a .NET type the catalog lacks is not listed.
     pub(super) fn types(&self, slot: TypeSlot) -> Option<(Vec<Candidate>, bool)> {
         let text = self.request.text;
         let cursor = (self.request.offset as usize).min(text.len());
@@ -234,6 +234,11 @@ impl Engine<'_, '_, '_, '_> {
             None => ListedClasses::default(),
         };
         listed.lists.push(builtin_listing());
+        // The .NET types of the project's catalog, last: a class of the
+        // workspace or a built-in class of the same name hides them.
+        if let Some(types) = &request.config.dotnet {
+            listed.lists.push(types.class_listing());
+        }
         listed
     }
 

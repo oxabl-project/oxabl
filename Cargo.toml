@@ -30,6 +30,8 @@ members = [
     "crates/oxabl_fake_avm",
     "crates/oxabl_debug",
     "crates/oxabl_dap",
+    "crates/oxabl_sys",
+    "crates/oxabl_dotnet",
     "crates/oxabl_bench",
     "xtask",
 ]

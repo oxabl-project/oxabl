@@ -617,6 +617,33 @@ export function placeholdersOf(config: DebugConfig, rootDefault: string): Placeh
   };
 }
 
+/** What the ini file is called when the configuration names no wrapper path. */
+export const TEMPORARY_INI = "(a new file beside the wrapper, in its private temporary directory)";
+
+/** True for a path with a drive (`C:\` or `C:/`) or a share (`\\server\share`): the adapter takes such a path of the wrapper as the sign of a Windows AVM. */
+export function isWindowsPath(path: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
+}
+
+/**
+ * The ini file that the adapter writes for a Windows AVM, as the AVM sees it. `_progres.exe` on
+ * Windows ignores the PROPATH variable, so the adapter writes the PROPATH to the wrapper's path with
+ * `.ini` added and puts `-basekey INI -ininame <file>` before `-p <wrapper>`, as `oxabl run` does.
+ * `undefined` when there is no PROPATH, or when the AVM is not a Windows AVM: the path of the
+ * wrapper as the AVM sees it has no drive and is no share. A temporary wrapper is on the machine
+ * of the adapter, which is this one.
+ */
+export function propathIniOf(config: DebugConfig, rootDefault: string, platform: string = process.platform): string | undefined {
+  const values = placeholdersOf(config, rootDefault);
+  if (values.propath === "") {
+    return undefined;
+  }
+  if (values.wrapper === TEMPORARY_WRAPPER) {
+    return platform === "win32" ? TEMPORARY_INI : undefined;
+  }
+  return isWindowsPath(values.wrapper) ? `${values.wrapper}.ini` : undefined;
+}
+
 /** The environment of the AVM process: the variables, and the PROPATH of `propath`, which wins over a `PROPATH` of `env`. */
 export function effectiveEnv(config: DebugConfig): Record<string, string> {
   const env: Record<string, string> = { ...(isStringMap(config.env) ? config.env : {}) };
@@ -733,6 +760,11 @@ export function debugApprovalText(
       : []),
     ...(mapped.length === 0 ? [] : [`path map (this machine -> the AVM, which changes the program that runs): ${mapped.join("; ")}`]),
   ];
+  const ini = propathIniOf(config, root);
+  if (ini !== undefined) {
+    lines.push(`ini file (the PROPATH for a Windows AVM, which ignores the PROPATH variable; written beside the wrapper): ${visible(ini)}`);
+  }
+  const iniWords = ini === undefined ? "" : `-basekey INI -ininame ${visible(ini)} (the ini file that holds the PROPATH), `;
   const why = unverified.length === 0 ? "" : `\n\nIt asks again at every launch: ${unverified.map(visible).join(" ")}`;
   const read = agent === undefined ? "" : `${agentText(agent, rawCommand, dropped, effectiveEnv(config))}\n\n`;
   return {
@@ -740,7 +772,7 @@ export function debugApprovalText(
     detail:
       `It starts in ${visible(String(config.cwd ?? root))}. It comes from ${origin}, and runs with your rights. ` +
       "The debugger writes a wrapper program (it removes an existing file there only when that file is an old wrapper of its own) " +
-      "and adds -p <wrapper>, -debugReady <port> and -param <program> at the end (the AVM takes the last -p, so the wrapper always runs).\n\n" +
+      `and adds ${iniWords}-p <wrapper>, -debugReady <port> and -param <program> at the end (the AVM takes the last -p, so the wrapper always runs).\n\n` +
       `${lines.join("\n")}\n\n${read}${commandLine({ command, env: effectiveEnv(config) })}${terminate}${why}`,
   };
 }

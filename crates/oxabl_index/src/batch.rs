@@ -85,6 +85,9 @@ pub struct BatchIndex<'a> {
     /// Where a file is indexed and its id minted when other indexes of the run
     /// share the work. See [`SharedFacts`].
     shared_facts: Option<&'a SharedFacts>,
+    /// The catalog of .NET types the analyses of this index read, when the
+    /// project configured one. See [`BatchIndex::with_dotnet`].
+    dotnet: Option<&'a oxabl_dotnet::DotnetCatalog>,
 }
 
 /// The facts of the files that the indexes of one run read, shared by them.
@@ -280,7 +283,19 @@ impl<'a> BatchIndex<'a> {
             known: OnceLock::new(),
             procedure_names: OnceLock::new(),
             shared_facts: None,
+            dotnet: None,
         }
+    }
+
+    /// Offer `catalog`, the project's catalog of .NET types, to every analysis
+    /// that takes this index (`WorkspaceIndex::dotnet`). `None` offers none.
+    ///
+    /// Apply before any lookup. The index answers no question about the
+    /// catalog itself: it only carries it to the resolve pass.
+    #[must_use]
+    pub fn with_dotnet(mut self, catalog: Option<&'a oxabl_dotnet::DotnetCatalog>) -> Self {
+        self.dotnet = catalog;
+        self
     }
 
     /// Index each file once for the whole run, in `facts`, which the other
@@ -1210,6 +1225,10 @@ impl WorkspaceIndex for BatchIndex<'_> {
     fn searches_any_path(&self) -> bool {
         !self.include_paths.is_empty()
     }
+
+    fn dotnet(&self) -> Option<&oxabl_dotnet::DotnetCatalog> {
+        self.dotnet
+    }
 }
 
 /// The list of the program or of its internal procedure `procedure`.
@@ -1393,6 +1412,10 @@ impl WorkspaceIndex for ExcludingFile<'_, '_> {
     /// resolve them against.
     fn searches_any_path(&self) -> bool {
         self.index.searches_any_path() || self.index.scope(self.path).is_some()
+    }
+
+    fn dotnet(&self) -> Option<&oxabl_dotnet::DotnetCatalog> {
+        self.index.dotnet
     }
 }
 

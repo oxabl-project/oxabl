@@ -59,6 +59,8 @@ pub struct OutputRow {
     pub mtime_ns: i64,
     pub ctime_ns: i64,
     pub ino: u64,
+    /// The high half of a 128-bit file id; 0 where the file id has 64 bits.
+    pub ino_high: u64,
     pub hash: [u8; 32],
     /// When the hash was taken: a stat younger than the racy window then does
     /// not vouch for the bytes.
@@ -164,7 +166,8 @@ impl Reading<'_> {
             );
         }
         let mut statement = tx.prepare(
-            "SELECT unit_id, path, size, mtime_ns, ctime_ns, ino, hash, observed_ns FROM outputs",
+            "SELECT unit_id, path, size, mtime_ns, ctime_ns, ino, ino_high, hash, observed_ns
+             FROM outputs",
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
@@ -178,8 +181,9 @@ impl Reading<'_> {
                     mtime_ns: row.get(3)?,
                     ctime_ns: row.get(4)?,
                     ino: row.get::<_, i64>(5)? as u64,
-                    hash: hash_of(row.get(6)?)?,
-                    observed_ns: row.get(7)?,
+                    ino_high: row.get::<_, i64>(6)?.cast_unsigned(),
+                    hash: hash_of(row.get(7)?)?,
+                    observed_ns: row.get(8)?,
                 });
         }
         let mut statement = tx.prepare("SELECT identity, record FROM environments")?;
@@ -215,9 +219,9 @@ impl Reading<'_> {
 
 fn put_output(tx: &Transaction<'_>, unit: u32, output: &OutputRow) -> Result<(), StoreError> {
     let written = tx.execute(
-        "INSERT OR REPLACE INTO outputs (unit_id, path, size, mtime_ns, ctime_ns, ino, hash,
-             observed_ns)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT OR REPLACE INTO outputs (unit_id, path, size, mtime_ns, ctime_ns, ino, ino_high,
+             hash, observed_ns)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             unit,
             output.path,
@@ -225,6 +229,7 @@ fn put_output(tx: &Transaction<'_>, unit: u32, output: &OutputRow) -> Result<(),
             output.mtime_ns,
             output.ctime_ns,
             output.ino as i64,
+            output.ino_high.cast_signed(),
             output.hash.as_slice(),
             output.observed_ns
         ],

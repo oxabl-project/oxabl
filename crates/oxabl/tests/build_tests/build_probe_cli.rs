@@ -645,6 +645,7 @@ fn workers_that_see_different_dlc_libraries_disagree() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_cancel_during_the_start_stops_every_worker_and_exits_130() {
     let workspace = workspace_with(
@@ -814,6 +815,7 @@ fn workers_that_count_different_tables_fail_the_build() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_cancel_by_sigterm_stops_every_worker_and_exits_130() {
     let workspace = workspace_with(

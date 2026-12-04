@@ -15,6 +15,7 @@ mod cross_file_invalidation;
 mod debounce_e2e;
 mod document_symbol_e2e;
 mod features_e2e;
+mod file_uri;
 mod formatting_e2e;
 mod inactive_regions_panic;
 mod lifecycle;

@@ -1,12 +1,12 @@
 # The built-in class catalog
 
-The built-in classes (`Progress.*`, `OpenEdge.*`, `Ccs.*`) get their member signatures from the runtime, not from the documentation. An ABL program reflects each type on a licensed OpenEdge installation and writes its facts. A codegen step turns the facts into a committed catalog. A second codegen step compares the catalog with the documentation crawl, and a third compiles the catalog into the table that the analysis reads. This note describes the four parts: the reflection, the catalog, the cross-check and the table.
+The built-in classes (`Progress.*`, `OpenEdge.*`, `Ccs.*`) get their member signatures from the runtime, not from the documentation. An ABL program reflects each type on a licensed OpenEdge installation and writes its facts. A codegen step turns the facts into a committed catalog. A second codegen step, the join, reads the catalog and the documentation crawl, and compiles them into the table that the analysis reads. This note describes the three parts: the reflection, the catalog and the table. The join is in `builtin-data-layout.md`.
 
-The plan is in #855. The issues are #850 (reflection and catalog), #851 (cross-check), #852 (table) and item 2 of #688 (one full crawl). `builtin-classes.md` of #537 describes the features that read the table; this note replaces its sections "The data", "Quirks and errors", "Overrides" and "The data form".
+The plan is in #855. The issues are #850 (reflection and catalog), #851 (the comparison with the crawl, now the join), #852 (table) and item 2 of #688 (one full crawl). `builtin-classes.md` of #537 describes the features that read the table; this note replaces its sections "The data", "Quirks and errors", "Overrides" and "The data form".
 
 ## The rule
 
-The runtime is the source of the type facts and the member signatures. The documentation is the source of the type list, the page links and, later, the hover text (#473). Nothing is guessed: a fact that no source gives is not in the catalog, and a difference between the two sources has a reason or the codegen fails.
+The runtime is the source of the type facts and the member signatures. The documentation is the source of the type list, the page links and, later, the hover text (#473). Nothing is guessed: a fact that no source gives is not in the catalog. The join decides each difference between the two sources by a rule of the code (reflection wins for every fact of a type that loads), and it refuses what no rule decides (`builtin-data-layout.md`, "The join").
 
 ## What reflection gives
 
@@ -158,6 +158,8 @@ Counts on OpenEdge 12.8.9 (1,259 types in the dump: 1,210 load, 49 do not):
 | Types that are not `complete`, of the 1,210 that load | 164 |
 | Types that are not `complete`, with the 49 that do not load | 213 |
 
+The flag of the filter is the first of two. The join sets `complete` of the blob with stricter rules (a supertype that is not complete, a documentation-only row, a generic ancestor): 247 types of the blob are not `complete` (`builtin-data-layout.md`, "The counts").
+
 ### Form
 
 ```json
@@ -214,42 +216,9 @@ OXABL_OPENEDGE_EXEC='["docker","exec","-i","<container>"]' OXABL_OPENEDGE_SCRATC
   cargo test -p oxabl_codegen --test reflect_openedge -- --ignored --nocapture
 ```
 
-## The cross-check
+## The comparison with the crawl
 
-The catalog holds no private or package member and no member that no page lists (see "The filter"), so `member-not-public` and `member-not-documented` cannot be computed from it. The join of the table task replaces this section: it reads the same filter and writes counts, and keeps no name that is not documented. The rest of this section is the plan before the filter.
-
-`cargo run -p oxabl_codegen -- builtin-crosscheck` compares the catalog with the crawl (`resources/progress_builtin_classes.json`, after the one full crawl of #688) and writes `resources/progress_builtin_crosscheck.txt`. The CI job `Grammar drift` runs it and fails when it exits non-zero or when the committed report differs.
-
-### Kinds of difference
-
-| Kind | Example |
-| --- | --- |
-| `type-not-loaded` | A documented type with `not_loaded` in the catalog. |
-| `member-not-at-runtime` | A documented member that the runtime does not have at any access, on the type or a supertype. |
-| `member-not-public` | A documented member that the runtime has only as private or package (`hidden`). |
-| `member-not-documented` | A public or protected member that the type declares at runtime and that no page of the type or its supertypes shows. |
-| `signature-differs` | One member name with another number of overloads, or an overload whose documented parameter types, return type, `EXTENT` or `STATIC` differ from the runtime. The crawl has no modes, so a mode is never compared. |
-
-### Reasons
-
-Each difference gets a reason, or the codegen fails. A reason is one of two things:
-
-- **A rule in the code** that the data proves. Each rule is a function with a name and a test that shows it explains its example and not a control. The rules: `hidden-at-runtime` (the member is in `hidden`), `enum-implicit` (the methods that the AVM gives every enum and flags enum: `GetEnum`, `SetFlag`, `UnsetFlag`, `ToggleFlag`, and the members of `Progress.Lang.Enum` and `FlagsEnum` on an enum page), `docs-show-inherited` (the page lists a member that a supertype declares), and one rule for each defect class of the crawl that #537 found: `crawl-lost-extent` (the runtime has an `EXTENT` that the page does not show), `crawl-primitive-as-class` (the page links `MEMPTR` to `OpenEdge.Core.Memptr`), `crawl-merged-overloads` (two runtime overloads read as one signature on the page). A rule is never a type or member name.
-- **An entry** in `resources/progress_builtin_crosscheck.toml`, for a difference that no rule explains. An entry names one type (or one package, for `type-not-loaded`) and one member, and gives one reason code from a closed list: `windows-gui` (a .NET type of the Windows client), `not-installed` (a library that the installation does not have), `newer` (with `since`, see "The version rule"), `docs-error` (with a short `note` in plain words, no documentation text).
-
-The codegen also fails when an entry matches no difference, so a stale entry cannot stay. The reasons file is small: when a task finds that more than about 100 entries are necessary, it stops and asks for a new rule.
-
-### Counts
-
-Preliminary counts from the probe (by name, without the rules; the task replaces them with the counts of the report):
-
-| Kind | Count |
-| --- | --- |
-| `type-not-loaded` | 44 |
-| `member-not-at-runtime` | 16 (the annotation methods of `Progress.Lang.Class` and `Progress.Reflect.*`) |
-| `member-not-public` | 792 (750 private, 40 package-protected, 2 package-private) |
-| `member-not-documented` | 425 public members declared at runtime (most are `GetEnum` of an enum) |
-| `signature-differs` (overload count only) | 168 |
+The catalog holds no private or package member and no member that no page lists (see "The filter"), so a list of the differences of the two sources by kind cannot be computed from it. The join of the table step does the comparison. It applies one rule of the code for each case, writes the counts of each case in `resources/progress_builtin_join.txt`, and keeps no name that no page lists (`builtin-data-layout.md`, "The join"). The step needs no file of reasons that a person writes by hand.
 
 ## The version rule
 
@@ -267,6 +236,6 @@ The join of this catalog and the crawl, the format of the table and its reader a
 | `crates/oxabl_codegen/tests/builtin_reflect.rs` (a fake `prolib` and batch client) | A library with class r-code that is not on the list, or a listed library that is absent or hollow, accepted; a library that `prolib` cannot list read as empty; a dump with no `END` line or a wrong count kept or imported; a batch client that fails or writes no dump accepted; the work directory left behind; `{root}` of the prefix not replaced; the client not run in the work directory. |
 | `crates/oxabl_codegen/tests/builtin_catalog_facts.rs` (the committed catalog) | `ByteBucket:PutBytes` without four overloads; `ICharacterArrayHolder:Value` not `CHARACTER EXTENT`; `Memptr:Value` not `MEMPTR`; `JsonObject:GetNames` not `CHARACTER EXTENT`; `Progress.Lang.AppError` without its own members and constructors; `HashAlgorithmEnum` without `SHA-256 = 2`; the protected `HttpClient:RequestTraceStart` without its `input-output` parameter; a `hidden` key, a private member or a missing `complete` flag in any type; a type that does not load with `complete` true. |
 | `crates/oxabl_codegen/tests/reflect_openedge.rs` (opt-in) | The runtime and the committed catalog differ. |
-| `crates/oxabl_codegen/tests/builtin_crosscheck.rs` | A reason removed, a difference with no reason added, a stale entry, a rule that explains its control. |
+| `crates/oxabl_codegen/tests/builtin_join.rs`, `builtin_blob.rs`, `builtin_shipped.rs` | Each case of the join with a synthetic catalog and crawl, the writer and the reader of the blob, and the facts of the shipped blob (`builtin-data-layout.md`). |
 | `crates/oxabl/tests/lsp_tests/completion_handles_lsp.rs` | A completion list that differs from the list that the text table gave, except for the items that each reason of the test explains; a protected member listed outside a subclass; a documentation-only row with no note. |
 | Grammar drift | The table or the report differs from the generation. |

@@ -136,7 +136,7 @@ export async function docsView(ctx) {
     fs.writeFileSync(path.join(profile.workspace, file), text);
   }
   installVsix(ctx.exe, profile, ctx.vsix);
-  const server = await startFakeGitHub({ installed: ctx.installed, newest: "99.0.0" });
+  const server = await startFakeGitHub();
   const docs = await startFakeDocs({ pages: PAGES, tocs: TOCS });
   const vs = await launch(ctx.exe, profile, {
     open: ["src/main.p"],

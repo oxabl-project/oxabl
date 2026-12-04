@@ -79,6 +79,7 @@ These are not lint rules: `[workspace.lint]` does not configure them.
 | SEM0001 | Duplicate declaration in the same scope. |
 | SEM0002 | SHARED / NEW SHARED declarations that do not match. |
 | SEM0003 | BLOB or CLOB used as a local variable type. |
+| SEM0004 | A member that a .NET type of the catalog (`[dotnet] catalog`), and every base type and interface of it, does not declare. A warning; only when the catalog holds the whole chain. |
 | PREPROC002 | Unclosed `&IF` block. |
 | PREPROC003 | Include depth limit exceeded. |
 | PREPROC005 | Include file found but could not be read. |

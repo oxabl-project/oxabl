@@ -24,7 +24,8 @@ use ropey::Rope;
 use serde::{Deserialize, Serialize};
 
 use crate::position::byte_to_position;
-use crate::{Server, path_to_uri, uri_to_path};
+use crate::uri::ClientUriMap;
+use crate::{Server, uri_to_path};
 
 pub(crate) const METHOD: &str = "oxabl/expandedUnit";
 
@@ -132,6 +133,7 @@ impl Server<'_> {
             ));
         };
         let encoding = self.encoding.clone();
+        let uris = self.client_uris.clone();
         let sender = self.connection.sender.clone();
         let id = req.id.clone();
         let spawned = oxabl_common::stack::builder()
@@ -141,7 +143,7 @@ impl Server<'_> {
                 move || {
                     let answered = oxabl_common::catch_panic(|| {
                         compute_expansion_inspection(&snapshot, schema, &root, overlay)
-                            .map(|unit| answer(&root, mode, unit, &encoding))
+                            .map(|unit| answer(&root, mode, unit, (&encoding, &uris)))
                     });
                     let response = match answered {
                         Ok(Some(answer)) => Response::new_ok(id, answer),
@@ -174,7 +176,7 @@ fn answer(
     root: &Path,
     mode: &'static str,
     unit: Result<ExpansionInspection, String>,
-    encoding: &PositionEncodingKind,
+    (encoding, uris): (&PositionEncodingKind, &ClientUriMap),
 ) -> Answer {
     let unit = match unit {
         Ok(mut unit) => {
@@ -200,7 +202,7 @@ fn answer(
                 lines: vec![None],
                 files: Vec::new(),
                 diagnostics: Vec::new(),
-                dependencies: uri_strings(&[root.to_path_buf()]),
+                dependencies: uri_strings(&[root.to_path_buf()], uris),
             };
         }
     };
@@ -210,10 +212,10 @@ fn answer(
             root,
             mode,
             Err("its preprocessing failed".to_string()),
-            encoding,
+            (encoding, uris),
         );
     };
-    Renderer::new(&unit, expanded, mode, encoding).render()
+    Renderer::new(&unit, expanded, mode, (encoding, uris)).render()
 }
 
 /// The index of `path` in `files`, added when it is not there.
@@ -229,20 +231,21 @@ fn file_index(files: &mut Vec<PathBuf>, path: &Path) -> usize {
 }
 
 /// The URIs of `paths`, each once.
-fn uri_strings(paths: &[PathBuf]) -> Vec<String> {
-    let mut uris: Vec<String> = Vec::with_capacity(paths.len());
-    for uri in paths.iter().map(|path| uri_string(path)) {
-        if !uris.contains(&uri) {
-            uris.push(uri);
+fn uri_strings(paths: &[PathBuf], uris: &ClientUriMap) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::with_capacity(paths.len());
+    for uri in paths.iter().map(|path| uri_string(path, uris)) {
+        if !seen.contains(&uri) {
+            seen.push(uri);
         }
     }
-    uris
+    seen
 }
 
 /// The URI of a path as the file it names: an include found through `.` on
 /// the include path is read as `dir/./name.i`.
-fn uri_string(path: &Path) -> String {
-    path_to_uri(&canonical_path(path)).map_or_else(String::new, |uri: Uri| uri.as_str().to_string())
+fn uri_string(path: &Path, uris: &ClientUriMap) -> String {
+    uris.uri_for_path(&canonical_path(path))
+        .map_or_else(String::new, |uri: Uri| uri.as_str().to_string())
 }
 
 /// One file the expansion read: its text and where its lines start.
@@ -282,6 +285,7 @@ struct Renderer<'a> {
     expanded: &'a ExpandedFile,
     mode: &'static str,
     encoding: &'a PositionEncodingKind,
+    uris: &'a ClientUriMap,
     sources: HashMap<PathBuf, Source>,
     out: String,
     /// `(expanded offset, output offset, length)` of each copied stretch.
@@ -295,7 +299,7 @@ impl<'a> Renderer<'a> {
         unit: &'a ExpansionInspection,
         expanded: &'a ExpandedFile,
         mode: &'static str,
-        encoding: &'a PositionEncodingKind,
+        (encoding, uris): (&'a PositionEncodingKind, &'a ClientUriMap),
     ) -> Self {
         let sources = unit
             .sources
@@ -307,6 +311,7 @@ impl<'a> Renderer<'a> {
             expanded,
             mode,
             encoding,
+            uris,
             sources,
             out: String::new(),
             segments: Vec::new(),
@@ -332,7 +337,7 @@ impl<'a> Renderer<'a> {
             None => Range::default(),
         };
         Location {
-            uri: uri_string(path),
+            uri: uri_string(path, self.uris),
             range,
         }
     }
@@ -420,7 +425,7 @@ impl<'a> Renderer<'a> {
                         start_line,
                         end_line: line,
                         path: canonical_path(path),
-                        uri: uri_string(path),
+                        uri: uri_string(path, self.uris),
                         depth: depth(*index),
                         chain: self.chain(&expansions, *index),
                     });
@@ -455,9 +460,12 @@ impl<'a> Renderer<'a> {
             text: self.out,
             regions,
             lines,
-            files: files.iter().map(|path| uri_string(path)).collect(),
+            files: files
+                .iter()
+                .map(|path| uri_string(path, self.uris))
+                .collect(),
             diagnostics,
-            dependencies: uri_strings(&self.unit.dependencies()),
+            dependencies: uri_strings(&self.unit.dependencies(), self.uris),
         }
     }
 

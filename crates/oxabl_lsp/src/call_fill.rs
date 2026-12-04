@@ -91,7 +91,7 @@ impl Server<'_> {
             offset,
             arguments: self.completion.call_arguments,
         };
-        self.spawn_navigation(req.id, root, None, None, query, |answer, _| {
+        self.spawn_navigation(req.id, root, None, None, query, |answer, _, _| {
             Ok(match answer.call_fill {
                 Some((snippet, hints)) => json!({ "snippet": snippet, "parameterHints": hints }),
                 None => Value::Null,

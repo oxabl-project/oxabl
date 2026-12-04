@@ -1,6 +1,6 @@
 [package]
 name = "oxabl"
-version = "9.0.0"
+version = "10.0.1"
 edition = "2024"
 license = "MIT"
 description = "High-performance tooling suite for Progress ABL"
@@ -14,24 +14,26 @@ path = "src/main.rs"
 required-features = ["cli"]
 
 [dependencies]
-oxabl_parser = { path = "../oxabl_parser", version = "8.0.0" }
-oxabl_lexer = { path = "../oxabl_lexer", version = "5.0.0" }
-oxabl_common = { path = "../oxabl_common", version = "3.0.0" }
+oxabl_parser = { path = "../oxabl_parser", version = "8.0.1" }
+oxabl_lexer = { path = "../oxabl_lexer", version = "5.0.1" }
+oxabl_common = { path = "../oxabl_common", version = "4.0.0" }
 oxabl_ast = { path = "../oxabl_ast", version = "9.0.0" }
-oxabl_workspace = { path = "../oxabl_workspace", version = "5.0.0" }
-oxabl_preprocessor = { path = "../oxabl_preprocessor", version = "0.12.0" }
-oxabl_semantic = { path = "../oxabl_semantic", version = "9.0.0" }
-oxabl_schema = { path = "../oxabl_schema", version = "0.8.0" }
-oxabl_analyze = { path = "../oxabl_analyze", version = "7.0.0" }
+oxabl_workspace = { path = "../oxabl_workspace", version = "6.0.0" }
+oxabl_dotnet = { path = "../oxabl_dotnet", version = "0.2.0" }
+oxabl_preprocessor = { path = "../oxabl_preprocessor", version = "0.12.1" }
+oxabl_semantic = { path = "../oxabl_semantic", version = "10.0.0" }
+oxabl_schema = { path = "../oxabl_schema", version = "0.8.1" }
+oxabl_analyze = { path = "../oxabl_analyze", version = "8.0.0" }
 # Plain, non-optional: `oxabl_wasm` takes the umbrella with `default-features =
 # false`, so a `cli`-gated pipeline re-export would be invisible to the browser.
-oxabl_pipeline = { path = "../oxabl_pipeline", version = "7.0.0" }
-oxabl_lint = { path = "../oxabl_lint", version = "9.0.0" }
-oxabl_lsp = { path = "../oxabl_lsp", version = "5.0.0", optional = true }
-oxabl_daemon = { path = "../oxabl_daemon", version = "0.12.0", optional = true }
-oxabl_daemon_protocol = { path = "../oxabl_daemon_protocol", version = "0.6.0", optional = true }
-oxabl_dap = { path = "../oxabl_dap", version = "0.2.0", optional = true }
-oxabl_formatter = { path = "../oxabl_formatter", version = "5.0.0" }
+oxabl_pipeline = { path = "../oxabl_pipeline", version = "8.0.0" }
+oxabl_lint = { path = "../oxabl_lint", version = "9.0.1" }
+oxabl_lsp = { path = "../oxabl_lsp", version = "6.0.1", optional = true }
+oxabl_build = { path = "../oxabl_build", version = "0.12.1", optional = true }
+oxabl_daemon = { path = "../oxabl_daemon", version = "0.13.0", optional = true }
+oxabl_daemon_protocol = { path = "../oxabl_daemon_protocol", version = "0.7.0", optional = true }
+oxabl_dap = { path = "../oxabl_dap", version = "0.3.0", optional = true }
+oxabl_formatter = { path = "../oxabl_formatter", version = "5.0.1" }
 oxabl_style = { path = "../oxabl_style", version = "0.3.0" }
 clap = { version = "4", features = ["derive"], optional = true }
 indicatif = { version = "0.17", optional = true }
@@ -134,13 +136,18 @@ self-update = [
     "dep:crc32fast",
 ]
 
-# `oxabl build` and its remote cache need a Unix system (file identities,
-# process groups, `syncfs`), and the cache client's crypto crate reads and
-# writes identity files with Unix modes. A Windows binary has neither.
+# The remote cache of `oxabl build` needs a Unix system: the cache client's
+# crypto crate reads and writes identity files with Unix modes. A Windows
+# binary has no remote cache. `oxabl build` itself runs on Windows.
 [target.'cfg(unix)'.dependencies]
-oxabl_build = { path = "../oxabl_build", version = "0.11.0", optional = true }
-oxabl_build_remote = { path = "../oxabl_build_remote", version = "0.3.1", optional = true }
+oxabl_build_remote = { path = "../oxabl_build_remote", version = "0.3.3", optional = true }
 rustix = { version = "1", features = ["fs", "process"], optional = true }
+
+# The daemon on Windows suppresses crash dialogs (`oxabl_sys::console`), and the schema
+# cache checks the privacy of its directory (`oxabl_sys::security`). Windows only:
+# the umbrella crate builds for wasm, which `oxabl_sys` does not.
+[target.'cfg(windows)'.dependencies]
+oxabl_sys = { path = "../oxabl_sys", version = "0.2.0" }
 
 # The CLI's allocator. Its workers allocate heavily on every core, where
 # jemalloc is markedly faster than the system allocator. Windows and wasm keep
@@ -165,28 +172,37 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 crc32fast = "1"
 # Tests change the format number of the build store and read it back.
 rusqlite = { version = "0.37", features = ["bundled"] }
-oxabl_daemon_protocol = { path = "../oxabl_daemon_protocol", version = "0.6.0" }
-oxabl_analyze = { path = "../oxabl_analyze", version = "7.0.0" }
-oxabl_common = { path = "../oxabl_common", version = "3.0.0", features = [
+oxabl_daemon_protocol = { path = "../oxabl_daemon_protocol", version = "0.7.0" }
+# The test harness finds, ends and counts processes by pid on every system
+# (`tests/lsp/session.rs`, `tests/common/mod.rs`). A path with no version: `cargo
+# publish` drops such a dev-dependency.
+oxabl_sys = { path = "../oxabl_sys" }
+oxabl_analyze = { path = "../oxabl_analyze", version = "8.0.0" }
+oxabl_common = { path = "../oxabl_common", version = "4.0.0", features = [
     "test-panics",
 ] }
-oxabl_semantic = { path = "../oxabl_semantic", version = "9.0.0", features = [
+oxabl_semantic = { path = "../oxabl_semantic", version = "10.0.0", features = [
     "test-counts",
 ] }
 # Counts the parses of a test build (`OXABL_TEST_PARSES`).
-oxabl_parser = { path = "../oxabl_parser", version = "8.0.0", features = [
+oxabl_parser = { path = "../oxabl_parser", version = "8.0.1", features = [
     "test-counters",
 ] }
-oxabl_schema = { path = "../oxabl_schema", version = "0.8.0" }
-oxabl_workspace = { path = "../oxabl_workspace", version = "5.0.0" }
+oxabl_schema = { path = "../oxabl_schema", version = "0.8.1" }
+oxabl_workspace = { path = "../oxabl_workspace", version = "6.0.0" }
+# Tests only: the builder of small assemblies that `dotnet_catalog_cli` writes
+# `.dll` files with, so no .NET toolchain is needed.
+oxabl_dotnet = { path = "../oxabl_dotnet", version = "0.2.0", features = [
+    "test-support",
+] }
 # A test build of the binary counts what it lexes and parses
 # (`OXABL_TEST_LEX_PARSE`, `tests/cli_tests/check_lex_parse_counts.rs`).
-oxabl_lexer = { path = "../oxabl_lexer", version = "5.0.0", features = [
+oxabl_lexer = { path = "../oxabl_lexer", version = "5.0.1", features = [
     "test-counters",
 ] }
 # The shared cross-client parity fixture table (R19). A dev-dependency feature
 # only: the shipped binary and the library both take `oxabl_pipeline` without it.
-oxabl_pipeline = { path = "../oxabl_pipeline", version = "7.0.0", features = [
+oxabl_pipeline = { path = "../oxabl_pipeline", version = "8.0.0", features = [
     "test-support",
 ] }
 serde_json = "1"
@@ -194,13 +210,13 @@ serde_json = "1"
 # now, so nothing in the shipped binary needs a directory walker of its own.
 walkdir = "2"
 # The `flow_corpus` example only; the CLI does not build CFGs yet.
-oxabl_flow = { path = "../oxabl_flow", version = "0.7.0" }
+oxabl_flow = { path = "../oxabl_flow", version = "0.7.1" }
 # The `handles_corpus` example only.
-oxabl_handles = { path = "../oxabl_handles", version = "0.5.0" }
+oxabl_handles = { path = "../oxabl_handles", version = "0.5.1" }
 # The `scope_corpus` and `scope_listing` examples only.
-oxabl_scope = { path = "../oxabl_scope", version = "0.5.0" }
+oxabl_scope = { path = "../oxabl_scope", version = "0.5.1" }
 # The `effects_corpus` and `effects_xref` examples only.
-oxabl_effects = { path = "../oxabl_effects", version = "0.5.0" }
+oxabl_effects = { path = "../oxabl_effects", version = "0.5.1" }
 # The `nulls_corpus` example only.
-oxabl_nulls = { path = "../oxabl_nulls", version = "0.5.0" }
-oxabl_index = { path = "../oxabl_index", version = "9.0.0" }
+oxabl_nulls = { path = "../oxabl_nulls", version = "0.5.1" }
+oxabl_index = { path = "../oxabl_index", version = "10.0.0" }

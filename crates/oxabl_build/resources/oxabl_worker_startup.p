@@ -28,16 +28,16 @@ PROCEDURE findStartup:
     pcFound = ?.
     /* A relative name given to FILE-INFO is searched on the PROPATH, so the
        path below the working directory is written out. */
-    cBelow = IF pcPath BEGINS "/" THEN pcPath ELSE gcCwd + "/" + pcPath.
+    cBelow = IF isAbsPath(pcPath) THEN pcPath ELSE slashed(gcCwd) + "/" + pcPath.
     FILE-INFO:FILE-NAME = cBelow.
     IF FILE-INFO:FULL-PATHNAME <> ? AND FILE-INFO:FILE-TYPE BEGINS "F" THEN DO:
-        pcFound = FILE-INFO:FULL-PATHNAME.
+        pcFound = slashed(FILE-INFO:FULL-PATHNAME).
         RETURN.
     END.
     pcFound = SEARCH(pcPath).
     IF pcFound <> ? THEN DO:
         FILE-INFO:FILE-NAME = pcFound.
-        pcFound = FILE-INFO:FULL-PATHNAME.
+        pcFound = slashed(FILE-INFO:FULL-PATHNAME).
     END.
 END PROCEDURE.
 
@@ -139,9 +139,9 @@ PROCEDURE useStartupPath:
     cList = pcEntries.
     cDlc = OS-GETENV("DLC").
     IF cDlc <> ? AND cDlc <> "" THEN DO:
-        cDlc = RIGHT-TRIM(cDlc, "/").
+        cDlc = RIGHT-TRIM(slashed(cDlc), "/").
         DO i = 1 TO NUM-ENTRIES(PROPATH):
-            cEntry = TRIM(ENTRY(i, PROPATH)).
+            cEntry = slashed(TRIM(ENTRY(i, PROPATH))).
             IF cEntry = cDlc OR cEntry BEGINS cDlc + "/" THEN
                 cList = cList + CHR(9) + cEntry.
         END.

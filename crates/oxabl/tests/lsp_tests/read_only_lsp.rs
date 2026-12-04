@@ -52,7 +52,7 @@ struct Workspace {
 impl Workspace {
     fn new() -> Workspace {
         let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let root = oxabl_common::canonical_path(dir.path()).unwrap();
         let files: &[(&str, &str)] = &[
             ("oxabl.toml", CONFIG),
             ("db/sports.df", SCHEMA),
@@ -82,9 +82,18 @@ fn capabilities() -> Value {
     })
 }
 
+/// The URI the Git extension of VS Code gives the side of a diff at `reference`:
+/// the path of the `file:` URI of `path` (`/tmp/a.p`, `/C:/dir/a.p`, never a
+/// backslash, which a URI cannot hold) and a query with the reference.
+fn git_uri_at(path: &Path, reference: &str) -> String {
+    let file = file_uri(path);
+    let location = file.strip_prefix("file://").expect("a file URI");
+    format!("git:{location}?%7B%22ref%22%3A%22{reference}%22%7D")
+}
+
 /// The URI the Git extension of VS Code gives the old side of a diff.
 fn git_uri(path: &Path) -> String {
-    format!("git:{}?%7B%22ref%22%3A%22~%22%7D", path.display())
+    git_uri_at(path, "~")
 }
 
 fn announce(session: &mut Session, uri: &str, path: &Path) {
@@ -469,7 +478,7 @@ fn a_document_that_nobody_announced_is_still_an_ordinary_buffer() {
 fn a_document_outside_the_root_is_read_only_and_not_served() {
     let ws = Workspace::new();
     let outside = tempfile::tempdir().unwrap();
-    let elsewhere = std::fs::canonicalize(outside.path())
+    let elsewhere = oxabl_common::canonical_path(outside.path())
         .unwrap()
         .join("other.p");
     let mut session = Session::start_with(&ws.root, capabilities());
@@ -498,7 +507,7 @@ fn only_a_bounded_number_of_read_only_documents_are_served() {
     let mut uris = Vec::new();
     for revision in 0..34 {
         let path = ws.path("main.p");
-        let uri = format!("git:{}?%7B%22ref%22%3A%22r{revision}%22%7D", path.display());
+        let uri = git_uri_at(&path, &format!("r{revision}"));
         announce(&mut session, &uri, &path);
         open_uri(&mut session, &uri, OLD);
         uris.push(uri);
@@ -740,7 +749,7 @@ fn a_document_whose_announcement_left_the_bound_is_still_not_a_buffer() {
     // One announcement more than the server keeps: the first one leaves.
     let uris: Vec<String> = (0..=1024)
         .map(|revision| {
-            let uri = format!("git:{}?%7B%22ref%22%3A%22r{revision}%22%7D", main.display());
+            let uri = git_uri_at(&main, &format!("r{revision}"));
             announce(&mut session, &uri, &main);
             uri
         })
@@ -778,7 +787,7 @@ fn the_document_that_the_client_still_asks_about_is_the_last_to_stop_being_serve
     let path = ws.path("main.p");
     let mut uris = Vec::new();
     for revision in 0..32 {
-        let uri = format!("git:{}?%7B%22ref%22%3A%22r{revision}%22%7D", path.display());
+        let uri = git_uri_at(&path, &format!("r{revision}"));
         announce(&mut session, &uri, &path);
         open_uri(&mut session, &uri, OLD);
         uris.push(uri);
@@ -789,7 +798,7 @@ fn the_document_that_the_client_still_asks_about_is_the_last_to_stop_being_serve
             .as_array()
             .is_some_and(|data| !data.is_empty())
     );
-    let newer = format!("git:{}?%7B%22ref%22%3A%22newer%22%7D", path.display());
+    let newer = git_uri_at(&path, "newer");
     announce(&mut session, &newer, &path);
     open_uri(&mut session, &newer, OLD);
 

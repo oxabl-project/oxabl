@@ -9,7 +9,7 @@ fn worker_path(relative: &Path, build: &str, name: &str) -> String {
     let prefix = if relative.is_absolute() { "" } else { "./" };
     format!(
         "{prefix}{}/stage/{build}/{name}",
-        relative.to_string_lossy()
+        crate::paths::windows::worker_text(relative)
     )
 }
 
@@ -42,7 +42,10 @@ impl Stage {
         let prefix = if relative.is_absolute() { "" } else { "./" };
         Stage {
             host: state_dir.join("view").join(id),
-            worker: format!("{prefix}{}/view/{id}", relative.to_string_lossy()),
+            worker: format!(
+                "{prefix}{}/view/{id}",
+                crate::paths::windows::worker_text(relative)
+            ),
         }
     }
 

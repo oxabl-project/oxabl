@@ -67,6 +67,7 @@ impl DiskCache {
             None => default_directory(
                 var("XDG_CACHE_HOME").map(PathBuf::from),
                 var("HOME").map(PathBuf::from),
+                var("LOCALAPPDATA").map(PathBuf::from),
             )?,
         };
         Some(DiskCache {
@@ -199,10 +200,22 @@ fn developer_mode(mode: Option<&OsStr>, ci: Option<&OsStr>) -> bool {
 }
 
 /// `$XDG_CACHE_HOME/oxabl/schema`, or `~/.cache/oxabl/schema`
-/// (`~/Library/Caches/oxabl/schema` on macOS).
-fn default_directory(xdg_cache_home: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+/// (`~/Library/Caches/oxabl/schema` on macOS, `%LOCALAPPDATA%\oxabl\schema` on Windows
+/// when `XDG_CACHE_HOME` is not set: the user's profile of a Windows machine has no
+/// `HOME`, and the daemon's registration is in the same place).
+fn default_directory(
+    xdg_cache_home: Option<PathBuf>,
+    home: Option<PathBuf>,
+    local_app_data: Option<PathBuf>,
+) -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         return home.map(|home| home.join("Library/Caches/oxabl/schema"));
+    }
+    if cfg!(windows)
+        && xdg_cache_home.is_none()
+        && let Some(local) = local_app_data
+    {
+        return Some(local.join("oxabl").join("schema"));
     }
     xdg_cache_home
         .map(|cache| cache.join("oxabl/schema"))
@@ -341,7 +354,21 @@ fn create_private_directory(directory: &Path) -> std::io::Result<()> {
         .create(directory)
 }
 
-#[cfg(not(unix))]
+/// The parents come with the default access of the user's profile, and the cache
+/// directory itself is made for this user alone (`oxabl_sys::security`): its DACL has
+/// one entry and inherits nothing.
+#[cfg(windows)]
+fn create_private_directory(directory: &Path) -> std::io::Result<()> {
+    if let Some(parent) = directory.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    match oxabl_sys::security::create_private_dir(directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        other => other,
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn create_private_directory(directory: &Path) -> std::io::Result<()> {
     fs::create_dir_all(directory)
 }
@@ -359,7 +386,19 @@ fn private_directory(directory: &Path) -> std::io::Result<()> {
     }
 }
 
-#[cfg(not(unix))]
+/// A real directory (no link) that this user owns and no other user may use: the DACL
+/// has no entry for anybody else but `SYSTEM` and the Administrators group. A directory
+/// that cannot be shown to be private is not used.
+#[cfg(windows)]
+fn private_directory(directory: &Path) -> std::io::Result<()> {
+    if oxabl_sys::security::is_private_dir_owned_by_current_user(directory)? {
+        Ok(())
+    } else {
+        Err(std::io::ErrorKind::PermissionDenied.into())
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn private_directory(directory: &Path) -> std::io::Result<()> {
     if fs::metadata(directory)?.is_dir() {
         Ok(())
@@ -420,6 +459,63 @@ fn prune(directory: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_directory_follows_the_platform() {
+        let xdg = Some(PathBuf::from("/xdg"));
+        let home = Some(PathBuf::from("/home/u"));
+        let local = Some(PathBuf::from("/local"));
+
+        // An explicit `XDG_CACHE_HOME` wins on every system but macOS.
+        if !cfg!(target_os = "macos") {
+            assert_eq!(
+                default_directory(xdg, home.clone(), local.clone()),
+                Some(PathBuf::from("/xdg/oxabl/schema"))
+            );
+        }
+        let without_xdg = default_directory(None, home, local);
+        if cfg!(windows) {
+            assert_eq!(without_xdg, Some(PathBuf::from("/local/oxabl/schema")));
+        } else if cfg!(target_os = "macos") {
+            assert_eq!(
+                without_xdg,
+                Some(PathBuf::from("/home/u/Library/Caches/oxabl/schema"))
+            );
+        } else {
+            assert_eq!(
+                without_xdg,
+                Some(PathBuf::from("/home/u/.cache/oxabl/schema"))
+            );
+        }
+        // No place at all is no cache.
+        assert_eq!(default_directory(None, None, None), None);
+    }
+
+    /// A directory that the cache made passes its own check, also when its parents are
+    /// new, and making it again changes nothing.
+    #[test]
+    fn a_directory_that_the_cache_makes_is_private_and_can_be_made_twice() {
+        let parent = tempfile::TempDir::new().unwrap();
+        let directory = parent.path().join("a").join("schema");
+
+        create_private_directory(&directory).unwrap();
+        create_private_directory(&directory).unwrap();
+
+        assert!(directory.is_dir());
+        private_directory(&directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_that_others_can_write_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let parent = tempfile::TempDir::new().unwrap();
+        let directory = parent.path().join("schema");
+        create_private_directory(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o777)).unwrap();
+
+        assert!(private_directory(&directory).is_err());
+    }
 
     const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 

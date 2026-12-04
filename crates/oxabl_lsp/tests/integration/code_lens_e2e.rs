@@ -29,7 +29,7 @@ impl Client {
         };
         let result = client.request("initialize", json!({
             "capabilities": caps,
-            "workspaceFolders": [{"uri": format!("file://{}", root.path().display()), "name": "test"}]
+            "workspaceFolders": [{"uri": crate::support::file_uri_text(root.path()), "name": "test"}]
         }));
         client.notify("initialized", json!({}));
         (client, result)
@@ -80,7 +80,7 @@ impl Client {
     }
 
     fn open(&self, root: &TempDir, name: &str, source: &str) -> Value {
-        let uri = format!("file://{}", root.path().join(name).display());
+        let uri = crate::support::file_uri_text(&root.path().join(name));
         self.notify(
             "textDocument/didOpen",
             json!({"textDocument": {
@@ -234,7 +234,7 @@ fn edits_and_callee_watch_events_discard_ready_lenses() {
     client.notify(
         "workspace/didChangeWatchedFiles",
         json!({"changes": [{
-            "uri": format!("file://{}", callee.display()), "type": 2
+            "uri": crate::support::file_uri_text(&callee), "type": 2
         }]}),
     );
     assert_eq!(

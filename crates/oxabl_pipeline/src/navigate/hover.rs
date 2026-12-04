@@ -283,6 +283,12 @@ impl Navigation<'_, '_> {
     ) -> Option<Option<String>> {
         let references = &self.model.semantic.references;
         match target {
+            // A member of a .NET type of the catalog resolves to no symbol, so
+            // the catalog is asked before the reference is read as a built-in
+            // function.
+            SiteTarget::Reference(node) if let Some(text) = self.dotnet_member_hover(*node) => {
+                Some(Some(text))
+            }
             SiteTarget::Reference(node) => match references.get(*node)? {
                 Resolution::Resolved(sym) => Some(self.symbol_hover(*sym)),
                 Resolution::Unresolved {
@@ -307,6 +313,10 @@ impl Navigation<'_, '_> {
                 Resolution::Resolved(sym) => Some(self.symbol_hover(*sym)),
                 Resolution::Unresolved { .. } => Some(None),
             },
+            SiteTarget::Type(Resolution::Unresolved {
+                reason: UnresolvedReason::External,
+                ..
+            }) if let Some(text) = self.dotnet_type_hover(span) => Some(Some(text)),
             SiteTarget::Type(resolution) => match resolution {
                 Resolution::Resolved(sym) => Some(self.symbol_hover(*sym)),
                 Resolution::Unresolved { .. } => Some(None),
@@ -318,6 +328,38 @@ impl Navigation<'_, '_> {
                     .and_then(|name| self.field_hover(*table, name)),
             ),
         }
+    }
+
+    /// The member of the catalog of .NET types that the member access or call
+    /// `node` resolved to: its signature, every declaration of its name on the
+    /// type that declares it, and where it is declared.
+    fn dotnet_member_hover(&self, node: oxabl_ast::NodeId) -> Option<String> {
+        let catalog = self.run.config().dotnet.as_ref()?.catalog();
+        let found = self.model.semantic.symbols.dotnet_member(node)?;
+        let owner = catalog.type_at(found.owner)?;
+        let member = found.member(catalog)?;
+        let overloads: Vec<&oxabl_dotnet::DotnetMember> = owner
+            .members_named(&member.name)
+            .filter(|other| other.kind == member.kind && !std::ptr::eq(*other, member))
+            .collect();
+        Some(crate::dotnet::member_hover(owner, member, &overloads))
+    }
+
+    /// The type of the catalog of .NET types that the type name at `span` is,
+    /// read through the file's own `USING` statements as the resolve pass reads
+    /// them.
+    fn dotnet_type_hover(&self, span: VirtualSpan) -> Option<String> {
+        let catalog = self.run.config().dotnet.as_ref()?.catalog();
+        let raw = self.text(span)?.trim();
+        let imports = self
+            .model
+            .semantic
+            .symbols
+            .imports()
+            .cloned()
+            .unwrap_or_default();
+        let id = imports.dotnet_type(catalog, raw)?;
+        Some(crate::dotnet::type_hover(catalog.type_at(id)?))
     }
 
     pub(crate) fn symbol_hover(&self, sym: SymbolId) -> Option<String> {

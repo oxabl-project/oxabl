@@ -30,7 +30,7 @@ export async function snippets(ctx) {
     fs.writeFileSync(path.join(profile.workspace, dir, "new.p"), "");
   }
   installVsix(ctx.exe, profile, ctx.vsix);
-  const server = await startFakeGitHub({ installed: ctx.installed, newest: "99.0.0" });
+  const server = await startFakeGitHub();
   const vs = await launch(ctx.exe, profile, {
     open: ["upper/new.p", "lower/new.p"],
     env: { OXABL_UPDATE_API_URL: server.url },

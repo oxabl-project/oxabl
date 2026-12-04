@@ -351,8 +351,9 @@ pub struct ImportContext {
 pub(crate) enum ImportCandidate {
     /// A qualified name to ask the index about.
     Name(IndexName),
-    /// The import names a .NET assembly, which no workspace file supplies.
-    Assembly,
+    /// The import names a .NET assembly, which no workspace file supplies. The
+    /// name is the qualified spelling, for a catalog of .NET types to look up.
+    Assembly(IndexName),
 }
 
 impl ImportContext {
@@ -449,6 +450,22 @@ impl ImportContext {
         self.packages.iter().map(|(prefix, _)| prefix.as_str())
     }
 
+    /// The type of the catalog of .NET types that the name `raw`, written in the
+    /// file these imports belong to, stands for: the first spelling that
+    /// [`Self::candidates`] gives which the catalog holds. For a consumer with
+    /// no analysed file, such as the completion of members after a type name.
+    pub fn dotnet_type(
+        &self,
+        catalog: &oxabl_dotnet::DotnetCatalog,
+        raw: &str,
+    ) -> Option<oxabl_dotnet::DotnetTypeId> {
+        self.candidates(raw).find_map(|candidate| match candidate {
+            ImportCandidate::Name(name) | ImportCandidate::Assembly(name) => {
+                catalog.find_type_id(name.as_written())
+            }
+        })
+    }
+
     /// The `Progress.Lang` class the implicit import supplies for the bare name
     /// `raw`, qualified. `None` for a dotted name, for a name that is no
     /// `Progress.Lang` class, and for one an explicit import maps to another
@@ -482,7 +499,7 @@ impl ImportContext {
         let dotted = raw.contains('.');
         let simple = fold_atom(raw);
         let qualified = move |source, name: &str| match source {
-            UsingSource::Assembly => ImportCandidate::Assembly,
+            UsingSource::Assembly => ImportCandidate::Assembly(IndexName::new(name)),
             _ => ImportCandidate::Name(IndexName::new(name)),
         };
         dotted
@@ -555,7 +572,7 @@ impl ImportContext {
     pub fn builtin_type(&self, raw: &str) -> Option<BuiltinTypeId> {
         self.candidates(raw).find_map(|candidate| match candidate {
             ImportCandidate::Name(name) => builtin_type_named(name.as_written()),
-            ImportCandidate::Assembly => None,
+            ImportCandidate::Assembly(_) => None,
         })
     }
 }
@@ -874,6 +891,15 @@ pub trait WorkspaceIndex {
     fn searches_any_path(&self) -> bool {
         true
     }
+
+    /// The catalog of .NET types the run reads, when the project configured
+    /// one. [`AnalysisContext::with_index`](crate::AnalysisContext::with_index)
+    /// takes it from here, so every client that hands an index to an analysis
+    /// hands the catalog too, with no second parameter on each call between.
+    /// Defaults to `None`: no .NET type is known, and none is judged.
+    fn dotnet(&self) -> Option<&oxabl_dotnet::DotnetCatalog> {
+        None
+    }
 }
 
 /// The index that knows nothing.
@@ -1077,7 +1103,7 @@ mod tests {
             .candidates(raw)
             .map(|candidate| match candidate {
                 ImportCandidate::Name(name) => name.as_written().to_string(),
-                ImportCandidate::Assembly => "<assembly>".to_string(),
+                ImportCandidate::Assembly(_) => "<assembly>".to_string(),
             })
             .collect()
     }

@@ -42,7 +42,7 @@ impl Server<'_> {
             .cloned()
             .unwrap_or_else(|| path.clone());
         let query = NavigationQuery::DocEntry { file: path, offset };
-        self.spawn_navigation(req.id, root, None, None, query, |answer, _| {
+        self.spawn_navigation(req.id, root, None, None, query, |answer, _, _| {
             Ok(answer.doc_entry.as_ref().map_or(Value::Null, entry_json))
         })
     }

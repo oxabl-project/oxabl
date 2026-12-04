@@ -480,7 +480,7 @@ fn a_name_in_an_include_with_a_selected_root_shows_its_uses_in_the_include() {
         "oxabl/selectIncluderContext",
         json!({
             "textDocument": {"uri": file_uri(&defs)},
-            "root": main.canonicalize().unwrap()
+            "root": oxabl_common::canonical_path(&main).unwrap()
         }),
     );
     assert!(selected.get("error").is_none(), "{selected}");

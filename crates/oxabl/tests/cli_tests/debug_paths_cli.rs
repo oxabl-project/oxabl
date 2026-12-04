@@ -215,8 +215,8 @@ fn several_roots_map_by_the_longest_root_and_a_file_outside_them_is_refused() {
         &project,
         "inc_a.p",
         json!({
+            "propath": [lib_local],
             "env": {
-                "PROPATH": lib_local,
                 "OXABL_FAKE_AVM_PRESENT": format!("{local}=/avm/code|{lib_local}=/avm/lib"),
             },
             "pathMappings": [
@@ -227,7 +227,7 @@ fn several_roots_map_by_the_longest_root_and_a_file_outside_them_is_refused() {
     );
     arguments["program"] = json!(project.path("inc_a.p"));
     start(&mut dap, arguments);
-    let in_lib = format!("{lib_local}/twice.i");
+    let in_lib = common::dap::native(&lib.path().join("twice.i"));
     let set = dap.set_breakpoints(&in_lib, &[2]);
     assert_eq!(set[0]["verified"], false);
     // A file under no root is not verified, and says why. It is not sent.
@@ -265,8 +265,8 @@ fn a_frame_in_a_file_that_no_root_holds_has_no_path_and_the_source_request_says_
             &project,
             "inc_a.p",
             json!({
+                "propath": [library_local],
                 "env": {
-                    "PROPATH": library_local,
                     "OXABL_FAKE_AVM_PRESENT": format!("{local}=/avm/code|{library_local}=/library"),
                 },
                 "pathMappings": [{"localRoot": local, "remoteRoot": "/avm/code"}],
@@ -449,7 +449,7 @@ fn an_include_on_another_propath_entry_is_debugged_when_root_is_cwd_with_a_slash
     start(&mut dap, arguments);
     cases::an_include_on_another_propath_entry_stops_in_its_own_file(
         &mut dap,
-        &format!("{library_local}/lib.i"),
+        &common::dap::native(&library.path().join("lib.i")),
     );
     dap.disconnect();
 }

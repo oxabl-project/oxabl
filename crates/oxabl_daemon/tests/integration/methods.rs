@@ -311,7 +311,7 @@ fn an_editor_overlay_survives_a_symlinked_workspace_root() {
 
     // The session is keyed by the canonical root; the buffer path is spelled the
     // way the client that opened it spells its own workspace.
-    let canonical = fs::canonicalize(fixture.root()).expect("the root resolves");
+    let canonical = oxabl_common::canonical_path(fixture.root()).expect("the root resolves");
     host.with(|sessions| {
         sessions.for_root(&canonical).set_buffer(
             "overlay.p",
@@ -469,7 +469,10 @@ fn a_file_replaced_by_rename_is_reported_stale() {
     fs::write(&staging, &replacement).unwrap();
     // The timestamp is copied over deliberately, so only the inode differs.
     let stamp = fs::metadata(&fixture.base).unwrap().modified().unwrap();
-    fs::File::open(&staging)
+    // Windows needs write access to change a time; a read-only handle is refused.
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&staging)
         .unwrap()
         .set_modified(stamp)
         .unwrap();

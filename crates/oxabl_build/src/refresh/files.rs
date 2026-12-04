@@ -175,19 +175,14 @@ impl Files {
             Current::Absent => (false, None, None),
             Current::Present { stat, hash } => (true, Some(stat), Some(hash)),
         };
-        let stat = stat.unwrap_or(Stat {
-            size: 0,
-            mtime_ns: 0,
-            ctime_ns: 0,
-            ino: 0,
-            dev: 0,
-        });
+        let stat = stat.unwrap_or(Stat::ABSENT);
         let row = FileRow {
             present,
             size: stat.size,
             mtime_ns: stat.mtime_ns,
             ctime_ns: stat.ctime_ns,
             ino: stat.ino,
+            ino_high: stat.ino_high,
             dev: stat.dev,
             hash,
             observed_ns: self.observed_ns,

@@ -167,8 +167,8 @@ fn a_root_other_than_the_bound_one_is_refused_and_creates_no_session() {
     let error = handshake(&dispatch, &host, &other.path().to_string_lossy())
         .expect_err("a foreign root is refused");
 
-    let served = std::fs::canonicalize(served.path()).expect("the served root resolves");
-    let other = std::fs::canonicalize(other.path()).expect("the other root resolves");
+    let served = oxabl_common::canonical_path(served.path()).expect("the served root resolves");
+    let other = oxabl_common::canonical_path(other.path()).expect("the other root resolves");
     assert!(
         error
             .message
@@ -371,12 +371,44 @@ fn a_bound_socket_and_its_directory_are_private() {
     });
 }
 
+// The pipe a real listener binds is the one the protocol derives for this user and this
+// root, and its registration directory is closed to everybody else: owned by this user,
+// with no entry for another one in its DACL. The directory is the control, as on Unix.
+#[cfg(windows)]
+#[test]
+fn a_bound_pipe_is_this_users_and_its_directory_is_private() {
+    with_base_dir(|cache| {
+        let root = tempfile::tempdir().expect("a workspace root");
+        let listener = oxabl_daemon::Listener::bind(root.path()).expect("bind a listener");
+
+        let user = oxabl_sys::security::current_user_sid().expect("the user");
+        let canonical = oxabl_common::canonical_path(root.path()).expect("a canonical root");
+        let directory = cache.join("oxabl").join("daemon");
+        assert_eq!(
+            listener.socket_path().to_string_lossy(),
+            oxabl_daemon_protocol::pipe_name_for(&user, &directory, &canonical),
+            "the pipe is named for this user, this directory and this root"
+        );
+        assert!(
+            oxabl_sys::security::is_private_dir_owned_by_current_user(&directory)
+                .expect("the directory can be read"),
+            "the directory is closed to every other user"
+        );
+        assert!(
+            matches!(
+                oxabl_daemon::registry::discover(root.path()),
+                oxabl_daemon::registry::Discovery::Live(_)
+            ),
+            "the registration names the pipe and the pipe answers"
+        );
+    });
+}
+
 /// A second daemon for one root is refused while the first holds it.
 ///
 /// The bind never settled this: `Listener::bind` unlinks a stale socket path
 /// first, so `bind` cannot return `EADDRINUSE` and both racers would have
 /// succeeded. The lock is what admits exactly one.
-#[cfg(unix)]
 #[test]
 fn a_second_daemon_for_one_root_is_refused() {
     with_base_dir(|_| {
@@ -394,6 +426,8 @@ fn a_second_daemon_for_one_root_is_refused() {
         // out used to delete the winner's registration and socket, leaving a live
         // daemon nothing could reach — which is what turned a startup race into a
         // persistent fault.
+        // A pipe is not a file: its name is no path to look at.
+        #[cfg(unix)]
         assert!(first.socket_path().exists(), "the winner keeps its socket");
         assert!(
             matches!(
@@ -416,7 +450,6 @@ fn a_second_daemon_for_one_root_is_refused() {
 /// unrelated process, and a client that trusted it would connect to a socket
 /// nobody holds and wait. Here the pid is this very process, so a pid check passes
 /// and only the socket can tell the truth.
-#[cfg(unix)]
 #[test]
 fn a_registration_without_the_lock_is_absent_even_with_a_live_pid() {
     with_base_dir(|_| {
@@ -437,7 +470,6 @@ fn a_registration_without_the_lock_is_absent_even_with_a_live_pid() {
 
 /// Two clients probing one root at the same time: exactly one daemon ends up serving
 /// it, and the loser's refusal names the state it actually found.
-#[cfg(unix)]
 #[test]
 fn two_clients_probing_one_root_start_exactly_one_daemon() {
     use std::sync::mpsc;
@@ -504,7 +536,10 @@ fn a_crashed_daemons_leftover_socket_is_cleaned_up_by_the_next_daemon() {
         let socket = oxabl_daemon::registry::socket_path_for(root.path()).expect("a socket path");
         oxabl_daemon::registry::ensure_registration_dir().expect("the directory");
         // Bound and then closed without unlinking: exactly what `SIGKILL` leaves.
-        drop(std::os::unix::net::UnixListener::bind(&socket).expect("a socket to abandon"));
+        drop(
+            oxabl_daemon::ipc::Listener::bind(&oxabl_daemon::ipc::Endpoint::from_path(&socket))
+                .expect("a socket to abandon"),
+        );
         oxabl_daemon::registry::register(root.path(), &socket, std::process::id())
             .expect("the crashed daemon's registration");
         assert!(socket.exists(), "the debris is there to be cleaned up");
@@ -603,7 +638,6 @@ fn a_start_that_fails_after_the_bind_leaves_no_socket_behind() {
 /// probe that takes the lock — even to release it one syscall later — makes a
 /// concurrent `bind` fail with `EWOULDBLOCK`, and the daemon then reports that
 /// another daemon serves the root when nothing does.
-#[cfg(unix)]
 #[test]
 fn a_client_probe_does_not_prevent_a_daemon_from_starting() {
     use std::sync::Arc;
@@ -661,7 +695,6 @@ fn a_client_probe_does_not_prevent_a_daemon_from_starting() {
 /// the one below were reachable only through a real start race, which decides for itself
 /// which sentence gets printed — so a refusal that named the wrong state would not have
 /// failed anything.
-#[cfg(unix)]
 #[test]
 fn a_held_start_lock_with_no_registration_names_the_lock_rather_than_a_daemon() {
     with_base_dir(|_| {
@@ -697,7 +730,6 @@ fn a_held_start_lock_with_no_registration_names_the_lock_rather_than_a_daemon() 
 /// The lock-held arm with a registration whose writer is alive: a daemon between the
 /// lock and its socket. The refusal must say "wait", and must name that pid — telling a
 /// user to remove a lock file a live daemon holds is the wrong instruction.
-#[cfg(unix)]
 #[test]
 fn a_held_start_lock_with_a_live_registration_reports_a_daemon_that_is_starting() {
     with_base_dir(|_| {
@@ -708,6 +740,7 @@ fn a_held_start_lock_with_a_live_registration_reports_a_daemon_that_is_starting(
             // bound: a registration, no socket. The pid is this process, which is alive.
             oxabl_daemon::registry::register(root.path(), &socket, std::process::id())
                 .expect("the starting daemon's registration");
+            #[cfg(unix)]
             assert!(!socket.exists(), "and nothing is listening yet");
 
             let error = oxabl_daemon::Listener::bind(root.path())
@@ -734,7 +767,6 @@ fn a_held_start_lock_with_a_live_registration_reports_a_daemon_that_is_starting(
 /// is: a separate starting daemon. `flock` grants per open file description, so a lock
 /// taken here would conflict with `bind`'s too — but a background holder keeps the test
 /// honest about which code is under test, and the lock is released before it returns.
-#[cfg(unix)]
 fn while_the_root_lock_is_held(root: &Path, body: impl FnOnce()) {
     use std::sync::mpsc;
 
@@ -778,7 +810,6 @@ fn while_the_root_lock_is_held(root: &Path, body: impl FnOnce()) {
 /// lock is what keeps one test's base directory from becoming another's.
 const BASE_VARIABLES: [&str; 3] = ["XDG_RUNTIME_DIR", "XDG_CACHE_HOME", "HOME"];
 
-#[cfg(unix)]
 fn with_base_dir<T>(body: impl FnOnce(&Path) -> T) -> T {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

@@ -5,8 +5,10 @@ use crate::build_support;
 
 use std::fs::{self, File};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
 use std::time::Duration;
 
@@ -143,6 +145,7 @@ fn an_executable_changed_in_place_with_the_same_size_and_mtime_is_seen() {
     );
 }
 
+#[cfg(unix)]
 /// A copy of the oxabl executable that can be run but not read.
 fn execute_only_copy(dir: &TempDir) -> PathBuf {
     let copy = dir.path().join("oxabl-execute-only");
@@ -151,6 +154,7 @@ fn execute_only_copy(dir: &TempDir) -> PathBuf {
     copy
 }
 
+#[cfg(unix)]
 #[test]
 fn an_executable_that_cannot_be_read_analyses_every_node_again() {
     let uid = Command::new("id").arg("-u").output().unwrap().stdout;

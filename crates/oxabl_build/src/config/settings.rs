@@ -5,6 +5,7 @@ use oxabl_workspace::{BuildConfig, RcodePlace, WorkspaceConfig, dlc_sources};
 
 use super::Excludes;
 use crate::error::BuildError;
+use crate::paths::windows::is_library_or_absolute;
 
 /// The settings of `oxabl build` that the store and the planner use, lowered
 /// from the `[build]` and `[workspace.sources]` tables.
@@ -113,13 +114,13 @@ fn outside(key: &str, path: &Path) -> BuildError {
 }
 
 /// The canonical form of a root-relative file path in `[build].encrypted_reads`:
-/// `/` as the separator, no `.` component, nothing absolute and no `..`.
+/// `/` as the separator, no `.` component, nothing absolute, no drive (`:`) and no `..`.
 fn declared_path(key: &str, path: &str) -> Result<String, BuildError> {
     let parts: Vec<&str> = path
         .split('/')
         .filter(|part| !matches!(*part, "" | "."))
         .collect();
-    let plain = !path.starts_with(['/', '$']) && !path.contains('\\');
+    let plain = !is_library_or_absolute(path) && !path.contains(['\\', ':']);
     match plain && !parts.is_empty() && !parts.contains(&"..") {
         true => Ok(parts.join("/")),
         false => Err(BuildError::Usage(format!(

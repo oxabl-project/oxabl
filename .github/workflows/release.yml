@@ -88,9 +88,25 @@ jobs:
       || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'oxabl-v')) }}
     runs-on: ubuntu-latest
     steps:
+      # The release tag, also on a push: a later push can start the run that
+      # creates the release, and github.sha is then a newer commit.
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag }}
+          ref: refs/tags/${{ inputs.tag || needs.release-please.outputs.oxabl_tag }}
+          # The whole history, so that the next step can find the tag on master.
+          fetch-depth: 0
+      # A person with write access can tag any commit and run this workflow by
+      # hand. The environment rule of a job sees only the branch of the run,
+      # never the tag, so only this check keeps an unreviewed commit out of a
+      # release.
+      - name: The tag is on master
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/master; then
+            echo "$TAG is not on master: a release is built only from a commit of master" >&2
+            exit 1
+          fi
+        env:
+          TAG: ${{ inputs.tag || needs.release-please.outputs.oxabl_tag }}
       # The build runs in a rust:alpine container that the script starts. This way
       # the toolchain, musl and the C build tools are the same here and on a
       # developer machine, and a job container is not needed: the JavaScript
@@ -120,9 +136,26 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
+      # The release tag, also on a push: a later push can start the run that
+      # creates the release, and github.sha is then a newer commit.
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag }}
+          ref: refs/tags/${{ inputs.tag || needs.release-please.outputs.oxabl_tag }}
+          # The whole history, so that the next step can find the tag on master.
+          fetch-depth: 0
+      # A person with write access can tag any commit and run this workflow by
+      # hand. The environment rule of a job sees only the branch of the run,
+      # never the tag, so only this check keeps an unreviewed commit out of a
+      # release.
+      - name: The tag is on master
+        shell: bash
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/master; then
+            echo "$TAG is not on master: a release is built only from a commit of master" >&2
+            exit 1
+          fi
+        env:
+          TAG: ${{ inputs.tag || needs.release-please.outputs.oxabl_tag }}
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: stable
@@ -142,22 +175,45 @@ jobs:
 
   vsix:
     name: VS Code extension
-    needs: release-please
+    # The platform VSIXs carry the binary that the crate release published, so
+    # this job waits for the two binary jobs. In a release of the extension
+    # alone they are skipped, and this job still runs; if either failed, it
+    # does not run and the release offers no VSIX at all.
+    needs: [release-please, binary, windows-binary]
     # On workflow_dispatch only for an explicit oxabl_vscode tag, built from
-    # that tag. The extension updates itself from these two assets, so a
-    # release without them is never offered (see clients/vscode/README.md,
-    # "Updates").
+    # that tag.
     if: >-
-      ${{ (github.event_name == 'push' && needs.release-please.outputs.vscode_released == 'true')
-      || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'oxabl_vscode-v')) }}
+      ${{ !cancelled()
+      && needs.release-please.result == 'success'
+      && needs.binary.result != 'failure' && needs.binary.result != 'cancelled'
+      && needs.windows-binary.result != 'failure' && needs.windows-binary.result != 'cancelled'
+      && ((github.event_name == 'push' && needs.release-please.outputs.vscode_released == 'true')
+      || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'oxabl_vscode-v'))) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: clients/vscode
     steps:
+      # The release tag, also on a push: a later push can start the run that
+      # creates the release, and github.sha is then a newer commit.
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag }}
+          ref: refs/tags/${{ inputs.tag || needs.release-please.outputs.vscode_tag }}
+          # The whole history, so that the next step can find the tag on master.
+          fetch-depth: 0
+      # A person with write access can tag any commit and run this workflow by
+      # hand. The environment rule of a job sees only the branch of the run,
+      # never the tag, so only this check keeps an unreviewed commit out of a
+      # release.
+      - name: The tag is on master
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/master; then
+            echo "$TAG is not on master: a release is built only from a commit of master" >&2
+            exit 1
+          fi
+        env:
+          TAG: ${{ inputs.tag || needs.release-please.outputs.vscode_tag }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -173,10 +229,138 @@ jobs:
           fi
         env:
           TAG: ${{ inputs.tag || needs.release-please.outputs.vscode_tag }}
-      - run: bash scripts/package-vsix.sh dist
+      - name: Build the VSIXs
+        run: bash scripts/release-vsix.sh dist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The universal VSIX is oxabl-vscode-<version>-universal.vsix. No asset is
+      # named oxabl-vscode-<version>.vsix: extension 0.16.0 and older install an
+      # asset of that name (docs/design/vscode-extension.md, "Updates").
       - name: Upload to the release
-        run: gh release upload "$TAG" dist/*.vsix dist/*.vsix.sha256 --clobber
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          gh release upload "$TAG" \
+            "dist/oxabl-vscode-$version-linux-x64.vsix" \
+            "dist/oxabl-vscode-$version-linux-x64.vsix.sha256" \
+            "dist/oxabl-vscode-$version-alpine-x64.vsix" \
+            "dist/oxabl-vscode-$version-alpine-x64.vsix.sha256" \
+            "dist/oxabl-vscode-$version-win32-x64.vsix" \
+            "dist/oxabl-vscode-$version-win32-x64.vsix.sha256" \
+            "dist/oxabl-vscode-$version-universal.vsix" \
+            "dist/oxabl-vscode-$version-universal.vsix.sha256" \
+            --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag || needs.release-please.outputs.vscode_tag }}
+
+  stores:
+    name: Publish to the Marketplace and Open VSX
+    # After the upload to the GitHub release: the stores get the files of the
+    # release, checked against their .sha256 files. On workflow_dispatch it runs
+    # only when the vsix job ran, so only with an explicit oxabl_vscode tag.
+    needs: [release-please, vsix]
+    if: ${{ !cancelled() && needs.vsix.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Both stores use Trusted Publishing: each publish exchanges a GitHub OIDC
+    # ID token for a short-lived token, and no store token is stored here. The
+    # registrations on marketplace.visualstudio.com and open-vsx.org name this
+    # file (release.yml) and this environment; a new name for either breaks the
+    # publish until the registration is changed (docs/design/vscode-extension.md,
+    # "Publishing").
+    environment: stores
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: clients/vscode
+    env:
+      TAG: ${{ inputs.tag || needs.release-please.outputs.vscode_tag }}
+    steps:
+      # The release tag, also on a push: a later push can start the run that
+      # creates the release, and github.sha is then a newer commit.
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ inputs.tag || needs.release-please.outputs.vscode_tag }}
+          # The whole history, so that the next step can find the tag on master.
+          fetch-depth: 0
+      # A person with write access can tag any commit and run this workflow by
+      # hand. The environment rule of a job sees only the branch of the run,
+      # never the tag, so only this check keeps an unreviewed commit out of a
+      # release.
+      - name: The tag is on master
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/master; then
+            echo "$TAG is not on master: a release is built only from a commit of master" >&2
+            exit 1
+          fi
+        env:
+          TAG: ${{ inputs.tag || needs.release-please.outputs.vscode_tag }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # This job can ask GitHub for an ID token, so it runs only pinned code:
+      # the action by its commit (v4.3.0), pnpm by its version, and the
+      # packages of the lockfile with no install script. vsce and ovsx need
+      # none.
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          version: 11.29.0
+      # The pinned @vscode/vsce and ovsx of the lockfile.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Download the VSIXs of the release
+        id: download
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [[ "oxabl_vscode-v$version" != "$TAG" ]]; then
+            echo "package.json is $version, but the release is $TAG" >&2
+            exit 1
+          fi
+          mkdir dist
+          for suffix in linux-x64 alpine-x64 win32-x64 universal; do
+            name="oxabl-vscode-$version-$suffix.vsix"
+            gh release download "$TAG" --dir dist --pattern "$name" --pattern "$name.sha256"
+            # The digest of the .sha256 of this VSIX, which must name this VSIX.
+            read -r expected listed _ <"dist/$name.sha256" || true
+            listed="${listed#\*}"
+            if [[ "$listed" != "$name" ]]; then
+              echo "$name.sha256 is for \"${listed:-no name}\", not $name" >&2
+              exit 1
+            fi
+            if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "$name.sha256 holds no SHA-256 digest" >&2
+              exit 1
+            fi
+            actual="$(sha256sum "dist/$name" | cut -d' ' -f1)"
+            if [[ "$actual" != "$expected" ]]; then
+              echo "the SHA-256 of $name is $actual, not $expected" >&2
+              exit 1
+            fi
+          done
+          ls dist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+      # --oidc fails when GitHub gives no ID token or the Marketplace refuses
+      # it; it never falls back to a token. --skip-duplicate makes a rerun pass
+      # for a VSIX that the Marketplace already has.
+      - name: Publish to the Visual Studio Marketplace
+        run: |
+          for file in dist/*.vsix; do
+            pnpm exec vsce publish --oidc --skip-duplicate --packagePath "$file"
+          done
+      # An access token wins over trusted publishing in ovsx, so none may be set.
+      # --trusted-publishing fails when no ID token can be got. Each VSIX
+      # carries its target in its manifest, so no --target is given.
+      - name: Publish to Open VSX
+        if: ${{ !cancelled() && steps.download.outcome == 'success' }}
+        run: |
+          if [[ -n "${OVSX_PAT:-}" ]]; then
+            echo "OVSX_PAT is set: ovsx would use it and not trusted publishing" >&2
+            exit 1
+          fi
+          for file in dist/*.vsix; do
+            pnpm exec ovsx publish "$file" --trusted-publishing --skip-duplicate
+          done

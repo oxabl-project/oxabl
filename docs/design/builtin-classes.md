@@ -2,7 +2,7 @@
 
 This document is the design of GitHub issue #154: oxabl knows the documented built-in classes of OpenEdge (`Progress.*`, `OpenEdge.*`, `Ccs.*`), gives a type to their members, and reports a call that no overload of a built-in method can take. The steps are in `docs/design/builtin-classes-steps.md`. The data under this design (the reflected catalog, the table and its reader) is in `docs/design/builtin-catalog.md`.
 
-**Status.** This note describes the target design. Today `master` has the names only: a built-in name resolves, the type stays `Unknown` (see "What exists before this work"). Step 1 (type symbols, sure answers, the lattice), step 2 (built-in levels of a surface, the members on the resolve path), step 4 (one surface for every origin) and step 6 (hover, highlights, semantic tokens) are built. Step 11 (class sources from the installation, #854) is built. Step 3 (the overload pick), step 5 (`CL006` and `CL007`), step 7 (signature help, #853) and step 8 (go to super method, #826) of `builtin-classes-steps.md` are planned and not built. The table and its readers are built (`builtin-catalog.md`, `builtin-data-layout.md`): completion, `oxabl/docEntry`, the `USING` fix and the type hierarchy read the shipped catalog, and the old text table is gone. The analysis reads the types and the members of the catalog (steps 1 and 2); the pick of an overload still ignores its modes (step 3). A section that describes a planned feature says so with the words "planned in step N".
+**Status.** Built. Steps 1 to 8, 11 and 12 of `builtin-classes-steps.md` are done: type symbols and the lattice, members on the resolve path, the pick with the modes of the catalog, one surface for every origin, `CL006` and `CL007`, hover, highlights and semantic tokens, signature help, go to super method, class sources from the installation and find references of built-in names. Step 13 (the performance pass) is done too, and two of its budgets are missed: the numbers are in the steps note, "Cost". The table and its readers are built (`builtin-catalog.md`, `builtin-data-layout.md`): the analysis, completion, `oxabl/docEntry`, the `USING` fix and the type hierarchy read the shipped catalog, and the old text table is gone. The sections below describe the design as it is built. A part that is not built says so.
 
 This work extends the type layer of user classes (#437, `docs/design/class-members.md`). Read that document first: this document uses its terms (receiver, role, surface, candidate, complete surface, the pick) and changes only what it says about built-in classes.
 
@@ -17,9 +17,9 @@ Two kinds of facts have different risks:
 
 ## What exists before this work
 
-On `master`:
+Before this work, `master` had:
 
-- `resources/progress_builtin_classes.json` is the crawl of the Progress documentation. The join (`cargo run -p oxabl_codegen -- builtin-catalog-table`) reads it with the reflected catalog and writes the blob `crates/oxabl_semantic/src/builtin_catalog.bin`, which `oxabl_semantic::builtin::Catalog::shipped()` reads (`builtin-catalog.md`, "The join", and `builtin-data-layout.md`). The old text table (`builtin_classes.rs`, `builtin_class(name)`, `BuiltinClass`) and its reader `builtin_members.rs` are gone: every reader takes a `BuiltinTypeId` or a `TypeView` from the catalog.
+- `resources/progress_builtin_classes.json` is the crawl of the Progress documentation. The join (`cargo run -p oxabl_codegen -- builtin-catalog-table`) reads it with the reflected catalog and writes the blob `crates/oxabl_semantic/src/builtin_catalog.bin`, which `oxabl_semantic::builtin::Catalog::shipped()` reads (`builtin-catalog.md`, "The join", and `builtin-data-layout.md`). This work replaced the old text table (`builtin_classes.rs`, `builtin_class(name)`, `BuiltinClass`) and its reader `builtin_members.rs`: every reader takes a `BuiltinTypeId` or a `TypeView` from the catalog.
 - Before step 1, the resolve pass asked the catalog after the workspace index, for each candidate spelling of a type name (`search_in_imports`, `type_named`), and answered `TypeLookup::Builtin(BuiltinTypeId)`. A built-in name was therefore no `LINT0001` finding, on every client, with or without an index. The reference stayed `Unresolved { reason: External }`, and the type stayed `Unknown`. Step 1 changed this: see "A symbol for the type". `record_builtin_type` keeps a side map from a symbol to its `BuiltinTypeId` for completion and `oxabl/docEntry`.
 - Completion after a built-in receiver (#684, `oxabl_pipeline::completion::handles`), completion of types (`completion::types`), `oxabl/docEntry` (#735), the `USING` fix and the type hierarchy (`oxabl_index::hierarchy::builtin_type`) read the catalog. They read the surface of a type (`surface()`) and the shared tails (`Progress.Lang.Object`, the implicit enum methods), the access of each row, `can_new()`, `is_final()`, `parent()` and `interfaces()`. The analysis does not read members yet: the resolve pass still gives a built-in member no type (steps 2 and 3).
 - Signature help has two empty seams for built-in classes (`crates/oxabl_pipeline/src/navigate/signature.rs`), and the type hierarchy answers a built-in method by name only (`builtin_may_declare`).
@@ -35,15 +35,15 @@ The data comes from `builtin-catalog.md`. This design reads these facts from it:
 
 - **The reader.** `oxabl_semantic::builtin::Catalog` is the one reader (`builtin-data-layout.md`, "The reader"). A member row has its kind, access, `STATIC`, `ABSTRACT`, `FINAL` and `OVERRIDE` flags, the type, and the parameters with their modes, extents and the flags `Append`, `Bind` and `ByReference`, as columns of integers. The resolve pass, the overload pick, `class_surface`, completion, hover, signature help and the type hierarchy all read it. No feature adds a second reader, and no `ClassSource` is made over the table: it would allocate a member list for nothing.
 - **The type rows.** A type has its kind, `abstract`, `final`, `flags_enum`, `generic`, `reflected`, `can_new`, its parent and interfaces (as rows), its type parameter names and its documentation page.
-- **The order.** The lines of a type are sorted by the folded member name, after the constructors. `members_named(name)` is a binary search that allocates nothing and parses only the lines of the name. `BuiltinMember::params()` parses one parameter at a time.
-- **The version.** The table is the catalog of OpenEdge 12.8 (`BUILTIN_CATALOG_VERSION`). A member from a newer documentation page is a documentation-only row with `since`.
+- **The order.** The catalog stores the whole surface of each type, flattened and sorted by member name, so the candidates of one name are one range. `members_named(type, name)` is a binary search that allocates nothing and gives that range. `MemberView::params()` reads one parameter at a time.
+- **The version.** The table is the catalog of OpenEdge 12.8 (`Catalog::version()`). There is no version filter and no `since` field: a member from a newer documentation page is a documentation-only row.
 - **The compiler order for `Progress.*`.** The AVM implements the `Progress.*` classes, so reflection gives their members. The `OpenEdge.*` and `Ccs.*` classes are ABL classes in procedure libraries.
 
 Reflection gives modes, access, extents and every overload, so this design has no "modes are not known" rule and no fail-closed rule for `EXTENT` or `MEMPTR`: the table says what each one is.
 
 ### Documentation-only rows
 
-44 documented types do not load on OpenEdge 12.8.9 (Linux), and 16 annotation methods are newer than 12.8. The table keeps them as rows marked `DOCS` (`BuiltinMember::is_reflected()` is false). They have no runtime signature. The rules:
+49 documented types do not load on OpenEdge 12.8.9 (Linux), and 20 documented members (19 annotation methods and one property) are newer than 12.8. The table keeps them as documentation-only rows (`MemberView::is_docs_only()`; the type is not `reflected`, or its level is not `complete`). They have no runtime signature. The rules:
 
 | Consumer | Rule |
 | --- | --- |
@@ -59,13 +59,12 @@ Reflection gives modes, access, extents and every overload, so this design has n
 | --- | --- | --- | --- | --- | --- |
 | A `BUFFER` parameter has no mode (4 members on 12.8.9) | `mode` is `Input` and the type is `Shape(Buffer)`, as `master` does for a `BUFFER` parameter of a workspace method (`CallParamKind::Buffer`) | A `Maybe` fit | Never a `No` | `BUFFER name`, no mode word | The same text; the hint shows `BUFFER` |
 | `Append`, `Bind`, `ByReference` | Flags of `BuiltinParam` | Ignored | Ignored | Written after the parameter: `APPEND`, `BIND`, `BY-REFERENCE` | The same |
-| `since` | `BuiltinMember::since()` | None | `CL007` never reports a name that a `since` member has | Hidden when the project version is lower | The same |
 
 ### One catalog, and the project version
 
-One table: OpenEdge 12.8. A project on an older OpenEdge can use a member that 12.8 has and its version does not have. oxabl then types a call that does not compile there, which adds no finding to correct code.
+One table: OpenEdge 12.8, the version that was reflected. No code reads the version of the project. A project on an older OpenEdge can use a member that 12.8 has and its version does not have. oxabl then types a call that does not compile there, which adds no finding to correct code.
 
-A project on a newer OpenEdge can use a member, or an overload, that a later version added. The table does not have it, so `CL007` and the count verdict of `CL006` would report correct code. So when `[workspace.preprocessor].proversion` is set and is newer than the table (by major and minor number; a value oxabl cannot read counts as newer), `CL007` and the count verdict of `CL006` stay silent (`AnalysisContext::builtins_may_lack_members`). The type verdict and the mode verdict of `CL006` stay: a type that never converts does not convert in a later version either. With no `proversion`, oxabl assumes the table version. The comparison is `builtin_members::version_at_least`; hover, completion and signature help hide a `since` member with it. The same limit holds when the `OpenEdge.*` source on the PROPATH of the project is of another version and is not in `include_paths`: oxabl reads the 12.8 table for it.
+A project on a newer OpenEdge can use a member, or an overload, that a later version added. A member of the current documentation (13.1 when it was crawled) that 12.8 does not have is a documentation-only row, and a level with such a row is not complete, so `CL006` and `CL007` stay silent there. A member that no documentation page lists is not in the table. `CL007` and the count verdict of `CL006` can then report a call that is correct on the newer version. This is a known limit, and both rules are opt-in (`strict.calls`). The same limit holds when the `OpenEdge.*` source on the PROPATH of the project is of another version: oxabl reads the 12.8 table for it. A rule that reads `[workspace.preprocessor].proversion` is not built.
 
 ## Name resolution
 
@@ -139,8 +138,8 @@ As built in step 2:
 
 - The receiver symbol gives its `BuiltinTypeId` (`ResolveWalker::builtin_receiver`). The name id of a member name comes from `BuiltinRun::names`, one slot for each name of the program's pool, filled at the first lookup (`hash_member_name`; a test build counts each hash as `builtin.name-hash`). A file with no `BuiltinRun` hashes a name at each use that it looks up, and only a name that may be a row of `Progress.Lang.Object` (`may_be_object_member`, a test on the names of its six rows, with a unit test that compares it with the catalog).
 - A candidate is added to the `inherited` entry of `(class, name)`, as a candidate of a workspace level is (`InheritedCandidate::Builtin`, a row id and the access flags; the enum keeps the size of a workspace candidate). The rows of one built-in type for one name are one batch: its surface has hidden each row that another row of it overrides, so they are not compared with each other. A row is compared with the candidates of a nearer level (`Sameness`): the same parameter types hide it, other types keep it as an overload, and a pair that oxabl cannot compare (a bare class name of a workspace file against a type of the catalog) keeps both and opens the set (`InheritedMember::open`).
-- Each candidate is its own symbol, linked as an overload set under the first one. The symbols of two receivers of the same type are not shared: the sets of two receivers can differ. `BuiltinRun` has no map of the member rows. The side map of the symbol table has them, and `SymbolTable::builtin_uses` and `Semantic::builtin_uses` give the types and the member rows that a file uses, sorted (find references of a built-in name reads them, step 12).
-- A class of the file with a built-in parent finds its tails from its header when no index is attached (`local_builtin_tails` reads the resolved supertypes, through the classes of the file that it inherits). With an index, the walk records them (`queue_supertype`). A workspace `ENUM` gets the type `Progress.Lang.Enum` as a tail. `ClassDescriptor` does not say `FLAGS`, so a flags enum has no `FlagsEnum` tail: `IsFlagSet` of a user flags enum does not resolve (planned with the index change that carries the flag).
+- Each candidate is its own symbol, linked as an overload set under the first one. The symbols of two receivers of the same type are not shared: the sets of two receivers can differ. `BuiltinRun` has no map of the member rows. The symbol table keeps them in a few shared vectors (`InheritedSets`): a run of consecutive symbols stands for a range of rows, the parameter list of a method and an overload set are ranges of other vectors, and a symbol has no entry in a hash table. A receiver that is a class or an interface is read by name (`lookup_builtin_member`): the candidates of the name are minted at once and the entry of the name keeps the first symbol. `SymbolTable::builtin_uses` and `Semantic::builtin_uses` give the types and the member rows that a file uses, sorted (find references of a built-in name reads them, step 12).
+- A class of the file with a built-in parent finds its tails from its header when no index is attached (`local_builtin_tails` reads the resolved supertypes, through the classes of the file that it inherits). With an index, the walk records them (`queue_supertype`). A workspace `ENUM` gets the type `Progress.Lang.Enum` as a tail. `ClassDescriptor` does not say `FLAGS`, so a flags enum of the workspace has no `FlagsEnum` tail: `IsFlagSet` of a workspace flags enum does not resolve. A change of `ClassDescriptor` that carries the flag is not made.
 - A type that is not `complete`, and a generic one, open the method set (`tails_open`, `method_set_open` for a built-in receiver) and, on an `INHERITS` chain, make the surface opaque, so a bare name that no level has stays softened for that class.
 - The rows of a type that does not load (documentation only) have the type `Unknown`.
 
@@ -169,7 +168,7 @@ The rules of `class-members.md` hold without a change:
 
 ### Overloads
 
-The pick of `class-members.md`, "How an argument fits a parameter", applies with no change. A built-in candidate has its modes, so it is a candidate like a workspace one: rules 3 and 4 choose among built-in candidates, and rule 5 gives the call a type when the candidates that are left agree on their return type. Planned in step 3.
+The pick of `class-members.md`, "How an argument fits a parameter", applies with no change. A built-in candidate has its modes, so it is a candidate like a workspace one: rules 3 and 4 choose among built-in candidates, and rule 5 gives the call a type when the candidates that are left agree on their return type. Built in step 3. Only a type that the catalog has whole has its method sets judged: the rows below use complete types.
 
 One row of the fit table of `class-members.md` grows: two arrays never convert when their elements never convert (today a pair of arrays is always `Maybe`). So an array of `CHARACTER` never fits an array of a class. A fixed `EXTENT n` and an indeterminate `EXTENT` follow `class-members.md`. Examples:
 
@@ -177,10 +176,13 @@ One row of the fit table of `class-members.md` grows: two arrays never convert w
 | --- | --- | --- |
 | `oErr:GetMessage(1)` | `CHARACTER GetMessage(INTEGER)` | `CHARACTER` |
 | `oJson:Write(lc, TRUE)` | 4 overloads with 2 parameters, all `LOGICAL` | `LOGICAL` |
-| `OpenEdge.Core.String:Join(cArr, ",")`, `cArr AS CHARACTER EXTENT` | `LONGCHAR Join(CHARACTER[], CHARACTER)`, `String Join(Array, CHARACTER)`, `String Join(String[], CHARACTER)` | `LONGCHAR`: the array of `CHARACTER` never converts to a class or to an array of a class |
-| `oStr:CompareTo(oStr)` | `INTEGER CompareTo(ILongcharHolder)`, `INTEGER CompareTo(String)` | `INTEGER` |
+| `oMap:Put(c1, c2)`, `oMap AS OpenEdge.Core.Collections.StringStringMap`, `c1` and `c2 AS CHARACTER` | `CHARACTER Put(CHARACTER, CHARACTER)`, `LONGCHAR Put(CHARACTER, LONGCHAR)`, and two overloads that take classes | `CHARACTER`: the exact fit wins (rule 3), and a class never takes a `CHARACTER` |
+| `JsonSerializer:Serialize(oObj)`, `oObj AS Progress.Lang.Object` | `JsonObject Serialize(Object)`, `JsonArray Serialize(Object EXTENT)` | `Progress.Json.ObjectModel.JsonObject`: a class value never fits an array |
+| `JsonSerializer:Serialize(cArr)`, `cArr AS CHARACTER EXTENT` | the same two | None: an array of `CHARACTER` never converts to a class or to an array of a class, so no candidate is left |
 
-An `OUTPUT` or `INPUT-OUTPUT` parameter takes a variable, so an argument that is a constant never fits it (a `No` for `CL006`), and an `OUTPUT` argument is a write for `LINT0002` and `LINT0006`.
+`OpenEdge.Core.String` is not complete in the shipped catalog, so a call on it is not typed (`oStr:CompareTo(oStr)` is `Unknown`). The rows of its overloads are in the table all the same.
+
+An `OUTPUT` or `INPUT-OUTPUT` parameter takes a variable, so an argument that is a constant never fits it (a `No` for `CL006`). Not built: an `OUTPUT` argument of a method call is not a write for `LINT0002` and `LINT0006`. The parser drops the mode of an argument of a method call and the resolve pass reads each such argument as a read, for a workspace method as for a built-in one. A change needs the mode of the picked candidate at each position, and the pick runs after the resolve pass has counted the uses.
 
 ### Completeness of a surface
 
@@ -230,16 +232,16 @@ The span of `CL006` is the whole call or `NEW` expression. The span of `CL007` i
 A finding needs every one of these facts. One missing fact gives no finding:
 
 - The receiver's type is a built-in type (not a user class, also not one that inherits a built-in class), and the answer that named it was sure. For `NEW`, the named class is a built-in class.
-- The built-in type is complete. For `CL006` on `NEW`, the table lists at least one constructor of the class, and `can_new()` is true (the compiler reports the other case).
+- The built-in type is complete (`TypeView::is_complete()`: every verdict of both rules reads it). For `CL006` on `NEW`, the table lists at least one constructor of the class, and `can_new()` is true (the compiler reports the other case).
 - The receiver role reaches the name with no static mismatch on the anchor. A set with both static and instance candidates is judged by count over all candidates (the compiler takes no call whose count fits none of them).
-- `CL007`: the name is in no namespace of the surface (method, property, event, enum member), with any role, and no `since` member of the type has the name. A property used as a method is no `CL007`.
-- `CL007` and the count verdict of `CL006`: the project version is not newer than the table (see "One catalog, and the project version").
+- `CL007`: the name is in no namespace of the surface (method, property, event, enum member), with any role. A property used as a method is no `CL007`.
+- `CL007` and the count verdict of `CL006` read no project version (see "One catalog, and the project version"): the limit is the table and its `complete` flag.
 - No argument of the call is an include reference or a preprocessor reference that did not expand, and the call is not in an include analysed alone.
 - `CL006` for types: every argument type that makes a `No` is known. `?`, a narrowing, a class pair at a position of unknown mode, a `TABLE`, `DATASET` or `BUFFER` argument and an `Unknown` type are `Maybe`, which never removes a candidate.
 - No documentation-only row is at the level of the name.
 - `SUPER(...)` and `THIS-OBJECT(...)` in a constructor are not judged.
 
-The resolve pass records the `CL007` facts (`SymbolTable::unknown_members`, by node, with the class) where it records `PresentButUnusable` today. `crates/oxabl_semantic/src/misfit.rs` gives the `CL006` facts from the same overload sets and the same `overload::no_fit` that the pick uses. The rules only read these. `LINT0001` and its exhaustive match on `UnresolvedReason` do not change. `CL006`, `CL007` and the plumbing of `proversion` (`oxabl_analyze/src/collect.rs`) are planned in step 5.
+`crates/oxabl_semantic/src/misfit.rs` gives the facts of both rules (`builtin_call_misfit` for `CL006`, `unknown_builtin_member` for `CL007`) from the resolved symbols and the same overload sets that the pick reads (`overload::candidates_of`, `reachable_overloads`). The rules only read these. `LINT0001` and its exhaustive match on `UnresolvedReason` do not change.
 
 ### Effects on existing rules and features
 
@@ -247,7 +249,7 @@ The resolve pass records the `CL007` facts (`SymbolTable::unknown_members`, by n
 | --- | --- | --- |
 | `LINT0004` | Judges built-in member types, `NEW` of a built-in class, built-in variables and parameters, and the built-in lattice. | A documentation-only row has the type `Unknown`; a generic or .NET type is `Unknown`; the lattice fails closed on a supertype outside the table; `Progress.Lang.Object` is the top. |
 | `LINT0001` | A built-in type name resolves or stays `External`; a member through a receiver that is not found records `PresentButUnusable`. A class with a built-in ancestor no longer softens a bare name that no level has: access is known, so its built-in levels count as read. | The reason match is exhaustive; no reason is added. The absence of a member is judged only by `CL007`, which is opt-in. |
-| `LINT0002`, `LINT0006` | An argument at an `OUTPUT` or `INPUT-OUTPUT` position of a built-in call is credited as a write. | The modes come from reflection. |
+| `LINT0002`, `LINT0006` | No change. An argument at an `OUTPUT` position of a method call is a read, as for a workspace method (see "Overloads"). | None needed. |
 | `CL003` | Judges a `RUN` argument that is a built-in member, where a handle meets a type it has no conversion to. | Only primitive types, as today. |
 | Hover, definition, highlights, references, semantic tokens | New answers for built-in names (next section). | A name with no resolution still has no answer. |
 | Completion, `oxabl/docEntry` | Read the same reader as before; a user class that inherits a built-in class lists the built-in members through `class_surface` (step 4). | None needed. |
@@ -301,11 +303,11 @@ The highlights of a built-in name mark the uses that read the same declaration: 
 
 ## Signature help
 
-Planned in step 7 (#853). Signature help and the parameter-name hints read the row of each candidate (`builtin_member(sym)`), with modes known, for a built-in method (instance or static), for `NEW` (the constructors that are public) and for `SUPER(` in a class that inherits a built-in class. The label is `BuiltinMember::signature()`, the same text as the hover. A `BUFFER` parameter shows `BUFFER name` and no mode; the flags `APPEND`, `BIND` and `BY-REFERENCE` follow the parameter. A documentation-only row is shown with no parameter-name hint. A `since` member is hidden when the project version is lower. `docs/design/signature-help.md` loses its seams for built-in classes.
+Built in step 7 (#853). Signature help and the parameter-name hints read the row of each candidate (`builtin_member(sym)`), with modes known, for a built-in method (instance or static), for `NEW` (the constructors that are public) and for `SUPER(` in a class that inherits a built-in class. The label is `MemberView::write_signature`, the same text as the hover. A `BUFFER` parameter shows `BUFFER name` and no mode; the flags `APPEND`, `BIND` and `BY-REFERENCE` follow the parameter. A documentation-only row is shown with no parameter-name hint. A type that the catalog does not have whole shows its signatures and picks none. `docs/design/signature-help.md` has no seam for built-in classes any more.
 
 ## Go to super method
 
-Planned in step 8 (#826). `oxabl/superMethod` answers a built-in method that a workspace method overrides or implements. The match is by name and by the parameter list (types, modes, extents; names do not count), as ABL matches an override: `builtin_declares(type, method, params)` in `oxabl_index::hierarchy`. A name match with other parameters is no answer and no gap when the type is reflected. The supertypes of a built-in interface are its `interfaces()`, each as `Inherits`.
+Built in step 8 (#826). `oxabl/superMethod` answers a built-in method that a workspace method overrides or implements. The match is by name and by the parameter list (types, modes, extents; names do not count), as ABL matches an override: `builtin_declares(type, method, params)` in `oxabl_index::hierarchy`. A name match with other parameters is no answer and no gap when the type is reflected. The supertypes of a built-in interface are its `interfaces()`, each as `Inherits`.
 
 A location needs a source file, and a built-in type has none. So the answer gets a list `builtins`: one entry for each built-in method, with the class, the kind, the member, the signature and the JSON of `oxabl/docEntry`. A request without `"builtins": true` gets the same facts as gap texts, so an old client shows a warning and never "this method does not override or implement another". The VS Code command opens the documentation view at the member when the answer has one built-in match and no location, and offers "Open documentation" when it also has locations. With a class source from the installation (next section), the match is a location, and it is no `builtins` entry.
 
@@ -393,16 +395,16 @@ The table is static data. It is no salsa input and no query, and it never change
 - **Lexer and parser:** no change. A class name is `Kind::Identifier` already.
 - **Resolve, single file with no class:** no new work. The table is asked only after the scope tree misses a type name, as today. A file that names no built-in type makes no `BuiltinRun` (the test `check_builtin_counts.rs` counts it).
 - **A built-in type used in a file:** one binary search for each candidate spelling (memoized per run in `type_lookups`, as today; with no index the `BuiltinRun` keeps each spelling of a sure answer, so a name that the file writes twice is searched once) and one symbol for the type. No symbol for a supertype. With no index, a class-typed declaration also asks the catalog once (it asked nothing before), as a `NEW` does.
-- **A member through a built-in receiver:** the name is hashed once for the file (`BuiltinRun::names`), then one binary search of the surface of the type (`members_named`, no allocation), then one symbol for each candidate, with its type, its parameters and its row. The symbols are the cost: about 1.2 K instructions for each, and `JsonObject:Add` has 17. The measured numbers and the budgets are in `builtin-classes-steps.md`, "Step 2 (B13): the numbers": `builtin_members` costs about twice its base, and the budget of +20% needs the design that reads the candidates as a range of rows with no symbol for each. Then one hash lookup for each reference.
+- **A member through a built-in receiver:** the name is hashed once for the file (`BuiltinRun::names`: a bucket of the first two bytes and a short binary search), then one binary search of the surface of the type (`members_named`, no allocation), then one symbol for each candidate, with its type, its parameters and its row, in shared vectors of the symbol table (`JsonObject:Add` has 17 candidates). A candidate costs about 470 instructions: the symbol and its run 140, the type of its return value 130 and its parameters 200 (the decode of the types is the main part). The measured numbers and the budgets are in `builtin-classes-steps.md`, "Cost": `builtin_members` costs 76.9% more than before step 2 and `builtin_classes` 15.6% more (budgets +20% and +10%: missed), and both stay far below their twins. A design with no symbol for a candidate would save the 140 only, about 4%, and it changes the pick, hover, signature help and `CL006` together: it is not built.
 - **`Progress.Lang.Object`:** a lookup on a miss, not a level of every walk.
 - **A class with no built-in ancestor** skips the built-in work.
-- **Static data:** the table of the reflected catalog (`builtin-catalog.md`, "Layout": text lines with row references, about 1.4 MB raw and 121 KB compressed). The pull request of #852 states the `oxabl_wasm` size.
+- **Static data:** the blob of the catalog (`builtin-data-layout.md`): 540,720 bytes raw and 148,828 bytes gzip. `oxabl_wasm` is 325,636 bytes smaller raw than before the catalog and 67,274 bytes larger gzip (budget +50,000: missed). See `builtin-classes-steps.md`, "Cost".
 
-The first attempt (#537) measured `class_members/resolve` +9% and `builtin_classes/resolve` ×2.1. This design expects to remove most of that cost, because the first attempt made a symbol for every level of every chain and a map for every level. The budgets and the base numbers are in `builtin-classes-steps.md`, "Cost".
+The first attempt (#537) measured `class_members/resolve` +9% and `builtin_classes/resolve` ×2.1. This design removed most of that cost, because the first attempt made a symbol for every level of every chain and a map for every level. The budgets, the base numbers and the final state of each budget are in `builtin-classes-steps.md`, "Cost".
 
 Benches (`AGENTS.md`, "Benchmarks"):
 
-- The fixture `builtin_classes` gets more work (symbols, members). Its numbers go up; the pull request states them and why.
+- The fixture `builtin_classes` gets more work (symbols, members). Its numbers go up; the steps note states them and why.
 - The fixture `builtin_members` in `crates/oxabl_semantic/benches/semantic_bench.rs` is the input for every step: a program with `CATCH e AS Progress.Lang.Error`, `JsonObject` calls with overloads, a static call, an enum member, and a user class of the file that inherits `Progress.Lang.AppError`. No index.
 - `tiny`, `medium`, `skipped`, `schema_heavy`, `class_members` and `class_members_indexed` must not change. Measure them on the base and on the branch with `valgrind --tool=callgrind` instruction counts, and state the numbers in the pull request.
 
@@ -412,7 +414,7 @@ Benches (`AGENTS.md`, "Benchmarks"):
 | --- | --- | --- |
 | .NET types (`System.*`, `Telerik.*`, `FROM ASSEMBLY`) | #465 | A .NET supertype or type is outside the table; the lookup gives `Unknown`, and a level with a .NET supertype is opaque. An assembly catalog is a further level source of the walk. |
 | Generic types (`List<T>` with type arguments) | none | `Unknown` for a type parameter and a generic instance; the table keeps the type parameter names. |
-| A catalog for each OpenEdge version | none | One table with `since` rows today; a second table needs a rule that picks it from `proversion`. |
+| A catalog for each OpenEdge version | none | One table today, with documentation-only rows for the members that the documentation has and 12.8 lacks; a second table needs a rule that picks it from `proversion`, which no code reads. |
 | Member checks on user classes (`CL006`, `CL007` for a workspace or local receiver) | none | One condition in each rule (the receiver origin); needs a dogfood pass first. |
 | One-line descriptions in the hover | #473 | The row has the page link. |
 | A `.pl` reader for class sources | none | The source folder of "Class sources from the installation". |

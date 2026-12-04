@@ -3,15 +3,23 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-/// Opens `path` for reading and refuses a symbolic link in the final component.
+/// Opens `path` for reading and refuses a symbolic link in the final component. On
+/// Windows it refuses any reparse point (a link, a junction, a mount point) the same way.
 pub fn open_no_follow(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(path)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .open(path)
+    }
+    #[cfg(not(unix))]
+    {
+        oxabl_sys::security::open_no_reparse(path)
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -28,6 +36,7 @@ fn reflink(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+// Windows has no `ioctl_ficlone`: a file is copied, or hard linked where the volume allows.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn reflink(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
@@ -36,6 +45,15 @@ fn reflink(_: &Path, _: &Path) -> io::Result<()> {
 /// Makes `to` hold the bytes of `from`. `to` must not exist and its directory
 /// must.
 pub fn place(from: &Path, to: &Path) -> io::Result<()> {
+    // A hard link to a reparse point would link the link; the copy below refuses it with
+    // an error, so refuse before any link is made.
+    #[cfg(not(unix))]
+    if oxabl_sys::security::is_reparse_point(from)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the file is a symbolic link or a reparse point",
+        ));
+    }
     if reflink(from, to).is_ok() {
         return Ok(());
     }

@@ -145,13 +145,48 @@ fn program_to_run(config: &Config) -> String {
     }
 }
 
-// The wrapper of the adapter writes its process id first. The fake runs no ABL, so it writes the
-// line when the wrapper file asks for it.
+// The wrapper of the adapter writes its process id first, in the way that the AVM of this system
+// can: from `/proc/self/stat` on Linux, and with `GetCurrentProcessId` of `kernel32.dll` on
+// Windows. The fake runs no ABL, so it writes the line when the part of the wrapper that this
+// system compiles asks for it in that way: a way in the part of another system does not count.
 fn announce_process_id(wrapper: &str) {
     let source = std::fs::read_to_string(wrapper).unwrap_or_default();
-    if source.contains(PROCESS_ID_MARKER) {
+    let (opsys, ways): (&str, &[&str]) = match (cfg!(windows), cfg!(target_os = "linux")) {
+        (true, _) => ("WIN32", &["GetCurrentProcessId"]),
+        (false, true) => (
+            "UNIX",
+            &[
+                "SEARCH(\"/proc/self/stat\")",
+                "INPUT FROM VALUE(\"/proc/self/stat\")",
+            ],
+        ),
+        (false, false) => ("UNIX", &[]),
+    };
+    let block = compiled_block(&source, opsys);
+    if block.contains(PROCESS_ID_MARKER)
+        && !ways.is_empty()
+        && ways.iter().all(|way| block.contains(way))
+    {
         Avm::print(&format!("{PROCESS_ID_MARKER}{}", std::process::id()));
     }
+}
+
+// The text of the blocks `&IF "{&OPSYS}" = "<opsys>" &THEN` ... `&ENDIF` of a source.
+fn compiled_block(source: &str, opsys: &str) -> String {
+    let start = format!("&IF \"{{&OPSYS}}\" = \"{opsys}\" &THEN");
+    let mut block = String::new();
+    let mut inside = false;
+    for line in source.lines() {
+        if line.trim() == start {
+            inside = true;
+        } else if line.trim() == "&ENDIF" {
+            inside = false;
+        } else if inside {
+            block.push_str(line);
+            block.push('\n');
+        }
+    }
+    block
 }
 
 fn flush_stdout() {

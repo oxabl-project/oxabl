@@ -2,11 +2,11 @@
 //! loaded machine, still gives a working server and shows itself to the editor; a
 //! daemon that exits during the start is reported at once.
 //!
-//! A workspace root whose path holds `OXABL-TEST-HOLD:daemon.ready@<ms>` makes the
-//! daemon wait before it registers, and `OXABL-TEST-PANIC:daemon.ready` makes it
-//! exit there, `OXABL-TEST-HOLD:daemon.initialize@<ms>` makes it keep the connection
+//! A workspace root whose path holds `OXABL-TEST-HOLD=daemon.ready@<ms>` makes the
+//! daemon wait before it registers, and `OXABL-TEST-PANIC=daemon.ready` makes it
+//! exit there, `OXABL-TEST-HOLD=daemon.initialize@<ms>` makes it keep the connection
 //! and not answer `initialize`, `OXABL-TEST-LIMIT@<ms>` shortens the limit of the
-//! start wait, and `OXABL-TEST-LIMIT:lsp.initialize@<ms>` that of the wait for the
+//! start wait, and `OXABL-TEST-LIMIT=lsp.initialize@<ms>` that of the wait for the
 //! answer to `initialize`, in test builds only.
 
 use crate::session;
@@ -18,14 +18,14 @@ use serde_json::{Value, json};
 use session::{Launch, Session, file_uri};
 
 /// Longer than the fixed two-second wait the server once had.
-const SLOW: &str = "OXABL-TEST-HOLD:daemon.ready@3500";
+const SLOW: &str = "OXABL-TEST-HOLD=daemon.ready@3500";
 
 /// A daemon that stays in its start for far longer than the limit below.
-const HUNG: &str = "OXABL-TEST-HOLD:daemon.ready@60000-OXABL-TEST-LIMIT@4000";
+const HUNG: &str = "OXABL-TEST-HOLD=daemon.ready@60000-OXABL-TEST-LIMIT@4000";
 
 /// A daemon that serves the root but does not answer `initialize` for far longer
 /// than the limit below.
-const SILENT: &str = "OXABL-TEST-HOLD:daemon.initialize@60000-OXABL-TEST-LIMIT:lsp.initialize@4000";
+const SILENT: &str = "OXABL-TEST-HOLD=daemon.initialize@60000-OXABL-TEST-LIMIT=lsp.initialize@4000";
 
 const MAIN: &str = "DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\ncName = \"x\".\n";
 
@@ -147,7 +147,7 @@ fn a_daemon_that_exits_during_a_slow_start_is_reported_at_once() {
     let parent = tempfile::tempdir().unwrap();
     let root = workspace(
         parent.path(),
-        &format!("ws-{SLOW}-OXABL-TEST-PANIC:daemon.ready"),
+        &format!("ws-{SLOW}-OXABL-TEST-PANIC=daemon.ready"),
     );
     let started = Instant::now();
     let mut session = Session::launch(&root, json!({}));
@@ -179,17 +179,20 @@ fn named_pid(stderr: &str) -> u32 {
 }
 
 fn alive(pid: u32) -> bool {
-    std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    oxabl_sys::process::process_alive(pid)
 }
 
 fn kill(pid: u32) {
-    let _ = std::process::Command::new("kill")
-        .arg(pid.to_string())
-        .status();
+    let _ = oxabl_sys::process::terminate_process(pid, false);
+}
+
+/// The command that the message of `oxabl lsp` gives for ending the daemon `pid`.
+fn stop_command(pid: u32) -> String {
+    if cfg!(windows) {
+        format!("taskkill /PID {pid} /F")
+    } else {
+        format!("kill {pid}")
+    }
 }
 
 /// Stops the held daemon that a message names, also when an assertion fails first.
@@ -211,31 +214,38 @@ fn named_daemon(stderr: &str) -> Option<KillOnDrop> {
 /// Takes the start lock of the root whose registration file is `registration`, before
 /// `oxabl lsp` starts, and frees it after `seconds`.
 fn hold_start_lock(registration: &Path, seconds: u64) -> std::thread::JoinHandle<()> {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-
-    unsafe extern "C" {
-        fn flock(fd: i32, operation: i32) -> i32;
-    }
     let lock_path = registration.with_extension("lock");
     let directory = lock_path.parent().unwrap();
-    std::fs::create_dir_all(directory).unwrap();
-    for level in [directory.parent().unwrap(), directory] {
-        std::fs::set_permissions(level, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(&lock_path)
-        .unwrap();
-    // SAFETY: a valid descriptor this function owns; LOCK_EX is 2.
-    assert_eq!(unsafe { flock(file.as_raw_fd(), 2) }, 0, "take the lock");
+    private_directories(directory);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(&lock_path).unwrap();
+    file.lock().expect("take the lock");
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(seconds));
         drop(file);
     })
+}
+
+/// The registration directory and the one above it, as the daemon makes them: only
+/// the current user may reach them.
+fn private_directories(directory: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(directory).unwrap();
+        for level in [directory.parent().unwrap(), directory] {
+            std::fs::set_permissions(level, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    #[cfg(windows)]
+    for level in [directory.parent().unwrap(), directory] {
+        if !level.exists() {
+            oxabl_sys::security::create_private_dir(level).unwrap();
+        }
+    }
 }
 
 #[test]
@@ -259,7 +269,8 @@ fn a_daemon_that_never_serves_ends_the_wait_at_the_limit_and_is_named() {
     );
     let pid = daemon.as_ref().expect("the message names the daemon").0;
     assert!(
-        stderr.contains("still runs after 4 s") && stderr.contains(&format!("`kill {pid}`")),
+        stderr.contains("still runs after 4 s")
+            && stderr.contains(&format!("`{}`", stop_command(pid))),
         "the message names the daemon and how to stop it: {stderr}"
     );
     assert!(
@@ -292,7 +303,7 @@ fn a_daemon_that_never_answers_initialize_ends_the_wait_at_the_limit_and_is_name
     let pid = daemon.as_ref().expect("the message names the daemon").0;
     assert!(
         stderr.contains("did not answer `initialize` within 4 s")
-            && stderr.contains(&format!("`kill {pid}`")),
+            && stderr.contains(&format!("`{}`", stop_command(pid))),
         "the message names the daemon and how to stop it: {stderr}"
     );
     assert_eq!(
@@ -306,6 +317,7 @@ fn a_daemon_that_never_answers_initialize_ends_the_wait_at_the_limit_and_is_name
     );
 }
 
+#[cfg(unix)]
 /// A client that cannot read the registration of a daemon that is starting says so
 /// when the wait ends, and does not only say that the daemon runs.
 #[test]
@@ -317,7 +329,7 @@ fn a_wait_that_ends_with_a_running_daemon_names_what_the_client_could_not_read()
     let parent = tempfile::tempdir().unwrap();
     let root = workspace(
         parent.path(),
-        "ws-OXABL-TEST-HOLD:daemon.ready@60000-OXABL-TEST-LIMIT@10000",
+        "ws-OXABL-TEST-HOLD=daemon.ready@60000-OXABL-TEST-LIMIT@10000",
     );
     let started = Instant::now();
     let mut session = Session::launch(&root, json!({}));
@@ -353,6 +365,7 @@ fn a_wait_that_ends_with_a_running_daemon_names_what_the_client_could_not_read()
     );
 }
 
+#[cfg(unix)]
 /// A started daemon that exits while the client cannot read the registration is
 /// reported at once, with its exit, and not as a wait that ran out.
 #[test]
@@ -362,7 +375,7 @@ fn a_daemon_that_exits_while_its_registration_is_unreadable_is_reported_at_once(
     let parent = tempfile::tempdir().unwrap();
     let root = workspace(
         parent.path(),
-        "ws-OXABL-TEST-HOLD:daemon.ready@4000-OXABL-TEST-PANIC:daemon.ready-OXABL-TEST-LIMIT@30000",
+        "ws-OXABL-TEST-HOLD=daemon.ready@4000-OXABL-TEST-PANIC=daemon.ready-OXABL-TEST-LIMIT@30000",
     );
     let started = Instant::now();
     let mut session = Session::launch(&root, json!({}));
@@ -451,7 +464,7 @@ fn a_wait_for_the_start_lock_writes_its_refusal_once() {
 #[test]
 fn a_restarted_daemon_that_fails_shows_its_own_error() {
     let parent = tempfile::tempdir().unwrap();
-    let root = workspace(parent.path(), "ws-OXABL-TEST-PANIC:daemon.ready");
+    let root = workspace(parent.path(), "ws-OXABL-TEST-PANIC=daemon.ready");
     let holder = std::cell::RefCell::new(None);
     let mut session = Session::launch_after(&root, json!({}), |registration| {
         *holder.borrow_mut() = Some(hold_start_lock(registration, 2));

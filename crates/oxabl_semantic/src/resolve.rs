@@ -45,6 +45,7 @@ use crate::builtin::{
     BuiltinType, BuiltinTypeId, Catalog, Extent, MemberView, Tail, hash_member_name,
     may_be_object_member,
 };
+use crate::dotnet::{DotnetExpr, DotnetRole, MemberJudgement, judge_member};
 use crate::index::ImportCandidate;
 use crate::index::builtin_type_named;
 use crate::inherited::{ChainStart, InheritedBinding, InheritedRecords, chain_records};
@@ -57,6 +58,7 @@ use crate::{
     SupertypeRef, Supertypes, Symbol, SymbolFlags, SymbolId, SymbolKind, SymbolTable, UnlinkedRun,
     UnresolvedTypeRef, WorkspaceIndex, builtins, diagnostics, resolve_span,
 };
+use oxabl_dotnet::DotnetTypeId;
 
 fn method_signature(parameters: StmtList, pools: &AstPools) -> Vec<String> {
     pools
@@ -2182,6 +2184,10 @@ enum TypeLookup {
     /// type. The symbol gives the type back (`SymbolTable::builtin_class`), so
     /// that this value stays as small as the others.
     BuiltinSure(SymbolId),
+    /// A type of the catalog of .NET types. An assembly supplies it, so like a
+    /// built-in type it is no dependency and no gap, and a reference to it
+    /// stays `External`; the id lets a member access through it be looked up.
+    Dotnet(DotnetTypeId),
     /// An index is attached and no candidate spelling matched a class.
     NotFound,
     /// A file that would declare the class was located and could not be used.
@@ -2620,10 +2626,11 @@ impl<'a> ResolveWalker<'a> {
         let imports = ImportContext::from_statements(program, self.ctx.pools);
         if !imports.is_empty() {
             let imports = Arc::new(imports);
-            // The table keeps them for the surface walk, which needs an index.
-            // A run with no index has no reader: keeping the last reference
+            // The table keeps them for the surface walk, which needs an index,
+            // and for editor features that read a catalog of .NET types. A run
+            // with neither has no reader: keeping the last reference
             // would also move the free of the context into the table's drop.
-            if self.ctx.index_loaded {
+            if self.ctx.index_loaded || self.ctx.dotnet.is_some() {
                 self.symbols.record_imports(Arc::clone(&imports));
             }
             self.cross_file_mut().imports = imports;
@@ -2675,7 +2682,7 @@ impl<'a> ResolveWalker<'a> {
                     // A .NET class never inherits a workspace class. A built-in type that
                     // may not be the one meant leaves the chain open.
                     TypeLookup::Builtin(_) => self.symbols.record_incomplete_chain(class),
-                    TypeLookup::External => {}
+                    TypeLookup::Dotnet(_) | TypeLookup::External => {}
                     TypeLookup::NotFound | TypeLookup::Unusable | TypeLookup::Unknowable => {
                         self.symbols.record_incomplete_chain(class)
                     }
@@ -2826,8 +2833,13 @@ impl<'a> ResolveWalker<'a> {
         let unseen = !raw.contains('.') && imports.has_unseen_imports();
         let mut unlooked = false;
         for candidate in imports.candidates(raw) {
-            let ImportCandidate::Name(name) = candidate else {
-                return TypeLookup::External;
+            let name = match candidate {
+                ImportCandidate::Name(name) => name,
+                // An import from an assembly: no workspace file supplies it,
+                // and the catalog of .NET types may.
+                ImportCandidate::Assembly(name) => {
+                    return self.dotnet_lookup(&name).unwrap_or(TypeLookup::External);
+                }
             };
             if local
                 && let Some(sym) =
@@ -2842,6 +2854,9 @@ impl<'a> ResolveWalker<'a> {
                 }
                 CandidateAnswer::Index(answer) => return answer,
                 CandidateAnswer::Next => unlooked |= !searched,
+            }
+            if let Some(answer) = self.dotnet_lookup(&name) {
+                return answer;
             }
         }
         TypeLookup::NotFound
@@ -2886,6 +2901,16 @@ impl<'a> ResolveWalker<'a> {
         sym
     }
 
+    /// The type of the catalog of .NET types that `name` spells, when a catalog
+    /// is attached and holds it. Asked after the workspace and the built-in
+    /// classes, so neither is ever shadowed by a .NET type.
+    fn dotnet_lookup(&self, name: &IndexName) -> Option<TypeLookup> {
+        let catalog = self.ctx.dotnet?;
+        catalog
+            .find_type_id(name.as_written())
+            .map(TypeLookup::Dotnet)
+    }
+
     /// The reason a literal `RUN` target that no configured path supplies gets.
     ///
     /// A target with no file extension is held back from
@@ -2926,7 +2951,33 @@ impl<'a> ResolveWalker<'a> {
     /// classes that namespace ships, so a bare name it does not supply is still
     /// a real miss.
     fn tried_a_shipped_namespace(&self, raw: &str) -> bool {
-        names_shipped_class(&self.imports(), raw)
+        let imports = self.imports();
+        names_shipped_class(&imports, raw) || self.tried_a_dotnet_namespace(&imports, raw)
+    }
+
+    /// Whether a spelling the search tried for the type name `raw` lives in a
+    /// namespace of the catalog of .NET types. A name of such a namespace that
+    /// the catalog lacks is still a .NET type, from an assembly that the catalog
+    /// was not built from or has outgrown, so its absence says nothing about the
+    /// workspace. Same candidates as [`names_shipped_class`]: the name itself, an
+    /// explicit import of its simple name, and each wildcard prefix for a bare
+    /// name.
+    fn tried_a_dotnet_namespace(&self, imports: &ImportContext, raw: &str) -> bool {
+        let Some(catalog) = self.ctx.dotnet else {
+            return false;
+        };
+        let in_catalog = |qualified: &str| {
+            qualified
+                .rsplit_once('.')
+                .is_some_and(|(namespace, _)| catalog.has_namespace(namespace))
+        };
+        if raw.contains('.') {
+            return in_catalog(raw);
+        }
+        imports.explicit_all(raw).any(in_catalog)
+            || imports
+                .prefixes()
+                .any(|prefix| catalog.has_namespace(prefix.trim_end_matches('.')))
     }
 
     /// Whether any spelling the workspace search would have tried for `raw`
@@ -3070,6 +3121,7 @@ impl<'a> ResolveWalker<'a> {
             TypeLookup::Local(_)
             | TypeLookup::Builtin(_)
             | TypeLookup::BuiltinSure(_)
+            | TypeLookup::Dotnet(_)
             | TypeLookup::External
             | TypeLookup::NotLooked => return,
         };
@@ -3427,7 +3479,7 @@ impl<'a> ResolveWalker<'a> {
                         }
                     }
                     TypeLookup::Builtin(_) => self.symbols.record_incomplete_chain(sym),
-                    TypeLookup::External => {}
+                    TypeLookup::Dotnet(_) | TypeLookup::External => {}
                     TypeLookup::NotFound | TypeLookup::Unusable | TypeLookup::Unknowable => {
                         self.symbols.record_incomplete_chain(sym)
                     }
@@ -3464,6 +3516,7 @@ impl<'a> ResolveWalker<'a> {
                     | TypeLookup::Indexed(class)
                     | TypeLookup::BuiltinSure(class) => ResolvedType::Class(class),
                     TypeLookup::Builtin(_)
+                    | TypeLookup::Dotnet(_)
                     | TypeLookup::External
                     | TypeLookup::NotFound
                     | TypeLookup::Unusable
@@ -3503,6 +3556,11 @@ impl<'a> ResolveWalker<'a> {
                         // completion reads.
                         lookup @ (TypeLookup::Builtin(_) | TypeLookup::BuiltinSure(_)) => {
                             self.upgrade_builtin_decl(sid, lookup)
+                        }
+                        // The declaration keeps `Unknown`; member access through
+                        // it reads the member from the catalog.
+                        TypeLookup::Dotnet(id) => {
+                            self.symbols.dotnet_facts_mut().record_declared(sid, id)
                         }
                         // Nothing to link. The declaration keeps `Unknown`,
                         // which is what it has today, and a member access
@@ -5271,6 +5329,24 @@ impl<'a> ResolveWalker<'a> {
                             },
                         );
                     }
+                    // A .NET class of the catalog: still `External` to every
+                    // rule, and a value of the class for member access.
+                    TypeLookup::Dotnet(type_id) => {
+                        self.symbols.dotnet_facts_mut().record_expr(
+                            expr.id,
+                            DotnetExpr {
+                                type_id,
+                                role: DotnetRole::Instance,
+                            },
+                        );
+                        self.references.insert(
+                            expr.id,
+                            Resolution::Unresolved {
+                                name: atom,
+                                reason: UnresolvedReason::External,
+                            },
+                        );
+                    }
                 }
                 for &a in self.ctx.pools.exprs(*arguments) {
                     self.walk_expression(a, scope, AccessMode::Read);
@@ -5654,6 +5730,7 @@ impl<'a> ResolveWalker<'a> {
                 Some(TypeLookup::Local(_))
                 | Some(TypeLookup::Builtin(_))
                 | Some(TypeLookup::BuiltinSure(_))
+                | Some(TypeLookup::Dotnet(_))
                 | Some(TypeLookup::External)
                 | Some(TypeLookup::NotFound)
                 | Some(TypeLookup::NotLooked) => {
@@ -5949,6 +6026,7 @@ impl<'a> ResolveWalker<'a> {
         mode: AccessMode,
     ) {
         let Some((class, role)) = self.receiver_class(object) else {
+            self.resolve_dotnet_member(object, member, expr_id);
             return;
         };
         let folded = self.fid(member);
@@ -5976,6 +6054,83 @@ impl<'a> ResolveWalker<'a> {
         {
             self.symbols.mark_untyped_member(expr_id);
         }
+    }
+
+    /// Resolve a member named through a receiver whose class is a type of the
+    /// catalog of .NET types, and report it when no level of the type declares
+    /// it (`SEM0004`).
+    ///
+    /// Silent without a catalog, for a receiver the catalog does not hold, and
+    /// when the catalog lacks a base type or interface of the receiver's type:
+    /// the member may be there. A found member is recorded on the node, and when
+    /// its result is a type of the catalog the node is recorded as a value of
+    /// that type, so a chain (`a:B():C`) is looked up one link at a time. Which
+    /// receiver forms are .NET receivers is [`Self::dotnet_receiver`].
+    fn resolve_dotnet_member(&mut self, object: ExprId, member: &Identifier, expr_id: NodeId) {
+        let Some(catalog) = self.ctx.dotnet else {
+            return;
+        };
+        let Some(receiver) = self.dotnet_receiver(object) else {
+            return;
+        };
+        let name = self.ctx.pools.ident(*member);
+        match judge_member(catalog, receiver, name) {
+            MemberJudgement::Found {
+                member: found,
+                chain,
+            } => {
+                let facts = self.symbols.dotnet_facts_mut();
+                facts.record_member(expr_id, found);
+                if let Some(type_id) = chain {
+                    facts.record_expr(
+                        expr_id,
+                        DotnetExpr {
+                            type_id,
+                            role: DotnetRole::Instance,
+                        },
+                    );
+                }
+            }
+            MemberJudgement::Unknown => {
+                if !self.symbols.dotnet_facts_mut().record_unknown(expr_id) {
+                    return;
+                }
+                let type_name = catalog
+                    .type_at(receiver.type_id)
+                    .map_or("", |t| t.name.as_str());
+                self.diagnostics.push(
+                    Diagnostic::warning(
+                        diagnostics::SEM0004,
+                        format!("`{name}` is not a member of the .NET type `{type_name}`"),
+                        resolve_span(self.ctx, identifier_span(member)),
+                    )
+                    .with_help(
+                        "the catalog of .NET types lists no member of this name on the type or on \
+                         any base type or interface; regenerate the catalog with `oxabl \
+                         dotnet-catalog` if the assembly changed"
+                            .to_string(),
+                    ),
+                );
+            }
+            MemberJudgement::Unjudged => {}
+        }
+    }
+
+    /// The .NET type a receiver evaluates to or names, when the catalog holds
+    /// it: a `NEW`, a type name, a member or call that returned one (all
+    /// recorded as expressions), or a name whose declaration is typed with one.
+    fn dotnet_receiver(&self, object: ExprId) -> Option<DotnetExpr> {
+        let object = self.ctx.pools.expr(object);
+        if let Some(recorded) = self.symbols.dotnet_expr(object.id) {
+            return Some(recorded);
+        }
+        let Some(Resolution::Resolved(sym)) = self.references.get(object.id) else {
+            return None;
+        };
+        self.symbols.dotnet_type(*sym).map(|type_id| DotnetExpr {
+            type_id,
+            role: DotnetRole::Instance,
+        })
     }
 
     /// The member `atom` of `class` that `role` reaches, or `None`.
@@ -6472,8 +6627,10 @@ impl<'a> ResolveWalker<'a> {
         }
         let span = VirtualSpan::new(expr.span.start, expr.span.end);
         let lookup = self.resolve_receiver_type(expr.id, &raw, scope, span);
-        if matches!(lookup, TypeLookup::Builtin(_) | TypeLookup::BuiltinSure(_))
-            || is_system_namespace(&fold_atom(&raw))
+        if matches!(
+            lookup,
+            TypeLookup::Builtin(_) | TypeLookup::BuiltinSure(_) | TypeLookup::Dotnet(_)
+        ) || is_system_namespace(&fold_atom(&raw))
         {
             self.soften_package_receiver(expr);
         }
@@ -6564,8 +6721,19 @@ impl<'a> ResolveWalker<'a> {
             return TypeLookup::Local(sym);
         }
         let lookup = self.resolve_type_in_workspace(raw, use_span);
-        if let TypeLookup::Indexed(sym) | TypeLookup::BuiltinSure(sym) = lookup {
-            self.references.insert(expr_id, Resolution::Resolved(sym));
+        match lookup {
+            TypeLookup::Indexed(sym) | TypeLookup::BuiltinSure(sym) => {
+                self.references.insert(expr_id, Resolution::Resolved(sym));
+            }
+            // A static member of a .NET type: the receiver names the type.
+            TypeLookup::Dotnet(type_id) => self.symbols.dotnet_facts_mut().record_expr(
+                expr_id,
+                DotnetExpr {
+                    type_id,
+                    role: DotnetRole::TypeName,
+                },
+            ),
+            _ => {}
         }
         lookup
     }
@@ -6827,12 +6995,13 @@ impl<'a> ResolveWalker<'a> {
                 name,
                 reason: UnresolvedReason::Unknowable,
             },
-            TypeLookup::Builtin(_) | TypeLookup::External | TypeLookup::NotLooked => {
-                Resolution::Unresolved {
-                    name,
-                    reason: UnresolvedReason::External,
-                }
-            }
+            TypeLookup::Builtin(_)
+            | TypeLookup::Dotnet(_)
+            | TypeLookup::External
+            | TypeLookup::NotLooked => Resolution::Unresolved {
+                name,
+                reason: UnresolvedReason::External,
+            },
         };
         self.symbols.record_site(Site {
             span: site,
@@ -6906,12 +7075,13 @@ impl<'a> ResolveWalker<'a> {
                 name: atom,
                 reason: UnresolvedReason::Unknowable,
             },
-            TypeLookup::Builtin(_) | TypeLookup::External | TypeLookup::NotLooked => {
-                Resolution::Unresolved {
-                    name: atom,
-                    reason: UnresolvedReason::External,
-                }
-            }
+            TypeLookup::Builtin(_)
+            | TypeLookup::Dotnet(_)
+            | TypeLookup::External
+            | TypeLookup::NotLooked => Resolution::Unresolved {
+                name: atom,
+                reason: UnresolvedReason::External,
+            },
         };
         self.references.insert(operand.id, resolution);
     }
@@ -7411,6 +7581,7 @@ impl<'a> ResolveWalker<'a> {
                 TypeLookup::Local(_)
                 | TypeLookup::Builtin(_)
                 | TypeLookup::BuiltinSure(_)
+                | TypeLookup::Dotnet(_)
                 | TypeLookup::External => {}
                 TypeLookup::NotFound if self.receiver_is_no_class(name, scope) => {}
                 TypeLookup::NotFound | TypeLookup::Unknowable | TypeLookup::NotLooked => {
@@ -8677,6 +8848,7 @@ impl<'a> ResolveWalker<'a> {
             | TypeLookup::Indexed(class)
             | TypeLookup::BuiltinSure(class) => ResolvedType::Class(class),
             TypeLookup::Builtin(_)
+            | TypeLookup::Dotnet(_)
             | TypeLookup::External
             | TypeLookup::NotFound
             | TypeLookup::Unusable
@@ -9845,16 +10017,26 @@ fn wrap_extent(ty: ResolvedType, extent: Option<u32>) -> ResolvedType {
 /// workspace supplies.
 ///
 /// `Progress.*`, `OpenEdge.*`, `System.*`, and `Microsoft.*` resolve to class
-/// libraries that come with OpenEdge (the last two through .NET interop). None of
-/// them has source on any search path, so their absence is not a fact about the
-/// user's workspace and reporting them would make `undefined-symbol` fire on
-/// correct, ordinary code — the fastest way to lose a rule's credibility.
+/// libraries that come with OpenEdge (the last two through .NET interop), and
+/// `Infragistics.*` and `Telerik.*` are the control suites that the .NET GUI most
+/// often uses. None of them has source on any search path, so their absence is
+/// not a fact about the user's workspace and reporting them would make
+/// `undefined-symbol` fire on correct, ordinary code — the fastest way to lose a
+/// rule's credibility. A catalog of .NET types extends this list with the
+/// namespaces it holds (`ResolveWalker::tried_a_dotnet_namespace`).
 ///
 /// Prefix comparison on the *folded* name, which is what the resolve pass carries
 /// and what ABL's case-insensitivity requires. The dot is part of each prefix so a
 /// user class named `Systems.Cache` is not swept up by `System`.
 fn is_system_namespace(name: &OxablAtom) -> bool {
-    const SHIPPED: [&str; 4] = ["progress.", "openedge.", "system.", "microsoft."];
+    const SHIPPED: [&str; 6] = [
+        "progress.",
+        "openedge.",
+        "system.",
+        "microsoft.",
+        "infragistics.",
+        "telerik.",
+    ];
     let folded = name.as_ref();
     SHIPPED.iter().any(|prefix| folded.starts_with(prefix))
 }

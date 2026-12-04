@@ -44,7 +44,7 @@ impl Daemon {
             dispatch,
             host,
             client,
-            root: fs::canonicalize(root).unwrap(),
+            root: oxabl_common::canonical_path(root).unwrap(),
         }
     }
 
@@ -291,7 +291,7 @@ fn three_programs() -> tempfile::TempDir {
 #[test]
 fn the_budget_of_a_walk_over_the_workspace_ends_it_and_says_so() {
     let dir = workspace_named(
-        "ws-OXABL-TEST-LIMIT:daemon.workspace-budget@0-",
+        "ws-OXABL-TEST-LIMIT=daemon.workspace-budget@0-",
         &[
             (
                 "a.p",
@@ -551,6 +551,9 @@ fn a_configuration_an_editor_left_is_the_tools_own() {
     );
 }
 
+// Unix only: the test makes a symlink, which Windows lets only some users make, and writes
+// a path into a TOML string with its separators.
+#[cfg(unix)]
 #[test]
 fn a_path_outside_the_workspace_is_refused() {
     let outside = workspace(&[("outside.p", "MESSAGE 1.\n")]);

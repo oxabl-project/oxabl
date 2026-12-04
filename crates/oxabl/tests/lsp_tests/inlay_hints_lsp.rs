@@ -933,7 +933,7 @@ fn an_include_shows_its_context_or_only_what_no_includer_changes() {
 
     // In `main.p`, `customer` is a temp-table: no lock, its own index.
     let include = root.path().join("reads.i");
-    let main = std::fs::canonicalize(root.path().join("main.p")).unwrap();
+    let main = oxabl_common::canonical_path(root.path().join("main.p")).unwrap();
     let answer = session.request(
         "oxabl/selectIncluderContext",
         json!({"textDocument": {"uri": session::file_uri(&include)}, "root": main}),
@@ -1078,7 +1078,7 @@ fn edits_of_the_selected_root_run_one_analysis_and_one_refresh() {
     let answer = session.request(
         "oxabl/selectIncluderContext",
         json!({"textDocument": {"uri": session::file_uri(&include)},
-               "root": std::fs::canonicalize(&main_path).unwrap()}),
+               "root": oxabl_common::canonical_path(&main_path).unwrap()}),
     );
     assert!(answer.get("error").is_none(), "{answer}");
     let first = hints(&mut session, root.path(), "reads.i");
@@ -1197,7 +1197,7 @@ fn an_edit_of_another_file_the_root_reads_refreshes_the_include() {
         open(&mut session, root.path(), name);
     }
     let include = root.path().join("reads.i");
-    let main = std::fs::canonicalize(root.path().join("main.p")).unwrap();
+    let main = oxabl_common::canonical_path(root.path().join("main.p")).unwrap();
     let answer = session.request(
         "oxabl/selectIncluderContext",
         json!({"textDocument": {"uri": session::file_uri(&include)}, "root": main}),

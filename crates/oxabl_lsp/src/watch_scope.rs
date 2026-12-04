@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
+use oxabl_common::path_starts_with_os;
 use oxabl_pipeline::ConfiguredInputs;
 
 /// A path in its two spellings: normalized without the disk, and resolved through
@@ -21,7 +22,7 @@ pub(crate) struct Place {
 impl Place {
     fn new(path: &Path) -> Place {
         let lexical = normalize(path);
-        let real = std::fs::canonicalize(&lexical).unwrap_or_else(|_| lexical.clone());
+        let real = oxabl_common::canonical_path(&lexical).unwrap_or_else(|_| lexical.clone());
         Place { lexical, real }
     }
 }
@@ -97,7 +98,7 @@ impl WatchScope {
         let real = match (lexical.parent(), lexical.file_name()) {
             (Some(dir), Some(name)) => {
                 let dir = directories.entry(dir.to_path_buf()).or_insert_with(|| {
-                    std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
+                    oxabl_common::canonical_path(dir).unwrap_or_else(|_| dir.to_path_buf())
                 });
                 dir.join(name)
             }
@@ -109,20 +110,31 @@ impl WatchScope {
     }
 }
 
-/// Whether `path` is under one of `places`, in the spelling `real` selects.
+/// Whether `path` is under one of `places`, in the spelling `real` selects. On
+/// Windows the comparison ignores ASCII case and a verbatim prefix, as the file
+/// system does: `C:\Work\src\a.p` is under `c:\work`.
 fn holds(places: &[Place], path: &Path, real: bool) -> bool {
     places
         .iter()
-        .any(|place| path.starts_with(if real { &place.real } else { &place.lexical }))
+        .any(|place| path_starts_with_os(path, if real { &place.real } else { &place.lexical }))
 }
 
 /// An `oxabl.toml` in the root or in a directory above it: the one that governs
 /// the root may be any of them, and one may appear.
 fn is_config_above_root(root: &Place, path: &Path) -> bool {
-    path.file_name().is_some_and(|name| name == "oxabl.toml")
-        && path
-            .parent()
-            .is_some_and(|dir| root.lexical.starts_with(dir) || root.real.starts_with(dir))
+    path.file_name().is_some_and(is_config_name)
+        && path.parent().is_some_and(|dir| {
+            path_starts_with_os(&root.lexical, dir) || path_starts_with_os(&root.real, dir)
+        })
+}
+
+/// The name of the configuration file; Windows does not tell `OXABL.TOML` from it.
+fn is_config_name(name: &std::ffi::OsStr) -> bool {
+    if cfg!(windows) {
+        name.eq_ignore_ascii_case("oxabl.toml")
+    } else {
+        name == "oxabl.toml"
+    }
 }
 
 /// `path` with its `.` and `..` components resolved without the disk. A `..` at
@@ -152,17 +164,27 @@ fn normalize(path: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
+    /// `path` as an absolute path of this system: `/w/a` is `C:\w\a` on
+    /// Windows, where a path with no drive is not absolute. A path that does not
+    /// start with `/` is relative and stays as it is.
+    fn abs(path: &str) -> PathBuf {
+        match cfg!(windows) && path.starts_with('/') {
+            true => PathBuf::from(format!("C:{}", path.replace('/', "\\"))),
+            false => PathBuf::from(path),
+        }
+    }
+
     fn scope(include_paths: &[&str], inputs: &[&str]) -> WatchScope {
         let inputs = ConfiguredInputs {
-            paths: inputs.iter().map(PathBuf::from).collect(),
+            paths: inputs.iter().map(|path| abs(path)).collect(),
             unbounded: false,
         };
-        let include_paths: Vec<PathBuf> = include_paths.iter().map(PathBuf::from).collect();
-        WatchScope::new(Some(Path::new("/w/alpha")), &include_paths, &inputs)
+        let include_paths: Vec<PathBuf> = include_paths.iter().map(|path| abs(path)).collect();
+        WatchScope::new(Some(&abs("/w/alpha")), &include_paths, &inputs)
     }
 
     fn keeps(scope: &WatchScope, path: &str) -> bool {
-        scope.keeps(Path::new(path), &mut HashMap::new(), &mut |_| false)
+        scope.keeps(&abs(path), &mut HashMap::new(), &mut |_| false)
     }
 
     #[test]
@@ -196,10 +218,8 @@ mod tests {
     fn keeps_a_file_the_session_has_read() {
         let scope = scope(&[], &[]);
         assert!(!keeps(&scope, "/w/beta/inc.i"));
-        assert!(
-            scope.keeps(Path::new("/w/beta/inc.i"), &mut HashMap::new(), &mut |p| p
-                == Path::new("/w/beta/inc.i"))
-        );
+        let read = abs("/w/beta/inc.i");
+        assert!(scope.keeps(&read, &mut HashMap::new(), &mut |p| p == read));
     }
 
     #[test]
@@ -207,7 +227,7 @@ mod tests {
         let none = WatchScope::new(None, &[], &ConfiguredInputs::default());
         assert!(keeps(&none, "/w/beta/x.p"));
         let unbounded = WatchScope::new(
-            Some(Path::new("/w/alpha")),
+            Some(&abs("/w/alpha")),
             &[],
             &ConfiguredInputs {
                 paths: Vec::new(),
@@ -221,7 +241,7 @@ mod tests {
     #[test]
     fn follows_a_symbolic_link_to_a_kept_place() {
         let dir = tempfile::tempdir().unwrap();
-        let real = dir.path().canonicalize().unwrap();
+        let real = oxabl_common::canonical_path(dir.path()).unwrap();
         std::fs::create_dir_all(real.join("alpha")).unwrap();
         std::fs::create_dir_all(real.join("shared")).unwrap();
         std::os::unix::fs::symlink(real.join("shared"), real.join("alpha/link")).unwrap();
@@ -243,7 +263,7 @@ mod tests {
         );
         assert!(relative.keeps_all());
         let relative_include = WatchScope::new(
-            Some(Path::new("/w/alpha")),
+            Some(&abs("/w/alpha")),
             &[PathBuf::from("inc")],
             &ConfiguredInputs::default(),
         );
@@ -255,7 +275,7 @@ mod tests {
 
     #[test]
     fn a_parent_component_at_the_root_stays_at_the_root() {
-        assert_eq!(normalize(Path::new("/../w/./a/../b")), Path::new("/w/b"));
+        assert_eq!(normalize(&abs("/../w/./a/../b")), abs("/w/b"));
         assert_eq!(normalize(Path::new("../a")), Path::new("../a"));
         assert!(!keeps(&scope(&[], &[]), "/../w/beta/x.p"));
         assert!(keeps(&scope(&[], &[]), "/../w/alpha/x.p"));
@@ -266,7 +286,7 @@ mod tests {
         let scope = scope(&[], &[]);
         let mut directories = HashMap::new();
         for name in ["a.p", "b.p", "c.p"] {
-            let path = Path::new("/w/beta").join(name);
+            let path = abs("/w/beta").join(name);
             assert!(!scope.keeps(&path, &mut directories, &mut |_| false));
         }
         assert_eq!(directories.len(), 1);
@@ -276,7 +296,7 @@ mod tests {
     #[test]
     fn keeps_the_config_above_the_root_through_a_symbolic_link() {
         let dir = tempfile::tempdir().unwrap();
-        let real = dir.path().canonicalize().unwrap();
+        let real = oxabl_common::canonical_path(dir.path()).unwrap();
         std::fs::create_dir_all(real.join("parent/alpha")).unwrap();
         std::os::unix::fs::symlink(real.join("parent"), real.join("link")).unwrap();
         let scope = WatchScope::new(
@@ -288,5 +308,117 @@ mod tests {
         assert!(keeps(&scope, through_link.to_str().unwrap()));
         let other = real.join("link/beta/oxabl.toml");
         assert!(!keeps(&scope, other.to_str().unwrap()));
+    }
+
+    #[test]
+    fn lexical_hits_skip_disk_resolution_and_read_checks() {
+        let scope = scope(&[], &[]);
+        for path in ["/w/alpha/a.p", "/w/oxabl.toml"] {
+            let mut directories = HashMap::new();
+            let mut read_calls = 0usize;
+            assert!(scope.keeps(Path::new(path), &mut directories, &mut |_| {
+                read_calls += 1;
+                false
+            }));
+            assert!(directories.is_empty(), "{path} should not touch the disk");
+            assert_eq!(read_calls, 0, "{path} should not query read");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_outside_scope_is_kept_only_when_resolved_target_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(real.join("alpha")).unwrap();
+        std::fs::create_dir_all(real.join("outside")).unwrap();
+        std::os::unix::fs::symlink(real.join("outside"), real.join("outside_link")).unwrap();
+        let scope = WatchScope::new(Some(&real.join("alpha")), &[], &ConfiguredInputs::default());
+        let via_link = real.join("outside_link/inc.i");
+        let resolved = real.join("outside/inc.i");
+        assert!(
+            !scope.keeps(&via_link, &mut HashMap::new(), &mut |_| false),
+            "unread symlink outside scope must be dropped"
+        );
+        assert!(
+            scope.keeps(&via_link, &mut HashMap::new(), &mut |p| p == resolved),
+            "symlink whose resolved target was read must be kept"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keeps_config_above_a_symlinked_root_on_either_lexical_or_real_ancestors() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(real.join("actual/target/alpha")).unwrap();
+        std::fs::create_dir_all(real.join("alias")).unwrap();
+        std::os::unix::fs::symlink(real.join("actual/target"), real.join("alias/link")).unwrap();
+        let scope = WatchScope::new(
+            Some(&real.join("alias/link/alpha")),
+            &[],
+            &ConfiguredInputs::default(),
+        );
+        assert!(keeps(
+            &scope,
+            real.join("alias/oxabl.toml").to_str().unwrap()
+        ));
+        assert!(keeps(
+            &scope,
+            real.join("actual/oxabl.toml").to_str().unwrap()
+        ));
+        assert!(!keeps(
+            &scope,
+            real.join("other/oxabl.toml").to_str().unwrap()
+        ));
+    }
+
+    /// The Windows rules that `holds` takes through `path_starts_with_os`, on the
+    /// text of the paths that a client sends, so they run on every system.
+    #[test]
+    fn the_windows_rules_match_a_root_by_case_and_verbatim_prefix() {
+        use oxabl_common::path_starts_with_windows_str as under;
+        let root = r"c:\work";
+        for kept in [
+            r"C:\Work\src\a.p",
+            r"C:\WORK\oxabl.toml",
+            r"C:/work/src/a.p",
+            r"\\?\C:\Work\src\a.p",
+        ] {
+            assert!(under(kept, root), "{kept}");
+        }
+        for dropped in [r"C:\Work2\a.p", r"D:\work\a.p", r"C:\wor\a.p"] {
+            assert!(!under(dropped, root), "{dropped}");
+        }
+        // A config above the root: the directory of the file holds the root.
+        assert!(under(r"C:\Work\app\sub", r"c:\WORK"));
+        assert!(!under(r"C:\Work", r"c:\work\app"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn keeps_a_path_whose_case_or_verbatim_prefix_differs_on_windows() {
+        let scope = WatchScope::new(
+            Some(Path::new(r"c:\work\alpha")),
+            &[PathBuf::from(r"C:\Shared")],
+            &ConfiguredInputs::default(),
+        );
+        for kept in [
+            r"C:\Work\Alpha\a.p",
+            r"C:\WORK\ALPHA\sub\x.i",
+            r"\\?\C:\work\alpha\a.p",
+            r"c:\shared\ext.i",
+            r"C:\Work\OXABL.TOML",
+            r"C:\oxabl.toml",
+        ] {
+            assert!(keeps(&scope, kept), "{kept}");
+        }
+        for dropped in [
+            r"C:\Work\Beta\a.p",
+            r"C:\Work\Alpha2\a.p",
+            r"D:\work\alpha\a.p",
+        ] {
+            assert!(!keeps(&scope, dropped), "{dropped}");
+        }
     }
 }

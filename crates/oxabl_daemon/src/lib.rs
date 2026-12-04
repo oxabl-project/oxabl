@@ -51,7 +51,8 @@ pub mod dispatch;
 pub mod handshake;
 pub mod hierarchy;
 pub mod idle;
-#[cfg(unix)]
+pub mod invariants;
+pub mod ipc;
 pub mod listener;
 pub mod methods;
 mod pass;
@@ -60,6 +61,15 @@ pub mod registry;
 pub mod rename;
 #[cfg(unix)]
 pub mod root_watch;
+// Windows holds no handle to the root, and compares file ids (see the module).
+#[cfg(windows)]
+#[path = "root_watch_windows.rs"]
+pub mod root_watch;
+// The Windows rules of the root watch, built on Unix in test builds so that their
+// tests run there too (`oxabl_sys::file_facts_at` gives the device and inode).
+#[cfg(all(unix, test))]
+#[path = "root_watch_windows.rs"]
+pub mod root_watch_by_id;
 pub mod server;
 pub mod session;
 pub mod stderr;
@@ -70,7 +80,6 @@ pub mod transport;
 pub use dispatch::{ClientContext, Dispatch, MethodError, MethodResult};
 pub use handshake::{default_dispatch, register_handshake};
 pub use idle::{Activity, Busy, DEFAULT_IDLE_TIMEOUT, IDLE_TIMEOUT_VARIABLE, parse_idle_timeout};
-#[cfg(unix)]
 pub use listener::{Listener, Stopper, connection_over};
 pub use methods::register_methods;
 pub use registry::{
@@ -162,8 +171,21 @@ fn read_build_identity() -> std::io::Result<BuildIdentity> {
 }
 
 /// Whether the executable of process `pid` was replaced or removed on disk after it
-/// started. Only Linux says so (`/proc/<pid>/exe` ends in ` (deleted)`); elsewhere
-/// the answer is `false`, and the registered identity is the only evidence.
+/// started.
+///
+/// Linux says so itself: `/proc/<pid>/exe` ends in ` (deleted)`. On Windows the
+/// process image has a path (`oxabl_sys::process::process_image`), and the answer is
+/// `true` when no file is at that path any more. Elsewhere the answer is `false`, and the
+/// registered identity is the only evidence.
+///
+/// Windows cannot delete or overwrite a running executable, but it can rename it. An
+/// update renames the executable of a running daemon aside, and the image path then
+/// follows the rename or not, as the system decides: this function reports the first
+/// case only. In the second the new file at the old path has another modification
+/// time than the daemon registered, which `older_than_this_build` of the language
+/// server compares. A path comparison with the executable of the client would make
+/// two installs of one build replace the daemon of each other in turn, so it is not
+/// made.
 pub fn executable_replaced(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -171,10 +193,34 @@ pub fn executable_replaced(pid: u32) -> bool {
         std::fs::read_link(format!("/proc/{pid}/exe"))
             .is_ok_and(|target| target.as_os_str().as_bytes().ends_with(b" (deleted)"))
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        oxabl_sys::process::process_image(pid).is_some_and(|image| path_is_missing(&image))
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         let _ = pid;
         false
+    }
+}
+
+/// Whether nothing is at `path`. Any other answer (a file, or an error that is not
+/// "not found") is `false`: a failed look never proves a replacement.
+#[cfg(any(windows, test))]
+fn path_is_missing(path: &std::path::Path) -> bool {
+    std::fs::metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Whether process `pid` has ended: it is gone, or it exited and its parent has not
+/// collected it yet (a zombie on Linux). Where the system cannot tell a running
+/// process from an ended one that is not collected, only "gone" counts as ended.
+///
+/// A client that started a daemon and a daemon that closed a connection use this: a
+/// zombie answers `kill` and `OpenProcess` like a live process, and it is not one.
+pub fn process_has_ended(pid: u32) -> bool {
+    match oxabl_sys::process::wait_process_exited(pid) {
+        Some(ended) => ended,
+        None => !registry::process_is_alive(pid),
     }
 }
 
@@ -186,5 +232,47 @@ mod build_identity_tests {
         assert_eq!(identity.id.len(), 16);
         assert!(identity.id.bytes().all(|byte| byte.is_ascii_hexdigit()));
         assert_ne!(identity.modified_ms, 0);
+    }
+}
+
+#[cfg(test)]
+mod process_tests {
+    #[test]
+    fn this_process_has_not_ended() {
+        assert!(!super::process_has_ended(std::process::id()));
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_child_that_exited_has_ended_before_it_is_collected() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        // `wait` is not called: on Linux the child is a zombie until it is.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !super::process_has_ended(pid) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the child did not end"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        child.wait().unwrap();
+        assert!(super::process_has_ended(pid));
+    }
+
+    #[test]
+    fn a_path_with_no_file_is_missing_and_a_file_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("oxabl.exe");
+        assert!(super::path_is_missing(&file));
+        std::fs::write(&file, b"x").unwrap();
+        assert!(!super::path_is_missing(&file));
+        std::fs::remove_file(&file).unwrap();
+        assert!(super::path_is_missing(&file));
     }
 }

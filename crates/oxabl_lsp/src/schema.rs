@@ -24,7 +24,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::position::byte_to_position;
-use crate::{Server, path_to_uri, uri_to_path};
+use crate::uri::ClientUriMap;
+use crate::{Server, uri_to_path};
 
 pub(crate) const METHOD: &str = "oxabl/schema";
 pub(crate) const TABLE_METHOD: &str = "oxabl/schemaTable";
@@ -76,6 +77,7 @@ impl Server<'_> {
     fn spawn_schema(&mut self, id: RequestId, query: Query) -> anyhow::Result<()> {
         let anchor = self.workspace_anchor.clone();
         let encoding = self.encoding.clone();
+        let uris = self.client_uris.clone();
         let sender = self.connection.sender.clone();
         let latest = Arc::clone(&self.schema_requests);
         let generation = match query {
@@ -90,7 +92,7 @@ impl Server<'_> {
                 move || {
                     let stop = || generation != 0 && latest.load(Ordering::SeqCst) != generation;
                     let answered = oxabl_common::catch_panic(|| {
-                        answer(anchor.as_deref(), &query, &encoding, &stop)
+                        answer(anchor.as_deref(), &query, (&encoding, &uris), &stop)
                     });
                     let response = match answered {
                         Ok(Ok(Some(value))) => Response::new_ok(id, value),
@@ -149,7 +151,7 @@ impl Failure {
 fn answer(
     anchor: Option<&Path>,
     query: &Query,
-    encoding: &PositionEncodingKind,
+    (encoding, uris): (&PositionEncodingKind, &ClientUriMap),
     stop: &dyn Fn() -> bool,
 ) -> Result<Option<Value>, Failure> {
     let Some(anchor) = anchor else {
@@ -168,11 +170,11 @@ fn answer(
         // Checked again before the answer is built: rendering a large schema
         // costs more than reading it.
         Query::Tree => match schema_view_until(anchor, stop) {
-            Some(view) if !stop() => tree(view, encoding).map(Some),
+            Some(view) if !stop() => tree(view, (encoding, uris)).map(Some),
             _ => Ok(None),
         },
         Query::Table { database, table } => match schema_view_table(anchor, database, table) {
-            Ok(Some((database, table))) => one_table(&database, table, encoding).map(Some),
+            Ok(Some((database, table))) => one_table(&database, table, (encoding, uris)).map(Some),
             Ok(None) => Ok(Some(Value::Null)),
             Err(message) => Err(Failure {
                 code: ErrorCode::InvalidParams,
@@ -182,12 +184,15 @@ fn answer(
     }
 }
 
-fn tree(mut view: SchemaView, encoding: &PositionEncodingKind) -> Result<Value, Failure> {
+fn tree(
+    mut view: SchemaView,
+    (encoding, uris): (&PositionEncodingKind, &ClientUriMap),
+) -> Result<Value, Failure> {
     let mut databases = Vec::with_capacity(view.databases.len());
     for database in &mut view.databases {
         let rope = Rope::from_str(&database.text);
         database.place(|span| range(&rope, span.start, span.end, encoding));
-        databases.push(database_value(database)?);
+        databases.push(database_value(database, uris)?);
     }
     view.databases.clear();
     let mut value = serde_json::to_value(&view).map_err(Failure::render)?;
@@ -197,20 +202,21 @@ fn tree(mut view: SchemaView, encoding: &PositionEncodingKind) -> Result<Value, 
 
 /// The database with its `uri`, which a client hands back to
 /// `oxabl/schemaTable`. `null` for a path a URI cannot name.
-fn database_value(database: &SchemaDatabase) -> Result<Value, Failure> {
+fn database_value(database: &SchemaDatabase, uris: &ClientUriMap) -> Result<Value, Failure> {
     let mut value = serde_json::to_value(database).map_err(Failure::render)?;
-    value["uri"] = json!(uri_of(&database.path));
+    value["uri"] = json!(uri_of(&database.path, uris));
     Ok(value)
 }
 
-fn uri_of(path: &Path) -> Option<String> {
-    path_to_uri(&canonical_path(path)).map(|uri| uri.as_str().to_string())
+fn uri_of(path: &Path, uris: &ClientUriMap) -> Option<String> {
+    uris.uri_for_path(&canonical_path(path))
+        .map(|uri| uri.as_str().to_string())
 }
 
 fn one_table(
     database: &SchemaDatabase,
     mut table: SchemaTable,
-    encoding: &PositionEncodingKind,
+    (encoding, uris): (&PositionEncodingKind, &ClientUriMap),
 ) -> Result<Value, Failure> {
     let rope = Rope::from_str(&database.text);
     table.place(&mut |span| range(&rope, span.start, span.end, encoding));
@@ -218,7 +224,7 @@ fn one_table(
         "database": {
             "name": database.name,
             "path": database.path.to_string_lossy(),
-            "uri": uri_of(&database.path),
+            "uri": uri_of(&database.path, uris),
             "complete": database.complete,
         },
         "table": serde_json::to_value(&table).map_err(Failure::render)?,

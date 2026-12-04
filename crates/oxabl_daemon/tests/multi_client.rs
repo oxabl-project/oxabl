@@ -1,6 +1,6 @@
 //! Two clients, one daemon, one session (R6, R9, R11).
 //!
-//! Over a real Unix socket, because the claim is about the transport as much as the
+//! Over a real Unix socket or named pipe, because the claim is about the transport as much as the
 //! session map: a second client that gets its own session has not shared an index,
 //! however tidy the map looks in a unit test.
 //!
@@ -8,9 +8,6 @@
 //! transport contract. A disconnected client must not leave either peer's framing
 //! thread blocked on a socket read.
 
-#![cfg(unix)]
-
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -18,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use lsp_server::{Message, Request, RequestId, Response};
 use oxabl_daemon::dispatch::Dispatch;
+use oxabl_daemon::ipc;
 use oxabl_daemon::{
     Discovery, Listener, SessionHost, connection_over, discover, register_handshake,
 };
@@ -95,7 +93,8 @@ struct Client {
 
 impl Client {
     fn connect(socket: &Path) -> Self {
-        let stream = UnixStream::connect(socket).expect("the daemon is listening");
+        let stream = ipc::Stream::connect(&ipc::Endpoint::from_path(socket))
+            .expect("the daemon is listening");
         let (connection, threads) = connection_over(stream);
         Client {
             connection,
@@ -473,9 +472,11 @@ fn an_orderly_shutdown_removes_the_registration() {
         let workspace = tempfile::tempdir().expect("a workspace root");
         let root = workspace.path();
         {
-            let listener = Listener::bind(root).expect("the socket binds");
+            let _listener = Listener::bind(root).expect("the socket binds");
             assert!(matches!(discover(root), Discovery::Live(_)));
-            assert!(listener.socket_path().exists());
+            // A pipe is not a file: its name is no path to look at.
+            #[cfg(unix)]
+            assert!(_listener.socket_path().exists());
         }
         assert_eq!(
             discover(root),

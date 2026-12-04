@@ -13,6 +13,7 @@ use super::layout::{FILES, LAST_USED, Layout, MANIFEST};
 use super::manifest::Manifest;
 use super::place::open_no_follow;
 use crate::cache::seam::{ArtifactPath, FetchOutcome, FetchRequest, MissReason, Origin};
+use crate::files::rename_replacing;
 use crate::worker::random;
 
 /// The most entries read at once.
@@ -163,7 +164,7 @@ fn quarantine(layout: &Layout, entry: &Path) {
         .quarantine()
         .join(format!("{name}-{}", random::token()));
     let _ = fs::create_dir_all(layout.quarantine());
-    let _ = fs::rename(entry, target);
+    let _ = rename_replacing(entry, &target);
 }
 
 /// Sets the mtime of `last-used` to now, best effort.

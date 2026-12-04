@@ -7,6 +7,8 @@ import {
   checkConfig,
   debugApprovalKey,
   debugApprovalText,
+  propathIniOf,
+  TEMPORARY_INI,
   derivedContainerProblem,
   derivedFields,
   expandPlaceholders,
@@ -32,6 +34,7 @@ import {
   targetOf,
 } from "./debugModel";
 import { approvalKey, type Launch } from "./runModel";
+import { native, natives } from "./testPaths";
 
 const launch: Launch = {
   command: ["_progres", "-b", "-pf", "/w/db.pf", "-p", "a.p"],
@@ -325,7 +328,7 @@ describe("targetOf", () => {
 
 describe("programFile", () => {
   it("makes a relative program a path of the folder and leaves an absolute one", () => {
-    expect(programFile("src/a.p", "/w")).toBe("/w/src/a.p");
+    expect(programFile("src/a.p", "/w")).toBe(native("/w/src/a.p"));
     expect(programFile("/x/a.p", "/w")).toBe("/x/a.p");
     expect(programFile("a.p", undefined)).toBe("a.p");
   });
@@ -342,11 +345,9 @@ describe("notDebuggable", () => {
 
 describe("parameterFilesOf", () => {
   it("lists the -pf files and reads a relative one from the directory of the AVM", () => {
-    expect(parameterFilesOf(["_progres", "-pf", "db.pf", "-pf", "/abs/x.pf", "-pf", "{root}/r.pf", "-b"], "/w", "/work")).toEqual([
-      "/w/db.pf",
-      "/abs/x.pf",
-      "/work/r.pf",
-    ]);
+    expect(parameterFilesOf(["_progres", "-pf", "db.pf", "-pf", "/abs/x.pf", "-pf", "{root}/r.pf", "-b"], "/w", "/work")).toEqual(
+      natives(["/w/db.pf", "/abs/x.pf", "/work/r.pf"]),
+    );
     expect(parameterFilesOf(["_progres", "-pf"], "/w", "/w")).toEqual([]);
   });
 });
@@ -445,7 +446,7 @@ describe("parameterFileClosure", () => {
   afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
   it("reads the -pf words of a parameter file: quotes group, comment lines and other words are skipped", () => {
-    expect(nestedParameterFiles('# -pf no.pf\n-db x -pf "a b.pf"\n  -pf\tc.pf -pf', "/w")).toEqual(["/w/a b.pf", "/w/c.pf"]);
+    expect(nestedParameterFiles('# -pf no.pf\n-db x -pf "a b.pf"\n  -pf\tc.pf -pf', "/w")).toEqual(natives(["/w/a b.pf", "/w/c.pf"]));
   });
 
   it("follows a -pf of a -pf, and a PROSTARTUP, and says nothing when every file is a plain file", async () => {
@@ -518,6 +519,24 @@ describe("debugApprovalText", () => {
     const { detail } = debugApprovalText("/w", { ...config, env: { PROPATH: "/old" }, propath: ["/a", "/b"] }, "launch.json");
     expect(detail).toContain("PROPATH=/a,/b");
     expect(detail).not.toContain("/old");
+  });
+
+  it("shows the ini file that gives a Windows AVM its PROPATH, and no ini file for a Unix AVM", () => {
+    const windows = { ...config, propath: ["C:\\w", "D:/lib"], wrapperPath: "C:\\w\\wrap.p", wrapperAvmPath: "C:/w/wrap.p" };
+    const { detail } = debugApprovalText("C:\\w", windows, "launch.json");
+    expect(detail).toContain("adds -basekey INI -ininame C:/w/wrap.p.ini (the ini file that holds the PROPATH), -p <wrapper>");
+    expect(detail).toContain("ini file (the PROPATH for a Windows AVM, which ignores the PROPATH variable; written beside the wrapper): C:/w/wrap.p.ini");
+    const unix = debugApprovalText("/w", { ...config, propath: ["/a"], wrapperPath: "/w/wrap.p" }, "launch.json").detail;
+    expect(unix).not.toContain("-ininame");
+    expect(debugApprovalText("C:\\w", { ...windows, propath: [] }, "launch.json").detail).not.toContain("-ininame");
+  });
+
+  it("puts the ini file of a temporary wrapper on this machine, and of a share or a drive on a Windows AVM", () => {
+    expect(propathIniOf({ ...config, propath: ["/a"] }, "/w", "win32")).toBe(TEMPORARY_INI);
+    expect(propathIniOf({ ...config, propath: ["/a"] }, "/w", "linux")).toBeUndefined();
+    expect(propathIniOf({ ...config, propath: ["x"], wrapperPath: "\\\\host\\share\\wrap.p" }, "/w", "linux")).toBe("\\\\host\\share\\wrap.p.ini");
+    expect(propathIniOf({ ...config, propath: ["x"], wrapperPath: "/w/wrap.p", wrapperAvmPath: "c:\\avm\\wrap.p" }, "/w", "linux")).toBe("c:\\avm\\wrap.p.ini");
+    expect(propathIniOf({ ...config, propath: ["x"], wrapperPath: "C:\\w\\wrap.p", wrapperAvmPath: "/avm/wrap.p" }, "/w", "win32")).toBeUndefined();
   });
 
   it("shows the host, and says why an approval is not kept", () => {
@@ -833,7 +852,9 @@ describe("the pasoe field", () => {
     const plain = debugApprovalText("/w", { command: ["_progres", "-p", "{wrapper}"], cwd: "/w" }, "oxabl.toml");
     expect(plain.detail).toContain("adds -p <wrapper>, -debugReady <port> and -param <program> at the end");
     const withAgent = debugApprovalText("/w", { command: ["_progres", "-p", "{wrapper}"], cwd: "/w", pasoe: ok.pasoe }, "oxabl.toml", [], agent);
-    expect(withAgent.detail).toContain("adds -p <wrapper>, -debugReady <port> and -param <program> at the end");
+    // The agent gives a PROPATH, so on a Windows host the temporary wrapper also gets the ini file.
+    const ini = process.platform === "win32" ? `-basekey INI -ininame ${TEMPORARY_INI} (the ini file that holds the PROPATH), ` : "";
+    expect(withAgent.detail).toContain(`adds ${ini}-p <wrapper>, -debugReady <port> and -param <program> at the end`);
   });
 
   it("says when the command of the configuration connects databases too", () => {

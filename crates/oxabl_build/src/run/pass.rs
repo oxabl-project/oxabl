@@ -72,6 +72,7 @@ pub fn run(
         .collect();
     let shared = Shared {
         root: ctx.root,
+        windows_worker: ctx.windows_worker,
         outcome,
         infos: &ctx.infos,
         priorities: (0..schedule.len())

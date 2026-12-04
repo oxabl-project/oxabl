@@ -140,7 +140,7 @@ pub fn lay_out(outcome: &Outcome, paths: &PathMap, search: &Search) -> Layout {
             (None, Ok(_)) => unreachable!("a base directory has a PROPATH"),
         };
         match placement {
-            Placement::Compiles { .. } if search.beside_source() && path.starts_with(['$', '/']) => {
+            Placement::Compiles { .. } if search.beside_source() && crate::paths::windows::is_library_or_absolute(path) => {
                 Placement::Skipped("outside-root: r-code beside the source needs a source below the workspace root".to_string())
             }
             Placement::Compiles { name, .. } if search.beside_source() => Placement::Compiles {
@@ -207,7 +207,9 @@ pub fn skips(workspace: &BuildWorkspace, outcome: &Outcome) -> Option<Vec<Option
         .into_iter()
         .zip(&outcome.units)
         .map(|(placed, id)| match placed.placement {
-            Placement::Skipped(reason) if !outcome.name(*id).starts_with(['$', '/']) => {
+            Placement::Skipped(reason)
+                if !crate::paths::windows::is_library_or_absolute(outcome.name(*id)) =>
+            {
                 Some(reason)
             }
             _ => None,

@@ -175,7 +175,7 @@ pub(crate) fn run(options: &Options<'_>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let file_path = std::fs::canonicalize(file).unwrap_or_else(|_| PathBuf::from(file));
+    let file_path = oxabl_common::canonical_path(file).unwrap_or_else(|_| PathBuf::from(file));
     let root = match options.root.map(std::fs::canonicalize) {
         Some(Ok(root)) => root,
         Some(Err(error)) => {

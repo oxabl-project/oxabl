@@ -10,6 +10,8 @@
 //! by hand (`Content-Length` header + JSON body) with only `serde_json`, which
 //! the `oxabl` crate already depends on. No LSP client crate is pulled in.
 
+use crate::session;
+
 use oxabl_daemon_protocol::{Registration, canonical_root, registration_path_in};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -33,20 +35,20 @@ fn frame(body: &str) -> Vec<u8> {
 fn lsp_stdio_initialize_handshake_returns_capabilities() {
     let root = tempfile::tempdir().expect("a workspace root");
     let base = tempfile::tempdir().expect("a base directory");
+    let runtime = oxabl_common::canonical_path(base.path()).expect("the base directory exists");
     // Composed rather than resolved: setting the variables around the call and putting
     // them back needed a lock and two `unsafe` blocks to keep one process-wide variable
     // from racing every other test in this binary.
     let daemon_registration = registration_path_in(
-        &base.path().join("oxabl").join("daemon"),
+        &runtime.join("oxabl").join("daemon"),
         &canonical_root(root.path()).expect("the workspace root exists"),
     );
     // Exactly the argv the VS Code extension uses: a single `lsp` arg, nothing
     // else. No `--stdio`, no other flags.
-    let mut child = Command::new(OXABL_BIN)
-        .arg("lsp")
-        .env("XDG_RUNTIME_DIR", base.path())
-        .env("XDG_CACHE_HOME", base.path())
-        .env("HOME", base.path())
+    let mut command = Command::new(OXABL_BIN);
+    command.arg("lsp");
+    session::isolate(&mut command, &runtime);
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -63,7 +65,7 @@ fn lsp_stdio_initialize_handshake_returns_capabilities() {
         "method": "initialize",
         "params": {
             "processId": null,
-            "rootUri": format!("file://{}", root.path().display()),
+            "rootUri": session::file_uri(root.path()),
             "capabilities": {}
         }
     });
@@ -126,14 +128,10 @@ fn lsp_stdio_initialize_handshake_returns_capabilities() {
     stop_process(registration.pid);
 }
 
-#[cfg(unix)]
+/// Ends the daemon that the shim registered under the test's private runtime and
+/// workspace directories, and nothing else.
 fn stop_process(pid: u32) {
-    unsafe extern "C" {
-        fn kill(pid: i32, signal: i32) -> i32;
-    }
-    // SIGTERM. This is only the child daemon registered under the test's private
-    // cache and workspace roots.
-    let _ = unsafe { kill(pid as i32, 15) };
+    let _ = oxabl_sys::process::terminate_process(pid, false);
 }
 
 #[test]

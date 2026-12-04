@@ -11,4 +11,8 @@
 # 17,274 bytes. The blob adds 151 KB of gzip size to the module, and the code of the later steps
 # added 30 KB between the measure of the reader step and the start of the pass
 # (`docs/design/builtin-data-layout.md`, "Cost", lists the levers that are left).
-7524066
+# The merge of master (the catalog of .NET types and the Windows paths) moved the base: the module
+# of master is 7,916,897 bytes and 2,026,074 with gzip -9. The branch is 7,604,637 bytes,
+# 312,260 under master, which meets the size budget, and 2,096,110 with gzip -9, 70,036 over
+# master: the gzip budget is missed by 20,036 bytes.
+7604637

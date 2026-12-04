@@ -5,3 +5,4 @@ out/
 dist/
 test/e2e/.work/
 test/e2e/screenshots/
+server/

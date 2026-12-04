@@ -8,8 +8,9 @@
 //! on. A test build reads a low mark from `OXABL_TEST_QUEUE_LIMIT`, so these tests
 //! need only a few MB.
 
+use crate::session;
+
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
@@ -54,17 +55,16 @@ impl Daemon {
             "[workspace]\nname = \"queue\"\n",
         )
         .unwrap();
+        let runtime = oxabl_common::canonical_path(base.path()).unwrap();
         let registration = registration_path_in(
-            &base.path().join("oxabl").join("daemon"),
+            &runtime.join("oxabl").join("daemon"),
             &canonical_root(root.path()).unwrap(),
         );
         let mut command = Command::new(OXABL_BIN);
+        session::isolate(&mut command, &runtime);
         command
             .arg("daemon")
             .arg(root.path())
-            .env("XDG_RUNTIME_DIR", base.path())
-            .env("XDG_CACHE_HOME", base.path())
-            .env("HOME", base.path())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -99,7 +99,7 @@ impl Daemon {
     }
 
     fn uri(&self, name: &str) -> String {
-        format!("file://{}/{name}", self.root().display())
+        format!("{}/{name}", session::file_uri(self.root()))
     }
 
     /// Fail when the daemon process has exited.
@@ -140,7 +140,7 @@ impl Daemon {
     /// A connected client that has had its answer to `initialize` and reads nothing
     /// more until the test asks it to.
     fn silent_client(&self) -> Client {
-        let stream = UnixStream::connect(&self.socket).unwrap();
+        let stream = connect(&self.socket).unwrap();
         stream.set_write_timeout(Some(LIMIT)).unwrap();
         let mut client = Client {
             input: Some(BufReader::new(stream.try_clone().unwrap())),
@@ -149,7 +149,7 @@ impl Daemon {
         };
         client.write(&json!({
             "jsonrpc": "2.0", "id": 0, "method": "initialize",
-            "params": {"processId": null, "rootUri": format!("file://{}", self.root().display()),
+            "params": {"processId": null, "rootUri": session::file_uri(self.root()),
                 "capabilities": {
                     "textDocument": {"documentSymbol": {"hierarchicalDocumentSymbolSupport": true}}
                 }}
@@ -171,6 +171,23 @@ impl Drop for Daemon {
     }
 }
 
+/// A connection to the daemon: a socket on Unix, where the tests close one
+/// direction of it, and the daemon's own stream of a named pipe on Windows.
+#[cfg(unix)]
+type Conn = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+type Conn = oxabl_daemon::ipc::Stream;
+
+#[cfg(unix)]
+fn connect(endpoint: &Path) -> std::io::Result<Conn> {
+    Conn::connect(endpoint)
+}
+
+#[cfg(windows)]
+fn connect(endpoint: &Path) -> std::io::Result<Conn> {
+    Conn::connect(&oxabl_daemon::ipc::Endpoint::from_path(endpoint))
+}
+
 fn keep_stderr(stderr: ChildStderr, kept: Arc<Mutex<String>>) {
     thread::spawn(move || {
         for line in BufReader::new(stderr).lines() {
@@ -184,9 +201,9 @@ fn keep_stderr(stderr: ChildStderr, kept: Arc<Mutex<String>>) {
 
 /// One raw client of the daemon's socket.
 struct Client {
-    stream: UnixStream,
+    stream: Conn,
     /// The input, until a reader thread takes it.
-    input: Option<BufReader<UnixStream>>,
+    input: Option<BufReader<Conn>>,
     /// The frames a reader thread has read, when the client reads.
     messages: Option<mpsc::Receiver<Value>>,
 }
@@ -326,7 +343,7 @@ fn assert_serves(daemon: &mut Daemon, after: &str) {
 #[test]
 fn a_client_that_writes_and_never_reads_is_disconnected() {
     let mut daemon = Daemon::start(Some(QUEUE_LIMIT));
-    let stream = UnixStream::connect(&daemon.socket).unwrap();
+    let stream = connect(&daemon.socket).unwrap();
     stream.set_write_timeout(Some(LIMIT)).unwrap();
     let mut client = Client {
         stream,
@@ -336,7 +353,7 @@ fn a_client_that_writes_and_never_reads_is_disconnected() {
     client
         .write(&json!({
             "jsonrpc": "2.0", "id": 0, "method": "initialize",
-            "params": {"processId": null, "rootUri": format!("file://{}", daemon.root().display()),
+            "params": {"processId": null, "rootUri": session::file_uri(daemon.root()),
                 "capabilities": {}}
         }))
         .unwrap();
@@ -506,7 +523,9 @@ fn a_client_that_does_not_read_its_answers_is_disconnected() {
 
 /// A client that stops reading but keeps writing ends its own connection when the
 /// daemon cannot write to it. The answers that the daemon still makes must not
-/// collect in a queue that nobody reads.
+/// collect in a queue that nobody reads. Unix only: a named pipe has no half-close,
+/// so a Windows client cannot close its read side alone.
+#[cfg(unix)]
 #[test]
 fn a_client_that_closes_its_read_side_is_disconnected() {
     let mut daemon = Daemon::start(None);

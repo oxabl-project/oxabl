@@ -274,7 +274,14 @@ fn a_file_that_is_not_in_the_graph_changes_nothing() {
 fn outside_a_git_work_tree_it_is_a_usage_error() {
     let workspace = Workspace::with_sources("");
     workspace.write("src/a.p", "MESSAGE \"a\".\n");
-    let run = workspace.run(&["--plan", "--since", "HEAD"]);
+    // A temporary directory can be below a checkout (a CI runner puts it there): git must not look
+    // above the workspace for a work tree.
+    let mut command = workspace.command(&["--plan", "--since", "HEAD"]);
+    command.env(
+        "GIT_CEILING_DIRECTORIES",
+        workspace.root().parent().unwrap(),
+    );
+    let run = build_support::run_of(command.output().unwrap());
     assert_eq!(run.code, 2, "{}{}", run.stdout, run.stderr);
     assert!(run.stderr.contains("git work tree"), "{}", run.stderr);
 }

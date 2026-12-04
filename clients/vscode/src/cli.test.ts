@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { parsePrintConfig, parseUpdateCheck, parseVersionOutput } from "./cli";
 import { isBuildInput, isIgnored, ownerRoot } from "./roots";
+import { native, natives } from "./testPaths";
 
 const config = (settings: Record<string, unknown>) =>
   JSON.stringify({
@@ -19,11 +20,9 @@ describe("parsePrintConfig", () => {
   };
 
   it("lists the directories the build writes, as absolute paths", () => {
-    expect(parsePrintConfig(config(full), "/w/p")?.ignore).toEqual([
-      "/w/p/build/r",
-      "/w/p/.oxabl/build",
-      "/w/p/build/xref",
-    ]);
+    expect(parsePrintConfig(config(full), "/w/p")?.ignore).toEqual(
+      natives(["/w/p/build/r", "/w/p/.oxabl/build", "/w/p/build/xref"]),
+    );
   });
 
   it("reports the worker command and where the r-code goes", () => {
@@ -45,26 +44,23 @@ describe("parsePrintConfig", () => {
   });
 
   it("builds a root of a binary with build.rcode in directory mode as before", () => {
-    expect(parsePrintConfig(config({ ...full, "build.rcode": "directory" }), "/w/p")?.ignore).toEqual([
-      "/w/p/build/r",
-      "/w/p/.oxabl/build",
-      "/w/p/build/xref",
-    ]);
+    expect(parsePrintConfig(config({ ...full, "build.rcode": "directory" }), "/w/p")?.ignore).toEqual(
+      natives(["/w/p/build/r", "/w/p/.oxabl/build", "/w/p/build/xref"]),
+    );
     expect(parsePrintConfig(config({ ...full, "build.rcode": "directory", "build.output": "" }), "/w/p")).toBeUndefined();
   });
 
   it("builds a root with r-code beside the source and ignores no source directory", () => {
     const beside = { ...full, "build.output": "", "build.rcode": "beside-source" };
     const ignore = parsePrintConfig(config(beside), "/w/p")?.ignore;
-    expect(ignore).toEqual(["/w/p/.oxabl/build", "/w/p/build/xref"]);
-    for (const source of ["/w/p/a.p", "/w/p/src/a.p", "/w/p/src/pkg/Foo.cls", "/w/p/build/r/a.p"]) {
+    expect(ignore).toEqual(natives(["/w/p/.oxabl/build", "/w/p/build/xref"]));
+    for (const source of natives(["/w/p/a.p", "/w/p/src/a.p", "/w/p/src/pkg/Foo.cls", "/w/p/build/r/a.p"])) {
       expect(isIgnored(source, ignore!)).toBe(false);
     }
     // An output left in the configuration is not where the r-code goes, so it is no reason to ignore a directory.
-    expect(parsePrintConfig(config({ ...beside, "build.output": "src" }), "/w/p")?.ignore).toEqual([
-      "/w/p/.oxabl/build",
-      "/w/p/build/xref",
-    ]);
+    expect(parsePrintConfig(config({ ...beside, "build.output": "src" }), "/w/p")?.ignore).toEqual(
+      natives(["/w/p/.oxabl/build", "/w/p/build/xref"]),
+    );
   });
 
   it("does not build a root whose r-code place it does not know", () => {
@@ -105,12 +101,12 @@ describe("roots", () => {
   });
 
   it("ignores .git and the output and state directories, not .oxabl/cache.toml", () => {
-    const ignore = ["/w/p/build/r", "/w/p/.oxabl/build"];
-    expect(isIgnored("/w/p/.git/x.p", ignore)).toBe(true);
-    expect(isIgnored("/w/p/build/r/a.p", ignore)).toBe(true);
-    expect(isIgnored("/w/p/.oxabl/build/state.db", ignore)).toBe(true);
-    expect(isIgnored("/w/p/.oxabl/cache.toml", ignore)).toBe(false);
-    expect(isIgnored("/w/p/src/a.p", ignore)).toBe(false);
+    const ignore = natives(["/w/p/build/r", "/w/p/.oxabl/build"]);
+    expect(isIgnored(native("/w/p/.git/x.p"), ignore)).toBe(true);
+    expect(isIgnored(native("/w/p/build/r/a.p"), ignore)).toBe(true);
+    expect(isIgnored(native("/w/p/.oxabl/build/state.db"), ignore)).toBe(true);
+    expect(isIgnored(native("/w/p/.oxabl/cache.toml"), ignore)).toBe(false);
+    expect(isIgnored(native("/w/p/src/a.p"), ignore)).toBe(false);
   });
 
   it("takes sources, schemas and the two configuration files as build inputs", () => {

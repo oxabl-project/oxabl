@@ -4,9 +4,9 @@
 //!
 //! | Variable | Meaning |
 //! | --- | --- |
-//! | `OXABL_OPENEDGE_COMMAND` | The worker command as a JSON array, with the placeholders `{program}` and `{root}`, for example `["docker","exec","-i","-w","{root}","abl","_progres","-b","-q","-pf","/work/db.pf","-p","{program}"]`. It must connect the databases and start in `{root}`, and name the AVM executable (`_progres`, `pro`, `mpro` or `bpro`): the runtime tests put `env PROPATH=...` in front of it. |
+//! | `OXABL_OPENEDGE_COMMAND` | The worker command as a JSON array, with the placeholders `{program}` and `{root}`, for example `["docker","exec","-i","-w","{root}","abl","_progres","-b","-q","-pf","/work/db.pf","-p","{program}"]`. It must connect the databases and start in `{root}`, and name the AVM executable (`_progres`, `pro`, `mpro` or `bpro`, with `.exe` on Windows): on Unix the runtime tests put `env PROPATH=...` in front of it, and on Windows they add `-basekey INI -ininame <file>` at its end. |
 //! | `OXABL_OPENEDGE_WORKSPACE` | A host directory that the worker sees; each test makes and removes a directory in it. |
-//! | `OXABL_OPENEDGE_WORKER_ROOT` | Where the worker sees that directory. |
+//! | `OXABL_OPENEDGE_WORKER_ROOT` | Where the worker sees that directory. A path with a drive letter (`C:/work/oe`) is a Windows AVM: the configurations of the tests set `opsys = "WIN32"`, and the tests compare the paths that the AVM writes as Windows paths. |
 //! | `OXABL_OPENEDGE_PROVERSION` | The `PROVERSION` of the AVM, as it prints it, for example `12.8`. |
 //! | `OXABL_OPENEDGE_DATABASES` | The logical names the command connects, comma-separated, in connection order. At least one. |
 //! | `OXABL_OPENEDGE_WORKERS` | Worker counts for `probe_time_by_worker_count`, comma-separated. Default `1,4,8`. |

@@ -17,7 +17,6 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-#[cfg(unix)]
 mod build;
 
 /// The versions of the protocol this server speaks, newest first. The server
@@ -498,13 +497,11 @@ impl<W: Write> Protocol<W> {
 /// A backend that adds the tools that start a worker (`build`, `xref`, `listing`
 /// and `debug_listing`) to the tools of the daemon. They are answered here and
 /// never reach the daemon.
-#[cfg(unix)]
 struct WithWorkerTools<B: Backend> {
     daemon: B,
     worker: build::WorkerTools,
 }
 
-#[cfg(unix)]
 impl<B: Backend> Backend for WithWorkerTools<B> {
     fn tools(&mut self, control: &Control<'_>) -> Result<Vec<Value>, RpcError> {
         let mut tools = self.daemon.tools(control)?;
@@ -534,7 +531,7 @@ pub fn run(root: Option<&Path>, allow_build: bool) -> ExitCode {
             }
         },
     };
-    let root = match std::fs::canonicalize(&root) {
+    let root = match oxabl_common::canonical_path(&root) {
         Ok(root) if root.is_dir() => root,
         _ => {
             eprintln!("oxabl mcp: {} is not a directory", root.display());
@@ -563,7 +560,6 @@ pub fn run(root: Option<&Path>, allow_build: bool) -> ExitCode {
     }
 }
 
-#[cfg(unix)]
 fn serve_with_workers(
     daemon: daemon::Daemon,
     root: PathBuf,
@@ -573,22 +569,9 @@ fn serve_with_workers(
     serve(WithWorkerTools { daemon, worker }, input, std::io::stdout())
 }
 
-#[cfg(not(unix))]
-fn serve_with_workers(
-    _daemon: daemon::Daemon,
-    _root: PathBuf,
-    _input: std::io::BufReader<std::io::Stdin>,
-) -> std::io::Result<()> {
-    Err(std::io::Error::other(
-        "--allow-build needs `oxabl build`, which is not available on Windows; run oxabl in WSL",
-    ))
-}
-
 /// The daemon side: a connection to the daemon of the workspace, made when the
 /// first question needs it and made again when the daemon went away.
-#[cfg(unix)]
 mod daemon {
-    use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
 
     use lsp_server::{Connection, Message, Request, RequestId};
@@ -596,7 +579,7 @@ mod daemon {
     use oxabl_daemon_protocol::{ClientKind, HandshakeRequest, method};
 
     use super::{
-        Backend, Control, INTERNAL_ERROR, PathBuf, REQUEST_CANCELLED, RpcError, Value, json,
+        Backend, Control, INTERNAL_ERROR, Path, PathBuf, REQUEST_CANCELLED, RpcError, Value, json,
     };
 
     /// The longest wait for one answer. The first call of a large workspace can run
@@ -686,7 +669,9 @@ mod daemon {
         fn connect(&mut self, control: &Control<'_>) -> Result<(), Unreachable> {
             let registration = oxabl_lsp::locate_daemon(&self.root, "oxabl mcp")
                 .map_err(|error| Unreachable::Refused(format!("{error:#}")))?;
-            let stream = UnixStream::connect(&registration.socket_path).map_err(|error| {
+            let endpoint =
+                oxabl_daemon::ipc::Endpoint::from_path(Path::new(&registration.socket_path));
+            let stream = oxabl_daemon::ipc::Stream::connect(&endpoint).map_err(|error| {
                 Unreachable::Ending(format!(
                     "could not connect to the oxabl daemon (pid {}) at {}: {error}",
                     registration.pid, registration.socket_path
@@ -883,21 +868,10 @@ mod daemon {
     }
 
     /// Whether the process `pid` ended. A daemon that this process started and that
-    /// waits to be reaped has ended, but `kill` still counts it as alive, so Linux
-    /// reads its state too.
+    /// waits to be reaped has ended, but `kill` still counts it as alive, so the
+    /// check reads its state too (`oxabl_daemon::process_has_ended`).
     fn has_ended(pid: u32) -> bool {
-        if !oxabl_daemon::process_is_alive(pid) {
-            return true;
-        }
-        #[cfg(target_os = "linux")]
-        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            // The state is the first field after the command, which ends at the last `)`.
-            let state = stat
-                .rsplit_once(')')
-                .and_then(|(_, rest)| rest.split_whitespace().next());
-            return matches!(state, Some("Z" | "X"));
-        }
-        false
+        oxabl_daemon::process_has_ended(pid)
     }
 
     impl Backend for Daemon {
@@ -914,29 +888,6 @@ mod daemon {
 
         fn call(&mut self, params: Value, control: &Control<'_>) -> Result<Value, RpcError> {
             self.request(method::TOOL, params, control)
-        }
-    }
-}
-
-#[cfg(not(unix))]
-mod daemon {
-    use super::{Backend, Control, INTERNAL_ERROR, PathBuf, RpcError, Value};
-
-    pub(super) struct Daemon;
-
-    impl Daemon {
-        pub(super) fn new(_root: PathBuf) -> Result<Self, String> {
-            Err("the oxabl daemon needs Unix sockets and is not available on Windows yet; run oxabl in WSL".to_string())
-        }
-    }
-
-    impl Backend for Daemon {
-        fn tools(&mut self, _control: &Control<'_>) -> Result<Vec<Value>, RpcError> {
-            Err(RpcError::new(INTERNAL_ERROR, "no daemon"))
-        }
-
-        fn call(&mut self, _params: Value, _control: &Control<'_>) -> Result<Value, RpcError> {
-            Err(RpcError::new(INTERNAL_ERROR, "no daemon"))
         }
     }
 }

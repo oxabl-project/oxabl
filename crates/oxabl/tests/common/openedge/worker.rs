@@ -19,7 +19,8 @@ pub fn expand(target: &Target, program: &str, root: &str) -> Vec<String> {
 
 /// Writes `source` as `check/check.p` below `host`, runs it through the
 /// worker command in place of the worker program and returns what it printed
-/// on stdout, then on stderr.
+/// on stdout, then on stderr. A Windows AVM ends each line with CR LF; the
+/// text comes back with LF, as a Unix AVM writes it.
 pub fn run_program(target: &Target, host: &Path, worker: &str, source: &str) -> String {
     let program = write_program(host, worker, source);
     let argv = expand(target, &program, worker);
@@ -29,11 +30,20 @@ pub fn run_program(target: &Target, host: &Path, worker: &str, source: &str) -> 
         .stdin(Stdio::null())
         .output()
         .expect("the worker command runs");
-    format!(
+    let printed = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
-    )
+    );
+    line_ends(target, printed)
+}
+
+/// `printed` with LF line ends: a Windows AVM writes CR LF.
+pub fn line_ends(target: &Target, printed: String) -> String {
+    match target.rule().is_windows() {
+        true => printed.replace("\r\n", "\n"),
+        false => printed,
+    }
 }
 
 fn write_program(host: &Path, worker: &str, source: &str) -> String {
@@ -51,6 +61,8 @@ pub struct Session {
 }
 
 impl Session {
+    /// Starts `source`. A Windows AVM ends each line with CR LF; [`Session::line`] gives the line
+    /// without its CR, as a Unix AVM writes it.
     pub fn start(target: &Target, host: &Path, worker: &str, source: &str) -> Session {
         let program = write_program(host, worker, source);
         let argv = expand(target, &program, worker);
@@ -64,9 +76,13 @@ impl Session {
             .expect("the worker command starts");
         let stdout = child.stdout.take().unwrap();
         let (sender, lines) = channel();
+        let windows = target.rule().is_windows();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).split(b'\n') {
-                let Ok(line) = line else { break };
+                let Ok(mut line) = line else { break };
+                if windows && line.last() == Some(&b'\r') {
+                    line.pop();
+                }
                 if sender
                     .send(String::from_utf8_lossy(&line).into_owned())
                     .is_err()
@@ -109,13 +125,36 @@ impl Drop for Session {
     }
 }
 
-/// An ABL program that prints one line `WORKER <pid-file>` for each process
+/// An ABL program that prints one line `WORKER <process>` for each process
 /// whose command line holds `<root>/.oxabl/`: the workers of a build that
-/// runs in `root`. The pattern does not match its own command line.
-pub fn list_workers_program(worker: &str) -> String {
+/// runs in `root`. The pattern does not match its own command line. On Unix
+/// a process is its `/proc/<pid>/cmdline` file. Windows has no `/proc`: a
+/// PowerShell script that the test writes in `check/` reads the process list
+/// of the system and prints `pid:<id>`; it compares the command line with
+/// `/` for `\` and with no case, as Windows names files.
+pub fn list_workers_program(target: &Target, host: &Path, worker: &str) -> String {
+    let list = match target.rule().is_windows() {
+        false => format!(
+            "grep -la -e '{worker}/[.]oxabl/' /proc/[0-9]*/cmdline > {worker}/check/workers.txt 2>/dev/null"
+        ),
+        true => {
+            std::fs::create_dir_all(host.join("check")).unwrap();
+            std::fs::write(
+                host.join("check/workers.ps1"),
+                format!(
+                    "$root = '{worker}/.oxabl/'.Replace('\\', '/').ToLowerInvariant()\r\n\
+                     Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -and $_.CommandLine.Replace('\\', '/').ToLowerInvariant().Contains($root) }} | ForEach-Object {{ 'pid:' + $_.ProcessId }}\r\n"
+                ),
+            )
+            .unwrap();
+            format!(
+                "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {worker}/check/workers.ps1 > {worker}/check/workers.txt 2>NUL"
+            )
+        }
+    };
     format!(
         "DEFINE VARIABLE line AS CHARACTER NO-UNDO.\n\
-         OS-COMMAND SILENT VALUE(\"grep -la -e '{worker}/[.]oxabl/' /proc/[0-9]*/cmdline > {worker}/check/workers.txt 2>/dev/null\").\n\
+         OS-COMMAND SILENT VALUE(\"{list}\").\n\
          INPUT FROM VALUE(\"{worker}/check/workers.txt\").\n\
          REPEAT:\n\
              IMPORT UNFORMATTED line.\n\
@@ -126,17 +165,27 @@ pub fn list_workers_program(worker: &str) -> String {
     )
 }
 
-/// The `/proc/<pid>/cmdline` files of the workers that run in `worker`.
+/// The workers that run in `worker`: on Unix their `/proc/<pid>/cmdline`
+/// files, on Windows `pid:<id>`.
 pub fn live_workers(target: &Target, host: &Path, worker: &str) -> Vec<String> {
-    let printed = run_program(target, host, worker, &list_workers_program(worker));
+    let printed = run_program(
+        target,
+        host,
+        worker,
+        &list_workers_program(target, host, worker),
+    );
     assert!(
         printed.contains("LISTED"),
         "the process list did not run:\n{printed}"
     );
+    let entry = match target.rule().is_windows() {
+        true => "pid:",
+        false => "/proc/",
+    };
     printed
         .lines()
         .filter_map(|line| line.strip_prefix("WORKER "))
-        .filter(|name| name.starts_with("/proc/"))
+        .filter(|name| name.starts_with(entry))
         .map(String::from)
         .collect()
 }

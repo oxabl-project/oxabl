@@ -12,9 +12,9 @@ OXABL_E2E_OXABL=$PWD/../../target/debug/oxabl OXABL_E2E_RUNTIME=<short dir> xvfb
 
 Run the second line from `clients/vscode`. The scenarios that use a real `oxabl` need both variables. The build has the test hooks (`OXABL-TEST-HOLD` and `OXABL-TEST-PANIC` in a path), which `multi-root` uses; a plain `cargo build -p oxabl` has none.
 
-`update-skip` edits VS Code's state database with `node:sqlite` (Node 22.13 or newer, no flag) while VS Code is closed. While VS Code runs, it only reads the database, to wait until the stored skip is there before the scenario closes VS Code.
+On Windows, `cargo xtask ci vscode-e2e-windows` builds the binary and runs the unit tests and the scenarios that need no POSIX shell (`WINDOWS_E2E_SCENARIOS` in `xtask/src/jobs.rs`) with no display server. The harness starts the VS Code CLI as `Code.exe` on its `cli.js` (`cliCommand` in `lib/vscode.mjs`), because Node refuses a `.cmd` file without a shell.
 
-The run needs a display and fails with a message when it has none. The first
+The run needs a display on Linux and fails with a message when it has none. The first
 run downloads VS Code (the version is `VSCODE_VERSION` in `lib/vscode.mjs`)
 into `.vscode-test/`.
 
@@ -49,16 +49,7 @@ into `.vscode-test/`.
 | `diff-view` | A real `oxabl` (as `outline`) in a Git repository whose `main.p` has a committed text and a different working-tree text, with colours for the token types `variable`, `databaseField` and `table`. **Git: Open Changes** opens the diff. The left side, a `git:` document, has the colours of the type of each name, like the right side: a variable, a database field of the schema, the table of a `FOR EACH`. A name that does not resolve keeps the colour of the grammar. Each line that both sides show has the same colours on both. The text of the old side adds no finding to the Problems panel (an unused variable in it never shows), and the finding of the working-tree file stays. `oxabl.semanticTokens.enable: false` removes the colours of both sides and `true` brings them back, with no restart. After the diff closes, the file has the same finding. 36 other modified files of the repository are open as editors, shown in 3 editor groups: Quick Diff marks the changes in the visible editors (the run fails without a mark), and the output channel logs no announcement of a read-only document until the diff opens, and then one. |
 | `diff-view-old-server` | The same repository, with a server that does not say `readOnlyDocuments` (a test build with `OXABL_TEST_HIDE_READ_ONLY` set, as an older server). The right side of the diff has the colours of the type, the left side has only the grammar, the client announces no document, no request fails in the output channel, and no error notification shows. It needs the binary with the test hooks (`--features oxabl_common/test-panics`), as `multi-root`. |
 | `docs-view` | A real `oxabl` (as `outline`) with a fake documentation API (`lib/fake-docs.mjs`, synthetic pages; the scenario sets `OXABL_DOCS_API_URL`, and every other scenario gets a closed port). `oxabl.toml` says `proversion = "12.8"`. No request goes out before a person opens a page. Hover on `SUBSTRING(` shows the title and the link, no description, and sends no request; after the page is opened, hover also shows its first sentence and still sends no request. **oxabl: Open Documentation at Cursor** (`Shift+F1`) on `SUBSTRING(` asks for `SUBSTRING-function.html` of `openedge-abl-reference-128`, on `hBuf:NAME` for `NAME-attribute.html`, and on `oObj:ToString()` for the class page and then `ToString-method.html`; each page shows in a tab named after its heading, no page asks for a table of contents, and a `<script>` in a page does not run. A link of a page into the 13 bundle opens that page, and the next `F1` still asks the 12.8 bundle. A second open of a saved page makes no request. |
-| `update-auto` | The extension installs a newer release from the fake API and sends the right headers. |
-| `update-checksum` | A wrong SHA-256 installs nothing and shows no message. |
-| `update-notify` | The `notify` mode shows a message and installs nothing. |
-| `update-skip` | In `notify` mode, `Skip This Version` stores the version. After the throttle stamp is removed from `state.vscdb`, the next launch checks again and does not offer that version. `oxabl: Check for Updates` offers it. |
-| `update-none`, `update-error` | No newer version and an HTTP 500 give no request for a release and no message. |
-| `update-autoupdate-off` | Mode `auto` with `extensions.autoUpdate: false` shows the "is available" message and does not download the VSIX. |
-| `update-throttle` | A second launch of the same profile makes no tag listing. |
-| `update-installed-reload` | After an automatic install, `oxabl: Check for Updates` says the version is installed and asks for a reload. The VSIX is downloaded once. |
-| `update-two-profiles` | Two VS Code profiles (`--profile`) share one extensions folder. After the default profile updates to the newer version, the other profile still lists the old one. Its own automatic check installs the new version and shows "updated to v99.0.0", not silence. |
-| `update-manual-no-tags` | An empty tag list gives "no extension releases found" and not "up to date". |
+| `bundled` | A platform VSIX around the real `oxabl` (`OXABL_E2E_OXABL`, packaged by `scripts/package-vsix.sh --target` as the release does). With no other oxabl, the output channel logs `oxabl binary: <extension>/server/oxabl (<version>), bundled`, the Outline view lists the symbols, and no install prompt and no notice show. A managed CLI (an install record in the profile's `XDG_DATA_HOME`) of the same version runs (`managed install`), and so does a newer fake one, which logs its `lsp` call, with no notice. An older managed CLI with `oxabl.updates: notify` gives the bundled binary and the notice "is older than the oxabl ... that the extension carries" once: a second launch of the profile shows nothing. An unmanaged `oxabl` on `PATH` with another version gives the bundled binary and the notice "The editor now uses the oxabl ..."; its button opens the Settings editor at `oxabl.server.path` and `settings.json` stays as it was. An unmanaged binary of the same version gives no notice. `oxabl.server.path` runs its file with no notice. In every session the bundled binary, the unmanaged and managed binaries, the install path and the install record of the profile are not written, and the oxabl files of the machine are as they were. A fake `oxabl` is a Node script with a shebang, so the sessions that use one run on Linux only. |
 
 The build scenarios run the extension against a fake `oxabl` (`lib/fake-oxabl.mjs`: a
 Node script that answers `--version`, `build --help`, `build --print-config --json`
@@ -89,10 +80,11 @@ only; the extension is the program under test.
 | `cli-update-notify` | In `notify` mode the prompt for the CLI has Update, Release Notes and Skip This Version, installs nothing before the answer, and `Update` installs. |
 | `cli-update-unmanaged` | A binary that the install record does not name is never asked to update; the output channel says why. |
 | `cli-update-check-fails` | A check that fails installs nothing, shows no error on an automatic check, and logs the reason. |
-| `cli-update-manual-current` | In `off` mode nothing is asked by itself; `oxabl: Check for Updates` says the CLI is up to date. |
+| `cli-update-manual-current` | In `off` mode nothing is asked by itself; `oxabl: Install or Update the CLI` runs `oxabl self-update`, which says the CLI is up to date, and the binary is unchanged. |
 
 The highlight and markdown scenarios run with `oxabl.updates` set to `off` and
-assert that the fake API received no request. Every launch needs
+assert that the fake API received no request. The extension does not update
+itself (a store updates it), so no scenario tests an extension update. Every launch needs
 `OXABL_UPDATE_API_URL` on a loopback fake server (`launch` refuses anything
 else), so no scenario reaches `api.github.com`.
 
@@ -144,6 +136,9 @@ Settings through the environment:
 - `OXABL_E2E_JOBS=<n>` runs `n` workers on this machine, each in its own
   `xvfb-run`, with its own work folder under `.work/worker-<i>` and its own
   runtime folder under `OXABL_E2E_RUNTIME`. Run it without `xvfb-run` in front.
+  The run packages the platform VSIX of `bundled` once and
+  gives it to every worker: the packaging script stages the binary in one
+  folder of the tree, so two workers must not run it at the same time.
 
 The run installs the VSIX once into a template folder and copies it into the
 profile of each scenario that installs the same VSIX with no other option.

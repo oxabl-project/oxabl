@@ -92,7 +92,7 @@ impl PoolSpec {
         let worker_root = configured
             .root
             .clone()
-            .unwrap_or_else(|| host_root.to_string_lossy().to_string());
+            .unwrap_or_else(|| crate::paths::windows::worker_text(&host_root));
         let worker_root = worker_root.trim_end_matches('/').to_string();
         let startup = configured
             .startup

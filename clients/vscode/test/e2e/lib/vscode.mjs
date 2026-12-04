@@ -54,19 +54,26 @@ export function downloadVSCode() {
   return downloadAndUnzipVSCode({ version: VSCODE_VERSION, cachePath: VSCODE_CACHE });
 }
 
-// PATH without any directory that holds an `oxabl` executable, so the run
+// PATH without any directory that holds an `oxabl` executable (`oxabl.exe` on
+// Windows, where the variable is `Path` and any case reaches it), so the run
 // behaves like a machine with no language server.
-function pathWithoutOxabl() {
-  return (process.env.PATH ?? "")
+const WINDOWS = process.platform === "win32";
+const OXABL_NAMES = WINDOWS ? ["oxabl.exe", "oxabl.cmd", "oxabl.bat"] : ["oxabl"];
+
+export function pathWithoutOxabl(rawPath = process.env.PATH ?? process.env.Path ?? "") {
+  return rawPath
     .split(path.delimiter)
     .filter((dir) => {
       if (!dir) return false;
-      try {
-        fs.accessSync(path.join(dir, "oxabl"), fs.constants.X_OK);
-        return false;
-      } catch {
-        return true;
-      }
+      return !OXABL_NAMES.some((name) => {
+        try {
+          // `X_OK` is the existence test on Windows, where every file is executable.
+          fs.accessSync(path.join(dir, name), fs.constants.X_OK);
+          return true;
+        } catch {
+          return false;
+        }
+      });
     })
     .join(path.delimiter);
 }
@@ -74,13 +81,18 @@ function pathWithoutOxabl() {
 // VSCODE_CLI=1 stops VS Code from loading the login shell's environment,
 // which would put `oxabl` back on PATH.
 function cleanEnv(extra = {}) {
-  const env = { ...process.env, PATH: pathWithoutOxabl(), VSCODE_CLI: "1" };
+  const env = { ...process.env, VSCODE_CLI: "1" };
+  // Windows keeps one variable whatever its case; set the one that process.env resolves.
+  env[WINDOWS && !("PATH" in env) ? "Path" : "PATH"] = pathWithoutOxabl();
   delete env.ELECTRON_RUN_AS_NODE;
-  // The run is under xvfb-run: a Wayland session of the person must not take the window.
-  delete env.WAYLAND_DISPLAY;
-  env.OZONE_PLATFORM = "x11";
-  env.ELECTRON_OZONE_PLATFORM_HINT = "x11";
-  env.XDG_SESSION_TYPE = "x11";
+  delete env.VSCODE_DEV;
+  if (process.platform === "linux") {
+    // The run is under xvfb-run: a Wayland session of the person must not take the window.
+    delete env.WAYLAND_DISPLAY;
+    env.OZONE_PLATFORM = "x11";
+    env.ELECTRON_OZONE_PLATFORM_HINT = "x11";
+    env.XDG_SESSION_TYPE = "x11";
+  }
   delete env.OXABL_UPDATE_API_URL;
   return { ...env, ...extra };
 }
@@ -89,32 +101,7 @@ function cleanEnv(extra = {}) {
 const madeProfiles = [];
 export const takeProfiles = () => madeProfiles.splice(0);
 
-/** Kills (by PID) and returns the processes whose command line holds one of `dirs`. */
-export async function leakedProcesses(dirs) {
-  const find = () => {
-    const found = [];
-    for (const pid of fs.readdirSync("/proc").filter((d) => /^\d+$/.test(d))) {
-      if (Number(pid) === process.pid) continue;
-      let cmd;
-      try {
-        cmd = fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ");
-      } catch {
-        continue;
-      }
-      if (dirs.some((d) => cmd.includes(d))) found.push({ pid: Number(pid), cmd: cmd.trim() });
-    }
-    return found;
-  };
-  // Processes need a moment to exit after the window closed.
-  for (let i = 0; i < 20 && find().length; i++) await new Promise((r) => setTimeout(r, 250));
-  const left = find();
-  for (const { pid } of left) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {}
-  }
-  return left;
-}
+export { leakedProcesses } from "./leaks.mjs";
 
 /** A fresh user data dir, extensions dir and workspace for one scenario. */
 export function makeProfile(name, { settings = {}, files = [] } = {}) {
@@ -177,13 +164,37 @@ const sharedArgs = (profile) => ["--shared-data-dir", path.join(profile.root, "s
 // `named` is a VS Code profile name; without it the default profile is used.
 const profileArgs = (named) => (named ? ["--profile", named] : []);
 
+/**
+ * The program, the leading arguments and the environment of the VS Code CLI. On Windows the
+ * CLI is `bin\code.cmd`, which Node refuses to start without a shell, and a shell would parse
+ * the arguments again (a path with a space). `code.cmd` only runs `Code.exe` as Node on `cli.js`,
+ * so the same is done here, with the arguments as they are.
+ */
+export function cliCommand(exe) {
+  if (!WINDOWS) {
+    const [command, ...args] = resolveCliArgsFromVSCodeExecutablePath(exe);
+    return { command, args, env: {} };
+  }
+  const root = path.dirname(exe);
+  const scripts = fs
+    .readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join(root, entry.name, "resources", "app", "out", "cli.js"))
+    .filter((file) => fs.existsSync(file));
+  if (scripts.length !== 1) {
+    throw new Error(`expected one VS Code CLI script (resources/app/out/cli.js) in ${root}, found ${scripts.length}`);
+  }
+  return { command: exe, args: [scripts[0]], env: { ELECTRON_RUN_AS_NODE: "1" } };
+}
+
 function runCli(exe, profile, args, named) {
-  const [cli, ...base] = resolveCliArgsFromVSCodeExecutablePath(exe);
+  const { command, args: base, env } = cliCommand(exe);
   const res = cp.spawnSync(
-    cli,
+    command,
     [...base, "--extensions-dir", profile.extensions, "--user-data-dir", profile.userData, ...sharedArgs(profile), ...profileArgs(named), ...args],
-    { encoding: "utf8", env: cleanEnv(), timeout: 120_000 },
+    { encoding: "utf8", env: cleanEnv(env), timeout: 120_000 },
   );
+  if (res.error) throw new Error(`code ${args.join(" ")} did not run: ${res.error.message}`);
   if (res.status !== 0) {
     throw new Error(`code ${args.join(" ")} exited ${res.status}: ${res.stderr || res.stdout}`);
   }
@@ -222,6 +233,24 @@ export function prepareVsixTemplate(exe, vsix) {
   return profile.extensions;
 }
 
+/**
+ * The three spellings of a folder in `extensions.json` on Windows: `fsPath` (JSON-escaped),
+ * `path` and `external`, each with the drive letter in the case VS Code writes (lower case).
+ */
+function windowsLocationForms(dir) {
+  const match = /^([A-Za-z]):(.*)$/.exec(path.resolve(dir));
+  if (!match) throw new Error(`not a path with a drive letter: ${dir}`);
+  const drive = match[1].toLowerCase();
+  const slashed = match[2].replaceAll("\\", "/");
+  return [
+    JSON.stringify(`${drive}:${match[2]}`).slice(1, -1),
+    `/${drive}:${slashed}`,
+    `file:///${drive}%3A${encodeURI(slashed)}`,
+  ];
+}
+
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 function copyTemplateExtensions(fromDir, toDir) {
   fs.cpSync(fromDir, toDir, { recursive: true });
   const manifest = path.join(toDir, "extensions.json");
@@ -231,6 +260,16 @@ function copyTemplateExtensions(fromDir, toDir) {
   const fromEncoded = encodeURI(fromDir);
   const toEncoded = encodeURI(toDir);
   let text = fs.readFileSync(manifest, "utf8");
+  if (WINDOWS) {
+    // The drive letter is in either case, and the path is spelled three ways.
+    const from = windowsLocationForms(fromDir);
+    const to = windowsLocationForms(toDir);
+    from.forEach((form, i) => {
+      text = text.replace(new RegExp(escapeRegExp(form), "gi"), () => to[i]);
+    });
+    fs.writeFileSync(manifest, text);
+    return;
+  }
   text = text.replaceAll(fromJson, toJson);
   if (fromEncoded !== fromJson) text = text.replaceAll(fromEncoded, toEncoded);
   fs.writeFileSync(manifest, text);

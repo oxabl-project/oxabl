@@ -3,7 +3,7 @@
 
 use std::process::Command;
 
-const COMMANDS: [&str; 16] = [
+const COMMANDS: [&str; 17] = [
     "check",
     "format",
     "fix",
@@ -20,6 +20,7 @@ const COMMANDS: [&str; 16] = [
     "conformance",
     "daemon",
     "debug-adapter",
+    "dotnet-catalog",
 ];
 
 fn oxabl(args: &[&str]) -> String {

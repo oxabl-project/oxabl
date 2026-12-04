@@ -219,15 +219,53 @@ export function notRunnable(file: string): string | undefined {
 }
 
 /**
- * The script of the terminal: it runs the command, which `sh -c` gets as its
- * arguments (so no word is read by a shell), then says the exit code and
- * waits for Enter, so a short program keeps its output on the screen.
+ * The script of the terminal on a Unix system: it runs the command, which
+ * `sh -c` gets as its arguments (so no word is read by a shell), then says
+ * the exit code and waits for Enter, so a short program keeps its output on
+ * the screen.
  */
 export const RUN_SCRIPT =
   '"$@"; code=$?; printf \'\\n[oxabl] exited with code %s. Press Enter to close the terminal.\\n\' "$code"; read -r _; exit "$code"';
 
-/** The options of the terminal that runs `launch`. */
-export function terminalOptions(launch: Launch, name: string): { name: string; shellPath: string; shellArgs: string[]; cwd: string; env: Record<string, string> } {
+/**
+ * A word as a PowerShell single-quoted string. Only the quote needs a second
+ * quote, and PowerShell reads the typographic single quotes as quotes too.
+ */
+export function powershellWord(word: string): string {
+  return `'${word.replace(/['\u2018\u2019\u201a\u201b]/g, (quote) => quote + quote)}'`;
+}
+
+/**
+ * The script of the terminal on Windows: the same as `RUN_SCRIPT`. The words
+ * are string literals, so PowerShell reads none of them as code. A graphical
+ * client (`prowin.exe`) does not block PowerShell, so a `gui` session pipes to
+ * `Out-Null`, which waits for the process; the exit code is still the process's.
+ */
+export function windowsScript(launch: Pick<Launch, "command" | "mode">): string {
+  const words = launch.command.map(powershellWord).join(" ");
+  const wait = launch.mode === "gui" ? " | Out-Null" : "";
+  return [
+    "$code = 0",
+    `try { & ${words}${wait}; $code = $LASTEXITCODE } catch { [Console]::Error.WriteLine($_.Exception.Message); $code = 1 }`,
+    "if ($null -eq $code) { $code = 0 }",
+    "Write-Host ''",
+    'Write-Host "[oxabl] exited with code $code. Press Enter to close the terminal."',
+    "[void][Console]::ReadLine()",
+    "exit $code",
+  ].join("\n");
+}
+
+/** The options of the terminal that runs `launch`. `platform` is the system of the window. */
+export function terminalOptions(
+  launch: Launch,
+  name: string,
+  platform: NodeJS.Platform = process.platform,
+): { name: string; shellPath: string; shellArgs: string[]; cwd: string; env: Record<string, string> } {
+  if (platform === "win32") {
+    // `-EncodedCommand` is the script as base64 of UTF-16LE: no quoting of a command line reaches it.
+    const script = Buffer.from(windowsScript(launch), "utf16le").toString("base64");
+    return { name, shellPath: "powershell.exe", shellArgs: ["-NoLogo", "-NoProfile", "-EncodedCommand", script], cwd: launch.cwd, env: launch.env };
+  }
   return {
     name,
     shellPath: "/bin/sh",

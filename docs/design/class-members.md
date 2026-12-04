@@ -509,7 +509,7 @@ State the numbers in the pull request.
 | Work | Issue | Seam |
 | --- | --- | --- |
 | Members of built-in classes (`Progress.Lang.*`, `OpenEdge.*`), including the methods of `Progress.Lang.Object` and of `Progress.Lang.Enum` | #154 (done in steps 1 and 2 of `builtin-classes-steps.md`) | The resolve pass reads them from the catalog by name, through the same candidate list as a workspace level; a built-in ancestor that is whole is no longer opaque, and the name rule for the four methods of `Progress.Lang.Object` is gone. |
-| .NET types | #465 | A `FROM ASSEMBLY` import already gives `TypeLookup::External`; a .NET receiver stays `Unknown`. |
+| .NET types | #465 (done: `dotnet-catalog.md`) | A `FROM ASSEMBLY` import gives `TypeLookup::External` with no catalog. With a catalog, `TypeLookup::Dotnet` carries the type, and a member of a .NET receiver is read from the catalog. The type of such a member stays `Unknown` in the type lattice. |
 | Completion after `obj:` | #436, #614 (done: `completion.md`, "Members") | `oxabl_semantic::class_surface` reads the same rules as the resolve pass: the access and static rules above, and the walk of the supertypes with `lookup_supertype_with` and a visited set. It lists the members a role reaches, the built-in levels from the catalog too, and says when the list is not whole; the resolve pass is not changed by it. |
 | Signature help, parameter inlay hints | #438 (done: `signature-help.md`) | `oxabl_semantic::reachable_overloads` returns the candidates and the picked one; `call_candidates` gives the set. |
 | The picked overload in hover and go to definition | none | The same functions. Argument modes need a change of the AST (`MethodCall::arguments`). |

@@ -70,6 +70,7 @@ mod tests {
             shadow: "",
             host_root: "/w",
             worker_root: "/c",
+            windows: false,
         }
     }
 

@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use oxabl_workspace::RcodePlace;
 
 use super::{BuildWorkspace, Request};
+use crate::paths::windows::{forward, is_windows_path};
 
 /// A path with `.` and `..` resolved by name, never by the file system.
 fn normalize(path: &Path) -> PathBuf {
@@ -89,7 +90,15 @@ impl Search {
     pub fn for_session(&self, path: &str, worker_root: &str) -> String {
         match (worker_root, Path::new(path).strip_prefix(&self.root)) {
             ("", _) | (_, Err(_)) => path.to_string(),
-            (worker_root, Ok(rest)) => text(&Path::new(worker_root).join(rest)),
+            (worker_root, Ok(rest)) => {
+                let joined = text(&Path::new(worker_root).join(rest));
+                // A worker root that is not a Windows path (a container's
+                // `/work`) takes `/`, though this host joins with `\`.
+                match cfg!(windows) && !is_windows_path(worker_root) {
+                    true => forward(&joined).into_owned(),
+                    false => joined,
+                }
+            }
         }
     }
 

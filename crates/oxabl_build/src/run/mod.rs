@@ -16,6 +16,7 @@ mod shared;
 mod slot;
 mod types;
 mod upload;
+mod yielding;
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -80,6 +81,7 @@ pub fn build(
         mut notes,
         mut setup,
         _locks,
+        _yield,
     } = prepared;
     let crate::plan::run::Committed {
         outcome,
@@ -241,6 +243,10 @@ pub fn build(
     let fetch = fetch_plan(&infos, &settings.state_dir, &spec.build_id);
     let ctx = Ctx {
         root,
+        windows_worker: crate::paths::windows::is_windows_worker(
+            &spec.worker_root,
+            environment.facts.get("dlc"),
+        ),
         outcome: &outcome,
         infos,
         propaths,

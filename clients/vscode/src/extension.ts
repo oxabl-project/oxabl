@@ -28,7 +28,6 @@ import { SchemaBrowser } from "./schemaView";
 import { registerSnippets } from "./snippetCompletion";
 import { installSkill } from "./skill";
 import { goToSuperMethod } from "./superMethod";
-import { registerUpdates } from "./updates";
 
 let clients: Clients;
 let context: vscode.ExtensionContext;
@@ -52,11 +51,14 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
   context = extensionContext;
   log = vscode.window.createOutputChannel("oxabl", { log: true });
   cli = new CliManager(context, log, async () => {
+    // `CliManager` measured the binaries before it called this.
     if (vscode.workspace.getConfiguration("oxabl").get<boolean>("enable", true)) {
-      await restartServer();
+      await clients.restart();
     }
     await builds.reconfigure();
   });
+  // Nothing starts a binary before the first measurement: the choice reads it.
+  await cli.measure();
   builds = new BuildController({
     log,
     prepare: prepareBinary,
@@ -174,7 +176,7 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
   );
 
   // Not awaited: an update check never delays the language client.
-  registerUpdates(context, log, cli);
+  void cli.startUpdateChecks();
   applyBuildEnabled();
   const snippets = await registerSnippets(
     context.extensionPath,
@@ -192,6 +194,7 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
 
   await clients.startAll();
   void cli.offerInstall();
+  void cli.showNotices();
 }
 
 /**
@@ -307,7 +310,9 @@ function notifyClients(settings: Record<string, unknown>): void {
  * crash-cap state as a side effect. No-ops gracefully when the server was
  * never running or `oxabl.enable` is false.
  */
-function restartServer(): Promise<void> {
+async function restartServer(): Promise<void> {
+  // The setting, the record or the managed binary may have changed since the last choice.
+  await cli.measure();
   return clients.restart();
 }
 

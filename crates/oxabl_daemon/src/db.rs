@@ -1064,6 +1064,17 @@ impl WorkspaceIndex for SnapshotIndex<'_> {
         !pipeline.include_paths.is_empty()
             || (self.base.is_some() && !pipeline.root_relative_include_paths.is_empty())
     }
+
+    /// The catalog of .NET types the configuration loaded, so the daemon's
+    /// analyses judge .NET types as the CLI's do under the same configuration.
+    fn dotnet(&self) -> Option<&oxabl_dotnet::DotnetCatalog> {
+        self.db
+            .config()
+            .pipeline
+            .dotnet
+            .as_ref()
+            .map(|types| types.catalog())
+    }
 }
 
 /// Phase one, memoized: the shared pipeline's expansion of a buffer. Carries the
@@ -1238,6 +1249,16 @@ impl FileSystem for SummaryFs {
             .unwrap_or_else(|e| e.into_inner())
             .insert(path.to_path_buf());
         self.inner.exists(path)
+    }
+
+    fn resolve_existing_in(&self, dir: &Path, relative: &Path) -> Option<PathBuf> {
+        let resolved = self.inner.resolve_existing_in(dir, relative);
+        let recorded = resolved.clone().unwrap_or_else(|| dir.join(relative));
+        self.paths
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(recorded);
+        resolved
     }
 }
 
@@ -2641,6 +2662,14 @@ impl FileSystem for OverlayFs {
         self.overlay.contains_key(path) || self.inner.exists(path)
     }
 
+    fn resolve_existing_in(&self, dir: &Path, relative: &Path) -> Option<PathBuf> {
+        let candidate = dir.join(relative);
+        if self.overlay.contains_key(&candidate) {
+            return Some(candidate);
+        }
+        self.inner.resolve_existing_in(dir, relative)
+    }
+
     /// The disk's entries: an open buffer is a file on disk or not at all.
     fn list_dir(&self, dir: &Path) -> Option<Vec<oxabl_workspace::DirEntry>> {
         self.inner.list_dir(dir)
@@ -3581,9 +3610,20 @@ mod tests {
             &compute_diagnostics(&db, buffer, schema).unwrap()
         ));
     }
+    /// A path that the effect summaries read as written. They make each path
+    /// absolute first, and `/src/a.p` has no drive on Windows, so there it
+    /// would become `C:\src\a.p` and miss the file of the test file system.
+    fn abs(path: &str) -> String {
+        match cfg!(windows) {
+            true => format!("C:{}", path.replace('/', "\\")),
+            false => path.to_string(),
+        }
+    }
+
     fn strict_config(fs: Arc<dyn FileSystem>) -> AnalysisConfig {
         let mut config = searching_config(fs);
         let pipeline = Arc::make_mut(&mut config.pipeline);
+        pipeline.include_paths = vec![PathBuf::from(abs("/src"))];
         pipeline.schema = oxabl_schema::test_support::customer_schema();
         pipeline.schema_loaded = true;
         pipeline
@@ -3603,25 +3643,23 @@ mod tests {
 
     #[test]
     fn summaries_cache_and_invalidate_transitive_callee_bodies() {
-        let fs = EditableFs::new(&[
-            ("/src/a.p", "RUN b.p."),
-            ("/src/b.p", "FIND FIRST Customer NO-LOCK."),
-        ]);
+        let (a, b, main) = (abs("/src/a.p"), abs("/src/b.p"), abs("/src/main.p"));
+        let fs = EditableFs::new(&[(&a, "RUN b.p."), (&b, "FIND FIRST Customer NO-LOCK.")]);
         let mut db = AnalysisDatabase::new(strict_config(Arc::clone(&fs) as Arc<dyn FileSystem>));
         let buffer = Buffer::new(
             &db,
             "DO TRANSACTION: RUN a.p. END.".into(),
-            Some("/src/main.p".into()),
+            Some(main.clone().into()),
         );
         let schema = SchemaHandle::new(&db, 0);
         assert_eq!(tx004(&db, buffer, schema), 0);
         let first = effect_summaries(&db, buffer, schema);
         assert!(Arc::ptr_eq(&first, &effect_summaries(&db, buffer, schema)));
-        fs.write("/src/b.p", "CREATE Customer.");
-        assert!(bump(&mut db, "/src/b.p"));
+        fs.write(&b, "CREATE Customer.");
+        assert!(bump(&mut db, &b));
         assert_eq!(tx004(&db, buffer, schema), 1);
-        fs.write("/src/b.p", "FIND FIRST Customer NO-LOCK.");
-        assert!(bump(&mut db, "/src/b.p"));
+        fs.write(&b, "FIND FIRST Customer NO-LOCK.");
+        assert!(bump(&mut db, &b));
         assert_eq!(tx004(&db, buffer, schema), 0);
     }
 
@@ -3683,20 +3721,26 @@ mod tests {
 
     #[test]
     fn summaries_invalidate_includes_and_search_misses() {
-        let fs = EditableFs::new(&[("/src/a.p", "{body.i}"), ("/src/body.i", "RUN missing.p.")]);
+        let (a, body_i, missing, main) = (
+            abs("/src/a.p"),
+            abs("/src/body.i"),
+            abs("/src/missing.p"),
+            abs("/src/main.p"),
+        );
+        let fs = EditableFs::new(&[(&a, "{body.i}"), (&body_i, "RUN missing.p.")]);
         let mut db = AnalysisDatabase::new(strict_config(Arc::clone(&fs) as Arc<dyn FileSystem>));
         let buffer = Buffer::new(
             &db,
             "DO TRANSACTION: RUN a.p. END.".into(),
-            Some("/src/main.p".into()),
+            Some(main.clone().into()),
         );
         let schema = SchemaHandle::new(&db, 0);
         assert_eq!(tx004(&db, buffer, schema), 1);
-        fs.write("/src/missing.p", "FIND FIRST Customer NO-LOCK.");
-        assert!(bump(&mut db, "/src/missing.p"));
+        fs.write(&missing, "FIND FIRST Customer NO-LOCK.");
+        assert!(bump(&mut db, &missing));
         assert_eq!(tx004(&db, buffer, schema), 0);
-        fs.write("/src/body.i", "CREATE Customer.");
-        assert!(bump(&mut db, "/src/body.i"));
+        fs.write(&body_i, "CREATE Customer.");
+        assert!(bump(&mut db, &body_i));
         assert_eq!(tx004(&db, buffer, schema), 1);
         buffer.set_text(&mut db).to("MESSAGE \"hi\".".into());
         assert_eq!(tx004(&db, buffer, schema), 0);

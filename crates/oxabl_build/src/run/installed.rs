@@ -89,7 +89,7 @@ pub(super) fn begin(
         true => compiling
             .iter()
             .map(|unit| (outcome.name(*unit), *unit))
-            .filter(|(path, _)| !path.starts_with(['$', '/']))
+            .filter(|(path, _)| !crate::paths::windows::is_library_or_absolute(path))
             .map(|(path, unit)| (rcode_path(path), unit))
             .collect(),
         false => FxHashMap::default(),

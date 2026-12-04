@@ -52,7 +52,7 @@ fn run(edit_to_panic: impl FnOnce(&Connection, &str)) {
     let (server, client) = Connection::memory();
     let handle = thread::spawn(move || oxabl_lsp::serve_with(&server, WINDOW));
     let project = support::project();
-    let root = format!("file://{}", project.path().display());
+    let root = crate::support::file_uri_text(project.path());
     send(
         &client,
         Message::Request(Request {
@@ -152,8 +152,8 @@ fn a_root_whose_analysis_panics_clears_the_includes_regions() {
     for (name, text) in files {
         std::fs::write(project.path().join(name), text).unwrap();
     }
-    let dir = std::fs::canonicalize(project.path()).unwrap();
-    let root = format!("file://{}", dir.display());
+    let dir = oxabl_common::canonical_path(project.path()).unwrap();
+    let root = crate::support::file_uri_text(&dir);
     send(
         &client,
         Message::Request(Request {

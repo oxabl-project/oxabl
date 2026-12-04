@@ -38,7 +38,7 @@ impl Server<'_> {
             .cloned()
             .unwrap_or_else(|| path.clone());
         let query = NavigationQuery::SignatureHelp { file: path, offset };
-        self.spawn_navigation(req.id, root, None, None, query, |answer, encoding| {
+        self.spawn_navigation(req.id, root, None, None, query, |answer, encoding, _| {
             Ok(render(answer.signature_help, encoding))
         })
     }

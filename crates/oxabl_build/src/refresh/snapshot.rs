@@ -113,6 +113,10 @@ impl FileSystem for SnapshotFs {
         path.exists()
     }
 
+    fn resolve_existing_in(&self, dir: &Path, relative: &Path) -> Option<PathBuf> {
+        self.inner.resolve_existing_in(dir, relative)
+    }
+
     fn find_ignoring_case(&self, dir: &Path, relative: &Path) -> Vec<PathBuf> {
         self.inner.find_ignoring_case(dir, relative)
     }

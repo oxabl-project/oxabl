@@ -124,7 +124,7 @@ fn program(
         worker_path: format!(
             "{}/{}/worker/{hex}/oxabl_worker.p",
             worker_root.trim_end_matches('/'),
-            relative.to_string_lossy()
+            crate::paths::windows::worker_text(relative)
         ),
     }
 }

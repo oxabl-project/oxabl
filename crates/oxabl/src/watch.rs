@@ -75,7 +75,7 @@ pub fn run(opts: &Options<'_>) -> ExitCode {
     roots.extend(config.include_paths.iter().cloned());
     let mut watched: Vec<PathBuf> = Vec::new();
     for root in roots {
-        let Ok(root) = std::fs::canonicalize(&root) else {
+        let Ok(root) = oxabl_common::canonical_path(&root) else {
             continue;
         };
         let (target, mode) = if root.is_dir() {
@@ -151,11 +151,11 @@ fn relevant(path: &Path, watched: &[PathBuf], root_extensions: &[String]) -> boo
 /// Canonical when the path exists; otherwise its canonical parent plus the name,
 /// so a deleted file still matches the key it had.
 fn canonical(path: &Path) -> PathBuf {
-    if let Ok(path) = std::fs::canonicalize(path) {
+    if let Ok(path) = oxabl_common::canonical_path(path) {
         return path;
     }
     match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => std::fs::canonicalize(parent)
+        (Some(parent), Some(name)) => oxabl_common::canonical_path(parent)
             .unwrap_or_else(|_| parent.to_path_buf())
             .join(name),
         _ => path.to_path_buf(),

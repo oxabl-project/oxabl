@@ -90,7 +90,7 @@ impl Reading<'_> {
         let mut files = Vec::new();
         let mut statement = self.tx.prepare(
             "SELECT path_id, present, size, mtime_ns, ctime_ns, ino, dev, hash,
-                    observed_ns, changed_gen, tracked_by FROM files",
+                    observed_ns, changed_gen, tracked_by, ino_high FROM files",
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
@@ -106,6 +106,7 @@ impl Reading<'_> {
                     mtime_ns: row.get::<_, Option<i64>>(3)?.unwrap_or(0),
                     ctime_ns: row.get::<_, Option<i64>>(4)?.unwrap_or(0),
                     ino: row.get::<_, Option<i64>>(5)?.unwrap_or(0) as u64,
+                    ino_high: row.get::<_, i64>(11)?.cast_unsigned(),
                     dev: row.get::<_, Option<i64>>(6)?.unwrap_or(0) as u64,
                     hash,
                     observed_ns: row.get(8)?,
@@ -117,7 +118,7 @@ impl Reading<'_> {
 
         let mut listings = Vec::new();
         let mut statement = self.tx.prepare(
-            "SELECT path_id, mtime_ns, ctime_ns, ino, observed_ns, digest, changed_gen
+            "SELECT path_id, mtime_ns, ctime_ns, ino, observed_ns, digest, changed_gen, ino_high
              FROM listings",
         )?;
         let mut rows = statement.query([])?;
@@ -128,6 +129,7 @@ impl Reading<'_> {
                     mtime_ns: row.get(1)?,
                     ctime_ns: row.get(2)?,
                     ino: row.get::<_, i64>(3)? as u64,
+                    ino_high: row.get::<_, i64>(7)?.cast_unsigned(),
                     observed_ns: row.get(4)?,
                     digest: hash_of(row.get(5)?)?,
                     changed_gen: row.get::<_, i64>(6)? as u64,

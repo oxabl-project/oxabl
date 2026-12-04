@@ -155,7 +155,7 @@ function prepare(name, ctx, others) {
 export async function diffView(ctx) {
   const name = "diff-view";
   const { profile, runtimeDir } = prepare(name, ctx, OTHERS);
-  const server = await startFakeGitHub({ installed: ctx.installed, newest: "99.0.0" });
+  const server = await startFakeGitHub();
   const vs = await launch(ctx.exe, profile, {
     open: ["main.p", ...OTHERS],
     env: { OXABL_UPDATE_API_URL: server.url, XDG_RUNTIME_DIR: runtimeDir },
@@ -258,7 +258,7 @@ export async function diffView(ctx) {
 export async function diffViewOldServer(ctx) {
   const name = "diff-view-old-server";
   const { profile, runtimeDir } = prepare(name, ctx, []);
-  const server = await startFakeGitHub({ installed: ctx.installed, newest: "99.0.0" });
+  const server = await startFakeGitHub();
   const vs = await launch(ctx.exe, profile, {
     open: ["main.p"],
     env: { OXABL_UPDATE_API_URL: server.url, XDG_RUNTIME_DIR: runtimeDir, OXABL_TEST_HIDE_READ_ONLY: "1" },

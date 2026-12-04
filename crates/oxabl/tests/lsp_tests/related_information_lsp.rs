@@ -153,7 +153,7 @@ fn a_source_in_an_include_points_at_the_include_file() {
     let d = finding(&mut session, &path, COMPARES, "NL001");
 
     assert_eq!(d["range"], range(2, 3, 2, 4), "{d:#}");
-    let include = std::fs::canonicalize(dir.path().join("reset.i")).unwrap();
+    let include = oxabl_common::canonical_path(dir.path().join("reset.i")).unwrap();
     assert_eq!(
         d["relatedInformation"],
         json!([{
@@ -212,7 +212,7 @@ fn an_include_in_a_root_context_relates_a_place_in_the_root() {
     assert_eq!(d["range"], range(0, 16, 0, 21), "{d:#}");
     // UTF-16 columns: the two non-ASCII characters before the name take one
     // unit each, three bytes fewer than their UTF-8 bytes.
-    let root = std::fs::canonicalize(&root).unwrap();
+    let root = oxabl_common::canonical_path(&root).unwrap();
     assert_eq!(
         d["relatedInformation"],
         json!([{

@@ -142,7 +142,7 @@ export async function debugProgram(ctx) {
   const profile = makeProfile(name, { settings: SETTINGS(oxabl) });
   writeProject(profile, { "oxabl.toml": toml(fake), "env.json": "{}", "src/main.p": MAIN });
   installVsix(ctx.exe, profile, ctx.vsix);
-  const server = await startFakeGitHub({ installed: ctx.installed, newest: "99.0.0" });
+  const server = await startFakeGitHub();
   const vs = await launch(ctx.exe, profile, {
     open: ["src/main.p"],
     env: { OXABL_UPDATE_API_URL: server.url, XDG_RUNTIME_DIR: runtimeDir, DLC: "" },
@@ -279,7 +279,7 @@ export async function debugUntrusted(ctx) {
   });
   writeProject(profile, { "oxabl.toml": toml(fake), "env.json": "{}", "src/main.p": MAIN });
   installVsix(ctx.exe, profile, ctx.vsix);
-  const server = await startFakeGitHub({ installed: ctx.installed, newest: "99.0.0" });
+  const server = await startFakeGitHub();
   const vs = await launch(ctx.exe, profile, {
     open: ["src/main.p"],
     untrusted: true,

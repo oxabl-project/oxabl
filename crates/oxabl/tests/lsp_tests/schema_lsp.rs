@@ -215,7 +215,7 @@ fn the_tree_holds_every_table_field_index_and_sequence_of_each_file() {
     assert_eq!(
         sales["uri"],
         json!(file_uri(
-            &std::fs::canonicalize(dir.path().join("db/sales.df")).unwrap()
+            &oxabl_common::canonical_path(dir.path().join("db/sales.df")).unwrap()
         ))
     );
     assert_eq!(
@@ -811,14 +811,14 @@ fn the_answer_names_the_directories_to_watch() {
         .as_array()
         .unwrap_or_else(|| panic!("no directories: {answer:#}"))
         .iter()
-        .map(|d| std::fs::canonicalize(d.as_str().unwrap()).unwrap())
+        .map(|d| oxabl_common::canonical_path(d.as_str().unwrap()).unwrap())
         .collect();
     for wanted in [
         dir.path().join("db"),
         dir.path().join("empty"),
         outside.path().to_path_buf(),
     ] {
-        let wanted = std::fs::canonicalize(&wanted).unwrap();
+        let wanted = oxabl_common::canonical_path(&wanted).unwrap();
         assert!(watched.contains(&wanted), "{wanted:?} not in {watched:?}");
     }
 }
@@ -839,6 +839,7 @@ fn a_schema_directory_without_a_df_is_a_warning_beside_the_databases() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_path_that_is_not_utf8_is_a_problem_not_a_broken_answer() {
     use std::os::unix::ffi::OsStrExt;
@@ -861,6 +862,7 @@ fn a_path_that_is_not_utf8_is_a_problem_not_a_broken_answer() {
     assert_eq!(problem["code"], json!("SCHEMA0021"), "{answer:#}");
 }
 
+#[cfg(unix)]
 /// Make `path` a named pipe: a read of it waits for a writer.
 fn fifo(path: &Path) {
     let _ = std::fs::remove_file(path);
@@ -871,6 +873,7 @@ fn fifo(path: &Path) {
     assert!(made.success());
 }
 
+#[cfg(unix)]
 /// Write `text` to the named pipe `path` once a reader holds it open.
 fn feed(path: &Path, text: &str) -> bool {
     use std::io::Write;
@@ -889,6 +892,7 @@ fn feed(path: &Path, text: &str) -> bool {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn one_table_reads_only_its_own_file() {
     let dir = workspace(
@@ -913,17 +917,20 @@ fn one_table_reads_only_its_own_file() {
     feed(&dir.path().join("db/slow.df"), "");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_newer_tree_request_replaces_an_older_one() {
     // The older request waits on the first file: it stops before the next.
     replaced_while_reading(r#"["db/slow.df", "db/sales.df"]"#, &["slow", "sales"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_tree_request_replaced_during_its_last_file_sends_no_tree() {
     replaced_while_reading(r#"["db/sales.df", "db/slow.df"]"#, &["sales", "slow"]);
 }
 
+#[cfg(unix)]
 /// Two tree requests while `db/slow.df` is a pipe no one has written yet:
 /// the first answers `ContentModified`, the second the tree.
 fn replaced_while_reading(files: &str, order: &[&str]) {

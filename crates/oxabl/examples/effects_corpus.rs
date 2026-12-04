@@ -401,7 +401,7 @@ fn main() {
 }
 
 fn canonical(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    oxabl_common::canonical_path(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 fn line(starts: &[usize], at: u32) -> usize {

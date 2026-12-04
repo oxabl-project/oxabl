@@ -18,10 +18,20 @@ pub fn project() -> TempDir {
     root
 }
 
+/// The `file:` URI of `path`, as text. On Windows a path is `C:\dir\a.p` and its
+/// URI is `file:///c%3A/dir/a.p`; `file://{path}` would not be a URI there.
+pub fn file_uri_text(path: &Path) -> String {
+    if cfg!(windows) {
+        return oxabl_lsp::uri::format_file_uri_windows(&path.to_string_lossy())
+            .expect("a path that has a file URI");
+    }
+    format!("file://{}", path.display()).replace(' ', "%20")
+}
+
 /// `root` as the one workspace folder of an `initialize` request.
 pub fn folders(root: &Path) -> Option<Vec<WorkspaceFolder>> {
     Some(vec![WorkspaceFolder {
-        uri: Uri::from_str(&format!("file://{}", root.display())).unwrap(),
+        uri: Uri::from_str(&file_uri_text(root)).unwrap(),
         name: "test".to_string(),
     }])
 }

@@ -48,7 +48,7 @@ use oxabl_pipeline::{
     Expansion, FilePart, LintPipeline, LintResult, PipelineConfig, ReverseGraph, SharedFacts,
 };
 use oxabl_semantic::IndexName;
-use oxabl_semantic::builtin::{BuiltinMemberId, BuiltinTypeId};
+use oxabl_semantic::builtin::{BuiltinMemberId, BuiltinTypeId, Catalog};
 use oxabl_workspace::{
     DirEntry, EncodedFileSystem, FeaturesConfig, FileSystem, Observations, ObservingFileSystem,
     PreprocessorConfig, SourceDecoding,
@@ -88,6 +88,14 @@ impl FileSystem for OverlayFileSystem {
 
     fn exists(&self, path: &Path) -> bool {
         self.overlay.contains_key(path) || self.disk.exists(path)
+    }
+
+    fn resolve_existing_in(&self, dir: &Path, relative: &Path) -> Option<PathBuf> {
+        let candidate = dir.join(relative);
+        if self.overlay.contains_key(&candidate) {
+            return Some(candidate);
+        }
+        self.disk.resolve_existing_in(dir, relative)
     }
 
     fn find_ignoring_case(&self, dir: &Path, relative: &Path) -> Vec<PathBuf> {
@@ -200,6 +208,10 @@ impl FileSystem for Stamping {
         self.fs.exists(path)
     }
 
+    fn resolve_existing_in(&self, dir: &Path, relative: &Path) -> Option<PathBuf> {
+        self.fs.resolve_existing_in(dir, relative)
+    }
+
     fn find_ignoring_case(&self, dir: &Path, relative: &Path) -> Vec<PathBuf> {
         self.find_ignoring_case_listing(dir, relative, &mut Vec::new())
     }
@@ -274,6 +286,48 @@ impl BuiltinKept {
                 members: uses.members.as_slice().into(),
             })
         })
+    }
+
+    /// The facts of one file that its analysis must give: a list is never empty for a file that
+    /// keeps the fact, each list is strictly ascending (a search reads it with a binary search),
+    /// and each id is a row of the shipped catalog.
+    fn check(&self, file: &Path) -> Result<(), String> {
+        let catalog = Catalog::shipped();
+        if self.types.is_empty() && self.members.is_empty() {
+            return Err(format!(
+                "`{}` keeps a built-in fact with no type and no member",
+                file.display()
+            ));
+        }
+        let types = self.types.iter().map(|id| id.index());
+        let members = self.members.iter().map(|id| id.index());
+        Self::check_ids(file, "type", types, catalog.type_count())?;
+        Self::check_ids(file, "member", members, catalog.member_count())
+    }
+
+    fn check_ids(
+        file: &Path,
+        what: &str,
+        ids: impl Iterator<Item = u32>,
+        count: u32,
+    ) -> Result<(), String> {
+        let mut previous = None;
+        for id in ids {
+            if id >= count {
+                return Err(format!(
+                    "`{}` keeps the built-in {what} {id}, past the {count} of the catalog",
+                    file.display()
+                ));
+            }
+            if previous.is_some_and(|before| before >= id) {
+                return Err(format!(
+                    "`{}` keeps its built-in {what} ids out of order or twice around {id}",
+                    file.display()
+                ));
+            }
+            previous = Some(id);
+        }
+        Ok(())
     }
 
     fn heap_bytes(&self) -> usize {
@@ -789,6 +843,216 @@ impl KeptPass {
         assert_eq!(self.table.paths.len(), self.table.ids.len());
         assert_eq!(self.table.paths.len(), self.inputs.len());
         assert!(self.scanned || self.entries.values().all(|e| e.shared.is_none()));
+    }
+
+    pub(crate) fn table_paths(&self) -> &[PathBuf] {
+        &self.table.paths
+    }
+
+    pub(crate) fn has_entry(&self, path: &Path) -> bool {
+        self.entries.contains_key(path)
+    }
+
+    pub(crate) fn is_scanned(&self) -> bool {
+        self.scanned
+    }
+
+    pub(crate) fn entry_reads_path(&self, dependent: &Path, target: &Path) -> bool {
+        let Some(&id) = self.table.ids.get(target) else {
+            return false;
+        };
+        let Some(entry) = self.entries.get(dependent) else {
+            return false;
+        };
+        entry.inputs.binary_search(&id).is_ok()
+    }
+
+    /// Verify kept-path table bounds, compaction (no unreferenced/leaked ids),
+    /// file-list agreement, shared-scan consistency, and reverse-graph edges.
+    pub(crate) fn check_invariants(
+        &self,
+        graph: Option<&ReverseGraph>,
+    ) -> Result<(usize, usize), String> {
+        self.check_path_table()?;
+        self.check_entries_and_compaction()?;
+        self.check_builtin_index()?;
+        if let Some(graph) = graph {
+            crate::invariants::check_graph_edges_match_reads(self, graph)?;
+        }
+        Ok((self.files.len(), self.table.paths.len()))
+    }
+
+    fn check_path_table(&self) -> Result<(), String> {
+        let count = self.table.paths.len();
+        if count != self.table.ids.len() || count != self.inputs.len() {
+            return Err(format!(
+                "path table length mismatch: paths={count}, ids={}, inputs={}",
+                self.table.ids.len(),
+                self.inputs.len()
+            ));
+        }
+        for (idx, path) in self.table.paths.iter().enumerate() {
+            let expected =
+                u32::try_from(idx).map_err(|_| "path table index overflow".to_owned())?;
+            if self.table.ids.get(path).copied() != Some(expected) {
+                return Err(format!(
+                    "path table reverse lookup mismatch for `{}` at index {idx}",
+                    path.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_entries_and_compaction(&self) -> Result<(), String> {
+        let count = self.table.paths.len();
+        if self.entries.len() != self.files.len() {
+            return Err(format!(
+                "kept entries ({}) != kept files ({})",
+                self.entries.len(),
+                self.files.len()
+            ));
+        }
+        let mut seen_files = HashSet::with_capacity(self.files.len());
+        let mut referenced = vec![false; count];
+        for file in self.files.iter() {
+            if !seen_files.insert(file) {
+                return Err(format!(
+                    "duplicate file in kept.files: `{}`",
+                    file.display()
+                ));
+            }
+            let Some(entry) = self.entries.get(file) else {
+                return Err(format!("missing kept entry for `{}`", file.display()));
+            };
+            self.check_entry(file, entry, &mut referenced)?;
+        }
+        if let Some(leaked) = referenced.iter().position(|used| !used) {
+            return Err(format!(
+                "unreferenced leaked path in kept path table: `{}` (id {leaked})",
+                self.table.paths[leaked].display()
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_entry(
+        &self,
+        file: &Path,
+        entry: &Entry,
+        referenced: &mut [bool],
+    ) -> Result<(), String> {
+        if self.scanned && entry.shared.is_none() {
+            return Err(format!(
+                "kept.scanned is true but `{}` has no shared scan",
+                file.display()
+            ));
+        }
+        if !self.scanned && entry.shared.is_some() {
+            return Err(format!(
+                "kept.scanned is false but `{}` has a shared scan",
+                file.display()
+            ));
+        }
+        let mut prev: Option<u32> = None;
+        for &id in entry.inputs.iter() {
+            let idx = usize::try_from(id).map_err(|_| "input id overflow".to_owned())?;
+            if idx >= referenced.len() {
+                return Err(format!(
+                    "entry `{}` references out-of-bounds path id {id} (len {})",
+                    file.display(),
+                    referenced.len()
+                ));
+            }
+            if prev.is_some_and(|p| p >= id) {
+                return Err(format!(
+                    "entry `{}` inputs are not strictly sorted/deduped around id {id}",
+                    file.display()
+                ));
+            }
+            prev = Some(id);
+            referenced[idx] = true;
+        }
+        if !self.entry_reads_path(file, file) {
+            return Err(format!(
+                "entry `{}` does not record itself as an input",
+                file.display()
+            ));
+        }
+        if let Some(builtin) = entry.file.builtin.as_deref() {
+            builtin.check(file)?;
+        }
+        Ok(())
+    }
+
+    /// The pairs (id, file) of the built-in index that a search built, when one was built: each
+    /// pair names a kept file that holds the id, and the pairs are the facts of the kept files
+    /// and no others.
+    fn check_builtin_index(&self) -> Result<(), String> {
+        let Some(index) = self.builtin_index.get() else {
+            return Ok(());
+        };
+        let mut types = 0;
+        let mut members = 0;
+        for path in self.files.iter() {
+            if let Some(kept) = self
+                .entries
+                .get(path)
+                .and_then(|e| e.file.builtin.as_deref())
+            {
+                types += kept.types.len();
+                members += kept.members.len();
+            }
+        }
+        if index.types.len() != types || index.members.len() != members {
+            return Err(format!(
+                "the built-in index holds {} type pairs and {} member pairs, the kept facts {types} and {members}",
+                index.types.len(),
+                index.members.len()
+            ));
+        }
+        let holds = |at: u32, id: u32, member: bool| -> bool {
+            let Some(kept) = self
+                .files
+                .get(at as usize)
+                .and_then(|path| self.entries.get(path))
+                .and_then(|entry| entry.file.builtin.as_deref())
+            else {
+                return false;
+            };
+            if member {
+                kept.members.iter().any(|row| row.index() == id)
+            } else {
+                kept.types.iter().any(|ty| ty.index() == id)
+            }
+        };
+        for (member, pairs) in [(false, &index.types), (true, &index.members)] {
+            if !pairs.is_sorted() {
+                return Err("the built-in index is not sorted".to_owned());
+            }
+            if let Some((id, at)) = pairs.iter().find(|(id, at)| !holds(*at, *id, member)) {
+                return Err(format!(
+                    "the built-in index pairs the id {id} with the file {at}, which does not keep it"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The built-in facts of the kept files, in the order of the pass: the file, then the
+    /// sorted type ids and the sorted member rows that its analysis used.
+    pub(crate) fn builtin_facts(&self) -> Vec<(PathBuf, Vec<u32>, Vec<u32>)> {
+        self.files
+            .iter()
+            .filter_map(|path| {
+                let kept = self.entries.get(path)?.file.builtin.as_deref()?;
+                Some((
+                    path.clone(),
+                    kept.types.iter().map(|ty| ty.index()).collect(),
+                    kept.members.iter().map(|row| row.index()).collect(),
+                ))
+            })
+            .collect()
     }
 
     /// The id of `path`, added when it is new.

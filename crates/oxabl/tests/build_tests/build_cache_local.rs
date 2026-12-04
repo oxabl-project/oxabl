@@ -256,6 +256,7 @@ fn a_cache_that_fills_over_its_limit_drops_the_oldest_entries_and_a_later_fetch_
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_cache_directory_that_others_can_write_gives_a_warning_a_correct_build_and_no_cache_use() {
     use std::os::unix::fs::PermissionsExt;

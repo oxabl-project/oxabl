@@ -193,7 +193,11 @@ fn a_daemon_with_a_connected_client_does_not_exit_idle() {
 }
 
 /// The idle exit does not need the socket file: a daemon whose runtime directory was
-/// deleted still exits when it is idle.
+/// deleted still exits when it is idle. Unix only: on Windows the daemon has its
+/// registration directory as its working directory, so the system refuses to delete
+/// the directory while the daemon runs (`docs/design/windows.md`, "The lifecycle of
+/// the daemon").
+#[cfg(unix)]
 #[test]
 fn an_idle_daemon_exits_after_its_runtime_directory_was_removed() {
     let parent = tempfile::tempdir().unwrap();
@@ -220,8 +224,16 @@ fn an_idle_daemon_exits_after_its_runtime_directory_was_removed() {
 /// system can give the pid of a daemon that aborted to another process.
 #[test]
 fn the_session_helper_leaves_a_process_that_is_no_daemon_alone() {
-    let mut bystander = std::process::Command::new("sleep")
-        .arg("60")
+    #[cfg(unix)]
+    let mut bystander = std::process::Command::new("sleep");
+    #[cfg(unix)]
+    bystander.arg("60");
+    #[cfg(windows)]
+    let mut bystander = std::process::Command::new("ping");
+    #[cfg(windows)]
+    bystander.args(["-n", "60", "127.0.0.1"]);
+    let mut bystander = bystander
+        .stdout(std::process::Stdio::null())
         .spawn()
         .expect("a bystander process");
     session::stop_processes(&[bystander.id()]);

@@ -2,6 +2,8 @@
 //! while the lock was held: until the child execs, it holds a copy of every
 //! descriptor of the process, the lock file's included.
 
+#![cfg(unix)]
+
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::sync::mpsc;

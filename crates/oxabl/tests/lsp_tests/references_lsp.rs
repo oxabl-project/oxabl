@@ -80,7 +80,7 @@ struct Workspace {
 impl Workspace {
     fn new(files: &[(&str, &str)]) -> Workspace {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = oxabl_common::canonical_path(dir.path()).unwrap();
         for (name, text) in files {
             let path = root.join(name);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1163,6 +1163,7 @@ fn the_calls_of_a_procedure_a_super_procedure_supplies_are_unknown() {
     assert_eq!(shown.len(), 1, "{shown:?}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_workspace_index_that_is_out_of_date_is_rebuilt_or_said_to_be() {
     let ws = Workspace::standard();

@@ -10,7 +10,7 @@ use super::stream::{Decoded, Stream};
 use crate::config::BuildWorkspace;
 use crate::error::BuildError;
 use crate::output::{OutputLayout, Stage};
-use crate::paths::PathMap;
+use crate::paths::{PathMap, windows};
 use crate::run::compile_options;
 use crate::worker::compile::{CompiledUnit, Limits};
 use crate::worker::{Cancel, Definitions, Pool, PoolSpec, View as WorkerView, WorkerError, random};
@@ -83,7 +83,7 @@ fn unit_of(paths: &PathMap, file: &Path) -> Result<String, BuildError> {
         BuildError::Usage(format!("cannot resolve {}: {error}", file.display()))
     })?;
     let unit = paths.canonical(&absolute);
-    match unit.starts_with(['/', '$']) {
+    match windows::is_library_or_absolute(&unit) {
         true => Err(BuildError::Usage(format!(
             "{} is not below the workspace root {}",
             file.display(),
@@ -152,6 +152,7 @@ pub fn compile_view(workspace: &BuildWorkspace, request: &Request<'_>) -> Result
         .map(|library| library.entry.clone())
         .collect();
     let stream = Stream::named(profile.facts.get("cpstream"));
+    let windows = windows::is_windows_worker(&spec.worker_root, profile.facts.get("dlc"));
     let (buffer, note) = buffer_bytes(request.text, disk.as_deref(), &stream);
     let source = match (&buffer, &disk) {
         (Some(bytes), _) | (None, Some(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
@@ -164,6 +165,7 @@ pub fn compile_view(workspace: &BuildWorkspace, request: &Request<'_>) -> Result
         buffer: buffer.as_deref(),
         defaults,
         stream,
+        windows,
     };
     let made = make((workspace, &paths, &spec), request, job, &mut pool);
     // A failed or cancelled view may leave its worker in the middle of a
@@ -190,6 +192,8 @@ struct Prepared<'a> {
     /// The library entries of the worker's own PROPATH.
     defaults: Vec<String>,
     stream: Stream,
+    /// The worker runs on Windows.
+    windows: bool,
 }
 
 fn make(
@@ -225,6 +229,7 @@ fn make(
         shadow: shadow.strip_prefix("./").unwrap_or(&shadow),
         host_root: &settings.root.to_string_lossy(),
         worker_root: &spec.worker_root,
+        windows: prepared.windows,
     };
     let read = read_output(&stage, request.kind, &placed.name, &prepared.stream);
     let decode_note = read.as_ref().and_then(|read| read.note.clone());

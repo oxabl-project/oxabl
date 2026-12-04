@@ -28,6 +28,11 @@ describe("viewName", () => {
     expect(viewName("src/a.p", "listing")).toBe("a.p (listing).lst");
     expect(viewName("a.p", "xref-xml")).toBe("a.p (xref-xml).xref.xml");
   });
+
+  it("takes the name after a backslash too, as a Windows path has", () => {
+    expect(viewName("C:\\proj\\src\\a.p", "listing")).toBe("a.p (listing).lst");
+    expect(viewName("src\\sub/a.p", "listing")).toBe("a.p (listing).lst");
+  });
 });
 
 describe("messagesByFile", () => {

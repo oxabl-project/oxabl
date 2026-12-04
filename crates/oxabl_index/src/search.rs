@@ -454,9 +454,11 @@ pub fn find_candidates_with<E: AsRef<str>>(
                 continue;
             }
             for dir in include_paths {
-                let candidate = normalize_lexically(&dir.join(relative));
-                if !found.contains(&candidate) && fs.exists(&candidate) {
-                    found.push(candidate);
+                if let Some(candidate) = fs.resolve_existing_in(dir, relative) {
+                    let candidate = normalize_lexically(&candidate);
+                    if !found.contains(&candidate) {
+                        found.push(candidate);
+                    }
                 }
             }
         }
@@ -656,10 +658,9 @@ pub fn find_unique_with_policy(
 
     let mut found: Option<PathBuf> = None;
     for dir in include_paths {
-        let candidate = dir.join(relative);
-        if !fs.exists(&candidate) {
+        let Some(candidate) = fs.resolve_existing_in(dir, relative) else {
             continue;
-        }
+        };
         match &found {
             None => found = Some(candidate),
             Some(first) if *first == candidate => {}

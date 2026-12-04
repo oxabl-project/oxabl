@@ -1,7 +1,8 @@
 /// The format of the store. Any change to the tables, to a blob encoding or to
 /// the meaning of a column increments it; a store of another format is
-/// replaced, never migrated.
-pub const STORE_FORMAT: i32 = 5;
+/// replaced, never migrated. `tests/store_format.rs` fails when the tables or an
+/// encoding change and this number does not.
+pub const STORE_FORMAT: i32 = 6;
 
 /// `OXBL`: marks a file as an oxabl store.
 pub const APPLICATION_ID: i32 = 0x4F58_424C;
@@ -24,6 +25,7 @@ CREATE TABLE files (
     mtime_ns    INTEGER,
     ctime_ns    INTEGER,
     ino         INTEGER,
+    ino_high    INTEGER NOT NULL DEFAULT 0,
     dev         INTEGER,
     hash        BLOB,
     observed_ns INTEGER NOT NULL,
@@ -36,6 +38,7 @@ CREATE TABLE listings (
     mtime_ns    INTEGER NOT NULL,
     ctime_ns    INTEGER NOT NULL,
     ino         INTEGER NOT NULL,
+    ino_high    INTEGER NOT NULL DEFAULT 0,
     observed_ns INTEGER NOT NULL,
     digest      BLOB NOT NULL,
     changed_gen INTEGER NOT NULL
@@ -71,6 +74,7 @@ CREATE TABLE outputs (
     mtime_ns INTEGER NOT NULL,
     ctime_ns INTEGER NOT NULL,
     ino      INTEGER NOT NULL,
+    ino_high INTEGER NOT NULL DEFAULT 0,
     hash     BLOB NOT NULL,
     observed_ns INTEGER NOT NULL,
     PRIMARY KEY (unit_id, path)

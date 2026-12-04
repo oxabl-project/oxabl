@@ -20,9 +20,34 @@ const OXABL_BIN: &str = env!("CARGO_BIN_EXE_oxabl");
 /// at most.
 const TEST_IDLE_TIMEOUT: &str = "2m";
 
-/// The `file:` URI of an absolute path, with a space escaped as clients do.
+/// The `file:` URI of an absolute path, with a space escaped as clients do. A
+/// drive path is `file:///C:/dir/a.p` and a share is `file://server/share/a.p`.
+#[cfg(unix)]
 pub fn file_uri(path: &Path) -> String {
     format!("file://{}", path.display()).replace(' ', "%20")
+}
+
+#[cfg(windows)]
+pub fn file_uri(path: &Path) -> String {
+    let text = path.display().to_string().replace('\\', "/");
+    let uri = match text.strip_prefix("//") {
+        Some(share) => format!("file://{share}"),
+        None => format!("file:///{text}"),
+    };
+    uri.replace(' ', "%20")
+}
+
+/// The path that a `file:` URI of the server names, in the form that `file_uri` made it from.
+#[cfg(unix)]
+pub fn uri_path(uri: &str) -> PathBuf {
+    PathBuf::from(uri.trim_start_matches("file://"))
+}
+
+#[cfg(windows)]
+pub fn uri_path(uri: &str) -> PathBuf {
+    PathBuf::from(
+        oxabl_lsp::uri::parse_file_uri_windows(uri).expect("a file URI that names a Windows path"),
+    )
 }
 
 /// One `oxabl lsp` session over pipes, with its daemon under a private runtime
@@ -40,6 +65,10 @@ pub struct Session {
     next_id: u64,
     /// The answer to `initialize`.
     pub initialized: Value,
+    /// Ends `oxabl lsp` and every process it started that is still in the job when
+    /// the session drops, so no daemon outlives its test. Windows has no `/proc` to
+    /// find the children with, and a job does it for any depth.
+    _cleanup: Cleanup,
     _base: tempfile::TempDir,
 }
 
@@ -105,7 +134,10 @@ impl Session {
         before: impl FnOnce(&Path),
     ) -> Session {
         let base = tempfile::tempdir().unwrap();
-        let runtime = launch.runtime.unwrap_or(base.path());
+        // The canonical form: a Windows runner's `%TEMP%` has an 8.3 name
+        // (`RUNNER~1`) that the daemon never reads back.
+        let runtime = oxabl_common::canonical_path(launch.runtime.unwrap_or(base.path())).unwrap();
+        let runtime = runtime.as_path();
         let registration = registration_path_in(
             &runtime.join("oxabl").join("daemon"),
             &canonical_root(root).unwrap(),
@@ -117,8 +149,7 @@ impl Session {
         } else {
             Stdio::from(std::fs::File::create(&stderr).unwrap())
         };
-        // No core dump from a daemon that crashes: it inherits the limit.
-        let mut command = Command::new("sh");
+        let mut command = oxabl_command("lsp");
         match launch.schema_cache {
             // `CI` (set on CI runners) or `OXABL_CACHE_MODE` turns the cache off.
             Some(directory) => command
@@ -128,16 +159,8 @@ impl Session {
                 .env_remove("OXABL_SCHEMA_CACHE"),
             None => command.env_remove("OXABL_SCHEMA_CACHE_DIR"),
         };
-        command
-            .arg("-c")
-            .arg(r#"ulimit -c 0 && exec "$@""#)
-            .arg("sh")
-            .arg(OXABL_BIN)
-            .arg("lsp")
-            .env("XDG_RUNTIME_DIR", runtime)
-            .env("XDG_CACHE_HOME", runtime)
-            .env("HOME", runtime)
-            .env("OXABL_DAEMON_IDLE_TIMEOUT", TEST_IDLE_TIMEOUT);
+        isolate(&mut command, runtime);
+        command.env("OXABL_DAEMON_IDLE_TIMEOUT", TEST_IDLE_TIMEOUT);
         for (name, value) in launch.env {
             command.env(name, value);
         }
@@ -147,6 +170,7 @@ impl Session {
             .stderr(stderr_target)
             .spawn()
             .unwrap();
+        let cleanup = cleanup_for(&child);
         let stdin = child.stdin.take().unwrap();
         let stderr_pipe = child.stderr.take();
         let mut stdout = child.stdout.take().unwrap();
@@ -177,6 +201,7 @@ impl Session {
             stops_daemon: true,
             next_id: 1,
             initialized: Value::Null,
+            _cleanup: cleanup,
             _base: base,
         };
         let mut all = json!({
@@ -261,8 +286,15 @@ impl Session {
     /// editor does. A server that stops reading its input then cannot stop the
     /// test, which still reads the answers with its own time limit.
     pub fn send_detached(&mut self, messages: Vec<Value>) -> thread::JoinHandle<()> {
-        use std::os::fd::AsFd;
-        let mut input = std::fs::File::from(self.stdin.as_fd().try_clone_to_owned().unwrap());
+        #[cfg(unix)]
+        let owned = std::os::fd::AsFd::as_fd(&self.stdin)
+            .try_clone_to_owned()
+            .unwrap();
+        #[cfg(windows)]
+        let owned = std::os::windows::io::AsHandle::as_handle(&self.stdin)
+            .try_clone_to_owned()
+            .unwrap();
+        let mut input = std::fs::File::from(owned);
         thread::spawn(move || {
             for message in messages {
                 let body = message.to_string();
@@ -389,27 +421,115 @@ impl Drop for Session {
     }
 }
 
+/// The command that runs `oxabl <subcommand>`. On Unix a shell sets the core size
+/// limit to zero first, so a daemon that crashes leaves no core dump: it inherits
+/// the limit. Windows has no core files, and `main` of a test build suppresses the
+/// crash dialogs.
+#[cfg(unix)]
+pub fn oxabl_command(subcommand: &str) -> Command {
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(r#"ulimit -c 0 && exec "$@""#)
+        .arg("sh")
+        .arg(OXABL_BIN)
+        .arg(subcommand);
+    command
+}
+
+#[cfg(windows)]
+pub fn oxabl_command(subcommand: &str) -> Command {
+    let mut command = Command::new(OXABL_BIN);
+    command.arg(subcommand);
+    command
+}
+
+/// Point every directory that `oxabl` keeps state in at `runtime`, so a test never
+/// reads or writes the real ones: the daemon registrations (`XDG_RUNTIME_DIR`, and
+/// `LOCALAPPDATA` where Windows reads it), the caches and the home. `runtime` must
+/// be a canonical path.
+pub fn isolate(command: &mut Command, runtime: &Path) {
+    command
+        .env("XDG_RUNTIME_DIR", runtime)
+        .env("XDG_CACHE_HOME", runtime)
+        .env("HOME", runtime)
+        .env("LOCALAPPDATA", runtime)
+        .env("USERPROFILE", runtime);
+}
+
+/// What ends a started process and its descendants when the test ends: a job on
+/// Windows, nothing on Unix, where the test finds the daemon by its registration and
+/// the children in `/proc`.
+pub struct Cleanup {
+    #[cfg(windows)]
+    _job: Option<oxabl_sys::job::JobObject>,
+}
+
+/// The [`Cleanup`] of a `child` that was just started.
+pub fn cleanup_for(child: &Child) -> Cleanup {
+    #[cfg(windows)]
+    return Cleanup {
+        _job: kill_on_close_job(child),
+    };
+    #[cfg(not(windows))]
+    {
+        let _ = child;
+        Cleanup {}
+    }
+}
+
+/// A job that ends `child` and its descendants when it closes. The job allows
+/// breakaway, so a daemon that the client starts with the breakaway flag leaves it
+/// and outlives the client, as it outlives an editor; `Session::drop` stops such a
+/// daemon by the registration of the test (`docs/design/windows.md`, "The lifecycle
+/// of the daemon").
+#[cfg(windows)]
+fn kill_on_close_job(child: &Child) -> Option<oxabl_sys::job::JobObject> {
+    let job = oxabl_sys::job::JobObject::new_kill_on_close_with_breakaway().ok()?;
+    job.assign_process(child).ok()?;
+    Some(job)
+}
+
 /// Whether `pid` is an `oxabl daemon` of this build. A registration can outlive its
 /// daemon, and the system can give its pid to another process.
 fn is_oxabl_daemon(pid: u32) -> bool {
-    let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) else {
+    let Some(exe) = oxabl_sys::process::process_image(pid) else {
         return false;
     };
-    let Ok(bin) = std::fs::canonicalize(OXABL_BIN) else {
+    let Ok(bin) = oxabl_common::canonical_path(OXABL_BIN) else {
         return false;
     };
-    let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+    let Ok(exe) = oxabl_common::canonical_path(&exe) else {
         return false;
     };
-    exe == bin
-        && cmdline
+    if exe != bin {
+        return false;
+    }
+    names_daemon(pid)
+}
+
+/// Whether the first argument of `pid` is `daemon`. Windows cannot read another
+/// process's command line without more calls than a test is worth, so it answers
+/// `true` there and relies on the image and the registration.
+#[cfg(target_os = "linux")]
+fn names_daemon(pid: u32) -> bool {
+    std::fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|cmdline| {
+        cmdline
             .split(|&byte| byte == 0)
             .nth(1)
             .is_some_and(|arg| arg == b"daemon")
+    })
 }
 
-/// Stop each `oxabl daemon` of this build among `pids` with SIGTERM, and with SIGKILL
-/// when it is still there after 5 s. Any other process is left alone.
+#[cfg(not(target_os = "linux"))]
+fn names_daemon(_pid: u32) -> bool {
+    true
+}
+
+/// Stop each `oxabl daemon` of this build among `pids`: `SIGTERM` on Unix, and
+/// `SIGKILL` when it is still there after 5 s. Windows has one way to end a process
+/// from outside, which is the first and the last step. Any other process is left
+/// alone.
 pub fn stop_processes(pids: &[u32]) {
     let pids: Vec<u32> = pids
         .iter()
@@ -418,7 +538,7 @@ pub fn stop_processes(pids: &[u32]) {
         .collect();
     let pids = pids.as_slice();
     for &pid in pids {
-        signal(pid, 15);
+        oxabl_sys::process::terminate_process(pid, false).ok();
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     while pids.iter().any(|&pid| is_running(pid)) && Instant::now() < deadline {
@@ -426,7 +546,7 @@ pub fn stop_processes(pids: &[u32]) {
     }
     for &pid in pids {
         if is_running(pid) {
-            signal(pid, 9);
+            oxabl_sys::process::terminate_process(pid, true).ok();
         }
     }
 }
@@ -434,20 +554,13 @@ pub fn stop_processes(pids: &[u32]) {
 /// Whether the process `pid` exists and has not ended. A process that ended and
 /// waits for its parent is not running.
 pub fn is_running(pid: u32) -> bool {
-    if signal(pid, 0) != 0 {
-        return false;
-    }
-    // The third field of `/proc/<pid>/stat` after the command is the state.
-    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(stat) => stat
-            .rsplit_once(')')
-            .and_then(|(_, rest)| rest.split_whitespace().next())
-            .is_none_or(|state| state != "Z" && state != "X"),
-        Err(_) => true,
-    }
+    oxabl_sys::process::wait_process_exited(pid)
+        .map_or_else(|| oxabl_sys::process::process_alive(pid), |ended| !ended)
 }
 
-/// The children of process `pid`, where `/proc` names them. Empty elsewhere.
+/// The children of process `pid`, where `/proc` names them. Empty elsewhere: on
+/// Windows the job of the session ends them.
+#[cfg(unix)]
 fn child_pids(pid: u32) -> Vec<u32> {
     let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
         return Vec::new();
@@ -462,6 +575,11 @@ fn child_pids(pid: u32) -> Vec<u32> {
                 .collect::<Vec<u32>>()
         })
         .collect()
+}
+
+#[cfg(windows)]
+fn child_pids(_pid: u32) -> Vec<u32> {
+    Vec::new()
 }
 
 /// Where [`Session::launch_with`] runs `oxabl lsp`.
@@ -480,14 +598,6 @@ pub struct Launch<'a> {
     pub schema_cache: Option<&'a Path>,
     /// Environment variables for `oxabl lsp`, and so for the daemon it starts.
     pub env: &'a [(&'a str, &'a str)],
-}
-
-fn signal(pid: u32, signal: i32) -> i32 {
-    unsafe extern "C" {
-        fn kill(pid: i32, signal: i32) -> i32;
-    }
-    // Only the daemon registered under the test's private runtime directory.
-    unsafe { kill(pid as i32, signal) }
 }
 
 fn take_message(buf: &[u8]) -> Option<(Value, usize)> {

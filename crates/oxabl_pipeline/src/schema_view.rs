@@ -228,16 +228,18 @@ fn watched_directories(entries: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// The configured files, or the empty view that says why there are none.
-fn resolve(anchor: &Path) -> Result<Resolved, SchemaView> {
+fn resolve(anchor: &Path) -> Result<Resolved, Box<SchemaView>> {
     let empty = |config: Option<PathBuf>,
                  reason: String,
                  warnings: Vec<String>,
-                 directories: Vec<PathBuf>| SchemaView {
-        config,
-        databases: Vec::new(),
-        directories,
-        reason: Some(reason),
-        warnings,
+                 directories: Vec<PathBuf>| {
+        Box::new(SchemaView {
+            config,
+            databases: Vec::new(),
+            directories,
+            reason: Some(reason),
+            warnings,
+        })
     };
     match schema_sources(anchor) {
         SchemaSources::NoConfig { searched_from } => Err(empty(
@@ -305,7 +307,7 @@ pub fn schema_view(anchor: &Path) -> SchemaView {
 pub fn schema_view_until(anchor: &Path, stop: &dyn Fn() -> bool) -> Option<SchemaView> {
     let resolved = match resolve(anchor) {
         Ok(resolved) => resolved,
-        Err(view) => return Some(view),
+        Err(view) => return Some(*view),
     };
     let fs = EncodedFileSystem::new(resolved.decoding);
     // Tables declared by the files read so far: the loader accepts a field
@@ -351,11 +353,11 @@ pub fn schema_view_table(
         view.reason
             .unwrap_or_else(|| "no schema is configured".to_string())
     })?;
-    let wanted = std::fs::canonicalize(database).unwrap_or_else(|_| database.to_path_buf());
+    let wanted = oxabl_common::canonical_path(database).unwrap_or_else(|_| database.to_path_buf());
     let Some(at) = resolved
         .files
         .iter()
-        .position(|f| std::fs::canonicalize(f).unwrap_or_else(|_| f.clone()) == wanted)
+        .position(|f| oxabl_common::canonical_path(f).unwrap_or_else(|_| f.clone()) == wanted)
     else {
         return Err(format!(
             "{} is not a configured .df file",
