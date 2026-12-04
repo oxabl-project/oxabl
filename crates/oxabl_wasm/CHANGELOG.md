@@ -1,5 +1,14 @@
 # Changelog
 
+## [3.0.2](https://github.com/oxabl-project/oxabl/compare/oxabl_wasm-v3.0.1...oxabl_wasm-v3.0.2) (2026-12-04)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl bumped from 10.0.0 to 10.0.1
+
 ## [3.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl_wasm-v3.0.0...oxabl_wasm-v3.0.1) (2026-12-03)
 
 

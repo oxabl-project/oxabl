@@ -1,5 +1,5 @@
 {
-  "crates/oxabl": "10.0.0",
+  "crates/oxabl": "10.0.1",
   "crates/oxabl_lexer": "5.0.1",
   "crates/oxabl_parser": "8.0.1",
   "crates/oxabl_ast": "9.0.0",
@@ -15,8 +15,8 @@
   "crates/oxabl_pipeline": "8.0.0",
   "crates/oxabl_formatter": "5.0.1",
   "crates/oxabl_index": "10.0.0",
-  "crates/oxabl_lsp": "6.0.0",
-  "crates/oxabl_wasm": "3.0.1",
+  "crates/oxabl_lsp": "6.0.1",
+  "crates/oxabl_wasm": "3.0.2",
   "crates/oxabl_daemon_protocol": "0.7.0",
   "crates/oxabl_daemon": "0.13.0",
   "crates/oxabl_flow": "0.7.1",
@@ -24,12 +24,12 @@
   "crates/oxabl_scope": "0.5.1",
   "crates/oxabl_effects": "0.5.1",
   "crates/oxabl_nulls": "0.5.1",
-  "crates/oxabl_build": "0.12.0",
-  "crates/oxabl_build_remote": "0.3.2",
+  "crates/oxabl_build": "0.12.1",
+  "crates/oxabl_build_remote": "0.3.3",
   "crates/oxabl_debug": "0.3.0",
   "crates/oxabl_dap": "0.3.0",
   "crates/oxabl_dotnet": "0.2.0",
   "crates/oxabl_sys": "0.2.0",
-  "clients/vscode": "0.17.0",
+  "clients/vscode": "0.17.1",
   "crates/oxabl_bench": "0.1.4"
 }

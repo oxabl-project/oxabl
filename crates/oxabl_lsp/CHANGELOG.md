@@ -1,5 +1,14 @@
 # Changelog
 
+## [6.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl_lsp-v6.0.0...oxabl_lsp-v6.0.1) (2026-12-04)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_build bumped from 0.12.0 to 0.12.1
+
 ## [6.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_lsp-v5.0.0...oxabl_lsp-v6.0.0) (2026-12-03)
 
 

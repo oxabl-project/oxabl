@@ -1,6 +1,6 @@
 [package]
 name = "oxabl_lsp"
-version = "6.0.0"
+version = "6.0.1"
 edition = "2024"
 license = "MIT"
 description = "stdio LSP server surfacing oxabl parse/lint/preprocessor diagnostics live in an editor"
@@ -10,7 +10,7 @@ repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_lsp"
 oxabl_analyze = { path = "../oxabl_analyze", version = "8.0.0" }
 # The compile views (`oxabl/compileView`, `oxabl/checkSyntax`) compile on a
 # worker of the build tool.
-oxabl_build = { path = "../oxabl_build", version = "0.12.0" }
+oxabl_build = { path = "../oxabl_build", version = "0.12.1" }
 oxabl_common = { path = "../oxabl_common", version = "4.0.0" }
 # The server reaches the lexer, parser, preprocessor, formatter, and schema
 # loader *through* `oxabl_pipeline` and `oxabl_analyze` — it names none of them
