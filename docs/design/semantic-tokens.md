@@ -61,12 +61,12 @@ position in `SemanticKind::ALL` is the number that the client sees.
 | --- | --- | --- |
 | `variable` | a variable, stream, frame or widget | yes |
 | `parameter` | a parameter of a procedure, function, method or event | yes |
-| `property` | a property of a class | yes |
+| `property` | a property of a class, or a member of a built-in enum | yes |
 | `function` | an internal procedure or a user-defined function | yes |
-| `method` | a method of a class, declared there or inherited | yes |
-| `class` | a class in a type position, `NEW`, `CAST`, `INHERITS`, `IMPLEMENTS` or `USING`, or the class that a class file declares | yes |
-| `interface` | an interface, in the same places | yes |
-| `event` | an event of a class | yes |
+| `method` | a method of a class, declared there or inherited, also one of a built-in class | yes |
+| `class` | a class, also a built-in class or enum, in a type position, `NEW`, `CAST`, `INHERITS`, `IMPLEMENTS` or `USING`, or the class that a class file declares | yes |
+| `interface` | an interface, also a built-in one, in the same places | yes |
+| `event` | an event of a class, also of a built-in class | yes |
 | `table` | a database table, its default buffer, or the buffer that `FOR EACH table` opens | no |
 | `tempTable` | a temp-table | no |
 | `buffer` | a buffer that the code declares (`DEFINE BUFFER`, a buffer parameter), also one with the name of its table | no |
@@ -78,6 +78,8 @@ The VS Code extension gives each type that is not a standard one a super type,
 so a theme that knows nothing of oxabl still colours it: `table`, `tempTable`
 and `dataset` are `type`, `buffer` is `variable`, and `databaseField` and
 `tempTableField` are `property`.
+
+A built-in type and a member of a built-in type have tokens like the ones of a workspace class, when the resolve pass resolves the name to one built-in row (`builtin-classes.md`). A static built-in member has the modifier `static`.
 
 A buffer that the code declares is its own record scope. So it is a `buffer`
 even when it has the name of its table. Document highlights use the same rule.
