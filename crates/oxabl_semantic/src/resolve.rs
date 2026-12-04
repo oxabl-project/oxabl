@@ -8047,7 +8047,7 @@ impl<'a> ResolveWalker<'a> {
                     self.symbols.record_builtin_member(sym, *row);
                     if kind == SymbolKind::Function {
                         let params = self.builtin_call_params(*row, class);
-                        self.symbols.record_method_params(sym, params.into());
+                        self.symbols.record_method_params(sym, params);
                     }
                 }
             }
@@ -8358,7 +8358,7 @@ impl<'a> ResolveWalker<'a> {
     }
 
     /// The parameters of the built-in method `row`, with their modes and extents.
-    fn builtin_call_params(&mut self, row: BuiltinMemberId, class: SymbolId) -> Vec<CallParam> {
+    fn builtin_call_params(&mut self, row: BuiltinMemberId, class: SymbolId) -> Arc<[CallParam]> {
         let view = Catalog::shipped().member(row);
         view.params()
             .map(|param| CallParam {
