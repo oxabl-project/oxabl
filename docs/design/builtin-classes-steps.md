@@ -182,6 +182,7 @@ Verify: `cargo xtask ci --changed`.
 ## Step 13. The performance pass (B21)
 
 - It runs last, before the release. It measures every fixture of "Cost" against its budget, and brings each number that is over inside it (the blob size, the gzip size of `oxabl_wasm`, and the resolve cost of the builtin fixtures if a step left one over).
+- B21b is the resolve pass. The numbers and the state of each budget are in "Step 13 (B21b): the numbers" below. B21a is the catalog format.
 
 ## Cost
 
@@ -200,7 +201,7 @@ The budget applies to `semantic_bench` fixtures, measured on the integration bra
 | `builtin_catalog/decode` | B8b | At most 3 M instructions. |
 | Allocations of a catalog read | 0 | 0 (`crates/oxabl_bench/tests/builtin_catalog_alloc.rs`). |
 | Allocations of the resolve pass of `tiny`, `medium`, `class_members` | 3, 4, 35 | Equal, within 0.5% (the same test). |
-| Allocations of the resolve pass of `builtin_members` | B13 | The B13 number, ±0.5%. |
+| Allocations of the resolve pass of `builtin_members` | B21b | 87 allocations and 22,844 bytes, ±0.5% (it was 138 and 27,972 after B13). |
 | `builtin_catalog.bin` | 693,652 bytes | At most 650 KB. Over today: B21 brings it down (`shipped.rs` holds the ceiling). |
 | `oxabl_wasm` raw | 7,849,702 bytes before the reader moved | At least 300 KB less (7,530,013 now). |
 | `oxabl_wasm` gzip | 2,007,923 bytes before the reader moved | At most +50 KB (2,090,689 now: over, B21). |
@@ -210,6 +211,7 @@ How the steps keep the cost low:
 
 - A built-in supertype gets no symbol. The lattice reads the ancestors of the catalog.
 - A built-in level is read by name on the first lookup, with the binary search of `members_named`, which allocates nothing (`builtin_catalog_alloc.rs` guards it).
+- The candidates of a member are rows in a few shared vectors of the symbol table (`InheritedSets`): a candidate has no entry in a hash table and no list of its own, and a receiver that is a class or an interface is read by name with no entry to prepare (`builtin-data-layout.md`, "The resolve pass").
 - `Progress.Lang.Object` is not a level of every walk: a miss reads its tail once.
 - A class with no built-in ancestor skips the built-in work.
 
@@ -272,3 +274,32 @@ Measured with the probe above (warm, isolated), base `8c8c33c7a` with the probe,
 Each `builtin_*` fixture is below its twin on both passes, as the budget wants. The count of a run varies by about 100 instructions with the heap layout of the process, so the probe runs every binary from one path. The cold method of "The base" gives for `builtin_classes` 63,323 to 72,729 and for `builtin_members` 88,646 to 173,653 (`/resolve`, the same machine); its noise is about 3,000 instructions between two runs of one binary, which is more than the budget of a no-built-in fixture, so it cannot gate one.
 
 Where the cost goes. A member that is looked up mints one symbol for each candidate (`JsonObject:Add` has 17), and a symbol costs about 1.2 K instructions: its entry in the symbol arena, the side table of its row, the side table of its parameter list (a list of `CallParam`, with the types of the catalog read for each), and the link to the overload set. `builtin_members` mints 64 of them for 30 member names. A file with a built-in member also pays the first insert of each side table and a growth of the count table. The step does not mint fewer: the pick of step 3 reads each candidate, and hover and signature help (steps 6 and 7) read its row. The design that mints no symbol for a candidate (a range of rows that the pick reads in place, planned for step 3) is the way to the budget of `builtin_members`; step 13 states the number again.
+
+### Step 13 (B21b): the numbers
+
+Measured with the warm probe above, on one path, base = `feat/builtin-classes` at `06bf9f2ed` (every step merged), now = this branch. The "pre-B13" columns are the base of the table of step 2 above, which the budgets use. Instructions of one pass, and allocations of one pass.
+
+| Fixture | `/resolve` pre-B13 | `/resolve` base | `/resolve` now | Change from pre-B13 | `/analyze_file` pre-B13 | `/analyze_file` base | `/analyze_file` now | Change from pre-B13 | Allocations (resolve) | Budget |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| `tiny` | 3,966 | 3,968 | 3,970 | +0.10% | 10,203 | 10,210 | 10,211 | +0.08% | 3, equal | ±0.3%: met |
+| `medium` | 9,551 | 9,553 | 9,555 | +0.04% | 26,794 | 26,816 | 26,813 | +0.07% | 4, equal | ±0.3%: met |
+| `skipped` | 23,098 | 23,126 | 23,108 | +0.04% | 41,395 | 41,412 | 41,425 | +0.07% | 8, equal | ±0.3%: met |
+| `schema_heavy` | 57,721 | 57,723 | 57,724 | +0.01% | 88,718 | 88,757 | 88,850 | +0.15% | 12, equal | ±0.3%: met |
+| `class_members` | 70,060 | 70,530 | 70,546 | +0.69% | 140,647 | 141,064 | 141,418 | +0.55% | 35, equal | +0.5%: missed by 0.19% and 0.05% (see the noise below) |
+| `class_members_indexed` | 108,034 | 109,003 | 108,436 | +0.37% | 132,489 | 133,218 | 133,089 | +0.45% | 113 to 110 | +0.5%: met |
+| `builtin_classes` | 62,872 | 75,385 | 72,681 | +15.6% | 70,646 | 83,278 | 80,733 | +14.3% | 62 to 56 | +10%: missed by 5.6% |
+| `builtin_members` | 90,022 | 179,371 | 159,296 | +76.9% | 117,016 | 231,645 | 215,067 | +83.8% | 138 to 87 | +20%: missed by 56.9% |
+| `builtin_classes_twin` | 661,729 | 665,206 | 667,188 | +0.8% | 669,625 | 673,966 | 675,876 | +0.9% | 882 to 881 | no budget |
+| `builtin_members_twin` | 904,568 | 935,855 | 937,050 | +3.6% | 955,947 | 983,675 | 987,398 | +3.3% | 1,080 to 1,086 | no budget |
+
+Each `builtin_*` fixture is below its twin on both passes. The resolve budget of `builtin_members` in `builtin_catalog_alloc.rs` is 87 allocations and 22,844 bytes now (it was 138 and 27,972).
+
+**The noise.** The same source (the commit of the step 2 base with the probe) gives other counts when it is built again: in this session `medium` read 9,491 (9,551 in the table of step 2), `class_members` 70,464, `class_members_indexed` 108,195, `builtin_classes` 63,108 and `builtin_members` 90,247. The layout of the binary moves a count by up to 0.6%, which is more than the ±0.3% of a small fixture and about the +0.5% of `class_members`. Against that build, `class_members` is +0.12%, `class_members_indexed` +0.22%, `builtin_classes` +15.2% and `builtin_members` +76.5%. A budget of 0.5% or less on a fixture of 70,000 instructions needs the base built in the same session.
+
+**What the change did.** The candidates of a member are rows in shared vectors of the symbol table, a parameter list is made in place, a class or an interface receiver is read by name with no entry to prepare, and the last built-in receiver is remembered. `builtin_members` went from 179,371 to 159,296 (-11.2%) and from 138 to 87 allocations; `builtin_classes` from 75,385 to 72,681 (-3.6%).
+
+**What each lever gave, `builtin_members` `/resolve`.** The vectors and the parameter lists in place: 179,371 to 162,049. The read by name: 162,049 to 160,573. The last receiver, `method_set_open` for a built-in receiver and the inline extent wrapper: 160,573 to 158,854. The split of the function for the ratchet: 159,296.
+
+**Where the cost is.** `builtin_members` `/resolve` costs 69,000 instructions more than before step 2 (callgrind, instructions of each function, before and after): the code of the resolve pass 33,400 (`mint_builtin_candidate` 6,800, `lookup_inherited` 5,700, `builtin_resolved` 2,900, `reachable_rows` 2,200, the entry of the name and the probe of a class with a built-in ancestor 3,000), the symbol table 5,900, the reader of the catalog 15,500 (`Catalog::type_ref` 6,000, `member_name` 3,700, `param` 2,700, `members_named` 2,000), the allocator and the hash tables 5,400, other 7,900. `Catalog::type_named` is 17,900 of the 159,000, and the same in the base. In `builtin_classes`, `type_named` is 22,000 of the 72,700.
+
+The design that the budget of +20% needs does not pay as a design of symbols. The 66 candidates of the fixture cost about 470 instructions each: the symbol and its run take 140, the type of the return value 130 (`type_ref` and the symbol of a class type) and the parameters 200 (`Catalog::param` and the type of each). A candidate with no symbol saves the 140 only. Its type and its parameters are what the pick, hover, signature help and `CL006` read as `ResolvedType`s of this file, and a class type of a parameter is a symbol: reading them from the row when the pick needs them needs a symbol for each class type of each row in the set before the check pass runs (it holds no `&mut`), which is the scan of every parameter again. A list made for the call that needs it (the arity of the call) would leave the lists of the other overloads missing for signature help and for the count verdict of `CL006`. Neither is done here; the remaining cost is in the reader of the catalog (`type_ref` 93 and `param` 68 instructions for each call, `type_named`, `member_name`), which B21a owns.
