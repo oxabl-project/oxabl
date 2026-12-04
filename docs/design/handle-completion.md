@@ -72,33 +72,33 @@ The union of the attributes and methods of every handle type, one item for each 
 
 The handle tables are `&'static` data, and the built-in classes are one blob that the binary reads in place (`Catalog::shipped()`). Nothing reads them on the lex, parse or analysis path of a file that names no built-in type: only a completion request after a colon reads them. The resolve pass records, for a declaration of a built-in class type, the `BuiltinTypeId` of the class (`SymbolTable::builtin_type`); this is one map entry, made where the pass already looks the class up. It asks the catalog for a name only when the first segment of the name is one of the three roots of the built-in types (`Progress`, `OpenEdge`, `Ccs`): a bare name, a name of the workspace (`app.Util`) and a name of a variable never read it. The inference of a handle type indexes the navigation sites of the base once for each request, and reads the expanded tokens, which the base keeps (or makes once).
 
-**The first read of the catalog.** `Catalog::shipped()` checks the whole blob once for each process, the first time that a file asks for a type with a built-in root. The check costs 10.14 M instructions (about 0.5 ms), as `builtin_catalog/decode` shows. A bench that runs a pass once under callgrind counts it, so the numbers of the fixtures that name a built-in type below are given with it and without it.
+**The first read of the catalog.** `Catalog::shipped()` runs the structure checks of the blob once for each process (`decode_trusted`: 62.6 K instructions, 56 K of them the UTF-8 check of the string pools), the first time that a file asks for a type with a built-in root. The content checks run in a test, not at run time (`builtin-data-layout.md`, "Validation"). A bench that runs a pass once under callgrind counts the first read, so the fixtures that name a built-in type are given with it and without it.
 
 **Instructions of the resolve pass** (callgrind, one run of the pass, `docs/design/builtin-classes-steps.md`, "Cost"; the base is the commit before the readers moved):
 
 | Fixture | Base | Catalog | Change |
 | --- | --- | --- | --- |
-| `tiny` | 115,326 | 114,969 | -0.31% |
-| `medium` | 118,115 | 117,764 | -0.30% |
-| `skipped` | 132,434 | 131,893 | -0.41% |
-| `class_members` | 178,344 | 176,917 | -0.80% |
-| `class_members_indexed` | 216,785 | 215,955 | -0.38% |
-| `schema_heavy` | 165,845 | 165,458 | -0.23% |
-| `builtin_classes`, first read included | 167,791 | 10,309,405 | +10.14 M (the first read) |
-| `builtin_classes`, first read left out | 167,791 | 169,306 | +0.90% |
-| `builtin_members`, first read included | 197,770 | 10,336,052 | +10.14 M (the first read) |
-| `builtin_members`, first read left out | 197,770 | 195,953 | -0.92% |
+| `tiny` | 115,326 | 114,984 | -0.30% |
+| `medium` | 118,115 | 117,785 | -0.28% |
+| `skipped` | 132,434 | 131,880 | -0.42% |
+| `class_members` | 178,344 | 176,971 | -0.77% |
+| `class_members_indexed` | 216,785 | 215,996 | -0.36% |
+| `schema_heavy` | 165,845 | 165,481 | -0.22% |
+| `builtin_classes`, first read included | 167,791 | 231,899 | +38.2% |
+| `builtin_classes`, first read left out | 167,791 | 169,320 | +0.91% |
+| `builtin_members`, first read included | 197,770 | 258,561 | +30.7% |
+| `builtin_members`, first read left out | 197,770 | 195,982 | -0.90% |
 
-The fixtures with no built-in type are a little faster: a bare name stopped at a binary search of the text table, and it now stops at the check of the first segment. `analyze_file` of the same fixtures changes by -0.17%, -0.16%, -0.20%, -0.30%, -0.25%, and for `builtin_classes` and `builtin_members` (first read left out) by +0.65% and -0.41%. The declare and check passes do not change (at most 4 instructions of difference). The instruction counts are equal on two runs.
+The fixtures with no built-in type are a little faster: a bare name stopped at a binary search of the text table, and it now stops at the check of the first segment. `analyze_file` of the same fixtures changes by -0.16%, -0.15%, -0.19%, -0.30% and -0.24%. The first read is a cost of the process, not of a file: the plan budget of +10% and +20% for the two fixtures holds without it and is missed with it, because a pass that runs once under callgrind meets the whole cost of the first read. The instruction counts are equal on two runs.
 
 **Size.** Measured on one machine, with `cargo build -p oxabl_wasm --target wasm32-unknown-unknown --release` (the build of the CI job `wasm`), against the commit before the readers moved to the catalog:
 
 | Artifact | Before | After | Change | Design budget |
 | --- | --- | --- | --- | --- |
-| WASM, raw | 7,849,702 B | 7,548,917 B | -300,785 B | at least 300 KB less: met if a KB is 1,000 bytes (it misses by 6.4 KB if a KB is 1,024 bytes) |
-| WASM, gzip -9 | 2,007,923 B | 2,098,121 B | +90,198 B | at most 50 KB more: **missed** |
+| WASM, raw | 7,849,702 B | 7,530,013 B | -319,689 B | at least 300 KB less: met (also if a KB is 1,024 bytes) |
+| WASM, gzip -9 | 2,007,923 B | 2,090,689 B | +82,766 B | at most 50 KB more: **missed** |
 
-The blob is 693,652 B raw and 206,397 B gzip, over the draft estimate of the design (580 KB raw, 120 to 135 KB gzip), so the gzip budget cannot be met until the format is smaller (task B21). `crates/oxabl_wasm/size-budget.txt` holds the raw size, 7,548,917 B, and the CI job `wasm` fails when the module is more than 1% over it or more than 5% under it. The build time of `oxabl_semantic` (`cargo clean -p oxabl_semantic --release`, then `cargo build -p oxabl_semantic --release`, `CARGO_BUILD_JOBS=8`) is 4,471 ms and 4,409 ms before and 4,418 ms and 4,341 ms after: the 1.37 MB generated module and its 1,249 struct literals compile as fast as one `include_bytes!`.
+The blob is 693,652 B raw and 206,397 B gzip, over the draft estimate of the design (580 KB raw, 120 to 135 KB gzip), so the gzip budget cannot be met until the format is smaller (task B21). `crates/oxabl_wasm/size-budget.txt` holds the raw size, 7,530,013 B, and the CI job `wasm` fails when the module is more than 1% over it or more than 5% under it. The build time of `oxabl_semantic` (`cargo clean -p oxabl_semantic --release`, then `cargo build -p oxabl_semantic --release`, `CARGO_BUILD_JOBS=8`) is 4,471 ms and 4,409 ms before and 4,418 ms and 4,341 ms after: the 1.37 MB generated module and its 1,249 struct literals compile as fast as one `include_bytes!`.
 
 The tables of the handles are laid out to keep the part that is not text small. The URL of a page is built from its file name when the documentation is resolved, and is not stored for each of the 2,300 pages. The earlier size measurement of the text table (`49604f7c`: WASM raw +1.16 MB, gzip +177 KB over the commit before the first change) is gone with the table.
 

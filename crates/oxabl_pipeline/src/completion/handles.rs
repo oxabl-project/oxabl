@@ -14,8 +14,8 @@ use std::sync::Arc;
 use oxabl_common::VirtualSpan;
 use oxabl_lexer::Kind;
 use oxabl_semantic::builtin::{
-    AccessModifier, BuiltinMemberId, BuiltinMemberKind, BuiltinNameId, BuiltinShape, BuiltinType,
-    BuiltinTypeId, Catalog, Extent, MemberView, TypeView,
+    AccessModifier, BuiltinMemberId, BuiltinMemberKind, BuiltinNameId, BuiltinType, BuiltinTypeId,
+    Catalog, MemberView,
 };
 use oxabl_semantic::{
     ClassResolution, NamespaceId, PrimitiveTy, Resolution, ResolvedType, ScopeId, SiteTarget,
@@ -884,7 +884,7 @@ fn builtin_item(catalog: &Catalog<'_>, rows: &[BuiltinMemberId]) -> Candidate {
         BuiltinMemberKind::Method => {
             let params = member
                 .params()
-                .map(|param| type_text(catalog, &owner, param.ty))
+                .map(|param| type_text(&member, param.ty))
                 .collect::<Vec<_>>()
                 .join(", ");
             let more = match overloads.saturating_sub(1) {
@@ -901,17 +901,13 @@ fn builtin_item(catalog: &Catalog<'_>, rows: &[BuiltinMemberId]) -> Candidate {
                 ItemKind::Method,
                 format!(
                     "METHOD {statik}{}{params}{more}",
-                    type_text(catalog, &owner, member.ty())
+                    type_text(&member, member.ty())
                 ),
             )
         }
         BuiltinMemberKind::EnumValue => (ItemKind::EnumMember, owner.name().to_string()),
-        BuiltinMemberKind::Property => {
-            (ItemKind::Property, type_text(catalog, &owner, member.ty()))
-        }
-        BuiltinMemberKind::Variable => {
-            (ItemKind::Variable, type_text(catalog, &owner, member.ty()))
-        }
+        BuiltinMemberKind::Property => (ItemKind::Property, type_text(&member, member.ty())),
+        BuiltinMemberKind::Variable => (ItemKind::Variable, type_text(&member, member.ty())),
         BuiltinMemberKind::Event => (ItemKind::Event, "EVENT".to_string()),
         // A constructor is no member of a surface.
         BuiltinMemberKind::Constructor => (ItemKind::Method, "CONSTRUCTOR".to_string()),
@@ -931,51 +927,11 @@ fn builtin_item(catalog: &Catalog<'_>, rows: &[BuiltinMemberId]) -> Candidate {
     }
 }
 
-/// A type as the detail of an item writes it: the ABL name, with `EXTENT`
-/// after an array.
-fn type_text(catalog: &Catalog<'_>, owner: &TypeView<'_>, ty: BuiltinType) -> String {
-    let extent = |extent: Extent| match extent {
-        Extent::Scalar => String::new(),
-        Extent::Indeterminate => " EXTENT".to_string(),
-        Extent::Fixed(count) => format!(" EXTENT {count}"),
-    };
-    match ty {
-        BuiltinType::Void => "VOID".to_string(),
-        BuiltinType::Primitive(primitive, e) => format!("{}{}", primitive.abl_keyword(), extent(e)),
-        BuiltinType::Class(id, e) => format!("{}{}", catalog.ty(id).name(), extent(e)),
-        BuiltinType::GenericInstance(id, e) => {
-            let args = catalog
-                .generic_args(id)
-                .map(|arg| type_text(catalog, owner, arg))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!(
-                "{}<{args}>{}",
-                catalog.ty(catalog.generic_base(id)).name(),
-                extent(e)
-            )
-        }
-        BuiltinType::TypeParam(index, e) => {
-            let name = owner
-                .type_params()
-                .nth(usize::from(index))
-                .unwrap_or("T")
-                .to_string();
-            format!("{name}{}", extent(e))
-        }
-        BuiltinType::External(name, e) => format!("{}{}", catalog.str(name), extent(e)),
-        BuiltinType::Shape(shape) => match shape {
-            BuiltinShape::Buffer => "BUFFER",
-            BuiltinShape::Table => "TABLE",
-            BuiltinShape::TableHandle => "TABLE-HANDLE",
-            BuiltinShape::Dataset => "DATASET",
-            BuiltinShape::DatasetHandle => "DATASET-HANDLE",
-        }
-        .to_string(),
-        BuiltinType::Any => "ANY".to_string(),
-        BuiltinType::SelfType => "Self".to_string(),
-        BuiltinType::Unknown => "?".to_string(),
-    }
+/// A type as the detail of an item writes it.
+fn type_text(member: &MemberView<'_>, ty: BuiltinType) -> String {
+    let mut text = String::new();
+    member.write_type(ty, &mut text);
+    text
 }
 
 /// The documentation of an item of [`ItemData::Reference`]: an attribute

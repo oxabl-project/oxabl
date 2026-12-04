@@ -4,6 +4,6 @@
 # under it: the pull request that changes the size writes the new number here.
 # The design budget of the built-in catalog is at least 300 KB smaller than the module before the
 # readers moved to the catalog (7,849,702 bytes) and at most 50 KB more gzip (2,007,923 bytes).
-# Measured on the change that moved them: 7,548,917 bytes, and 2,098,121 bytes with gzip -9
+# Measured on the change that moved them: 7,530,013 bytes, and 2,090,689 bytes with gzip -9
 # (`docs/design/handle-completion.md`, "Cost").
-7548917
+7530013

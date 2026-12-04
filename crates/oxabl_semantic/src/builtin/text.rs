@@ -91,7 +91,9 @@ impl MemberView<'_> {
         }
     }
 
-    fn write_type(&self, ty: BuiltinType, out: &mut String) {
+    /// A type as a signature writes it (`CHARACTER`, `Progress.Lang.Object EXTENT`,
+    /// `HashMap<K, V>`), written into `out`. A type parameter reads as its name on the owner.
+    pub fn write_type(&self, ty: BuiltinType, out: &mut String) {
         match ty {
             BuiltinType::Void => out.push_str("VOID"),
             BuiltinType::Primitive(primitive, extent) => {

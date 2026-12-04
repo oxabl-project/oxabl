@@ -10,17 +10,25 @@ static BYTES: &[u8] = include_bytes!("../builtin_catalog.bin");
 static SHIPPED: OnceLock<Catalog<'static>> = OnceLock::new();
 
 impl Catalog<'static> {
-    /// The catalog that ships with oxabl. The first call decodes it with every check of
-    /// [`Catalog::decode`], once; later calls read the same value. No call allocates after the
-    /// first, and a call that finds the value ready takes no lock.
+    /// The catalog that ships with oxabl. The first call runs the structure checks of
+    /// [`Catalog::decode_trusted`] (about 62 K instructions, 56 K of them the UTF-8 check of the two string pools), once; later calls read the same
+    /// value. No call allocates after the first, and a call that finds the value ready takes no
+    /// lock.
     ///
-    /// A build whose bytes do not decode stops at the first call. The test
-    /// `the_shipped_catalog_is_valid` decodes the same bytes, so such a build cannot pass CI.
+    /// The content passes (10 M instructions) do not run here: the test
+    /// `the_shipped_catalog_is_valid` runs every check of [`Catalog::decode`] on the same bytes,
+    /// so a build whose bytes fail one cannot pass CI. A build whose bytes fail the structure
+    /// checks stops at the first call.
     pub fn shipped() -> &'static Catalog<'static> {
-        SHIPPED.get_or_init(|| match Catalog::decode(BYTES) {
-            Some(catalog) => catalog,
-            None => panic!("builtin_catalog.bin is not a valid catalog: run builtin-catalog-table"),
-        })
+        SHIPPED.get_or_init(load)
+    }
+}
+
+/// The value of [`Catalog::shipped`].
+fn load() -> Catalog<'static> {
+    match Catalog::decode_trusted(BYTES) {
+        Some(catalog) => catalog,
+        None => panic!("builtin_catalog.bin is not a valid catalog: run builtin-catalog-table"),
     }
 }
 
@@ -52,6 +60,29 @@ mod tests {
         assert!(catalog.type_count() > 1000);
         assert!(catalog.member_count() > 10_000);
         assert!(shipped_bytes().len() <= CURRENT_CEILING_BYTES);
+    }
+
+    /// The load of the shipped catalog runs no content pass, and the full decode does: the
+    /// counter is the one of `validate::check_content`. The catalog that `load` gives is the one
+    /// that the full decode gives.
+    #[test]
+    fn the_load_of_the_shipped_catalog_runs_no_content_pass() {
+        use super::super::validate::CONTENT_PASSES;
+        let passes = || CONTENT_PASSES.with(std::cell::Cell::get);
+        let before = passes();
+        let loaded = load();
+        assert_eq!(passes(), before, "the load ran a content pass");
+        let full = Catalog::decode(shipped_bytes()).expect("the shipped bytes decode");
+        assert_eq!(
+            passes(),
+            before + 1,
+            "the full decode runs the content passes"
+        );
+        assert_eq!(loaded.version(), full.version());
+        assert_eq!(loaded.source(), full.source());
+        assert_eq!(loaded.type_count(), full.type_count());
+        assert_eq!(loaded.member_count(), full.member_count());
+        assert_eq!(loaded.name_count(), full.name_count());
     }
 
     #[test]

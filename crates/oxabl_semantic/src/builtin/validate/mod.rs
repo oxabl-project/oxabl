@@ -20,7 +20,35 @@ pub(super) fn ensure(condition: bool) -> Option<()> {
     condition.then_some(())
 }
 
+/// Every check: the structure, then the content of the columns.
 pub(super) fn decode(bytes: &[u8]) -> Option<Catalog<'_>> {
+    let catalog = decode_trusted(bytes)?;
+    check_content(&catalog)?;
+    Some(catalog)
+}
+
+/// The content passes: each id, order, flag and layout rule of the columns.
+fn check_content(catalog: &Catalog<'_>) -> Option<()> {
+    #[cfg(test)]
+    CONTENT_PASSES.with(|runs| runs.set(runs.get() + 1));
+    columns::check(catalog)?;
+    refs::check(catalog)?;
+    types::check(catalog)?;
+    rows::check(catalog)
+}
+
+// The runs of the content passes on this thread, for the test that shows that the load of the
+// shipped catalog runs none.
+#[cfg(test)]
+thread_local! {
+    pub(super) static CONTENT_PASSES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The structure checks only: the header, the columns (position, size, overlap), the counts, the
+/// lengths and the UTF-8 of the pools. The content of the columns is not read, so a reader of a
+/// blob that fails a content check can panic on an index (the code has no `unsafe`, so it never
+/// reads outside the blob). For bytes whose full [`decode`] a test proved.
+pub(super) fn decode_trusted(bytes: &[u8]) -> Option<Catalog<'_>> {
     ensure(bytes.len() <= MAX_BLOB_BYTES)?;
     let header = Header::read(bytes)?;
     let cols = read_columns(bytes)?;
@@ -28,19 +56,14 @@ pub(super) fn decode(bytes: &[u8]) -> Option<Catalog<'_>> {
     check_lengths(&cols, &counts)?;
     let names = std::str::from_utf8(cols[Column::MnamePool.index()]).ok()?;
     let strs = std::str::from_utf8(cols[Column::StrPool.index()]).ok()?;
-    let catalog = Catalog {
+    Some(Catalog {
         cols,
         counts,
         names,
         strs,
         version: header.version,
         source: header.source,
-    };
-    columns::check(&catalog)?;
-    refs::check(&catalog)?;
-    types::check(&catalog)?;
-    rows::check(&catalog)?;
-    Some(catalog)
+    })
 }
 
 struct Header {
