@@ -57,6 +57,9 @@ const SPECIAL_HEAD: &str = "CLASS app.Special INHERITS app.Util:
     END METHOD.
 ";
 
+/// The members of `Progress.Lang.Object`, which every class has.
+const OBJECT_METHODS: &[&str] = &["Clone", "Equals", "GetClass", "ToString"];
+
 fn files(case: Case) -> Files {
     Files::config_a(case)
         .file("lib/app/Util.cls", UTIL)
@@ -112,7 +115,10 @@ fn a_variable_of_a_class_gives_its_public_instance_members() {
         let list = answer.list();
         instance_members(list);
         list.lacks(&["cHidden", "Secret", "iGuarded", "Guard", "iCount", "Shared"]);
-        assert!(list.incomplete, "{}", list.summary());
+        // The members of `Progress.Lang.Object` are read from the built-in catalog, so the list
+        // is whole.
+        must_have(list, OBJECT_METHODS);
+        assert!(!list.incomplete, "{}", list.summary());
     });
 }
 
@@ -147,7 +153,8 @@ END CLASS.
         list.contains(EVENT, &["Changed"]);
         // A private member of the parent is not reached, and no static one.
         list.lacks(&["cHidden", "Secret", "iCount", "Shared"]);
-        assert!(list.incomplete, "{}", list.summary());
+        must_have(list, OBJECT_METHODS);
+        assert!(!list.incomplete, "{}", list.summary());
     });
 }
 
@@ -349,14 +356,15 @@ fn a_member_access_inside_an_expression_finds_the_receiver() {
 }
 
 /// A `PROTECTED` member of a built-in class is listed in a subclass of the class that declares
-/// it, through a class of the workspace too, and nowhere else.
+/// it (`THIS-OBJECT`, `SUPER` and the names of the body), through a class of the workspace too,
+/// and never through a value, as the resolve pass reads a built-in receiver from outside.
 #[test]
 fn a_protected_member_of_a_built_in_class_is_listed_in_a_subclass_only() {
     const ENTITY: &str = "OpenEdge.BusinessLogic.BusinessEntity";
-    let class = |name: &str, parent: &str| {
+    let class = |name: &str, parent: &str, receiver: &str| {
         format!(
             "CLASS app.{name} INHERITS {parent}:\n    METHOD PUBLIC VOID Run():\n        \
-             DEFINE VARIABLE be AS {ENTITY} NO-UNDO.\n        be:|\n    END METHOD.\nEND CLASS.\n"
+             DEFINE VARIABLE be AS {ENTITY} NO-UNDO.\n        {receiver}\n    END METHOD.\nEND CLASS.\n"
         )
     };
     let mut ws = files(Case::Upper)
@@ -369,24 +377,35 @@ fn a_protected_member_of_a_built_in_class_is_listed_in_a_subclass_only() {
     let guarded = ["ProDataSet", "SkipList"];
     let mut ask = |file: &str, marked: &str| ws.complete(file, marked);
 
-    // In a subclass of the class that declares the members.
-    for (file, source) in [
-        ("lib/app/Orders.cls", class("Orders", ENTITY)),
-        // Through a class of the workspace that inherits it.
-        ("lib/app/Deep.cls", class("Deep", "app.Mid")),
+    // In a subclass of the class that declares the members, and through a class of the
+    // workspace that inherits it.
+    for (file, name, parent) in [
+        ("lib/app/Orders.cls", "Orders", ENTITY),
+        ("lib/app/Deep.cls", "Deep", "app.Mid"),
     ] {
-        let answer = ask(file, &source);
+        for receiver in ["THIS-OBJECT:|", "SUPER:|", "|"] {
+            let answer = ask(file, &class(name, parent, receiver));
+            let list = answer.list();
+            list.contains(METHOD, &protected);
+            list.contains(PROPERTY, &guarded);
+            must_have(list, &["Clone", "ToString"]);
+        }
+        // Through a value of the class: the public members only.
+        let answer = ask(file, &class(name, parent, "be:|"));
         let list = answer.list();
-        list.contains(METHOD, &protected);
-        list.contains(PROPERTY, &guarded);
+        list.lacks(&protected);
+        list.lacks(&guarded);
         must_have(list, &["Clone", "ToString"]);
     }
 
     // In a class that inherits another class, in a class that inherits nothing and in a
     // procedure: the public members only.
     for (file, source) in [
-        ("lib/app/Other.cls", class("Other", "Progress.Lang.Object")),
-        ("lib/app/Apart.cls", class("Apart", "app.Util")),
+        (
+            "lib/app/Other.cls",
+            class("Other", "Progress.Lang.Object", "THIS-OBJECT:|"),
+        ),
+        ("lib/app/Apart.cls", class("Apart", "app.Util", "be:|")),
         (
             "plain.p",
             format!("DEFINE VARIABLE be AS {ENTITY} NO-UNDO.\nbe:|\n"),
@@ -398,4 +417,133 @@ fn a_protected_member_of_a_built_in_class_is_listed_in_a_subclass_only() {
         list.lacks(&guarded);
         must_have(list, &["Clone", "ToString"]);
     }
+}
+
+/// A class of the workspace that inherits a built-in class lists the members of the built-in
+/// class after its own, and its list is whole when the built-in class is.
+#[test]
+fn a_class_that_inherits_a_built_in_class_lists_its_built_in_members() {
+    const ERR: &str = "CLASS app.MyErr INHERITS Progress.Lang.AppError:
+    DEFINE PUBLIC PROPERTY Code AS INTEGER NO-UNDO GET. SET.
+    METHOD PUBLIC VOID Go():
+        THIS-OBJECT:|
+    END METHOD.
+END CLASS.
+";
+    // A new session for each request: a request after an edit reads a stale base, which is
+    // never whole.
+    let ask = |file: &str, source: &str| {
+        files(Case::Upper)
+            .file(
+                "lib/app/MyErr.cls",
+                &ERR.replace("THIS-OBJECT:|", "RETURN."),
+            )
+            .start()
+            .complete(file, source)
+    };
+    // Through its own body, with and without the colon: the names of the class body.
+    for marked in [ERR, &ERR.replace("THIS-OBJECT:|", "|")] {
+        let answer = ask("lib/app/MyErr.cls", marked);
+        let list = answer.list();
+        list.contains(PROPERTY, &["Code", "NumMessages"]);
+        list.contains(
+            METHOD,
+            &["Go", "GetMessage", "AddMessage", "ToString", "Clone"],
+        );
+        assert!(!list.incomplete, "{}", list.summary());
+    }
+    // Through a value of the class and through `SUPER`.
+    let answer = ask(
+        "main.p",
+        "DEFINE VARIABLE oErr AS app.MyErr NO-UNDO.\noErr:|\n",
+    );
+    let list = answer.list();
+    list.contains(PROPERTY, &["Code", "NumMessages"]);
+    list.contains(METHOD, &["GetMessage", "ToString"]);
+    assert!(!list.incomplete, "{}", list.summary());
+    let answer = ask(
+        "lib/app/MyErr.cls",
+        &ERR.replace("THIS-OBJECT:|", "SUPER:|"),
+    );
+    let list = answer.list();
+    list.contains(METHOD, &["GetMessage", "ToString"]);
+    list.lacks(&["Code", "Go"]);
+    assert!(!list.incomplete, "{}", list.summary());
+}
+
+/// A method of a built-in class is one more overload of a method of the workspace that has its
+/// name, unless it has the parameter types of that method: then the method is the one that it
+/// overrides. A name of the workspace reads no tail: the methods of `Progress.Lang.Object` are
+/// for a name that no class gave.
+#[test]
+fn a_method_of_the_workspace_hides_the_built_in_method_it_overrides() {
+    const OVER: &str = "CLASS app.Over INHERITS Progress.Lang.AppError:
+    METHOD PUBLIC OVERRIDE CHARACTER GetMessage(INPUT piNum AS INTEGER):
+        RETURN \"\".
+    END METHOD.
+    METHOD PUBLIC CHARACTER AddMessage(INPUT pcText AS CHARACTER):
+        RETURN \"\".
+    END METHOD.
+END CLASS.
+";
+    let mut ws = files(Case::Upper).file("lib/app/Over.cls", OVER).start();
+    let answer = ws.complete(
+        "main.p",
+        "DEFINE VARIABLE oOver AS app.Over NO-UNDO.\noOver:|\n",
+    );
+    let list = answer.list();
+    let detail = |name: &str| {
+        list.item(METHOD, name)["detail"]
+            .as_str()
+            .expect("a detail")
+            .to_string()
+    };
+    // The same parameters: the method of the class, with no other overload.
+    assert!(
+        !detail("GetMessage").contains("overload"),
+        "{}",
+        detail("GetMessage")
+    );
+    // Other parameters: the overloads of the catalog come after it.
+    assert!(
+        detail("AddMessage").contains("overload"),
+        "{}",
+        detail("AddMessage")
+    );
+    // A name of the catalog only: its own item, and the tail.
+    list.contains(METHOD, &["RemoveMessage", "ToString", "Clone"]);
+}
+
+/// An `ENUM` of the workspace has the implicit methods of an enum, and the members of
+/// `Progress.Lang.Enum`.
+#[test]
+fn an_enum_of_the_workspace_lists_the_methods_of_progress_lang_enum() {
+    let mut ws = files(Case::Upper).start();
+    let answer = ws.complete(
+        "main.p",
+        "DEFINE VARIABLE oColor AS app.Color NO-UNDO.\noColor:|\n",
+    );
+    let list = answer.list();
+    list.contains(METHOD, &["GetValue", "ToString", "Equals"]);
+    list.lacks(&["Red", "Green", "Blue"]);
+    assert!(!list.incomplete, "{}", list.summary());
+}
+
+/// A built-in class that the catalog does not hold whole leaves the list of its subclass open.
+#[test]
+fn a_class_that_inherits_an_incomplete_built_in_class_gives_an_incomplete_list() {
+    // `OpenEdge.Core.String` is in the catalog with members that the runtime has and it lacks.
+    let source = "CLASS app.Text INHERITS OpenEdge.Core.String:
+    METHOD PUBLIC VOID Go():
+        THIS-OBJECT:|
+    END METHOD.
+END CLASS.
+";
+    let answer = files(Case::Upper)
+        .file("lib/app/Text.cls", source)
+        .start()
+        .complete("lib/app/Text.cls", source);
+    let list = answer.list();
+    list.contains(METHOD, &["Go", "ToString"]);
+    assert!(list.incomplete, "{}", list.summary());
 }

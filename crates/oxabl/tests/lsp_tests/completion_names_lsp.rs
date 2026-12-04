@@ -152,11 +152,14 @@ END CLASS.
 
 /// N7.
 #[test]
-fn a_class_with_a_workspace_parent_gives_an_incomplete_list() {
+fn a_class_with_a_workspace_parent_gives_a_whole_list() {
     let mut ws = Files::config_a(Case::Upper).shapes().start();
     let answer = ws.complete("Square.cls", SQUARE);
     let list = answer.list();
-    assert!(list.incomplete, "{}", list.summary());
+    // Every class of the chain is read and the members of `Progress.Lang.Object` come from the
+    // built-in catalog.
+    assert!(!list.incomplete, "{}", list.summary());
+    list.contains(METHOD, &["ToString"]);
     list.contains(PROPERTY, &["iMine"]);
     list.contains(METHOD, &["Test"]);
 }
