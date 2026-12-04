@@ -1025,7 +1025,7 @@ a store gives such a host that VSIX. A local Windows window of another architect
 Linux x86_64 and Windows x86_64 (this is win32 arm64). Open this file in a
 window connected to WSL for ABL language features." with the offer to reopen
 the folder in WSL (the WSL extension's `remote-wsl.reopenInWSL`, else a link to
-the README); any other platform or CPU gets the same first sentence and a
+the docs page `https://docs.oxabl.org/toolchain/vscode/install/#windows-and-wsl`); any other platform or CPU gets the same first sentence and a
 message to run `cargo install oxabl`. These messages show with or without an
 `oxabl.toml`, like the install prompt.
 
