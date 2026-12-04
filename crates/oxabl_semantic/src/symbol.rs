@@ -16,7 +16,7 @@ use oxabl_lexer::oxabl_atom::OxablAtom;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::builtin::BuiltinTypeId;
+use crate::builtin::{BuiltinMemberId, BuiltinTypeId};
 use crate::{
     CallParam, ImportContext, IndexName, IndexedFileId, MemberParam, NamespaceId, ResolvedType,
     ScopeId, UnresolvedReason,
@@ -503,13 +503,22 @@ struct RecordLinks {
     unlinked: FxHashSet<SymbolId>,
 }
 
+/// The built-in types and member rows that a file uses: what the resolve pass minted a symbol
+/// for, each list sorted by id.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BuiltinUses {
+    pub types: Vec<BuiltinTypeId>,
+    pub members: Vec<BuiltinMemberId>,
+}
+
 /// What the side map keeps for a symbol of the built-in catalog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuiltinRef {
     /// The built-in type, by its id in the catalog. Kept for the symbol of the type and for
-    /// each declaration whose type it is. A member of the catalog comes with the member
-    /// lookups.
+    /// each declaration whose type it is.
     Type(BuiltinTypeId),
+    /// The member row of the catalog that the symbol of an inherited member stands for.
+    Member(BuiltinMemberId),
 }
 
 /// The `SymbolTable` side maps only a class-bearing file or an index-backed run
@@ -623,6 +632,8 @@ struct SymbolSideMaps {
     /// What each symbol that stands for, or is declared with, a documented built-in class
     /// means in [`Catalog::shipped`](crate::builtin::Catalog::shipped).
     builtin: FxHashMap<SymbolId, BuiltinRef>,
+    /// The built-in types and member rows that the file uses.
+    builtin_uses: BuiltinUses,
     /// The navigation record, kept only when the context asks for it
     /// ([`AnalysisContext::record_sites`](crate::AnalysisContext::record_sites)).
     navigation: Navigation,
@@ -772,6 +783,13 @@ impl SymbolTable {
         if !parents.is_empty() {
             self.side_mut().resolved_supertypes.insert(sym, parents);
         }
+    }
+
+    /// Whether any class or interface of the file has a resolved supertype.
+    pub(crate) fn has_resolved_supertypes(&self) -> bool {
+        self.side
+            .as_deref()
+            .is_some_and(|side| !side.resolved_supertypes.is_empty())
     }
 
     pub fn resolved_supertypes(&self, sym: SymbolId) -> &[SymbolId] {
@@ -1149,7 +1167,52 @@ impl SymbolTable {
     pub fn builtin_type(&self, sym: SymbolId) -> Option<BuiltinTypeId> {
         match self.side.as_deref()?.builtin.get(&sym)? {
             BuiltinRef::Type(ty) => Some(*ty),
+            BuiltinRef::Member(_) => None,
         }
+    }
+
+    /// Record that `sym` is a member of a built-in type: the row of the catalog that it stands
+    /// for.
+    pub(crate) fn record_builtin_member(&mut self, sym: SymbolId, row: BuiltinMemberId) {
+        self.side_mut().builtin.insert(sym, BuiltinRef::Member(row));
+    }
+
+    /// The row of the catalog that the member symbol `sym` stands for: one row for each
+    /// overload. `None` for any other symbol.
+    pub fn builtin_member(&self, sym: SymbolId) -> Option<BuiltinMemberId> {
+        match self.side.as_deref()?.builtin.get(&sym)? {
+            BuiltinRef::Member(row) => Some(*row),
+            BuiltinRef::Type(_) => None,
+        }
+    }
+
+    /// Keep the built-in types that the file has a symbol for and, with them, the member rows
+    /// of the symbols that stand for a built-in member (the end of the resolve pass).
+    pub(crate) fn record_builtin_uses(&mut self, types: Vec<BuiltinTypeId>) {
+        let side = self.side_mut();
+        let mut members: Vec<BuiltinMemberId> = side
+            .builtin
+            .values()
+            .filter_map(|reference| match reference {
+                BuiltinRef::Member(row) => Some(*row),
+                BuiltinRef::Type(_) => None,
+            })
+            .collect();
+        members.sort_unstable();
+        members.dedup();
+        side.builtin_uses = BuiltinUses { types, members };
+    }
+
+    /// The built-in types and member rows that the file uses, each sorted by id: the keys that
+    /// the workspace pass keeps for find references of a built-in name.
+    pub fn builtin_uses(&self) -> &BuiltinUses {
+        static NONE: BuiltinUses = BuiltinUses {
+            types: Vec::new(),
+            members: Vec::new(),
+        };
+        self.side
+            .as_deref()
+            .map_or(&NONE, |side| &side.builtin_uses)
     }
 
     /// The built-in type that the class or interface symbol `sym` stands for. `None` for a
