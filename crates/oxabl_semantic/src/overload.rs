@@ -253,6 +253,10 @@ pub(crate) fn fit(param: &CallParam, arg: &ResolvedType, lattice: ClassLattice<'
     let CallParamKind::Value(ty) = &param.kind else {
         return Fit::Maybe;
     };
+    // Two primitives, the common case: the rules below with no call.
+    if let (ResolvedType::Primitive(from), ResolvedType::Primitive(to)) = (arg, ty) {
+        return primitive_fit(*from, *to, param.mode);
+    }
     if matches!(arg, ResolvedType::Unknown | ResolvedType::Error)
         || matches!(ty, ResolvedType::Unknown | ResolvedType::Error)
     {
@@ -272,20 +276,42 @@ pub(crate) fn fit(param: &CallParam, arg: &ResolvedType, lattice: ClassLattice<'
     if widens { Fit::Widen } else { Fit::Maybe }
 }
 
+/// [`fit`] of an argument of the primitive `arg` to a parameter of the primitive `param`.
+fn primitive_fit(arg: PrimitiveTy, param: PrimitiveTy, mode: ParamMode) -> Fit {
+    if arg == param {
+        return Fit::Exact;
+    }
+    let (from, to) = (family(arg), family(param));
+    if from.is_some() && to.is_some() && from != to {
+        return Fit::No;
+    }
+    let widens = match mode {
+        ParamMode::Input => primitive_widens(arg, param),
+        ParamMode::Output => primitive_widens(param, arg),
+        ParamMode::InputOutput => false,
+    };
+    if widens { Fit::Widen } else { Fit::Maybe }
+}
+
+/// Whether the primitive `from` widens to the primitive `to` for sure.
+fn primitive_widens(from: PrimitiveTy, to: PrimitiveTy) -> bool {
+    use PrimitiveTy::*;
+    matches!(
+        (from, to),
+        (Integer, Int64)
+            | (Integer, Decimal)
+            | (Int64, Decimal)
+            | (Character, Longchar)
+            | (Date, Datetime)
+            | (Date, DatetimeTz)
+            | (Datetime, DatetimeTz)
+    )
+}
+
 /// Whether `from` widens to `to` for sure.
 fn widens(from: &ResolvedType, to: &ResolvedType, lattice: ClassLattice<'_>) -> bool {
-    use PrimitiveTy::*;
     match (from, to) {
-        (ResolvedType::Primitive(f), ResolvedType::Primitive(t)) => matches!(
-            (f, t),
-            (Integer, Int64)
-                | (Integer, Decimal)
-                | (Int64, Decimal)
-                | (Character, Longchar)
-                | (Date, Datetime)
-                | (Date, DatetimeTz)
-                | (Datetime, DatetimeTz)
-        ),
+        (ResolvedType::Primitive(f), ResolvedType::Primitive(t)) => primitive_widens(*f, *t),
         (ResolvedType::Class(f), ResolvedType::Class(t)) => {
             lattice.reaches(*f, *t) == Reach::Widens
         }
