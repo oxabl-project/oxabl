@@ -32,8 +32,8 @@ pub struct Catalog<'a> {
     pub(super) names: &'a [u8],
     pub(super) strs: &'a [u8],
     hot: Hot<'a>,
-    /// The hash tables of the type names and the member names, each made at its first lookup:
-    /// those of the shipped catalog, which live as long as the process. A catalog that `decode`
+    /// The hash tables of the type names and the member names and the decoded type references:
+    /// those of the shipped catalog, made by its first call and kept for the process. A catalog that `decode`
     /// made has none, so a lookup searches its sorted names and nothing allocates.
     lookup: Option<&'a Lookup>,
     pub(super) version: (u16, u16),
@@ -168,12 +168,21 @@ impl<'a> Catalog<'a> {
         }
     }
 
-    /// The same catalog, with the hash tables of `lookup` for its lookups.
+    /// The same catalog, with the tables of `lookup` for its lookups and its type references,
+    /// each made now if it was not, so that no read allocates after this call.
     pub(super) fn with_lookup(self, lookup: &'a Lookup) -> Self {
-        Self {
+        let catalog = Self {
             lookup: Some(lookup),
             ..self
-        }
+        };
+        lookup.types(catalog.type_count(), |id| catalog.str_bytes(id));
+        lookup.names(catalog.name_count(), |id| {
+            catalog.name_bytes(BuiltinNameId::from_index(id))
+        });
+        lookup.refs(catalog.count(Group::TypeRefs), |id| {
+            catalog.decode_ref(le32(catalog.hot.type_ref[id as usize]))
+        });
+        catalog
     }
 
     /// Every check of the validation (`docs/design/builtin-data-layout.md`). `None` for a blob
@@ -225,8 +234,7 @@ impl<'a> Catalog<'a> {
     /// `prefix` is empty), in any case. Generic arguments after a `<` in `name` are ignored.
     ///
     /// The shipped catalog hashes the key eight bytes at a time and compares the names of its
-    /// slots, about one for each lookup; its first lookup makes the hash table of the type names,
-    /// once for the process. Another catalog searches its sorted names and allocates nothing.
+    /// slots, about one for each lookup. Another catalog searches its sorted names and allocates nothing.
     pub fn type_named(&self, prefix: &str, name: &str) -> Option<BuiltinTypeId> {
         let Some(lookup) = self.lookup else {
             return self.type_named_by_search(prefix, name);
@@ -298,7 +306,7 @@ impl<'a> Catalog<'a> {
     /// The name id of a member name, in any case. A text over `MAX_NAME_BYTES` names no member.
     ///
     /// The shipped catalog hashes the text eight bytes at a time and compares the names of its
-    /// slots; its first lookup makes the hash table of the member names, once for the process.
+    /// slots.
     /// Another catalog reads the bucket of the first two bytes of the text and searches its
     /// sorted names, and allocates nothing.
     pub fn member_name(&self, text: &str) -> Option<BuiltinNameId> {

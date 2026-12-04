@@ -201,7 +201,7 @@ The budget applies to `semantic_bench` fixtures, measured on the integration bra
 | `builtin_catalog/decode` | the first catalog bench | At most 3 M instructions. |
 | Allocations of a catalog read | 0 | 0 (`crates/oxabl_bench/tests/builtin_catalog_alloc.rs`). |
 | Allocations of the resolve pass of `tiny`, `medium`, `class_members` | 3, 4, 35 | Equal, within 0.5% (the same test). |
-| Allocations of the resolve pass of `builtin_members` | after step 13 | 87 allocations and 22,844 bytes, ±0.5% (it was 138 and 27,972 after step 2). |
+| Allocations of the resolve pass of `builtin_members` | after step 13 | 86 allocations and 22,832 bytes, ±0.5% (it was 138 and 27,972 after step 2, and 87 and 22,844 after the first performance pass). |
 | `builtin_catalog.bin` | 693,652 bytes | At most 650 KB (`shipped.rs` holds the ceiling). Met after the catalog format: 540,720 bytes (540,732 after the fix of the `Object` rows). |
 | `oxabl_wasm` raw | 7,849,702 bytes before the reader moved | At least 300 KB less. Met after the catalog format: 7,524,066 bytes. |
 | `oxabl_wasm` gzip | 2,007,923 bytes before the reader moved | At most +50 KB. Missed after the catalog format: 2,075,197 bytes (+67,274). |

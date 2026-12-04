@@ -1,5 +1,5 @@
 //! The hash tables that find a type by its qualified name and a member name by its text, in any
-//! case, in the shipped catalog. Each table is made at the first lookup of its kind in the
+//! case, in the shipped catalog. The first call of `Catalog::shipped` makes them, once for the
 //! process, from the pools of the blob, so the blob holds no table (a table of hashes does not
 //! compress) and `decode` allocates nothing. After that a lookup hashes the key eight bytes at a
 //! time and compares about one name. See `docs/design/builtin-data-layout.md`, "Names".
@@ -95,42 +95,32 @@ fn slot_of(hash: u64, mask: usize) -> usize {
     usize::try_from(hash & mask as u64).unwrap_or(0)
 }
 
-/// One open-addressed table of the ids `0..count` of a pool. A slot holds 0 when it is empty,
-/// else the high 16 bits of the hash of its name above the id plus one: a probe compares the
-/// text of a name only when its bits are those of the key. The table has at least two slots for
-/// each id, so a probe that misses meets an empty slot soon.
+/// One open-addressed table of the ids `0..count` of a pool: a slot holds the id plus one, or 0
+/// when it is empty. The table has at least two slots for each id, so a probe that misses meets
+/// an empty slot soon.
 #[derive(Debug, Clone)]
 pub(super) struct HashTable {
-    slots: Box<[u32]>,
-}
-
-/// The high bits of a hash that a slot keeps, in its high half.
-fn tag_of(hash: u64) -> u32 {
-    u32::try_from(hash >> 48).unwrap_or(0) << 16
+    slots: Box<[u16]>,
 }
 
 impl HashTable {
     /// The table of `count` names, `bytes(id)` the text of each. Two names with one folded text
     /// keep the first id, as the binary search of the sorted pool did.
     fn build<'b>(count: u32, bytes: impl Fn(u32) -> &'b [u8]) -> HashTable {
-        assert!(
-            count < u32::from(u16::MAX),
-            "an id plus one fits the low half of a slot"
-        );
+        assert!(count < u32::from(u16::MAX), "an id plus one fits a slot");
         let len = (count as usize * 2).next_power_of_two().max(8);
-        let mut slots = vec![0u32; len].into_boxed_slice();
+        let mut slots = vec![0u16; len].into_boxed_slice();
         let mask = len - 1;
         for id in 0..count {
             let text = bytes(id);
-            let hash = fold_hash(text);
-            let mut slot = slot_of(hash, mask);
+            let mut slot = slot_of(fold_hash(text), mask);
             loop {
                 match slots[slot] {
                     0 => {
-                        slots[slot] = tag_of(hash) | (id + 1);
+                        slots[slot] = u16::try_from(id + 1).unwrap_or(u16::MAX);
                         break;
                     }
-                    taken if eq_folded(bytes((taken & 0xFFFF) - 1), text) => break,
+                    taken if eq_folded(bytes(u32::from(taken) - 1), text) => break,
                     _ => slot = (slot + 1) & mask,
                 }
             }
@@ -142,17 +132,11 @@ impl HashTable {
     /// The id whose text, folded, is `key` folded. `bytes(id)` reads the text of an id.
     pub(super) fn find<'b>(&self, key: &[u8], bytes: impl Fn(u32) -> &'b [u8]) -> Option<u32> {
         let mask = self.slots.len() - 1;
-        let hash = fold_hash(key);
-        let tag = tag_of(hash);
-        let mut slot = slot_of(hash, mask);
+        let mut slot = slot_of(fold_hash(key), mask);
         // At most every slot: the table is half empty, so a probe ends long before.
         for _ in 0..self.slots.len() {
-            let entry = self.slots[slot];
-            if entry == 0 {
-                return None;
-            }
-            let id = (entry & 0xFFFF) - 1;
-            if entry & 0xFFFF_0000 == tag && eq_folded(bytes(id), key) {
+            let id = u32::from(self.slots[slot]).checked_sub(1)?;
+            if eq_folded(bytes(id), key) {
                 return Some(id);
             }
             slot = (slot + 1) & mask;
@@ -173,8 +157,8 @@ impl HashTable {
     }
 }
 
-/// The tables of one catalog, each made at its first use: the two hash tables of the names, and
-/// the type references decoded (570 of them in the shipped catalog, 8 bytes each), so a read of
+/// The tables of one catalog, made once: the two hash tables of the names (8 KB and 32 KB in the
+/// shipped catalog), and the type references decoded (570 of them in the shipped catalog, 8 bytes each), so a read of
 /// the type of a member or a parameter is one load.
 #[derive(Debug)]
 pub(super) struct Lookup {

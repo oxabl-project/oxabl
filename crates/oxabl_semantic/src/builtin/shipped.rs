@@ -10,16 +10,16 @@ static BYTES: &[u8] = include_bytes!("../builtin_catalog.bin");
 
 static SHIPPED: OnceLock<Catalog<'static>> = OnceLock::new();
 
-/// The hash tables of the names of the shipped catalog, each made at its first lookup.
+/// The tables of the lookups of the shipped catalog, made by its first call.
 static LOOKUP: Lookup = Lookup::new();
 
 impl Catalog<'static> {
     /// The catalog that ships with oxabl. The first call runs the structure checks of
     /// [`Catalog::decode_trusted`] (about 8 K instructions: the header, the column table and the
-    /// lengths; it reads no pool and no column), once; later calls read the same value. No call
-    /// allocates after the first, and a call that finds the value ready takes no lock. The first
-    /// `type_named` and the first `member_name` of the process each make a hash table of the
-    /// names (16 KB and 64 KB); no lookup allocates after that.
+    /// lengths; it reads no pool and no column) and makes the tables of its lookups (the hash
+    /// tables of the type names and of the member names, 8 KB and 32 KB, and the 570 type
+    /// references decoded, 4.5 KB), once; later calls read the same value. No call and no read
+    /// allocates after the first, and a call that finds the value ready takes no lock.
     ///
     /// The content passes (about 9 M instructions) do not run here: the test
     /// `the_shipped_catalog_is_valid` runs every check of [`Catalog::decode`] on the same bytes,
