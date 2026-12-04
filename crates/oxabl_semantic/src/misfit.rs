@@ -365,11 +365,10 @@ fn with_extent(element: ResolvedType, extent: Extent) -> ResolvedType {
     }
 }
 
-/// The symbol that the file made for the built-in type `ty`, if it made one.
+/// The symbol that the file made for the built-in type `ty`, if it made one: one read of the map
+/// of the symbol table.
 fn symbol_of(symbols: &SymbolTable, ty: BuiltinTypeId) -> Option<SymbolId> {
-    symbols
-        .iter()
-        .find_map(|(id, _)| (symbols.builtin_class(id) == Some(ty)).then_some(id))
+    symbols.builtin_type_symbol(ty)
 }
 
 /// Whether an argument is an include or a preprocessor reference, or the preprocessor replaced

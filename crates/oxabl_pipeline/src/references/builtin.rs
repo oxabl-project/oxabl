@@ -49,6 +49,9 @@ impl BuiltinReferent {
 /// the same name and kind whose declaring type is a supertype or a subtype of the declaring
 /// type of `row` (an override, an implementation, an interface member). The result is sorted
 /// and holds `row`.
+///
+/// The types read are the declaring type, its supertypes (the ancestors of the catalog) and its
+/// subtypes (a walk of the direct subtypes), not every type of the catalog.
 fn family(catalog: &Catalog<'_>, row: BuiltinMemberId) -> Box<[BuiltinMemberId]> {
     let member = catalog.member(row);
     let (name, kind, owner) = (member.name_id(), member.kind(), member.owner());
@@ -61,7 +64,7 @@ fn family(catalog: &Catalog<'_>, row: BuiltinMemberId) -> Box<[BuiltinMemberId]>
         candidate.kind() == kind && related(candidate.owner())
     };
     let mut rows = vec![row];
-    for ty in catalog.types().filter(|ty| related(*ty)) {
+    for ty in related_types(catalog, owner) {
         rows.extend(
             catalog
                 .members_named(ty, name)
@@ -85,6 +88,28 @@ fn family(catalog: &Catalog<'_>, row: BuiltinMemberId) -> Box<[BuiltinMemberId]>
         "a family holds its own row"
     );
     rows.into()
+}
+
+/// `owner`, its supertypes and its subtypes, each once: the types `ty` with `ty == owner`,
+/// `ty.is_subtype_of(owner)` or `owner.is_subtype_of(ty)`. The subtypes are the walk of the direct
+/// subtypes, which are the reverse of the direct supertypes whose closure the ancestors are.
+fn related_types(catalog: &Catalog<'_>, owner: BuiltinTypeId) -> Vec<BuiltinTypeId> {
+    let mut types: Vec<BuiltinTypeId> = vec![owner];
+    // The walk visits a type once: the catalog has a bounded count of types.
+    let mut seen = vec![false; catalog.type_count() as usize];
+    seen[owner.index() as usize] = true;
+    let mut next = 0;
+    while next < types.len() {
+        for sub in catalog.ty(types[next]).subtypes() {
+            if !std::mem::replace(&mut seen[sub.index() as usize], true) {
+                types.push(sub);
+            }
+        }
+        next += 1;
+    }
+    assert!(types.len() <= catalog.type_count() as usize);
+    types.extend(catalog.ty(owner).ancestors());
+    types
 }
 
 impl Referent {
@@ -396,6 +421,30 @@ mod tests {
             assert_eq!(member.name(), "GetMessage");
             assert_eq!(member.kind(), kind);
             assert_ne!(kind, BuiltinMemberKind::Constructor);
+        }
+    }
+
+    /// The types that `family` reads are those of a scan of every type of the catalog with the
+    /// subtype tests, for every type.
+    #[test]
+    fn the_related_types_are_those_of_a_scan_of_every_type() {
+        let catalog = Catalog::shipped();
+        for owner in catalog.types() {
+            let owner_view = catalog.ty(owner);
+            let scanned: Vec<BuiltinTypeId> = catalog
+                .types()
+                .filter(|&ty| {
+                    ty == owner
+                        || catalog.ty(ty).is_subtype_of(owner)
+                        || owner_view.is_subtype_of(ty)
+                })
+                .collect();
+            let mut walked = related_types(catalog, owner);
+            walked.sort_unstable();
+            let len = walked.len();
+            walked.dedup();
+            assert_eq!(walked.len(), len, "{} has a type twice", owner_view.name());
+            assert_eq!(walked, scanned, "{}", owner_view.name());
         }
     }
 

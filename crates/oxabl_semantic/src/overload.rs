@@ -28,6 +28,10 @@ pub(crate) enum Fit {
     Exact,
 }
 
+/// The candidates that a pick holds with no allocation: an overload set of a built-in method has
+/// up to 17 in the shipped catalog (`JsonObject:Add`).
+const CANDIDATES_INLINE: usize = 24;
+
 /// One declaration of a method: its return type and its parameter list
 /// (`None` when the list is not known).
 #[derive(Debug, Clone, Copy)]
@@ -67,12 +71,16 @@ pub(crate) fn call_type(
     anchor: SymbolId,
     args: &[ResolvedType],
 ) -> ResolvedType {
-    let ids = candidates_of(symbols, anchor);
+    // The declarations of `candidates_of`, read in place.
+    let own = symbols
+        .method_overloads(anchor)
+        .unwrap_or(std::slice::from_ref(&anchor));
+    let inherited = symbols.inherited_candidates(anchor);
     // A lone documentation-only row gives the same answer in or out of the pick (its type is
     // `Unknown`), so only an overload set pays for the test.
-    let alone = ids.len() < 2;
-    let mut candidates: SmallVec<[Candidate<'_>; 8]> = SmallVec::with_capacity(ids.len());
-    for &id in &ids {
+    let alone = own.len() + inherited.len() < 2;
+    let mut candidates: SmallVec<[Candidate<'_>; CANDIDATES_INLINE]> = SmallVec::new();
+    for &id in own.iter().chain(inherited) {
         let ret = symbols.get(id).data_type.as_ref();
         if !alone && is_docs_only(symbols, id, ret) {
             continue;
@@ -91,11 +99,11 @@ fn fitted<'a>(
     candidates: &[Candidate<'a>],
     args: &[ResolvedType],
     lattice: ClassLattice<'_>,
-) -> SmallVec<[(usize, Candidate<'a>, Fit); 8]> {
+) -> SmallVec<[(usize, Candidate<'a>, Fit); CANDIDATES_INLINE]> {
     // Rule 1: the parameter count must match.
     let counted = |c: &&Candidate<'_>| c.params.is_none_or(|p| p.len() == args.len());
     let mixed = mixed_modes(candidates.iter().filter(counted), args.len());
-    let mut kept: SmallVec<[(usize, Candidate<'_>, Fit); 8]> = SmallVec::new();
+    let mut kept: SmallVec<[(usize, Candidate<'_>, Fit); CANDIDATES_INLINE]> = SmallVec::new();
     for (at, candidate) in candidates.iter().enumerate().filter(|(_, c)| counted(c)) {
         let fit = match candidate.params {
             Some(params) => params
@@ -245,6 +253,10 @@ pub(crate) fn fit(param: &CallParam, arg: &ResolvedType, lattice: ClassLattice<'
     let CallParamKind::Value(ty) = &param.kind else {
         return Fit::Maybe;
     };
+    // Two primitives, the common case: the rules below with no call.
+    if let (ResolvedType::Primitive(from), ResolvedType::Primitive(to)) = (arg, ty) {
+        return primitive_fit(*from, *to, param.mode);
+    }
     if matches!(arg, ResolvedType::Unknown | ResolvedType::Error)
         || matches!(ty, ResolvedType::Unknown | ResolvedType::Error)
     {
@@ -264,20 +276,42 @@ pub(crate) fn fit(param: &CallParam, arg: &ResolvedType, lattice: ClassLattice<'
     if widens { Fit::Widen } else { Fit::Maybe }
 }
 
+/// [`fit`] of an argument of the primitive `arg` to a parameter of the primitive `param`.
+fn primitive_fit(arg: PrimitiveTy, param: PrimitiveTy, mode: ParamMode) -> Fit {
+    if arg == param {
+        return Fit::Exact;
+    }
+    let (from, to) = (family(arg), family(param));
+    if from.is_some() && to.is_some() && from != to {
+        return Fit::No;
+    }
+    let widens = match mode {
+        ParamMode::Input => primitive_widens(arg, param),
+        ParamMode::Output => primitive_widens(param, arg),
+        ParamMode::InputOutput => false,
+    };
+    if widens { Fit::Widen } else { Fit::Maybe }
+}
+
+/// Whether the primitive `from` widens to the primitive `to` for sure.
+fn primitive_widens(from: PrimitiveTy, to: PrimitiveTy) -> bool {
+    use PrimitiveTy::*;
+    matches!(
+        (from, to),
+        (Integer, Int64)
+            | (Integer, Decimal)
+            | (Int64, Decimal)
+            | (Character, Longchar)
+            | (Date, Datetime)
+            | (Date, DatetimeTz)
+            | (Datetime, DatetimeTz)
+    )
+}
+
 /// Whether `from` widens to `to` for sure.
 fn widens(from: &ResolvedType, to: &ResolvedType, lattice: ClassLattice<'_>) -> bool {
-    use PrimitiveTy::*;
     match (from, to) {
-        (ResolvedType::Primitive(f), ResolvedType::Primitive(t)) => matches!(
-            (f, t),
-            (Integer, Int64)
-                | (Integer, Decimal)
-                | (Int64, Decimal)
-                | (Character, Longchar)
-                | (Date, Datetime)
-                | (Date, DatetimeTz)
-                | (Datetime, DatetimeTz)
-        ),
+        (ResolvedType::Primitive(f), ResolvedType::Primitive(t)) => primitive_widens(*f, *t),
         (ResolvedType::Class(f), ResolvedType::Class(t)) => {
             lattice.reaches(*f, *t) == Reach::Widens
         }

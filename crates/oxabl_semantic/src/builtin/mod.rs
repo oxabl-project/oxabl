@@ -7,6 +7,7 @@
 pub mod format;
 mod ids;
 mod kinds;
+mod lookup;
 mod names;
 mod run;
 mod shipped;

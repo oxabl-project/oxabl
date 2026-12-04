@@ -201,7 +201,7 @@ The budget applies to `semantic_bench` fixtures, measured on the integration bra
 | `builtin_catalog/decode` | the first catalog bench | At most 3 M instructions. |
 | Allocations of a catalog read | 0 | 0 (`crates/oxabl_bench/tests/builtin_catalog_alloc.rs`). |
 | Allocations of the resolve pass of `tiny`, `medium`, `class_members` | 3, 4, 35 | Equal, within 0.5% (the same test). |
-| Allocations of the resolve pass of `builtin_members` | after step 13 | 87 allocations and 22,844 bytes, ±0.5% (it was 138 and 27,972 after step 2). |
+| Allocations of the resolve pass of `builtin_members` | after step 13 | 86 allocations and 22,832 bytes, ±0.5% (it was 138 and 27,972 after step 2, and 87 and 22,844 after the first performance pass). |
 | `builtin_catalog.bin` | 693,652 bytes | At most 650 KB (`shipped.rs` holds the ceiling). Met after the catalog format: 540,720 bytes (540,732 after the fix of the `Object` rows). |
 | `oxabl_wasm` raw | 7,849,702 bytes before the reader moved | At least 300 KB less. Met after the catalog format: 7,524,066 bytes. |
 | `oxabl_wasm` gzip | 2,007,923 bytes before the reader moved | At most +50 KB. Missed after the catalog format: 2,075,197 bytes (+67,274). |
@@ -253,6 +253,8 @@ valgrind --tool=callgrind --toggle-collect='*probe_resolve*' \
 ```
 
 The count of `Collected` in the output of callgrind is the number of instructions. Use `*probe_analyze_file*` and the argument `analyze_file` for `/analyze_file`. Build the probe on the base and on the branch, and compare the two counts and the two allocation counts. Every later step uses this method for its gate and states the cold method beside it. The count is the same on two runs.
+
+The probe also measures the reads of the catalog: `semantic-probe --catalog <read>` makes 2,000 calls of one read (`members_named`, `type_named`, `member_name`, `type_ref` for the type of a member row, or `params` for each parameter of a member row) on the pairs of `builtin_catalog_bench`, inside `probe_catalog`, and prints the count of calls and the allocations. A warm-up outside that function makes the same calls first, so the cost of one call is the count of `Collected` with `--toggle-collect='*probe_catalog*'`, divided by the count of calls.
 
 ### Step 2: the numbers
 
@@ -355,6 +357,39 @@ Warm probe, instructions of `resolve_pass` (the allocations did not move):
 
 The twins read the catalog to make their index, so they cost more; they stay far over the fixtures that they twin. The levers, with the numbers of each, and the levers that are left, are in `builtin-data-layout.md`, "Cost", and "Size".
 
+### Step 13, the second pass: the numbers
+
+A second performance pass after the final review asked for the built-in code ten times faster. Measured with the warm probe, every binary from one path, base = `feat/builtin-classes` at `2309aebd3` with the catalog probe (no change of the analysis), now = the branch of the pass. Instructions of one pass; "without libc" leaves out the functions of the C library, as in the table below. The built-in work is the inclusive cost of the calls of the built-in functions (the catalog reads, `lookup_inherited` and the mint of the candidates, `probe_builtin_rows`, the type symbols, the overload pick, `BuiltinRun`, the uses of the file) that a function outside them makes.
+
+| Fixture | `/resolve` base | `/resolve` now | `/analyze_file` base | `/analyze_file` now | Allocations (resolve, analyze) |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `tiny` | 3,970 | 3,970 | 10,207 | 10,207 | 3, 10, equal |
+| `medium` | 9,555 | 9,555 | 26,782 | 26,779 | 4, 17, equal |
+| `skipped` | 23,116 | 23,276 (+0.69%; without libc 22,256, equal) | 41,405 | 41,565 (+0.39%; without libc equal) | 8, 15, equal |
+| `schema_heavy` | 57,725 | 57,695 | 88,828 | 88,772 | 12, 23, equal |
+| `class_members` | 70,254 | 70,243 | 141,289 | 140,439 (-0.60%) | 35, 116, equal |
+| `class_members_indexed` | 108,155 | 108,343 (+0.17%; without libc equal) | 132,845 | 132,329 (-0.39%) | 110, 117, equal |
+| `builtin_classes` | 56,293 | 50,685 (-10.0%) | 64,480 | 58,898 (-8.7%) | 56 to 55, 63 to 62 |
+| `builtin_members` | 148,119 | 133,824 (-9.7%) | 204,166 | 183,301 (-10.2%) | 87 to 86, 116 to 110 |
+| `builtin_members_indexed` (new) | 157,722 | 142,496 (-9.7%) | 213,728 | 192,208 (-10.1%) | 86 to 85, 115 to 109 |
+
+The built-in work of `builtin_members` `/resolve` went from 72,442 to 57,978 instructions (-20%), and of `/analyze_file` from 102,518 to 81,510 (-20%); of `builtin_classes` from 18,603 to 13,049 (-30%) and from 21,342 to 15,808; of `builtin_members_indexed` from 78,587 to 62,996. Master (`34f568533`, the old text table, members with no type) costs 83,465 and 110,176 for `builtin_members` and 53,658 and 61,008 for `builtin_classes` in the same session. `oxabl_wasm` (built in the same session): 7,605,940 to 7,609,390 bytes, and 2,096,104 to 2,100,231 bytes gzip (+4,127, the code of the hash tables and of the decoded references). The total of `skipped` moves with the `malloc` of the glibc: the process makes the lookup tables of the catalog (about 45 KB) before the pass, and the heap of the pass is laid out another way. Its code is the same.
+
+The reads of the catalog, with `semantic-probe --catalog` (instructions for each call, the harness included):
+
+| Read | Base | Now |
+| --- | ---: | ---: |
+| `type_named` | 1,279 | 349 |
+| `member_name` | 526 | 158 |
+| `type_ref` (the type of a member row) | 99.7 | 41.0 |
+| `params` (each parameter of a member row) | 288.5 | 165.3 |
+| `members_named` | 218.7 | 220.8 |
+| The first call of `Catalog::shipped()` | 7,801 | about 680,000 (it makes the lookup tables, once for the process) |
+
+What each change gave is in the commit messages of the pass, and the method of each read in `builtin-data-layout.md`, "Cost". The changes: hash tables for the type names and the member names of the shipped catalog; typed slices for the columns that the reads use; the type references decoded once; the map of the built-in types of a file sized up front and kept in the symbol table (which also ends the scan of every symbol in `CL006` and in signature help); the overload pick reads its candidates in place and fits two primitives with no call; the family of a built-in member for find references reads only the related types (231 K to 14 K instructions for each family).
+
+Why the built-in work is not ten times smaller. A built-in candidate is a symbol with its type and its parameter list, because the pick, hover, signature help, `CL006` and the references read candidates as symbols. `builtin_members` mints 66 of them for 12 names, at about 340 instructions each (22,400 of the 57,978). A candidate with no parameter list, read from its row when the pick needs it, was built and measured: the resolve pass of `builtin_members` cost 4,600 less, and `/analyze_file` 22,500 more, because the pick reads each candidate three times (the count, the modes and the fit) at each call. With the symbols as they are, the least work of the fixture is about 21,000 (one hash for each of 12 names, one `members_named` each, about 150 instructions for each candidate and about 500 for each of 6 type spellings), 2.8 times under the work now: a tenth of the base needs no symbol for a candidate and a pick that reads the rows in place, a change of the pick, hover, signature help, `CL006` and the references together.
+
 ### The final state of every budget
 
 The last measure of each budget. The numbers are those of the final review of the milestone, which measured `master` (at `34f568533`) and the branch (at `c8d086634`) in one session with the warm probe under `valgrind --tool=callgrind` 3.27.1 (`--toggle-collect='*probe_<pass>*'`). They are against today's master, and so differ from the bases of the tables above, which were measured earlier. On master the `builtin_*` fixtures run on the old text table, which gives the members no type. "Without libc" leaves out the functions of the C library: the counts of the small fixtures move with the `malloc` of the glibc, not with the code of oxabl, so the counts without libc are the ones that a ±0.3% budget can judge.
@@ -364,16 +399,16 @@ The last measure of each budget. The numbers are those of the final review of th
 | `tiny`, `medium`, `skipped`, `schema_heavy`: ±0.3%, allocations equal | Resolve, total: +0.08%, +3.18%, +1.49%, -0.14%; without libc: +0.08%, +0.03%, +0.08%, +0.01%. `/analyze_file`, total: +1.96%, +1.65%, +0.93%, +0.04%; without libc: +0.08%, +0.08%, +0.11%, +0.16%. Allocations equal (3, 4, 8, 12 and 10, 17, 15, 23) | met in the code of oxabl; the totals move up to 3.18% with the `malloc` of the glibc |
 | `class_members`: +0.5%, allocations equal | Resolve 70,762 to 71,095 (+0.47%, -0.25% without libc); `/analyze_file` 140,639 to 142,375 (+1.23%, -0.12% without libc); allocations 35 and 116, equal | met without libc; the total of `/analyze_file` is over |
 | `class_members_indexed`: +0.5% | Resolve 107,481 to 108,660 (+1.10%, +0.55% without libc); `/analyze_file` 131,675 to 133,317 (+1.25%, +0.63% without libc); allocations 113 to 110 and 120 to 117 | **missed** by 0.05 and 0.13 points without libc |
-| `builtin_classes`: +10%, and at most its twin | Resolve 53,665 to 55,417 (+3.3%); `/analyze_file` 61,029 to 63,502 (+4.1%); allocations 31 to 56 and 38 to 63; the twin costs 701,249 | met |
-| `builtin_members`: +20%, and at most its twin | Resolve 83,501 to 148,325 (+77.6%); `/analyze_file` 110,151 to 204,307 (+85.5%); allocations 47 to 87 and 71 to 116; the twin costs 972,599 and 1,021,371 | **missed** by 57.6 and 65.5 points; at most its twin: met |
-| Allocations of the resolve pass of `builtin_members` | 87 allocations, 22,844 bytes (was 138 and 27,972 after step 2) | met (the budget is the set number, ±0.5%) |
-| `builtin_catalog/members_named`: 150 Ir for each call | 219 | **missed** |
-| `builtin_catalog/type_named`: at most 3,053 | 1,279 | met |
+| `builtin_classes`: +10%, and at most its twin | Resolve 53,665 to 55,417 (+3.3%); `/analyze_file` 61,029 to 63,502 (+4.1%); allocations 31 to 56 and 38 to 63; the twin costs 701,249. After the second pass, in its own session: master 53,658 and 61,008, the branch 50,685 and 58,898 (-5.5% and -3.5%) | met |
+| `builtin_members`: +20%, and at most its twin | Resolve 83,501 to 148,325 (+77.6%); `/analyze_file` 110,151 to 204,307 (+85.5%); allocations 47 to 87 and 71 to 116; the twin costs 972,599 and 1,021,371. After the second pass, in its own session: master 83,465 and 110,176, the branch 133,824 and 183,301 (+60.3% and +66.4%), allocations 86 and 110 | **missed** by 40.3 and 46.4 points; at most its twin: met |
+| Allocations of the resolve pass of `builtin_members` | 86 allocations, 22,832 bytes (was 138 and 27,972 after step 2, and 87 and 22,844 after the first pass) | met (the budget is the set number, ±0.5%) |
+| `builtin_catalog/members_named`: 150 Ir for each call | 221 (`semantic-probe --catalog`, the harness included) | **missed** |
+| `builtin_catalog/type_named`: at most 3,053 | 349 after the second pass (1,279 before it) | met |
 | `builtin_catalog/decode`: at most 3 M | 8,754,027 | **missed** (no hot path runs it) |
 | Allocations of a catalog read: 0 | 0 | met |
 | `builtin_catalog.bin`: at most 650 KB | 540,732 bytes | met |
-| `oxabl_wasm` raw: at least 300 KB under | 310,961 under the module of master (7,605,936 against 7,916,897) | met |
-| `oxabl_wasm` gzip: at most +50 KB | +70,611 over the module of master (2,096,685 against 2,026,074), measured by the `wasm` job | **missed** by 20,611; `crates/oxabl_wasm/size-budget-gzip.txt` makes the job fail on growth |
+| `oxabl_wasm` raw: at least 300 KB under | 310,961 under the module of master (7,605,936 against 7,916,897); 307,507 under after the second pass (7,609,390) | met |
+| `oxabl_wasm` gzip: at most +50 KB | +70,611 over the module of master (2,096,685 against 2,026,074), measured by the `wasm` job; +74,157 after the second pass (2,100,231) | **missed** by 24,157; `crates/oxabl_wasm/size-budget-gzip.txt` makes the job fail on growth |
 | `oxabl_semantic` build time: not more | measured at step 0 only (4,418 ms and 4,341 ms against 4,471 ms and 4,409 ms before; `handle-completion.md`), not again | not established for the final state |
 
 The rows of `builtin_*` and `class_members*` are the numbers before the fix of the `Object` rows (a type with a member of the name of a `Progress.Lang.Object` member keeps the rows that the member does not override, `builtin-data-layout.md`, "Surfaces"). The fix adds 7 entries to the surfaces of the blob. Its effect, in a session of its own on the same branch before and after (the counts of this session are within 0.2% of the review's, so the numbers are not mixed with the table): `builtin_classes` resolve 55,527 to 56,274 (+1.3%) and `/analyze_file` 63,632 to 64,443 (+1.3%), the bytes of the pass +4; `builtin_members` 148,106 to 148,116 and 204,155 to 204,175; `class_members` 70,209 to 70,258 (+0.07%) and 141,291 to 141,297; `class_members_indexed` 108,162 to 108,162 and 132,833 to 132,849 (+0.01%). The allocations did not change. The extra cost of `builtin_classes` is one more candidate: the call `Progress.Lang.Class:GetClass(...)` now finds the instance `GetClass()` of `Progress.Lang.Object` beside the static overload.

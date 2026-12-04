@@ -5,9 +5,10 @@
 //! file does no built-in work and allocates nothing for it. The design is in
 //! `docs/design/builtin-data-layout.md`, "The resolve pass".
 //!
-//! It holds the types the file uses (one symbol for each), the name ids of its member names
-//! (one hash for each name of the program's pool, not for each use) and the built-in ancestors
-//! ("tails") of its classes.
+//! It holds the name ids of the member names of the file (one hash for each name of the
+//! program's pool, not for each use), the spellings of the type names it met, and the built-in
+//! ancestors ("tails") of its classes. The symbol of each built-in type that the file uses is in
+//! the symbol table (`SymbolTable::builtin_type_symbol`).
 
 use std::cell::Cell;
 
@@ -50,9 +51,6 @@ fn count_event(event: &'static str) {
 /// What the resolve pass of one file keeps about the built-in types it uses.
 #[derive(Debug)]
 pub(crate) struct BuiltinRun {
-    /// One symbol for each built-in type that the file uses. A supertype that the file does
-    /// not name gets none: the class lattice reads the ancestors of the catalog.
-    types: FxHashMap<BuiltinTypeId, SymbolId>,
     /// The sure built-in type that each spelling of a type name in the file means, as written.
     /// It spares a run with no index the search of the catalog for a name that the file writes
     /// again (`DEFINE VARIABLE e AS AppError` and then `NEW AppError()`).
@@ -75,17 +73,11 @@ impl BuiltinRun {
     pub(crate) fn new() -> Box<BuiltinRun> {
         count_event(BUILTIN_RUN_EVENT);
         Box::new(BuiltinRun {
-            types: FxHashMap::default(),
             spellings: FxHashMap::default(),
             names: Vec::new(),
             tails: FxHashMap::default(),
             last_receiver: Cell::new(None),
         })
-    }
-
-    /// The symbol that the file made for `ty`, if it made one.
-    pub(crate) fn type_symbol(&self, ty: BuiltinTypeId) -> Option<SymbolId> {
-        self.types.get(&ty).copied()
     }
 
     /// The member name id of the name at `index` of the program's pool (`pool_len` names), or
@@ -137,14 +129,6 @@ impl BuiltinRun {
         self.tails.entry(class).or_default()
     }
 
-    /// The types that the file has a symbol for, sorted. The member rows that it uses are the
-    /// rows of the symbols that the side map of the symbol table keeps for them.
-    pub(crate) fn type_uses(&self) -> Vec<BuiltinTypeId> {
-        let mut types: Vec<BuiltinTypeId> = self.types.keys().copied().collect();
-        types.sort_unstable();
-        types
-    }
-
     /// The symbol of the sure built-in type that the file spelled `raw`, if it kept one.
     pub(crate) fn spelled(&self, raw: &str) -> Option<SymbolId> {
         self.spellings.get(raw).copied()
@@ -154,12 +138,6 @@ impl BuiltinRun {
     /// built-in type.
     pub(crate) fn keep_spelling(&mut self, raw: &str, sym: SymbolId) {
         self.spellings.insert(Box::from(raw), sym);
-    }
-
-    /// Keep `sym` as the symbol of `ty`. A type has one symbol for the whole file.
-    pub(crate) fn insert_type(&mut self, ty: BuiltinTypeId, sym: SymbolId) {
-        let earlier = self.types.insert(ty, sym);
-        assert!(earlier.is_none(), "a built-in type has one symbol");
     }
 }
 

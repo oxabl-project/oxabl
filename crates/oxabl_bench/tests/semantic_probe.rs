@@ -8,7 +8,7 @@ use std::process::Command;
 
 /// The fixtures of the bench and the probe, as `<group>/<name>`. A step compares each of them
 /// by name, so a change of this list is a decision, and the steps note changes with it.
-const FIXTURES: [&str; 10] = [
+const FIXTURES: [&str; 11] = [
     "semantic/tiny",
     "semantic/medium",
     "semantic/skipped",
@@ -16,6 +16,7 @@ const FIXTURES: [&str; 10] = [
     "semantic/class_members",
     "semantic/builtin_members",
     "semantic/class_members_indexed",
+    "semantic/builtin_members_indexed",
     "semantic/builtin_classes_twin",
     "semantic/builtin_members_twin",
     "schema_resolve/schema_heavy",
@@ -97,4 +98,33 @@ fn an_unknown_fixture_or_pass_is_refused() {
     assert!(!probe(&["no_such_fixture", "resolve"]).0);
     assert!(!probe(&["tiny", "no_such_pass"]).0);
     assert!(!probe(&[]).0);
+}
+
+#[test]
+fn each_catalog_read_makes_its_calls_and_allocates_nothing() {
+    for read in [
+        "members_named",
+        "type_named",
+        "member_name",
+        "type_ref",
+        "params",
+    ] {
+        let (ok, text) = probe(&["--catalog", read]);
+        assert!(ok, "the probe failed for the catalog read {read}");
+        let calls: u32 = text
+            .split("calls=")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("no call count in {text:?}"));
+        // Every read but `params` makes one call for each of the 2,000 pairs of the bench; a
+        // row has fewer parameters than one on average.
+        if read == "params" {
+            assert!(calls > 0 && calls < 2_000, "{read}: {calls}");
+        } else {
+            assert_eq!(calls, 2_000, "{read}");
+        }
+        assert!(text.contains("allocations=0 "), "{read}: {text:?}");
+    }
+    assert!(!probe(&["--catalog", "no_such_read"]).0);
 }
