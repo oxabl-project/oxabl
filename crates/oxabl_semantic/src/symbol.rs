@@ -554,6 +554,13 @@ impl<'a> Overloads<'a> {
         self.receiver
     }
 
+    /// The declarations that the set inherits: every declaration of the set of an inherited
+    /// member, or the ones that a local method inherits beside its own set.
+    #[inline]
+    pub fn inherited(&self) -> &'a [Overload] {
+        self.set
+    }
+
     /// The number of rows of the catalog in the set: the own set of a local method is symbols.
     #[inline]
     pub fn row_count(&self) -> usize {

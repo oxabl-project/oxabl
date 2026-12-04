@@ -101,25 +101,18 @@ impl Pickable for Candidate<'_> {
 impl Pickable for RowRef {
     #[inline]
     fn count(&self) -> Option<usize> {
-        let (start, end) = self.param_rows();
-        usize::try_from(end - start).ok()
+        Some(self.arity())
     }
 
     #[inline]
     fn mode(&self, at: usize, context: &PickContext<'_>) -> Option<ParamMode> {
-        let (start, end) = self.param_rows();
-        let row = start + u32::try_from(at).ok()?;
-        (row < end).then(|| context.catalog.param_mode(row))
+        (at < self.arity()).then(|| context.catalog.param_mode(self.param_row(at)))
     }
 
     #[inline]
     fn fit(&self, at: usize, arg: &ResolvedType, any_mode: bool, context: &PickContext<'_>) -> Fit {
-        let (start, end) = self.param_rows();
-        let Some(row) = u32::try_from(at).ok().map(|at| start + at) else {
-            return Fit::Maybe;
-        };
-        assert!(row < end, "a fit reads a parameter of the list");
-        context.fit_row(row, arg, any_mode)
+        assert!(at < self.arity(), "a fit reads a parameter of the list");
+        context.fit_row(self.param_row(at), arg, any_mode)
     }
 
     #[inline]
@@ -231,14 +224,32 @@ impl<'a> PickContext<'a> {
     /// [`fit`] of the parameter at `row` of the parameter columns of the catalog, with no
     /// parameter list made: a scalar is fitted as a stored parameter of its type would be, and an
     /// array as [`fit_array`] says, so nothing is allocated.
+    #[inline]
     fn fit_row(&self, row: u32, arg: &ResolvedType, any_mode: bool) -> Fit {
         let catalog = self.catalog;
+        let ty = catalog.param_type(row);
+        // Two scalar primitives, the common case: the rules of `primitive_fit` and no type made.
+        if let (BuiltinType::Primitive(param, Extent::Scalar), ResolvedType::Primitive(arg)) =
+            (ty, arg)
+        {
+            return if any_mode {
+                primitive_fit(*arg, param, ParamMode::InputOutput).min(Fit::Maybe)
+            } else {
+                primitive_fit(*arg, param, catalog.param_mode(row))
+            };
+        }
+        self.fit_row_slow(row, ty, arg, any_mode)
+    }
+
+    /// [`Self::fit_row`] of a parameter that is not a scalar primitive, or of an argument that
+    /// is not one.
+    #[inline(never)]
+    fn fit_row_slow(&self, row: u32, ty: BuiltinType, arg: &ResolvedType, any_mode: bool) -> Fit {
         let mode = if any_mode {
             ParamMode::InputOutput
         } else {
-            catalog.param_mode(row)
+            self.catalog.param_mode(row)
         };
-        let ty = catalog.param_type(row);
         let fitted = match ty {
             BuiltinType::Shape(_) => Fit::Maybe,
             BuiltinType::Primitive(param, Extent::Scalar) => match arg {
@@ -366,14 +377,7 @@ pub(crate) fn call_type(
         return pick(&candidates, args, context);
     }
     if rows == set.len() {
-        let candidates: SmallVec<[RowRef; CANDIDATES_INLINE]> = set
-            .iter()
-            .filter_map(|o| match o {
-                Overload::Row(row) if alone || !row.is_docs_only() => Some(row),
-                _ => None,
-            })
-            .collect();
-        return pick(&candidates, args, context);
+        return pick_rows(set.inherited(), alone, args, context);
     }
     let candidates: SmallVec<[Declaration<'_>; CANDIDATES_INLINE]> = set
         .iter()
@@ -474,12 +478,166 @@ pub(crate) fn pick<P: Pickable>(
     context: PickContext<'_>,
 ) -> ResolvedType {
     let kept = fitted(candidates, args, &context);
-    if let Some(at) = picked_index(&kept) {
+    decide(candidates, &kept, &context)
+}
+
+/// The most arguments that [`pick_rows`] holds in arrays on the stack; a call with more goes
+/// through the generic [`pick`].
+const ROW_PICK_ARGS: usize = 16;
+
+/// The direction of the mode bits of a parameter, as [`ParamMode`] reads them: a `BUFFER`
+/// parameter (3) reads `Input`.
+const DIRECTIONS: [u8; 4] = [0, 1, 2, 0];
+
+/// [`pick`] of a set of rows of the catalog: the same rules, with the modes read as bytes, the
+/// fit of two scalar primitives read from [`PRIMITIVE_FITS`], the arrays of a position on the
+/// stack and the candidates left as the bits of a word. `alone` keeps a row that only the
+/// documentation lists (a set of one).
+fn pick_rows(
+    set: &[Overload],
+    alone: bool,
+    args: &[ResolvedType],
+    context: PickContext<'_>,
+) -> ResolvedType {
+    let count = args.len();
+    let row_of = |overload: &Overload| match overload {
+        Overload::Row(row) if alone || !row.is_docs_only() => Some(*row),
+        _ => None,
+    };
+    if count > ROW_PICK_ARGS || set.len() > ROW_PICK_SET {
+        let candidates: SmallVec<[RowRef; CANDIDATES_INLINE]> =
+            set.iter().filter_map(row_of).collect();
+        return pick(&candidates, args, context);
+    }
+    let catalog = context.catalog;
+    // Rule 1: the parameter count must match. The modes of the candidates that it keeps.
+    let mut seen = [u8::MAX; ROW_PICK_ARGS];
+    let mut mixed = [false; ROW_PICK_ARGS];
+    for row in set.iter().filter_map(row_of) {
+        if row.arity() != count {
+            continue;
+        }
+        for at in 0..count {
+            let direction = DIRECTIONS[usize::from(catalog.param_mode_bits(row.param_row(at)) & 3)];
+            if seen[at] == u8::MAX {
+                seen[at] = direction;
+            } else if seen[at] != direction {
+                mixed[at] = true;
+            }
+        }
+    }
+    // Rule 2: a candidate with a `No` cannot take the arguments. The candidates left are the
+    // bits of `kept`, with the counts that rules 3 and 4 read.
+    let mut kept = 0u64;
+    let (mut exact, mut widen, mut maybe) = (0u32, 0u32, 0u32);
+    let (mut first_exact, mut first_widen) = (None, None);
+    for (index, overload) in set.iter().enumerate() {
+        let Some(row) = row_of(overload) else {
+            continue;
+        };
+        if row.arity() != count {
+            continue;
+        }
+        let worst = fit_row_args(row, args, &mixed, &context);
+        match worst {
+            Fit::No => continue,
+            Fit::Maybe => maybe += 1,
+            Fit::Widen => {
+                widen += 1;
+                first_widen = first_widen.or(Some(row));
+            }
+            Fit::Exact => {
+                exact += 1;
+                first_exact = first_exact.or(Some(row));
+            }
+        }
+        kept |= 1 << index;
+    }
+    // Rules 3 and 4.
+    let picked = if exact == 1 && maybe == 0 {
+        first_exact
+    } else if exact == 0 && widen == 1 && maybe == 0 {
+        first_widen
+    } else {
+        None
+    };
+    if let Some(row) = picked {
+        return context.ret_type(Ret::Row(row.member()));
+    }
+    // Rule 5: every candidate left returns the same type.
+    let mut agreed: Option<Ret<'_>> = None;
+    for (index, overload) in set.iter().enumerate() {
+        if kept & (1 << index) == 0 {
+            continue;
+        }
+        let Some(row) = row_of(overload) else {
+            continue;
+        };
+        let ret = Ret::Row(row.member());
+        if context.is_void(ret) {
+            return ResolvedType::Unknown;
+        }
+        match agreed {
+            None => agreed = Some(ret),
+            Some(seen) if context.same_ret(seen, ret) => {}
+            Some(_) => return ResolvedType::Unknown,
+        }
+    }
+    // Rule 6.
+    agreed.map_or(ResolvedType::Unknown, |ret| context.ret_type(ret))
+}
+
+/// The most declarations that [`pick_rows`] holds as the bits of a word.
+const ROW_PICK_SET: usize = 64;
+
+/// The worst fit of `args` to the parameters of `row`, which has as many: a position of `mixed`
+/// is fitted in any mode.
+#[inline]
+fn fit_row_args(
+    row: RowRef,
+    args: &[ResolvedType],
+    mixed: &[bool; ROW_PICK_ARGS],
+    context: &PickContext<'_>,
+) -> Fit {
+    let catalog = context.catalog;
+    let mut worst = Fit::Exact;
+    for (at, arg) in args.iter().enumerate() {
+        let param = row.param_row(at);
+        let fit = match (catalog.param_type(param), arg) {
+            (BuiltinType::Primitive(to, Extent::Scalar), ResolvedType::Primitive(from)) => {
+                if mixed[at] {
+                    primitive_fit(*from, to, ParamMode::InputOutput).min(Fit::Maybe)
+                } else {
+                    let direction = catalog.param_mode_bits(param) & 3;
+                    primitive_fit(*from, to, MODE_OF[usize::from(direction)])
+                }
+            }
+            (ty, _) => context.fit_row_slow(param, ty, arg, mixed[at]),
+        };
+        worst = worst.min(fit);
+        if worst == Fit::No {
+            break;
+        }
+    }
+    worst
+}
+
+/// The mode of the direction bits of a parameter: a `BUFFER` parameter (3) reads `Input`.
+const MODE_OF: [ParamMode; 4] = [
+    ParamMode::Input,
+    ParamMode::Output,
+    ParamMode::InputOutput,
+    ParamMode::Input,
+];
+
+/// Rules 3 to 6 of the design, over the candidates that `kept` left.
+fn decide<P: Pickable>(candidates: &[P], kept: &[Kept], context: &PickContext<'_>) -> ResolvedType {
+    if let Some(at) = picked_index(kept) {
         return context.ret_type(candidates[at].ret());
     }
     // Rule 5: every candidate left returns the same type.
     let mut agreed: Option<Ret<'_>> = None;
-    for kept in &kept {
+    for kept in kept {
         let ret = candidates[usize::from(kept.at)].ret();
         if context.is_void(ret) {
             return ResolvedType::Unknown;
@@ -595,13 +753,56 @@ pub(crate) fn fit(param: &CallParam, arg: &ResolvedType, lattice: ClassLattice<'
     if widens { Fit::Widen } else { Fit::Maybe }
 }
 
-/// [`fit`] of an argument of the primitive `arg` to a parameter of the primitive `param`.
+/// [`fit`] of an argument of the primitive `arg` to a parameter of the primitive `param`: one
+/// load of [`PRIMITIVE_FITS`].
+#[inline]
 fn primitive_fit(arg: PrimitiveTy, param: PrimitiveTy, mode: ParamMode) -> Fit {
-    if arg == param {
+    PRIMITIVE_FITS[arg as usize][param as usize][mode as usize]
+}
+
+/// The primitives, in the order of their discriminants.
+const PRIMITIVE_COUNT: usize = crate::builtin::format::PRIMITIVES.len();
+
+/// The modes, in the order of their discriminants.
+const MODES: [ParamMode; 3] = [ParamMode::Input, ParamMode::Output, ParamMode::InputOutput];
+
+/// The fit of an argument of each primitive to a parameter of each primitive in each mode,
+/// `PRIMITIVE_FITS[arg][param][mode]`: the rules of [`primitive_fit_rule`], made when the crate is
+/// compiled.
+static PRIMITIVE_FITS: [[[Fit; MODES.len()]; PRIMITIVE_COUNT]; PRIMITIVE_COUNT] = primitive_fits();
+
+const fn primitive_fits() -> [[[Fit; MODES.len()]; PRIMITIVE_COUNT]; PRIMITIVE_COUNT] {
+    let primitives = crate::builtin::format::PRIMITIVES;
+    let mut table = [[[Fit::No; MODES.len()]; PRIMITIVE_COUNT]; PRIMITIVE_COUNT];
+    let mut arg = 0;
+    while arg < PRIMITIVE_COUNT {
+        // The table is indexed by discriminant.
+        assert!(primitives[arg] as usize == arg);
+        let mut param = 0;
+        while param < PRIMITIVE_COUNT {
+            let mut mode = 0;
+            while mode < MODES.len() {
+                assert!(MODES[mode] as usize == mode);
+                table[arg][param][mode] =
+                    primitive_fit_rule(primitives[arg], primitives[param], MODES[mode]);
+                mode += 1;
+            }
+            param += 1;
+        }
+        arg += 1;
+    }
+    table
+}
+
+/// The rule of [`primitive_fit`]: the same type is `Exact`, two known families that differ are
+/// `No`, a sure widening in the direction of the mode is `Widen`, and anything else `Maybe`.
+const fn primitive_fit_rule(arg: PrimitiveTy, param: PrimitiveTy, mode: ParamMode) -> Fit {
+    if arg as u8 == param as u8 {
         return Fit::Exact;
     }
-    let (from, to) = (family(arg), family(param));
-    if from.is_some() && to.is_some() && from != to {
+    if let (Some(from), Some(to)) = (family(arg), family(param))
+        && from != to
+    {
         return Fit::No;
     }
     let widens = match mode {
@@ -613,7 +814,7 @@ fn primitive_fit(arg: PrimitiveTy, param: PrimitiveTy, mode: ParamMode) -> Fit {
 }
 
 /// Whether the primitive `from` widens to the primitive `to` for sure.
-fn primitive_widens(from: PrimitiveTy, to: PrimitiveTy) -> bool {
+const fn primitive_widens(from: PrimitiveTy, to: PrimitiveTy) -> bool {
     use PrimitiveTy::*;
     matches!(
         (from, to),
@@ -671,7 +872,7 @@ fn never_converts(
 }
 
 /// The family of a primitive that the never-converts rule knows.
-fn family(ty: PrimitiveTy) -> Option<u8> {
+const fn family(ty: PrimitiveTy) -> Option<u8> {
     use PrimitiveTy::*;
     match ty {
         Integer | Int64 | Decimal => Some(0),

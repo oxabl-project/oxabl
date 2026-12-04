@@ -83,11 +83,18 @@ impl RowRef {
         BuiltinMemberId::from_index(u32::from(self.member))
     }
 
-    /// The rows of the parameter list in the parameter columns of the catalog.
+    /// The number of parameters.
     #[inline]
-    pub(crate) fn param_rows(self) -> (u32, u32) {
-        let start = u32::from(self.params);
-        (start, start + u32::from(self.arity))
+    pub(crate) fn arity(self) -> usize {
+        usize::from(self.arity)
+    }
+
+    /// The row in the parameter columns of the catalog of the parameter at `at`, which is below
+    /// [`Self::arity`].
+    #[inline]
+    pub(crate) fn param_row(self, at: usize) -> u32 {
+        // `at` is below the arity, a `u8`.
+        u32::from(self.params) + u32::try_from(at).unwrap_or(u32::from(u8::MAX))
     }
 
     /// A row that only the documentation lists.

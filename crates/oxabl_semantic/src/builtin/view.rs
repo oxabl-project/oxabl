@@ -614,6 +614,12 @@ impl<'a> Catalog<'a> {
         mode_of(u32::from(self.hot.param_mode[row as usize]))
     }
 
+    /// The mode bits of the parameter at `row` of the parameter columns (`format::param_mode`).
+    #[inline]
+    pub(crate) fn param_mode_bits(&self, row: u32) -> u8 {
+        self.hot.param_mode[row as usize]
+    }
+
     /// The type of the parameter at `row` of the parameter columns.
     #[inline]
     pub(crate) fn param_type(&self, row: u32) -> BuiltinType {
