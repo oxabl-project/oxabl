@@ -28,6 +28,10 @@ pub(crate) enum Fit {
     Exact,
 }
 
+/// The candidates that a pick holds with no allocation: an overload set of a built-in method has
+/// up to 17 in the shipped catalog (`JsonObject:Add`).
+const CANDIDATES_INLINE: usize = 24;
+
 /// One declaration of a method: its return type and its parameter list
 /// (`None` when the list is not known).
 #[derive(Debug, Clone, Copy)]
@@ -67,12 +71,16 @@ pub(crate) fn call_type(
     anchor: SymbolId,
     args: &[ResolvedType],
 ) -> ResolvedType {
-    let ids = candidates_of(symbols, anchor);
+    // The declarations of `candidates_of`, read in place.
+    let own = symbols
+        .method_overloads(anchor)
+        .unwrap_or(std::slice::from_ref(&anchor));
+    let inherited = symbols.inherited_candidates(anchor);
     // A lone documentation-only row gives the same answer in or out of the pick (its type is
     // `Unknown`), so only an overload set pays for the test.
-    let alone = ids.len() < 2;
-    let mut candidates: SmallVec<[Candidate<'_>; 8]> = SmallVec::with_capacity(ids.len());
-    for &id in &ids {
+    let alone = own.len() + inherited.len() < 2;
+    let mut candidates: SmallVec<[Candidate<'_>; CANDIDATES_INLINE]> = SmallVec::new();
+    for &id in own.iter().chain(inherited) {
         let ret = symbols.get(id).data_type.as_ref();
         if !alone && is_docs_only(symbols, id, ret) {
             continue;
@@ -91,11 +99,11 @@ fn fitted<'a>(
     candidates: &[Candidate<'a>],
     args: &[ResolvedType],
     lattice: ClassLattice<'_>,
-) -> SmallVec<[(usize, Candidate<'a>, Fit); 8]> {
+) -> SmallVec<[(usize, Candidate<'a>, Fit); CANDIDATES_INLINE]> {
     // Rule 1: the parameter count must match.
     let counted = |c: &&Candidate<'_>| c.params.is_none_or(|p| p.len() == args.len());
     let mixed = mixed_modes(candidates.iter().filter(counted), args.len());
-    let mut kept: SmallVec<[(usize, Candidate<'_>, Fit); 8]> = SmallVec::new();
+    let mut kept: SmallVec<[(usize, Candidate<'_>, Fit); CANDIDATES_INLINE]> = SmallVec::new();
     for (at, candidate) in candidates.iter().enumerate().filter(|(_, c)| counted(c)) {
         let fit = match candidate.params {
             Some(params) => params

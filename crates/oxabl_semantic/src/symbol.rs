@@ -961,14 +961,15 @@ impl SymbolTable {
     /// `None` when it is not known.
     pub fn method_params(&self, sym: SymbolId) -> Option<&[CallParam]> {
         let side = self.side.as_deref()?;
-        if let Some(params) = side.method_params.get(&sym) {
+        // The built-in candidates first: the overload pick reads one list for each of them. A
+        // file with no built-in member has no list to read there, and a symbol is a built-in
+        // candidate or a declaration, never both.
+        if !side.inherited_sets.rows.is_empty()
+            && let Some(params) = side.inherited_sets.list_of(sym)
+        {
             return Some(params);
         }
-        // A file with no built-in member has no list to read.
-        if side.inherited_sets.rows.is_empty() {
-            return None;
-        }
-        side.inherited_sets.list_of(sym)
+        side.method_params.get(&sym).map(|params| &**params)
     }
 
     pub(crate) fn record_inherited_candidates(&mut self, anchor: SymbolId, members: Vec<SymbolId>) {
