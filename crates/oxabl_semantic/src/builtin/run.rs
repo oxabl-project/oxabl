@@ -21,10 +21,6 @@ const BUILTIN_RUN_EVENT: &str = "builtin.run";
 /// The event that a test build counts for each name that is hashed for the catalog.
 const NAME_HASH_EVENT: &str = "builtin.name-hash";
 
-/// The label that the count is charged to. A pass has no file name, so a test that reads the
-/// count runs one file at a time.
-const BUILTIN_RUN_LABEL: &str = "resolve";
-
 /// A slot of [`BuiltinRun::names`] that no use has filled yet.
 const NAME_UNSET: u16 = 0;
 
@@ -39,6 +35,14 @@ pub(crate) struct Tails {
     pub(crate) types: SmallVec<[BuiltinTypeId; 2]>,
     /// The class is an `ENUM` of the workspace: it reads the implicit methods of an enum.
     pub(crate) user_enum: bool,
+}
+
+/// Count `event` in a test build. A pass has no file name, so the label is empty, and a test
+/// that reads the count runs one file at a time. An empty label makes no allocation, so the
+/// allocation budgets of the resolve pass hold in a test build with the counters armed too
+/// (`crates/oxabl_bench/tests/builtin_catalog_alloc.rs`).
+fn count_event(event: &'static str) {
+    oxabl_common::test_tally::within(String::new, || oxabl_common::test_tally::count(event));
 }
 
 /// What the resolve pass of one file keeps about the built-in types it uses.
@@ -64,10 +68,7 @@ impl BuiltinRun {
     /// The state of a file at its first built-in answer. Counted in a test build, so a test
     /// sees that a file with no built-in type makes none.
     pub(crate) fn new() -> Box<BuiltinRun> {
-        oxabl_common::test_tally::within(
-            || BUILTIN_RUN_LABEL.to_owned(),
-            || oxabl_common::test_tally::count(BUILTIN_RUN_EVENT),
-        );
+        count_event(BUILTIN_RUN_EVENT);
         Box::new(BuiltinRun {
             types: FxHashMap::default(),
             spellings: FxHashMap::default(),
@@ -146,10 +147,7 @@ impl BuiltinRun {
 /// The member name id of `text`: one hash of the name. Counted in a test build, so a test sees
 /// that a name is hashed once for the file and not once for each use.
 pub(crate) fn hash_member_name(text: &str) -> Option<BuiltinNameId> {
-    oxabl_common::test_tally::within(
-        || BUILTIN_RUN_LABEL.to_owned(),
-        || oxabl_common::test_tally::count(NAME_HASH_EVENT),
-    );
+    count_event(NAME_HASH_EVENT);
     Catalog::shipped().member_name(text)
 }
 

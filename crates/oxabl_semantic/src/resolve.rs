@@ -41,8 +41,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::builtin::{
-    BuiltinMemberId, BuiltinMemberKind, BuiltinNameId, BuiltinRun, BuiltinShape, BuiltinType,
-    BuiltinTypeId, Catalog, Extent, MemberView, Tail, hash_member_name, may_be_object_member,
+    BuiltinMemberId, BuiltinMemberKind, BuiltinNameId, BuiltinParam, BuiltinRun, BuiltinShape,
+    BuiltinType, BuiltinTypeId, Catalog, Extent, MemberView, Tail, hash_member_name,
+    may_be_object_member,
 };
 use crate::index::ImportCandidate;
 use crate::index::builtin_type_named;
@@ -2433,79 +2434,78 @@ impl InheritedCandidate {
 
 /// [`InheritedCandidate::sameness`] of a workspace parameter list and a built-in row.
 fn workspace_vs_builtin(decls: &[MemberParam], row: MemberView<'_>) -> Sameness {
-    let catalog = Catalog::shipped();
     let params = row.params();
     if decls.len() != params.len() {
         return Sameness::Different;
     }
     let mut verdict = Sameness::Same;
     for (decl, param) in decls.iter().zip(params) {
-        let position = if decl.mode != param.mode {
-            Sameness::Different
-        } else {
-            match (&decl.shape, param.ty) {
-                (MemberParamShape::Buffer, BuiltinType::Shape(BuiltinShape::Buffer))
-                | (MemberParamShape::Table, BuiltinType::Shape(BuiltinShape::Table))
-                | (MemberParamShape::TableHandle, BuiltinType::Shape(BuiltinShape::TableHandle))
-                | (MemberParamShape::Dataset, BuiltinType::Shape(BuiltinShape::Dataset))
-                | (
-                    MemberParamShape::DatasetHandle,
-                    BuiltinType::Shape(BuiltinShape::DatasetHandle),
-                ) => Sameness::Same,
-                (
-                    MemberParamShape::Value(MemberType::Portable(ty)),
-                    BuiltinType::Primitive(p, e),
-                ) => {
-                    if *ty.as_resolved() == builtin_primitive(p, e) {
-                        Sameness::Same
-                    } else {
-                        Sameness::Different
-                    }
-                }
-                (MemberParamShape::Value(MemberType::Portable(ty)), BuiltinType::Class(..)) => {
-                    // A primitive, or an array of one, is never a class.
-                    if matches!(ty.as_resolved(), ResolvedType::Unknown) {
-                        Sameness::Unclear
-                    } else {
-                        Sameness::Different
-                    }
-                }
-                (MemberParamShape::Value(MemberType::Named(name)), BuiltinType::Class(id, e)) => {
-                    // A name with a package is the type or it is another type. A bare name
-                    // depends on the imports of the declaring file.
-                    let written = name.as_written();
-                    if e != Extent::Scalar || !written.contains('.') {
-                        Sameness::Unclear
-                    } else if written.eq_ignore_ascii_case(catalog.ty(id).name()) {
-                        Sameness::Same
-                    } else {
-                        Sameness::Different
-                    }
-                }
-                (MemberParamShape::Value(MemberType::Named(_)), BuiltinType::Primitive(..)) => {
-                    Sameness::Different
-                }
-                (
-                    MemberParamShape::Value(_),
-                    BuiltinType::Shape(_)
-                    | BuiltinType::GenericInstance(..)
-                    | BuiltinType::TypeParam(..)
-                    | BuiltinType::External(..)
-                    | BuiltinType::Any
-                    | BuiltinType::SelfType
-                    | BuiltinType::Unknown
-                    | BuiltinType::Void,
-                ) => Sameness::Unclear,
-                _ => Sameness::Different,
-            }
-        };
-        match position {
+        match param_sameness(decl, param) {
             Sameness::Different => return Sameness::Different,
             Sameness::Unclear => verdict = Sameness::Unclear,
             Sameness::Same => {}
         }
     }
     verdict
+}
+
+/// Whether the workspace parameter `decl` and the built-in parameter `param` are one type.
+fn param_sameness(decl: &MemberParam, param: BuiltinParam) -> Sameness {
+    if decl.mode != param.mode {
+        return Sameness::Different;
+    }
+    let same = |yes: bool| {
+        if yes {
+            Sameness::Same
+        } else {
+            Sameness::Different
+        }
+    };
+    match (&decl.shape, param.ty) {
+        (MemberParamShape::Buffer, BuiltinType::Shape(BuiltinShape::Buffer))
+        | (MemberParamShape::Table, BuiltinType::Shape(BuiltinShape::Table))
+        | (MemberParamShape::TableHandle, BuiltinType::Shape(BuiltinShape::TableHandle))
+        | (MemberParamShape::Dataset, BuiltinType::Shape(BuiltinShape::Dataset))
+        | (MemberParamShape::DatasetHandle, BuiltinType::Shape(BuiltinShape::DatasetHandle)) => {
+            Sameness::Same
+        }
+        (MemberParamShape::Value(MemberType::Portable(ty)), BuiltinType::Primitive(p, e)) => {
+            same(*ty.as_resolved() == builtin_primitive(p, e))
+        }
+        // A primitive, or an array of one, is never a class.
+        (MemberParamShape::Value(MemberType::Portable(ty)), BuiltinType::Class(..)) => {
+            if matches!(ty.as_resolved(), ResolvedType::Unknown) {
+                Sameness::Unclear
+            } else {
+                Sameness::Different
+            }
+        }
+        (MemberParamShape::Value(MemberType::Named(name)), BuiltinType::Class(id, e)) => {
+            // A name with a package is the type or it is another type. A bare name depends on
+            // the imports of the declaring file.
+            let written = name.as_written();
+            if e != Extent::Scalar || !written.contains('.') {
+                Sameness::Unclear
+            } else {
+                same(written.eq_ignore_ascii_case(Catalog::shipped().ty(id).name()))
+            }
+        }
+        (MemberParamShape::Value(MemberType::Named(_)), BuiltinType::Primitive(..)) => {
+            Sameness::Different
+        }
+        (
+            MemberParamShape::Value(_),
+            BuiltinType::Shape(_)
+            | BuiltinType::GenericInstance(..)
+            | BuiltinType::TypeParam(..)
+            | BuiltinType::External(..)
+            | BuiltinType::Any
+            | BuiltinType::SelfType
+            | BuiltinType::Unknown
+            | BuiltinType::Void,
+        ) => Sameness::Unclear,
+        _ => Sameness::Different,
+    }
 }
 
 /// The type of a built-in primitive with its extent.
@@ -6238,6 +6238,10 @@ impl<'a> ResolveWalker<'a> {
         if let Some(found) = self.cross_file().and_then(|cf| cf.class_scopes.get(&class)) {
             return *found;
         }
+        // A built-in type has no body in this file: no memo for it.
+        if self.builtin_receiver(class).is_some() {
+            return None;
+        }
         let declaration = self.symbols.get(class).declaration;
         let scope = (declaration != NodeId::DUMMY)
             .then(|| {
@@ -6292,10 +6296,8 @@ impl<'a> ResolveWalker<'a> {
             if self.symbols.has_resolved_supertypes() {
                 self.local_builtin_tails(class);
             }
-            // A file with no cross-file state has no tail and no built-in candidate.
             return self.local_supertypes_unread(class, needs_interfaces)
-                || (self.cross_file().is_some_and(|cf| cf.builtin.is_some())
-                    && (self.tails_open(class) || self.entry_open(class, atom)));
+                || self.builtin_levels_open(class, atom);
         }
         self.walk_member_surface(class);
         let Some(cf) = self.cross_file() else {
@@ -6305,7 +6307,15 @@ impl<'a> ResolveWalker<'a> {
             || cf.partial_surfaces.contains(&class)
             || cf.cyclic_classes.contains(&class)
             || (needs_interfaces && cf.unread_supertypes.contains(&class))
-            || (cf.builtin.is_some() && (self.tails_open(class) || self.entry_open(class, atom)))
+            || self.builtin_levels_open(class, atom)
+    }
+
+    /// Whether a built-in level of `class` leaves the method set of `atom` open. A file with no
+    /// built-in state has no tail and no built-in candidate.
+    #[inline]
+    fn builtin_levels_open(&self, class: SymbolId, atom: &OxablAtom) -> bool {
+        self.cross_file().is_some_and(|cf| cf.builtin.is_some())
+            && (self.tails_open(class) || self.entry_open(class, atom))
     }
 
     /// Whether the surface of `class` holds a built-in ancestor whose members the catalog does
@@ -7920,23 +7930,39 @@ impl<'a> ResolveWalker<'a> {
             self.local_builtin_tails(class);
         }
         let key = (class, atom.clone());
-        // The built-in rows of the name are added before its first symbol is minted
-        // ([`Self::probe_builtin`]). A name that the workspace gave reads no catalog unless the
-        // file has built-in state: only a miss reads the members of `Progress.Lang.Object`.
+        match self.inherited_entry(&key, namespaces, use_site) {
+            Ok(shape) => InheritedLookup::Member(self.mint_inherited(&key, use_site, shape)),
+            Err(answer) => answer,
+        }
+    }
+
+    /// The entry of `key` that a reference in `namespaces` reads, ready to mint: its kind, its
+    /// namespace and its record. The built-in rows of the name are added before its first
+    /// symbol is minted ([`Self::probe_builtin`]). A name that the workspace gave reads no
+    /// catalog unless the file has built-in state: only a miss reads the members of
+    /// `Progress.Lang.Object`. `Err` is the answer when there is nothing to mint: the member
+    /// was minted, or it is not reachable, or nothing gave the name.
+    fn inherited_entry(
+        &mut self,
+        key: &(SymbolId, OxablAtom),
+        namespaces: &[NamespaceId],
+        use_site: &Identifier,
+    ) -> Result<(SymbolKind, NamespaceId, Option<MemberRecord>), InheritedLookup> {
+        let (class, atom) = (key.0, &key.1);
         let mut probed = false;
-        let (kind, namespace, record) = loop {
+        loop {
             let step = match self.cross_file() {
                 // The walk created the cross-file state if it found anything at all, so none
                 // here means that the chain contributed nothing.
-                None if probed => return InheritedLookup::Absent,
+                None if probed => return Err(InheritedLookup::Absent),
                 None => LookupStep::ProbeIf(false),
-                Some(cf) => match cf.inherited.get(&key) {
+                Some(cf) => match cf.inherited.get(key) {
                     Some(member) if member.symbol.is_some() || probed => {
                         if !namespaces.contains(&member.namespace) {
-                            return InheritedLookup::Absent;
+                            return Err(InheritedLookup::Absent);
                         }
                         match member.symbol {
-                            Some(sym) => return InheritedLookup::Member(sym),
+                            Some(sym) => return Err(InheritedLookup::Member(sym)),
                             // Copied out of the map rather than borrowed across the insert
                             // below, which needs `&mut self.symbols`.
                             None => LookupStep::Mint(
@@ -7948,7 +7974,7 @@ impl<'a> ResolveWalker<'a> {
                     }
                     Some(member) if cf.builtin.is_none() => {
                         if !namespaces.contains(&member.namespace) {
-                            return InheritedLookup::Absent;
+                            return Err(InheritedLookup::Absent);
                         }
                         LookupStep::Mint(member.kind, member.namespace, member.record.clone())
                     }
@@ -7963,17 +7989,17 @@ impl<'a> ResolveWalker<'a> {
                             cf.inherited_inaccessible
                                 .contains(&(class, ns, atom.clone()))
                         });
-                        return if inaccessible {
+                        return Err(if inaccessible {
                             InheritedLookup::Inaccessible
                         } else {
                             InheritedLookup::Absent
-                        };
+                        });
                     }
                     None => LookupStep::ProbeIf(cf.builtin.is_some()),
                 },
             };
             match step {
-                LookupStep::Mint(kind, namespace, record) => break (kind, namespace, record),
+                LookupStep::Mint(kind, namespace, record) => return Ok((kind, namespace, record)),
                 // A miss, or a name of a file with built-in state, may be a built-in row: a
                 // file with none only reads a name that a member of `Progress.Lang.Object` may
                 // be called.
@@ -7988,19 +8014,32 @@ impl<'a> ResolveWalker<'a> {
                                 .try_get(use_site.name)
                                 .is_some_and(may_be_object_member))
                     {
-                        let receiver = self.builtin_receiver(class);
-                        self.probe_builtin(class, receiver, atom, namespaces, use_site);
+                        self.probe_builtin(class, atom, namespaces, use_site);
                     }
                 }
             }
-        };
+        }
+    }
+
+    /// Mint the symbols of the entry of `key`, which has none yet: one for each candidate,
+    /// linked as an overload set under the first. Whether the entry is of a workspace level or of
+    /// the catalog, a symbol has the declared type, the parameters and the flags of its
+    /// candidate.
+    fn mint_inherited(
+        &mut self,
+        key: &(SymbolId, OxablAtom),
+        use_site: &Identifier,
+        shape: (SymbolKind, NamespaceId, Option<MemberRecord>),
+    ) -> SymbolId {
+        let (class, atom) = (key.0, &key.1);
+        let (kind, namespace, record) = shape;
         // Taken out of the map while the symbols are minted, which needs
         // `&mut self`; the entry is known to exist.
         let candidates = std::mem::take(
             &mut self
                 .cross_file_mut()
                 .inherited
-                .get_mut(&key)
+                .get_mut(key)
                 .expect("the entry was read above")
                 .candidates,
         );
@@ -8058,11 +8097,11 @@ impl<'a> ResolveWalker<'a> {
         }
         let sym = anchor.expect("an inherited member has at least one candidate");
         // Put back for the readers of the surface, with the anchor recorded.
-        if let Some(member) = self.cross_file_mut().inherited.get_mut(&key) {
+        if let Some(member) = self.cross_file_mut().inherited.get_mut(key) {
             member.candidates = candidates;
             member.symbol = Some(sym);
         }
-        InheritedLookup::Member(sym)
+        sym
     }
 
     /// The built-in type that the class symbol `class` is, when the file has made one.
@@ -8097,11 +8136,11 @@ impl<'a> ResolveWalker<'a> {
     fn probe_builtin(
         &mut self,
         class: SymbolId,
-        receiver: Option<BuiltinTypeId>,
         atom: &OxablAtom,
         namespaces: &[NamespaceId],
         use_site: &Identifier,
     ) {
+        let receiver = self.builtin_receiver(class);
         // No row is a buffer or a table: a record name is not a member name.
         if !is_member_namespace(namespaces) {
             return;
@@ -8174,67 +8213,84 @@ impl<'a> ResolveWalker<'a> {
             || self
                 .cross_file()
                 .is_some_and(|cf| cf.indexed_class_of.contains_key(&class));
+        let key = (class, atom.clone());
         let mut found = false;
         for &ty in &levels {
-            found |= self.add_builtin_rows(class, catalog.members_named(ty, name), atom, outside);
+            found |= self.add_builtin_rows(&key, catalog.members_named(ty, name), outside);
         }
         if found || entry.is_some() {
-            if let Some(member) = self
-                .cross_file_mut()
-                .inherited
-                .get_mut(&(class, atom.clone()))
-            {
+            if let Some(member) = self.cross_file_mut().inherited.get_mut(&key) {
                 member.probed = true;
             }
             return;
         }
-        let mut enum_tail = user_enum;
-        let mut flags_tail = false;
+        let mut tails = (user_enum, false);
         for &ty in &levels {
             let view = catalog.ty(ty);
-            enum_tail |= view.kind() == ClassKind::Enum;
-            flags_tail |= view.is_flags_enum();
+            tails.0 |= view.kind() == ClassKind::Enum;
+            tails.1 |= view.is_flags_enum();
         }
-        if enum_tail {
-            found |=
-                self.add_builtin_rows(class, catalog.tail_named(Tail::Enum, name), atom, outside);
+        self.add_builtin_tails(&key, name, tails, outside);
+    }
+
+    /// Add the rows of the name `name` that no level of the class of `key` gave, from the tails
+    /// that every surface shares: the implicit methods of an enum (`enum_tails` says whether it
+    /// is an enum, and whether it is a flags enum) and then the members of
+    /// `Progress.Lang.Object`, which every class and interface has.
+    fn add_builtin_tails(
+        &mut self,
+        key: &(SymbolId, OxablAtom),
+        name: BuiltinNameId,
+        enum_tails: (bool, bool),
+        outside: bool,
+    ) {
+        let catalog = Catalog::shipped();
+        let mut found = false;
+        if enum_tails.0 {
+            found |= self.add_builtin_rows(key, catalog.tail_named(Tail::Enum, name), outside);
         }
-        if flags_tail {
-            found |= self.add_builtin_rows(
-                class,
-                catalog.tail_named(Tail::FlagsEnum, name),
-                atom,
-                outside,
-            );
+        if enum_tails.1 {
+            found |= self.add_builtin_rows(key, catalog.tail_named(Tail::FlagsEnum, name), outside);
         }
-        // Every class and interface has the members of `Progress.Lang.Object`.
         let is_class = matches!(
-            self.symbols.get(class).kind,
+            self.symbols.get(key.0).kind,
             SymbolKind::Class | SymbolKind::Interface
         );
         if !found && is_class {
-            self.add_builtin_rows(class, catalog.tail_named(Tail::Object, name), atom, outside);
+            self.add_builtin_rows(key, catalog.tail_named(Tail::Object, name), outside);
         }
     }
 
-    /// Add the rows of `rows` to the surface of `class` under `atom`, those that the role
-    /// reaches, and note the others as inaccessible. Whether `rows` had a row.
+    /// Add the rows of `rows` to the surface of the class and the name of `key`, those that the
+    /// role reaches, and note the others as inaccessible. Whether `rows` had a row.
     ///
     /// The rows of one call are one batch: the surface of a type has hidden each row that
     /// another row of it overrides, so a row is compared only with the candidates the name had
     /// before the batch, which a nearer level gave. The entry of the name is written once.
     fn add_builtin_rows(
         &mut self,
-        class: SymbolId,
+        key: &(SymbolId, OxablAtom),
         rows: crate::builtin::MemberRange<'static>,
-        atom: &OxablAtom,
         outside: bool,
     ) -> bool {
-        let catalog = Catalog::shipped();
         let any = !rows.is_empty();
+        if let Some((shape, batch)) = self.builtin_batch(key, rows, outside) {
+            self.merge_builtin_batch(key, shape, batch);
+        }
+        any
+    }
+
+    /// The candidates that the role reaches among `rows`, and the kind and the namespace of the
+    /// entry: those of the first row, as for a workspace level (a row of another kind is not a
+    /// candidate of a name that its nearer row made a method).
+    fn builtin_batch(
+        &mut self,
+        key: &(SymbolId, OxablAtom),
+        rows: crate::builtin::MemberRange<'static>,
+        outside: bool,
+    ) -> Option<((SymbolKind, NamespaceId), Vec<InheritedCandidate>)> {
+        let catalog = Catalog::shipped();
         let mut batch: Vec<InheritedCandidate> = Vec::with_capacity(rows.len() as usize);
-        // The kind of the entry is that of its first row, as for a workspace level: a row of
-        // another kind is not a candidate of a name that its nearer row made a method.
         let mut shape: Option<(SymbolKind, NamespaceId)> = None;
         for id in rows {
             let view = catalog.member(id);
@@ -8249,9 +8305,9 @@ impl<'a> ResolveWalker<'a> {
             };
             if outside && view.access() != AccessModifier::Public {
                 self.cross_file_mut().inherited_inaccessible.insert((
-                    class,
+                    key.0,
                     namespace,
-                    atom.clone(),
+                    key.1.clone(),
                 ));
                 continue;
             }
@@ -8268,10 +8324,19 @@ impl<'a> ResolveWalker<'a> {
                     ),
             });
         }
-        let Some((kind, namespace)) = shape else {
-            return any;
-        };
-        match self.cross_file_mut().inherited.entry((class, atom.clone())) {
+        shape.map(|shape| (shape, batch))
+    }
+
+    /// Write `batch` into the entry of `key`, hiding each candidate that a candidate of the
+    /// entry before the batch has the parameter types of.
+    fn merge_builtin_batch(
+        &mut self,
+        key: &(SymbolId, OxablAtom),
+        shape: (SymbolKind, NamespaceId),
+        batch: Vec<InheritedCandidate>,
+    ) {
+        let (kind, namespace) = shape;
+        match self.cross_file_mut().inherited.entry(key.clone()) {
             std::collections::hash_map::Entry::Vacant(entry) => {
                 entry.insert(InheritedMember {
                     kind,
@@ -8287,7 +8352,7 @@ impl<'a> ResolveWalker<'a> {
                 let existing = entry.get_mut();
                 existing.probed = true;
                 if existing.kind != kind || kind != SymbolKind::Function {
-                    return any;
+                    return;
                 }
                 let nearer = existing.candidates.len();
                 'rows: for candidate in batch {
@@ -8304,7 +8369,6 @@ impl<'a> ResolveWalker<'a> {
                 }
             }
         }
-        any
     }
 
     /// The type of the built-in member `row` in this file's symbol space, as the symbol of an
@@ -8663,14 +8727,13 @@ impl<'a> ResolveWalker<'a> {
     #[inline]
     fn add_inherited(
         &mut self,
-        class: SymbolId,
-        name: OxablAtom,
-        kind: SymbolKind,
-        namespace: NamespaceId,
+        key: (SymbolId, OxablAtom),
+        shape: (SymbolKind, NamespaceId),
         candidate: InheritedCandidate,
         record: Option<MemberRecord>,
     ) {
-        match self.cross_file_mut().inherited.entry((class, name)) {
+        let (kind, namespace) = shape;
+        match self.cross_file_mut().inherited.entry(key) {
             std::collections::hash_map::Entry::Occupied(mut entry) => {
                 let existing = entry.get_mut();
                 if existing.kind != SymbolKind::Function || kind != SymbolKind::Function {
@@ -8936,10 +8999,8 @@ impl<'a> ResolveWalker<'a> {
                                 | flag_if(member.is_static, SymbolFlags::STATIC),
                         };
                         self.add_inherited(
-                            class,
-                            member.name.as_atom().clone(),
-                            member.kind,
-                            namespace,
+                            (class, member.name.as_atom().clone()),
+                            (member.kind, namespace),
                             candidate,
                             member.record.clone(),
                         );

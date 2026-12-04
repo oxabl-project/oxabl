@@ -181,16 +181,20 @@ impl Navigation<'_, '_> {
         }
     }
 
-    /// Whether the member name at `virt` resolves to a declaration.
+    /// Whether the member name at `virt` resolves to a declaration of the workspace. A member
+    /// of a built-in class resolves to a row of the catalog, which has the page that the
+    /// receiver names.
     fn member_resolves(&self, virt: u32) -> bool {
         let references = &self.model.semantic.references;
+        let symbols = &self.model.semantic.symbols;
         self.innermost(
             virt,
             &|_| true,
             &|target, _| match target {
-                SiteTarget::Reference(node) => {
-                    Some(matches!(references.get(*node)?, Resolution::Resolved(_)))
-                }
+                SiteTarget::Reference(node) => Some(matches!(
+                    references.get(*node)?,
+                    Resolution::Resolved(sym) if symbols.builtin_member(*sym).is_none()
+                )),
                 _ => None,
             },
             &|resolved| *resolved,

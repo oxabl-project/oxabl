@@ -223,7 +223,8 @@ fn bench_member(
 }
 
 fn prim(ty: PrimitiveTy) -> MemberType {
-    MemberType::portable(ResolvedType::Primitive(ty)).expect("a primitive is portable")
+    MemberType::portable(ResolvedType::Primitive(ty))
+        .unwrap_or_else(|| panic!("a primitive is portable"))
 }
 
 fn input(ty: PrimitiveTy) -> MemberParam {
@@ -423,7 +424,8 @@ impl TwinIndex {
 }
 
 fn portable(ty: ResolvedType) -> MemberType {
-    MemberType::portable(ty).expect("a primitive, an array over one and `?` are portable")
+    MemberType::portable(ty)
+        .unwrap_or_else(|| panic!("a primitive, an array over one and `?` are portable"))
 }
 
 impl WorkspaceIndex for TwinIndex {
