@@ -63,6 +63,145 @@ fn a_store_with_another_format_number_is_rebuilt() {
     assert_eq!(settled.generation(), rebuilt.generation());
 }
 
+/// The tables of a store of format 5, as oxabl 9.0.0 created them.
+const FORMAT_5_TABLES: &str =
+    include_str!("../../../oxabl_build/tests/fixtures/store/format-5.sql");
+
+/// Make the store of `workspace` the store that oxabl 9.0.0 would have
+/// written: its tables, format 5, and the rows of the current store in the
+/// columns that format 5 has.
+fn store_of_oxabl_9(workspace: &Workspace) {
+    let path = store_path(workspace);
+    let current = workspace.state_dir().join("current.db");
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
+    connection.close().unwrap();
+    fs::rename(&path, &current).unwrap();
+    for side in ["state.db-wal", "state.db-shm"] {
+        let side = workspace.state_dir().join(side);
+        if side.exists() {
+            fs::remove_file(side).unwrap();
+        }
+    }
+
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection.execute_batch(FORMAT_5_TABLES).unwrap();
+    // `OXBL`, the application id of every oxabl store.
+    connection
+        .execute_batch(&format!(
+            "PRAGMA application_id = {}; PRAGMA user_version = 5;",
+            0x4F58_424C
+        ))
+        .unwrap();
+    connection
+        .execute("ATTACH ?1 AS current", [current.to_str().unwrap()])
+        .unwrap();
+    let tables: Vec<String> = connection
+        .prepare("SELECT name FROM main.sqlite_master WHERE type = 'table'")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    for table in &tables {
+        let columns: Vec<String> = connection
+            .prepare(&format!("PRAGMA main.table_info({table})"))
+            .unwrap()
+            .query_map([], |row| row.get(1))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let columns = columns.join(", ");
+        connection
+            .execute(
+                &format!(
+                    "INSERT INTO main.{table} ({columns}) SELECT {columns} FROM current.{table}"
+                ),
+                [],
+            )
+            .unwrap();
+    }
+    connection.execute("DETACH current", []).unwrap();
+    for table in ["files", "analyses", "results", "outputs"] {
+        let rows: i64 = connection
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(rows > 0, "the store of oxabl 9.0.0 has no rows in {table}");
+    }
+    connection.close().unwrap();
+    fs::remove_file(&current).unwrap();
+    assert_eq!(user_version(workspace), 5);
+}
+
+/// A build of oxabl 9.0.0 left a store of format 5, which has no `ino_high`.
+/// A plan that may not write reads none of it; a plan that may write replaces
+/// it; a build then makes the units up to date.
+#[test]
+fn a_plan_replaces_the_store_of_oxabl_9() {
+    let workspace = workspace();
+    workspace.baseline_build();
+    store_of_oxabl_9(&workspace);
+
+    let lock = hold_lock(&workspace);
+    let reader = workspace.plan();
+    reader.succeeded();
+    assert_eq!(reader.rebuild().len(), 2, "{}", reader.stdout);
+    assert_eq!(user_version(&workspace), 5, "a plan without the lock wrote");
+    drop(lock);
+
+    let replaced = workspace.plan();
+    replaced.succeeded();
+    assert!(
+        replaced
+            .stderr
+            .contains("the build store has format 5, not 6: replaced it"),
+        "{}",
+        replaced.stderr
+    );
+    assert_eq!(replaced.rebuild().len(), 2, "{}", replaced.stdout);
+    assert_eq!(user_version(&workspace), 6);
+
+    workspace.baseline_build();
+    let settled = workspace.plan();
+    settled.succeeded();
+    assert_eq!(
+        settled.rebuild(),
+        Vec::<String>::new(),
+        "{}",
+        settled.stdout
+    );
+}
+
+#[test]
+fn a_build_replaces_the_store_of_oxabl_9() {
+    let workspace = workspace();
+    workspace.baseline_build();
+    store_of_oxabl_9(&workspace);
+
+    let build = workspace.baseline_build_any();
+    build.succeeded();
+    assert!(
+        build
+            .stderr
+            .contains("the build store has format 5, not 6: replaced it"),
+        "{}",
+        build.stderr
+    );
+    assert_eq!(user_version(&workspace), 6);
+    let settled = workspace.plan();
+    settled.succeeded();
+    assert_eq!(
+        settled.rebuild(),
+        Vec::<String>::new(),
+        "{}",
+        settled.stdout
+    );
+}
+
 #[test]
 fn a_truncated_store_file_is_moved_aside_and_rebuilt() {
     let workspace = workspace();

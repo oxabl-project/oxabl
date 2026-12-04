@@ -48,15 +48,29 @@ the meaning of a column increments it. There are no migrations. Format 2 adds th
 `observed` table: a store of format 1 is replaced by step 3 below. Format 3 adds the
 include name as written to the include edges: a store of format 2 is replaced the same
 way, and the next refresh analyses every file again. Format 4 adds `ctime_ns` and
-`observed_ns` to the `outputs` table, for the check of intact outputs. Format 5 adds
-`ino_high` to `files`, `listings` and `outputs`, and to the `binary_hash` row and the tree
-hash cache: the high half of the 128-bit file id of NTFS and ReFS. `ino` holds the low half
-(on Unix, the inode, and `ino_high` is 0), `dev` the volume serial number. A file id that
-differs in either half is another file. The manifest of the
+`observed_ns` to the `outputs` table, for the check of intact outputs. The manifest of the
 r-code beside the sources (`<state>/installed`) is not in the store, so a new store does
 not lose it ([build-tool.md](../build-tool.md#r-code-beside-the-source)). Format 5 adds the
 `unmodelled` blob to `analyses`, which holds the `file:line:column` of each unmodelled
-statement a degraded reason names.
+statement a degraded reason names. Format 6 adds `ino_high` to `files`, `listings` and
+`outputs`, and to the `binary_hash` row: the high half of the 128-bit file id of NTFS and
+ReFS. `ino` holds the low half (on Unix, the inode, and `ino_high` is 0), `dev` the volume
+serial number. A file id that differs in either half is another file. (The tree hash cache
+has its own version, `OXTREE02`.)
+
+oxabl 10.0.0 added `ino_high` and kept format 5. It read a store of oxabl 9.0.0 as its own
+and stopped with `no such column: ino_high`. Format 6 makes such a store a store of
+another format, which step 3 below replaces. A migration was not chosen: the layout of the
+`binary_hash` row changed too, and a replace costs one refresh and the compiles that the
+local cache does not serve.
+
+`crates/oxabl_build/tests/store_format.rs` keeps a row for each format: the fingerprint of
+its tables and indexes, and of each stored encoding and code (the blobs of `analyses` and
+`observed`, the `binary_hash` row, the edge, observation, reason, status and origin codes).
+It fails when the current fingerprint is not the row of `STORE_FORMAT`, and it prints the
+row to add. A row never changes. `tests/fixtures/store/format-5.sql` holds the tables of
+format 5, and `crates/oxabl/tests/build_tests/build_store.rs` builds a store of oxabl
+9.0.0 from it and runs `oxabl build` and `oxabl build --plan` on it.
 
 On open:
 
@@ -66,6 +80,8 @@ On open:
 3. `user_version` is not `STORE_FORMAT`, higher or lower: delete `state.db`, `-wal` and
    `-shm`, and create a new store. The next refresh analyses all files again. Outputs on
    disk have no records, so units compile again, unless the local cache has their keys.
+   A plan that cannot take the workspace lock opens the store only to read it: it uses no
+   store of another format, and plans as with no store.
 
 A new store loses no correctness. It only costs time, and the local cache removes most of
 that cost, because compile keys do not depend on the store format.
