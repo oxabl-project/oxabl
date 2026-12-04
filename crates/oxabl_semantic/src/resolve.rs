@@ -46,8 +46,8 @@ use crate::builtin::{
     may_be_object_member,
 };
 use crate::dotnet::{DotnetExpr, DotnetRole, MemberJudgement, judge_member};
-use crate::index::ImportCandidate;
 use crate::index::builtin_type_named;
+use crate::index::{ImportCandidate, Spelling};
 use crate::inherited::{ChainStart, InheritedBinding, InheritedRecords, chain_records};
 use crate::row_types::{RowRef, builtin_primitive};
 use crate::signature::MemberParamShape;
@@ -2228,14 +2228,23 @@ pub(crate) fn lookup_candidate<T>(
     name: &IndexName,
     ask_index: impl FnOnce() -> Option<T>,
 ) -> CandidateAnswer<T> {
-    let native = is_progress_name(name);
-    if native && let Some(ty) = builtin_type_named(name.as_atom()) {
+    lookup_spelling(Spelling::whole(name.as_written()), ask_index)
+}
+
+/// [`lookup_candidate`] of a spelling, with no atom made: the catalog is asked with the prefix
+/// and the name as they are.
+pub(crate) fn lookup_spelling<T>(
+    spelling: Spelling<'_>,
+    ask_index: impl FnOnce() -> Option<T>,
+) -> CandidateAnswer<T> {
+    let native = spelling.is_progress();
+    if native && let Some(ty) = spelling.builtin_type() {
         return CandidateAnswer::Builtin(ty);
     }
     if let Some(answer) = ask_index() {
         return CandidateAnswer::Index(answer);
     }
-    if !native && let Some(ty) = builtin_type_named(name.as_atom()) {
+    if !native && let Some(ty) = spelling.builtin_type() {
         return CandidateAnswer::Builtin(ty);
     }
     CandidateAnswer::Next
@@ -2814,30 +2823,38 @@ impl<'a> ResolveWalker<'a> {
         let searched = self.ctx.index_loaded && self.ctx.index_searches_paths;
         let unseen = !raw.contains('.') && imports.has_unseen_imports();
         let mut unlooked = false;
-        for candidate in imports.candidates(raw) {
-            let name = match candidate {
-                ImportCandidate::Name(name) => name,
-                // An import from an assembly: no workspace file supplies it,
-                // and the catalog of .NET types may.
-                ImportCandidate::Assembly(name) => {
-                    return self.dotnet_lookup(&name).unwrap_or(TypeLookup::External);
-                }
-            };
+        // A spelling is asked of the scope tree and the catalog as it is; only a question to the
+        // index makes its atoms.
+        for candidate in imports.spellings(raw) {
+            // An import from an assembly: no workspace file supplies it, and the catalog of
+            // .NET types may.
+            if candidate.is_assembly() {
+                return self
+                    .dotnet_lookup(candidate)
+                    .unwrap_or(TypeLookup::External);
+            }
             if local
-                && let Some(sym) =
+                && let Some(sym) = candidate.with_text(|text| {
                     self.tree
-                        .resolve_name(ScopeId::ROOT, NamespaceId::Types, name.as_atom())
+                        .resolve_name(ScopeId::ROOT, NamespaceId::Types, text)
+                })
             {
                 return TypeLookup::Local(sym);
             }
-            match lookup_candidate(&name, || self.try_indexed_class(&name, use_span)) {
+            let asked = lookup_spelling(candidate, || {
+                self.ctx
+                    .index_loaded
+                    .then(|| self.try_indexed_class(&candidate.index_name(), use_span))
+                    .flatten()
+            });
+            match asked {
                 CandidateAnswer::Builtin(ty) => {
-                    return self.builtin_lookup(ty, &name, !unlooked && !unseen);
+                    return self.builtin_lookup(ty, candidate, !unlooked && !unseen);
                 }
                 CandidateAnswer::Index(answer) => return answer,
                 CandidateAnswer::Next => unlooked |= !searched,
             }
-            if let Some(answer) = self.dotnet_lookup(&name) {
+            if let Some(answer) = self.dotnet_lookup(candidate) {
                 return answer;
             }
         }
@@ -2846,9 +2863,9 @@ impl<'a> ResolveWalker<'a> {
 
     /// The answer for the built-in type `ty`, which the candidate spelling `name`
     /// spells, with its symbol when the answer is `sure` and the type is not generic.
-    fn builtin_lookup(&mut self, ty: BuiltinTypeId, name: &IndexName, sure: bool) -> TypeLookup {
+    fn builtin_lookup(&mut self, ty: BuiltinTypeId, name: Spelling<'_>, sure: bool) -> TypeLookup {
         if sure && !Catalog::shipped().ty(ty).is_generic() {
-            TypeLookup::BuiltinSure(self.builtin_type_symbol(ty, name))
+            TypeLookup::BuiltinSure(self.builtin_type_symbol(ty, || name.with_text(fold_atom)))
         } else {
             TypeLookup::Builtin(ty)
         }
@@ -2858,12 +2875,16 @@ impl<'a> ResolveWalker<'a> {
     /// has no other spelling than the case of its letters): one for each type the file uses,
     /// minted on first use. Its supertypes get no symbol: the class lattice reads the
     /// ancestors of the catalog.
-    fn builtin_type_symbol(&mut self, ty: BuiltinTypeId, name: &IndexName) -> SymbolId {
+    fn builtin_type_symbol(
+        &mut self,
+        ty: BuiltinTypeId,
+        folded: impl FnOnce() -> OxablAtom,
+    ) -> SymbolId {
         if let Some(sym) = self.symbols.builtin_type_symbol(ty) {
             return sym;
         }
         let sym = self.symbols.insert(Symbol::synthesized(
-            name.as_atom().clone(),
+            folded(),
             NamespaceId::Types,
             match Catalog::shipped().ty(ty).kind() {
                 ClassKind::Class | ClassKind::Enum => SymbolKind::Class,
@@ -2881,10 +2902,9 @@ impl<'a> ResolveWalker<'a> {
     /// The type of the catalog of .NET types that `name` spells, when a catalog
     /// is attached and holds it. Asked after the workspace and the built-in
     /// classes, so neither is ever shadowed by a .NET type.
-    fn dotnet_lookup(&self, name: &IndexName) -> Option<TypeLookup> {
+    fn dotnet_lookup(&self, name: Spelling<'_>) -> Option<TypeLookup> {
         let catalog = self.ctx.dotnet?;
-        catalog
-            .find_type_id(name.as_written())
+        name.with_text(|text| catalog.find_type_id(text))
             .map(TypeLookup::Dotnet)
     }
 
@@ -5673,7 +5693,7 @@ impl<'a> ResolveWalker<'a> {
             }
         } else if let Some(ty) = builtin.filter(|_| native) {
             // The AVM supplies it, whatever the workspace holds.
-            Resolution::Resolved(self.builtin_type_symbol(ty, &name))
+            Resolution::Resolved(self.builtin_type_symbol(ty, || name.as_atom().clone()))
         } else {
             match self.try_indexed_class(&name, span) {
                 Some(TypeLookup::Indexed(sym)) => Resolution::Resolved(sym),
@@ -5687,7 +5707,7 @@ impl<'a> ResolveWalker<'a> {
                 },
                 // A qualified built-in name that no workspace file supplies.
                 None if let Some(ty) = builtin => {
-                    Resolution::Resolved(self.builtin_type_symbol(ty, &name))
+                    Resolution::Resolved(self.builtin_type_symbol(ty, || name.as_atom().clone()))
                 }
                 // `None` is the index's `NotFound`: an index was attached, it looked
                 // on the configured paths, and no file declares this class. That is
@@ -8778,10 +8798,7 @@ impl<'a> ResolveWalker<'a> {
     fn builtin_type_sym(&mut self, ty: BuiltinTypeId) -> SymbolId {
         match self.symbols.builtin_type_symbol(ty) {
             Some(sym) => sym,
-            None => {
-                let name = IndexName::new(Catalog::shipped().ty(ty).name());
-                self.builtin_type_symbol(ty, &name)
-            }
+            None => self.builtin_type_symbol(ty, || fold_atom(Catalog::shipped().ty(ty).name())),
         }
     }
 

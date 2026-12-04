@@ -346,6 +346,99 @@ pub struct ImportContext {
     unseen: bool,
 }
 
+/// One spelling a bare or qualified type name may stand for: `prefix` then `name`, either of
+/// which may be empty, made with no string and no atom. The resolve pass asks the scope tree and
+/// the catalog with it as it is, and makes an [`IndexName`] only for a question to the index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Spelling<'a> {
+    prefix: &'a str,
+    name: &'a str,
+    /// The import names a .NET assembly, which no workspace file supplies.
+    assembly: bool,
+}
+
+/// The bytes of a joined spelling that a stack buffer holds: every built-in type name and the
+/// names of almost every workspace class. A longer one is joined in a string.
+const SPELLING_INLINE: usize = 256;
+
+impl<'a> Spelling<'a> {
+    /// The spelling `name`, with no prefix.
+    pub(crate) fn whole(name: &'a str) -> Self {
+        Spelling {
+            prefix: "",
+            name,
+            assembly: false,
+        }
+    }
+
+    /// Whether the import names a .NET assembly.
+    pub(crate) fn is_assembly(&self) -> bool {
+        self.assembly
+    }
+
+    /// `f` of the text of the spelling: the name itself when there is no prefix, else the two
+    /// joined in a buffer on the stack.
+    pub(crate) fn with_text<R>(&self, f: impl FnOnce(&str) -> R) -> R {
+        if self.prefix.is_empty() {
+            return f(self.name);
+        }
+        let len = self.prefix.len() + self.name.len();
+        if len > SPELLING_INLINE {
+            return f(&format!("{}{}", self.prefix, self.name));
+        }
+        let mut buf = [0u8; SPELLING_INLINE];
+        buf[..self.prefix.len()].copy_from_slice(self.prefix.as_bytes());
+        buf[self.prefix.len()..len].copy_from_slice(self.name.as_bytes());
+        // Two strings joined are a string.
+        f(std::str::from_utf8(&buf[..len]).unwrap_or(""))
+    }
+
+    /// The spelling as an index key, with its atoms.
+    pub(crate) fn index_name(&self) -> IndexName {
+        self.with_text(IndexName::new)
+    }
+
+    /// The first segment of the spelling.
+    fn root(&self) -> Option<&'a str> {
+        let text = if self.prefix.is_empty() {
+            self.name
+        } else {
+            self.prefix
+        };
+        text.split_once('.').map(|(root, _)| root)
+    }
+
+    /// Whether the spelling is in `Progress.*`, whose types the AVM supplies itself.
+    pub(crate) fn is_progress(&self) -> bool {
+        self.root()
+            .is_some_and(|root| root.eq_ignore_ascii_case("progress"))
+    }
+
+    /// The built-in type of the shipped catalog that the spelling spells, read with no joined
+    /// string ([`builtin_type_named`]).
+    pub(crate) fn builtin_type(&self) -> Option<BuiltinTypeId> {
+        let root = self.root()?;
+        if !BUILTIN_ROOTS
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(root))
+        {
+            return None;
+        }
+        // A prefix keeps the dot of its import; the catalog puts one between its two parts.
+        let prefix = self.prefix.strip_suffix('.').unwrap_or(self.prefix);
+        Catalog::shipped().type_named(prefix, self.name)
+    }
+
+    /// The spelling as the candidate of [`ImportContext::candidates`].
+    fn candidate(self) -> ImportCandidate {
+        if self.assembly {
+            ImportCandidate::Assembly(self.index_name())
+        } else {
+            ImportCandidate::Name(self.index_name())
+        }
+    }
+}
+
 /// One spelling a bare or qualified type name may stand for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ImportCandidate {
@@ -471,13 +564,33 @@ impl ImportContext {
     /// `Progress.Lang` class, and for one an explicit import maps to another
     /// class — that import is the name's meaning.
     pub(crate) fn implicit_lang_class(&self, raw: &str) -> Option<IndexName> {
+        self.implicit_lang_spelling(raw)
+            .map(|spelling| spelling.index_name())
+    }
+
+    /// [`Self::implicit_lang_class`] as a spelling, with no atom made.
+    fn implicit_lang_spelling<'a>(&self, raw: &'a str) -> Option<Spelling<'a>> {
         if raw.contains('.')
-            || !crate::resolve::is_implicit_lang_class(fold_atom(raw).as_ref())
-            || self.explicit(raw).is_some()
+            || !is_implicit_lang_name(raw)
+            || self.explicit_imports(raw).next().is_some()
         {
             return None;
         }
-        Some(IndexName::new(&format!("Progress.Lang.{raw}")))
+        Some(Spelling {
+            prefix: IMPLICIT_LANG_PREFIX,
+            name: raw,
+            assembly: false,
+        })
+    }
+
+    /// The explicit imports whose simple name is `raw`, in any case, first import first.
+    fn explicit_imports<'a>(
+        &'a self,
+        raw: &'a str,
+    ) -> impl Iterator<Item = &'a (OxablAtom, String, UsingSource)> + 'a {
+        self.types
+            .iter()
+            .filter(move |(name, ..)| name.as_ref().eq_ignore_ascii_case(raw))
     }
 
     /// The spellings `raw` may stand for, in the order the AVM tries them:
@@ -496,27 +609,31 @@ impl ImportContext {
         &'a self,
         raw: &'a str,
     ) -> impl Iterator<Item = ImportCandidate> + 'a {
+        self.spellings(raw).map(Spelling::candidate)
+    }
+
+    /// [`Self::candidates`] as spellings, in the same order, with no string and no atom made.
+    pub(crate) fn spellings<'a>(&'a self, raw: &'a str) -> impl Iterator<Item = Spelling<'a>> + 'a {
         let dotted = raw.contains('.');
-        let simple = fold_atom(raw);
-        let qualified = move |source, name: &str| match source {
-            UsingSource::Assembly => ImportCandidate::Assembly(IndexName::new(name)),
-            _ => ImportCandidate::Name(IndexName::new(name)),
-        };
+        let assembly = |source: &UsingSource| *source == UsingSource::Assembly;
         dotted
-            .then(|| ImportCandidate::Name(IndexName::new(raw)))
+            .then(|| Spelling::whole(raw))
             .into_iter()
             .chain(
-                self.types
-                    .iter()
-                    .filter(move |(name, ..)| *name == simple)
-                    .map(move |(_, name, source)| qualified(*source, name)),
+                self.explicit_imports(raw)
+                    .map(move |(_, name, source)| Spelling {
+                        prefix: "",
+                        name,
+                        assembly: assembly(source),
+                    }),
             )
-            .chain(self.packages.iter().map(move |(prefix, source)| {
-                // One allocation per (name, prefix) pair actually tried.
-                qualified(*source, &format!("{prefix}{raw}"))
+            .chain(self.packages.iter().map(move |(prefix, source)| Spelling {
+                prefix,
+                name: raw,
+                assembly: assembly(source),
             }))
-            .chain((!dotted).then(|| ImportCandidate::Name(IndexName::new(raw))))
-            .chain(self.implicit_lang_class(raw).map(ImportCandidate::Name))
+            .chain((!dotted).then(|| Spelling::whole(raw)))
+            .chain(self.implicit_lang_spelling(raw))
     }
 }
 
@@ -593,6 +710,23 @@ impl ImportContext {
 /// checks the whole blob, and a file that names no built-in type must not pay for it. The test
 /// `the_roots_name_every_built_in_type` keeps this list equal to the catalog.
 const BUILTIN_ROOTS: [&str; 3] = ["Progress", "OpenEdge", "Ccs"];
+
+/// The prefix of the implicit `USING Progress.Lang.*`.
+const IMPLICIT_LANG_PREFIX: &str = "Progress.Lang.";
+
+/// Whether `raw`, in any case, is the simple name of a `Progress.Lang` class that the implicit
+/// import supplies ([`crate::resolve::is_implicit_lang_class`]), folded on the stack.
+fn is_implicit_lang_name(raw: &str) -> bool {
+    const LONGEST: usize = 32;
+    if raw.len() > LONGEST {
+        return false;
+    }
+    let mut buf = [0u8; LONGEST];
+    for (at, byte) in raw.bytes().enumerate() {
+        buf[at] = byte.to_ascii_lowercase();
+    }
+    std::str::from_utf8(&buf[..raw.len()]).is_ok_and(crate::resolve::is_implicit_lang_class)
+}
 
 /// The type of the shipped catalog that `name` spells, in any case and with
 /// generic arguments left out.
