@@ -131,7 +131,7 @@ Source: `7ece551f`, the rule parts of `5073d152`.
 - `crates/oxabl_semantic/src/misfit.rs`, the lint rules `member_call_mismatch.rs` and `unknown_member.rs`, `registry.rs`, `rules/mod.rs`, `lib.rs` of `oxabl_lint`. Group `strict.calls`, preview, as `CL001` to `CL005`.
 - Drop the fail-closed rules for a scalar that may be an `EXTENT` and for a `MEMPTR` against `OpenEdge.Core.Memptr`. Keep: a complete type only, a sure receiver only, no include or preprocessor argument that did not expand, `SUPER(...)` and `THIS-OBJECT(...)` not judged, no finding on a documentation-only row, and `CL007` and the count verdict of `CL006` silent for a type that is not `is_complete()`. Add a mode verdict: a constant given to an `OUTPUT` or `INPUT-OUTPUT` parameter is a `No`.
 - `crates/oxabl/skill/references/rules.md`, `docs/overview.md`, `README.md`, the JSON schema when it lists rule codes.
-- Tests: `builtin_calls_cli.rs` (`calls_that_no_overload_takes_and_unknown_members`, `the_member_rules_are_off_by_default`, `the_member_rules_need_no_search_path`, `a_super_receiver_is_not_judged_by_the_member_rules`, `a_newer_openedge_version_silences_the_absence_findings`, and the mode verdict), and the lint tests of `cl006_cl007_builtin_members.rs`.
+- Tests: `builtin_calls_cli.rs` (`calls_that_no_overload_takes_and_unknown_members`, `the_member_rules_are_off_by_default`, `the_member_rules_need_no_search_path`, `a_super_receiver_is_not_judged_by_the_member_rules`, and the mode verdict), and the lint tests of `cl006_cl007_builtin_members.rs`.
 
 Verify: `cargo xtask ci --changed`, `skill_rules`, `skill_drift`. Judge an incomplete type and see a silent case go red.
 
@@ -202,9 +202,9 @@ The budget applies to `semantic_bench` fixtures, measured on the integration bra
 | Allocations of a catalog read | 0 | 0 (`crates/oxabl_bench/tests/builtin_catalog_alloc.rs`). |
 | Allocations of the resolve pass of `tiny`, `medium`, `class_members` | 3, 4, 35 | Equal, within 0.5% (the same test). |
 | Allocations of the resolve pass of `builtin_members` | B21b | 87 allocations and 22,844 bytes, ±0.5% (it was 138 and 27,972 after B13). |
-| `builtin_catalog.bin` | 693,652 bytes | At most 650 KB. Over today: B21 brings it down (`shipped.rs` holds the ceiling). |
-| `oxabl_wasm` raw | 7,849,702 bytes before the reader moved | At least 300 KB less (7,530,013 now). |
-| `oxabl_wasm` gzip | 2,007,923 bytes before the reader moved | At most +50 KB (2,090,689 now: over, B21). |
+| `builtin_catalog.bin` | 693,652 bytes | At most 650 KB (`shipped.rs` holds the ceiling). Met after B21a: 540,720 bytes. |
+| `oxabl_wasm` raw | 7,849,702 bytes before the reader moved | At least 300 KB less. Met after B21a: 7,524,066 bytes. |
+| `oxabl_wasm` gzip | 2,007,923 bytes before the reader moved | At most +50 KB. Missed after B21a: 2,075,197 bytes (+67,274). |
 | `oxabl_semantic` build time | before B8c | Not more. |
 
 How the steps keep the cost low:
@@ -273,7 +273,26 @@ Measured with the probe above (warm, isolated), base `8c8c33c7a` with the probe,
 
 Each `builtin_*` fixture is below its twin on both passes, as the budget wants. The count of a run varies by about 100 instructions with the heap layout of the process, so the probe runs every binary from one path. The cold method of "The base" gives for `builtin_classes` 63,323 to 72,729 and for `builtin_members` 88,646 to 173,653 (`/resolve`, the same machine); its noise is about 3,000 instructions between two runs of one binary, which is more than the budget of a no-built-in fixture, so it cannot gate one.
 
-Where the cost goes. A member that is looked up mints one symbol for each candidate (`JsonObject:Add` has 17), and a symbol costs about 1.2 K instructions: its entry in the symbol arena, the side table of its row, the side table of its parameter list (a list of `CallParam`, with the types of the catalog read for each), and the link to the overload set. `builtin_members` mints 64 of them for 30 member names. A file with a built-in member also pays the first insert of each side table and a growth of the count table. The step does not mint fewer: the pick of step 3 reads each candidate, and hover and signature help (steps 6 and 7) read its row. The design that mints no symbol for a candidate (a range of rows that the pick reads in place, planned for step 3) is the way to the budget of `builtin_members`; step 13 states the number again.
+Where the cost goes. A member that is looked up mints one symbol for each candidate (`JsonObject:Add` has 17), and a symbol costs about 1.2 K instructions: its entry in the symbol arena, the side table of its row, the side table of its parameter list (a list of `CallParam`, with the types of the catalog read for each), and the link to the overload set. `builtin_members` mints 64 of them for 30 member names. A file with a built-in member also pays the first insert of each side table and a growth of the count table. The step does not mint fewer: the pick of step 3 reads each candidate, and hover and signature help (steps 6 and 7) read its row. The design that mints no symbol for a candidate (a range of rows that the pick reads in place) was the planned way to the budget of `builtin_members`. Step 13 (B21b) measured it and did not build it: see "Step 13 (B21b): the numbers".
+
+### Step 3 (B14): the numbers
+
+Measured with the warm probe, every binary copied to one path, base `03f47bf80` against the branch of step 3. Instructions of one pass; the allocations are equal in every row.
+
+| Fixture | `/resolve` base | `/resolve` step 3 | Change | `/analyze_file` base | `/analyze_file` step 3 | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `tiny` | 3,968 | 3,968 | 0.00% | 10,204 | 10,204 | 0.00% |
+| `medium` | 9,493 | 9,493 | 0.00% | 26,812 | 26,812 | 0.00% |
+| `skipped` | 23,440 | 23,440 | 0.00% | 41,736 | 41,729 | -0.02% |
+| `schema_heavy` | 57,352 | 57,352 | 0.00% | none | none | |
+| `class_members` | 70,837 | 70,681 | -0.22% | 141,497 | 141,374 | -0.09% |
+| `class_members_indexed` | 109,049 | 109,096 | +0.04% | 133,521 | 133,338 | -0.14% |
+| `builtin_classes` | 75,201 | 75,201 | 0.00% | 83,062 | 83,062 | 0.00% |
+| `builtin_members` | 179,128 | 179,108 | -0.01% | 231,645 | 231,519 | -0.05% |
+| `builtin_classes_twin` | 666,501 | 666,427 | -0.01% | 675,346 | 675,282 | -0.01% |
+| `builtin_members_twin` | 936,286 | 936,163 | -0.01% | 988,849 | 985,119 | -0.38% |
+
+The step added no cost to a file with no built-in class (the largest change is `class_members` `/resolve` -0.22%, layout noise). The two misses of step 2 (`builtin_members`, `builtin_classes`) were not the subject of this step.
 
 ### Step 13 (B21b): the numbers
 
@@ -302,4 +321,60 @@ Each `builtin_*` fixture is below its twin on both passes. The resolve budget of
 
 **Where the cost is.** `builtin_members` `/resolve` costs 69,000 instructions more than before step 2 (callgrind, instructions of each function, before and after): the code of the resolve pass 33,400 (`mint_builtin_candidate` 6,800, `lookup_inherited` 5,700, `builtin_resolved` 2,900, `reachable_rows` 2,200, the entry of the name and the probe of a class with a built-in ancestor 3,000), the symbol table 5,900, the reader of the catalog 15,500 (`Catalog::type_ref` 6,000, `member_name` 3,700, `param` 2,700, `members_named` 2,000), the allocator and the hash tables 5,400, other 7,900. `Catalog::type_named` is 17,900 of the 159,000, and the same in the base. In `builtin_classes`, `type_named` is 22,000 of the 72,700.
 
-The design that the budget of +20% needs does not pay as a design of symbols. The 66 candidates of the fixture cost about 470 instructions each: the symbol and its run take 140, the type of the return value 130 (`type_ref` and the symbol of a class type) and the parameters 200 (`Catalog::param` and the type of each). A candidate with no symbol saves the 140 only. Its type and its parameters are what the pick, hover, signature help and `CL006` read as `ResolvedType`s of this file, and a class type of a parameter is a symbol: reading them from the row when the pick needs them needs a symbol for each class type of each row in the set before the check pass runs (it holds no `&mut`), which is the scan of every parameter again. A list made for the call that needs it (the arity of the call) would leave the lists of the other overloads missing for signature help and for the count verdict of `CL006`. Neither is done here; the remaining cost is in the reader of the catalog (`type_ref` 93 and `param` 68 instructions for each call, `type_named`, `member_name`), which B21a owns.
+The design that the budget of +20% needs does not pay as a design of symbols. The 66 candidates of the fixture cost about 470 instructions each: the symbol and its run take 140, the type of the return value 130 (`type_ref` and the symbol of a class type) and the parameters 200 (`Catalog::param` and the type of each). A candidate with no symbol saves the 140 only. Its type and its parameters are what the pick, hover, signature help and `CL006` read as `ResolvedType`s of this file, and a class type of a parameter is a symbol: reading them from the row when the pick needs them needs a symbol for each class type of each row in the set before the check pass runs (it holds no `&mut`), which is the scan of every parameter again. A list made for the call that needs it (the arity of the call) would leave the lists of the other overloads missing for signature help and for the count verdict of `CL006`. Neither is done. The remaining cost is in the reader of the catalog (`type_ref` 93 and `param` 68 instructions for each call, `type_named`, `member_name`), which B21a changed: see "Step 13 (B21a): the numbers".
+
+### Step 13 (B21a): the numbers
+
+The catalog format. Method. Instructions: callgrind (`--toggle-collect` on a `#[inline(never)]` function that makes the 2,000 calls of `builtin_catalog_bench`, same seed and pairs), in a probe crate outside the repository that links the base and the branch. The harness adds about 10 instructions to each call. Sizes: `wc -c` of the blob and of `target/wasm32-unknown-unknown/release/oxabl_wasm.wasm`, and `gzip -9 < file | wc -c`. Fixtures: the warm probe, base `32979f59b` (the branch of B21b) against the branch of B21a.
+
+| Goal | Budget | Before | After |
+| --- | --- | --- | --- |
+| Blob, raw | at most 650,000 | 693,652 | **540,720** (met) |
+| `oxabl_wasm`, raw | at most 7,549,702 (300,000 under 7,849,702) | 7,666,865 | **7,524,066** (325,636 under: met) |
+| `oxabl_wasm`, gzip | at most 2,057,923 (+50,000 over 2,007,923) | 2,128,092 | **2,075,197** (+67,274: missed by 17,274) |
+| First read of `Catalog::shipped()` | cheap | 62,771 Ir | **7,801 Ir** |
+| `type_named`, each call | at most 3,053 (the text table) | 6,846 | **1,279** (met) |
+| `members_named`, each call | at most 150 | 164 | 219 (**missed**, worse by 55) |
+| `Catalog::decode`, every check | at most 3,000,000 | 9,897,799 | 8,754,027 (missed before and after) |
+| Allocations of a catalog read, of the resolve passes | 0, equal | 0, equal | 0, equal |
+
+Warm probe, instructions of `resolve_pass` (the allocations did not move):
+
+| Fixture | Base (B21b) | After B21a |
+| --- | ---: | ---: |
+| `tiny` | 3,970 | 3,970 |
+| `medium` | 9,555 | 9,555 |
+| `skipped` | 23,378 | 23,397 (+0.08%) |
+| `class_members` | 70,744 | 70,713 |
+| `class_members_indexed` | 108,659 | 108,752 (+0.09%) |
+| `schema_heavy` | 57,353 | 57,324 |
+| `builtin_classes` | 72,819 | 55,840 (-23.3%) |
+| `builtin_members` | 159,400 | 148,941 (-6.6%) |
+| `builtin_classes_twin` | 665,614 | 702,736 (+5.6%) |
+| `builtin_members_twin` | 936,892 | 977,319 (+4.3%) |
+
+The twins read the catalog to make their index, so they cost more; they stay far over the fixtures that they twin. The levers, with the numbers of each, and the levers that are left, are in `builtin-data-layout.md`, "Cost", and "Size".
+
+### The final state of every budget
+
+The last measure of each budget, from the reports of B21a and B21b (the method of each is in the section above and in "Step 13 (B21b): the numbers"; nothing was measured again). "Pre-B13" is the base of the table of step 2.
+
+| Budget | Final number | State |
+| --- | --- | --- |
+| `tiny`, `medium`, `skipped`, `schema_heavy`: ±0.3%, allocations equal | B21b against pre-B13: +0.10%, +0.04%, +0.04%, +0.01% (resolve); B21a against the B21b base, one session: 0.00%, 0.00%, +0.08%, -0.05% | met |
+| `class_members`: +0.5%, allocations equal | B21b: +0.69% against the step 2 number (+0.12% against the same source built again in that session); B21a: -0.04% against the B21b base | missed by 0.19% on the step 2 number, and inside the 0.6% that two builds of one source differ by |
+| `class_members_indexed`: +0.5% | B21b: +0.37%; B21a: +0.09% against the B21b base | met |
+| `builtin_classes/resolve`: +10% of 62,872, and at most its twin | 55,840 (B21a): -11.2% | met |
+| `builtin_members/resolve`: +20% of 90,022, and at most its twin | 148,941 (B21a): +65.5% (B21b: 159,296, +76.9%) | **missed** by 45.5 points; at most its twin: met (977,319) |
+| `/analyze_file` of both | Not measured after B21a. B21b: `builtin_classes` 80,733 (+14.3%), `builtin_members` 215,067 (+83.8%) | missed at the last measure |
+| Allocations of the resolve pass of `builtin_members` | 87 allocations, 22,844 bytes (was 138 and 27,972) | met (the budget is the set number, ±0.5%) |
+| `builtin_catalog/members_named`: 150 Ir for each call | 219 | **missed** |
+| `builtin_catalog/type_named`: at most 3,053 | 1,279 | met |
+| `builtin_catalog/decode`: at most 3 M | 8,754,027 | **missed** (no hot path runs it) |
+| Allocations of a catalog read: 0 | 0 | met |
+| `builtin_catalog.bin`: at most 650 KB | 540,720 bytes | met |
+| `oxabl_wasm` raw: at least 300 KB under | 325,636 under | met |
+| `oxabl_wasm` gzip: at most +50 KB | +67,274 | **missed** by 17,274 |
+| `oxabl_semantic` build time: not more | measured at B8c only (4,418 ms and 4,341 ms against 4,471 ms and 4,409 ms before; `handle-completion.md`), not again after B21 | not established for the final state |
+
+The misses and what each lever that is left would give are in `builtin-data-layout.md`, "Cost". Two of them are decisions for the maintainer: the gzip budget of `oxabl_wasm` (the surface as the walk of the levels would meet it and costs about 467 instructions for each `members_named` call), and the resolve cost of `builtin_members` (the remaining cost is the decode of the types of the candidates: no symbol for a candidate would save 4%).

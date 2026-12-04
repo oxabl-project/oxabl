@@ -790,7 +790,7 @@
         },
         "dlc": {
           "default": null,
-          "description": "The host directory that holds the include sources of the OpenEdge installation the workers use. Machine-specific, so usually set through `OXABL_DLC_SOURCES`, which overrides it. Without either, the includes under a `$DLC/` entry do not resolve.",
+          "description": "The host directory that holds the sources of the OpenEdge installation the workers use: the include files below it (an entry `$DLC/...` of `include_paths`), and the class files of the `OpenEdge.*` and `Ccs.*` types at `<package path>.cls`, which go to definition, the hover and the type hierarchy read for a built-in type. Machine-specific, so usually set through `OXABL_DLC_SOURCES`, which overrides it. Without either, the includes under a `$DLC/` entry do not resolve and a built-in type has no location.",
           "type": [
             "string",
             "null"
