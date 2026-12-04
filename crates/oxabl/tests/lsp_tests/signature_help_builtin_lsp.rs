@@ -298,6 +298,33 @@ fn a_call_through_an_object_shows_the_instance_overloads_only() {
     );
 }
 
+#[test]
+fn a_type_with_a_member_named_like_an_object_member_still_shows_the_object_overload() {
+    let mut cases = Cases::new();
+    let mut session = session_for(&cases);
+    // `OpenEdge.Core.IOModeHelper` has a static `ToString` of 2 parameters, and `Progress.Lang.Class`
+    // a static `GetClass(CHARACTER)`: the instance `ToString()` and `GetClass()` of
+    // `Progress.Lang.Object` are still the overloads of an instance.
+    let case = cases.program(
+        &mut session,
+        "DEFINE VARIABLE oMode AS OpenEdge.Core.IOModeHelper NO-UNDO.\n\
+         cText = oMode:ToString(‸).\n",
+    );
+    let answer = help(&mut session, &case);
+    assert_eq!(
+        labels(&answer),
+        ["METHOD ToString() AS CHARACTER"],
+        "{answer}"
+    );
+    let case = cases.program(&mut session, "oClass = oClass:GetClass(‸).\n");
+    let answer = help(&mut session, &case);
+    assert_eq!(
+        labels(&answer),
+        ["METHOD GetClass() AS Progress.Lang.Class"],
+        "{answer}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // A constructor and SUPER(
 // ---------------------------------------------------------------------------

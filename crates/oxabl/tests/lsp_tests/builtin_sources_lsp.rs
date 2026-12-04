@@ -7,12 +7,19 @@
 //! test that must show that no other file is read lays a named pipe where such a file would
 //! be: a read of it is an `open`, and the writer end that the test holds sees it.
 
-use std::fs::{self, OpenOptions};
+use std::fs;
+#[cfg(unix)]
+use std::fs::OpenOptions;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Command;
+#[cfg(unix)]
 use std::sync::Arc;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(unix)]
 use std::thread::{self, JoinHandle};
 
 use serde_json::{Value, json};
@@ -131,8 +138,8 @@ impl Project {
     fn new(from: Folder, dlc_files: &[(&str, &str)], root_files: &[(&str, &str)]) -> Project {
         let root_dir = tempfile::tempdir().unwrap();
         let dlc_dir = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(root_dir.path()).unwrap();
-        let dlc = fs::canonicalize(dlc_dir.path()).unwrap();
+        let root = oxabl_common::canonical_path(root_dir.path()).unwrap();
+        let dlc = oxabl_common::canonical_path(dlc_dir.path()).unwrap();
         let mut config = String::from(
             "[workspace]\nname = \"sources\"\n[workspace.sources]\ninclude_paths = [\".\"]\n",
         );
@@ -782,15 +789,17 @@ fn without_the_folder_a_built_in_type_in_the_type_hierarchy_stays_where_the_code
 // No other file is read
 // ---------------------------------------------------------------------------
 
-/// Named pipes in place of class files. A reader that opens one makes a writer end of the test
+/// Named pipes in place of class files (`mkfifo` and a non-blocking open: a Unix system only). A reader that opens one makes a writer end of the test
 /// return from its `open`, and the pipe then reads as empty, so a read never hangs the server.
 /// A writer opens again after each read, so a second read does not hang it either.
+#[cfg(unix)]
 struct Tripwires {
     seen: Vec<(PathBuf, Arc<AtomicUsize>)>,
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
 }
 
+#[cfg(unix)]
 impl Tripwires {
     fn lay(paths: &[PathBuf]) -> Tripwires {
         let stop = Arc::new(AtomicBool::new(false));
@@ -846,6 +855,7 @@ impl Tripwires {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn only_the_file_of_the_asked_type_is_read() {
     let project = Project::new(
@@ -898,6 +908,32 @@ fn only_the_file_of_the_asked_type_is_read() {
     );
 }
 
+/// A named pipe where the class file of a built-in type would be: the type hierarchy must not
+/// open it (a read would block until a writer comes), and the type stays where the code names it.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_in_place_of_a_class_file_is_not_opened_by_the_type_hierarchy() {
+    let project = Project::new(
+        Folder::Config,
+        &[("Ccs/Common/IManager.cls", MANAGER_CLS)],
+        &[("use.p", PROGRAM), ("app/Mgr.cls", MANAGER_CLASS)],
+    );
+    let wires = Tripwires::lay(&[project.dlc_path("OpenEdge/Core/String.cls")]);
+    let mut session = project.session();
+    let program = open_program(&project, &mut session);
+    let item = prepared(&mut session, &program, PROGRAM, "OpenEdge.Core.String", 0);
+    let opened: Vec<PathBuf> = wires.opened().into_iter().map(Path::to_path_buf).collect();
+    wires.release();
+    assert_eq!(
+        opened,
+        Vec::<PathBuf>::new(),
+        "the pipe was opened by the server"
+    );
+    assert_eq!(item["uri"], json!(file_uri(&program)));
+    assert_eq!(item["detail"], "built-in type, no source file");
+}
+
+#[cfg(unix)]
 #[test]
 fn a_file_with_no_built_in_type_of_the_installation_reads_nothing_from_the_folder() {
     let project = Project::new(

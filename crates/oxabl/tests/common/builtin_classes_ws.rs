@@ -525,6 +525,7 @@ const CALLS_DECLS: &str = "DEFINE VARIABLE oErr AS Progress.Lang.AppError NO-UND
     DEFINE VARIABLE oStr AS OpenEdge.Core.String NO-UNDO.\n\
     DEFINE VARIABLE oObj AS Progress.Lang.Object NO-UNDO.\n\
     DEFINE VARIABLE oCls AS Progress.Lang.Class NO-UNDO.\n\
+    DEFINE VARIABLE oH AS OpenEdge.Core.IOModeHelper NO-UNDO.\n\
     DEFINE VARIABLE oList AS Progress.Collections.List<OpenEdge.Core.String> NO-UNDO.\n";
 
 const CALLS_DECL_OE: &str = "DEFINE VARIABLE oOE AS app.OrderError NO-UNDO.\n";
@@ -713,6 +714,15 @@ pub fn calls_rows() -> Vec<CallRow> {
         quiet("MESSAGE oCls:Invoke(oObj, \"x\", 1, 2, 3, 4, 5, 6, 7, 8, 9)."),
         quiet("MESSAGE oCls:NoSuch()."),
         quiet("MESSAGE oList:NoSuch()."),
+        // A member of the name of a member of `Progress.Lang.Object` does not hide it: the
+        // type has a static `ToString` with 2 parameters and the object's `ToString()` too.
+        quiet("MESSAGE oH:ToString()."),
+        quiet("MESSAGE oH:Equals(oObj)."),
+        cl006(
+            "MESSAGE oH:ToString(1, 2, 3).",
+            no_overload_count("OpenEdge.Core.IOModeHelper", "ToString", 3),
+            "oH:ToString(1, 2, 3)",
+        ),
         // A class of the workspace that inherits a built-in class is not judged.
         oe(quiet("MESSAGE oOE:GetMesage(1).")),
         oe(quiet("MESSAGE oOE:GetMessage(1, 2).")),

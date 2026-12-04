@@ -237,7 +237,9 @@ types is in these places:
   to compare.
 - `ImportContext::resolve_class` asks the catalog for the type (`type_named`),
   as the resolve pass does, for each name of a header and for the name at the
-  cursor.
+  cursor. It uses the order of one candidate that the resolve pass uses
+  (`lookup_candidate`): a `Progress.*` name is the built-in type whatever the
+  workspace holds, and an `OpenEdge.*` or `Ccs.*` name asks the index first.
 - `Navigation::builtin_type_at` keys on a type that the resolve pass leaves
   `Unresolved`, and then asks `resolve_class` for a built-in answer.
 - `implicit_object`, `OBJECT` and `is_object` in `oxabl_daemon::hierarchy`

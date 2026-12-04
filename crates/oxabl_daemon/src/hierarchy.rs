@@ -26,7 +26,7 @@ use oxabl_index::hierarchy::{
 };
 use oxabl_pipeline::{
     ClassDecl, ClassSource, DocEntry, Gap, MethodAt, MethodsAt, ReverseGraph, Span, Target,
-    builtin_class_path, class_decl, class_name_span, member_doc_entry,
+    class_decl, class_name_span, member_doc_entry,
 };
 use oxabl_semantic::builtin::Catalog;
 use oxabl_semantic::{ClassDescriptor, ClassKind, IndexName, MemberDescriptor};
@@ -364,8 +364,7 @@ fn builtin_item(
 /// (`[workspace.sources].dlc`), read through the open buffers. `None` when there is no
 /// folder, the type has no source, or the file does not declare it.
 fn builtin_source(unit: &HierarchyUnit<'_>, name: &str) -> Option<ClassSource> {
-    let path = builtin_class_path(unit.builtin_sources_dir()?, name)?;
-    ClassSource::parse(&path, unit.read(&path)?, name)
+    ClassSource::read_with(unit.builtin_sources_dir()?, name, |path| unit.read(path))
 }
 
 /// Move the item of a built-in type to its declaration in the class source, when there is one:

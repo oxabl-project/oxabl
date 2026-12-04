@@ -18,11 +18,8 @@ mod ws;
 mod analyze_collector;
 mod baseline_cli;
 mod block_definitions_cli;
-#[cfg(unix)]
 mod builtin_calls_cli;
-#[cfg(unix)]
 mod builtin_members_cli;
-#[cfg(unix)]
 mod builtin_types_cli;
 mod check_builtin_counts;
 mod check_include_spelling;

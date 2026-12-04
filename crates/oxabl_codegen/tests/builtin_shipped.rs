@@ -176,7 +176,9 @@ fn a_protected_member_stays_in_the_catalog_with_its_access() {
 
 /// The members of a surface by an independent walk of the levels (`docs/design/builtin-data-layout.md`,
 /// "Surfaces"): the type, then its parent and interfaces, layer by layer. A member hides a member
-/// of the same name, kind and parameter types and directions at a greater distance.
+/// of the same name, kind and parameter types and directions at a greater distance. The rows of
+/// `Progress.Lang.Object` are not a level: the surface holds a row of it only for a name that the
+/// walk found, and only when no nearer row overrides it.
 fn walked(cat: &Catalog<'_>, start: BuiltinTypeId, object: BuiltinTypeId) -> Vec<BuiltinMemberId> {
     let mut seen: HashSet<BuiltinTypeId> = HashSet::from([start]);
     let mut layer = vec![start];
@@ -213,6 +215,20 @@ fn walked(cat: &Catalog<'_>, start: BuiltinTypeId, object: BuiltinTypeId) -> Vec
         }
         layer = next;
     }
+    let held: HashSet<u32> = found.iter().map(|&(name, _)| name).collect();
+    if start != object {
+        for id in cat.ty(object).own_members() {
+            let row = cat.member(id);
+            if row.kind() == BuiltinMemberKind::Constructor || row.is_implicit() {
+                continue;
+            }
+            let params: Vec<_> = row.params().map(|p| (p.ty, p.mode)).collect();
+            let key = format!("{} {:?} {params:?}", row.name_id().index(), row.kind());
+            if held.contains(&row.name_id().index()) && !hidden.contains(&key) {
+                found.push((row.name_id().index(), id));
+            }
+        }
+    }
     found.sort_by_key(|&(name, _)| name);
     found.into_iter().map(|(_, id)| id).collect()
 }
@@ -229,6 +245,58 @@ fn the_flattened_surface_of_every_type_is_a_walk_of_its_levels() {
         entries += actual.len();
     }
     assert!(entries > 40_000, "the surfaces hold {entries} entries");
+}
+
+/// A type with a member of the name of a member of `Progress.Lang.Object` keeps the rows of the
+/// object that the member does not override (`docs/design/builtin-data-layout.md`, "Surfaces").
+#[test]
+fn a_type_with_a_static_equals_keeps_the_instance_equals_of_the_object() {
+    let cat = catalog();
+    let object = type_id("Progress.Lang.Object");
+    let shape = |ty: &str, name: &str| -> Vec<(BuiltinTypeId, usize, bool)> {
+        members_of(ty, name)
+            .into_iter()
+            .map(|id| {
+                let row = cat.member(id);
+                (row.owner(), row.params().len(), row.is_static())
+            })
+            .collect()
+    };
+    // `Assert` has 15 static `Equals` overloads and no instance one.
+    let equals = shape("OpenEdge.Core.Assert", "Equals");
+    assert!(equals.iter().filter(|row| row.0 != object && row.2).count() >= 15);
+    assert_eq!(
+        equals
+            .iter()
+            .filter(|row| row.0 == object)
+            .collect::<Vec<_>>(),
+        [&(object, 1, false)],
+        "the instance Equals(Object)"
+    );
+    // The object rows come after the rows of the type, so the nearer rows stay first.
+    assert_eq!(equals.last().map(|row| row.0), Some(object));
+    // `IOModeHelper` has a static `ToString` of 2 parameters.
+    let to_string = shape("OpenEdge.Core.IOModeHelper", "ToString");
+    assert!(to_string.contains(&(object, 0, false)), "{to_string:?}");
+    assert!(to_string.iter().any(|row| row.0 != object && row.1 == 2));
+    // `Class` has a static `GetClass(CHARACTER)` and the instance `GetClass()` of the object.
+    let get_class = shape("Progress.Lang.Class", "GetClass");
+    assert!(get_class.contains(&(object, 0, false)), "{get_class:?}");
+    assert!(get_class.iter().any(|row| row.0 != object && row.2));
+    // A type that overrides `ToString()` has the override alone for that signature.
+    let overridden = shape("OpenEdge.Core.String", "ToString");
+    assert_eq!(
+        overridden.iter().filter(|row| row.1 == 0).count(),
+        1,
+        "{overridden:?}"
+    );
+    // A name that the surface lacks stays in the tail.
+    let clone = cat.member_name("Clone").expect("a name");
+    assert!(
+        cat.members_named(type_id("OpenEdge.Core.Assert"), clone)
+            .is_empty()
+    );
+    assert!(!cat.tail_named(Tail::Object, clone).is_empty());
 }
 
 #[test]

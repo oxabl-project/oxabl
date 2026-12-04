@@ -71,6 +71,20 @@ pub fn scan(
         layer = next;
         distance += 1;
     }
+    // The shared tail is not a level. A surface holds its rows only for a name that the levels
+    // gave, and only the rows that no nearer row overrides: a type with a static `Equals` still
+    // has the `Equals` of the object.
+    let own = shared.as_deref() == Some(type_name.to_ascii_lowercase().as_str());
+    if let (false, false, Some(root)) = (own, out.is_empty(), shared.as_ref()) {
+        for member in &by_name[root].members {
+            let kind_ok =
+                !matches!(member.kind, BuiltinMemberKind::Constructor) && !member.is_implicit;
+            let shown = !hiding || !hidden.contains(&key(member));
+            if kind_ok && member.name.eq_ignore_ascii_case(name) && shown {
+                out.push((distance, by_name[root].name.clone(), member.clone()));
+            }
+        }
+    }
     out
 }
 

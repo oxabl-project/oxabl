@@ -349,6 +349,60 @@ fn members_keep_their_access_and_accessors() {
     );
 }
 
+/// The rows of a name that a surface holds, with the parameter count of each and the owner.
+fn shapes_of(catalog: &Catalog<'_>, ty: &str, name: &str) -> Vec<(String, usize, bool)> {
+    let id = catalog.member_name(name).expect("a name");
+    catalog
+        .members_named(find(catalog, ty), id)
+        .into_iter()
+        .map(|row| {
+            let view = catalog.member(row);
+            (
+                catalog.ty(view.owner()).name().to_string(),
+                view.params().len(),
+                view.is_static(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_type_with_a_member_of_an_object_name_keeps_the_object_rows_that_it_does_not_override() {
+    let bytes = synthetic_bytes();
+    let catalog = Catalog::decode(&bytes).expect("valid");
+    let object = || "Progress.Lang.Object".to_string();
+    // A static `Equals(a, b)` is an overload of the instance `Equals(Object)`.
+    assert_eq!(
+        shapes_of(&catalog, "Demo.Namesake", "Equals"),
+        [("Demo.Namesake".to_string(), 2, true), (object(), 1, false)]
+    );
+    assert_eq!(
+        shapes_of(&catalog, "Demo.Namesake", "ToString"),
+        [
+            ("Demo.Namesake".to_string(), 1, false),
+            (object(), 0, false)
+        ]
+    );
+    // A name that the type does not give stays in the shared tail.
+    assert!(shapes_of(&catalog, "Demo.Namesake", "Clone").is_empty());
+    // A type that overrides the rows of the object has the override alone, and its parent's
+    // overload is still there.
+    assert_eq!(
+        shapes_of(&catalog, "Demo.Override", "ToString"),
+        [
+            ("Demo.Override".to_string(), 0, false),
+            ("Demo.Namesake".to_string(), 1, false)
+        ]
+    );
+    assert_eq!(
+        shapes_of(&catalog, "Demo.Override", "Equals"),
+        [
+            ("Demo.Override".to_string(), 1, false),
+            ("Demo.Namesake".to_string(), 2, true)
+        ]
+    );
+}
+
 #[test]
 fn a_surface_holds_the_nearest_member_and_the_shared_tails_stay_out() {
     let bytes = synthetic_bytes();
@@ -382,12 +436,11 @@ fn a_surface_holds_the_nearest_member_and_the_shared_tails_stay_out() {
     );
     assert!(
         owners("Demo.Child", "ToString").is_empty(),
-        "the object tail is not in a surface"
+        "the object tail is not in a surface of a type with no member of the name"
     );
     for ty in catalog.types() {
         for row in catalog.surface(ty) {
             let view = catalog.member(row);
-            assert_ne!(catalog.ty(view.owner()).name(), "Progress.Lang.Object");
             assert!(!view.is_implicit());
         }
     }
