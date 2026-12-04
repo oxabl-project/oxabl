@@ -2,7 +2,7 @@
 
 The design is `docs/design/builtin-classes.md`. The data under it (the reflected catalog and the join) is `docs/design/builtin-catalog.md`. The table and its one reader are in `docs/design/builtin-data-layout.md`. Read both, and `docs/design/class-members.md`, first. This note replaces the steps of the first attempt (pull request #537). That attempt read the members from a crawl of the documentation. This one reads them from the table that the reflected catalog gives (#852). The feature code of #537 stays; its data layer does not.
 
-The work starts from `master` on the local integration branch `feat/builtin-classes`. Each step is one task, in its own worktree and branch (`fanout/<task>`), merged into the integration branch with `git merge --no-ff`. The integration branch is pushed once, at the end.
+The work starts from `master` on the local integration branch `feat/builtin-classes`. Each step is one task, in its own worktree and branch, merged into the integration branch with `git merge --no-ff`. The integration branch is pushed once, at the end.
 
 ## The order of the work
 
