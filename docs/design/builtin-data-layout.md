@@ -404,20 +404,20 @@ The pass B21 measured the code of the reader itself, with the pairs of `builtin_
 
 `members_named` costs 55 instructions more for each call: the surface column is stored as planes (two loads for each probe) and the name of a probed entry is read through its row. The same lookup with the column as entries costs 166. The planes take 19.5 KB of gzip out of the blob (see "Size"). The resolve pass reads `members_named` once for each member reference of a file, and the passes of the table below are faster in spite of it. `member_name` costs 135 more for each call: a binary search of a bucket of about 6 names where the hash table read one slot. It runs once for each distinct member name of a file. The hash table was 16 KB of slots that gzip cannot shrink (9.9 KB gzip). `type_named` is a binary search that starts each comparison after the bytes that the nearest names share with the key (the names share `OpenEdge.Core.` and the like), folds a byte with one table load, and reads the name as bytes.
 
-The gate of the steps note, the warm probe `semantic-probe` (the pass only, one warm-up pass first), before and after the pass B21 (instructions of `resolve_pass`, and allocations that did not move):
+The gate of the steps note, the warm probe `semantic-probe` (the pass only, one warm-up pass first), on the branch with the step B21b, before and after the pass B21 (instructions of `resolve_pass`; the allocations and their bytes did not move in any fixture):
 
 | Fixture | Before B21 | After B21 |
 | --- | --- | --- |
-| `tiny` | 3,968 | 3,970 |
-| `medium` | 9,553 | 9,555 |
-| `skipped` | 23,389 | 23,405 |
-| `class_members` | 70,520 | 70,524 |
-| `class_members_indexed` | 109,208 | 109,193 |
-| `schema_heavy` | 57,352 | 57,354 |
-| `builtin_classes` | 75,180 | 58,629 (-22%) |
-| `builtin_members` | 179,878 | 169,821 (-5.6%) |
+| `tiny` | 3,970 | 3,970 |
+| `medium` | 9,555 | 9,555 |
+| `skipped` | 23,378 | 23,397 (+0.08%) |
+| `class_members` | 70,744 | 70,713 |
+| `class_members_indexed` | 108,659 | 108,752 (+0.09%) |
+| `schema_heavy` | 57,353 | 57,324 |
+| `builtin_classes` | 72,819 | 55,840 (-23.3%) |
+| `builtin_members` | 159,400 | 148,941 (-6.6%) |
 
-The twins read the catalog to make their index, and cost 5% more (`builtin_classes_twin` 664,659 to 700,264, `builtin_members_twin` 936,372 to 974,679): they stay far over the fixtures that they twin.
+The twins read the catalog to make their index, and cost 4 to 6% more (`builtin_classes_twin` 665,614 to 702,736, `builtin_members_twin` 936,892 to 977,319): they stay far over the fixtures that they twin.
 
 The sketch of the resolve pass for one member reference on a built-in receiver, after the first: about 5 to read the name id, 110 for the range, about 10 for each candidate, about 30 for the symbol memo: about 200 instructions, plus the pick. The first reference of a name adds one `member_name` (about 525); the first reference of a member adds one symbol (about 200). The same reference on a workspace class costs one hash of `(SymbolId, OxablAtom)` (`CrossFileState::inherited`, `resolve.rs:2023`), after a walk of the class that inserts every member of every level once (about 100 instructions for each member; `JsonObject` has 17 overloads of `Add` alone).
 
@@ -425,7 +425,7 @@ Allocations: none for a file with no built-in answer. For a file with one: the b
 
 Size: the budget of the maintainer for the blob is 650 KB. The first blob was 693,652 bytes raw and 206,397 bytes gzip (`gzip -9`): 43,652 bytes over the budget. The draft estimated 120 to 135 KB gzip. The cause is the real catalog, which has 16,854 member rows and 67,843 surface entries where the draft counted 13,682 and 47,325. The pass B21 brought the blob to 540,720 bytes raw (109,280 bytes under the budget) and 148,828 bytes gzip. In bytes (before, after): one column in place of two for the surfaces (-135,686 raw, -19.3 KB gzip); the surface column and four more as planes of bytes (-0 raw, about -25 KB gzip); no column of type names (-2,518 raw, -2 KB gzip); the buckets in place of the hash table of the member names (-14,700 raw, -9.4 KB gzip). The size test (`the_shipped_catalog_is_valid`) holds a ceiling of 550,000 bytes: the measured size, rounded up to the next 10 KB. The budget of 650 KB is a constant next to it, and the ceiling must stay under it.
 
-`oxabl_wasm` (`cargo build -p oxabl_wasm --target wasm32-unknown-unknown --release`, bytes of the module and of `gzip -9` of it): the module before the catalog was 7,849,702 bytes and 2,007,923 bytes gzip. At the start of the pass B21 it was 7,666,865 and 2,128,092, and it is 7,513,370 and 2,070,385 after it: 336,332 bytes under the module before the catalog (the budget is at least 300,000: met) and 62,462 bytes gzip over it (the budget is at most 50,000: missed by 12,462). The blob adds 151 KB to the gzip size of the module (the module with its bytes cut out is 1,921 KB gzip), so it may add about 139 KB for the budget to be met: 12 KB less than it does. The module grew by 30 KB gzip between the measure of the reader step (2,098,121 bytes) and the start of this pass (2,128,092 bytes), by the code of the steps B14 to B20. The levers that are left, with what they cost: the surface as the walk of the levels (no column, 29 KB gzip, 467 instructions for each `members_named` call); the starts of the strings and of the member names as lengths in bytes with a base for each 16 (about 4.5 KB gzip, about 25 instructions more for each string read); the subtype list computed from the parents and the interfaces (3 KB gzip, a scan of the types for each `subtypes()`); the start column of the parameter lists replaced by a mark on the last parameter of each list (2 KB gzip).
+`oxabl_wasm` (`cargo build -p oxabl_wasm --target wasm32-unknown-unknown --release`, bytes of the module and of `gzip -9` of it): the module before the catalog was 7,849,702 bytes and 2,007,923 bytes gzip. At the start of the pass B21 it was 7,666,865 and 2,128,092. The pass alone brings it to 7,513,370 and 2,070,385, and it is 7,524,066 and 2,075,197 with the code of the step B21b (which adds 10,696 bytes and 4,812 bytes gzip): 325,636 bytes under the module before the catalog (the budget is at least 300,000: met) and 67,274 bytes gzip over it (the budget is at most 50,000: missed by 17,274). The blob adds 151 KB to the gzip size of the module (the module with its bytes cut out is 1,926 KB gzip), so it may add about 134 KB for the budget to be met: 17 KB less than it does. The module grew by 30 KB gzip between the measure of the reader step (2,098,121 bytes) and the start of this pass (2,128,092 bytes), by the code of the steps B14 to B20. The levers that are left, with what they cost: the surface as the walk of the levels (no column, 29 KB gzip, 467 instructions for each `members_named` call); the starts of the strings and of the member names as lengths in bytes with a base for each 16 (about 4.5 KB gzip, about 25 instructions more for each string read); the subtype list computed from the parents and the interfaces (3 KB gzip, a scan of the types for each `subtypes()`); the start column of the parameter lists replaced by a mark on the last parameter of each list (2 KB gzip).
 
 The budget, the benches and the guards are in `docs/design/builtin-classes-steps.md`, "Cost".
 
