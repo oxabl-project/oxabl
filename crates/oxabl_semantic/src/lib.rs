@@ -18,8 +18,8 @@
 //! Documented OpenEdge built-in type names resolve without workspace files, to
 //! the symbol of the type when no workspace class that oxabl did not look up
 //! could be the one meant (see `docs/design/builtin-classes.md`). A built-in
-//! reference creates no dependency edge. Member names, arity, and types are not
-//! checked yet.
+//! reference creates no dependency edge. Member names and arity are judged by
+//! `misfit` for the opt-in rules `CL006` and `CL007`.
 
 pub mod builtin;
 mod builtins;
@@ -29,6 +29,7 @@ mod diagnostics;
 mod index;
 mod index_vec;
 mod inherited;
+mod misfit;
 mod namespace;
 mod operators;
 mod overload;
@@ -54,6 +55,9 @@ pub use index::{
 pub use index_vec::NodeIndexVec;
 pub use inherited::{
     InheritedBinding, InheritedKind, InheritedRecord, InheritedRecords, inherited_records,
+};
+pub use misfit::{
+    CallMisfit, MisfitKind, UnknownBuiltinMember, builtin_call_misfit, unknown_builtin_member,
 };
 pub use namespace::{NUM_NAMESPACES, NamespaceId};
 pub use operators::{binary_op_result, unary_negate_result, unary_not_result};

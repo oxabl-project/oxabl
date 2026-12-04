@@ -5,7 +5,8 @@
 //!
 //! The steps of `docs/design/builtin-classes-steps.md` add their rows here as
 //! they build the feature: this file holds the rows of the type symbols and the
-//! class lattice (step 1) and the rows of the members (step 2).
+//! class lattice (step 1), the rows of the members (step 2) and the rows of the calls that no
+//! overload takes and of the member names that a type does not have (step 5).
 //!
 //! Variable names are chosen on purpose: `oF` and `oN` lex as the keywords `OF`
 //! and `ON`, so no variable has such a name.
@@ -477,6 +478,280 @@ pub fn error_user_lint() -> (Vec<Finding>, Vec<Finding>) {
             "NumMessagez",
         )],
     )
+}
+
+// ---------------------------------------------------------------------------
+// Calls that no overload takes, and members that a type does not have
+// ---------------------------------------------------------------------------
+
+fn arguments(n: usize) -> String {
+    match n {
+        1 => "1 argument".to_string(),
+        n => format!("{n} arguments"),
+    }
+}
+
+pub fn no_overload_count(class: &str, member: &str, n: usize) -> String {
+    format!("no overload of `{class}:{member}` takes {}", arguments(n))
+}
+
+pub fn no_overload_types(class: &str, member: &str, types: &[&str]) -> String {
+    let types: Vec<String> = types.iter().map(|t| format!("`{t}`")).collect();
+    format!(
+        "no overload of `{class}:{member}` takes arguments of these types: {}",
+        types.join(", ")
+    )
+}
+
+pub fn no_overload_mode(class: &str, member: &str, position: usize, mode: &str) -> String {
+    format!(
+        "no overload of `{class}:{member}` takes a constant as argument {position}: \
+         the parameter is {mode} and wants a variable"
+    )
+}
+
+pub fn no_constructor(class: &str, n: usize) -> String {
+    format!("no constructor of `{class}` takes {}", arguments(n))
+}
+
+pub fn no_member(class: &str, name: &str) -> String {
+    format!("built-in type `{class}` has no member `{name}`")
+}
+
+const CALLS_DECLS: &str = "DEFINE VARIABLE oErr AS Progress.Lang.AppError NO-UNDO.\n\
+    DEFINE VARIABLE oJson AS Progress.Json.ObjectModel.JsonObject NO-UNDO.\n\
+    DEFINE VARIABLE oArr AS Progress.Json.ObjectModel.JsonArray NO-UNDO.\n\
+    DEFINE VARIABLE oIn AS Progress.IO.InputStream NO-UNDO.\n\
+    DEFINE VARIABLE oStr AS OpenEdge.Core.String NO-UNDO.\n\
+    DEFINE VARIABLE oObj AS Progress.Lang.Object NO-UNDO.\n\
+    DEFINE VARIABLE oCls AS Progress.Lang.Class NO-UNDO.\n\
+    DEFINE VARIABLE oList AS Progress.Collections.List<OpenEdge.Core.String> NO-UNDO.\n";
+
+const CALLS_DECL_OE: &str = "DEFINE VARIABLE oOE AS app.OrderError NO-UNDO.\n";
+
+const CALLS_DECLS_END: &str = "DEFINE VARIABLE i64 AS INT64 NO-UNDO.\n\
+    DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
+    DEFINE VARIABLE lc AS LONGCHAR NO-UNDO.\n";
+
+const CALLS_TAIL: &str = "DO ON ERROR UNDO, LEAVE:\n    lc = \"x\".\n    CATCH e AS Progress.Lang.Error:\n        \
+    MESSAGE e:GetMessage().\n    END CATCH.\nEND.\n";
+
+/// What a row of `calls.p` says: nothing, a `CL006` finding or a `CL007` finding.
+pub enum Call {
+    None,
+    /// The message and the span text.
+    Cl006(String, &'static str),
+    Cl007(String, &'static str),
+}
+
+pub struct CallRow {
+    pub line: &'static str,
+    pub call: Call,
+    /// The row uses `oOE` (a class of the workspace): it needs the declaration of `oOE`.
+    pub oe: bool,
+}
+
+fn quiet(line: &'static str) -> CallRow {
+    CallRow {
+        line,
+        call: Call::None,
+        oe: false,
+    }
+}
+
+fn cl006(line: &'static str, message: String, span: &'static str) -> CallRow {
+    CallRow {
+        line,
+        call: Call::Cl006(message, span),
+        oe: false,
+    }
+}
+
+fn cl007(line: &'static str, message: String, span: &'static str) -> CallRow {
+    CallRow {
+        line,
+        call: Call::Cl007(message, span),
+        oe: false,
+    }
+}
+
+/// The rows of `calls.p`. A row is a call or a member name of a built-in type; the rows that say
+/// nothing are the facts that oxabl does not know.
+pub fn calls_rows() -> Vec<CallRow> {
+    let app_error = "Progress.Lang.AppError";
+    let json = "Progress.Json.ObjectModel.JsonObject";
+    let profiler = "Progress.Profiler.MemoryProfiler";
+    let stream = "Progress.IO.InputStream";
+    let oe = |mut row: CallRow| {
+        row.oe = true;
+        row
+    };
+    vec![
+        // The count.
+        cl006(
+            "MESSAGE oErr:GetMessage(1, 2).",
+            no_overload_count(app_error, "GetMessage", 2),
+            "oErr:GetMessage(1, 2)",
+        ),
+        cl006(
+            "MESSAGE oErr:GetMessage().",
+            no_overload_count(app_error, "GetMessage", 0),
+            "oErr:GetMessage()",
+        ),
+        quiet("MESSAGE oErr:GetMessage(1)."),
+        cl006(
+            "oErr:AddMessage(\"x\").",
+            no_overload_count(app_error, "AddMessage", 1),
+            "oErr:AddMessage(\"x\")",
+        ),
+        quiet("oErr:AddMessage(\"x\", 1)."),
+        cl006(
+            "MESSAGE oJson:GetCharacter(\"a\", \"b\", \"c\").",
+            no_overload_count(json, "GetCharacter", 3),
+            "oJson:GetCharacter(\"a\", \"b\", \"c\")",
+        ),
+        cl006(
+            "MESSAGE oObj:Equals(1, 2).",
+            no_overload_count("Progress.Lang.Object", "Equals", 2),
+            "oObj:Equals(1, 2)",
+        ),
+        cl006(
+            "MESSAGE Progress.Profiler.MemoryProfiler:GetOutputFileName(c, c).",
+            no_overload_count(profiler, "GetOutputFileName", 2),
+            "Progress.Profiler.MemoryProfiler:GetOutputFileName(c, c)",
+        ),
+        // The types: a family that never converts. A narrowing, `?` and a type that oxabl does
+        // not know leave the overload possible.
+        cl006(
+            "MESSAGE oErr:GetMessage(\"1\").",
+            no_overload_types(app_error, "GetMessage", &["CHARACTER"]),
+            "oErr:GetMessage(\"1\")",
+        ),
+        cl006(
+            "MESSAGE oErr:GetMessage(oJson).",
+            no_overload_types(app_error, "GetMessage", &[json]),
+            "oErr:GetMessage(oJson)",
+        ),
+        quiet("MESSAGE oErr:GetMessage(i64)."),
+        quiet("MESSAGE oErr:GetMessage(?)."),
+        quiet("MESSAGE oErr:GetMessage(1.5)."),
+        cl006(
+            "MESSAGE oJson:Add(\"k\", oObj).",
+            no_overload_types(json, "Add", &["CHARACTER", "Progress.Lang.Object"]),
+            "oJson:Add(\"k\", oObj)",
+        ),
+        quiet("MESSAGE oJson:Add(\"k\", oArr)."),
+        quiet("MESSAGE oJson:Add(\"k\", 1)."),
+        // `NEW`.
+        cl006(
+            "oErr = NEW Progress.Lang.AppError(\"a\", 1, 2).",
+            no_constructor(app_error, 3),
+            "NEW Progress.Lang.AppError(\"a\", 1, 2)",
+        ),
+        cl006(
+            "oErr = NEW Progress.Lang.AppError(oJson).",
+            format!("no constructor of `{app_error}` takes arguments of these types: `{json}`"),
+            "NEW Progress.Lang.AppError(oJson)",
+        ),
+        quiet("oErr = NEW Progress.Lang.AppError()."),
+        quiet("oErr = NEW Progress.Lang.AppError(\"a\")."),
+        quiet("oErr = NEW Progress.Lang.AppError(\"a\", 1)."),
+        // A constant at an `OUTPUT` position.
+        cl006(
+            "MESSAGE Progress.Profiler.MemoryProfiler:GetOutputFileName(\"x\").",
+            no_overload_mode(profiler, "GetOutputFileName", 1, "OUTPUT"),
+            "Progress.Profiler.MemoryProfiler:GetOutputFileName(\"x\")",
+        ),
+        quiet("MESSAGE Progress.Profiler.MemoryProfiler:GetOutputFileName(c)."),
+        cl006(
+            "oIn:Read(\"x\", \"y\").",
+            no_overload_mode(stream, "Read", 2, "OUTPUT"),
+            "oIn:Read(\"x\", \"y\")",
+        ),
+        cl006(
+            "oIn:Read(\"x\", -1).",
+            no_overload_types(stream, "Read", &["CHARACTER", "INTEGER"]),
+            "oIn:Read(\"x\", -1)",
+        ),
+        quiet("oIn:Read(\"x\", c)."),
+        quiet("oIn:Read(\"x\", lc)."),
+        // A member name that the type does not have, and one that it has.
+        cl007(
+            "MESSAGE oErr:GetMesage(1).",
+            no_member(app_error, "GetMesage"),
+            "GetMesage",
+        ),
+        cl007(
+            "MESSAGE oErr:CallStak.",
+            no_member(app_error, "CallStak"),
+            "CallStak",
+        ),
+        quiet("MESSAGE oErr:CallStack."),
+        quiet("MESSAGE oErr:NumMessages()."),
+        quiet("MESSAGE oErr:ToString()."),
+        cl007(
+            "MESSAGE oObj:Lookup(\"x\").",
+            no_member("Progress.Lang.Object", "Lookup"),
+            "Lookup",
+        ),
+        cl007(
+            "MESSAGE Progress.Json.ObjectModel.JsonDataType:Strings.",
+            no_member("Progress.Json.ObjectModel.JsonDataType", "Strings"),
+            "Strings",
+        ),
+        cl007(
+            "MESSAGE OpenEdge.Net.UriSchemeEnum:nosuch.",
+            no_member("OpenEdge.Net.UriSchemeEnum", "nosuch"),
+            "nosuch",
+        ),
+        quiet("MESSAGE OpenEdge.Net.UriSchemeEnum:http."),
+        // A type that does not give every member it has at run time is not judged: another
+        // overload or member may be the one. A generic type has no type.
+        quiet("MESSAGE oStr:ToString(1, 2)."),
+        quiet("MESSAGE oStr:NoSuch()."),
+        quiet("MESSAGE OpenEdge.Core.String:IsNullOrEmpty(lc, 1)."),
+        quiet("MESSAGE oCls:Invoke(oObj, \"x\", 1, 2, 3, 4, 5, 6, 7, 8, 9)."),
+        quiet("MESSAGE oCls:NoSuch()."),
+        quiet("MESSAGE oList:NoSuch()."),
+        // A class of the workspace that inherits a built-in class is not judged.
+        oe(quiet("MESSAGE oOE:GetMesage(1).")),
+        oe(quiet("MESSAGE oOE:GetMessage(1, 2).")),
+        // An include that did not expand may hold the argument.
+        quiet("MESSAGE oErr:GetMessage({missing-arg.i})."),
+    ]
+}
+
+/// `calls.p`, with the declaration and the rows of `oOE` when `with_oe`.
+pub fn calls_program(with_oe: bool) -> String {
+    let mut text = CALLS_DECLS.to_string();
+    if with_oe {
+        text.push_str(CALLS_DECL_OE);
+    }
+    text.push_str(CALLS_DECLS_END);
+    for row in calls_rows().iter().filter(|row| with_oe || !row.oe) {
+        text.push_str(row.line);
+        text.push('\n');
+    }
+    text.push_str(CALLS_TAIL);
+    text
+}
+
+/// The complete `CL006` and `CL007` lists of `calls.p`, in source order.
+pub fn calls_findings(with_oe: bool) -> (Vec<Finding>, Vec<Finding>) {
+    let (mut c6, mut c7) = (Vec::new(), Vec::new());
+    for row in calls_rows().iter().filter(|row| with_oe || !row.oe) {
+        match &row.call {
+            Call::None => {}
+            Call::Cl006(message, span) => c6.push(finding(row.line, message.clone(), span)),
+            Call::Cl007(message, span) => c7.push(finding(row.line, message.clone(), span)),
+        }
+    }
+    c6.push(finding(
+        "MESSAGE e:GetMessage().",
+        no_overload_count("Progress.Lang.Error", "GetMessage", 0),
+        "e:GetMessage()",
+    ));
+    (c6, c7)
 }
 
 // ---------------------------------------------------------------------------

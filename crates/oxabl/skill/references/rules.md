@@ -64,6 +64,8 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | CL003 | `signature-mismatch` | `strict.calls` | A RUN whose arguments differ from the callee's parameters in count, kind, mode or type. |
 | CL004 | `unresolved-call` | `strict.calls` | A RUN of a name that is neither a procedure of the file nor a program on the search paths. |
 | CL005 | `shared-state` | `strict.calls` | NEW SHARED and SHARED definitions. |
+| CL006 | `member-call-mismatch` | `strict.calls` | A call of a method of a built-in class, or a NEW of a built-in class, that no overload takes. Only a built-in class that the catalog has whole is judged. |
+| CL007 | `unknown-member` | `strict.calls` | A member name that a built-in class does not have. Only a built-in class that the catalog has whole is judged. |
 
 Rules on database tables skip temp-tables, and skip every table when no schema is loaded (for example LK001, LK002, TX001, DB001, NL003, NL004).
 
