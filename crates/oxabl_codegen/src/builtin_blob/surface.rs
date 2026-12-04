@@ -75,6 +75,28 @@ fn hide_key(row: usize, rows: &Rows, pools: &Pools) -> HideKey {
     (row.name, row.kind.bits(), signature)
 }
 
+/// Add the rows of the shared object tail that the surface gives a name for, and that no row of
+/// the surface overrides. A reader takes the tail only for a name that the surface lacks, so a
+/// type with a member of the name of an `Object` member (a static `Equals`, a `ToString` with
+/// other parameters) would hide the `Object` row, and the call `ToString()` on it would have no
+/// candidate. The rows come after every layer, so the nearer rows stay first. Only the names
+/// that the surface holds get a row: the other surfaces stay small, and the tail serves them.
+fn append_object_rows(
+    entries: &mut Vec<(u32, u32)>,
+    hidden: &HashSet<HideKey>,
+    rows: &Rows,
+    pools: &Pools,
+    object: usize,
+) {
+    let held: HashSet<u32> = entries.iter().map(|&(name, _)| name).collect();
+    for row in rows.per_type[object].surface_rows() {
+        let key = hide_key(row as usize, rows, pools);
+        if held.contains(&key.0) && !hidden.contains(&key) {
+            entries.push((key.0, row));
+        }
+    }
+}
+
 fn one_surface(
     id: usize,
     graph: &Graph,
@@ -100,6 +122,13 @@ fn one_surface(
             }
         }
         hidden.extend(this_layer);
+    }
+    // The tail owner has an empty surface.
+    if let Some(object) = shared
+        .map(|object| object as usize)
+        .filter(|&object| object != id)
+    {
+        append_object_rows(&mut entries, &hidden, rows, pools, object);
     }
     entries.sort_by_key(|&(name, _)| name);
     entries

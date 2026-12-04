@@ -211,16 +211,22 @@ pub fn builtin_declares(
     let Some(name) = catalog.member_name(first.name.as_str()) else {
         return Some(declared);
     };
-    let tail = (class.kind() == ClassKind::Class).then(|| catalog.tail_named(Tail::Object, name));
+    let mut rows: Vec<BuiltinMemberId> = catalog.members_named(id, name).into_iter().collect();
+    // A surface that has a member of the name of an `Object` member holds the `Object` rows that
+    // no nearer row overrides, so the tail adds only the rows that the surface lacks.
+    if class.kind() == ClassKind::Class {
+        let held = rows.len();
+        for row in catalog.tail_named(Tail::Object, name) {
+            if !rows[..held].contains(&row) {
+                rows.push(row);
+            }
+        }
+    }
     // The rows come nearest first. Like the walk of workspace classes, the
     // search stops at the nearest class that has a match; an interface
     // always gives its own match.
     let mut class_owner: Option<BuiltinTypeId> = None;
-    for row in catalog
-        .members_named(id, name)
-        .into_iter()
-        .chain(tail.into_iter().flatten())
-    {
+    for row in rows {
         let member = catalog.member(row);
         if member.kind() != BuiltinMemberKind::Method || member.is_static() {
             continue;

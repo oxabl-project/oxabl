@@ -145,7 +145,7 @@ As built in step 2:
 
 ### `Progress.Lang.Object` on every surface
 
-Every class and interface surface has the members of `Progress.Lang.Object`, once, after all other levels. It is a lookup by name when the nearer levels miss, not a level of every walk. A class that names it (`INHERITS Progress.Lang.Object`) gets it once. Its candidates take part in the pick like any other. An `OVERRIDE` of `ToString` in a nearer level has the same parameter list, so the walk keeps the nearer one, which has the same type.
+Every class and interface surface has the members of `Progress.Lang.Object`, once, after all other levels. It is a lookup by name when the nearer levels miss, not a level of every walk. A type whose surface has a member with the name of an `Object` member (a static `Equals(a, b)`, a `ToString(INPUT mode)`) would hide the `Object` member from that lookup, so the codegen puts the `Object` rows that no nearer row overrides in the surface of that type (`builtin-data-layout.md`, "Surfaces"). `oH:ToString()` on `OpenEdge.Core.IOModeHelper`, and the instance `GetClass()` on a `Progress.Lang.Class` value, stay candidates. A class that names it (`INHERITS Progress.Lang.Object`) gets it once. Its candidates take part in the pick like any other. An `OVERRIDE` of `ToString` in a nearer level has the same parameter list, so the walk keeps the nearer one, which has the same type.
 
 The name rule in `method_set_open` (`clone`, `equals`, `getclass`, `tostring`) is gone. `obj:ToString()` is `CHARACTER` on every class with a complete surface, also when the class overrides it.
 
@@ -384,7 +384,7 @@ Code completion (#436), signature help (#438) and the type hierarchy (#440) need
 - `ClassSurface::complete` is true for a user class whose built-in ancestors are complete (`TypeView::is_complete()`).
 - Hover reads `MemberView::write_signature` and the page link of the declaring type (step 6). The documentation text of #473 is later work.
 
-Two limits of the resolve pass show in the lists, and a fix of the pass is a fix of the surface too. A class that declares a static member with the name of a member of `Progress.Lang.Object` (`Progress.Lang.Class:GetClass`) gives that name no tail, so a value of it lists no instance `GetClass`. The type name of a built-in parent in a subclass reaches no `PROTECTED` static member, as `class-members.md` gives it to a workspace parent.
+One limit of the resolve pass shows in the lists, and a fix of the pass is a fix of the surface too: the type name of a built-in parent in a subclass reaches no `PROTECTED` static member, as `class-members.md` gives it to a workspace parent. A built-in type with a static member of the name of a member of `Progress.Lang.Object` (`Progress.Lang.Class:GetClass`) lists the instance `GetClass()` too: its surface holds the row.
 
 ## Incremental analysis in the daemon
 

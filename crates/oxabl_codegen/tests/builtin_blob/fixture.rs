@@ -122,7 +122,53 @@ fn shapes() -> Vec<TypeModel> {
     implementer.interfaces = vec!["Demo.IShape".to_string(), "Demo.IName".to_string()];
     let named = TypeModel::new("Demo.IName", ClassKind::Interface);
     let extra = TypeModel::new("Demo.IExtra", ClassKind::Interface);
-    vec![shape, base, child, implementer, named, extra]
+    vec![
+        shape,
+        base,
+        child,
+        implementer,
+        named,
+        extra,
+        object_namesakes(),
+        object_override(),
+    ]
+}
+
+/// A class with members of the names of `Progress.Lang.Object` members and other parameters: its
+/// surface keeps the rows of the object that these do not override.
+fn object_namesakes() -> TypeModel {
+    let mut ty = class_type("Demo.Namesake", Some(OBJECT));
+    let mut same = method(
+        "Equals",
+        prim(PrimitiveTy::Logical),
+        vec![input("a", class(OBJECT)), input("b", class(OBJECT))],
+    );
+    same.is_static = true;
+    ty.members = vec![
+        same,
+        method(
+            "ToString",
+            prim(PrimitiveTy::Character),
+            vec![input("mode", prim(PrimitiveTy::Integer))],
+        ),
+    ];
+    ty
+}
+
+/// A class that overrides `ToString()` and `Equals(Object)`: no row of the object is left for
+/// these two names, and `Clone` is not in the surface at all.
+fn object_override() -> TypeModel {
+    let mut ty = class_type("Demo.Override", Some("Demo.Namesake"));
+    let mut to_string = method("ToString", prim(PrimitiveTy::Character), vec![]);
+    to_string.is_override = true;
+    let mut equals = method(
+        "Equals",
+        prim(PrimitiveTy::Logical),
+        vec![input("other", class(OBJECT))],
+    );
+    equals.is_override = true;
+    ty.members = vec![to_string, equals];
+    ty
 }
 
 fn base_members() -> Vec<MemberModel> {

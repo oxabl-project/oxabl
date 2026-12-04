@@ -491,8 +491,6 @@ const STATIC_ENUM_METHOD: &str =
 const NOT_STATIC: &str = "GetEnum is static: a value of the enum does not reach it";
 const ENUM_VALUES: &str = "the runtime lists the values of the enum, and the page does not";
 const PROTECTED: &str = "a PROTECTED member: listed in a subclass only";
-const STATIC_NAME_HIDES_TAIL: &str = "the class declares a static GetClass: a name that a level \
-     gave reads no tail, and a value does not reach a static member, as the resolve pass reads it";
 const NOT_PUBLIC: &str =
     "the page lists it, and the runtime says it is private or package-private: no row";
 
@@ -736,20 +734,17 @@ fn golden_receivers() -> Vec<(&'static str, Golden)> {
         // The annotation methods of 13.x are rows with no runtime signature.
         (
             "Progress.Lang.Class value",
-            Golden {
-                removed: vec![("GetClass", STATIC_NAME_HIDES_TAIL)],
-                ..own(
-                    "DEFINE VARIABLE o AS Progress.Lang.Class NO-UNDO.\no:|\n",
-                    "Clone Equals GetAnnotation GetAnnotations GetClass GetConstructor \
+            own(
+                "DEFINE VARIABLE o AS Progress.Lang.Class NO-UNDO.\no:|\n",
+                "Clone Equals GetAnnotation GetAnnotations GetClass GetConstructor \
              GetConstructors GetEnumName GetEnumNames GetEnumValue GetEnumValues GetEvent \
              GetEvents GetInterfaces GetMethod GetMethods GetProperties GetProperty \
              GetPropertyValue GetTypeArguments GetTypeParameters GetVariable GetVariables \
              HasAnnotation HasStatics HasWidgetPool Invoke IsA IsAbstract IsAnnotation IsEnum \
              IsFinal IsFlagsEnum IsGeneric IsIndexed IsInstantiable IsInterface IsSerializable \
              New NEXT-SIBLING Package PREV-SIBLING SetPropertyValue SuperClass ToString TypeName",
-                    true,
-                )
-            },
+                true,
+            ),
         ),
         (
             "Progress.Lang.Class",

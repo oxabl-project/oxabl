@@ -250,3 +250,20 @@ fn a_type_the_table_does_not_know_gives_no_answer() {
     );
     assert!(found.is_none());
 }
+
+#[test]
+fn a_type_with_a_static_equals_still_matches_the_equals_of_the_object_once() {
+    // `OpenEdge.Core.Assert` has static `Equals` overloads: its surface holds the
+    // `Equals(Object)` row of `Progress.Lang.Object`, and the shared tail has it too.
+    let found = declared(
+        "OpenEdge.Core.Assert",
+        &class_with("METHOD PUBLIC OVERRIDE LOGICAL Equals(INPUT other AS Progress.Lang.Object):"),
+        "Equals",
+    )
+    .expect("the type is in the table");
+    assert_eq!(
+        owners(&found),
+        [("Progress.Lang.Object".to_owned(), true)],
+        "{found:?}"
+    );
+}
