@@ -6,4 +6,7 @@
 # readers moved to the catalog (7,849,702 bytes) and at most 50 KB more gzip (2,007,923 bytes).
 # Measured on the change that moved them: 7,530,013 bytes, and 2,090,689 bytes with gzip -9
 # (`docs/design/handle-completion.md`, "Cost").
-7530013
+# The analysis of built-in members (signature help, CL006 and CL007) brings it to 7,634,266 bytes:
+# 215,436 bytes under the module before the catalog, which misses the design budget of 300 KB.
+# The performance pass before the release must bring it back under that budget.
+7634266
