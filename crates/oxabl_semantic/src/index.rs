@@ -398,30 +398,33 @@ impl<'a> Spelling<'a> {
         self.with_text(IndexName::new)
     }
 
-    /// The first segment of the spelling.
-    fn root(&self) -> Option<&'a str> {
-        let text = if self.prefix.is_empty() {
+    /// The part of the spelling that its first segment is in: the prefix, else the name.
+    fn head(&self) -> &'a str {
+        if self.prefix.is_empty() {
             self.name
         } else {
             self.prefix
-        };
-        text.split_once('.').map(|(root, _)| root)
+        }
+    }
+
+    /// Whether the spelling starts with the segment `root` and a dot, in any case.
+    #[inline]
+    fn starts_with_root(&self, root: &str) -> bool {
+        let head = self.head().as_bytes();
+        head.len() > root.len()
+            && head[root.len()] == b'.'
+            && head[..root.len()].eq_ignore_ascii_case(root.as_bytes())
     }
 
     /// Whether the spelling is in `Progress.*`, whose types the AVM supplies itself.
     pub(crate) fn is_progress(&self) -> bool {
-        self.root()
-            .is_some_and(|root| root.eq_ignore_ascii_case("progress"))
+        self.starts_with_root("Progress")
     }
 
     /// The built-in type of the shipped catalog that the spelling spells, read with no joined
     /// string ([`builtin_type_named`]).
     pub(crate) fn builtin_type(&self) -> Option<BuiltinTypeId> {
-        let root = self.root()?;
-        if !BUILTIN_ROOTS
-            .iter()
-            .any(|known| known.eq_ignore_ascii_case(root))
-        {
+        if !BUILTIN_ROOTS.iter().any(|root| self.starts_with_root(root)) {
             return None;
         }
         // A prefix keeps the dot of its import; the catalog puts one between its two parts.

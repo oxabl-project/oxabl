@@ -1781,6 +1781,7 @@ pub fn resolve_pass(
         "resolve_pass must run against the same schema revision declare_pass saw"
     );
     symbols.reset_counts();
+    symbols.forget_builtin_uses();
     let mut walker = ResolveWalker::new(ctx, tree, symbols, program);
     // Only the block-var-used-outside analysis (LINT0005) reads per-reference
     // scope, and only for hoisted variables. Skip that work wholesale when the
@@ -1797,15 +1798,6 @@ pub fn resolve_pass(
     // `SHARED` producer question from are the ones the walk's `RUN` lookups
     // pulled in. See `link_shared_consumers`.
     walker.link_shared_consumers();
-
-    // The built-in types and member rows the file used, for the workspace pass.
-    if walker
-        .cross_file
-        .as_deref()
-        .is_some_and(|cf| cf.builtin.is_some())
-    {
-        walker.symbols.record_builtin_uses();
-    }
 
     // The counts are in the symbols; a pass over this table again starts them at zero.
     walker.symbols.mark_counted();

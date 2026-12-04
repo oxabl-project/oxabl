@@ -851,7 +851,7 @@ struct SymbolSideMaps {
     /// The overload sets and the built-in member rows of the inherited members.
     inherited_sets: InheritedSets,
     /// The built-in types and member rows that the file uses.
-    builtin_uses: BuiltinUses,
+    builtin_uses: std::sync::OnceLock<BuiltinUses>,
     /// What the resolve pass found out about .NET types of the catalog: the
     /// declarations, expressions and members that name one.
     dotnet: crate::dotnet::DotnetFacts,
@@ -865,6 +865,22 @@ struct SymbolSideMaps {
 }
 
 impl SymbolSideMaps {
+    /// The built-in uses of [`SymbolTable::builtin_uses`].
+    fn collect_builtin_uses(&self) -> BuiltinUses {
+        let mut types: Vec<BuiltinTypeId> = self.builtin_types.keys().copied().collect();
+        types.sort_unstable();
+        let all = &self.inherited_sets.members;
+        let mut members: Vec<BuiltinMemberId> = Vec::with_capacity(all.len());
+        for member in all {
+            if let Overload::Row(row) = member {
+                members.push(row.member());
+            }
+        }
+        members.sort_unstable();
+        members.dedup();
+        BuiltinUses { types, members }
+    }
+
     /// [`SymbolTable::overloads`] of an anchor that has a set or an own overload set.
     #[inline]
     fn overloads(&self, anchor: SymbolId) -> Option<Overloads<'_>> {
@@ -1556,36 +1572,27 @@ impl SymbolTable {
         }
     }
 
-    /// Keep the built-in types that the file has a symbol for and, with them, the member rows
-    /// of the overload sets (the end of the resolve pass).
-    pub(crate) fn record_builtin_uses(&mut self) {
-        let Some(side) = self.side.as_deref_mut() else {
-            return;
-        };
-        let mut types: Vec<BuiltinTypeId> = side.builtin_types.keys().copied().collect();
-        types.sort_unstable();
-        let all = &side.inherited_sets.members;
-        let mut members: Vec<BuiltinMemberId> = Vec::with_capacity(all.len());
-        for member in all {
-            if let Overload::Row(row) = member {
-                members.push(row.member());
-            }
+    /// Forget the built-in uses that a reader asked for: a resolve pass over the table makes
+    /// new sets.
+    pub(crate) fn forget_builtin_uses(&mut self) {
+        if let Some(side) = self.side.as_deref_mut() {
+            side.builtin_uses.take();
         }
-        members.sort_unstable();
-        members.dedup();
-        side.builtin_uses = BuiltinUses { types, members };
     }
 
     /// The built-in types and member rows that the file uses, each sorted by id: the keys that
-    /// the workspace pass keeps for find references of a built-in name.
+    /// the workspace pass keeps for find references of a built-in name. Made at the first call,
+    /// from the types that have a symbol and the rows of the overload sets, so a run that does
+    /// not ask (`oxabl check`) pays nothing for them.
     pub fn builtin_uses(&self) -> &BuiltinUses {
         static NONE: BuiltinUses = BuiltinUses {
             types: Vec::new(),
             members: Vec::new(),
         };
-        self.side
-            .as_deref()
-            .map_or(&NONE, |side| &side.builtin_uses)
+        self.side.as_deref().map_or(&NONE, |side| {
+            side.builtin_uses
+                .get_or_init(|| side.collect_builtin_uses())
+        })
     }
 
     /// The built-in type that the class or interface symbol `sym` stands for. `None` for a
@@ -2043,7 +2050,6 @@ mod tests {
             let members = set.map(|row| Overload::Row(RowRef::new(row)));
             table.record_inherited_set(sym, &members, receiver);
         }
-        table.record_builtin_uses();
         assert_eq!(table.builtin_uses().members, rows);
     }
 }
