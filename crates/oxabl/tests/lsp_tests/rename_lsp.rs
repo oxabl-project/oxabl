@@ -2743,3 +2743,77 @@ fn an_include_that_no_include_path_holds_is_skipped_by_a_rename_with_a_place_in_
         "{logged:?}"
     );
 }
+
+const BUILTIN_USER: &str = "DEFINE VARIABLE oErr AS Progress.Lang.AppError NO-UNDO.\n\
+    DEFINE VARIABLE oOther AS CLASS app.Other NO-UNDO.\n\
+    DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
+    oErr = NEW Progress.Lang.AppError(\"a\", 1).\n\
+    c = oErr:GetMessage(1).\n\
+    c = oErr:ToString().\n\
+    oOther = NEW app.Other().\n\
+    c = oOther:Describe(1).\n";
+
+const BUILTIN_OTHER: &str = "CLASS app.Other:\n\
+    \x20   METHOD PUBLIC CHARACTER Describe(INPUT piIndex AS INTEGER):\n\
+    \x20       RETURN \"other\".\n\
+    \x20   END METHOD.\n\
+    END CLASS.\n";
+
+#[test]
+fn a_built_in_type_or_member_is_not_renamed_and_the_reason_says_it_is_built_in() {
+    let ws = Workspace::new(&[("user.p", BUILTIN_USER), ("app/Other.cls", BUILTIN_OTHER)]);
+    let file = ws.path("user.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&file, BUILTIN_USER);
+    for (needle, name) in [
+        ("AppError NO-UNDO", "AppError"),
+        ("AppError(", "AppError"),
+        ("GetMessage", "GetMessage"),
+        ("ToString", "ToString"),
+    ] {
+        let message = refused(&mut session, &file, BUILTIN_USER, needle, 0, "Other");
+        assert!(
+            message.contains(&format!("`{name}` is built in")),
+            "rename of `{needle}`: {message}"
+        );
+        // The question of `prepareRename` is answered the same way.
+        let answer = prepare(&mut session, &file, BUILTIN_USER, needle, 0);
+        assert!(
+            answer["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("is built in")),
+            "prepareRename of `{needle}`: {answer}"
+        );
+    }
+    // The refusal is for the built-in name only: a method of a workspace class that is used in
+    // the same file is renamed.
+    let files = renamed(&mut session, &file, BUILTIN_USER, "Describe", 0, "Explain");
+    assert!(files[&ws.path("app/Other.cls")].contains("CHARACTER Explain("));
+    assert!(files[&file].contains("oOther:Explain(1)"), "{files:?}");
+    assert!(files[&file].contains("oErr:GetMessage(1)"), "{files:?}");
+}
+
+#[test]
+fn a_workspace_method_named_like_a_built_in_member_is_renamed_and_the_built_in_call_stays() {
+    let other = "CLASS app.Other:\n\
+        \x20   METHOD PUBLIC CHARACTER GetMessage(INPUT piIndex AS INTEGER):\n\
+        \x20       RETURN \"o\".\n\
+        \x20   END METHOD.\n\
+        END CLASS.\n";
+    let user = "DEFINE VARIABLE oErr AS Progress.Lang.AppError NO-UNDO.\n\
+        DEFINE VARIABLE oOther AS CLASS app.Other NO-UNDO.\n\
+        DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
+        c = oErr:GetMessage(1).\n\
+        oOther = NEW app.Other().\n\
+        c = oOther:GetMessage(1).\n";
+    let ws = Workspace::new(&[("user.p", user), ("app/Other.cls", other)]);
+    let file = ws.path("user.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&file, user);
+    // The call of the built-in method is resolved: it is another referent, not a name that oxabl
+    // failed to resolve, so it does not stop the rename.
+    let files = renamed(&mut session, &file, user, "GetMessage(1)", 1, "Explain");
+    assert!(files[&ws.path("app/Other.cls")].contains("CHARACTER Explain("));
+    assert!(files[&file].contains("oOther:Explain(1)"), "{files:?}");
+    assert!(files[&file].contains("oErr:GetMessage(1)"), "{files:?}");
+}

@@ -429,7 +429,7 @@ fn hover_of_a_workspace_override_names_the_workspace_class() {
 }
 
 #[test]
-fn definition_and_references_of_built_in_names_have_no_location() {
+fn definition_of_built_in_names_has_no_location() {
     let (ws, mut session) = open_hover_program();
     let file = ws.path("hover.p");
     let spots = [
@@ -438,6 +438,8 @@ fn definition_and_references_of_built_in_names_have_no_location() {
         ("i = oErr:NumMessages", "NumMessages"),
         ("AdapterTypes:SOAP", "SOAP"),
     ];
+    // The references of the same names are in `builtin_references_lsp.rs`: they are the uses in
+    // the workspace, and a built-in name has no declaration among them.
     for (context, word) in spots {
         let at = in_context(HOVER, context, word);
         let result = ask(
@@ -449,18 +451,6 @@ fn definition_and_references_of_built_in_names_have_no_location() {
             result.is_null() || result == json!([]),
             "definition of `{word}` gave {result}"
         );
-    }
-    for (context, word) in spots {
-        for include in [true, false] {
-            let at = in_context(HOVER, context, word);
-            let mut params = params_at(&file, HOVER, at);
-            params["context"] = json!({"includeDeclaration": include});
-            let result = ask(&mut session, "textDocument/references", params);
-            assert!(
-                result.is_null() || result == json!([]),
-                "references of `{word}` (includeDeclaration {include}) gave {result}"
-            );
-        }
     }
 }
 
