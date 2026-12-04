@@ -337,17 +337,19 @@ struct BuiltinRun {
     names: Vec<u16>,
     /// One symbol for each built-in type the file uses (no symbol for a supertype).
     types: FxHashMap<BuiltinTypeId, SymbolId>,
-    /// One symbol for each built-in member the file uses.
-    members: FxHashMap<BuiltinMemberId, SymbolId>,
+    /// The sure type of each spelling of a type name that the file wrote.
+    spellings: FxHashMap<Box<str>, SymbolId>,
     /// The nearest built-in ancestors of each class of the file that has one.
-    tails: FxHashMap<SymbolId, SmallVec<[BuiltinTypeId; 2]>>,
+    tails: FxHashMap<SymbolId, Tails>,
+    /// The built-in class symbol of the last member lookup, with its type.
+    last_receiver: Cell<Option<(SymbolId, BuiltinTypeId)>>,
 }
 ```
 
-The keys of `types` and `members` are the built-in uses of the file, which find references reads (see "References").
+The member rows are not in `BuiltinRun`. A member of a built-in type has one symbol for each candidate (the pick, hover and signature help read the candidates as symbols), and the symbol table keeps the rows of those symbols in a few shared vectors (`InheritedSets`, `crates/oxabl_semantic/src/symbol.rs`): a run of consecutive symbols stands for a range of the `rows` vector, a method has its parameter list in the `params` vector (`spans` gives its place), and an overload set is a range of the `ids` vector, found by its anchor. A symbol has no entry in a hash table for its row, its list or its overload link. `SymbolTable::builtin_member`, `method_params` and `method_overloads` read the vectors with a binary search over the runs, and the types and the sorted rows of the vectors are the built-in uses of the file, which find references reads (see "References").
 
 - **A type name.** `search_in_imports` (`resolve.rs:2539`) asks `type_named` for each candidate spelling, after the index, as today. The answer is memoized for each spelling in `type_lookups`, as today. A sure answer mints one symbol for the type, once for each file (`types`).
-- **A member name on a built-in receiver.** The receiver's symbol gives its `BuiltinTypeId` (`SymbolTable`'s side map, which holds `Type(BuiltinTypeId)` or `Member(BuiltinMemberId)` in place of `&'static BuiltinClass`, `crates/oxabl_semantic/src/symbol.rs:617`). The name id comes from `names[name.index()]`; the first time, `member_name` hashes the text once. `members_named` gives the candidates; on a miss, the enum tail and then the `Object` tail. The role and `STATIC` filter the candidates; the pick of `class-members.md` takes them. The member's symbol is minted once (`members`).
+- **A member name on a built-in receiver.** The receiver's symbol gives its `BuiltinTypeId` (`SymbolTable`'s side map, which holds the `BuiltinTypeId` of a type symbol in place of `&'static BuiltinClass`). The name id comes from `names[name.index()]`; the first time, `member_name` hashes the text once. `members_named` gives the candidates; on a miss, the enum tail and then the `Object` tail. The role and `STATIC` filter the candidates; the pick of `class-members.md` takes them. A receiver that is a class or an interface is read by name alone (`lookup_builtin_member`): the candidates are minted at once, and the entry of the name in `CrossFileState::inherited` keeps its first symbol, so a name that the file uses again is one hash lookup. An enum, and a class of the file with a built-in ancestor, go through the entry of the name and its batch of candidates.
 - **A class of the file, or a workspace class, with a built-in ancestor.** The walk of its user levels does not change (`walk_member_surface`, `resolve.rs:7724`). When a supertype name is a built-in type, the walk records it in `tails` and does not go above it: the flattened surface holds the rest. A class of the file with a built-in parent needs no index: the tail comes from its header, so a single-file run (WASM) finds the members. A lookup that the user levels miss reads the tails, nearest first. A user method hides a built-in candidate with the same parameter types (the comparison is of the resolved parameter types of the user method with the type references of the built-in row; a reference that cannot be compared counts as different, and the method set is then open).
 - **A class with no built-in ancestor** gets no tail. A name that its levels miss reads only the `Object` tail (6 entries) in place of the name rule of `method_set_open` for `Clone`, `Equals`, `GetClass` and `ToString`.
 - **Types.** A type reference becomes a `ResolvedType`: a primitive with its extent, a catalog type (its symbol, minted on first use), `Unknown` for a type parameter, a generic instance, an external type and a documentation-only row.

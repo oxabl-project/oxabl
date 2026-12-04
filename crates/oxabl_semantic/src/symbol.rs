@@ -511,14 +511,132 @@ pub struct BuiltinUses {
     pub members: Vec<BuiltinMemberId>,
 }
 
-/// What the side map keeps for a symbol of the built-in catalog.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BuiltinRef {
-    /// The built-in type, by its id in the catalog. Kept for the symbol of the type and for
-    /// each declaration whose type it is.
-    Type(BuiltinTypeId),
-    /// The member row of the catalog that the symbol of an inherited member stands for.
-    Member(BuiltinMemberId),
+/// The overload sets and the built-in candidates of the inherited members that the resolve pass
+/// minted. The data of all of them is in a few shared vectors, so a member that has many
+/// candidates (`JsonObject:Add` has 17) costs a few pushes and no allocation of its own, and no
+/// symbol has an entry in a hash table for it.
+#[derive(Debug, Default)]
+struct InheritedSets {
+    /// The overload set of each inherited member with more than one candidate: its anchor, and
+    /// where its symbols are in `ids`. Sorted by anchor: symbols are minted in the order of
+    /// their ids.
+    sets: Vec<SetRecord>,
+    /// The symbols of all the sets, one run for each.
+    ids: Vec<SymbolId>,
+    /// The ranges of symbols that stand for built-in rows, sorted by their first symbol.
+    runs: Vec<Run>,
+    /// The row that each symbol of a run stands for, in the order of the runs' symbols.
+    rows: Vec<BuiltinMemberId>,
+    /// For each row of `rows`, where its parameter list is in `params`, or `NO_LIST`.
+    spans: Vec<(u32, u32)>,
+    /// The parameter lists of the built-in methods, one after the other.
+    params: Vec<CallParam>,
+}
+
+/// An overload set in [`InheritedSets::ids`].
+#[derive(Debug, Clone, Copy)]
+struct SetRecord {
+    anchor: u32,
+    at: u32,
+    len: u32,
+}
+
+/// A range of consecutive symbols that stand for built-in rows: the symbol `first + n` stands
+/// for `rows[at + n]`.
+#[derive(Debug, Clone, Copy)]
+struct Run {
+    first: u32,
+    at: u32,
+    len: u32,
+}
+
+/// A place in a shared vector of [`InheritedSets`]. A file has far fewer than `u32::MAX`
+/// symbols, so the place saturates only on a table that cannot exist.
+fn position(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+/// The `spans` entry of a row that has no parameter list (a property or an event).
+const NO_LIST: (u32, u32) = (u32::MAX, u32::MAX);
+
+impl InheritedSets {
+    /// The place in `rows` of the row that `sym` stands for.
+    fn place_of(&self, sym: SymbolId) -> Option<usize> {
+        let at = self.runs.partition_point(|run| run.first <= sym.raw());
+        let run = self.runs.get(at.checked_sub(1)?)?;
+        let offset = sym.raw() - run.first;
+        (offset < run.len).then(|| (run.at + offset) as usize)
+    }
+
+    /// The parameter list of the built-in method that `sym` stands for.
+    #[inline(never)]
+    fn list_of(&self, sym: SymbolId) -> Option<&[CallParam]> {
+        let (start, end) = *self.spans.get(self.place_of(sym)?)?;
+        self.params.get(start as usize..end as usize)
+    }
+
+    /// The symbols of the overload set whose anchor is `anchor`.
+    #[inline(never)]
+    fn overloads(&self, anchor: SymbolId) -> Option<&[SymbolId]> {
+        let place = self
+            .sets
+            .binary_search_by_key(&anchor.raw(), |set| set.anchor)
+            .ok()?;
+        let set = self.sets[place];
+        self.ids.get(set.at as usize..(set.at + set.len) as usize)
+    }
+
+    /// Keep that `sym` stands for `row`. The parameter list of a method follows, one
+    /// [`Self::params`] push for each parameter, and ends with [`Self::end_method`].
+    fn begin_candidate(&mut self, sym: SymbolId, row: BuiltinMemberId) {
+        // The first set of a file takes room for a few more, so the vectors grow once.
+        if self.rows.capacity() == 0 {
+            self.rows.reserve(32);
+            self.spans.reserve(32);
+            self.params.reserve(64);
+            self.ids.reserve(32);
+            self.runs.reserve(8);
+            self.sets.reserve(8);
+        }
+        let place = position(self.rows.len());
+        let new_run = Run {
+            first: sym.raw(),
+            at: place,
+            len: 1,
+        };
+        match self.runs.last_mut() {
+            Some(run) if run.first + run.len == sym.raw() && run.at + run.len == place => {
+                run.len += 1;
+            }
+            // Symbols are minted in id order, so a run starts after the last one.
+            Some(run) if run.first + run.len > sym.raw() => {
+                // A caller that records its rows in another order.
+                let at = self
+                    .runs
+                    .partition_point(|other| other.first < new_run.first);
+                self.runs.insert(at, new_run);
+            }
+            _ => self.runs.push(new_run),
+        }
+        self.rows.push(row);
+        self.spans.push(NO_LIST);
+    }
+
+    /// Start the parameter list of the candidate that [`Self::begin_candidate`] added.
+    fn begin_method(&mut self) {
+        let start = position(self.params.len());
+        if let Some(span) = self.spans.last_mut() {
+            *span = (start, start);
+        }
+    }
+
+    /// End the parameter list of the candidate that [`Self::begin_candidate`] added.
+    fn end_method(&mut self) {
+        let end = position(self.params.len());
+        if let Some(span) = self.spans.last_mut() {
+            span.1 = end;
+        }
+    }
 }
 
 /// The `SymbolTable` side maps only a class-bearing file or an index-backed run
@@ -631,7 +749,9 @@ struct SymbolSideMaps {
     indexed_class_names: FxHashMap<SymbolId, IndexName>,
     /// What each symbol that stands for, or is declared with, a documented built-in class
     /// means in [`Catalog::shipped`](crate::builtin::Catalog::shipped).
-    builtin: FxHashMap<SymbolId, BuiltinRef>,
+    builtin: FxHashMap<SymbolId, BuiltinTypeId>,
+    /// The overload sets and the built-in member rows of the inherited members.
+    inherited_sets: InheritedSets,
     /// The built-in types and member rows that the file uses.
     builtin_uses: BuiltinUses,
     /// The navigation record, kept only when the context asks for it
@@ -830,7 +950,15 @@ impl SymbolTable {
     /// The parameter list of method `sym` with its class names resolved, or
     /// `None` when it is not known.
     pub fn method_params(&self, sym: SymbolId) -> Option<&[CallParam]> {
-        self.side.as_deref()?.method_params.get(&sym).map(|p| &**p)
+        let side = self.side.as_deref()?;
+        if let Some(params) = side.method_params.get(&sym) {
+            return Some(params);
+        }
+        // A file with no built-in member has no list to read.
+        if side.inherited_sets.rows.is_empty() {
+            return None;
+        }
+        side.inherited_sets.list_of(sym)
     }
 
     pub(crate) fn record_inherited_candidates(&mut self, anchor: SymbolId, members: Vec<SymbolId>) {
@@ -918,12 +1046,34 @@ impl SymbolTable {
         members.push(member);
     }
 
+    /// Keep the overload set of an inherited member: its symbols, the first of which is the
+    /// anchor. One record for the set, with no allocation of its own.
+    pub(crate) fn record_inherited_set(&mut self, members: &[SymbolId]) {
+        debug_assert!(members.len() > 1, "a set of one is no overload set");
+        let sets = &mut self.side_mut().inherited_sets;
+        let at = position(sets.ids.len());
+        sets.ids.extend_from_slice(members);
+        let record = SetRecord {
+            anchor: members[0].raw(),
+            at,
+            len: position(members.len()),
+        };
+        // Symbols are minted in id order, so a set is almost always the last one.
+        let place = sets.sets.partition_point(|set| set.anchor < record.anchor);
+        sets.sets.insert(place, record);
+    }
+
+    #[inline]
     pub fn method_overloads(&self, anchor: SymbolId) -> Option<&[SymbolId]> {
-        self.side
-            .as_deref()?
-            .method_overloads
-            .get(&anchor)
-            .map(Vec::as_slice)
+        let side = self.side.as_deref()?;
+        if let Some(members) = side.method_overloads.get(&anchor) {
+            return Some(members);
+        }
+        // A file with no inherited overload set has none to read.
+        if side.inherited_sets.sets.is_empty() {
+            return None;
+        }
+        side.inherited_sets.overloads(anchor)
     }
 
     pub fn is_overloaded_method(&self, anchor: SymbolId) -> bool {
@@ -1159,45 +1309,52 @@ impl SymbolTable {
     /// Record that `sym` is the symbol of the built-in type `ty`, or that its declaration
     /// names `ty` as its type.
     pub(crate) fn record_builtin_type(&mut self, sym: SymbolId, ty: BuiltinTypeId) {
-        self.side_mut().builtin.insert(sym, BuiltinRef::Type(ty));
+        self.side_mut().builtin.insert(sym, ty);
     }
 
     /// The documented built-in class that `sym` is, or that its declaration names as its
     /// type. `None` for any other symbol.
     pub fn builtin_type(&self, sym: SymbolId) -> Option<BuiltinTypeId> {
-        match self.side.as_deref()?.builtin.get(&sym)? {
-            BuiltinRef::Type(ty) => Some(*ty),
-            BuiltinRef::Member(_) => None,
-        }
+        self.side.as_deref()?.builtin.get(&sym).copied()
     }
 
     /// Record that `sym` is a member of a built-in type: the row of the catalog that it stands
     /// for.
     pub(crate) fn record_builtin_member(&mut self, sym: SymbolId, row: BuiltinMemberId) {
-        self.side_mut().builtin.insert(sym, BuiltinRef::Member(row));
+        self.side_mut().inherited_sets.begin_candidate(sym, row);
+    }
+
+    /// [`Self::record_builtin_member`] for a method: the parameters follow, each one with
+    /// [`Self::record_builtin_param`], and [`Self::end_builtin_method`] ends the list. The list
+    /// is made in place, so no list is allocated for the method.
+    pub(crate) fn begin_builtin_method(&mut self, sym: SymbolId, row: BuiltinMemberId) {
+        let sets = &mut self.side_mut().inherited_sets;
+        sets.begin_candidate(sym, row);
+        sets.begin_method();
+    }
+
+    /// The next parameter of the method of [`Self::begin_builtin_method`].
+    pub(crate) fn record_builtin_param(&mut self, param: CallParam) {
+        self.side_mut().inherited_sets.params.push(param);
+    }
+
+    /// The end of the parameter list of [`Self::begin_builtin_method`].
+    pub(crate) fn end_builtin_method(&mut self) {
+        self.side_mut().inherited_sets.end_method();
     }
 
     /// The row of the catalog that the member symbol `sym` stands for: one row for each
     /// overload. `None` for any other symbol.
     pub fn builtin_member(&self, sym: SymbolId) -> Option<BuiltinMemberId> {
-        match self.side.as_deref()?.builtin.get(&sym)? {
-            BuiltinRef::Member(row) => Some(*row),
-            BuiltinRef::Type(_) => None,
-        }
+        let sets = &self.side.as_deref()?.inherited_sets;
+        sets.rows.get(sets.place_of(sym)?).copied()
     }
 
     /// Keep the built-in types that the file has a symbol for and, with them, the member rows
     /// of the symbols that stand for a built-in member (the end of the resolve pass).
     pub(crate) fn record_builtin_uses(&mut self, types: Vec<BuiltinTypeId>) {
         let side = self.side_mut();
-        let mut members: Vec<BuiltinMemberId> = side
-            .builtin
-            .values()
-            .filter_map(|reference| match reference {
-                BuiltinRef::Member(row) => Some(*row),
-                BuiltinRef::Type(_) => None,
-            })
-            .collect();
+        let mut members: Vec<BuiltinMemberId> = side.inherited_sets.rows.clone();
         members.sort_unstable();
         members.dedup();
         side.builtin_uses = BuiltinUses { types, members };
@@ -1547,5 +1704,109 @@ mod tests {
         table.record_unusable_class_file(&name, file(4));
         table.record_unusable_class_file(&name, file(9));
         assert_eq!(table.unusable_class_file(&name), Some(file(4)));
+    }
+
+    fn placeholder(table: &mut SymbolTable) -> SymbolId {
+        use crate::{NamespaceId, Symbol, SymbolKind};
+        table.insert(Symbol::synthesized(
+            OxablAtom::from("m"),
+            NamespaceId::Functions,
+            SymbolKind::Function,
+            VirtualSpan::new(0, 0),
+        ))
+    }
+
+    fn param(mode: crate::ParamMode) -> CallParam {
+        CallParam {
+            mode,
+            kind: crate::CallParamKind::Buffer,
+        }
+    }
+
+    #[test]
+    fn each_built_in_symbol_reads_its_own_row_and_parameter_list() {
+        use crate::ParamMode::{Input, Output};
+        let rows: Vec<_> = crate::builtin::Catalog::shipped()
+            .members()
+            .take(4)
+            .collect();
+        let mut table = SymbolTable::new();
+        let (a, b, other, c, d) = (
+            placeholder(&mut table),
+            placeholder(&mut table),
+            placeholder(&mut table),
+            placeholder(&mut table),
+            placeholder(&mut table),
+        );
+        // `a` and `b` are one run with a list each, `other` stands for nothing built in, and
+        // `c` and `d` are a second run: a property with no list, then a method with none.
+        table.begin_builtin_method(a, rows[0]);
+        table.record_builtin_param(param(Input));
+        table.record_builtin_param(param(Output));
+        table.end_builtin_method();
+        table.begin_builtin_method(b, rows[1]);
+        table.end_builtin_method();
+        table.record_builtin_member(c, rows[2]);
+        table.begin_builtin_method(d, rows[3]);
+        table.record_builtin_param(param(Output));
+        table.end_builtin_method();
+        for (sym, row) in [(a, rows[0]), (b, rows[1]), (c, rows[2]), (d, rows[3])] {
+            assert_eq!(table.builtin_member(sym), Some(row));
+        }
+        assert_eq!(table.builtin_member(other), None);
+        assert_eq!(
+            table.method_params(a),
+            Some(&[param(Input), param(Output)][..])
+        );
+        assert_eq!(table.method_params(b), Some(&[][..]));
+        assert_eq!(table.method_params(c), None);
+        assert_eq!(table.method_params(d), Some(&[param(Output)][..]));
+        assert_eq!(table.method_params(other), None);
+    }
+
+    #[test]
+    fn rows_recorded_out_of_the_order_of_their_symbols_are_still_found() {
+        let rows: Vec<_> = crate::builtin::Catalog::shipped()
+            .members()
+            .take(3)
+            .collect();
+        let mut table = SymbolTable::new();
+        let syms: Vec<_> = (0..3).map(|_| placeholder(&mut table)).collect();
+        table.record_builtin_member(syms[2], rows[2]);
+        table.record_builtin_member(syms[0], rows[0]);
+        table.record_builtin_member(syms[1], rows[1]);
+        for (sym, row) in syms.iter().zip(&rows) {
+            assert_eq!(table.builtin_member(*sym), Some(*row));
+        }
+    }
+
+    #[test]
+    fn an_inherited_overload_set_is_read_by_its_anchor() {
+        let mut table = SymbolTable::new();
+        let syms: Vec<_> = (0..5).map(|_| placeholder(&mut table)).collect();
+        table.record_inherited_set(&syms[0..3]);
+        table.record_inherited_set(&syms[3..5]);
+        assert_eq!(table.method_overloads(syms[0]), Some(&syms[0..3]));
+        assert_eq!(table.method_overloads(syms[3]), Some(&syms[3..5]));
+        // A member of a set is no anchor, and a symbol of no set has no overloads.
+        assert_eq!(table.method_overloads(syms[1]), None);
+        let lone = placeholder(&mut table);
+        assert_eq!(table.method_overloads(lone), None);
+        assert!(table.is_overloaded_method(syms[3]));
+    }
+
+    #[test]
+    fn the_built_in_member_rows_of_a_file_are_its_uses_sorted_once() {
+        let rows: Vec<_> = crate::builtin::Catalog::shipped()
+            .members()
+            .take(3)
+            .collect();
+        let mut table = SymbolTable::new();
+        for row in [rows[2], rows[0], rows[2], rows[1]] {
+            let sym = placeholder(&mut table);
+            table.record_builtin_member(sym, row);
+        }
+        table.record_builtin_uses(Vec::new());
+        assert_eq!(table.builtin_uses().members, rows);
     }
 }
