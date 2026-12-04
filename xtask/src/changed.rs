@@ -73,7 +73,7 @@ const GENERATED_FILES: [&str; 4] = [
     "crates/oxabl_pipeline/src/keyword_docs.rs",
     "crates/oxabl_pipeline/src/completion/snippets.rs",
     "crates/oxabl_pipeline/src/handle_table.rs",
-    "crates/oxabl_semantic/src/builtin_classes.rs",
+    "crates/oxabl_semantic/src/builtin_catalog.bin",
 ];
 
 /// A group of umbrella test files that one set of crates can change.

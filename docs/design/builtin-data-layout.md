@@ -304,7 +304,9 @@ pub struct BuiltinParam { pub mode: ParamMode, pub append: bool, pub bind: bool,
 
 Each check has a test that damages a blob in one way only, so that no other check refuses it, and a run that breaks each guard of the reader and the writer, one at a time, finds the test that fails (110 guards, all caught). A guard that a sibling check implies in every case is not in the code.
 
-Measured: 0.9 M instructions for the checks of the surface and member-name columns (222 KB). The whole blob is about 2 M (0.5 ms), once for each load of a file.
+Measured: 0.9 M instructions for the checks of the surface and member-name columns (222 KB) in the probe. The whole shipped blob costs 10.14 M instructions (about 0.5 ms) in the real code, once for each load of a file.
+
+**The shipped blob is not checked at run time.** The checks come in two sets. `Catalog::decode_trusted` runs the structure checks only: the header, the position, size and overlap of the columns, the counts, the lengths and the UTF-8 of the two string pools. `Catalog::decode` runs those and then the content passes (the bullets above from "each count is within its bound" on that read the content of a column). `Catalog::shipped()` calls `decode_trusted`: it costs about 62 K instructions, 56 K of them the UTF-8 check of the pools, once for each process. The test `the_shipped_catalog_is_valid` runs `decode` on the same bytes, so a committed blob that fails a content check cannot pass CI, and `the_load_of_the_shipped_catalog_runs_no_content_pass` fails when the load runs a content pass again. A reader of bytes that skipped the content passes can panic on an index (the code has no `unsafe`, so it never reads outside the blob); use `decode_trusted` only for bytes that a test decoded in full. A cache file of an installation (the later feature) is untrusted and uses `decode`.
 
 ## The writer
 

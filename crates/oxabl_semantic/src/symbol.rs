@@ -16,6 +16,7 @@ use oxabl_lexer::oxabl_atom::OxablAtom;
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use crate::builtin::BuiltinTypeId;
 use crate::{
     CallParam, ImportContext, IndexName, IndexedFileId, MemberParam, NamespaceId, ResolvedType,
     ScopeId, UnresolvedReason,
@@ -611,10 +612,11 @@ struct SymbolSideMaps {
     /// with the spelling the source used, which a file path derives from.
     indexed_class_names: FxHashMap<SymbolId, IndexName>,
     /// The documented built-in class each declaration of a built-in class
-    /// type names (`DEFINE VARIABLE e AS Progress.Lang.AppError`). Its
+    /// type names (`DEFINE VARIABLE e AS Progress.Lang.AppError`), by its id in
+    /// [`Catalog::shipped`](crate::builtin::Catalog::shipped). Its
     /// `data_type` stays `Unknown`: the type lattice does not know built-in
     /// classes.
-    builtin_types: FxHashMap<SymbolId, &'static crate::BuiltinClass>,
+    builtin_types: FxHashMap<SymbolId, BuiltinTypeId>,
     /// The navigation record, kept only when the context asks for it
     /// ([`AnalysisContext::record_sites`](crate::AnalysisContext::record_sites)).
     navigation: Navigation,
@@ -1130,17 +1132,13 @@ impl SymbolTable {
         self.side_mut().indexed_class_names.insert(sym, name);
     }
 
-    pub(crate) fn record_builtin_type(
-        &mut self,
-        sym: SymbolId,
-        class: &'static crate::BuiltinClass,
-    ) {
+    pub(crate) fn record_builtin_type(&mut self, sym: SymbolId, class: BuiltinTypeId) {
         self.side_mut().builtin_types.insert(sym, class);
     }
 
     /// The documented built-in class that the declaration of `sym` names as
     /// its type, for code completion. `None` for any other type.
-    pub fn builtin_type(&self, sym: SymbolId) -> Option<&'static crate::BuiltinClass> {
+    pub fn builtin_type(&self, sym: SymbolId) -> Option<BuiltinTypeId> {
         self.side.as_deref()?.builtin_types.get(&sym).copied()
     }
 

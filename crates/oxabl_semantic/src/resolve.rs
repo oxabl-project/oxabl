@@ -40,8 +40,9 @@ use oxabl_schema::{FieldResolution, SchemaRevision, TableId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
-use crate::builtin_classes::{BuiltinClass, builtin_class};
+use crate::builtin::BuiltinTypeId;
 use crate::index::ImportCandidate;
+use crate::index::builtin_type_named;
 use crate::inherited::{ChainStart, InheritedBinding, InheritedRecords, chain_records};
 use crate::symbol::RecordSource;
 use crate::{
@@ -2154,7 +2155,7 @@ enum TypeLookup {
     External,
     /// A documented built-in type. The AVM supplies it, so it is no
     /// dependency and no gap, and a reference to it stays `External`.
-    Builtin(&'static BuiltinClass),
+    Builtin(BuiltinTypeId),
     /// An index is attached and no candidate spelling matched a class.
     NotFound,
     /// A file that would declare the class was located and could not be used.
@@ -2557,7 +2558,7 @@ impl<'a> ResolveWalker<'a> {
             if let Some(answer) = self.try_indexed_class(&name, use_span) {
                 return answer;
             }
-            if let Some(class) = builtin_class(name.as_atom()) {
+            if let Some(class) = builtin_type_named(name.as_atom()) {
                 return TypeLookup::Builtin(class);
             }
         }
@@ -5270,7 +5271,7 @@ impl<'a> ResolveWalker<'a> {
                 // a fact about the workspace, not a missing capability — unless there
                 // were no paths to look on, which `absent_reason` handles.
                 None => Resolution::Unresolved {
-                    reason: if builtin_class(type_name).is_some() {
+                    reason: if builtin_type_named(type_name).is_some() {
                         UnresolvedReason::External
                     } else {
                         self.absent_type_reason_at(type_name, name.as_atom(), name_span)

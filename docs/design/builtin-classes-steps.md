@@ -38,10 +38,10 @@ When a step takes a piece of #537, its commit message names the source commit. N
 
 ## The one reader
 
-Every step reads the table through `crates/oxabl_semantic/src/builtin_members.rs` (`builtin-catalog.md`, "The reader API"). No step adds a second reader. The resolve pass reads it on the hot path:
+Every step reads the table through `oxabl_semantic::builtin::Catalog` (`builtin-data-layout.md`, "The reader"). The old text table and `builtin_members.rs` are gone (the readers moved in B8c). No step adds a second reader. The resolve pass reads it on the hot path:
 
-- `BuiltinClass::members_named(name)` is a binary search over the lines of the type, sorted by folded name, and allocates nothing. It parses only the lines of that name. `BuiltinMember::params()` parses the parameters one at a time.
-- `builtin_surface(class, reach)` gives the whole built-in surface for a role. Completion, hover and `class_surface` read it. The resolve pass does not: it looks up one name at a time.
+- `Catalog::members_named(type, name)` is a binary search over the surface of the type, sorted by name id, and allocates nothing. `MemberView::params()` reads the parameters one at a time.
+- `Catalog::surface(type)` and the shared tails give the whole built-in surface of a type. Completion, hover and `class_surface` read it, and filter it by role and access. The resolve pass does not: it looks up one name at a time.
 
 ## The rules of every step
 

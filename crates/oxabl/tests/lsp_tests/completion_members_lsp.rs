@@ -347,3 +347,55 @@ fn a_member_access_inside_an_expression_finds_the_receiver() {
         .complete("main.p", &main_p("IF oUtil:|"));
     instance_members(answer.list());
 }
+
+/// A `PROTECTED` member of a built-in class is listed in a subclass of the class that declares
+/// it, through a class of the workspace too, and nowhere else.
+#[test]
+fn a_protected_member_of_a_built_in_class_is_listed_in_a_subclass_only() {
+    const ENTITY: &str = "OpenEdge.BusinessLogic.BusinessEntity";
+    let class = |name: &str, parent: &str| {
+        format!(
+            "CLASS app.{name} INHERITS {parent}:\n    METHOD PUBLIC VOID Run():\n        \
+             DEFINE VARIABLE be AS {ENTITY} NO-UNDO.\n        be:|\n    END METHOD.\nEND CLASS.\n"
+        )
+    };
+    let mut ws = files(Case::Upper)
+        .file(
+            "lib/app/Mid.cls",
+            &format!("CLASS app.Mid INHERITS {ENTITY}:\nEND CLASS.\n"),
+        )
+        .start();
+    let protected = ["DoFill", "ReadData", "CommitData", "Submit"];
+    let guarded = ["ProDataSet", "SkipList"];
+    let mut ask = |file: &str, marked: &str| ws.complete(file, marked);
+
+    // In a subclass of the class that declares the members.
+    for (file, source) in [
+        ("lib/app/Orders.cls", class("Orders", ENTITY)),
+        // Through a class of the workspace that inherits it.
+        ("lib/app/Deep.cls", class("Deep", "app.Mid")),
+    ] {
+        let answer = ask(file, &source);
+        let list = answer.list();
+        list.contains(METHOD, &protected);
+        list.contains(PROPERTY, &guarded);
+        must_have(list, &["Clone", "ToString"]);
+    }
+
+    // In a class that inherits another class, in a class that inherits nothing and in a
+    // procedure: the public members only.
+    for (file, source) in [
+        ("lib/app/Other.cls", class("Other", "Progress.Lang.Object")),
+        ("lib/app/Apart.cls", class("Apart", "app.Util")),
+        (
+            "plain.p",
+            format!("DEFINE VARIABLE be AS {ENTITY} NO-UNDO.\nbe:|\n"),
+        ),
+    ] {
+        let answer = ask(file, &source);
+        let list = answer.list();
+        list.lacks(&protected);
+        list.lacks(&guarded);
+        must_have(list, &["Clone", "ToString"]);
+    }
+}

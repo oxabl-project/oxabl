@@ -42,6 +42,9 @@ pub struct ClassListing {
     /// `None` when the file reads no kind from its header (an include
     /// reference or a directive comes before it).
     pub kind: Option<ClassKind>,
+    /// `NEW` cannot make the class. For a class of the workspace: it is
+    /// abstract. For a built-in class: it is abstract or has no public
+    /// constructor.
     pub is_abstract: bool,
     /// A class that no class inherits.
     pub is_final: bool,
@@ -661,7 +664,7 @@ fn canonical_class(
             return None;
         };
         if !matches!(source.class(&name), IndexAnswer::NotFound)
-            || crate::builtin_class(name.as_written()).is_some()
+            || crate::index::builtin_type_named(name.as_written()).is_some()
         {
             return Some(name);
         }

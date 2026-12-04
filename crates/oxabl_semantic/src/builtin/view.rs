@@ -39,6 +39,13 @@ impl<'a> Catalog<'a> {
         super::validate::decode(bytes)
     }
 
+    /// The structure checks of [`Catalog::decode`] only (header, columns, counts, lengths, UTF-8),
+    /// not the content passes. Use it only for bytes that a test decoded with every check, as
+    /// `shipped` does. A reader of other bytes can panic on an index, never read outside them.
+    pub fn decode_trusted(bytes: &'a [u8]) -> Option<Catalog<'a>> {
+        super::validate::decode_trusted(bytes)
+    }
+
     /// The version of OpenEdge that the catalog describes: major and minor.
     pub fn version(&self) -> (u16, u16) {
         self.version

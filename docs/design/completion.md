@@ -792,13 +792,14 @@ The same qualified name in two entries counts once (the first entry wins, as
 the compiler searches the PROPATH).
 
 The documented built-in classes, interfaces and enums (`OpenEdge.*`, `Ccs.*`
-and `Progress.*`, from the table of `handle-completion.md`) are one more list,
+and `Progress.*`, from the catalog of `handle-completion.md`) are one more list,
 after the lists of the include paths: a class of the workspace with the same
 qualified name hides the built-in one. The package `Progress.Lang` is imported
 by every file, so its types keep their simple name and add no `USING`. The
-table says which classes are final and which are enums, and not which are
-abstract, so a `NEW` can offer an abstract built-in class. A .NET type is not
-listed, so every type list gets `isIncomplete: true`.
+catalog says which classes are final, which are enums and which a `NEW` can
+make (`can_new()`: not abstract and with a public constructor), so a `NEW`
+offers no abstract built-in class and none with no public constructor. A .NET
+type is not listed, so every type list gets `isIncomplete: true`.
 
 **As built.**
 

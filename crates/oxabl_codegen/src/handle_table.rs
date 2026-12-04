@@ -5,7 +5,8 @@
 //! The JSON stays the checked-in source of truth (`handles` crawls it); the
 //! tables are sorted `&'static` slices, read only on a completion request.
 
-use crate::builtin_class_table::str_slice;
+use std::fmt::Write as _;
+
 use crate::progress_handles::{HandleIndex, HandleMember, HandleType};
 
 /// The JSON the tables are compiled from, relative to the workspace root.
@@ -255,6 +256,28 @@ fn write_types(out: &mut String, index: &HandleIndex) -> Result<(), String> {
     Ok(())
 }
 
+/// A string slice literal, laid out the way rustfmt lays out a struct field
+/// holding one at `indent`: on one line while the array fits rustfmt's
+/// 60-column `array_width` (the items, without the brackets), otherwise one item per line.
+fn str_slice(field: &str, items: &[&str], indent: usize) -> String {
+    let pad = " ".repeat(indent);
+    let inner = items
+        .iter()
+        .map(|s| format!("{s:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let one_line = format!("{pad}{field}: &[{inner}],");
+    if inner.len() <= 60 && one_line.len() <= 100 {
+        return format!("{one_line}\n");
+    }
+    let mut out = format!("{pad}{field}: &[\n");
+    for item in items {
+        let _ = writeln!(out, "{pad}    {item:?},");
+    }
+    let _ = writeln!(out, "{pad}],");
+    out
+}
+
 fn write_attributes(
     out: &mut String,
     attributes: &std::collections::BTreeMap<String, HandleMember>,
@@ -313,6 +336,21 @@ mod tests {
         let index = read_index(&root.join(JSON_PATH)).unwrap();
         let expected = std::fs::read_to_string(root.join(TABLE_RS_PATH)).unwrap();
         assert_eq!(generate(&index).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_long_slice_breaks_one_item_per_line() {
+        assert_eq!(
+            str_slice("implements", &["A", "B"], 8),
+            "        implements: &[\"A\", \"B\"],\n"
+        );
+        let long = "OpenEdge.Core.Collections.IStringStringMap";
+        assert_eq!(
+            str_slice("implements", &[long, long], 8),
+            format!(
+                "        implements: &[\n            {long:?},\n            {long:?},\n        ],\n"
+            )
+        );
     }
 
     fn member(name: &str) -> HandleMember {

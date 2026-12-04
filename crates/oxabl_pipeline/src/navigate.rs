@@ -30,6 +30,7 @@ use oxabl_index::calls::{
 };
 use oxabl_index::search::{self, NameKind};
 use oxabl_schema::{FieldResolution, TableId};
+use oxabl_semantic::builtin::{BuiltinTypeId, Catalog};
 use oxabl_semantic::{
     ClassResolution, ImportContext, IndexName, IndexedFileId, Resolution, ScopeKind, Semantic,
     SiteTarget, SourceContext, SymbolFlags, SymbolId, SymbolKind, UnresolvedReason,
@@ -39,6 +40,7 @@ use oxabl_workspace::is_include_fragment;
 use crate::{ExpandedUnit, Expansion, LintPipeline, OutlineKind, OutlineSymbol, outline};
 
 mod doc_entry;
+pub(crate) use doc_entry::class_page_url;
 mod folding;
 pub(crate) mod hover;
 mod semantic;
@@ -601,6 +603,17 @@ impl Navigation<'_, '_> {
     /// `None` on any other name, and on a name that a workspace class supplies
     /// (go to definition finds that one).
     pub fn builtin_type_at(&self, file: &Path, offset: u32) -> Option<(&'static str, Span)> {
+        let (id, span) = self.builtin_type_id_at(file, offset)?;
+        Some((Catalog::shipped().ty(id).name(), span))
+    }
+
+    /// [`Navigation::builtin_type_at`], with the type as its id in the shipped
+    /// catalog.
+    pub(crate) fn builtin_type_id_at(
+        &self,
+        file: &Path,
+        offset: u32,
+    ) -> Option<(BuiltinTypeId, Span)> {
         let file = search::normalize_lexically(file);
         for at in [Some(offset), offset.checked_sub(1)].into_iter().flatten() {
             let Some(virt) = self.expanded_at(&file, at) else {
@@ -628,7 +641,7 @@ impl Navigation<'_, '_> {
                 .run
                 .with_run_index(|index| imports.resolve_class(written, index));
             return match resolved {
-                ClassResolution::Builtin(known) => Some((known.name, self.physical(span, &file)?)),
+                ClassResolution::Builtin(known) => Some((known, self.physical(span, &file)?)),
                 _ => None,
             };
         }

@@ -1561,6 +1561,59 @@ fn a_built_in_type_lists_the_workspace_classes_that_extend_it() {
     );
 }
 
+const LIST_USE: &str = "DEFINE VARIABLE l AS OpenEdge.Core.Collections.IList NO-UNDO.\n\
+    l:Size().\n";
+
+/// A built-in interface shows the interfaces that it extends: `IList` extends `ICollection`,
+/// which extends `IIterable`.
+#[test]
+fn a_built_in_interface_shows_the_interfaces_that_it_extends() {
+    let ws = small(&[("use.p", LIST_USE)]);
+    let user = ws.path("use.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&user, LIST_USE);
+
+    let item = prepared(&mut session, &user, LIST_USE, "IList", 0);
+    assert_eq!(item["name"], json!("OpenEdge.Core.Collections.IList"));
+    let answer = supertypes(&mut session, &item);
+    let (_, found) = without_marker(&answer.result);
+    let shown: Vec<(&str, &str)> = found
+        .iter()
+        .map(|n| (n.name.as_str(), n.detail.as_str()))
+        .collect();
+    let built_in = "INHERITS (built-in type, no source file)";
+    assert!(
+        shown.contains(&("OpenEdge.Core.Collections.ICollection", built_in)),
+        "{shown:?}"
+    );
+    assert!(
+        shown.contains(&("OpenEdge.Core.Collections.IIterable", built_in)),
+        "{shown:?}"
+    );
+    assert!(
+        found.iter().all(|n| n.name != "Progress.Lang.Object"),
+        "an interface has no parent class: {shown:?}"
+    );
+
+    // And `ICollection`, one step up, extends `IIterable`.
+    let item = answer
+        .result
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["name"] == json!("OpenEdge.Core.Collections.ICollection"))
+        .expect("ICollection")
+        .clone();
+    let answer = supertypes(&mut session, &item);
+    let (_, found) = without_marker(&answer.result);
+    assert!(
+        found
+            .iter()
+            .any(|n| n.name == "OpenEdge.Core.Collections.IIterable"),
+        "{found:?}"
+    );
+}
+
 #[test]
 fn the_name_of_a_built_in_type_in_a_header_is_the_item_asked_about() {
     let ws = small(&[("app/MyErr.cls", MY_ERR)]);
