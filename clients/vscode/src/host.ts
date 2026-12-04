@@ -27,7 +27,7 @@ export function classifyHost(host: HostInfo): HostClass {
   return { kind: "unsupported", platform: host.platform, arch: host.arch };
 }
 
-export const WSL_DOCS_URL = "https://github.com/oxabl-project/oxabl/tree/master/clients/vscode#windows-and-wsl";
+export const WSL_DOCS_URL = "https://docs.oxabl.org/toolchain/vscode/install/#windows-and-wsl";
 
 const RELEASED = "Released oxabl binaries exist only for Linux x86_64 and Windows x86_64";
 

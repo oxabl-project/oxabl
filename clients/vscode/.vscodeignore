@@ -22,3 +22,4 @@ dist/**
 server/**
 !server/oxabl
 !server/oxabl.exe
+CONTRIBUTING.md
