@@ -732,6 +732,37 @@ fn a_supertype_that_oxabl_cannot_resolve_is_shown_as_unresolved() {
     assert_eq!(builtin.uri, file_uri(&error));
 }
 
+/// A workspace file with the name of a `Progress.*` built-in class. The compiler binds the
+/// built-in class whatever the workspace holds, so the hierarchy must too.
+const SHADOW_APP_ERROR: &str = "CLASS Progress.Lang.AppError:\n\
+    END CLASS.\n";
+
+#[test]
+fn a_workspace_file_named_like_a_progress_class_does_not_replace_the_built_in_supertype() {
+    let ws = Workspace::with_extras(&[
+        ("app/PayError.cls", PAY_ERROR),
+        ("Progress/Lang/AppError.cls", SHADOW_APP_ERROR),
+    ]);
+    let error = ws.path("app/PayError.cls");
+    let mut session = Session::start(&ws.root);
+    session.open(&error, PAY_ERROR);
+    let item = prepared(&mut session, &error, PAY_ERROR, "app.PayError", 0);
+
+    let answer = supertypes(&mut session, &item);
+    let (marker, found) = without_marker(&answer.result);
+    assert_eq!(marker, None);
+    let parent = found
+        .iter()
+        .find(|n| n.name == "Progress.Lang.AppError")
+        .unwrap_or_else(|| panic!("no parent in {found:?}"));
+    assert!(parent.detail.contains("built-in"), "{}", parent.detail);
+    assert_eq!(
+        parent.uri,
+        file_uri(&error),
+        "the item is not the file of the workspace"
+    );
+}
+
 /// A class that overrides a method of a parent no file declares, and one that
 /// overrides a method of `Progress.Lang.Object`.
 const HEIR: &str = "CLASS app.Heir INHERITS app.Gone:\n\

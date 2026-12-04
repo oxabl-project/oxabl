@@ -57,7 +57,7 @@ use oxabl_ast::{AccessModifier, AstPools, StatementKind, StmtList, UsingSource};
 use oxabl_lexer::oxabl_atom::OxablAtom;
 
 use crate::builtin::{BuiltinTypeId, Catalog};
-use crate::resolve::fold_atom;
+use crate::resolve::{CandidateAnswer, fold_atom, lookup_candidate};
 use crate::{MemberParam, ResolvedType, Signature, SymbolKind};
 
 // ---------------------------------------------------------------------------
@@ -543,7 +543,10 @@ impl ImportContext {
     /// Resolve the type name `raw`, written in the file these imports belong
     /// to, through `index`: the dotted name, the explicit imports, the
     /// wildcard prefixes, the bare name, then the implicit `Progress.Lang`
-    /// import. A workspace class wins over a built-in one of the same name.
+    /// import. The order of one candidate is that of the resolve pass
+    /// (`lookup_candidate`): a `Progress.*` built-in type first, whatever the
+    /// workspace holds; for an `OpenEdge.*` or `Ccs.*` name, a workspace class
+    /// wins over the built-in type of the same name.
     ///
     /// This is the lookup of `search_in_imports` in the resolve pass, without
     /// the scope tree and without minting a symbol, for a consumer that has a
@@ -553,14 +556,22 @@ impl ImportContext {
             let ImportCandidate::Name(name) = candidate else {
                 return ClassResolution::Assembly;
             };
-            match index.class(&name) {
-                IndexAnswer::Found(descriptor) => return ClassResolution::Class(descriptor),
-                IndexAnswer::NotFound => {}
-                IndexAnswer::Unusable => return ClassResolution::Unusable,
-                IndexAnswer::Unknowable => return ClassResolution::Unknowable,
-            }
-            if let Some(class) = builtin_type_named(name.as_written()) {
-                return ClassResolution::Builtin(class);
+            let asked = lookup_candidate(&name, || match index.class(&name) {
+                IndexAnswer::NotFound => None,
+                answer => Some(answer),
+            });
+            match asked {
+                CandidateAnswer::Builtin(class) => return ClassResolution::Builtin(class),
+                CandidateAnswer::Index(IndexAnswer::Found(descriptor)) => {
+                    return ClassResolution::Class(descriptor);
+                }
+                CandidateAnswer::Index(IndexAnswer::Unusable) => {
+                    return ClassResolution::Unusable;
+                }
+                CandidateAnswer::Index(IndexAnswer::Unknowable) => {
+                    return ClassResolution::Unknowable;
+                }
+                CandidateAnswer::Index(IndexAnswer::NotFound) | CandidateAnswer::Next => {}
             }
         }
         ClassResolution::NotFound
