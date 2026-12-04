@@ -69,14 +69,11 @@ impl BuiltinRun {
     }
 }
 
-/// `Progress.Lang.Object`, the top of every class chain.
-pub(crate) fn object_type() -> BuiltinTypeId {
-    static OBJECT: std::sync::OnceLock<BuiltinTypeId> = std::sync::OnceLock::new();
-    *OBJECT.get_or_init(|| {
-        Catalog::shipped()
-            .type_named("Progress.Lang", "Object")
-            .expect("the shipped catalog has Progress.Lang.Object")
-    })
+/// `Progress.Lang.Object`, the top of every class chain. `None` only for a catalog that does
+/// not have it, and the test `the_object_type_is_the_root_class` fails for the shipped one.
+pub(crate) fn object_type() -> Option<BuiltinTypeId> {
+    static OBJECT: std::sync::OnceLock<Option<BuiltinTypeId>> = std::sync::OnceLock::new();
+    *OBJECT.get_or_init(|| Catalog::shipped().type_named("Progress.Lang", "Object"))
 }
 
 #[cfg(test)]
@@ -86,13 +83,14 @@ mod tests {
     #[test]
     fn the_object_type_is_the_root_class() {
         let catalog = Catalog::shipped();
-        let object = catalog.ty(object_type());
+        let object_id = object_type().expect("the shipped catalog has Progress.Lang.Object");
+        let object = catalog.ty(object_id);
         assert_eq!(object.name(), "Progress.Lang.Object");
         assert_eq!(object.parent(), None);
         // Every other class widens to it through the ancestors of the catalog.
         let error = catalog
             .type_named("Progress.Lang", "AppError")
             .expect("AppError is documented");
-        assert!(catalog.ty(error).is_subtype_of(object_type()));
+        assert!(catalog.ty(error).is_subtype_of(object_id));
     }
 }

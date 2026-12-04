@@ -91,7 +91,7 @@ impl<'a> ClassLattice<'a> {
             return Reach::Widens;
         }
         let to_builtin = self.symbols.builtin_class(to);
-        if to_builtin == Some(object_type()) {
+        if to_builtin.is_some() && to_builtin == object_type() {
             return Reach::Widens;
         }
         let mut incomplete = false;
