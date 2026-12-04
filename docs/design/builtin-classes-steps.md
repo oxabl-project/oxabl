@@ -254,6 +254,8 @@ valgrind --tool=callgrind --toggle-collect='*probe_resolve*' \
 
 The count of `Collected` in the output of callgrind is the number of instructions. Use `*probe_analyze_file*` and the argument `analyze_file` for `/analyze_file`. Build the probe on the base and on the branch, and compare the two counts and the two allocation counts. Every later step uses this method for its gate and states the cold method beside it. The count is the same on two runs.
 
+The probe also measures the reads of the catalog: `semantic-probe --catalog <read>` makes 2,000 calls of one read (`members_named`, `type_named`, `member_name`, `type_ref` for the type of a member row, or `params` for each parameter of a member row) on the pairs of `builtin_catalog_bench`, inside `probe_catalog`, and prints the count of calls and the allocations. A warm-up outside that function makes the same calls first, so the cost of one call is the count of `Collected` with `--toggle-collect='*probe_catalog*'`, divided by the count of calls.
+
 ### Step 2: the numbers
 
 Measured with the probe above (warm, isolated), base `8c8c33c7a` with the probe, against the branch of step 2. Instructions of one pass and allocations of one pass; the budget is the one of the table above.

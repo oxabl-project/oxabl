@@ -4,6 +4,7 @@
 //!
 //! Usage: semantic-probe --list
 //!        semantic-probe <fixture> <resolve|analyze_file>
+//!        semantic-probe --catalog <members_named|type_named|member_name|type_ref|params>
 //!
 //! The fixtures and the indexes are those of `semantic_bench.rs`: one source file
 //! (`crates/oxabl_semantic/benches/semantic_fixtures/mod.rs`) that both include. The probe does
@@ -26,6 +27,9 @@ use oxabl_workspace::InMemoryFileSystem;
 #[path = "../../../oxabl_semantic/benches/semantic_fixtures/mod.rs"]
 mod semantic_fixtures;
 
+#[path = "semantic_probe/catalog.rs"]
+mod catalog;
+
 use semantic_fixtures::{Environment, Fixture, bench_df, fixtures, parse_program};
 
 #[global_allocator]
@@ -39,7 +43,11 @@ enum Pass {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: semantic-probe --list | semantic-probe <fixture> <resolve|analyze_file>");
+    eprintln!(
+        "usage: semantic-probe --list | semantic-probe <fixture> <resolve|analyze_file> | \
+         semantic-probe --catalog <{}>",
+        catalog::READS.join("|")
+    );
     ExitCode::from(2)
 }
 
@@ -52,6 +60,7 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        [flag, read] if flag == "--catalog" => catalog::run(read),
         [name, pass] => {
             let pass = match pass.as_str() {
                 "resolve" => Pass::Resolve,
