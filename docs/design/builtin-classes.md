@@ -2,7 +2,7 @@
 
 This document is the design of GitHub issue #154: oxabl knows the documented built-in classes of OpenEdge (`Progress.*`, `OpenEdge.*`, `Ccs.*`), gives a type to their members, and reports a call that no overload of a built-in method can take. The steps are in `docs/design/builtin-classes-steps.md`. The data under this design (the reflected catalog, the table and its reader) is in `docs/design/builtin-catalog.md`.
 
-**Status.** This note describes the target design. Today `master` has the names only: a built-in name resolves, the type stays `Unknown` (see "What exists before this work"). Step 1 (type symbols, sure answers, the lattice), step 2 (built-in levels of a surface, the members on the resolve path) and step 4 (one surface for every origin) are built. Step 3 (the overload pick), step 5 (`CL006` and `CL007`), step 6 (hover, highlights, semantic tokens), step 7 (signature help, #853), step 8 (go to super method, #826) and step 11 (class sources from the installation, #854) of `builtin-classes-steps.md` are planned and not built. The table and its readers are built (`builtin-catalog.md`, `builtin-data-layout.md`): completion, `oxabl/docEntry`, the `USING` fix and the type hierarchy read the shipped catalog, and the old text table is gone. The analysis reads the types and the members of the catalog (steps 1 and 2); the pick of an overload still ignores its modes (step 3). A section that describes a planned feature says so with the words "planned in step N".
+**Status.** This note describes the target design. Today `master` has the names only: a built-in name resolves, the type stays `Unknown` (see "What exists before this work"). Step 1 (type symbols, sure answers, the lattice), step 2 (built-in levels of a surface, the members on the resolve path), step 4 (one surface for every origin) and step 6 (hover, highlights, semantic tokens) are built. Step 3 (the overload pick), step 5 (`CL006` and `CL007`), step 7 (signature help, #853), step 8 (go to super method, #826) and step 11 (class sources from the installation, #854) of `builtin-classes-steps.md` are planned and not built. The table and its readers are built (`builtin-catalog.md`, `builtin-data-layout.md`): completion, `oxabl/docEntry`, the `USING` fix and the type hierarchy read the shipped catalog, and the old text table is gone. The analysis reads the types and the members of the catalog (steps 1 and 2); the pick of an overload still ignores its modes (step 3). A section that describes a planned feature says so with the words "planned in step N".
 
 This work extends the type layer of user classes (#437, `docs/design/class-members.md`). Read that document first: this document uses its terms (receiver, role, surface, candidate, complete surface, the pick) and changes only what it says about built-in classes.
 
@@ -255,7 +255,7 @@ The resolve pass records the `CL007` facts (`SymbolTable::unknown_members`, by n
 
 ## Hover and go to definition
 
-Planned in step 6. A built-in type and its members have no source file (with a source from the installation, see "Class sources from the installation"). Each request answers:
+Built in step 6. A built-in type and its members have no source file (with a source from the installation, see "Class sources from the installation"). Each request answers:
 
 | Request | On a built-in type name | On a built-in member |
 | --- | --- | --- |
@@ -284,20 +284,20 @@ Hover of a member:
 
 ````text
 ```abl
-METHOD PUBLIC CHARACTER GetMessage (INPUT MessageIndex AS INTEGER)
+METHOD GetMessage(INPUT index AS INTEGER) AS CHARACTER
 ```
 
 Declared in built-in class `Progress.Lang.ProError` (OpenEdge 12.8). [Progress documentation](https://docs-be.progress.com/bundle/abl-reference/page/Progress.Lang.ProError-class.html)
 ````
 
-- A method: `METHOD <access> [STATIC] [ABSTRACT] <return> <Name> (<params>)`. The access word is `PUBLIC` or `PROTECTED`. The return type is `VOID`, a primitive, or a documented type name (with `EXTENT` for an array). Each parameter is `<mode> <name> AS <type>`, with `EXTENT` and the flags `APPEND`, `BIND` and `BY-REFERENCE` when it has them. A `BUFFER` parameter is `BUFFER <name>`, with no mode word. `BuiltinMember::signature()` writes the text.
-- Each candidate of the call's overload set is a code block, nearest level first and in table order inside a level, joined by a blank line, at most 10; then the line `N more overloads.` The candidates of each declaring type form one group that ends with its own "Declared in" line.
-- A property: `DEFINE <access> [STATIC] [ABSTRACT] PROPERTY <Name> AS <type> [EXTENT]`. An event: `DEFINE [STATIC] EVENT <Name> SIGNATURE VOID (<params>)`. An enum member: the code block `<Enum>:<Member>`, then ``Member of built-in enum `<Enum>` (OpenEdge 12.8).`` and the link.
-- The line after the code blocks is ``Declared in built-in class `<Type>` (OpenEdge 12.8).``, with `interface` or `enum` for a declaring type of that kind. `<Type>` is the type whose level declares the member (`Progress.Lang.ProError` for `GetMessage` through an `AppError`), not the receiver's type. The link is the page of that type. When the overloads were cut at 10, the line `N more overloads.` comes before it, as its own paragraph.
-- A documentation-only row has the note "From the documentation only: oxabl has no runtime signature for it." A `since` member is hidden when the project version is lower than `since`.
+- The code block is `MemberView::write_signature` (`oxabl_semantic::builtin`), the text that signature help shows too. A method is `METHOD [PROTECTED ][STATIC ]<Name>(<params>) AS <return>`. A property is `PROPERTY [PROTECTED ][STATIC ]<Name> AS <type>`, an event is `EVENT <Name>(<params>)`. The access word is written only when it is `PROTECTED`: a member of the catalog is `PUBLIC` or `PROTECTED`, and `PUBLIC` is the default. Each parameter is `<mode> <name> AS <type>` with `INPUT`, `OUTPUT` or `INPUT-OUTPUT`, then `APPEND`, `BIND` and `BY-REFERENCE` when it has them. A `BUFFER` parameter is `BUFFER <name>` with no mode word, and a table or dataset parameter is `<mode> TABLE <name>` (`TABLE-HANDLE`, `DATASET`, `DATASET-HANDLE` alike). `EXTENT` follows a type, with the count when it is fixed. The hover says nothing about the modes being unknown: the catalog has them.
+- Each declaration of the call's overload set is a code block, nearest level first and in table order inside a level, joined by a blank line, at most 10; then the line `N more overloads.` The set is the one that the pick reads (the symbols that the resolve pass made from the surface of the receiver). A method that two levels list with the same parameters and modes (a class and the interface that it implements) is shown once, at the nearer level. The declarations of each declaring type form one group that ends with its own "Declared in" line. The other kinds of member have one declaration: the hover does not list the declarations that a farther level repeats.
+- An enum member: the code block `<Enum>:<Member>`, then ``Member of built-in enum `<Enum>` (OpenEdge 12.8).`` and the link.
+- The line after the code blocks is ``Declared in built-in class `<Type>` (OpenEdge 12.8).``, with `interface` or `enum` for a declaring type of that kind. `<Type>` is the type whose level declares the member (`Progress.Lang.ProError` for `GetMessage` through an `AppError`), not the receiver's type. The link is the page of that type, as `oxabl/docEntry` gives it. When the overloads were cut at 10, the line `N more overloads.` comes before it, as its own paragraph.
+- A group with a documentation-only row (`MemberView::is_docs_only`) has the note "From the documentation only: oxabl has no runtime signature for it." before its "Declared in" line. Such a row shows `?` for a type that the documentation does not give. There is no version filter and no `since` column.
 - No "Database effects" section: the effects of a built-in method are not known, and the hover does not claim that there are none.
 
-The hover reads the table through `builtin_surface`, so it lists the same candidates as the pick.
+The highlights of a built-in name mark the uses that read the same declaration: the identity of a type is its row in the catalog, and the identity of a member is its declaring type and its name (`Identity::BuiltinType` and `Identity::BuiltinMember` in `navigate.rs`). A use through a class and a use through an interface that both declare the name are two names. A built-in method has the semantic token `method`, and a static member has the modifier `static`.
 
 ## Signature help
 

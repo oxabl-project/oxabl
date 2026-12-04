@@ -94,6 +94,7 @@ name is declared when that helps.
 | A class name | The class header with `INHERITS` and `IMPLEMENTS` |
 | A table, a buffer named like its table | Its label, description, number of fields and indexes (`oxabl_pipeline::schema_hover::table_markdown`) |
 | A schema field | Its type, format, label, initial value, description and the indexes it takes part in (`schema_hover::field_markdown`) |
+| A built-in type or a member of one (`Progress.Lang.AppError`, `GetMessage`) | The header of the type, or each declaration of the member as `MemberView::write_signature` writes it (access word, parameter modes, `EXTENT`), the declaring type, the OpenEdge version of the catalog and a link to the page of that type; a row that only the documentation lists has a note. No definition and no references: the type has no source file. See `builtin-classes.md`, "Hover and go to definition" |
 | A built-in function, statement keyword or system handle | Its title in the Progress documentation and a link to the page. The VS Code extension adds one line of description under the title when the documentation view has the page in its local cache (see below) |
 
 **The description line is the client's, from the local cache.** The server's hover holds a title and a link and no Progress text. The extension (`clients/vscode/src/docsHover.ts`, a `provideHover` middleware) reads the page named by the link from the documentation view's cache (`docs/design/documentation-view.md`), takes the first sentence of the first paragraph after the title as plain text (escaped, so a page cannot add Markdown), and puts it under the title. Hover never sends a request: a page that is not in the cache, or a cache of another version, gives the title and the link only, with no empty line. The version is the one of the project of the hovered document (the `PROVERSION` of the nearest `oxabl.toml` of its directory, `versionForHover`), not of the active editor, so a hover in a peek, a diff or another editor group reads the right bundle; the answer is kept for each directory until an `oxabl.toml` is created, changed or deleted (`ProversionCache`). The setting `oxabl.docs.hover` turns the line off.
@@ -276,6 +277,8 @@ Two sites name the same thing when they have the same identity:
 | A table name that no buffer declares, and the default buffer of a table | The table. All such uses in the unit are one name. `FOR EACH` of a database table uses its default buffer, so the uses inside the loop and those around it are one name |
 | A program, or a class from another file | The file |
 | An inherited member | The class file and the member name |
+| A built-in type | Its row in the shipped catalog |
+| A member of a built-in type | The declaring type and the member name. A use through a class and a use through an interface that both declare the name are two names |
 | A schema field | The table and the full field name, so an abbreviation counts |
 | A `RUN p IN h` target | The targets that go to definition gives, when there is exactly one |
 
