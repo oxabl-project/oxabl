@@ -6120,10 +6120,20 @@ impl<'a> ResolveWalker<'a> {
         self.references.insert(expr_id, Resolution::Resolved(sym));
         self.bump_count(sym, mode);
         let wants_static = role == ReceiverRole::TypeName;
-        let static_mismatch =
-            self.symbols.overloads(sym).iter().any(|c| {
-                self.symbols.overload_flags(c).contains(SymbolFlags::STATIC) != wants_static
-            });
+        // The set of a built-in member is its rows: the static bit of each is in the set.
+        let set = self.symbols.overloads(sym);
+        debug_assert_eq!(
+            set.len(),
+            set.inherited().len(),
+            "a built-in set is inherited"
+        );
+        let static_mismatch = set.inherited().iter().any(|overload| {
+            let statik = match overload {
+                Overload::Row(row) => row.is_static(),
+                Overload::Symbol(c) => self.symbols.get(*c).flags.contains(SymbolFlags::STATIC),
+            };
+            statik != wants_static
+        });
         // The method set of a type read by name is open when the catalog does not have every
         // member of the type (`method_set_open`).
         let open = namespaces.contains(&NamespaceId::Functions)

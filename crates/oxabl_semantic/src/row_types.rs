@@ -103,6 +103,12 @@ impl RowRef {
         self.bits & row_bits::DOCS_ONLY != 0
     }
 
+    /// A static member: a static method, property or variable, or an enum value.
+    #[inline]
+    pub fn is_static(self) -> bool {
+        self.bits & row_bits::STATIC != 0
+    }
+
     /// A method row: the only kind with a parameter list.
     #[inline]
     pub fn is_method(self) -> bool {
