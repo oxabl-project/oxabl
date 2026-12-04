@@ -74,8 +74,8 @@ pub use surface::{
     resolve_named,
 };
 pub use symbol::{
-    ClassLookup, RecordSource, Site, SiteTarget, SupertypeRef, Supertypes, Symbol, SymbolFlags,
-    SymbolId, SymbolKind, SymbolTable, UnlinkedRun, UnresolvedTypeRef,
+    BuiltinUses, ClassLookup, RecordSource, Site, SiteTarget, SupertypeRef, Supertypes, Symbol,
+    SymbolFlags, SymbolId, SymbolKind, SymbolTable, UnlinkedRun, UnresolvedTypeRef,
 };
 pub use types::{AblType, PrimitiveTy, ResolvedType};
 
@@ -342,6 +342,14 @@ pub struct Semantic {
     pub diagnostics: Vec<Diagnostic>,
     /// The root-source classification this model was analyzed under.
     pub source_context: SourceContext,
+}
+
+impl Semantic {
+    /// The built-in types and member rows that the file uses, each sorted by id: what find
+    /// references of a built-in name reads from each file of the workspace.
+    pub fn builtin_uses(&self) -> &BuiltinUses {
+        self.symbols.builtin_uses()
+    }
 }
 
 /// Run every semantic pass over `program` and return a [`Semantic`]. v1

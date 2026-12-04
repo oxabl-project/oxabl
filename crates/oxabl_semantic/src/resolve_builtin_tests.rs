@@ -439,16 +439,36 @@ fn a_new_of_a_built_in_class_is_a_value_of_its_type() {
 }
 
 #[test]
-fn a_member_of_a_built_in_type_is_not_read_yet() {
-    // The members of a built-in class come with the member lookups. Until then a member
-    // access through a value of a built-in type has no class to look in: the walk records no
-    // reference for the member, as it does for a value of a type it does not know.
+fn a_member_of_a_built_in_type_is_read_from_the_catalog() {
+    // The members of a built-in class are read by name from the catalog, with no index: a
+    // name the type has resolves to a symbol for its row, and one it does not have records
+    // the reason that a workspace class gives for a name it does not have.
     let sem = analyze(
         "DEFINE VARIABLE oErr AS Progress.Lang.AppError NO-UNDO.\n\
          DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
          c = oErr:GetMessage(1).\n\
          c = Progress.Lang.AppError:Foo.\n\
          MESSAGE oErr:NumMessages c.\n",
+    );
+    let catalog = Catalog::shipped();
+    let rows: Vec<_> = sem
+        .references
+        .iter()
+        .filter_map(|(_, r)| match r {
+            crate::Resolution::Resolved(sym) => sem.symbols.builtin_member(*sym),
+            crate::Resolution::Unresolved { .. } => None,
+        })
+        .map(|row| {
+            let view = catalog.member(row);
+            (catalog.ty(view.owner()).name(), view.name())
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Progress.Lang.ProError", "GetMessage"),
+            ("Progress.Lang.ProError", "NumMessages"),
+        ]
     );
     let unresolved: Vec<_> = sem
         .references
@@ -457,11 +477,214 @@ fn a_member_of_a_built_in_type_is_not_read_yet() {
             crate::Resolution::Unresolved { name, reason } => Some((name.to_string(), *reason)),
             crate::Resolution::Resolved(_) => None,
         })
+        .filter(|(_, reason)| *reason == crate::UnresolvedReason::PresentButUnusable)
         .collect();
-    assert!(
-        unresolved
-            .iter()
-            .all(|(_, reason)| *reason != crate::UnresolvedReason::PresentButUnusable),
-        "{unresolved:?}"
+    assert_eq!(
+        unresolved,
+        [(
+            "foo".to_string(),
+            crate::UnresolvedReason::PresentButUnusable
+        )]
     );
+}
+
+// ---------------------------------------------------------------------------
+// Members: the rows of the catalog on the resolve path
+// ---------------------------------------------------------------------------
+
+/// The `(owner, name)` of the row of each reference of the file that resolved to a built-in
+/// member, in the order of the walk, and the symbols that carry them.
+fn member_rows(sem: &Semantic) -> Vec<(&'static str, &'static str, SymbolId)> {
+    let catalog = Catalog::shipped();
+    let mut rows: Vec<_> = sem
+        .references
+        .iter()
+        .filter_map(|(_, r)| match r {
+            crate::Resolution::Resolved(sym) => {
+                let row = sem.symbols.builtin_member(*sym)?;
+                let view = catalog.member(row);
+                Some((catalog.ty(view.owner()).name(), view.name(), *sym))
+            }
+            crate::Resolution::Unresolved { .. } => None,
+        })
+        .collect();
+    rows.dedup();
+    rows
+}
+
+#[test]
+fn a_member_name_is_one_symbol_for_each_receiver() {
+    let sem = analyze(
+        "DEFINE VARIABLE oErr AS Progress.Lang.AppError NO-UNDO.\n\
+         DEFINE VARIABLE n AS INTEGER NO-UNDO.\n\
+         n = oErr:NumMessages.\n\
+         n = oErr:NumMessages + oErr:NumMessages.\n",
+    );
+    let rows = member_rows(&sem);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].1, "NumMessages");
+    // Three uses, one symbol: the first use minted it.
+    let uses = sem
+        .references
+        .iter()
+        .filter(|(_, r)| matches!(r, crate::Resolution::Resolved(sym) if *sym == rows[0].2))
+        .count();
+    assert_eq!(uses, 3);
+}
+
+#[test]
+fn a_class_of_the_file_with_a_built_in_parent_finds_its_members_with_no_index() {
+    let sem = analyze(
+        "CLASS app.MyErr INHERITS Progress.Lang.AppError:\n\
+         METHOD PUBLIC VOID Go():\n\
+         DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
+         c = GetMessage(1).\n\
+         c = ToString().\n\
+         END METHOD.\n\
+         END CLASS.\n",
+    );
+    let rows: Vec<_> = member_rows(&sem)
+        .into_iter()
+        .map(|(owner, name, _)| (owner, name))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Progress.Lang.ProError", "GetMessage"),
+            ("Progress.Lang.Object", "ToString")
+        ]
+    );
+}
+
+#[test]
+fn every_class_reaches_the_members_of_progress_lang_object_on_a_miss() {
+    // A class with no ancestor, and an interface: no index, no built-in type named.
+    let sem = analyze(
+        "CLASS app.Plain:\n\
+         METHOD PUBLIC VOID Go():\n\
+         DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
+         c = ToString().\n\
+         c = THIS-OBJECT:ToString().\n\
+         END METHOD.\n\
+         END CLASS.\n",
+    );
+    let owners: Vec<_> = member_rows(&sem)
+        .into_iter()
+        .map(|(owner, name, _)| (owner, name))
+        .collect();
+    assert_eq!(owners, [("Progress.Lang.Object", "ToString")]);
+}
+
+#[test]
+fn a_file_with_no_built_in_name_uses_no_built_in_member() {
+    let sem = analyze(
+        "CLASS app.Plain:\n\
+         METHOD PUBLIC VOID Go():\n\
+         DEFINE VARIABLE n AS INTEGER NO-UNDO.\n\
+         n = LENGTH(\"x\").\n\
+         END METHOD.\n\
+         END CLASS.\n",
+    );
+    assert!(member_rows(&sem).is_empty());
+    assert!(sem.builtin_uses().types.is_empty());
+    assert!(sem.builtin_uses().members.is_empty());
+}
+
+#[test]
+fn the_built_in_uses_of_a_file_are_its_types_and_member_rows_sorted() {
+    let sem = analyze(
+        "DEFINE VARIABLE oErr AS Progress.Lang.AppError NO-UNDO.\n\
+         DEFINE VARIABLE n AS INTEGER NO-UNDO.\n\
+         DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
+         c = oErr:ToString().\n\
+         n = oErr:NumMessages.\n\
+         c = oErr:GetMessage(1).\n",
+    );
+    let catalog = Catalog::shipped();
+    let uses = sem.builtin_uses();
+    assert!(uses.types.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(uses.members.windows(2).all(|pair| pair[0] < pair[1]));
+    let types: Vec<_> = uses.types.iter().map(|ty| catalog.ty(*ty).name()).collect();
+    assert!(types.contains(&"Progress.Lang.AppError"), "{types:?}");
+    let members: Vec<_> = uses
+        .members
+        .iter()
+        .map(|row| catalog.member(*row).name())
+        .collect();
+    for name in ["GetMessage", "NumMessages", "ToString"] {
+        assert!(members.contains(&name), "{members:?}");
+    }
+}
+
+#[test]
+fn a_protected_member_is_reached_inside_a_subclass_and_not_through_an_instance() {
+    let inside = analyze(
+        "CLASS app.MyArray INHERITS OpenEdge.Core.Collections.Array:\n\
+         METHOD PUBLIC INTEGER Go():\n\
+         RETURN Length.\n\
+         END METHOD.\n\
+         END CLASS.\n",
+    );
+    assert_eq!(
+        member_rows(&inside)
+            .into_iter()
+            .map(|(owner, name, _)| (owner, name))
+            .collect::<Vec<_>>(),
+        [("OpenEdge.Core.Collections.Array", "Length")]
+    );
+    let outside = analyze(
+        "DEFINE VARIABLE oArr AS OpenEdge.Core.Collections.Array NO-UNDO.\n\
+         DEFINE VARIABLE n AS INTEGER NO-UNDO.\n\
+         n = oArr:Length.\n\
+         n = oArr:Size.\n",
+    );
+    let rows: Vec<_> = member_rows(&outside)
+        .into_iter()
+        .map(|(_, name, _)| name)
+        .collect();
+    assert_eq!(rows, ["Size"]);
+}
+
+#[test]
+fn an_enum_value_is_a_static_property_of_the_enum_type() {
+    let sem = analyze(
+        "DEFINE VARIABLE n AS INT64 NO-UNDO.\n\
+         n = OpenEdge.Core.HashAlgorithmEnum:SHA-256:GetValue().\n",
+    );
+    let rows: Vec<_> = member_rows(&sem)
+        .into_iter()
+        .map(|(owner, name, _)| (owner, name))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("OpenEdge.Core.HashAlgorithmEnum", "SHA-256"),
+            ("Progress.Lang.Enum", "GetValue")
+        ]
+    );
+}
+
+#[test]
+fn a_type_that_does_not_load_gives_members_with_no_type() {
+    // `ProviderConfig` is in the catalog from its documentation only: its rows resolve and
+    // none has a type.
+    let sem = analyze(
+        "DEFINE VARIABLE oCfg AS OpenEdge.Security.Provider.ProviderConfig NO-UNDO.\n\
+         DEFINE VARIABLE n AS INTEGER NO-UNDO.\n\
+         n = oCfg:FileCheckInterval.\n",
+    );
+    let (.., sym) = member_rows(&sem)[0];
+    assert_eq!(sem.symbols.get(sym).data_type, Some(ResolvedType::Unknown));
+}
+
+#[test]
+fn two_variables_of_one_built_in_type_read_one_symbol_for_a_member() {
+    let sem = analyze(
+        "DEFINE VARIABLE oA AS Progress.Lang.AppError NO-UNDO.\n\
+         DEFINE VARIABLE oB AS Progress.Lang.AppError NO-UNDO.\n\
+         DEFINE VARIABLE n AS INTEGER NO-UNDO.\n\
+         n = oA:NumMessages + oB:NumMessages.\n",
+    );
+    // The receiver of both is the one symbol of the type: the two uses are one member symbol.
+    assert_eq!(member_rows(&sem).len(), 1);
 }

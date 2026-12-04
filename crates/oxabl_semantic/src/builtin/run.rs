@@ -5,20 +5,45 @@
 //! file does no built-in work and allocates nothing for it. The design is in
 //! `docs/design/builtin-data-layout.md`, "The resolve pass".
 //!
-//! This part holds the types. The members (the name ids, one symbol for each member the file
-//! uses, the tails of its classes) come with the member lookups and are not built yet.
+//! It holds the types the file uses (one symbol for each), the name ids of its member names
+//! (one hash for each name of the program's pool, not for each use) and the built-in ancestors
+//! ("tails") of its classes.
 
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
-use super::{BuiltinTypeId, Catalog};
+use super::{BuiltinNameId, BuiltinTypeId, Catalog};
 use crate::SymbolId;
 
 /// The event that a test build counts for each [`BuiltinRun`] made (`oxabl_common::test_tally`).
 const BUILTIN_RUN_EVENT: &str = "builtin.run";
 
-/// The label that the count is charged to. A pass has no file name, so a test that reads the
-/// count runs one file at a time.
-const BUILTIN_RUN_LABEL: &str = "resolve";
+/// The event that a test build counts for each name that is hashed for the catalog.
+const NAME_HASH_EVENT: &str = "builtin.name-hash";
+
+/// A slot of [`BuiltinRun::names`] that no use has filled yet.
+const NAME_UNSET: u16 = 0;
+
+/// A slot that holds a name that no member row of the catalog has.
+const NAME_ABSENT: u16 = 1;
+
+/// The built-in ancestors of one class of the file or of the workspace, nearest first: the
+/// types where its walk stopped. The walk does not go above one: the flattened surface of the
+/// type holds the rest.
+#[derive(Debug, Default)]
+pub(crate) struct Tails {
+    pub(crate) types: SmallVec<[BuiltinTypeId; 2]>,
+    /// The class is an `ENUM` of the workspace: it reads the implicit methods of an enum.
+    pub(crate) user_enum: bool,
+}
+
+/// Count `event` in a test build. A pass has no file name, so the label is empty, and a test
+/// that reads the count runs one file at a time. An empty label makes no allocation, so the
+/// allocation budgets of the resolve pass hold in a test build with the counters armed too
+/// (`crates/oxabl_bench/tests/builtin_catalog_alloc.rs`).
+fn count_event(event: &'static str) {
+    oxabl_common::test_tally::within(String::new, || oxabl_common::test_tally::count(event));
+}
 
 /// What the resolve pass of one file keeps about the built-in types it uses.
 #[derive(Debug)]
@@ -30,25 +55,75 @@ pub(crate) struct BuiltinRun {
     /// It spares a run with no index the search of the catalog for a name that the file writes
     /// again (`DEFINE VARIABLE e AS AppError` and then `NEW AppError()`).
     spellings: FxHashMap<Box<str>, SymbolId>,
+    /// The member name id of each name of the program's pool, by `NameId::index()`: unset, or
+    /// no row has the name, or the id plus two. Made at the first member lookup, with one slot
+    /// for each name of the pool, so a name is hashed once whatever the number of its uses.
+    names: Vec<u16>,
+    /// The nearest built-in ancestors of the classes of the walks, a class with none included
+    /// (the walk of the class was done).
+    tails: FxHashMap<SymbolId, Tails>,
 }
 
 impl BuiltinRun {
     /// The state of a file at its first built-in answer. Counted in a test build, so a test
     /// sees that a file with no built-in type makes none.
     pub(crate) fn new() -> Box<BuiltinRun> {
-        oxabl_common::test_tally::within(
-            || BUILTIN_RUN_LABEL.to_owned(),
-            || oxabl_common::test_tally::count(BUILTIN_RUN_EVENT),
-        );
+        count_event(BUILTIN_RUN_EVENT);
         Box::new(BuiltinRun {
             types: FxHashMap::default(),
             spellings: FxHashMap::default(),
+            names: Vec::new(),
+            tails: FxHashMap::default(),
         })
     }
 
     /// The symbol that the file made for `ty`, if it made one.
     pub(crate) fn type_symbol(&self, ty: BuiltinTypeId) -> Option<SymbolId> {
         self.types.get(&ty).copied()
+    }
+
+    /// The member name id of the name at `index` of the program's pool (`pool_len` names), or
+    /// `None` when no member row has the name. `fill` hashes the name, at its first use.
+    pub(crate) fn name_id(
+        &mut self,
+        index: usize,
+        pool_len: usize,
+        fill: impl FnOnce() -> Option<BuiltinNameId>,
+    ) -> Option<BuiltinNameId> {
+        if self.names.len() < pool_len.max(index + 1) {
+            self.names.resize(pool_len.max(index + 1), NAME_UNSET);
+        }
+        let slot = &mut self.names[index];
+        match *slot {
+            NAME_UNSET => {
+                let found = fill();
+                *slot = found.map_or(NAME_ABSENT, |id| {
+                    u16::try_from(id.index() + 2).unwrap_or(NAME_ABSENT)
+                });
+                found
+            }
+            NAME_ABSENT => None,
+            id => Some(BuiltinNameId::from_index(u32::from(id) - 2)),
+        }
+    }
+
+    /// The tails of `class`, if its walk was done.
+    pub(crate) fn tails(&self, class: SymbolId) -> Option<&Tails> {
+        self.tails.get(&class)
+    }
+
+    /// The tails of `class`, made empty at the first call: the walk of a class adds its
+    /// ancestors to them.
+    pub(crate) fn tails_mut(&mut self, class: SymbolId) -> &mut Tails {
+        self.tails.entry(class).or_default()
+    }
+
+    /// The types that the file has a symbol for, sorted. The member rows that it uses are the
+    /// rows of the symbols that the side map of the symbol table keeps for them.
+    pub(crate) fn type_uses(&self) -> Vec<BuiltinTypeId> {
+        let mut types: Vec<BuiltinTypeId> = self.types.keys().copied().collect();
+        types.sort_unstable();
+        types
     }
 
     /// The symbol of the sure built-in type that the file spelled `raw`, if it kept one.
@@ -69,6 +144,33 @@ impl BuiltinRun {
     }
 }
 
+/// The member name id of `text`: one hash of the name. Counted in a test build, so a test sees
+/// that a name is hashed once for the file and not once for each use.
+pub(crate) fn hash_member_name(text: &str) -> Option<BuiltinNameId> {
+    count_event(NAME_HASH_EVENT);
+    Catalog::shipped().member_name(text)
+}
+
+/// The names of the rows of `Progress.Lang.Object` that every class and interface has (its
+/// members apart from the constructor). The unit test `the_object_rows_are_those_of_the_catalog`
+/// fails when the catalog has other rows.
+const OBJECT_ROWS: [&str; 6] = [
+    "Clone",
+    "Equals",
+    "GetClass",
+    "Next-Sibling",
+    "Prev-Sibling",
+    "ToString",
+];
+
+/// Whether `text` may be the name of a member of `Progress.Lang.Object`: a test on the names of
+/// its rows that most names of a file fail on their length. A name that passes is looked up in
+/// the catalog.
+pub(crate) fn may_be_object_member(text: &str) -> bool {
+    matches!(text.len(), 5 | 6 | 8 | 12)
+        && OBJECT_ROWS.iter().any(|row| row.eq_ignore_ascii_case(text))
+}
+
 /// `Progress.Lang.Object`, the top of every class chain. `None` only for a catalog that does
 /// not have it, and the test `the_object_type_is_the_root_class` fails for the shipped one.
 pub(crate) fn object_type() -> Option<BuiltinTypeId> {
@@ -79,6 +181,32 @@ pub(crate) fn object_type() -> Option<BuiltinTypeId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_object_rows_are_those_of_the_catalog() {
+        let catalog = Catalog::shipped();
+        let object = object_type().expect("the shipped catalog has Progress.Lang.Object");
+        let mut rows: Vec<&str> = catalog
+            .ty(object)
+            .own_members()
+            .into_iter()
+            .map(|id| catalog.member(id))
+            .filter(|row| row.kind() != crate::builtin::BuiltinMemberKind::Constructor)
+            .map(|row| row.name())
+            .collect();
+        rows.sort_unstable();
+        let mut known = OBJECT_ROWS;
+        known.sort_unstable();
+        assert_eq!(rows, known);
+        for row in OBJECT_ROWS {
+            assert!(may_be_object_member(row), "{row}");
+            assert!(may_be_object_member(&row.to_ascii_uppercase()), "{row}");
+        }
+        // The lengths that the test passes are those of the rows, and most names fail.
+        for name in ["count", "greet", "name", "score", "message", "", "clones"] {
+            assert!(!may_be_object_member(name), "{name:?}");
+        }
+    }
 
     #[test]
     fn the_object_type_is_the_root_class() {

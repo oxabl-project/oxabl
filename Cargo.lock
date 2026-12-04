@@ -2628,6 +2628,7 @@ version = "0.1.3"
 dependencies = [
  "codspeed-criterion-compat",
  "oxabl_analyze",
+ "oxabl_ast",
  "oxabl_common",
  "oxabl_index",
  "oxabl_lexer",

@@ -234,3 +234,40 @@ The method: build the bench binary with `cargo bench -p oxabl_semantic --bench s
 The setup of the benches that have an index (`class_members_indexed` and the twins) calls `analyze_file` once for each of them, whatever the filter says, so every run holds those calls. Run the same command with a filter that matches no bench (`semantic/none/x`) and subtract its count: it is 1,750,367 for `resolve_pass` and 1,901,292 for `analyze_file`. The twin index keeps its types in a `BTreeMap`, so that the count does not move between runs (a `HashMap` with a random seed moved it by about 1,000). A later step uses the same commands on its branch, and compares.
 
 The pull request compares the CodSpeed runs of the base and of the branch, as `AGENTS.md`, "Benchmarks", says.
+
+### The gate: the warm probe
+
+The cold method above includes the setup of the bench and the first read of the catalog, so a small change in the atom table moves a no-built-in fixture by about 100 instructions. The gate of a step is the warm, isolated measure of the binary `semantic-probe` (`crates/oxabl_bench/src/bin/semantic_probe.rs`). It reads the fixtures and the indexes of `semantic_bench` from one shared file (`crates/oxabl_semantic/benches/semantic_fixtures/mod.rs`), so the two cannot drift. A test (`crates/oxabl_bench/tests/semantic_probe.rs`) fails when a fixture is dropped or renamed, when the bench and the probe stop sharing the file, and when the measure takes in more than the pass.
+
+The probe runs one warm-up pass, and then one pass that it measures. It prints the allocations and the bytes of that pass. The pass runs inside `probe_resolve` or `probe_analyze_file`, so callgrind collects it alone:
+
+```sh
+cargo build --release -p oxabl_bench --bin semantic-probe
+target/release/semantic-probe --list
+target/release/semantic-probe class_members resolve
+valgrind --tool=callgrind --toggle-collect='*probe_resolve*' \
+  target/release/semantic-probe class_members resolve
+```
+
+The count of `Collected` in the output of callgrind is the number of instructions. Use `*probe_analyze_file*` and the argument `analyze_file` for `/analyze_file`. Build the probe on the base and on the branch, and compare the two counts and the two allocation counts. Every later step uses this method for its gate and states the cold method beside it. The count is the same on two runs.
+
+### Step 2 (B13): the numbers
+
+Measured with the probe above (warm, isolated), base `8c8c33c7a` with the probe, against the branch of step 2. Instructions of one pass and allocations of one pass; the budget is the one of the table above.
+
+| Fixture | `/resolve` base | `/resolve` step 2 | Change | `/analyze_file` base | `/analyze_file` step 2 | Change | Allocations (resolve) | Budget |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| `tiny` | 3,966 | 3,968 | +0.05% | 10,203 | 10,204 | +0.01% | 3, equal | ±0.3%: met |
+| `medium` | 9,551 | 9,553 | +0.02% | 26,794 | 26,798 | +0.01% | 4, equal | ±0.3%: met |
+| `skipped` | 23,098 | 23,133 | +0.15% | 41,395 | 41,389 | -0.01% | 8, equal | ±0.3%: met |
+| `schema_heavy` | 57,721 | 57,723 | +0.00% | 88,718 | 88,749 | +0.03% | 12, equal | ±0.3%: met |
+| `class_members` | 70,060 | 70,547 | +0.70% | 140,647 | 141,186 | +0.38% | 35, equal | +0.5%: resolve missed |
+| `class_members_indexed` | 108,034 | 108,948 | +0.85% | 132,489 | 133,342 | +0.64% | 113, equal | +0.5%: missed |
+| `builtin_classes` | 62,872 | 75,373 | +19.9% | 70,646 | 83,256 | +17.9% | 44 to 62 | +10%: missed |
+| `builtin_members` | 90,022 | 179,345 | +99.2% | 117,016 | 231,636 | +98.0% | 55 to 138 | +20%: missed |
+| `builtin_classes_twin` | 661,729 | 665,275 | +0.5% | 669,625 | 674,092 | +0.7% | 882, equal | no budget |
+| `builtin_members_twin` | 904,568 | 936,041 | +3.5% | 955,947 | 987,073 | +3.3% | 1,080 to 1,088 | no budget |
+
+Each `builtin_*` fixture is below its twin on both passes, as the budget wants. The count of a run varies by about 100 instructions with the heap layout of the process, so the probe runs every binary from one path. The cold method of "The base" gives for `builtin_classes` 63,323 to 72,729 and for `builtin_members` 88,646 to 173,653 (`/resolve`, the same machine); its noise is about 3,000 instructions between two runs of one binary, which is more than the budget of a no-built-in fixture, so it cannot gate one.
+
+Where the cost goes. A member that is looked up mints one symbol for each candidate (`JsonObject:Add` has 17), and a symbol costs about 1.2 K instructions: its entry in the symbol arena, the side table of its row, the side table of its parameter list (a list of `CallParam`, with the types of the catalog read for each), and the link to the overload set. `builtin_members` mints 64 of them for 30 member names. A file with a built-in member also pays the first insert of each side table and a growth of the count table. The step does not mint fewer: the pick of step 3 reads each candidate, and hover and signature help (steps 6 and 7) read its row. The design that mints no symbol for a candidate (a range of rows that the pick reads in place, planned for step 3) is the way to the budget of `builtin_members`; step 13 states the number again.

@@ -57,6 +57,7 @@ fn reads_of_the_shipped_catalog_allocate_nothing() {
     assert!(control.allocations > 0, "the guard counts allocations");
 
     resolve_of_files_with_no_built_in_stays_in_budget();
+    resolve_of_built_in_members_stays_in_budget();
 }
 
 /// The band around a budget, as a share of it, on both sides (`alloc_budget.rs`): a gain larger
@@ -70,7 +71,7 @@ struct Budget {
     bytes: u64,
 }
 
-/// The sources are those of `crates/oxabl_semantic/benches/semantic_bench.rs`; the test
+/// The sources are those of `crates/oxabl_semantic/benches/semantic_fixtures/mod.rs`; the test
 /// `the_fixtures_are_those_of_the_bench` fails when they differ.
 const TINY: &str = r#"
 DEFINE VARIABLE x AS INTEGER NO-UNDO.
@@ -144,6 +145,37 @@ CLASS bench.Node:
 END CLASS.
 "#;
 
+/// The sources are those of `crates/oxabl_semantic/benches/semantic_fixtures/mod.rs`.
+const BUILTIN_MEMBERS: &str = r#"
+CLASS bench.OrderError INHERITS Progress.Lang.AppError:
+    METHOD PUBLIC CHARACTER Describe():
+        RETURN GetMessage(1) + STRING(NumMessages).
+    END METHOD.
+END CLASS.
+DEFINE VARIABLE oJson AS Progress.Json.ObjectModel.JsonObject NO-UNDO.
+DEFINE VARIABLE oErr AS bench.OrderError NO-UNDO.
+DEFINE VARIABLE c AS CHARACTER NO-UNDO.
+DEFINE VARIABLE lc AS LONGCHAR NO-UNDO.
+DEFINE VARIABLE l AS LOGICAL NO-UNDO.
+oJson = NEW Progress.Json.ObjectModel.JsonObject().
+oJson:Add("a", "b").
+oJson:Add("n", 1).
+c = oJson:GetCharacter("a").
+lc = oJson:GetLongchar("a", "UTF-8").
+l = oJson:Has("a").
+l = OpenEdge.Core.String:IsQuoted(lc).
+MESSAGE Progress.ApplicationServer.AdapterTypes:SOAP:GetValue().
+c = oErr:Describe() + oErr:ToString().
+DO ON ERROR UNDO, LEAVE:
+    c = "x".
+    CATCH e AS Progress.Lang.Error:
+        c = e:GetMessage(1).
+        MESSAGE e:GetMessageNum(1) e:NumMessages.
+    END CATCH.
+END.
+MESSAGE c lc l.
+"#;
+
 const BUDGETS: [Budget; 3] = [
     Budget {
         fixture: "tiny",
@@ -164,6 +196,20 @@ const BUDGETS: [Budget; 3] = [
         bytes: 6533,
     },
 ];
+
+/// The resolve pass of `builtin_members`: a `CATCH` variable, `JsonObject` calls with overloads, a
+/// static call, an enum member and a class of the file that inherits `Progress.Lang.AppError`.
+/// Its allocations are the ones that the members cost (step 2 of
+/// `docs/design/builtin-classes-steps.md`): the box and the vector of the `BuiltinRun`, the maps
+/// of the side tables and one symbol, one parameter list and one overload link for each
+/// candidate. The count is the budget, with the same band: a pull request that makes the pass
+/// allocate less lowers it, and one that makes it allocate more states why.
+const MEMBERS_BUDGET: Budget = Budget {
+    fixture: "builtin_members",
+    source: BUILTIN_MEMBERS,
+    allocations: 138,
+    bytes: 27972,
+};
 
 /// One `resolve_pass`, with its `declare_pass` made before the measure.
 fn resolve_usage(source: &str) -> Usage {
@@ -219,14 +265,36 @@ fn resolve_of_files_with_no_built_in_stays_in_budget() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+fn resolve_of_built_in_members_stays_in_budget() {
+    let usage = resolve_usage(MEMBERS_BUDGET.source);
+    eprintln!("resolve {}: {usage:?}", MEMBERS_BUDGET.fixture);
+    let mut problems = Vec::new();
+    for (what, measured, limit) in [
+        ("allocations", usage.allocations, MEMBERS_BUDGET.allocations),
+        ("bytes", usage.bytes, MEMBERS_BUDGET.bytes),
+    ] {
+        if let Some(side) = within(measured, limit) {
+            problems.push(format!(
+                "resolve {}: {measured} {what}, {side} the budget of {limit} by more than {}%: \
+                 the members of built-in types cost one box, one vector, the side maps and one \
+                 symbol, parameter list and overload link for each candidate, and a change of \
+                 that sets the budget again in the same pull request",
+                MEMBERS_BUDGET.fixture,
+                BAND * 100.0
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
 /// The fixtures that the budgets count are the fixtures that `semantic_bench` measures.
 #[test]
 fn the_fixtures_are_those_of_the_bench() {
-    let bench = include_str!("../../oxabl_semantic/benches/semantic_bench.rs");
-    for budget in &BUDGETS {
+    let bench = include_str!("../../oxabl_semantic/benches/semantic_fixtures/mod.rs");
+    for budget in BUDGETS.iter().chain([&MEMBERS_BUDGET]) {
         assert!(
             bench.contains(budget.source),
-            "the fixture {} differs from the one in semantic_bench.rs",
+            "the fixture {} differs from the one in semantic_fixtures/mod.rs",
             budget.fixture
         );
     }
