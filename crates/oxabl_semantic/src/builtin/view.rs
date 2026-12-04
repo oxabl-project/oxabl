@@ -18,6 +18,7 @@ use super::kinds::{
     BlobSource, BuiltinMemberKind, BuiltinParam, BuiltinShape, BuiltinType, PageForm, ParamMode,
     Tail,
 };
+use super::lookup::Lookup;
 use super::names::{FOLD, name_bucket};
 use crate::ClassKind;
 
@@ -31,6 +32,10 @@ pub struct Catalog<'a> {
     pub(super) names: &'a [u8],
     pub(super) strs: &'a [u8],
     hot: Hot<'a>,
+    /// The hash tables of the type names and the member names, each made at its first lookup:
+    /// those of the shipped catalog, which live as long as the process. A catalog that `decode`
+    /// made has none, so a lookup searches its sorted names and nothing allocates.
+    lookup: Option<&'a Lookup>,
     pub(super) version: (u16, u16),
     pub(super) source: BlobSource,
 }
@@ -86,8 +91,17 @@ impl<'a> Catalog<'a> {
             names: cols[Column::MnamePool.index()],
             strs: cols[Column::StrPool.index()],
             hot,
+            lookup: None,
             version,
             source,
+        }
+    }
+
+    /// The same catalog, with the hash tables of `lookup` for its lookups.
+    pub(super) fn with_lookup(self, lookup: &'a Lookup) -> Self {
+        Self {
+            lookup: Some(lookup),
+            ..self
         }
     }
 
@@ -137,13 +151,33 @@ impl<'a> Catalog<'a> {
     }
 
     /// The type that `prefix` and `name` spell together (`prefix.name`, or `name` alone when
-    /// `prefix` is empty), in any case. Generic arguments after a `<` in `name` are ignored. No
-    /// string is joined and nothing is allocated.
+    /// `prefix` is empty), in any case. Generic arguments after a `<` in `name` are ignored.
     ///
-    /// A binary search over the sorted names that never compares a byte twice: it starts each
-    /// comparison after the bytes that the two nearest names of the search already share with the
-    /// key, and the names share long prefixes (`OpenEdge.Core.`).
+    /// The shipped catalog hashes the key eight bytes at a time and compares the names of its
+    /// slots, about one for each lookup; its first lookup makes the hash table of the type names,
+    /// once for the process. Another catalog searches its sorted names and allocates nothing.
     pub fn type_named(&self, prefix: &str, name: &str) -> Option<BuiltinTypeId> {
+        let Some(lookup) = self.lookup else {
+            return self.type_named_by_search(prefix, name);
+        };
+        let name = name.split_once('<').map_or(name, |(head, _)| head);
+        let mut joined = [0u8; MAX_TYPE_NAME_BYTES];
+        let key = if prefix.is_empty() && name.len() <= MAX_TYPE_NAME_BYTES {
+            name.as_bytes()
+        } else {
+            join_into(prefix, name, &mut joined)?
+        };
+        let count = self.type_count();
+        let bytes = |id| self.str_bytes(id);
+        let id = lookup.types(count, bytes).find(key, bytes)?;
+        debug_assert!(id < count);
+        Some(BuiltinTypeId::from_index(id))
+    }
+
+    /// [`Self::type_named`] by a binary search of the sorted names, with no table. Each
+    /// comparison starts after the bytes that the two nearest names of the search already share
+    /// with the key: the names share long prefixes (`OpenEdge.Core.`).
+    pub(super) fn type_named_by_search(&self, prefix: &str, name: &str) -> Option<BuiltinTypeId> {
         let name = name.split_once('<').map_or(name, |(head, _)| head);
         let mut key = [0u8; MAX_TYPE_NAME_BYTES];
         let key = fold_joined(prefix, name, &mut key)?;
@@ -190,10 +224,31 @@ impl<'a> Catalog<'a> {
         }
     }
 
-    /// The name id of a member name, in any case. No allocation: the first two bytes of the text
-    /// give the bucket of the names that start with them, and a binary search of the bucket finds
-    /// the name.
+    /// The name id of a member name, in any case. A text over `MAX_NAME_BYTES` names no member.
+    ///
+    /// The shipped catalog hashes the text eight bytes at a time and compares the names of its
+    /// slots; its first lookup makes the hash table of the member names, once for the process.
+    /// Another catalog reads the bucket of the first two bytes of the text and searches its
+    /// sorted names, and allocates nothing.
     pub fn member_name(&self, text: &str) -> Option<BuiltinNameId> {
+        let Some(lookup) = self.lookup else {
+            return self.member_name_by_search(text);
+        };
+        let key = text.as_bytes();
+        if key.len() > MAX_NAME_BYTES {
+            return None;
+        }
+        let count = self.name_count();
+        let bytes = |id| self.name_bytes(BuiltinNameId::from_index(id));
+        let id = lookup.names(count, bytes).find(key, bytes)?;
+        debug_assert!(id < count);
+        Some(BuiltinNameId::from_index(id))
+    }
+
+    /// [`Self::member_name`] by the buckets and a binary search of the sorted names, with no
+    /// table. Each comparison starts after the bytes that the names around it share with the
+    /// key; the names of a bucket share its letters (a letter has a class of its own).
+    pub(super) fn member_name_by_search(&self, text: &str) -> Option<BuiltinNameId> {
         let mut folded = [0u8; MAX_NAME_BYTES];
         let key = fold_into(text.as_bytes(), &mut folded)?;
         let bucket = name_bucket(key);
@@ -201,8 +256,6 @@ impl<'a> Catalog<'a> {
             self.at16(Column::MnameBucket, bucket),
             self.at16(Column::MnameBucket, bucket + 1),
         );
-        // Each comparison starts after the bytes that the names around it share with the key. The
-        // names of a bucket share its letters: a letter has a class of its own.
         let letters = key
             .iter()
             .take(2)
@@ -227,6 +280,20 @@ impl<'a> Catalog<'a> {
             }
         }
         None
+    }
+
+    /// The two hash tables, made if they were not: for a test of the hash. `None` for a
+    /// catalog with no tables.
+    #[cfg(test)]
+    pub(super) fn lookup_tables(
+        &self,
+    ) -> Option<(&super::lookup::HashTable, &super::lookup::HashTable)> {
+        let lookup = self.lookup?;
+        let types = lookup.types(self.type_count(), |id| self.str_bytes(id));
+        let names = lookup.names(self.name_count(), |id| {
+            self.name_bytes(BuiltinNameId::from_index(id))
+        });
+        Some((types, names))
     }
 
     /// The text of a member name, as the documentation spells it.
@@ -470,6 +537,19 @@ fn fold_into<'o>(text: &[u8], out: &'o mut [u8]) -> Option<&'o [u8]> {
     for (to, from) in out.iter_mut().zip(text) {
         *to = FOLD[usize::from(*from)];
     }
+    Some(out)
+}
+
+/// `prefix`, a dot when `prefix` is not empty, and `name`, in `out`. `None` when the text is
+/// longer than `out`.
+fn join_into<'o>(prefix: &str, name: &str, out: &'o mut [u8]) -> Option<&'o [u8]> {
+    let dot = usize::from(!prefix.is_empty());
+    let out = out.get_mut(..prefix.len() + dot + name.len())?;
+    let (head, tail) = out.split_at_mut(prefix.len());
+    head.copy_from_slice(prefix.as_bytes());
+    let (dot_byte, tail) = tail.split_at_mut(dot);
+    dot_byte.fill(b'.');
+    tail.copy_from_slice(name.as_bytes());
     Some(out)
 }
 

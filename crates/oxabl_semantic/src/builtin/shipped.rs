@@ -3,17 +3,23 @@
 
 use std::sync::OnceLock;
 
+use super::lookup::Lookup;
 use super::view::Catalog;
 
 static BYTES: &[u8] = include_bytes!("../builtin_catalog.bin");
 
 static SHIPPED: OnceLock<Catalog<'static>> = OnceLock::new();
 
+/// The hash tables of the names of the shipped catalog, each made at its first lookup.
+static LOOKUP: Lookup = Lookup::new();
+
 impl Catalog<'static> {
     /// The catalog that ships with oxabl. The first call runs the structure checks of
     /// [`Catalog::decode_trusted`] (about 8 K instructions: the header, the column table and the
     /// lengths; it reads no pool and no column), once; later calls read the same value. No call
-    /// allocates after the first, and a call that finds the value ready takes no lock.
+    /// allocates after the first, and a call that finds the value ready takes no lock. The first
+    /// `type_named` and the first `member_name` of the process each make a hash table of the
+    /// names (16 KB and 64 KB); no lookup allocates after that.
     ///
     /// The content passes (about 9 M instructions) do not run here: the test
     /// `the_shipped_catalog_is_valid` runs every check of [`Catalog::decode`] on the same bytes,
@@ -27,7 +33,7 @@ impl Catalog<'static> {
 /// The value of [`Catalog::shipped`].
 fn load() -> Catalog<'static> {
     match Catalog::decode_trusted(BYTES) {
-        Some(catalog) => catalog,
+        Some(catalog) => catalog.with_lookup(&LOOKUP),
         None => panic!("builtin_catalog.bin is not a valid catalog: run builtin-catalog-table"),
     }
 }
