@@ -97,8 +97,9 @@ impl<'a> Catalog<'a> {
         super::validate::decode(bytes)
     }
 
-    /// The structure checks of [`Catalog::decode`] only (header, columns, counts, lengths, UTF-8),
-    /// not the content passes. Use it only for bytes that a test decoded with every check, as
+    /// The structure checks of [`Catalog::decode`] only (header, columns, counts, lengths), not
+    /// the content passes. It does not check the UTF-8 of the string pools: a string is checked
+    /// when it is read as text. Use it only for bytes that a test decoded with every check, as
     /// `shipped` does. A reader of other bytes can panic on an index, never read outside them.
     pub fn decode_trusted(bytes: &'a [u8]) -> Option<Catalog<'a>> {
         super::validate::decode_trusted(bytes)

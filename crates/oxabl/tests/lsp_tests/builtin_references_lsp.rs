@@ -1,6 +1,6 @@
 //! Find references of built-in types and members from the workspace, and the refusal of rename,
 //! through `oxabl lsp` on a workspace of four files. Filled by step 12 of
-//! `docs/design/builtin-classes-steps.md` (task B20; `docs/design/builtin-data-layout.md`,
+//! `docs/design/builtin-classes-steps.md` (`docs/design/builtin-data-layout.md`,
 //! "References").
 
 use std::cell::RefCell;
