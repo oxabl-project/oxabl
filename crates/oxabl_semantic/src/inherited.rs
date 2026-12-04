@@ -3,13 +3,15 @@
 //!
 //! One walk of the `INHERITS` chain, through the workspace index. It reads a
 //! supertype name as the member walk of the resolver does
-//! ([`lookup_supertype`]) and ends where that walk makes a surface opaque.
+//! ([`lookup_supertype`]) and ends where that walk makes a surface opaque: at a
+//! built-in class other than `Progress.Lang.Object`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use oxabl_ast::{AstPools, StatementKind, StmtList};
 
+use crate::builtin::object_type;
 use crate::resolve::{SupertypeLookup, lookup_supertype};
 use crate::{
     ImportContext, IndexAnswer, IndexName, MemberDescriptor, MemberRecord, SymbolKind,
@@ -112,6 +114,10 @@ pub(crate) fn chain_records(
     let mut next = match start {
         ChainStart::Parent { imports, raw } => match lookup_supertype(index, &imports, raw) {
             SupertypeLookup::Class(name) => Some(name),
+            SupertypeLookup::Builtin(ty) => {
+                opaque = Some(ty) != object_type();
+                None
+            }
             SupertypeLookup::Assembly => {
                 opaque = true;
                 None
@@ -141,6 +147,7 @@ pub(crate) fn chain_records(
         };
         match lookup_supertype(index, &descriptor.imports, parent.as_written()) {
             SupertypeLookup::Class(name) => next = Some(name),
+            SupertypeLookup::Builtin(ty) => opaque = Some(ty) != object_type(),
             SupertypeLookup::Assembly => opaque = true,
             SupertypeLookup::Missing { root_object, .. } => opaque = !root_object,
         }

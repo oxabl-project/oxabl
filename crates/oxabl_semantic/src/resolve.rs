@@ -2287,14 +2287,6 @@ enum ClassTypedDecl {
     Catch(SymbolId, ScopeId, String),
 }
 
-/// What a supertype name means for the walk of a member surface.
-enum BuiltinSupertype {
-    /// A built-in type, and the answer is sure.
-    Builtin(BuiltinTypeId),
-    /// A workspace class, an assembly, or nothing the index knows.
-    Lookup(SupertypeLookup),
-}
-
 /// One step of [`ResolveWalker::lookup_inherited`].
 enum LookupStep {
     /// The entry of the name is there, with no symbol yet: mint it.
@@ -2379,7 +2371,7 @@ const _: () = assert!(std::mem::size_of::<InheritedCandidate>() <= 56);
 
 /// Whether two declarations of one method name have one parameter list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sameness {
+pub(crate) enum Sameness {
     /// The same list: the farther declaration is the method the nearer one overrides.
     Same,
     /// Two lists that differ for sure: an overload.
@@ -2433,7 +2425,7 @@ impl InheritedCandidate {
 }
 
 /// [`InheritedCandidate::sameness`] of a workspace parameter list and a built-in row.
-fn workspace_vs_builtin(decls: &[MemberParam], row: MemberView<'_>) -> Sameness {
+pub(crate) fn workspace_vs_builtin(decls: &[MemberParam], row: MemberView<'_>) -> Sameness {
     let params = row.params();
     if decls.len() != params.len() {
         return Sameness::Different;
@@ -8583,16 +8575,17 @@ impl<'a> ResolveWalker<'a> {
         superclass: bool,
         queue: &mut VecDeque<(IndexName, bool)>,
     ) {
-        let lookup = match self.lookup_supertype_or_builtin(imports, raw) {
+        let searched = self.ctx.index_loaded && self.ctx.index_searches_paths;
+        let lookup = lookup_supertype_with(imports, raw, searched, |name| {
+            self.ctx.index_loaded && !matches!(self.ctx.index.class(name), IndexAnswer::NotFound)
+        });
+        match lookup {
             // A built-in supertype ends the walk: the flattened surface of the type holds
             // the rest, and the lookup of a name reads it by name.
-            BuiltinSupertype::Builtin(ty) => {
+            SupertypeLookup::Builtin(ty) => {
                 self.add_tail(class, ty, superclass);
                 return;
             }
-            BuiltinSupertype::Lookup(lookup) => lookup,
-        };
-        match lookup {
             SupertypeLookup::Class(name) => {
                 queue.push_back((name, superclass));
                 return;
@@ -8629,40 +8622,6 @@ impl<'a> ResolveWalker<'a> {
         self.cross_file_mut().incomplete_surfaces.insert(class);
         self.symbols
             .record_class_lookup(&miss_key(imports, raw), outcome);
-    }
-
-    /// What the supertype name `raw`, written in a file with `imports`, means: the same reading
-    /// as [`lookup_supertype`], with the compiler order of a type name
-    /// ([`Self::search_in_imports`]) for a built-in type. A `Progress.*` candidate is the
-    /// built-in type, the index is not asked, and an `OpenEdge.*` or `Ccs.*` candidate asks the
-    /// index first. The answer is a built-in type only when it is sure: every earlier candidate
-    /// was looked up. Another answer is what [`lookup_supertype`] gives.
-    fn lookup_supertype_or_builtin(&self, imports: &ImportContext, raw: &str) -> BuiltinSupertype {
-        let searched = self.ctx.index_loaded && self.ctx.index_searches_paths;
-        let mut sure = raw.contains('.') || !imports.has_unseen_imports();
-        for candidate in imports.candidates(raw) {
-            let ImportCandidate::Name(name) = candidate else {
-                return BuiltinSupertype::Lookup(SupertypeLookup::Assembly);
-            };
-            let found = lookup_candidate(&name, || {
-                (self.ctx.index_loaded
-                    && !matches!(self.ctx.index.class(&name), IndexAnswer::NotFound))
-                .then(|| name.clone())
-            });
-            match found {
-                CandidateAnswer::Builtin(ty) if sure => return BuiltinSupertype::Builtin(ty),
-                // Not sure: a workspace class that oxabl did not look up may be the one.
-                CandidateAnswer::Builtin(_) => {}
-                CandidateAnswer::Index(name) => {
-                    return BuiltinSupertype::Lookup(SupertypeLookup::Class(name));
-                }
-                CandidateAnswer::Next => sure &= searched,
-            }
-        }
-        BuiltinSupertype::Lookup(SupertypeLookup::Missing {
-            root_object: names_root_object(imports, raw),
-            shipped: names_shipped_class(imports, raw),
-        })
     }
 
     /// Record `ty`, a built-in supertype of `class`, as a tail of its surface. A type that does
@@ -9764,6 +9723,8 @@ fn names_external_package(imports: &ImportContext, prefixes: &[String], raw: &st
 pub(crate) enum SupertypeLookup {
     /// A class or interface the index knows, or could not read.
     Class(IndexName),
+    /// A built-in type, and the answer is sure: every earlier candidate was looked up.
+    Builtin(BuiltinTypeId),
     /// An import from an assembly, which no workspace file supplies.
     Assembly,
     /// No candidate is a class the index knows.
@@ -9793,12 +9754,34 @@ pub(crate) fn lookup_supertype_in(
     imports: &ImportContext,
     raw: &str,
 ) -> SupertypeLookup {
+    lookup_supertype_with(imports, raw, source.searches_paths(), |name| {
+        !matches!(source.class(name), IndexAnswer::NotFound)
+    })
+}
+
+/// The reading of a supertype name that every caller shares, in the compiler order of a type
+/// name ([`lookup_candidate`]): a `Progress.*` candidate is the built-in type and the source is
+/// not asked, and an `OpenEdge.*` or `Ccs.*` candidate asks the source first. `knows` says
+/// whether the source has a class of a name; `searched` says that a miss of the source is a fact
+/// (it looked on its paths). The answer is a built-in type only when it is sure: every earlier
+/// candidate was looked up. Another answer is the class of the source, or no class.
+pub(crate) fn lookup_supertype_with(
+    imports: &ImportContext,
+    raw: &str,
+    searched: bool,
+    mut knows: impl FnMut(&IndexName) -> bool,
+) -> SupertypeLookup {
+    let mut sure = raw.contains('.') || !imports.has_unseen_imports();
     for candidate in imports.candidates(raw) {
         let ImportCandidate::Name(name) = candidate else {
             return SupertypeLookup::Assembly;
         };
-        if !matches!(source.class(&name), IndexAnswer::NotFound) {
-            return SupertypeLookup::Class(name);
+        match lookup_candidate(&name, || knows(&name).then_some(())) {
+            CandidateAnswer::Builtin(ty) if sure => return SupertypeLookup::Builtin(ty),
+            // Not sure: a workspace class that oxabl did not look up may be the one.
+            CandidateAnswer::Builtin(_) => {}
+            CandidateAnswer::Index(()) => return SupertypeLookup::Class(name),
+            CandidateAnswer::Next => sure &= searched,
         }
     }
     SupertypeLookup::Missing {

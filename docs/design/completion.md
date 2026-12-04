@@ -462,7 +462,7 @@ The names that are valid in an expression at the cursor:
   (`class_surface` with role `ThisObject`, and with role `TypeName` for the
   static ones; a static routine reads only the second). They come after the
   names of every scope, and a name that the body declares hides the inherited
-  one. Every list in a class has `isIncomplete: true` until #154.
+  one. The built-in members it inherits are in the list (see "The class source").
 - Built-in functions (the `Function` entries of the keyword documentation
   index, which name each function once by its full name, with the title as the
   detail) and user functions, and `THIS-OBJECT`, `SUPER` (when the class names
@@ -594,8 +594,11 @@ name gives its members as static properties.
   declarations.
 - `isIncomplete: true` when the surface is not complete: an ancestor that was
   not read, a level whose member list is not whole (`members_complete =
-  false`), a cycle in the inheritance, and, until #154, every class, because
-  each class inherits the members of `Progress.Lang.Object`.
+  false`), a built-in ancestor that the catalog does not hold whole
+  (`TypeView::is_complete()`), a cycle in the inheritance, and a built-in method
+  that a method of the workspace may hide with a parameter list that oxabl
+  cannot compare. The members of `Progress.Lang.Object` come from the catalog, so
+  they never make a list incomplete.
 - A receiver whose class oxabl can type always gives a list, also an empty
   one. Every member of the surface is in the list whatever the word after the
   colon: the client filters them, and the items that match the word come
@@ -607,8 +610,8 @@ name gives its members as static properties.
   keyword alone (`DO:`, `ELSE:`) is a block colon and gives `null`.
 - `THIS-OBJECT:` and `SUPER:` in a static method, a static property accessor
   or a static constructor give `null`: the compiler refuses them there.
-- The type name of a parent, written in a subclass, also gives the `PROTECTED`
-  static members. An inherited `PACKAGE-PROTECTED` member is never offered: the
+- The type name of a parent of the workspace, written in a subclass, also gives
+  the `PROTECTED` static members (not that of a built-in parent: see "Out of scope"). An inherited `PACKAGE-PROTECTED` member is never offered: the
   index does not model packages, and the list is incomplete, so an omission is
   safe and a wrong member is not.
 - The walk of the supertypes reads at most `MAX_SUPERTYPES` (64) distinct
@@ -624,13 +627,14 @@ name gives its members as static properties.
 
 ### The class source
 
-Member completion asks one interface for the members of a class. User classes
-use it now. The built-in classes of #154 plug into it.
+Member completion asks one interface for the members of a class, whatever its
+origin: a class of the analysed file, a class of the workspace or a built-in
+class. `class_surface` is the one API. A built-in class is not a `ClassSource`:
+the walk reads the shipped catalog (`oxabl_semantic::builtin::Catalog`) where a
+supertype name means a built-in type.
 
 ```rust
-/// Classes and their own members, by qualified name. The workspace index is
-/// one source; the built-in class catalog (#154) is another. A chain asks
-/// the workspace first.
+/// Classes and their own members, by qualified name: the workspace index.
 pub trait ClassSource {
     /// The class or interface `name`.
     fn class(&self, name: &IndexName) -> IndexAnswer<Arc<ClassDescriptor>>;
@@ -640,6 +644,9 @@ pub trait ClassSource {
     /// `package` (for example `"app.models."`, or `""` for the root), for type
     /// completion. `complete` is false when the source cannot list them all.
     fn classes_in(&self, package: &str) -> ClassList;
+    /// Whether a miss of `class` is a fact: the source looked for the class on
+    /// the paths where it can be. Defaults to `true`.
+    fn searches_paths(&self) -> bool { true }
 }
 
 /// The members `reach` gives for `class`, own and inherited, nearest first.
@@ -659,11 +666,14 @@ pub enum ClassRef {
     Local(SymbolId),
     /// A class by qualified name, from a class source.
     Named(IndexName),
+    /// A built-in type of the shipped catalog. The receiver of a built-in
+    /// value or type name is read from outside: `PUBLIC` members only.
+    Builtin(BuiltinTypeId),
 }
 
 /// Named `MemberReach`, because `coercion::Reach` is the name of the class
 /// lattice's reach.
-pub enum MemberReach { Instance, TypeName, ThisObject, Super }
+pub enum MemberReach { Instance, TypeName, ParentTypeName, ThisObject, Super }
 
 pub struct ClassSurface {
     pub members: Vec<SurfaceMember>,
@@ -679,8 +689,12 @@ pub struct SurfaceMember {
     pub is_static: bool,
     /// The nearest class that declares it, qualified.
     pub declared_in: String,
-    /// One entry per overload for a method, one entry for any other member.
+    /// One entry per overload for a method of the workspace, one entry for any
+    /// other member. Empty for a member of the built-in catalog.
     pub signatures: Vec<MemberSignature>,
+    /// The rows of the built-in catalog that the member has (the overloads that
+    /// the built-in levels add, or the one row of a built-in member).
+    pub builtin_rows: u16,
     /// Whether the declaring class is an enum: a static property is then an
     /// enum member.
     pub declared_in_enum: bool,
@@ -703,7 +717,11 @@ pub enum MemberOrigin {
     /// under. The id of the file is valid in one run of the index only, so
     /// nothing keeps it.
     Workspace { file: IndexedFileId, imports: Arc<ImportContext> },
-    // `Builtin(&'static MemberDoc)` comes with #154.
+    /// A row of the built-in catalog: the nearest row of the name. The member
+    /// has no `MemberSignature`: the row gives the types and the parameters,
+    /// its documentation is the one of the row, and `builtin_rows` counts the
+    /// rows of the name.
+    Builtin(BuiltinMemberId),
 }
 
 /// The class a property or a called method evaluates to, for a chain; `None`
@@ -714,35 +732,50 @@ pub fn member_class(source: &dyn ClassSource, member: &SurfaceMember, call: bool
 
 `WorkspaceIndex` already answers `class` and `class_members`.
 `WorkspaceClasses` is the `ClassSource` over it; its `classes_in` answers an
-empty, incomplete list. Type completion does not read it (see "Types", "As
-built"). The type hierarchy's own trait, which reads the class files of a
-workspace, is `oxabl_index::hierarchy::ClassFiles`, so the two names differ. `class_surface` walks `INHERITS` and
-`IMPLEMENTS` with `lookup_supertype` and the imports of each declaring file,
-with a visited set, as `walk_member_surface` and `inherited.rs` do, and
-applies the access rules of `class-members.md`. It does not change the
-resolve pass.
+empty, incomplete list, and its `searches_paths` is the `searches_any_path` of
+the index. Type completion does not read it (see "Types", "As built"). The
+type hierarchy's own trait, which reads the class files of a workspace, is
+`oxabl_index::hierarchy::ClassFiles`, so the two names differ.
 
-What #154 must give through `ClassSource` for each built-in class, interface
-and enum:
+`class_surface` walks `INHERITS` and `IMPLEMENTS` with `lookup_supertype_with`
+(the one reading of a supertype name that the resolve pass, `inherited.rs`
+and this walk share: the compiler order of a type name, and a built-in type
+only when the answer is sure) and the imports of each declaring file, with a
+visited set, and applies the access rules of `class-members.md`. It does not
+change the resolve pass.
 
-- `class`: the qualified name as documented, the kind, the parent class and
-  the interfaces as qualified names that `class` answers again,
-  `is_abstract`, `members_complete = true`, and an origin that is not a file
-  (`ClassDescriptor` gets `origin: ClassOrigin { File(IndexedFileId), Builtin }`
-  in place of `file`).
-- `class_members`: each documented method, property and event, with its name
-  as documented, kind, access (`PUBLIC` or `PROTECTED`), `is_static`, the type
-  (`MemberType::Portable` for a primitive, `Named` with the qualified class
-  name, `Untyped` for `VOID`, `Portable(Unknown)` for a generic parameter), the
-  parameters of each overload (name, mode, type, extent), and a documentation
-  record (`MemberDoc { title, url, summary: Option<&str> }`, the summary from
-  #473).
-- `classes_in`: the built-in types of a package, for `NEW Progress.Lang.|`.
-- Two rules of the language: a class with no `INHERITS` inherits
-  `Progress.Lang.Object`, and the package `Progress.Lang` is imported in every
-  file. `class_surface` and the type collector apply them when the source
-  answers for `Progress.Lang.Object`. Then the surface of a user class can be
-  complete.
+**Built-in levels.** A supertype name that means a built-in type ends the walk
+at that type (`SupertypeLookup::Builtin`). After the levels of the workspace the
+surface reads, with no list of members made first:
+
+- the flattened surface of each built-in type that the walk reached
+  (`Catalog::surface`, nearest first; it holds the members of the supertypes of
+  the type, with each override hidden) and, for a `ClassRef::Builtin`, the
+  flattened surface of the type itself;
+- the shared tails, only for a name that no level gave (the resolve pass reads a
+  tail on a miss only): the implicit methods of an enum for an `ENUM` of the
+  workspace and for a built-in enum, those of a flags enum, and the members of
+  `Progress.Lang.Object`, which every class and interface has.
+
+A method of a built-in level with the name of a method of the workspace is an
+overload, unless it has the parameter types of that method (it is the method that
+one overrides): the parameters are compared as the resolve pass compares them
+(`workspace_vs_builtin`), and a list that oxabl cannot compare leaves the
+surface incomplete. The access rule is the one of the levels of the workspace
+(`PROTECTED` members in a subclass: `THIS-OBJECT`, `SUPER` and the names of the
+body). A member of the catalog has a `MemberOrigin::Builtin` and no
+`MemberSignature`; the completion item reads the row (`write_type` and
+`params()`), and its documentation is `member:<row>` of `reference_documentation`.
+A built-in receiver (a value or a type name of a built-in class, read by
+`handles.rs`) has the role `Instance` or `TypeName` with `inside` false, as the
+resolve pass reads it: it lists the `PUBLIC` members, and an event is not in a
+value reference. The surface is complete when every built-in type that it
+reads is (`TypeView::is_complete()`).
+
+A test compares, for every reflected class of the shipped catalog and for each
+role (`Instance`, `TypeName`, `ThisObject`, `Super` and the type name of a
+parent in a subclass), the names of `class_surface` with the names that the
+resolve pass finds (`surface_builtin_tests.rs`).
 
 Signature help (#438) reads the same surface for the parameters.
 
@@ -1357,9 +1390,13 @@ numbers of the table above hold them, and only a manual run of
 
 - **Built-in classes (#154).** A value or a type name of a built-in class
   lists its members (`handle-completion.md`), and the built-in types are in
-  type completion. The members a user class inherits from a built-in class
-  plug into `ClassSource` (see "The class source"). Until then, the member
-  lists of a user class have `isIncomplete: true`.
+  type completion. The members a user class inherits from a built-in class are
+  in its list through `class_surface` (see "The class source"). A value or a type
+  name of a built-in parent in a subclass lists the `PUBLIC` members only,
+  because the resolve pass reads a built-in receiver from outside: the
+  `PROTECTED` static members that `class-members.md` gives to the type name of a
+  parent are not listed for a built-in parent, and no `PROTECTED` member is listed
+  through a value of a built-in class.
 - **.NET types (#465).** `USING System.* FROM ASSEMBLY` and members of .NET
   types. A .NET catalog is one more `ClassSource`. Until then, a receiver of a
   .NET type gives `null`.
