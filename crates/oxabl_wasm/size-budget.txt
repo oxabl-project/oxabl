@@ -4,9 +4,11 @@
 # under it: the pull request that changes the size writes the new number here.
 # The design budget of the built-in catalog is at least 300 KB smaller than the module before the
 # readers moved to the catalog (7,849,702 bytes) and at most 50 KB more gzip (2,007,923 bytes).
-# Measured on the change that moved them: 7,530,013 bytes, and 2,090,689 bytes with gzip -9
-# (`docs/design/handle-completion.md`, "Cost").
-# The analysis of built-in members (signature help, CL006 and CL007) brings it to 7,634,266 bytes:
-# 215,436 bytes under the module before the catalog, which misses the design budget of 300 KB.
-# The performance pass before the release must bring it back under that budget.
-7634266
+# The pass of performance work before the release (one column for each surface, planes of bytes,
+# no column of type names, buckets for the member names) brings the module to 7,513,370 bytes:
+# 336,332 bytes under the module before the catalog, which meets the size budget. With gzip -9 it
+# is 2,070,385 bytes, 62,462 over the module before the catalog: the gzip budget is missed by
+# 12,462 bytes. The blob adds 151 KB of gzip size to the module, and the code of the later steps
+# added 30 KB between the measure of the reader step and the start of the pass
+# (`docs/design/builtin-data-layout.md`, "Cost", lists the levers that are left).
+7513370

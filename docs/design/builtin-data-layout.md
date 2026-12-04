@@ -1,6 +1,6 @@
 # The built-in class table: data layout and reader
 
-This note is the data-oriented design of the table that the built-in class features read (#852, #154). The format, the reader, the validation, the writer, the join and the shipped blob are built. The format, the reader and the validation are the module `oxabl_semantic::builtin`. The writer is `oxabl_codegen::builtin_blob`. The join is `oxabl_codegen::builtin_join`, which the command `builtin-catalog-table` runs. The shipped blob is `crates/oxabl_semantic/src/builtin_catalog.bin`, and `Catalog::shipped()` reads it. The old text-line table (`builtin_classes.rs`, `builtin_members.rs`) is still in the crate: no feature reads the blob yet.
+This note is the data-oriented design of the table that the built-in class features read (#852, #154). The format, the reader, the validation, the writer, the join and the shipped blob are built. The format, the reader and the validation are the module `oxabl_semantic::builtin`. The writer is `oxabl_codegen::builtin_blob`. The join is `oxabl_codegen::builtin_join`, which the command `builtin-catalog-table` runs. The shipped blob is `crates/oxabl_semantic/src/builtin_catalog.bin`, and `Catalog::shipped()` reads it. The performance pass before the release (task B21) changed the format: one-column surfaces, planes of bytes for some columns, no column of type names, and buckets in place of the hash table of the member names. The sections below describe the format as it is now.
 
 Not built yet: every reader of the table that is not this module. The sections "How the analysis reads it" and "References" describe those later steps.
 
@@ -11,7 +11,7 @@ The data comes from the reflected catalog (`resources/progress_builtin_reflected
 1. A file that names no built-in class costs the same as on `master`: the same instructions (within the noise of a code change, 0.3%) and the same allocations.
 2. A file that uses built-in classes costs the same as the same file with workspace classes of the same members, or less.
 3. The table adds as little as possible to the binary, to `oxabl_wasm` and to the build time.
-4. On a hot path, no code allocates, and no code hashes or compares a string when an integer id can do the work.
+4. On a hot path, no code allocates, and no code compares a string when an integer id can do the work.
 5. The binary carries the table as static data, and a cache file can hold the same bytes. A later feature can build a full catalog from the OpenEdge installation of the user and keep it in a cache, as the schema cache does (`crates/oxabl_schema/src/schema/codec.rs`). This note makes the format ready for that feature. It does not design the feature.
 
 ## The counts
@@ -29,10 +29,10 @@ Measured on the shipped blob, which is the join of the reflection of OpenEdge 12
 | of which documentation-only rows | 205 (185 of the types that do not load, 20 of the newer documentation) |
 | of which implicit enum rows (shared) | 5 |
 | Distinct member names, folded | 4,376 (59,173 bytes of text) |
-| Slots of the name table | 8,192 (load 0.53; the bound is 0.55) |
+| Buckets of the name table | 841, with 842 start entries (the longest bucket has 430 names) |
 | Parameters in all signatures | 14,183 |
 | Distinct parameter lists | 2,677 that are not empty, with 4,927 parameters |
-| Distinct strings of the string pool | 2,927 (64,368 bytes) |
+| Strings of the string pool: the 1,259 type names first, then the other strings | 2,927 (64,368 bytes) |
 | Distinct type references | 570 |
 | Generic instances in a signature | 15 |
 | Entries of the flattened surfaces (`Progress.Lang.Object` and the enum rows kept as shared tails) | 67,843 (mean 54, median 16 for each type, at most 603) |
@@ -79,15 +79,17 @@ The table is one byte string, `crates/oxabl_semantic/src/builtin_catalog.bin`, w
 | Static rows of structs with `&'static str` and slices (#537) | 515 KB (prototype) | `oxabl_wasm` +142 KB | 2.47 s (O0), 2.55 s (O3) for the 13,682 rows; #537 measured +3 s for `oxabl_semantic` | A walk of the levels | Needs a second form for a file |
 | Columns as Rust integer array literals | about 580 KB | about 120 KB | 0.18 s | 110 | Needs a second form for a file |
 | One blob of columns, `include_bytes!` (the draft estimate) | about 580 KB | about 120 to 135 KB | 0.03 s | 110 | The same bytes; validation 0.9 M for the 222 KB of the surface and name columns (measured), about 2 M for the whole blob (estimated) |
-| **One blob of columns, `include_bytes!` (the shipped blob, measured)** | **693,652 bytes** | **206,397 bytes** | not measured again | see "Cost" | The same bytes; see "Cost" |
+| One blob of columns before the pass B21 (two-column surfaces, hash table of names) | 693,652 bytes | 206,397 bytes | not measured again | 164 (the bench harness) | The same bytes; 10.1 M |
+| **One blob of columns, `include_bytes!` (the shipped blob, after the pass B21, measured)** | **540,720 bytes** | **148,828 bytes** | not measured again | see "Cost" | The same bytes; see "Cost" |
 
 The compile times are `rustc --crate-type=lib` of a file that holds only the table, on a machine with a load of 6, the best of two runs. The instruction counts are callgrind counts of a probe over the real columns (see "Cost").
 
-The draft estimated the blob at about 580 KB raw and 120 to 135 KB gzip, from a dump with 13,682 member rows and 47,325 surface entries. The shipped blob is 693,652 bytes raw and 206,397 bytes gzip (`gzip -9`), because the real catalog has 16,854 member rows and 67,843 surface entries: the gzip size is about 70 KB over the top of the estimate. The blob is still smaller than the table of `master` raw (about 0.69 MB against about 1.15 MB), and it is the only form that a cache file can hold with no second reader. Its gzip size is about 110 KB more than the 96 KB of the lines of `master`, because it holds about twice the facts (modes, access, constructors, enum values, every overload) and flattened surfaces. The table of `master` also needs its rows, which the 96 KB does not count.
+The draft estimated the blob at about 580 KB raw and 120 to 135 KB gzip, from a dump with 13,682 member rows and 47,325 surface entries. The real catalog has 16,854 member rows and 67,843 surface entries, and the first blob was 693,652 bytes raw and 206,397 bytes gzip (`gzip -9`). The pass B21 brought it to 540,720 bytes raw and 148,828 bytes gzip (see "Size"). It is smaller than the table of `master` raw (about 0.54 MB against about 1.15 MB), and it is the only form that a cache file can hold with no second reader. Its gzip size is about 53 KB more than the 96 KB of the lines of `master`, because it holds about twice the facts (modes, access, constructors, enum values, every overload) and flattened surfaces. The table of `master` also needs its rows, which the 96 KB does not count.
 
 ### Bytes and ids
 
 - All integers are little-endian. A column is a run of fixed-size records. A reader takes a column as `&[[u8; 2]]` or `&[[u8; 4]]` (`<[u8]>::as_chunks`) and reads with `u16::from_le_bytes`. There is no `unsafe` and no alignment rule.
+- **Planar columns.** Five columns store each byte of their entries as a plane: the low bytes of every entry, then the high bytes (`Column::is_planar`: the member of each surface entry, the starts of the member rows, of the ancestors and of the parameter lists of the types, and the subtype list). Byte `k` of entry `i` of a column of `n` entries is at `k * n + i`. The ids of these columns are small and rise, so the high bytes run together and compress to little. The blob is compressed in the `oxabl_wasm` module, and the planes make it about 25 KB smaller there (the member of the surface entries alone: 48.8 KB gzip as entries, 29.3 KB as planes). A read costs one load more for each byte. Only columns that no lookup reads many times in a row are planar, and no column of 32 bits is.
 - The ids of the API are `u32` newtypes with a niche (`NonZeroU32`, id + 1), so an `Option` of an id is 4 bytes: `BuiltinTypeId`, `BuiltinMemberId`, `BuiltinNameId`, `BuiltinTypeRef`, `BuiltinGenericId` and `StrRef`. In the blob, a column stores an id as `u16`, and `0xFFFF` is "none".
 - The blob is static data that the reader reads in place in memory, and each count is known when the codegen writes the blob and does not grow at run time. So each column has the smallest width that holds its bound, and the writer and the reader check the bound (`docs/TIGER_STYLE.md`, "Integers"). The writer refuses a catalog with more than 65,534 rows of a kind (`WriteError::TooMany`), and the reader refuses a blob that has one. The surface columns are the exception: their starts are `u32`, and the bound is 2^22 entries. The reader also refuses a blob over 64 MiB.
 - Types are sorted by the folded qualified name. Member names are sorted by their folded text, so a list sorted by `BuiltinNameId` is in alphabetical order. A folded text is the text with each ASCII letter in lower case; the order is the order of its bytes.
@@ -101,7 +103,9 @@ The draft estimated the blob at about 580 KB raw and 120 to 135 KB gzip, from a 
 | Fixed extent | 1 to 255 | `MAX_EXTENT` |
 | Ancestors, and interfaces, of one type | 64 | `MAX_ANCESTORS` |
 | Parent chain of a type | 32 | `MAX_PARENT_CHAIN` |
-| Load of the hash table of the member names | 55 percent of its slots | `MAX_LOAD_PERCENT` |
+| Bytes of a member name | 64 | `MAX_NAME_BYTES` |
+| Bytes of a qualified type name | 128 | `MAX_TYPE_NAME_BYTES` |
+| Buckets of the name index | 841 | `NAME_BUCKETS` |
 
 All of them are in `oxabl_semantic::builtin::format`, which the reader, the validation and the writer share.
 
@@ -110,32 +114,31 @@ All of them are in `oxabl_semantic::builtin::format`, which the reader, the vali
 | Offset | Field |
 | --- | --- |
 | 0 | `b"OXBICAT\0"` |
-| 8 | format version, `u32` (1). Any change of the layout raises it. |
+| 8 | format version, `u32` (1). A change of the layout of a blob that was shipped raises it. The changes of the pass B21 came before the first blob was shipped, so the version stays 1. |
 | 12 | catalog version: major `u16`, minor `u16` (12, 8) |
 | 16 | source, `u32`: 0 for the shipped table, 1 for a table made from an installation |
-| 20 | name hash, `u32`: 1 for FNV-1a over the ASCII-folded bytes |
-| 24 | column count `n`, `u32` (37) |
+| 20 | name index, `u32`: 2 for the buckets of the member names by their first two bytes (`NAME_INDEX_BUCKETS`). The value 1 was a hash table of the names and is refused. |
+| 24 | column count `n`, `u32` (35) |
 | 28 | `n` entries of column id, offset and length in bytes (`u32` each) |
 
-The offset counts from the first byte of the blob. The columns follow the table, each padded to a multiple of 4 bytes. A reader knows each column id. It refuses an unknown id, a missing id (the count must be 37, so a missing id leaves another one twice or unknown), an id twice, an offset that is not a multiple of 4 or that lies in the header, a column that overlaps another or leaves the blob, a length that is not a multiple of the width, and a length that is not the count of its kind times the width of its record. A column of length 0 overlaps nothing.
+The offset counts from the first byte of the blob. The columns follow the table, each padded to a multiple of 4 bytes. A reader knows each column id. It refuses an unknown id, a missing id (the count must be 35, so a missing id leaves another one twice or unknown), an id twice, an offset that is not a multiple of 4 or that lies in the header, a column that overlaps another or leaves the blob, a length that is not a multiple of the width, and a length that is not the count of its kind times the width of its record. A column of length 0 overlaps nothing.
 
 ### Types
 
-One record for each type, as columns (`n_types`). A start column (`..._START`) has `n_types + 1` entries and gives the first row of a type in the column that it points into.
+One record for each type, as columns (`n_types`). A start column (`..._START`) has `n_types + 1` entries and gives the first row of a type in the column that it points into. The qualified name of a type, as documented, is the string with the id of the type: the first `n_types` strings of the pool are the names of the types, in the order of the types, so no column holds them. A blob with fewer strings than types is refused with the structure checks.
 
 | Column | Width | Holds |
 | --- | --- | --- |
-| `TYPE_NAME` | `u16` | the string id of the qualified name, as documented |
 | `TYPE_FLAGS` | `u16` | bits 0 and 1 the kind (class 0, interface 1, enum 2), 2 `abstract`, 3 `final`, 4 `flags_enum`, 5 `generic`, 6 `documented`, 7 `reflected`, 8 `can_new`, 9 `complete`, 10 to 12 the page form (0 to 4); bits 13 to 15 are zero |
 | `TYPE_PARENT` | `u16` | the parent type, or none (`Progress.Lang.Object`, an interface) |
 | `TYPE_IFACE_START`, `IFACE` | `u16`, `u16` | the interfaces it implements or extends |
-| `TYPE_MEMBER_START` | `u16` | its own member rows (CSR into the member columns) |
+| `TYPE_MEMBER_START` | `u16` (planar) | its own member rows (CSR into the member columns) |
 | `TYPE_CTOR_COUNT` | `u8` | the first rows of its range are its constructors |
 | `TYPE_ENUM_START`, `ENUM_VALUE` | `u16`, `i64` | its enum values: the rows after its constructors, and their numbers |
 | `TYPE_SURFACE_START` | `u32` | its flattened surface (CSR into the surface columns) |
 | `TYPE_TPARAM_START`, `TPARAM` | `u16`, `u16` | the names of its type parameters (`K`, `V`), from the documentation |
-| `TYPE_ANCESTOR_START`, `ANCESTOR` | `u16`, `u16` | every supertype, transitive, sorted by id, the type itself not counted (about 5,300 entries) |
-| `TYPE_SUBTYPE_START`, `SUBTYPE` | `u16`, `u16` | the direct subtypes, sorted by id, for the type hierarchy |
+| `TYPE_ANCESTOR_START`, `ANCESTOR` | `u16` (planar), `u16` | every supertype, transitive, sorted by id, the type itself not counted (about 5,300 entries) |
+| `TYPE_SUBTYPE_START`, `SUBTYPE` | `u16`, `u16` (planar) | the direct subtypes, sorted by id, for the type hierarchy |
 
 The page of the documentation is not a string: it is the qualified name, the generic marker (`lt`, the names of the type parameters and `gt`: `ltTgt`, `ltKVgt`), a suffix and `.html`. The crawl has five suffixes: none, `-class`, `-interface`, `-enumeration` and `-enumeration-class` (one page of the ABL Reference, `Progress.Data.DataType`). The page form (3 bits) holds the suffix. The pages of the API reference have no suffix and the pages of the ABL Reference have one, so `TypeView::in_abl_reference` reads it from the form, and the blob has no bundle bit. The join fails on a page that has none of these forms, and the reader refuses a form above 4. `TypeView::write_page` writes the page name.
 
@@ -159,7 +162,7 @@ The rows of a type are its constructors, then its enum values, then its other me
 
 | Column | Width | Holds |
 | --- | --- | --- |
-| `PARAM_LIST_START` | `u16` | CSR into the parameter columns: 2,677 distinct lists that are not empty share 4,927 rows (14,183 parameters before the sharing). The writer stores a list once. |
+| `PARAM_LIST_START` | `u16` (planar) | CSR into the parameter columns: 2,677 distinct lists that are not empty share 4,927 rows (14,183 parameters before the sharing). The writer stores a list once. |
 | `PARAM_NAME` | `u16` | the string id of the name |
 | `PARAM_TYPE` | `u16` | the type reference |
 | `PARAM_MODE` | `u8` | bits 0 and 1 the direction (input 0, output 1, input-output 2, none 3 for `BUFFER`), 2 `append`, 3 `bind`, 4 `by_reference` |
@@ -173,21 +176,20 @@ A type reference is a `u32`: bits 0 to 3 the kind (`Void`, `Primitive`, `Class`,
 | Column | Width | Holds |
 | --- | --- | --- |
 | `MNAME_START`, `MNAME_POOL` | `u32`, bytes | the 4,376 member names, as the documentation spells them (the first row in the order of the types and of the rows spells a name that two rows spell in different cases), sorted by folded text |
-| `MNAME_HASH` | `u16` | an open-addressing table with linear probing: a power of two of slots with at most 55 percent of them used (`MAX_LOAD_PERCENT`; 8,192 slots for 4,376 names, a load of 0.53). The writer takes the smallest such power of two, at least 8 (`slots_for`), and the reader refuses a table over the bound; 0 is free, else the name id + 1. The hash is FNV-1a over the ASCII-folded bytes. |
-| `STR_START`, `STR_POOL` | `u32`, bytes | the other strings: type names, parameter names, type parameter names, external types |
+| `MNAME_BUCKET` | `u16` | 842 start entries: the member names that start with two letters of the same classes are a run of the sorted names, and a bucket is two entries of this column. The class of a byte, folded, is one of 29, in the order of the bytes: no byte, a byte below `a`, each of the 26 letters, a byte above `z` (`name_bucket`). The bucket of a name is the class of its first byte times 29 plus the class of its second. The names are sorted by their folded text, so the buckets are in order, and the writer writes the first name of each (the last entry is the count of names). 184 buckets have a name; the longest has 430 (`Get...`). |
+| `STR_START`, `STR_POOL` | `u32`, bytes | the strings: the names of the types (the first strings, one for each type), the names of the parameters, the names of the type parameters and the external types |
 
-A name of the source reaches a member name id with one hash and one or two probes, once for each name of a file (see "The resolve pass").
+A name of the source reaches a member name id with the bucket of its first two bytes and a binary search of the bucket, once for each name of a file (see "The resolve pass"). The key is folded into a stack buffer (a name has at most 64 bytes, and the writer and the validation refuse a longer one), and each comparison starts after the bytes that the names around it share with the key. About 6 names are compared for each lookup, weighted by the names.
 
 ### Surfaces
 
-The supertype chains of the built-in types never change, so the codegen stores the whole surface of each type:
+The supertype chains of the built-in types never change, so the codegen stores the whole surface of each type. An entry is a member row only: the name of an entry is the name of its row (`MEMBER_NAME`), so a lookup reads one more column for each step of its search, and the blob has no column of names for the entries (it had one before the pass B21: 135 KB raw, 19 KB gzip).
 
 | Column | Width | Holds |
 | --- | --- | --- |
-| `SURFACE_NAME` | `u16` | the name id of each entry |
-| `SURFACE_MEMBER` | `u16` | the member row of each entry |
+| `SURFACE_MEMBER` | `u16` (planar) | the member row of each entry |
 
-The surface of a type holds its own members (no constructor) and every member of its class chain and its interfaces, nearest first. The distance of a supertype is its number of steps from the type, a step being the parent or an interface. A member hides a member with the same name, the same kind, and the same parameter types and directions (an override) that is at a greater distance. Two members at the same distance hide nothing. The entries are sorted by name id, then by distance, then by the order in which the writer meets the types (the parent before the interfaces, the types of a distance in the order of their discovery), then by the order of the rows. So the candidates of one name are one contiguous range: the reader returns it with no merge and no allocation. Protected members stay in the surface; a reader filters them by role from `MEMBER_FLAGS`.
+The surface of a type holds its own members (no constructor) and every member of its class chain and its interfaces, nearest first. The distance of a supertype is its number of steps from the type, a step being the parent or an interface. A member hides a member with the same name, the same kind, and the same parameter types and directions (an override) that is at a greater distance. Two members at the same distance hide nothing. The entries are sorted by the name id of their row, then by distance, then by the order in which the writer meets the types (the parent before the interfaces, the types of a distance in the order of their discovery), then by the order of the rows. So the candidates of one name are one contiguous range: the reader returns it with no merge and no allocation. Protected members stay in the surface; a reader filters them by role from `MEMBER_FLAGS`.
 
 An interface adds nothing to the surface of a class on 12.8.9 (the class declares the members it implements; measured: 0 names). The writer still takes the interfaces, so the rule holds for another catalog.
 
@@ -196,7 +198,7 @@ The surface of a type does not hold the members of `Progress.Lang.Object` (6 row
 - **`Progress.Lang.Object`** is the last level of every class, interface and enum. Its 6 rows in every surface would cost 6,800 entries (27 KB). The model names the type (`CatalogModel::object_tail`): its own members that are not constructors, enum values or implicit rows are the tail, and no surface holds a row that this type owns (its own surface is empty). A reader looks the tail up after a miss: one binary search over 6 entries.
 - **The implicit enum rows** (`GetEnum` twice; `SetFlag`, `UnsetFlag`, `ToggleFlag` for a flags enum) have the return type `Self`, the type of the receiver. A user `ENUM` gets them too, so `app.Shade:GetEnum("Dark")` has a type. The model names the type that owns the rows of an enum and the type that owns the rows of a flags enum (`enum_tail`, `flags_enum_tail`). A surface never holds an implicit row. A reader looks them up after a miss on an enum.
 
-The two-column surface costs 47,325 × 4 bytes = 189 KB raw (gzip: 15.6 KB for the names, 30.4 KB for the members). A surface of one column (members only, the name read through `MEMBER_NAME`) costs 95 KB and 154 instructions for each lookup in place of 110. No flattening (a walk of the own rows of each level, which are sorted by name already) costs no column and 467 instructions for each lookup, plus a merge of the overloads of the levels. The table ships the two-column surface.
+The first blob had two columns for each surface: 67,843 entries × 4 bytes = 271 KB raw (gzip: 19.3 KB for the names, 48.8 KB for the members), and a lookup cost 164 instructions in the bench harness. The table now ships one column as planes: 135.7 KB raw, 29.3 KB gzip, and a lookup costs 219 instructions (the name of each probed entry is read through its row, and each read of an entry is two loads). The same column as entries in place of planes costs 166 instructions and 48.8 KB gzip. No flattening (a walk of the own rows of each level, which are sorted by name already) costs no column and 467 instructions for each lookup in the probe of the design, plus a merge of the overloads of the levels: it would take 29 KB more gzip out of the blob, and it is the next lever if the gzip budget of `oxabl_wasm` must be met (see "Size").
 
 ## The reader
 
@@ -217,12 +219,15 @@ impl<'a> Catalog<'a> {
     pub fn type_named(&self, prefix: &str, name: &str) -> Option<BuiltinTypeId>;
     pub fn ty(&self, id: BuiltinTypeId) -> TypeView<'_>;
     pub fn member(&self, id: BuiltinMemberId) -> MemberView<'_>;
-    /// The name id of a member name, in any case. One hash, no allocation.
+    /// The row at `index`, the inverse of `BuiltinMemberId::index`: no walk. `None` past the last row.
+    pub fn member_at(&self, index: u32) -> Option<BuiltinMemberId>;
+    /// The name id of a member name, in any case. The bucket of its first two bytes, no allocation.
     pub fn member_name(&self, text: &str) -> Option<BuiltinNameId>;
     pub fn name_text(&self, id: BuiltinNameId) -> &str;
     /// The candidates of `name` on `ty`, nearest first. No tail.
     pub fn members_named(&self, ty: BuiltinTypeId, name: BuiltinNameId) -> MemberRange<'_>;
     pub fn tail_named(&self, tail: Tail, name: BuiltinNameId) -> MemberRange<'_>; // Object, Enum, FlagsEnum
+    pub fn tail(&self, tail: Tail) -> MemberRange<'_>;                              // every row of a tail
     pub fn surface(&self, ty: BuiltinTypeId) -> MemberRange<'_>;                    // in name order
     pub fn constructors(&self, ty: BuiltinTypeId) -> MemberRange<'_>;
     pub fn type_ref(&self, id: BuiltinTypeRef) -> BuiltinType;
@@ -280,33 +285,33 @@ pub struct BuiltinParam { pub mode: ParamMode, pub append: bool, pub bind: bool,
 
 `ParamMode` stays `Input`, `Output` or `InputOutput`; a `BUFFER` parameter reads `Input` with `Shape(Buffer)`, as a workspace method does (`crates/oxabl_semantic/src/signature.rs:574-594`). The signature text is `CONSTRUCTOR Name(INPUT x AS TYPE, ...)`, `METHOD [PROTECTED ][STATIC ]Name(INPUT x AS TYPE, ...) AS TYPE`, `PROPERTY ...Name AS TYPE`, `VARIABLE ...`, `EVENT ...` and `ENUM-VALUE Name`; a parameter that is not a value reads `BUFFER b` or `INPUT TABLE t`, with `APPEND`, `BIND` or `BY-REFERENCE` after it; an extent reads `EXTENT` or `EXTENT 3`. Only `write_signature` and `write_page` write text, into a buffer of the caller; no other call allocates, and `decode` allocates nothing. A read of an id from another catalog panics: every read is bounds-checked, and every walk has a bound.
 
-`Catalog::shipped()` keeps the view of `builtin_catalog.bin` in a `OnceLock`: the first call decodes the bytes with every check, and later calls read the same value. A `const` check is not possible, because `decode` is not a `const` function. A build with bytes that do not decode stops at the first call, and the unit test `the_shipped_catalog_is_valid` decodes the same bytes, so CI cannot pass such a build. `shipped_bytes()` gives the bytes for the tests and the benches.
+`Catalog::shipped()` keeps the view of `builtin_catalog.bin` in a `OnceLock`: the first call decodes the bytes with the structure checks ("Validation"), and later calls read the same value. A `const` check is not possible, because `decode` is not a `const` function. A build with bytes that do not decode stops at the first call, and the unit test `the_shipped_catalog_is_valid` decodes the same bytes, so CI cannot pass such a build. `shipped_bytes()` gives the bytes for the tests and the benches.
 
 ### Validation
 
 `Catalog::decode` reads an untrusted blob, as the schema codec does. It never panics and gives `None` when any check fails. The tests (`crates/oxabl_codegen/tests/builtin_blob/decode.rs`) have a case for each check: a written blob is damaged in one place and the reader must refuse it.
 
-- the header checks above, and `source` and `name hash` that it knows; a blob over 64 MiB;
+- the header checks above, and `source` and `name index` that it knows (a blob with the old name hash id is refused); a blob over 64 MiB; a blob with fewer strings than types;
 - each count is within its bound;
 - each CSR start column starts at 0, never falls and ends at the count of its target;
 - each id is below its count, or is `0xFFFF` where the column allows none (the parent of a type);
-- each string pool is UTF-8, and each start is on a character boundary;
-- the member names are sorted by folded text with no two equal, the hash table has a power of two of slots with a load within the bound, and it finds each name before a free slot, has no name twice and no slot past the names;
-- the types are sorted by folded name with no two equal;
+- each string pool is UTF-8, and each start is on a character boundary (the pools are bytes in the reader: `decode` checks each pool whole, and a string is checked again when it is read as text, so the load of the shipped catalog reads no pool);
+- the member names are sorted by folded text with no two equal, none has more than 64 bytes, and each is in the bucket of its first two bytes (the bucket column is a start column: it starts at 0, never falls and ends at the count of names);
+- the types are sorted by folded name with no two equal, and none has more than 128 bytes;
 - each type reference has a known kind, a payload in range for the kind, zero high bits, and a fixed extent only with the fixed kind of extent, and no extent on a kind that has none; an argument of a generic instance is not an instance; a generic instance has a generic base and an argument;
 - each parameter has no unused bit, and the direction none only for a `Shape(Buffer)`;
 - each type has known flags (no unused bit, a known kind, a known page form, `flags_enum` only on an enum, `generic` exactly when it has type parameters, `complete` only with `reflected` and no generic ancestor, `can_new` as the rule says);
 - each parent chain ends within 32 steps (no cycle), an interface has no parent, the direct supertypes are distinct, each `ANCESTOR` and `IFACE` list has at most 64 entries; each `ANCESTOR` list is sorted, holds the parent and the interfaces, holds not the type, holds no type twice and is closed (a search of a list is linear, so a list out of order fails the check of its order); each type is in the `SUBTYPE` list of each of its direct supertypes, and there is no other entry;
 - the rows of each type are laid out as above: the owner of each row is the type, the first rows are constructors and the next rows are enum values (as many as `TYPE_ENUM_START` says, and the two counts are within the rows of the type), no other row is an enum value, a row that is not implicit comes before the implicit rows, and the constructors, the enum values and the other members are each sorted by name id (the implicit rows are sorted by the check of the tails);
 - each row has no unused flag bit, a getter or a setter only on a property (and not the value 3), an implicit row only as a method, and the type `Void` for a constructor and an event;
-- each surface is sorted by name id, the name of each entry is the name of its member row, and an entry is not a constructor or an implicit row;
+- each surface is sorted by the name id of its member rows, and an entry is not a constructor or an implicit row;
 - each tail is a range of rows, sorted by name id, and the rows of the enum tails are implicit and the rows of the object tail are not.
 
-Each check has a test that damages a blob in one way only, so that no other check refuses it, and a run that breaks each guard of the reader and the writer, one at a time, finds the test that fails (110 guards, all caught). A guard that a sibling check implies in every case is not in the code.
+Each check has a test that damages a blob in one way only, so that no other check refuses it, and a run that breaks each guard of the reader and the writer, one at a time, finds the test that fails (110 guards, all caught before the pass B21; the guards that the pass added were broken one at a time, and a test went red for each: the name buckets, the old name hash id, the strings and the types, the length of a type name and of a member name). A guard that a sibling check implies in every case is not in the code.
 
-Measured: 0.9 M instructions for the checks of the surface and member-name columns (222 KB) in the probe. The whole shipped blob costs 10.14 M instructions (about 0.5 ms) in the real code, once for each load of a file.
+Measured: the whole shipped blob costs 8.75 M instructions in the bench harness (9.90 M before the pass B21), once for each full decode: a test, or a cache file of an installation. The step budget of 3 M is not met: the cost is the loop of each check over its column, 3.7 M for the checks of single columns, 3.4 M for the rows and 1.4 M for the types.
 
-**The shipped blob is not checked at run time.** The checks come in two sets. `Catalog::decode_trusted` runs the structure checks only: the header, the position, size and overlap of the columns, the counts, the lengths and the UTF-8 of the two string pools. `Catalog::decode` runs those and then the content passes (the bullets above from "each count is within its bound" on that read the content of a column). `Catalog::shipped()` calls `decode_trusted`: it costs about 62 K instructions, 56 K of them the UTF-8 check of the pools, once for each process. The test `the_shipped_catalog_is_valid` runs `decode` on the same bytes, so a committed blob that fails a content check cannot pass CI, and `the_load_of_the_shipped_catalog_runs_no_content_pass` fails when the load runs a content pass again. A reader of bytes that skipped the content passes can panic on an index (the code has no `unsafe`, so it never reads outside the blob); use `decode_trusted` only for bytes that a test decoded in full. A cache file of an installation (the later feature) is untrusted and uses `decode`.
+**The shipped blob is not checked at run time.** The checks come in two sets. `Catalog::decode_trusted` runs the structure checks only: the header, the position, size and overlap of the columns, the counts and the lengths. It reads no pool and no column. `Catalog::decode` runs those and then the content passes (the bullets above from "each count is within its bound" on that read the content of a column, and the UTF-8 of each pool). `Catalog::shipped()` calls `decode_trusted`: it costs about 7.8 K instructions, once for each process (62.8 K before the pass B21: 56 K of it was the UTF-8 check of the two pools). The test `the_shipped_catalog_is_valid` runs `decode` on the same bytes, so a committed blob that fails a content check cannot pass CI, and `the_load_of_the_shipped_catalog_runs_no_content_pass` fails when the load runs a content pass again. A reader of bytes that skipped the content passes can panic on an index (the code has no `unsafe`, so it never reads outside the blob), and a string that is not UTF-8 reads as the empty text; use `decode_trusted` only for bytes that a test decoded in full. A cache file of an installation (the later feature) is untrusted and uses `decode`.
 
 ## The writer
 
@@ -314,11 +319,11 @@ Measured: 0.9 M instructions for the checks of the surface and member-name colum
 
 The model (`model.rs`) holds what the join knows, by name: for each type its name, kind, flags, page form, parent, interfaces, type parameters, the two facts `unwritten_members` and `external_supertype`, and its own member rows in catalog order; for each member its name, kind, access, flags, type reference, parameters, accessors and enum value. A type reference names a class by its qualified name. The model has three optional names for the shared tails (`object_tail`, `enum_tail`, `flags_enum_tail`). The writer computes the rest: the ids, the sorted order, the pools, the flattened surfaces, the transitive supertypes, the subtypes, `can_new`, `complete` and the hash table.
 
-The steps (`builtin_blob/`): `index.rs` sorts the types and the names, `intern.rs` makes the pools of strings, type references, parameter lists and generic instances in the order of first use, `rows.rs` lays out the member rows, `graph.rs` closes the supertypes, `surface.rs` flattens the surfaces, and `emit.rs` checks the bounds and writes the columns and the header.
+The steps (`builtin_blob/`): `index.rs` sorts the types and the names, `intern.rs` makes the pools of strings (the names of the types first), type references, parameter lists and generic instances in the order of first use, `rows.rs` lays out the member rows, `graph.rs` closes the supertypes, `surface.rs` flattens the surfaces, and `emit.rs` checks the bounds, writes the columns (as planes for a planar column) and the header.
 
 - **The same model gives the same bytes**, whatever the order of its types. The types are visited in the order of their folded names and the rows in the order of the columns.
-- **The writer refuses** a model that the format cannot hold, with an error that names it: more rows of a kind than the bound (`WriteError::TooMany`), a fixed extent of 0 or over 255 (`ExtentOutOfRange`), a name that is not a type of the model (`UnknownType`), two types with the same folded name (`DuplicateType`), and for `Invalid` a cycle of supertypes, a chain of parents over 32, a supertype twice, an enum value with no number, a number on another row, a constructor or an event with a type, a member that is not public or protected, and a generic instance in the argument of a generic instance.
-- **Test-only limits.** The bounds per type (`MAX_ANCESTORS`, `MAX_TYPE_PARAMS`) are fixed by the format. `write_with` and `write_unchecked` take other values (`Limits`, hidden from the documentation), so that a test makes a blob over a bound of the reader and sees that the reader refuses it. No other code calls them.
+- **The writer refuses** a model that the format cannot hold, with an error that names it: more rows of a kind than the bound (`WriteError::TooMany`), a fixed extent of 0 or over 255 (`ExtentOutOfRange`), a name that is not a type of the model (`UnknownType`), two types with the same folded name (`DuplicateType`), and for `Invalid` a cycle of supertypes, a chain of parents over 32, a supertype twice, an enum value with no number, a number on another row, a constructor or an event with a type, a member that is not public or protected, a generic instance in the argument of a generic instance, a type name over 128 bytes and a member name over 64 bytes.
+- **Test-only limits.** The bounds per type and per name (`MAX_ANCESTORS`, `MAX_TYPE_PARAMS`, `MAX_TYPE_NAME_BYTES`, `MAX_NAME_BYTES`) are fixed by the format. `write_with` and `write_unchecked` take other values (`Limits`, hidden from the documentation), so that a test makes a blob over a bound of the reader and sees that the reader refuses it. No other code calls them.
 - **The postcondition.** Before it returns, the writer decodes its own bytes. A blob that does not decode is `WriteError::SelfCheck`, a defect of the writer. So a blob that the writer returns is a blob that the reader accepts.
 
 The tests of `crates/oxabl_codegen/tests/builtin_blob.rs` write a synthetic catalog (an interface, a generic class, an enum, a flags enum, a protected member, a `BUFFER` parameter, an `Input,Bind` parameter, a fixed extent, a documentation-only row) and read it back through `Catalog::decode`: every stored fact survives, `members_named` equals a linear scan of the model (also on a seeded model of 1,000 types), no read allocates (a counting allocator), a blob with one byte changed never panics the reader, and the writer refuses each case above.
@@ -349,7 +354,7 @@ struct BuiltinRun {
 The member rows are not in `BuiltinRun`. A member of a built-in type has one symbol for each candidate (the pick, hover and signature help read the candidates as symbols), and the symbol table keeps the rows of those symbols in a few shared vectors (`InheritedSets`, `crates/oxabl_semantic/src/symbol.rs`): a run of consecutive symbols stands for a range of the `rows` vector, a method has its parameter list in the `params` vector (`spans` gives its place), and an overload set is a range of the `ids` vector, found by its anchor. A symbol has no entry in a hash table for its row, its list or its overload link. `SymbolTable::builtin_member`, `method_params` and `method_overloads` read the vectors with a binary search over the runs, and the types and the sorted rows of the vectors are the built-in uses of the file, which find references reads (see "References").
 
 - **A type name.** `search_in_imports` (`resolve.rs:2539`) asks `type_named` for each candidate spelling, after the index, as today. The answer is memoized for each spelling in `type_lookups`, as today. A sure answer mints one symbol for the type, once for each file (`types`).
-- **A member name on a built-in receiver.** The receiver's symbol gives its `BuiltinTypeId` (`SymbolTable`'s side map, which holds the `BuiltinTypeId` of a type symbol in place of `&'static BuiltinClass`). The name id comes from `names[name.index()]`; the first time, `member_name` hashes the text once. `members_named` gives the candidates; on a miss, the enum tail and then the `Object` tail. The role and `STATIC` filter the candidates; the pick of `class-members.md` takes them. A receiver that is a class or an interface is read by name alone (`lookup_builtin_member`): the candidates are minted at once, and the entry of the name in `CrossFileState::inherited` keeps its first symbol, so a name that the file uses again is one hash lookup. An enum, and a class of the file with a built-in ancestor, go through the entry of the name and its batch of candidates.
+- **A member name on a built-in receiver.** The receiver's symbol gives its `BuiltinTypeId` (`SymbolTable`'s side map, which holds the `BuiltinTypeId` of a type symbol in place of `&'static BuiltinClass`). The name id comes from `names[name.index()]`; the first time, `member_name` looks the text up once (a bucket and a short binary search). `members_named` gives the candidates; on a miss, the enum tail and then the `Object` tail. The role and `STATIC` filter the candidates; the pick of `class-members.md` takes them. A receiver that is a class or an interface is read by name alone (`lookup_builtin_member`): the candidates are minted at once, and the entry of the name in `CrossFileState::inherited` keeps its first symbol, so a name that the file uses again is one hash lookup. An enum, and a class of the file with a built-in ancestor, go through the entry of the name and its batch of candidates.
 - **A class of the file, or a workspace class, with a built-in ancestor.** The walk of its user levels does not change (`walk_member_surface`, `resolve.rs:7724`). When a supertype name is a built-in type, the walk records it in `tails` and does not go above it: the flattened surface holds the rest. A class of the file with a built-in parent needs no index: the tail comes from its header, so a single-file run (WASM) finds the members. A lookup that the user levels miss reads the tails, nearest first. A user method hides a built-in candidate with the same parameter types (the comparison is of the resolved parameter types of the user method with the type references of the built-in row; a reference that cannot be compared counts as different, and the method set is then open).
 - **A class with no built-in ancestor** gets no tail. A name that its levels miss reads only the `Object` tail (6 entries) in place of the name rule of `method_set_open` for `Clone`, `Equals`, `GetClass` and `ToString`.
 - **Types.** A type reference becomes a `ResolvedType`: a primitive with its extent, a catalog type (its symbol, minted on first use), `Unknown` for a type parameter, a generic instance, an external type and a documentation-only row.
@@ -374,7 +379,7 @@ A built-in type or member is a referent with the id of its row. For a member, th
 
 ## Cost
 
-Callgrind counts of a probe in Rust (`-C opt-level=3`) over the real columns, for 2,000 (type, name) pairs drawn with a fixed seed from the surfaces:
+Callgrind counts of a probe in Rust (`-C opt-level=3`) over the real columns, for 2,000 (type, name) pairs drawn with a fixed seed from the surfaces. This is the probe of the design, before the pass B21:
 
 | Operation | Instructions for each call |
 | --- | --- |
@@ -386,13 +391,43 @@ Callgrind counts of a probe in Rust (`-C opt-level=3`) over the real columns, fo
 | A member name to its id, binary search of the sorted names | 1,124 |
 | Validation of 222 KB of columns | 902,958 for the blob |
 
-The sketch of the resolve pass for one member reference on a built-in receiver, after the first: about 5 to read the name id, 110 for the range, about 10 for each candidate, about 30 for the symbol memo: about 200 instructions, plus the pick. The first reference of a name adds one hash (about 100); the first reference of a member adds one symbol (about 200). The same reference on a workspace class costs one hash of `(SymbolId, OxablAtom)` (`CrossFileState::inherited`, `resolve.rs:2023`), after a walk of the class that inserts every member of every level once (about 100 instructions for each member; `JsonObject` has 17 overloads of `Add` alone).
+The pass B21 measured the code of the reader itself, with the pairs of `builtin_catalog_bench` (the same seed, 2,000 calls, callgrind over a function that makes the calls; the harness adds about 10 instructions to each call). The counts are for the whole call:
+
+| Operation | Before B21 | After B21 | Budget of the steps note |
+| --- | --- | --- | --- |
+| `members_named` (for each call) | 164 | 219 | 150 (missed before and after) |
+| `type_named` (for each call) | 6,846 | 1,279 | the text table's `builtin_class` (3,053) |
+| `type_named("OpenEdge.Core", "Assert")` | 5,096 | 1,292 | |
+| `member_name` (for each call) | 390 | 525 | none |
+| The first read of `Catalog::shipped()`, once | 62,771 | 7,801 | none |
+| `Catalog::decode`, every check | 9,897,799 | 8,754,027 | 3,000,000 (missed before and after) |
+
+`members_named` costs 55 instructions more for each call: the surface column is stored as planes (two loads for each probe) and the name of a probed entry is read through its row. The same lookup with the column as entries costs 166. The planes take 19.5 KB of gzip out of the blob (see "Size"). The resolve pass reads `members_named` once for each member reference of a file, and the passes of the table below are faster in spite of it. `member_name` costs 135 more for each call: a binary search of a bucket of about 6 names where the hash table read one slot. It runs once for each distinct member name of a file. The hash table was 16 KB of slots that gzip cannot shrink (9.9 KB gzip). `type_named` is a binary search that starts each comparison after the bytes that the nearest names share with the key (the names share `OpenEdge.Core.` and the like), folds a byte with one table load, and reads the name as bytes.
+
+The gate of the steps note, the warm probe `semantic-probe` (the pass only, one warm-up pass first), before and after the pass B21 (instructions of `resolve_pass`, and allocations that did not move):
+
+| Fixture | Before B21 | After B21 |
+| --- | --- | --- |
+| `tiny` | 3,968 | 3,970 |
+| `medium` | 9,553 | 9,555 |
+| `skipped` | 23,389 | 23,405 |
+| `class_members` | 70,520 | 70,524 |
+| `class_members_indexed` | 109,208 | 109,193 |
+| `schema_heavy` | 57,352 | 57,354 |
+| `builtin_classes` | 75,180 | 58,629 (-22%) |
+| `builtin_members` | 179,878 | 169,821 (-5.6%) |
+
+The twins read the catalog to make their index, and cost 5% more (`builtin_classes_twin` 664,659 to 700,264, `builtin_members_twin` 936,372 to 974,679): they stay far over the fixtures that they twin.
+
+The sketch of the resolve pass for one member reference on a built-in receiver, after the first: about 5 to read the name id, 110 for the range, about 10 for each candidate, about 30 for the symbol memo: about 200 instructions, plus the pick. The first reference of a name adds one `member_name` (about 525); the first reference of a member adds one symbol (about 200). The same reference on a workspace class costs one hash of `(SymbolId, OxablAtom)` (`CrossFileState::inherited`, `resolve.rs:2023`), after a walk of the class that inserts every member of every level once (about 100 instructions for each member; `JsonObject` has 17 overloads of `Add` alone).
 
 Allocations: none for a file with no built-in answer. For a file with one: the box of `BuiltinRun`, the `names` vector, and the two maps as they grow (about 4 to 8 allocations for each file). None for each lookup.
 
-Size: the budget of the maintainer for the blob is 650 KB. The shipped blob is 693,652 bytes raw and 206,397 bytes gzip (`gzip -9`), so it is 43,652 bytes over the budget. The draft estimated 120 to 135 KB gzip. The cause is the real catalog, which has 16,854 member rows and 67,843 surface entries where the draft counted 13,682 and 47,325. The two-column surfaces take 271 KB and the 10-byte member rows 169 KB. The size test (`the_shipped_catalog_is_valid`) holds the current ceiling, 700,000 bytes: the measured size, rounded up to the next 10 KB. The ceiling is not the budget. The pre-release performance pass (task B21) must bring the blob to 650 KB. The main lever is one-column surfaces (the member id only, no name column): about 135 KB less, and about 44 more instructions for each `members_named` call (154 instead of 110, see the table above).
+Size: the budget of the maintainer for the blob is 650 KB. The first blob was 693,652 bytes raw and 206,397 bytes gzip (`gzip -9`): 43,652 bytes over the budget. The draft estimated 120 to 135 KB gzip. The cause is the real catalog, which has 16,854 member rows and 67,843 surface entries where the draft counted 13,682 and 47,325. The pass B21 brought the blob to 540,720 bytes raw (109,280 bytes under the budget) and 148,828 bytes gzip. In bytes (before, after): one column in place of two for the surfaces (-135,686 raw, -19.3 KB gzip); the surface column and four more as planes of bytes (-0 raw, about -25 KB gzip); no column of type names (-2,518 raw, -2 KB gzip); the buckets in place of the hash table of the member names (-14,700 raw, -9.4 KB gzip). The size test (`the_shipped_catalog_is_valid`) holds a ceiling of 550,000 bytes: the measured size, rounded up to the next 10 KB. The budget of 650 KB is a constant next to it, and the ceiling must stay under it.
 
-The budget, the benches and the guards are in `docs/design/builtin-classes-steps.md`, "Cost". Before the release, a pass of performance work runs over the whole feature, and only then does a number that misses the budget stay.
+`oxabl_wasm` (`cargo build -p oxabl_wasm --target wasm32-unknown-unknown --release`, bytes of the module and of `gzip -9` of it): the module before the catalog was 7,849,702 bytes and 2,007,923 bytes gzip. At the start of the pass B21 it was 7,666,865 and 2,128,092, and it is 7,513,370 and 2,070,385 after it: 336,332 bytes under the module before the catalog (the budget is at least 300,000: met) and 62,462 bytes gzip over it (the budget is at most 50,000: missed by 12,462). The blob adds 151 KB to the gzip size of the module (the module with its bytes cut out is 1,921 KB gzip), so it may add about 139 KB for the budget to be met: 12 KB less than it does. The module grew by 30 KB gzip between the measure of the reader step (2,098,121 bytes) and the start of this pass (2,128,092 bytes), by the code of the steps B14 to B20. The levers that are left, with what they cost: the surface as the walk of the levels (no column, 29 KB gzip, 467 instructions for each `members_named` call); the starts of the strings and of the member names as lengths in bytes with a base for each 16 (about 4.5 KB gzip, about 25 instructions more for each string read); the subtype list computed from the parents and the interfaces (3 KB gzip, a scan of the types for each `subtypes()`); the start column of the parameter lists replaced by a mark on the last parameter of each list (2 KB gzip).
+
+The budget, the benches and the guards are in `docs/design/builtin-classes-steps.md`, "Cost".
 
 ## Out of scope
 
