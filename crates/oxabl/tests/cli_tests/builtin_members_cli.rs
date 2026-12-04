@@ -1,9 +1,9 @@
-//! Built-in members through `oxabl check` (step 2 of `docs/design/builtin-classes-steps.md`): the
-//! types of the members of a built-in class, the built-in levels of a user class, the members of
-//! `Progress.Lang.Object` on every class and interface, and `PROTECTED` access. The pick among
-//! overloads with the modes of the catalog is step 3. Each case shows the type of a member
-//! through the `LINT0004` finding of an assignment, which writes the documented name of a type,
-//! and runs the built binary over a temporary workspace. It uses the helpers of
+//! Built-in members through `oxabl check` (steps 2 and 3 of `docs/design/builtin-classes-steps.md`):
+//! the types of the members of a built-in class, the built-in levels of a user class, the members
+//! of `Progress.Lang.Object` on every class and interface, `PROTECTED` access, and the pick among
+//! overloads with the modes of the catalog. Each case shows the type of a member through the
+//! `LINT0004` finding of an assignment, which writes the documented name of a type, and runs the
+//! built binary over a temporary workspace. It uses the helpers of
 //! `common/builtin_classes_ws.rs`.
 
 use std::process::Command;
@@ -303,6 +303,105 @@ fn signature_mismatch_reads_built_in_member_types() {
             "l = oJson:GetCharacter(\"a\").",
             mismatch("CHARACTER", "LOGICAL"),
             "l",
+        )],
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The pick among built-in overloads
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_exact_fit_picks_among_built_in_overloads_with_the_modes_of_the_catalog() {
+    // `StringStringMap:Put` has four overloads: `CHARACTER Put(INPUT CHARACTER, INPUT
+    // CHARACTER)`, `LONGCHAR Put(INPUT CHARACTER, INPUT LONGCHAR)` and two that take classes.
+    // The catalog gives each parameter its mode, so the candidate with the exact fit is picked
+    // (rule 3) and the two class candidates are out (a class never takes a `CHARACTER`).
+    // With modes that are not known, both fits would be `Maybe` and the call would be `Unknown`.
+    let ws = Workspace::new(Some(CONFIG));
+    assert_program(
+        &ws,
+        "put.p",
+        "DEFINE VARIABLE oMap AS OpenEdge.Core.Collections.StringStringMap NO-UNDO.\n\
+         DEFINE VARIABLE c1 AS CHARACTER NO-UNDO.\n\
+         DEFINE VARIABLE c2 AS CHARACTER NO-UNDO.\n\
+         DEFINE VARIABLE lc AS LONGCHAR NO-UNDO.\n\
+         DEFINE VARIABLE n AS INTEGER NO-UNDO.\n\
+         DEFINE VARIABLE d AS DATE NO-UNDO.\n\
+         d = oMap:Put(c1, c2).\n\
+         d = oMap:Put(c1, lc).\n\
+         d = oMap:Put(c1, ?).\n\
+         d = oMap:Put(n, c2).\n\
+         d = oMap:Put(c1).\n\
+         MESSAGE oMap c1 c2 lc n d.\n",
+        // `Put(c1, lc)`: the first overload takes the `LONGCHAR` only as a narrowing (`Maybe`),
+        // so an exact fit has a `Maybe` beside it and nothing is picked. `Put(c1, ?)`: both
+        // fit. `Put(n, c2)` and `Put(c1)`: no candidate has such parameters.
+        vec![finding(
+            "d = oMap:Put(c1, c2).",
+            mismatch("CHARACTER", "DATE"),
+            "d",
+        )],
+    );
+}
+
+#[test]
+fn built_in_candidates_that_agree_on_the_return_type_give_the_call_that_type() {
+    // Rule 5 of `class-members.md`, "The pick": `JsonObject:Write` has four overloads with two
+    // parameters and `JsonObject:Add` many with two, and all return `LOGICAL`. The argument
+    // `?` fits every one of them as a `Maybe`, and the call still has the type.
+    let ws = Workspace::new(Some(CONFIG));
+    assert_program(
+        &ws,
+        "agree.p",
+        "DEFINE VARIABLE oErr AS Progress.Lang.AppError NO-UNDO.\n\
+         DEFINE VARIABLE oJson AS Progress.Json.ObjectModel.JsonObject NO-UNDO.\n\
+         DEFINE VARIABLE lc AS LONGCHAR NO-UNDO.\n\
+         DEFINE VARIABLE d AS DATE NO-UNDO.\n\
+         d = oErr:GetMessage(1).\n\
+         d = oJson:Write(lc, TRUE).\n\
+         d = oJson:Add(\"a\", ?).\n\
+         MESSAGE oErr oJson lc d.\n",
+        vec![
+            finding(
+                "d = oErr:GetMessage(1).",
+                mismatch("CHARACTER", "DATE"),
+                "d",
+            ),
+            finding(
+                "d = oJson:Write(lc, TRUE).",
+                mismatch("LOGICAL", "DATE"),
+                "d",
+            ),
+            finding("d = oJson:Add(\"a\", ?).", mismatch("LOGICAL", "DATE"), "d"),
+        ],
+    );
+}
+
+#[test]
+fn two_arrays_never_convert_when_their_elements_never_convert() {
+    // `JsonSerializer:Serialize(Progress.Lang.Object)` returns a `JsonObject`, and
+    // `Serialize(Progress.Lang.Object EXTENT)` a `JsonArray`. An array of `CHARACTER` never
+    // converts to an array of a class (whatever its extent), and not to a class either, so no
+    // candidate is left and the call has no type. A class value fits the first one only.
+    let ws = Workspace::new(Some(CONFIG));
+    assert_program(
+        &ws,
+        "serialize.p",
+        "DEFINE VARIABLE oObj AS Progress.Lang.Object NO-UNDO.\n\
+         DEFINE VARIABLE cFixed AS CHARACTER EXTENT 2 NO-UNDO.\n\
+         DEFINE VARIABLE cFlex AS CHARACTER EXTENT NO-UNDO.\n\
+         DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
+         DEFINE VARIABLE d AS DATE NO-UNDO.\n\
+         d = OpenEdge.Core.Json.JsonSerializer:Serialize(oObj).\n\
+         d = OpenEdge.Core.Json.JsonSerializer:Serialize(cFixed).\n\
+         d = OpenEdge.Core.Json.JsonSerializer:Serialize(cFlex).\n\
+         d = OpenEdge.Core.Json.JsonSerializer:Serialize(c).\n\
+         MESSAGE oObj cFixed[1] cFlex[1] c d.\n",
+        vec![finding(
+            "d = OpenEdge.Core.Json.JsonSerializer:Serialize(oObj).",
+            mismatch("Progress.Json.ObjectModel.JsonObject", "DATE"),
+            "d",
         )],
     );
 }
