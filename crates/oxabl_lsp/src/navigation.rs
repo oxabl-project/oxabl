@@ -37,7 +37,8 @@ use oxabl_daemon::db::{
 use ropey::Rope;
 
 use crate::position::{byte_to_position, position_to_byte};
-use crate::{Server, path_to_uri, uri_to_path};
+use crate::uri::ClientUriMap;
+use crate::{Server, uri_to_path};
 
 /// The highlight requests of each open document.
 pub(crate) type HighlightTurns = HashMap<lsp_types::Uri, Arc<HighlightTurn>>;
@@ -85,8 +86,8 @@ impl Server<'_> {
             .cloned()
             .unwrap_or_else(|| path.clone());
         let query = NavigationQuery::Definition { file: path, offset };
-        self.spawn_navigation(req.id, root, None, None, query, |answer, encoding| {
-            serde_json::to_value(locations(answer, encoding))
+        self.spawn_navigation(req.id, root, None, None, query, |answer, encoding, uris| {
+            serde_json::to_value(locations(answer, encoding, uris))
         })
     }
 
@@ -120,7 +121,7 @@ impl Server<'_> {
             ticket: Some(self.hovers.ticket(&req.id)),
             ..Gate::default()
         };
-        self.spawn_gated(req.id, root, query, gate, |answer, encoding| {
+        self.spawn_gated(req.id, root, query, gate, |answer, encoding, _| {
             serde_json::to_value(hover(answer, encoding))
         })
     }
@@ -168,7 +169,7 @@ impl Server<'_> {
             own_buffer,
             Some((turn, mine)),
             query,
-            |answer, encoding| serde_json::to_value(highlights(answer, encoding)),
+            |answer, encoding, _| serde_json::to_value(highlights(answer, encoding)),
         )
     }
 
@@ -192,7 +193,7 @@ impl Server<'_> {
                 root,
                 NavigationQuery::Links,
                 gate,
-                |answer, encoding| serde_json::to_value(links(answer, encoding)),
+                |answer, encoding, uris| serde_json::to_value(links(answer, encoding, uris)),
             );
         }
         let Some(path) = uri_to_path(&uri) else {
@@ -209,7 +210,7 @@ impl Server<'_> {
             own_buffer,
             None,
             NavigationQuery::Links,
-            |answer, encoding| serde_json::to_value(links(answer, encoding)),
+            |answer, encoding, uris| serde_json::to_value(links(answer, encoding, uris)),
         )
     }
 
@@ -269,6 +270,7 @@ impl Server<'_> {
             overlay.insert(root.clone(), text);
         }
         let encoding = self.encoding.clone();
+        let uris = self.client_uris.clone();
         let sender = self.connection.sender.clone();
         let spawned = oxabl_common::stack::builder()
             .name("oxabl-navigation".to_string())
@@ -325,7 +327,7 @@ impl Server<'_> {
                             }
                             None => compute(),
                         };
-                        answer.map(|answer| answer.map(|answer| render(answer, &encoding)))
+                        answer.map(|answer| answer.map(|answer| render(answer, &encoding, &uris)))
                     });
                     let response = match answered {
                         Ok(Some(Ok(Ok(value)))) => Response::new_ok(id, value),
@@ -369,8 +371,11 @@ impl Server<'_> {
     }
 }
 
-pub(crate) type Render =
-    fn(NavigationAnswer, &PositionEncodingKind) -> serde_json::Result<serde_json::Value>;
+pub(crate) type Render = fn(
+    NavigationAnswer,
+    &PositionEncodingKind,
+    &ClientUriMap,
+) -> serde_json::Result<serde_json::Value>;
 
 /// Runs hover requests one at a time and drops the ones nobody waits for.
 #[derive(Clone, Default)]
@@ -537,13 +542,17 @@ fn invalid(id: RequestId, message: &str) -> Response {
 }
 
 /// Each target as a location. `None` (JSON `null`) when there is none.
-fn locations(answer: NavigationAnswer, encoding: &PositionEncodingKind) -> Option<Vec<Location>> {
+fn locations(
+    answer: NavigationAnswer,
+    encoding: &PositionEncodingKind,
+    uris: &ClientUriMap,
+) -> Option<Vec<Location>> {
     let mut ropes = Ropes::new(&answer.texts);
     let locations: Vec<Location> = answer
         .definitions
         .iter()
         .filter_map(|target| {
-            let uri = path_to_uri(&canonical_path(&target.path))?;
+            let uri = uris.uri_for_path(&canonical_path(&target.path))?;
             let range = match target.span {
                 Some(span) => ropes.range(&target.path, (span.start, span.end), encoding)?,
                 None => Range::default(),
@@ -594,7 +603,11 @@ fn highlights(
     (!found.is_empty()).then_some(found)
 }
 
-fn links(answer: NavigationAnswer, encoding: &PositionEncodingKind) -> Vec<DocumentLink> {
+fn links(
+    answer: NavigationAnswer,
+    encoding: &PositionEncodingKind,
+    uris: &ClientUriMap,
+) -> Vec<DocumentLink> {
     let Some(root) = answer.texts.keys().next().cloned() else {
         return Vec::new();
     };
@@ -605,7 +618,7 @@ fn links(answer: NavigationAnswer, encoding: &PositionEncodingKind) -> Vec<Docum
         .filter_map(|link| {
             Some(DocumentLink {
                 range: ropes.range(&root, (link.span.start, link.span.end), encoding)?,
-                target: Some(path_to_uri(&canonical_path(&link.target))?),
+                target: Some(uris.uri_for_path(&canonical_path(&link.target))?),
                 tooltip: None,
                 data: None,
             })

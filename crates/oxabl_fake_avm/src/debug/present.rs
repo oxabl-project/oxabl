@@ -39,7 +39,7 @@ fn pairs() -> &'static [Present] {
 }
 
 fn is_path_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '~' | '$')
+    c.is_alphanumeric() || matches!(c, '/' | '\\' | '.' | '_' | '-' | '~' | '$')
 }
 
 /// The text as the AVM shows it: each path under a real root is under its shown root.
@@ -58,7 +58,7 @@ fn show_root(text: &str, present: &Present) -> String {
         let boundary = after
             .chars()
             .next()
-            .is_none_or(|c| !is_path_char(c) || c == '/');
+            .is_none_or(|c| !is_path_char(c) || matches!(c, '/' | '\\'));
         result.push_str(&rest[..at]);
         if !boundary {
             result.push_str(&present.real);
@@ -71,9 +71,10 @@ fn show_root(text: &str, present: &Present) -> String {
             .find(|&(_, c)| !is_path_char(c))
             .map_or(after.len(), |(index, _)| index);
         let tail = &after[..tail_len];
+        // A host with backslashes (Windows) names its files with them: the shown form decides.
         match present.windows {
             true => result.push_str(&tail.replace('/', "\\")),
-            false => result.push_str(tail),
+            false => result.push_str(&tail.replace('\\', "/")),
         }
         rest = &after[tail_len..];
     }

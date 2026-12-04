@@ -255,16 +255,27 @@ fn pair_exact(table: &mut [Breakpoint], candidates: &mut Vec<usize>, entries: &m
 #[must_use]
 pub fn same_file(left: &str, right: &str) -> bool {
     let windows = is_windows(left) || is_windows(right);
-    let fold = |path: &str| -> String {
-        let text = if windows {
-            path.replace('\\', "/").to_ascii_lowercase()
-        } else {
-            path.to_string()
-        };
-        text.strip_prefix("./").unwrap_or(&text).to_string()
-    };
-    let (left, right) = (fold(left), fold(right));
+    let (left, right) = (fold(left, windows), fold(right, windows));
     left == right || ends_with_component(&left, &right) || ends_with_component(&right, &left)
+}
+
+/// The same path: equal, or with a Windows path on one side, equal but for the separators and
+/// the case. Unlike [`same_file`], a path never matches its own tail: `/h/a/u3.p` and `u3.p` are
+/// two paths.
+#[must_use]
+pub fn same_path(left: &str, right: &str) -> bool {
+    let windows = is_windows(left) || is_windows(right);
+    left == right || (windows && fold(left, windows) == fold(right, windows))
+}
+
+/// `path` without a leading `./`, and for a Windows path with `/` for `\` and no case.
+fn fold(path: &str, windows: bool) -> String {
+    let text = if windows {
+        path.replace('\\', "/").to_ascii_lowercase()
+    } else {
+        path.to_string()
+    };
+    text.strip_prefix("./").unwrap_or(&text).to_string()
 }
 
 fn is_windows(path: &str) -> bool {

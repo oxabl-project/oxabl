@@ -34,9 +34,9 @@ fn ends_within_bound(mut reader: impl std::io::Read) -> bool {
 }
 
 /// Send this process a `SIGINT` when standard input reaches its end, as `Ctrl-C`
-/// does. The parent that asked for this (`oxabl mcp`) holds the other end of a
-/// pipe for as long as it runs, so a parent that ends in any way closes it, on
-/// every Unix. The flag is not inherited: the workers get a stdin of their own.
+/// does (on Windows it makes the same stop through the cancel flag). The parent
+/// that asked for this (`oxabl mcp`) holds the other end of a pipe for as long
+/// as it runs, so a parent that ends in any way closes it, on every Unix. The flag is not inherited: the workers get a stdin of their own.
 fn stop_on_stdin_eof() {
     let watch = std::thread::Builder::new()
         .name("stdin-watch".to_string())
@@ -44,15 +44,24 @@ fn stop_on_stdin_eof() {
             if !ends_within_bound(std::io::stdin().lock()) {
                 return;
             }
-            let me = rustix::process::getpid();
-            if let Err(error) = rustix::process::kill_process(me, rustix::process::Signal::INT) {
-                eprintln!("warning: cannot stop on the end of standard input: {error}");
-            }
+            interrupt_self();
         });
     if let Err(error) = watch {
         eprintln!("warning: cannot watch standard input: {error}");
     }
 }
+
+/// Stops this process as a `SIGINT` does.
+#[cfg(unix)]
+fn interrupt_self() {
+    let me = rustix::process::getpid();
+    if let Err(error) = rustix::process::kill_process(me, rustix::process::Signal::INT) {
+        eprintln!("warning: cannot stop on the end of standard input: {error}");
+    }
+}
+
+#[cfg(windows)]
+use build_probe::interrupt_self;
 
 fn fail(error: &BuildError) -> ExitCode {
     if !matches!(error, BuildError::Cancelled) {

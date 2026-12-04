@@ -76,6 +76,10 @@
 //! namespace, `Source-guid`, and `File-num` and `Line-num` as child elements.
 //! The faults of a source apply as for `COMPILE`.
 //!
+//! On Windows the `file` of a `MSG` line, and that name in its text, has `\`
+//! for each `/`, as `_progres.exe` writes them (`.\.oxabl\...` for the copy
+//! of a buffer).
+//!
 //! Environment variables: `FAKE_AVM_STATE` is a directory for the markers of
 //! the `-ONCE` faults; `FAKE_AVM_LOG` receives one line for each compiled
 //! unit; `FAKE_AVM_REQUEST_LOG` receives the time and type of each request,
@@ -88,7 +92,9 @@
 //! `FAKE_AVM_XREF_LOG` receives the XREF mode of each compiled unit's request,
 //! and `view <unit> <kind> <first PROPATH entry>` for each view;
 //! `FAKE_AVM_COMPILE_MS=<n>` makes each compile take `n` milliseconds;
-//! `FAKE_AVM_DROP_MSG=1` sends one `MSG` line fewer than `DONE` counts.
+//! `FAKE_AVM_DROP_MSG=1` sends one `MSG` line fewer than `DONE` counts;
+//! `FAKE_AVM_BUILD_ID_LOG=<path>` receives the id that `--build-id <id>` gives, one line for
+//! each start.
 //!
 //! The raw digest (`RAWDIGEST`) hashes the schema records, so it changes with
 //! the image. `FAKE_AVM_RAW_SALT=<text>` changes it and not the image, as an
@@ -106,6 +112,7 @@ mod frame;
 mod hashing;
 mod log;
 mod model;
+mod propath;
 mod schema;
 mod session;
 mod startup;
@@ -183,6 +190,25 @@ fn outside_the_protocol(args: &[String]) -> Option<Result<(), String>> {
     }
 }
 
+/// `--build-id <id>`: the id of the build that started this worker (`{build}` in the
+/// command). It is appended as a line to the file `FAKE_AVM_BUILD_ID_LOG` names, when set, so a
+/// test sees the id that a worker gets with no shell between the tool and the fake.
+fn note_build_id(id: &str) {
+    use std::io::Write;
+    let Some(file) = std::env::var_os("FAKE_AVM_BUILD_ID_LOG") else {
+        return;
+    };
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+        .and_then(|mut log| writeln!(log, "{id}"));
+    if let Err(error) = written {
+        eprintln!("cannot write {}: {error}", Path::new(&file).display());
+        std::process::exit(2);
+    }
+}
+
 fn main() {
     let all: Vec<String> = std::env::args().skip(1).collect();
     if let Some(result) = outside_the_protocol(&all) {
@@ -201,6 +227,7 @@ fn main() {
     while let Some(arg) = args.next() {
         match (arg.as_str(), args.next()) {
             ("--env", Some(file)) => env_file = Some(PathBuf::from(file)),
+            ("--build-id", Some(id)) => note_build_id(&id),
             _ => {
                 eprintln!("unknown argument {arg}");
                 std::process::exit(2);

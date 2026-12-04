@@ -13,22 +13,18 @@ use std::time::Instant;
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 mod baseline;
-#[cfg(unix)]
 mod build_cmd;
-#[cfg(unix)]
 mod build_probe;
-#[cfg(unix)]
 mod build_run;
-#[cfg(unix)]
 mod build_view;
 mod check_fix;
 mod display_path;
+mod dotnet_cmd;
 mod explain;
 mod fix_cmd;
 mod mcp;
 mod paths;
 mod rename_cmd;
-#[cfg(unix)]
 mod run_cmd;
 mod schema_cache;
 mod self_update;
@@ -640,6 +636,44 @@ enum Cli {
         #[arg(long, hide = true)]
         quiet_if_locked: bool,
     },
+    /// Write the catalog of the .NET types of some assemblies, read from their
+    /// metadata in pure Rust.
+    ///
+    /// ABL code for the .NET GUI uses classes that live in assemblies
+    /// (`System.Windows.Forms.Form`, vendor controls). With a catalog, set as
+    /// `[dotnet] catalog` in `oxabl.toml`, oxabl resolves those classes, completes
+    /// their types and members, shows their signatures on hover, and reports a
+    /// member that a class and its base types do not declare. With none, a .NET
+    /// name is never reported. No .NET runtime and no OpenEdge are needed.
+    ///
+    /// The assemblies are the references of an OpenEdge `assemblies.xml`, found
+    /// as `<name>.dll` in the directory of that file and in the `--assembly-dir`
+    /// directories (on Windows also the framework directories); with no
+    /// `assemblies.xml`, every `.dll` below the directories. `--root` reads
+    /// `[dotnet]` of the `oxabl.toml` in that directory for what the flags leave
+    /// out and, with no `--output`, writes the catalog to its `catalog` path.
+    /// The JSON goes to standard output with no output path. A reference that no
+    /// directory supplies and a file that is not a .NET assembly are warnings. The
+    /// command writes nothing when no assembly could be read. Exit codes: 0
+    /// written, 1 nothing readable, 2 usage or failure.
+    DotnetCatalog {
+        /// An OpenEdge `assemblies.xml` that names the assemblies to read.
+        #[arg(long, value_name = "FILE")]
+        assemblies: Option<PathBuf>,
+
+        /// A directory of assembly files. Repeat for more than one.
+        #[arg(long, value_name = "DIR")]
+        assembly_dir: Vec<PathBuf>,
+
+        /// The catalog file to write. `-` is standard output.
+        #[arg(long, short = 'o', value_name = "FILE")]
+        output: Option<PathBuf>,
+
+        /// The directory of an `oxabl.toml` whose `[dotnet]` table supplies the
+        /// inputs the flags leave out.
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+    },
     /// Emit the JSON Schema for `oxabl.toml` to stdout.
     ///
     /// The schema is derived directly from the config structs
@@ -671,8 +705,13 @@ enum Cli {
     /// command and its added environment and starts nothing; with `--json`, as
     /// one JSON document, for an editor that starts the command in its own
     /// terminal.
-    /// Without `--print-command`, the session replaces this process, so its
-    /// exit code is the command's own. Exit codes of this command: `2` on a
+    /// On Windows the PROPATH is comma-separated, and a generated ini file
+    /// below the state directory passes it to the client (`-basekey INI
+    /// -ininame`), because the client ignores the `PROPATH` variable.
+    /// Without `--print-command`, the session replaces this process on Unix,
+    /// so its exit code is the command's own. On Windows this process waits
+    /// for the session, which ends with it, and gives its exit code. Exit
+    /// codes of this command: `2` on a
     /// usage or configuration error, `3` when OpenEdge is not installed or
     /// not found.
     Run {
@@ -686,13 +725,14 @@ enum Cli {
         config_overlay: Option<PathBuf>,
 
         /// The kind of session; overrides `[run].mode`.
-        #[arg(long, value_name = "MODE", value_parser = ["batch", "character"], conflicts_with = "tool")]
+        #[arg(long, value_name = "MODE", value_parser = ["batch", "character", "gui"], conflicts_with = "tool")]
         mode: Option<String>,
 
         /// Open an OpenEdge tool in place of a program: the Data Dictionary,
-        /// the Procedure Editor or ProEnv. The graphical tools (the
-        /// AppBuilder) are not available.
-        #[arg(long, value_name = "TOOL", value_parser = ["dictionary", "editor", "proenv"], conflicts_with = "program")]
+        /// the Procedure Editor, ProEnv or the AppBuilder. On Windows the
+        /// Dictionary and the Editor are the graphical tools, and the
+        /// AppBuilder runs only there.
+        #[arg(long, value_name = "TOOL", value_parser = ["dictionary", "editor", "proenv", "appbuilder"], conflicts_with = "program")]
         tool: Option<String>,
 
         /// Print the command and the environment it adds, and start nothing.
@@ -1026,6 +1066,12 @@ fn main() -> ExitCode {
     // A daemon and the client that finds it compare this, so a daemon that outlived
     // an upgrade of the binary is replaced.
     oxabl_daemon::set_build_version(env!("CARGO_PKG_VERSION"));
+    // Test builds only: a test that makes this process abort or panic must not wait for
+    // a click in a crash dialog.
+    #[cfg(windows)]
+    if oxabl_common::INJECTION_ENABLED {
+        oxabl_sys::console::suppress_crash_dialogs();
+    }
     let cli = Cli::parse();
     schema_cache::install();
     // The server runs for hours: its check starts first. A command that ends
@@ -1235,8 +1281,18 @@ fn dispatch(cli: Cli) -> ExitCode {
             root: root.as_deref(),
             check,
         }),
-        Cli::Lsp => run_lsp(),
-        Cli::Mcp { root, allow_build } => mcp::run(root.as_deref(), allow_build),
+        Cli::Lsp => {
+            // A detached daemon must not inherit the editor's stdio pipes, or the
+            // editor sees no EOF after this process exits.
+            #[cfg(windows)]
+            oxabl_sys::console::clear_stdio_inherit();
+            run_lsp()
+        }
+        Cli::Mcp { root, allow_build } => {
+            #[cfg(windows)]
+            oxabl_sys::console::clear_stdio_inherit();
+            mcp::run(root.as_deref(), allow_build)
+        }
         Cli::DebugAdapter {
             read_pasoe: Some(instance),
             application,
@@ -1263,13 +1319,19 @@ fn dispatch(cli: Cli) -> ExitCode {
             idle_timeout,
             quiet_if_locked,
         } => run_daemon(&workspace_root, idle_timeout.as_deref(), quiet_if_locked),
+        Cli::DotnetCatalog {
+            assemblies,
+            assembly_dir,
+            output,
+            root,
+        } => dotnet_cmd::run(&dotnet_cmd::Options {
+            assemblies: assemblies.as_deref(),
+            assembly_dirs: &assembly_dir,
+            output: output.as_deref(),
+            root: root.as_deref(),
+        }),
         Cli::Schema => run_schema(),
         Cli::Skill { command } => skill::run(command),
-        #[cfg(not(unix))]
-        Cli::Build { .. } => needs_unix("build"),
-        #[cfg(not(unix))]
-        Cli::Run { .. } => needs_unix("run"),
-        #[cfg(unix)]
         Cli::Run {
             root,
             config_overlay,
@@ -1287,7 +1349,6 @@ fn dispatch(cli: Cli) -> ExitCode {
             json,
             program: program.as_deref(),
         }),
-        #[cfg(unix)]
         Cli::Build {
             plan,
             probe,
@@ -1311,41 +1372,38 @@ fn dispatch(cli: Cli) -> ExitCode {
             stdin,
             stop_on_stdin_eof,
             file,
-        } => build_cmd::run(build_cmd::Options {
-            plan,
-            probe,
-            all,
-            files: &files,
-            since,
-            json,
-            root: root.as_deref(),
-            config_overlay: config_overlay.as_deref(),
-            print_config,
-            workers: workers.map(|n| n as usize),
-            events,
-            report: report.as_deref(),
-            fail_fast,
-            no_cache,
-            no_remote_cache,
-            wait_lock,
-            yield_to_newer,
-            view: if check_syntax {
-                Some("syntax")
-            } else {
-                view.as_deref()
-            },
-            stdin,
-            stop_on_stdin_eof,
-            file: file.as_deref(),
-        }),
+        } => {
+            #[cfg(windows)]
+            oxabl_sys::console::clear_stdio_inherit();
+            build_cmd::run(build_cmd::Options {
+                plan,
+                probe,
+                all,
+                files: &files,
+                since,
+                json,
+                root: root.as_deref(),
+                config_overlay: config_overlay.as_deref(),
+                print_config,
+                workers: workers.map(|n| n as usize),
+                events,
+                report: report.as_deref(),
+                fail_fast,
+                no_cache,
+                no_remote_cache,
+                wait_lock,
+                yield_to_newer,
+                view: if check_syntax {
+                    Some("syntax")
+                } else {
+                    view.as_deref()
+                },
+                stdin,
+                stop_on_stdin_eof,
+                file: file.as_deref(),
+            })
+        }
     }
-}
-
-/// What a command that needs a Unix system says on Windows.
-#[cfg(not(unix))]
-fn needs_unix(command: &str) -> ExitCode {
-    eprintln!("oxabl {command}: not available on Windows yet; run oxabl in WSL");
-    ExitCode::from(2)
 }
 
 /// The `-j` value, or the available cores when it is absent.
@@ -1457,17 +1515,21 @@ fn run_debug_adapter() -> ExitCode {
     }
 }
 
-/// Launch the shared daemon on the Unix socket registered for `workspace_root`.
+/// Launch the shared daemon on the local endpoint registered for `workspace_root` (a
+/// Unix socket, or a named pipe on Windows).
 ///
 /// This is an umbrella subcommand, like `oxabl lsp`. It uses the same executable
 /// discovery that editor clients already have, so clients do not need to locate a
 /// second binary.
-#[cfg(unix)]
 fn run_daemon(
     workspace_root: &Path,
     idle_timeout: Option<&str>,
     quiet_if_locked: bool,
 ) -> ExitCode {
+    // A daemon has no console, and nobody would click away the dialog that a crash
+    // shows: it must fail with an exit code instead.
+    #[cfg(windows)]
+    oxabl_sys::console::suppress_crash_dialogs();
     let idle_timeout = match daemon_idle_timeout(idle_timeout) {
         Ok(timeout) => timeout,
         Err(error) => {
@@ -1534,7 +1596,6 @@ fn run_daemon(
 
 /// The idle timeout from `--idle-timeout`, else from the environment, else the default.
 /// A value that does not parse is an error, not the default.
-#[cfg(unix)]
 fn daemon_idle_timeout(flag: Option<&str>) -> Result<Option<std::time::Duration>, String> {
     if let Some(value) = flag {
         return oxabl_daemon::parse_idle_timeout(value)
@@ -1549,15 +1610,6 @@ fn daemon_idle_timeout(flag: Option<&str>) -> Result<Option<std::time::Duration>
             oxabl_daemon::IDLE_TIMEOUT_VARIABLE
         )),
     }
-}
-
-#[cfg(not(unix))]
-fn run_daemon(
-    _workspace_root: &Path,
-    _idle_timeout: Option<&str>,
-    _quiet_if_locked: bool,
-) -> ExitCode {
-    needs_unix("daemon")
 }
 
 /// Resolve a `--style` value to a [`StyleGuide`] (KTD2): a known preset name
@@ -2838,7 +2890,7 @@ fn include_file_name(name: &str) -> String {
 /// canonical spelling.
 fn included_roots(totals: &Totals) -> HashSet<PathBuf> {
     let canonical =
-        |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        |path: &Path| oxabl_common::canonical_path(path).unwrap_or_else(|_| path.to_path_buf());
     let mut rows = totals.diagnostics.iter();
     let with_fixes: Vec<PathBuf> = totals
         .row_files
@@ -2872,7 +2924,7 @@ fn drop_fixes_of(totals: &mut Totals, files: &HashSet<PathBuf>) {
         return;
     }
     let canonical =
-        |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        |path: &Path| oxabl_common::canonical_path(path).unwrap_or_else(|_| path.to_path_buf());
     let mut rows = totals.diagnostics.iter_mut();
     for (file, count) in &totals.row_files {
         let drop = file
@@ -3597,7 +3649,7 @@ impl Found {
 }
 
 fn canonical_or_self(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    oxabl_common::canonical_path(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The programs that include each include file of the walk, by canonical path.
@@ -3890,7 +3942,7 @@ impl Staged {
 /// The first half of [`write_atomic`]: everything but the rename.
 fn stage_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<Staged> {
     use std::io::Write as _;
-    let real = std::fs::canonicalize(path)?;
+    let real = oxabl_common::canonical_path(path)?;
     // Opens with no truncation: only the permission check matters.
     drop(std::fs::OpenOptions::new().write(true).open(&real)?);
     let mode = std::fs::metadata(&real)?.permissions();

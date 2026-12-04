@@ -290,6 +290,41 @@ impl IndexSlot {
         self.lock().wanted
     }
 
+    /// Verify subtype index slot invariants against the session's current graph.
+    pub(crate) fn check_invariants(
+        &self,
+        stored_graph: Option<&Arc<ReverseGraph>>,
+    ) -> Result<crate::invariants::SubtypeReport, String> {
+        let state = self.lock();
+        if let Some(classes) = &state.classes
+            && classes.files.len() > MAX_CLASSES
+        {
+            return Err(format!(
+                "cached subtype class list exceeds MAX_CLASSES ({} > {MAX_CLASSES})",
+                classes.files.len()
+            ));
+        }
+        let matches_pass = match &state.built {
+            Some(built) => {
+                for pair in built.stamp.open.windows(2) {
+                    if pair[0].0 >= pair[1].0 {
+                        return Err(format!(
+                            "subtype stamp open class buffers are not strictly sorted: `{}` >= `{}`",
+                            pair[0].0.display(),
+                            pair[1].0.display()
+                        ));
+                    }
+                }
+                Some(built.stamp.is_of(stored_graph))
+            }
+            None => None,
+        };
+        Ok(crate::invariants::SubtypeReport {
+            building: state.building.is_some(),
+            matches_pass,
+        })
+    }
+
     /// The class files of `graph`, listed once for each graph.
     fn classes(&self, graph: &Arc<ReverseGraph>) -> Arc<ClassList> {
         if let Some(classes) = &self.lock().classes

@@ -51,7 +51,7 @@ pub fn canonical_entry(
         });
     }
     let canonical = paths.canonical(&paths.root().join(entry));
-    match canonical.starts_with('/') {
+    match super::windows::is_absolute(&canonical) {
         true => Err(format!(
             "`{text}` is not under the workspace root or the DLC sources, so it has no portable form"
         )),
@@ -209,7 +209,7 @@ pub fn is_class_unit(unit: &str) -> bool {
 /// The part of `unit` below the directory `entry`, when the entry holds it.
 fn below<'a>(entry: &str, unit: &'a str) -> Option<&'a str> {
     if entry == "." {
-        return (!unit.starts_with(['$', '/'])).then_some(unit);
+        return (!crate::paths::windows::is_library_or_absolute(unit)).then_some(unit);
     }
     unit.strip_prefix(entry)?.strip_prefix('/')
 }

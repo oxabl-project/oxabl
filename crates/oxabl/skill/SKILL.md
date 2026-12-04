@@ -66,7 +66,7 @@ When the host has the oxabl MCP server registered, its tools (`check`, `definiti
 
 ## Compile
 
-`oxabl build` compiles in dependency order on OpenEdge workers. It needs `[build.workers].command` and `[build].output` (or `rcode = "beside-source"`) in `oxabl.toml`, and an OpenEdge install that command can start. On Windows, `check`, `format` and `explain` run natively, but `build`, the language server and the MCP server need WSL.
+`oxabl build` compiles in dependency order on OpenEdge workers. It needs `[build.workers].command` and `[build].output` (or `rcode = "beside-source"`) in `oxabl.toml`, and an OpenEdge install that command can start. `build` runs natively on Windows too, with the workers in job objects that end with the build. The remote build cache is the one part that is Unix only for now.
 
 ```sh
 oxabl build --print-config

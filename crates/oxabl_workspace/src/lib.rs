@@ -2,6 +2,7 @@ mod build_config;
 mod cached;
 mod config;
 mod discovery;
+mod dotnet_config;
 mod encoding;
 mod encrypted;
 mod exclude;
@@ -29,6 +30,7 @@ pub use discovery::{
     is_root_file, is_root_file_in, walk_directory, walk_directory_excluding, walk_directory_in,
     walk_directory_in_excluding, walk_include_fragments, walk_include_fragments_excluding,
 };
+pub use dotnet_config::DotnetConfig;
 pub use encoding::{DecodedSource, SourceDecoding, SourceEncoding};
 pub use encrypted::{
     ENCRYPTED_CODE, EncryptedSource, HEAD_LEN as ENCRYPTED_HEAD_LEN,

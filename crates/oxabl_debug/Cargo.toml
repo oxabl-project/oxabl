@@ -1,6 +1,6 @@
 [package]
 name = "oxabl_debug"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 description = "Client for the classic AVM debug protocol: framing, typed commands and replies, and a debug session"

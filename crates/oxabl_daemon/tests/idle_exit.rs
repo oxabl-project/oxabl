@@ -1,9 +1,6 @@
 //! A daemon with an idle timeout stops serving only when no client is connected and no
-//! background work runs. Over a real Unix socket, with the default method table.
+//! background work runs. Over a real Unix socket or named pipe, with the default method table.
 
-#![cfg(unix)]
-
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -77,6 +74,12 @@ fn large_workspace() -> tempfile::TempDir {
     dir
 }
 
+/// A connection to the daemon that listens at `socket`.
+fn open_stream(socket: &Path) -> oxabl_daemon::ipc::Stream {
+    oxabl_daemon::ipc::Stream::connect(&oxabl_daemon::ipc::Endpoint::from_path(socket))
+        .expect("the daemon listens")
+}
+
 fn call(
     connection: &lsp_server::Connection,
     id: i32,
@@ -134,8 +137,7 @@ fn a_workspace_pass_keeps_an_idle_daemon_until_the_pass_ends() {
             })
         };
 
-        let (connection, threads) =
-            connection_over(UnixStream::connect(&socket).expect("the daemon listens"));
+        let (connection, threads) = connection_over(open_stream(&socket));
         let handshake = call(
             &connection,
             1,
@@ -194,13 +196,20 @@ fn a_workspace_pass_keeps_an_idle_daemon_until_the_pass_ends() {
     });
 }
 
-/// The registration, the socket and the lock file are all gone.
+/// The registration, the socket (a file on Unix) and the lock file are all gone.
 fn assert_unregistered(root: &Path) {
-    for artifact in [
+    // A pipe is not a file: its name is no path to look at.
+    #[cfg(unix)]
+    let socket = Some(oxabl_daemon::socket_path_for(root).expect("a socket path"));
+    #[cfg(not(unix))]
+    let socket: Option<std::path::PathBuf> = None;
+    let artifacts = [
         oxabl_daemon::registration_path_for(root).expect("a registration path"),
-        oxabl_daemon::socket_path_for(root).expect("a socket path"),
         oxabl_daemon::registry::lock_path_for(root).expect("a lock path"),
-    ] {
+    ]
+    .into_iter()
+    .chain(socket);
+    for artifact in artifacts {
         assert!(
             !artifact.exists(),
             "the stopped daemon left {} behind",
@@ -306,8 +315,7 @@ fn connect(
     lsp_server::Connection,
     oxabl_daemon::listener::ClientThreads,
 ) {
-    let (connection, threads) =
-        connection_over(UnixStream::connect(&daemon.socket).expect("the daemon listens"));
+    let (connection, threads) = connection_over(open_stream(&daemon.socket));
     let handshake = call(
         &connection,
         1,
@@ -337,6 +345,8 @@ fn a_removed_workspace_root_ends_the_daemon_with_a_client_connected() {
             "the daemon serves while its root exists"
         );
 
+        // A removed root has no canonical path, so the name is taken first.
+        let registration = oxabl_daemon::registration_path_for(&root).expect("a registration path");
         std::fs::remove_dir_all(&root).expect("the root is removed");
         daemon
             .ended
@@ -345,7 +355,30 @@ fn a_removed_workspace_root_ends_the_daemon_with_a_client_connected() {
         daemon.thread.join().expect("the loop ends cleanly");
         drop(connection);
         threads.shutdown();
-        let left: Vec<_> = std::fs::read_dir(daemon.socket.parent().expect("a directory"))
+        // The socket of Windows is a pipe in the namespace of the system, whose
+        // directory lists every pipe of the machine. Its registration directory
+        // holds the files, and a probe says that the pipe is gone.
+        #[cfg(windows)]
+        {
+            // A detached connection handler drops its server-side pipe handle after
+            // `drop(connection)` closes the client end, so wait briefly for Windows
+            // to tear down the named-pipe instance.
+            let endpoint = oxabl_daemon::ipc::Endpoint::from_path(&daemon.socket);
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            let mut gone = false;
+            while std::time::Instant::now() < deadline {
+                if matches!(
+                    oxabl_daemon::ipc::probe(&endpoint),
+                    oxabl_daemon::ipc::ProbeResult::Gone
+                ) {
+                    gone = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(gone, "the pipe of the stopped daemon still answers");
+        }
+        let left: Vec<_> = std::fs::read_dir(registration.parent().expect("a directory"))
             .expect("the registration directory")
             .map(|entry| entry.expect("an entry").file_name())
             .collect();
@@ -355,7 +388,9 @@ fn a_removed_workspace_root_ends_the_daemon_with_a_client_connected() {
 
 /// A root that was removed and made again is a different directory, and the open
 /// directory shows it: it has no link left. The path alone names a directory that
-/// looks like a replacement, which a daemon with a client does not act on.
+/// looks like a replacement, which a daemon with a client does not act on. Unix only:
+/// the Windows watch holds no handle to the root, so it sees the path alone.
+#[cfg(unix)]
 #[test]
 fn a_root_removed_and_made_again_ends_the_daemon_with_a_client_connected() {
     with_base_dir(|| {
@@ -461,6 +496,7 @@ fn a_replaced_workspace_root_keeps_a_daemon_that_has_a_client() {
 
 /// The idle exit does not need the socket file: a daemon whose socket file was
 /// removed still exits when it is idle.
+#[cfg(unix)]
 #[test]
 fn an_idle_daemon_exits_after_its_socket_file_was_removed() {
     with_base_dir(|| {
@@ -495,8 +531,10 @@ fn a_root_that_exists_keeps_its_daemon() {
 }
 
 /// Gives a directory its permissions back when it drops, so the test can clean up.
+#[cfg(unix)]
 struct Restore(std::path::PathBuf, std::fs::Permissions);
 
+#[cfg(unix)]
 impl Drop for Restore {
     fn drop(&mut self) {
         let _ = std::fs::set_permissions(&self.0, self.1.clone());
@@ -506,6 +544,7 @@ impl Drop for Restore {
 /// A root that cannot be checked is not a root that is gone. With the parent of the
 /// root at mode 000, `stat` of the root fails with a permission error for more than
 /// two check intervals. The daemon keeps running, and serves when the mode is back.
+#[cfg(unix)]
 #[test]
 fn a_root_that_cannot_be_checked_keeps_its_daemon() {
     use std::os::unix::fs::PermissionsExt;

@@ -76,6 +76,14 @@ impl FileSystem for OverlayFs {
     fn exists(&self, path: &Path) -> bool {
         self.overlay.contains_key(path) || self.inner.exists(path)
     }
+
+    fn resolve_existing_in(&self, dir: &Path, relative: &Path) -> Option<PathBuf> {
+        let candidate = dir.join(relative);
+        if self.overlay.contains_key(&candidate) {
+            return Some(candidate);
+        }
+        self.inner.resolve_existing_in(dir, relative)
+    }
 }
 
 /// The outline of `text`, the content of the file at `path`, with its includes.

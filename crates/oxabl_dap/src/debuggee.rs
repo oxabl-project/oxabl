@@ -6,7 +6,7 @@
 //! AVM, and then runs the target. The adapter connects, sends its first commands, and then
 //! writes the key (`docs/design/debugger.md`, "Launch").
 
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -33,23 +33,38 @@ pub const CLASS_PREFIX: &str = "class:";
 /// an AVM behind `docker exec` needs.
 pub const PROCESS_ID_MARKER: &str = "oxabl-debug-pid:";
 
-// `/proc/self/stat` exists only on Linux: elsewhere `SEARCH` gives `?` and no line is written.
+// The wrapper writes the process id of the AVM first, in the way of the system that the AVM runs
+// on, so no other system can decide it. On Unix it reads `/proc/self/stat`, and no line is written
+// where there is no such file. On Windows the preprocessor keeps a call of `GetCurrentProcessId`
+// in `kernel32.dll`, which a Unix compile never sees.
 const WRAPPER_SOURCE: &str = "/* The debug adapter runs the program of a launch request through this file. */\n\
 DEFINE VARIABLE cTarget AS CHARACTER NO-UNDO.\n\
 DEFINE VARIABLE cStat AS CHARACTER NO-UNDO.\n\
+DEFINE VARIABLE iPid AS INTEGER NO-UNDO.\n\
 DEFINE VARIABLE oTarget AS Progress.Lang.Object NO-UNDO.\n\
 cTarget = SESSION:PARAMETER.\n\
+&IF \"{&OPSYS}\" = \"UNIX\" &THEN\n\
 IF SEARCH(\"/proc/self/stat\") <> ? THEN DO:\n\
     INPUT FROM VALUE(\"/proc/self/stat\") NO-ECHO.\n\
     IMPORT UNFORMATTED cStat.\n\
     INPUT CLOSE.\n\
     MESSAGE \"oxabl-debug-pid:\" + ENTRY(1, cStat, \" \").\n\
 END.\n\
+&ENDIF\n\
+&IF \"{&OPSYS}\" = \"WIN32\" &THEN\n\
+RUN GetCurrentProcessId (OUTPUT iPid).\n\
+MESSAGE \"oxabl-debug-pid:\" + STRING(iPid).\n\
+&ENDIF\n\
 READKEY.\n\
 IF cTarget BEGINS \"class:\" THEN\n\
     oTarget = DYNAMIC-NEW SUBSTRING(cTarget, 7) ().\n\
 ELSE\n\
-    RUN VALUE(cTarget).\n";
+    RUN VALUE(cTarget).\n\
+&IF \"{&OPSYS}\" = \"WIN32\" &THEN\n\
+PROCEDURE GetCurrentProcessId EXTERNAL \"kernel32.dll\":\n\
+    DEFINE RETURN PARAMETER piPid AS LONG.\n\
+END PROCEDURE.\n\
+&ENDIF\n";
 
 const LINE_BYTES_MAX: usize = 16 * 1024;
 /// How long a try to end the AVM waits for the process to exit.
@@ -78,6 +93,72 @@ pub struct Plan {
     pub port_reservation: Option<Arc<PortReservation>>,
     /// The command that kills the AVM by its process id, with `{pid}` in it.
     pub terminate_command: Option<Vec<String>>,
+    /// The ini file that gives a Windows AVM the PROPATH, beside the wrapper.
+    pub propath_ini: Option<PropathIni>,
+}
+
+/// The ini file that gives a Windows AVM its PROPATH. `_progres.exe` on Windows reads the PROPATH
+/// from the registry and ignores the `PROPATH` variable, unless `-basekey INI -ininame <file>`
+/// names an ini file. `oxabl run` gives a Windows client its PROPATH the same way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PropathIni {
+    /// Where the file is written, on this machine: the wrapper file with `.ini` added.
+    pub file: PathBuf,
+    /// The file as the AVM sees it: the wrapper as the AVM sees it, with `.ini` added.
+    pub avm_path: String,
+    pub text: String,
+}
+
+/// The start of every ini file of this adapter.
+const INI_HEADER: &str = "[Startup]\r\nPROPATH=";
+
+/// The middle of every ini file of this adapter, between its two PROPATH values.
+const INI_MIDDLE: &str = "\r\n[WinChar Startup]\r\nPROPATH=";
+
+/// Whether `content` has the exact form that `propath_ini` writes: both sections, the same one
+/// line PROPATH in each, and nothing else.
+fn is_adapter_ini(content: &[u8]) -> bool {
+    let Some(rest) = content.strip_prefix(INI_HEADER.as_bytes()) else {
+        return false;
+    };
+    let Some(end) = rest.iter().position(|byte| matches!(byte, b'\r' | b'\n')) else {
+        return false;
+    };
+    let (propath, rest) = rest.split_at(end);
+    let Some(rest) = rest.strip_prefix(INI_MIDDLE.as_bytes()) else {
+        return false;
+    };
+    rest.strip_prefix(propath)
+        .is_some_and(|tail| tail == b"\r\n")
+}
+
+/// The most bytes that an old ini file of this adapter may have.
+const INI_BYTES_MAX: u64 = 1024 * 1024;
+
+/// The ini file for a launch: `None` when the AVM is not a Windows AVM (the path of the wrapper as
+/// the AVM sees it has no drive and is no share) or there is no PROPATH to give. The client of
+/// the console and of batch reads the `[WinChar Startup]` section, and the graphical client the
+/// `[Startup]` section, so the file holds both, with the lines ended by CR LF.
+fn propath_ini(wrapper_file: &Path, wrapper_avm: &str, propath: &str) -> Option<PropathIni> {
+    if propath.is_empty() || !is_windows_path(wrapper_avm) {
+        return None;
+    }
+    let mut file = wrapper_file.as_os_str().to_owned();
+    file.push(".ini");
+    Some(PropathIni {
+        file: PathBuf::from(file),
+        avm_path: format!("{wrapper_avm}.ini"),
+        text: format!("{INI_HEADER}{propath}{INI_MIDDLE}{propath}\r\n"),
+    })
+}
+
+/// Whether `path` starts with a drive (`C:\` or `C:/`) or is a share (`\\server\share`).
+fn is_windows_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let drive = bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(1) == Some(&b':')
+        && matches!(bytes.get(2), Some(b'/' | b'\\'));
+    drive || path.starts_with("\\\\")
 }
 
 /// The file name of a wrapper path, for the frames to hide.
@@ -145,6 +226,10 @@ pub fn plan_with(arguments: &LaunchArguments, startup: &[String]) -> Result<Plan
         .clone()
         .or_else(|| default_terminate_command(&argv));
     argv.extend(startup.iter().cloned());
+    let propath_ini = propath_ini(&wrapper_file, &wrapper_avm, &propath);
+    if let Some(ini) = &propath_ini {
+        argv.extend(["-basekey", "INI", "-ininame", &ini.avm_path].map(str::to_string));
+    }
     argv.extend([
         "-p".to_string(),
         wrapper_avm.clone(),
@@ -164,6 +249,7 @@ pub fn plan_with(arguments: &LaunchArguments, startup: &[String]) -> Result<Plan
         port,
         port_reservation,
         terminate_command,
+        propath_ini,
     })
 }
 
@@ -400,13 +486,7 @@ pub(crate) fn directory_name() -> String {
 }
 
 fn make_private_directory(directory: &Path) -> io::Result<()> {
-    let mut builder = DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(directory)
+    oxabl_sys::security::create_private_dir(directory)
 }
 
 // Opens the file at `path` for one read, with no link followed. `NONBLOCK` keeps a FIFO from
@@ -421,12 +501,10 @@ pub(crate) fn open_for_check(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+// A link or reparse point is refused. A FIFO does not exist on Windows.
 #[cfg(not(unix))]
 pub(crate) fn open_for_check(path: &Path) -> io::Result<File> {
-    if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
-        return Err(io::Error::other("a link"));
-    }
-    File::open(path)
+    oxabl_sys::security::open_no_reparse(path)
 }
 
 // Removes the file at a path that the caller named, only when it is an old wrapper of this
@@ -492,9 +570,32 @@ fn lock_unused(file: &File, path: &Path) -> io::Result<bool> {
     Ok(held.dev() == named.dev() && held.ino() == named.ino())
 }
 
+// Windows has no advisory lock: a locked range of a file cannot be read by another process, and
+// the AVM has to read the wrapper. A session of a named wrapper path holds a lock on a file next to
+// it instead (see `hold_wrapper_path`), so an old wrapper that this function sees is not in use.
 #[cfg(not(unix))]
 fn lock_unused(_file: &File, _path: &Path) -> io::Result<bool> {
     Ok(true)
+}
+
+// What a session holds so that no other session of this adapter uses its wrapper path: the wrapper
+// file itself on Unix, locked with `flock` (it is advisory, so the AVM reads the file all the
+// same), and on Windows a file next to a named wrapper, which goes with the session.
+#[derive(Debug)]
+struct WrapperLock {
+    _file: File,
+    #[cfg(windows)]
+    beside: PathBuf,
+}
+
+#[cfg(windows)]
+impl Drop for WrapperLock {
+    fn drop(&mut self) {
+        // The file goes while the lock is held, so no session finds it unlocked and leaves it.
+        if std::fs::remove_file(&self.beside).is_err() {
+            // Gone already.
+        }
+    }
 }
 
 // Locks the wrapper file that this session just made. The lock is held until the session ends.
@@ -504,13 +605,132 @@ fn lock_own(file: &File) -> io::Result<()> {
         .map_err(io::Error::from)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn lock_own(_file: &File) -> io::Result<()> {
     Ok(())
 }
 
+// On Unix the lock is on the wrapper file, which `lock_own` takes.
+#[cfg(unix)]
+fn hold_wrapper_path(_wrapper: &Path) -> io::Result<Option<WrapperLock>> {
+    Ok(None)
+}
+
+#[cfg(unix)]
+fn held_by(file: File, _beside: Option<WrapperLock>) -> Option<WrapperLock> {
+    Some(WrapperLock { _file: file })
+}
+
+#[cfg(windows)]
+fn held_by(_file: File, beside: Option<WrapperLock>) -> Option<WrapperLock> {
+    beside
+}
+
+// What one try to lock the file next to a wrapper path found.
+#[cfg(windows)]
+#[derive(Debug)]
+enum Attempt {
+    // This process holds the lock, on the file that the path names.
+    Held(File),
+    // Another session holds the lock.
+    Busy,
+    // The path no longer names the locked file: its holder deleted it while we opened it.
+    Replaced,
+}
+
+// Locks `file`, which was opened at `beside`, and checks that `beside` still names it. A session
+// that ends deletes its file by name before it closes the handle, so a lock can succeed on a file
+// that no path names. Another session could then lock a new file at the same path, and both would
+// think they hold the wrapper path (the same check as `ports::claim`).
+#[cfg(windows)]
+fn lock_named(file: File, beside: &Path) -> io::Result<Attempt> {
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(Attempt::Busy),
+        Err(std::fs::TryLockError::Error(error)) => return Err(error),
+    }
+    let held = oxabl_sys::file_facts(&file)?;
+    match oxabl_sys::file_facts_at(beside) {
+        Ok(named)
+            if (named.volume, named.file_id_high, named.file_id_low)
+                == (held.volume, held.file_id_high, held.file_id_low) =>
+        {
+            Ok(Attempt::Held(file))
+        }
+        _ => Ok(Attempt::Replaced),
+    }
+}
+
+// The tries that `hold_wrapper_path` makes while the file next to the path keeps going away. Each
+// one follows the end of a session, so a few are enough.
+#[cfg(windows)]
+const HOLD_TRIES_MAX: u32 = 20;
+
+// Takes the lock on the file next to the wrapper path of a launch that names one. A session that
+// runs has it, so a second launch is refused, and the lock goes with the process of the adapter,
+// also when it is killed. A private directory made for the launch needs none.
+#[cfg(windows)]
+fn hold_wrapper_path(wrapper: &Path) -> io::Result<Option<WrapperLock>> {
+    let mut name = wrapper.as_os_str().to_owned();
+    name.push(".lock");
+    let beside = PathBuf::from(name);
+    for attempt in 0..HOLD_TRIES_MAX {
+        let file = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&beside)
+        {
+            Ok(file) => file,
+            // A session that ends has deleted the file, which another process cannot open until
+            // the last handle of it is closed. On the last try the error is a real one (a
+            // directory or a read-only file at the name), and the caller gets it.
+            Err(error)
+                if error.kind() == io::ErrorKind::PermissionDenied
+                    && attempt + 1 < HOLD_TRIES_MAX =>
+            {
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            Err(error) => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("cannot open {}: {error}", beside.display()),
+                ));
+            }
+        };
+        match lock_named(file, &beside)? {
+            Attempt::Held(file) => {
+                return Ok(Some(WrapperLock {
+                    _file: file,
+                    beside,
+                }));
+            }
+            Attempt::Busy => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "wrapperPath {} is the wrapper of another debug session that is running: give each session its own wrapperPath, or none",
+                        wrapper.display()
+                    ),
+                ));
+            }
+            Attempt::Replaced => {}
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::WouldBlock,
+        format!(
+            "cannot lock {}: the file went away {HOLD_TRIES_MAX} times in a row",
+            beside.display()
+        ),
+    ))
+}
+
 // Says why a directory is not safe for the wrapper: the AVM reads the wrapper after the adapter
 // writes it, so another user who can write the directory could replace it in between.
+#[cfg(unix)]
 fn unsafe_directory(owner: u32, user: u32, mode: u32) -> Option<&'static str> {
     if owner != user {
         Some("is not owned by you")
@@ -539,19 +759,37 @@ fn check_wrapper_directory(directory: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn check_wrapper_directory(_directory: &Path) -> io::Result<()> {
-    Ok(())
+fn check_wrapper_directory(directory: &Path) -> io::Result<()> {
+    if oxabl_sys::security::is_private_dir_owned_by_current_user(directory)? {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "the directory {} of wrapperPath is not owned by you or can be used by others: use a directory that only you can use",
+                directory.display()
+            ),
+        ))
+    }
 }
 
 // Writes the wrapper to a file that did not exist. A path that the caller named may hold an old
 // wrapper: it is removed first, so the write never follows a link. The directory of such a path
-// must be one that only the user can write.
-fn write_wrapper(plan: &Plan) -> io::Result<File> {
-    if plan.wrapper_dir_made.is_none() {
+// must be one that only the user can write. The result is what the session holds so that no other
+// session uses the path (`None` for a private directory that the plan made, on Windows).
+//
+// The session holds the path before it touches the ini file: on Unix it creates and locks the
+// wrapper first, on Windows the lock file next to the path is taken first. Another launch of the
+// same path is then refused before it can remove or replace the ini file of this one.
+fn write_wrapper(plan: &Plan) -> io::Result<Option<WrapperLock>> {
+    let mut lock = None;
+    let named = plan.wrapper_dir_made.is_none();
+    if named {
         if let Some(directory) = plan.wrapper_file.parent() {
             std::fs::create_dir_all(directory)?;
             check_wrapper_directory(directory)?;
         }
+        lock = hold_wrapper_path(&plan.wrapper_file)?;
         remove_old_wrapper(&plan.wrapper_file)?;
     }
     let mut file = OpenOptions::new()
@@ -560,9 +798,82 @@ fn write_wrapper(plan: &Plan) -> io::Result<File> {
         .open(&plan.wrapper_file)?;
     // Locked before it has its content: a session that finds the file while it is written finds
     // a file that is not a wrapper yet, and leaves it.
-    lock_own(&file)?;
-    file.write_all(WRAPPER_SOURCE.as_bytes())?;
-    Ok(file)
+    let mut wrote_ini = false;
+    let written = lock_own(&file)
+        .and_then(|()| write_ini(plan, named, &mut wrote_ini))
+        .and_then(|()| file.write_all(WRAPPER_SOURCE.as_bytes()));
+    if let Err(error) = written {
+        // This session made these files and holds the path, so it removes what it wrote. A
+        // foreign ini file that the launch refused stays. The handle closes first: Windows
+        // keeps a file that is open after it is removed.
+        drop(file);
+        if wrote_ini {
+            if let Some(ini) = &plan.propath_ini {
+                if std::fs::remove_file(&ini.file).is_err() {
+                    // Gone already.
+                }
+            }
+        }
+        if std::fs::remove_file(&plan.wrapper_file).is_err() {
+            // Gone already.
+        }
+        return Err(error);
+    }
+    Ok(held_by(file, lock))
+}
+
+// Writes the ini file of a launch that has one, and sets `wrote` once the file exists. Only a
+// path that the caller named can hold an old file, and the session holds the path by now.
+fn write_ini(plan: &Plan, named: bool, wrote: &mut bool) -> io::Result<()> {
+    let Some(ini) = &plan.propath_ini else {
+        return Ok(());
+    };
+    if named {
+        remove_old_ini(&ini.file)?;
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&ini.file)?;
+    *wrote = true;
+    file.write_all(ini.text.as_bytes())
+}
+
+// Removes the file at the ini path of a wrapper path that the caller named, only when it is an old
+// ini file of this adapter: a regular file (not a link), not larger than `INI_BYTES_MAX`, with
+// exactly the form that `propath_ini` writes. Any other file is not ours, so the launch is refused
+// and the file stays as it was. The caller holds the wrapper path (see `write_wrapper`), so no
+// running session uses an ini file that is there.
+fn remove_old_ini(path: &Path) -> io::Result<()> {
+    let refuse = || {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!(
+                "{} exists and is not a PROPATH ini file of this adapter: it is left as it is",
+                path.display()
+            ),
+        )
+    };
+    let file = match open_for_check(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(refuse()),
+    };
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return Err(refuse());
+    }
+    let mut content = Vec::new();
+    if (&file)
+        .take(INI_BYTES_MAX + 1)
+        .read_to_end(&mut content)
+        .is_err()
+        || content.len() as u64 > INI_BYTES_MAX
+        || !is_adapter_ini(&content)
+    {
+        return Err(refuse());
+    }
+    drop(file);
+    std::fs::remove_file(path)
 }
 
 /// What a try to end the AVM can say.
@@ -580,12 +891,14 @@ pub struct Debuggee {
     child: Child,
     wrapper_file: PathBuf,
     wrapper_dir_made: Option<PathBuf>,
+    /// The ini file that gives the AVM its PROPATH, written beside the wrapper.
+    propath_ini: Option<PathBuf>,
     /// The process id of the AVM as the AVM sees it, from the first line of the wrapper.
     avm_pid: Option<u32>,
     terminate_command: Option<Vec<String>>,
     // The lock on the wrapper file, held until the session ends: no other session of this
     // adapter removes or replaces a wrapper that is in use.
-    wrapper_lock: Option<File>,
+    wrapper_lock: Option<WrapperLock>,
     // The claim on the debug port.
     port_reservation: Option<Arc<PortReservation>>,
 }
@@ -647,9 +960,10 @@ fn start_process(
         child,
         wrapper_file: plan.wrapper_file.clone(),
         wrapper_dir_made: plan.wrapper_dir_made.clone(),
+        propath_ini: plan.propath_ini.as_ref().map(|ini| ini.file.clone()),
         avm_pid: None,
         terminate_command: plan.terminate_command.clone(),
-        wrapper_lock: Some(wrapper_lock),
+        wrapper_lock,
         port_reservation: plan.port_reservation.clone(),
     };
     Ok((debuggee, stdin))
@@ -784,11 +1098,20 @@ impl Debuggee {
         )
     }
 
-    /// Removes the wrapper and the directory that was made for it.
+    /// Removes the wrapper, its ini file and the directory that was made for them.
     pub fn remove_wrapper(&mut self) {
+        // The ini file goes first, while the lock holds the path: a session that takes the path
+        // after the wrapper is gone would otherwise write an ini file that this one removes.
+        if let Some(ini) = self.propath_ini.take() {
+            if std::fs::remove_file(ini).is_err() {
+                // Not written, or removed already.
+            }
+        }
         if std::fs::remove_file(&self.wrapper_file).is_err() {
             // Not written, or removed already.
         }
+        // The path is free for another session as soon as the wrapper is gone.
+        self.wrapper_lock = None;
         if let Some(directory) = self.wrapper_dir_made.take() {
             if std::fs::remove_dir(&directory).is_err() {
                 // Not empty or gone: it is a temporary directory.
@@ -922,6 +1245,21 @@ fn process_id_of(line: &str) -> Option<u32> {
 mod tests {
     use super::*;
 
+    // `Path::is_absolute` wants a drive on Windows.
+    #[cfg(unix)]
+    const HOST_DIR: &str = "/host/w";
+    #[cfg(windows)]
+    const HOST_DIR: &str = "C:/host/w";
+
+    // A command that starts, ends with success and reads nothing.
+    fn quick_command() -> Vec<String> {
+        if cfg!(windows) {
+            vec!["cmd".into(), "/C".into(), "exit 0".into()]
+        } else {
+            vec!["true".into()]
+        }
+    }
+
     fn launch() -> LaunchArguments {
         LaunchArguments {
             command: vec![
@@ -933,10 +1271,10 @@ mod tests {
                 "{root}".into(),
             ],
             program: Some("/w/a.p".into()),
-            cwd: Some("/host/w".into()),
+            cwd: Some(HOST_DIR.into()),
             root: Some("/avm/w".into()),
             propath: vec!["/avm/w".into(), "/avm/lib".into()],
-            wrapper_path: Some("/host/w/oxabl_debug_wrapper.p".into()),
+            wrapper_path: Some(format!("{HOST_DIR}/oxabl_debug_wrapper.p")),
             wrapper_avm_path: Some("/avm/w/oxabl_debug_wrapper.p".into()),
             port: Some(4321),
             ..LaunchArguments::default()
@@ -1042,6 +1380,7 @@ mod tests {
         assert!(plan(&arguments).unwrap_err().contains("absolute"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_directory_is_safe_only_when_the_user_owns_it_and_no_one_else_writes_it() {
         assert_eq!(unsafe_directory(1000, 1000, 0o40755), None);
@@ -1123,6 +1462,199 @@ mod tests {
             wrapper_name("C:\\w\\oxabl_debug_wrapper.p"),
             WRAPPER_FILE_NAME
         );
+    }
+
+    #[test]
+    fn a_windows_path_of_the_avm_is_passed_as_it_is() {
+        let mut arguments = launch();
+        arguments.root = Some("C:\\w".into());
+        arguments.wrapper_avm_path = Some("C:\\w\\oxabl_debug_wrapper.p".into());
+        arguments.propath = vec!["C:\\w".into(), "D:/lib".into()];
+        arguments.program = Some("C:/w/a.p".into());
+        let plan = plan(&arguments).unwrap();
+        assert_eq!(plan.argv[3], "C:\\w\\oxabl_debug_wrapper.p");
+        assert_eq!(plan.argv[5], "C:\\w");
+        assert_eq!(plan.argv.last().map(String::as_str), Some("C:/w/a.p"));
+        assert_eq!(
+            plan.env,
+            vec![("PROPATH".to_string(), "C:\\w,D:/lib".to_string())]
+        );
+        assert_eq!(plan.wrapper_name, WRAPPER_FILE_NAME);
+    }
+
+    /// `_progres.exe` on Windows ignores the `PROPATH` variable: a Windows AVM gets the PROPATH
+    /// in an ini file beside the wrapper, named just before the wrapper. A Unix AVM gets none.
+    #[test]
+    fn a_windows_avm_gets_the_propath_in_an_ini_file_beside_the_wrapper() {
+        let mut arguments = launch();
+        arguments.wrapper_avm_path = Some("C:/w/oxabl_debug_wrapper.p".into());
+        arguments.propath = vec!["C:\\w".into(), "D:/lib".into()];
+        let plan = plan(&arguments).unwrap();
+        let at = plan.argv.len() - 6;
+        assert_eq!(
+            plan.argv[at - 4..at],
+            [
+                "-basekey",
+                "INI",
+                "-ininame",
+                "C:/w/oxabl_debug_wrapper.p.ini"
+            ]
+        );
+        assert_eq!(plan.argv[at], "-p");
+        let ini = plan.propath_ini.as_ref().expect("an ini file");
+        assert_eq!(
+            ini.file,
+            Path::new(HOST_DIR).join("oxabl_debug_wrapper.p.ini")
+        );
+        assert_eq!(
+            ini.text,
+            "[Startup]\r\nPROPATH=C:\\w,D:/lib\r\n[WinChar Startup]\r\nPROPATH=C:\\w,D:/lib\r\n"
+        );
+        // The variable stays, for a command that passes it on.
+        assert_eq!(
+            plan.env,
+            [("PROPATH".to_string(), "C:\\w,D:/lib".to_string())]
+        );
+
+        let unix = super::plan(&launch()).unwrap();
+        assert!(unix.propath_ini.is_none());
+        assert!(
+            !unix.argv.iter().any(|word| word == "-ininame"),
+            "{:?}",
+            unix.argv
+        );
+        arguments.propath.clear();
+        let empty = super::plan(&arguments).unwrap();
+        assert!(empty.propath_ini.is_none());
+        assert!(!empty.argv.iter().any(|word| word == "-ininame"));
+    }
+
+    #[test]
+    fn the_ini_file_is_written_beside_the_wrapper_and_goes_with_it() {
+        let directory = scratch("ini");
+        let wrapper = directory.join("oxabl_debug_wrapper.p");
+        let ini = directory.join("oxabl_debug_wrapper.p.ini");
+        let mut arguments = launch();
+        arguments.command = quick_command();
+        arguments.cwd = None;
+        arguments.wrapper_path = Some(wrapper.to_string_lossy().into_owned());
+        arguments.wrapper_avm_path = Some("C:/w/oxabl_debug_wrapper.p".into());
+        let plan = plan(&arguments).unwrap();
+        let text = plan.propath_ini.as_ref().expect("an ini file").text.clone();
+        let (sender, _receiver) = std::sync::mpsc::sync_channel(8);
+        let (mut process, _stdin) = spawn(&plan, Encoding::Utf8, &sender).unwrap();
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), text);
+        process.remove_wrapper();
+        assert!(!ini.exists());
+
+        // An old ini file of this adapter is replaced; any other file is left, and the launch
+        // is refused.
+        std::fs::write(
+            &ini,
+            "[Startup]\r\nPROPATH=old\r\n[WinChar Startup]\r\nPROPATH=old\r\n",
+        )
+        .unwrap();
+        let (mut process, _stdin) = spawn(&plan, Encoding::Utf8, &sender).unwrap();
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), text);
+        process.remove_wrapper();
+        std::fs::write(&ini, "not ours").unwrap();
+        assert!(spawn(&plan, Encoding::Utf8, &sender).is_err());
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), "not ours");
+        assert!(!wrapper.exists(), "nothing is written for a refused launch");
+
+        // A person's own ini file that starts like ours and holds more is left as it is.
+        let own = "[Startup]\r\nPROPATH=old\r\n[WinChar Startup]\r\nPROPATH=old\r\n";
+        for foreign in [
+            format!("{own}DLC=C:/dlc\r\n"),
+            "[Startup]\r\nPROPATH=old\r\nDLC=C:/dlc\r\n".to_string(),
+            "[Startup]\r\nPROPATH=old\r\n[WinChar Startup]\r\nPROPATH=other\r\n".to_string(),
+            "[Startup]\r\nPROPATH=old\r\n".to_string(),
+            "[Startup]\r\nPROPATH=old".to_string(),
+        ] {
+            std::fs::write(&ini, &foreign).unwrap();
+            let error = spawn(&plan, Encoding::Utf8, &sender).unwrap_err();
+            assert!(error.to_string().contains("not a PROPATH ini"), "{error}");
+            assert_eq!(std::fs::read_to_string(&ini).unwrap(), foreign);
+            assert!(!wrapper.exists(), "nothing is written for a refused launch");
+        }
+        // The same file in the exact form is ours and is replaced.
+        std::fs::write(&ini, own).unwrap();
+        let (mut process, _stdin) = spawn(&plan, Encoding::Utf8, &sender).unwrap();
+        assert_eq!(std::fs::read_to_string(&ini).unwrap(), text);
+        process.remove_wrapper();
+        assert!(!ini.exists());
+        std::fs::remove_dir(&directory).unwrap();
+    }
+
+    /// Two sessions that name one `wrapperPath` race on its files. A session that starts must
+    /// find its own PROPATH in the ini file for as long as it runs, or be refused.
+    #[test]
+    fn two_launches_of_one_wrapper_path_never_share_an_ini_file() {
+        const LAUNCHES: usize = 1500;
+        let directory = scratch("ini-race");
+        let wrapper = directory.join("oxabl_debug_wrapper.p");
+        let ini = directory.join("oxabl_debug_wrapper.p.ini");
+        let (started, wrong) = (AtomicU32::new(0), AtomicU32::new(0));
+        thread::scope(|scope| {
+            for session in 0..2 {
+                let (wrapper, ini, started, wrong) = (&wrapper, &ini, &started, &wrong);
+                scope.spawn(move || {
+                    let mut arguments = launch();
+                    arguments.command = quick_command();
+                    arguments.cwd = None;
+                    arguments.wrapper_path = Some(wrapper.to_string_lossy().into_owned());
+                    arguments.wrapper_avm_path = Some("C:/w/oxabl_debug_wrapper.p".into());
+                    arguments.propath = vec![format!("C:/session{session}")];
+                    let plan = plan(&arguments).unwrap();
+                    let own = plan.propath_ini.as_ref().expect("an ini file").text.clone();
+                    let (sender, _receiver) = std::sync::mpsc::sync_channel(8);
+                    for _ in 0..LAUNCHES {
+                        let Ok((mut process, _stdin)) = spawn(&plan, Encoding::Utf8, &sender)
+                        else {
+                            continue;
+                        };
+                        started.fetch_add(1, Ordering::Relaxed);
+                        if std::fs::read_to_string(ini).ok().as_deref() != Some(own.as_str()) {
+                            wrong.fetch_add(1, Ordering::Relaxed);
+                        }
+                        process.remove_wrapper();
+                    }
+                });
+            }
+        });
+        assert!(started.load(Ordering::Relaxed) > 20, "the race did not run");
+        assert_eq!(
+            wrong.load(Ordering::Relaxed),
+            0,
+            "a session ran with another ini file"
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_wrapper_path_on_windows_needs_a_drive() {
+        let mut arguments = launch();
+        arguments.wrapper_path = Some("\\w\\oxabl_debug_wrapper.p".into());
+        assert!(plan(&arguments).unwrap_err().contains("absolute"));
+        arguments.wrapper_path = Some("C:\\w\\oxabl_debug_wrapper.p".into());
+        assert!(plan(&arguments).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_wrapper_directory_is_private_and_unique_on_windows() {
+        let mut arguments = launch();
+        arguments.wrapper_path = None;
+        arguments.wrapper_avm_path = None;
+        let first = plan(&arguments).unwrap();
+        let second = plan(&arguments).unwrap();
+        let directory = first.wrapper_dir_made.clone().unwrap();
+        assert_ne!(first.wrapper_file, second.wrapper_file);
+        assert!(oxabl_sys::security::is_private_dir_owned_by_current_user(&directory).unwrap());
+        first.discard();
+        second.discard();
+        assert!(!directory.exists());
     }
 
     fn argv(text: &[&str]) -> Vec<String> {
@@ -1212,7 +1744,9 @@ mod tests {
             std::process::id(),
             directory_name()
         ));
-        std::fs::create_dir(&directory).unwrap();
+        // The product refuses a wrapper directory that others can use, and the temporary
+        // directory of a Windows runner is one, so the test makes its own private one.
+        oxabl_sys::security::create_private_dir(&directory).unwrap();
         directory
     }
 
@@ -1251,7 +1785,7 @@ mod tests {
         let wrapper = directory.join("oxabl_debug_wrapper.p");
         std::os::unix::fs::symlink(&victim, &wrapper).unwrap();
         let mut arguments = launch();
-        arguments.command = vec!["true".into()];
+        arguments.command = quick_command();
         arguments.cwd = None;
         arguments.wrapper_path = Some(wrapper.to_string_lossy().into_owned());
         let plan = plan(&arguments).unwrap();
@@ -1271,7 +1805,7 @@ mod tests {
         let wrapper = directory.join("oxabl_debug_wrapper.p");
         std::fs::write(&wrapper, WRAPPER_SOURCE).unwrap();
         let mut arguments = launch();
-        arguments.command = vec!["true".into()];
+        arguments.command = quick_command();
         arguments.cwd = None;
         arguments.wrapper_path = Some(wrapper.to_string_lossy().into_owned());
         let plan = plan(&arguments).unwrap();
@@ -1290,13 +1824,12 @@ mod tests {
         std::fs::remove_dir(&directory).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_wrapper_that_another_session_uses_is_not_replaced_and_is_free_when_that_session_ends() {
         let directory = scratch("lock");
         let wrapper = directory.join("oxabl_debug_wrapper.p");
         let mut arguments = launch();
-        arguments.command = vec!["true".into()];
+        arguments.command = quick_command();
         arguments.cwd = None;
         arguments.wrapper_path = Some(wrapper.to_string_lossy().into_owned());
         let plan = plan(&arguments).unwrap();
@@ -1323,7 +1856,78 @@ mod tests {
         std::fs::remove_dir(&directory).unwrap();
     }
 
-    #[cfg(unix)]
+    // A session that ends deletes its lock file by name and then closes its handle. A session that
+    // opened the file before that gets the lock of a file that no path names: it must not count as
+    // held, or a third session could lock a new file at the same path.
+    #[cfg(windows)]
+    #[test]
+    fn a_lock_on_a_file_that_its_holder_deleted_is_not_held() {
+        let directory = scratch("lock-replaced");
+        let wrapper = directory.join("oxabl_debug_wrapper.p");
+        let first = hold_wrapper_path(&wrapper).unwrap().unwrap();
+        let beside = first.beside.clone();
+
+        // The second session opens the file while the first one still holds it.
+        let opened = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&beside)
+            .unwrap();
+        // The first one ends: the name goes, then the lock.
+        drop(first);
+        assert!(!beside.exists());
+
+        assert!(matches!(
+            lock_named(opened, &beside).unwrap(),
+            Attempt::Replaced
+        ));
+
+        // A third session that makes the file anew gets it.
+        let third = hold_wrapper_path(&wrapper).unwrap().unwrap();
+        drop(third);
+        std::fs::remove_dir(&directory).unwrap();
+    }
+
+    // The lock of a file that another session holds is busy, not replaced.
+    #[cfg(windows)]
+    #[test]
+    fn a_lock_file_that_another_session_holds_is_busy() {
+        let directory = scratch("lock-busy");
+        let wrapper = directory.join("oxabl_debug_wrapper.p");
+        let first = hold_wrapper_path(&wrapper).unwrap().unwrap();
+        let opened = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&first.beside)
+            .unwrap();
+        assert!(matches!(
+            lock_named(opened, &first.beside).unwrap(),
+            Attempt::Busy
+        ));
+        drop(first);
+        std::fs::remove_dir(&directory).unwrap();
+    }
+
+    // A name that cannot be opened for a lasting reason gives its own error, not the one of a
+    // file that keeps going away.
+    #[cfg(windows)]
+    #[test]
+    fn a_lock_name_that_is_a_directory_gives_the_open_error() {
+        let directory = scratch("lock-directory");
+        let wrapper = directory.join("oxabl_debug_wrapper.p");
+        let beside = directory.join("oxabl_debug_wrapper.p.lock");
+        std::fs::create_dir(&beside).unwrap();
+        let error = hold_wrapper_path(&wrapper).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+        assert!(!error.to_string().contains("went away"), "{error}");
+        assert!(
+            error.to_string().contains(&beside.display().to_string()),
+            "{error}"
+        );
+        std::fs::remove_dir(&beside).unwrap();
+        std::fs::remove_dir(&directory).unwrap();
+    }
+
     #[test]
     fn an_old_wrapper_that_no_session_uses_is_replaced_though_it_was_locked_once() {
         // The lock of a session that ended is gone with its descriptor, whatever way it ended: a
@@ -1332,7 +1936,7 @@ mod tests {
         let wrapper = directory.join("oxabl_debug_wrapper.p");
         std::fs::write(&wrapper, WRAPPER_SOURCE).unwrap();
         let mut arguments = launch();
-        arguments.command = vec!["true".into()];
+        arguments.command = quick_command();
         arguments.cwd = None;
         arguments.wrapper_path = Some(wrapper.to_string_lossy().into_owned());
         let plan = plan(&arguments).unwrap();
@@ -1350,7 +1954,6 @@ mod tests {
         arguments
     }
 
-    #[cfg(unix)]
     #[test]
     fn two_plans_that_name_the_same_port_cannot_both_claim_it_and_a_free_port_is_never_given_twice()
     {
@@ -1391,12 +1994,10 @@ mod tests {
         assert!(warning.contains("Another program listens"), "{warning}");
         assert!(warning.contains(&taken.to_string()), "{warning}");
         // The claim is kept: another session cannot take the port while this one holds it.
-        if cfg!(unix) {
-            let mut other = plan(&local_launch(taken)).unwrap();
-            let error = other.claim_named_port().unwrap_err();
-            assert!(error.contains("another debug session"), "{error}");
-            other.discard();
-        }
+        let mut other = plan(&local_launch(taken)).unwrap();
+        let error = other.claim_named_port().unwrap_err();
+        assert!(error.contains("another debug session"), "{error}");
+        other.discard();
         busy.discard();
 
         // A free port gives no warning.

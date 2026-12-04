@@ -120,11 +120,13 @@ export async function serverCrashLoop(ctx) {
   const profile = makeProfile(name, { files: ["sample.p"], settings: { "oxabl.updates": "off" } });
   const log = path.join(profile.root, "starts.log");
   const script = path.join(profile.root, "fake-oxabl.sh");
-  fs.writeFileSync(script, `#!/bin/sh\ndate +%s.%N >> "${log}"\nexit 1\n`, { mode: 0o755 });
+  // The extension asks the binary for `--version` once or twice before the language client starts (it
+  // names the version in the output channel). Only the starts of the server count here.
+  fs.writeFileSync(script, `#!/bin/sh\n[ "$1" = "--version" ] || date +%s.%N >> "${log}"\nexit 1\n`, { mode: 0o755 });
   const settings = path.join(profile.userData, "User", "settings.json");
   fs.writeFileSync(settings, JSON.stringify({ ...JSON.parse(fs.readFileSync(settings, "utf8")), "oxabl.server.path": script }));
   installVsix(ctx.exe, profile, ctx.vsix);
-  const server = await startFakeGitHub({ installed: ctx.installed, newest: "99.0.0" });
+  const server = await startFakeGitHub();
   const vs = await launch(ctx.exe, profile, { open: ["sample.p"], env: { OXABL_UPDATE_API_URL: server.url } });
   try {
     await waitForLanguage(vs.page, "ABL");
@@ -317,7 +319,7 @@ export async function serverSoak(ctx) {
   fs.writeFileSync(path.join(profile.workspace, bigFile), fuzzedFile(400_000));
   fs.writeFileSync(path.join(profile.workspace, "oxabl.toml"), '[workspace]\nname = "soak"\n');
   installVsix(ctx.exe, profile, ctx.vsix);
-  const server = await startFakeGitHub({ installed: ctx.installed, newest: "99.0.0" });
+  const server = await startFakeGitHub();
   const vs = await launch(ctx.exe, profile, {
     open: [bigFile],
     env: { OXABL_UPDATE_API_URL: server.url, XDG_RUNTIME_DIR: runtimeDir },

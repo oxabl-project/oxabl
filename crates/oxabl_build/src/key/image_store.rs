@@ -149,5 +149,5 @@ pub fn save(path: &Path, images: &[StoredImage]) -> std::io::Result<()> {
     let document = json!({ "format": FORMAT, "databases": databases });
     let temp = path.with_extension(format!("json.tmp-{}", std::process::id()));
     std::fs::write(&temp, document.to_string())?;
-    std::fs::rename(&temp, path)
+    crate::files::rename_replacing(&temp, path)
 }

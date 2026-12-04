@@ -22,7 +22,8 @@ use oxabl_build::view::{self, Text, ViewKind};
 use oxabl_build::worker::Cancel;
 use serde::{Deserialize, Serialize};
 
-use crate::{Server, path_to_uri, uri_to_path};
+use crate::uri::ClientUriMap;
+use crate::{Server, uri_to_path};
 
 pub(crate) const VIEW_METHOD: &str = "oxabl/compileView";
 pub(crate) const SYNTAX_METHOD: &str = "oxabl/checkSyntax";
@@ -168,16 +169,17 @@ struct Answer {
     notes: Vec<String>,
 }
 
-/// The file `file`, root-relative as the view names it, as a URI.
-fn uri_of(root: &Path, file: &str) -> Option<String> {
-    let path = match file.starts_with('/') {
-        true => PathBuf::from(file),
-        false => root.join(file),
-    };
-    path_to_uri(&path).map(|uri| uri.as_str().to_string())
+/// The file `file`, root-relative as the view names it, as a URI in the words
+/// of the client (`uris`): the drive spelling of the client, and the root as it
+/// declared it.
+///
+/// `Path::join` keeps an absolute `file` as it is, on every system.
+fn uri_of((root, uris): (&Path, &ClientUriMap), file: &str) -> Option<String> {
+    uris.uri_for_path(&root.join(file))
+        .map(|uri| uri.as_str().to_string())
 }
 
-fn answer(root: &Path, done: view::View) -> Answer {
+fn answer((root, uris): (&Path, &ClientUriMap), done: view::View) -> Answer {
     let messages = done
         .messages
         .iter()
@@ -188,7 +190,7 @@ fn answer(root: &Path, done: view::View) -> Answer {
                 severity: message.severity.name(),
                 number: message.number,
                 file: message.file.clone(),
-                uri: uri_of(root, &message.file),
+                uri: uri_of((root, uris), &message.file),
                 range: Range::new(Position::new(line, column), Position::new(line, column)),
                 message: message.text.clone(),
             }
@@ -199,7 +201,7 @@ fn answer(root: &Path, done: view::View) -> Answer {
         .iter()
         .map(|link| Link {
             output_line: link.output_line,
-            uri: uri_of(root, &link.file),
+            uri: uri_of((root, uris), &link.file),
             file: link.file.clone(),
             line: link.line.saturating_sub(1),
         })
@@ -234,17 +236,17 @@ enum Failure {
 /// One compile, run on the thread that calls it. A panic anywhere in it is a
 /// failure, so the client always gets an answer.
 fn compile(
-    root: &Path,
+    (root, uris): (&Path, &ClientUriMap),
     file: &Path,
     text: Option<&str>,
     how: (ViewKind, Cancel),
 ) -> Result<Answer, Failure> {
-    oxabl_common::catch_panic(|| compile_unguarded(root, file, text, how))
+    oxabl_common::catch_panic(|| compile_unguarded((root, uris), file, text, how))
         .map_err(|panic| Failure::Failed(format!("the compile failed: {panic}")))?
 }
 
 fn compile_unguarded(
-    root: &Path,
+    (root, uris): (&Path, &ClientUriMap),
     file: &Path,
     text: Option<&str>,
     (kind, cancel): (ViewKind, Cancel),
@@ -262,7 +264,7 @@ fn compile_unguarded(
         BuildError::Cancelled => Failure::Cancelled,
         other => Failure::Failed(other.to_string()),
     })?;
-    Ok(answer(root, done))
+    Ok(answer((root, uris), done))
 }
 
 #[derive(Serialize)]
@@ -357,6 +359,7 @@ impl Server<'_> {
             .get(&asked.uri)
             .map(|document| document.text());
         let root = self.session_root.clone();
+        let uris = self.client_uris.clone();
         let id = req.id.clone();
         let cancel = Cancel::new();
         let Some(running) = Running::start(&root, &id, &self.compile_views, &cancel) else {
@@ -374,8 +377,12 @@ impl Server<'_> {
                 let (sender, id) = (sender.clone(), id.clone());
                 move || {
                     let slot = running;
-                    let outcome =
-                        compile(&root, &asked.file, text.as_deref(), (asked.kind, cancel));
+                    let outcome = compile(
+                        (&root, &uris),
+                        &asked.file,
+                        text.as_deref(),
+                        (asked.kind, cancel),
+                    );
                     // Free the place before the answer, so a client that sends
                     // the next request on the answer is not refused.
                     drop(slot);

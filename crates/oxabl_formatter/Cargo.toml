@@ -1,6 +1,6 @@
 [package]
 name = "oxabl_formatter"
-version = "5.0.0"
+version = "5.0.1"
 edition = "2024"
 license = "MIT"
 description = "Layout-only formatting engine for Progress ABL, built on the oxabl fidelity substrate"
@@ -8,13 +8,13 @@ repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_formatter"
 
 [dependencies]
 oxabl_ast = { path = "../oxabl_ast", version = "9.0.0" }
-oxabl_common = { path = "../oxabl_common", version = "3.0.0" }
-oxabl_lexer = { path = "../oxabl_lexer", version = "5.0.0" }
-oxabl_parser = { path = "../oxabl_parser", version = "8.0.0" }
+oxabl_common = { path = "../oxabl_common", version = "4.0.0" }
+oxabl_lexer = { path = "../oxabl_lexer", version = "5.0.1" }
+oxabl_parser = { path = "../oxabl_parser", version = "8.0.1" }
 oxabl_style = { path = "../oxabl_style", version = "0.3.0" }
 
 [dev-dependencies]
-oxabl_lexer = { path = "../oxabl_lexer", version = "5.0.0", features = [
+oxabl_lexer = { path = "../oxabl_lexer", version = "5.0.1", features = [
     "test-counters",
 ] }
 criterion = { version = "4.3.0", package = "codspeed-criterion-compat" }

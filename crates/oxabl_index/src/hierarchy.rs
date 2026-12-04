@@ -789,6 +789,10 @@ impl<I: WorkspaceIndex> WorkspaceIndex for LookupMemo<I> {
     fn searches_any_path(&self) -> bool {
         self.inner.searches_any_path()
     }
+
+    fn dotnet(&self) -> Option<&oxabl_dotnet::DotnetCatalog> {
+        self.inner.dotnet()
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -141,6 +141,19 @@ impl<F: FileSystem + ?Sized> FileSystem for ObservingFileSystem<F> {
         exists
     }
 
+    fn resolve_existing_in(&self, dir: &Path, relative: &Path) -> Option<PathBuf> {
+        match self.inner.resolve_existing_in(dir, relative) {
+            Some(found) => {
+                self.record(|o| o.add_read(&found));
+                Some(found)
+            }
+            None => {
+                self.record(|o| o.add_absent(&dir.join(relative)));
+                None
+            }
+        }
+    }
+
     fn find_ignoring_case(&self, dir: &Path, relative: &Path) -> Vec<PathBuf> {
         self.find_ignoring_case_listing(dir, relative, &mut Vec::new())
     }

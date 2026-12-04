@@ -25,6 +25,7 @@ use serde_json::Value;
 use crate::code_lens::lens_file;
 use crate::position::byte_to_position;
 use crate::references::{InFlight, locations, with_dropped};
+use crate::uri::ClientUriMap;
 use crate::{Server, uri_to_path};
 
 /// The client command a resolved lens runs. Its arguments are the `uri` and
@@ -414,6 +415,7 @@ impl Server<'_> {
             host: self.host.clone(),
             session_root: self.session_root.clone(),
             encoding: self.encoding.clone(),
+            uris: self.client_uris.clone(),
             sender: self.connection.sender.clone(),
             in_flight: self.references.clone(),
             cache: self.reference_cache.clone(),
@@ -642,6 +644,7 @@ struct BatchJob {
     host: SessionHost,
     session_root: PathBuf,
     encoding: PositionEncodingKind,
+    uris: ClientUriMap,
     sender: crossbeam_channel::Sender<Message>,
     in_flight: InFlight,
     cache: ResolveCache,
@@ -1244,7 +1247,7 @@ fn lens_outcome(
             );
             let volatile = answer.volatile;
             let pass = answer.pass.clone();
-            let mut title = title(answer, kind, overrides, &job.encoding);
+            let mut title = title(answer, kind, overrides, (&job.encoding, &job.uris));
             title.settled = !volatile && title.opens;
             if title.settled
                 && let Some(made) = batch.key.generations
@@ -1388,7 +1391,7 @@ fn title(
     answer: ReferenceAnswer,
     kind: Kind,
     overrides: bool,
-    encoding: &PositionEncodingKind,
+    (encoding, uris): (&PositionEncodingKind, &ClientUriMap),
 ) -> Title {
     if !answer.resolved {
         return unknown("oxabl does not resolve this name");
@@ -1401,7 +1404,7 @@ fn title(
         .iter()
         .map(|target| canonical_path(&target.path))
         .collect();
-    let places = locations(answer, encoding);
+    let places = locations(answer, encoding, uris);
     let shown = places.len();
     // The gaps of this answer come first: they can date or cut the search.
     let mut reasons: Vec<String> = with_dropped(&gaps, wanted - shown)

@@ -10,9 +10,9 @@
 //!
 //! | Variable | Meaning |
 //! | --- | --- |
-//! | `OXABL_OPENEDGE_EXEC` | The command that runs a program where OpenEdge is, as a JSON array that ends with the container, with `{root}` for the working directory, for example `["docker","exec","-i","-w","{root}","abl"]`. |
+//! | `OXABL_OPENEDGE_EXEC` | The command that runs a program where OpenEdge is, as a JSON array that ends with the container, with `{root}` for the working directory, for example `["docker","exec","-i","-w","{root}","abl"]`. The tests give it `bash -s` and a script on its stdin. On Windows it is `["env"]` with the `usr\bin` directory of Git for Windows first on `PATH`, so that `env` starts Git's `bash`. |
 //! | `OXABL_OPENEDGE_SCRATCH` | A directory there, where the tests make their databases. |
-//! | `OXABL_OPENEDGE_DLC` | The installation there. Default `/psc/dlc`. |
+//! | `OXABL_OPENEDGE_DLC` | The installation there. Default `/psc/dlc`. A path with a drive letter (`C:/Progress/OpenEdge`) is a Windows installation: its tools `proutil`, `proshut`, `proserve` and `sqlexp` are `.bat` files, which the scripts name by their full path. |
 //! | `OXABL_OPENEDGE_WORKSPACE`, `OXABL_OPENEDGE_WORKER_ROOT`, `OXABL_OPENEDGE_PROVERSION` | As in `build_openedge.rs`. |
 //!
 //! Run: `cargo test -p oxabl --test build_openedge_scratch -- --ignored --nocapture`.
@@ -186,6 +186,19 @@ impl Scratch {
         }
     }
 
+    /// The command of the OpenEdge tool `name` in a script. On Unix the name,
+    /// which the script finds on `PATH`. A Windows installation has some
+    /// tools as `.bat` files, which `bash` finds only by their full name.
+    fn tool(&self, name: &str) -> String {
+        match (common::path_text::is_windows(&self.dlc), name) {
+            (false, _) => name.to_string(),
+            (true, "proutil" | "proshut" | "proserve" | "sqlexp") => {
+                format!("{}/bin/{name}.bat", self.dlc)
+            }
+            (true, _) => format!("{}/bin/{name}", self.dlc),
+        }
+    }
+
     /// Runs a shell command in the directory of the database; returns its
     /// output, whatever its exit.
     fn shell(&self, db: &str, command: &str) -> String {
@@ -196,10 +209,21 @@ impl Scratch {
         ))
     }
 
-    /// Starts a server for the database, on TCP `port` when given.
+    /// Starts a server for the database, on TCP `port` when given. On Unix
+    /// `_mprosrv` starts the broker in the background and leaves the output of
+    /// the script. On Windows `_mprosrv` stays in the foreground, so `proserve`
+    /// starts it, and the broker keeps the handles that it inherits: its output
+    /// goes to a file, or the script's output would never end.
     fn serve(&mut self, db: &str, port: Option<u16>) {
         let tcp = port.map(|port| format!(" -S {port}")).unwrap_or_default();
-        let output = self.shell(db, &format!("_mprosrv {db}{tcp} -n 20; sleep 1"));
+        let command = match common::path_text::is_windows(&self.dlc) {
+            true => format!(
+                "{} {db}{tcp} -n 20 > serve.log 2>&1 < /dev/null; sleep 1; cat serve.log",
+                self.tool("proserve")
+            ),
+            false => format!("_mprosrv {db}{tcp} -n 20; sleep 1"),
+        };
+        let output = self.shell(db, &command);
         assert!(
             !output.contains("**"),
             "the server did not start:\n{output}"
@@ -208,7 +232,7 @@ impl Scratch {
     }
 
     fn stop(&mut self, db: &str) {
-        self.shell(db, &format!("proshut {db} -by; sleep 1"));
+        self.shell(db, &format!("{} {db} -by; sleep 1", self.tool("proshut")));
         self.served.retain(|served| served != db);
     }
 
@@ -614,7 +638,13 @@ fn the_raw_digest_on_a_served_database() {
     );
     let single = raw_workspace(&scratch.target(&db, &db), 1);
     let (_, inactive) = raw_build(&single);
-    let output = scratch.shell(&db, &format!("echo y | proutil {db} -C idxactivate t1.i9"));
+    let output = scratch.shell(
+        &db,
+        &format!(
+            "echo y | {} {db} -C idxactivate t1.i9",
+            scratch.tool("proutil")
+        ),
+    );
     assert!(
         output.contains("(15878)"),
         "the index was not activated:\n{output}"
@@ -634,7 +664,8 @@ fn the_raw_digest_on_a_served_database() {
                 &db,
                 &format!(
                     "printf 'CREATE TABLE pub.sq1 (a INTEGER, b VARCHAR(20));\\nCOMMIT;\\n' > a.sql\n\
-                     sqlexp -db {db} -S {port} -H localhost -user $(whoami) -infile a.sql"
+                     {} -db {db} -S {port} -H localhost -user $(whoami) -infile a.sql",
+                    scratch.tool("sqlexp")
                 ),
             );
             // sqlexp ends every input file with "Error in reading input".

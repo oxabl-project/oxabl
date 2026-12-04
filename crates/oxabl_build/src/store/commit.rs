@@ -61,13 +61,14 @@ impl Store {
         }
         {
             let mut upsert = tx.prepare_cached(
-                "INSERT INTO files (path_id, present, size, mtime_ns, ctime_ns, ino, dev, hash,
-                                    observed_ns, changed_gen, tracked_by)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                "INSERT INTO files (path_id, present, size, mtime_ns, ctime_ns, ino, ino_high, dev,
+                                    hash, observed_ns, changed_gen, tracked_by)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT(path_id) DO UPDATE SET
                     present = excluded.present, size = excluded.size,
                     mtime_ns = excluded.mtime_ns, ctime_ns = excluded.ctime_ns,
-                    ino = excluded.ino, dev = excluded.dev, hash = excluded.hash,
+                    ino = excluded.ino, ino_high = excluded.ino_high, dev = excluded.dev,
+                    hash = excluded.hash,
                     observed_ns = excluded.observed_ns, changed_gen = excluded.changed_gen,
                     tracked_by = excluded.tracked_by",
             )?;
@@ -79,6 +80,7 @@ impl Store {
                     row.mtime_ns,
                     row.ctime_ns,
                     row.ino as i64,
+                    row.ino_high.cast_signed(),
                     row.dev as i64,
                     row.hash.as_ref().map(|h| h.as_slice()),
                     row.observed_ns,
@@ -93,12 +95,13 @@ impl Store {
         }
         {
             let mut upsert = tx.prepare_cached(
-                "INSERT INTO listings (path_id, mtime_ns, ctime_ns, ino, observed_ns, digest,
-                                       changed_gen)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "INSERT INTO listings (path_id, mtime_ns, ctime_ns, ino, ino_high, observed_ns,
+                                       digest, changed_gen)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(path_id) DO UPDATE SET
                     mtime_ns = excluded.mtime_ns, ctime_ns = excluded.ctime_ns,
-                    ino = excluded.ino, observed_ns = excluded.observed_ns,
+                    ino = excluded.ino, ino_high = excluded.ino_high,
+                    observed_ns = excluded.observed_ns,
                     digest = excluded.digest, changed_gen = excluded.changed_gen",
             )?;
             for (id, row) in &changes.listings {
@@ -107,6 +110,7 @@ impl Store {
                     row.mtime_ns,
                     row.ctime_ns,
                     row.ino as i64,
+                    row.ino_high.cast_signed(),
                     row.observed_ns,
                     row.digest.as_slice(),
                     row.changed_gen as i64,

@@ -75,7 +75,7 @@ struct Workspace {
 impl Workspace {
     fn new() -> Workspace {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = oxabl_common::canonical_path(dir.path()).unwrap();
         let mut texts = BTreeMap::new();
         for (name, text) in [
             ("defs.i", DEFS),
@@ -748,6 +748,7 @@ fn a_client_with_no_watch_sees_a_file_that_came_or_went() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_that_cannot_be_read_is_analysed_again_until_it_reads() {
     use std::os::unix::fs::PermissionsExt;

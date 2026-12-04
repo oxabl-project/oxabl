@@ -25,6 +25,8 @@ export const TOOLS = {
   dictionary: "Data Dictionary",
   editor: "Procedure Editor",
   proenv: "ProEnv",
+  /** Graphical, so the CLI refuses it outside Windows and says so. */
+  appbuilder: "AppBuilder",
 } as const;
 
 export type ToolName = keyof typeof TOOLS;

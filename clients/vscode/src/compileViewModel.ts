@@ -76,7 +76,7 @@ export function isCompileAnswer(value: unknown): value is CompileAnswer {
 
 /** The name of a view: `a.p (listing).lst` for `src/a.p`. */
 export function viewName(unit: string, view: ViewName): string {
-  const base = unit.slice(unit.lastIndexOf("/") + 1);
+  const base = unit.slice(Math.max(unit.lastIndexOf("/"), unit.lastIndexOf("\\")) + 1);
   return `${base} (${view}).${VIEWS[view].suffix}`;
 }
 

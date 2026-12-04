@@ -1,13 +1,13 @@
 //! The installer: moves fetched sets from the stage to their final paths, one
-//! batch at a time, after one `syncfs` for the batch.
+//! batch at a time, after one flush of the batch (`syncfs` on Unix).
 
-use std::fs::File;
 use std::sync::mpsc::{Receiver, Sender};
 
 use super::next_batch;
 use crate::cache::{
     ArtifactFileRef, ArtifactPath, ArtifactSetRef, CompileKey, Origin, RemoteOrigin,
 };
+use crate::files::flush_batch;
 use crate::output::promote;
 use crate::refresh::parallel;
 use crate::run::context::{Ctx, FetchPlan};
@@ -22,7 +22,7 @@ pub struct Arrival {
 
 /// Installs every batch from `arrived` and answers each of its units. A set
 /// reaches its final paths only after its bytes are durable: a batch whose
-/// `syncfs` fails is a miss for each unit. After a cancel, nothing more is
+/// flush fails is a miss for each unit. After a cancel, nothing more is
 /// installed or answered.
 pub fn run(
     ctx: &Ctx<'_>,
@@ -35,7 +35,7 @@ pub fn run(
         if ctx.cancel.is_cancelled() {
             return;
         }
-        let durable = File::open(&plan.stage).is_ok_and(|stage| rustix::fs::syncfs(&stage).is_ok());
+        let durable = flush_batch(&plan.stage, [plan.stage.clone()]).is_ok();
         let installed = parallel::map(&batch, |arrival| {
             match (ctx.cancel.is_cancelled(), durable) {
                 (true, _) => None,

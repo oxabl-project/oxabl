@@ -254,7 +254,7 @@ impl Rules<'_> {
 
     fn check_file(&self, verdict: &mut Verdict, id: u32) {
         let path = self.outcome.name(id);
-        if path.starts_with('/') {
+        if crate::paths::windows::is_absolute(path) {
             verdict.add_reason(5, format!("outside-workspace: {path}"));
         } else if !matches!(self.outcome.content_of(id), Content::Hash(_)) {
             verdict.add_reason(5, format!("unreadable: {path}"));
@@ -290,7 +290,10 @@ impl Rules<'_> {
             let is_unit = node == unit;
             self.check_references(&mut verdict, path, &analysis.unresolved, propath, is_unit);
         }
-        for entry in propath.iter().filter(|entry| entry.starts_with('/')) {
+        for entry in propath
+            .iter()
+            .filter(|entry| crate::paths::windows::is_absolute(entry))
+        {
             verdict.add_reason(5, format!("outside-workspace: {entry}"));
         }
         for reason in self.environment_unknown {

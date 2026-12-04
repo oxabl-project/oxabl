@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime};
 use serde_json::Value;
 
 use crate::common::built::unit;
-use crate::common::openedge::Target;
 use crate::common::openedge::compile::{Compile, Options, compile_workspace_with};
+use crate::common::openedge::{Opened, Target, opened_below};
 use crate::setup;
 
 /// ABL that compiles one file and prints `COMPILE <file> OK|ERR` and the
@@ -149,7 +149,7 @@ impl Lab {
     /// Compiles each of `files` in one session and returns, for each, the files
     /// that the `FileID` log names as opened during that compile, below the
     /// workspace. The compiler's own temporary r-code is left out.
-    fn opened(&self, propath: &[&str], multi: bool, files: &[&str]) -> Vec<Vec<String>> {
+    fn opened(&self, propath: &[&str], multi: bool, files: &[&str]) -> Vec<Opened> {
         let worker = &self.workspace.worker;
         let mut body = String::new();
         for (index, file) in files.iter().enumerate() {
@@ -164,15 +164,11 @@ impl Lab {
         }
         (0..files.len())
             .map(|index| {
-                self.workspace
-                    .read(&format!("fileid-{index}.log"))
-                    .lines()
-                    .filter_map(|line| line.split_once("FILEID").map(|(_, rest)| rest.trim()))
-                    .filter_map(|rest| rest.strip_prefix("Open "))
-                    .filter_map(|rest| rest.rsplit_once(" ID=").map(|(path, _)| path))
-                    .filter_map(|path| path.strip_prefix(&format!("{worker}/")))
-                    .map(String::from)
-                    .collect()
+                opened_below(
+                    &self.workspace.read(&format!("fileid-{index}.log")),
+                    worker,
+                    self.workspace.rule(),
+                )
             })
             .collect()
     }
@@ -245,11 +241,14 @@ fn first_entry_with_the_class_decides() {
 /// source and for r-code, in the directory or in the file name. For the
 /// resolution rule: on Linux the match is exact, so a case-only match never
 /// binds; a name that differs in case from the class it finds would bind to
-/// another class.
+/// another class. A file system that ignores case (Windows) finds the file for
+/// each name, and the class binds: the compiler ignores the case of the name,
+/// as it does for the class conflict with a library (K8).
 #[test]
 #[ignore = "needs a real AVM; see the module docs"]
 fn class_file_name_case_is_exact() {
     let lab = Lab::new();
+    let ignores_case = crate::common::ignores_case(&lab.workspace.host);
     lab.class("a/Pkg/foo.cls", "Current");
     lab.class("b/pkg/Foo.cls", "Current");
     lab.rcode("c/Pkg/foo.r", "Stale");
@@ -261,10 +260,16 @@ fn class_file_name_case_is_exact() {
         ("PKG.FOO", "d", "Stale"),
     ] {
         let printed = lab.probe(class, &["out", entry], true, tag);
-        assert!(
-            printed.contains("ERR") && printed.contains("5638"),
-            "{class} in {entry}: {printed}"
-        );
+        match ignores_case {
+            true => assert!(
+                printed.contains(&format!("Is{tag}.p OK")) && !printed.contains("ERR"),
+                "{class} in {entry}: {printed}"
+            ),
+            false => assert!(
+                printed.contains("ERR") && printed.contains("5638"),
+                "{class} in {entry}: {printed}"
+            ),
+        }
     }
 }
 
@@ -337,13 +342,10 @@ fn class_unit_users_read_only_its_rcode() {
     );
     lab.workspace.write("probe/D.p", &probe("D", "V1"));
     let reads = lab.opened(&["out", "v2", "d"], true, &["probe/D.p"]);
-    assert!(reads[0].contains(&"out/pkg/Foo.r".to_string()), "{reads:?}");
-    assert!(reads[0].contains(&"d/D.cls".to_string()), "{reads:?}");
+    assert!(reads[0].contains("out/pkg/Foo.r"), "{reads:?}");
+    assert!(reads[0].contains("d/D.cls"), "{reads:?}");
     for source in ["v2/pkg/Foo.cls", "v2/x.i", "v1/pkg/Foo.cls", "v1/x.i"] {
-        assert!(
-            !reads[0].contains(&source.to_string()),
-            "{source}: {reads:?}"
-        );
+        assert!(!reads[0].contains(source), "{source}: {reads:?}");
     }
 
     lab.workspace.remove("v2/pkg/Foo.cls");
@@ -390,18 +392,15 @@ fn fileid_log_names_compiler_reads() {
             "out/pkg/Bar.r",
         ] {
             assert!(
-                reads[0].contains(&name.to_string()),
+                reads[0].contains(name),
                 "multi {multi}, first compile lacks {name}: {reads:?}"
             );
         }
-        assert!(
-            !reads[0].contains(&"v1/pkg/Bar.cls".to_string()),
-            "{reads:?}"
-        );
-        assert!(reads[1].contains(&"v1/defs.i".to_string()), "{reads:?}");
+        assert!(!reads[0].contains("v1/pkg/Bar.cls"), "{reads:?}");
+        assert!(reads[1].contains("v1/defs.i"), "{reads:?}");
         for name in ["v1/pkg/Foo.cls", "v1/x.i", "out/pkg/Bar.r"] {
             assert!(
-                !reads[1].contains(&name.to_string()),
+                !reads[1].contains(name),
                 "multi {multi}, second compile reads {name}: {reads:?}"
             );
         }

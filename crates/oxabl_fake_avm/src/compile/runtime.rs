@@ -24,15 +24,11 @@ enum Located {
     Source(Found),
 }
 
-/// The entries of the `PROPATH` variable, split at `,` and `:`. An unset or
+/// The entries of the `PROPATH` variable (`propath::entries`). An unset or
 /// empty variable is an error: a test must give the runtime its PROPATH.
 fn propath() -> Result<Vec<String>, String> {
     let value = std::env::var("PROPATH").map_err(|_| "PROPATH is not set".to_string())?;
-    let entries: Vec<String> = value
-        .split([',', ':'])
-        .filter(|entry| !entry.is_empty())
-        .map(String::from)
-        .collect();
+    let entries = crate::propath::entries(&value);
     match entries.is_empty() {
         true => Err("PROPATH is empty".to_string()),
         false => Ok(entries),

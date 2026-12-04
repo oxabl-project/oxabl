@@ -27,7 +27,7 @@ fn oxabl() -> Command {
 
 fn project(files: &[(&str, &[u8])]) -> (TempDir, PathBuf) {
     let dir = TempDir::new().unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = oxabl_common::canonical_path(dir.path()).unwrap();
     fs::write(root.join("oxabl.toml"), CONFIG).unwrap();
     for (name, bytes) in files {
         fs::write(root.join(name), bytes).unwrap();
@@ -190,6 +190,7 @@ fn crlf_line_ends_and_non_ascii_text_are_kept() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_file_that_cannot_be_written_leaves_every_file_as_it_was() {
     use std::os::unix::fs::PermissionsExt;

@@ -257,7 +257,7 @@ impl Ws {
     }
 
     pub fn canonical(&self, rel: &str) -> PathBuf {
-        std::fs::canonicalize(self.path(rel)).unwrap()
+        oxabl_common::canonical_path(self.path(rel)).unwrap()
     }
 
     /// Write `marked` without its `|` to `rel`, open it with that text, and

@@ -1,11 +1,10 @@
 //! Whether the outputs of a result are still what oxabl installed.
 
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use super::promote::describe;
-use crate::refresh::RACY_NS;
+use crate::refresh::{RACY_NS, Stat};
 use crate::store::OutputRow;
 
 /// The state of one recorded output.
@@ -20,7 +19,7 @@ pub enum OutputState {
 }
 
 /// Compares the file at the recorded path with its row. Equal size, mtime,
-/// ctime and inode is current, unless the row was taken so soon after the
+/// ctime and file id is current, unless the row was taken so soon after the
 /// last change that a write in the same clock tick leaves the stat equal.
 /// Any other stat is hashed, and equal bytes are current.
 pub fn check(root: &Path, row: &OutputRow) -> OutputState {
@@ -31,14 +30,15 @@ pub fn check(root: &Path, row: &OutputRow) -> OutputState {
     if !meta.is_file() {
         return OutputState::Changed;
     }
-    let mtime_ns = meta.mtime() * 1_000_000_000 + meta.mtime_nsec();
-    let ctime_ns = meta.ctime() * 1_000_000_000 + meta.ctime_nsec();
     let racy = row.observed_ns - row.mtime_ns.max(row.ctime_ns) < RACY_NS;
     if !racy
-        && meta.len() == row.size
-        && mtime_ns == row.mtime_ns
-        && ctime_ns == row.ctime_ns
-        && meta.ino() == row.ino
+        && Stat::of_path(&path).is_ok_and(|now| {
+            now.size == row.size
+                && now.mtime_ns == row.mtime_ns
+                && now.ctime_ns == row.ctime_ns
+                && now.ino == row.ino
+                && now.ino_high == row.ino_high
+        })
     {
         return OutputState::Current;
     }
@@ -65,10 +65,28 @@ mod tests {
         row.mtime_ns = now.mtime_ns;
         row.ctime_ns = now.ctime_ns;
         row.ino = now.ino;
+        row.ino_high = now.ino_high;
         row.observed_ns = now.mtime_ns.max(now.ctime_ns) + RACY_NS - 1;
         assert_eq!(check(root.path(), &row), OutputState::Changed);
 
         row.observed_ns = now.mtime_ns.max(now.ctime_ns) + RACY_NS;
         assert_eq!(check(root.path(), &row), OutputState::Current);
+    }
+
+    /// A row with every stat field equal vouches for the file. A file id that differs in
+    /// its high half only is another file: the bytes are read again.
+    #[test]
+    fn a_file_id_that_differs_in_the_high_half_only_is_hashed_again() {
+        let root = tempfile::TempDir::new().unwrap();
+        fs::write(root.path().join("x.r"), "one").unwrap();
+        let mut row = describe(&root.path().join("x.r"), "x.r").unwrap();
+        row.observed_ns = row.mtime_ns.max(row.ctime_ns) + 10 * RACY_NS;
+        assert_eq!(check(root.path(), &row), OutputState::Current);
+
+        row.ino_high ^= 1;
+        match check(root.path(), &row) {
+            OutputState::Restat(now) => assert_eq!(now.ino_high, row.ino_high ^ 1),
+            other => panic!("{other:?}"),
+        }
     }
 }

@@ -421,6 +421,37 @@
       ],
       "type": "string"
     },
+    "DotnetConfig": {
+      "additionalProperties": false,
+      "description": "The `[dotnet]` table. Every path is relative to the directory of `oxabl.toml`.",
+      "properties": {
+        "assemblies": {
+          "default": null,
+          "description": "An OpenEdge `assemblies.xml`. `oxabl dotnet-catalog` reads the assemblies it lists; nothing else reads it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "assembly_dirs": {
+          "default": [],
+          "description": "Directories that hold the assembly (`.dll`) files that `assemblies` names, or, with no `assemblies`, every `.dll` below them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "catalog": {
+          "default": null,
+          "description": "A prebuilt catalog of .NET types (JSON, from `oxabl dotnet-catalog`). When it is set and the file reads, resolution, completion, hover and the unknown-member check use it. Unset: no `.NET` type is known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "FeaturesConfig": {
       "additionalProperties": false,
       "description": "The `[workspace.features]` table: switches for what oxabl does in a project.\n\nBoth default to `true`. An unknown key is a hard error, so a misspelled switch does not leave a feature on.",
@@ -680,7 +711,7 @@
             }
           ],
           "default": "batch",
-          "description": "The kind of session: `batch` (default, `-b`) or `character`. The graphical client is not available."
+          "description": "The kind of session: `batch` (default, `-b`), `character` or `gui` (the graphical client, `prowin.exe`, on Windows only)."
         },
         "parameters": {
           "default": [],
@@ -715,6 +746,13 @@
           "description": "The character client, which needs a terminal.",
           "enum": [
             "character"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The graphical client (`prowin.exe`), which has a window of its own. Windows only.",
+          "enum": [
+            "gui"
           ],
           "type": "string"
         }
@@ -1439,6 +1477,19 @@
         }
       },
       "description": "How `oxabl build` keeps state and compiles (`[build]`)."
+    },
+    "dotnet": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/DotnetConfig"
+        }
+      ],
+      "default": {
+        "assemblies": null,
+        "assembly_dirs": [],
+        "catalog": null
+      },
+      "description": "Where the catalog of .NET types comes from (`[dotnet]`)."
     },
     "run": {
       "allOf": [

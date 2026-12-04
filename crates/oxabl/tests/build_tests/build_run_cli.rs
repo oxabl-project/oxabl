@@ -6,11 +6,32 @@
 use crate::common;
 
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use common::{Workspace, fake_avm, run, stderr, stdout};
 use serde_json::Value;
+
+/// The separator of the entries of a PROPATH on this system.
+const PATH_SEPARATOR: &str = if cfg!(windows) { "," } else { ":" };
+
+/// The character client of a session that the project does not name a command for.
+const CLIENT: &str = if cfg!(windows) {
+    "_progres.exe"
+} else {
+    "_progres"
+};
+
+/// `parts`, written with `/`, below `base` as this system writes a path that the tool built: one
+/// separator, the system's own.
+fn below(base: impl AsRef<Path>, parts: &str) -> String {
+    let path: PathBuf = parts
+        .split('/')
+        .fold(base.as_ref().to_path_buf(), |path, part| path.join(part));
+    path.to_string_lossy().into_owned()
+}
 
 /// A workspace whose worker command is the fake AVM in the form of a worker
 /// (`{program}` and an `--env` file), with `config` after it.
@@ -81,31 +102,34 @@ fn the_runtime_path_is_the_output_the_sources_and_the_environment() {
     let workspace = project("");
     let root = workspace.root().to_string_lossy().into_owned();
     let mut command = oxabl(&workspace, &["--print-command", "--json", "src/a.p"]);
-    command.env("PROPATH", "/opt/dlc/OpenEdge.Core.pl:/opt/dlc/tty");
+    let installed = ["/opt/dlc/OpenEdge.Core.pl", "/opt/dlc/tty"];
+    command.env("PROPATH", installed.join(PATH_SEPARATOR));
     let launch: Value = serde_json::from_str(&stdout(&run(command))).unwrap();
     let expected = [
-        format!("{root}/build/r"),
-        format!("{root}/src"),
-        "/opt/dlc/OpenEdge.Core.pl".to_string(),
-        "/opt/dlc/tty".to_string(),
+        below(&root, "build/r"),
+        below(&root, "src"),
+        installed[0].to_string(),
+        installed[1].to_string(),
     ];
     assert_eq!(words(&launch["propath"]), expected);
-    assert_eq!(launch["env"]["PROPATH"], expected.join(":"));
+    assert_eq!(launch["env"]["PROPATH"], expected.join(PATH_SEPARATOR));
 }
 
 #[test]
 fn a_program_is_named_by_its_path_below_the_first_directory_that_holds_it() {
     let workspace = project("");
     workspace.write("src/ar/post.p", "/* FAKE-SAY posted */\n");
+    // A file is named below its directory, as this system writes it; a name that no directory
+    // holds stays as it was typed.
     let by_file = printed(&workspace, &["src/ar/post.p"]);
-    assert_eq!(by_file["program"], "ar/post.p");
+    assert_eq!(by_file["program"], below("", "ar/post.p").as_str());
     let by_name = printed(&workspace, &["ar/post.p"]);
     assert_eq!(by_name["program"], "ar/post.p");
     workspace.write("elsewhere/x.p", "");
     let outside = printed(&workspace, &["elsewhere/x.p"]);
     assert_eq!(
         outside["program"].as_str(),
-        workspace.path("elsewhere/x.p").to_str()
+        Some(below(workspace.root(), "elsewhere/x.p").as_str())
     );
 }
 
@@ -128,16 +152,23 @@ fn run_settings_choose_the_startup_procedure_the_mode_and_the_parameters() {
 
 #[test]
 fn a_run_command_of_its_own_replaces_the_derived_one() {
-    let workspace = project(
-        "[run]\ncommand = [\"docker\", \"exec\", \"-it\", \"-e\", \"PROPATH={propath}\", \"-w\", \"{root}\", \"dev\", \"_progres\", \"-p\", \"{program}\"]\n",
-    );
+    // The program of the command is a file that exists on every system, so the command needs no
+    // container tool on the machine that runs the test.
+    let client = fake_avm().to_string_lossy().into_owned();
+    let workspace = project(&format!(
+        "[run]\ncommand = [{client:?}, \"exec\", \"-it\", \"-e\", \"PROPATH={{propath}}\", \"-w\", \"{{root}}\", \"dev\", \"_progres\", \"-p\", \"{{program}}\"]\n"
+    ));
     let root = workspace.root().to_string_lossy().into_owned();
     let launch = printed(&workspace, &["a.p"]);
-    let propath = format!("{root}/build/r:{root}/src");
+    let propath = format!(
+        "{}{PATH_SEPARATOR}{}",
+        below(&root, "build/r"),
+        below(&root, "src")
+    );
     assert_eq!(
         words(&launch["command"]),
         [
-            "docker",
+            client.as_str(),
             "exec",
             "-it",
             "-e",
@@ -209,30 +240,62 @@ fn a_run_without_a_program_or_with_a_class_says_what_is_wrong() {
     assert!(stderr(&class).contains("class"), "{}", stderr(&class));
 }
 
+#[cfg(windows)]
 #[test]
-fn the_graphical_client_and_the_appbuilder_are_not_available() {
+fn the_graphical_client_and_the_appbuilder_start_on_windows() {
+    let workspace = project("");
+    let gui = printed(&workspace, &["--mode", "gui", "a.p"]);
+    assert_eq!(gui["mode"], "gui");
+    assert_eq!(gui["program"], "a.p");
+    let builder = printed(&workspace, &["--tool", "appbuilder"]);
+    assert_eq!(builder["mode"], "gui");
+    assert_eq!(builder["tool"], "appbuilder");
+    assert_eq!(builder["program"], "_ab.p");
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    workspace.write("oxabl.toml", &format!("{config}\n[run]\nmode = \"gui\"\n"));
+    let configured = printed(&workspace, &["a.p"]);
+    assert_eq!(configured["mode"], "gui");
+}
+
+#[cfg(not(windows))]
+#[test]
+fn the_graphical_client_and_the_appbuilder_need_windows() {
     let workspace = project("");
     let gui = run(oxabl(
         &workspace,
         &["--mode", "gui", "--print-command", "a.p"],
     ));
     assert_eq!(gui.status.code(), Some(2));
+    assert!(stderr(&gui).contains("needs Windows"), "{}", stderr(&gui));
     assert!(stderr(&gui).contains("batch"), "{}", stderr(&gui));
     let builder = run(oxabl(
         &workspace,
         &["--tool", "appbuilder", "--print-command"],
     ));
     assert_eq!(builder.status.code(), Some(2));
-    assert!(stderr(&builder).contains("proenv"), "{}", stderr(&builder));
+    assert!(
+        stderr(&builder).contains("AppBuilder requires Windows"),
+        "{}",
+        stderr(&builder)
+    );
     let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
     workspace.write("oxabl.toml", &format!("{config}\n[run]\nmode = \"gui\"\n"));
     let configured = run(oxabl(&workspace, &["--print-command", "a.p"]));
     assert_eq!(configured.status.code(), Some(2));
     assert!(
-        stderr(&configured).contains("gui"),
+        stderr(&configured).contains("needs Windows"),
         "{}",
         stderr(&configured)
     );
+}
+
+#[test]
+fn a_tool_or_mode_that_does_not_exist_is_a_usage_error() {
+    let workspace = project("");
+    for args in [["--mode", "web"], ["--tool", "nothing"]] {
+        let output = run(oxabl(&workspace, &[args[0], args[1], "--print-command"]));
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+    }
 }
 
 #[test]
@@ -241,17 +304,24 @@ fn the_character_tools_start_with_the_project_settings() {
     for (tool, program) in [("dictionary", "_dict.p"), ("editor", "_edit.p")] {
         let launch = printed(&workspace, &["--tool", tool]);
         let command = words(&launch["command"]);
-        assert_eq!(launch["mode"], "character");
+        // On Windows the tools of the dictionary and the editor are the graphical ones.
+        assert_eq!(
+            launch["mode"],
+            if cfg!(windows) { "gui" } else { "character" }
+        );
         assert_eq!(launch["tool"], tool);
         assert!(!command.contains(&"-b"), "{command:?}");
         assert_eq!(
             command[command.len() - 4..],
             ["-p", program, "-param", "demo"]
         );
-        assert!(launch["env"]["PROPATH"].as_str().unwrap().contains("/src"));
+        let propath = launch["env"]["PROPATH"].as_str().unwrap();
+        let src = format!("{}src", std::path::MAIN_SEPARATOR);
+        assert!(propath.contains(&src), "{propath}");
     }
 }
 
+#[cfg(unix)]
 /// A fake installation: `bin/_progres` and `bin/proenv`.
 fn installation(workspace: &Workspace) -> String {
     for script in ["bin/_progres", "bin/proenv"] {
@@ -261,6 +331,7 @@ fn installation(workspace: &Workspace) -> String {
     workspace.path("dlc").to_string_lossy().into_owned()
 }
 
+#[cfg(unix)]
 #[test]
 fn proenv_is_the_script_of_the_installation() {
     let workspace = project("");
@@ -275,6 +346,7 @@ fn proenv_is_the_script_of_the_installation() {
     assert_eq!(launch["env"]["DLC"], dlc.as_str());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_project_with_no_worker_command_uses_the_client_of_the_installation() {
     let workspace = Workspace::bare();
@@ -317,16 +389,20 @@ fn a_missing_installation_gives_one_clear_message() {
     );
     let mut empty_path = oxabl(&workspace, &[]);
     empty_path.env("PATH", workspace.root());
-    assert_one_message(&run(empty_path), "_progres");
+    assert_one_message(&run(empty_path), CLIENT);
 
     let mut printing = oxabl(&workspace, &["--print-command"]);
     printing.env("PATH", workspace.root());
-    assert_one_message(&run(printing), "_progres");
+    assert_one_message(&run(printing), CLIENT);
 
     let configured = project("");
     let config = fs::read_to_string(configured.path("oxabl.toml")).unwrap();
     let fake = fake_avm().to_string_lossy().into_owned();
-    configured.write("oxabl.toml", &config.replace(&fake, "gone-client"));
+    // The path is written as a TOML string, with its backslashes doubled on Windows.
+    configured.write(
+        "oxabl.toml",
+        &config.replace(&format!("{fake:?}"), "\"gone-client\""),
+    );
     assert_one_message(
         &run(oxabl(&configured, &["--print-command", "a.p"])),
         "gone-client",
@@ -356,13 +432,12 @@ fn the_installation_directory_is_named_when_it_lacks_the_client() {
         .env("DLC", workspace.path("nowhere"));
     let output = run(command);
     assert_eq!(output.status.code(), Some(3));
-    assert!(
-        stderr(&output).contains("nowhere/bin"),
-        "{}",
-        stderr(&output)
-    );
+    let bin = below("", "nowhere/bin");
+    assert!(stderr(&output).contains(&bin), "{}", stderr(&output));
+    assert!(stderr(&output).contains(CLIENT), "{}", stderr(&output));
 }
 
+#[cfg(unix)]
 /// A project whose worker command is `command` (a TOML array), with `extra`
 /// after it.
 fn with_command(command: &str, extra: &str) -> Workspace {
@@ -377,6 +452,7 @@ fn with_command(command: &str, extra: &str) -> Workspace {
     workspace
 }
 
+#[cfg(unix)]
 #[test]
 fn a_bare_name_that_only_the_installation_holds_is_started_by_its_path() {
     let workspace = with_command(
@@ -411,13 +487,17 @@ fn old_r_code_that_the_runtime_would_run_is_a_warning() {
     let warnings = launch["warnings"].as_array().unwrap();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     let text = warnings[0].as_str().unwrap();
-    assert!(text.contains("build/r/a.r is older than"), "{text}");
-    assert!(text.contains("src/a.p"), "{text}");
+    let (old_rcode, source) = (below("", "build/r/a.r"), below("", "src/a.p"));
+    assert!(
+        text.contains(&format!("{old_rcode} is older than")),
+        "{text}"
+    );
+    assert!(text.contains(&source), "{text}");
     let mut command = oxabl(&workspace, &["--print-command", "src/a.p"]);
     command.env("TERM", "dumb");
     let output = run(command);
     assert!(
-        stderr(&output).contains("warning: build/r/a.r is older"),
+        stderr(&output).contains(&format!("warning: {old_rcode} is older")),
         "{}",
         stderr(&output)
     );
@@ -446,6 +526,7 @@ fn a_source_that_comes_first_on_the_path_is_not_old_r_code() {
     assert_eq!(launch["warnings"], serde_json::json!([]));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_program_that_no_path_entry_holds_is_named_for_the_session_root_too() {
     let workspace = with_command(
@@ -467,6 +548,7 @@ fn a_program_that_no_path_entry_holds_is_named_for_the_session_root_too() {
     assert!(launch["env"].get("PROPATH").is_none(), "{}", launch["env"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn only_the_word_that_the_command_put_there_is_the_program() {
     let fake = fake_avm().to_string_lossy().into_owned();
@@ -528,6 +610,7 @@ fn only_the_word_that_the_command_put_there_is_the_program() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn the_parameter_files_are_reported_as_paths_on_this_host() {
     let workspace = with_command(
@@ -563,8 +646,17 @@ fn control_and_direction_characters_are_written_out_in_the_printed_command() {
     );
     let output = run(oxabl(&workspace, &["--print-command", "src/a.p"]));
     let text = stdout(&output);
-    assert_eq!(text.lines().count(), 1, "{text:?}");
-    assert!(text.contains("NOTE=$'a\\nb\\x1b[2Jc\\u202ed'"), "{text:?}");
+    if cfg!(windows) {
+        // `cmd.exe` has no `$'...'`: each variable is a `set` line, and a hidden character is
+        // written as `<U+XXXX>`, so the value stays on one line.
+        assert!(
+            text.contains("set \"NOTE=a<U+000A>b<U+001B>[2Jc<U+202E>d\"\n"),
+            "{text:?}"
+        );
+    } else {
+        assert_eq!(text.lines().count(), 1, "{text:?}");
+        assert!(text.contains("NOTE=$'a\\nb\\x1b[2Jc\\u202ed'"), "{text:?}");
+    }
     assert!(!text.contains('\u{202e}') && !text.contains('\u{1b}'));
 }
 
@@ -608,12 +700,26 @@ fn the_printed_command_agrees_with_the_shared_table_of_hidden_characters() {
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let text = stdout(&output);
     for (index, case) in table.cases.iter().enumerate() {
-        let c = char::from_u32(u32::from_str_radix(&case.code, 16).unwrap()).unwrap();
-        let (plain, quoted) = (format!("C{index}=x{c}x "), format!("C{index}='x{c}x' "));
+        let code = u32::from_str_radix(&case.code, 16).unwrap();
+        let c = char::from_u32(code).unwrap();
+        // A Unix line holds the variables in front of the command; a `cmd.exe` text has a `set`
+        // line for each variable, and writes a hidden character as `<U+XXXX>`.
+        let (hidden, plain, quoted) = if cfg!(windows) {
+            (
+                format!("set \"C{index}=x<U+{code:04X}>x\"\n"),
+                format!("set C{index}=x{c}x\n"),
+                format!("set \"C{index}=x{c}x\"\n"),
+            )
+        } else {
+            let escaped = case.escaped.as_deref().unwrap_or_default();
+            (
+                format!("C{index}=$'x{escaped}x' "),
+                format!("C{index}=x{c}x "),
+                format!("C{index}='x{c}x' "),
+            )
+        };
         if case.hidden {
-            let escaped = case.escaped.as_deref().unwrap();
-            let expected = format!("C{index}=$'x{escaped}x' ");
-            assert!(text.contains(&expected), "U+{}: {text:?}", case.code);
+            assert!(text.contains(&hidden), "U+{}: {text:?}", case.code);
         } else {
             assert!(
                 text.contains(&plain) || text.contains(&quoted),

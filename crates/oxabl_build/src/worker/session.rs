@@ -9,20 +9,29 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 use super::cancel::Cancel;
 use super::codec::Codec;
 use super::error::WorkerError;
 use super::frame::{Frame, Reply, Request};
-use super::kill;
+use super::kill::{self, Group};
 use super::reader::{self, Event};
 use crate::key::{FileDigest, Fingerprint, TreeAnswer, TreeFile};
 
 /// How long a `QUIT` waits for `BYE` and the exit.
 const QUIT_WAIT: Duration = Duration::from_secs(10);
-/// How long a `SIGTERM` waits before `SIGKILL`.
+/// How long a `SIGTERM` waits before `SIGKILL`. Windows cannot ask a worker to
+/// end, so it ends the job at once.
 const TERM_GRACE: Duration = Duration::from_secs(5);
+/// `CREATE_NO_WINDOW`: a worker that is a console program gets no console
+/// window, which would flash under an editor.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// The longest wait on the reader before oxabl looks at the cancel flag.
 pub(super) const POLL: Duration = Duration::from_millis(100);
 
@@ -40,6 +49,7 @@ pub struct SpawnSpec<'a> {
 /// A running worker.
 pub struct Session {
     child: Child,
+    group: Group,
     stdin: Option<ChildStdin>,
     events: Receiver<Event>,
     reader: Option<JoinHandle<()>>,
@@ -56,29 +66,46 @@ fn is_hex64(text: &str) -> bool {
 }
 
 impl Session {
-    /// Starts the command in a new process group with stdin and stdout piped.
+    /// Starts the command in a new process group (on Windows, in a job that
+    /// ends with the tool) with stdin and stdout piped.
     pub fn spawn(spec: SpawnSpec<'_>, cancel: &Cancel) -> Result<Session, WorkerError> {
         let (program, args) = spec
             .argv
             .split_first()
             .ok_or_else(|| WorkerError::Spawn("the command is empty".into()))?;
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(args)
             .current_dir(spec.cwd)
             .envs(spec.env)
-            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::from(spec.stderr))
+            .stderr(Stdio::from(spec.stderr));
+        #[cfg(unix)]
+        command.process_group(0);
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
+        let mut child = command
             .spawn()
             .map_err(|error| WorkerError::Spawn(format!("{program}: {error}")))?;
-        cancel.register(child.id());
+        let group = match Group::of(&child) {
+            Ok(group) => group,
+            Err(error) => {
+                // Nothing would end a worker that is in no group, so none runs.
+                kill::reap(&mut child);
+                return Err(WorkerError::Spawn(format!(
+                    "{program}: cannot put the worker in a group that ends with oxabl: {error}"
+                )));
+            }
+        };
+        cancel.register(group.clone());
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().expect("stdout is piped");
         let (sender, events) = channel();
         let reader = reader::spawn(stdout, spec.noise, sender);
         Ok(Session {
             child,
+            group,
             stdin,
             events,
             reader: Some(reader),
@@ -373,14 +400,14 @@ impl Session {
         drop(self.stdin.take());
         let remaining = deadline.saturating_duration_since(Instant::now());
         if !kill::wait_exit(&mut self.child, remaining) {
-            kill::terminate(&mut self.child, TERM_GRACE);
+            kill::terminate(&mut self.child, &self.group, TERM_GRACE);
         }
         self.finish();
     }
 
     /// `SIGTERM` to the process group, `SIGKILL` after five seconds, then reap.
     pub fn kill(&mut self) {
-        kill::terminate(&mut self.child, TERM_GRACE);
+        kill::terminate(&mut self.child, &self.group, TERM_GRACE);
         self.finish();
     }
 }
@@ -388,7 +415,7 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         if matches!(self.child.try_wait(), Ok(None)) {
-            kill::terminate(&mut self.child, Duration::from_millis(200));
+            kill::terminate(&mut self.child, &self.group, Duration::from_millis(200));
         }
         self.cancel.unregister(self.child.id());
     }

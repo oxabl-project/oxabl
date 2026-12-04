@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 fn adapter(tmp: &Path) -> Dap {
-    Dap::spawn_with_env(&[("TMPDIR", &tmp.to_string_lossy())])
+    // Unix reads the temporary directory from `TMPDIR`, Windows from `TMP` and `TEMP`.
+    let tmp = tmp.to_string_lossy();
+    Dap::spawn_with_env(&[("TMPDIR", &tmp), ("TMP", &tmp), ("TEMP", &tmp)])
 }
 
 /// Launches `program` with the default wrapper directory and the default port, and returns the

@@ -22,7 +22,7 @@ pub use closure::{Places, observe};
 
 use crate::key::compile_key::{Algorithm, ClosureFile, ClosureSource};
 use crate::key::compute::{ClassPart, KeyBase};
-use crate::refresh::{Content, Outcome, RACY_NS};
+use crate::refresh::{Content, Outcome, RACY_NS, Stat};
 use crate::store::{Components, ObservedClosure};
 
 /// Whether the source at `host` may be XCODE-encrypted, by the lenient rule of
@@ -52,11 +52,6 @@ pub struct Observer<'a> {
     pub started_ns: i64,
 }
 
-fn nanoseconds(time: std::io::Result<std::time::SystemTime>) -> Option<i64> {
-    let elapsed = time.ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
-    i64::try_from(elapsed.as_nanos()).ok()
-}
-
 impl Observer<'_> {
     /// The stored observed closure of `unit`, as canonical paths.
     pub fn stored(&self, unit: u32) -> Option<ObservedClosure> {
@@ -77,7 +72,7 @@ impl Observer<'_> {
     /// this build read: the refresh hashed the same bytes before the compile,
     /// or the file did not change since a time before the build started.
     fn hash_after(&self, path: &str) -> Option<[u8; 32]> {
-        if path.starts_with('$') || path.starts_with('/') {
+        if path.starts_with('$') || crate::paths::windows::is_absolute(path) {
             return None;
         }
         let host = self.places.paths.absolute(path);
@@ -94,14 +89,11 @@ impl Observer<'_> {
 
     /// Whether the file at `host` was last changed well before the build.
     fn settled(&self, host: &Path) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        let Ok(metadata) = std::fs::metadata(host) else {
+        let Ok(stat) = Stat::of_path(host) else {
             return false;
         };
-        let changed = metadata.ctime() * 1_000_000_000 + metadata.ctime_nsec();
-        let modified = nanoseconds(metadata.modified());
         let limit = self.started_ns - RACY_NS;
-        changed < limit && modified.is_some_and(|modified| modified < limit)
+        stat.ctime_ns < limit && stat.mtime_ns < limit
     }
 
     /// The observed key of a unit right after it compiled with `closure`, or

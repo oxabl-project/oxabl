@@ -31,7 +31,8 @@ use ropey::Rope;
 use serde::{Deserialize, Serialize};
 
 use crate::position::{byte_to_position, position_to_byte};
-use crate::{Server, path_to_uri, uri_to_path};
+use crate::uri::ClientUriMap;
+use crate::{Server, uri_to_path};
 
 /// The requests in flight, by id, each with the flag that cancels it, and the
 /// standing gaps this session has logged.
@@ -208,12 +209,18 @@ impl Server<'_> {
             offset,
             include_declaration: params.context.include_declaration,
         };
-        self.spawn_references(req.id, root, query, "references", |answer, encoding| {
-            let wanted = answer.locations.len();
-            let found = locations(answer, encoding);
-            let dropped = wanted - found.len();
-            Ok((serde_json::to_value(found)?, dropped))
-        })
+        self.spawn_references(
+            req.id,
+            root,
+            query,
+            "references",
+            |answer, encoding, uris| {
+                let wanted = answer.locations.len();
+                let found = locations(answer, encoding, uris);
+                let dropped = wanted - found.len();
+                Ok((serde_json::to_value(found)?, dropped))
+            },
+        )
     }
 
     pub(crate) fn handle_prepare_call_hierarchy(&mut self, req: Request) -> anyhow::Result<()> {
@@ -231,12 +238,12 @@ impl Server<'_> {
             root,
             query,
             "the call hierarchy",
-            |answer, encoding| {
+            |answer, encoding, uris| {
                 let mut ropes = Ropes::new(&answer.texts);
                 let items: Vec<CallHierarchyItem> = answer
                     .items
                     .iter()
-                    .filter_map(|item| render_item(item, &mut ropes, encoding))
+                    .filter_map(|item| render_item(item, &mut ropes, encoding, uris))
                     .collect();
                 let dropped = answer.items.len() - items.len();
                 Ok((
@@ -267,12 +274,12 @@ impl Server<'_> {
             root,
             query,
             "the incoming calls",
-            move |answer, encoding| {
+            move |answer, encoding, uris| {
                 let mut ropes = Ropes::new(&answer.texts);
                 let mut calls: Vec<CallHierarchyIncomingCall> = Vec::new();
                 let mut dropped = 0;
                 for call in &answer.incoming {
-                    let Some(from) = render_item(&call.from, &mut ropes, encoding) else {
+                    let Some(from) = render_item(&call.from, &mut ropes, encoding, uris) else {
                         dropped += 1;
                         continue;
                     };
@@ -320,12 +327,12 @@ impl Server<'_> {
             root,
             query,
             "the outgoing calls",
-            move |answer, encoding| {
+            move |answer, encoding, uris| {
                 let mut ropes = Ropes::new(&answer.texts);
                 let mut calls: Vec<CallHierarchyOutgoingCall> = Vec::new();
                 let mut dropped = 0;
                 for call in &answer.outgoing {
-                    let Some(to) = render_item(&call.to, &mut ropes, encoding) else {
+                    let Some(to) = render_item(&call.to, &mut ropes, encoding, uris) else {
                         dropped += 1;
                         continue;
                     };
@@ -393,7 +400,9 @@ impl Server<'_> {
         root: PathBuf,
         query: ReferenceQuery,
         what: &'static str,
-        render: impl FnOnce(ReferenceAnswer, &PositionEncodingKind) -> Rendered + Send + 'static,
+        render: impl FnOnce(ReferenceAnswer, &PositionEncodingKind, &ClientUriMap) -> Rendered
+        + Send
+        + 'static,
     ) -> anyhow::Result<()> {
         self.spawn_answer(
             id,
@@ -425,13 +434,14 @@ impl Server<'_> {
         + Send
         + 'static,
         gaps_of: impl FnOnce(&A) -> Vec<Gap> + Send + 'static,
-        render: impl FnOnce(A, &PositionEncodingKind) -> Rendered + Send + 'static,
+        render: impl FnOnce(A, &PositionEncodingKind, &ClientUriMap) -> Rendered + Send + 'static,
     ) -> anyhow::Result<()> {
         let in_flight = self.references.clone();
         let cancel = in_flight.start(&id);
         let host = self.host.clone();
         let session_root = self.session_root.clone();
         let encoding = self.encoding.clone();
+        let uris = self.client_uris.clone();
         let sender = self.connection.sender.clone();
         let spawned = oxabl_common::stack::builder()
             .name("oxabl-references".to_string())
@@ -446,7 +456,7 @@ impl Server<'_> {
                     let response = match answered {
                         Ok(Ok(answer)) => {
                             let gaps = gaps_of(&answer);
-                            match render(answer, &encoding) {
+                            match render(answer, &encoding, &uris) {
                                 Ok((value, dropped)) => {
                                     warn(
                                         &sender,
@@ -594,13 +604,17 @@ pub(crate) fn invalid(id: RequestId, message: &str) -> Response {
     )
 }
 
-pub(crate) fn locations(answer: ReferenceAnswer, encoding: &PositionEncodingKind) -> Vec<Location> {
+pub(crate) fn locations(
+    answer: ReferenceAnswer,
+    encoding: &PositionEncodingKind,
+    uris: &ClientUriMap,
+) -> Vec<Location> {
     let mut ropes = Ropes::new(&answer.texts);
     answer
         .locations
         .iter()
         .filter_map(|target| {
-            let uri = path_to_uri(&canonical_path(&target.path))?;
+            let uri = uris.uri_for_path(&canonical_path(&target.path))?;
             let range = ropes.range(&target.path, target.span?, encoding)?;
             Some(Location { uri, range })
         })
@@ -611,8 +625,9 @@ fn render_item(
     item: &CallItem,
     ropes: &mut Ropes<'_>,
     encoding: &PositionEncodingKind,
+    uris: &ClientUriMap,
 ) -> Option<CallHierarchyItem> {
-    let uri = path_to_uri(&canonical_path(&item.path))?;
+    let uri = uris.uri_for_path(&canonical_path(&item.path))?;
     let (range, selection_range) = if item.span.end == 0 {
         (Range::default(), Range::default())
     } else {

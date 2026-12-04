@@ -21,8 +21,31 @@ fn fail(code: u8, message: impl std::fmt::Display) -> ExitCode {
     ExitCode::from(code)
 }
 
+/// The cancel flag that the signal handler of this process acts on, for the
+/// stop that Windows cannot send as a signal.
+#[cfg(windows)]
+static INSTALLED: std::sync::OnceLock<Cancel> = std::sync::OnceLock::new();
+
+/// What a `SIGINT` to this process does, for a system that cannot send one
+/// to itself: the first call cancels the build, the second kills every worker
+/// and ends the process.
+#[cfg(windows)]
+pub fn interrupt_self() {
+    match INSTALLED.get() {
+        Some(cancel) if !cancel.is_cancelled() => cancel.cancel(),
+        Some(cancel) => {
+            cancel.kill_all_now();
+            std::process::exit(i32::from(EXIT_CANCELLED));
+        }
+        None => std::process::exit(i32::from(EXIT_CANCELLED)),
+    }
+}
+
 /// The first SIGINT or SIGTERM cancels the build; the second kills every worker at once.
+/// On Windows it is Ctrl+C and Ctrl+Break.
 pub fn install_signal_handler(cancel: &Cancel) {
+    #[cfg(windows)]
+    let _ = INSTALLED.set(cancel.clone());
     let cancel = cancel.clone();
     let result = ctrlc::set_handler(move || {
         if cancel.is_cancelled() {

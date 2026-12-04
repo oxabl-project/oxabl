@@ -96,6 +96,7 @@ pub mod fix;
 pub use effects::{EffectFile, Elsewhere, Routine, TableUse, WorkspaceEffects};
 pub mod completion;
 mod config;
+mod dotnet;
 mod format;
 mod format_range;
 mod handle_table;
@@ -126,6 +127,7 @@ pub use config::{
     ConfigInputs, ConfigOverrides, ConfigWarning, ConfiguredInputs, PipelineConfig,
     configured_schema_files, resolve_from_config, resolve_from_config_deferred, set_schema_cache,
 };
+pub use dotnet::DotnetTypes;
 pub use format::{FormatOutcome, FormatPipeline, NotFormatted, NotFormattedKind};
 pub use format_range::{RangeBail, RangeEdit, RangeFailure};
 pub use hierarchy::{

@@ -1,5 +1,5 @@
 // End-to-end test of the packaged extension in a real VS Code.
-//   xvfb-run -a pnpm run test:e2e
+//   xvfb-run -a pnpm run test:e2e     (Linux; macOS and Windows need no display server)
 // OXABL_E2E_SCENARIOS=highlight,markdown runs a subset (name prefixes);
 // OXABL_E2E_SHARD=1/4 runs shard 1 of 4 (balanced by scenario weight);
 // OXABL_E2E_JOBS=4 runs 4 parallel workers locally (each with its own xvfb-run);
@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { check, failures, total } from "./lib/report.mjs";
 import { parseShardSpec, selectShard } from "./lib/shard.mjs";
-import { manifestVersion, newerVsix, packagedVsix } from "./lib/vsix.mjs";
+import { manifestVersion, packagedVsix, platformVsix } from "./lib/vsix.mjs";
 import { VSCODE_VERSION, downloadVSCode, leakedProcesses, prepareVsixTemplate, takeProfiles } from "./lib/vscode.mjs";
 import {
   buildBesideSource,
@@ -37,6 +37,7 @@ import {
   cliUpdateNotify,
   cliUpdateUnmanaged,
 } from "./scenarios/build.mjs";
+import { bundled } from "./scenarios/bundled.mjs";
 import { highlightCls, highlightP, markdown } from "./scenarios/highlight.mjs";
 import {
   multiRootFailures,
@@ -67,19 +68,6 @@ import { completion } from "./scenarios/completion.mjs";
 import { callFill } from "./scenarios/call-fill.mjs";
 import { docsView } from "./scenarios/docs-view.mjs";
 import { serverCrashLoop, serverSoak } from "./scenarios/server.mjs";
-import {
-  updateAuto,
-  updateAutoUpdateOff,
-  updateChecksum,
-  updateInstalledReload,
-  updateManualNoTags,
-  updateNotify,
-  updateSkip,
-  updateNothingNewer,
-  updateServerError,
-  updateThrottle,
-  updateTwoProfiles,
-} from "./scenarios/update.mjs";
 
 const SCENARIOS = [
   ["highlight-p", highlightP],
@@ -115,17 +103,7 @@ const SCENARIOS = [
   ["call-fill", callFill],
   ["docs-view", docsView],
   ["lm-tools", lmTools],
-  ["update-auto", updateAuto],
-  ["update-checksum", updateChecksum],
-  ["update-notify", updateNotify],
-  ["update-skip", updateSkip],
-  ["update-none", updateNothingNewer],
-  ["update-error", updateServerError],
-  ["update-autoupdate-off", updateAutoUpdateOff],
-  ["update-throttle", updateThrottle],
-  ["update-installed-reload", updateInstalledReload],
-  ["update-manual-no-tags", updateManualNoTags],
-  ["update-two-profiles", updateTwoProfiles],
+  ["bundled", bundled],
   ["build-open", buildOpen],
   ["build-save-keeps-its-build", buildSaveKeepsItsBuild],
   ["build-burst-save", buildBurstSave],
@@ -185,11 +163,18 @@ if (rawJobs > 1 && !shardSpec) {
   const installed = manifestVersion(vsix);
   console.log(`VSIX under test: ${vsix} (v${installed})`);
   const templateDir = prepareVsixTemplate(exe, vsix);
-  const newer = filtered.some(([n]) => n.startsWith("update")) ? newerVsix("99.0.0") : null;
+  // One build for all workers: `package-vsix.sh --target` stages the binary in one folder of the tree.
+  const needsPlatform = filtered.some(([n]) => n === "bundled");
+  if (needsPlatform && !process.env.OXABL_E2E_OXABL) {
+    console.error("the scenario bundled needs OXABL_E2E_OXABL");
+    process.exit(2);
+  }
+  const platform = needsPlatform ? platformVsix(process.env.OXABL_E2E_OXABL) : null;
 
   const workers = Math.min(rawJobs, filtered.length);
   const hasXvfb = cp.spawnSync("which", ["xvfb-run"], { stdio: "ignore" }).status === 0;
-  if (!hasXvfb && !process.env.DISPLAY) {
+  // Only an X11 or Wayland host needs a display server.
+  if (process.platform === "linux" && !hasXvfb && !process.env.DISPLAY) {
     console.error("test:e2e needs xvfb-run or DISPLAY. Run it as: xvfb-run -a pnpm run test:e2e");
     process.exit(2);
   }
@@ -210,7 +195,7 @@ if (rawJobs > 1 && !shardSpec) {
       OXABL_E2E_SHOTS_DIR: SHOTS_DIR,
       OXABL_E2E_KEEP_SHOTS: "1",
     };
-    if (newer) workerEnv.OXABL_E2E_NEWER_VSIX = newer;
+    if (platform) workerEnv.OXABL_E2E_PLATFORM_VSIX = platform;
     if (baseRuntime) {
       const rt = path.join(baseRuntime, `w${id}`);
       fs.mkdirSync(rt, { recursive: true, mode: 0o700 });
@@ -241,7 +226,8 @@ if (rawJobs > 1 && !shardSpec) {
   process.exit(failedWorkers ? 1 : 0);
 }
 
-if (!process.env.DISPLAY) {
+// Only an X11 or Wayland host needs a display server; Windows and macOS have their own windowing.
+if (process.platform === "linux" && !process.env.DISPLAY) {
   console.error("test:e2e needs a display. Run it as: xvfb-run -a pnpm run test:e2e");
   process.exit(2);
 }
@@ -268,7 +254,15 @@ const installed = manifestVersion(vsix);
 console.log(`VSIX under test: ${vsix} (v${installed})`);
 prepareVsixTemplate(exe, vsix);
 const ctx = { exe, vsix, installed };
-if (selected.some(([n]) => n.startsWith("update"))) ctx.newerVsix = newerVsix("99.0.0");
+// The scenarios of a platform VSIX package the real binary (OXABL_E2E_OXABL) as the release pipeline does.
+if (selected.some(([n]) => n === "bundled")) {
+  if (!process.env.OXABL_E2E_OXABL) {
+    console.error("the scenario bundled needs OXABL_E2E_OXABL");
+    process.exit(2);
+  }
+  ctx.platformVsix = platformVsix(process.env.OXABL_E2E_OXABL);
+  console.log(`platform VSIX: ${ctx.platformVsix}`);
+}
 
 for (const [name, fn] of selected) {
   const t = Date.now();
@@ -278,11 +272,20 @@ for (const [name, fn] of selected) {
   } catch (err) {
     check(`${name}: scenario ran to the end`, false, err instanceof Error ? err.message : String(err));
   }
-  const leaked = await leakedProcesses(takeProfiles());
+  // A scan that cannot list the processes has not shown that none is left: the check fails.
+  let leaked = [];
+  let scanError = null;
+  try {
+    leaked = await leakedProcesses(takeProfiles());
+  } catch (err) {
+    scanError = err instanceof Error ? err.message : String(err);
+  }
   check(
     `${name}: no process of the scenario is left running`,
-    leaked.length === 0,
-    `killed ${leaked.map((l) => `${l.pid} ${l.cmd.slice(0, 120)}`).join("; ")}`,
+    scanError === null && leaked.length === 0,
+    scanError === null
+      ? `killed ${leaked.map((l) => `${l.pid} ${l.cmd.slice(0, 120)}`).join("; ")}`
+      : `not established, the processes cannot be listed: ${scanError}`,
   );
   console.log(`   (${((Date.now() - t) / 1000).toFixed(1)}s)`);
 }

@@ -87,6 +87,7 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+#[cfg(unix)]
 #[test]
 fn it_installs_the_newest_release_and_writes_the_record() {
     let fixture = Fixture::new();

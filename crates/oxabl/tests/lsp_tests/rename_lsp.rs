@@ -26,7 +26,7 @@ impl Workspace {
 
     fn configured(config: &str, files: &[(&str, &str)]) -> Workspace {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = oxabl_common::canonical_path(dir.path()).unwrap();
         std::fs::write(root.join("oxabl.toml"), config).unwrap();
         for (name, text) in files {
             let path = root.join(name);
@@ -124,21 +124,13 @@ fn apply(answer: &Value, files: &mut BTreeMap<PathBuf, String>) -> usize {
     let mut by_file: Vec<(PathBuf, Vec<Value>)> = Vec::new();
     if let Some(changes) = result["changes"].as_object() {
         for (uri, edits) in changes {
-            by_file.push((
-                PathBuf::from(uri.trim_start_matches("file://")),
-                edits.as_array().unwrap().clone(),
-            ));
+            by_file.push((session::uri_path(uri), edits.as_array().unwrap().clone()));
         }
     }
     if let Some(changes) = result["documentChanges"].as_array() {
         for change in changes {
             by_file.push((
-                PathBuf::from(
-                    change["textDocument"]["uri"]
-                        .as_str()
-                        .unwrap()
-                        .trim_start_matches("file://"),
-                ),
+                session::uri_path(change["textDocument"]["uri"].as_str().unwrap()),
                 change["edits"].as_array().unwrap().clone(),
             ));
         }
@@ -965,9 +957,9 @@ fn an_unreadable_class_file_is_skipped_by_a_public_method_rename_and_is_named() 
     apply(&answer, &mut files);
     assert!(files[&ws.path("app/Base.cls")].contains("METHOD PUBLIC VOID Go():"));
     assert!(
-        logged
-            .iter()
-            .any(|line| line.contains("templates/Broken.cls: could not be analysed (encrypted)")),
+        logged.iter().any(|line| line
+            .replace('\\', "/")
+            .contains("templates/Broken.cls: could not be analysed (encrypted)")),
         "{logged:?}"
     );
 }
@@ -2624,7 +2616,8 @@ fn a_rename_with_a_place_in_an_include_skips_the_files_that_oxabl_cannot_read_an
     apply(&answer, &mut files);
     assert!(files[&file].contains("cNameZ AS"), "{files:?}");
     assert!(files[&ws.path("sub/test.i")].contains("cNameZ = \"ok\"."));
-    let full_log = logged.join("\n");
+    // A file is named by its path below the root, with the separator of the system.
+    let full_log = logged.join("\n").replace('\\', "/");
     for expected in [
         "skipped 3 file(s)",
         "ms/a-enc.p: could not be analysed (encrypted)",
@@ -2737,9 +2730,9 @@ fn an_include_that_no_include_path_holds_is_skipped_by_a_rename_with_a_place_in_
     apply(&answer, &mut files);
     assert!(files[&ws.path("src/test.i")].contains("cNameZ = \"x\"."));
     assert!(
-        logged
-            .iter()
-            .any(|line| line.contains("src/y.p: include `sub/mid.i` did not resolve")),
+        logged.iter().any(|line| line
+            .replace('\\', "/")
+            .contains("src/y.p: include `sub/mid.i` did not resolve")),
         "{logged:?}"
     );
 }

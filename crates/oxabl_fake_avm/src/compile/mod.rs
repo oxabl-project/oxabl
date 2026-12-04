@@ -116,6 +116,7 @@ impl Compiler {
                 result.messages.len()
             };
             for message in &result.messages[..sent] {
+                let (file, text) = message.sent();
                 emit(
                     out,
                     "MSG",
@@ -124,10 +125,10 @@ impl Compiler {
                         name.as_bytes(),
                         message.kind.as_bytes(),
                         message.number.to_string().as_bytes(),
-                        message.file.as_bytes(),
+                        file.as_bytes(),
                         message.row.to_string().as_bytes(),
                         message.column.to_string().as_bytes(),
-                        message.text.as_bytes(),
+                        text.as_bytes(),
                     ],
                 )?;
             }

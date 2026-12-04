@@ -31,8 +31,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::Server;
 use crate::doc_entry::entry_json;
-use crate::path_to_uri;
 use crate::references::{Ropes, invalid, with_dropped};
+use crate::uri::ClientUriMap;
 use crate::work_progress::{Ending, Report};
 
 /// The custom request that answers go to super method.
@@ -135,8 +135,9 @@ fn render_item(
     item: &TypeItem,
     ropes: &mut Ropes<'_>,
     encoding: &PositionEncodingKind,
+    uris: &ClientUriMap,
 ) -> Option<TypeHierarchyItem> {
-    let uri = path_to_uri(&canonical_path(&item.path))?;
+    let uri = uris.uri_for_path(&canonical_path(&item.path))?;
     Some(TypeHierarchyItem {
         name: item.key.name.clone(),
         kind: symbol_kind(item.kind),
@@ -177,13 +178,17 @@ fn builtin_json(found: &BuiltinMethod) -> serde_json::Value {
 
 const STANDING: &str = "implementations and the type hierarchy";
 
-fn locations(answer: &HierarchyAnswer, encoding: &PositionEncodingKind) -> (Vec<Location>, usize) {
+fn locations(
+    answer: &HierarchyAnswer,
+    encoding: &PositionEncodingKind,
+    uris: &ClientUriMap,
+) -> (Vec<Location>, usize) {
     let mut ropes = Ropes::new(&answer.texts);
     let found: Vec<Location> = answer
         .locations
         .iter()
         .filter_map(|target| {
-            let uri = path_to_uri(&canonical_path(&target.path))?;
+            let uri = uris.uri_for_path(&canonical_path(&target.path))?;
             let range = ropes.range(&target.path, target.span?, encoding)?;
             Some(Location { uri, range })
         })
@@ -225,8 +230,8 @@ impl Server<'_> {
                 answer_hierarchy(host, session_root, root, &query, cancel, &*report)
             },
             |answer: &HierarchyAnswer| answer.gaps.clone(),
-            |answer, encoding| {
-                let (found, dropped) = locations(&answer, encoding);
+            |answer, encoding, uris| {
+                let (found, dropped) = locations(&answer, encoding, uris);
                 Ok((serde_json::to_value(found)?, dropped))
             },
         )
@@ -258,8 +263,8 @@ impl Server<'_> {
                 answer_hierarchy(host, session_root, root, &query, cancel, &NoProgress)
             },
             |_: &HierarchyAnswer| Vec::new(),
-            move |answer, encoding| {
-                let (found, dropped) = locations(&answer, encoding);
+            move |answer, encoding, uris| {
+                let (found, dropped) = locations(&answer, encoding, uris);
                 let mut gaps: Vec<String> = with_dropped(&answer.gaps, dropped)
                     .into_iter()
                     .map(|gap| gap.reason)
@@ -298,12 +303,12 @@ impl Server<'_> {
                 answer_hierarchy(host, session_root, root, &query, cancel, &NoProgress)
             },
             |answer: &HierarchyAnswer| answer.gaps.clone(),
-            |answer, encoding| {
+            |answer, encoding, uris| {
                 let mut ropes = Ropes::new(&answer.texts);
                 let items: Vec<TypeHierarchyItem> = answer
                     .items
                     .iter()
-                    .filter_map(|item| render_item(item, &mut ropes, encoding))
+                    .filter_map(|item| render_item(item, &mut ropes, encoding, uris))
                     .collect();
                 let dropped = answer.items.len() - items.len();
                 Ok((
@@ -370,12 +375,12 @@ impl Server<'_> {
                 answer_hierarchy(host, session_root, root, &query, cancel, &*report)
             },
             |answer: &HierarchyAnswer| answer.gaps.clone(),
-            move |answer, encoding| {
+            move |answer, encoding, uris| {
                 let mut ropes = Ropes::new(&answer.texts);
                 let mut items: Vec<TypeHierarchyItem> = answer
                     .items
                     .iter()
-                    .filter_map(|item| render_item(item, &mut ropes, encoding))
+                    .filter_map(|item| render_item(item, &mut ropes, encoding, uris))
                     .collect();
                 let dropped = answer.items.len() - items.len();
                 let gaps = with_dropped(&answer.gaps, dropped);

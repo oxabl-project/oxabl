@@ -65,6 +65,7 @@ vi.mock("vscode", () => ({
 }));
 
 import { Debugger } from "./debug";
+import { exe, writeStandIn } from "./standIn";
 
 let dir: string;
 let project: string;
@@ -92,42 +93,58 @@ function launchJson(program: string, command?: string[]): string {
   });
 }
 
-const shellQuote = (text: string): string => `'${text.replaceAll("'", "'\\''")}'`;
-
-/** What `oxabl debug-adapter --read-pasoe` does in the script: print `agent`, fail, or (`false`) not exist in this binary. */
+/** What `oxabl debug-adapter --read-pasoe` does in the stand-in: print `agent`, fail, or (`false`) not exist in this binary. */
 type PasoeScript = { agent: unknown } | { fail: string } | false;
 
 function writeBinary(options: { adapter?: boolean; fail?: string; command?: string[]; pasoe?: PasoeScript } = {}) {
   const { adapter = true, fail, command, pasoe = false } = options;
-  const adapterCase = !adapter
-    ? "echo \"unrecognized subcommand 'debug-adapter'\" >&2; exit 2"
-    : `case "$2" in
-      --help) ${pasoe === false ? "echo 'Usage: oxabl debug-adapter'" : "echo 'Usage: oxabl debug-adapter --read-pasoe <INSTANCE>'"}; exit 0 ;;
-      --read-pasoe) ${
-        pasoe === false
-          ? "exit 2"
-          : "fail" in pasoe
-            ? `printf '%s\\n' ${shellQuote(`oxabl debug-adapter: ${pasoe.fail}`)} >&2; exit 2`
-            : `printf '%s\\n' ${shellQuote(JSON.stringify(pasoe.agent))}`
-      } ;;
-      *) exit 0 ;;
-    esac`;
-  const script = `#!/bin/sh
-echo "$*" >> ${JSON.stringify(log)}
-case "$1" in
-  debug-adapter) ${adapterCase} ;;
-  run)
-    ${fail ? `printf '%s\\n' ${shellQuote(`error: ${fail}`)} >&2; exit 3` : ""}
-    prog=""
-    while [ $# -gt 0 ]; do if [ "$1" = "--" ]; then prog="$2"; fi; shift; done
-    base=$(basename "$prog")
-    cat <<EOF
-${launchJson("PROG", command).replaceAll("PROG", "$base")}
-EOF
-    ;;
-esac
-`;
-  fs.writeFileSync(binary, script, { mode: 0o755 });
+  const answers = {
+    log,
+    adapter,
+    fail: fail ?? null,
+    launch: launchJson("PROG", command),
+    help: pasoe === false ? "Usage: oxabl debug-adapter" : "Usage: oxabl debug-adapter --read-pasoe <INSTANCE>",
+    pasoe: pasoe === false ? null : "fail" in pasoe ? { fail: `oxabl debug-adapter: ${pasoe.fail}` } : { agent: JSON.stringify(pasoe.agent) },
+  };
+  writeStandIn(
+    binary,
+    `const fs = require("fs");
+const path = require("path");
+const answers = ${JSON.stringify(answers)};
+const args = process.argv.slice(2);
+fs.appendFileSync(answers.log, args.join(" ") + "\\n");
+const say = (text) => process.stdout.write(text + "\\n");
+const complain = (text) => process.stderr.write(text + "\\n");
+if (args[0] === "debug-adapter") {
+  if (!answers.adapter) {
+    complain("unrecognized subcommand 'debug-adapter'");
+    process.exitCode = 2;
+  } else if (args[1] === "--help") {
+    say(answers.help);
+  } else if (args[1] === "--read-pasoe") {
+    if (answers.pasoe === null) {
+      process.exitCode = 2;
+    } else if (answers.pasoe.fail !== undefined) {
+      complain(answers.pasoe.fail);
+      process.exitCode = 2;
+    } else {
+      say(answers.pasoe.agent);
+    }
+  }
+} else if (args[0] === "run") {
+  if (answers.fail !== null) {
+    complain("error: " + answers.fail);
+    process.exitCode = 3;
+  } else {
+    let prog = "";
+    for (let at = 0; at < args.length; at++) {
+      if (args[at] === "--") prog = args[at + 1];
+    }
+    say(answers.launch.replaceAll("PROG", path.basename(prog)));
+  }
+}
+`,
+  );
 }
 
 const base = { type: "oxabl", request: "launch", name: "Debug" };
@@ -142,13 +159,13 @@ function make() {
 }
 
 beforeAll(() => {
-  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "oxabl-debug-")));
+  dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "oxabl-debug-")));
   project = path.join(dir, "project");
   fs.mkdirSync(path.join(project, "src"), { recursive: true });
   fs.writeFileSync(path.join(project, "oxabl.toml"), "");
   fs.writeFileSync(path.join(project, "db.pf"), "-db one");
   fs.writeFileSync(path.join(project, "src", "a.p"), "MESSAGE 1.\n");
-  binary = path.join(dir, "oxabl");
+  binary = path.join(dir, exe("oxabl"));
   log = path.join(dir, "calls.log");
 });
 
@@ -380,7 +397,8 @@ describe("what the approval shows and keeps", () => {
     expect(await resolve()).not.toBeNull();
     expect(await resolve()).not.toBeNull();
     expect(state.questions).toHaveLength(2);
-    expect(state.questions[1].detail).toContain("/in/the/container.pf cannot be read on this machine");
+    // A drive-less path is on the drive of the launch `cwd`, which is not the drive of the test process when the checkout and TEMP differ.
+    expect(state.questions[1].detail).toContain(`${path.resolve(project, "/in/the/container.pf")} cannot be read on this machine`);
     expect(memory.size).toBe(0);
   });
 
@@ -601,6 +619,12 @@ describe("two sessions that start together", () => {
     return release;
   }
 
+  /**
+   * Lets the other session reach the question that is open. The sessions run on the same thread, so
+   * this is the time that their steps (reads of files, on a machine that is busy) take.
+   */
+  const joined = () => new Promise((resolve) => setTimeout(resolve, 250));
+
   it("ask one question for one command, and both start", async () => {
     const debuggerOfAbl = make();
     const release = holdQuestions();
@@ -608,7 +632,7 @@ describe("two sessions that start together", () => {
     const second = at(debuggerOfAbl, "b.p");
     await vi.waitFor(() => expect(state.questions).toHaveLength(1));
     // The second session joins the question that is open: it is the same command.
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await joined();
     expect(state.questions).toHaveLength(1);
     release();
     expect(await first).toMatchObject({ program: path.join(project, "src", "a.p") });
@@ -625,6 +649,7 @@ describe("two sessions that start together", () => {
     const release = holdQuestions();
     const both = Promise.all([at(debuggerOfAbl, "a.p"), at(debuggerOfAbl, "b.p")]);
     await vi.waitFor(() => expect(state.questions).toHaveLength(1));
+    await joined();
     release();
     expect(await both).toEqual([null, null]);
     // A refusal is not kept: the next launch asks again.
@@ -659,6 +684,7 @@ describe("two sessions that start together", () => {
     const release = holdQuestions();
     const both = Promise.all([at(debuggerOfAbl, "a.p", config), at(debuggerOfAbl, "b.p", config)]);
     await vi.waitFor(() => expect(state.questions).toHaveLength(1));
+    await joined();
     release();
     expect((await both).every((one) => one !== null)).toBe(true);
     // No approval is kept: a later session asks.
@@ -677,6 +703,7 @@ describe("two sessions that start together", () => {
       debuggerOfAbl.resolveDebugConfigurationWithSubstitutedVariables(undefined, { ...attach, cwd: project }),
     ]);
     await vi.waitFor(() => expect(state.questions).toHaveLength(1));
+    await joined();
     release();
     expect((await both).every((one) => one !== null)).toBe(true);
     expect(state.questions).toHaveLength(1);

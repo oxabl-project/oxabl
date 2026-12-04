@@ -9,7 +9,6 @@
 //! way it ends. Another program can still take the port: the start then fails with an error that
 //! names it.
 
-#[cfg(unix)]
 use std::fs::{self, File};
 use std::io;
 use std::net::TcpListener;
@@ -23,9 +22,7 @@ const TRIES_MAX: u32 = 64;
 pub struct PortReservation {
     port: u16,
     // The lock is held by this descriptor. The file is removed before the descriptor closes.
-    #[cfg(unix)]
     file: File,
-    #[cfg(unix)]
     path: PathBuf,
 }
 
@@ -36,7 +33,6 @@ impl PortReservation {
     }
 }
 
-#[cfg(unix)]
 impl Drop for PortReservation {
     fn drop(&mut self) {
         assert!(self.port > 0);
@@ -45,7 +41,7 @@ impl Drop for PortReservation {
         if fs::remove_file(&self.path).is_err() {
             // Removed already, or the directory was cleaned.
         }
-        if rustix::fs::flock(&self.file, rustix::fs::FlockOperation::Unlock).is_err() {
+        if self.file.unlock().is_err() {
             // The descriptor closes next, which ends the lock too.
         }
     }
@@ -71,8 +67,8 @@ pub fn is_free(host: &str, port: u16) -> bool {
 fn directory() -> PathBuf {
     #[cfg(unix)]
     let user = rustix::process::geteuid().as_raw().to_string();
-    #[cfg(not(unix))]
-    let user = "user".to_string();
+    #[cfg(windows)]
+    let user = oxabl_sys::security::current_user_sid().unwrap_or_else(|_| "user".to_string());
     std::env::temp_dir().join(format!("oxabl-debug-ports-{user}"))
 }
 
@@ -144,12 +140,73 @@ fn claim(directory: &Path, port: u16) -> Result<Option<PortReservation>, String>
     Ok(Some(PortReservation { port, file, path }))
 }
 
-#[cfg(not(unix))]
-fn claim(_directory: &Path, port: u16) -> Result<Option<PortReservation>, String> {
-    Ok(Some(PortReservation { port }))
+// The same claim on Windows: a lock on a file of a directory that only the user can use, which
+// `File::try_lock` takes with `LockFileEx`. The file is deleted by name while it is open (the
+// file system takes the name away at once), so the check that the path still names the locked file
+// is the same as on Unix.
+#[cfg(windows)]
+fn claim(directory: &Path, port: u16) -> Result<Option<PortReservation>, String> {
+    use std::fs::TryLockError;
+
+    make_directory(directory).map_err(|error| format!("cannot keep the debug port: {error}"))?;
+    let path = directory.join(port.to_string());
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+    {
+        Ok(file) => file,
+        // A session that ends has deleted the file, which another process cannot open until the
+        // last handle of it is closed.
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(None),
+        Err(error) => {
+            return Err(format!(
+                "cannot keep the debug port: {}: {error}",
+                path.display()
+            ));
+        }
+    };
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Ok(None),
+        Err(TryLockError::Error(error)) => {
+            return Err(format!("cannot lock the debug port: {error}"));
+        }
+    }
+    // The session that held the port may have removed its file between our open and our lock.
+    let held = oxabl_sys::file_facts(&file).map_err(|error| error.to_string())?;
+    match oxabl_sys::file_facts_at(&path) {
+        Ok(named)
+            if (named.volume, named.file_id_high, named.file_id_low)
+                == (held.volume, held.file_id_high, held.file_id_low) => {}
+        _ => return Ok(None),
+    }
+    Ok(Some(PortReservation { port, file, path }))
 }
 
 // A directory that only the user can use: the lock files in it say which ports are taken.
+#[cfg(windows)]
+fn make_directory(directory: &Path) -> io::Result<()> {
+    match oxabl_sys::security::create_private_dir(directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    if oxabl_sys::security::is_private_dir_owned_by_current_user(directory)? {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "{} is not a directory that only you can use",
+                directory.display()
+            ),
+        ))
+    }
+}
+
 #[cfg(unix)]
 fn make_directory(directory: &Path) -> io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
@@ -176,7 +233,6 @@ fn make_directory(directory: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     fn scratch(name: &str) -> PathBuf {
         let directory = std::env::temp_dir().join(format!(
             "oxabl-dap-ports-{name}-{}-{}",
@@ -187,7 +243,6 @@ mod tests {
         directory
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_port_is_given_to_one_reservation_at_a_time_whatever_the_system_offers() {
         let directory = scratch("one");
@@ -207,7 +262,6 @@ mod tests {
         fs::remove_dir(&directory).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_port_is_free_again_when_its_reservation_ends() {
         let directory = scratch("again");
@@ -220,7 +274,6 @@ mod tests {
         fs::remove_dir(&directory).unwrap();
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_session_that_keeps_asking_for_ports_that_are_taken_ends_with_an_error() {
         let directory = scratch("taken");
@@ -249,6 +302,27 @@ mod tests {
         assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
         fs::remove_file(&link).unwrap();
         fs::remove_dir(&target).unwrap();
+        fs::remove_dir(&open).unwrap();
+        fs::remove_dir(&directory).unwrap();
+    }
+
+    // The directory of a claim that other users can use is refused on Windows as on Unix, and its
+    // files are never made there.
+    #[cfg(windows)]
+    #[test]
+    fn a_directory_that_others_can_use_is_refused() {
+        let directory = scratch("open");
+        let open = directory.join("ports");
+        fs::create_dir(&open).unwrap();
+        let everyone = std::process::Command::new("icacls")
+            .arg(&open)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)F"])
+            .output()
+            .unwrap();
+        assert!(everyone.status.success(), "{everyone:?}");
+        let error = claim(&open, 4030).unwrap_err();
+        assert!(error.contains("only you"), "{error}");
+        assert_eq!(fs::read_dir(&open).unwrap().count(), 0);
         fs::remove_dir(&open).unwrap();
         fs::remove_dir(&directory).unwrap();
     }

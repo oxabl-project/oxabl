@@ -120,11 +120,13 @@ fn dirs(entries: &[&str]) -> Vec<PathBuf> {
     entries.iter().map(PathBuf::from).collect()
 }
 
+/// `target` as the tests spell paths: forward slashes on every platform.
+fn target_key(target: &EdgeTarget) -> String {
+    target.key().replace('\\', "/")
+}
+
 fn targets(kind: EdgeKind, edges: &oxabl_index::DependencyEdges) -> Vec<String> {
-    edges
-        .of_kind(kind)
-        .map(|e| e.target.key().to_string())
-        .collect()
+    edges.of_kind(kind).map(|e| target_key(&e.target)).collect()
 }
 
 // One file is one dependency however the resolver spelled it. `Path` equality
@@ -236,7 +238,7 @@ fn a_transitive_include_carries_the_site_of_the_chain_that_reached_it() {
 
     let sites: Vec<_> = edges
         .of_kind(EdgeKind::TransitiveInclude)
-        .map(|edge| (edge.target.key().to_string(), edge.span, edge.include_site))
+        .map(|edge| (target_key(&edge.target), edge.span, edge.include_site))
         .collect();
     assert_eq!(
         sites,

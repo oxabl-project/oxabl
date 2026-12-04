@@ -14,6 +14,7 @@ use super::environment::Environment;
 use crate::graph::Scratch;
 use crate::kinds::EdgeKind;
 use crate::paths::PathMap;
+use crate::paths::windows::is_library_or_absolute;
 use crate::refresh::{Content, Outcome};
 
 /// The startup program and the files it reads, each with its BLAKE3 hash.
@@ -58,7 +59,7 @@ impl StartupReads {
 /// What the plan reads of the startup program on the host: its size and
 /// SHA-256, `None` when no file of that canonical path is below the root.
 fn host_digest(paths: &PathMap, canonical: &str) -> Option<Result<(u64, String), String>> {
-    if canonical.starts_with(['/', '$']) {
+    if is_library_or_absolute(canonical) {
         return None;
     }
     let file = paths.absolute(canonical);

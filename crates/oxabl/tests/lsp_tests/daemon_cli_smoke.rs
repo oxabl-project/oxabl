@@ -1,11 +1,13 @@
 //! End-to-end smoke test for the launchable `oxabl daemon` artifact (U7).
 
+use crate::session;
+
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use oxabl_daemon::ipc::{Endpoint, Stream};
 use oxabl_daemon_protocol::{
     CONTRACT_VERSION, ClientKind, HandshakeRequest, HandshakeResponse, Registration, method,
 };
@@ -27,12 +29,32 @@ impl Drop for ChildGuard {
 /// `XDG_CACHE_HOME` would leave it registering under the developer's real
 /// `XDG_RUNTIME_DIR` — which now wins — and these tests would spawn daemons that
 /// register outside the sandbox they think they are in.
-fn isolated_base(base: &std::path::Path) -> [(&'static str, &std::path::Path); 3] {
+fn isolated_base(base: &std::path::Path) -> [(&'static str, &std::path::Path); 5] {
     [
         ("XDG_RUNTIME_DIR", base),
         ("XDG_CACHE_HOME", base),
         ("HOME", base),
+        // What Windows reads in their place.
+        ("LOCALAPPDATA", base),
+        ("USERPROFILE", base),
     ]
+}
+
+/// A connection to the daemon that `registration` names: a socket on Unix and a
+/// named pipe on Windows.
+fn connect(registration: &Registration) -> std::io::Result<Stream> {
+    Stream::connect(&Endpoint::from_path(std::path::Path::new(
+        &registration.socket_path,
+    )))
+}
+
+/// The command that a message names for ending the process `pid`.
+fn stop_command(pid: u32) -> String {
+    if cfg!(windows) {
+        format!("taskkill /PID {pid}")
+    } else {
+        format!("kill {pid}")
+    }
 }
 
 #[test]
@@ -65,8 +87,7 @@ fn a_client_with_no_daemon_launches_the_artifact_and_connects() {
     )
     .expect("the registration is valid JSON");
 
-    let mut stream = UnixStream::connect(&registration.socket_path)
-        .expect("connect to the launched daemon's socket");
+    let mut stream = connect(&registration).expect("connect to the launched daemon's socket");
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("set a bounded read");
@@ -84,7 +105,9 @@ fn a_client_with_no_daemon_launches_the_artifact_and_connects() {
 
     assert_eq!(handshake.contract_version, CONTRACT_VERSION);
     assert_eq!(handshake.connected_clients, 1);
-    assert_eq!(handshake.workspace_root, root.path().to_string_lossy());
+    // The daemon names its root in the canonical form.
+    let canonical = oxabl_common::canonical_path(root.path()).expect("the root exists");
+    assert_eq!(handshake.workspace_root, canonical.to_string_lossy());
 }
 
 #[test]
@@ -105,7 +128,7 @@ fn the_editor_joins_the_existing_daemon_and_leaves_desktop_connected() {
     let daemon = ChildGuard(daemon);
     let registration = wait_for_registration(&registration_path);
 
-    let mut desktop = UnixStream::connect(&registration.socket_path).expect("connect desktop");
+    let mut desktop = connect(&registration).expect("connect desktop");
     desktop
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("bound desktop reads");
@@ -130,7 +153,7 @@ fn the_editor_joins_the_existing_daemon_and_leaves_desktop_connected() {
         "method": "initialize",
         "params": {
             "processId": null,
-            "rootUri": format!("file://{}", root.path().display()),
+            "rootUri": session::file_uri(root.path()),
             "capabilities": {}
         }
     });
@@ -150,7 +173,7 @@ fn the_editor_joins_the_existing_daemon_and_leaves_desktop_connected() {
     });
     write_frame(&mut editor_in, &registration_response.to_string());
 
-    let mut observer = UnixStream::connect(&registration.socket_path).expect("connect observer");
+    let mut observer = connect(&registration).expect("connect observer");
     observer
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("bound observer reads");
@@ -308,7 +331,7 @@ fn a_daemon_exit_mid_session_is_reported_by_the_editor_shim() {
         "method": "initialize",
         "params": {
             "processId": null,
-            "rootUri": format!("file://{}", root.path().display()),
+            "rootUri": session::file_uri(root.path()),
             "capabilities": {}
         }
     });
@@ -437,7 +460,12 @@ fn binary_copy_at(
     padding: &[u8],
     written: std::time::SystemTime,
 ) -> std::path::PathBuf {
-    let path = dir.join(name);
+    // Windows runs a file only with an executable extension.
+    let path = if cfg!(windows) {
+        dir.join(format!("{name}.exe"))
+    } else {
+        dir.join(name)
+    };
     std::fs::copy(OXABL_BIN, &path).expect("copy the oxabl binary");
     let mut file = std::fs::OpenOptions::new()
         .append(true)
@@ -656,7 +684,7 @@ fn an_editor_leaves_a_newer_daemon_alone() {
     for part in [
         "999.0.0",
         env!("CARGO_PKG_VERSION"),
-        &format!("kill {newer_pid}"),
+        &stop_command(newer_pid),
     ] {
         assert!(shown.contains(part), "the warning names `{part}`: {shown}");
     }
@@ -672,6 +700,7 @@ fn an_editor_leaves_a_newer_daemon_alone() {
     );
 }
 
+#[cfg(unix)]
 /// A pid read from a registration is not proof of the daemon: here it belongs to an
 /// unrelated process, and another process listens on the socket. Nothing may signal
 /// the unrelated process.
@@ -706,6 +735,7 @@ fn a_registered_pid_that_does_not_listen_is_never_signalled() {
     );
 }
 
+#[cfg(unix)]
 /// A daemon of an older build that ignores `SIGTERM` is killed after the grace period,
 /// and the editor is served by a daemon of its own build.
 #[test]
@@ -731,6 +761,7 @@ fn an_older_daemon_that_ignores_sigterm_is_killed() {
     assert_eq!(status.signal(), Some(9), "it ends by SIGKILL");
 }
 
+#[cfg(unix)]
 /// A daemon of an older build too busy to take a connection: the kernel cannot name
 /// its listener, so the registered pid, here an unrelated process, is not signalled
 /// and the editor says why.
@@ -765,8 +796,7 @@ fn a_busy_socket_never_lends_its_registration_a_signal() {
         "a pid the kernel did not name as the listener must not be signalled"
     );
     assert!(
-        stderr.contains("could not be stopped")
-            && stderr.contains(&format!("kill {bystander_pid}")),
+        stderr.contains("could not be stopped") && stderr.contains(&stop_command(bystander_pid)),
         "the editor names the daemon it could not stop: {stderr}"
     );
 }
@@ -792,7 +822,7 @@ fn an_idle_daemon_exits_and_removes_its_registration() {
             .expect("launch the daemon"),
     );
     let registration = wait_for_registration(&registration_path);
-    let mut client = UnixStream::connect(&registration.socket_path).expect("connect a client");
+    let mut client = connect(&registration).expect("connect a client");
     client
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("bound the reads");
@@ -805,7 +835,7 @@ fn an_idle_daemon_exits_and_removes_its_registration() {
         exits_within(&mut daemon.0, Duration::from_secs(4)).is_none(),
         "a daemon with a connected client is not idle"
     );
-    let mut second = UnixStream::connect(&registration.socket_path).expect("connect again");
+    let mut second = connect(&registration).expect("connect again");
     second
         .set_read_timeout(Some(Duration::from_secs(10)))
         .expect("bound the reads");
@@ -912,6 +942,7 @@ fn an_idle_timeout_that_does_not_parse_refuses_the_start() {
     );
 }
 
+#[cfg(unix)]
 /// A daemon that decided to exit closes a client's connection before it answers. The
 /// editor reads that as "no daemon here", starts one and is served by it.
 #[test]
@@ -936,6 +967,7 @@ fn an_editor_refused_by_an_exiting_daemon_starts_another() {
     );
 }
 
+#[cfg(unix)]
 /// A daemon an editor starts while another daemon of the root is still exiting loses
 /// the start lock and exits. The editor starts another once the lock is free.
 #[test]
@@ -965,6 +997,7 @@ fn an_editor_starts_another_daemon_when_its_first_loses_the_start_lock() {
     );
 }
 
+#[cfg(unix)]
 /// A daemon another client started holds the start lock for longer than the old fixed
 /// wait of two seconds before it registers. The editor keeps waiting while the lock is
 /// held, starts its own daemon once it is free, and is served.
@@ -1020,6 +1053,7 @@ fn an_editor_starts_a_daemon_that_cannot_start_only_once() {
     );
 }
 
+#[cfg(unix)]
 /// A daemon that closes the editor's connection and stays is not exiting. The editor
 /// says so at once instead of asking it again.
 #[test]
@@ -1039,7 +1073,7 @@ fn an_editor_refused_by_a_daemon_that_stays_fails_at_once() {
     let stderr = editor.stderr(Duration::from_secs(5));
     assert!(!status.success());
     assert!(
-        stderr.contains("not exiting") && stderr.contains(&format!("kill {refusing_pid}")),
+        stderr.contains("not exiting") && stderr.contains(&stop_command(refusing_pid)),
         "the editor names the daemon that stays: {stderr}"
     );
     assert!(
@@ -1048,6 +1082,7 @@ fn an_editor_refused_by_a_daemon_that_stays_fails_at_once() {
     );
 }
 
+#[cfg(unix)]
 /// The limit of the wait is one for every attempt. A daemon that refuses the editor
 /// after the limit has passed leaves no time for another start: the editor says so
 /// and starts no daemon.
@@ -1091,14 +1126,12 @@ fn registration_artifacts(registration_path: &std::path::Path) -> [std::path::Pa
 }
 
 fn process_exists(pid: u32) -> bool {
-    Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    oxabl_sys::process::process_alive(pid)
 }
 
-/// What the stand-in daemon does on its socket.
+/// What the stand-in daemon does on its socket. The stand-in listens on a Unix
+/// socket and takes a `flock`, so the tests that use it run on Unix only.
+#[cfg(unix)]
 #[derive(Clone, Copy)]
 enum StandInMode {
     /// Accepts and drops each connection.
@@ -1125,6 +1158,7 @@ enum StandInMode {
 /// Stands in for a daemon in another process, on `OXABL_STAND_IN_SOCKET`, in the
 /// mode `OXABL_STAND_IN_MODE` names. Started by the tests above through this test
 /// binary; it exits after a minute in case its test is killed.
+#[cfg(unix)]
 #[test]
 #[ignore = "a helper process the daemon tests start, not a test"]
 fn stand_in_daemon() {
@@ -1174,7 +1208,7 @@ fn stand_in_daemon() {
         // SAFETY: a valid listening descriptor; a second listen only sets the backlog.
         assert_eq!(unsafe { listen(listener.as_raw_fd(), 0) }, 0);
         // One queued connection fills a backlog of 0.
-        let _queued = UnixStream::connect(&socket).expect("fill the queue");
+        let _queued = std::os::unix::net::UnixStream::connect(&socket).expect("fill the queue");
         println!("stand-in ready");
         loop {
             std::thread::sleep(Duration::from_secs(1));
@@ -1199,8 +1233,10 @@ fn stand_in_daemon() {
     }
 }
 
+#[cfg(unix)]
 struct StandIn(ChildGuard);
 
+#[cfg(unix)]
 impl StandIn {
     fn start(socket: &std::path::Path, mode: StandInMode) -> Self {
         // The test name without the crate of the test binary: `--exact` needs the module path.
@@ -1261,7 +1297,7 @@ impl StandIn {
             return stand_in;
         }
         let deadline = Instant::now() + Duration::from_secs(10);
-        while UnixStream::connect(socket).is_err() {
+        while std::os::unix::net::UnixStream::connect(socket).is_err() {
             assert!(Instant::now() < deadline, "the stand-in must listen");
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -1271,6 +1307,7 @@ impl StandIn {
 
 /// A registration directory and file as a killed daemon leaves them, with its socket
 /// removed so another process can listen there.
+#[cfg(unix)]
 fn registration_left_behind(
     root: &std::path::Path,
     base: &std::path::Path,
@@ -1378,7 +1415,7 @@ impl Editor {
             "method": "initialize",
             "params": {
                 "processId": null,
-                "rootUri": format!("file://{}", root.display()),
+                "rootUri": session::file_uri(root),
                 "capabilities": {}
             }
         });
@@ -1423,6 +1460,7 @@ impl Editor {
 
     /// The answer to `initialize`, or a failure with the shim's stderr. On failure the
     /// daemon the shim registered is stopped first: it inherits the shim's stderr.
+    #[cfg(unix)]
     fn initialize_response(
         self,
         registration_path: &std::path::Path,
@@ -1488,7 +1526,7 @@ struct PidGuard(u32);
 
 impl Drop for PidGuard {
     fn drop(&mut self) {
-        let _ = Command::new("kill").arg(self.0.to_string()).status();
+        let _ = oxabl_sys::process::terminate_process(self.0, false);
     }
 }
 
@@ -1518,7 +1556,7 @@ fn registration_path_in(root: &std::path::Path, base: &std::path::Path) -> std::
     )
 }
 
-fn send_handshake(stream: &mut UnixStream, id: u32, root: &std::path::Path) {
+fn send_handshake(stream: &mut Stream, id: u32, root: &std::path::Path) {
     let request = serde_json::json!({
         "jsonrpc": "2.0",
         "id": id,

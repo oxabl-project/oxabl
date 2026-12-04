@@ -10,7 +10,7 @@ let root: string;
 let outside: string;
 
 beforeAll(() => {
-  base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "oxabl-toolpath-")));
+  base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "oxabl-toolpath-")));
   root = path.join(base, "folder");
   outside = path.join(base, "elsewhere");
   fs.mkdirSync(path.join(root, "src"), { recursive: true });

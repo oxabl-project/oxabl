@@ -1,0 +1,59 @@
+[package]
+name = "oxabl_sys"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+description = "The one place in oxabl that talks to the operating system: safe wrappers over rustix on Unix and windows-sys on Windows"
+repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_sys"
+
+# Published: `oxabl_build`, `oxabl_daemon` and `oxabl_dap` depend on it with a
+# version. So it is in `release-please-config.json`, which bumps its version
+# when it changes.
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+# The workspace lints, except that this crate is the one that may write
+# `unsafe` (docs/design/windows.md, "The FFI boundary"). Every `unsafe` block
+# still needs a `// SAFETY:` comment. A crate cannot extend `[workspace.lints]`
+# and override one entry, so the table is spelled out; keep it equal to the
+# root `Cargo.toml` apart from `unsafe_code`.
+[lints.rust]
+unsafe_code = "allow"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+too_many_lines = "deny"
+unwrap_used = "deny"
+expect_used = "warn"
+let_underscore_must_use = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"
+disallowed_methods = "deny"
+undocumented_unsafe_blocks = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+large_types_passed_by_value = "warn"
+fn_params_excessive_bools = "warn"
+collapsible_if = "allow"
+collapsible_else_if = "allow"

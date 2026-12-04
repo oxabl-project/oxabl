@@ -1,5 +1,11 @@
 //! A signal during a build: the workers stop, the store stays consistent and a
 //! later build compiles what was not recorded. The worker is the fake AVM.
+//!
+//! Unix only: the signals are sent with `kill`, and Windows has no signal that one process
+//! can send to another (`oxabl mcp` ends a build there through its standard input, tested in
+//! `mcp_stdio.rs`).
+
+#![cfg(unix)]
 
 use crate::common;
 

@@ -52,7 +52,25 @@ way, and the next refresh analyses every file again. Format 4 adds `ctime_ns` an
 r-code beside the sources (`<state>/installed`) is not in the store, so a new store does
 not lose it ([build-tool.md](../build-tool.md#r-code-beside-the-source)). Format 5 adds the
 `unmodelled` blob to `analyses`, which holds the `file:line:column` of each unmodelled
-statement a degraded reason names.
+statement a degraded reason names. Format 6 adds `ino_high` to `files`, `listings` and
+`outputs`, and to the `binary_hash` row: the high half of the 128-bit file id of NTFS and
+ReFS. `ino` holds the low half (on Unix, the inode, and `ino_high` is 0), `dev` the volume
+serial number. A file id that differs in either half is another file. (The tree hash cache
+has its own version, `OXTREE02`.)
+
+oxabl 10.0.0 added `ino_high` and kept format 5. It read a store of oxabl 9.0.0 as its own
+and stopped with `no such column: ino_high`. Format 6 makes such a store a store of
+another format, which step 3 below replaces. A migration was not chosen: the layout of the
+`binary_hash` row changed too, and a replace costs one refresh and the compiles that the
+local cache does not serve.
+
+`crates/oxabl_build/tests/store_format.rs` keeps a row for each format: the fingerprint of
+its tables and indexes, and of each stored encoding and code (the blobs of `analyses` and
+`observed`, the `binary_hash` row, the edge, observation, reason, status and origin codes).
+It fails when the current fingerprint is not the row of `STORE_FORMAT`, and it prints the
+row to add. A row never changes. `tests/fixtures/store/format-5.sql` holds the tables of
+format 5, and `crates/oxabl/tests/build_tests/build_store.rs` builds a store of oxabl
+9.0.0 from it and runs `oxabl build` and `oxabl build --plan` on it.
 
 On open:
 
@@ -62,6 +80,8 @@ On open:
 3. `user_version` is not `STORE_FORMAT`, higher or lower: delete `state.db`, `-wal` and
    `-shm`, and create a new store. The next refresh analyses all files again. Outputs on
    disk have no records, so units compile again, unless the local cache has their keys.
+   A plan that cannot take the workspace lock opens the store only to read it: it uses no
+   store of another format, and plans as with no store.
 
 A new store loses no correctness. It only costs time, and the local cache removes most of
 that cost, because compile keys do not depend on the store format.
@@ -101,6 +121,7 @@ CREATE TABLE files (
     mtime_ns    INTEGER,
     ctime_ns    INTEGER,
     ino         INTEGER,
+    ino_high    INTEGER NOT NULL DEFAULT 0,
     dev         INTEGER,
     hash        BLOB,
     observed_ns INTEGER NOT NULL,
@@ -113,6 +134,7 @@ CREATE TABLE listings (
     mtime_ns    INTEGER NOT NULL,
     ctime_ns    INTEGER NOT NULL,
     ino         INTEGER NOT NULL,
+    ino_high    INTEGER NOT NULL DEFAULT 0,
     observed_ns INTEGER NOT NULL,
     digest      BLOB NOT NULL,
     changed_gen INTEGER NOT NULL
@@ -148,6 +170,7 @@ CREATE TABLE outputs (
     mtime_ns INTEGER NOT NULL,
     ctime_ns INTEGER NOT NULL,
     ino      INTEGER NOT NULL,
+    ino_high INTEGER NOT NULL DEFAULT 0,
     hash     BLOB NOT NULL,
     observed_ns INTEGER NOT NULL,
     PRIMARY KEY (unit_id, path)
@@ -201,8 +224,8 @@ CREATE TABLE environments (
   `environment-changed` reason. Rows that no result refers to are deleted at commit.
 - `outputs` holds each output file of a result: its root-relative final path, its stat
   and the BLAKE3 hash of its bytes, with the time the hash was taken (`observed_ns`). The
-  planner trusts an output when `size`, `mtime_ns`, `ctime_ns` and `ino` are equal and the
-  row was not racy (taken two seconds or more after the last change); else it hashes the
+  planner trusts an output when `size`, `mtime_ns`, `ctime_ns`, `ino` and `ino_high` are equal
+  and the row was not racy (taken two seconds or more after the last change); else it hashes the
   file, and equal bytes record the new stat. The planner skips colliding units before any compile
   (`output-collision`, [compile-key.md](compile-key.md#the-unit-propath-and-the-compile-name)),
   so two units never reach one output. `outputs_by_path` is the guard behind that rule: an
@@ -215,7 +238,7 @@ CREATE TABLE environments (
 | `clean` | `0` or `1` |
 | `generation` | The current generation, a decimal integer. |
 | `analysis_identity` | 32 bytes, see [Analysis identity](#analysis-identity). |
-| `binary_hash` | The hash of the executable that last wrote the store, with its stat: six little-endian 8-byte fields (`size`, `mtime_ns`, `ctime_ns`, `ino`, `dev`, `observed_ns`), the 32-byte hash, then the path in UTF-8. |
+| `binary_hash` | The hash of the executable that last wrote the store, with its stat: seven little-endian 8-byte fields (`size`, `mtime_ns`, `ctime_ns`, `ino`, `ino_high`, `dev`, `observed_ns`), the 32-byte hash, then the path in UTF-8. |
 | `environment` | The canonical environment record of the last probe (JSON, no secrets). |
 | `environment_identity` | 32 bytes. |
 | `environment_at` | RFC 3339 time of the last probe. |
@@ -312,8 +335,8 @@ opens `std::env::current_exe()`. A build that is the same file shares a store wi
 a release build and a debug build of one commit do not, because their bytes differ.
 
 The hash is cached in `meta.binary_hash` with the stat of the executable. The hash is reused
-when `size`, `mtime_ns`, `ctime_ns`, `ino` and `dev` are equal and the stored stat was not
-racy (the rule in [Steps](#steps), step 4). Otherwise oxabl reads the executable and hashes it
+when `size`, `mtime_ns`, `ctime_ns`, `ino`, `ino_high` and `dev` are equal and the stored stat
+was not racy (the rule in [Steps](#steps), step 4). Otherwise oxabl reads the executable and hashes it
 again, so a plan with no change does one `open` and `fstat` for this input. A refresh stores
 the row again only when it hashed the executable again; that never moves the generation.
 
@@ -333,14 +356,14 @@ nothing.
    file found is a unit.
 3. **Stat.** Stat every unit and every tracked path, in parallel with scoped threads. The
    files and absent paths of each stored observed closure are tracked paths too. For a
-   present file, the stored hash is reused when `size`, `mtime_ns`, `ctime_ns`, `ino` and
-   `dev` are equal to the stored values **and** the stored stat is not racy. Otherwise oxabl
+   present file, the stored hash is reused when `size`, `mtime_ns`, `ctime_ns`, `ino`, `ino_high`
+   and `dev` are equal to the stored values **and** the stored stat is not racy. Otherwise oxabl
    reads and hashes the file. A different hash, or a change of presence, sets `changed_gen =
    G`.
 4. **Racy rule.** A stat is racy when `observed_ns - mtime_ns < 2 s`. A file written in the
    same clock tick as the stat can change again without a new mtime. A racy entry is
    always hashed again at the next refresh. Directories follow the same rule.
-5. **Listings.** Stat each listed directory. When `mtime_ns`, `ctime_ns` and `ino` are equal
+5. **Listings.** Stat each listed directory. When `mtime_ns`, `ctime_ns`, `ino` and `ino_high` are equal
    and not racy, the listing is current. Otherwise list it again, and when the digest
    differs set `changed_gen = G`.
 6. **Stale nodes.** A node needs analysis when it is new, when its `content_hash` differs
@@ -424,8 +447,11 @@ Output durability: the store records a result only after the outputs are at thei
 paths. Results are committed in batches (every 500 units or every 2 seconds), on a thread
 of their own so that no worker waits for a commit. Before each
 batch commit, oxabl calls `syncfs(2)` on the output filesystem on Linux, or `fsync` on
-each new output file elsewhere. A committed result therefore never names an output whose
-bytes are not durable.
+each new output file elsewhere (on Windows, `FlushFileBuffers` through `File::sync_all`;
+`files::flush_batch`). A rename or a delete of an output that another process holds open
+retries 10 times, 20 ms apart, on Windows (`files::rename_replacing`). Windows has no
+directory flush: NTFS journals the rename, so `files::sync_directory` does nothing there. A
+committed result therefore never names an output whose bytes are not durable.
 
 Nothing in the stage is synced file by file: the worker writes compiled outputs without
 `fsync`, and the cache client installs fetched sets with `Durability::Caller`. The stage and

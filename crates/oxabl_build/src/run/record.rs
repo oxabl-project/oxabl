@@ -1,5 +1,5 @@
-//! Writing results to the store in batches, on a thread of its own: a `syncfs`
-//! and a commit never hold up the thread that hands out jobs.
+//! Writing results to the store in batches, on a thread of its own: a flush of the
+//! outputs (`syncfs` on Unix) and a commit never hold up the thread that hands out jobs.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use rustc_hash::FxHashMap;
 
 use crate::error::BuildError;
+use crate::files::flush_batch;
 use crate::store::{OutputRow, ResultBatch, ResultRow, Store};
 
 /// A batch is written when it holds this many results.
@@ -54,9 +55,12 @@ fn write(
     for request in writes {
         match request {
             Write::Batch(batch) if failed.is_none() => {
-                if let Ok(root) = std::fs::File::open(&root) {
-                    let _ = rustix::fs::syncfs(&root);
-                }
+                let outputs = batch
+                    .upserts
+                    .iter()
+                    .flat_map(|(_, _, rows)| rows)
+                    .map(|row| root.join(&row.path));
+                let _ = flush_batch(&root, outputs);
                 if let Err(error) = store.commit_results(&batch) {
                     let _ = errors.send(error.to_string());
                     failed = Some(error.to_string());

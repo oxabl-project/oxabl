@@ -7,7 +7,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Every file below `dir` with its bytes, by path relative to `dir`.
+/// `ERROR_LOCK_VIOLATION`: another handle holds a byte range of the file locked.
+const ERROR_LOCK_VIOLATION: i32 = 33;
+
+/// Every file below `dir` with its bytes, by path relative to `dir`, with a `/` between the parts.
 pub fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
         let Ok(entries) = fs::read_dir(dir) else {
@@ -19,10 +22,19 @@ pub fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
                 walk(base, &path, out);
             } else {
                 let relative = path.strip_prefix(base).unwrap();
-                out.insert(
-                    relative.to_string_lossy().into_owned(),
-                    fs::read(&path).unwrap(),
-                );
+                let bytes = match fs::read(&path) {
+                    Ok(bytes) => bytes,
+                    // A file that a build holds locked, such as its lock file, cannot be read on
+                    // Windows while the build runs. It holds no data.
+                    Err(error)
+                        if cfg!(windows) && error.raw_os_error() == Some(ERROR_LOCK_VIOLATION) =>
+                    {
+                        continue;
+                    }
+                    Err(error) => panic!("cannot read {}: {error}", path.display()),
+                };
+                // The same names on every system: a slash between the parts.
+                out.insert(relative.to_string_lossy().replace('\\', "/"), bytes);
             }
         }
     }

@@ -7,6 +7,7 @@ use std::process::{Command, Output};
 
 use serde_json::Value;
 
+use super::super::path_text::PathRule;
 use super::{Probe, Target, unique_name};
 
 /// The tables of the configuration that a test may change.
@@ -36,11 +37,15 @@ pub struct Compile {
     pub host: PathBuf,
     pub worker: String,
     options: Options,
+    /// The lines of `[build]`.
+    build_keys: String,
     /// `[build.workers].startup`; unset leaves the key out.
     startup: Option<String>,
     target_command: Vec<String>,
     proversion: String,
     databases: Vec<String>,
+    /// The lines of `[workspace.preprocessor]` that follow from the system of the AVM.
+    system_lines: &'static str,
     _guard: Probe,
 }
 
@@ -48,6 +53,11 @@ impl Compile {
     /// The host path of a file below the workspace.
     pub fn path(&self, relative: &str) -> PathBuf {
         self.host.join(relative)
+    }
+
+    /// How the AVM names its files.
+    pub fn rule(&self) -> PathRule {
+        PathRule::of(&self.worker)
     }
 
     /// Writes `oxabl.toml` again, after a change of `options`.
@@ -66,10 +76,12 @@ impl Compile {
         fs::write(
             self.path("oxabl.toml"),
             format!(
-                "[workspace]\nname = \"openedge\"\n\n[workspace.preprocessor]\nproversion = {:?}\ndatabases = [{}]\n\n[workspace.sources]\n{}\n\n[build]\noutput = \"build/r\"\n\n{outputs}{}\n\n[build.workers]\ncommand = [{}]\nroot = {:?}\ncount = {}\nstart_timeout = \"10m\"\nunit_timeout = \"30m\"\n{}",
+                "[workspace]\nname = \"openedge\"\n\n[workspace.preprocessor]\nproversion = {:?}\ndatabases = [{}]\n{}\n[workspace.sources]\n{}\n\n[build]\n{}\n\n{outputs}{}\n\n[build.workers]\ncommand = [{}]\nroot = {:?}\ncount = {}\nstart_timeout = \"10m\"\nunit_timeout = \"30m\"\n{}",
                 self.proversion,
                 quote(&self.databases),
+                self.system_lines,
                 self.options.sources,
+                self.build_keys,
                 self.options.extra,
                 quote(&self.target_command),
                 self.worker,
@@ -86,6 +98,13 @@ impl Compile {
     /// Sets `[build.workers].startup` from now on; `None` removes it.
     pub fn set_startup(&mut self, startup: Option<&str>) {
         self.startup = startup.map(String::from);
+        self.write_config();
+    }
+
+    /// Puts the r-code beside each unit's source from now on
+    /// (`[build].rcode = "beside-source"`, no `[build].output`).
+    pub fn beside_source(&mut self) {
+        self.build_keys = "rcode = \"beside-source\"".into();
         self.write_config();
     }
 
@@ -264,10 +283,12 @@ pub fn compile_workspace_with(target: &Target, options: Options) -> Compile {
         worker: format!("{}/{name}", target.worker_root.trim_end_matches('/')),
         host: host.clone(),
         options,
+        build_keys: "output = \"build/r\"".into(),
         startup: None,
         target_command: target.command.clone(),
         proversion: target.proversion.clone(),
         databases: target.databases.clone(),
+        system_lines: target.system_lines(),
         _guard: Probe { root: host },
     };
     workspace.write_config();

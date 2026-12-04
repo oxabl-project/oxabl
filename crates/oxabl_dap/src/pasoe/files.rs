@@ -53,7 +53,17 @@ mod tests {
         std::fs::write(&file, "héllo").unwrap();
         assert_eq!(read_bytes(&file, 100).unwrap(), "héllo".as_bytes());
         assert!(read_bytes(&file, 3).unwrap_err().contains("longer"));
-        assert!(read_bytes(&dir, 100).unwrap_err().contains("regular"));
+        // A directory is refused on every system. Unix opens it and finds it is not a regular
+        // file; Windows does not open a directory as a file at all.
+        let why = read_bytes(&dir, 100).unwrap_err();
+        assert!(
+            why.contains(if cfg!(windows) {
+                "cannot open"
+            } else {
+                "regular"
+            }),
+            "{why}"
+        );
         assert!(
             read_bytes(&dir.join("none"), 100)
                 .unwrap_err()

@@ -22,6 +22,19 @@ pub struct Message {
     pub text: String,
 }
 
+impl Message {
+    /// The file and the text of the message as the AVM of this system sends
+    /// them. The Windows AVM writes `\` for each `/` of a name it gives, so
+    /// the copy of a buffer below `./.oxabl/...` is `.\.oxabl\...`.
+    pub fn sent(&self) -> (String, String) {
+        if !cfg!(windows) || self.file.is_empty() {
+            return (self.file.clone(), self.text.clone());
+        }
+        let file = self.file.replace('/', "\\");
+        (file.clone(), self.text.replace(&self.file, &file))
+    }
+}
+
 /// The result of compiling one unit.
 pub struct Outcome {
     pub ok: bool,

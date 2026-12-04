@@ -90,6 +90,14 @@ impl FileSystem for OverlayFileSystem {
         self.overlay.contains_key(path) || self.disk.exists(path)
     }
 
+    fn resolve_existing_in(&self, dir: &Path, relative: &Path) -> Option<PathBuf> {
+        let candidate = dir.join(relative);
+        if self.overlay.contains_key(&candidate) {
+            return Some(candidate);
+        }
+        self.disk.resolve_existing_in(dir, relative)
+    }
+
     fn find_ignoring_case(&self, dir: &Path, relative: &Path) -> Vec<PathBuf> {
         self.disk.find_ignoring_case(dir, relative)
     }
@@ -198,6 +206,10 @@ impl FileSystem for Stamping {
 
     fn exists(&self, path: &Path) -> bool {
         self.fs.exists(path)
+    }
+
+    fn resolve_existing_in(&self, dir: &Path, relative: &Path) -> Option<PathBuf> {
+        self.fs.resolve_existing_in(dir, relative)
     }
 
     fn find_ignoring_case(&self, dir: &Path, relative: &Path) -> Vec<PathBuf> {
@@ -789,6 +801,142 @@ impl KeptPass {
         assert_eq!(self.table.paths.len(), self.table.ids.len());
         assert_eq!(self.table.paths.len(), self.inputs.len());
         assert!(self.scanned || self.entries.values().all(|e| e.shared.is_none()));
+    }
+
+    pub(crate) fn table_paths(&self) -> &[PathBuf] {
+        &self.table.paths
+    }
+
+    pub(crate) fn has_entry(&self, path: &Path) -> bool {
+        self.entries.contains_key(path)
+    }
+
+    pub(crate) fn is_scanned(&self) -> bool {
+        self.scanned
+    }
+
+    pub(crate) fn entry_reads_path(&self, dependent: &Path, target: &Path) -> bool {
+        let Some(&id) = self.table.ids.get(target) else {
+            return false;
+        };
+        let Some(entry) = self.entries.get(dependent) else {
+            return false;
+        };
+        entry.inputs.binary_search(&id).is_ok()
+    }
+
+    /// Verify kept-path table bounds, compaction (no unreferenced/leaked ids),
+    /// file-list agreement, shared-scan consistency, and reverse-graph edges.
+    pub(crate) fn check_invariants(
+        &self,
+        graph: Option<&ReverseGraph>,
+    ) -> Result<(usize, usize), String> {
+        self.check_path_table()?;
+        self.check_entries_and_compaction()?;
+        if let Some(graph) = graph {
+            crate::invariants::check_graph_edges_match_reads(self, graph)?;
+        }
+        Ok((self.files.len(), self.table.paths.len()))
+    }
+
+    fn check_path_table(&self) -> Result<(), String> {
+        let count = self.table.paths.len();
+        if count != self.table.ids.len() || count != self.inputs.len() {
+            return Err(format!(
+                "path table length mismatch: paths={count}, ids={}, inputs={}",
+                self.table.ids.len(),
+                self.inputs.len()
+            ));
+        }
+        for (idx, path) in self.table.paths.iter().enumerate() {
+            let expected =
+                u32::try_from(idx).map_err(|_| "path table index overflow".to_owned())?;
+            if self.table.ids.get(path).copied() != Some(expected) {
+                return Err(format!(
+                    "path table reverse lookup mismatch for `{}` at index {idx}",
+                    path.display()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_entries_and_compaction(&self) -> Result<(), String> {
+        let count = self.table.paths.len();
+        if self.entries.len() != self.files.len() {
+            return Err(format!(
+                "kept entries ({}) != kept files ({})",
+                self.entries.len(),
+                self.files.len()
+            ));
+        }
+        let mut seen_files = HashSet::with_capacity(self.files.len());
+        let mut referenced = vec![false; count];
+        for file in self.files.iter() {
+            if !seen_files.insert(file) {
+                return Err(format!(
+                    "duplicate file in kept.files: `{}`",
+                    file.display()
+                ));
+            }
+            let Some(entry) = self.entries.get(file) else {
+                return Err(format!("missing kept entry for `{}`", file.display()));
+            };
+            self.check_entry(file, entry, &mut referenced)?;
+        }
+        if let Some(leaked) = referenced.iter().position(|used| !used) {
+            return Err(format!(
+                "unreferenced leaked path in kept path table: `{}` (id {leaked})",
+                self.table.paths[leaked].display()
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_entry(
+        &self,
+        file: &Path,
+        entry: &Entry,
+        referenced: &mut [bool],
+    ) -> Result<(), String> {
+        if self.scanned && entry.shared.is_none() {
+            return Err(format!(
+                "kept.scanned is true but `{}` has no shared scan",
+                file.display()
+            ));
+        }
+        if !self.scanned && entry.shared.is_some() {
+            return Err(format!(
+                "kept.scanned is false but `{}` has a shared scan",
+                file.display()
+            ));
+        }
+        let mut prev: Option<u32> = None;
+        for &id in entry.inputs.iter() {
+            let idx = usize::try_from(id).map_err(|_| "input id overflow".to_owned())?;
+            if idx >= referenced.len() {
+                return Err(format!(
+                    "entry `{}` references out-of-bounds path id {id} (len {})",
+                    file.display(),
+                    referenced.len()
+                ));
+            }
+            if prev.is_some_and(|p| p >= id) {
+                return Err(format!(
+                    "entry `{}` inputs are not strictly sorted/deduped around id {id}",
+                    file.display()
+                ));
+            }
+            prev = Some(id);
+            referenced[idx] = true;
+        }
+        if !self.entry_reads_path(file, file) {
+            return Err(format!(
+                "entry `{}` does not record itself as an input",
+                file.display()
+            ));
+        }
+        Ok(())
     }
 
     /// The id of `path`, added when it is new.

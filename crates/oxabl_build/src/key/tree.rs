@@ -7,9 +7,6 @@
 //! The hashes are kept in a file of the state directory, outside the store:
 //! it is a cache, and any damage gives an empty one.
 
-use std::fs::Metadata;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -17,10 +14,11 @@ use std::time::Instant;
 use rustc_hash::FxHashMap;
 
 use super::compile_key::EntryDigest;
+use crate::files::rename_replacing;
 use crate::output::ignore;
 use crate::paths::PathMap;
 use crate::paths::propath::is_dlc;
-use crate::refresh::{RACY_NS, is_rcode_name, is_temp_name, now_ns, parallel};
+use crate::refresh::{RACY_NS, Stat, is_rcode_name, is_temp_name, now_ns, parallel};
 
 /// The file in the state directory.
 pub const FILE: &str = "tree-hashes.bin";
@@ -32,7 +30,7 @@ pub const MAX_FILES: usize = 1_000_000;
 /// The cache file is never bigger than this; a bigger one is not read.
 const MAX_CACHE_BYTES: u64 = 1 << 30;
 
-const MAGIC: &[u8; 8] = b"OXTREE01";
+const MAGIC: &[u8; 8] = b"OXTREE02";
 const CONTEXT: &str = "oxabl 2026-11 propath tree v1";
 
 /// Directories that no include name is meant to reach: the metadata of a
@@ -45,28 +43,6 @@ const LIMIT_SITE: &str = "build.tree-files";
 /// The most files that one walk may find below `root`.
 pub fn file_limit(root: &Path) -> usize {
     oxabl_common::injected_bound(LIMIT_SITE, &root.to_string_lossy()).unwrap_or(MAX_FILES)
-}
-
-/// What `stat` says about a file, as far as a hash depends on it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stat {
-    size: u64,
-    mtime_ns: i64,
-    ctime_ns: i64,
-    ino: u64,
-    dev: u64,
-}
-
-impl Stat {
-    fn of(metadata: &Metadata) -> Self {
-        Stat {
-            size: metadata.size(),
-            mtime_ns: metadata.mtime() * 1_000_000_000 + metadata.mtime_nsec(),
-            ctime_ns: metadata.ctime() * 1_000_000_000 + metadata.ctime_nsec(),
-            ino: metadata.ino(),
-            dev: metadata.dev(),
-        }
-    }
 }
 
 /// A hash with the stat it was taken at, and when.
@@ -237,7 +213,7 @@ impl Scanner {
                 Err(error) if error.io_error().is_some_and(is_not_found) => continue,
                 Err(error) => return Err(format!("cannot list {label}: {error}")),
             };
-            let name = item.file_name().as_bytes();
+            let name = item.file_name().as_encoded_bytes();
             if !item.file_type().is_file() || is_temp_name(name) || is_written_ignore(&item) {
                 continue;
             }
@@ -245,19 +221,18 @@ impl Scanner {
                 return Err(format!("a file name below {label} is not UTF-8"));
             }
             let canonical = paths.canonical(item.path());
-            if canonical.starts_with(['/', '$']) {
+            if crate::paths::windows::is_library_or_absolute(&canonical) {
                 return Err(format!("{canonical} has no canonical path"));
             }
             if is_rcode_name(name) && self.places.owned.contains(&canonical) {
                 continue;
             }
-            let metadata = item
-                .metadata()
+            let stat = Stat::of_path(item.path())
                 .map_err(|error| format!("cannot read {canonical}: {error}"))?;
             found.push(Found {
                 canonical,
                 path: item.into_path(),
-                stat: Stat::of(&metadata),
+                stat,
             });
             if found.len() > self.limit {
                 return Err(format!("{label} holds more than {} files", self.limit));
@@ -372,10 +347,12 @@ impl Scanner {
             if !metadata.is_file() {
                 return Err(format!("{canonical} is not a file"));
             }
+            let stat = Stat::of_path(&path)
+                .map_err(|error| format!("{canonical} cannot be read: {error}"))?;
             found.push(Found {
                 canonical: canonical.clone(),
                 path,
-                stat: Stat::of(&metadata),
+                stat,
             });
         }
         let files = self.hash_all(&found, observed_ns)?;
@@ -499,6 +476,7 @@ fn decode(bytes: &[u8]) -> Option<FxHashMap<String, Row>> {
             mtime_ns: cursor.i64()?,
             ctime_ns: cursor.i64()?,
             ino: cursor.u64()?,
+            ino_high: cursor.u64()?,
             dev: cursor.u64()?,
         };
         let observed_ns = cursor.i64()?;
@@ -518,7 +496,7 @@ fn decode(bytes: &[u8]) -> Option<FxHashMap<String, Row>> {
 fn encode(rows: &FxHashMap<String, Row>) -> Option<Vec<u8>> {
     let mut sorted: Vec<(&String, &Row)> = rows.iter().collect();
     sorted.sort_unstable_by(|a, b| a.0.cmp(b.0));
-    let mut bytes = Vec::with_capacity(rows.len() * 120 + 64);
+    let mut bytes = Vec::with_capacity(rows.len() * 128 + 64);
     bytes.extend_from_slice(MAGIC);
     bytes.extend_from_slice(&u64::try_from(rows.len()).ok()?.to_le_bytes());
     for (path, row) in sorted {
@@ -528,6 +506,7 @@ fn encode(rows: &FxHashMap<String, Row>) -> Option<Vec<u8>> {
         bytes.extend_from_slice(&row.stat.mtime_ns.to_le_bytes());
         bytes.extend_from_slice(&row.stat.ctime_ns.to_le_bytes());
         bytes.extend_from_slice(&row.stat.ino.to_le_bytes());
+        bytes.extend_from_slice(&row.stat.ino_high.to_le_bytes());
         bytes.extend_from_slice(&row.stat.dev.to_le_bytes());
         bytes.extend_from_slice(&row.observed_ns.to_le_bytes());
         bytes.extend_from_slice(&row.hash);
@@ -552,7 +531,7 @@ pub(super) fn write_bytes(path: &Path, bytes: Vec<u8>) {
     {
         return;
     }
-    if std::fs::write(&temp, bytes).is_err() || std::fs::rename(&temp, path).is_err() {
+    if std::fs::write(&temp, bytes).is_err() || rename_replacing(&temp, path).is_err() {
         // A leftover temporary file is harmless; the next write replaces it.
         std::fs::remove_file(&temp).ok();
     }
@@ -573,7 +552,7 @@ pub const ROOT: &str = ".";
 pub fn walked_entries(propath: &[(String, EntryDigest)]) -> Result<Vec<String>, String> {
     let mut walked = vec![ROOT.to_string()];
     for (entry, digest) in propath {
-        if entry.starts_with('/') {
+        if crate::paths::windows::is_absolute(entry) {
             return Err(format!("{entry} is outside the workspace"));
         }
         match (entry.as_str(), digest) {
@@ -715,6 +694,37 @@ mod tests {
     }
 
     #[test]
+    fn the_cache_file_keeps_both_halves_of_a_file_id() {
+        let stat = Stat {
+            size: 1,
+            mtime_ns: 2,
+            ctime_ns: 3,
+            ino: 0x0123_4567_89AB_CDEF,
+            ino_high: 0xFEDC_BA98_7654_3210,
+            dev: 6,
+        };
+        let row = Row {
+            stat,
+            observed_ns: 7,
+            hash: [8; 32],
+        };
+        let rows: FxHashMap<String, Row> = [("src/a.i".to_string(), row)].into_iter().collect();
+        let decoded = decode(&encode(&rows).expect("bytes")).expect("rows");
+        assert_eq!(decoded, rows);
+        let other = Stat {
+            ino_high: stat.ino_high + 1,
+            ..stat
+        };
+        assert!(
+            !Row {
+                observed_ns: 10 * RACY_NS,
+                ..row
+            }
+            .holds(&other)
+        );
+    }
+
+    #[test]
     fn a_scan_holds_every_file_but_what_the_build_writes() {
         // `src/vendor/Bar.r` is r-code that the build does not own: a compile
         // binds it, so a change of it must change the digest.
@@ -742,6 +752,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_to_nothing_is_no_file() {
         let dir = tempfile::tempdir().expect("a directory");
@@ -753,6 +764,7 @@ mod tests {
         assert_eq!(names(&all), ["src/a.i"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_loop_gives_no_scan() {
         let dir = tempfile::tempdir().expect("a directory");

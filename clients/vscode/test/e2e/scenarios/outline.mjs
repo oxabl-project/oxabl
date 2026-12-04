@@ -85,7 +85,7 @@ export async function outline(ctx) {
     '[workspace]\nname = "outline"\n[workspace.sources]\ninclude_paths = ["."]\n',
   );
   installVsix(ctx.exe, profile, ctx.vsix);
-  const server = await startFakeGitHub({ installed: ctx.installed, newest: "99.0.0" });
+  const server = await startFakeGitHub();
   const vs = await launch(ctx.exe, profile, {
     open: ["outline.p"],
     env: { OXABL_UPDATE_API_URL: server.url, XDG_RUNTIME_DIR: runtimeDir },

@@ -1,13 +1,16 @@
 //! `oxabl run`: start an OpenEdge session with the settings of the project, or
 //! print the command that would start it.
 
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, ExitCode};
+#[cfg(unix)]
+use std::process::Command;
+use std::process::ExitCode;
 
 use oxabl_build::config::{BuildWorkspace, Overlay, OverlayOrigin};
 use oxabl_build::error::BuildError;
-use oxabl_build::launch::{Environment, Launch, Request, Target, Tool, resolve};
+use oxabl_build::launch::{Environment, Launch, Platform, Request, Target, Tool, resolve};
 use oxabl_workspace::RunMode;
 use serde_json::json;
 
@@ -47,6 +50,7 @@ fn parse_mode(name: Option<&str>) -> Result<Option<RunMode>, BuildError> {
         None => Ok(None),
         Some("batch") => Ok(Some(RunMode::Batch)),
         Some("character") => Ok(Some(RunMode::Character)),
+        Some("gui") => Ok(Some(RunMode::Gui)),
         Some(other) => Err(BuildError::Usage(format!("unknown mode `{other}`"))),
     }
 }
@@ -133,9 +137,41 @@ fn env_word(name: &str, value: &str) -> String {
     }
 }
 
+/// One word of a `cmd.exe` command line: quoted when it holds a space or a
+/// character that `cmd.exe` reads, with a quote inside doubled. A hidden
+/// character is written out as `<U+XXXX>`, so the line shows what runs.
+fn cmd_word(word: &str) -> String {
+    let plain = !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-./\\:=,@%+".contains(c));
+    if plain && !word.chars().any(is_hidden) {
+        return word.to_string();
+    }
+    let shown: String = word
+        .chars()
+        .map(|c| match is_hidden(c) {
+            true => format!("<U+{:04X}>", c as u32),
+            false => c.to_string(),
+        })
+        .collect();
+    format!("\"{}\"", shown.replace('"', "\"\""))
+}
+
 /// The command as a person copies it into a shell: the variables it adds, then
-/// the program and its arguments.
-fn render_text(launch: &Launch) -> String {
+/// the program and its arguments. For `cmd.exe` each variable is a `set` line
+/// before the command.
+fn render_text(launch: &Launch, platform: Platform) -> String {
+    if platform.is_windows() {
+        let mut lines: Vec<String> = launch
+            .env
+            .iter()
+            .map(|(name, value)| format!("set {}", cmd_word(&format!("{name}={value}"))))
+            .collect();
+        let words: Vec<String> = launch.command.iter().map(|word| cmd_word(word)).collect();
+        lines.push(words.join(" "));
+        return format!("{}\n", lines.join("\n"));
+    }
     let mut words: Vec<String> = launch
         .env
         .iter()
@@ -163,6 +199,7 @@ fn render_json(launch: &Launch) -> String {
 
 /// Replaces this process with the session, so that the terminal, the signals
 /// and the exit code are the session's own.
+#[cfg(unix)]
 fn start(launch: &Launch) -> ExitCode {
     let Some((program, args)) = launch.command.split_first() else {
         return fail(&BuildError::Usage(
@@ -177,6 +214,28 @@ fn start(launch: &Launch) -> ExitCode {
     fail(&BuildError::Infrastructure(format!(
         "cannot start `{program}`: {error}"
     )))
+}
+
+/// Windows cannot replace a process, so the session is a child in a job that
+/// ends with this process, and the exit code of the session is this one's.
+/// A Ctrl+C reaches the session, as it did when the session replaced this
+/// process, and does not end this process first.
+#[cfg(windows)]
+fn start(launch: &Launch) -> ExitCode {
+    if let Err(error) = ctrlc::set_handler(|| {}) {
+        eprintln!("warning: cannot leave Ctrl+C to the session: {error}");
+    }
+    match oxabl_build::launch::run_in_job(launch) {
+        Ok(code) => ExitCode::from(exit_byte(code)),
+        Err(error) => fail(&error),
+    }
+}
+
+/// An exit code of Windows (32 bits) as the one byte that a process exit
+/// code has here: a failure never turns into 0.
+#[cfg(any(windows, test))]
+fn exit_byte(code: i32) -> u8 {
+    u8::try_from(code).unwrap_or(1)
 }
 
 pub fn run(options: Options<'_>) -> ExitCode {
@@ -222,8 +281,75 @@ pub fn run(options: Options<'_>) -> ExitCode {
     }
     let text = match json {
         true => render_json(&launch),
-        false => render_text(&launch),
+        false => render_text(&launch, Platform::HOST),
     };
     print!("{text}");
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_mode_name_the_command_line_takes_is_a_mode() {
+        assert_eq!(parse_mode(Some("gui")).unwrap(), Some(RunMode::Gui));
+        assert_eq!(parse_mode(Some("batch")).unwrap(), Some(RunMode::Batch));
+        assert_eq!(
+            parse_mode(Some("character")).unwrap(),
+            Some(RunMode::Character)
+        );
+        assert!(parse_mode(Some("x")).is_err());
+        assert_eq!(parse_mode(None).unwrap(), None);
+    }
+
+    fn launch(command: &[&str], env: &[(&str, &str)]) -> Launch {
+        Launch {
+            command: command.iter().map(|word| word.to_string()).collect(),
+            env: env
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect(),
+            cwd: std::path::PathBuf::new(),
+            mode: RunMode::Batch,
+            program: None,
+            tool: None,
+            propath: Vec::new(),
+            program_at: Vec::new(),
+            parameter_files: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_windows_text_sets_the_variables_and_quotes_with_double_quotes() {
+        let launch = launch(
+            &[r"C:\Program Files\dlc\bin\prowin.exe", "-p", "a.p"],
+            &[("PROPATH", r"C:\w\src,C:\x")],
+        );
+        assert_eq!(
+            render_text(&launch, Platform::Windows),
+            "set PROPATH=C:\\w\\src,C:\\x\n\"C:\\Program Files\\dlc\\bin\\prowin.exe\" -p a.p\n"
+        );
+    }
+
+    #[test]
+    fn the_unix_text_keeps_the_variables_in_front_of_the_command() {
+        let launch = launch(
+            &["/opt/dlc/bin/_progres", "-p", "a b.p"],
+            &[("PROPATH", "/w")],
+        );
+        assert_eq!(
+            render_text(&launch, Platform::Unix),
+            "PROPATH=/w /opt/dlc/bin/_progres -p 'a b.p'\n"
+        );
+    }
+
+    #[test]
+    fn a_code_that_does_not_fit_a_byte_is_a_failure() {
+        assert_eq!(exit_byte(0), 0);
+        assert_eq!(exit_byte(3), 3);
+        assert_eq!(exit_byte(-1), 1);
+        assert_eq!(exit_byte(256), 1);
+    }
 }

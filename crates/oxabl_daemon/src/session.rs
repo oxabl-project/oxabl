@@ -55,13 +55,12 @@
 //! drifting is publishing a stale answer.
 
 use std::collections::HashMap;
-use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU32, Ordering},
 };
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use oxabl_analyze::CollectedDiagnostics;
 use oxabl_common::catch_panic;
@@ -88,7 +87,7 @@ const CLOSED_BUFFERS_CACHED: usize = 4;
 /// root that does not exist would give a client a session whose every later answer
 /// describes a tree nobody has.
 pub fn canonical_root(root: impl AsRef<Path>) -> std::io::Result<PathBuf> {
-    std::fs::canonicalize(root.as_ref())
+    oxabl_common::canonical_path(root.as_ref())
 }
 
 /// The same resolution for a path that need not exist yet.
@@ -101,12 +100,12 @@ pub fn canonical_root(root: impl AsRef<Path>) -> std::io::Result<PathBuf> {
 /// worse than the key it had before, and still the key a lexical caller would use.
 pub fn canonical_path(path: &Path) -> PathBuf {
     oxabl_common::test_tally::count("session.canonical");
-    if let Ok(resolved) = std::fs::canonicalize(path) {
+    if let Ok(resolved) = oxabl_common::canonical_path(path) {
         return resolved;
     }
     match (path.parent(), path.file_name()) {
         (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => {
-            match std::fs::canonicalize(parent) {
+            match oxabl_common::canonical_path(parent) {
                 Ok(parent) => parent.join(name),
                 Err(_) => normalize_lexically(path),
             }
@@ -497,49 +496,65 @@ pub(crate) struct FileStamp {
     state: DiskState,
 }
 
-/// The inode facts a stamp compares, where the platform has them.
+/// The identity facts a stamp compares: the volume and the file id of the file,
+/// and the file's own change time.
 ///
-/// `Default` is the non-Unix arm's answer, and the degradation it represents is
-/// stated rather than implied: two stamps on a platform with no inode metadata
-/// compare equal on this field, so detection there falls back to length and mtime
-/// exactly as it did before. That is a weaker guarantee, not a broken one — the
-/// daemon's socket layer is Unix-only anyway, so no shipping configuration relies
-/// on the degraded arm.
+/// They come from `oxabl_sys::file_facts_at`: the device and inode on Unix, the
+/// volume serial number and the 128-bit file id on Windows. A file that cannot be
+/// read has the `Default` value, so two stamps of a missing file compare equal.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct FileIdentity {
-    device: u64,
-    inode: u64,
+    volume: u64,
+    file_id_high: u64,
+    file_id_low: u64,
     changed_at_seconds: i64,
-    changed_at_nanoseconds: i64,
+    changed_at_nanoseconds: u32,
 }
 
-#[cfg(unix)]
-fn file_identity(metadata: &Metadata) -> FileIdentity {
-    use std::os::unix::fs::MetadataExt;
-    FileIdentity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-        changed_at_seconds: metadata.ctime(),
-        changed_at_nanoseconds: metadata.ctime_nsec(),
+impl FileIdentity {
+    fn of(facts: &oxabl_sys::FileFacts) -> Self {
+        const NANOSECONDS_PER_SECOND: i128 = 1_000_000_000;
+        FileIdentity {
+            volume: facts.volume,
+            file_id_high: facts.file_id_high,
+            file_id_low: facts.file_id_low,
+            changed_at_seconds: i64::try_from(
+                facts.change_time_ns.div_euclid(NANOSECONDS_PER_SECOND),
+            )
+            .unwrap_or_default(),
+            changed_at_nanoseconds: u32::try_from(
+                facts.change_time_ns.rem_euclid(NANOSECONDS_PER_SECOND),
+            )
+            .unwrap_or_default(),
+        }
     }
 }
 
-#[cfg(not(unix))]
-fn file_identity(_metadata: &Metadata) -> FileIdentity {
-    FileIdentity::default()
+/// The time that `nanoseconds` from the Unix epoch names, when `SystemTime` holds it.
+fn system_time(nanoseconds: i128) -> Option<SystemTime> {
+    let offset = Duration::from_nanos(u64::try_from(nanoseconds.unsigned_abs()).ok()?);
+    if nanoseconds >= 0 {
+        SystemTime::UNIX_EPOCH.checked_add(offset)
+    } else {
+        SystemTime::UNIX_EPOCH.checked_sub(offset)
+    }
 }
 
 impl DiskState {
     /// What `stat` says about `path` now. A file that cannot be read has no
     /// length, no time and no identity.
     pub(crate) fn capture(path: &Path) -> Self {
-        let metadata = std::fs::metadata(path).ok();
+        let Ok(facts) = oxabl_sys::file_facts_at(path) else {
+            return DiskState {
+                len: 0,
+                modified: None,
+                identity: FileIdentity::default(),
+            };
+        };
         DiskState {
-            len: metadata.as_ref().map_or(0, Metadata::len),
-            identity: metadata
-                .as_ref()
-                .map_or_else(FileIdentity::default, file_identity),
-            modified: metadata.and_then(|value| value.modified().ok()),
+            len: facts.len,
+            identity: FileIdentity::of(&facts),
+            modified: system_time(facts.modified_time_ns),
         }
     }
 
@@ -568,12 +583,12 @@ impl DiskState {
     /// graph by design. `oxabl/reindex` rebuilds unconditionally and is the escape
     /// hatch when a report is not believed.
     pub(crate) fn changed(&self, path: &Path) -> bool {
-        let Ok(metadata) = std::fs::metadata(path) else {
+        let Ok(facts) = oxabl_sys::file_facts_at(path) else {
             return true;
         };
-        metadata.len() != self.len
-            || metadata.modified().ok() != self.modified
-            || file_identity(&metadata) != self.identity
+        facts.len != self.len
+            || system_time(facts.modified_time_ns) != self.modified
+            || FileIdentity::of(&facts) != self.identity
     }
 
     /// [`changed`](Self::changed), except that a file that was missing when the
@@ -1087,6 +1102,27 @@ impl Session {
         self.workspace = None;
         self.completion.clear();
     }
+
+    /// Check all protocol-aware internal invariants of this session.
+    pub fn check_invariants(&self) -> Result<crate::invariants::InvariantReport, String> {
+        crate::invariants::check_session(self)
+    }
+
+    pub(crate) fn check_buffer_tables(&self) -> Result<(), String> {
+        for key in self.buffer_paths.keys() {
+            if !self.buffers.contains_key(key) {
+                return Err(format!(
+                    "buffer_paths holds stale entry for closed buffer `{key}`"
+                ));
+            }
+        }
+        for key in self.buffers.keys() {
+            if self.closed.contains_key(key) {
+                return Err(format!("buffer `{key}` is in both open and closed maps"));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// One session per workspace root, held in a map (KTD21).
@@ -1419,6 +1455,69 @@ mod tests {
             ),
             _ => "unavailable".to_string(),
         }
+    }
+
+    fn write_file(path: &Path, text: &str) {
+        std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn an_untouched_file_has_not_changed() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("a.p");
+        write_file(&path, "MESSAGE 1.\n");
+        let state = DiskState::capture(&path);
+        assert!(!state.changed(&path));
+        assert!(!state.differs(&path));
+    }
+
+    #[test]
+    fn a_rename_over_the_file_that_keeps_length_and_mtime_is_a_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("a.p");
+        let staged = directory.path().join("staged.p");
+        write_file(&path, "MESSAGE 1.\n");
+        let state = DiskState::capture(&path);
+        // The same length and the same mtime: only the inode and the ctime differ.
+        write_file(&staged, "MESSAGE 2.\n");
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&staged)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        std::fs::rename(&staged, &path).unwrap();
+        let after = std::fs::metadata(&path).unwrap();
+        assert_eq!(after.len(), state.len);
+        assert_eq!(after.modified().unwrap(), modified);
+        assert!(state.changed(&path));
+    }
+
+    #[test]
+    fn a_vanished_file_is_changed_and_a_missing_one_that_stays_missing_is_not() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("a.p");
+        let missing = DiskState::capture(&path);
+        assert!(missing.changed(&path), "changed counts a missing file");
+        assert!(!missing.differs(&path), "a file missing then and now");
+        write_file(&path, "MESSAGE 1.\n");
+        assert!(missing.differs(&path));
+        let present = DiskState::capture(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(present.changed(&path));
+        assert!(present.differs(&path));
+    }
+
+    #[test]
+    fn a_write_that_keeps_the_length_is_a_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("a.p");
+        write_file(&path, "MESSAGE 1.\n");
+        let state = DiskState::capture(&path);
+        std::thread::sleep(Duration::from_millis(20));
+        write_file(&path, "MESSAGE 2.\n");
+        assert!(state.changed(&path));
     }
 
     #[test]

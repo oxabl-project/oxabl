@@ -16,6 +16,7 @@ import {
   typeText,
   viewMessage,
 } from "./schemaModel";
+import { native, natives } from "./testPaths";
 
 const at = (line: number) => ({ start: { line, character: 10 }, end: { line, character: 20 } });
 
@@ -208,7 +209,7 @@ describe("failureText", () => {
 describe("outsideDirectories", () => {
   it("names each schema directory that no workspace folder holds, once", () => {
     const dirs = outsideDirectories(["/w/db", "/w2", "/schema", "/w/../schema", "/wx", "/w/../up", "/w/../empty"], ["/w", "/w2/"]);
-    expect(dirs).toEqual(["/empty", "/schema", "/up", "/wx"]);
+    expect(dirs).toEqual(natives(["/empty", "/schema", "/up", "/wx"]));
   });
 });
 
@@ -222,7 +223,7 @@ describe("outsideWatches", () => {
   });
 
   it("watches the .df files of an outside directory in any case of the extension", () => {
-    expect(outsideWatches(answer("/w/oxabl.toml", ["/w/db", "/schema"]), ["/w"])).toEqual([{ dir: "/schema", glob: DF_GLOB }]);
+    expect(outsideWatches(answer("/w/oxabl.toml", ["/w/db", "/schema"]), ["/w"])).toEqual([{ dir: native("/schema"), glob: DF_GLOB }]);
     for (const name of ["a.df", "A.DF", "a.Df", "a.dF"]) {
       expect(new RegExp(`^${DF_GLOB.replace("*.", ".*\\.").replace("{", "(").replace("}", ")").replaceAll(",", "|")}$`).test(name), name).toBe(true);
     }
@@ -230,8 +231,8 @@ describe("outsideWatches", () => {
 
   it("watches an oxabl.toml above the workspace folder", () => {
     expect(outsideWatches(answer("/proj/oxabl.toml", ["/proj/db"]), ["/proj/src"])).toEqual([
-      { dir: "/proj/db", glob: DF_GLOB },
-      { dir: "/proj", glob: "oxabl.toml" },
+      { dir: native("/proj/db"), glob: DF_GLOB },
+      { dir: native("/proj"), glob: "oxabl.toml" },
     ]);
     expect(outsideWatches(answer(null, []), ["/proj/src"])).toEqual([]);
   });

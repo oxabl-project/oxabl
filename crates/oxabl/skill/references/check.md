@@ -77,6 +77,27 @@ oxabl check src --baseline oxabl-baseline.json
 - Matching uses rule code, workspace-relative path and a hash of the flagged line, so moving code does not unmatch it.
 - A missing baseline file is exit 2. Update the baseline only when asked.
 
+### .NET types
+
+A project that uses .NET classes writes a catalog of them once, from its `assemblies.xml` and its assembly files, and names it in `oxabl.toml`:
+
+```sh
+oxabl dotnet-catalog --root .
+oxabl dotnet-catalog --assemblies assemblies.xml --assembly-dir lib/assemblies --output .oxabl/dotnet-catalog.json
+```
+
+```toml
+[workspace]
+name = "my-project"
+
+[dotnet]
+catalog = ".oxabl/dotnet-catalog.json"
+assemblies = "assemblies.xml"
+assembly_dirs = ["lib/assemblies"]
+```
+
+With the catalog, `check` resolves .NET classes and reports `SEM0004`, a warning, for a member that a class of the catalog and its base types do not declare. Without it, no .NET name is judged. Run `oxabl dotnet-catalog` only when the task is about the catalog.
+
 ### Features switched off
 
 `[workspace.features]` `diagnostics = false` or `format = false` turns a channel off; `check` prints a `note:` on stderr. No flag turns it back on.

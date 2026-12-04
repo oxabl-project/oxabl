@@ -1,0 +1,55 @@
+# Runs an extended seeded Deterministic Simulation Testing (DST) sweep over
+# `oxabl_daemon` on a schedule. Normal CI runs a fast seed budget inside
+# `cargo test -p oxabl_daemon --test integration dst::`; this workflow runs a
+# deeper sweep each night across disjoint seed ranges.
+name: Daemon DST
+
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: Seeds per shard
+        required: false
+        default: "100"
+      steps:
+        description: Operations per seed
+        required: false
+        default: "80"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  dst:
+    name: DST shard ${{ matrix.shard }}/4
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+      - name: Run seeded simulation sweep
+        env:
+          SHARD: ${{ matrix.shard }}
+          SEEDS: ${{ inputs.seeds || '100' }}
+          STEPS: ${{ inputs.steps || '80' }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          base=$((RUN_ID * 10000 + SHARD * 1000))
+          echo "Running $SEEDS seeds ($STEPS steps each) starting at seed base $base"
+          OXABL_DST_SEED_BASE="$base" \
+          OXABL_DST_SEEDS="$SEEDS" \
+          OXABL_DST_STEPS="$STEPS" \
+          OXABL_DST_SHRINK=1 \
+            cargo test -p oxabl_daemon --test integration dst:: -- --nocapture

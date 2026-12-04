@@ -267,7 +267,7 @@ fn formatting_uses_workspace_style() {
     // No declared root: the configuration is found from the file's directory.
     handshake_with(&client, None);
 
-    let uri = Uri::from_str(&format!("file://{}", file.display())).unwrap();
+    let uri = crate::file_uri::file_uri(&file);
     did_open(&client, &uri, "IF TRUE THEN DO:\nMESSAGE \"hi\".\nEND.\n");
     let edits = format(&client, 2, &uri);
     assert_eq!(edits.len(), 1);

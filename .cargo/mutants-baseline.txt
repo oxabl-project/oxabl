@@ -1,0 +1,18 @@
+# Known survivors of `cargo xtask mutants`: one mutant per line, as
+# `<file>: <description>` (line and column are left out, so a line stays valid
+# when the code above it moves). The nightly workflow fails on a survivor that
+# is not here. Remove a line when a test catches its mutant.
+#
+# cargo-mutants runs only the tests of the mutated crate (`-p`), so a mutant
+# that only the tests of another crate catch survives here.
+
+crates/oxabl_schema/src/like.rs: delete ! in EffectiveTable::declare
+crates/oxabl_schema/src/like.rs: delete ! in used_indexes
+crates/oxabl_schema/src/like.rs: replace && with || in used_indexes
+crates/oxabl_schema/src/like.rs: replace == with != in used_indexes
+crates/oxabl_schema/src/like.rs: replace EffectiveTable::declare -> EffectiveTable with Default::default()
+crates/oxabl_schema/src/like.rs: replace EffectiveTable::from_schema -> EffectiveTable with Default::default()
+crates/oxabl_schema/src/like.rs: replace match guard use_indexes.is_empty() with false in EffectiveTable::declare
+crates/oxabl_schema/src/like.rs: replace match guard use_indexes.is_empty() with true in EffectiveTable::declare
+crates/oxabl_schema/src/like.rs: replace used_indexes -> Vec<EffectiveIndex> with vec![]
+crates/oxabl_schema/src/like.rs: replace || with && in used_indexes

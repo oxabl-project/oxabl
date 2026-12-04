@@ -3,7 +3,6 @@
 //! off until it is fixed, and with no `oxabl.toml` both are off.
 
 use std::path::Path;
-use std::str::FromStr;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -175,7 +174,7 @@ impl Client {
 }
 
 fn uri(path: &Path) -> Uri {
-    Uri::from_str(&format!("file://{}", path.display())).unwrap()
+    crate::file_uri::file_uri(path)
 }
 
 fn root(toml: &str) -> TempDir {

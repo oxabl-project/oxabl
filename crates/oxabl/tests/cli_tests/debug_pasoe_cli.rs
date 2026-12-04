@@ -519,7 +519,15 @@ fn a_launch_runs_the_avm_with_the_agents_propath_and_parameters_and_changes_noth
     );
     // The last `-p` is the wrapper again: a `-p` in a `-pf` file that nobody read cannot win.
     let wrapper = argv[wrapper_at].clone();
-    let tail = &argv[command_end + expected.len()..];
+    let mut tail = &argv[command_end + expected.len()..];
+    // A Windows AVM ignores the PROPATH variable: it gets the PROPATH from an ini file beside the
+    // wrapper, named before it. The program is only on the agent's PROPATH, so the stop above
+    // shows that the file reached the AVM.
+    if cfg!(windows) {
+        let ini = format!("{wrapper}.ini");
+        assert_eq!(tail[..4], ["-basekey", "INI", "-ininame", &ini], "{argv:?}");
+        tail = &tail[4..];
+    }
     assert_eq!(tail[..2], ["-p".to_string(), wrapper], "{argv:?}");
     assert_eq!(tail[2], "-debugReady", "{argv:?}");
     assert_eq!(tail[4], "-param", "{argv:?}");
@@ -797,6 +805,7 @@ fn a_launch_with_no_agent_ends_the_arguments_with_the_wrapper_the_port_and_the_t
 
 // A stand-in for `docker exec`: it takes the options of `exec`, drops the container name and runs
 // the rest, so a command that starts with it has the shape of a container command.
+#[cfg(unix)]
 fn fake_docker(project: &Project) -> String {
     use std::os::unix::fs::PermissionsExt;
     let dir = project.dir.path().join("bin");
@@ -812,6 +821,7 @@ fn fake_docker(project: &Project) -> String {
 }
 
 #[test]
+#[cfg(unix)]
 fn the_words_of_a_container_command_before_its_name_are_not_listed_and_a_value_less_prostartup_is_told()
  {
     let project = Project::new();

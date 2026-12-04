@@ -135,6 +135,9 @@ fn run_command(
         std::fs::create_dir_all(directory)
             .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
     }
+    for directory in &command.private_directories {
+        make_private_directory(directory)?;
+    }
     let mut log_file =
         File::create(log).map_err(|error| format!("cannot create the log: {error}"))?;
     let line = format!("$ {} {}\n", command.program, command.args.join(" "));
@@ -180,6 +183,41 @@ fn run_command(
     } else {
         Err(format!("`{}` exited with {status}", command.program))
     }
+}
+
+/// Creates the directory, and on Windows closes it to every user but the current one: its access
+/// list holds the current user alone and is not inherited from the parent, and what is made below
+/// it inherits that. A directory that exists is closed the same way.
+#[cfg(windows)]
+fn make_private_directory(directory: &Path) -> std::result::Result<(), String> {
+    std::fs::create_dir_all(directory)
+        .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
+    // The plain account name: `USERDOMAIN` is the name of the workgroup on a machine that is in
+    // one, and the lookup of `WORKGROUP\user` fails.
+    let user = std::env::var("USERNAME").map_err(|_| "USERNAME is not set".to_owned())?;
+    let grant = format!("{user}:(OI)(CI)F");
+    // The grant comes first: without the inheritance an empty list would shut out everybody.
+    for arguments in [vec!["/grant:r", grant.as_str()], vec!["/inheritance:r"]] {
+        let output = std::process::Command::new("icacls")
+            .arg(directory)
+            .args(&arguments)
+            .output()
+            .map_err(|error| format!("cannot start icacls: {error}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "icacls {} {arguments:?} failed: {}",
+                directory.display(),
+                String::from_utf8_lossy(&output.stdout)
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn make_private_directory(directory: &Path) -> std::result::Result<(), String> {
+    std::fs::create_dir_all(directory)
+        .map_err(|error| format!("cannot create {}: {error}", directory.display()))
 }
 
 /// Wait for the child. When verbose, show the log as it grows.

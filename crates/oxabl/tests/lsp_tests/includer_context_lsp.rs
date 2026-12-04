@@ -36,7 +36,7 @@ fn tree(config: &str) -> tempfile::TempDir {
 }
 
 fn canonical(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap()
+    oxabl_common::canonical_path(path).unwrap()
 }
 
 fn contexts(session: &mut Session, include: &Path) -> Value {
@@ -392,7 +392,8 @@ fn a_selected_root_reports_an_unknown_class_type_only_for_a_whole_class_listing(
     select(&mut session, &decl, Some(&whole.path().join("root.p")));
     diagnostics_where(&session, &decl, is_unknown_class);
 
-    let cut = unknown_type_tree("OXABL-TEST-BOUND:daemon.class-listing-files@1");
+    // `=` and not `:`: a directory name on Windows has no colon.
+    let cut = unknown_type_tree("OXABL-TEST-BOUND=daemon.class-listing-files@1");
     let mut session = Session::start(cut.path());
     let decl = cut.path().join("decl.i");
     session.open(&decl, &std::fs::read_to_string(&decl).unwrap());

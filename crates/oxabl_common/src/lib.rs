@@ -5,6 +5,7 @@ mod file_span;
 mod lint_severity;
 pub mod lock;
 mod panic_guard;
+mod path;
 mod path_order;
 mod source_map;
 pub mod stack;
@@ -28,6 +29,10 @@ pub use panic_guard::{
     abort_if_injected, catch_panic, count_requested, fault_injected, hold_if_injected,
     hold_if_injected_unless, hold_if_injected_with, injected_bound, injected_env_flag,
     injected_limit, injected_limit_at, panic_if_injected, panic_sites,
+};
+pub use path::{
+    canonical_path, is_unc_windows_str, path_starts_with_os, path_starts_with_windows_str,
+    strip_prefix_windows_str, strip_verbatim_prefix, strip_verbatim_prefix_str, windows_path_key,
 };
 pub use path_order::cmp_paths;
 pub use source_map::SourceMap;

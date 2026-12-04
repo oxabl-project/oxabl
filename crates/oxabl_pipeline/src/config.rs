@@ -36,9 +36,12 @@
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use oxabl_common::{Diagnostic, LintSeverityMap};
+use oxabl_dotnet::DotnetCatalog;
+
+use crate::dotnet::DotnetTypes;
 use oxabl_schema::{Schema, SchemaCache, SchemaLoader};
 use oxabl_style::StyleGuide;
 use oxabl_workspace::{
@@ -104,6 +107,11 @@ pub enum ConfigWarning {
     /// A `[workspace.sources].exclude` pattern that is not a glob. The pattern is
     /// dropped and the rest of the list still applies.
     SourceExclude(String),
+
+    /// The catalog of .NET types that `[dotnet].catalog` names could not be
+    /// read or is not a catalog. The run goes on with no catalog, so no .NET
+    /// type is judged, which is the answer that a missing catalog gives.
+    Dotnet(String),
 }
 
 impl std::fmt::Display for ConfigWarning {
@@ -122,6 +130,7 @@ impl std::fmt::Display for ConfigWarning {
             ),
             ConfigWarning::Lint(msg) => write!(f, "lint: {msg}"),
             ConfigWarning::SourceExclude(msg) => write!(f, "{msg}"),
+            ConfigWarning::Dotnet(msg) => write!(f, "dotnet: {msg}"),
         }
     }
 }
@@ -255,6 +264,12 @@ pub struct PipelineConfig {
     /// from the declared libraries of `[workspace.libraries]` that external
     /// libraries may supply.
     pub external_packages: Vec<String>,
+
+    /// The catalog of .NET types (`[dotnet].catalog`), read once with the rest
+    /// of the configuration and shared by every analysis that borrows it. `None`
+    /// when none is configured or it could not be read: no .NET type is then
+    /// known, and none is judged.
+    pub dotnet: Option<Arc<DotnetTypes>>,
 }
 
 impl Default for PipelineConfig {
@@ -289,6 +304,7 @@ impl Default for PipelineConfig {
             has_assemblies: false,
             has_unlisted_include_paths: false,
             external_packages: Vec::new(),
+            dotnet: None,
         }
     }
 }
@@ -473,11 +489,13 @@ impl ConfigInputs {
 }
 
 /// Collect the filesystem paths that [`resolve_at`] reads for `root`, the
-/// schema `expansion` of its parsed configuration and the parameter files its
-/// commands name, without re-parsing any `.df` file.
+/// schema `expansion` of its parsed configuration, the `catalog` of .NET types
+/// and the parameter files its commands name, without re-parsing any `.df`
+/// file.
 fn collect_config_inputs(
     root: Option<&Path>,
     expansion: Option<&SchemaExpansion>,
+    catalog: Option<PathBuf>,
     parameter_files: &[PathBuf],
 ) -> ConfigInputs {
     let mut paths = Vec::new();
@@ -497,6 +515,11 @@ fn collect_config_inputs(
             for file in &expansion.files {
                 push_unique(file.clone());
             }
+        }
+        // The catalog is read with the configuration, so a change to it must
+        // read the configuration again.
+        if let Some(catalog) = catalog {
+            push_unique(catalog);
         }
     }
     for file in parameter_files {
@@ -569,8 +592,13 @@ fn resolve_at(
             let expansion = (schema == SchemaLoading::Load)
                 .then(|| SchemaExpansion::of(&config, root, overrides.schema_path.as_ref()));
             let parameter_files = scan_assemblies(&config, root, &oxabl_workspace::RealFileSystem);
-            let inputs =
-                collect_config_inputs(Some(root), expansion.as_ref(), &parameter_files.files);
+            let catalog = dotnet_catalog_path(&config, root);
+            let inputs = collect_config_inputs(
+                Some(root),
+                expansion.as_ref(),
+                catalog,
+                &parameter_files.files,
+            );
             let configured = if with_configured {
                 // The watch filter names the configured schema, not an override.
                 let shared = expansion
@@ -593,7 +621,7 @@ fn resolve_at(
         // configured surface to its default and report once — not once per
         // surface, which is what the three `resolved_*` helpers do today.
         Some((root, Err(message))) => {
-            let inputs = collect_config_inputs(Some(root), None, &[]);
+            let inputs = collect_config_inputs(Some(root), None, None, &[]);
             let (mut config, mut warnings) =
                 derive(&WorkspaceConfig::defaults(), root, overrides, schema);
             config.features = FeaturesConfig::OFF;
@@ -608,7 +636,7 @@ fn resolve_at(
         }
         // No config anywhere above the anchor: overrides only, silently.
         None => {
-            let inputs = collect_config_inputs(None, None, &[]);
+            let inputs = collect_config_inputs(None, None, None, &[]);
             let (mut config, warnings) =
                 derive(&WorkspaceConfig::defaults(), &start_dir, overrides, schema);
             // There is no `oxabl.toml` whose directory the exclude patterns
@@ -809,6 +837,7 @@ fn derive(
                     has_assemblies,
                     has_unlisted_include_paths,
                     external_packages,
+                    dotnet: None,
                 },
                 warnings,
             );
@@ -823,6 +852,8 @@ fn derive(
         decoding,
         &mut warnings,
     );
+
+    let dotnet = load_dotnet(config, root, &mut warnings);
 
     (
         PipelineConfig {
@@ -849,6 +880,7 @@ fn derive(
             has_assemblies,
             has_unlisted_include_paths,
             external_packages,
+            dotnet,
         },
         warnings,
     )
@@ -904,6 +936,33 @@ fn scan_assemblies(
     );
     scan.has_assemblies |= fs.exists(&root.join("assemblies.xml"));
     scan
+}
+
+/// The path of the catalog `[dotnet].catalog` names, anchored at `root`.
+fn dotnet_catalog_path(config: &WorkspaceConfig, root: &Path) -> Option<PathBuf> {
+    config
+        .dotnet
+        .catalog
+        .as_ref()
+        .map(|path| anchor_to(root, path))
+}
+
+/// Read the catalog of .NET types that `[dotnet].catalog` names. One read for a
+/// resolution: every analysis that borrows the resolved configuration shares it.
+/// A catalog that cannot be read is a warning and no catalog, never an error.
+fn load_dotnet(
+    config: &WorkspaceConfig,
+    root: &Path,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Option<Arc<DotnetTypes>> {
+    let path = dotnet_catalog_path(config, root)?;
+    match DotnetCatalog::from_path(&path) {
+        Ok(catalog) => Some(Arc::new(DotnetTypes::new(catalog))),
+        Err(error) => {
+            warnings.push(ConfigWarning::Dotnet(error.to_string()));
+            None
+        }
+    }
 }
 
 static SCHEMA_CACHE: OnceLock<Box<dyn SchemaCache>> = OnceLock::new();
@@ -973,7 +1032,7 @@ fn schema_files(
     let mut named: Vec<((PathBuf, String), PathBuf)> = Vec::new();
     for entry in &schema_entries(config, root, schema_path) {
         for file in expand_schema_entry(entry, warnings) {
-            let path = std::fs::canonicalize(&file).unwrap_or_else(|_| file.clone());
+            let path = oxabl_common::canonical_path(&file).unwrap_or_else(|_| file.clone());
             let stem = file
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().to_ascii_lowercase())
@@ -1097,6 +1156,8 @@ fn configured_inputs_of(
     inputs.paths.extend(schema.entries.iter().cloned());
     inputs.paths.extend(schema.files.iter().cloned());
     inputs.paths.extend(parameter_files.iter().cloned());
+    // A change of the catalog of .NET types is a change of the configuration.
+    inputs.paths.extend(dotnet_catalog_path(config, root));
     inputs.unbounded = sources.root_relative_include_paths.iter().any(|path| {
         path.is_absolute()
             || path
@@ -1488,6 +1549,74 @@ mod tests {
                  set its rules to `off` one by one",
             ]
         );
+    }
+
+    const CATALOG: &str = r#"{"version": 1, "assemblies": ["A"], "types": [
+        {"name": "Acme.Widget", "kind": "class", "assembly": "A"}]}"#;
+
+    /// The catalog of `[dotnet].catalog` is read once with the configuration,
+    /// relative to the directory of `oxabl.toml`, and a change of it is a
+    /// change of the configuration, for the daemon's stamps and for the watch
+    /// filter.
+    #[test]
+    fn the_dotnet_catalog_is_read_with_the_configuration_and_stamped() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "oxabl.toml",
+            "[workspace]\nname = \"p\"\n[dotnet]\ncatalog = \"cat.json\"\n",
+        );
+        write(root, "cat.json", CATALOG);
+        let none = ConfigOverrides::default();
+        let (config, warnings, stamps) = PipelineConfig::resolve_with_inputs(root, &none);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let types = config.dotnet.expect("the catalog is loaded");
+        assert!(types.catalog().find_type("acme.widget").is_some());
+        assert!(stamps.paths.contains(&root.join("cat.json")), "{stamps:?}");
+        assert!(inputs_at(root).paths.contains(&root.join("cat.json")));
+        // A configuration with no `[dotnet]` has no catalog and no extra stamp.
+        write(root, "oxabl.toml", "[workspace]\nname = \"p\"\n");
+        let (config, warnings, stamps) = PipelineConfig::resolve_with_inputs(root, &none);
+        assert!(config.dotnet.is_none() && warnings.is_empty());
+        assert_eq!(
+            stamps.paths,
+            [root.join("oxabl.toml"), root.join("assemblies.xml")]
+        );
+        // The style-only resolution reads no catalog: its pipeline cannot use one.
+        write(
+            root,
+            "oxabl.toml",
+            "[workspace]\nname = \"p\"\n[dotnet]\ncatalog = \"cat.json\"\n",
+        );
+        let (style_only, _) = PipelineConfig::resolve_style_only(root, &none);
+        assert!(style_only.dotnet.is_none());
+    }
+
+    #[test]
+    fn a_catalog_that_cannot_be_read_is_one_warning_and_no_catalog() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let none = ConfigOverrides::default();
+        for (name, text) in [
+            ("missing", None),
+            ("damaged", Some("not json")),
+            ("future", Some(r#"{"version": 2, "types": []}"#)),
+        ] {
+            write(
+                root,
+                "oxabl.toml",
+                &format!("[workspace]\nname = \"p\"\n[dotnet]\ncatalog = \"{name}.json\"\n"),
+            );
+            if let Some(text) = text {
+                write(root, &format!("{name}.json"), text);
+            }
+            let (config, warnings) = PipelineConfig::resolve(root, &none);
+            assert!(config.dotnet.is_none(), "{name}");
+            assert_eq!(warnings.len(), 1, "{name}: {warnings:?}");
+            assert!(matches!(&warnings[0], ConfigWarning::Dotnet(_)), "{name}");
+            assert!(warnings[0].to_string().starts_with("dotnet: "), "{name}");
+        }
     }
 
     fn inputs_at(anchor: &Path) -> ConfiguredInputs {

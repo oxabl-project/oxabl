@@ -117,7 +117,7 @@ export async function schema(ctx) {
   const later = path.join(profile.root, "later");
   fs.mkdirSync(later);
   installVsix(ctx.exe, profile, ctx.vsix);
-  const server = await startFakeGitHub({ installed: ctx.installed, newest: "99.0.0" });
+  const server = await startFakeGitHub();
   const vs = await launch(ctx.exe, profile, {
     open: ["main.p"],
     env: { OXABL_UPDATE_API_URL: server.url, XDG_RUNTIME_DIR: runtimeDir },
@@ -258,7 +258,7 @@ export async function schemaConfigAbove(ctx) {
   }
   installVsix(ctx.exe, profile, ctx.vsix);
   profile.workspace = path.join(project, "src");
-  const server = await startFakeGitHub({ installed: ctx.installed, newest: "99.0.0" });
+  const server = await startFakeGitHub();
   const vs = await launch(ctx.exe, profile, {
     open: ["main.p"],
     env: { OXABL_UPDATE_API_URL: server.url, XDG_RUNTIME_DIR: runtimeDir },

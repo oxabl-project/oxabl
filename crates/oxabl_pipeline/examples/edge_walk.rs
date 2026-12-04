@@ -134,7 +134,7 @@ fn args() -> Args {
             other => panic!("unknown argument {other}"),
         }
     }
-    out.root = std::fs::canonicalize(&out.root).expect("root");
+    out.root = oxabl_common::canonical_path(&out.root).expect("root");
     if out.includes.is_empty() {
         out.includes.push(out.root.clone());
     }

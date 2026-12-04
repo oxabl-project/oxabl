@@ -3,6 +3,7 @@
 use super::xref::Xref;
 use crate::paths::PathMap;
 use crate::paths::propath::{OUT, is_dlc, library_name};
+use crate::paths::windows::is_absolute;
 use crate::store::ObservedClosure;
 use crate::verify::reads::{canonical_name, normalise};
 
@@ -25,7 +26,7 @@ impl Places<'_> {
         let directory = match entry {
             OUT => self.rcode?,
             _ if library_name(entry).is_some() => return None,
-            _ if entry.starts_with('/') => {
+            _ if is_absolute(entry) => {
                 return Some(Err(format!(
                     "the PROPATH entry {entry} is outside the root"
                 )));
@@ -56,7 +57,7 @@ impl Places<'_> {
         propath: &[String],
         closure: &mut ObservedClosure,
     ) -> Result<String, String> {
-        if name.starts_with('/') {
+        if is_absolute(name) {
             return canonical_name(name, self.worker_dlc, self.worker_root)
                 .ok_or_else(|| format!("the include {name} has no canonical path"));
         }

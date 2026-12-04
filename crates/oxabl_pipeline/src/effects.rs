@@ -417,7 +417,8 @@ impl LintPipeline<'_> {
         let config = self.config();
         let index = BatchIndex::new(self.file_system(), &config.include_paths)
             .with_run_extensions(&config.run_extensions)
-            .with_preprocessor(&config.preprocessor);
+            .with_preprocessor(&config.preprocessor)
+            .with_dotnet(config.dotnet.as_ref().map(|types| types.catalog()));
         let mut paths: Vec<PathBuf> = root.map(|(p, _, _)| p.to_path_buf()).into_iter().collect();
         paths.extend(
             known

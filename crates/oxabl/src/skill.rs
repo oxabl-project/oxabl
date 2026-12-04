@@ -283,7 +283,10 @@ fn points_to(link: &Path, target: &Path, store: &Path) -> bool {
     let joined = link
         .parent()
         .map_or_else(|| target.to_path_buf(), |p| p.join(target));
-    match (fs::canonicalize(&joined), fs::canonicalize(store)) {
+    match (
+        oxabl_common::canonical_path(&joined),
+        oxabl_common::canonical_path(store),
+    ) {
         (Ok(a), Ok(b)) => a == b,
         _ => joined == store,
     }

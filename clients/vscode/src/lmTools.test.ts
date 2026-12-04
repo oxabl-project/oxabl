@@ -93,7 +93,7 @@ const client = {
 };
 
 beforeAll(() => {
-  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "oxabl-lmtools-")));
+  root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "oxabl-lmtools-")));
   state.roots = [{ dir: root, real: root }];
   fs.writeFileSync(path.join(root, "a.p"), "MESSAGE 1.\n");
   outside = path.join(os.tmpdir(), "oxabl-lmtools-outside.p");

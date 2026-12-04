@@ -400,6 +400,7 @@ fn all_lists_the_units_that_need_nothing() {
     );
 }
 
+#[cfg(unix)]
 /// A file edited in the clock tick of the previous refresh keeps its size, its
 /// mtime and its ctime: the store holds a stat that fits the new bytes next to
 /// the hash of the old ones. The test writes that state into the store.

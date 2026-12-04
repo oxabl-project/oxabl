@@ -96,6 +96,8 @@ text it read and the configuration it ran under.
 | Stale | Use it with the cursor mapped (below). Set `isIncomplete: true`. Start a refresh. |
 | Missing (a request that comes before the base of the open is ready, or a document in a root context) | Make a fresh base now, on the request's worker thread. This request can take longer than the budget. |
 
+A base is stale also when a watched file event names an include that its analysis read (by file name, so a new file that hides an include on the include path counts), when its expansion has an include that did not resolve and any watched file changes, or when any watched file changes while its analysis runs (`Bases::forget_listings`). The text of the document is the same, so the cursor needs no map. Without this, a request in a document whose text did not change reads the old include until the next edit of the document. A client that registers no file watchers sends no event, and the base keeps the old include until the next edit.
+
 ### The first base
 
 A document that opens gets its base in the background, so its first request
@@ -291,7 +293,7 @@ its use.
 
 | Data | Kept | Ends |
 | --- | --- | --- |
-| The newest base of each open document and include context | `oxabl_daemon::completion::Bases` | Document closed, configuration or schema changed, include context changed |
+| The newest base of each open document and include context | `oxabl_daemon::completion::Bases` | Document closed, configuration or schema changed, include context changed. A watched change of an include it read makes it stale (see "Fresh, stale and cold") |
 | What the requests of a base learned about other classes (`ClassMemo`: the descriptor and the members of each class the walk of a surface read, also a miss) | The `classes` of each `Base` | Any watched file created, changed or deleted, or a change of the configuration or schema (the base keeps no answer of an older epoch). An edit of a class in an open buffer is not read until it is saved and the client sends `workspace/didChangeWatchedFiles`: this needs the file watchers that the server registers, so a client that does not register them shows the old class until the base is replaced (an edit of the document) |
 | The class listing of the include paths | One for each include path entry, in `ClassListings` of `oxabl_daemon::completion::Bases` | A watched `.cls` file or folder created or deleted under the entry drops it, and so does an `.r` file that a client reports (the listing depends on r-code, see above; the server does not ask for r-code events). A `.cls` file changed under it makes it stale: the old list is served as incomplete until a new walk ends. A change of `oxabl.toml` or of the include paths drops every entry. After 60 seconds for an entry outside the watched folders (or when the client watches no files), for an entry whose walk was not whole, and for an entry whose walk saw r-code (no event covers it); after 10 minutes for the others, as a backstop for an event that never came. At most 64 entries are kept (the one used longest ago goes first) and at most one walk of an entry runs |
 | The bases that resolve may read | The two newest bases of each document, by base id | When a newer base replaces them |
@@ -831,8 +833,10 @@ qualified name hides the built-in one. The package `Progress.Lang` is imported
 by every file, so its types keep their simple name and add no `USING`. The
 catalog says which classes are final, which are enums and which a `NEW` can
 make (`can_new()`: not abstract and with a public constructor), so a `NEW`
-offers no abstract built-in class and none with no public constructor. A .NET
-type is not listed, so every type list gets `isIncomplete: true`.
+offers no abstract built-in class and none with no public constructor. The types of the
+catalog of .NET types (`[dotnet] catalog`, `dotnet-catalog.md`) are one more
+list, after the built-in classes. A .NET type that the catalog lacks is not
+listed, so every type list gets `isIncomplete: true`.
 
 **As built.**
 
@@ -1397,9 +1401,10 @@ numbers of the table above hold them, and only a manual run of
   `PROTECTED` static members that `class-members.md` gives to the type name of a
   parent are not listed for a built-in parent, and no `PROTECTED` member is listed
   through a value of a built-in class.
-- **.NET types (#465).** `USING System.* FROM ASSEMBLY` and members of .NET
-  types. A .NET catalog is one more `ClassSource`. Until then, a receiver of a
-  .NET type gives `null`.
+- **.NET types (#465).** Done: `dotnet-catalog.md`. The types of the catalog are
+  one more list of type completion, and the members of a value or a type name
+  come from the catalog in `completion/handles.rs`, beside the handles and the
+  built-in classes. Without a catalog, a receiver of a .NET type gives `null`.
 - **Signature help and parameter names (#438).** A procedure, a function or
   a program, a method or a constructor item writes its call with one
   placeholder for each parameter (`docs/design/call-fill.md`). The built-in

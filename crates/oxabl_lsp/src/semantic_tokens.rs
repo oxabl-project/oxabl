@@ -382,7 +382,7 @@ impl Options {
                         }
                         Outcome::Again(mut job) => {
                             job.not_before = Some(std::time::Instant::now() + RETRY_DELAY);
-                            pending.push_back(job);
+                            pending.push_back(*job);
                         }
                     }
                 }
@@ -418,7 +418,7 @@ const RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
 enum Outcome {
     Answer(Response),
     /// The analysis was cancelled and the text is the same: queue the job again.
-    Again(Job),
+    Again(Box<Job>),
 }
 
 fn answer(shared: &Shared, mut job: Job) -> Outcome {
@@ -451,7 +451,7 @@ fn answer(shared: &Shared, mut job: Job) -> Outcome {
                 && shared.version_of(&job.uri) == Some(job.version) =>
         {
             job.attempts += 1;
-            return Outcome::Again(job);
+            return Outcome::Again(Box::new(job));
         }
         Ok(Computed::Cancelled | Computed::Gone) => return Outcome::Answer(modified(job.id)),
         Err(panic) => {

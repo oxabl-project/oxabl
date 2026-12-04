@@ -11,6 +11,7 @@ mod completion_types;
 mod conditional_references;
 mod databases;
 mod dependency_section;
+mod dotnet_features;
 mod edge_gaps;
 mod edge_history;
 mod effect_summaries;
