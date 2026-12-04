@@ -1,0 +1,562 @@
+//! What the built-in class tests share: the configurations, the synthetic
+//! workspace classes, the programs whose findings `oxabl check` and `oxabl lsp`
+//! must agree on (each row with the finding it gives, or the word "silent"),
+//! and the harness that runs the binary and reads its findings.
+//!
+//! The steps of `docs/design/builtin-classes-steps.md` add their rows here as
+//! they build the feature: this file holds the rows of the type symbols and the
+//! class lattice (step 1).
+//!
+//! Variable names are chosen on purpose: `oF` and `oN` lex as the keywords `OF`
+//! and `ON`, so no variable has such a name.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+/// One finding: the trimmed text of its line, its message and the text of its span.
+pub type Finding = (String, String, String);
+
+pub const CONFIG: &str = "[workspace]\nname = \"builtins\"\n\
+    [workspace.sources]\ninclude_paths = [\".\"]\n";
+
+pub const CONFIG_STRICT: &str = "[workspace]\nname = \"builtins\"\n\
+    [workspace.sources]\ninclude_paths = [\".\"]\n\
+    [workspace.lint]\nenable = [\"strict.calls\"]\n";
+
+pub const CONFIG_NO_SOURCES: &str = "[workspace]\nname = \"builtins\"\n";
+
+pub const CONFIG_NO_SOURCES_STRICT: &str = "[workspace]\nname = \"builtins\"\n\
+    [workspace.lint]\nenable = [\"strict.calls\"]\n";
+
+const THING: &str = r#"CLASS app.Thing:
+    DEFINE PUBLIC PROPERTY Label AS CHARACTER NO-UNDO GET. SET.
+END CLASS.
+"#;
+
+const NAMED: &str = r#"CLASS app.Named:
+    METHOD PUBLIC OVERRIDE CHARACTER ToString():
+        RETURN "n".
+    END METHOD.
+END CLASS.
+"#;
+
+const ORDER_ERROR: &str = r#"CLASS app.OrderError INHERITS Progress.Lang.AppError:
+    DEFINE PUBLIC PROPERTY OrderNum AS INTEGER NO-UNDO GET. SET.
+    CONSTRUCTOR PUBLIC OrderError(INPUT pcMsg AS CHARACTER):
+        SUPER(pcMsg, 0).
+    END CONSTRUCTOR.
+    METHOD PUBLIC CHARACTER Describe():
+        RETURN "order " + STRING(OrderNum).
+    END METHOD.
+END CLASS.
+"#;
+
+const ORPHAN_ERROR: &str = r#"CLASS app.OrphanError INHERITS app.Missing:
+    METHOD PUBLIC CHARACTER Describe():
+        RETURN "orphan".
+    END METHOD.
+END CLASS.
+"#;
+
+const ERROR_USER: &str = r#"CLASS app.ErrorUser INHERITS Progress.Lang.AppError:
+    METHOD PUBLIC VOID Check():
+        DEFINE VARIABLE l AS LOGICAL NO-UNDO.
+        DEFINE VARIABLE c AS CHARACTER NO-UNDO.
+        l = THIS-OBJECT:GetMessage(1).
+        c = THIS-OBJECT:GetMessage(1).
+        l = SUPER:GetMessage(1).
+        l = GetMessage(1).
+        l = NumMessages.
+        MESSAGE NumMessagez.
+        MESSAGE l c.
+    END METHOD.
+END CLASS.
+"#;
+
+const ISHAPE: &str = r#"INTERFACE app.IShape:
+    METHOD PUBLIC DECIMAL Area().
+END INTERFACE.
+"#;
+
+const FILES: &[(&str, &str)] = &[
+    ("app/Thing.cls", THING),
+    ("app/Named.cls", NAMED),
+    ("app/OrderError.cls", ORDER_ERROR),
+    ("app/OrphanError.cls", ORPHAN_ERROR),
+    ("app/ErrorUser.cls", ERROR_USER),
+    ("app/IShape.cls", ISHAPE),
+];
+
+/// A temporary workspace with the files every case has.
+pub struct Workspace {
+    _dir: TempDir,
+    pub root: PathBuf,
+}
+
+impl Workspace {
+    /// The workspace with `config` as its `oxabl.toml` (none when `None`).
+    pub fn new(config: Option<&str>) -> Workspace {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let ws = Workspace { _dir: dir, root };
+        for (name, text) in FILES {
+            ws.write(name, text);
+        }
+        if let Some(config) = config {
+            ws.write("oxabl.toml", config);
+        }
+        ws
+    }
+
+    pub fn path(&self, name: &str) -> PathBuf {
+        self.root.join(name)
+    }
+
+    /// Write or replace `name` below the root.
+    pub fn write(&self, name: &str, text: &str) {
+        let path: &Path = &self.path(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Messages
+// ---------------------------------------------------------------------------
+
+pub fn mismatch(from: &str, to: &str) -> String {
+    format!("type mismatch: cannot assign `{from}` to `{to}`")
+}
+
+pub fn finding(line: &str, message: String, span: &str) -> Finding {
+    (line.to_string(), message, span.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Rows
+// ---------------------------------------------------------------------------
+
+/// One line of a program and what `LINT0004` says about it.
+pub struct Row {
+    pub line: &'static str,
+    /// `(message, span text)`; none for a silent row.
+    pub finding: Option<(String, &'static str)>,
+    /// The finding needs the workspace classes: it is silent with no search path.
+    pub needs_sources: bool,
+}
+
+pub fn silent(line: &'static str) -> Row {
+    Row {
+        line,
+        finding: None,
+        needs_sources: false,
+    }
+}
+
+pub fn mismatch_row(line: &'static str, from: &str, to: &str, span: &'static str) -> Row {
+    Row {
+        line,
+        finding: Some((mismatch(from, to), span)),
+        needs_sources: false,
+    }
+}
+
+impl Row {
+    pub fn sources(mut self) -> Row {
+        self.needs_sources = true;
+        self
+    }
+}
+
+/// The findings of `rows` in order. A row that needs the workspace classes is
+/// left out when `sources` is false.
+pub fn lint0004_of(rows: &[Row], sources: bool) -> Vec<Finding> {
+    rows.iter()
+        .filter(|row| sources || !row.needs_sources)
+        .filter_map(|row| {
+            row.finding
+                .as_ref()
+                .map(|(message, span)| (row.line.to_string(), message.clone(), span.to_string()))
+        })
+        .collect()
+}
+
+pub fn program(decls: &str, rows: &[Row], tail: &str) -> String {
+    let mut text = decls.to_string();
+    for row in rows {
+        text.push_str(row.line);
+        text.push('\n');
+    }
+    text.push_str(tail);
+    text
+}
+
+// ---------------------------------------------------------------------------
+// Step 1. Values of a built-in class: the type symbols and the lattice
+// ---------------------------------------------------------------------------
+
+const TYPES_DECLS: &str = "DEFINE VARIABLE oErr AS Progress.Lang.AppError NO-UNDO.\n\
+    DEFINE VARIABLE oJson AS Progress.Json.ObjectModel.JsonObject NO-UNDO.\n\
+    DEFINE VARIABLE oStr AS OpenEdge.Core.String NO-UNDO.\n\
+    DEFINE VARIABLE oObj AS Progress.Lang.Object NO-UNDO.\n\
+    DEFINE VARIABLE oThing AS app.Thing NO-UNDO.\n\
+    DEFINE VARIABLE oNamed AS app.Named NO-UNDO.\n\
+    DEFINE VARIABLE oList AS Progress.Collections.List<OpenEdge.Core.String> NO-UNDO.\n\
+    DEFINE VARIABLE i AS INTEGER NO-UNDO.\n\
+    DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n";
+
+const TYPES_TAIL: &str = "MESSAGE oErr oJson oStr oObj oThing oNamed oList i c.\n";
+
+/// The assignments of a value of a built-in class: the class lattice, with no
+/// member in sight.
+pub fn types_rows() -> Vec<Row> {
+    let bad = mismatch_row;
+    vec![
+        // A class is never an `INTEGER`; the name is the documented one.
+        bad("i = oErr.", "Progress.Lang.AppError", "INTEGER", "i"),
+        bad("c = oStr.", "OpenEdge.Core.String", "CHARACTER", "c"),
+        bad(
+            "i = NEW Progress.Lang.AppError().",
+            "Progress.Lang.AppError",
+            "INTEGER",
+            "i",
+        ),
+        bad("oErr = i.", "INTEGER", "Progress.Lang.AppError", "oErr"),
+        // `Progress.Lang.Object` is the top of every chain.
+        silent("oObj = NEW Progress.Lang.AppError()."),
+        silent("oObj = oErr."),
+        silent("oObj = oStr."),
+        silent("oObj = oJson."),
+        silent("oObj = oThing."),
+        silent("oObj = NEW app.Thing()."),
+        // Two built-in classes: the rows of the catalog.
+        bad(
+            "oJson = NEW OpenEdge.Core.String().",
+            "OpenEdge.Core.String",
+            "Progress.Json.ObjectModel.JsonObject",
+            "oJson",
+        ),
+        bad(
+            "oJson = oStr.",
+            "OpenEdge.Core.String",
+            "Progress.Json.ObjectModel.JsonObject",
+            "oJson",
+        ),
+        // A built-in class never widens to a class of the workspace, and a class of the
+        // workspace that does not inherit it never widens to a built-in class.
+        bad(
+            "oThing = oErr.",
+            "Progress.Lang.AppError",
+            "app.thing",
+            "oThing",
+        )
+        .sources(),
+        bad(
+            "oErr = oThing.",
+            "app.thing",
+            "Progress.Lang.AppError",
+            "oErr",
+        )
+        .sources(),
+        // A generic type has no type.
+        silent("oList = oStr."),
+        silent("oStr = oList."),
+        silent("i = oList."),
+    ]
+}
+
+pub fn types_program() -> String {
+    program(TYPES_DECLS, &types_rows(), TYPES_TAIL)
+}
+
+const ERRORS_DECLS: &str = "DEFINE VARIABLE oOE AS app.OrderError NO-UNDO.\n\
+    DEFINE VARIABLE oPE AS Progress.Lang.ProError NO-UNDO.\n\
+    DEFINE VARIABLE oEI AS Progress.Lang.Error NO-UNDO.\n\
+    DEFINE VARIABLE oSys AS Progress.Lang.SysError NO-UNDO.\n\
+    DEFINE VARIABLE oErr AS Progress.Lang.AppError NO-UNDO.\n\
+    DEFINE VARIABLE oObj AS Progress.Lang.Object NO-UNDO.\n\
+    DEFINE VARIABLE oJson AS Progress.Json.ObjectModel.JsonObject NO-UNDO.\n\
+    DEFINE VARIABLE i AS INTEGER NO-UNDO.\n";
+
+const ERRORS_TAIL: &str = "DO ON ERROR UNDO, LEAVE:\n    i = 1.\n    CATCH e AS Progress.Lang.Error:\n        \
+    i = e.\n        oObj = e.\n        oSys = e.\n        oEI = e.\n    \
+    END CATCH.\nEND.\nMESSAGE oOE oPE oEI oSys oErr oObj oJson i.\n";
+
+/// A class of the workspace that inherits a built-in class climbs into the catalog.
+pub fn errors_rows() -> Vec<Row> {
+    let bad = mismatch_row;
+    vec![
+        silent("oEI = oOE."),
+        silent("oPE = oOE."),
+        silent("oErr = oOE."),
+        silent("oObj = oOE."),
+        bad(
+            "oSys = oOE.",
+            "app.ordererror",
+            "Progress.Lang.SysError",
+            "oSys",
+        ),
+        bad(
+            "oJson = oOE.",
+            "app.ordererror",
+            "Progress.Json.ObjectModel.JsonObject",
+            "oJson",
+        ),
+        bad(
+            "oOE = NEW Progress.Lang.AppError().",
+            "Progress.Lang.AppError",
+            "app.ordererror",
+            "oOE",
+        ),
+        bad(
+            "oErr = oSys.",
+            "Progress.Lang.SysError",
+            "Progress.Lang.AppError",
+            "oErr",
+        ),
+        silent("oEI = oSys."),
+        silent("oPE = NEW Progress.Lang.AppError()."),
+    ]
+}
+
+/// The `CATCH` rows of `errors.p`, after the others: the variable of a `CATCH` has the
+/// type of its class.
+pub fn errors_catch_rows() -> Vec<Row> {
+    vec![
+        mismatch_row("i = e.", "Progress.Lang.Error", "INTEGER", "i"),
+        silent("oObj = e."),
+        mismatch_row(
+            "oSys = e.",
+            "Progress.Lang.Error",
+            "Progress.Lang.SysError",
+            "oSys",
+        ),
+        silent("oEI = e."),
+    ]
+}
+
+pub fn errors_program() -> String {
+    program(ERRORS_DECLS, &errors_rows(), ERRORS_TAIL)
+}
+
+/// The complete `LINT0004` list of `errors.p`. `oOE` is a workspace class, so its
+/// rows need the search path.
+pub fn errors_lint0004() -> Vec<Finding> {
+    let mut all = lint0004_of(&errors_rows(), true);
+    all.extend(lint0004_of(&errors_catch_rows(), true));
+    all
+}
+
+// ---------------------------------------------------------------------------
+// The binary
+// ---------------------------------------------------------------------------
+
+/// The diagnostics of one `oxabl check --json` run of one file.
+pub struct Report {
+    source: String,
+    diagnostics: Vec<Value>,
+}
+
+impl Report {
+    /// The findings of `code`, sorted by position.
+    pub fn findings(&self, code: &str) -> Vec<Finding> {
+        let mut found: Vec<(u64, u64, Finding)> = self
+            .diagnostics
+            .iter()
+            .filter(|d| d["code"] == code)
+            .map(|d| {
+                let start = d["span"]["start"].as_u64().unwrap();
+                let end = d["span"]["end"].as_u64().unwrap();
+                let line = d["start"]["line"].as_u64().unwrap();
+                let text = self.source.lines().nth(line as usize - 1).unwrap().trim();
+                (
+                    line,
+                    start,
+                    (
+                        text.to_string(),
+                        d["message"].as_str().unwrap().to_string(),
+                        self.source[start as usize..end as usize].to_string(),
+                    ),
+                )
+            })
+            .collect();
+        found.sort_by_key(|(line, start, _)| (*line, *start));
+        found.into_iter().map(|(.., finding)| finding).collect()
+    }
+
+    pub fn span_texts(&self, code: &str) -> Vec<String> {
+        self.findings(code)
+            .into_iter()
+            .map(|(.., span)| span)
+            .collect()
+    }
+}
+
+/// `oxabl check --json --no-format file` in `ws`, killed after `limit`. Fails
+/// when the file was not checked, when a member name after a colon is reported
+/// as an undefined symbol, or when a type name is.
+#[track_caller]
+pub fn check_within(ws: &Workspace, file: &str, limit: Duration) -> Report {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+        .args(["check", "--json", "--no-format", file])
+        .current_dir(&ws.root)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let out = std::thread::spawn(move || {
+        let mut text = String::new();
+        stdout.read_to_string(&mut text).ok();
+        text
+    });
+    let err = std::thread::spawn(move || {
+        let mut text = String::new();
+        stderr.read_to_string(&mut text).ok();
+        text
+    });
+    let deadline = Instant::now() + limit;
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("`oxabl check {file}` did not end within {limit:?}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let stdout = out.join().unwrap();
+    let stderr = err.join().unwrap();
+    let json: Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("stdout is not JSON ({e}):\n{stdout}\nstderr:\n{stderr}"));
+    let failures = json["failures"].as_array().expect("failures array");
+    assert!(
+        failures.is_empty(),
+        "`{file}` was not checked: {failures:?}"
+    );
+    let report = Report {
+        source: std::fs::read_to_string(ws.path(file)).unwrap(),
+        diagnostics: json["diagnostics"]
+            .as_array()
+            .expect("diagnostics array")
+            .clone(),
+    };
+    assert_no_member_lint0001(&report);
+    assert_no_type_lint0001(&report);
+    report
+}
+
+#[track_caller]
+pub fn check(ws: &Workspace, file: &str) -> Report {
+    check_within(ws, file, Duration::from_secs(120))
+}
+
+/// No `LINT0001` names a word that follows a colon in the source: a member is
+/// never an undefined symbol.
+#[track_caller]
+fn assert_no_member_lint0001(report: &Report) {
+    let bytes = report.source.as_bytes();
+    let mut members = Vec::new();
+    for (at, byte) in bytes.iter().enumerate() {
+        if *byte == b':' && bytes.get(at + 1).is_some_and(|b| b.is_ascii_alphabetic()) {
+            let word: String = report.source[at + 1..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            members.push(word);
+        }
+    }
+    let wrong: Vec<_> = report
+        .span_texts("LINT0001")
+        .into_iter()
+        .filter(|name| members.iter().any(|m| m.eq_ignore_ascii_case(name)))
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "LINT0001 names members as undefined symbols: {wrong:?}"
+    );
+}
+
+/// No `LINT0001` names a type that the source writes after `AS`, `NEW` or
+/// `USING`, or as the qualified receiver of a static member.
+#[track_caller]
+fn assert_no_type_lint0001(report: &Report) {
+    let mut types: Vec<String> = Vec::new();
+    for line in report.source.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        for pair in words.windows(2) {
+            if ["AS", "NEW", "USING"].contains(&pair[0].to_ascii_uppercase().as_str()) {
+                types.push(type_word(pair[1]));
+            }
+        }
+        for word in &words {
+            if let Some(at) = word.find(':')
+                && word[..at].contains('.')
+            {
+                types.push(type_word(&word[..at]));
+            }
+        }
+    }
+    let wrong: Vec<_> = report
+        .span_texts("LINT0001")
+        .into_iter()
+        .filter(|name| {
+            let name = type_word(name);
+            types.iter().any(|t| t.eq_ignore_ascii_case(&name))
+        })
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "LINT0001 names types as undefined symbols: {wrong:?}"
+    );
+}
+
+/// A type as the source spells it, with the closing punctuation and the
+/// generic arguments cut off.
+fn type_word(word: &str) -> String {
+    let word = word.split('<').next().unwrap_or(word);
+    word.trim_end_matches(['.', '*', ')', ',']).to_string()
+}
+
+fn show(findings: &[Finding]) -> String {
+    if findings.is_empty() {
+        return "  (none)".to_string();
+    }
+    findings
+        .iter()
+        .map(|(line, message, span)| format!("  {line}  |  {message}  |  span `{span}`"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The complete list of the findings of `code` equals `expected`.
+#[track_caller]
+pub fn assert_findings(report: &Report, code: &str, expected: Vec<Finding>) {
+    let actual = report.findings(code);
+    assert!(
+        actual == expected,
+        "{code} findings differ.\nexpected:\n{}\nactual:\n{}",
+        show(&expected),
+        show(&actual)
+    );
+}
+
+#[track_caller]
+pub fn assert_lint0004(report: &Report, expected: Vec<Finding>) {
+    assert_findings(report, "LINT0004", expected);
+}
+
+/// Write `text` as `name`, check it and compare its `LINT0004` list.
+#[track_caller]
+pub fn assert_program(ws: &Workspace, name: &str, text: &str, expected: Vec<Finding>) {
+    ws.write(name, text);
+    assert_lint0004(&check(ws, name), expected);
+}

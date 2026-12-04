@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod built;
+pub mod builtin_classes_ws;
 pub mod cache;
 pub mod dap;
 pub mod fake_binary;

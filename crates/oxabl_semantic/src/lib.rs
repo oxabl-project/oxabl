@@ -15,9 +15,11 @@
 //! ordinary [`Resolution::Resolved`] against an index-synthesized symbol, so a
 //! consumer reading `references` needs no second lookup path.
 
-//! Documented OpenEdge built-in type names resolve without workspace files.
-//! This table checks membership only. Built-in references remain external and
-//! create no dependency edges. Member names, arity, and types are not checked.
+//! Documented OpenEdge built-in type names resolve without workspace files, to
+//! the symbol of the type when no workspace class that oxabl did not look up
+//! could be the one meant (see `docs/design/builtin-classes.md`). A built-in
+//! reference creates no dependency edge. Member names, arity, and types are not
+//! checked yet.
 
 pub mod builtin;
 mod builtins;

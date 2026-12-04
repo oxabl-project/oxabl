@@ -8,6 +8,7 @@ pub mod format;
 mod hash;
 mod ids;
 mod kinds;
+mod run;
 mod shipped;
 mod text;
 mod validate;
@@ -22,5 +23,6 @@ pub use kinds::{
     ParamMode, PrimitiveTy, Tail,
 };
 pub use oxabl_ast::AccessModifier;
+pub(crate) use run::{BuiltinRun, object_type};
 pub use shipped::shipped_bytes;
 pub use view::{Catalog, MemberIds, MemberRange, MemberView, TypeView};
