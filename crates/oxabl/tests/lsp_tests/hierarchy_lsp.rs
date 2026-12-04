@@ -2663,3 +2663,218 @@ fn a_preprocessor_reference_that_expands_to_nothing_leaves_the_members_whole() {
         json!({"locations": [name_in(&ws.path("app/LI.cls"), LIKE_LI, "VOID M(", "M")], "gaps": []})
     );
 }
+
+// ---------------------------------------------------------------------------
+// Super methods in built-in classes
+// ---------------------------------------------------------------------------
+
+/// The params of `oxabl/superMethod` from a client that shows built-in methods.
+fn with_builtins(mut params: Value) -> Value {
+    params["builtins"] = json!(true);
+    params
+}
+
+/// The (class, member) of each entry of the `builtins` of an answer.
+fn builtin_names(result: &Value) -> Vec<(String, String)> {
+    result["builtins"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no builtins in {result}"))
+        .iter()
+        .map(|entry| {
+            (
+                entry["class"].as_str().unwrap().to_string(),
+                entry["member"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+const NO_PARENT_TO_STRING: &str = "CLASS app.Plain:\n\
+    \x20   METHOD PUBLIC OVERRIDE CHARACTER ToString():\n\
+    \x20       RETURN \"plain\".\n\
+    \x20   END METHOD.\n\
+    END CLASS.\n";
+
+#[test]
+fn an_override_of_an_object_method_answers_the_built_in_method() {
+    let ws = small(&[("app/Plain.cls", NO_PARENT_TO_STRING)]);
+    let plain = ws.path("app/Plain.cls");
+    let mut session = Session::start(&ws.root);
+    session.open(&plain, NO_PARENT_TO_STRING);
+    let answer = ask(
+        &mut session,
+        "oxabl/superMethod",
+        with_builtins(position(&plain, NO_PARENT_TO_STRING, "ToString", 0)),
+    );
+    assert_eq!(answer.result["locations"], json!([]));
+    assert_eq!(answer.result["gaps"], json!([]), "no gap for the match");
+    assert_eq!(
+        builtin_names(&answer.result),
+        [("Progress.Lang.Object".to_string(), "ToString".to_string())]
+    );
+    let entry = &answer.result["builtins"][0];
+    assert_eq!(entry["kind"], "class");
+    assert_eq!(entry["signature"], "METHOD ToString() AS CHARACTER");
+    // The same JSON as `oxabl/docEntry`: the page of the declaring class and the member.
+    let doc = &entry["docEntry"];
+    assert_eq!(doc["kind"], "member");
+    assert_eq!(doc["title"], "Progress.Lang.Object:ToString");
+    assert_eq!(doc["page"], "Progress.Lang.Object-class.html");
+    assert_eq!(doc["member"], json!({"name": "ToString", "kind": "method"}));
+}
+
+const APP_ERROR_CHILD: &str = "USING Progress.Lang.*.\n\
+    CLASS app.PayError INHERITS AppError:\n\
+    \x20   METHOD PUBLIC OVERRIDE CHARACTER GetMessage(INPUT piIndex AS INTEGER):\n\
+    \x20       RETURN \"pay\".\n\
+    \x20   END METHOD.\n\
+    END CLASS.\n";
+
+#[test]
+fn an_override_of_an_inherited_built_in_method_names_the_declaring_type() {
+    let ws = small(&[("app/PayError.cls", APP_ERROR_CHILD)]);
+    let path = ws.path("app/PayError.cls");
+    let mut session = Session::start(&ws.root);
+    session.open(&path, APP_ERROR_CHILD);
+    let answer = ask(
+        &mut session,
+        "oxabl/superMethod",
+        with_builtins(position(&path, APP_ERROR_CHILD, "GetMessage", 0)),
+    );
+    let found = builtin_names(&answer.result);
+    // The method is declared on `ProError`, and the interface `Error` declares it too.
+    assert!(
+        found.contains(&(
+            "Progress.Lang.ProError".to_string(),
+            "GetMessage".to_string()
+        )),
+        "{found:?}"
+    );
+    assert!(
+        found.iter().all(|(_, member)| member == "GetMessage"),
+        "{found:?}"
+    );
+    assert_eq!(answer.result["gaps"], json!([]), "no gap for the match");
+    let declaring = answer.result["builtins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["class"] == "Progress.Lang.ProError")
+        .unwrap();
+    assert_eq!(
+        declaring["docEntry"]["title"],
+        "Progress.Lang.ProError:GetMessage"
+    );
+}
+
+const OTHER_PARAMETERS: &str = "USING Progress.Lang.*.\n\
+    CLASS app.Loud INHERITS AppError:\n\
+    \x20   METHOD PUBLIC CHARACTER ToString(INPUT pcPrefix AS CHARACTER):\n\
+    \x20       RETURN pcPrefix.\n\
+    \x20   END METHOD.\n\
+    \x20   METHOD PUBLIC CHARACTER GetMessage(INPUT pcText AS CHARACTER):\n\
+    \x20       RETURN pcText.\n\
+    \x20   END METHOD.\n\
+    END CLASS.\n";
+
+#[test]
+fn a_method_with_other_parameters_than_the_built_in_method_is_an_overload() {
+    let ws = small(&[("app/Loud.cls", OTHER_PARAMETERS)]);
+    let path = ws.path("app/Loud.cls");
+    let mut session = Session::start(&ws.root);
+    session.open(&path, OTHER_PARAMETERS);
+    for needle in ["ToString", "GetMessage"] {
+        for flagged in [true, false] {
+            let params = position(&path, OTHER_PARAMETERS, needle, 0);
+            let params = if flagged {
+                with_builtins(params)
+            } else {
+                params
+            };
+            let answer = ask(&mut session, "oxabl/superMethod", params);
+            assert_eq!(answer.result["locations"], json!([]), "{needle}");
+            // `AppError` is a reflected type: no match and no gap.
+            assert_eq!(answer.result["gaps"], json!([]), "{needle} {flagged}");
+            if flagged {
+                assert_eq!(answer.result["builtins"], json!([]), "{needle}");
+            }
+            assert!(answer.result.get("notAMethod").is_none(), "{needle}");
+        }
+    }
+}
+
+#[test]
+fn a_request_that_does_not_ask_for_builtins_gets_the_match_as_a_gap() {
+    let ws = small(&[("app/Plain.cls", NO_PARENT_TO_STRING)]);
+    let plain = ws.path("app/Plain.cls");
+    let mut session = Session::start(&ws.root);
+    session.open(&plain, NO_PARENT_TO_STRING);
+    let answer = ask(
+        &mut session,
+        "oxabl/superMethod",
+        position(&plain, NO_PARENT_TO_STRING, "ToString", 0),
+    );
+    assert_eq!(answer.result["locations"], json!([]));
+    assert!(answer.result.get("builtins").is_none(), "{}", answer.result);
+    let gaps = answer.result["gaps"].as_array().unwrap();
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    let gap = gaps[0].as_str().unwrap();
+    assert!(
+        gap.contains("`Progress.Lang.Object`") && gap.contains("ToString"),
+        "{gap}"
+    );
+}
+
+#[test]
+fn a_built_in_match_comes_with_the_location_of_a_workspace_match() {
+    let ws = small(&[("app/IT.cls", CT_IFACE), ("app/CT.cls", CT_CLASS)]);
+    let ct = ws.path("app/CT.cls");
+    let mut session = Session::start(&ws.root);
+    session.open(&ct, CT_CLASS);
+    let answer = ask(
+        &mut session,
+        "oxabl/superMethod",
+        with_builtins(position(&ct, CT_CLASS, "ToString()", 0)),
+    );
+    assert_eq!(
+        answer.result["locations"],
+        json!([name_in(
+            &ws.path("app/IT.cls"),
+            CT_IFACE,
+            "CHARACTER ToString(",
+            "ToString"
+        )])
+    );
+    assert_eq!(
+        builtin_names(&answer.result),
+        [("Progress.Lang.Object".to_string(), "ToString".to_string())]
+    );
+    assert_eq!(answer.result["gaps"], json!([]));
+}
+
+const NOT_COMPLETE_PARENT: &str = "CLASS app.Wrap INHERITS OpenEdge.Core.String:\n\
+    \x20   METHOD PUBLIC CHARACTER Frobnicate():\n\
+    \x20       RETURN \"\".\n\
+    \x20   END METHOD.\n\
+    END CLASS.\n";
+
+#[test]
+fn a_built_in_type_that_the_table_does_not_have_whole_is_a_gap() {
+    let ws = small(&[("app/Wrap.cls", NOT_COMPLETE_PARENT)]);
+    let path = ws.path("app/Wrap.cls");
+    let mut session = Session::start(&ws.root);
+    session.open(&path, NOT_COMPLETE_PARENT);
+    let answer = ask(
+        &mut session,
+        "oxabl/superMethod",
+        with_builtins(position(&path, NOT_COMPLETE_PARENT, "Frobnicate", 0)),
+    );
+    assert_eq!(answer.result["builtins"], json!([]));
+    let gaps = answer.result["gaps"].as_array().unwrap();
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    let gap = gaps[0].as_str().unwrap();
+    assert!(
+        gap.contains("`OpenEdge.Core.String`") && gap.contains("Frobnicate"),
+        "{gap}"
+    );
+}
