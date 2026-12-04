@@ -1,10 +1,9 @@
 import * as vscode from "vscode";
 import type { LanguageClient, Location } from "vscode-languageclient/node";
 
+import { OPEN_ENTRY_COMMAND as OPEN_ENTRY } from "./docsOpen";
 import { type BuiltinMethod, isSuperMethodAnswer, planSuperMethod } from "./superMethodModel";
 
-/** The command of the documentation view that opens the page that an `oxabl/docEntry` answer names. */
-const OPEN_ENTRY = "oxabl.docs.openEntry";
 const OPEN_DOCUMENTATION = "Open documentation";
 
 /**
