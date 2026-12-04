@@ -6561,6 +6561,22 @@ impl<'a> ResolveWalker<'a> {
             && (self.tails_open(class) || self.entry_open(class, atom))
     }
 
+    /// The one built-in level of `class`, when it has one and it is not an enum: a class of the
+    /// file whose surface past its own body is that type alone.
+    #[inline]
+    fn single_plain_tail(&self, class: SymbolId) -> Option<BuiltinTypeId> {
+        let tails = self.builtin_run()?.tails(class)?;
+        let [ty] = tails.types.as_slice() else {
+            return None;
+        };
+        let view = Catalog::shipped().ty(*ty);
+        let plain = !tails.user_enum
+            && !tails.workspace
+            && view.kind() != ClassKind::Enum
+            && !view.is_flags_enum();
+        plain.then_some(*ty)
+    }
+
     /// Whether the surface of `class` holds a built-in ancestor whose members the catalog does
     /// not give whole, or a generic one: another method may be a candidate of any name.
     fn tails_open(&self, class: SymbolId) -> bool {
@@ -8189,10 +8205,26 @@ impl<'a> ResolveWalker<'a> {
         }
         if self.ctx.index_loaded {
             self.walk_member_surface(class);
+            // A class of the file whose surface past its body is one built-in level: as with no
+            // index, below.
+            if let Some(ty) = self.single_plain_tail(class)
+                && self
+                    .cross_file()
+                    .is_none_or(|cf| !cf.indexed_class_of.contains_key(&class))
+            {
+                return self.lookup_rows_of((class, ty, false), namespaces, use_site);
+            }
         } else if self.symbols.has_resolved_supertypes() && self.builtin_receiver(class).is_none() {
             // With no index only the built-in levels are read, from the header, so a
             // workspace name keeps exactly the answer it has today.
             self.local_builtin_tails(class);
+            // One built-in level that is no enum: its rows are the surface, read by ids as a
+            // built-in receiver's are, with its `PROTECTED` members (the reference is in a
+            // subclass). Two levels may hide each other's rows, and an enum has more tails: those
+            // go through the entry of the name.
+            if let Some(ty) = self.single_plain_tail(class) {
+                return self.lookup_rows_of((class, ty, false), namespaces, use_site);
+            }
         }
         let key = (class, atom.clone());
         match self.inherited_entry(&key, namespaces, use_site) {
@@ -8424,6 +8456,18 @@ impl<'a> ResolveWalker<'a> {
         namespaces: &[NamespaceId],
         use_site: &Identifier,
     ) -> InheritedLookup {
+        self.lookup_rows_of((class, ty, true), namespaces, use_site)
+    }
+
+    /// [`Self::lookup_builtin_member`] of the members of the built-in type `ty` that `class`
+    /// reaches: the type itself from outside, or the one built-in level of a class of the file
+    /// from its body (`outside` false: its `PROTECTED` members are reached).
+    fn lookup_rows_of(
+        &mut self,
+        (class, ty, outside): (SymbolId, BuiltinTypeId, bool),
+        namespaces: &[NamespaceId],
+        use_site: &Identifier,
+    ) -> InheritedLookup {
         // No row is a buffer or a table: a record name is not a member name.
         let name = if is_member_namespace(namespaces) {
             self.builtin_name_id(use_site.name)
@@ -8441,7 +8485,7 @@ impl<'a> ResolveWalker<'a> {
             };
         }
         let mut rows = ReachableRows::new();
-        let shape = self.builtin_rows((class, ty), name, use_site, &mut rows);
+        let shape = self.builtin_rows((class, ty, outside), name, use_site, &mut rows);
         let Some((kind, namespace)) = shape else {
             return self.builtin_absent(class, namespaces, use_site);
         };
@@ -8478,14 +8522,14 @@ impl<'a> ResolveWalker<'a> {
     /// `Progress.Lang.Object`. `class` is the symbol of the type.
     fn builtin_rows(
         &mut self,
-        (class, ty): (SymbolId, BuiltinTypeId),
+        (class, ty, outside): (SymbolId, BuiltinTypeId, bool),
         name: BuiltinNameId,
         use_site: &Identifier,
         rows: &mut ReachableRows,
     ) -> Option<(SymbolKind, NamespaceId)> {
         let catalog = Catalog::shipped();
         let mut shape = None;
-        let at = (class, use_site);
+        let at = (class, use_site, outside);
         let found = self.reachable_rows(at, catalog.members_named(ty, name), &mut shape, rows);
         if !found {
             let object = catalog.tail_named(Tail::Object, name);
@@ -8524,7 +8568,7 @@ impl<'a> ResolveWalker<'a> {
     /// name of `use_site` on `class`. Whether `rows` had a row.
     fn reachable_rows(
         &mut self,
-        (class, use_site): (SymbolId, &Identifier),
+        (class, use_site, outside): (SymbolId, &Identifier, bool),
         rows: crate::builtin::MemberRange<'static>,
         shape: &mut Option<(SymbolKind, NamespaceId)>,
         out: &mut ReachableRows,
@@ -8536,7 +8580,7 @@ impl<'a> ResolveWalker<'a> {
             let Some((kind, namespace)) = row_shape(facts.flags) else {
                 continue;
             };
-            if facts.flags & member_flags::PROTECTED != 0 {
+            if outside && facts.flags & member_flags::PROTECTED != 0 {
                 let atom = self.atom_of(use_site);
                 self.cross_file_mut()
                     .inherited_inaccessible
@@ -9181,6 +9225,9 @@ impl<'a> ResolveWalker<'a> {
             }
         };
 
+        // Whether a level of the workspace answered: then the built-in levels are not the
+        // whole surface past the class's own body.
+        let mut workspace_level = false;
         // The names on the `INHERITS` chain: one that comes back is a cycle.
         let mut chain: FxHashSet<IndexName> = FxHashSet::default();
         if role == MemberRole::Subclass {
@@ -9202,6 +9249,7 @@ impl<'a> ResolveWalker<'a> {
             // section is what reads it.
             let (declaring, imports) = match index.class(&name) {
                 IndexAnswer::Found(descriptor) => {
+                    workspace_level = true;
                     self.symbols
                         .record_class_lookup(name.as_atom(), ClassLookup::Linked(descriptor.file));
                     // An interface's methods contribute exactly as a superclass's
@@ -9350,6 +9398,14 @@ impl<'a> ResolveWalker<'a> {
                     }
                 }
             }
+        }
+        // A class that has built-in levels keeps whether a level of the workspace answered too.
+        if workspace_level
+            && let Some(tails) = self
+                .builtin_run_mut()
+                .and_then(|run| run.tails_if_any_mut(class))
+        {
+            tails.workspace = true;
         }
     }
 

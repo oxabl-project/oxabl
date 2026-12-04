@@ -41,6 +41,8 @@ pub(crate) struct Tails {
     pub(crate) types: SmallVec<[BuiltinTypeId; 2]>,
     /// The class is an `ENUM` of the workspace: it reads the implicit methods of an enum.
     pub(crate) user_enum: bool,
+    /// A level of the workspace answered too: the built-in levels are not the whole surface.
+    pub(crate) workspace: bool,
 }
 
 /// Count `event` in a test build. A pass has no file name, so the label is empty, and a test
@@ -161,6 +163,11 @@ impl BuiltinRun {
 
     /// The tails of `class`, made empty at the first call: the walk of a class adds its
     /// ancestors to them.
+    /// The built-in levels of `class`, if the walk of the class found one.
+    pub(crate) fn tails_if_any_mut(&mut self, class: SymbolId) -> Option<&mut Tails> {
+        self.tails.get_mut(&class)
+    }
+
     pub(crate) fn tails_mut(&mut self, class: SymbolId) -> &mut Tails {
         self.tails.entry(class).or_default()
     }
