@@ -39,7 +39,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use oxabl_common::LintSeverityMap;
 use oxabl_daemon_protocol::SymbolRow;
@@ -48,6 +48,7 @@ use oxabl_pipeline::{
     Expansion, FilePart, LintPipeline, LintResult, PipelineConfig, ReverseGraph, SharedFacts,
 };
 use oxabl_semantic::IndexName;
+use oxabl_semantic::builtin::{BuiltinMemberId, BuiltinTypeId};
 use oxabl_workspace::{
     DirEntry, EncodedFileSystem, FeaturesConfig, FileSystem, Observations, ObservingFileSystem,
     PreprocessorConfig, SourceDecoding,
@@ -253,6 +254,52 @@ pub(crate) struct KeptFile {
     part: FilePart,
     /// The row of the file itself, and the rows of what it declares.
     symbols: Vec<Arc<SymbolRow>>,
+    /// The built-in types and member rows that the analysis of the file used. `None` for a
+    /// file that uses none, so such a file keeps nothing for it.
+    builtin: Option<Box<BuiltinKept>>,
+}
+
+/// The built-in uses of one file, each list sorted by id (`Semantic::builtin_uses`).
+pub(crate) struct BuiltinKept {
+    types: Box<[BuiltinTypeId]>,
+    members: Box<[BuiltinMemberId]>,
+}
+
+impl BuiltinKept {
+    /// What `uses` holds, or `None` when it holds nothing.
+    fn of(uses: &oxabl_semantic::BuiltinUses) -> Option<Box<BuiltinKept>> {
+        (!uses.types.is_empty() || !uses.members.is_empty()).then(|| {
+            Box::new(BuiltinKept {
+                types: uses.types.as_slice().into(),
+                members: uses.members.as_slice().into(),
+            })
+        })
+    }
+
+    fn heap_bytes(&self) -> usize {
+        std::mem::size_of::<BuiltinKept>()
+            + self.types.len() * std::mem::size_of::<BuiltinTypeId>()
+            + self.members.len() * std::mem::size_of::<BuiltinMemberId>()
+    }
+}
+
+/// The pairs (id, file) of the built-in uses of a pass, each list sorted, so a search reads the
+/// files of one id with a binary search. The file is the position in [`KeptPass::files`].
+#[derive(Default)]
+struct BuiltinIndex {
+    types: Vec<(u32, u32)>,
+    members: Vec<(u32, u32)>,
+}
+
+impl BuiltinIndex {
+    /// The positions of the files that hold the id `at` in `pairs`.
+    fn holders(pairs: &[(u32, u32)], at: u32) -> impl Iterator<Item = u32> + '_ {
+        let from = pairs.partition_point(|(id, _)| *id < at);
+        pairs[from..]
+            .iter()
+            .take_while(move |(id, _)| *id == at)
+            .map(|(_, file)| *file)
+    }
 }
 
 /// A kept file, and what it depends on. Cheap to clone.
@@ -309,6 +356,9 @@ pub(crate) struct KeptPass {
     /// The graph that the entries were joined into; `None` until the pass
     /// that made this one has joined them. The next pass starts from it.
     graph: Option<Arc<ReverseGraph>>,
+    /// The built-in uses of the files, sorted by id. Made by the first search for a built-in
+    /// name after the pass, and never by a pass that no such search follows.
+    builtin_index: OnceLock<BuiltinIndex>,
 }
 
 /// What a join of the parts of a pass starts from: the graph of the earlier
@@ -440,6 +490,15 @@ pub(crate) struct PassContext<'c> {
 /// that an analysis asked for.
 type ScanSink = Mutex<HashMap<PathBuf, (Vec<IndexName>, Observations)>>;
 
+/// What the analysis of one file gives: its part, its symbol rows, its built-in uses and what
+/// it observed.
+type Analysed = (
+    FilePart,
+    Vec<SymbolRow>,
+    Option<Box<BuiltinKept>>,
+    Observations,
+);
+
 /// The `SHARED` names each file of a list produces, with what each scan read.
 type Scans = Vec<(Vec<IndexName>, Observations)>;
 
@@ -477,11 +536,7 @@ impl PassContext<'_> {
     }
 
     /// Analyse `files` with the producers of `producers`.
-    fn analyse(
-        &self,
-        files: &[PathBuf],
-        producers: &Producers<'_>,
-    ) -> Vec<(FilePart, Vec<SymbolRow>, Observations)> {
+    fn analyse(&self, files: &[PathBuf], producers: &Producers<'_>) -> Vec<Analysed> {
         let fs: &dyn FileSystem = self.fs;
         // One set of facts for the pass: a file that many analyses reach is
         // indexed once, by the first thread that reaches it, and not once for
@@ -507,14 +562,19 @@ impl PassContext<'_> {
                     oxabl_common::hold_if_injected(oxabl_common::panic_sites::PASS_FILE, &text);
                 }
                 self.progress.advance();
-                rows
+                let builtin = result
+                    .semantic()
+                    .and_then(|semantic| BuiltinKept::of(semantic.builtin_uses()));
+                (rows, builtin)
             },
         )
         .into_iter()
         .map(|analysed| {
+            let (rows, builtin) = analysed.inspected.unwrap_or_default();
             (
                 analysed.part,
-                analysed.inspected.unwrap_or_default(),
+                rows,
+                builtin,
                 analysed
                     .observations
                     .map(Arc::unwrap_or_clone)
@@ -619,6 +679,7 @@ impl KeptPass {
             scanned: false,
             tables: Arc::from([]),
             graph: None,
+            builtin_index: OnceLock::new(),
         }
     }
 
@@ -631,6 +692,53 @@ impl KeptPass {
     /// root.
     pub fn walk_met_link(&self) -> bool {
         self.walk_met_link
+    }
+
+    /// The files of the pass whose analysis used the built-in type `ty` or one of the member
+    /// rows `members`, each once, in the order of the pass. The first call after a pass sorts the
+    /// pairs of every file; a call reads only the files that hold one of the ids.
+    pub fn builtin_holders(
+        &self,
+        ty: Option<BuiltinTypeId>,
+        members: &[BuiltinMemberId],
+    ) -> Vec<PathBuf> {
+        let index = self.builtin_index.get_or_init(|| self.make_builtin_index());
+        let mut at: Vec<u32> = ty
+            .into_iter()
+            .flat_map(|ty| BuiltinIndex::holders(&index.types, ty.index()))
+            .collect();
+        for row in members {
+            at.extend(BuiltinIndex::holders(&index.members, row.index()));
+        }
+        at.sort_unstable();
+        at.dedup();
+        at.into_iter()
+            .map(|file| self.files[file as usize].clone())
+            .collect()
+    }
+
+    /// The pairs (id, file) of every kept file, sorted.
+    fn make_builtin_index(&self) -> BuiltinIndex {
+        let mut index = BuiltinIndex::default();
+        for (at, path) in self.files.iter().enumerate() {
+            let at = u32::try_from(at).expect("a pass has fewer than u32::MAX files");
+            let kept = self
+                .entries
+                .get(path)
+                .and_then(|entry| entry.file.builtin.as_deref());
+            let Some(kept) = kept else {
+                continue;
+            };
+            index
+                .types
+                .extend(kept.types.iter().map(|ty| (ty.index(), at)));
+            index
+                .members
+                .extend(kept.members.iter().map(|row| (row.index(), at)));
+        }
+        index.types.sort_unstable();
+        index.members.sort_unstable();
+        index
     }
 
     /// Whether a pass over `config` can start from this one.
@@ -651,6 +759,11 @@ impl KeptPass {
                     path(file)
                         + std::mem::size_of::<Entry>()
                         + entry.file.part.estimated_heap_bytes()
+                        + entry
+                            .file
+                            .builtin
+                            .as_ref()
+                            .map_or(0, |kept| kept.heap_bytes())
                         + entry.inputs.len() * 4
                         + entry
                             .shared
@@ -842,6 +955,7 @@ impl KeptPass {
             scanned: self.scanned,
             tables: Arc::clone(&self.tables),
             graph: None,
+            builtin_index: OnceLock::new(),
         };
         kept.compact();
         kept
@@ -1008,12 +1122,12 @@ impl KeptPass {
     fn install(
         &mut self,
         again: &[PathBuf],
-        analysed: Vec<(FilePart, Vec<SymbolRow>, Observations)>,
+        analysed: Vec<Analysed>,
         scans: Option<Scans>,
         seen: &Seen,
     ) {
         let mut scans = scans.map(Vec::into_iter);
-        for (path, (part, symbols, observed)) in again.iter().zip(analysed) {
+        for (path, (part, symbols, builtin, observed)) in again.iter().zip(analysed) {
             let scan = scans.as_mut().and_then(Iterator::next);
             let (ids, shared) = match &scan {
                 Some((names, scan_observed)) => (
@@ -1030,7 +1144,11 @@ impl KeptPass {
             self.entries.insert(
                 path.clone(),
                 Entry {
-                    file: Arc::new(KeptFile { part, symbols }),
+                    file: Arc::new(KeptFile {
+                        part,
+                        symbols,
+                        builtin,
+                    }),
                     inputs: ids.into(),
                     shared,
                 },
@@ -1264,7 +1382,39 @@ pub(crate) fn table_symbols(config: &PipelineConfig) -> Vec<SymbolRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxabl_semantic::BuiltinUses;
+    use oxabl_semantic::builtin::Catalog;
     use std::hash::Hasher;
+
+    // A file that uses no built-in type keeps nothing for it: no allocation, and one pointer
+    // that is null.
+    #[test]
+    fn a_file_with_no_built_in_use_keeps_nothing() {
+        assert!(BuiltinKept::of(&BuiltinUses::default()).is_none());
+        assert_eq!(
+            std::mem::size_of::<Option<Box<BuiltinKept>>>(),
+            std::mem::size_of::<usize>()
+        );
+    }
+
+    // A file that uses some keeps the ids, 4 bytes for each.
+    #[test]
+    fn a_file_with_built_in_uses_keeps_four_bytes_for_each_id() {
+        let catalog = Catalog::shipped();
+        let types: Vec<BuiltinTypeId> = catalog.types().take(3).collect();
+        let members: Vec<BuiltinMemberId> = catalog.members().take(5).collect();
+        let uses = BuiltinUses {
+            types: types.clone(),
+            members: members.clone(),
+        };
+        let kept = BuiltinKept::of(&uses).expect("a file with uses keeps them");
+        assert_eq!(&*kept.types, types.as_slice());
+        assert_eq!(&*kept.members, members.as_slice());
+        assert_eq!(
+            kept.heap_bytes() - std::mem::size_of::<BuiltinKept>(),
+            4 * (types.len() + members.len())
+        );
+    }
 
     // The digest does not depend on how the bytes are cut into writes: small
     // writes, a write over a block, and a write that ends on a block edge.

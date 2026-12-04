@@ -28,10 +28,13 @@ use oxabl_semantic::{SiteTarget, SymbolFlags};
 use oxabl_workspace::is_include_fragment;
 
 use crate::navigate::{Key, is_member_kind};
+
+mod builtin;
 use crate::{
     BlockingFile, GraphFileId, Navigation, OutlineKind, OutlineSymbol, ReverseGraph, Subject,
     Target, format_blocking_files,
 };
+use builtin::BuiltinReferent;
 
 /// What a references or call hierarchy request is about: every declaration,
 /// file or undeclared procedure the name at the cursor refers to.
@@ -48,6 +51,9 @@ pub struct Referent {
     /// member, not a program path, a class name or a field or table name
     /// (which can be abbreviated).
     whole_name: bool,
+    /// Set when the referent is a built-in type or member of the catalog. It has no key, no
+    /// reach and no declaration: the workspace pass finds the files that use it.
+    builtin: Option<BuiltinReferent>,
 }
 
 /// Why an answer can miss something.
@@ -429,7 +435,7 @@ impl Referent {
 
     /// Whether only the analysed unit can name it.
     pub fn is_local(&self) -> bool {
-        self.reach.is_empty()
+        self.reach.is_empty() && self.builtin.is_none()
     }
 
     /// The declarations of the referent, each at its name.
@@ -1060,6 +1066,7 @@ impl Navigation<'_, '_> {
             reach,
             gaps,
             whole_name,
+            builtin: None,
         })
     }
 
@@ -1233,7 +1240,7 @@ impl Navigation<'_, '_> {
         resolved_elsewhere: bool,
     ) -> UnitReferences {
         let (occurrences, unplaced, unresolved_names) = self.occurrences(referent, memo);
-        let elsewhere = if resolved_elsewhere {
+        let elsewhere = if resolved_elsewhere && !referent.is_builtin() {
             self.resolved_spans(referent, memo)
         } else {
             Vec::new()
@@ -1315,6 +1322,9 @@ impl Navigation<'_, '_> {
     /// Whether a statement form that oxabl recognizes but does not model names
     /// the referent: its names are not sites, so the search misses them.
     fn named_by_unmodelled_statement(&self, referent: &Referent) -> bool {
+        if let Some(builtin) = &referent.builtin {
+            return self.builtin_named_by_unmodelled_statement(builtin);
+        }
         let symbols = &self.model.semantic.symbols;
         symbols.iter().any(|(id, symbol)| {
             symbol
@@ -1362,6 +1372,9 @@ impl Navigation<'_, '_> {
         referent: &Referent,
         memo: &mut ReferenceMemo,
     ) -> (Vec<Occurrence>, usize, usize) {
+        if let Some(builtin) = &referent.builtin {
+            return self.builtin_occurrences(referent, builtin);
+        }
         let keys = &referent.keys;
         let symbols = &self.model.semantic.symbols;
         if memo.site_keys.len() != symbols.sites().len() {
@@ -1388,12 +1401,14 @@ impl Navigation<'_, '_> {
                 .as_ref();
             let resolved = named.as_ref().is_some_and(|keys| !keys.is_empty());
             // A resolved site of any kind marks its place; only a reference
-            // that did not resolve can leave one unresolved.
-            if (resolved || matches!(site.target, SiteTarget::Reference(_)))
+            // that did not resolve can leave one unresolved. A built-in name
+            // has no key, and it is resolved: it is another referent.
+            let known = resolved || self.resolves_to_builtin(&site.target);
+            if (known || matches!(site.target, SiteTarget::Reference(_)))
                 && self.spells(site.span, &referent.name)
             {
                 let span = self.narrow(site.span, &referent.name);
-                *spelled.entry((span.start, span.end)).or_default() |= resolved;
+                *spelled.entry((span.start, span.end)).or_default() |= known;
             }
             if !resolved {
                 continue;
@@ -1475,7 +1490,9 @@ impl Navigation<'_, '_> {
                 .site_keys
                 .get_mut(at)
                 .map(|slot| slot.get_or_insert_with(|| self.site_keys(&site.target, site.span)));
-            if named.is_some_and(|keys| keys.as_ref().is_some_and(|keys| !keys.is_empty())) {
+            let keyed =
+                named.is_some_and(|keys| keys.as_ref().is_some_and(|keys| !keys.is_empty()));
+            if keyed || self.resolves_to_builtin(&site.target) {
                 let span = self.narrow(site.span, &referent.name);
                 spans.push((span.start, span.end));
             }
@@ -1568,10 +1585,11 @@ impl Navigation<'_, '_> {
         occurrences: &[Occurrence],
         elsewhere: &[(u32, u32)],
     ) -> usize {
-        let reasons: &[UnknownCall] = if referent.reach.iter().any(|reach| {
-            matches!(reach, Reach::Member { .. })
-                || matches!(reach, Reach::Included { kind, .. } if is_member_kind(*kind))
-        }) {
+        let reasons: &[UnknownCall] = if !referent.builtin_members().is_empty()
+            || referent.reach.iter().any(|reach| {
+                matches!(reach, Reach::Member { .. })
+                    || matches!(reach, Reach::Included { kind, .. } if is_member_kind(*kind))
+            }) {
             &[UnknownCall::Method]
         } else if referent.reach.iter().any(through_handles) {
             &[UnknownCall::Handle, UnknownCall::Super]
@@ -1583,6 +1601,9 @@ impl Navigation<'_, '_> {
             .map(|occurrence| (occurrence.expanded.start, occurrence.expanded.end))
             .chain(elsewhere.iter().copied())
             .collect();
+        if reasons == [UnknownCall::Method] {
+            covered.extend(self.resolved_to_other_symbol(referent));
+        }
         covered.sort_unstable();
         self.calls()
             .sites
