@@ -90,6 +90,13 @@ pub(super) fn eq_folded(a: &[u8], b: &[u8]) -> bool {
     a_tail.is_empty() || same(last_word(a), last_word(b))
 }
 
+/// [`eq_folded`] with the test of the lengths inline: most other names of a probe have another
+/// length.
+#[inline(always)]
+fn same_text(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && eq_folded(a, b)
+}
+
 /// The first slot of a hash in a table of `mask + 1` slots.
 fn slot_of(hash: u64, mask: usize) -> usize {
     // The mask is below the length of a table in memory, so the masked hash fits.
@@ -97,8 +104,8 @@ fn slot_of(hash: u64, mask: usize) -> usize {
 }
 
 /// One open-addressed table of the ids `0..count` of a pool: a slot holds the id plus one, or 0
-/// when it is empty. The table has at least two slots for each id, so a probe that misses meets
-/// an empty slot soon.
+/// when it is empty. At least a third of the slots stay empty, so a probe that misses meets an
+/// empty slot soon.
 #[derive(Debug, Clone)]
 pub(super) struct HashTable {
     slots: Box<[u16]>,
@@ -117,20 +124,22 @@ impl<'a> Pool<'a> {
     /// The text of the name with the id `id`.
     #[inline(always)]
     fn text(self, id: u32) -> &'a [u8] {
-        let at = id as usize;
-        let start = self.starts.at(at) as usize;
-        let end = self.starts.at(at + 1) as usize;
+        let (start, end) = self.starts.span(id as usize);
         &self.bytes[start..end]
     }
 }
 
 impl HashTable {
-    /// The table of the first `count` names of `pool`. Two names with one folded text keep the
-    /// first id, as the binary search of the sorted pool did.
-    fn build(count: u32, pool: Pool<'_>) -> HashTable {
+    /// The table of the first `count` names of `pool`, with `slots_per_two` slots or more for
+    /// each two names (3 or more). Two names with one folded text keep the first id, as the binary
+    /// search of the sorted pool did.
+    fn build(count: u32, pool: Pool<'_>, slots_per_two: usize) -> HashTable {
         assert!(count < u32::from(u16::MAX), "an id plus one fits a slot");
+        assert!(slots_per_two >= 3, "a third of the slots stay empty");
         let bytes = |id| pool.text(id);
-        let len = (count as usize * 2).next_power_of_two().max(8);
+        let len = (count as usize * slots_per_two / 2 + 1)
+            .next_power_of_two()
+            .max(8);
         let mut slots = vec![0u16; len].into_boxed_slice();
         let mask = len - 1;
         for id in 0..count {
@@ -142,12 +151,12 @@ impl HashTable {
                         slots[slot] = u16::try_from(id + 1).unwrap_or(u16::MAX);
                         break;
                     }
-                    taken if eq_folded(bytes(u32::from(taken) - 1), text) => break,
+                    taken if same_text(bytes(u32::from(taken) - 1), text) => break,
                     _ => slot = (slot + 1) & mask,
                 }
             }
         }
-        assert!(slots.iter().filter(|&&slot| slot == 0).count() >= len / 2);
+        assert!(slots.iter().filter(|&&slot| slot == 0).count() * 3 >= len);
         HashTable { slots }
     }
 
@@ -158,7 +167,7 @@ impl HashTable {
         let bytes = |id| pool.text(id);
         let mask = self.slots.len() - 1;
         let mut slot = slot_of(fold_hash(key), mask);
-        // At most every slot: the table is half empty, so a probe ends long before.
+        // At most every slot: a third of the table is empty, so a probe ends long before.
         for _ in 0..self.slots.len() {
             let id = u32::from(self.slots[slot]).checked_sub(1)?;
             if eq_folded(bytes(id), key) {
@@ -182,18 +191,26 @@ impl HashTable {
     }
 }
 
-/// The tables of one catalog, made once: the two hash tables of the names (8 KB and 32 KB in the
-/// shipped catalog), and the type references decoded (570 of them in the shipped catalog, 8 bytes each), so a read of
-/// the type of a member or a parameter is one load.
+/// The slots for each two type names: a type lookup is the most frequent, so its table is sparse
+/// (4,096 slots, 8 KB, in the shipped catalog).
+const TYPE_SLOTS_PER_TWO: usize = 4;
+/// The slots for each two member names (8,192 slots, 16 KB, in the shipped catalog).
+const NAME_SLOTS_PER_TWO: usize = 3;
+
+/// The tables of one catalog, made once: the two hash tables of the names (8 KB and 16 KB in the
+/// shipped catalog), the type references decoded (570 of them in the shipped catalog, 8 bytes
+/// each), so a read of the type of a member or a parameter is one load, and the starts of the two
+/// pools of text.
 #[derive(Debug)]
 pub(super) struct Lookup {
     types: OnceLock<HashTable>,
     names: OnceLock<HashTable>,
     refs: OnceLock<Box<[BuiltinType]>>,
-    /// The starts of the strings and of the member names, decoded from the planes of the blob
-    /// (29 KB in the shipped catalog), so a read of a text is two loads.
-    str_starts: OnceLock<Box<[u32]>>,
-    name_starts: OnceLock<Box<[u32]>>,
+    /// The starts of the strings and of the member names, decoded as `u16` from the planes of the
+    /// blob (15 KB in the shipped catalog), so a read of a text is one load of its two starts. A
+    /// pool over 64 KB has none, and its texts are read from the planes.
+    str_starts: OnceLock<Box<[u16]>>,
+    name_starts: OnceLock<Box<[u16]>>,
 }
 
 impl Lookup {
@@ -228,16 +245,16 @@ impl Lookup {
             ..name_pool
         };
         self.types
-            .get_or_init(|| HashTable::build(types, type_pool));
+            .get_or_init(|| HashTable::build(types, type_pool, TYPE_SLOTS_PER_TWO));
         self.names
-            .get_or_init(|| HashTable::build(names, name_pool));
+            .get_or_init(|| HashTable::build(names, name_pool, NAME_SLOTS_PER_TWO));
         self.refs.get_or_init(|| (0..refs).map(decode).collect());
     }
 
     /// The decoded starts of the strings and of the member names, once [`Self::fill`] made them;
     /// empty before.
-    pub(super) fn starts(&self) -> (&[u32], &[u32]) {
-        fn decoded(cell: &OnceLock<Box<[u32]>>) -> &[u32] {
+    pub(super) fn starts(&self) -> (&[u16], &[u16]) {
+        fn decoded(cell: &OnceLock<Box<[u16]>>) -> &[u16] {
             cell.get().map_or(&[], |starts| &**starts)
         }
         (decoded(&self.str_starts), decoded(&self.name_starts))
@@ -333,7 +350,7 @@ mod tests {
             starts: super::super::view::Starts::of(super::super::view::Planes32::of(&planes)),
             bytes: &bytes,
         };
-        let table = HashTable::build(6, pool);
+        let table = HashTable::build(6, pool, 3);
         let find = |key: &str| table.find(key.as_bytes(), pool);
         // The second spelling of one folded text keeps the first id.
         assert_eq!(find("ADD"), Some(0));
@@ -351,6 +368,39 @@ mod tests {
             "a-very-long-member-name-2",
         ] {
             assert_eq!(find(miss), None, "{miss}");
+        }
+    }
+
+    /// The starts of a pool over 64 KB do not fit a `u16`: none is decoded, and the table and the
+    /// texts are read from the planes. A pool of 64 KB or less decodes every start.
+    #[test]
+    fn a_pool_over_64_kb_is_read_from_its_planes() {
+        use super::super::view::{Planes32, Starts};
+        for (count, decoded) in [(5_000u32, true), (9_000, false)] {
+            // Names of eight bytes: 9,000 of them are 72,000 bytes.
+            let names: Vec<String> = (0..count).map(|id| format!("n{id:07}")).collect();
+            let mut ends = vec![0u32];
+            let mut bytes = Vec::new();
+            for name in &names {
+                bytes.extend_from_slice(name.as_bytes());
+                ends.push(u32::try_from(bytes.len()).expect("a short pool"));
+            }
+            let planes: Vec<u8> = (0..4)
+                .flat_map(|byte| ends.iter().map(move |end| end.to_le_bytes()[byte]))
+                .collect();
+            let starts = Starts::of(Planes32::of(&planes));
+            let starts_u16 = starts.decode();
+            assert_eq!(!starts_u16.is_empty(), decoded, "{count} names");
+            let pool = Pool {
+                starts: starts.with_decoded(&starts_u16),
+                bytes: &bytes,
+            };
+            let table = HashTable::build(count, pool, 3);
+            for (id, name) in (0..).zip(&names) {
+                assert_eq!(pool.text(id), name.as_bytes());
+                assert_eq!(table.find(name.to_uppercase().as_bytes(), pool), Some(id));
+            }
+            assert_eq!(table.find(b"n9999999", pool), None);
         }
     }
 
@@ -415,8 +465,10 @@ mod tests {
                 .lookup_tables()
                 .is_none()
         );
+        // The table of the types has two slots for each name, the table of the member names
+        // three for each two (35 in its longest run in the shipped catalog).
         assert!(types.longest_run() <= 16, "{}", types.longest_run());
-        assert!(names.longest_run() <= 16, "{}", names.longest_run());
+        assert!(names.longest_run() <= 40, "{}", names.longest_run());
     }
 
     /// Each type reference of the shipped catalog reads the same through the decoded table as

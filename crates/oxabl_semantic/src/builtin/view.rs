@@ -107,13 +107,13 @@ impl<'a> Planes<'a> {
 }
 
 /// The starts of a pool of text: the planes of the blob, and the starts that the lookup of the
-/// shipped catalog decoded from them once for the process (empty for a catalog that `decode`
-/// made, which allocates nothing). A read takes a decoded start with one load, and reads the
-/// planes when there is none.
+/// shipped catalog decoded from them once for the process as `u16` (empty for a catalog that
+/// `decode` made, which allocates nothing, and for a pool over 64 KB). A read takes the two decoded
+/// starts of a text with one test of the bound, and reads the planes when there are none.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Starts<'a> {
     planes: Planes32<'a>,
-    decoded: &'a [u32],
+    decoded: &'a [u16],
 }
 
 impl<'a> Starts<'a> {
@@ -124,32 +124,38 @@ impl<'a> Starts<'a> {
         }
     }
 
-    /// The entry at `index`.
+    /// The start of the text `index` and its end, the start of the next one.
     #[inline(always)]
-    pub(super) fn at(self, index: usize) -> u32 {
-        match self.decoded.get(index) {
-            Some(&start) => start,
-            None => self.planes.at_cold(index),
+    pub(super) fn span(self, index: usize) -> (usize, usize) {
+        match self.decoded.get(index..index + 2) {
+            Some(&[start, end]) => (usize::from(start), usize::from(end)),
+            _ => self.planes.span_cold(index),
         }
     }
 
-    /// Every entry, in order.
-    pub(super) fn decode(self) -> Box<[u32]> {
-        let [low, rest @ ..] = self.planes.planes;
-        let mut starts: Box<[u32]> = low.iter().map(|&value| u32::from(value)).collect();
-        // A plane at a time: each pass is one load and one or for each start.
-        for (byte, plane) in (1u32..).zip(rest) {
-            assert_eq!(plane.len(), starts.len(), "the planes of one column");
-            for (start, &value) in starts.iter_mut().zip(plane.iter()) {
-                *start |= u32::from(value) << (8 * byte);
-            }
+    /// Every entry, in order, when each fits a `u16` (the pool holds at most 64 KB); else none.
+    /// The starts rise, so the last one bounds them all: the two high planes are zero and only
+    /// the two low planes are read, in one pass that the compiler vectorizes.
+    pub(super) fn decode(self) -> Box<[u16]> {
+        let [low, high, ..] = self.planes.planes;
+        let count = self.planes.len();
+        let last = count.checked_sub(1).map_or(0, |at| self.planes.at(at));
+        if u16::try_from(last).is_err() {
+            return Box::default();
         }
-        starts
+        assert_eq!(low.len(), high.len(), "the planes of one column");
+        low.iter()
+            .zip(high)
+            .map(|(&low, &high)| u16::from_le_bytes([low, high]))
+            .collect()
     }
 
-    /// The same starts, read from `decoded`, which [`Self::decode`] made.
-    pub(super) fn with_decoded(self, decoded: &'a [u32]) -> Self {
-        assert_eq!(decoded.len(), self.planes.len(), "every start decoded");
+    /// The same starts, read from `decoded`, which [`Self::decode`] made: all of them, or none.
+    pub(super) fn with_decoded(self, decoded: &'a [u16]) -> Self {
+        assert!(
+            decoded.is_empty() || decoded.len() == self.planes.len(),
+            "every start decoded, or none"
+        );
         Self { decoded, ..self }
     }
 }
@@ -177,11 +183,12 @@ impl<'a> Planes32<'a> {
         self.planes[0].len()
     }
 
-    /// [`Self::at`] out of line: the read of a catalog that has no decoded starts.
+    /// The entries `index` and `index + 1` out of line: the read of a catalog that has no decoded
+    /// starts.
     #[cold]
     #[inline(never)]
-    fn at_cold(self, index: usize) -> u32 {
-        self.at(index)
+    fn span_cold(self, index: usize) -> (usize, usize) {
+        (self.at(index) as usize, self.at(index + 1) as usize)
     }
 
     /// The entry at `index`.
@@ -486,15 +493,15 @@ impl<'a> Catalog<'a> {
         }
     }
 
-    /// The text of a member name, as the documentation spells it.
+    /// The text of a member name, as the documentation spells it. Out of line: it has many
+    /// callers, and the call costs less than the code of the read in each.
+    #[inline(never)]
     pub fn name_text(&self, id: BuiltinNameId) -> &'a str {
         text(self.name_bytes(id))
     }
 
     pub(super) fn name_bytes(&self, id: BuiltinNameId) -> &'a [u8] {
-        let index = id.index() as usize;
-        let start = self.hot.mname_start.at(index) as usize;
-        let end = self.hot.mname_start.at(index + 1) as usize;
+        let (start, end) = self.hot.mname_start.span(id.index() as usize);
         &self.names[start..end]
     }
 
@@ -639,14 +646,14 @@ impl<'a> Catalog<'a> {
         self.at32(column, index)..self.at32(column, index + 1)
     }
 
+    /// The text of the string `index`. Out of line, as [`Self::name_text`].
+    #[inline(never)]
     pub(super) fn str_at(&self, index: u32) -> &'a str {
         text(self.str_bytes(index))
     }
 
     pub(super) fn str_bytes(&self, index: u32) -> &'a [u8] {
-        let index = index as usize;
-        let start = self.hot.str_start.at(index) as usize;
-        let end = self.hot.str_start.at(index + 1) as usize;
+        let (start, end) = self.hot.str_start.span(index as usize);
         &self.strs[start..end]
     }
 

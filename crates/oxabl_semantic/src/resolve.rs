@@ -1928,6 +1928,11 @@ struct ResolveWalker<'a> {
     /// `None` is indistinguishable from empty at every read site (see
     /// [`Self::cross_file`]), so the resolution answers are identical either way.
     cross_file: Option<Box<CrossFileState>>,
+    /// The last answer of [`Self::local_supertypes_unread`] with no index: the class, whether its
+    /// interfaces were asked about, and the answer. The supertypes of a class of the file are
+    /// resolved before the walk, so the answer holds for the whole walk, and the calls of a method
+    /// body ask about one class in a row.
+    last_unread_supertypes: Option<(SymbolId, bool, bool)>,
     /// Per-pass folded-name lookup cache (for undeclared `NameId`s) and folded
     /// atom cache (for long declared names).
     cache: ResolveNameCache,
@@ -2072,7 +2077,10 @@ struct CrossFileState {
     /// key is how a shadowed name starts resolving to the wrong symbol.
     ///
     /// This is what keeps twenty `NEW Foo()` sites at one index lookup.
-    type_lookups: FxHashMap<OxablAtom, TypeLookup>,
+    /// Keyed by the spelling as text, not by an atom: a qualified name is no atom of the static
+    /// set, and its atom would cost a search of the global set under its lock at each lookup.
+    /// Made at the first lookup with an index, so the state of a file that has none stays small.
+    type_lookups: Option<Box<SpellingMemo>>,
     /// One synthesized `Types` symbol per indexed class, so `USING MyApp.Foo`
     /// and `NEW MyApp.Foo()` point at the *same* symbol — which is what makes
     /// `ResolvedType::Class` identity comparison work at all.
@@ -2091,7 +2099,7 @@ struct CrossFileState {
     /// like [`Self::type_lookups`]: the candidate spelling the index located and
     /// could not use, which may be an import's qualified name rather than the
     /// name as written.
-    unusable_candidates: FxHashMap<OxablAtom, IndexName>,
+    unusable_candidates: FxHashMap<Box<str>, IndexName>,
     /// The candidate [`ResolveWalker::try_indexed_class`] last answered
     /// `Unusable` for, moved into [`Self::unusable_candidates`] by the search.
     last_unusable: Option<IndexName>,
@@ -2212,6 +2220,56 @@ enum TypeLookup {
     NotLooked,
 }
 
+/// The spellings of type names that a file looked up, with their answers: the memo of
+/// [`ResolveWalker::resolve_type_in_workspace`], keyed by the exact text. The first
+/// [`SPELLINGS_IN_PLACE`] spellings and their text are kept in place in the state of the file, so
+/// the memo of a file that writes a few type names allocates nothing and makes no atom; a file
+/// that writes more keeps the others in a map.
+#[derive(Default)]
+struct SpellingMemo {
+    /// The end of each spelling kept in place in `text`, and its answer.
+    kept: SmallVec<[(u16, TypeLookup); SPELLINGS_IN_PLACE]>,
+    text: SmallVec<[u8; SPELLING_BYTES_IN_PLACE]>,
+    more: FxHashMap<Box<str>, TypeLookup>,
+}
+
+/// The spellings that [`SpellingMemo`] keeps in place, and the bytes of their text.
+const SPELLINGS_IN_PLACE: usize = 8;
+const SPELLING_BYTES_IN_PLACE: usize = 128;
+
+impl SpellingMemo {
+    /// The answer kept for `raw`, spelled exactly so.
+    fn get(&self, raw: &str) -> Option<TypeLookup> {
+        assert!(self.kept.len() <= SPELLINGS_IN_PLACE);
+        let mut start = 0usize;
+        for &(end, answer) in &self.kept {
+            let end = usize::from(end);
+            if end - start == raw.len() && self.text.get(start..end) == Some(raw.as_bytes()) {
+                return Some(answer);
+            }
+            start = end;
+        }
+        if self.more.is_empty() {
+            return None;
+        }
+        self.more.get(raw).copied()
+    }
+
+    /// Keep `answer` for `raw`, which [`Self::get`] did not find.
+    fn insert(&mut self, raw: &str, answer: TypeLookup) {
+        debug_assert!(self.get(raw).is_none(), "a spelling is looked up once");
+        let end = self.text.len() + raw.len();
+        if self.kept.len() < SPELLINGS_IN_PLACE && end <= SPELLING_BYTES_IN_PLACE {
+            self.text.extend_from_slice(raw.as_bytes());
+            let end = u16::try_from(end);
+            assert!(end.is_ok(), "the text in place is below 64 KB");
+            self.kept.push((end.unwrap_or(u16::MAX), answer));
+        } else {
+            self.more.insert(raw.into(), answer);
+        }
+    }
+}
+
 // `type_lookups` holds one of these for each spelling of a type name that a file writes. The
 // answer for a sure built-in type is the symbol alone, so that no variant grows it.
 const _: () = assert!(std::mem::size_of::<TypeLookup>() <= 8);
@@ -2297,20 +2355,21 @@ enum ReceiverRole {
 }
 
 /// One class-typed declaration found by the pre-pass, and what to do about it.
-enum ClassTypedDecl {
+enum ClassTypedDecl<'p> {
     /// The named class is declared in this file: upgrade the declaration's
     /// `data_type` to `Class(sym)`, exactly as before cross-file resolution
     /// existed.
     Local(SymbolId, ResolvedType),
     /// The named class is not declared in this file, and an index is attached
     /// that might know it. Carries the declared symbol, the class name as
-    /// written, and a span to hang a synthesized symbol on.
-    Foreign(SymbolId, IndexName, VirtualSpan),
+    /// written (borrowed from the program: no atom is made for it), and a span
+    /// to hang a synthesized symbol on.
+    Foreign(SymbolId, &'p str, VirtualSpan),
     /// The variable of a `CATCH` block, in the scope given, and the class it
     /// names as written. Only a documented built-in class is recorded, for
     /// completion: the variable keeps its `Unknown` type, so no check reads
     /// a new fact.
-    Catch(SymbolId, ScopeId, String),
+    Catch(SymbolId, ScopeId, &'p str),
 }
 
 /// One step of [`ResolveWalker::lookup_inherited`].
@@ -2580,6 +2639,7 @@ impl<'a> ResolveWalker<'a> {
             // attached: the first cross-file write creates it, so the cost is
             // paid by the run that has something to put in it.
             cross_file: None,
+            last_unread_supertypes: None,
             cache: ResolveNameCache::default(),
         }
     }
@@ -2782,13 +2842,11 @@ impl<'a> ResolveWalker<'a> {
         // `IndexName::as_written_atom` for exactly this reason — a memo above a
         // case-sensitive memo has to be at least as case-sensitive, or it
         // reintroduces the poisoning the lower one avoided.
-        let key = OxablAtom::from(raw);
         // `copied()` ends the borrow on the memo before the miss path takes
         // `&mut self` below.
         if let Some(hit) = self
             .cross_file()
-            .and_then(|cf| cf.type_lookups.get(&key))
-            .copied()
+            .and_then(|cf| cf.type_lookups.as_deref()?.get(raw))
         {
             return hit;
         }
@@ -2797,9 +2855,11 @@ impl<'a> ResolveWalker<'a> {
         if answer == TypeLookup::Unusable
             && let Some(candidate) = cf.last_unusable.take()
         {
-            cf.unusable_candidates.insert(key.clone(), candidate);
+            cf.unusable_candidates.insert(raw.into(), candidate);
         }
-        cf.type_lookups.insert(key, answer);
+        cf.type_lookups
+            .get_or_insert_with(Box::default)
+            .insert(raw, answer);
         answer
     }
 
@@ -3379,7 +3439,7 @@ impl<'a> ResolveWalker<'a> {
     fn note_unusable_class(&mut self, raw: &str) -> Option<OxablAtom> {
         let candidate = self
             .cross_file()
-            .and_then(|cf| cf.unusable_candidates.get(&OxablAtom::from(raw)))
+            .and_then(|cf| cf.unusable_candidates.get(raw))
             .cloned();
         let Some(candidate) = candidate else {
             return Some(self.class_miss_key(raw));
@@ -3556,7 +3616,7 @@ impl<'a> ResolveWalker<'a> {
                 ClassTypedDecl::Local(sid, rt) => self.symbols.get_mut(sid).data_type = Some(rt),
                 ClassTypedDecl::Catch(sid, scope, raw) => {
                     let span = self.symbols.get(sid).name_span;
-                    let lookup = self.resolve_type_name(&raw, scope, span);
+                    let lookup = self.resolve_type_name(raw, scope, span);
                     self.upgrade_builtin_decl(sid, lookup);
                 }
                 // A class only the workspace knows. Written into `data_type`
@@ -3564,7 +3624,7 @@ impl<'a> ResolveWalker<'a> {
                 // *is* that class, and holding the link in a side map instead was
                 // the valve that kept the type lattice from learning it.
                 ClassTypedDecl::Foreign(sid, name, span) => {
-                    match self.resolve_type_in_workspace(name.as_written(), span) {
+                    match self.resolve_type_in_workspace(name, span) {
                         TypeLookup::Indexed(class) => {
                             self.symbols.get_mut(sid).data_type = Some(ResolvedType::Class(class));
                         }
@@ -3613,7 +3673,7 @@ impl<'a> ResolveWalker<'a> {
         &self,
         stmts: &[StmtId],
         scope: ScopeId,
-        out: &mut Vec<ClassTypedDecl>,
+        out: &mut Vec<ClassTypedDecl<'a>>,
     ) {
         let pools = self.ctx.pools;
         for &id in stmts {
@@ -3655,7 +3715,7 @@ impl<'a> ResolveWalker<'a> {
                             .tree
                             .get(cs)
                             .get_in(NamespaceId::Values, self.fid(error_var)?)?;
-                        Some(ClassTypedDecl::Catch(sym, scope, error_type.clone()))
+                        Some(ClassTypedDecl::Catch(sym, scope, error_type.as_str()))
                     }),
                 // Each declaration of an overload set is its own symbol, found
                 // by its declaration node rather than by its name.
@@ -3791,20 +3851,20 @@ impl<'a> ResolveWalker<'a> {
 
     fn class_upgrade(
         &self,
-        class_name: &str,
+        class_name: &'a str,
         scope: ScopeId,
         decl_name: &Identifier,
-    ) -> Option<ClassTypedDecl> {
+    ) -> Option<ClassTypedDecl<'a>> {
         self.class_upgrade_in_ns(class_name, scope, NamespaceId::Values, decl_name)
     }
 
     fn class_upgrade_in_ns(
         &self,
-        class_name: &str,
+        class_name: &'a str,
         scope: ScopeId,
         decl_ns: NamespaceId,
         decl_name: &Identifier,
-    ) -> Option<ClassTypedDecl> {
+    ) -> Option<ClassTypedDecl<'a>> {
         let decl_name_id = self.fid(decl_name)?;
         // A definition inside a `DO` or `FOR` block is bound in its routine.
         let bound_in = self.tree.var_binding_scope(scope);
@@ -3814,11 +3874,11 @@ impl<'a> ResolveWalker<'a> {
 
     fn class_upgrade_of(
         &self,
-        class_name: &str,
+        class_name: &'a str,
         scope: ScopeId,
         decl_sym: SymbolId,
         decl_name: &Identifier,
-    ) -> Option<ClassTypedDecl> {
+    ) -> Option<ClassTypedDecl<'a>> {
         // Only in play if still Unknown.
         if !matches!(
             self.symbols.get(decl_sym).data_type.as_ref(),
@@ -3841,7 +3901,7 @@ impl<'a> ResolveWalker<'a> {
         // no index only a built-in type can answer.
         Some(ClassTypedDecl::Foreign(
             decl_sym,
-            IndexName::new(class_name),
+            class_name,
             identifier_span(decl_name),
         ))
     }
@@ -6522,7 +6582,7 @@ impl<'a> ResolveWalker<'a> {
             if self.symbols.has_resolved_supertypes() {
                 self.local_builtin_tails(class);
             }
-            return self.local_supertypes_unread(class, needs_interfaces)
+            return self.local_supertypes_unread_kept(class, needs_interfaces)
                 || self.builtin_levels_open(class, name);
         }
         self.walk_member_surface(class);
@@ -6595,6 +6655,20 @@ impl<'a> ResolveWalker<'a> {
     /// With no index: whether a supertype of the local `class` is not
     /// declared in this file. Interfaces count only for an interface or an
     /// abstract class, which need not declare their interfaces' methods.
+    /// [`Self::local_supertypes_unread`], kept for the last class.
+    fn local_supertypes_unread_kept(&mut self, class: SymbolId, interfaces: bool) -> bool {
+        if let Some((kept, asked, unread)) = self.last_unread_supertypes
+            && kept == class
+            && asked == interfaces
+        {
+            debug_assert_eq!(unread, self.local_supertypes_unread(class, interfaces));
+            return unread;
+        }
+        let unread = self.local_supertypes_unread(class, interfaces);
+        self.last_unread_supertypes = Some((class, interfaces, unread));
+        unread
+    }
+
     fn local_supertypes_unread(&self, class: SymbolId, interfaces: bool) -> bool {
         if self.inherits_unread_parent(class) {
             return true;
@@ -9823,17 +9897,36 @@ fn class_shaped_runs(text: &str) -> Vec<ClassShapedRun> {
 /// The name an identifier or a `pkg.sub.Name` field-access chain spells, which
 /// is how the parser shapes a type name in expression position. `None` for any
 /// other expression.
+///
+/// The parts are gathered first, so the name is one allocation of its length.
 fn dotted_name(expr: &Expression, pools: &AstPools) -> Option<String> {
-    match &expr.kind {
-        ExpressionKind::Identifier(id) => Some(pools.ident(*id).to_string()),
-        ExpressionKind::FieldAccess { qualifier, field } => {
-            let mut name = dotted_name(pools.expr(*qualifier), pools)?;
-            name.push('.');
-            name.push_str(pools.ident(*field));
-            Some(name)
+    let mut parts: SmallVec<[&str; 8]> = SmallVec::new();
+    let mut at = expr;
+    // The parser holds at most 4,096 operators in a chain (`Parser::MAX_CHAIN`): one part more.
+    const MAX_PARTS: u32 = 4_097;
+    for _ in 0..MAX_PARTS {
+        match &at.kind {
+            ExpressionKind::Identifier(id) => {
+                parts.push(pools.ident(*id));
+                let len = parts.iter().map(|part| part.len() + 1).sum::<usize>() - 1;
+                let mut name = String::with_capacity(len);
+                for (index, part) in parts.iter().rev().enumerate() {
+                    if index > 0 {
+                        name.push('.');
+                    }
+                    name.push_str(part);
+                }
+                debug_assert_eq!(name.len(), len);
+                return Some(name);
+            }
+            ExpressionKind::FieldAccess { qualifier, field } => {
+                parts.push(pools.ident(*field));
+                at = pools.expr(*qualifier);
+            }
+            _ => return None,
         }
-        _ => None,
     }
+    None
 }
 
 /// Whether a type name the parser carries as a class is a built-in ABL type it
@@ -14922,6 +15015,38 @@ mod tests {
             ));
         }
         out
+    }
+
+    /// The memo of the type lookups gives each spelling its own answer, in place and past the
+    /// spellings it keeps in place (a long one and the ninth on), and tells two spellings of one
+    /// name apart.
+    #[test]
+    fn the_memo_of_type_lookups_answers_each_spelling_as_it_was_kept() {
+        let mut memo = SpellingMemo::default();
+        let long = "a".repeat(SPELLING_BYTES_IN_PLACE + 1);
+        let mut spellings: Vec<String> = (0..20).map(|i| format!("Pkg.Type{i}")).collect();
+        spellings.insert(3, long);
+        spellings.push("pkg.type0".to_string());
+        let answer = |i: usize| {
+            if i.is_multiple_of(2) {
+                TypeLookup::NotFound
+            } else {
+                TypeLookup::Local(SymbolId::new(u32::try_from(i).expect("a few")))
+            }
+        };
+        for (i, raw) in spellings.iter().enumerate() {
+            assert_eq!(memo.get(raw), None, "{raw}");
+            memo.insert(raw, answer(i));
+        }
+        assert!(
+            !memo.more.is_empty(),
+            "some spellings are past the ones in place"
+        );
+        for (i, raw) in spellings.iter().enumerate() {
+            assert_eq!(memo.get(raw), Some(answer(i)), "{raw}");
+        }
+        assert_eq!(memo.get("Pkg.Type"), None);
+        assert_eq!(memo.get("PKG.TYPE0"), None);
     }
 
     /// The resolve-level mirror of `oxabl_index`'s
