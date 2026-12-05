@@ -5441,9 +5441,6 @@ impl<'a> ResolveWalker<'a> {
                 }
             }
         }
-        // Everything below asks the class index, the built-ins or the schema,
-        // which name things by atom, and a miss records its name as one.
-        let atom = self.atom_of_ident(id, folded);
         // Inherited members, from a superclass or an implemented interface the
         // workspace index could answer for. Tried *after* the scope chain and
         // never before it: a member the class declares itself shadows the one it
@@ -5451,7 +5448,7 @@ impl<'a> ResolveWalker<'a> {
         // the former. Nothing happens here without a loaded index, so the
         // single-file answer is unchanged by construction.
         if let Some(class) = self.current_class {
-            match self.lookup_inherited(class, &atom, namespaces, id) {
+            match self.lookup_inherited(class, namespaces, id) {
                 InheritedLookup::Member(sym) => {
                     self.references.insert(expr_id, Resolution::Resolved(sym));
                     self.bump_count(sym, mode);
@@ -5466,7 +5463,7 @@ impl<'a> ResolveWalker<'a> {
                     self.references.insert(
                         expr_id,
                         Resolution::Unresolved {
-                            name: atom,
+                            name: self.atom_of_ident(id, folded),
                             reason: UnresolvedReason::PresentButUnusable,
                         },
                     );
@@ -5477,6 +5474,9 @@ impl<'a> ResolveWalker<'a> {
                 InheritedLookup::Absent => {}
             }
         }
+        // Everything below asks the built-ins or the schema, which name things by
+        // atom, and a miss records its name as one.
+        let atom = self.atom_of_ident(id, folded);
 
         // Reserved lock / wait option keywords used as bare identifiers —
         // most commonly as arguments to dynamic query methods
@@ -6058,12 +6058,11 @@ impl<'a> ResolveWalker<'a> {
             }
         }
         let folded = self.fid(member);
-        let atom = self.atom_of_ident(member, folded);
-        let Some(sym) = self.lookup_member(class, role, folded, &atom, namespaces, member) else {
+        let Some(sym) = self.lookup_member(class, role, folded, namespaces, member) else {
             self.references.insert(
                 expr_id,
                 Resolution::Unresolved {
-                    name: atom,
+                    name: self.atom_of_ident(member, folded),
                     reason: UnresolvedReason::PresentButUnusable,
                 },
             );
@@ -6079,7 +6078,7 @@ impl<'a> ResolveWalker<'a> {
             });
         if static_mismatch
             || self.class_on_cycle(class)
-            || (method && self.method_set_open(class, &atom))
+            || (method && self.method_set_open(class, member))
         {
             self.symbols.mark_untyped_member(expr_id);
         }
@@ -6215,7 +6214,6 @@ impl<'a> ResolveWalker<'a> {
         class: SymbolId,
         role: ReceiverRole,
         folded: Option<FoldedNameId>,
-        atom: &OxablAtom,
         namespaces: &[NamespaceId],
         use_site: &Identifier,
     ) -> Option<SymbolId> {
@@ -6239,11 +6237,11 @@ impl<'a> ResolveWalker<'a> {
         };
         if let Some(own) = own {
             if namespaces.contains(&NamespaceId::Functions) {
-                self.gather_inherited(class, own, atom, use_site, local.is_some() && outside);
+                self.gather_inherited(class, own, use_site, local.is_some() && outside);
             }
             return Some(own);
         }
-        match self.lookup_inherited(class, atom, namespaces, use_site) {
+        match self.lookup_inherited(class, namespaces, use_site) {
             InheritedLookup::Member(sym) if local.is_none() || public(self.symbols, sym) => {
                 Some(sym)
             }
@@ -6261,13 +6259,13 @@ impl<'a> ResolveWalker<'a> {
         &mut self,
         class: SymbolId,
         own: SymbolId,
-        atom: &OxablAtom,
         use_site: &Identifier,
         public_only: bool,
     ) {
         if !self.ctx.index_loaded || self.symbols.has_inherited_candidates(own) {
             return;
         }
+        let atom = self.atom_of(use_site);
         self.walk_member_surface(class);
         let own_decls: SmallVec<[Option<Arc<[MemberParam]>>; 8]> = self
             .symbols
@@ -6280,7 +6278,7 @@ impl<'a> ResolveWalker<'a> {
             .collect();
         let shadowed = self
             .cross_file()
-            .and_then(|cf| cf.inherited.get(&(class, atom.clone())))
+            .and_then(|cf| cf.inherited.get(&(class, atom)))
             .is_none_or(|member| {
                 member.namespace != NamespaceId::Functions
                     || member.candidates.iter().all(|c| match c {
@@ -6294,7 +6292,7 @@ impl<'a> ResolveWalker<'a> {
             return;
         }
         if let InheritedLookup::Member(inherited) =
-            self.lookup_inherited(class, atom, &[NamespaceId::Functions], use_site)
+            self.lookup_inherited(class, &[NamespaceId::Functions], use_site)
             && (!public_only
                 || self
                     .symbols
@@ -6351,9 +6349,8 @@ impl<'a> ResolveWalker<'a> {
         if !self.symbols.is_method(sym) {
             return;
         }
-        let atom = self.atom_of(name);
         if !self.symbols.get(sym).flags.contains(SymbolFlags::INHERITED) {
-            self.gather_inherited(class, sym, &atom, name, false);
+            self.gather_inherited(class, sym, name, false);
         }
         let instance_in_static = self.in_static
             && self
@@ -6361,7 +6358,7 @@ impl<'a> ResolveWalker<'a> {
                 .overloads(sym)
                 .iter()
                 .any(|c| !self.symbols.overload_flags(c).contains(SymbolFlags::STATIC));
-        if instance_in_static || self.class_on_cycle(class) || self.method_set_open(class, &atom) {
+        if instance_in_static || self.class_on_cycle(class) || self.method_set_open(class, name) {
             self.symbols.mark_untyped_member(expr_id);
         }
     }
@@ -6499,12 +6496,12 @@ impl<'a> ResolveWalker<'a> {
 
     /// Whether the method `atom` of `class` may have candidates oxabl did not
     /// see, so that a call may reach a declaration it does not know.
-    fn method_set_open(&mut self, class: SymbolId, atom: &OxablAtom) -> bool {
+    fn method_set_open(&mut self, class: SymbolId, name: &Identifier) -> bool {
         // A built-in type is read by name: its set is whole when the catalog has every member
         // that the type has at run time.
         if let Some(ty) = self.builtin_receiver(class) {
             return !Catalog::shipped().ty(ty).is_complete()
-                || (!self.reads_by_name(ty) && self.entry_open(class, atom));
+                || (!self.reads_by_name(ty) && self.entry_open(class, name));
         }
         let symbol = self.symbols.get(class);
         let needs_interfaces =
@@ -6526,7 +6523,7 @@ impl<'a> ResolveWalker<'a> {
                 self.local_builtin_tails(class);
             }
             return self.local_supertypes_unread(class, needs_interfaces)
-                || self.builtin_levels_open(class, atom);
+                || self.builtin_levels_open(class, name);
         }
         self.walk_member_surface(class);
         let Some(cf) = self.cross_file() else {
@@ -6536,15 +6533,15 @@ impl<'a> ResolveWalker<'a> {
             || cf.partial_surfaces.contains(&class)
             || cf.cyclic_classes.contains(&class)
             || (needs_interfaces && cf.unread_supertypes.contains(&class))
-            || self.builtin_levels_open(class, atom)
+            || self.builtin_levels_open(class, name)
     }
 
     /// Whether a built-in level of `class` leaves the method set of `atom` open. A file with no
     /// built-in state has no tail and no built-in candidate.
     #[inline]
-    fn builtin_levels_open(&self, class: SymbolId, atom: &OxablAtom) -> bool {
+    fn builtin_levels_open(&self, class: SymbolId, name: &Identifier) -> bool {
         self.cross_file().is_some_and(|cf| cf.builtin.is_some())
-            && (self.tails_open(class) || self.entry_open(class, atom))
+            && (self.tails_open(class) || self.entry_open(class, name))
     }
 
     /// The one built-in level of `class`, when it has one and it is not an enum: a class of the
@@ -6582,13 +6579,15 @@ impl<'a> ResolveWalker<'a> {
 
     /// Whether two declarations of the method `atom` of `class` are ones that oxabl cannot tell
     /// from one overload of the other.
-    fn entry_open(&self, class: SymbolId, atom: &OxablAtom) -> bool {
-        // Only a built-in level can make two declarations of a name unclear.
+    fn entry_open(&self, class: SymbolId, name: &Identifier) -> bool {
+        // Only a built-in level can make two declarations of a name unclear. The entries are
+        // keyed by atom: one is made only when there are entries to read.
         self.cross_file().is_some_and(|cf| {
             cf.builtin.is_some()
+                && !cf.inherited.is_empty()
                 && cf
                     .inherited
-                    .get(&(class, atom.clone()))
+                    .get(&(class, self.atom_of(name)))
                     .is_some_and(|member| member.open)
         })
     }
@@ -7247,8 +7246,7 @@ impl<'a> ResolveWalker<'a> {
         namespaces: &[NamespaceId],
     ) -> Option<SymbolId> {
         let class = self.current_class?;
-        let atom = self.atom_of(id);
-        match self.lookup_inherited(class, &atom, namespaces, id) {
+        match self.lookup_inherited(class, namespaces, id) {
             InheritedLookup::Member(sym) => Some(sym),
             InheritedLookup::Inaccessible | InheritedLookup::Absent => None,
         }
@@ -7274,10 +7272,7 @@ impl<'a> ResolveWalker<'a> {
             return;
         }
         let namespaces = [NamespaceId::Buffers, NamespaceId::Tables];
-        let atom = self.atom_of_ident(id, Some(folded));
-        if let InheritedLookup::Member(member) =
-            self.lookup_inherited(class, &atom, &namespaces, id)
-        {
+        if let InheritedLookup::Member(member) = self.lookup_inherited(class, &namespaces, id) {
             debug_assert!(
                 self.lazy
                     .as_ref()
@@ -7789,7 +7784,6 @@ impl<'a> ResolveWalker<'a> {
                 if let Some(class) = self.current_class {
                     match self.lookup_inherited(
                         class,
-                        &qatom,
                         &[NamespaceId::Buffers, NamespaceId::Tables],
                         qid,
                     ) {
@@ -8160,7 +8154,6 @@ impl<'a> ResolveWalker<'a> {
     fn lookup_inherited(
         &mut self,
         class: SymbolId,
-        atom: &OxablAtom,
         namespaces: &[NamespaceId],
         use_site: &Identifier,
     ) -> InheritedLookup {
@@ -8212,7 +8205,8 @@ impl<'a> ResolveWalker<'a> {
                 return self.lookup_rows_of((class, ty, false), namespaces, use_site);
             }
         }
-        let key = (class, atom.clone());
+        // The entries of the surface are keyed by atom: the paths above read the catalog by ids.
+        let key = (class, self.atom_of(use_site));
         match self.inherited_entry(&key, namespaces, use_site) {
             Ok(shape) => InheritedLookup::Member(self.mint_inherited(&key, use_site, shape)),
             Err(answer) => answer,
