@@ -2975,9 +2975,10 @@ impl<'a> ResolveWalker<'a> {
     /// The uncached search. Never call directly — [`Self::resolve_type_in_workspace`]
     /// is the memoized door, and an index lookup per reference is exactly the
     /// cost this unit is benchmarked against.
+    #[inline]
     fn search_type_in_workspace(&mut self, raw: &str, use_span: VirtualSpan) -> TypeLookup {
         let imports = self.imports();
-        self.search_in_imports(raw, &imports, false, use_span)
+        self.search_in_imports((raw, None), &imports, false, use_span)
     }
 
     /// Steps 2-6 of [`Self::resolve_type_name`] for a name written in a file
@@ -2994,9 +2995,13 @@ impl<'a> ResolveWalker<'a> {
     /// the workspace; then an `OpenEdge.*` or `Ccs.*` built-in type. The answer
     /// for a built-in type is sure only when every earlier candidate was
     /// looked up (see [`TypeLookup::Builtin`]).
+    ///
+    /// `known` is the name `raw` as an [`IndexName`] when the caller has one (a supertype or a
+    /// member type that the index gave): the candidate that is `raw` itself is asked with it, so
+    /// no atom is made for it.
     fn search_in_imports(
         &mut self,
-        raw: &str,
+        (raw, known): (&str, Option<&IndexName>),
         imports: &ImportContext,
         local: bool,
         use_span: VirtualSpan,
@@ -3026,7 +3031,7 @@ impl<'a> ResolveWalker<'a> {
             let asked = lookup_spelling(candidate, || {
                 self.ctx
                     .index_loaded
-                    .then(|| self.try_indexed_class(&candidate.index_name(), use_span))
+                    .then(|| self.try_indexed_class(&candidate.index_name_or(known), use_span))
                     .flatten()
             });
             match asked {
@@ -3627,7 +3632,7 @@ impl<'a> ResolveWalker<'a> {
             let mut resolved = Vec::new();
             for parent in descriptor.inherits.iter().chain(&descriptor.implements) {
                 let lookup = self.search_in_imports(
-                    parent.as_written(),
+                    (parent.as_written(), Some(parent)),
                     &descriptor.imports,
                     true,
                     use_span,
@@ -9017,7 +9022,7 @@ impl<'a> ResolveWalker<'a> {
         if !raw.contains('.') && imports.has_unseen_imports() {
             return ResolvedType::Unknown;
         }
-        match self.search_in_imports(raw, imports, true, identifier_span(use_site)) {
+        match self.search_in_imports((raw, Some(name)), imports, true, identifier_span(use_site)) {
             TypeLookup::Local(class)
             | TypeLookup::Indexed(class)
             | TypeLookup::BuiltinSure(class) => ResolvedType::Class(class),
