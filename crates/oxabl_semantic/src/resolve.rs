@@ -29,9 +29,9 @@ use std::sync::Arc;
 use oxabl_ast::{
     AccessModifier, AstPools, BufferTarget, CreateTarget, DataType, DisplayItem, ExprId, ExprList,
     Expression, ExpressionKind, FoldedNameId, FoldedNames, FrameField, HandleParamKind, Identifier,
-    NodeId, OnAction, OnKind, ParameterDirection, ParameterExtent, ParameterType, RunTarget, Span,
-    Statement, StatementKind, StmtId, StmtList, StreamOperation, SubscribeTarget, TypeArguments,
-    TypeSource, UsingSource,
+    NodeId, OnAction, OnKind, ParameterDirection, ParameterExtent, ParameterType,
+    PersistentRunTarget, RunTarget, Span, Statement, StatementKind, StmtId, StmtList,
+    StreamOperation, SubscribeTarget, TypeArguments, TypeSource, UsingSource,
 };
 use oxabl_common::{Diagnostic, VirtualSpan};
 use oxabl_lexer::is_builtin_function;
@@ -4037,6 +4037,17 @@ impl<'a> ResolveWalker<'a> {
                             in_handle,
                             arguments,
                         } => {
+                            // The name has no node of its own: the statement's
+                            // id keys it, as it keys a computed `RUN` target.
+                            if let PersistentRunTarget::Name(target) = procedure {
+                                self.resolve_run_target(
+                                    stmt.id,
+                                    self.ctx.pools.name(target.name),
+                                    target.span,
+                                    scope,
+                                    in_handle.is_some(),
+                                );
+                            }
                             for arg in procedure
                                 .expression()
                                 .into_iter()
