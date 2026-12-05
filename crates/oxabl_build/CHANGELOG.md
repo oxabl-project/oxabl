@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.12.2](https://github.com/oxabl-project/oxabl/compare/oxabl_build-v0.12.1...oxabl_build-v0.12.2) (2026-12-05)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_common bumped from 4.0.0 to 4.0.1
+    * oxabl_effects bumped from 0.5.1 to 0.5.2
+    * oxabl_index bumped from 10.0.0 to 10.0.1
+    * oxabl_pipeline bumped from 8.0.0 to 8.0.1
+    * oxabl_semantic bumped from 10.0.0 to 10.0.1
+    * oxabl_workspace bumped from 6.0.0 to 6.0.1
+  * dev-dependencies
+    * oxabl_lexer bumped from 5.0.1 to 5.0.2
+
 ## [0.12.1](https://github.com/oxabl-project/oxabl/compare/oxabl_build-v0.12.0...oxabl_build-v0.12.1) (2026-12-04)
 
 
