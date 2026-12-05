@@ -25,6 +25,13 @@ const BUILTIN_RUN_EVENT: &str = "builtin.run";
 /// The event that a test build counts for each name that is hashed for the catalog.
 const NAME_HASH_EVENT: &str = "builtin.name-hash";
 
+/// The most spellings of type names that [`BuiltinRun::spellings`] keeps: the scan of a
+/// spelling reads at most this many lengths.
+const SPELLINGS_KEPT: usize = 32;
+
+/// The bytes of spellings that [`BuiltinRun::spelling_text`] takes room for at the first one.
+const SPELLING_TEXT_UP_FRONT: usize = 256;
+
 /// The members that the memo of [`BuiltinRun::members`] holds before it grows.
 const MEMBERS_UP_FRONT: usize = 16;
 
@@ -57,10 +64,15 @@ fn count_event(event: &'static str) {
 /// What the resolve pass of one file keeps about the built-in types it uses.
 #[derive(Debug)]
 pub(crate) struct BuiltinRun {
-    /// The sure built-in type that each spelling of a type name in the file means, as written.
-    /// It spares a run with no index the search of the catalog for a name that the file writes
-    /// again (`DEFINE VARIABLE e AS AppError` and then `NEW AppError()`).
-    spellings: FxHashMap<Box<str>, SymbolId>,
+    /// The sure built-in type that each spelling of a type name in the file means, as written:
+    /// the end of the spelling in `spelling_text`, and the symbol. It spares a run with no index
+    /// the search of the catalog for a name that the file writes again (`DEFINE VARIABLE e AS
+    /// AppError` and then `NEW AppError()`). A file spells a few types, so a scan that compares
+    /// lengths first finds one with no hash and no allocation for each spelling; at most
+    /// [`SPELLINGS_KEPT`] are kept, and a spelling past them is searched each time.
+    spellings: Vec<(u32, SymbolId)>,
+    /// The spellings of `spellings`, one after the other.
+    spelling_text: String,
     /// The member name id of each name of the program's pool, by `NameId::index()`: unset, or
     /// no row has the name, or the id plus two. Made at the first member lookup, with one slot
     /// for each name of the pool, so a name is hashed once whatever the number of its uses.
@@ -83,7 +95,8 @@ impl BuiltinRun {
     pub(crate) fn new() -> Box<BuiltinRun> {
         count_event(BUILTIN_RUN_EVENT);
         Box::new(BuiltinRun {
-            spellings: FxHashMap::default(),
+            spellings: Vec::new(),
+            spelling_text: String::new(),
             names: Vec::new(),
             tails: FxHashMap::default(),
             last_receiver: Cell::new(None),
@@ -175,13 +188,33 @@ impl BuiltinRun {
 
     /// The symbol of the sure built-in type that the file spelled `raw`, if it kept one.
     pub(crate) fn spelled(&self, raw: &str) -> Option<SymbolId> {
-        self.spellings.get(raw).copied()
+        assert!(self.spellings.len() <= SPELLINGS_KEPT);
+        let mut start = 0usize;
+        for &(end, sym) in &self.spellings {
+            let end = end as usize;
+            if end - start == raw.len() && self.spelling_text.get(start..end) == Some(raw) {
+                return Some(sym);
+            }
+            start = end;
+        }
+        None
     }
 
     /// Keep that the file spelled `raw` and the answer was `sym`, the symbol of a sure
-    /// built-in type.
+    /// built-in type. A spelling past [`SPELLINGS_KEPT`] is not kept.
     pub(crate) fn keep_spelling(&mut self, raw: &str, sym: SymbolId) {
-        self.spellings.insert(Box::from(raw), sym);
+        if self.spellings.len() >= SPELLINGS_KEPT {
+            return;
+        }
+        if self.spelling_text.capacity() == 0 {
+            self.spelling_text.reserve(SPELLING_TEXT_UP_FRONT);
+            self.spellings.reserve_exact(SPELLINGS_KEPT / 4);
+        }
+        self.spelling_text.push_str(raw);
+        let end = u32::try_from(self.spelling_text.len());
+        assert!(end.is_ok(), "the spellings of a file are far below 4 GiB");
+        self.spellings.push((end.unwrap_or(u32::MAX), sym));
+        debug_assert_eq!(self.spelled(raw), Some(sym));
     }
 }
 
@@ -267,6 +300,26 @@ mod tests {
         for name in ["count", "greet", "name", "score", "message", "", "clones"] {
             assert!(!may_be_object_member(name), "{name:?}");
         }
+    }
+
+    #[test]
+    fn a_spelling_finds_the_symbol_kept_for_it_and_no_other() {
+        let mut run = BuiltinRun::new();
+        let spellings: Vec<String> = (0..SPELLINGS_KEPT + 8)
+            .map(|i| format!("Progress.Lang.T{i:02}"))
+            .collect();
+        for (i, raw) in spellings.iter().enumerate() {
+            run.keep_spelling(raw, SymbolId::new(u32::try_from(i).expect("a few")));
+        }
+        for (i, raw) in spellings.iter().enumerate() {
+            let kept =
+                (i < SPELLINGS_KEPT).then(|| SymbolId::new(u32::try_from(i).expect("a few")));
+            assert_eq!(run.spelled(raw), kept, "{raw}");
+        }
+        // The same length and another text, and a spelling that is the start of a kept one.
+        assert_eq!(run.spelled("Progress.Lang.X00"), None);
+        assert_eq!(run.spelled("Progress.Lang.T0"), None);
+        assert_eq!(run.spelled("progress.lang.t00"), None);
     }
 
     #[test]
