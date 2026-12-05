@@ -515,6 +515,11 @@ impl<'a> Catalog<'a> {
         self.surface_run(ty, name).1
     }
 
+    /// The name id of the member row `id`, as the column holds it.
+    pub(crate) fn row_name(&self, id: BuiltinMemberId) -> u16 {
+        u16::from_le_bytes(self.hot.member_name[id.index() as usize])
+    }
+
     /// [`Self::members_named`], with the place of its first entry in the surface of the type.
     fn surface_run(&self, ty: BuiltinTypeId, name: BuiltinNameId) -> (u32, MemberRange<'_>) {
         let at = ty.index() as usize;

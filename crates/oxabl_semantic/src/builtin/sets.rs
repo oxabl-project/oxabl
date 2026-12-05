@@ -37,10 +37,6 @@ pub(crate) struct MemberSet {
     pub(crate) names_class: bool,
 }
 
-/// The most parts of the places of a type: its surface, the implicit methods of an enum, those
-/// of a flags enum, and the members of `Progress.Lang.Object`.
-const PARTS: usize = 4;
-
 /// The rows that the places of a part hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
@@ -50,21 +46,29 @@ enum Part {
     Tail(Tail),
 }
 
+/// The parts of the places of every type, in the order in which a reference reads them. A part
+/// that a type does not read (the implicit rows of an enum, for a class) has no place.
+const PARTS: [Part; 4] = [
+    Part::Surface,
+    Part::Tail(Tail::Enum),
+    Part::Tail(Tail::FlagsEnum),
+    Part::Tail(Tail::Object),
+];
+
 /// The places of the members of one built-in type and their sets, made at the first read of a
 /// member of the type for the process.
 ///
 /// A place is one number for each name that the type answers: the first entry of the name in
-/// the first part that has a row of it. The parts are the surface of the type, then (for an enum)
-/// the implicit methods of an enum and of a flags enum, then the members of
-/// `Progress.Lang.Object`, the order in which a reference reads them: a part is read only when
-/// the parts before it have no row of the name.
+/// the first part that has a row of it ([`PARTS`]: the surface of the type, then for an enum the
+/// implicit methods of an enum and of a flags enum, then the members of `Progress.Lang.Object`).
+/// A part is read only when the parts before it have no row of the name.
 #[derive(Debug)]
 struct TypeSlots {
     /// The name id of each place, part after part, each part in name order. The place of a name
     /// is a search of these contiguous ids, with no read of the catalog.
     names: Box<[u16]>,
-    /// The parts, in order, each with the end of its places in `names`.
-    parts: smallvec::SmallVec<[(Part, u32); PARTS]>,
+    /// The end of the places of each part of [`PARTS`] in `names`.
+    ends: [u32; PARTS.len()],
     /// Two sets for each place (from outside the type, and from the body of a subclass), made at
     /// the first read of each.
     sets: Box<[OnceLock<MemberSet>]>,
@@ -74,31 +78,31 @@ impl TypeSlots {
     fn new(ty: BuiltinTypeId) -> TypeSlots {
         let catalog = Catalog::shipped();
         let view = catalog.ty(ty);
-        let mut parts: smallvec::SmallVec<[Part; PARTS]> = smallvec::smallvec![Part::Surface];
-        if view.kind() == ClassKind::Enum {
-            parts.push(Part::Tail(Tail::Enum));
-        }
-        if view.is_flags_enum() {
-            parts.push(Part::Tail(Tail::FlagsEnum));
-        }
-        parts.push(Part::Tail(Tail::Object));
-        let count: u32 = parts.iter().map(|&part| part_rows(ty, part).len()).sum();
+        let reads = |part: Part| match part {
+            Part::Surface | Part::Tail(Tail::Object) => true,
+            Part::Tail(Tail::Enum) => view.kind() == ClassKind::Enum,
+            Part::Tail(Tail::FlagsEnum) => view.is_flags_enum(),
+        };
+        let count: u32 = PARTS
+            .iter()
+            .filter(|&&part| reads(part))
+            .map(|&part| part_rows(ty, part).len())
+            .sum();
         let mut names = Vec::with_capacity(count as usize);
-        let mut ends = smallvec::SmallVec::new();
-        for &part in &parts {
-            for id in part_rows(ty, part) {
-                let name = u16::try_from(catalog.member(id).name_id().index());
-                assert!(name.is_ok(), "a member name id of the catalog fits 16 bits");
-                names.push(name.unwrap_or(u16::MAX));
+        let mut ends = [0u32; PARTS.len()];
+        let mut end = 0u32;
+        for (at, &part) in PARTS.iter().enumerate() {
+            if reads(part) {
+                let rows = part_rows(ty, part);
+                names.extend(rows.into_iter().map(|id| catalog.row_name(id)));
+                end += rows.len();
             }
-            let end = u32::try_from(names.len());
-            assert!(end.is_ok(), "the places of a type fit 32 bits");
-            ends.push((part, end.unwrap_or(u32::MAX)));
+            ends[at] = end;
         }
         assert_eq!(names.len(), count as usize, "a name for each place");
         TypeSlots {
             names: names.into_boxed_slice(),
-            parts: ends,
+            ends,
             sets: (0..count as usize * 2).map(|_| OnceLock::new()).collect(),
         }
     }
@@ -108,15 +112,15 @@ impl TypeSlots {
     fn place_of(&self, name: BuiltinNameId) -> Option<(u32, Part)> {
         let key = u16::try_from(name.index()).ok()?;
         let mut start = 0u32;
-        for &(part, end) in &self.parts {
+        for (&part, &end) in PARTS.iter().zip(&self.ends) {
             assert!(start <= end && end as usize <= self.names.len());
             let names = &self.names[start as usize..end as usize];
             debug_assert!(names.is_sorted(), "the places of a part are in name order");
             let at = names.partition_point(|&n| n < key);
             if names.get(at) == Some(&key) {
-                let place = u32::try_from(at).map(|at| start + at);
-                assert!(place.is_ok(), "the places of a type fit 32 bits");
-                return place.ok().map(|place| (place, part));
+                let at = u32::try_from(at);
+                assert!(at.is_ok(), "a place below the end of its part");
+                return at.ok().map(|at| (start + at, part));
             }
             start = end;
         }
@@ -281,8 +285,9 @@ mod tests {
                 let name = BuiltinNameId::from_index(name);
                 let mut want = None;
                 let mut start = 0u32;
-                for &(part, end) in &slots.parts {
-                    if want.is_none() && !part_rows_named(ty, part, name).is_empty() {
+                for (&part, &end) in PARTS.iter().zip(&slots.ends) {
+                    if want.is_none() && start < end && !part_rows_named(ty, part, name).is_empty()
+                    {
                         let at = part_rows(ty, part)
                             .into_iter()
                             .position(|id| catalog.member(id).name_id() == name);
