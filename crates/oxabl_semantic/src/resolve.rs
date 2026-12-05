@@ -1928,6 +1928,11 @@ struct ResolveWalker<'a> {
     /// `None` is indistinguishable from empty at every read site (see
     /// [`Self::cross_file`]), so the resolution answers are identical either way.
     cross_file: Option<Box<CrossFileState>>,
+    /// The last answer of [`Self::local_supertypes_unread`] with no index: the class, whether its
+    /// interfaces were asked about, and the answer. The supertypes of a class of the file are
+    /// resolved before the walk, so the answer holds for the whole walk, and the calls of a method
+    /// body ask about one class in a row.
+    last_unread_supertypes: Option<(SymbolId, bool, bool)>,
     /// Per-pass folded-name lookup cache (for undeclared `NameId`s) and folded
     /// atom cache (for long declared names).
     cache: ResolveNameCache,
@@ -2634,6 +2639,7 @@ impl<'a> ResolveWalker<'a> {
             // attached: the first cross-file write creates it, so the cost is
             // paid by the run that has something to put in it.
             cross_file: None,
+            last_unread_supertypes: None,
             cache: ResolveNameCache::default(),
         }
     }
@@ -6576,7 +6582,7 @@ impl<'a> ResolveWalker<'a> {
             if self.symbols.has_resolved_supertypes() {
                 self.local_builtin_tails(class);
             }
-            return self.local_supertypes_unread(class, needs_interfaces)
+            return self.local_supertypes_unread_kept(class, needs_interfaces)
                 || self.builtin_levels_open(class, name);
         }
         self.walk_member_surface(class);
@@ -6649,6 +6655,20 @@ impl<'a> ResolveWalker<'a> {
     /// With no index: whether a supertype of the local `class` is not
     /// declared in this file. Interfaces count only for an interface or an
     /// abstract class, which need not declare their interfaces' methods.
+    /// [`Self::local_supertypes_unread`], kept for the last class.
+    fn local_supertypes_unread_kept(&mut self, class: SymbolId, interfaces: bool) -> bool {
+        if let Some((kept, asked, unread)) = self.last_unread_supertypes
+            && kept == class
+            && asked == interfaces
+        {
+            debug_assert_eq!(unread, self.local_supertypes_unread(class, interfaces));
+            return unread;
+        }
+        let unread = self.local_supertypes_unread(class, interfaces);
+        self.last_unread_supertypes = Some((class, interfaces, unread));
+        unread
+    }
+
     fn local_supertypes_unread(&self, class: SymbolId, interfaces: bool) -> bool {
         if self.inherits_unread_parent(class) {
             return true;
