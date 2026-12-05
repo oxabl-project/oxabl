@@ -989,7 +989,7 @@ impl SymbolSideMaps {
         let mut types = self.builtin_types.clone();
         for member in &self.inherited_sets.members {
             if let Overload::Row(row) = member {
-                crate::row_types::row_class_types(row.member(), |ty| types.push(ty));
+                crate::row_types::row_class_types(row.member(), &mut |ty| types.push(ty));
             }
         }
         types.sort_unstable();

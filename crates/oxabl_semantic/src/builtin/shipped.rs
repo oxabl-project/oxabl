@@ -6,7 +6,24 @@ use std::sync::OnceLock;
 use super::lookup::Lookup;
 use super::view::Catalog;
 
-static BYTES: &[u8] = include_bytes!("../builtin_catalog.bin");
+/// The bytes of the blob at a fixed place in a word. The text of a name is checked as UTF-8 a
+/// word at a time, so the place of the blob decides what a read of a name costs: a fixed place
+/// keeps that cost the same from one build to the next.
+#[repr(C, align(8))]
+struct Placed<const N: usize> {
+    pad: [u8; BLOB_PAD],
+    bytes: [u8; N],
+}
+
+/// The bytes before the blob in its word.
+const BLOB_PAD: usize = 4;
+
+static PLACED: Placed<{ include_bytes!("../builtin_catalog.bin").len() }> = Placed {
+    pad: [0; BLOB_PAD],
+    bytes: *include_bytes!("../builtin_catalog.bin"),
+};
+
+static BYTES: &[u8] = &PLACED.bytes;
 
 /// The number of types of the shipped catalog, read at compile time from the length of its column
 /// of type flags (one entry of two bytes for each type). The symbol of a built-in type has one

@@ -157,7 +157,7 @@ pub(crate) fn wrap_builtin_extent(element: ResolvedType, extent: Extent) -> Reso
 /// value) and, for a method, the types of its parameters. A generic type, a type parameter and
 /// the type of the receiver are none. A file knows the types of the rows of its sets
 /// ([`SymbolTable::builtin_type_symbol`]).
-pub(crate) fn row_class_types(id: BuiltinMemberId, mut keep: impl FnMut(BuiltinTypeId)) {
+pub(crate) fn row_class_types(id: BuiltinMemberId, keep: &mut dyn FnMut(BuiltinTypeId)) {
     let catalog = Catalog::shipped();
     let row = catalog.member(id);
     let kind = row.kind();

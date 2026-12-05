@@ -8422,7 +8422,7 @@ impl<'a> ResolveWalker<'a> {
             return;
         }
         let mut names_class = false;
-        crate::row_types::row_class_types(row, |_| names_class = true);
+        crate::row_types::row_class_types(row, &mut |_| names_class = true);
         if names_class {
             self.cross_file_mut()
                 .builtin
