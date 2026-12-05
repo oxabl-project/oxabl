@@ -36,10 +36,65 @@ pub(crate) struct MemberSet {
     pub(crate) names_class: bool,
 }
 
-/// The sets of each type, two slots for each place of [`Catalog::member_slots`] (from outside the
-/// type, and from the body of a subclass), made at the first read of a member of the type. The
+/// The places of the members of one built-in type and their sets, made at the first read of a
+/// member of the type for the process.
+#[derive(Debug)]
+struct TypeSlots {
+    /// The name id of each place of [`Catalog::member_slot`]: the entries of the surface of the
+    /// type, then the rows of the members of `Progress.Lang.Object`, each part in name order. The
+    /// place of a name is a search of these contiguous ids, with no read of the catalog.
+    names: Box<[u16]>,
+    /// The number of entries of the surface of the type: the first part of `names`.
+    surface: usize,
+    /// Two sets for each place (from outside the type, and from the body of a subclass), made at
+    /// the first read of each.
+    sets: Box<[OnceLock<MemberSet>]>,
+}
+
+impl TypeSlots {
+    fn new(ty: BuiltinTypeId) -> TypeSlots {
+        let catalog = Catalog::shipped();
+        let count = catalog.member_slots(ty) as usize;
+        let mut names = Vec::with_capacity(count);
+        catalog.member_slot_names(ty, &mut |name| names.push(name));
+        assert_eq!(names.len(), count, "a name for each place");
+        let surface = catalog.surface_len(ty) as usize;
+        assert!(surface <= count);
+        debug_assert!(names[..surface].is_sorted() && names[surface..].is_sorted());
+        TypeSlots {
+            names: names.into_boxed_slice(),
+            surface,
+            sets: (0..count * 2).map(|_| OnceLock::new()).collect(),
+        }
+    }
+
+    /// The place of the member `name`: its first entry in the surface, else its first row among
+    /// the members of `Progress.Lang.Object`, as [`Catalog::member_slot`] gives it.
+    fn place_of(&self, name: BuiltinNameId) -> Option<u32> {
+        let key = u16::try_from(name.index()).ok()?;
+        let (own, tail) = self.names.split_at(self.surface);
+        let at = own.partition_point(|&n| n < key);
+        let place = if own.get(at) == Some(&key) {
+            at
+        } else {
+            let at = tail.partition_point(|&n| n < key);
+            if tail.get(at) != Some(&key) {
+                return None;
+            }
+            self.surface + at
+        };
+        let place = u32::try_from(place);
+        assert!(
+            place.is_ok(),
+            "the places of a type fit the id of its members"
+        );
+        place.ok()
+    }
+}
+
+/// The places and the sets of each type, made at the first read of a member of the type. The
 /// slots are zero until then, so they take no space in the binary.
-static SETS: [OnceLock<Box<[OnceLock<MemberSet>]>>; SHIPPED_TYPE_COUNT] =
+static SETS: [OnceLock<TypeSlots>; SHIPPED_TYPE_COUNT] =
     [const { OnceLock::new() }; SHIPPED_TYPE_COUNT];
 
 /// The bit of `namespace` in [`MemberSet::hidden`].
@@ -60,10 +115,21 @@ pub(crate) fn member_set(
     name: BuiltinNameId,
     outside: bool,
 ) -> Option<(SymbolId, &'static MemberSet)> {
-    let catalog = Catalog::shipped();
-    let (slot, _) = catalog.member_slot(ty, name)?;
+    let slots = slots_of(ty);
+    let slot = slots.place_of(name)?;
+    debug_assert_eq!(
+        Some(slot),
+        Catalog::shipped()
+            .member_slot(ty, name)
+            .map(|(slot, _)| slot)
+    );
     let id = SymbolId::builtin_member(ty, slot, outside);
-    Some((id, set_of((ty, slot, outside), name)))
+    let at = place(slot, outside);
+    assert!(at < slots.sets.len(), "a place of the surface of the type");
+    match slots.sets.get(at) {
+        Some(set) => Some((id, set.get_or_init(|| make_set(ty, name, outside)))),
+        None => unreachable!("asserted above"),
+    }
 }
 
 /// The place of the set of `(slot, outside)` in the slots of its type.
@@ -77,33 +143,17 @@ pub(crate) fn set_of_id(id: SymbolId) -> &'static MemberSet {
     assert!(at.is_some(), "the id of a member of a built-in type");
     let (ty, slot, outside) = at.unwrap_or((BuiltinTypeId::from_index(0), 0, true));
     let slots = slots_of(ty);
-    match slots.get(place(slot, outside)).and_then(OnceLock::get) {
+    match slots.sets.get(place(slot, outside)).and_then(OnceLock::get) {
         Some(set) => set,
         None => unreachable!("an id is given out with its set made"),
     }
 }
 
-fn slots_of(ty: BuiltinTypeId) -> &'static [OnceLock<MemberSet>] {
+fn slots_of(ty: BuiltinTypeId) -> &'static TypeSlots {
     let slot = SETS.get(ty.index() as usize);
     assert!(slot.is_some(), "a built-in type of the shipped catalog");
     match slot {
-        Some(slot) => slot.get_or_init(|| {
-            let count = Catalog::shipped().member_slots(ty) as usize * 2;
-            (0..count).map(|_| OnceLock::new()).collect()
-        }),
-        None => unreachable!("asserted above"),
-    }
-}
-
-fn set_of(
-    (ty, slot, outside): (BuiltinTypeId, u32, bool),
-    name: BuiltinNameId,
-) -> &'static MemberSet {
-    let slots = slots_of(ty);
-    let at = place(slot, outside);
-    assert!(at < slots.len(), "a place of the surface of the type");
-    match slots.get(at) {
-        Some(set) => set.get_or_init(|| make_set(ty, name, outside)),
+        Some(slot) => slot.get_or_init(|| TypeSlots::new(ty)),
         None => unreachable!("asserted above"),
     }
 }
@@ -161,4 +211,31 @@ fn make_set(ty: BuiltinTypeId, name: BuiltinNameId, outside: bool) -> MemberSet 
     assert_eq!(first.is_some(), !kept.is_empty(), "a set has its first row");
     set.rows = kept.into_boxed_slice();
     set
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The place of every name of every type, from the contiguous name ids, is the place that the
+    /// catalog gives, and a name that neither the type nor `Progress.Lang.Object` has has none.
+    #[test]
+    fn the_place_of_each_name_is_the_place_that_the_catalog_gives() {
+        let catalog = Catalog::shipped();
+        for index in 0..catalog.type_count() {
+            let ty = BuiltinTypeId::from_index(index);
+            let slots = TypeSlots::new(ty);
+            for name in 0..catalog.name_count() {
+                let name = BuiltinNameId::from_index(name);
+                let want = catalog.member_slot(ty, name).map(|(slot, _)| slot);
+                assert_eq!(
+                    slots.place_of(name),
+                    want,
+                    "{} {}",
+                    catalog.ty(ty).name(),
+                    name.index()
+                );
+            }
+        }
+    }
 }

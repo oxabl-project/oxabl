@@ -542,8 +542,21 @@ impl<'a> Catalog<'a> {
         self.surface_len(ty) + self.tail_end(Tail::Object) - self.tail_start(Tail::Object)
     }
 
+    /// The name id of each place of [`Self::member_slot`] for `ty`, in the order of the places: the
+    /// entries of the surface of the type, then the rows of the members of `Progress.Lang.Object`.
+    /// Each part is in the order of the name ids. `push` takes each one.
+    pub(crate) fn member_slot_names(&self, ty: BuiltinTypeId, push: &mut impl FnMut(u16)) {
+        let names = self.hot.member_name;
+        let surface = self.surface(ty);
+        let tail = self.tail(Tail::Object);
+        for id in surface.into_iter().chain(tail) {
+            let name = u16::from_le_bytes(names[id.index() as usize]);
+            push(name);
+        }
+    }
+
     /// The number of entries of the surface of `ty`.
-    fn surface_len(&self, ty: BuiltinTypeId) -> u32 {
+    pub(crate) fn surface_len(&self, ty: BuiltinTypeId) -> u32 {
         let at = ty.index() as usize;
         le32(self.hot.surface_start[at + 1]) - le32(self.hot.surface_start[at])
     }
