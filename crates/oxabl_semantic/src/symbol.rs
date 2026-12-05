@@ -749,6 +749,17 @@ const MEMBERS_UP_FRONT: usize = 128;
 /// room that the copies of the 49 system handles took.
 const ARENA_UP_FRONT: usize = 64;
 
+/// The sets that the records of a file take room for at the first one: 256 bytes, the members
+/// that a file of a few calls of built-in methods names.
+const RECORDS_UP_FRONT: usize = 16;
+
+/// Take room for [`RECORDS_UP_FRONT`] records in an empty list, once for each file.
+#[cold]
+#[inline(never)]
+fn reserve_records(records: &mut Vec<SetRecord>) {
+    records.reserve_exact(RECORDS_UP_FRONT);
+}
+
 /// The built-in types that the table of [`SymbolSideMaps::builtin_types`] holds before it grows.
 const BUILTIN_TYPES_UP_FRONT: usize = 8;
 
@@ -829,6 +840,9 @@ impl InheritedSets {
         } else {
             &mut self.sets
         };
+        if records.capacity() == 0 {
+            reserve_records(records);
+        }
         // Symbols are minted in id order, so a record is almost always the last one.
         if records
             .last()
@@ -1454,6 +1468,7 @@ impl SymbolTable {
     /// is the anchor itself, or the built-in row that the anchor stands for. One record for the
     /// set, with no allocation of its own. A set of one symbol is not kept: the anchor alone says
     /// all of it.
+    #[inline]
     pub(crate) fn record_inherited_set(
         &mut self,
         anchor: SymbolId,
