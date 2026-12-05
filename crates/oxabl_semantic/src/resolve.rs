@@ -2297,20 +2297,21 @@ enum ReceiverRole {
 }
 
 /// One class-typed declaration found by the pre-pass, and what to do about it.
-enum ClassTypedDecl {
+enum ClassTypedDecl<'p> {
     /// The named class is declared in this file: upgrade the declaration's
     /// `data_type` to `Class(sym)`, exactly as before cross-file resolution
     /// existed.
     Local(SymbolId, ResolvedType),
     /// The named class is not declared in this file, and an index is attached
     /// that might know it. Carries the declared symbol, the class name as
-    /// written, and a span to hang a synthesized symbol on.
-    Foreign(SymbolId, IndexName, VirtualSpan),
+    /// written (borrowed from the program: no atom is made for it), and a span
+    /// to hang a synthesized symbol on.
+    Foreign(SymbolId, &'p str, VirtualSpan),
     /// The variable of a `CATCH` block, in the scope given, and the class it
     /// names as written. Only a documented built-in class is recorded, for
     /// completion: the variable keeps its `Unknown` type, so no check reads
     /// a new fact.
-    Catch(SymbolId, ScopeId, String),
+    Catch(SymbolId, ScopeId, &'p str),
 }
 
 /// One step of [`ResolveWalker::lookup_inherited`].
@@ -3556,7 +3557,7 @@ impl<'a> ResolveWalker<'a> {
                 ClassTypedDecl::Local(sid, rt) => self.symbols.get_mut(sid).data_type = Some(rt),
                 ClassTypedDecl::Catch(sid, scope, raw) => {
                     let span = self.symbols.get(sid).name_span;
-                    let lookup = self.resolve_type_name(&raw, scope, span);
+                    let lookup = self.resolve_type_name(raw, scope, span);
                     self.upgrade_builtin_decl(sid, lookup);
                 }
                 // A class only the workspace knows. Written into `data_type`
@@ -3564,7 +3565,7 @@ impl<'a> ResolveWalker<'a> {
                 // *is* that class, and holding the link in a side map instead was
                 // the valve that kept the type lattice from learning it.
                 ClassTypedDecl::Foreign(sid, name, span) => {
-                    match self.resolve_type_in_workspace(name.as_written(), span) {
+                    match self.resolve_type_in_workspace(name, span) {
                         TypeLookup::Indexed(class) => {
                             self.symbols.get_mut(sid).data_type = Some(ResolvedType::Class(class));
                         }
@@ -3613,7 +3614,7 @@ impl<'a> ResolveWalker<'a> {
         &self,
         stmts: &[StmtId],
         scope: ScopeId,
-        out: &mut Vec<ClassTypedDecl>,
+        out: &mut Vec<ClassTypedDecl<'a>>,
     ) {
         let pools = self.ctx.pools;
         for &id in stmts {
@@ -3655,7 +3656,7 @@ impl<'a> ResolveWalker<'a> {
                             .tree
                             .get(cs)
                             .get_in(NamespaceId::Values, self.fid(error_var)?)?;
-                        Some(ClassTypedDecl::Catch(sym, scope, error_type.clone()))
+                        Some(ClassTypedDecl::Catch(sym, scope, error_type.as_str()))
                     }),
                 // Each declaration of an overload set is its own symbol, found
                 // by its declaration node rather than by its name.
@@ -3791,20 +3792,20 @@ impl<'a> ResolveWalker<'a> {
 
     fn class_upgrade(
         &self,
-        class_name: &str,
+        class_name: &'a str,
         scope: ScopeId,
         decl_name: &Identifier,
-    ) -> Option<ClassTypedDecl> {
+    ) -> Option<ClassTypedDecl<'a>> {
         self.class_upgrade_in_ns(class_name, scope, NamespaceId::Values, decl_name)
     }
 
     fn class_upgrade_in_ns(
         &self,
-        class_name: &str,
+        class_name: &'a str,
         scope: ScopeId,
         decl_ns: NamespaceId,
         decl_name: &Identifier,
-    ) -> Option<ClassTypedDecl> {
+    ) -> Option<ClassTypedDecl<'a>> {
         let decl_name_id = self.fid(decl_name)?;
         // A definition inside a `DO` or `FOR` block is bound in its routine.
         let bound_in = self.tree.var_binding_scope(scope);
@@ -3814,11 +3815,11 @@ impl<'a> ResolveWalker<'a> {
 
     fn class_upgrade_of(
         &self,
-        class_name: &str,
+        class_name: &'a str,
         scope: ScopeId,
         decl_sym: SymbolId,
         decl_name: &Identifier,
-    ) -> Option<ClassTypedDecl> {
+    ) -> Option<ClassTypedDecl<'a>> {
         // Only in play if still Unknown.
         if !matches!(
             self.symbols.get(decl_sym).data_type.as_ref(),
@@ -3841,7 +3842,7 @@ impl<'a> ResolveWalker<'a> {
         // no index only a built-in type can answer.
         Some(ClassTypedDecl::Foreign(
             decl_sym,
-            IndexName::new(class_name),
+            class_name,
             identifier_span(decl_name),
         ))
     }
