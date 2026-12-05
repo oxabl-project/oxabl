@@ -76,3 +76,18 @@ ADD INDEX "ItemNum" ON "Item"
 
 ADD INDEX "ItemName" ON "Item"
   INDEX-FIELD "ItemName" ASCENDING
+
+ADD TABLE "Tie"
+ADD FIELD "Id" OF "Tie" AS integer
+ADD FIELD "Code" OF "Tie" AS character
+
+ADD INDEX "Id" ON "Tie"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "Id" ASCENDING
+
+ADD INDEX "Zeta" ON "Tie"
+  INDEX-FIELD "Code" ASCENDING
+
+ADD INDEX "beta" ON "Tie"
+  INDEX-FIELD "Code" ASCENDING
