@@ -2033,7 +2033,7 @@ struct CrossFileState {
     /// member: the walk is the expensive half (one index lookup per ancestor), so it is
     /// memoized once per class no matter how many members of it are named, and a chain of
     /// depth five under twenty references costs five lookups rather than a hundred.
-    surfaces: FxHashMap<SymbolId, Surface>,
+    surfaces: Surfaces,
     /// What each ancestor contributes to a class in this file, keyed by
     /// `(subclass, folded member name)`. Made for a name when a reference reads it
     /// ([`ResolveWalker::read_surface_name`]); the symbol inside is minted only when a
@@ -2115,6 +2115,45 @@ struct CrossFileState {
 /// The entries of member names that a file with a workspace surface takes room for at its first
 /// read of a name: the names that a file of a few member references reads.
 const ENTRIES_UP_FRONT: usize = 14;
+
+/// The surface of each class that a walk read, sorted by class: a file walks a few classes, and a
+/// sorted list is smaller code than one more kind of hash table.
+#[derive(Default)]
+struct Surfaces(Vec<(SymbolId, Surface)>);
+
+impl Surfaces {
+    fn find(&self, class: SymbolId) -> Result<usize, usize> {
+        self.0
+            .binary_search_by_key(&class.raw(), |&(sym, _)| sym.raw())
+    }
+
+    fn get(&self, class: &SymbolId) -> Option<&Surface> {
+        let at = self.find(*class).ok()?;
+        Some(&self.0[at].1)
+    }
+
+    fn get_mut(&mut self, class: &SymbolId) -> Option<&mut Surface> {
+        let at = self.find(*class).ok()?;
+        Some(&mut self.0[at].1)
+    }
+
+    fn contains_key(&self, class: &SymbolId) -> bool {
+        self.find(*class).is_ok()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Record the surface of `class`, which has none yet.
+    fn insert(&mut self, class: SymbolId, surface: Surface) {
+        let at = self.find(class);
+        assert!(at.is_err(), "a class is walked once");
+        if let Err(at) = at {
+            self.0.insert(at, (class, surface));
+        }
+    }
+}
 
 /// The workspace levels of the surface of one class, and the role they are read in.
 struct Surface {
