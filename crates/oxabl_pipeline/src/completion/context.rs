@@ -577,7 +577,57 @@ fn classify(
             });
         return Some(Context::Values { target });
     }
-    None
+
+    at_item(&kinds).then_some(Context::Values { target: None })
+}
+
+/// Whether the word starts an item of a statement whose items are
+/// expressions with no separator (`MESSAGE a b`, `DISPLAY x`,
+/// `PUT UNFORMATTED x`). A word of a phrase (`VIEW-AS`, `WITH`, `FORMAT`) in
+/// the window ends the list, so the tails of these statements stay as they are.
+fn at_item(kinds: &[Kind]) -> bool {
+    if !matches!(
+        kinds[0],
+        Kind::Message
+            | Kind::Display
+            | Kind::Put
+            | Kind::Export
+            | Kind::Update
+            | Kind::Set
+            | Kind::Enable
+            | Kind::Assign
+            | Kind::Form
+    ) {
+        return false;
+    }
+    let mut items = &kinds[1..];
+    if let [Kind::Stream, Kind::Identifier, tail @ ..] = items {
+        items = tail;
+    }
+    if let [Kind::Unformatted, tail @ ..] = items {
+        items = tail;
+    }
+    let Some(last) = items.last() else {
+        return true;
+    };
+    let mut depth = 0u32;
+    for (at, kind) in items.iter().enumerate() {
+        match kind {
+            Kind::LeftParen => depth += 1,
+            Kind::RightParen => {
+                let Some(open) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = open;
+            }
+            Kind::Comma if depth > 0 => {}
+            kind if ends_operand(*kind) || opens_operand(*kind) => {}
+            // A built-in function that a keyword spells (`STRING(x)`).
+            _ if items.get(at + 1) == Some(&Kind::LeftParen) => {}
+            _ => return false,
+        }
+    }
+    depth == 0 && ends_operand(*last)
 }
 
 /// A token that ends an operand.
@@ -978,6 +1028,50 @@ mod tests {
         let text = source.replacen('|', "", 1);
         let tokens = oxabl_lexer::tokenize(&text);
         find(&text, &TokenStream::from_slice(&tokens), at as u32)
+    }
+
+    #[test]
+    fn the_start_of_an_item_is_a_value() {
+        let values = Some(Context::Values { target: None });
+        for source in [
+            "MESSAGE dRu|",
+            "MESSAGE iCount dRu|",
+            "MESSAGE \"a\" dRu|",
+            "MESSAGE STRING(x, 1) dRu|",
+            "DISPLAY dRu|",
+            "DISPLAY STREAM s x dRu|",
+            "DISPLAY x\n  dRu|",
+            "PUT dRu|",
+            "PUT UNFORMATTED x dRu|",
+            "PUT STREAM s dRu|",
+            "EXPORT x dRu|",
+            "UPDATE x dRu|",
+            "SET x dRu|",
+            "ENABLE x dRu|",
+            "FORM x dRu|",
+            "ASSIGN dRu|",
+            "ASSIGN x = 1 dRu|",
+            "IF a THEN MESSAGE dRu|",
+        ] {
+            assert_eq!(context(source), values, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_phrase_of_an_item_statement_ends_the_list_of_items() {
+        for source in [
+            "MESSAGE x VIEW-AS ALERT-BOX dRu|",
+            "MESSAGE x VIEW-AS ALERT-BOX BUTTONS dRu|",
+            "MESSAGE x SKIP dRu|",
+            "DISPLAY x WITH FRAME f dRu|",
+            "DISPLAY x WITH dRu|",
+            "DISPLAY x FORMAT dRu|",
+            "DISPLAY x, dRu|",
+            "DISPLAY STREAM dRu|",
+            "PUBLISH dRu|",
+        ] {
+            assert_eq!(context(source), None, "{source}");
+        }
     }
 
     #[test]

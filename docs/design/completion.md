@@ -386,6 +386,7 @@ it reads the window from its end. The first row that matches wins.
 | `DEFINE` and its modifiers (`NEW`, `GLOBAL`, `SHARED`, `PRIVATE`, `PROTECTED`, `PUBLIC`, `PACKAGE-PRIVATE`, `PACKAGE-PROTECTED`, `STATIC`, `ABSTRACT`, `OVERRIDE`, `SERIALIZABLE`, `NON-SERIALIZABLE`, `INPUT`, `OUTPUT`, `INPUT-OUTPUT`, `RETURN`) | Keywords after `DEFINE` | Always found |
 | Nothing (the word is the first token of the window) | Statement start | Always found |
 | `=`, an operator, `(`, `,` in a call, `IF`, `RETURN`, `WHEN`, `THEN` of an expression, `AND`, `OR`, `NOT` | Values (an expression) | Always found |
+| The start of an item of `MESSAGE`, `DISPLAY`, `PUT`, `EXPORT`, `UPDATE`, `SET`, `ENABLE`, `ASSIGN` or `FORM`: the keyword alone (also after `STREAM name` and `UNFORMATTED`), or then only operands, operators and calls, with a complete operand last and no open `(` | Values (an expression). A phrase word in the window (`VIEW-AS`, `WITH`, `FORMAT`, `SKIP`, ...) ends the list: the tails of these statements give `null` as before | `null` |
 | Anything else | None | `null` |
 
 Keywords are compared by `Kind`, so `DEF VAR`, `defi buf` and `FIND FIRST`
