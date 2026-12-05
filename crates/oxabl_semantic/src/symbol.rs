@@ -1356,6 +1356,11 @@ impl SymbolTable {
     }
 
     pub(crate) fn record_method_overload(&mut self, anchor: SymbolId, member: SymbolId) {
+        // `overload_set_data_type` reads the own set of a method only.
+        assert!(
+            self.get(anchor).kind == SymbolKind::Function,
+            "a set of methods"
+        );
         let members = self
             .side_mut()
             .method_overloads
@@ -1364,10 +1369,6 @@ impl SymbolTable {
         members.push(member);
     }
 
-    /// Keep the declarations of the inherited member `anchor` of the class `receiver`: the first
-    /// is the anchor itself, or the built-in row that the anchor stands for. One record for the
-    /// set, with no allocation of its own. A set of one symbol is not kept: the anchor alone says
-    /// all of it.
     /// Start the set of a built-in name: [`Self::push_set_row`] adds its rows, and
     /// [`Self::close_row_set`] or [`Self::drop_row_set`] ends it. The place it gives names the
     /// start of the set.
@@ -1404,6 +1405,8 @@ impl SymbolTable {
 
     /// End the set that started at `at` as the overload set of `anchor`, a member of `receiver`.
     pub(crate) fn close_row_set(&mut self, anchor: SymbolId, at: u32, receiver: SymbolId) {
+        // `overload_set_data_type` reads the set of an inherited member or a method only.
+        debug_assert!(self.may_have_set(anchor));
         let sets = &mut self.side_mut().inherited_sets;
         assert!(
             matches!(sets.members.get(at as usize), Some(Overload::Row(_))),
@@ -1412,6 +1415,10 @@ impl SymbolTable {
         sets.close(false, anchor, at, receiver);
     }
 
+    /// Keep the declarations of the inherited member `anchor` of the class `receiver`: the first
+    /// is the anchor itself, or the built-in row that the anchor stands for. One record for the
+    /// set, with no allocation of its own. A set of one symbol is not kept: the anchor alone says
+    /// all of it.
     pub(crate) fn record_inherited_set(
         &mut self,
         anchor: SymbolId,
@@ -1426,6 +1433,8 @@ impl SymbolTable {
         if let [Overload::Symbol(_)] = members {
             return;
         }
+        // `overload_set_data_type` reads the set of an inherited member or a method only.
+        debug_assert!(self.may_have_set(anchor));
         self.side_mut()
             .inherited_sets
             .push(false, anchor, members, receiver);
@@ -1484,10 +1493,22 @@ impl SymbolTable {
     /// widening ladder still applies. That keeps the common ABL idiom of
     /// overloading on parameters alone judgeable, which an unconditional
     /// `Unknown` silently gave up.
+    /// Whether `sym` may anchor an overload set: an inherited member or a method (asserted where
+    /// each set is recorded).
+    #[inline]
+    fn may_have_set(&self, sym: SymbolId) -> bool {
+        let symbol = self.get(sym);
+        symbol.kind == SymbolKind::Function || symbol.flags.contains(SymbolFlags::INHERITED)
+    }
+
     pub fn overload_set_data_type(&self, anchor: SymbolId) -> Option<ResolvedType> {
         // The set of an inherited member, or the own set of a local method: the declarations
         // that a local method inherits are no part of this judgement.
         let side = self.side.as_deref()?;
+        // Any other reference costs no search.
+        if !self.may_have_set(anchor) {
+            return None;
+        }
         let sets = &side.inherited_sets;
         let set = match (!sets.sets.is_empty())
             .then(|| SetRecord::find(&sets.sets, anchor))

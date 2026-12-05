@@ -189,11 +189,23 @@ impl<'a> PickContext<'a> {
         }
     }
 
-    /// Whether `ret` is no type: `VOID`, or a declaration that has none.
+    /// Whether `ret` is no type: `VOID`, or a declaration that has none. A row is read in place:
+    /// [`SymbolTable::row_type`] gives `None` for a constructor, an event and a `VOID` row, and
+    /// a type (`Unknown`) for a row that only the documentation lists.
     fn is_void(&self, ret: Ret<'_>) -> bool {
         match ret {
             Ret::Typed(ty) => ty.is_none(),
-            Ret::Row(row) => self.symbols.row_type(row, self.receiver).is_none(),
+            Ret::Row(row) => {
+                let view = self.catalog.member(row);
+                !view.is_docs_only()
+                    && match view.kind() {
+                        BuiltinMemberKind::Constructor | BuiltinMemberKind::Event => true,
+                        BuiltinMemberKind::EnumValue => false,
+                        BuiltinMemberKind::Method
+                        | BuiltinMemberKind::Property
+                        | BuiltinMemberKind::Variable => view.ty() == BuiltinType::Void,
+                    }
+            }
         }
     }
 
@@ -626,6 +638,14 @@ fn fit_row_args(
                     primitive_fit(*from, to, MODE_OF[usize::from(direction)])
                 }
             }
+            // A class and a primitive never convert, in any mode (`never_converts`): the class of
+            // a scalar parameter is a known type unless it is generic.
+            (BuiltinType::Class(class, Extent::Scalar), ResolvedType::Primitive(_))
+                if !catalog.ty(class).is_generic() =>
+            {
+                Fit::No
+            }
+            (BuiltinType::SelfType, ResolvedType::Primitive(_)) => Fit::No,
             (ty, _) => context.fit_row_slow(param, ty, arg, mixed[at]),
         };
         worst = worst.min(fit);
