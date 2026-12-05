@@ -113,12 +113,20 @@ fn class_of(sem: &Semantic, name: &str) -> SymbolId {
 }
 
 /// The symbols that stand for a built-in type, by documented name.
+/// The built-in types that the file names: each has the symbol that every file shares, and the
+/// arena holds none.
 fn type_symbols(sem: &Semantic) -> Vec<&'static str> {
+    assert!(
+        sem.symbols
+            .iter()
+            .all(|(sym, _)| sem.symbols.builtin_class(sym).is_none()),
+        "the arena holds no symbol of a built-in type"
+    );
     let mut names: Vec<_> = sem
-        .symbols
+        .builtin_uses()
+        .types
         .iter()
-        .filter_map(|(sym, _)| sem.symbols.builtin_class(sym))
-        .map(|ty| Catalog::shipped().ty(ty).name())
+        .map(|ty| Catalog::shipped().ty(*ty).name())
         .collect();
     names.sort_unstable();
     names

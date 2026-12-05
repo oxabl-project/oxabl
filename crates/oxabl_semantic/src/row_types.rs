@@ -1,9 +1,9 @@
 //! A row of the built-in catalog in the symbol space of one file: its type and its parameters.
 //!
 //! A member of a built-in type has no symbol for each overload: the overload set of a name is one
-//! anchor symbol and the rows of the catalog ([`Overload::Row`]). The class types that a row
-//! names get the symbol of their type when the resolve pass records the set
-//! ([`row_class_types`]), so a reader after the pass turns a row into a type with one map read.
+//! anchor symbol and the rows of the catalog ([`Overload::Row`]). A class type that a row names
+//! is the symbol of its type, which every file shares ([`SymbolId::builtin`]), so a reader after
+//! the pass turns a row into a type with no lookup and nothing to make.
 
 use std::borrow::Cow;
 
@@ -153,33 +153,29 @@ pub(crate) fn wrap_builtin_extent(element: ResolvedType, extent: Extent) -> Reso
     }
 }
 
-/// The class types whose symbol a reader of the row `id` with the facts `facts` needs: the type
-/// of the row (the owner of an enum value) and, for a method, the types of its parameters, each
-/// given to `keep`. A generic type, a type parameter and the type of the receiver need none.
-pub(crate) fn row_class_types(
-    id: BuiltinMemberId,
-    facts: &RowFacts,
-    mut keep: impl FnMut(BuiltinTypeId),
-) {
+/// The class types that the row `id` names, each given to `keep`: its type (the owner of an enum
+/// value) and, for a method, the types of its parameters. A generic type, a type parameter and
+/// the type of the receiver are none. A file knows the types of the rows of its sets
+/// ([`SymbolTable::builtin_type_symbol`]).
+pub(crate) fn row_class_types(id: BuiltinMemberId, mut keep: impl FnMut(BuiltinTypeId)) {
     let catalog = Catalog::shipped();
-    let kind = BuiltinMemberKind::from_bits(facts.flags & member_flags::KIND_MASK);
-    if facts.flags & member_flags::DOCS_ONLY == 0 {
+    let row = catalog.member(id);
+    let kind = row.kind();
+    if !row.is_docs_only() {
         let own = match kind {
-            Some(BuiltinMemberKind::EnumValue) => Some(catalog.member(id).owner()),
-            Some(
-                BuiltinMemberKind::Method
-                | BuiltinMemberKind::Property
-                | BuiltinMemberKind::Variable,
-            ) => catalog.plain_class(catalog.type_ref(facts.ty)),
-            Some(BuiltinMemberKind::Constructor | BuiltinMemberKind::Event) | None => None,
+            BuiltinMemberKind::EnumValue => Some(row.owner()),
+            BuiltinMemberKind::Method
+            | BuiltinMemberKind::Property
+            | BuiltinMemberKind::Variable => plain_class(row.ty()),
+            BuiltinMemberKind::Constructor | BuiltinMemberKind::Event => None,
         };
         if let Some(ty) = own {
             keep(ty);
         }
     }
-    if kind == Some(BuiltinMemberKind::Method) {
-        for at in facts.params.clone() {
-            if let Some(ty) = catalog.plain_class(catalog.param_type(at)) {
+    if kind == BuiltinMemberKind::Method {
+        for at in row.param_rows() {
+            if let Some(ty) = plain_class(catalog.param_type(at)) {
                 keep(ty);
             }
         }
@@ -296,14 +292,9 @@ impl SymbolTable {
         }
     }
 
-    /// The symbol of the built-in type `ty`, which the resolve pass made when it recorded the row
-    /// that names it ([`row_class_types`]).
+    /// The symbol of the built-in type `ty`.
+    #[inline]
     fn type_symbol(&self, ty: BuiltinTypeId) -> SymbolId {
-        let sym = self.builtin_type_symbol(ty);
-        assert!(
-            sym.is_some(),
-            "the resolve pass makes the symbol of each type a row names"
-        );
-        sym.unwrap_or(SymbolId::new(0))
+        SymbolId::builtin(ty)
     }
 }
