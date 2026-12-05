@@ -51,9 +51,9 @@ pub use coercion::{
 pub use diagnostics::{SEM0001, SEM0002, SEM0003, SEM0004};
 pub use dotnet::{DotnetExpr, DotnetMemberRef, DotnetRole};
 pub use index::{
-    ClassDescriptor, ClassKind, ClassResolution, ImportContext, IndexAnswer, IndexName,
-    IndexRevision, IndexedFileId, LocateKind, Located, MemberDescriptor, MemberRecord, MemberType,
-    NullIndex, PortableType, WorkspaceIndex,
+    ClassDescriptor, ClassKind, ClassMembers, ClassResolution, ImportContext, IndexAnswer,
+    IndexName, IndexRevision, IndexedFileId, LocateKind, Located, MemberDescriptor, MemberRecord,
+    MemberType, NullIndex, PortableType, WorkspaceIndex,
 };
 pub use index_vec::NodeIndexVec;
 pub use inherited::{
@@ -496,7 +496,7 @@ mod tests {
             }
         }
 
-        fn class_members(&self, _class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+        fn class_members(&self, _class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
             IndexAnswer::NotFound
         }
 

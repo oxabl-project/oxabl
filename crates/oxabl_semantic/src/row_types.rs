@@ -234,22 +234,7 @@ impl SymbolTable {
     /// would have it. `None` for `VOID`, a constructor and an event. A row that only the
     /// documentation lists has the type `Unknown`.
     pub fn row_type(&self, row: BuiltinMemberId, receiver: SymbolId) -> Option<ResolvedType> {
-        let view = Catalog::shipped().member(row);
-        if view.is_docs_only() {
-            return Some(ResolvedType::Unknown);
-        }
-        match view.kind() {
-            BuiltinMemberKind::Constructor | BuiltinMemberKind::Event => None,
-            BuiltinMemberKind::EnumValue => {
-                Some(ResolvedType::Class(self.type_symbol(view.owner())))
-            }
-            BuiltinMemberKind::Method
-            | BuiltinMemberKind::Property
-            | BuiltinMemberKind::Variable => match view.ty() {
-                BuiltinType::Void => None,
-                ty => Some(self.builtin_value_type(ty, receiver)),
-            },
-        }
+        row_type_of(row, receiver)
     }
 
     /// The parameters of the built-in method `row` of a member of `receiver`, with their modes
@@ -282,26 +267,43 @@ impl SymbolTable {
     /// parameter, a .NET type and a type the catalog does not state are `Unknown`; the type of
     /// the receiver (the implicit rows of an enum) is `receiver`.
     pub(crate) fn builtin_value_type(&self, ty: BuiltinType, receiver: SymbolId) -> ResolvedType {
-        match ty {
-            BuiltinType::Primitive(primitive, extent) => builtin_primitive(primitive, extent),
-            BuiltinType::Class(id, extent) => match plain_class(ty) {
-                Some(_) => wrap_builtin_extent(ResolvedType::Class(self.type_symbol(id)), extent),
-                None => ResolvedType::Unknown,
-            },
-            BuiltinType::SelfType => ResolvedType::Class(receiver),
-            BuiltinType::Void
-            | BuiltinType::GenericInstance(..)
-            | BuiltinType::TypeParam(..)
-            | BuiltinType::External(..)
-            | BuiltinType::Shape(_)
-            | BuiltinType::Any
-            | BuiltinType::Unknown => ResolvedType::Unknown,
+        value_type_of(ty, receiver)
+    }
+}
+
+/// [`SymbolTable::row_type`]: the type of a row is the same in every file.
+pub(crate) fn row_type_of(row: BuiltinMemberId, receiver: SymbolId) -> Option<ResolvedType> {
+    let view = Catalog::shipped().member(row);
+    if view.is_docs_only() {
+        return Some(ResolvedType::Unknown);
+    }
+    match view.kind() {
+        BuiltinMemberKind::Constructor | BuiltinMemberKind::Event => None,
+        BuiltinMemberKind::EnumValue => Some(ResolvedType::Class(SymbolId::builtin(view.owner()))),
+        BuiltinMemberKind::Method | BuiltinMemberKind::Property | BuiltinMemberKind::Variable => {
+            match view.ty() {
+                BuiltinType::Void => None,
+                ty => Some(value_type_of(ty, receiver)),
+            }
         }
     }
+}
 
-    /// The symbol of the built-in type `ty`.
-    #[inline]
-    fn type_symbol(&self, ty: BuiltinTypeId) -> SymbolId {
-        SymbolId::builtin(ty)
+/// [`SymbolTable::builtin_value_type`]: a type of the catalog is the same in every file.
+pub(crate) fn value_type_of(ty: BuiltinType, receiver: SymbolId) -> ResolvedType {
+    match ty {
+        BuiltinType::Primitive(primitive, extent) => builtin_primitive(primitive, extent),
+        BuiltinType::Class(id, extent) => match plain_class(ty) {
+            Some(_) => wrap_builtin_extent(ResolvedType::Class(SymbolId::builtin(id)), extent),
+            None => ResolvedType::Unknown,
+        },
+        BuiltinType::SelfType => ResolvedType::Class(receiver),
+        BuiltinType::Void
+        | BuiltinType::GenericInstance(..)
+        | BuiltinType::TypeParam(..)
+        | BuiltinType::External(..)
+        | BuiltinType::Shape(_)
+        | BuiltinType::Any
+        | BuiltinType::Unknown => ResolvedType::Unknown,
     }
 }

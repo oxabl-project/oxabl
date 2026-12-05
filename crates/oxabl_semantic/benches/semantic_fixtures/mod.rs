@@ -7,7 +7,8 @@
 
 use oxabl_lexer::tokenize;
 use oxabl_parser::Parser;
-use std::collections::BTreeMap;
+use std::cell::{OnceCell, RefCell};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -16,7 +17,7 @@ use oxabl_semantic::builtin::{
     BuiltinMemberKind, BuiltinShape, BuiltinType, BuiltinTypeId, Catalog, Extent, MemberView,
 };
 use oxabl_semantic::{
-    ClassDescriptor, ClassKind, IndexAnswer, IndexName, IndexRevision, IndexedFileId,
+    ClassDescriptor, ClassKind, ClassMembers, IndexAnswer, IndexName, IndexRevision, IndexedFileId,
     MemberDescriptor, MemberParam, MemberParamShape, MemberType, ParamMode, PrimitiveTy,
     ResolvedType, SymbolKind, WorkspaceIndex,
 };
@@ -201,9 +202,17 @@ c = NEW bench.Employee():Greet().
 MESSAGE c i d.
 "#;
 
+/// What a stub index keeps for a class: its descriptor and its members.
+type ClassAnswer = (Arc<ClassDescriptor>, Arc<ClassMembers>);
+
 /// A stub of the environment: answers the two classes of
-/// [`CLASS_MEMBERS_INDEXED`] from fixed descriptors.
-pub struct BenchIndex;
+/// [`CLASS_MEMBERS_INDEXED`] from fixed descriptors, made once at the first question, as an index
+/// keeps the facts of a class file for each revision of the file and hands them out by key. Made
+/// at the first question so that a fixture with no index starts from the same heap.
+pub struct BenchIndex {
+    /// The descriptor and the members of `bench.Person` and of `bench.Employee`.
+    classes: OnceCell<[ClassAnswer; 2]>,
+}
 
 fn bench_member(
     name: &str,
@@ -234,62 +243,98 @@ fn input(ty: PrimitiveTy) -> MemberParam {
     }
 }
 
-impl WorkspaceIndex for BenchIndex {
-    fn class(&self, name: &IndexName) -> IndexAnswer<Arc<ClassDescriptor>> {
-        let (file, inherits) = match name.as_str() {
-            "bench.person" => (1, None),
-            "bench.employee" => (2, Some(IndexName::new("bench.Person"))),
-            _ => return IndexAnswer::NotFound,
-        };
-        IndexAnswer::Found(Arc::new(ClassDescriptor {
-            name: name.clone(),
-            file: IndexedFileId::new(file),
-            kind: ClassKind::Class,
-            inherits,
-            implements: Vec::new(),
-            imports: Arc::default(),
-            members_complete: true,
-            is_abstract: false,
-        }))
+impl BenchIndex {
+    pub fn new() -> Self {
+        Self {
+            classes: OnceCell::new(),
+        }
     }
 
-    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
-        use PrimitiveTy::*;
-        let members = match class.as_str() {
-            "bench.person" => vec![
-                bench_member("name", SymbolKind::Property, prim(Character), None),
-                bench_member("age", SymbolKind::Property, prim(Integer), None),
-                bench_member(
-                    "spouse",
-                    SymbolKind::Property,
-                    MemberType::Named(IndexName::new("bench.Person")),
-                    None,
+    fn find(&self, name: &IndexName) -> Option<&ClassAnswer> {
+        let classes = self.classes.get_or_init(|| {
+            [
+                (bench_class("bench.Person", 1, None), person_members()),
+                (
+                    bench_class("bench.Employee", 2, Some("bench.Person")),
+                    employee_members(),
                 ),
-                MemberDescriptor {
-                    is_static: true,
-                    ..bench_member("count", SymbolKind::Property, prim(Integer), None)
-                },
-                bench_member("greet", SymbolKind::Function, prim(Character), Some(vec![])),
-                bench_member(
-                    "score",
-                    SymbolKind::Function,
-                    prim(Integer),
-                    Some(vec![input(Integer)]),
-                ),
-                bench_member(
-                    "score",
-                    SymbolKind::Function,
-                    prim(Character),
-                    Some(vec![input(Character)]),
-                ),
-            ],
-            "bench.employee" => vec![
-                bench_member("salary", SymbolKind::Property, prim(Decimal), None),
-                bench_member("greet", SymbolKind::Function, prim(Character), Some(vec![])),
-            ],
-            _ => return IndexAnswer::NotFound,
-        };
-        IndexAnswer::Found(members.into())
+            ]
+        });
+        classes.iter().find(|(class, _)| class.name == *name)
+    }
+}
+
+fn bench_class(name: &str, file: u32, inherits: Option<&str>) -> Arc<ClassDescriptor> {
+    Arc::new(ClassDescriptor {
+        name: IndexName::new(name),
+        file: IndexedFileId::new(file),
+        kind: ClassKind::Class,
+        inherits: inherits.map(IndexName::new),
+        implements: Vec::new(),
+        imports: Arc::default(),
+        members_complete: true,
+        is_abstract: false,
+    })
+}
+
+fn person_members() -> Arc<ClassMembers> {
+    use PrimitiveTy::*;
+    ClassMembers::shared(vec![
+        bench_member("name", SymbolKind::Property, prim(Character), None),
+        bench_member("age", SymbolKind::Property, prim(Integer), None),
+        bench_member(
+            "spouse",
+            SymbolKind::Property,
+            MemberType::Named(IndexName::new("bench.Person")),
+            None,
+        ),
+        MemberDescriptor {
+            is_static: true,
+            ..bench_member("count", SymbolKind::Property, prim(Integer), None)
+        },
+        bench_member("greet", SymbolKind::Function, prim(Character), Some(vec![])),
+        bench_member(
+            "score",
+            SymbolKind::Function,
+            prim(Integer),
+            Some(vec![input(Integer)]),
+        ),
+        bench_member(
+            "score",
+            SymbolKind::Function,
+            prim(Character),
+            Some(vec![input(Character)]),
+        ),
+    ])
+}
+
+fn employee_members() -> Arc<ClassMembers> {
+    use PrimitiveTy::*;
+    ClassMembers::shared(vec![
+        bench_member("salary", SymbolKind::Property, prim(Decimal), None),
+        bench_member("greet", SymbolKind::Function, prim(Character), Some(vec![])),
+    ])
+}
+
+impl Default for BenchIndex {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WorkspaceIndex for BenchIndex {
+    fn class(&self, name: &IndexName) -> IndexAnswer<Arc<ClassDescriptor>> {
+        match self.find(name) {
+            Some((class, _)) => IndexAnswer::Found(Arc::clone(class)),
+            None => IndexAnswer::NotFound,
+        }
+    }
+
+    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
+        match self.find(class) {
+            Some((_, members)) => IndexAnswer::Found(Arc::clone(members)),
+            None => IndexAnswer::NotFound,
+        }
     }
 
     fn program(&self, _target: &IndexName) -> IndexAnswer<IndexedFileId> {
@@ -337,6 +382,9 @@ pub struct TwinIndex {
     types: BTreeMap<String, BuiltinTypeId>,
     /// The calls of `class_members`: a fixture tells from it that the index was asked.
     member_calls: AtomicUsize,
+    /// The answers made so far, by type: an index keeps the facts of a class file and hands them
+    /// out by key.
+    answers: RefCell<HashMap<BuiltinTypeId, ClassAnswer>>,
 }
 
 impl TwinIndex {
@@ -359,6 +407,7 @@ impl TwinIndex {
                 .filter_map(|(name, id)| Some((name, id?)))
                 .collect(),
             member_calls: AtomicUsize::new(0),
+            answers: RefCell::new(HashMap::new()),
         }
     }
 
@@ -428,14 +477,21 @@ fn portable(ty: ResolvedType) -> MemberType {
         .unwrap_or_else(|| panic!("a primitive, an array over one and `?` are portable"))
 }
 
-impl WorkspaceIndex for TwinIndex {
-    fn class(&self, name: &IndexName) -> IndexAnswer<Arc<ClassDescriptor>> {
-        let Some(id) = self.built_in(name) else {
-            return IndexAnswer::NotFound;
-        };
+impl TwinIndex {
+    /// The descriptor and the members of the twin of `id`, made at the first question.
+    fn answer(&self, id: BuiltinTypeId) -> ClassAnswer {
+        if let Some(answer) = self.answers.borrow().get(&id) {
+            return answer.clone();
+        }
+        let answer = (self.make_class(id), self.make_members(id));
+        self.answers.borrow_mut().insert(id, answer.clone());
+        answer
+    }
+
+    fn make_class(&self, id: BuiltinTypeId) -> Arc<ClassDescriptor> {
         let view = self.catalog.ty(id);
         let twin = |id: BuiltinTypeId| (!self.is_object(id)).then(|| self.twin_name(id));
-        IndexAnswer::Found(Arc::new(ClassDescriptor {
+        Arc::new(ClassDescriptor {
             name: self.twin_name(id),
             file: IndexedFileId::new(100 + id.index()),
             kind: view.kind(),
@@ -444,14 +500,10 @@ impl WorkspaceIndex for TwinIndex {
             imports: Arc::default(),
             members_complete: true,
             is_abstract: view.is_abstract(),
-        }))
+        })
     }
 
-    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
-        self.member_calls.fetch_add(1, Ordering::Relaxed);
-        let Some(id) = self.built_in(class) else {
-            return IndexAnswer::NotFound;
-        };
+    fn make_members(&self, id: BuiltinTypeId) -> Arc<ClassMembers> {
         let own = self.twin_name(id);
         let members: Vec<MemberDescriptor> = self
             .catalog
@@ -491,7 +543,24 @@ impl WorkspaceIndex for TwinIndex {
                 })
             })
             .collect();
-        IndexAnswer::Found(members.into())
+        ClassMembers::shared(members)
+    }
+}
+
+impl WorkspaceIndex for TwinIndex {
+    fn class(&self, name: &IndexName) -> IndexAnswer<Arc<ClassDescriptor>> {
+        match self.built_in(name) {
+            Some(id) => IndexAnswer::Found(self.answer(id).0),
+            None => IndexAnswer::NotFound,
+        }
+    }
+
+    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
+        self.member_calls.fetch_add(1, Ordering::Relaxed);
+        match self.built_in(class) {
+            Some(id) => IndexAnswer::Found(self.answer(id).1),
+            None => IndexAnswer::NotFound,
+        }
     }
 
     fn program(&self, _target: &IndexName) -> IndexAnswer<IndexedFileId> {
@@ -606,7 +675,7 @@ pub fn fixtures() -> Vec<Fixture> {
             group: "semantic",
             name: "class_members_indexed",
             source: CLASS_MEMBERS_INDEXED.to_string(),
-            environment: Environment::Bench(BenchIndex),
+            environment: Environment::Bench(BenchIndex::new()),
         },
         // The members of built-in types as `oxabl check`, the daemon and the language server
         // read them: always with an index, which answers `NotFound` for every name of the source
@@ -617,7 +686,7 @@ pub fn fixtures() -> Vec<Fixture> {
             group: "semantic",
             name: "builtin_members_indexed",
             source: BUILTIN_MEMBERS.to_string(),
-            environment: Environment::Bench(BenchIndex),
+            environment: Environment::Bench(BenchIndex::new()),
         },
         twin("builtin_classes_twin", BUILTIN_CLASSES),
         twin("builtin_members_twin", BUILTIN_MEMBERS),

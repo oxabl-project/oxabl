@@ -10,6 +10,7 @@ mod kinds;
 mod lookup;
 mod names;
 mod run;
+pub(crate) mod sets;
 mod shipped;
 mod text;
 mod validate;

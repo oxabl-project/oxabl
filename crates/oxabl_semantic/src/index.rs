@@ -897,6 +897,89 @@ pub struct MemberDescriptor {
     pub params: Option<Arc<[MemberParam]>>,
 }
 
+/// The members a class declares itself: the flat surface of one class file, built once by the
+/// index for each revision of the file and shared by every file that reads the class.
+///
+/// The rows are in declaration order, and [`Self::named`] finds the rows of a folded name with a
+/// binary search of the hashes of the names, so a reader looks a member up in place and copies
+/// nothing. Derefs to the rows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClassMembers {
+    rows: Box<[MemberDescriptor]>,
+    /// The hash of the folded name of each row ([`name_hash`]) and the place of the row, sorted:
+    /// the rows of a name are one run, in declaration order (a run may hold the rows of another
+    /// name of the same hash).
+    by_name: Box<[(u32, u32)]>,
+}
+
+/// The hash of a folded member name that [`ClassMembers`] sorts its rows by: FNV-1a, 32 bits.
+#[inline]
+pub fn name_hash(folded: &str) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for &byte in folded.as_bytes() {
+        hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
+impl ClassMembers {
+    /// The members `rows`, in declaration order.
+    pub fn new(rows: Vec<MemberDescriptor>) -> Self {
+        let count = u32::try_from(rows.len());
+        assert!(count.is_ok(), "a class has fewer than 2^32 members");
+        let mut by_name: Vec<(u32, u32)> = (0..count.unwrap_or(0))
+            .zip(&rows)
+            .map(|(at, row)| (name_hash(row.name.as_str()), at))
+            .collect();
+        by_name.sort_unstable();
+        assert_eq!(by_name.len(), rows.len());
+        Self {
+            rows: rows.into_boxed_slice(),
+            by_name: by_name.into_boxed_slice(),
+        }
+    }
+
+    /// The members `rows`, shared.
+    pub fn shared(rows: Vec<MemberDescriptor>) -> Arc<Self> {
+        Arc::new(Self::new(rows))
+    }
+
+    /// The rows of the folded name `folded`, in declaration order.
+    pub fn named<'a>(&'a self, folded: &'a str) -> impl Iterator<Item = &'a MemberDescriptor> {
+        self.named_hashed(folded, name_hash(folded))
+            .map(|(_, row)| row)
+    }
+
+    /// [`Self::named`] with the place of each row, with the [`name_hash`] of `folded` given.
+    pub fn named_hashed<'a>(
+        &'a self,
+        folded: &'a str,
+        hash: u32,
+    ) -> impl Iterator<Item = (u32, &'a MemberDescriptor)> {
+        debug_assert_eq!(hash, name_hash(folded));
+        let first = self.by_name.partition_point(|&(h, _)| h < hash);
+        self.by_name[first..]
+            .iter()
+            .take_while(move |&&(h, _)| h == hash)
+            .map(|&(_, at)| (at, &self.rows[at as usize]))
+            .filter(move |(_, row)| row.name.as_str() == folded)
+    }
+}
+
+impl std::ops::Deref for ClassMembers {
+    type Target = [MemberDescriptor];
+
+    fn deref(&self) -> &[MemberDescriptor] {
+        &self.rows
+    }
+}
+
+impl FromIterator<MemberDescriptor> for ClassMembers {
+    fn from_iter<I: IntoIterator<Item = MemberDescriptor>>(rows: I) -> Self {
+        Self::new(rows.into_iter().collect())
+    }
+}
+
 /// The table a buffer member reads, as the declaring file wrote it.
 ///
 /// The consumer decides what the name means in its own scope: an inherited
@@ -976,7 +1059,7 @@ pub trait WorkspaceIndex {
     ///
     /// `NotFound` for a name that is not a class at all — the same answer
     /// [`Self::class`] gives, so a consumer need not special-case the pair.
-    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>>;
+    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<ClassMembers>>;
 
     /// Look up the program a literal `RUN` target names, returning the file
     /// that supplies it.
@@ -1084,7 +1167,7 @@ impl WorkspaceIndex for NullIndex {
         IndexAnswer::NotFound
     }
 
-    fn class_members(&self, _class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+    fn class_members(&self, _class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
         IndexAnswer::NotFound
     }
 
@@ -1222,6 +1305,40 @@ mod tests {
             })
             .is_none()
         );
+    }
+
+    #[test]
+    fn the_rows_of_a_name_are_found_in_declaration_order_and_no_other() {
+        let member = |name: &str, kind| MemberDescriptor {
+            name: IndexName::new(name),
+            params: None,
+            kind,
+            ty: MemberType::Untyped,
+            access: AccessModifier::Public,
+            is_static: false,
+            record: None,
+        };
+        // Many names, so that the order of the hashes is not the order of the rows, and each
+        // name twice, as an overload is.
+        let mut rows = Vec::new();
+        for n in 0..600 {
+            rows.push(member(&format!("Name{n}"), SymbolKind::Function));
+            rows.push(member(&format!("name{}", 599 - n), SymbolKind::Property));
+        }
+        let members = ClassMembers::new(rows.clone());
+        assert_eq!(members.len(), rows.len());
+        for n in [0, 1, 299, 598, 599] {
+            let folded = format!("name{n}");
+            let found: Vec<&MemberDescriptor> = members.named(&folded).collect();
+            let expected: Vec<&MemberDescriptor> = rows
+                .iter()
+                .filter(|row| row.name.as_str() == folded)
+                .collect();
+            assert_eq!(found.len(), 2, "{folded}");
+            assert_eq!(found, expected, "{folded}");
+        }
+        assert_eq!(members.named("name600").count(), 0);
+        assert_eq!(members.named("").count(), 0);
     }
 
     #[test]

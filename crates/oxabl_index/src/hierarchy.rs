@@ -35,8 +35,8 @@ use oxabl_semantic::builtin::{
     BuiltinTypeId, Catalog, Extent, MemberView, Tail,
 };
 use oxabl_semantic::{
-    ClassDescriptor, ClassKind, ClassResolution, ImportContext, IndexAnswer, IndexName,
-    IndexRevision, IndexedFileId, LocateKind, Located, MemberDescriptor, MemberParam,
+    ClassDescriptor, ClassKind, ClassMembers, ClassResolution, ImportContext, IndexAnswer,
+    IndexName, IndexRevision, IndexedFileId, LocateKind, Located, MemberDescriptor, MemberParam,
     MemberParamShape, MemberType, ResolvedType, Signature, SymbolKind, WorkspaceIndex,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -511,7 +511,7 @@ pub struct ClassNode {
     /// [`ClassDescriptor::members_complete`].
     pub members_complete: bool,
     /// The members the class declares itself.
-    pub members: Arc<[MemberDescriptor]>,
+    pub members: Arc<ClassMembers>,
     /// The imports of the declaring file, which the class names in its
     /// parameters are written under.
     pub imports: Arc<ImportContext>,
@@ -764,7 +764,7 @@ impl<I: WorkspaceIndex> WorkspaceIndex for LookupMemo<I> {
         answer
     }
 
-    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
         self.inner.class_members(class)
     }
 

@@ -24,9 +24,9 @@ use crate::builtin::{
 use crate::index::ImportCandidate;
 use crate::resolve::{Sameness, SupertypeLookup, lookup_supertype_in, workspace_vs_builtin};
 use crate::{
-    ClassDescriptor, ClassKind, ImportContext, IndexAnswer, IndexName, IndexedFileId,
-    MemberDescriptor, MemberParam, MemberParamShape, MemberType, NamespaceId, ResolvedType,
-    ScopeKind, Semantic, SymbolFlags, SymbolId, SymbolKind, SymbolTable, WorkspaceIndex,
+    ClassDescriptor, ClassKind, ClassMembers, ImportContext, IndexAnswer, IndexName, IndexedFileId,
+    MemberParam, MemberParamShape, MemberType, NamespaceId, ResolvedType, ScopeKind, Semantic,
+    SymbolFlags, SymbolId, SymbolKind, SymbolTable, WorkspaceIndex,
 };
 
 /// Classes and their own members, by qualified name: the workspace index
@@ -36,7 +36,7 @@ pub trait ClassSource {
     /// The class or interface `name`.
     fn class(&self, name: &IndexName) -> IndexAnswer<Arc<ClassDescriptor>>;
     /// The members `name` declares itself, in declaration order.
-    fn class_members(&self, name: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>>;
+    fn class_members(&self, name: &IndexName) -> IndexAnswer<Arc<ClassMembers>>;
     /// The classes, interfaces and enums whose qualified name starts with
     /// `package` (for example `"app.models."`, or `""` for the root), for type
     /// completion. `complete` is false when the source cannot list them all.
@@ -84,7 +84,7 @@ impl ClassSource for WorkspaceClasses<'_> {
         self.0.class(name)
     }
 
-    fn class_members(&self, name: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+    fn class_members(&self, name: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
         self.0.class_members(name)
     }
 

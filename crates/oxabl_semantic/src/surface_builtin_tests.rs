@@ -299,7 +299,7 @@ impl crate::ClassSource for Empty {
     fn class_members(
         &self,
         _name: &crate::IndexName,
-    ) -> crate::IndexAnswer<std::sync::Arc<[crate::MemberDescriptor]>> {
+    ) -> crate::IndexAnswer<std::sync::Arc<crate::ClassMembers>> {
         crate::IndexAnswer::NotFound
     }
 
@@ -384,8 +384,8 @@ impl crate::WorkspaceIndex for Base {
     fn class_members(
         &self,
         _name: &crate::IndexName,
-    ) -> crate::IndexAnswer<std::sync::Arc<[crate::MemberDescriptor]>> {
-        crate::IndexAnswer::Found(std::sync::Arc::from(Vec::new()))
+    ) -> crate::IndexAnswer<std::sync::Arc<crate::ClassMembers>> {
+        crate::IndexAnswer::Found(std::sync::Arc::default())
     }
 
     fn program(&self, _target: &crate::IndexName) -> crate::IndexAnswer<crate::IndexedFileId> {
@@ -461,7 +461,7 @@ impl crate::ClassSource for Everything {
     fn class_members(
         &self,
         _name: &crate::IndexName,
-    ) -> crate::IndexAnswer<std::sync::Arc<[crate::MemberDescriptor]>> {
+    ) -> crate::IndexAnswer<std::sync::Arc<crate::ClassMembers>> {
         crate::IndexAnswer::NotFound
     }
 

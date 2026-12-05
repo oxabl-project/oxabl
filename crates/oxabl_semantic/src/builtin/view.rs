@@ -512,6 +512,44 @@ impl<'a> Catalog<'a> {
     /// The candidates of `name` on `ty`, nearest first. The tails are not in it. The surface
     /// holds member rows only: the name of an entry is the name of its row.
     pub fn members_named(&self, ty: BuiltinTypeId, name: BuiltinNameId) -> MemberRange<'_> {
+        self.surface_run(ty, name).1
+    }
+
+    /// The place of the rows that a reference to the member `name` of `ty` reads, and the rows:
+    /// the rows of the name in the surface of the type, else the rows of the name in the members
+    /// of `Progress.Lang.Object`. The place is the first entry of the name in the surface, or the
+    /// length of the surface plus the place of the first row in the tail: one number for each
+    /// name that the type answers, below [`Self::member_slots`]. `None` when neither has the name.
+    pub(crate) fn member_slot(
+        &self,
+        ty: BuiltinTypeId,
+        name: BuiltinNameId,
+    ) -> Option<(u32, MemberRange<'_>)> {
+        let (first, own) = self.surface_run(ty, name);
+        if !own.is_empty() {
+            return Some((first, own));
+        }
+        let tail = self.tail_named(Tail::Object, name);
+        if tail.is_empty() {
+            return None;
+        }
+        let len = self.surface_len(ty);
+        Some((len + tail.start - self.tail_start(Tail::Object), tail))
+    }
+
+    /// The bound of the places of [`Self::member_slot`] for `ty`.
+    pub(crate) fn member_slots(&self, ty: BuiltinTypeId) -> u32 {
+        self.surface_len(ty) + self.tail_end(Tail::Object) - self.tail_start(Tail::Object)
+    }
+
+    /// The number of entries of the surface of `ty`.
+    fn surface_len(&self, ty: BuiltinTypeId) -> u32 {
+        let at = ty.index() as usize;
+        le32(self.hot.surface_start[at + 1]) - le32(self.hot.surface_start[at])
+    }
+
+    /// [`Self::members_named`], with the place of its first entry in the surface of the type.
+    fn surface_run(&self, ty: BuiltinTypeId, name: BuiltinNameId) -> (u32, MemberRange<'_>) {
         let at = ty.index() as usize;
         let start = le32(self.hot.surface_start[at]);
         let len = le32(self.hot.surface_start[at + 1]) - start;
@@ -529,7 +567,10 @@ impl<'a> Catalog<'a> {
         if last == first + GALLOP {
             last = lower_bound(last, len, |entry| name_of(entry) <= key);
         }
-        MemberRange::surface(self.hot.surface_member, start + first, start + last)
+        (
+            first,
+            MemberRange::surface(self.hot.surface_member, start + first, start + last),
+        )
     }
 
     /// Every row of a shared tail, in the order of the name ids.

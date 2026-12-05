@@ -11,9 +11,9 @@ use oxabl_dotnet::{
 };
 use oxabl_schema::Schema;
 use oxabl_semantic::{
-    AnalysisContext, ClassDescriptor, DotnetRole, IndexAnswer, IndexName, IndexRevision,
-    IndexedFileId, MemberDescriptor, Resolution, SEM0004, Semantic, UnresolvedReason,
-    WorkspaceIndex, analyze_file,
+    AnalysisContext, ClassDescriptor, ClassMembers, DotnetRole, IndexAnswer, IndexName,
+    IndexRevision, IndexedFileId, Resolution, SEM0004, Semantic, UnresolvedReason, WorkspaceIndex,
+    analyze_file,
 };
 
 /// An index that has somewhere to search and finds nothing: the answer of a
@@ -25,7 +25,7 @@ impl WorkspaceIndex for EmptyWorkspace {
     fn class(&self, _name: &IndexName) -> IndexAnswer<Arc<ClassDescriptor>> {
         IndexAnswer::NotFound
     }
-    fn class_members(&self, _class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+    fn class_members(&self, _class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
         IndexAnswer::NotFound
     }
     fn program(&self, _target: &IndexName) -> IndexAnswer<IndexedFileId> {
@@ -46,7 +46,7 @@ impl WorkspaceIndex for WorkspaceWithCatalog {
     fn class(&self, name: &IndexName) -> IndexAnswer<Arc<ClassDescriptor>> {
         EmptyWorkspace.class(name)
     }
-    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
         EmptyWorkspace.class_members(class)
     }
     fn program(&self, target: &IndexName) -> IndexAnswer<IndexedFileId> {

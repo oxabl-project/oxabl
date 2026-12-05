@@ -10,8 +10,8 @@ use oxabl_schema::Schema;
 use crate::builtin::{BuiltinTypeId, Catalog};
 use crate::coercion::{ClassLattice, Reach};
 use crate::{
-    AnalysisContext, ClassDescriptor, ClassKind, ImportContext, IndexAnswer, IndexName,
-    IndexRevision, IndexedFileId, MemberDescriptor, ResolvedType, Semantic, SymbolId, SymbolKind,
+    AnalysisContext, ClassDescriptor, ClassKind, ClassMembers, ImportContext, IndexAnswer,
+    IndexName, IndexRevision, IndexedFileId, ResolvedType, Semantic, SymbolId, SymbolKind,
     WorkspaceIndex, analyze_file,
 };
 
@@ -39,7 +39,7 @@ impl WorkspaceIndex for Workspace {
             is_abstract: false,
         }))
     }
-    fn class_members(&self, _class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+    fn class_members(&self, _class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
         IndexAnswer::NotFound
     }
     fn program(&self, _target: &IndexName) -> IndexAnswer<IndexedFileId> {
@@ -538,6 +538,36 @@ fn a_member_name_is_one_symbol_for_each_receiver() {
         .filter(|(_, r)| matches!(r, crate::Resolution::Resolved(sym) if *sym == rows[0].2))
         .count();
     assert_eq!(uses, 3);
+}
+
+#[test]
+fn a_member_of_a_built_in_receiver_is_shared_by_every_file_and_is_a_use_of_each() {
+    // Two files name `NumMessages` of `AppError`: the member is one id that the catalog gives,
+    // with no symbol of either file, and each file counts its rows as its built-in uses.
+    let source = |n: &str| {
+        format!(
+            "DEFINE VARIABLE oErr AS Progress.Lang.AppError NO-UNDO.\n\
+             DEFINE VARIABLE {n} AS INTEGER NO-UNDO.\n\
+             {n} = oErr:NumMessages.\n"
+        )
+    };
+    let (a, b) = (analyze(&source("n")), analyze(&source("m")));
+    let (rows_a, rows_b) = (member_rows(&a), member_rows(&b));
+    assert_eq!(rows_a.len(), 1, "{rows_a:?}");
+    assert_eq!(rows_a[0].1, "NumMessages");
+    assert_eq!(rows_a[0].2, rows_b[0].2, "one id for every file");
+    assert!(
+        (rows_a[0].2.raw() as usize) >= a.symbols.len(),
+        "no symbol of the file stands for the member"
+    );
+    let row = a.symbols.builtin_member(rows_a[0].2);
+    assert!(row.is_some());
+    for sem in [&a, &b] {
+        assert!(
+            row.is_some_and(|row| sem.symbols.builtin_uses().members.contains(&row)),
+            "the row is a built-in use of the file"
+        );
+    }
 }
 
 #[test]

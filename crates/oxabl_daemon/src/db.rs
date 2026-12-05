@@ -111,8 +111,8 @@ use oxabl_pipeline::{
     RawUnit,
 };
 use oxabl_semantic::{
-    ClassDescriptor, IndexAnswer, IndexName, IndexRevision, IndexedFileId, LocateKind, Located,
-    MemberDescriptor, WorkspaceIndex,
+    ClassDescriptor, ClassMembers, IndexAnswer, IndexName, IndexRevision, IndexedFileId,
+    LocateKind, Located, WorkspaceIndex,
 };
 use oxabl_workspace::{FileSystem, PreprocessorConfig, RealFileSystem};
 use salsa::{Setter, Storage};
@@ -774,7 +774,7 @@ fn indexed_class_members(
     db: &dyn AblDatabase,
     file: IndexedFile,
     name: IndexName,
-) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+) -> IndexAnswer<Arc<ClassMembers>> {
     let facts = indexed_facts(db, file);
     match facts.class(&name) {
         Some(class) => IndexAnswer::Found(Arc::clone(&class.members)),
@@ -962,7 +962,7 @@ impl WorkspaceIndex for SnapshotIndex<'_> {
         }
     }
 
-    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
         match self.locate(class, NameKind::Class) {
             IndexAnswer::Found(file) => indexed_class_members(self.db, file, class.clone()),
             IndexAnswer::NotFound => IndexAnswer::NotFound,
@@ -2743,7 +2743,7 @@ pub(crate) fn expanded_text_for_test(db: &AnalysisDatabase, buffer: Buffer) -> E
 pub(crate) fn indexed_members_for_test(
     db: &AnalysisDatabase,
     class: &str,
-) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+) -> IndexAnswer<Arc<ClassMembers>> {
     SnapshotIndex::new(db, None, None).class_members(&IndexName::new(class))
 }
 
@@ -3465,7 +3465,7 @@ mod tests {
         // list. That distinction is the answer that changed.
         assert_eq!(
             parent_after,
-            IndexAnswer::Found(Arc::from([] as [MemberDescriptor; 0])),
+            IndexAnswer::Found(Arc::default()),
             "the class still exists and now declares nothing"
         );
         assert_eq!(
