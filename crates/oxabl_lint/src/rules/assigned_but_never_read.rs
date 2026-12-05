@@ -14,7 +14,9 @@
 //! table-shaped parameters (whose counts are meaningless). Notably that skip
 //! list is what leaves the *callee*-written flavor — a variable written only
 //! through a write-back `RUN` argument — to the separate opt-in advisory (#125)
-//! instead of annexing it here at warning severity.
+//! instead of annexing it here at warning severity. A name that an `&IF` branch
+//! the preprocessor did not take holds is also silent, as for LINT0002: another
+//! compile of the file can take the branch and read the value.
 //!
 //! Which write forms reach this rule is a deliberately audited list, because a
 //! form arriving unexamined is a false positive waiting to happen. Reported:
@@ -155,6 +157,7 @@ pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diag
                 format!("value assigned to {label} `{name}` is never read"),
                 span,
             )
+            .unless_skipped_text_holds(name)
         })
         .collect()
 }

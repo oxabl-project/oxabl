@@ -100,6 +100,7 @@ mod strip_appbuilder_cli;
 mod substitution_includes;
 mod undefined_macro_expansion;
 mod unjudged_symbols_reporting;
+mod unused_in_skipped_branch_cli;
 mod user_text_cli;
 mod var_modifiers_cli;
 mod version_cli;

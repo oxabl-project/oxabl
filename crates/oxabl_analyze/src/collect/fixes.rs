@@ -221,10 +221,7 @@ impl ExpandedFile {
             FixCondition::OutsideConditionalBranch => !edits
                 .iter()
                 .any(|edit| self.in_branch(edit.span.span, |_| true)),
-            FixCondition::NotInSkippedText(word) => self.skipped_text.iter().all(|skipped| {
-                self.skipped_text_of(skipped)
-                    .is_some_and(|text| !holds_word(text, word))
-            }),
+            FixCondition::NotInSkippedText(word) => !self.skipped_text_may_hold(word),
             FixCondition::WholeExpansion => {
                 self.branches_tracked
                     && !self.missed_expansion
@@ -232,6 +229,18 @@ impl ExpandedFile {
                     && !self.lost_include_text()
             }
         }
+    }
+}
+
+impl ExpandedFile {
+    /// Whether a branch that the preprocessor did not take, in the root or an
+    /// include, may hold `word` (case-insensitive, whole word). `true` when the
+    /// text of a skipped branch cannot be read.
+    pub fn skipped_text_may_hold(&self, word: &str) -> bool {
+        self.skipped_text.iter().any(|skipped| {
+            self.skipped_text_of(skipped)
+                .is_none_or(|text| holds_word(text, word))
+        })
     }
 }
 
