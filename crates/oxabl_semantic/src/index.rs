@@ -398,6 +398,18 @@ impl<'a> Spelling<'a> {
         self.with_text(IndexName::new)
     }
 
+    /// [`Self::index_name`], or a clone of `known` when the spelling is its written text: the
+    /// same name with no fold and no search of the atom set.
+    pub(crate) fn index_name_or(&self, known: Option<&IndexName>) -> IndexName {
+        match known {
+            Some(known) if self.prefix.is_empty() && self.name == known.as_written() => {
+                debug_assert_eq!(known.as_atom(), self.index_name().as_atom());
+                known.clone()
+            }
+            _ => self.index_name(),
+        }
+    }
+
     /// The part of the spelling that its first segment is in: the prefix, else the name.
     fn head(&self) -> &'a str {
         if self.prefix.is_empty() {

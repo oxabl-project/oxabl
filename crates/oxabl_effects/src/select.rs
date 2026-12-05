@@ -579,7 +579,11 @@ fn pick(mut c: Vec<(&Idx, Score)>, reason: IndexReason) -> Access {
             c.retain(|x| x.0.primary);
             tie = TieBreak::Primary;
         } else {
-            c.sort_by_key(|x| x.0.name.to_ascii_lowercase());
+            // The first of the names that sort first, as a stable sort and its first item give.
+            let first = (0..c.len())
+                .min_by_key(|&at| c[at].0.name.to_ascii_lowercase())
+                .unwrap_or(0);
+            c.swap(0, first);
             c.truncate(1);
             tie = TieBreak::Alphabetical;
         }

@@ -515,37 +515,9 @@ impl<'a> Catalog<'a> {
         self.surface_run(ty, name).1
     }
 
-    /// The place of the rows that a reference to the member `name` of `ty` reads, and the rows:
-    /// the rows of the name in the surface of the type, else the rows of the name in the members
-    /// of `Progress.Lang.Object`. The place is the first entry of the name in the surface, or the
-    /// length of the surface plus the place of the first row in the tail: one number for each
-    /// name that the type answers, below [`Self::member_slots`]. `None` when neither has the name.
-    pub(crate) fn member_slot(
-        &self,
-        ty: BuiltinTypeId,
-        name: BuiltinNameId,
-    ) -> Option<(u32, MemberRange<'_>)> {
-        let (first, own) = self.surface_run(ty, name);
-        if !own.is_empty() {
-            return Some((first, own));
-        }
-        let tail = self.tail_named(Tail::Object, name);
-        if tail.is_empty() {
-            return None;
-        }
-        let len = self.surface_len(ty);
-        Some((len + tail.start - self.tail_start(Tail::Object), tail))
-    }
-
-    /// The bound of the places of [`Self::member_slot`] for `ty`.
-    pub(crate) fn member_slots(&self, ty: BuiltinTypeId) -> u32 {
-        self.surface_len(ty) + self.tail_end(Tail::Object) - self.tail_start(Tail::Object)
-    }
-
-    /// The number of entries of the surface of `ty`.
-    fn surface_len(&self, ty: BuiltinTypeId) -> u32 {
-        let at = ty.index() as usize;
-        le32(self.hot.surface_start[at + 1]) - le32(self.hot.surface_start[at])
+    /// The name id of the member row `id`, as the column holds it.
+    pub(crate) fn row_name(&self, id: BuiltinMemberId) -> u16 {
+        u16::from_le_bytes(self.hot.member_name[id.index() as usize])
     }
 
     /// [`Self::members_named`], with the place of its first entry in the surface of the type.

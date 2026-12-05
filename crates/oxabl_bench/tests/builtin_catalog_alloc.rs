@@ -205,14 +205,14 @@ const BUDGETS: [Budget; 3] = [
 /// Its allocations are the ones that the members cost (step 2 of
 /// `docs/design/builtin-classes-steps.md`): the box and the vectors of the `BuiltinRun`, the list
 /// of the members of built-in types that the file named (a member of a built-in type is shared by
-/// every file: no symbol and no set of the file), and the entries of the enum member. The count
+/// every file: no symbol and no set of the file, an enum member as well). The count
 /// is the budget, with the same band: a pull request that makes the pass allocate less lowers
 /// it, and one that makes it allocate more states why.
 const MEMBERS_BUDGET: Budget = Budget {
     fixture: "builtin_members",
     source: BUILTIN_MEMBERS,
-    allocations: 32,
-    bytes: 7287,
+    allocations: 29,
+    bytes: 5667,
 };
 
 /// One `resolve_pass`, with its `declare_pass` made before the measure.
