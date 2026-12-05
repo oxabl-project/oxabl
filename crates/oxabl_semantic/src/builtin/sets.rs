@@ -3,8 +3,9 @@
 //! each file makes.
 //!
 //! A reference through a built-in receiver (`oJson:Add(...)`, `JsonObject:Parse(...)`) resolves
-//! to [`SymbolId::builtin_member`]: the type and the place of the name in its surface
-//! ([`Catalog::member_slot`]). The facts that a reader of the member needs (its symbol, its rows,
+//! to [`SymbolId::builtin_member`]: the type and the place of the name in the places of the type
+//! (its surface, then the tails that it reads: the implicit methods of an enum and the members of
+//! `Progress.Lang.Object`). The facts that a reader of the member needs (its symbol, its rows,
 //! their static bits) are in a static slot for each type and place, made at the first read in the
 //! process and read with no lock after it, as the symbols of the built-in types are. A file keeps
 //! only the ids that it used ([`crate::SymbolTable`]), for the built-in uses of the file.
@@ -12,10 +13,10 @@
 use std::sync::OnceLock;
 
 use super::format::member_flags;
-use super::{BuiltinNameId, BuiltinTypeId, Catalog, SHIPPED_TYPE_COUNT};
+use super::{BuiltinNameId, BuiltinTypeId, Catalog, MemberRange, SHIPPED_TYPE_COUNT, Tail};
 use crate::resolve::{INSTANCE_ROWS, STATIC_ROWS, row_shape, row_symbol_flags};
 use crate::row_types::{RowRef, row_class_types};
-use crate::{NamespaceId, Overload, Symbol, SymbolFlags, SymbolId, SymbolKind};
+use crate::{ClassKind, NamespaceId, Overload, Symbol, SymbolFlags, SymbolId, SymbolKind};
 
 /// The member `name` of a built-in type, as a reference from outside the type, or from the body of
 /// a subclass, reads it.
@@ -36,16 +37,34 @@ pub(crate) struct MemberSet {
     pub(crate) names_class: bool,
 }
 
+/// The most parts of the places of a type: its surface, the implicit methods of an enum, those
+/// of a flags enum, and the members of `Progress.Lang.Object`.
+const PARTS: usize = 4;
+
+/// The rows that the places of a part hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// The flattened surface of the type.
+    Surface,
+    /// A tail that every type of a kind shares.
+    Tail(Tail),
+}
+
 /// The places of the members of one built-in type and their sets, made at the first read of a
 /// member of the type for the process.
+///
+/// A place is one number for each name that the type answers: the first entry of the name in
+/// the first part that has a row of it. The parts are the surface of the type, then (for an enum)
+/// the implicit methods of an enum and of a flags enum, then the members of
+/// `Progress.Lang.Object`, the order in which a reference reads them: a part is read only when
+/// the parts before it have no row of the name.
 #[derive(Debug)]
 struct TypeSlots {
-    /// The name id of each place of [`Catalog::member_slot`]: the entries of the surface of the
-    /// type, then the rows of the members of `Progress.Lang.Object`, each part in name order. The
-    /// place of a name is a search of these contiguous ids, with no read of the catalog.
+    /// The name id of each place, part after part, each part in name order. The place of a name
+    /// is a search of these contiguous ids, with no read of the catalog.
     names: Box<[u16]>,
-    /// The number of entries of the surface of the type: the first part of `names`.
-    surface: usize,
+    /// The parts, in order, each with the end of its places in `names`.
+    parts: smallvec::SmallVec<[(Part, u32); PARTS]>,
     /// Two sets for each place (from outside the type, and from the body of a subclass), made at
     /// the first read of each.
     sets: Box<[OnceLock<MemberSet>]>,
@@ -54,41 +73,72 @@ struct TypeSlots {
 impl TypeSlots {
     fn new(ty: BuiltinTypeId) -> TypeSlots {
         let catalog = Catalog::shipped();
-        let count = catalog.member_slots(ty) as usize;
-        let mut names = Vec::with_capacity(count);
-        catalog.member_slot_names(ty, &mut |name| names.push(name));
-        assert_eq!(names.len(), count, "a name for each place");
-        let surface = catalog.surface_len(ty) as usize;
-        assert!(surface <= count);
-        debug_assert!(names[..surface].is_sorted() && names[surface..].is_sorted());
+        let view = catalog.ty(ty);
+        let mut parts: smallvec::SmallVec<[Part; PARTS]> = smallvec::smallvec![Part::Surface];
+        if view.kind() == ClassKind::Enum {
+            parts.push(Part::Tail(Tail::Enum));
+        }
+        if view.is_flags_enum() {
+            parts.push(Part::Tail(Tail::FlagsEnum));
+        }
+        parts.push(Part::Tail(Tail::Object));
+        let count: u32 = parts.iter().map(|&part| part_rows(ty, part).len()).sum();
+        let mut names = Vec::with_capacity(count as usize);
+        let mut ends = smallvec::SmallVec::new();
+        for &part in &parts {
+            for id in part_rows(ty, part) {
+                let name = u16::try_from(catalog.member(id).name_id().index());
+                assert!(name.is_ok(), "a member name id of the catalog fits 16 bits");
+                names.push(name.unwrap_or(u16::MAX));
+            }
+            let end = u32::try_from(names.len());
+            assert!(end.is_ok(), "the places of a type fit 32 bits");
+            ends.push((part, end.unwrap_or(u32::MAX)));
+        }
+        assert_eq!(names.len(), count as usize, "a name for each place");
         TypeSlots {
             names: names.into_boxed_slice(),
-            surface,
-            sets: (0..count * 2).map(|_| OnceLock::new()).collect(),
+            parts: ends,
+            sets: (0..count as usize * 2).map(|_| OnceLock::new()).collect(),
         }
     }
 
-    /// The place of the member `name`: its first entry in the surface, else its first row among
-    /// the members of `Progress.Lang.Object`, as [`Catalog::member_slot`] gives it.
-    fn place_of(&self, name: BuiltinNameId) -> Option<u32> {
+    /// The place of the member `name` and the part that holds its rows: its first entry in the
+    /// first part that has a row of the name.
+    fn place_of(&self, name: BuiltinNameId) -> Option<(u32, Part)> {
         let key = u16::try_from(name.index()).ok()?;
-        let (own, tail) = self.names.split_at(self.surface);
-        let at = own.partition_point(|&n| n < key);
-        let place = if own.get(at) == Some(&key) {
-            at
-        } else {
-            let at = tail.partition_point(|&n| n < key);
-            if tail.get(at) != Some(&key) {
-                return None;
+        let mut start = 0u32;
+        for &(part, end) in &self.parts {
+            assert!(start <= end && end as usize <= self.names.len());
+            let names = &self.names[start as usize..end as usize];
+            debug_assert!(names.is_sorted(), "the places of a part are in name order");
+            let at = names.partition_point(|&n| n < key);
+            if names.get(at) == Some(&key) {
+                let place = u32::try_from(at).map(|at| start + at);
+                assert!(place.is_ok(), "the places of a type fit 32 bits");
+                return place.ok().map(|place| (place, part));
             }
-            self.surface + at
-        };
-        let place = u32::try_from(place);
-        assert!(
-            place.is_ok(),
-            "the places of a type fit the id of its members"
-        );
-        place.ok()
+            start = end;
+        }
+        None
+    }
+}
+
+/// The rows of the part `part` of the places of `ty`, in name order.
+fn part_rows(ty: BuiltinTypeId, part: Part) -> MemberRange<'static> {
+    let catalog = Catalog::shipped();
+    match part {
+        Part::Surface => catalog.surface(ty),
+        Part::Tail(tail) => catalog.tail(tail),
+    }
+}
+
+/// The rows of the name `name` in the part `part` of the places of `ty`, nearest first.
+fn part_rows_named(ty: BuiltinTypeId, part: Part, name: BuiltinNameId) -> MemberRange<'static> {
+    let catalog = Catalog::shipped();
+    match part {
+        Part::Surface => catalog.members_named(ty, name),
+        Part::Tail(tail) => catalog.tail_named(tail, name),
     }
 }
 
@@ -108,26 +158,23 @@ pub(crate) fn namespace_bit(namespace: NamespaceId) -> u8 {
 }
 
 /// The id and the set of the member `name` of the built-in type `ty`, from outside the type
-/// (`outside`) or from the body of a subclass, or `None` when the type and
-/// `Progress.Lang.Object` have no member of the name.
+/// (`outside`) or from the body of a subclass, or `None` when no part of the places of the type
+/// has a member of the name.
 pub(crate) fn member_set(
     ty: BuiltinTypeId,
     name: BuiltinNameId,
     outside: bool,
 ) -> Option<(SymbolId, &'static MemberSet)> {
     let slots = slots_of(ty);
-    let slot = slots.place_of(name)?;
-    debug_assert_eq!(
-        Some(slot),
-        Catalog::shipped()
-            .member_slot(ty, name)
-            .map(|(slot, _)| slot)
-    );
+    let (slot, part) = slots.place_of(name)?;
     let id = SymbolId::builtin_member(ty, slot, outside);
     let at = place(slot, outside);
-    assert!(at < slots.sets.len(), "a place of the surface of the type");
+    assert!(at < slots.sets.len(), "a place of the type");
     match slots.sets.get(at) {
-        Some(set) => Some((id, set.get_or_init(|| make_set(ty, name, outside)))),
+        Some(set) => Some((
+            id,
+            set.get_or_init(|| make_set(ty, part_rows_named(ty, part, name), name, outside)),
+        )),
         None => unreachable!("asserted above"),
     }
 }
@@ -161,9 +208,14 @@ fn slots_of(ty: BuiltinTypeId) -> &'static TypeSlots {
 /// The set of the member `name` of `ty`, from outside or from the body of a subclass: the rows that
 /// the reference reaches, of the kind of the first one, as [`crate::resolve`] pushed them into the
 /// set of a file before.
-fn make_set(ty: BuiltinTypeId, name: BuiltinNameId, outside: bool) -> MemberSet {
+fn make_set(
+    ty: BuiltinTypeId,
+    rows: MemberRange<'static>,
+    name: BuiltinNameId,
+    outside: bool,
+) -> MemberSet {
     let catalog = Catalog::shipped();
-    let rows = catalog.member_slot(ty, name).map(|(_, rows)| rows);
+    assert!(!rows.is_empty(), "a place has a row of its name");
     let mut set = MemberSet {
         symbol: Symbol::synthesized(
             super::builtin_name_atom(name),
@@ -178,7 +230,7 @@ fn make_set(ty: BuiltinTypeId, name: BuiltinNameId, outside: bool) -> MemberSet 
     };
     let mut kept: Vec<Overload> = Vec::new();
     let mut first: Option<(super::BuiltinMemberId, u32, SymbolKind, NamespaceId)> = None;
-    for id in rows.into_iter().flatten() {
+    for id in rows {
         let facts = catalog.row_facts(id);
         let Some((kind, namespace)) = row_shape(facts.flags) else {
             continue;
@@ -217,25 +269,49 @@ fn make_set(ty: BuiltinTypeId, name: BuiltinNameId, outside: bool) -> MemberSet 
 mod tests {
     use super::*;
 
-    /// The place of every name of every type, from the contiguous name ids, is the place that the
-    /// catalog gives, and a name that neither the type nor `Progress.Lang.Object` has has none.
+    /// The place of every name of every type is the first entry of the name in the first part
+    /// that has a row of it, as a scan of the parts finds it, and a name that no part has has none.
     #[test]
-    fn the_place_of_each_name_is_the_place_that_the_catalog_gives() {
+    fn the_place_of_each_name_is_its_first_entry_in_the_first_part_that_has_it() {
         let catalog = Catalog::shipped();
         for index in 0..catalog.type_count() {
             let ty = BuiltinTypeId::from_index(index);
             let slots = TypeSlots::new(ty);
             for name in 0..catalog.name_count() {
                 let name = BuiltinNameId::from_index(name);
-                let want = catalog.member_slot(ty, name).map(|(slot, _)| slot);
-                assert_eq!(
-                    slots.place_of(name),
-                    want,
-                    "{} {}",
-                    catalog.ty(ty).name(),
-                    name.index()
-                );
+                let mut want = None;
+                let mut start = 0u32;
+                for &(part, end) in &slots.parts {
+                    if want.is_none() && !part_rows_named(ty, part, name).is_empty() {
+                        let at = part_rows(ty, part)
+                            .into_iter()
+                            .position(|id| catalog.member(id).name_id() == name);
+                        want = at.map(|at| (start + u32::try_from(at).expect("a few"), part));
+                    }
+                    start = end;
+                }
+                let label = catalog.ty(ty).name();
+                assert_eq!(slots.place_of(name), want, "{label} {}", name.index());
             }
+        }
+    }
+
+    /// The implicit methods of an enum and of a flags enum have no name in common: a reference
+    /// reads the rows of a name from one tail, and a set holds the rows of one part.
+    #[test]
+    fn the_tails_of_an_enum_share_no_name() {
+        let catalog = Catalog::shipped();
+        let names = |tail| -> Vec<BuiltinNameId> {
+            catalog
+                .tail(tail)
+                .into_iter()
+                .map(|id| catalog.member(id).name_id())
+                .collect()
+        };
+        let flags = names(Tail::FlagsEnum);
+        assert!(!flags.is_empty());
+        for name in names(Tail::Enum) {
+            assert!(!flags.contains(&name), "{}", catalog.name_text(name));
         }
     }
 }

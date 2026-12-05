@@ -6245,9 +6245,6 @@ impl<'a> ResolveWalker<'a> {
             namespaces,
             mode,
         } = reference;
-        if !self.reads_by_name(ty) {
-            return false;
-        }
         let (InheritedLookup::Member(sym), statics) =
             self.lookup_rows_with((class, ty, true), namespaces, member)
         else {
@@ -6652,8 +6649,7 @@ impl<'a> ResolveWalker<'a> {
         // A built-in type is read by name: its set is whole when the catalog has every member
         // that the type has at run time.
         if let Some(ty) = self.builtin_receiver(class) {
-            return !Catalog::shipped().ty(ty).is_complete()
-                || (!self.reads_by_name(ty) && self.entry_open(class, name));
+            return !Catalog::shipped().ty(ty).is_complete();
         }
         let symbol = self.symbols.get(class);
         let needs_interfaces =
@@ -8324,9 +8320,7 @@ impl<'a> ResolveWalker<'a> {
         use_site: &Identifier,
     ) -> InheritedLookup {
         // A built-in type is read by name, with no walk and no entry to prepare.
-        if let Some(ty) = self.builtin_receiver(class)
-            && self.reads_by_name(ty)
-        {
+        if let Some(ty) = self.builtin_receiver(class) {
             return self.lookup_builtin_member((class, ty), namespaces, use_site);
         }
         // With no index, no built-in state and no class with a supertype, nothing can answer
@@ -8617,13 +8611,6 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
-    /// Whether the members of the built-in type `ty` are read by name alone: a class or an
-    /// interface that has no implicit members of an enum.
-    fn reads_by_name(&self, ty: BuiltinTypeId) -> bool {
-        let view = Catalog::shipped().ty(ty);
-        view.kind() != ClassKind::Enum && !view.is_flags_enum()
-    }
-
     /// [`Self::lookup_inherited`] for a receiver that is a built-in type: the rows of the name
     /// in the type, else the members of `Progress.Lang.Object`, read from the catalog. The anchor
     /// is minted at once and the memo of the file keeps it by ids, so a name that the file uses
@@ -8782,7 +8769,8 @@ impl<'a> ResolveWalker<'a> {
         namespaces: &[NamespaceId],
         use_site: &Identifier,
     ) {
-        let receiver = self.builtin_receiver(class);
+        // A built-in receiver reads its members by ids ([`Self::lookup_inherited`]).
+        debug_assert!(self.builtin_receiver(class).is_none());
         // No row is a buffer or a table: a record name is not a member name.
         if !is_member_namespace(namespaces) {
             return;
@@ -8790,8 +8778,7 @@ impl<'a> ResolveWalker<'a> {
         // A file with no built-in state has no built-in level. Only the members of
         // `Progress.Lang.Object` can answer for its classes, and a name that none of them is
         // called is no search of the catalog: the common case costs a test of the name.
-        let has_run =
-            receiver.is_some() || self.cross_file().is_some_and(|cf| cf.builtin.is_some());
+        let has_run = self.cross_file().is_some_and(|cf| cf.builtin.is_some());
         if !has_run
             && !self
                 .ctx
@@ -8802,27 +8789,18 @@ impl<'a> ResolveWalker<'a> {
         {
             return;
         }
-        self.probe_builtin_rows(class, receiver, atom, use_site);
+        self.probe_builtin_rows(class, atom, use_site);
     }
 
     /// The part of [`Self::probe_builtin`] that reads the catalog.
     #[inline(never)]
-    fn probe_builtin_rows(
-        &mut self,
-        class: SymbolId,
-        receiver: Option<BuiltinTypeId>,
-        atom: &OxablAtom,
-        use_site: &Identifier,
-    ) {
+    fn probe_builtin_rows(&mut self, class: SymbolId, atom: &OxablAtom, use_site: &Identifier) {
         let catalog = Catalog::shipped();
-        let (levels, user_enum) = match receiver {
-            Some(ty) => (SmallVec::from_elem(ty, 1), false),
-            None => self
-                .cross_file()
-                .and_then(|cf| cf.builtin.as_deref())
-                .and_then(|run| run.tails(class))
-                .map_or((SmallVec::new(), false), |t| (t.types.clone(), t.user_enum)),
-        };
+        let (levels, user_enum): (SmallVec<[BuiltinTypeId; 2]>, bool) = self
+            .cross_file()
+            .and_then(|cf| cf.builtin.as_deref())
+            .and_then(|run| run.tails(class))
+            .map_or((SmallVec::new(), false), |t| (t.types.clone(), t.user_enum));
         if levels.is_empty()
             && !user_enum
             && !self
@@ -8851,10 +8829,9 @@ impl<'a> ResolveWalker<'a> {
             return;
         };
         // The levels are read from outside unless the class is one of this file.
-        let outside = receiver.is_some()
-            || self
-                .cross_file()
-                .is_some_and(|cf| cf.indexed_class_of.contains_key(&class));
+        let outside = self
+            .cross_file()
+            .is_some_and(|cf| cf.indexed_class_of.contains_key(&class));
         let key = (class, atom.clone());
         let mut found = false;
         for &ty in &levels {
