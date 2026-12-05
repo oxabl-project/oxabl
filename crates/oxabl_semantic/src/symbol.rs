@@ -1551,14 +1551,22 @@ impl SymbolTable {
         symbol.kind == SymbolKind::Function || symbol.flags.contains(SymbolFlags::INHERITED)
     }
 
+    #[inline]
     pub fn overload_set_data_type(&self, anchor: SymbolId) -> Option<ResolvedType> {
+        // Any reference that cannot anchor a set costs no call and no search.
+        if self.side.is_none() || !self.may_have_set(anchor) {
+            return None;
+        }
+        self.set_data_type(anchor)
+    }
+
+    /// [`Self::overload_set_data_type`] of an anchor that may have a set.
+    #[inline(never)]
+    fn set_data_type(&self, anchor: SymbolId) -> Option<ResolvedType> {
         // The set of an inherited member, or the own set of a local method: the declarations
         // that a local method inherits are no part of this judgement.
         let side = self.side.as_deref()?;
-        // Any other reference costs no search.
-        if !self.may_have_set(anchor) {
-            return None;
-        }
+        debug_assert!(self.may_have_set(anchor));
         let sets = &side.inherited_sets;
         let set = match (!sets.sets.is_empty())
             .then(|| SetRecord::find(&sets.sets, anchor))
