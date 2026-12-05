@@ -135,13 +135,20 @@ impl<'a> Starts<'a> {
 
     /// Every entry, in order.
     pub(super) fn decode(self) -> Box<[u32]> {
-        (0..self.planes.len())
-            .map(|at| self.planes.at(at))
-            .collect()
+        let [low, rest @ ..] = self.planes.planes;
+        let mut starts: Box<[u32]> = low.iter().map(|&value| u32::from(value)).collect();
+        // A plane at a time: each pass is one load and one or for each start.
+        for (byte, plane) in (1u32..).zip(rest) {
+            assert_eq!(plane.len(), starts.len(), "the planes of one column");
+            for (start, &value) in starts.iter_mut().zip(plane.iter()) {
+                *start |= u32::from(value) << (8 * byte);
+            }
+        }
+        starts
     }
 
     /// The same starts, read from `decoded`, which [`Self::decode`] made.
-    fn with_decoded(self, decoded: &'a [u32]) -> Self {
+    pub(super) fn with_decoded(self, decoded: &'a [u32]) -> Self {
         assert_eq!(decoded.len(), self.planes.len(), "every start decoded");
         Self { decoded, ..self }
     }

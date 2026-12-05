@@ -216,13 +216,22 @@ impl Lookup {
         (names, name_pool): (u32, Pool<'_>),
         (refs, decode): (u32, &dyn Fn(u32) -> BuiltinType),
     ) {
+        // The starts first: the tables read the text of every name through them.
+        let str_starts = self.str_starts.get_or_init(|| type_pool.starts.decode());
+        let name_starts = self.name_starts.get_or_init(|| name_pool.starts.decode());
+        let type_pool = Pool {
+            starts: type_pool.starts.with_decoded(str_starts),
+            ..type_pool
+        };
+        let name_pool = Pool {
+            starts: name_pool.starts.with_decoded(name_starts),
+            ..name_pool
+        };
         self.types
             .get_or_init(|| HashTable::build(types, type_pool));
         self.names
             .get_or_init(|| HashTable::build(names, name_pool));
         self.refs.get_or_init(|| (0..refs).map(decode).collect());
-        self.str_starts.get_or_init(|| type_pool.starts.decode());
-        self.name_starts.get_or_init(|| name_pool.starts.decode());
     }
 
     /// The decoded starts of the strings and of the member names, once [`Self::fill`] made them;
