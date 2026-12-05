@@ -2072,7 +2072,10 @@ struct CrossFileState {
     /// key is how a shadowed name starts resolving to the wrong symbol.
     ///
     /// This is what keeps twenty `NEW Foo()` sites at one index lookup.
-    type_lookups: FxHashMap<OxablAtom, TypeLookup>,
+    /// Keyed by the spelling as text, not by an atom: a qualified name is no atom of the static
+    /// set, and its atom would cost a search of the global set under its lock at each lookup.
+    /// Made at the first lookup with an index, so the state of a file that has none stays small.
+    type_lookups: Option<Box<SpellingMemo>>,
     /// One synthesized `Types` symbol per indexed class, so `USING MyApp.Foo`
     /// and `NEW MyApp.Foo()` point at the *same* symbol — which is what makes
     /// `ResolvedType::Class` identity comparison work at all.
@@ -2091,7 +2094,7 @@ struct CrossFileState {
     /// like [`Self::type_lookups`]: the candidate spelling the index located and
     /// could not use, which may be an import's qualified name rather than the
     /// name as written.
-    unusable_candidates: FxHashMap<OxablAtom, IndexName>,
+    unusable_candidates: FxHashMap<Box<str>, IndexName>,
     /// The candidate [`ResolveWalker::try_indexed_class`] last answered
     /// `Unusable` for, moved into [`Self::unusable_candidates`] by the search.
     last_unusable: Option<IndexName>,
@@ -2210,6 +2213,56 @@ enum TypeLookup {
     /// No index is attached and no built-in matched. The workspace is unknown,
     /// so callers use [`UnresolvedReason::External`].
     NotLooked,
+}
+
+/// The spellings of type names that a file looked up, with their answers: the memo of
+/// [`ResolveWalker::resolve_type_in_workspace`], keyed by the exact text. The first
+/// [`SPELLINGS_IN_PLACE`] spellings and their text are kept in place in the state of the file, so
+/// the memo of a file that writes a few type names allocates nothing and makes no atom; a file
+/// that writes more keeps the others in a map.
+#[derive(Default)]
+struct SpellingMemo {
+    /// The end of each spelling kept in place in `text`, and its answer.
+    kept: SmallVec<[(u16, TypeLookup); SPELLINGS_IN_PLACE]>,
+    text: SmallVec<[u8; SPELLING_BYTES_IN_PLACE]>,
+    more: FxHashMap<Box<str>, TypeLookup>,
+}
+
+/// The spellings that [`SpellingMemo`] keeps in place, and the bytes of their text.
+const SPELLINGS_IN_PLACE: usize = 8;
+const SPELLING_BYTES_IN_PLACE: usize = 128;
+
+impl SpellingMemo {
+    /// The answer kept for `raw`, spelled exactly so.
+    fn get(&self, raw: &str) -> Option<TypeLookup> {
+        assert!(self.kept.len() <= SPELLINGS_IN_PLACE);
+        let mut start = 0usize;
+        for &(end, answer) in &self.kept {
+            let end = usize::from(end);
+            if end - start == raw.len() && self.text.get(start..end) == Some(raw.as_bytes()) {
+                return Some(answer);
+            }
+            start = end;
+        }
+        if self.more.is_empty() {
+            return None;
+        }
+        self.more.get(raw).copied()
+    }
+
+    /// Keep `answer` for `raw`, which [`Self::get`] did not find.
+    fn insert(&mut self, raw: &str, answer: TypeLookup) {
+        debug_assert!(self.get(raw).is_none(), "a spelling is looked up once");
+        let end = self.text.len() + raw.len();
+        if self.kept.len() < SPELLINGS_IN_PLACE && end <= SPELLING_BYTES_IN_PLACE {
+            self.text.extend_from_slice(raw.as_bytes());
+            let end = u16::try_from(end);
+            assert!(end.is_ok(), "the text in place is below 64 KB");
+            self.kept.push((end.unwrap_or(u16::MAX), answer));
+        } else {
+            self.more.insert(raw.into(), answer);
+        }
+    }
 }
 
 // `type_lookups` holds one of these for each spelling of a type name that a file writes. The
@@ -2783,13 +2836,11 @@ impl<'a> ResolveWalker<'a> {
         // `IndexName::as_written_atom` for exactly this reason — a memo above a
         // case-sensitive memo has to be at least as case-sensitive, or it
         // reintroduces the poisoning the lower one avoided.
-        let key = OxablAtom::from(raw);
         // `copied()` ends the borrow on the memo before the miss path takes
         // `&mut self` below.
         if let Some(hit) = self
             .cross_file()
-            .and_then(|cf| cf.type_lookups.get(&key))
-            .copied()
+            .and_then(|cf| cf.type_lookups.as_deref()?.get(raw))
         {
             return hit;
         }
@@ -2798,9 +2849,11 @@ impl<'a> ResolveWalker<'a> {
         if answer == TypeLookup::Unusable
             && let Some(candidate) = cf.last_unusable.take()
         {
-            cf.unusable_candidates.insert(key.clone(), candidate);
+            cf.unusable_candidates.insert(raw.into(), candidate);
         }
-        cf.type_lookups.insert(key, answer);
+        cf.type_lookups
+            .get_or_insert_with(Box::default)
+            .insert(raw, answer);
         answer
     }
 
@@ -3380,7 +3433,7 @@ impl<'a> ResolveWalker<'a> {
     fn note_unusable_class(&mut self, raw: &str) -> Option<OxablAtom> {
         let candidate = self
             .cross_file()
-            .and_then(|cf| cf.unusable_candidates.get(&OxablAtom::from(raw)))
+            .and_then(|cf| cf.unusable_candidates.get(raw))
             .cloned();
         let Some(candidate) = candidate else {
             return Some(self.class_miss_key(raw));
@@ -14923,6 +14976,38 @@ mod tests {
             ));
         }
         out
+    }
+
+    /// The memo of the type lookups gives each spelling its own answer, in place and past the
+    /// spellings it keeps in place (a long one and the ninth on), and tells two spellings of one
+    /// name apart.
+    #[test]
+    fn the_memo_of_type_lookups_answers_each_spelling_as_it_was_kept() {
+        let mut memo = SpellingMemo::default();
+        let long = "a".repeat(SPELLING_BYTES_IN_PLACE + 1);
+        let mut spellings: Vec<String> = (0..20).map(|i| format!("Pkg.Type{i}")).collect();
+        spellings.insert(3, long);
+        spellings.push("pkg.type0".to_string());
+        let answer = |i: usize| {
+            if i.is_multiple_of(2) {
+                TypeLookup::NotFound
+            } else {
+                TypeLookup::Local(SymbolId::new(u32::try_from(i).expect("a few")))
+            }
+        };
+        for (i, raw) in spellings.iter().enumerate() {
+            assert_eq!(memo.get(raw), None, "{raw}");
+            memo.insert(raw, answer(i));
+        }
+        assert!(
+            !memo.more.is_empty(),
+            "some spellings are past the ones in place"
+        );
+        for (i, raw) in spellings.iter().enumerate() {
+            assert_eq!(memo.get(raw), Some(answer(i)), "{raw}");
+        }
+        assert_eq!(memo.get("Pkg.Type"), None);
+        assert_eq!(memo.get("PKG.TYPE0"), None);
     }
 
     /// The resolve-level mirror of `oxabl_index`'s
