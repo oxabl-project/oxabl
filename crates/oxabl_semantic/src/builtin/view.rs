@@ -49,8 +49,8 @@ struct Hot<'a> {
     surface_start: &'a [[u8; 4]],
     surface_member: Planes<'a>,
     member_name: &'a [[u8; 2]],
-    str_start: &'a [[u8; 4]],
-    mname_start: &'a [[u8; 4]],
+    str_start: Starts<'a>,
+    mname_start: Starts<'a>,
     type_flags: &'a [[u8; 2]],
     type_parent: &'a [[u8; 2]],
     type_member_start: Planes<'a>,
@@ -106,6 +106,85 @@ impl<'a> Planes<'a> {
     }
 }
 
+/// The starts of a pool of text: the planes of the blob, and the starts that the lookup of the
+/// shipped catalog decoded from them once for the process (empty for a catalog that `decode`
+/// made, which allocates nothing). A read takes a decoded start with one load, and reads the
+/// planes when there is none.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Starts<'a> {
+    planes: Planes32<'a>,
+    decoded: &'a [u32],
+}
+
+impl<'a> Starts<'a> {
+    pub(super) fn of(planes: Planes32<'a>) -> Self {
+        Self {
+            planes,
+            decoded: &[],
+        }
+    }
+
+    /// The entry at `index`.
+    #[inline(always)]
+    pub(super) fn at(self, index: usize) -> u32 {
+        match self.decoded.get(index) {
+            Some(&start) => start,
+            None => self.planes.at_cold(index),
+        }
+    }
+
+    /// Every entry, in order.
+    pub(super) fn decode(self) -> Box<[u32]> {
+        (0..self.planes.len())
+            .map(|at| self.planes.at(at))
+            .collect()
+    }
+
+    /// The same starts, read from `decoded`, which [`Self::decode`] made.
+    fn with_decoded(self, decoded: &'a [u32]) -> Self {
+        assert_eq!(decoded.len(), self.planes.len(), "every start decoded");
+        Self { decoded, ..self }
+    }
+}
+
+/// A planar column of `u32` entries (`format::PLANAR`): the four planes of bytes, lowest first.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Planes32<'a> {
+    planes: [&'a [u8]; 4],
+}
+
+impl<'a> Planes32<'a> {
+    pub(super) fn of(column: &'a [u8]) -> Self {
+        assert_eq!(column.len() % 4, 0, "a column of u32 entries");
+        let n = column.len() / 4;
+        let (p0, rest) = column.split_at(n);
+        let (p1, rest) = rest.split_at(n);
+        let (p2, p3) = rest.split_at(n);
+        Self {
+            planes: [p0, p1, p2, p3],
+        }
+    }
+
+    /// The number of entries.
+    pub(super) fn len(self) -> usize {
+        self.planes[0].len()
+    }
+
+    /// [`Self::at`] out of line: the read of a catalog that has no decoded starts.
+    #[cold]
+    #[inline(never)]
+    fn at_cold(self, index: usize) -> u32 {
+        self.at(index)
+    }
+
+    /// The entry at `index`.
+    #[inline(always)]
+    pub(super) fn at(self, index: usize) -> u32 {
+        let [p0, p1, p2, p3] = self.planes;
+        u32::from_le_bytes([p0[index], p1[index], p2[index], p3[index]])
+    }
+}
+
 /// The text of a string of a pool. A string that is not UTF-8 reads as the empty text: `decode`
 /// refuses such a blob, so only a caller of `decode_trusted` on bytes that no test checked can
 /// meet one.
@@ -139,8 +218,8 @@ impl<'a> Catalog<'a> {
             surface_start: chunks4(Column::TypeSurfaceStart),
             surface_member: planes(Column::SurfaceMember),
             member_name: chunks2(Column::MemberName),
-            str_start: chunks4(Column::StrStart),
-            mname_start: chunks4(Column::MnameStart),
+            str_start: Starts::of(Planes32::of(cols[Column::StrStart.index()])),
+            mname_start: Starts::of(Planes32::of(cols[Column::MnameStart.index()])),
             type_flags: chunks2(Column::TypeFlags),
             type_parent: chunks2(Column::TypeParent),
             type_member_start: planes(Column::TypeMemberStart),
@@ -189,7 +268,17 @@ impl<'a> Catalog<'a> {
             refs.is_some_and(|refs| refs.len() == catalog.count(Group::TypeRefs) as usize),
             "the lookup decoded every type reference"
         );
-        Self { refs, ..catalog }
+        let (str_start, mname_start) = lookup.starts();
+        let hot = Hot {
+            str_start: catalog.hot.str_start.with_decoded(str_start),
+            mname_start: catalog.hot.mname_start.with_decoded(mname_start),
+            ..catalog.hot
+        };
+        Self {
+            refs,
+            hot,
+            ..catalog
+        }
     }
 
     /// Every check of the validation (`docs/design/builtin-data-layout.md`). `None` for a blob
@@ -397,8 +486,8 @@ impl<'a> Catalog<'a> {
 
     pub(super) fn name_bytes(&self, id: BuiltinNameId) -> &'a [u8] {
         let index = id.index() as usize;
-        let start = le32(self.hot.mname_start[index]) as usize;
-        let end = le32(self.hot.mname_start[index + 1]) as usize;
+        let start = self.hot.mname_start.at(index) as usize;
+        let end = self.hot.mname_start.at(index + 1) as usize;
         &self.names[start..end]
     }
 
@@ -519,7 +608,9 @@ impl<'a> Catalog<'a> {
     }
 
     pub(super) fn at32(&self, column: Column, index: u32) -> u32 {
-        debug_assert!(!column.is_planar(), "no column of 32 bits is planar");
+        if column.is_planar() {
+            return Planes32::of(self.col(column)).at(index as usize);
+        }
         u32::from_le_bytes(self.u32s(column)[index as usize])
     }
 
@@ -547,8 +638,8 @@ impl<'a> Catalog<'a> {
 
     pub(super) fn str_bytes(&self, index: u32) -> &'a [u8] {
         let index = index as usize;
-        let start = le32(self.hot.str_start[index]) as usize;
-        let end = le32(self.hot.str_start[index + 1]) as usize;
+        let start = self.hot.str_start.at(index) as usize;
+        let end = self.hot.str_start.at(index + 1) as usize;
         &self.strs[start..end]
     }
 
