@@ -23,7 +23,6 @@
 //! - `SEM0002` — SHARED / NEW SHARED boundary mismatch (declare pass)
 //! - `SEM0003` — BLOB/CLOB used as a local variable type
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 
 use oxabl_ast::{
@@ -54,11 +53,11 @@ use crate::row_types::{RowRef, builtin_primitive};
 use crate::signature::MemberParamShape;
 use crate::symbol::{Overload, RecordSource};
 use crate::{
-    AnalysisContext, BindingMap, ClassKind, ClassLookup, ImportContext, IndexAnswer, IndexName,
-    IndexedFileId, LocateKind, Located, MemberDescriptor, MemberParam, MemberRecord, MemberType,
-    NamespaceId, NodeIndexVec, ResolvedType, ScopeId, ScopeKind, ScopeTree, Site, SiteTarget,
-    SupertypeRef, Supertypes, Symbol, SymbolFlags, SymbolId, SymbolKind, SymbolTable, UnlinkedRun,
-    UnresolvedTypeRef, WorkspaceIndex, builtins, diagnostics, resolve_span,
+    AnalysisContext, BindingMap, ClassKind, ClassLookup, ClassMembers, ImportContext, IndexAnswer,
+    IndexName, IndexedFileId, LocateKind, Located, MemberDescriptor, MemberParam, MemberRecord,
+    MemberType, NamespaceId, NodeIndexVec, ResolvedType, ScopeId, ScopeKind, ScopeTree, Site,
+    SiteTarget, SupertypeRef, Supertypes, Symbol, SymbolFlags, SymbolId, SymbolKind, SymbolTable,
+    UnlinkedRun, UnresolvedTypeRef, WorkspaceIndex, builtins, diagnostics, resolve_span,
 };
 use oxabl_dotnet::DotnetTypeId;
 
@@ -1992,12 +1991,6 @@ enum ScopeBareMatch {
 /// never resolves anything across a file boundary allocates nothing.
 #[derive(Default)]
 struct CrossFileState {
-    /// Classes whose supertype chain has already been walked. Holds the *class*,
-    /// not the member: the walk is the expensive half (one index lookup per
-    /// ancestor), so it is memoized once per class no matter how many members of
-    /// it are named, and a chain of depth five under twenty references costs five
-    /// lookups rather than a hundred.
-    inherited_walked: FxHashSet<SymbolId>,
     /// The buffers and temp-tables each class inherits, for the table a buffer
     /// member reads.
     record_chains: FxHashMap<SymbolId, Arc<InheritedRecords>>,
@@ -2035,9 +2028,16 @@ struct CrossFileState {
     /// handle-like object (`QUERY q`, `FRAME f`, `BUFFER b`, `NEW BUFFER nb`).
     /// Built from the source on first use. None of them is a class.
     widget_names: Option<FxHashSet<OxablAtom>>,
+    /// The workspace levels of the surface of each class whose supertype chain was walked,
+    /// nearest first, as the index gave them: no member is copied. Holds the *class*, not the
+    /// member: the walk is the expensive half (one index lookup per ancestor), so it is
+    /// memoized once per class no matter how many members of it are named, and a chain of
+    /// depth five under twenty references costs five lookups rather than a hundred.
+    surfaces: FxHashMap<SymbolId, Surface>,
     /// What each ancestor contributes to a class in this file, keyed by
-    /// `(subclass, folded member name)`. Populated by the chain walk; the symbol
-    /// inside is minted only when a reference actually names the member.
+    /// `(subclass, folded member name)`. Made for a name when a reference reads it
+    /// ([`ResolveWalker::read_surface_name`]); the symbol inside is minted only when a
+    /// reference actually names the member.
     inherited: FxHashMap<(SymbolId, OxablAtom), InheritedMember>,
     /// Names an ancestor declares but does **not** pass on to a subclass, keyed
     /// the same way *plus the namespace the member lives in*. Kept because "an
@@ -2110,6 +2110,29 @@ struct CrossFileState {
     /// What the file keeps about the built-in types it uses. Made at the first built-in
     /// answer that mints a symbol, and never for a file that names no built-in type.
     builtin: Option<Box<BuiltinRun>>,
+}
+
+/// The workspace levels of the surface of one class, and the role they are read in.
+struct Surface {
+    role: MemberRole,
+    levels: SmallVec<[SurfaceLevel; 2]>,
+}
+
+impl Surface {
+    fn new(role: MemberRole) -> Self {
+        Self {
+            role,
+            levels: SmallVec::new(),
+        }
+    }
+}
+
+/// One workspace level of a surface: the members a class declares, as the index gave them, the
+/// file of the class and the imports of that file.
+struct SurfaceLevel {
+    members: Arc<ClassMembers>,
+    file: IndexedFileId,
+    imports: Arc<ImportContext>,
 }
 
 /// A bit of the static bits of a set of built-in rows: a row of the set is static (an enum
@@ -2379,6 +2402,9 @@ enum LookupStep {
     /// Add the built-in rows of the name, then look again: always when the flag is set, else
     /// when the name may be one of `Progress.Lang.Object`.
     ProbeIf(bool),
+    /// The name has no entry yet: read it from the workspace levels of the surface, then look
+    /// again.
+    Read,
 }
 
 /// The kind and the namespace of the member that a row of the catalog with the flags `flags`
@@ -2446,7 +2472,7 @@ struct InheritedMember {
     /// a method, every declaration of the name on the surface, nearest first,
     /// one for each parameter list (an `OVERRIDE` and the method it overrides
     /// count once).
-    candidates: Vec<InheritedCandidate>,
+    candidates: Candidates,
     /// The table a buffer member is `FOR`, resolved when the symbol is minted.
     record: Option<MemberRecord>,
     /// `None` until the first reference names this member. For a method, the
@@ -2460,31 +2486,39 @@ struct InheritedMember {
     probed: bool,
 }
 
-/// One declaration of an inherited member, as the walk found it. The flags are in each
-/// variant, so that the enum takes the room of a workspace declaration and no more.
+/// The declarations of an inherited member, nearest first: most names have one.
+type Candidates = SmallVec<[InheritedCandidate; 1]>;
+
+/// The supertype names a walk of a surface has still to read, each with whether it is on the
+/// `INHERITS` chain, in the order they were found; a slot that was read is `None`.
+type SupertypeQueue = SmallVec<[Option<(IndexName, bool)>; 4]>;
+
+/// One declaration of an inherited member: a row, read in place where it is, with no copy of
+/// it. The flags are in each variant.
+#[derive(Clone, Copy)]
 enum InheritedCandidate {
-    /// A member of a workspace class, as the index describes it.
+    /// A row of a workspace level of the surface of the class: the member `row` of the level
+    /// `level` of [`Surface::levels`], as the index describes it.
     Workspace {
-        /// The declared type as the declaring file wrote it.
-        ty: MemberType,
-        params: Option<Arc<[MemberParam]>>,
-        /// The file of the class that declares it.
-        file: IndexedFileId,
-        /// The imports of the declaring file, under which a class name in `ty` or
-        /// `params` is written.
-        imports: Arc<ImportContext>,
+        level: u16,
+        row: u32,
         flags: SymbolFlags,
     },
-    /// A row of the built-in catalog: read in place, with no copy of the row.
+    /// A row of the built-in catalog.
     Builtin {
         row: BuiltinMemberId,
         flags: SymbolFlags,
     },
 }
 
-// A declaration of a workspace member is what the walk kept before the built-in levels: a
-// bigger one changes the size of every table the walk makes.
-const _: () = assert!(std::mem::size_of::<InheritedCandidate>() <= 56);
+// The entry of a name holds its first declaration in place: keep a declaration three words.
+const _: () = assert!(std::mem::size_of::<InheritedCandidate>() <= 12);
+
+/// The member `row` of the level `level` of `levels`, and the level.
+fn level_row(levels: &[SurfaceLevel], level: u16, row: u32) -> (&MemberDescriptor, &SurfaceLevel) {
+    let at = &levels[usize::from(level)];
+    (&at.members[row as usize], at)
+}
 
 /// Whether two declarations of one method name have one parameter list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2500,11 +2534,19 @@ pub(crate) enum Sameness {
 impl InheritedCandidate {
     /// Whether `self` and `other` have the same parameter list, as far as oxabl can tell. A
     /// workspace list is compared as the declaring file wrote it, a built-in list as the
-    /// catalog gives it, with the types of the catalog written as qualified names.
-    fn sameness(&self, other: &InheritedCandidate) -> Sameness {
+    /// catalog gives it, with the types of the catalog written as qualified names. A workspace
+    /// row is one of `levels`, the levels of the surface of the class.
+    fn sameness(&self, other: &InheritedCandidate, levels: &[SurfaceLevel]) -> Sameness {
         use InheritedCandidate::{Builtin, Workspace};
-        match (self, other) {
-            (Workspace { params: a, .. }, Workspace { params: b, .. }) => {
+        let params = |level, row| &level_row(levels, level, row).0.params;
+        match (*self, *other) {
+            (
+                Workspace { level, row, .. },
+                Workspace {
+                    level: l, row: r, ..
+                },
+            ) => {
+                let (a, b) = (params(level, row), params(l, r));
                 if a.is_some() && a == b {
                     Sameness::Same
                 } else {
@@ -2513,7 +2555,7 @@ impl InheritedCandidate {
             }
             (Builtin { row: a, .. }, Builtin { row: b, .. }) => {
                 let catalog = Catalog::shipped();
-                let (a, b) = (catalog.member(*a), catalog.member(*b));
+                let (a, b) = (catalog.member(a), catalog.member(b));
                 let mut a = a.params();
                 let mut b = b.params();
                 if a.len() != b.len() {
@@ -2525,9 +2567,9 @@ impl InheritedCandidate {
                     Sameness::Different
                 }
             }
-            (Workspace { params, .. }, Builtin { row, .. })
-            | (Builtin { row, .. }, Workspace { params, .. }) => match params {
-                Some(decls) => workspace_vs_builtin(decls, Catalog::shipped().member(*row)),
+            (Workspace { level, row, .. }, Builtin { row: id, .. })
+            | (Builtin { row: id, .. }, Workspace { level, row, .. }) => match params(level, row) {
+                Some(decls) => workspace_vs_builtin(decls, Catalog::shipped().member(id)),
                 None => Sameness::Unclear,
             },
         }
@@ -6327,6 +6369,12 @@ impl<'a> ResolveWalker<'a> {
         }
         let atom = self.atom_of(use_site);
         self.walk_member_surface(class);
+        if self
+            .cross_file()
+            .is_some_and(|cf| !cf.inherited.contains_key(&(class, atom.clone())))
+        {
+            self.read_surface_name(class, &atom);
+        }
         let own_decls: SmallVec<[Option<Arc<[MemberParam]>>; 8]> = self
             .symbols
             .overloads(own)
@@ -6336,18 +6384,19 @@ impl<'a> ResolveWalker<'a> {
                 Overload::Row(_) => None,
             })
             .collect();
-        let shadowed = self
-            .cross_file()
-            .and_then(|cf| cf.inherited.get(&(class, atom)))
-            .is_none_or(|member| {
+        let shadowed = self.cross_file().is_none_or(|cf| {
+            let levels = cf.surfaces.get(&class).map_or(&[][..], |s| &s.levels[..]);
+            cf.inherited.get(&(class, atom)).is_none_or(|member| {
                 member.namespace != NamespaceId::Functions
-                    || member.candidates.iter().all(|c| match c {
-                        InheritedCandidate::Workspace { params, .. } => {
+                    || member.candidates.iter().all(|c| match *c {
+                        InheritedCandidate::Workspace { level, row, .. } => {
+                            let params = &level_row(levels, level, row).0.params;
                             params.is_some() && own_decls.contains(params)
                         }
                         InheritedCandidate::Builtin { .. } => false,
                     })
-            });
+            })
+        });
         if shadowed {
             return;
         }
@@ -8301,6 +8350,7 @@ impl<'a> ResolveWalker<'a> {
     ) -> Result<(SymbolKind, NamespaceId, Option<MemberRecord>), InheritedLookup> {
         let (class, atom) = (key.0, &key.1);
         let mut probed = false;
+        let mut read = false;
         loop {
             let step = match self.cross_file() {
                 // The walk created the cross-file state if it found anything at all, so none
@@ -8330,6 +8380,7 @@ impl<'a> ResolveWalker<'a> {
                         LookupStep::Mint(member.kind, member.namespace, member.record.clone())
                     }
                     Some(_) => LookupStep::ProbeIf(true),
+                    None if !read && !cf.surfaces.is_empty() => LookupStep::Read,
                     None if probed => {
                         // Probed only in the namespaces the reference site is looking in,
                         // so an inaccessible member cannot soften a reference that was
@@ -8351,6 +8402,10 @@ impl<'a> ResolveWalker<'a> {
             };
             match step {
                 LookupStep::Mint(kind, namespace, record) => return Ok((kind, namespace, record)),
+                LookupStep::Read => {
+                    read = true;
+                    self.read_surface_name(class, atom);
+                }
                 // A miss, or a name of a file with built-in state, may be a built-in row: a
                 // file with none only reads a name that a member of `Progress.Lang.Object` may
                 // be called.
@@ -8401,41 +8456,17 @@ impl<'a> ResolveWalker<'a> {
         // under the nearest one; the type-check pass picks among them.
         let mut minted: SmallVec<[Overload; 8]> = SmallVec::with_capacity(candidates.len());
         for candidate in &candidates {
-            let overload = match candidate {
-                InheritedCandidate::Workspace {
-                    ty,
-                    params,
-                    file,
-                    imports,
-                    flags,
-                } => {
-                    let data_type = self.inherited_member_type(ty, imports, use_site);
-                    let sym = self.symbols.insert(Symbol {
-                        data_type,
-                        flags: *flags | SymbolFlags::INHERITED,
-                        table_id,
-                        ..Symbol::synthesized(
-                            atom.clone(),
-                            namespace,
-                            kind,
-                            identifier_span(use_site),
-                        )
-                    });
-                    if self.ctx.record_sites {
-                        self.symbols.record_member_file(sym, *file);
-                    }
-                    if kind == SymbolKind::Function
-                        && let Some(decls) = params
-                    {
-                        let imports = Arc::clone(imports);
-                        let params = crate::signature::call_params(decls, |name| {
-                            self.class_type_in_imports(name, &imports, use_site)
-                        });
-                        self.symbols.record_method_params(sym, params.into());
-                    }
-                    Overload::Symbol(sym)
+            let overload = match *candidate {
+                InheritedCandidate::Workspace { level, row, flags } => {
+                    let shape = (atom, namespace, kind, table_id);
+                    Overload::Symbol(self.mint_workspace_row(
+                        class,
+                        (level, row, flags),
+                        shape,
+                        use_site,
+                    ))
                 }
-                InheritedCandidate::Builtin { row, .. } => self.row_overload(*row),
+                InheritedCandidate::Builtin { row, .. } => self.row_overload(row),
             };
             minted.push(overload);
         }
@@ -8455,6 +8486,49 @@ impl<'a> ResolveWalker<'a> {
         if let Some(member) = self.cross_file_mut().inherited.get_mut(key) {
             member.candidates = candidates;
             member.symbol = Some(sym);
+        }
+        sym
+    }
+
+    /// The symbol of the workspace candidate `(level, row, flags)` of the surface of `class`,
+    /// named `atom`: the declared type of the row goes onto it, exactly as a local declaration's
+    /// would, and a method gets the parameter list of the row.
+    fn mint_workspace_row(
+        &mut self,
+        class: SymbolId,
+        (level, row, flags): (u16, u32, SymbolFlags),
+        (atom, namespace, kind, table_id): (&OxablAtom, NamespaceId, SymbolKind, Option<TableId>),
+        use_site: &Identifier,
+    ) -> SymbolId {
+        // The members and the imports are shared: the row is read where it is while the symbol
+        // is minted, which needs `&mut self`.
+        let (members, file, imports) = {
+            let levels = self
+                .cross_file()
+                .and_then(|cf| cf.surfaces.get(&class))
+                .map_or(&[][..], |s| &s.levels[..]);
+            assert!(usize::from(level) < levels.len(), "a level of the surface");
+            let at = &levels[usize::from(level)];
+            (Arc::clone(&at.members), at.file, Arc::clone(&at.imports))
+        };
+        let member = &members[row as usize];
+        let data_type = self.inherited_member_type(&member.ty, &imports, use_site);
+        let sym = self.symbols.insert(Symbol {
+            data_type,
+            flags: flags | SymbolFlags::INHERITED,
+            table_id,
+            ..Symbol::synthesized(atom.clone(), namespace, kind, identifier_span(use_site))
+        });
+        if self.ctx.record_sites {
+            self.symbols.record_member_file(sym, file);
+        }
+        if kind == SymbolKind::Function
+            && let Some(decls) = &member.params
+        {
+            let params = crate::signature::call_params(decls, |name| {
+                self.class_type_in_imports(name, &imports, use_site)
+            });
+            self.symbols.record_method_params(sym, params.into());
         }
         sym
     }
@@ -8886,9 +8960,9 @@ impl<'a> ResolveWalker<'a> {
         key: &(SymbolId, OxablAtom),
         rows: crate::builtin::MemberRange<'static>,
         outside: bool,
-    ) -> Option<((SymbolKind, NamespaceId), Vec<InheritedCandidate>)> {
+    ) -> Option<((SymbolKind, NamespaceId), Candidates)> {
         let catalog = Catalog::shipped();
-        let mut batch: Vec<InheritedCandidate> = Vec::with_capacity(rows.len() as usize);
+        let mut batch = Candidates::with_capacity(rows.len() as usize);
         let mut shape: Option<(SymbolKind, NamespaceId)> = None;
         for id in rows {
             let flags = catalog.row_facts(id).flags;
@@ -8921,10 +8995,16 @@ impl<'a> ResolveWalker<'a> {
         &mut self,
         key: &(SymbolId, OxablAtom),
         shape: (SymbolKind, NamespaceId),
-        batch: Vec<InheritedCandidate>,
+        batch: Candidates,
     ) {
         let (kind, namespace) = shape;
-        match self.cross_file_mut().inherited.entry(key.clone()) {
+        let CrossFileState {
+            inherited,
+            surfaces,
+            ..
+        } = self.cross_file_mut();
+        let levels = surfaces.get(&key.0).map_or(&[][..], |s| &s.levels[..]);
+        match inherited.entry(key.clone()) {
             std::collections::hash_map::Entry::Vacant(entry) => {
                 entry.insert(InheritedMember {
                     kind,
@@ -8946,7 +9026,7 @@ impl<'a> ResolveWalker<'a> {
                 'rows: for candidate in batch {
                     let mut unclear = false;
                     for kept in existing.candidates.iter().take(nearer) {
-                        match kept.sameness(&candidate) {
+                        match kept.sameness(&candidate, levels) {
                             Sameness::Same => continue 'rows,
                             Sameness::Unclear => unclear = true,
                             Sameness::Different => {}
@@ -9087,7 +9167,7 @@ impl<'a> ResolveWalker<'a> {
         imports: &ImportContext,
         raw: &str,
         superclass: bool,
-        queue: &mut VecDeque<(IndexName, bool)>,
+        queue: &mut SupertypeQueue,
     ) {
         let searched = self.ctx.index_loaded && self.ctx.index_searches_paths;
         let lookup = lookup_supertype_with(imports, raw, searched, |name| {
@@ -9101,7 +9181,7 @@ impl<'a> ResolveWalker<'a> {
                 return;
             }
             SupertypeLookup::Class(name) => {
-                queue.push_back((name, superclass));
+                queue.push(Some((name, superclass)));
                 return;
             }
             SupertypeLookup::Assembly => {
@@ -9189,51 +9269,61 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
-    /// Record one member a level contributes to the surface of `class`.
+    /// Read the members named `atom` of the workspace levels of the surface of `class` into the
+    /// entry of the name, once for each name: the walk keeps each level as the index gave it, and
+    /// only a name that a reference reads is looked up, with a binary search of each level.
     ///
-    /// The surface is walked breadth-first over the whole ancestor chain, so one name arrives
-    /// more than once for an `OVERRIDE` and for a class that inherits an interface's contract
-    /// as well as for a genuine overload. A declaration with the parameter list of a nearer
-    /// one is the same method; ABL requires an `OVERRIDE` to keep the return type, so the
-    /// nearer one has the right type. A pair that oxabl cannot tell apart keeps both, and
-    /// opens the set.
-    #[inline]
-    fn add_inherited(
-        &mut self,
-        key: (SymbolId, OxablAtom),
-        shape: (SymbolKind, NamespaceId),
-        candidate: InheritedCandidate,
-        record: Option<MemberRecord>,
-    ) {
-        let (kind, namespace) = shape;
-        match self.cross_file_mut().inherited.entry(key) {
-            std::collections::hash_map::Entry::Occupied(mut entry) => {
-                let existing = entry.get_mut();
-                if existing.kind != SymbolKind::Function || kind != SymbolKind::Function {
-                    return;
+    /// A member the role cannot reach is not an entry. Doing so would resolve a reference that
+    /// ABL rejects, and would hand a later access-check rule an already-resolved reference
+    /// instead of a violation. The *name* is still worth remembering, under its namespace: a
+    /// reference **in that namespace** to it is an inaccessible member rather than an undefined
+    /// symbol, and a reference in any other namespace is untouched.
+    fn read_surface_name(&mut self, class: SymbolId, atom: &OxablAtom) {
+        let Some(cf) = self.cross_file.as_deref_mut() else {
+            return;
+        };
+        let CrossFileState {
+            surfaces,
+            inherited,
+            inherited_inaccessible,
+            ..
+        } = cf;
+        let Some(surface) = surfaces.get(&class) else {
+            return;
+        };
+        // The caller reads a name that has no entry: the entry is made by the first read, before
+        // any built-in row of the name is added. A name with no entry is read again, which finds
+        // what the first read found and adds nothing new.
+        debug_assert!(!inherited.contains_key(&(class, atom.clone())));
+        let hash = crate::index::name_hash(atom);
+        for (at, level) in surface.levels.iter().enumerate() {
+            let at = u16::try_from(at);
+            assert!(at.is_ok(), "a surface has fewer than 2^16 levels");
+            let at = at.unwrap_or(u16::MAX);
+            for (row, member) in level.members.named_hashed(atom, hash) {
+                // A member of a kind with no namespace is skipped by either branch — it has no
+                // namespace a reference site could be asking in, so recording it as
+                // inaccessible could only soften a reference that was never about it.
+                let Some(namespace) = member_namespace(member.kind) else {
+                    continue;
+                };
+                if !member_reachable(member, surface.role) {
+                    inherited_inaccessible.insert((class, namespace, atom.clone()));
+                    continue;
                 }
-                let mut unclear = false;
-                for kept in &existing.candidates {
-                    match kept.sameness(&candidate) {
-                        // The method that a nearer declaration overrides.
-                        Sameness::Same => return,
-                        Sameness::Unclear => unclear = true,
-                        Sameness::Different => {}
-                    }
-                }
-                existing.open |= unclear;
-                existing.candidates.push(candidate);
-            }
-            std::collections::hash_map::Entry::Vacant(entry) => {
-                entry.insert(InheritedMember {
-                    kind,
-                    namespace,
-                    candidates: vec![candidate],
-                    record,
-                    symbol: None,
-                    open: false,
-                    probed: false,
-                });
+                let candidate = InheritedCandidate::Workspace {
+                    level: at,
+                    row,
+                    flags: access_flag(member.access)
+                        | flag_if(member.is_static, SymbolFlags::STATIC),
+                };
+                add_inherited(
+                    (inherited, &surface.levels),
+                    (class, atom.clone()),
+                    (member.kind, namespace),
+                    candidate,
+                    member.record.clone(),
+                );
             }
         }
     }
@@ -9269,18 +9359,23 @@ impl<'a> ResolveWalker<'a> {
     ///
     /// Only the *first* call per class does any of this; the rest is a set probe.
     fn walk_member_surface(&mut self, class: SymbolId) {
-        if !self.cross_file_mut().inherited_walked.insert(class) {
+        if self.cross_file_mut().surfaces.contains_key(&class) {
             return;
         }
         // A built-in type has no levels to walk: its surface is read by name.
         if self.builtin_receiver(class).is_some() {
+            self.cross_file_mut()
+                .surfaces
+                .insert(class, Surface::new(MemberRole::Outside));
             return;
         }
         // Copied out so no borrow of `self` is held across the synthesis below.
         let index = self.ctx.index;
-        let mut visited: FxHashSet<IndexName> = FxHashSet::default();
+        // The names whose levels were read. A class has few supertypes: a list is cheaper to
+        // search than a set is to make.
+        let mut visited: SmallVec<[IndexName; 4]> = SmallVec::new();
         // Each name with whether it is on the `INHERITS` chain.
-        let mut queue: VecDeque<(IndexName, bool)> = VecDeque::new();
+        let mut queue = SupertypeQueue::new();
         // Cloned out rather than borrowed: the `None` arm below reads
         // `self.symbols`, and the loop after it takes `&mut self`.
         let indexed_name = self
@@ -9289,11 +9384,11 @@ impl<'a> ResolveWalker<'a> {
             .cloned();
         let role = match indexed_name {
             Some(name) => {
-                queue.push_back((name, true));
+                queue.push(Some((name, true)));
                 MemberRole::Outside
             }
             None => {
-                visited.insert(IndexName::new(&self.symbols.get(class).name));
+                visited.push(IndexName::new(&self.symbols.get(class).name));
                 let authored: Vec<(SupertypeRef, bool)> = self
                     .symbols
                     .supertypes(class)
@@ -9317,21 +9412,36 @@ impl<'a> ResolveWalker<'a> {
             }
         };
 
+        self.cross_file_mut()
+            .surfaces
+            .insert(class, Surface::new(role));
         // Whether a level of the workspace answered: then the built-in levels are not the
         // whole surface past the class's own body.
         let mut workspace_level = false;
         // The names on the `INHERITS` chain: one that comes back is a cycle.
-        let mut chain: FxHashSet<IndexName> = FxHashSet::default();
+        let mut chain: SmallVec<[IndexName; 4]> = SmallVec::new();
         if role == MemberRole::Subclass {
-            chain.insert(IndexName::new(&self.symbols.get(class).name));
+            chain.push(IndexName::new(&self.symbols.get(class).name));
         }
-        while let Some((name, superclass)) = queue.pop_front() {
-            if superclass && !chain.insert(name.clone()) {
-                self.cross_file_mut().cyclic_classes.insert(class);
+        // FIFO: a taken slot is `None`. Each supertype name is queued once for each level that
+        // names it, so the queue holds at most the edges of the graph.
+        let mut next = 0;
+        while let Some(slot) = queue.get_mut(next) {
+            next += 1;
+            let Some((name, superclass)) = slot.take() else {
+                continue;
+            };
+            if superclass {
+                if chain.contains(&name) {
+                    self.cross_file_mut().cyclic_classes.insert(class);
+                } else {
+                    chain.push(name.clone());
+                }
             }
-            if !visited.insert(name.clone()) {
+            if visited.contains(&name) {
                 continue;
             }
+            visited.push(name.clone());
             // The answer is recorded before it is acted on, on every arm. It is
             // pure bookkeeping — no pass or rule branches on it — but it is the
             // *only* record that this lookup happened: a supertype that resolved
@@ -9427,60 +9537,21 @@ impl<'a> ResolveWalker<'a> {
                 }
             };
             match index.class_members(&name) {
+                // The level is kept as the index gave it: a name is read from it when a reference
+                // names it ([`Self::read_surface_name`]), and no member is copied.
                 IndexAnswer::Found(members) => {
-                    for member in members.iter() {
-                        // Derived *before* the reachability check below, because
-                        // both branches need it: the accessible one to gate the
-                        // lookup, and the inaccessible one to key the set it
-                        // records the name in. A member of a kind with no
-                        // namespace is skipped by either branch — it has no
-                        // namespace a reference site could be asking in, so
-                        // recording it as inaccessible could only soften a
-                        // reference that was never about it.
-                        let namespace = match member.kind {
-                            SymbolKind::Function => NamespaceId::Functions,
-                            SymbolKind::Property
-                            | SymbolKind::Variable
-                            | SymbolKind::Dataset
-                            | SymbolKind::DataSource => NamespaceId::Values,
-                            SymbolKind::Buffer | SymbolKind::TempTable => NamespaceId::Buffers,
-                            SymbolKind::Event => NamespaceId::Events,
-                            // The index reports methods and properties and
-                            // nothing else; a kind that gained membership later
-                            // must choose its own namespace rather than
-                            // defaulting into one.
-                            _ => continue,
-                        };
-                        // A member the role cannot reach is not synthesized.
-                        // Doing so would resolve a reference that ABL rejects,
-                        // and would hand a later access-check rule an
-                        // already-resolved reference instead of a violation. The
-                        // *name* is still worth remembering, under its namespace:
-                        // a reference **in that namespace** to it is an
-                        // inaccessible member rather than an undefined symbol,
-                        // and a reference in any other namespace is untouched.
-                        if !member_reachable(member, role) {
-                            self.cross_file_mut().inherited_inaccessible.insert((
-                                class,
-                                namespace,
-                                member.name.as_atom().clone(),
-                            ));
-                            continue;
-                        }
-                        let candidate = InheritedCandidate::Workspace {
-                            ty: member.ty.clone(),
-                            params: member.params.clone(),
+                    let surface = self.cross_file_mut().surfaces.get_mut(&class);
+                    assert!(
+                        surface.is_some(),
+                        "the walk recorded the surface of the class"
+                    );
+                    if let Some(surface) = surface {
+                        debug_assert!(surface.role == role, "one role for each class");
+                        surface.levels.push(SurfaceLevel {
+                            members,
                             file: declaring,
-                            imports: Arc::clone(&imports),
-                            flags: access_flag(member.access)
-                                | flag_if(member.is_static, SymbolFlags::STATIC),
-                        };
-                        self.add_inherited(
-                            (class, member.name.as_atom().clone()),
-                            (member.kind, namespace),
-                            candidate,
-                            member.record.clone(),
-                        );
+                            imports,
+                        });
                     }
                 }
                 IndexAnswer::NotFound | IndexAnswer::Unusable | IndexAnswer::Unknowable => {
@@ -10146,6 +10217,71 @@ fn supertype_ref(id: &Identifier, pools: &AstPools) -> crate::SupertypeRef {
 /// The outside answer is spelled out here because it is this pass's policy, not
 /// the index's: a class reached through a value or a type name offers only its
 /// `PUBLIC` surface.
+/// The namespace a member of the kind `kind` resolves in, or `None` for a kind that the index
+/// does not report. The index reports methods and properties and the data members; a kind that
+/// gained membership later must choose its own namespace rather than defaulting into one.
+fn member_namespace(kind: SymbolKind) -> Option<NamespaceId> {
+    match kind {
+        SymbolKind::Function => Some(NamespaceId::Functions),
+        SymbolKind::Property
+        | SymbolKind::Variable
+        | SymbolKind::Dataset
+        | SymbolKind::DataSource => Some(NamespaceId::Values),
+        SymbolKind::Buffer | SymbolKind::TempTable => Some(NamespaceId::Buffers),
+        SymbolKind::Event => Some(NamespaceId::Events),
+        _ => None,
+    }
+}
+
+/// Record one member a level contributes to the surface of a class, in the entry of `key`.
+///
+/// The surface is read breadth-first over the whole ancestor chain, so one name arrives more
+/// than once for an `OVERRIDE` and for a class that inherits an interface's contract as well as
+/// for a genuine overload. A declaration with the parameter list of a nearer one is the same
+/// method; ABL requires an `OVERRIDE` to keep the return type, so the nearer one has the right
+/// type. A pair that oxabl cannot tell apart keeps both, and opens the set.
+fn add_inherited(
+    (inherited, levels): (
+        &mut FxHashMap<(SymbolId, OxablAtom), InheritedMember>,
+        &[SurfaceLevel],
+    ),
+    key: (SymbolId, OxablAtom),
+    (kind, namespace): (SymbolKind, NamespaceId),
+    candidate: InheritedCandidate,
+    record: Option<MemberRecord>,
+) {
+    match inherited.entry(key) {
+        std::collections::hash_map::Entry::Occupied(mut entry) => {
+            let existing = entry.get_mut();
+            if existing.kind != SymbolKind::Function || kind != SymbolKind::Function {
+                return;
+            }
+            let mut unclear = false;
+            for kept in &existing.candidates {
+                match kept.sameness(&candidate, levels) {
+                    // The method that a nearer declaration overrides.
+                    Sameness::Same => return,
+                    Sameness::Unclear => unclear = true,
+                    Sameness::Different => {}
+                }
+            }
+            existing.open |= unclear;
+            existing.candidates.push(candidate);
+        }
+        std::collections::hash_map::Entry::Vacant(entry) => {
+            entry.insert(InheritedMember {
+                kind,
+                namespace,
+                candidates: smallvec::smallvec![candidate],
+                record,
+                symbol: None,
+                open: false,
+                probed: false,
+            });
+        }
+    }
+}
+
 fn member_reachable(member: &MemberDescriptor, role: MemberRole) -> bool {
     match role {
         MemberRole::Subclass => member.inherited_by_subclass(),
@@ -14963,8 +15099,8 @@ mod tests {
         fn class_members(
             &self,
             _class: &IndexName,
-        ) -> IndexAnswer<std::sync::Arc<[MemberDescriptor]>> {
-            IndexAnswer::Found(std::sync::Arc::from(Vec::new()))
+        ) -> IndexAnswer<std::sync::Arc<crate::ClassMembers>> {
+            IndexAnswer::Found(std::sync::Arc::default())
         }
 
         fn program(&self, _target: &IndexName) -> IndexAnswer<IndexedFileId> {
@@ -15084,7 +15220,7 @@ mod tests {
 #[cfg(test)]
 mod class_site_guard_tests {
     use super::*;
-    use crate::{ClassDescriptor, IndexRevision, MemberDescriptor, WorkspaceIndex};
+    use crate::{ClassDescriptor, ClassMembers, IndexRevision, WorkspaceIndex};
     use oxabl_common::FileId;
     use oxabl_schema::Schema;
     use std::sync::Arc;
@@ -15097,7 +15233,7 @@ mod class_site_guard_tests {
             IndexAnswer::NotFound
         }
 
-        fn class_members(&self, _class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+        fn class_members(&self, _class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
             IndexAnswer::NotFound
         }
 

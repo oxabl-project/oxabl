@@ -211,8 +211,8 @@ const BUDGETS: [Budget; 3] = [
 const MEMBERS_BUDGET: Budget = Budget {
     fixture: "builtin_members",
     source: BUILTIN_MEMBERS,
-    allocations: 34,
-    bytes: 7655,
+    allocations: 32,
+    bytes: 7551,
 };
 
 /// One `resolve_pass`, with its `declare_pass` made before the measure.

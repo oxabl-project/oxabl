@@ -10,8 +10,8 @@ use oxabl_schema::Schema;
 use crate::builtin::{BuiltinTypeId, Catalog};
 use crate::coercion::{ClassLattice, Reach};
 use crate::{
-    AnalysisContext, ClassDescriptor, ClassKind, ImportContext, IndexAnswer, IndexName,
-    IndexRevision, IndexedFileId, MemberDescriptor, ResolvedType, Semantic, SymbolId, SymbolKind,
+    AnalysisContext, ClassDescriptor, ClassKind, ClassMembers, ImportContext, IndexAnswer,
+    IndexName, IndexRevision, IndexedFileId, ResolvedType, Semantic, SymbolId, SymbolKind,
     WorkspaceIndex, analyze_file,
 };
 
@@ -39,7 +39,7 @@ impl WorkspaceIndex for Workspace {
             is_abstract: false,
         }))
     }
-    fn class_members(&self, _class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+    fn class_members(&self, _class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
         IndexAnswer::NotFound
     }
     fn program(&self, _target: &IndexName) -> IndexAnswer<IndexedFileId> {

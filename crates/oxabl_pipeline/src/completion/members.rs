@@ -13,8 +13,8 @@ use oxabl_lexer::Kind;
 use oxabl_lexer::oxabl_atom::OxablAtom;
 use oxabl_semantic::builtin::{BuiltinMemberKind, BuiltinType, BuiltinTypeId, Catalog, MemberView};
 use oxabl_semantic::{
-    ClassDescriptor, ClassList, ClassRef, ClassSource, ClassSurface, IndexAnswer, IndexName,
-    MAX_SUPERTYPES, MemberDescriptor, MemberOrigin, MemberParam, MemberParamShape, MemberReach,
+    ClassDescriptor, ClassList, ClassMembers, ClassRef, ClassSource, ClassSurface, IndexAnswer,
+    IndexName, MAX_SUPERTYPES, MemberOrigin, MemberParam, MemberParamShape, MemberReach,
     MemberType, NamespaceId, ParamMode, ResolvedType, ScopeId, ScopeKind, Semantic, SurfaceMember,
     SymbolId, SymbolKind, SymbolTable, WorkspaceClasses, class_surface, member_class,
     resolve_named,
@@ -52,7 +52,7 @@ struct MemoState {
 #[derive(Default, Clone)]
 struct Entry {
     class: Option<IndexAnswer<Arc<ClassDescriptor>>>,
-    members: Option<IndexAnswer<Arc<[MemberDescriptor]>>>,
+    members: Option<IndexAnswer<Arc<ClassMembers>>>,
 }
 
 /// A [`ClassMemo`] as one request sees it.
@@ -118,7 +118,7 @@ impl ClassSource for MemoSource<'_> {
         answer
     }
 
-    fn class_members(&self, name: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+    fn class_members(&self, name: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
         let Some(memo) = self.memo else {
             return self.index.class_members(name);
         };
@@ -883,7 +883,7 @@ mod tests {
             IndexAnswer::NotFound
         }
 
-        fn class_members(&self, _name: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+        fn class_members(&self, _name: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
             self.0.at(1);
             IndexAnswer::NotFound
         }
@@ -924,7 +924,7 @@ mod tests {
             IndexAnswer::NotFound
         }
 
-        fn class_members(&self, _name: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+        fn class_members(&self, _name: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
             IndexAnswer::NotFound
         }
 

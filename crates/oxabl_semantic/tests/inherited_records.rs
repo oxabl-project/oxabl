@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use oxabl_ast::AccessModifier;
 use oxabl_semantic::{
-    ClassDescriptor, ClassKind, IndexAnswer, IndexName, IndexRevision, IndexedFileId,
+    ClassDescriptor, ClassKind, ClassMembers, IndexAnswer, IndexName, IndexRevision, IndexedFileId,
     InheritedBinding, MemberDescriptor, MemberRecord, MemberType, SymbolKind, WorkspaceIndex,
     inherited_records,
 };
@@ -29,10 +29,10 @@ impl WorkspaceIndex for Classes {
         }
     }
 
-    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
         match self.0.get(class.as_atom().as_ref()) {
             None => IndexAnswer::NotFound,
-            Some((_, members)) => IndexAnswer::Found(Arc::from(members.clone())),
+            Some((_, members)) => IndexAnswer::Found(ClassMembers::shared(members.clone())),
         }
     }
 

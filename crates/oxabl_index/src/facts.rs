@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use oxabl_ast::Span;
-use oxabl_semantic::{ClassDescriptor, IndexName, IndexedFileId, MemberDescriptor};
+use oxabl_semantic::{ClassDescriptor, ClassMembers, IndexName, IndexedFileId};
 
 /// One class or interface a file declares, together with the members it
 /// declares *itself*.
@@ -42,7 +42,7 @@ pub struct ClassFacts {
     /// The answer to
     /// [`WorkspaceIndex::class_members`](oxabl_semantic::WorkspaceIndex::class_members),
     /// in declaration order.
-    pub members: Arc<[MemberDescriptor]>,
+    pub members: Arc<ClassMembers>,
     /// Byte span of the class, interface, or enum name in the unexpanded source
     /// file, when the facts were extracted directly from the written text.
     /// `None` when extracted from an expanded text (whose offsets are not raw

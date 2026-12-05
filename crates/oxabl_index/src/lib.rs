@@ -98,9 +98,9 @@ use oxabl_parser::{Parser, Program};
 use oxabl_preprocessor::{ElidedKind, PreprocessedFile, Preprocessor, SpanNode};
 use oxabl_schema::Schema;
 use oxabl_semantic::{
-    AnalysisContext, ClassDescriptor, ClassKind, ImportContext, IndexName, IndexedFileId,
-    MemberDescriptor, MemberParamShape, MemberRecord, MemberType, ProgramSignatures, ResolvedType,
-    ScopeId, SymbolFlags, SymbolKind, declare_pass, member_params,
+    AnalysisContext, ClassDescriptor, ClassKind, ClassMembers, ImportContext, IndexName,
+    IndexedFileId, MemberDescriptor, MemberParamShape, MemberRecord, MemberType, ProgramSignatures,
+    ResolvedType, ScopeId, SymbolFlags, SymbolKind, declare_pass, member_params,
 };
 use oxabl_workspace::{FileSystem, PreprocessorConfig};
 use rustc_hash::FxHashMap;
@@ -943,9 +943,9 @@ fn declared_enums(
                 is_abstract: false,
             }),
             members: if well_formed {
-                members.into()
+                ClassMembers::shared(members)
             } else {
-                Arc::from([])
+                Arc::default()
             },
             name_span: enum_span,
         });
@@ -1014,10 +1014,10 @@ fn declared_members(
     pools: &oxabl_ast::AstPools,
     tokens: &[Token],
     source: &str,
-) -> Arc<[MemberDescriptor]> {
+) -> Arc<ClassMembers> {
     let mut members = Vec::new();
     collect_members(body, pools, tokens, source, &mut members);
-    members.into()
+    ClassMembers::shared(members)
 }
 
 /// Whether the parameter list after a method name that ends at `name_end`

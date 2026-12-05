@@ -137,6 +137,18 @@ declaration up in that routine scope. `block_class_variable_lsp.rs` and
 | A class of the analysed file | Its body scope in the scope tree, as the declare pass bound them | `walk_member_surface` in the `Subclass` role |
 | A workspace class | `WorkspaceIndex::class_members` | `walk_member_surface` in the `Outside` role |
 
+The index gives the members of a workspace class as a `ClassMembers`: the flat
+surface of one class file, in declaration order, with the hash of each folded
+name sorted beside the rows. The index builds it once for each revision of the
+file (`oxabl_index::index_file`; the daemon keeps it in the facts of the file),
+and every file that reads the class shares it. The walk keeps each workspace
+level as the index gave it (`Surface`, `SurfaceLevel`) and copies no member. A
+name is read from the levels only when a reference names it
+(`read_surface_name`: a binary search of the hashes of each level, nearest level
+first), into the entry of `(class, name)`. A candidate of a workspace level is a
+row of its level (`InheritedCandidate::Workspace`: the level, the row and the
+access flags), as a candidate of a built-in level is a row of the catalog.
+
 Methods are looked up in the `Functions` namespace and only from a
 `MethodCall`. Properties, variables, datasets and data-sources are looked up in
 the `Values` namespace and only from a `MemberAccess`. So `obj:Name()` never
@@ -456,7 +468,11 @@ Salsa stays in `oxabl_daemon`. This work adds no query there. The new facts
 (`params`, `members_complete`, the wider `imports`) are fields of
 `MemberDescriptor` and `ClassDescriptor`, which `oxabl_index::index_file`
 produces and which the daemon already memoizes per file and per class
-(`indexed_facts`, `indexed_class`, `indexed_class_members`).
+(`indexed_facts`, `indexed_class`, `indexed_class_members`). The members of a
+class are one `ClassMembers` (the rows and their name order), made once with
+the facts of the file and shared by every buffer that reads the class: the
+daemon keeps one for each class file it read, and its memory is the rows plus
+eight bytes a member.
 
 - **An edit of a method body** in a class file changes no fact, so the facts
   compare equal and salsa stops there (early cutoff). No dependent buffer is
@@ -499,7 +515,9 @@ change.
 - **The declare pass** builds one small parameter list for each method. Files
   with no method pay nothing.
 - **A class receiver** walks its surface once per run (already memoized per
-  class). Each member reference is then one hash lookup. Each distinct
+  class). The walk keeps each level as the index gave it and copies no member.
+  The first reference to a name searches each level once (a binary search of
+  the name hashes); each later reference to it is one hash lookup. Each distinct
   class-typed member type costs one class lookup per run (memoized in
   `type_lookups`), plus the lookups of that class's supertypes.
 - **The pick** runs once per method call with an overload set: a loop over the
