@@ -241,6 +241,7 @@ pub const HANDLE_GAP: &str = "a RUN ... IN a handle that a file gets from elsewh
 
 const HANDLE_SHORT: &str = "calls through a handle are not followed";
 const RUN_VALUE_SHORT: &str = "a RUN VALUE can run it";
+const RCODE_SHORT: &str = "a RUN of r-code can run it";
 const DYNAMIC_NEW_SHORT: &str = "a DYNAMIC-NEW can create it";
 const DYNAMIC_INVOKE_CLASS_SHORT: &str = "a DYNAMIC-INVOKE can name it";
 const DYNAMIC_INVOKE_SHORT: &str = "a DYNAMIC-INVOKE can call it";
@@ -248,6 +249,16 @@ const DYNAMIC_PROPERTY_SHORT: &str = "a DYNAMIC-PROPERTY can name it";
 const SUBSCRIBE_SHORT: &str = "a class event Subscribe can call it";
 const REFLECTION_SHORT: &str = "a class reflection call can reach it";
 const UNKNOWN_FILE_SHORT: &str = "a file oxabl cannot read can reach it";
+
+/// Whether a `RUN` of the workspace names r-code that can be the compiled
+/// `program`. Only the stem is compared: the runtime finds r-code on the
+/// PROPATH, which the search does not read.
+fn runs_rcode(dynamic: &oxabl_index::calls::DynamicCalls, program: &Path) -> bool {
+    program
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| dynamic.runs_rcode_of(stem))
+}
 
 /// Which other files can name a referent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -520,6 +531,9 @@ impl Referent {
                     if dynamic.run_value {
                         note(RUN_VALUE_SHORT);
                     }
+                    if runs_rcode(dynamic, &program) {
+                        note(RCODE_SHORT);
+                    }
                     if unknown_calls {
                         note(UNKNOWN_FILE_SHORT);
                     }
@@ -534,6 +548,12 @@ impl Referent {
                     note(HANDLE_SHORT);
                     if dynamic.run_value {
                         hide(RUN_VALUE_SHORT);
+                    }
+                    if runs_rcode(dynamic, &program) {
+                        hide(
+                            "a RUN of r-code can run the program, and a handle that it sets \
+                             can call the routine",
+                        );
                     }
                     if dynamic.dynamic_function {
                         hide("a DYNAMIC-FUNCTION can call it");

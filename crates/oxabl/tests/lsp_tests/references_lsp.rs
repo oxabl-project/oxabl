@@ -2241,3 +2241,54 @@ fn an_unresolved_include_of_any_name_is_a_gap_of_a_search_that_asks_only_for_inc
         "{logged:?}"
     );
 }
+
+const TRIGGER_PROGRAM: &str = "PROCEDURE hello:\nEND PROCEDURE.\n";
+const TRIGGER_MAIN: &str = "DEFINE BUTTON b.\nON CHOOSE OF b PERSISTENT RUN prog.p.\n";
+
+#[test]
+fn a_persistent_trigger_that_names_a_program_is_a_reference_and_a_call() {
+    let ws = Workspace::new(&[
+        ("oxabl.toml", CONFIG),
+        ("prog.p", TRIGGER_PROGRAM),
+        ("main.p", TRIGGER_MAIN),
+    ]);
+    let main = ws.path("main.p");
+    let prog = ws.path("prog.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&main, TRIGGER_MAIN);
+
+    let (found, _) = references(&mut session, &main, TRIGGER_MAIN, "prog.p", 0, false);
+    assert_eq!(
+        found,
+        vec![location(&main, TRIGGER_MAIN, "prog.p", 0)],
+        "find references"
+    );
+
+    let program = item(&mut session, &main, TRIGGER_MAIN, "prog.p", 0);
+    assert_eq!(program["uri"], json!(file_uri(&prog)));
+    let (incoming, _) = calls(&mut session, "incoming", &program);
+    assert_eq!(
+        incoming,
+        vec![call(
+            "main.p",
+            FILE,
+            &main,
+            vec![range(TRIGGER_MAIN, "prog.p", 0)]
+        )],
+        "incoming calls"
+    );
+
+    // The main block that holds the trigger calls the program.
+    let block = item(&mut session, &main, TRIGGER_MAIN, "\nON", 0);
+    let (outgoing, _) = calls(&mut session, "outgoing", &block);
+    assert_eq!(
+        outgoing,
+        vec![call(
+            "prog.p",
+            FILE,
+            &prog,
+            vec![range(TRIGGER_MAIN, "prog.p", 0)]
+        )],
+        "outgoing calls"
+    );
+}

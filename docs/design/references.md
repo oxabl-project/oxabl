@@ -39,7 +39,7 @@ The code is in `oxabl_pipeline::references` (one compilation unit) and
 | A name declared in an include, outside a routine | Each unit that expands the include. For a procedure or function, also each file with a `RUN` edge to such a unit; for a member written in a class, also where the members of that class are searched |
 | A database table or one of its fields | Each file with a schema edge to the table |
 | A field of a temp-table that copies a table with `LIKE` (`tt.field`, or the bare `field` that a record scope ties to the temp-table) | The unit, or each includer when an include declares the temp-table. It is the temp-table's own field: the references of the database field do not list it, and its references do not list the database field. Go to definition still goes to the field in the `.df` |
-| A program (`RUN x.p`) | The program, and each file with a `RUN` edge to it |
+| A program (`RUN x.p`, `ON ... PERSISTENT RUN x.p`) | The program, and each file with a `RUN` edge to it |
 | An internal procedure or user-defined function of a program | The program, and each file with a `RUN` edge to it: such a file can set a handle with `RUN ... PERSISTENT SET` |
 | A class | The class file, and each file that names the class |
 | A member of a class (method, property, event, data member, enum member) | The class file, each file that names the class, and each file that names a class in this set, again and again: a class that names the class can inherit the member |
@@ -84,6 +84,10 @@ read them, and an open of a file with its disk text runs no pass
 
 `includeDeclaration` adds the declarations of the referent. A program has no
 declaration.
+
+A static `PERSISTENT RUN` target of an `ON` trigger is a `RUN` of the program: it is a reference, an edge of the dependency graph and an outgoing call of the routine that holds the trigger, with its `IN handle` read as the `IN` of a `RUN`. The trigger of a `CREATE` widget `TRIGGERS` phrase is not read.
+
+A `RUN` of r-code (`RUN dir/x.r`) is no reference. The runtime runs the compiled program, and the search does not know which source made it, so the target stays unresolved and the dependency graph has no edge for it. The workspace pass keeps the stem of each such target (`DynamicCalls::rcode_runs`). A count marks it (`docs/design/reference-lenses.md`), and a rename of a routine refuses on it (`docs/design/rename.md`).
 
 A name that a `{&name}` substitution writes (`&SCOPED-DEFINE DOIT RUN x.p`,
 then `{&DOIT}.`) has no bytes of its own in a file. It is placed at the

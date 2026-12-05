@@ -143,6 +143,7 @@ and keeps which of these exist:
 | --- | --- | --- |
 | Procedure, function | Always | `calls through a handle are not followed` |
 | Program | A `RUN VALUE`, an `ON ... PERSISTENT RUN VALUE(...)` or a `CREATE CALL` | `a RUN VALUE can run it` |
+| Program | A `RUN` of r-code with the stem of the program's file (`RUN dir/x.r` marks `x.p` and `x.w`, also `RUN x.r PERSISTENT SET h`) | `a RUN of r-code can run it` |
 | Class, interface | A `DYNAMIC-NEW` | `a DYNAMIC-NEW can create it` |
 | Class, interface | A `DYNAMIC-INVOKE` or a `CREATE CALL` (a static method by class name) | `a DYNAMIC-INVOKE can name it` |
 | Class, interface | A `DYNAMIC-PROPERTY` | `a DYNAMIC-PROPERTY can name it` |
@@ -154,6 +155,8 @@ and keeps which of these exist:
 | Method | It overrides a method (`OVERRIDE`, also of a `Progress.Lang.Object` method such as `ToString`) or implements an interface method, or oxabl cannot tell (a supertype that it cannot resolve or read, an overload it cannot match) | `calls through a supertype are not counted` |
 | Property | Its class names a parent or an interface | `calls through a supertype are not counted` |
 | Program, class, interface, method, property | A file that oxabl cannot analyse, or that has an include that does not resolve or cannot be read, a parse error, or text that the preprocessor drops without the facts to decide (an `&IF` on `PROVERSION` with no `proversion` set) | `a file oxabl cannot read can reach it` |
+
+A static `ON ... PERSISTENT RUN x.p` of a trigger is a use of the program, so it is in the count. Only the stem is compared for r-code: the runtime finds the r-code on the PROPATH, which the search does not read, so the lens of any program with that stem is marked and never shows an exact count.
 
 ```text
 2+ references · incomplete: calls through a handle are not followed

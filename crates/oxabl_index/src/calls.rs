@@ -194,6 +194,10 @@ pub struct DynamicCalls {
     /// does not declare: a program, or a routine that a super procedure
     /// supplies.
     pub plain_runs: std::collections::BTreeSet<String>,
+    /// The folded stems of the programs that a `RUN` names as r-code
+    /// (`RUN dir/prog.r` gives `prog`), also through a handle. The runtime
+    /// runs the compiled program, and no search follows that to its source.
+    pub rcode_runs: std::collections::BTreeSet<String>,
     /// `ADD-SUPER-PROCEDURE`: a super procedure can supply a routine that a
     /// program runs and does not declare.
     pub adds_super_procedure: bool,
@@ -233,6 +237,7 @@ impl DynamicCalls {
         self.unfollowed.extend(other.unfollowed.iter().cloned());
         self.unfollowed_any |= other.unfollowed_any;
         self.plain_runs.extend(other.plain_runs.iter().cloned());
+        self.rcode_runs.extend(other.rcode_runs.iter().cloned());
         self.adds_super_procedure |= other.adds_super_procedure;
         self.event_names.extend(other.event_names.iter().cloned());
         self.event_computed |= other.event_computed;
@@ -243,6 +248,12 @@ impl DynamicCalls {
     /// list.
     pub fn string_names(&self, name: &str) -> bool {
         self.name_strings.contains(&name.to_ascii_lowercase())
+    }
+
+    /// Whether a `RUN` of the workspace names r-code of the program whose file
+    /// has the stem `stem`.
+    pub fn runs_rcode_of(&self, stem: &str) -> bool {
+        self.rcode_runs.contains(&stem.to_ascii_lowercase())
     }
 
     /// Whether a super procedure that the workspace adds can supply a routine
@@ -309,6 +320,9 @@ impl FileCalls {
             } = &s.kind
             {
                 dynamic.run_value = true;
+            }
+            if let Some(site) = trigger_site(s, pools, tokens, &decls) {
+                out.sites.push(site);
             }
             if let Some(site) = run_site(s, pools, tokens, &decls) {
                 if matches!(
@@ -595,41 +609,14 @@ fn run_site(s: &Statement, pools: &AstPools, tokens: &[Token], decls: &Decls) ->
         } else {
             CallKind::Run
         };
-        let target = match (target, in_handle) {
-            (RunTarget::Dynamic(_), _) => CallTarget::Unknown {
+        let target = match target {
+            RunTarget::Dynamic(_) => CallTarget::Unknown {
                 name: None,
                 reason: UnknownCall::Dynamic,
             },
-            (RunTarget::Literal { name, .. }, _) if pools.name(*name).contains('{') => {
-                CallTarget::Unknown {
-                    name: Some(pools.name(*name).to_owned()),
-                    reason: UnknownCall::Unexpanded,
-                }
+            RunTarget::Literal { name, .. } => {
+                literal_target(pools.name(*name), *in_handle, pools, tokens, decls)
             }
-            (RunTarget::Literal { name, .. }, Some(h)) => {
-                let name = pools.name(*name);
-                if is_this_procedure(tokens, pools.expr(*h)) {
-                    internal(name, decls)
-                } else {
-                    match handle_name(*h, pools).and_then(|hn| decls.handle_program(&hn)) {
-                        Some(program) => CallTarget::InProgram {
-                            program: program.to_string(),
-                            procedure: name.to_owned(),
-                        },
-                        None => CallTarget::Unknown {
-                            name: Some(name.to_owned()),
-                            reason: UnknownCall::Handle,
-                        },
-                    }
-                }
-            }
-            (RunTarget::Literal { name, .. }, None) if same(pools.name(*name), "super") => {
-                CallTarget::Unknown {
-                    name: None,
-                    reason: UnknownCall::Super,
-                }
-            }
-            (RunTarget::Literal { name, .. }, None) => internal(pools.name(*name), decls),
         };
         return Some(CallSite {
             at: s.span,
@@ -645,6 +632,80 @@ fn run_site(s: &Statement, pools: &AstPools, tokens: &[Token], decls: &Decls) ->
             name: None,
             reason: UnknownCall::Event,
         },
+    })
+}
+
+/// What a `RUN` of a literal name calls, with the `IN handle` of the call if
+/// it has one. A `PERSISTENT RUN` of a trigger names its target the same way.
+fn literal_target(
+    name: &str,
+    in_handle: Option<ExprId>,
+    pools: &AstPools,
+    tokens: &[Token],
+    decls: &Decls,
+) -> CallTarget {
+    if name.contains('{') {
+        return CallTarget::Unknown {
+            name: Some(name.to_owned()),
+            reason: UnknownCall::Unexpanded,
+        };
+    }
+    match in_handle {
+        Some(h) if is_this_procedure(tokens, pools.expr(h)) => internal(name, decls),
+        Some(h) => match handle_name(h, pools).and_then(|hn| decls.handle_program(&hn)) {
+            Some(program) => CallTarget::InProgram {
+                program: program.to_string(),
+                procedure: name.to_owned(),
+            },
+            None => CallTarget::Unknown {
+                name: Some(name.to_owned()),
+                reason: UnknownCall::Handle,
+            },
+        },
+        None if same(name, "super") => CallTarget::Unknown {
+            name: None,
+            reason: UnknownCall::Super,
+        },
+        None => internal(name, decls),
+    }
+}
+
+/// The call that a trigger's `PERSISTENT RUN name` makes. A computed name is
+/// [`DynamicCalls::run_value`], not a site.
+fn trigger_site(
+    s: &Statement,
+    pools: &AstPools,
+    tokens: &[Token],
+    decls: &Decls,
+) -> Option<CallSite> {
+    let StatementKind::On {
+        kind:
+            OnKind::UiEvent {
+                action:
+                    OnAction::PersistentRun {
+                        procedure: PersistentRunTarget::Name(target),
+                        in_handle,
+                        ..
+                    },
+                ..
+            }
+            | OnKind::DbEvent {
+                action:
+                    OnAction::PersistentRun {
+                        procedure: PersistentRunTarget::Name(target),
+                        in_handle,
+                        ..
+                    },
+                ..
+            },
+    } = &s.kind
+    else {
+        return None;
+    };
+    Some(CallSite {
+        at: s.span,
+        kind: CallKind::Persistent,
+        target: literal_target(pools.name(target.name), *in_handle, pools, tokens, decls),
     })
 }
 
@@ -930,10 +991,25 @@ fn note_site_names(sites: &[CallSite], dynamic: &mut DynamicCalls) {
                 dynamic
                     .plain_runs
                     .insert(name.trim_matches(['"', '\'']).to_ascii_lowercase());
+                dynamic.rcode_runs.extend(rcode_stem(name));
+            }
+            CallTarget::InProgram { program, .. } => {
+                dynamic.rcode_runs.extend(rcode_stem(program));
             }
             _ => {}
         }
     }
+}
+
+/// The folded stem of a program that `target` names as r-code, if it does.
+fn rcode_stem(target: &str) -> Option<String> {
+    let target = target.trim_matches(['"', '\'']);
+    if !crate::search::names_rcode(target) {
+        return None;
+    }
+    let last = target.rsplit(['/', '\\']).next()?;
+    let (stem, _) = last.rsplit_once('.')?;
+    Some(stem.to_ascii_lowercase())
 }
 
 /// The strings of the event statements, and `ADD-SUPER-PROCEDURE`: names that a

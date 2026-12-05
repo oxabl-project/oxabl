@@ -298,7 +298,8 @@ Two distinct "the parser produced no structure here" cases, kept apart on purpos
   of its tree. A widget `TRIGGERS`
   body is a deferred trigger: semantic walks it in a `Trigger` scope, `oxabl_flow` does not
   inline it. The trigger `PERSISTENT RUN` takes a name or `VALUE(expr)` as its target
-  (`PersistentRunTarget`); the readers walk the expression of `VALUE`.
+  (`PersistentRunTarget`); the readers walk the expression of `VALUE`. A name has no node id
+  of its own: the resolve pass keys the `RUN` target of an `ON` trigger by the id of the `ON` statement.
   `APPLY` operands are read without a miss diagnostic, because a bare name there is usually a
   static widget or frame, not a symbol.
 
