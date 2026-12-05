@@ -599,6 +599,25 @@ impl<'a> Catalog<'a> {
         mode_of(u32::from(self.hot.param_mode[row as usize]))
     }
 
+    /// Whether every parameter of the rows `params` of the parameter columns reads as `INPUT`:
+    /// its direction is `INPUT`, or none (a `BUFFER` parameter).
+    #[inline]
+    pub(crate) fn params_all_input(&self, params: Range<u32>) -> bool {
+        let range = params.start as usize..params.end as usize;
+        // Direction 0 (`INPUT`) and 3 (none) are the two whose successor has no bit 1.
+        self.hot.param_mode.get(range).is_some_and(|modes| {
+            modes
+                .iter()
+                .all(|&bits| (bits & 3).wrapping_add(1) & 2 == 0)
+        })
+    }
+
+    /// The type reference of the member row `id`: two rows with the same one have the same type.
+    #[inline]
+    pub(crate) fn member_type_ref(&self, id: BuiltinMemberId) -> BuiltinTypeRef {
+        BuiltinTypeRef::from_index(le16(self.hot.member_type[id.index() as usize]))
+    }
+
     /// The mode bits of the parameter at `row` of the parameter columns (`format::param_mode`).
     #[inline]
     pub(crate) fn param_mode_bits(&self, row: u32) -> u8 {

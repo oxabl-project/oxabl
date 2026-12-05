@@ -97,6 +97,13 @@ impl RowRef {
         u32::from(self.params) + u32::try_from(at).unwrap_or(u32::from(u8::MAX))
     }
 
+    /// The rows of the parameter list in the parameter columns of the catalog.
+    #[inline]
+    pub(crate) fn param_rows(self) -> std::ops::Range<u32> {
+        let start = u32::from(self.params);
+        start..start + u32::from(self.arity)
+    }
+
     /// A row that only the documentation lists.
     #[inline]
     pub fn is_docs_only(self) -> bool {

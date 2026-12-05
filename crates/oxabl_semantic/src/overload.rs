@@ -374,6 +374,9 @@ pub(crate) fn call_type(
         return pick(&candidates, args, context);
     }
     if rows == set.len() {
+        if args.len() <= ROW_PICK_ARGS && sure_rows(set.inherited(), context.catalog) {
+            return sure_pick(symbols, anchor, set.inherited(), args, &context);
+        }
         return pick_rows(set.inherited(), alone, args, context);
     }
     let candidates: SmallVec<[Declaration<'_>; CANDIDATES_INLINE]> = set
@@ -385,6 +388,67 @@ pub(crate) fn call_type(
         })
         .collect();
     pick(&candidates, args, context)
+}
+
+/// Whether the pick of the set `rows`, every one a row of the catalog, is sure: every row is a
+/// method that the runtime has, with one type reference for its return type, and every parameter
+/// of every row reads as `INPUT`. Rules 3 to 6 then all come to that one type, or to `Unknown`
+/// when no row takes the arguments, and no position has mixed modes.
+fn sure_rows(rows: &[Overload], catalog: &Catalog<'_>) -> bool {
+    let mut returned: Option<BuiltinTypeRef> = None;
+    for overload in rows {
+        let Overload::Row(row) = *overload else {
+            return false;
+        };
+        if !row.is_method() || row.is_docs_only() || !catalog.params_all_input(row.param_rows()) {
+            return false;
+        }
+        let ty = catalog.member_type_ref(row.member());
+        if returned.is_some_and(|first| first != ty) {
+            return false;
+        }
+        returned = Some(ty);
+    }
+    returned.is_some()
+}
+
+/// The positions of a call whose modes no candidate mixes: every parameter of a sure set reads
+/// as `INPUT`.
+const NO_MIXED: [bool; ROW_PICK_ARGS] = [false; ROW_PICK_ARGS];
+
+/// [`pick_rows`] of a sure set ([`sure_rows`]) of the anchor `anchor`: the first row that takes as
+/// many parameters as `args` and that no argument rules out gives the type of the call, which is
+/// the type of the anchor (every row returns it), else the call is `Unknown`.
+fn sure_pick(
+    symbols: &SymbolTable,
+    anchor: SymbolId,
+    rows: &[Overload],
+    args: &[ResolvedType],
+    context: &PickContext<'_>,
+) -> ResolvedType {
+    assert!(
+        args.len() <= ROW_PICK_ARGS,
+        "the positions are on the stack"
+    );
+    let taken = rows.iter().find_map(|overload| match *overload {
+        Overload::Row(row)
+            if row.arity() == args.len()
+                && fit_row_args(row, args, &NO_MIXED, context) != Fit::No =>
+        {
+            Some(row)
+        }
+        _ => None,
+    });
+    let Some(row) = taken else {
+        return ResolvedType::Unknown;
+    };
+    let ty = symbols.get(anchor).data_type.clone();
+    debug_assert_eq!(
+        ty,
+        symbols.row_type(row.member(), context.receiver),
+        "the anchor has the type of every row of a sure set"
+    );
+    ty.unwrap_or(ResolvedType::Unknown)
 }
 
 /// A candidate that the arguments leave possible: its index in the candidates, and its worst
@@ -1296,5 +1360,33 @@ mod tests {
         // The signature readers still see it: it is a declaration of the name.
         let read: Vec<Overload> = table.overloads(anchor).iter().collect();
         assert_eq!(read, set);
+    }
+
+    /// The rows of the member `name` of `JsonObject`, as a set holds them.
+    fn json_object_rows(name: &str) -> Vec<Overload> {
+        let catalog = Catalog::shipped();
+        let ty = catalog
+            .type_named("Progress.Json.ObjectModel", "JsonObject")
+            .expect("the catalog has JsonObject");
+        let name = catalog.member_name(name).expect("the catalog has the name");
+        catalog
+            .members_named(ty, name)
+            .into_iter()
+            .map(|id| Overload::Row(crate::row_types::RowRef::new(id)))
+            .collect()
+    }
+
+    #[test]
+    fn a_set_whose_rows_mix_the_modes_of_a_position_is_not_sure() {
+        // `Write` returns LOGICAL in each of its 11 rows, and its first parameter is `OUTPUT` in
+        // one row and `INPUT-OUTPUT` in another: the pick must fit that position in any mode,
+        // which the short way of a sure set does not.
+        let write = json_object_rows("Write");
+        assert!(write.len() > 1);
+        assert!(!sure_rows(&write, Catalog::shipped()));
+        // `Add` returns LOGICAL in each of its rows, all of whose parameters are `INPUT`.
+        let add = json_object_rows("Add");
+        assert!(add.len() > 1);
+        assert!(sure_rows(&add, Catalog::shipped()));
     }
 }
