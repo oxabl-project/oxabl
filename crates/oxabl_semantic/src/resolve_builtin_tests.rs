@@ -541,6 +541,31 @@ fn a_member_name_is_one_symbol_for_each_receiver() {
 }
 
 #[test]
+fn a_property_that_several_levels_declare_is_judged_by_its_whole_set() {
+    // `EntrySet` declares `Size`, and so do the interfaces it implements: the surface keeps a
+    // row of each, and a reference reads the set of its rows, which agree on the type. The check
+    // pass reads that set through `overload_set_data_type`, for a member that is no method.
+    let sem = analyze(
+        "DEFINE VARIABLE oSet AS OpenEdge.Core.Collections.EntrySet NO-UNDO.\n\
+         DEFINE VARIABLE n AS INTEGER NO-UNDO.\n\
+         n = oSet:Size.\n",
+    );
+    let rows = member_rows(&sem);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let anchor = rows[0].2;
+    assert_eq!(rows[0].1, "Size");
+    assert!(
+        sem.symbols.overloads(anchor).len() > 1,
+        "more than one level declares the property"
+    );
+    assert_eq!(
+        sem.symbols.overload_set_data_type(anchor),
+        Some(ResolvedType::Primitive(crate::PrimitiveTy::Integer)),
+        "the rows of the set agree on the type"
+    );
+}
+
+#[test]
 fn a_class_of_the_file_with_a_built_in_parent_finds_its_members_with_no_index() {
     let sem = analyze(
         "CLASS app.MyErr INHERITS Progress.Lang.AppError:\n\
