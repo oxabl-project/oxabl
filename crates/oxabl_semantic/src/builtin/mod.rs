@@ -24,7 +24,10 @@ pub use kinds::{
 };
 pub use names::{cmp_folded_bytes, name_bucket};
 pub use oxabl_ast::AccessModifier;
-pub(crate) use run::{BuiltinRun, hash_member_name, may_be_object_member, object_type};
+pub(crate) use run::{
+    BuiltinRun, builtin_name_atom, hash_member_name, may_be_object_member, object_type,
+};
 pub use shipped::shipped_bytes;
+pub(crate) use shipped::{SHIPPED_NAME_COUNT, SHIPPED_TYPE_COUNT};
 pub(crate) use view::RowFacts;
 pub use view::{Catalog, MemberIds, MemberRange, MemberView, TypeView};

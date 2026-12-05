@@ -395,6 +395,14 @@ The same function serves three places:
 A single non-overloaded method goes through the same rules: with one candidate
 of the right count and no No, rule 5 gives its type.
 
+The pick of a set of built-in rows takes a short way that gives the same
+answers. When every row of the right count is a method that is not
+documentation only and has the same type reference for its return type (the
+17 overloads of `JsonObject:Add` all return `LOGICAL`), rules 3 to 6 come to
+that type whenever a row is left, and to `Unknown` when none is: the pick
+stops at the first row that no argument rules out. The modes of the positions
+are read first, so a mixed position is fitted as rule 2 says.
+
 ## Assignability
 
 `ClassLattice::widens_to` climbs from a class through

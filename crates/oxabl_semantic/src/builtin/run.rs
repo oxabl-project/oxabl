@@ -12,6 +12,7 @@
 
 use std::cell::Cell;
 
+use oxabl_lexer::oxabl_atom::OxablAtom;
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
@@ -70,10 +71,10 @@ pub(crate) struct BuiltinRun {
     /// The built-in class symbol of the last member lookup and its type: a lookup asks for it
     /// a few times in a row.
     last_receiver: Cell<Option<(SymbolId, BuiltinTypeId)>>,
-    /// The member of each name that a built-in receiver read by name gave: its anchor and its
-    /// namespace. Keyed by ids, so a name that the file uses again is one probe of a hash of two
+    /// The member of each name that a built-in receiver read by name gave: its anchor, its
+    /// namespace and the static bits of its rows. Keyed by ids, so a name that the file uses again is one probe of a hash of two
     /// words, with no atom.
-    members: FxHashMap<(SymbolId, BuiltinNameId), (SymbolId, crate::NamespaceId)>,
+    members: FxHashMap<(SymbolId, BuiltinNameId), (SymbolId, crate::NamespaceId, u8)>,
 }
 
 impl BuiltinRun {
@@ -135,7 +136,7 @@ impl BuiltinRun {
         &self,
         class: SymbolId,
         name: BuiltinNameId,
-    ) -> Option<(SymbolId, crate::NamespaceId)> {
+    ) -> Option<(SymbolId, crate::NamespaceId, u8)> {
         if self.members.is_empty() {
             return None;
         }
@@ -147,7 +148,7 @@ impl BuiltinRun {
         &mut self,
         class: SymbolId,
         name: BuiltinNameId,
-        member: (SymbolId, crate::NamespaceId),
+        member: (SymbolId, crate::NamespaceId, u8),
     ) {
         // A file that names built-in members names a few: one allocation holds them.
         if self.members.capacity() == 0 {
@@ -189,6 +190,26 @@ impl BuiltinRun {
 pub(crate) fn hash_member_name(text: &str) -> Option<BuiltinNameId> {
     count_event(NAME_HASH_EVENT);
     Catalog::shipped().member_name(text)
+}
+
+/// The folded atom of each member name of the shipped catalog, made at its first read for the
+/// process. The slots are zero until then, so they take no space in the binary.
+static NAME_ATOMS: [std::sync::OnceLock<OxablAtom>; super::SHIPPED_NAME_COUNT] =
+    [const { std::sync::OnceLock::new() }; super::SHIPPED_NAME_COUNT];
+
+/// The folded atom of the member name `name`: the name of the anchor symbol of a built-in member,
+/// the same as the atom of any spelling of the name in a file (a spelling that names a row differs
+/// from the name of the row only in the case of ASCII letters). After its first read for the
+/// process it is a copy, with no fold and no search of the atom set.
+pub(crate) fn builtin_name_atom(name: BuiltinNameId) -> OxablAtom {
+    let slot = NAME_ATOMS.get(name.index() as usize);
+    assert!(slot.is_some(), "a member name of the shipped catalog");
+    match slot {
+        Some(slot) => slot
+            .get_or_init(|| crate::resolve::fold_atom(Catalog::shipped().name_text(name)))
+            .clone(),
+        None => unreachable!("asserted above"),
+    }
 }
 
 /// The names of the rows of `Progress.Lang.Object` that every class and interface has (its

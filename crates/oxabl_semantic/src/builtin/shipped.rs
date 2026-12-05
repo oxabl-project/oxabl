@@ -6,7 +6,61 @@ use std::sync::OnceLock;
 use super::lookup::Lookup;
 use super::view::Catalog;
 
-static BYTES: &[u8] = include_bytes!("../builtin_catalog.bin");
+/// The bytes of the blob at a fixed place in a word. The text of a name is checked as UTF-8 a
+/// word at a time, so the place of the blob decides what a read of a name costs: a fixed place
+/// keeps that cost the same from one build to the next.
+#[repr(C, align(8))]
+struct Placed<const N: usize> {
+    pad: [u8; BLOB_PAD],
+    bytes: [u8; N],
+}
+
+/// The bytes before the blob in its word.
+const BLOB_PAD: usize = 4;
+
+static PLACED: Placed<{ include_bytes!("../builtin_catalog.bin").len() }> = Placed {
+    pad: [0; BLOB_PAD],
+    bytes: *include_bytes!("../builtin_catalog.bin"),
+};
+
+static BYTES: &[u8] = &PLACED.bytes;
+
+/// The number of types of the shipped catalog, read at compile time from the length of its column
+/// of type flags (one entry of two bytes for each type). The symbol of a built-in type has one
+/// static slot for each (`SymbolId::builtin`).
+pub(crate) const SHIPPED_TYPE_COUNT: usize = column_bytes(
+    include_bytes!("../builtin_catalog.bin"),
+    super::format::Column::TypeFlags,
+) / 2;
+
+/// The number of member names of the shipped catalog, read at compile time from the length of
+/// the column of their starts (one entry of four bytes for each name, and one more for the end).
+/// The atom of a member name has one static slot for each (`builtin_name_atom`).
+pub(crate) const SHIPPED_NAME_COUNT: usize = column_bytes(
+    include_bytes!("../builtin_catalog.bin"),
+    super::format::Column::MnameStart,
+) / 4
+    - 1;
+
+/// The length in bytes of the column `column` of `bytes`, from the column table of the header. A
+/// blob without the column stops the build.
+const fn column_bytes(bytes: &[u8], column: super::format::Column) -> usize {
+    use super::format::{COLUMN_COUNT, ENTRY_BYTES, HEADER_BYTES};
+    const fn read_u32(bytes: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+    }
+    let id = column as u32;
+    let mut entry = 0;
+    while entry < COLUMN_COUNT {
+        let at = HEADER_BYTES + entry * ENTRY_BYTES;
+        if read_u32(bytes, at) == id {
+            // A `u32` length fits a `usize` on every target that oxabl builds for.
+            return read_u32(bytes, at + 8) as usize;
+        }
+        entry += 1;
+    }
+    panic!("the shipped catalog lacks a column")
+}
 
 static SHIPPED: OnceLock<Catalog<'static>> = OnceLock::new();
 
@@ -64,6 +118,14 @@ mod tests {
         assert!(catalog.type_count() > 1000);
         assert!(catalog.member_count() > 10_000);
         assert!(shipped_bytes().len() <= CEILING_BYTES);
+        assert_eq!(
+            SHIPPED_TYPE_COUNT,
+            usize::try_from(catalog.type_count()).expect("a type count fits")
+        );
+        assert_eq!(
+            SHIPPED_NAME_COUNT,
+            usize::try_from(catalog.name_count()).expect("a name count fits")
+        );
     }
 
     /// The load of the shipped catalog runs no content pass, and the full decode does: the

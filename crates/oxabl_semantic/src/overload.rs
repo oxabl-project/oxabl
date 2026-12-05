@@ -8,7 +8,9 @@
 
 use smallvec::SmallVec;
 
-use crate::builtin::{BuiltinMemberId, BuiltinMemberKind, BuiltinType, Catalog, Extent};
+use crate::builtin::{
+    BuiltinMemberId, BuiltinMemberKind, BuiltinType, BuiltinTypeRef, Catalog, Extent,
+};
 use crate::coercion::{ClassLattice, Reach};
 use crate::row_types::RowRef;
 use crate::signature::{CallParam, CallParamKind, ParamMode};
@@ -189,11 +191,23 @@ impl<'a> PickContext<'a> {
         }
     }
 
-    /// Whether `ret` is no type: `VOID`, or a declaration that has none.
+    /// Whether `ret` is no type: `VOID`, or a declaration that has none. A row is read in place:
+    /// [`SymbolTable::row_type`] gives `None` for a constructor, an event and a `VOID` row, and
+    /// a type (`Unknown`) for a row that only the documentation lists.
     fn is_void(&self, ret: Ret<'_>) -> bool {
         match ret {
             Ret::Typed(ty) => ty.is_none(),
-            Ret::Row(row) => self.symbols.row_type(row, self.receiver).is_none(),
+            Ret::Row(row) => {
+                let view = self.catalog.member(row);
+                !view.is_docs_only()
+                    && match view.kind() {
+                        BuiltinMemberKind::Constructor | BuiltinMemberKind::Event => true,
+                        BuiltinMemberKind::EnumValue => false,
+                        BuiltinMemberKind::Method
+                        | BuiltinMemberKind::Property
+                        | BuiltinMemberKind::Variable => view.ty() == BuiltinType::Void,
+                    }
+            }
         }
     }
 
@@ -489,7 +503,14 @@ fn pick_rows(
         return pick(&candidates, args, context);
     }
     // Rule 1 keeps the rows with as many parameters as arguments; the modes of those rows.
-    let mixed = rows.mixed_modes(args.len(), context.catalog);
+    let (mixed, one_return) = rows.mixed_modes_and_return(args.len(), context.catalog);
+    if one_return {
+        // Rules 3 to 6 all come to the one return type of the rows, or to `Unknown` when no row
+        // is left: the first row that the arguments leave gives the answer.
+        return first_row_left(rows, args, &mixed, &context).map_or(ResolvedType::Unknown, |row| {
+            context.ret_type(Ret::Row(row.member()))
+        });
+    }
     // Rule 2: a candidate with a `No` cannot take the arguments. The candidates left are the
     // bits of `kept`, with the counts that rules 3 and 4 read.
     let mut kept = 0u64;
@@ -528,6 +549,19 @@ fn pick_rows(
         Some(row) => context.ret_type(Ret::Row(row.member())),
         None => agreed_row_type(rows, kept, &context),
     }
+}
+
+/// The first row of `rows` that takes as many parameters as `args` and that no argument rules
+/// out (rules 1 and 2).
+fn first_row_left(
+    rows: PickRows<'_>,
+    args: &[ResolvedType],
+    mixed: &[bool; ROW_PICK_ARGS],
+    context: &PickContext<'_>,
+) -> Option<RowRef> {
+    rows.iter().map(|(_, row)| row).find(|row| {
+        row.arity() == args.len() && fit_row_args(*row, args, mixed, context) != Fit::No
+    })
 }
 
 /// Rules 5 and 6 over the rows of `rows` whose place is a bit of `kept`: the type that every
@@ -574,18 +608,34 @@ impl<'a> PickRows<'a> {
     }
 
     /// For each argument position, whether the rows of `count` parameters do not all declare
-    /// the same mode there ([`mixed_modes`]).
+    /// the same mode there ([`mixed_modes`]), and whether every row of `count` parameters is a method that is
+    /// not documentation only, with one type reference for its return type: rows that rules 5 and
+    /// 6 always find to agree ([`PickContext::same_ret`]), so any row left gives the type of the
+    /// call.
     #[inline]
-    fn mixed_modes(self, count: usize, catalog: &Catalog<'_>) -> [bool; ROW_PICK_ARGS] {
+    fn mixed_modes_and_return(
+        self,
+        count: usize,
+        catalog: &Catalog<'_>,
+    ) -> ([bool; ROW_PICK_ARGS], bool) {
         assert!(
             count <= ROW_PICK_ARGS,
             "the caller holds the positions on the stack"
         );
         let mut seen = [u8::MAX; ROW_PICK_ARGS];
         let mut mixed = [false; ROW_PICK_ARGS];
+        let mut returned: Option<BuiltinTypeRef> = None;
+        let mut one_return = true;
         for (_, row) in self.iter() {
             if row.arity() != count {
                 continue;
+            }
+            if one_return {
+                let ty = catalog.member(row.member()).type_ref_id();
+                one_return = row.is_method()
+                    && !row.is_docs_only()
+                    && returned.is_none_or(|first| first == ty);
+                returned = Some(ty);
             }
             for at in 0..count {
                 let bits = catalog.param_mode_bits(row.param_row(at)) & 3;
@@ -597,7 +647,7 @@ impl<'a> PickRows<'a> {
                 }
             }
         }
-        mixed
+        (mixed, one_return)
     }
 }
 
@@ -626,6 +676,14 @@ fn fit_row_args(
                     primitive_fit(*from, to, MODE_OF[usize::from(direction)])
                 }
             }
+            // A class and a primitive never convert, in any mode (`never_converts`): the class of
+            // a scalar parameter is a known type unless it is generic.
+            (BuiltinType::Class(class, Extent::Scalar), ResolvedType::Primitive(_))
+                if !catalog.ty(class).is_generic() =>
+            {
+                Fit::No
+            }
+            (BuiltinType::SelfType, ResolvedType::Primitive(_)) => Fit::No,
             (ty, _) => context.fit_row_slow(param, ty, arg, mixed[at]),
         };
         worst = worst.min(fit);

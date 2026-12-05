@@ -334,13 +334,20 @@ pub fn unresolved_reasons(sem: &Semantic, name: &str) -> Vec<UnresolvedReason> {
         .collect()
 }
 
-/// Symbols in the table carrying `name`, whether declared or synthesized.
+/// Symbols in the table carrying `name`, whether declared or synthesized, and the symbols of the
+/// built-in types that the file names, which every file shares.
 pub fn symbols_named(sem: &Semantic, name: &str) -> Vec<SymbolId> {
     let atom = OxablAtom::from(name);
+    let builtin = sem
+        .builtin_uses()
+        .types
+        .iter()
+        .map(|ty| SymbolId::builtin(*ty));
     sem.symbols
         .iter()
-        .filter(|(_, s)| s.name == atom)
         .map(|(id, _)| id)
+        .chain(builtin)
+        .filter(|id| sem.symbols.get(*id).name == atom)
         .collect()
 }
 

@@ -581,29 +581,14 @@ impl<'a> Catalog<'a> {
     }
 
     /// The facts of the member row `id` that an overload set keeps, read from their columns with
-    /// no view: its flags, its type reference and the rows of its parameter list.
+    /// no view: its flags and the rows of its parameter list.
     #[inline]
     pub(crate) fn row_facts(&self, id: BuiltinMemberId) -> RowFacts {
         let at = id.index() as usize;
         let list = le16(self.hot.member_params[at]);
         RowFacts {
             flags: le16(self.hot.member_flags[at]),
-            ty: BuiltinTypeRef::from_index(le16(self.hot.member_type[at])),
             params: self.hot.param_list_start.range(list),
-        }
-    }
-
-    /// The class of `ty` when it has a symbol of its own in a file: a class of the catalog that
-    /// is not generic.
-    #[inline]
-    pub(crate) fn plain_class(&self, ty: BuiltinType) -> Option<BuiltinTypeId> {
-        match ty {
-            BuiltinType::Class(id, _)
-                if le16(self.hot.type_flags[id.index() as usize]) & type_flags::GENERIC == 0 =>
-            {
-                Some(id)
-            }
-            _ => None,
         }
     }
 
@@ -648,7 +633,6 @@ impl<'a> Catalog<'a> {
 pub(crate) struct RowFacts {
     /// The bits of `MEMBER_FLAGS` (`format::member_flags`).
     pub(crate) flags: u32,
-    pub(crate) ty: BuiltinTypeRef,
     /// The rows of the parameter list in the parameter columns.
     pub(crate) params: Range<u32>,
 }

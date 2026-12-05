@@ -379,6 +379,30 @@ fn built_in_candidates_that_agree_on_the_return_type_give_the_call_that_type() {
 }
 
 #[test]
+fn a_call_that_no_built_in_overload_takes_has_no_type_although_every_overload_returns_one() {
+    // Every overload of `JsonObject:Add` returns `LOGICAL`, so a call that one of them takes is
+    // `LOGICAL`. A call that none of them takes, by the type of an argument or by the count, is
+    // `Unknown`: rules 1 and 2 leave no candidate, and no finding follows.
+    let ws = Workspace::new(Some(CONFIG));
+    assert_program(
+        &ws,
+        "none_left.p",
+        "DEFINE VARIABLE oErr AS Progress.Lang.AppError NO-UNDO.\n\
+         DEFINE VARIABLE oJson AS Progress.Json.ObjectModel.JsonObject NO-UNDO.\n\
+         DEFINE VARIABLE d AS DATE NO-UNDO.\n\
+         d = oJson:Add(\"a\", 1).\n\
+         d = oJson:Add(\"a\", oErr).\n\
+         d = oJson:Add(\"a\").\n\
+         MESSAGE oErr oJson d.\n",
+        vec![finding(
+            "d = oJson:Add(\"a\", 1).",
+            mismatch("LOGICAL", "DATE"),
+            "d",
+        )],
+    );
+}
+
+#[test]
 fn two_arrays_never_convert_when_their_elements_never_convert() {
     // `JsonSerializer:Serialize(Progress.Lang.Object)` returns a `JsonObject`, and
     // `Serialize(Progress.Lang.Object EXTENT)` a `JsonArray`. An array of `CHARACTER` never
