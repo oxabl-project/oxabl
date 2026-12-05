@@ -362,6 +362,14 @@ pub(crate) fn call_type(
 ) -> ResolvedType {
     let set = symbols.overloads(anchor);
     let context = PickContext::new(symbols, set.receiver());
+    // A set that is the rows of an inherited member and is sure takes the short way, with no
+    // count of its rows first.
+    if set.len() == set.inherited().len()
+        && args.len() <= ROW_PICK_ARGS
+        && sure_rows(set.inherited(), context.catalog)
+    {
+        return sure_pick(symbols, anchor, set.inherited(), args, &context);
+    }
     let alone = set.len() < 2;
     let rows = set.row_count();
     if rows == 0 {
@@ -374,9 +382,6 @@ pub(crate) fn call_type(
         return pick(&candidates, args, context);
     }
     if rows == set.len() {
-        if args.len() <= ROW_PICK_ARGS && sure_rows(set.inherited(), context.catalog) {
-            return sure_pick(symbols, anchor, set.inherited(), args, &context);
-        }
         return pick_rows(set.inherited(), alone, args, context);
     }
     let candidates: SmallVec<[Declaration<'_>; CANDIDATES_INLINE]> = set

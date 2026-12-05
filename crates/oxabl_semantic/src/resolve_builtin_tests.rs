@@ -566,6 +566,51 @@ fn a_property_that_several_levels_declare_is_judged_by_its_whole_set() {
 }
 
 #[test]
+fn every_member_name_is_one_symbol_past_the_names_the_memo_scans() {
+    // More member names of one receiver than the scanned list of the memo holds (16), each
+    // used twice: the second use of each finds the symbol of the first.
+    const NAMES: [&str; 20] = [
+        "Add",
+        "Has",
+        "GetCharacter",
+        "GetLongchar",
+        "GetInteger",
+        "GetInt64",
+        "GetDecimal",
+        "GetLogical",
+        "GetDate",
+        "GetDatetime",
+        "GetDatetimeTZ",
+        "GetJsonObject",
+        "GetJsonArray",
+        "GetType",
+        "IsNull",
+        "Remove",
+        "GetNames",
+        "ToString",
+        "GetClass",
+        "Equals",
+    ];
+    let mut source =
+        String::from("DEFINE VARIABLE oJson AS Progress.Json.ObjectModel.JsonObject NO-UNDO.\n");
+    for _ in 0..2 {
+        for name in NAMES {
+            source.push_str(&format!("MESSAGE oJson:{name}(\"a\").\n"));
+        }
+    }
+    let sem = analyze(&source);
+    let rows = member_rows(&sem);
+    let mut names: Vec<_> = rows.iter().map(|(_, name, _)| *name).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), NAMES.len(), "{rows:?}");
+    let mut symbols: Vec<_> = rows.iter().map(|(_, _, sym)| *sym).collect();
+    symbols.sort_unstable_by_key(|sym| sym.raw());
+    symbols.dedup();
+    assert_eq!(symbols.len(), NAMES.len(), "one symbol for each name");
+}
+
+#[test]
 fn a_class_of_the_file_with_a_built_in_parent_finds_its_members_with_no_index() {
     let sem = analyze(
         "CLASS app.MyErr INHERITS Progress.Lang.AppError:\n\
