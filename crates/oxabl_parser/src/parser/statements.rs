@@ -5477,13 +5477,23 @@ impl Parser<'_> {
     fn parse_display_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume DISPLAY
 
-        // Optional STREAM clause: DISPLAY STREAM stream-name ...
+        // Optional STREAM clause: DISPLAY STREAM stream-name ... A
+        // STREAM-HANDLE names no stream: its expression is dropped, and its
+        // names stay uses of the variables they read.
+        let mut head = None;
         let stream_name = if self.check(Kind::Stream) {
             self.advance();
             Some(self.parse_stream_name()?)
         } else {
+            if self.check(Kind::StreamHandle) {
+                self.advance();
+                head = self.parse_dropped_with_names();
+            }
             None
         };
+        if self.check(Kind::UnlessHidden) {
+            self.advance();
+        }
 
         let items = self.parse_display_items()?;
 
@@ -5491,14 +5501,21 @@ impl Parser<'_> {
         // Parse optional EXCEPT clause
         if self.check(Kind::Except) {
             self.advance();
-            while !self.check(Kind::With) && !self.check(Kind::Period) && !self.at_end() {
-                except.push(self.parse_identifier()?);
+            while !self.at_display_clause() && !self.check(Kind::Period) && !self.at_end() {
+                except.push(self.parse_except_field()?);
             }
         }
 
         let mut frame = None;
-        // Parse optional FRAME clause (may appear without WITH)
-        if self.check(Kind::Frame) || self.check(Kind::With) {
+        // Parse optional FRAME clause (may appear without WITH), the window
+        // and NO-ERROR: the tail of the statement.
+        if self.at_display_clause() {
+            if self.check(Kind::KwIn) {
+                self.advance();
+                self.advance(); // WINDOW
+                let window = self.parse_dropped_with_names();
+                head = join_tails(head, window);
+            }
             // Parse optional WITH FRAME clause
             if self.check(Kind::With) {
                 self.advance();
@@ -5511,7 +5528,7 @@ impl Parser<'_> {
             // inside expressions (e.g. title "..." + table.field + "...").
             // Skip all WITH options to statement end (handles field-access dots in
             // expressions like `title "prefix" + table.field + "suffix"`).
-            let tail = self.skip_tail_to_statement_end();
+            let tail = join_tails(head, self.skip_tail_to_statement_end());
             return Ok(self.stmt_with_tail(
                 StatementKind::Display {
                     stream_name,
@@ -5525,20 +5542,75 @@ impl Parser<'_> {
 
         self.expect_period("Expected '.' after DISPLAY statement")?;
 
-        Ok(self.stmt(StatementKind::Display {
-            stream_name,
-            items,
-            except,
-            frame,
-        }))
+        Ok(self.stmt_with_tail(
+            StatementKind::Display {
+                stream_name,
+                items,
+                except,
+                frame,
+            },
+            head,
+        ))
+    }
+
+    /// An expression the statement does not keep, with the names in it as the
+    /// harvested names of a skipped tail: a variable it reads is still read.
+    fn parse_dropped_with_names(&mut self) -> Option<Box<SkippedTail>> {
+        let lo = self.current;
+        self.parse_expression_dropped();
+        let hi = self.current;
+        self.skipped_tail((lo, hi))
+    }
+
+    /// Whether the next token opens a clause that follows the items and the
+    /// `EXCEPT` list of a `DISPLAY`: `WITH`, `FRAME`, `IN WINDOW` or `NO-ERROR`.
+    /// A bare `IN` is not one, because `field IN FRAME f` is part of an item.
+    /// The `IN WINDOW` check is defensive: `parse_expression` takes a bare `IN`
+    /// of an item (`field IN FRAME f`) before the loops ask, and no valid input
+    /// is known that the `WINDOW` check alone decides.
+    fn at_display_clause(&self) -> bool {
+        matches!(self.peek().kind, Kind::With | Kind::Frame | Kind::NoError)
+            || (self.check(Kind::KwIn) && self.check_at(1, Kind::Window))
+    }
+
+    /// One entry of an `EXCEPT` field list: `field`, `table.field` or either with
+    /// a subscript (`table.field[2]`).
+    fn parse_except_field(&mut self) -> ParseResult<ExprId> {
+        let name = self.parse_identifier()?;
+        let mut field = self.spanned_expr(
+            name.span.start,
+            name.span.end,
+            ExpressionKind::Identifier(name),
+        );
+        while self.is_field_access_ahead() {
+            field = self.parse_field_access(field)?;
+        }
+        if self.check(Kind::LeftBracket) {
+            let lo = self.exprs.get(field).span.start;
+            self.advance(); // consume '['
+            let index = self.parse_expression()?;
+            self.expect_kind(
+                Kind::RightBracket,
+                "Expected ']' after field subscript in EXCEPT list",
+            )?;
+            let hi = self.prev_end();
+            field = self.spanned_expr(
+                lo,
+                hi,
+                ExpressionKind::ArrayAccess {
+                    array: field,
+                    index,
+                },
+            );
+        }
+        Ok(field)
     }
 
     /// Parse display items until `WITH`, `EXCEPT`, `FRAME`, or `.`.
     fn parse_display_items(&mut self) -> ParseResult<Vec<DisplayItem>> {
         let mut items = Vec::new();
-        while !self.check(Kind::With)
-            && !self.check(Kind::Except)
-            && !self.check(Kind::Frame)
+        while !self.check(Kind::Except)
+            && !self.at_display_clause()
             && !self.check(Kind::Period)
             && !self.at_end()
         {
@@ -5562,9 +5634,8 @@ impl Parser<'_> {
                 self.parse_expression_dropped();
                 // If we're now at a statement terminator, the WHEN was trailing; restart loop
                 // so the outer while condition can exit cleanly.
-                if self.check(Kind::With)
-                    || self.check(Kind::Except)
-                    || self.check(Kind::Frame)
+                if self.check(Kind::Except)
+                    || self.at_display_clause()
                     || self.check(Kind::Period)
                     || self.at_end()
                 {
@@ -9222,5 +9293,24 @@ impl Parser<'_> {
         self.expect_kind(Kind::KwAs, "Expected AS after parameter name")?;
         let data_type = self.parse_data_type()?;
         Ok(TriggerAssignParam { name, data_type })
+    }
+}
+
+/// The two skipped tails of one statement as one: the names of both and the
+/// bytes from the first to the last.
+fn join_tails(
+    first: Option<Box<SkippedTail>>,
+    second: Option<Box<SkippedTail>>,
+) -> Option<Box<SkippedTail>> {
+    match (first, second) {
+        (Some(mut a), Some(b)) => {
+            a.names.extend(b.names);
+            a.span = Span {
+                start: a.span.start.min(b.span.start),
+                end: a.span.end.max(b.span.end),
+            };
+            Some(a)
+        }
+        (a, b) => a.or(b),
     }
 }

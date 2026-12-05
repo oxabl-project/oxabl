@@ -142,7 +142,8 @@ the build that makes it.
   index and stops the running build (`forget_subtype_index`), as it clears the
   cache of reference lenses. The stamps of a pass can miss a change on disk
   (for example on a network mount), and the event is the editor's word that a
-  file changed.
+  file changed. A stopped build keeps nothing, also when it had read its last
+  file before the event and ends with an index after it.
 - **After an edit.** The index is built again when a pass stores a new graph,
   and when a request needs it. The facts of the files that did not change are
   memoized, so the build reads only the files that changed, and then builds the
@@ -531,6 +532,8 @@ shows that a request which polls finds the line. A class file with
   and the build is stopped and keeps nothing;
 - a newer pass stops the build of an older one, and only the newer index is
   kept, also when the older build ends with an index after the stop;
+- a watched-file event that comes while the build waits at its last class file
+  stops it, and the index that it ends with is not kept;
 - a build that panics fails each request that waits for it with the reason,
   and is not kept;
 - a request that waits for the build shows `begin`, `report` and `end` on its

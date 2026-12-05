@@ -222,6 +222,8 @@ impl Visitor<'_> {
             StatementKind::Throw(e) => self.walk_expression(*e),
 
             // ---- Output forms -------------------------------------------
+            // The `EXCEPT` entries are fields of the displayed record, judged
+            // by LINT0003 alone.
             StatementKind::Display { items, .. } => {
                 for item in items {
                     self.walk_expression(item.expression);

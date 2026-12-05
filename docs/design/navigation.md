@@ -130,17 +130,19 @@ schema. The rules are the ones that OpenEdge 12.8.9 applies, as its
 one and several indexes, `AS PRIMARY`, `LIKE-SEQUENTIAL`, own primary index,
 chains):
 
-- `LIKE t` takes all fields and all indexes of `t`, with their primary and
-  unique flags. `LIKE-SEQUENTIAL` takes the same.
+- `LIKE t` takes all fields of `t`. It takes all the indexes of `t`, with
+  their primary and unique flags, when the statement has no `USE-INDEX` and no
+  own `INDEX`. `LIKE-SEQUENTIAL` takes the same.
 - `USE-INDEX` takes only the indexes it names, listed in the order of the
   source table, not the order written. The one marked `AS PRIMARY` is the
   primary one. When none is marked, the inherited primary index stays primary
   if it is taken (`USE-INDEX ia USE-INDEX ib` and `USE-INDEX ib USE-INDEX ia`
   both keep `ia`), and a single non-primary index that is taken becomes
-  primary.
-- Own `FIELD` and `INDEX` definitions come after the inherited ones. An own
-  primary index replaces the inherited primary index. When no index is
-  primary, the first index is.
+  primary. An own `INDEX` is added to them.
+- An own `INDEX` with no `USE-INDEX` inherits no index: the temp-table has
+  only its own indexes. Own `FIELD` and `INDEX` definitions come after the
+  inherited ones. An own primary index replaces the inherited primary index.
+  When no index is primary, the first index is.
 
 When the source is a table that the loaded schema does not have, when no schema
 is loaded, or when the chain does not end, the hover does not count the

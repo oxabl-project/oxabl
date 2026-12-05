@@ -376,7 +376,10 @@ impl IndexSlot {
     }
 
     /// Record how `build` ended, and wake every request that waits for it. The
-    /// index is kept only when no newer build started. The test line is
+    /// index is kept only when no newer build started and nothing stopped the
+    /// build: a build that read its last file before `forget`
+    /// can end after it, with the stamp of a graph that is still current. The
+    /// test line is
     /// written before the wake, so a test that reads it after an answer finds
     /// the line of the build that answer waited for.
     fn finish(
@@ -391,7 +394,7 @@ impl IndexSlot {
             .as_ref()
             .is_some_and(|running| running.ticket == build.ticket);
         let outcome = match result {
-            Ok(index) if newest => {
+            Ok(index) if newest && !build.stop.load(Ordering::Relaxed) => {
                 state.built = Some(Arc::new(Built {
                     stamp: build.stamp.clone(),
                     index,

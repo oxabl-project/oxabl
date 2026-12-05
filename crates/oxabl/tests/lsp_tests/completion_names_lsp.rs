@@ -259,3 +259,66 @@ i|",
     list.contains(VARIABLE, &["iKeep"]);
     list.lacks(&["iGone"]);
 }
+
+const ITEMS: &str = "DEFINE VARIABLE dRunTotal AS DECIMAL NO-UNDO.
+DEFINE VARIABLE iCount AS INTEGER NO-UNDO.
+";
+
+/// N13.
+#[test]
+fn the_start_of_an_item_of_a_statement_with_a_list_of_items_offers_the_names() {
+    for line in [
+        "MESSAGE dRu|",
+        "MESSAGE iCount dRu|",
+        "MESSAGE \"a\" dRu|",
+        "MESSAGE STRING(iCount) dRu|",
+        "DISPLAY dRu|",
+        "DISPLAY iCount dRu|",
+        "DISPLAY STREAM s iCount dRu|",
+        "PUT dRu|",
+        "PUT UNFORMATTED dRu|",
+        "PUT UNFORMATTED iCount dRu|",
+        "EXPORT iCount dRu|",
+        "UPDATE dRu|",
+        "UPDATE iCount dRu|",
+        "SET iCount dRu|",
+        "ENABLE iCount dRu|",
+        "FORM dRu|",
+        "ASSIGN dRu|",
+        "ASSIGN iCount = 1 dRu|",
+        "IF iCount > 0 THEN MESSAGE dRu|",
+        // The rows that passed before.
+        "dRu|",
+        "MESSAGE (dRu|",
+        "MESSAGE iCount + dRu|",
+        "IF dRu|",
+        "iCount = dRu|",
+    ] {
+        let mut ws = Files::config_n(Case::Upper).start();
+        let answer = ws.complete("main.p", &format!("{ITEMS}{line}"));
+        let list = answer.list();
+        assert!(
+            list.items
+                .iter()
+                .any(|item| item["label"] == json!("dRunTotal")),
+            "{line}: {}",
+            list.summary()
+        );
+    }
+}
+
+/// N14.
+#[test]
+fn the_tail_of_a_message_or_display_statement_offers_no_names() {
+    for line in [
+        "MESSAGE iCount VIEW-AS ALERT-BOX dRu|",
+        "MESSAGE iCount VIEW-AS ALERT-BOX BUTTONS dRu|",
+        "DISPLAY iCount WITH FRAME f dRu|",
+        "DISPLAY iCount WITH dRu|",
+        "DISPLAY iCount FORMAT dRu|",
+    ] {
+        let mut ws = Files::config_n(Case::Upper).start();
+        ws.complete("main.p", &format!("{ITEMS}{line}"))
+            .assert_null();
+    }
+}

@@ -32,6 +32,10 @@
 //!   exists, so a class named like a built-in type, in a file with no `USING`, is
 //!   a limit. A system handle in the case of a class (`Session`) is a class in
 //!   the same files.
+//! - **Command text.** The words after `UNIX`, `DOS` and `OS-COMMAND` (after their
+//!   `SILENT`, `NO-WAIT` and `NO-CONSOLE` options), and the program and arguments
+//!   after `THROUGH` up to its first option, go to the shell as written. A
+//!   `VALUE(...)` argument is an expression and is not command text.
 //!
 //! A member after a `:` is not a name, but neither its case nor its expansion is
 //! the keyword pass's to change (`o:Init()` is not `o:INITIAL()`, and
@@ -58,7 +62,127 @@ pub(crate) fn operand_names(source: &str, toks: &[Token], sig: &[usize]) -> Vec<
         }
     }
     cast_types(toks, sig, &mut names);
+    command_words(source, toks, sig, &mut names);
     names
+}
+
+/// The words after `THROUGH` that end the command: the options of the phrase.
+/// Most of them lex as identifiers, so the text decides.
+const THROUGH_OPTIONS: [&str; 7] = [
+    "echo",
+    "no-echo",
+    "map",
+    "no-map",
+    "convert",
+    "no-convert",
+    "unbuffered",
+];
+
+/// Marks every word of the command text of `UNIX`, `DOS` and `OS-COMMAND`, and of
+/// the program and arguments after `THROUGH`. The shell reads these as written,
+/// so no pass may respell them. A `VALUE(...)` argument is an expression and
+/// keeps the normal rules. The command ends at the period that ends the
+/// statement, and a `THROUGH` command at the first option of the phrase.
+fn command_words(source: &str, toks: &[Token], sig: &[usize], names: &mut [bool]) {
+    let rules = Rules {
+        source,
+        toks,
+        sig,
+        may_use: false,
+    };
+    let text = |p: usize| toks[sig[p]].slice(source);
+    for p in 0..sig.len() {
+        let kind = toks[sig[p]].kind;
+        match kind {
+            Kind::Unix | Kind::Dos | Kind::OsCommand => {
+                // A field or a member of that name is no statement.
+                let member = p > 0
+                    && matches!(
+                        toks[sig[p - 1]].kind,
+                        Kind::Period | Kind::Colon | Kind::DoubleColon
+                    )
+                    && toks[sig[p - 1]].end == toks[sig[p]].start;
+                let assigned = sig
+                    .get(p + 1)
+                    .is_some_and(|&n| toks[n].kind == Kind::Equals);
+                if member || assigned {
+                    continue;
+                }
+                let mut start = p + 1;
+                while start < sig.len() {
+                    let option = text(start).eq_ignore_ascii_case("silent")
+                        || (kind == Kind::OsCommand
+                            && (toks[sig[start]].kind == Kind::NoWait
+                                || text(start).eq_ignore_ascii_case("no-console")));
+                    if !option {
+                        break;
+                    }
+                    start += 1;
+                }
+                mark_command(&rules, start, false, names);
+            }
+            Kind::Through | Kind::Thru => mark_command(&rules, p + 1, true, names),
+            _ => {}
+        }
+    }
+}
+
+/// Marks the words from `sig[start]` to the end of the command.
+fn mark_command(rules: &Rules, start: usize, stop_at_option: bool, names: &mut [bool]) {
+    let Rules {
+        source, toks, sig, ..
+    } = *rules;
+    let mut p = start;
+    while p < sig.len() {
+        let i = sig[p];
+        let tok = &toks[i];
+        // The lexer reads `&1` of `2>&1` as a comment to the end of the line,
+        // and the period of the statement can be its last character.
+        let before = p.checked_sub(1).map_or(0, |q| sig[q] + 1);
+        if toks[before..i].iter().any(|c| {
+            let text = c.slice(source);
+            c.kind == Kind::Comment && text.starts_with('&') && text.ends_with('.')
+        }) {
+            return;
+        }
+        // A period that touches the next token is part of a name (`a.txt`).
+        let ends = tok.kind == Kind::Period
+            && toks
+                .get(i + 1)
+                .is_none_or(|n| n.start != tok.end || n.kind == Kind::Comment);
+        let option = stop_at_option
+            && THROUGH_OPTIONS
+                .iter()
+                .any(|o| tok.slice(source).eq_ignore_ascii_case(o));
+        if ends || option {
+            return;
+        }
+        if tok.kind == Kind::Value
+            && sig
+                .get(p + 1)
+                .is_some_and(|&n| toks[n].kind == Kind::LeftParen)
+        {
+            // Skip the expression to its closing parenthesis.
+            let mut depth = 0u32;
+            p += 1;
+            while p < sig.len() {
+                match toks[sig[p]].kind {
+                    Kind::LeftParen => depth += 1,
+                    Kind::RightParen => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                p += 1;
+            }
+        } else if is_word(source, tok) {
+            names[i] = true;
+        }
+        p += 1;
+    }
 }
 
 fn is_word(source: &str, tok: &Token) -> bool {

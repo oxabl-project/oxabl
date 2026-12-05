@@ -4,12 +4,14 @@
 //! This is the one definition of those rules; the hover and the effects
 //! analysis both read it. The rules are the ones OpenEdge 12.8.9 applies:
 //!
-//! - `LIKE src` takes all fields and indexes of `src`.
+//! - `LIKE src` takes all fields and indexes of `src` when the statement has
+//!   no `USE-INDEX` and no own `INDEX`.
 //! - `USE-INDEX` takes only the named indexes, in the order of `src`. The one
 //!   marked `AS PRIMARY` is primary. With none marked, the primary index of
-//!   `src` stays primary when it is taken.
-//! - An own `INDEX` is added to the inherited ones. An own `IS PRIMARY` index
-//!   replaces the inherited primary index.
+//!   `src` stays primary when it is taken. An own `INDEX` is added to them.
+//! - An own `INDEX` without `USE-INDEX` inherits no index: the temp-table has
+//!   only its own indexes. An own `IS PRIMARY` index replaces the inherited
+//!   primary index.
 //! - A table has one primary index. When none is marked, the first is.
 
 use oxabl_ast::{NamePool, TempTableIndex, UseIndex};
@@ -97,11 +99,18 @@ impl EffectiveTable {
         names: &NamePool,
     ) -> EffectiveTable {
         let (mut all_fields, mut inherited) = match source {
-            Some(source) if use_indexes.is_empty() => (source.fields, source.indexes),
-            Some(source) => (
-                source.fields,
-                used_indexes(source.indexes, use_indexes, names),
-            ),
+            Some(source) => {
+                let inherited = if !use_indexes.is_empty() {
+                    used_indexes(source.indexes, use_indexes, names)
+                } else if indexes.is_empty() {
+                    source.indexes
+                } else {
+                    // An own `INDEX` without `USE-INDEX` inherits no index:
+                    // OpenEdge 12.8.9 gives the temp-table only its own.
+                    Vec::new()
+                };
+                (source.fields, inherited)
+            }
             None => (Vec::new(), Vec::new()),
         };
         all_fields.extend(fields.into_iter().map(str::to_string));

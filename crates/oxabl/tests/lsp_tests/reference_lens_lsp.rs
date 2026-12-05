@@ -1540,6 +1540,66 @@ fn a_persistent_trigger_with_a_computed_program_makes_a_program_count_incomplete
     );
 }
 
+#[test]
+fn a_persistent_trigger_that_names_a_program_is_a_reference_to_it() {
+    const PROG: &str = "PROCEDURE hello:\nEND PROCEDURE.\n";
+    let ws = Workspace::new(&[
+        ("oxabl.toml", CONFIG),
+        ("prog.p", PROG),
+        (
+            "main.p",
+            "DEFINE BUTTON b.\nON CHOOSE OF b PERSISTENT RUN prog.p.\n",
+        ),
+    ]);
+    let mut session = start(&ws);
+    let titles = titles_of(&mut session, &ws, "prog.p", PROG);
+    assert_eq!(titles[0], "1 reference · used by 1 file", "{titles:?}");
+}
+
+const RCODE: &str = "a RUN of r-code can run it";
+
+#[test]
+fn a_run_of_r_code_makes_the_count_of_a_program_with_that_stem_incomplete() {
+    const PROG: &str = "PROCEDURE hello:\nEND PROCEDURE.\n";
+    const WIDGET: &str = "PROCEDURE hello:\nEND PROCEDURE.\n";
+    let ws = Workspace::new(&[
+        ("oxabl.toml", CONFIG),
+        ("prog.p", PROG),
+        ("widget.w", WIDGET),
+        ("other.p", "PROCEDURE hello:\nEND PROCEDURE.\n"),
+        ("main.p", "RUN bin/PROG.R.\nRUN widget.r.\n"),
+    ]);
+    let mut session = start(&ws);
+    let titles = titles_of(&mut session, &ws, "prog.p", PROG);
+    assert_eq!(
+        titles[0],
+        format!("0+ references · used by 0+ files · incomplete: {RCODE}")
+    );
+    let titles = titles_of(&mut session, &ws, "widget.w", WIDGET);
+    assert_eq!(
+        titles[0],
+        format!("0+ references · used by 0+ files · incomplete: {RCODE}"),
+        "{titles:?}"
+    );
+    // No r-code of this stem is run: the count is exact.
+    let titles = titles_of(
+        &mut session,
+        &ws,
+        "other.p",
+        "PROCEDURE hello:\nEND PROCEDURE.\n",
+    );
+    assert_eq!(titles[0], "0 references · used by 0 files", "{titles:?}");
+
+    // The call goes: the program count is exact again.
+    std::fs::write(ws.path("main.p"), "MESSAGE 1.\n").unwrap();
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+        "params": {"changes": [{"uri": file_uri(&ws.path("main.p")), "type": 2}]}
+    }));
+    let found = resolved_titles(&mut session, &ws.path("prog.p"));
+    assert_eq!(found[0].1, "0 references · used by 0 files", "{found:?}");
+}
+
 const SUBSCRIBE: &str = "a class event Subscribe can call it";
 
 const PUB: &str = "CLASS app.Pub:\n  DEFINE PUBLIC EVENT Changed SIGNATURE VOID ().\n\

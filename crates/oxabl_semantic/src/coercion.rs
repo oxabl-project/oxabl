@@ -231,6 +231,12 @@ fn primitive_assignable(from: PrimitiveTy, to: PrimitiveTy) -> bool {
         (Date, Datetime) | (Date, DatetimeTz) => true,
         (Datetime, DatetimeTz) => true,
         (Character, Longchar) => true,
+        // A large object holds the same data as the type beside it. The
+        // compiler takes each pair in both directions (OpenEdge 12.8.9) and
+        // never warns. A BLOB with a CHARACTER and a CLOB with a BLOB stay
+        // refused.
+        (Character | Longchar, Clob) | (Clob, Character | Longchar) => true,
+        (Memptr, Blob) | (Blob, Memptr) => true,
         // Narrowing — assignable in v1, with LINT0004 severity decided by
         // `is_narrowing_warning` above.
         (Decimal, Integer) | (Decimal, Int64) => true,
@@ -315,6 +321,39 @@ mod tests {
             &p(PrimitiveTy::Longchar),
             &p(PrimitiveTy::Character)
         ));
+    }
+
+    #[test]
+    fn character_longchar_and_clob_assign_both_ways_with_no_warning() {
+        use PrimitiveTy::*;
+        for (a, b) in [(Character, Clob), (Longchar, Clob)] {
+            for (from, to) in [(a, b), (b, a)] {
+                assert!(assignable(&p(from), &p(to)), "{from:?} to {to:?}");
+                assert!(!is_narrowing_warning(&p(from), &p(to)));
+            }
+        }
+    }
+
+    #[test]
+    fn memptr_and_blob_assign_both_ways() {
+        use PrimitiveTy::*;
+        assert!(assignable(&p(Memptr), &p(Blob)));
+        assert!(assignable(&p(Blob), &p(Memptr)));
+    }
+
+    #[test]
+    fn blob_and_character_and_clob_and_blob_are_not_assignable() {
+        use PrimitiveTy::*;
+        for (from, to) in [
+            (Character, Blob),
+            (Blob, Character),
+            (Longchar, Blob),
+            (Blob, Clob),
+            (Clob, Blob),
+            (Memptr, Clob),
+        ] {
+            assert!(!assignable(&p(from), &p(to)), "{from:?} to {to:?}");
+        }
     }
 
     #[test]

@@ -515,6 +515,30 @@ fn a_call_through_a_handle_that_oxabl_cannot_follow_makes_the_rename_refuse() {
     assert!(files[&lib].contains("PROCEDURE assist:"), "{files:?}");
 }
 
+#[test]
+fn a_run_of_r_code_that_sets_a_handle_makes_the_rename_of_its_routines_refuse() {
+    const RCODE_MAIN: &str = "DEFINE VARIABLE hLib AS HANDLE NO-UNDO.\n\
+        RUN lib.r PERSISTENT SET hLib.\n\
+        RUN doWork IN hLib.\n";
+    const ELSEWHERE: &str = "PROCEDURE doIt:\nEND PROCEDURE.\n";
+    let ws = Workspace::new(&[
+        ("lib.p", LIB),
+        ("main.p", RCODE_MAIN),
+        ("elsewhere.p", ELSEWHERE),
+    ]);
+    let lib = ws.path("lib.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&lib, LIB);
+    // The call in `main.p` runs `lib.p` as r-code, and no search reaches it.
+    let message = refused(&mut session, &lib, LIB, "doWork:", 0, "doTask");
+    assert!(message.contains("RUN of r-code"), "{message}");
+    // No `RUN` names r-code of this program: the rename goes through.
+    let other = ws.path("elsewhere.p");
+    session.open(&other, ELSEWHERE);
+    let files = renamed(&mut session, &other, ELSEWHERE, "doIt:", 0, "doThat");
+    assert!(files[&other].contains("PROCEDURE doThat:"), "{files:?}");
+}
+
 const STRINGS: &str = "DEFINE TEMP-TABLE ttEmp NO-UNDO\n\
     \x20   FIELD empName AS CHARACTER.\n\
     DEFINE VARIABLE hBuf AS HANDLE NO-UNDO.\n\
