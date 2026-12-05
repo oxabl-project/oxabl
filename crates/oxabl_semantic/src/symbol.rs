@@ -37,6 +37,11 @@ pub struct SymbolId(u32);
 /// ([`SymbolTable::insert`] asserts), and a type index is below `0xFFFF`.
 const BUILTIN_SYMBOL_BASE: u32 = 0xFFFF_0000;
 
+/// The first id of the members of the built-in types ([`SymbolId::builtin_member`]): the type in
+/// 11 bits, the role in 1 bit and the place of the name in its surface in 16 bits, below
+/// [`BUILTIN_SYMBOL_BASE`].
+const MEMBER_SYMBOL_BASE: u32 = 0xF000_0000;
+
 impl SymbolId {
     #[inline]
     pub const fn new(n: u32) -> Self {
@@ -64,6 +69,51 @@ impl SymbolId {
         self.0
             .checked_sub(BUILTIN_SYMBOL_BASE)
             .map(BuiltinTypeId::from_index)
+    }
+
+    /// The member of the built-in type `ty` at the place `slot` of its surface, as a reference
+    /// from outside the type (`outside`) or from the body of a subclass reads it
+    /// ([`crate::builtin::sets`]). Every file shares it, as the symbol of a type.
+    #[inline]
+    pub(crate) fn builtin_member(ty: BuiltinTypeId, slot: u32, outside: bool) -> SymbolId {
+        assert!(ty.index() < 1 << 11, "a type index fits 11 bits");
+        assert!(slot < 1 << 16, "a place of a surface fits 16 bits");
+        SymbolId(MEMBER_SYMBOL_BASE | ty.index() << 17 | u32::from(outside) << 16 | slot)
+    }
+
+    /// The type, the place and the role of the member of a built-in type that this id names, if
+    /// it names one.
+    #[inline]
+    pub(crate) fn as_builtin_member(self) -> Option<(BuiltinTypeId, u32, bool)> {
+        self.is_builtin_member().then(|| {
+            let bits = self.0 - MEMBER_SYMBOL_BASE;
+            (
+                BuiltinTypeId::from_index(bits >> 17),
+                bits & 0xFFFF,
+                bits & 1 << 16 != 0,
+            )
+        })
+    }
+
+    /// Whether this id names a member of a built-in type: one subtraction and one test.
+    #[inline]
+    pub(crate) fn is_builtin_member(self) -> bool {
+        self.0.wrapping_sub(MEMBER_SYMBOL_BASE) < BUILTIN_SYMBOL_BASE - MEMBER_SYMBOL_BASE
+    }
+}
+
+/// The set of the member of a built-in type that `anchor` names ([`SymbolId::builtin_member`]):
+/// its rows, with the type as the receiver.
+#[inline(never)]
+fn shared_overloads(anchor: SymbolId) -> Overloads<'static> {
+    let ty = anchor.as_builtin_member().map(|(ty, _, _)| ty);
+    assert!(ty.is_some(), "the id of a member of a built-in type");
+    let set = crate::builtin::sets::set_of_id(anchor);
+    Overloads {
+        lone: None,
+        own: &[],
+        set: &set.rows,
+        receiver: ty.map_or(anchor, SymbolId::builtin),
     }
 }
 
@@ -96,6 +146,9 @@ fn make_builtin_type_symbol(ty: BuiltinTypeId) -> Symbol {
 fn not_in_arena(id: SymbolId, base: u32) -> &'static Symbol {
     if id.raw() < base {
         return crate::builtins::seeded_symbol(id.raw());
+    }
+    if id.as_builtin_member().is_some() {
+        return &crate::builtin::sets::set_of_id(id).symbol;
     }
     match id.as_builtin() {
         Some(ty) => builtin_type_symbol_of(ty),
@@ -760,6 +813,10 @@ fn reserve_records(records: &mut Vec<SetRecord>) {
     records.reserve_exact(RECORDS_UP_FRONT);
 }
 
+/// The members of built-in types that the list of [`SymbolSideMaps::builtin_members`] holds
+/// before it grows.
+const BUILTIN_MEMBERS_UP_FRONT: usize = 16;
+
 /// The built-in types that the table of [`SymbolSideMaps::builtin_types`] holds before it grows.
 const BUILTIN_TYPES_UP_FRONT: usize = 8;
 
@@ -805,30 +862,6 @@ impl InheritedSets {
             receiver: receiver.raw(),
         };
         self.members.extend_from_slice(members);
-        self.insert_record(extras, record);
-    }
-
-    /// Start a run of rows at the end of `members`, which [`Self::close`] ends: the rows of a
-    /// built-in name go there one by one, with no list of their own.
-    fn open_rows(&mut self) -> u32 {
-        // The first set of built-in rows takes room for the others: a file that names a member of
-        // a built-in type names a few, with many overloads.
-        if self.members.capacity() < MEMBERS_UP_FRONT {
-            self.members.reserve(MEMBERS_UP_FRONT);
-        }
-        position(self.members.len())
-    }
-
-    /// Record the run of `members` from `at` to its end as the set of `anchor`.
-    fn close(&mut self, extras: bool, anchor: SymbolId, at: u32, receiver: SymbolId) {
-        let end = position(self.members.len());
-        assert!(at < end, "a set has a declaration");
-        let record = SetRecord {
-            anchor: anchor.raw(),
-            at,
-            len: end - at,
-            receiver: receiver.raw(),
-        };
         self.insert_record(extras, record);
     }
 
@@ -975,6 +1008,9 @@ struct SymbolSideMaps {
     builtin_types: Vec<BuiltinTypeId>,
     /// The overload sets and the built-in member rows of the inherited members.
     inherited_sets: InheritedSets,
+    /// The members of built-in types that the file named from outside a type
+    /// ([`SymbolId::builtin_member`]), sorted: every file shares their sets.
+    builtin_members: Vec<SymbolId>,
     /// The built-in types and member rows that the file uses.
     builtin_uses: std::sync::OnceLock<BuiltinUses>,
     /// What the resolve pass found out about .NET types of the catalog: the
@@ -997,7 +1033,11 @@ impl SymbolSideMaps {
         types.dedup();
         let all = &self.inherited_sets.members;
         let mut members: Vec<BuiltinMemberId> = Vec::with_capacity(all.len());
-        for member in all {
+        let shared = self
+            .builtin_members
+            .iter()
+            .flat_map(|&id| crate::builtin::sets::set_of_id(id).rows.iter());
+        for member in all.iter().chain(shared) {
             if let Overload::Row(row) = member {
                 members.push(row.member());
             }
@@ -1014,7 +1054,11 @@ impl SymbolSideMaps {
             return true;
         }
         let mut known = false;
-        for member in &self.inherited_sets.members {
+        let shared = self
+            .builtin_members
+            .iter()
+            .flat_map(|&id| crate::builtin::sets::set_of_id(id).rows.iter());
+        for member in self.inherited_sets.members.iter().chain(shared) {
             if let Overload::Row(row) = member {
                 crate::row_types::row_class_types(row.member(), &mut |named| {
                     known |= named == ty;
@@ -1027,7 +1071,9 @@ impl SymbolSideMaps {
         false
     }
 
-    /// [`SymbolTable::overloads`] of an anchor that has a set or an own overload set.
+    /// [`SymbolTable::overloads`] of an anchor that has a set or an own overload set. The member
+    /// of a built-in type that every file shares is asked here: a file that names one has side
+    /// maps ([`SymbolTable::note_builtin_member`]).
     #[inline]
     fn overloads(&self, anchor: SymbolId) -> Option<Overloads<'_>> {
         let sets = &self.inherited_sets;
@@ -1040,6 +1086,9 @@ impl SymbolSideMaps {
                 set: sets.run(record),
                 receiver: SymbolId(record.receiver),
             });
+        }
+        if anchor.is_builtin_member() {
+            return Some(shared_overloads(anchor));
         }
         let own = (!self.method_overloads.is_empty())
             .then(|| self.method_overloads.get(&anchor))
@@ -1165,7 +1214,7 @@ impl SymbolTable {
     #[inline]
     pub fn insert(&mut self, symbol: Symbol) -> SymbolId {
         // An arena of 0xFFFF_0000 symbols would hold 256 GB: it stays below the built-in ids.
-        debug_assert!(self.len() < BUILTIN_SYMBOL_BASE as usize);
+        debug_assert!(self.len() < MEMBER_SYMBOL_BASE as usize);
         let id = SymbolId::new(self.base + self.arena.len() as u32);
         self.arena.push(symbol);
         id
@@ -1418,52 +1467,6 @@ impl SymbolTable {
         members.push(member);
     }
 
-    /// Start the set of a built-in name: [`Self::push_set_row`] adds its rows, and
-    /// [`Self::close_row_set`] or [`Self::drop_row_set`] ends it. The place it gives names the
-    /// start of the set.
-    #[inline]
-    pub(crate) fn open_row_set(&mut self) -> u32 {
-        self.side_mut().inherited_sets.open_rows()
-    }
-
-    /// Add a row to the set that [`Self::open_row_set`] started.
-    #[inline]
-    pub(crate) fn push_set_row(&mut self, row: RowRef) {
-        self.side_mut()
-            .inherited_sets
-            .members
-            .push(Overload::Row(row));
-    }
-
-    /// The rows of the set that started at `at`, so far.
-    pub(crate) fn set_rows_from(&self, at: u32) -> &[Overload] {
-        self.side.as_deref().map_or(&[], |side| {
-            side.inherited_sets
-                .members
-                .get(at as usize..)
-                .unwrap_or(&[])
-        })
-    }
-
-    /// Forget the set that started at `at`: no member answered.
-    pub(crate) fn drop_row_set(&mut self, at: u32) {
-        if let Some(side) = self.side.as_deref_mut() {
-            side.inherited_sets.members.truncate(at as usize);
-        }
-    }
-
-    /// End the set that started at `at` as the overload set of `anchor`, a member of `receiver`.
-    pub(crate) fn close_row_set(&mut self, anchor: SymbolId, at: u32, receiver: SymbolId) {
-        // `overload_set_data_type` reads the set of an inherited member or a method only.
-        debug_assert!(self.may_have_set(anchor));
-        let sets = &mut self.side_mut().inherited_sets;
-        assert!(
-            matches!(sets.members.get(at as usize), Some(Overload::Row(_))),
-            "a set of rows starts with a row"
-        );
-        sets.close(false, anchor, at, receiver);
-    }
-
     /// Keep the declarations of the inherited member `anchor` of the class `receiver`: the first
     /// is the anchor itself, or the built-in row that the anchor stands for. One record for the
     /// set, with no allocation of its own. A set of one symbol is not kept: the anchor alone says
@@ -1492,6 +1495,10 @@ impl SymbolTable {
 
     /// The set of the inherited member `anchor`, and the class whose member it is.
     fn inherited_set(&self, anchor: SymbolId) -> Option<(&[Overload], SymbolId)> {
+        if anchor.is_builtin_member() {
+            let set = shared_overloads(anchor);
+            return Some((set.set, set.receiver));
+        }
         let sets = &self.side.as_deref()?.inherited_sets;
         if sets.sets.is_empty() {
             return None;
@@ -1572,6 +1579,7 @@ impl SymbolTable {
             .then(|| SetRecord::find(&sets.sets, anchor))
             .flatten()
         {
+            _ if anchor.is_builtin_member() => shared_overloads(anchor),
             Some(record) => Overloads {
                 lone: None,
                 own: &[],
@@ -1864,6 +1872,21 @@ impl SymbolTable {
             side.builtin_uses
                 .get_or_init(|| side.collect_builtin_uses())
         })
+    }
+
+    /// Note that the file named the member `id` of a built-in type ([`SymbolId::builtin_member`]),
+    /// for its built-in uses.
+    pub(crate) fn note_builtin_member(&mut self, id: SymbolId) {
+        debug_assert!(id.as_builtin_member().is_some());
+        let members = &mut self.side_mut().builtin_members;
+        if let Err(at) = members.binary_search_by_key(&id.raw(), |m| m.raw()) {
+            // A file that names one member of a built-in type names a few: room for them at the
+            // first, in one allocation.
+            if members.capacity() == 0 {
+                members.reserve(BUILTIN_MEMBERS_UP_FRONT);
+            }
+            members.insert(at, id);
+        }
     }
 
     /// The built-in type that the class or interface symbol `sym` stands for. `None` for a

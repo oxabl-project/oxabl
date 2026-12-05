@@ -541,6 +541,36 @@ fn a_member_name_is_one_symbol_for_each_receiver() {
 }
 
 #[test]
+fn a_member_of_a_built_in_receiver_is_shared_by_every_file_and_is_a_use_of_each() {
+    // Two files name `NumMessages` of `AppError`: the member is one id that the catalog gives,
+    // with no symbol of either file, and each file counts its rows as its built-in uses.
+    let source = |n: &str| {
+        format!(
+            "DEFINE VARIABLE oErr AS Progress.Lang.AppError NO-UNDO.\n\
+             DEFINE VARIABLE {n} AS INTEGER NO-UNDO.\n\
+             {n} = oErr:NumMessages.\n"
+        )
+    };
+    let (a, b) = (analyze(&source("n")), analyze(&source("m")));
+    let (rows_a, rows_b) = (member_rows(&a), member_rows(&b));
+    assert_eq!(rows_a.len(), 1, "{rows_a:?}");
+    assert_eq!(rows_a[0].1, "NumMessages");
+    assert_eq!(rows_a[0].2, rows_b[0].2, "one id for every file");
+    assert!(
+        (rows_a[0].2.raw() as usize) >= a.symbols.len(),
+        "no symbol of the file stands for the member"
+    );
+    let row = a.symbols.builtin_member(rows_a[0].2);
+    assert!(row.is_some());
+    for sem in [&a, &b] {
+        assert!(
+            row.is_some_and(|row| sem.symbols.builtin_uses().members.contains(&row)),
+            "the row is a built-in use of the file"
+        );
+    }
+}
+
+#[test]
 fn a_property_that_several_levels_declare_is_judged_by_its_whole_set() {
     // `EntrySet` declares `Size`, and so do the interfaces it implements: the surface keeps a
     // row of each, and a reference reads the set of its rows, which agree on the type. The check
