@@ -695,6 +695,7 @@ impl<'a> Reader<'a> {
             help,
             fixes: Vec::new(),
             needs_complete_class_listing: false,
+            unless_skipped_text_holds: None,
         })
     }
 }

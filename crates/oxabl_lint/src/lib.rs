@@ -18,6 +18,12 @@
 //! diagnostic. A project that had silenced `unused-variable` therefore needs to
 //! silence `assigned-but-never-read` as well to keep the write-only half quiet.
 //!
+//! Both stay silent for a name that an `&IF` branch the preprocessor did not
+//! take holds: another compile of the file (another includer, another `OPSYS`,
+//! a defined name) can take that branch and read the variable. The rule marks
+//! the finding (`Diagnostic::unless_skipped_text_holds`), and the collector,
+//! which has the skipped text, drops it.
+//!
 //! # Registry, groups and configuration
 //!
 //! Every rule is registered in a [`Registry`] with its [`RuleMeta`]: code,

@@ -2165,6 +2165,13 @@ pub fn collect_from_parsed(
     );
     let registry = oxabl_lint::Registry::builtin_shared();
     for mut d in linted {
+        // Another compile of the file can take a branch that this one skipped.
+        if d.unless_skipped_text_holds
+            .as_deref()
+            .is_some_and(|word| expanded.skipped_text_may_hold(word))
+        {
+            continue;
+        }
         if everything
             && registry
                 .rules()
