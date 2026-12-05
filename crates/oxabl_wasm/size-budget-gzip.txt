@@ -1,0 +1,14 @@
+# The size in bytes of target/wasm32-unknown-unknown/release/oxabl_wasm.wasm with `gzip -9` (the
+# size that a browser downloads), which the `wasm` job measures as `gzip -9 < module | wc -c`.
+# The job fails when it is more than 1% over this number, and when it is more than 5% under it:
+# the pull request that changes the size writes the new number here (the same band as
+# size-budget.txt).
+# The design budget of the built-in catalog is at most 50,000 bytes more than the module before
+# the readers moved to the catalog (2,007,923 bytes), which is 2,057,923. The module of master is
+# 2,026,074 bytes (the catalog of .NET types and the Windows paths moved the base), so the budget
+# against master is 2,076,074. The module of this branch is 2,100,231 bytes: 74,157 over master,
+# so the gzip budget is MISSED by 24,157 bytes (the second performance pass added 4,127 bytes of
+# code, mostly the hash tables of the names). This number is a guard against growth, not a claim
+# that the budget is met (`docs/design/builtin-data-layout.md`, "Cost", lists the levers that are
+# left; two of them are decisions for the maintainer).
+2100231

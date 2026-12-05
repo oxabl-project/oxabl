@@ -1,0 +1,10 @@
+# The size in bytes of target/wasm32-unknown-unknown/release/oxabl_wasm.wasm, which the `wasm` job
+# builds with `cargo build -p oxabl_wasm --target wasm32-unknown-unknown --release`.
+# The job fails when the module is more than 1% over this number, and when it is more than 5%
+# under it: the pull request that changes the size writes the new number here.
+# The design budget of the built-in catalog is at least 300 KB smaller than the module before the
+# readers moved to the catalog (7,849,702 bytes). The module of master is 7,916,897 bytes (the
+# catalog of .NET types and the Windows paths moved the base). The module of this branch is
+# 7,609,390 bytes, 307,507 under master: the size budget is met.
+# The gzip size has its own file, size-budget-gzip.txt, with the same band.
+7609390

@@ -311,19 +311,24 @@ struct Window {
     after_include: bool,
 }
 
-/// Whether the token `at` is in the header of a `DO`, `REPEAT` or `FOR`
-/// block, where a `:` that follows a frame, a browse or a stream name ends
-/// the header (`DO WITH FRAME f:`). An include or a macro in the statement
-/// also gives true: oxabl cannot read it, so it takes no list.
+/// Whether the token `at` is a `FRAME`, `BROWSE` or `STREAM` keyword that
+/// ends the header of a `DO`, `REPEAT` or `FOR` block: it follows `WITH`,
+/// `IN` or `DOWN`, so a `:` after its name closes the header (`DO WITH FRAME
+/// f:`). Any other static-object keyword in a header (`DO WHILE QUERY q:`) is
+/// part of an expression and takes members. An include or a macro in the
+/// statement also gives true: oxabl cannot read it, so it takes no list.
 pub(super) fn in_block_header(text: &str, tokens: &TokenStream<'_>, at: usize) -> bool {
     match statement_window(text, tokens, at) {
         None => true,
         // An include in the header makes the header unreadable, as before.
         Some(window) => {
             window.after_include
-                || window.tokens.first().is_some_and(|first| {
+                || (window.tokens.first().is_some_and(|first| {
                     matches!(tokens[*first].kind, Kind::Do | Kind::Repeat | Kind::KwFor)
-                })
+                }) && matches!(tokens[at].kind, Kind::Frame | Kind::Browse | Kind::Stream)
+                    && window.tokens.last().is_some_and(|last| {
+                        matches!(tokens[*last].kind, Kind::With | Kind::KwIn | Kind::Down)
+                    }))
         }
     }
 }

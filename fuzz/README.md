@@ -2,7 +2,7 @@
 
 `cargo-fuzz` targets for the lexer, the preprocessor and parser, the lint
 pipeline, the formatter, the document outline and navigation (go to definition,
-hover and document links), the reply parser of the AVM debug protocol, and the framing of the debug adapter.
+hover and document links), the reply parser of the AVM debug protocol, the framing of the debug adapter, and the validation of the built-in class catalog blob.
 The crate is outside the workspace, so `cargo build --workspace` needs no
 nightly toolchain. The CI job `Fuzz targets` formats and lints the crate on
 stable, so the targets keep compiling; it does not run them.
@@ -24,6 +24,7 @@ runs it for 60 seconds per target; `workflow_dispatch` takes the seconds.
 | `navigate` | On a fuzzed file, `.df` and include (`source \0 schema \0 include`) in a small workspace, go to definition, document highlights and hover at every offset and the document links never panic, every target is a file of the workspace, and every span is inside its file and on character boundaries. The schema browser's tree of the fuzzed `.df` holds the same tables and fields as the loader, both ways, also when an earlier file declares the tables it extends; every span of it is inside the file and on character boundaries; the language server's `byte_to_position` places every range where an independent count of lines and UTF-16 units does; and the tree serializes. |
 | `reply` | The frames of a stream never depend on where it is cut, a frame never holds a NUL, `parse_frame` never panics in either code page, and an error holds the text of the frame (`oxabl_debug`). A frame that parses is shown as the variables view of the debug adapter shows it: no panic, a value of at most 1001 characters, and no more references than the table holds (`oxabl_dap::vars`). |
 | `dap` | The messages of a stream of the Debug Adapter Protocol never depend on where it is cut, a body is never over the limit, a body that is not a request is `Malformed` with a reason, and the arguments of a request read as each request type never panic, and an `evaluate` expression that passes is a reference with no blank, quote, parenthesis, operator or `;` (`oxabl_dap`), and the path map (`oxabl_dap::pathmap`) never panics on any roots, paths or output text, and the text of a condition, a hit count and a log message (`oxabl_dap::rules`) never panics and a rule that parses is decided with any values. The target never runs the adapter: a `launch` in the input would start a process. |
+| `catalog` | `Catalog::decode` (`oxabl_semantic::builtin`) never panics on any bytes, for a blob as a cache file would be and for a valid blob with bytes changed (so the input gets past the header). A blob that decodes answers every read of the API without a panic, and the facts that the validation promises hold: a type is found by its name, a surface is in the order of the name ids and holds the rows of its names, a name is found in any case, and each direct supertype lists its subtype. The same bytes decode twice. |
 
 Each target runs its input with a stack of at least the analysis stack
 (`oxabl_common::stack`, 64 MiB), as the CLI and the daemon do: on a smaller

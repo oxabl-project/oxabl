@@ -3,13 +3,17 @@
 //!
 //! One walk of the `INHERITS` chain, through the workspace index. It reads a
 //! supertype name as the member walk of the resolver does
-//! ([`lookup_supertype`]) and ends where that walk makes a surface opaque.
+//! ([`lookup_supertype`]) and ends where that walk makes a surface opaque: at a
+//! built-in class other than `Progress.Lang.Object`.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+
+use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
 use oxabl_ast::{AstPools, StatementKind, StmtList};
 
+use crate::builtin::object_type;
 use crate::resolve::{SupertypeLookup, lookup_supertype};
 use crate::{
     ImportContext, IndexAnswer, IndexName, MemberDescriptor, MemberRecord, SymbolKind,
@@ -108,10 +112,15 @@ pub(crate) fn chain_records(
 ) -> InheritedRecords {
     let mut levels: Vec<Vec<Member>> = Vec::new();
     let mut opaque = false;
-    let mut visited: HashSet<IndexName> = own.into_iter().collect();
+    // A chain is a few classes long: a list is smaller code than one more set.
+    let mut visited: SmallVec<[IndexName; 4]> = own.into_iter().collect();
     let mut next = match start {
         ChainStart::Parent { imports, raw } => match lookup_supertype(index, &imports, raw) {
             SupertypeLookup::Class(name) => Some(name),
+            SupertypeLookup::Builtin(ty) => {
+                opaque = Some(ty) != object_type();
+                None
+            }
             SupertypeLookup::Assembly => {
                 opaque = true;
                 None
@@ -124,9 +133,10 @@ pub(crate) fn chain_records(
         ChainStart::Class(name) => Some(name),
     };
     while let Some(name) = next.take() {
-        if !visited.insert(name.clone()) {
+        if visited.contains(&name) {
             break;
         }
+        visited.push(name.clone());
         let IndexAnswer::Found(descriptor) = index.class(&name) else {
             opaque = true;
             break;
@@ -141,6 +151,7 @@ pub(crate) fn chain_records(
         };
         match lookup_supertype(index, &descriptor.imports, parent.as_written()) {
             SupertypeLookup::Class(name) => next = Some(name),
+            SupertypeLookup::Builtin(ty) => opaque = Some(ty) != object_type(),
             SupertypeLookup::Assembly => opaque = true,
             SupertypeLookup::Missing { root_object, .. } => opaque = !root_object,
         }
@@ -167,13 +178,13 @@ fn member_of(member: &MemberDescriptor) -> Option<Member> {
 
 /// The temp-tables of the chain by folded name, each with the depths of the
 /// levels that define it, nearest first.
-type TempTables<'a> = HashMap<&'a str, Vec<(usize, &'a Member)>>;
+type TempTables<'a> = FxHashMap<&'a str, Vec<(usize, &'a Member)>>;
 
 fn bind(levels: &[Vec<Member>], opaque: bool) -> Vec<InheritedRecord> {
     // The nearest member of each name, and the nearest one a subclass can reach.
-    let mut nearest: HashMap<&IndexName, &Member> = HashMap::new();
-    let mut reachable: HashMap<&IndexName, (usize, &Member)> = HashMap::new();
-    let mut temp_tables: TempTables<'_> = HashMap::new();
+    let mut nearest: FxHashMap<&IndexName, &Member> = FxHashMap::default();
+    let mut reachable: FxHashMap<&IndexName, (usize, &Member)> = FxHashMap::default();
+    let mut temp_tables: TempTables<'_> = FxHashMap::default();
     let mut order: Vec<&IndexName> = Vec::new();
     for (depth, level) in levels.iter().enumerate() {
         for member in level {

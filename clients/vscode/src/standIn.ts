@@ -32,7 +32,9 @@ function launcherBytes(): Buffer {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), "oxabl-standin-build-"));
     try {
       const out = path.join(work, "launcher.exe");
-      const run = childProcess.spawnSync("rustc", ["--edition", "2021", "-O", "-o", out, LAUNCHER_SOURCE], { encoding: "utf8" });
+      // CI names the toolchain's `rustc` (xtask `vscode-e2e-windows`); elsewhere it is on `PATH`.
+      const rustc = process.env.OXABL_TEST_RUSTC || "rustc";
+      const run = childProcess.spawnSync(rustc, ["--edition", "2021", "-O", "-o", out, LAUNCHER_SOURCE], { encoding: "utf8" });
       if (run.error || run.status !== 0 || !fs.existsSync(out)) {
         throw new Error(`cannot build the stand-in launcher with rustc: ${run.error?.message ?? run.stderr}`);
       }

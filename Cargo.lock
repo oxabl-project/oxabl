@@ -2630,6 +2630,7 @@ version = "0.1.4"
 dependencies = [
  "codspeed-criterion-compat",
  "oxabl_analyze",
+ "oxabl_ast",
  "oxabl_common",
  "oxabl_index",
  "oxabl_lexer",
@@ -2678,6 +2679,7 @@ dependencies = [
 name = "oxabl_codegen"
 version = "0.11.0"
 dependencies = [
+ "oxabl_semantic",
  "scraper",
  "serde",
  "serde_json",

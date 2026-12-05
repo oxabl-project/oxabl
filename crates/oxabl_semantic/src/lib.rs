@@ -15,12 +15,13 @@
 //! ordinary [`Resolution::Resolved`] against an index-synthesized symbol, so a
 //! consumer reading `references` needs no second lookup path.
 
-//! Documented OpenEdge built-in type names resolve without workspace files.
-//! This table checks membership only. Built-in references remain external and
-//! create no dependency edges. Member names, arity, and types are not checked.
+//! Documented OpenEdge built-in type names resolve without workspace files, to
+//! the symbol of the type when no workspace class that oxabl did not look up
+//! could be the one meant (see `docs/design/builtin-classes.md`). A built-in
+//! reference creates no dependency edge. Member names and arity are judged by
+//! `misfit` for the opt-in rules `CL006` and `CL007`.
 
-mod builtin_classes;
-mod builtin_members;
+pub mod builtin;
 mod builtins;
 mod check;
 mod coercion;
@@ -29,10 +30,12 @@ mod dotnet;
 mod index;
 mod index_vec;
 mod inherited;
+mod misfit;
 mod namespace;
 mod operators;
 mod overload;
 mod resolve;
+mod row_types;
 mod scope;
 mod sequence;
 mod signature;
@@ -40,12 +43,6 @@ mod surface;
 mod symbol;
 mod types;
 
-pub use builtin_classes::{
-    BuiltinClass, all_builtin_classes, builtin_class, builtin_has_simple_name,
-};
-pub use builtin_members::{
-    BuiltinMember, BuiltinMemberKind, MAX_BUILTIN_SUPERTYPES, builtin_class_named, builtin_surface,
-};
 pub use builtins::SYSTEM_HANDLES;
 pub use check::check_pass;
 pub use coercion::{
@@ -54,21 +51,25 @@ pub use coercion::{
 pub use diagnostics::{SEM0001, SEM0002, SEM0003, SEM0004};
 pub use dotnet::{DotnetExpr, DotnetMemberRef, DotnetRole};
 pub use index::{
-    ClassDescriptor, ClassKind, ClassResolution, ImportContext, IndexAnswer, IndexName,
-    IndexRevision, IndexedFileId, LocateKind, Located, MemberDescriptor, MemberRecord, MemberType,
-    NullIndex, PortableType, WorkspaceIndex,
+    ClassDescriptor, ClassKind, ClassMembers, ClassResolution, ImportContext, IndexAnswer,
+    IndexName, IndexRevision, IndexedFileId, LocateKind, Located, MemberDescriptor, MemberRecord,
+    MemberType, NullIndex, PortableType, WorkspaceIndex,
 };
 pub use index_vec::NodeIndexVec;
 pub use inherited::{
     InheritedBinding, InheritedKind, InheritedRecord, InheritedRecords, inherited_records,
 };
+pub use misfit::{
+    CallMisfit, MisfitKind, UnknownBuiltinMember, builtin_call_misfit, unknown_builtin_member,
+};
 pub use namespace::{NUM_NAMESPACES, NamespaceId};
 pub use operators::{binary_op_result, unary_negate_result, unary_not_result};
-pub use overload::{CallReach, call_candidates, reachable_overloads};
+pub use overload::{CallReach, reachable_overloads};
 pub use resolve::{
     Resolution, UnresolvedReason, declare_pass, resolve_pass, run_miss_is_reported,
     run_target_climbs_out,
 };
+pub use row_types::{RowParams, RowRef};
 pub use scope::{BindingIter, BindingMap, Scope, ScopeBindings, ScopeId, ScopeKind, ScopeTree};
 pub use sequence::{SequenceOperand, sequence_operand};
 pub use signature::{
@@ -81,8 +82,9 @@ pub use surface::{
     resolve_named,
 };
 pub use symbol::{
-    ClassLookup, RecordSource, Site, SiteTarget, SupertypeRef, Supertypes, Symbol, SymbolFlags,
-    SymbolId, SymbolKind, SymbolTable, UnlinkedRun, UnresolvedTypeRef,
+    BuiltinUses, ClassLookup, Overload, OverloadIter, Overloads, RecordSource, Site, SiteTarget,
+    SupertypeRef, Supertypes, Symbol, SymbolFlags, SymbolId, SymbolKind, SymbolTable, UnlinkedRun,
+    UnresolvedTypeRef,
 };
 pub use types::{AblType, PrimitiveTy, ResolvedType};
 
@@ -364,6 +366,14 @@ pub struct Semantic {
     pub source_context: SourceContext,
 }
 
+impl Semantic {
+    /// The built-in types and member rows that the file uses, each sorted by id: what find
+    /// references of a built-in name reads from each file of the workspace.
+    pub fn builtin_uses(&self) -> &BuiltinUses {
+        self.symbols.builtin_uses()
+    }
+}
+
 /// Run every semantic pass over `program` and return a [`Semantic`]. v1
 /// runs all three passes: declare (Phase 3), resolve (Phase 4a), and
 /// type-check (Phase 4b). The resulting `Semantic` carries fully populated
@@ -486,7 +496,7 @@ mod tests {
             }
         }
 
-        fn class_members(&self, _class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+        fn class_members(&self, _class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
             IndexAnswer::NotFound
         }
 

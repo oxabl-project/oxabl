@@ -47,6 +47,7 @@ with the call around it.
 | A buffer named like its table (`FOR EACH customer`), a table | The `ADD TABLE` in the `.df` |
 | A schema field | The `ADD FIELD` in the `.df` |
 | An include reference `{x.i}` | The file the preprocessor opened |
+| A built-in `OpenEdge.*` or `Ccs.*` type or member, with a class source under `[workspace.sources].dlc` | The name of the type in `<dlc>/<package path>.cls`; each declaration of the member in that file. Only `definitions_with_sources` gives it, and only when no workspace declaration answers: the type hierarchy and go to implementation read `definitions`, which never names a file of the installation, so such a file is never taken for a class of the workspace. Without the folder, the file, or the member in the file: no target (`builtin-classes.md`, "Class sources from the installation") |
 
 A member named through a receiver (`obj:Name`, `obj:Greet()`) resolves when
 oxabl knows the class of the receiver: a name declared `AS` a class, `NEW`,
@@ -94,6 +95,7 @@ name is declared when that helps.
 | A class name | The class header with `INHERITS` and `IMPLEMENTS` |
 | A table, a buffer named like its table | Its label, description, number of fields and indexes (`oxabl_pipeline::schema_hover::table_markdown`) |
 | A schema field | Its type, format, label, initial value, description and the indexes it takes part in (`schema_hover::field_markdown`) |
+| A built-in type or a member of one (`Progress.Lang.AppError`, `GetMessage`) | The header of the type, or each declaration of the member as `MemberView::write_signature` writes it (access word, parameter modes, `EXTENT`), the declaring type, the OpenEdge version of the catalog and a link to the page of that type; a row that only the documentation lists has a note. With a class source from the installation (`[workspace.sources].dlc`), the hover of a member also shows the doc comment of each declaration in the file of its declaring type, and go to definition gives the place in that file. Without one, no definition: the type has no source file. No references. See `builtin-classes.md`, "Hover and go to definition" and "Class sources from the installation" |
 | A built-in function, statement keyword or system handle | Its title in the Progress documentation and a link to the page. The VS Code extension adds one line of description under the title when the documentation view has the page in its local cache (see below) |
 
 **The description line is the client's, from the local cache.** The server's hover holds a title and a link and no Progress text. The extension (`clients/vscode/src/docsHover.ts`, a `provideHover` middleware) reads the page named by the link from the documentation view's cache (`docs/design/documentation-view.md`), takes the first sentence of the first paragraph after the title as plain text (escaped, so a page cannot add Markdown), and puts it under the title. Hover never sends a request: a page that is not in the cache, or a cache of another version, gives the title and the link only, with no empty line. The version is the one of the project of the hovered document (the `PROVERSION` of the nearest `oxabl.toml` of its directory, `versionForHover`), not of the active editor, so a hover in a peek, a diff or another editor group reads the right bundle; the answer is kept for each directory until an `oxabl.toml` is created, changed or deleted (`ProversionCache`). The setting `oxabl.docs.hover` turns the line off.
@@ -276,6 +278,8 @@ Two sites name the same thing when they have the same identity:
 | A table name that no buffer declares, and the default buffer of a table | The table. All such uses in the unit are one name. `FOR EACH` of a database table uses its default buffer, so the uses inside the loop and those around it are one name |
 | A program, or a class from another file | The file |
 | An inherited member | The class file and the member name |
+| A built-in type | Its row in the shipped catalog |
+| A member of a built-in type | The declaring type and the member name. A use through a class and a use through an interface that both declare the name are two names |
 | A schema field | The table and the full field name, so an abbreviation counts |
 | A `RUN p IN h` target | The targets that go to definition gives, when there is exactly one |
 
@@ -335,6 +339,7 @@ fields through `[workspace.schema]`. No request depends on
 `crates/oxabl/tests/lsp_tests/definition_lsp.rs`, `document_highlight_lsp.rs` and
 `document_link_lsp.rs` pin the targets, the uses and the links, and
 `hover_lsp.rs` pins the hover text of each kind of name.
+`builtin_sources_lsp.rs` pins the class sources of the built-in types: the places of a type and its members, the doc comment in the hover, and that no file of the folder other than the one of the asked type is read (a named pipe lies where such a file would be).
 `highlight_cost.rs` of `oxabl_pipeline` counts the file system operations of a
 highlight in a unit with 300 `RUN ... IN h`. A test of `oxabl_daemon::db` counts
 the executions of the memoized queries over five cursor moves.

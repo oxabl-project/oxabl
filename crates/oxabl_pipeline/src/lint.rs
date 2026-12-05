@@ -137,8 +137,8 @@ use oxabl_index::{
     written_references,
 };
 use oxabl_semantic::{
-    ClassDescriptor, IndexAnswer, IndexName, IndexRevision, IndexedFileId, LocateKind, Located,
-    MemberDescriptor, ScopeId, Semantic, Signature, SourceContext, SymbolKind, UnresolvedReason,
+    ClassDescriptor, ClassMembers, IndexAnswer, IndexName, IndexRevision, IndexedFileId,
+    LocateKind, Located, ScopeId, Semantic, Signature, SourceContext, SymbolKind, UnresolvedReason,
     WorkspaceIndex,
 };
 use oxabl_workspace::{FileSystem, Observations, Observed, is_include_fragment};
@@ -822,7 +822,7 @@ impl WorkspaceIndex for Recording<'_> {
         self.noted(self.inner.class(name), |class| class.file)
     }
 
-    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
         if let IndexAnswer::Found(descriptor) = self.inner.class(class) {
             self.note(descriptor.file);
         }

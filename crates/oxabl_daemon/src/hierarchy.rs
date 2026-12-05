@@ -18,14 +18,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use oxabl_index::hierarchy::BuiltinMatch;
 use oxabl_index::hierarchy::{
     ClassNode, Declaring, RecordNames, Relation, SubtypeIndex, SuperKey, Supertype, SupertypeRef,
     Unresolved, builtin_type, closure_records, has_like, methods_named, overridable,
     overrides_below, simple_name, super_methods, supertypes_of,
 };
 use oxabl_pipeline::{
-    ClassDecl, Gap, MethodAt, MethodsAt, ReverseGraph, Span, Target, class_decl, class_name_span,
+    ClassDecl, ClassSource, DocEntry, Gap, MethodAt, MethodsAt, ReverseGraph, Span, Target,
+    class_decl, class_name_span, member_doc_entry,
 };
+use oxabl_semantic::builtin::Catalog;
 use oxabl_semantic::{ClassDescriptor, ClassKind, IndexName, MemberDescriptor};
 
 use crate::SessionHost;
@@ -124,12 +127,70 @@ pub struct TypeItem {
     pub selection: Span,
 }
 
+/// A method of a built-in class that a method overrides or implements. It has
+/// no file, so the answer names it and gives the page of its documentation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinMethod {
+    /// The declaring type, which can be a supertype of the one the class names.
+    pub class: String,
+    /// `class`, `interface` or `enum`.
+    pub kind: &'static str,
+    pub member: String,
+    /// The member line, as hover shows it (`METHOD PUBLIC CHARACTER ToString ()`).
+    pub signature: String,
+    /// What `oxabl/docEntry` gives for the member.
+    pub doc: DocEntry,
+    /// False when the match rests on a parameter that oxabl cannot compare.
+    pub certain: bool,
+}
+
+impl BuiltinMethod {
+    fn of(found: BuiltinMatch) -> Self {
+        let catalog = Catalog::shipped();
+        let member = catalog.member(found.member);
+        let owner = catalog.ty(member.owner());
+        let mut signature = String::new();
+        member.write_signature(&mut signature);
+        BuiltinMethod {
+            class: owner.name().to_owned(),
+            kind: match owner.kind() {
+                ClassKind::Class => "class",
+                ClassKind::Interface => "interface",
+                ClassKind::Enum => "enum",
+            },
+            member: member.name().to_owned(),
+            signature,
+            doc: member_doc_entry(found.member),
+            certain: found.certain,
+        }
+    }
+
+    /// The match as a gap text, for a client that does not ask for `builtins`.
+    pub fn as_gap(&self) -> String {
+        format!(
+            "the method overrides or implements the built-in method `{}` of the built-in {} \
+             `{}`, which has no source file{}",
+            self.signature,
+            self.kind,
+            self.class,
+            if self.certain {
+                ""
+            } else {
+                " (oxabl cannot compare every parameter: it may be an overload)"
+            }
+        )
+    }
+}
+
 /// The answer to a [`HierarchyQuery`], with the text of every file it places a
 /// span in.
 #[derive(Debug, Clone, Default)]
 pub struct HierarchyAnswer {
     pub items: Vec<TypeItem>,
     pub locations: Vec<Target>,
+    /// For a super method: the methods of built-in classes that it overrides
+    /// or implements.
+    pub builtins: Vec<BuiltinMethod>,
     /// Why the answer can miss something. Empty for a complete answer.
     pub gaps: Vec<Gap>,
     /// For a request about a method: why the cursor is on none that oxabl
@@ -279,7 +340,7 @@ fn builtin_item(
     if !texts.contains_key(file) {
         texts.insert(file.to_path_buf(), unit.read(file)?);
     }
-    Some(TypeItem {
+    let mut item = TypeItem {
         key: TypeKey {
             root: root.to_path_buf(),
             path: file.to_path_buf(),
@@ -292,7 +353,81 @@ fn builtin_item(
         path: file.to_path_buf(),
         span: at,
         selection: at,
-    })
+    };
+    if place_in_source(unit, &mut item, texts) {
+        item.detail = Some("built-in type".to_string());
+    }
+    Some(item)
+}
+
+/// The class source of the built-in type `name` under the folder of the class sources
+/// (`[workspace.sources].dlc`), read through the open buffers. `None` when there is no
+/// folder, the type has no source, or the file does not declare it.
+fn builtin_source(unit: &HierarchyUnit<'_>, name: &str) -> Option<ClassSource> {
+    ClassSource::read_with(unit.builtin_sources_dir()?, name, |path| unit.read(path))
+}
+
+/// Move the item of a built-in type to its declaration in the class source, when there is one:
+/// `true` then, and its text is in `texts`. The key keeps the place that names the type, where
+/// its own supertypes are placed.
+fn place_in_source(
+    unit: &HierarchyUnit<'_>,
+    item: &mut TypeItem,
+    texts: &mut HashMap<PathBuf, Arc<str>>,
+) -> bool {
+    let Some(source) = builtin_source(unit, &item.key.name) else {
+        return false;
+    };
+    let Some((span, selection)) = source.type_spans() else {
+        return false;
+    };
+    item.path = source.path().to_path_buf();
+    item.span = span;
+    item.selection = selection;
+    texts
+        .entry(item.path.clone())
+        .or_insert_with(|| Arc::clone(source.text()));
+    true
+}
+
+/// Where the class source of the declaring type shows the built-in method that `found` matched,
+/// and why the places are not exact. `None` when the type has no source or its file shows no
+/// such member: the answer then names the built-in method.
+fn builtin_locations(
+    unit: &HierarchyUnit<'_>,
+    found: &BuiltinMatch,
+    texts: &mut HashMap<PathBuf, Arc<str>>,
+) -> Option<(Vec<Target>, Vec<String>)> {
+    let catalog = Catalog::shipped();
+    let member = catalog.member(found.member);
+    let owner = catalog.ty(member.owner());
+    let source = builtin_source(unit, owner.name())?;
+    let targets = source.member_targets(member.name(), member.kind());
+    if targets.is_empty() {
+        return None;
+    }
+    let mut notes = Vec::new();
+    if targets.len() > 1 {
+        notes.push(format!(
+            "the source of `{}` declares {} members named `{}`, and oxabl does not tell which \
+             one the built-in method is: each is shown",
+            owner.name(),
+            targets.len(),
+            member.name()
+        ));
+    }
+    if !found.certain {
+        notes.push(format!(
+            "oxabl cannot compare every parameter of the built-in method `{}` of `{}`: the \
+             method of the source may be an overload",
+            member.name(),
+            owner.name()
+        ));
+    }
+    texts
+        .entry(source.path().to_path_buf())
+        .or_insert_with(|| Arc::clone(source.text()));
+    Some((targets, notes))
 }
 
 fn supertypes(
@@ -407,15 +542,21 @@ fn supertype_item(
             let path = unit.path_of(*file)?;
             class_item(unit, &from.root, &path, detail, texts)
         }
-        Supertype::Builtin { name, kind } => Some(placed(
-            name,
-            Form::Builtin,
-            item_kind(*kind),
-            Some(format!(
-                "{} (built-in type, no source file)",
-                supertype.relation.keyword()
-            )),
-        )),
+        Supertype::Builtin { name, kind } => {
+            let mut item = placed(
+                name,
+                Form::Builtin,
+                item_kind(*kind),
+                Some(format!(
+                    "{} (built-in type, no source file)",
+                    supertype.relation.keyword()
+                )),
+            );
+            if place_in_source(unit, &mut item, texts) {
+                item.detail = Some(format!("{} (built-in type)", supertype.relation.keyword()));
+            }
+            Some(item)
+        }
         Supertype::DotNet => {
             let reason = "a .NET type: oxabl does not read assemblies".to_string();
             Some(placed(
@@ -858,7 +999,9 @@ fn may_override_at(
     let enclosing = cursor.enclosing.clone();
     let answer = super_method_at(host, session_root, cursor)?;
     if answer.not_a_method.is_none() {
-        return Ok(!answer.locations.is_empty() || !answer.gaps.is_empty());
+        return Ok(!answer.locations.is_empty()
+            || !answer.builtins.is_empty()
+            || !answer.gaps.is_empty());
     }
     // Not a method: a property. It has no super-member lookup, so a class
     // with a parent or an interface counts.
@@ -940,6 +1083,15 @@ fn super_method_at(
         answer
             .gaps
             .extend(found.gaps.into_iter().map(Gap::of_referent));
+        for matched in found.builtins {
+            match builtin_locations(unit, &matched, &mut answer.texts) {
+                Some((targets, notes)) => {
+                    answer.locations.extend(targets);
+                    answer.gaps.extend(notes.into_iter().map(Gap::of_referent));
+                }
+                None => answer.builtins.push(BuiltinMethod::of(matched)),
+            }
+        }
         for matched in &found.found {
             let Some(path) = unit.path_of(matched.file) else {
                 answer.gaps.push(Gap::of_referent(format!(

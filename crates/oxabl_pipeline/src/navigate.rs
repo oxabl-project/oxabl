@@ -30,21 +30,26 @@ use oxabl_index::calls::{
 };
 use oxabl_index::search::{self, NameKind};
 use oxabl_schema::{FieldResolution, TableId};
+use oxabl_semantic::builtin::{BuiltinMemberKind, BuiltinNameId, BuiltinTypeId, Catalog};
 use oxabl_semantic::{
     ClassResolution, ImportContext, IndexName, IndexedFileId, Resolution, ScopeKind, Semantic,
     SiteTarget, SourceContext, SymbolFlags, SymbolId, SymbolKind, UnresolvedReason,
 };
 use oxabl_workspace::is_include_fragment;
 
+use crate::builtin_source::ClassSource;
 use crate::{ExpandedUnit, Expansion, LintPipeline, OutlineKind, OutlineSymbol, outline};
 
 mod doc_entry;
+pub(crate) use doc_entry::class_page_url;
 mod folding;
 pub(crate) mod hover;
 mod semantic;
 mod signature;
 
-pub use doc_entry::{DocBundle, DocEntry, DocEntryKind, DocMember, DocMemberKind};
+pub use doc_entry::{
+    DocBundle, DocEntry, DocEntryKind, DocMember, DocMemberKind, member_doc_entry,
+};
 pub use hover::Hover;
 pub use semantic::{SemanticKind, SemanticModifiers, SemanticToken};
 pub use signature::{
@@ -127,6 +132,11 @@ enum Identity {
     Declared(SymbolId),
     /// A target from a lookup that found one or several files.
     At(Target),
+    /// A built-in type.
+    BuiltinType(BuiltinTypeId),
+    /// A member of a built-in type: the declaring type and the name. Each use of a name
+    /// through one receiver reads the same row, and an overload set shares its name.
+    BuiltinMember(BuiltinTypeId, BuiltinNameId),
 }
 
 /// The analysis of one expansion with its navigation sites recorded, apart from
@@ -173,6 +183,9 @@ pub struct Navigation<'s, 'a> {
     expanded_outlines: RefCell<HashMap<PathBuf, Option<Declarations>>>,
     /// The members of each class file its expansion shows, by path.
     members: RefCell<HashMap<PathBuf, Members>>,
+    /// The class source of each built-in type a request asked about, read from the `dlc` folder
+    /// once. `None` when the type has no source there.
+    class_sources: RefCell<HashMap<BuiltinTypeId, Option<Rc<ClassSource>>>>,
     /// The navigation sites, by start.
     site_index: OnceCell<SpanIndex>,
     /// The declared symbols of the unit, and an index of them by the start of
@@ -394,6 +407,7 @@ impl<'a> LintPipeline<'a> {
             routines: OnceCell::new(),
             expanded_outlines: RefCell::new(HashMap::new()),
             members: RefCell::new(HashMap::new()),
+            class_sources: RefCell::new(HashMap::new()),
             site_index: OnceCell::new(),
             declarations: OnceCell::new(),
             run_sites: OnceCell::new(),
@@ -414,6 +428,94 @@ impl Navigation<'_, '_> {
                 .map(Key::into_target)
                 .collect(),
         )
+    }
+
+    /// [`definitions`](Self::definitions), and for a built-in `OpenEdge.*` or `Ccs.*` type or
+    /// member that no workspace class supplies, its place in the class file under the `dlc`
+    /// folder. Empty for such a name when the folder, or the file in it, or the member in the
+    /// file, is missing. A name that a workspace class supplies never has the built-in place.
+    pub fn definitions_with_sources(&self, file: &Path, offset: u32) -> Vec<Target> {
+        let found = self.definitions(file, offset);
+        if found.is_empty() {
+            return self.source_definitions(file, offset);
+        }
+        found
+    }
+
+    /// The places of the built-in type or member at byte `offset` of `file` in its class source.
+    fn source_definitions(&self, file: &Path, offset: u32) -> Vec<Target> {
+        if self.run.config().dlc_sources.is_none() {
+            return Vec::new();
+        }
+        let catalog = Catalog::shipped();
+        let file = search::normalize_lexically(file);
+        for at in [Some(offset), offset.checked_sub(1)].into_iter().flatten() {
+            let Some(virt) = self.expanded_at(&file, at) else {
+                continue;
+            };
+            let identities = self.innermost(
+                virt,
+                &|sym| self.symbol_identities(sym),
+                &|target, span| self.site_identities(target, span, Spelling::None),
+                &|identities| !identities.is_empty(),
+                Vec::new,
+            );
+            let mut targets = Vec::new();
+            for identity in identities.into_iter().flatten() {
+                match identity {
+                    Identity::BuiltinType(ty) => {
+                        targets.extend(self.class_source(ty).and_then(|s| s.type_target()));
+                    }
+                    Identity::BuiltinMember(owner, name) => {
+                        let Some(source) = self.class_source(owner) else {
+                            continue;
+                        };
+                        let kinds = member_kinds(owner, name);
+                        let text = catalog.name_text(name);
+                        for kind in kinds {
+                            targets.extend(source.member_targets(text, kind));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if targets.is_empty()
+                && let Some((ty, _)) = self.builtin_type_id_at(&file, at)
+            {
+                targets.extend(self.class_source(ty).and_then(|s| s.type_target()));
+            }
+            if !targets.is_empty() {
+                return dedupe(targets);
+            }
+        }
+        Vec::new()
+    }
+
+    /// The class source of the built-in type `ty` under the `dlc` folder, read through the file
+    /// system of the run. Only a type that a request asks about is read, and each once.
+    pub(crate) fn class_source(&self, ty: BuiltinTypeId) -> Option<Rc<ClassSource>> {
+        let dlc = self.run.config().dlc_sources.as_deref()?;
+        if let Some(known) = self.class_sources.borrow().get(&ty) {
+            return known.clone();
+        }
+        let name = Catalog::shipped().ty(ty).name();
+        let found = ClassSource::read(self.run.file_system(), dlc, name).map(Rc::new);
+        self.class_sources.borrow_mut().insert(ty, found.clone());
+        found
+    }
+
+    /// The doc comments of the declarations of the built-in member `row` in the class source of
+    /// its declaring type. Empty when the type has no source, or the file shows no such
+    /// declaration or no comment on it.
+    pub(crate) fn builtin_member_docs(
+        &self,
+        row: oxabl_semantic::builtin::BuiltinMemberId,
+    ) -> Vec<String> {
+        let member = Catalog::shipped().member(row);
+        match self.class_source(member.owner()) {
+            Some(source) => source.member_docs(member.name(), member.kind()),
+            None => Vec::new(),
+        }
     }
 
     /// What the name at byte `offset` of `file` refers to, as
@@ -546,6 +648,13 @@ impl Navigation<'_, '_> {
     fn symbol_identity(&self, sym: SymbolId) -> Option<Identity> {
         let symbols = &self.model.semantic.symbols;
         let symbol = symbols.get(sym);
+        if let Some(ty) = symbols.builtin_class(sym) {
+            return Some(Identity::BuiltinType(ty));
+        }
+        if let Some(row) = symbols.builtin_member(sym) {
+            let row = Catalog::shipped().member(row);
+            return Some(Identity::BuiltinMember(row.owner(), row.name_id()));
+        }
         if let Some(file) = symbols
             .program_file(sym)
             .or_else(|| symbols.class_file(sym))
@@ -601,24 +710,43 @@ impl Navigation<'_, '_> {
     /// `None` on any other name, and on a name that a workspace class supplies
     /// (go to definition finds that one).
     pub fn builtin_type_at(&self, file: &Path, offset: u32) -> Option<(&'static str, Span)> {
+        let (id, span) = self.builtin_type_id_at(file, offset)?;
+        Some((Catalog::shipped().ty(id).name(), span))
+    }
+
+    /// [`Navigation::builtin_type_at`], with the type as its id in the shipped
+    /// catalog.
+    pub(crate) fn builtin_type_id_at(
+        &self,
+        file: &Path,
+        offset: u32,
+    ) -> Option<(BuiltinTypeId, Span)> {
         let file = search::normalize_lexically(file);
         for at in [Some(offset), offset.checked_sub(1)].into_iter().flatten() {
             let Some(virt) = self.expanded_at(&file, at) else {
                 continue;
             };
+            let symbols = &self.model.semantic.symbols;
             let site = self.innermost(
                 virt,
                 &|_| None,
                 &|target, span| match target {
-                    SiteTarget::Type(Resolution::Unresolved { .. }) => Some(Some(span)),
+                    // A sure built-in name resolves to the symbol of the built-in type.
+                    SiteTarget::Type(Resolution::Resolved(sym)) => symbols
+                        .builtin_class(*sym)
+                        .map(|known| Some((span, Some(known)))),
+                    SiteTarget::Type(Resolution::Unresolved { .. }) => Some(Some((span, None))),
                     _ => None,
                 },
-                &|answer: &Option<VirtualSpan>| answer.is_some(),
+                &|answer: &Option<(VirtualSpan, Option<BuiltinTypeId>)>| answer.is_some(),
                 || None,
             );
-            let Some(span) = site.flatten() else {
+            let Some((span, known)) = site.flatten() else {
                 continue;
             };
+            if let Some(known) = known {
+                return Some((known, self.physical(span, &file)?));
+            }
             let written = self.text(span)?;
             let imports = ImportContext::from_statements(
                 self.parsed().program.statements,
@@ -628,7 +756,7 @@ impl Navigation<'_, '_> {
                 .run
                 .with_run_index(|index| imports.resolve_class(written, index));
             return match resolved {
-                ClassResolution::Builtin(known) => Some((known.name, self.physical(span, &file)?)),
+                ClassResolution::Builtin(known) => Some((known, self.physical(span, &file)?)),
                 _ => None,
             };
         }
@@ -1573,6 +1701,19 @@ pub(crate) fn is_member_kind(kind: OutlineKind) -> bool {
             | OutlineKind::DataSource
             | OutlineKind::EnumMember
     )
+}
+
+/// The kinds of the rows that the built-in type `owner` declares with the member name `name`.
+fn member_kinds(owner: BuiltinTypeId, name: BuiltinNameId) -> Vec<BuiltinMemberKind> {
+    let catalog = Catalog::shipped();
+    let mut kinds: Vec<BuiltinMemberKind> = Vec::new();
+    for row in catalog.members_named(owner, name) {
+        let kind = catalog.member(row).kind();
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    kinds
 }
 
 fn to_span(span: VirtualSpan) -> Span {

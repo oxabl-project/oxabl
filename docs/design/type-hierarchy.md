@@ -23,7 +23,7 @@ features never disagree with it about what a name means
 | The name at the cursor | Type hierarchy and implementation | Super method |
 | --- | --- | --- |
 | A class, interface or enum name: a type in a `DEFINE`, a `NEW`, an `INHERITS`, or the name in its own header | That class | none |
-| The name of a built-in type (`Progress.Lang.AppError`): it has no file, so the item is placed at the name in the file that writes it | That type | none |
+| The name of a built-in type (`Progress.Lang.AppError`): it has no file, so the item is placed at the name in the file that writes it. A type with a class source from the installation (`[workspace.sources].dlc`) is placed at its name in that file | That type | none |
 | A method name: its declaration, or a call whose receiver oxabl resolves | For `implementation`, the method. | The method |
 | A method of a built-in class, or a name that does not resolve | `implementation` gives no locations and a gap. Type hierarchy gives the class that holds the cursor | `notAMethod`: the cursor is on no method that oxabl reads |
 | Any other name, or no name | The class that holds the cursor (type hierarchy only) | `notAMethod` |
@@ -199,7 +199,15 @@ file is placed at the header of the class that names it:
 - A built-in type has its kind (class, interface or enum) and the detail
   `<keyword> (built-in type, no source file)`. Its own supertypes come from
   `oxabl_index::hierarchy::builtin_type`, and the answer says that the list is
-  what oxabl's table gives.
+  what oxabl's catalog gives.
+  A built-in type with a class source from the installation is placed at the
+  name of the type in `<dlc>/<package path>.cls`, with the detail
+  `<keyword> (built-in type)`. The item still carries the place that names the
+  type as its anchor, and the supertypes of the type are placed there. Only
+  `OpenEdge.*` and `Ccs.*` types have a source, and only when the file declares
+  the type (`docs/design/builtin-classes.md`, "Class sources from the
+  installation"). Without the folder, the file, or a declaration in it, the item
+  is placed as before.
 - A name that did not resolve has the kind `Null` and the detail
   `unresolved: <reason>`. A .NET type has the same kind and says that oxabl
   does not read assemblies.
@@ -208,36 +216,42 @@ An unresolved item has no supertypes and no subtypes. A built-in item lists
 the classes of the workspace that name it, and says that the built-in types
 that extend it are not listed.
 
-**The seam for built-in classes.** The code that reads the tables of built-in
+**Where built-in types are read.** The code that reads the catalog of built-in
 types is in these places:
 
 - `builtin_type(name)` gives the name, the kind and the supertypes of a
-  built-in type. Today it reads the table of documented types in
-  `oxabl_semantic`.
-- `builtin_may_declare(type, method)` says whether a built-in type may declare
-  a method of that name. Today oxabl knows only the four methods of
-  `Progress.Lang.Object`; every other built-in type may declare any method.
-  The super method walk and the walk up from an interface implementation call
-  it, and add the gap "oxabl does not know its methods" only when it answers
-  `true`.
-- `ImportContext::resolve_class` asks `builtin_class`, as the resolve pass
-  does, for each name of a header and for the name at the cursor.
+  built-in type. It reads the shipped catalog (`oxabl_semantic::builtin`): the
+  parent class and the interfaces of the row, and the interfaces that an
+  interface extends (`IList` shows `ICollection`).
+- `builtin_declares(type, wanted, within)` finds the methods that a method
+  of a workspace class overrides or implements in a built-in type and the
+  types above it. It reads the member rows of the catalog (see "Super method
+  of a built-in method" below). The super method walk calls it, and so does
+  the walk up from an interface implementation: a built-in parent that
+  declares a method like the interface method, or that the catalog does not
+  have whole, is the gap "extends the built-in type, which may declare it".
+- `builtin_may_declare(type, method)` answers by name only: today it knows
+  only the four methods of `Progress.Lang.Object`, and every other built-in
+  type may declare any method. Only the member family of a rename calls it,
+  because a rename covers every overload of a name and has no parameter list
+  to compare.
+- `ImportContext::resolve_class` asks the catalog for the type (`type_named`),
+  as the resolve pass does, for each name of a header and for the name at the
+  cursor. It uses the order of one candidate that the resolve pass uses
+  (`lookup_candidate`): a `Progress.*` name is the built-in type whatever the
+  workspace holds, and an `OpenEdge.*` or `Ccs.*` name asks the index first.
 - `Navigation::builtin_type_at` keys on a type that the resolve pass leaves
   `Unresolved`, and then asks `resolve_class` for a built-in answer.
 - `implicit_object`, `OBJECT` and `is_object` in `oxabl_daemon::hierarchy`
   give a class with no parent the parent `Progress.Lang.Object`, and list the
   classes with no parent as its subtypes.
 - `OBJECT_METHODS` in `oxabl_index::hierarchy` holds the four methods of
-  `Progress.Lang.Object`. It is a copy of what the resolve pass knows as a
-  name rule.
+  `Progress.Lang.Object` for `builtin_may_declare`. It is a copy of what the
+  resolve pass knows as a name rule.
 
-A catalog of built-in classes that has members (the design of #154 offers one
-surface for classes of every origin) changes all of these places. In that
-design a sure built-in type resolves to a symbol and not to `Unresolved`, so
-`builtin_type_at` changes with the resolve pass. The items, the reverse index
-and the gaps stay the same. `builtin_may_declare` answers by name only: it
-cannot say that a method overrides a given built-in method. A super method
-that lists built-in methods is a later change of `super_methods`.
+In the catalog, a sure built-in type resolves to a symbol and not to
+`Unresolved`, so `builtin_type_at` changes with the resolve pass. The items,
+the reverse index and the gaps stay the same.
 
 ## Subtypes
 
@@ -263,6 +277,7 @@ its type. It answers `Yes`, `No` or `Unknown`:
 | `LIKE` | Two lists that write the same `table.field` (and the same `EXTENT`) are `Yes` when no temp-table or buffer can have the name of the table: none in the subclass (or the class at the cursor) and in every class and interface above it, through any number of headers, and none in the interface or class that declares the other method and every type above it. Every member list must be whole, and every supertype must resolve and be read. A member list is not whole when an `{include}` or an `&IF` can add a member, or when the class holds a preprocessor reference (`{&TTDEF}`, `DEFINE TEMP-TABLE {&TT}`, a value that ends a declaration and starts another) and its expansion does not settle. A temp-table defined `LIKE` or `LIKE-SEQUENTIAL` another table, a static temp-table and a work table count by their own names. An interface counts because oxabl does not model whether a class sees the temp-tables of its interfaces. Then both read the database field. Any other `LIKE` is `Unknown`: a name with no table can be a variable, and a different spelling can name a field of the same type. The rule takes one schema for the two classes: a class compiled against another database, or under another alias, can read another field |
 | Class types | Each name is resolved through the imports of the file that declares the method (`ImportContext::resolve_class`). The same class is `Yes`, two classes are `No`. A name that resolves in no file is `Yes` when both lists write it alike under equal imports, else `Unknown`. A .NET type, or a name that two files can supply, is `Unknown` |
 | `TABLE`, `BUFFER`, `DATASET` | `Unknown`: the table is not in the list |
+| `TABLE-HANDLE`, `DATASET-HANDLE` | `Yes` for the same kind |
 | A list that an `{include}` or `&IF` hides | `Unknown` |
 
 The facts of a class file that names an include, or that holds a `{&NAME}` or
@@ -313,7 +328,8 @@ match is listed and says that it may be an overload.
   one branch at a time. So a method with `OVERRIDE` in a class that
   implements an interface gives both the overridden method and the interface
   method. A method does not need `OVERRIDE`: a method that implements an
-  interface method has none. A cursor on no method that oxabl reads gives the
+  interface method has none. A method of a built-in class or interface is
+  answered as in "Super method of a built-in method". A cursor on no method that oxabl reads gives the
   reason `notAMethod`, and never an empty list that reads as "overrides
   nothing".
 - **The declarations in a class file.** The facts and the outline of the file
@@ -324,12 +340,50 @@ match is listed and says that it may be an overload.
   preprocessor name writes a declaration), the answer gives the methods it
   places and the class name, and says that oxabl cannot place every method.
 
-`Progress.Lang.Object` has four methods (`Clone`, `Equals`, `GetClass`,
-`ToString`) that oxabl does not model. A super method search for one of these
-names, in a class whose parent chain ends there without a match, says so, as
-the member lookup does (`docs/design/class-members.md`). An interface match
-does not remove this gap: the same method can also override the `Object`
-method.
+### Super method of a built-in method
+
+A built-in class has no file of its own, so a method that overrides one of
+its methods has no location, unless the installation's class source gives one
+(see "A match with a class source" below). The walk asks the catalog
+(`oxabl_semantic::builtin`) for the type that it reaches, and for
+`Progress.Lang.Object` at the end of a class chain that names no parent.
+`builtin_declares` takes the member name, finds its id, and reads the
+candidates of the name on the type (`members_named`, the flattened surface,
+nearest first) and, for a class, the tail of `Progress.Lang.Object`.
+
+A row of the catalog matches a method of the workspace when both are methods
+of one name, the row is not `STATIC`, and the parameter lists agree: the same
+number of parameters, and for each the same mode, the same type and the same
+extent. Parameter names do not count. The comparison gives `Yes`, `No` or
+`Unknown`, as `same_signature` does:
+
+| Parameter | Comparison |
+| --- | --- |
+| A primitive type | Equal types are `Yes`, different types are `No` |
+| An `EXTENT` | The same fixed size, or both indeterminate, is `Yes`; any other pair is `No` |
+| A class type | The name is resolved through the imports of the file that declares the method. The same built-in class is `Yes`. Another built-in class, or a class of the workspace, is `No`. A name that resolves in no file, a .NET type, or a name that two files can supply, is `Unknown` |
+| `LIKE`, `TABLE`, `BUFFER`, `DATASET` | `Unknown` (`TABLE-HANDLE` and `DATASET-HANDLE` of both sides are `Yes`) |
+| A type of the catalog that is a type parameter, a generic instance, a .NET type or not known | `Unknown` |
+| A list that an `{include}` or `&IF` hides | `Unknown` |
+
+An `Unknown` match is answered and says that it may be an overload. A row
+that no list matches is no answer, and no gap: a reflected type that has no
+such method says nothing. These cases are gaps:
+
+- the type is not `complete` in the catalog (a member of it, or of a type
+  above it, may be missing), whatever the walk found;
+- a match rests on a parameter that oxabl cannot compare;
+- the catalog does not have the type at all.
+
+A class chain gives the nearest class that declares a match, as the walk of
+workspace classes does, and stops there: the rows of a farther class that have
+the same signature are hidden. An interface that declares a match gives its
+own. So `GetMessage(INPUT INTEGER)` in a class that inherits
+`Progress.Lang.AppError` gives `Progress.Lang.ProError` (the declaring class)
+and `Progress.Lang.Error` (the interface). The methods of `Progress.Lang.Object`
+count for a class and never for an interface: an interface match does not
+rule out an override of an `Object` method, and an `Object` method is no
+method of the interface. A .NET supertype stays a gap, as before.
 
 ### Why `oxabl/superMethod` and not a code action
 
@@ -339,13 +393,48 @@ must show a list of reasons when the answer can be short. The extension
 already adds commands that send a custom request and show the result in the
 editor (`oxabl.selectIncluderContext`, `oxabl.showExpandedUnit`). So the same
 shape fits here: the request `oxabl/superMethod` takes a
-`TextDocumentPositionParams` and answers `{ "locations": [Location], "gaps":
-[string], "notAMethod"?: string }`, and the command `oxabl.goToSuperMethod` ("oxabl: Go to Super
-Method", also in the editor context menu of an ABL file) goes to the one
-location, or lists several in a peek view. The gaps are in the answer, so the
-command shows them with the locations. An empty answer with a gap never reads
-"overrides nothing", and an answer with `notAMethod` shows that reason
-instead.
+`TextDocumentPositionParams` and an optional `"builtins": true`, and answers
+`{ "locations": [Location], "builtins"?: [Builtin], "gaps": [string],
+"notAMethod"?: string }`. A `Builtin` is `{ "class", "kind", "member",
+"signature", "docEntry" }`: the declaring type, its kind (`class`, `interface`
+or `enum`), the member name, the member line as hover shows it (`METHOD
+ToString() AS CHARACTER`), and the same JSON as `oxabl/docEntry` gives for the
+member (`docs/design/documentation-view.md`). The `builtins` list is in the
+answer only when the request has `"builtins": true`. A request without it
+gets each built-in match as a gap text, so a client that does not know the
+field shows a warning and never "this method does not override or implement
+another".
+
+#### A match with a class source
+
+When `[workspace.sources].dlc` (or `OXABL_DLC_SOURCES`) names a folder that holds
+the `.cls` file of the declaring type of a match (`<dlc>/<package path>.cls`,
+declared by that file), the match is a location: the name of each member of that
+name and kind in the file, and no `builtins` entry. The members still come from
+the catalog, so the file only places them. The answer adds a gap when the file
+declares more than one member of the name (oxabl does not tell which one the
+row is, so each is shown), and when the match rests on a parameter that oxabl
+cannot compare. A match whose type has no file, or whose file does not show the
+member, stays a `builtins` entry, with its `docEntry`. `Progress.*` types have no
+source, so `Progress.Lang.Object:ToString` is always a `builtins` entry. The file
+is read through the open buffers over the disk, and the request reads the file
+of each declaring type that it matched, and no other file of the folder.
+
+The command `oxabl.goToSuperMethod` ("oxabl: Go to Super Method", also in the
+editor context menu of an ABL file) sends the flag and does this:
+
+- One location and no built-in method: go to it. Several locations: list them
+  in a peek view.
+- One built-in method and no location: open the documentation view at the
+  member, and show the member line in a message.
+- Locations and built-in methods: open or peek the locations, and show a
+  message that names the built-in methods, with the action "Open
+  documentation". Several built-in methods and no location: the same message,
+  with no location to open.
+
+The gaps are in the answer, so the command shows them with the locations. An
+empty answer with a gap never reads "overrides nothing", and an answer with
+`notAMethod` shows that reason instead.
 
 ## An incomplete answer says so
 
@@ -367,6 +456,7 @@ fact of the workspace.
 | Any other header names a supertype that did not resolve: a class that extends it can be missed | Standing |
 | The supertypes of a built-in type are what the table gives | This answer |
 | A parent on the walk of an interface implementation does not resolve, or a built-in or .NET parent may declare the method | This answer |
+| A built-in type on the super method walk is not `complete` in the catalog, or a match of it rests on a parameter that oxabl cannot compare | This answer |
 | `implementation` on a method of a built-in class, or on a name that does not resolve | This answer |
 
 The protocol has no field for an incomplete answer, so the server uses the
@@ -380,7 +470,9 @@ same places as the call hierarchy:
   `window/logMessage` once per session.
 - **Implementation.** The locations that were found. The warning and the log
   carry the gaps.
-- **Super method.** The gaps are in the answer; the command shows them.
+- **Super method.** The gaps are in the answer; the command shows them. The
+  built-in methods are in the `builtins` list, or in the gaps for a request
+  that does not ask for the list.
 
 ## Known limits
 
@@ -392,7 +484,10 @@ same places as the call hierarchy:
   the next request when the editor reports the change
   (`workspace/didChangeWatchedFiles`).
 - The classes of a `.NET` assembly and the built-in classes that extend a
-  built-in class are not listed (see the seam above).
+  built-in class are not listed (see "Where built-in types are read").
+- A built-in class has a file only when the folder of the class sources holds
+  it. oxabl does not read `.pl` libraries, and a `Progress.*` type has no
+  source.
 
 ## Cost
 

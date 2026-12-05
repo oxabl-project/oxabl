@@ -4,19 +4,18 @@
 //! The receiver is read from the tokens of the current text, as in
 //! [`super::members`]. The type a handle holds comes from the statements of
 //! the base that store into the variable (`CREATE BUFFER h`, `h = BUFFER
-//! b:HANDLE`). The tables are static ([`crate::handle_table`] and the
-//! built-in class table of `oxabl_semantic`), read only here.
-
-use std::collections::HashMap;
+//! b:HANDLE`). The handle tables are static ([`crate::handle_table`]); the
+//! built-in classes are read from the catalog of `oxabl_semantic`
+//! (`oxabl_semantic::builtin::Catalog`).
 
 use oxabl_common::VirtualSpan;
 use oxabl_dotnet::{DotnetMemberKind, DotnetTypeId};
 use oxabl_lexer::Kind;
+use oxabl_semantic::builtin::{BuiltinMemberId, BuiltinTypeId, Catalog};
 use oxabl_semantic::{
-    BuiltinClass, BuiltinMember, BuiltinMemberKind, ClassKind, NamespaceId, PrimitiveTy,
-    Resolution, ResolvedType, ScopeId, SiteTarget, SymbolId, SymbolKind, builtin_class,
-    builtin_class_named, builtin_surface,
+    NamespaceId, PrimitiveTy, Resolution, ResolvedType, ScopeId, SiteTarget, SymbolId, SymbolKind,
 };
+use std::collections::HashMap;
 
 use super::context::is_word_byte;
 use super::rank::{fit, nearness};
@@ -45,10 +44,7 @@ enum Special {
     /// A handle whose type is not known.
     AnyHandle,
     /// A value of a built-in class (`statics: false`), or its type name.
-    Builtin {
-        class: &'static BuiltinClass,
-        statics: bool,
-    },
+    Builtin { class: BuiltinTypeId, statics: bool },
     /// A value of a type of the catalog of .NET types (`statics: false`), or
     /// its type name.
     Dotnet { id: DotnetTypeId, statics: bool },
@@ -320,7 +316,7 @@ impl HandleTyping<'_, '_, '_, '_, '_> {
     /// receiver of static members.
     fn builtin_type_name(&self, raw: &str) -> Option<Special> {
         let imports = self.symbols().imports().cloned().unwrap_or_default();
-        if let Some(class) = builtin_class_named(&imports, raw) {
+        if let Some(class) = imports.builtin_type(raw) {
             return Some(Special::Builtin {
                 class,
                 statics: true,
@@ -704,10 +700,8 @@ impl Engine<'_, '_, '_, '_> {
                 None => Some((self.any_handle_items(), true)),
             },
             Special::AnyHandle => Some((self.any_handle_items(), true)),
-            Special::Builtin { class, statics } => {
-                let (items, complete) = self.builtin_items(class, statics);
-                Some((items, incomplete || !complete))
-            }
+            // The surface of the class is read by `class_surface`, as for any other class.
+            Special::Builtin { class, statics } => self.builtin_members(base, class, statics),
             Special::Dotnet { id, statics } => {
                 let (items, complete) = self.dotnet_items(id, statics)?;
                 Some((items, incomplete || !complete))
@@ -828,85 +822,6 @@ impl Engine<'_, '_, '_, '_> {
             nearness: nearness::SCOPE,
         }
     }
-
-    /// The members of the built-in class `class` that a value reaches
-    /// (`statics` false) or that its type name reaches (`statics` true), one
-    /// item for each name, and whether the walk of its supertypes read them
-    /// all.
-    fn builtin_items(&self, class: &'static BuiltinClass, statics: bool) -> (Vec<Candidate>, bool) {
-        let (members, complete) = builtin_surface(class);
-        let reached: Vec<&(&'static BuiltinClass, BuiltinMember)> = members
-            .iter()
-            .filter(|(_, m)| m.is_static == statics)
-            .collect();
-        let mut items: Vec<Candidate> = Vec::new();
-        let mut names: Vec<&str> = Vec::new();
-        for (owner, member) in &reached {
-            if names.iter().any(|n| n.eq_ignore_ascii_case(member.name)) {
-                continue;
-            }
-            names.push(member.name);
-            let overloads = reached
-                .iter()
-                .filter(|(_, m)| m.kind == member.kind && m.name.eq_ignore_ascii_case(member.name))
-                .count();
-            items.push(builtin_item(owner, member, overloads));
-        }
-        (items, complete)
-    }
-}
-
-/// The item of the member `member` of `owner`, which has `overloads`
-/// declarations of its name.
-fn builtin_item(
-    owner: &'static BuiltinClass,
-    member: &BuiltinMember,
-    overloads: usize,
-) -> Candidate {
-    let statik = if member.is_static { "STATIC " } else { "" };
-    let (kind, detail) = match member.kind {
-        BuiltinMemberKind::Method => {
-            let params = member
-                .param_types()
-                .split(", ")
-                .filter(|t| !t.is_empty())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let more = match overloads.saturating_sub(1) {
-                0 => String::new(),
-                1 => " (+1 overload)".to_string(),
-                n => format!(" (+{n} overloads)"),
-            };
-            let params = if params.is_empty() {
-                String::new()
-            } else {
-                format!(" ({params})")
-            };
-            (
-                ItemKind::Method,
-                format!("METHOD {statik}{}{params}{more}", member.ty),
-            )
-        }
-        BuiltinMemberKind::Property if owner.kind == ClassKind::Enum && member.is_static => {
-            (ItemKind::EnumMember, owner.name.to_string())
-        }
-        BuiltinMemberKind::Property => (ItemKind::Property, member.ty.to_string()),
-        BuiltinMemberKind::Event => (ItemKind::Event, "EVENT".to_string()),
-    };
-    let line = owner
-        .member_lines()
-        .position(|l| std::ptr::eq(l, member.line))
-        .unwrap_or(0);
-    Candidate {
-        insert: member.name.to_string(),
-        label: member.name.to_string(),
-        kind,
-        detail: Some(detail),
-        snippet: false,
-        data: ItemData::Reference(format!("member:{}:{line}", owner.name)),
-        fit: fit::OTHER,
-        nearness: nearness::SCOPE,
-    }
 }
 
 /// The documentation of an item of [`ItemData::Reference`]: an attribute
@@ -917,10 +832,9 @@ pub fn reference_documentation(key: &str) -> Option<String> {
         "attribute" => attribute(rest).map(|(_, a)| attribute_doc(a)),
         "method" => method(rest).map(|(_, m)| method_doc(m)),
         "member" => {
-            let (class, line) = rest.rsplit_once(':')?;
-            let class = builtin_class(class)?;
-            let line: usize = line.parse().ok()?;
-            member_doc(class, class.member_lines().nth(line)?)
+            let index: u32 = rest.parse().ok()?;
+            let catalog = Catalog::shipped();
+            member_doc(catalog, catalog.member_at(index)?)
         }
         _ => None,
     }
@@ -972,20 +886,32 @@ fn method_doc(m: &HandleMethod) -> String {
     doc
 }
 
-/// Every declaration of the name of `line` in `class`, and the class page.
-fn member_doc(class: &'static BuiltinClass, line: &'static str) -> Option<String> {
-    let member = BuiltinMember::parse(line)?;
-    let overloads: Vec<&str> = class
-        .member_lines()
-        .filter_map(BuiltinMember::parse)
-        .filter(|m| m.kind == member.kind && m.name.eq_ignore_ascii_case(member.name))
-        .map(|m| m.line)
-        .collect();
+/// Every declaration of the name of `member` in its class, and the class page.
+fn member_doc(catalog: &Catalog<'_>, member: BuiltinMemberId) -> Option<String> {
+    let member = catalog.member(member);
+    let owner = catalog.ty(member.owner());
+    let mut signatures = String::new();
+    let mut docs_only = false;
+    for id in owner.own_members() {
+        let row = catalog.member(id);
+        if row.name_id() != member.name_id() || row.kind() != member.kind() {
+            continue;
+        }
+        if !signatures.is_empty() {
+            signatures.push('\n');
+        }
+        row.write_signature(&mut signatures);
+        docs_only |= row.is_docs_only();
+    }
+    let note = if docs_only {
+        "From the documentation only: oxabl has no runtime signature for it.\n\n"
+    } else {
+        ""
+    };
     Some(format!(
-        "```abl\n{}\n```\n\nIn the built-in class `{}`\n\n[Reference]({})",
-        overloads.join("\n"),
-        class.name,
-        class.url()
+        "```abl\n{signatures}\n```\n\n{note}In the built-in class `{}`\n\n[Reference]({})",
+        owner.name(),
+        crate::navigate::class_page_url(&owner)
     ))
 }
 

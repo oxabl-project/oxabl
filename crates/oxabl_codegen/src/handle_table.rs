@@ -5,7 +5,8 @@
 //! The JSON stays the checked-in source of truth (`handles` crawls it); the
 //! tables are sorted `&'static` slices, read only on a completion request.
 
-use crate::builtin_class_table::str_slice;
+use std::fmt::Write as _;
+
 use crate::progress_handles::{HandleIndex, HandleMember, HandleType};
 
 /// The JSON the tables are compiled from, relative to the workspace root.
@@ -189,9 +190,14 @@ impl HandleMethod {
     }
 }
 
-const PAGE_URL: &str = \"https://docs-be.progress.com/bundle/abl-reference/page/\";
-
 ",
+    );
+    line(
+        out,
+        format!(
+            "const PAGE_URL: &str = {:?};\n",
+            crate::progress_docs::page_url_base(&index.bundle_id)
+        ),
     );
 }
 
@@ -248,6 +254,28 @@ fn write_types(out: &mut String, index: &HandleIndex) -> Result<(), String> {
     }
     out.push_str("];\n\n");
     Ok(())
+}
+
+/// A string slice literal, laid out the way rustfmt lays out a struct field
+/// holding one at `indent`: on one line while the array fits rustfmt's
+/// 60-column `array_width` (the items, without the brackets), otherwise one item per line.
+fn str_slice(field: &str, items: &[&str], indent: usize) -> String {
+    let pad = " ".repeat(indent);
+    let inner = items
+        .iter()
+        .map(|s| format!("{s:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let one_line = format!("{pad}{field}: &[{inner}],");
+    if inner.len() <= 60 && one_line.len() <= 100 {
+        return format!("{one_line}\n");
+    }
+    let mut out = format!("{pad}{field}: &[\n");
+    for item in items {
+        let _ = writeln!(out, "{pad}    {item:?},");
+    }
+    let _ = writeln!(out, "{pad}],");
+    out
 }
 
 fn write_attributes(
@@ -308,6 +336,21 @@ mod tests {
         let index = read_index(&root.join(JSON_PATH)).unwrap();
         let expected = std::fs::read_to_string(root.join(TABLE_RS_PATH)).unwrap();
         assert_eq!(generate(&index).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_long_slice_breaks_one_item_per_line() {
+        assert_eq!(
+            str_slice("implements", &["A", "B"], 8),
+            "        implements: &[\"A\", \"B\"],\n"
+        );
+        let long = "OpenEdge.Core.Collections.IStringStringMap";
+        assert_eq!(
+            str_slice("implements", &[long, long], 8),
+            format!(
+                "        implements: &[\n            {long:?},\n            {long:?},\n        ],\n"
+            )
+        );
     }
 
     fn member(name: &str) -> HandleMember {
@@ -372,6 +415,33 @@ mod tests {
         assert!(check_pages(&index).unwrap_err().contains("both"));
         index.handles[0].methods = vec!["B.html".to_string()];
         assert!(check_pages(&index).unwrap_err().contains("not crawled"));
+    }
+
+    fn empty_index(bundle_id: &str, docs_version: &str) -> HandleIndex {
+        HandleIndex {
+            bundle_id: bundle_id.to_string(),
+            docs_version: docs_version.to_string(),
+            docs_last_modified: "2026-01-02".to_string(),
+            fetched_on: "2026-01-03".to_string(),
+            handles: Vec::new(),
+            attributes: std::collections::BTreeMap::new(),
+            methods: std::collections::BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn the_header_and_the_page_url_follow_the_bundle_and_the_docs_version() {
+        let reference = crate::progress_docs::ABL_REFERENCE_BUNDLE_ID;
+        let table = generate(&empty_index(reference, "13.1")).unwrap();
+        assert!(table.contains(&format!("(bundle `{reference}`, OpenEdge 13.1 docs,")));
+        assert!(table.contains(&format!(
+            "const PAGE_URL: &str = \"https://docs-be.progress.com/bundle/{reference}/page/\";"
+        )));
+
+        let other = generate(&empty_index("another-bundle", "14.0")).unwrap();
+        assert!(other.contains("(bundle `another-bundle`, OpenEdge 14.0 docs,"));
+        assert!(other.contains("/bundle/another-bundle/page/\";"));
+        assert!(!other.contains(reference));
     }
 
     #[test]

@@ -136,6 +136,7 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - unresolved-call
     - run-value and dynamic-invoke
     - shared-state
+    - member-call-mismatch and unknown-member (built-in classes)
 
 The strict groups are off by default and in preview. `enable = ["strict"]` in `[workspace.lint]` turns on all six strict groups, or you can toggle each group on its own.
 
@@ -210,8 +211,8 @@ root_extensions = ["p", "w", "cls"]
 # Source encoding (default "utf-8"). For mixed trees, keep utf-8 and set a fallback.
 encoding = "utf-8"
 fallback_encoding = "windows-1252"
-# Where the OpenEdge include sources live on this machine
-# (or set OXABL_DLC_SOURCES instead).
+# Where the OpenEdge sources live on this machine: the include files, and the
+# class files of the OpenEdge.* and Ccs.* types (or set OXABL_DLC_SOURCES instead).
 dlc = "/usr/dlc"
 
 [workspace.preprocessor]

@@ -4,7 +4,21 @@
     "abl-reference"
   ],
   "version": "12.8",
-  "generated_at": "2026-08-03T14:21:44Z",
+  "generated_at": "2026-12-03T15:22:33Z",
+  "crawls": [
+    {
+      "bundle_id": "openedge-abl-api-reference-128",
+      "docs_version": "12.8",
+      "docs_last_modified": "2026-08-18",
+      "crawled_at": "2026-12-03T15:22:33Z"
+    },
+    {
+      "bundle_id": "abl-reference",
+      "docs_version": "13.1",
+      "docs_last_modified": "2026-11-11",
+      "crawled_at": "2026-12-03T15:30:33Z"
+    }
+  ],
   "packages": [
     "Ccs",
     "Ccs.BusinessLogic",
@@ -24577,6 +24591,15 @@
               "type_name": "MEMPTR"
             }
           ]
+        },
+        {
+          "name": "SaxWriter",
+          "params": [
+            {
+              "name": "poDocument",
+              "type_name": "OpenEdge.Core.String"
+            }
+          ]
         }
       ],
       "methods": [
@@ -24984,6 +25007,16 @@
             {
               "name": "pmDocument",
               "type_name": "MEMPTR"
+            }
+          ]
+        },
+        {
+          "name": "WriteTo",
+          "return_type": "OpenEdge.Core.XML.SaxWriter",
+          "params": [
+            {
+              "name": "poDocument",
+              "type_name": "OpenEdge.Core.String"
             }
           ]
         },
@@ -37753,6 +37786,15 @@
         },
         {
           "name": "InitRowValues"
+        },
+        {
+          "name": "ValidateBuffer",
+          "params": [
+            {
+              "name": "hBuffer",
+              "type_name": "HANDLE"
+            }
+          ]
         },
         {
           "name": "ValidateGrantedRole",
@@ -63674,6 +63716,16 @@
           ]
         },
         {
+          "name": "DeleteGrantedRoles",
+          "return_type": "LOGICAL",
+          "params": [
+            {
+              "name": "poGrants",
+              "type_name": "OpenEdge.DataAdmin.IGrantedRoleSet"
+            }
+          ]
+        },
+        {
           "name": "DeletePartitionPolicy",
           "return_type": "LOGICAL",
           "params": [
@@ -75747,6 +75799,16 @@
           ]
         },
         {
+          "name": "DeleteGrantedRoles",
+          "return_type": "LOGICAL",
+          "params": [
+            {
+              "name": "poGrants",
+              "type_name": "OpenEdge.DataAdmin.IGrantedRoleSet"
+            }
+          ]
+        },
+        {
           "name": "DeletePartitionPolicy",
           "return_type": "LOGICAL",
           "params": [
@@ -79965,6 +80027,10 @@
         {
           "name": "Tenant",
           "return_type": "OpenEdge.DataAdmin.ITenant"
+        },
+        {
+          "name": "UserName",
+          "return_type": "CHARACTER"
         }
       ]
     },
@@ -91420,6 +91486,10 @@
         {
           "name": "Tenant",
           "return_type": "OpenEdge.DataAdmin.ITenant"
+        },
+        {
+          "name": "UserName",
+          "return_type": "CHARACTER"
         }
       ]
     },
@@ -115695,6 +115765,113 @@
         }
       ]
     },
+    "OpenEdge.Web.CatalogWebHandler": {
+      "kind": "class",
+      "package": "OpenEdge.Web",
+      "page": "OpenEdge.Web.CatalogWebHandler.html",
+      "inherits": "OpenEdge.Web.WebHandler",
+      "constructors": [
+        {
+          "name": "CatalogWebHandler"
+        }
+      ],
+      "methods": [
+        {
+          "name": "Discovery"
+        },
+        {
+          "name": "GetAblAppForWebApp",
+          "return_type": "CHARACTER",
+          "params": [
+            {
+              "name": "pcWebApp",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "GetContext",
+          "return_type": "CHARACTER"
+        },
+        {
+          "name": "GetCurrentWebApp",
+          "return_type": "CHARACTER"
+        },
+        {
+          "name": "GetFullPathname",
+          "return_type": "CHARACTER",
+          "params": [
+            {
+              "name": "pcFile",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "GetHostname",
+          "return_type": "CHARACTER"
+        },
+        {
+          "name": "GetOpenApiCatalog",
+          "return_type": "Progress.Json.ObjectModel.JsonObject"
+        },
+        {
+          "name": "GetScheme",
+          "return_type": "CHARACTER"
+        },
+        {
+          "name": "HandleGet",
+          "return_type": "INTEGER",
+          "params": [
+            {
+              "name": "poRequest",
+              "type_name": "OpenEdge.Web.IWebRequest"
+            }
+          ]
+        },
+        {
+          "name": "HandleNotAllowedMethod",
+          "return_type": "INTEGER",
+          "params": [
+            {
+              "name": "poRequest",
+              "type_name": "OpenEdge.Web.IWebRequest"
+            }
+          ]
+        },
+        {
+          "name": "HandleNotImplemented",
+          "return_type": "INTEGER",
+          "params": [
+            {
+              "name": "poRequest",
+              "type_name": "OpenEdge.Web.IWebRequest"
+            }
+          ]
+        },
+        {
+          "name": "ScanCatalinaProperties"
+        },
+        {
+          "name": "ScanOpenEdgeProperties"
+        },
+        {
+          "name": "WriteResponse",
+          "params": [
+            {
+              "name": "poResponse",
+              "type_name": "OpenEdge.Net.HTTP.IHttpResponse"
+            }
+          ]
+        }
+      ],
+      "properties": [
+        {
+          "name": "CatalinaBase",
+          "return_type": "CHARACTER"
+        }
+      ]
+    },
     "OpenEdge.Web.CompatibilityHandler": {
       "kind": "class",
       "package": "OpenEdge.Web",
@@ -116095,6 +116272,10 @@
               "type_name": "OpenEdge.Web.IWebRequest"
             }
           ]
+        },
+        {
+          "name": "GetCurrentPrincipal",
+          "return_type": "OpenEdge.Security.Principal"
         },
         {
           "name": "GetEntity",
@@ -116810,6 +116991,14 @@
         },
         {
           "name": "Catalog",
+          "return_type": "Progress.Json.ObjectModel.JsonObject"
+        },
+        {
+          "name": "Description",
+          "return_type": "CHARACTER"
+        },
+        {
+          "name": "JsonSchemas",
           "return_type": "Progress.Json.ObjectModel.JsonObject"
         },
         {
@@ -117979,6 +118168,14 @@
           "return_type": "OpenEdge.Net.HTTP.CookieCollection"
         },
         {
+          "name": "Description",
+          "return_type": "CHARACTER"
+        },
+        {
+          "name": "EntityDescription",
+          "return_type": "CHARACTER"
+        },
+        {
           "name": "EntityType",
           "return_type": "Progress.Lang.Class"
         },
@@ -118627,6 +118824,10 @@
         },
         {
           "name": "DataType",
+          "return_type": "CHARACTER"
+        },
+        {
+          "name": "Description",
           "return_type": "CHARACTER"
         },
         {
@@ -121912,6 +122113,123 @@
         }
       ]
     },
+    "OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter": {
+      "kind": "interface",
+      "package": "OpenEdge.Web.DataObject.Writer",
+      "page": "OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter.html",
+      "inherits": "Progress.Lang.Object",
+      "methods": [
+        {
+          "name": "Close"
+        },
+        {
+          "name": "IncludeRoleRequirements",
+          "return_type": "OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter"
+        },
+        {
+          "name": "Open"
+        },
+        {
+          "name": "SetDocumentVersion",
+          "return_type": "OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter",
+          "params": [
+            {
+              "name": "pcVersion",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "SetServer",
+          "return_type": "OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter",
+          "params": [
+            {
+              "name": "pcScheme",
+              "type_name": "CHARACTER"
+            },
+            {
+              "name": "pcHost",
+              "type_name": "CHARACTER"
+            },
+            {
+              "name": "piPort",
+              "type_name": "INTEGER"
+            },
+            {
+              "name": "pcContext",
+              "type_name": "CHARACTER"
+            },
+            {
+              "name": "pcBasePath",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "UseBasicAuth",
+          "return_type": "OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter",
+          "params": [
+            {
+              "name": "pcRealm",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "UseBasicAuth",
+          "return_type": "OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter",
+          "params": [
+            {
+              "name": "pcRealm",
+              "type_name": "CHARACTER"
+            },
+            {
+              "name": "pcDescription",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "UseBearerAuth",
+          "return_type": "OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter",
+          "params": [
+            {
+              "name": "pcFormat",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "UseBearerAuth",
+          "return_type": "OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter",
+          "params": [
+            {
+              "name": "pcFormat",
+              "type_name": "CHARACTER"
+            },
+            {
+              "name": "pcDescription",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "Write",
+          "params": [
+            {
+              "name": "poData",
+              "type_name": "Progress.Lang.Object[]"
+            }
+          ]
+        }
+      ],
+      "properties": [
+        {
+          "name": "Value",
+          "return_type": "Progress.Lang.Object"
+        }
+      ]
+    },
     "OpenEdge.Web.DataObject.Writer.IntegerArrayValueWriter": {
       "kind": "class",
       "package": "OpenEdge.Web.DataObject.Writer",
@@ -122876,6 +123194,9 @@
       "package": "OpenEdge.Web.DataObject.Writer",
       "page": "OpenEdge.Web.DataObject.Writer.OpenAPI30ServiceWriter.html",
       "inherits": "OpenEdge.Web.DataObject.Writer.DataObjectServiceWriter",
+      "implements": [
+        "OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter"
+      ],
       "constructors": [
         {
           "name": "OpenAPI30ServiceWriter",
@@ -122887,6 +123208,87 @@
         }
       ],
       "methods": [
+        {
+          "name": "AddNullableProperty",
+          "params": [
+            {
+              "name": "pSchemaObject",
+              "type_name": "Progress.Json.ObjectModel.JsonObject"
+            }
+          ]
+        },
+        {
+          "name": "AddPropertyWithSchema",
+          "params": [
+            {
+              "name": "poService",
+              "type_name": "OpenEdge.Web.DataObject.DataObjectService"
+            },
+            {
+              "name": "pPropsJson",
+              "type_name": "Progress.Json.ObjectModel.JsonObject"
+            },
+            {
+              "name": "pPropName",
+              "type_name": "CHARACTER"
+            },
+            {
+              "name": "pAblName",
+              "type_name": "CHARACTER"
+            },
+            {
+              "name": "pAblType",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "ApplyFieldFormat",
+          "params": [
+            {
+              "name": "pSchemaObject",
+              "type_name": "Progress.Json.ObjectModel.JsonObject"
+            },
+            {
+              "name": "pFormat",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "ApplyUserContext"
+        },
+        {
+          "name": "Close"
+        },
+        {
+          "name": "CreateArrayFieldSchema",
+          "return_type": "Progress.Json.ObjectModel.JsonObject",
+          "params": [
+            {
+              "name": "pFieldHandle",
+              "type_name": "HANDLE"
+            },
+            {
+              "name": "pRequiredFlds",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "CreateFieldSchema",
+          "return_type": "Progress.Json.ObjectModel.JsonObject",
+          "params": [
+            {
+              "name": "pFieldHandle",
+              "type_name": "HANDLE"
+            },
+            {
+              "name": "pRequiredFlds",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
         {
           "name": "FieldInfo",
           "return_type": "CHARACTER",
@@ -122902,11 +123304,29 @@
           ]
         },
         {
+          "name": "GetCurrentPrincipal",
+          "return_type": "OpenEdge.Security.Principal"
+        },
+        {
+          "name": "GetJsonSchema",
+          "return_type": "Progress.Json.ObjectModel.JsonObject",
+          "params": [
+            {
+              "name": "poService",
+              "type_name": "OpenEdge.Web.DataObject.DataObjectService"
+            },
+            {
+              "name": "poSchemaName",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
           "name": "GetPathJson",
           "return_type": "Progress.Json.ObjectModel.JsonObject",
           "params": [
             {
-              "name": "pService",
+              "name": "poService",
               "type_name": "OpenEdge.Web.DataObject.DataObjectService"
             },
             {
@@ -122920,14 +123340,173 @@
           ]
         },
         {
+          "name": "IncludeRoleRequirements",
+          "return_type": "OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter"
+        },
+        {
+          "name": "IsOperationAuthorized",
+          "return_type": "LOGICAL",
+          "params": [
+            {
+              "name": "poOperation",
+              "type_name": "OpenEdge.Web.DataObject.MappedOperation"
+            }
+          ]
+        },
+        {
+          "name": "MarkRequiredField",
+          "params": [
+            {
+              "name": "pFieldSchema",
+              "type_name": "Progress.Json.ObjectModel.JsonObject"
+            },
+            {
+              "name": "pFieldName",
+              "type_name": "CHARACTER"
+            },
+            {
+              "name": "pRequiredFlds",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "MarkRequiredFields",
+          "params": [
+            {
+              "name": "pItemsSchema",
+              "type_name": "Progress.Json.ObjectModel.JsonObject"
+            },
+            {
+              "name": "pRequiredFlds",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
           "name": "Open"
+        },
+        {
+          "name": "RemoveEmptyServices"
+        },
+        {
+          "name": "ScrubPunctuation",
+          "return_type": "CHARACTER",
+          "params": [
+            {
+              "name": "pcInputString",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "SetDocumentVersion",
+          "return_type": "OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter",
+          "params": [
+            {
+              "name": "pcVersion",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "SetServer",
+          "return_type": "OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter",
+          "params": [
+            {
+              "name": "pcScheme",
+              "type_name": "CHARACTER"
+            },
+            {
+              "name": "pcHost",
+              "type_name": "CHARACTER"
+            },
+            {
+              "name": "piPort",
+              "type_name": "INTEGER"
+            },
+            {
+              "name": "pcContext",
+              "type_name": "CHARACTER"
+            },
+            {
+              "name": "pcBasePath",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "UseBasicAuth",
+          "return_type": "OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter",
+          "params": [
+            {
+              "name": "pcRealm",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "UseBasicAuth",
+          "return_type": "OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter",
+          "params": [
+            {
+              "name": "pcRealm",
+              "type_name": "CHARACTER"
+            },
+            {
+              "name": "pcDescription",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "UseBearerAuth",
+          "return_type": "OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter",
+          "params": [
+            {
+              "name": "pcFormat",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "UseBearerAuth",
+          "return_type": "OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter",
+          "params": [
+            {
+              "name": "pcFormat",
+              "type_name": "CHARACTER"
+            },
+            {
+              "name": "pcDescription",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "Write",
+          "params": [
+            {
+              "name": "poData",
+              "type_name": "Progress.Lang.Object[]"
+            }
+          ]
+        },
+        {
+          "name": "WriteAllJsonSchemas",
+          "params": [
+            {
+              "name": "poService",
+              "type_name": "OpenEdge.Web.DataObject.DataObjectService"
+            }
+          ]
         },
         {
           "name": "WriteDataset",
           "return_type": "Progress.Json.ObjectModel.JsonObject",
           "params": [
             {
-              "name": "pDataset",
+              "name": "poDataset",
               "type_name": "HANDLE"
             }
           ]
@@ -122958,7 +123537,7 @@
           "return_type": "Progress.Json.ObjectModel.JsonObject",
           "params": [
             {
-              "name": "pData",
+              "name": "poData",
               "type_name": "OpenEdge.Web.DataObject.MappedOperation"
             }
           ]
@@ -122968,14 +123547,44 @@
           "return_type": "Progress.Json.ObjectModel.JsonObject"
         },
         {
-          "name": "WriteOperation",
+          "name": "WriteJsonSchema",
           "params": [
             {
-              "name": "pService",
+              "name": "poService",
               "type_name": "OpenEdge.Web.DataObject.DataObjectService"
             },
             {
-              "name": "pData",
+              "name": "poSchemaName",
+              "type_name": "CHARACTER"
+            },
+            {
+              "name": "poSchema",
+              "type_name": "Progress.Json.ObjectModel.JsonObject"
+            }
+          ]
+        },
+        {
+          "name": "WriteOperation",
+          "params": [
+            {
+              "name": "poService",
+              "type_name": "OpenEdge.Web.DataObject.DataObjectService"
+            },
+            {
+              "name": "poData",
+              "type_name": "OpenEdge.Web.DataObject.MappedOperation"
+            }
+          ]
+        },
+        {
+          "name": "WriteOperationSecurity",
+          "params": [
+            {
+              "name": "pOperJson",
+              "type_name": "Progress.Json.ObjectModel.JsonObject"
+            },
+            {
+              "name": "pOperation",
               "type_name": "OpenEdge.Web.DataObject.MappedOperation"
             }
           ]
@@ -122984,12 +123593,21 @@
           "name": "WriteSchema",
           "params": [
             {
-              "name": "pService",
+              "name": "poService",
               "type_name": "OpenEdge.Web.DataObject.DataObjectService"
             },
             {
-              "name": "pData",
+              "name": "poData",
               "type_name": "HANDLE"
+            }
+          ]
+        },
+        {
+          "name": "WriteSecuritySchemes",
+          "params": [
+            {
+              "name": "poComponent",
+              "type_name": "Progress.Json.ObjectModel.JsonObject"
             }
           ]
         },
@@ -122997,7 +123615,7 @@
           "name": "WriteService",
           "params": [
             {
-              "name": "pData",
+              "name": "poData",
               "type_name": "OpenEdge.Web.DataObject.DataObjectService"
             }
           ]
@@ -123037,7 +123655,7 @@
           "name": "WriteURI",
           "params": [
             {
-              "name": "pData",
+              "name": "poData",
               "type_name": "OpenEdge.Net.URI"
             }
           ]
@@ -123047,6 +123665,86 @@
         {
           "name": "OPEN_API_VERSION",
           "return_type": "OpenEdge.Core.SemanticVersion"
+        }
+      ]
+    },
+    "OpenEdge.Web.DataObject.Writer.OpenAPI31ServiceWriter": {
+      "kind": "class",
+      "package": "OpenEdge.Web.DataObject.Writer",
+      "page": "OpenEdge.Web.DataObject.Writer.OpenAPI31ServiceWriter.html",
+      "inherits": "OpenEdge.Web.DataObject.Writer.OpenAPI30ServiceWriter",
+      "constructors": [
+        {
+          "name": "OpenAPI31ServiceWriter",
+          "return_type": "STATIC",
+          "is_static": true
+        }
+      ],
+      "methods": [
+        {
+          "name": "AddNullableProperty",
+          "params": [
+            {
+              "name": "pSchemaObject",
+              "type_name": "Progress.Json.ObjectModel.JsonObject"
+            }
+          ]
+        },
+        {
+          "name": "ApplyFieldFormat",
+          "params": [
+            {
+              "name": "pSchemaObject",
+              "type_name": "Progress.Json.ObjectModel.JsonObject"
+            },
+            {
+              "name": "pFormat",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "MarkRequiredField",
+          "params": [
+            {
+              "name": "pFieldSchema",
+              "type_name": "Progress.Json.ObjectModel.JsonObject"
+            },
+            {
+              "name": "pFieldName",
+              "type_name": "CHARACTER"
+            },
+            {
+              "name": "pRequiredFlds",
+              "type_name": "CHARACTER"
+            }
+          ]
+        },
+        {
+          "name": "MarkRequiredFields",
+          "params": [
+            {
+              "name": "pItemsSchema",
+              "type_name": "Progress.Json.ObjectModel.JsonObject"
+            },
+            {
+              "name": "pRequiredFlds",
+              "type_name": "CHARACTER"
+            }
+          ]
+        }
+      ]
+    },
+    "OpenEdge.Web.DataObject.Writer.OpenAPI32ServiceWriter": {
+      "kind": "class",
+      "package": "OpenEdge.Web.DataObject.Writer",
+      "page": "OpenEdge.Web.DataObject.Writer.OpenAPI32ServiceWriter.html",
+      "inherits": "OpenEdge.Web.DataObject.Writer.OpenAPI31ServiceWriter",
+      "constructors": [
+        {
+          "name": "OpenAPI32ServiceWriter",
+          "return_type": "STATIC",
+          "is_static": true
         }
       ]
     },
@@ -124002,7 +124700,7 @@
           "return_type": "INTEGER",
           "params": [
             {
-              "name": "pReq",
+              "name": "poRequest",
               "type_name": "OpenEdge.Web.IWebRequest"
             }
           ]
@@ -124012,7 +124710,7 @@
           "return_type": "INTEGER",
           "params": [
             {
-              "name": "pRequest",
+              "name": "poRequest",
               "type_name": "OpenEdge.Web.IWebRequest"
             }
           ]
@@ -124022,7 +124720,7 @@
           "return_type": "INTEGER",
           "params": [
             {
-              "name": "pRequest",
+              "name": "poRequest",
               "type_name": "OpenEdge.Web.IWebRequest"
             }
           ]
@@ -124031,7 +124729,7 @@
           "name": "WriteResponse",
           "params": [
             {
-              "name": "pResponse",
+              "name": "poResponse",
               "type_name": "OpenEdge.Net.HTTP.IHttpResponse"
             }
           ]
@@ -125725,7 +126423,7 @@
     "Progress.Collections.ListIterator<T>": {
       "kind": "class",
       "package": "Progress.Collections",
-      "page": "Progress.Collections.ListIterator-ltTgt-class.html",
+      "page": "Progress.Collections.ListIteratorltTgt-class.html",
       "inherits": "Progress.Lang.Object",
       "implements": [
         "Progress.Collections.IIterator<T>"
@@ -130671,6 +131369,12 @@
         }
       ]
     },
+    "Progress.Lang.Annotation": {
+      "kind": "class",
+      "package": "Progress.Lang",
+      "page": "Progress.Lang.Annotation-class.html",
+      "inherits": "Progress.Lang.Object"
+    },
     "Progress.Lang.AppError": {
       "kind": "class",
       "package": "Progress.Lang",
@@ -132081,6 +132785,30 @@
       "package": "Progress.Reflect",
       "page": "Progress.Reflect.Property-class.html",
       "inherits": "Progress.Reflect.Variable",
+      "methods": [
+        {
+          "name": "GetAnnotation",
+          "return_type": "Progress.Lang.Annotation",
+          "params": [
+            {
+              "type_name": "annotationType"
+            }
+          ]
+        },
+        {
+          "name": "GetAnnotations",
+          "return_type": "Progress.Lang.Annotation class EXTENT"
+        },
+        {
+          "name": "HasAnnotation",
+          "return_type": "LOGICAL",
+          "params": [
+            {
+              "type_name": "annotationType"
+            }
+          ]
+        }
+      ],
       "properties": [
         {
           "name": "CanRead",

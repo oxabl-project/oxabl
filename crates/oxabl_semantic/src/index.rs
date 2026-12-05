@@ -56,7 +56,8 @@ use std::sync::Arc;
 use oxabl_ast::{AccessModifier, AstPools, StatementKind, StmtList, UsingSource};
 use oxabl_lexer::oxabl_atom::OxablAtom;
 
-use crate::resolve::fold_atom;
+use crate::builtin::{BuiltinTypeId, Catalog};
+use crate::resolve::{CandidateAnswer, fold_atom, lookup_candidate};
 use crate::{MemberParam, ResolvedType, Signature, SymbolKind};
 
 // ---------------------------------------------------------------------------
@@ -345,6 +346,114 @@ pub struct ImportContext {
     unseen: bool,
 }
 
+/// One spelling a bare or qualified type name may stand for: `prefix` then `name`, either of
+/// which may be empty, made with no string and no atom. The resolve pass asks the scope tree and
+/// the catalog with it as it is, and makes an [`IndexName`] only for a question to the index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Spelling<'a> {
+    prefix: &'a str,
+    name: &'a str,
+    /// The import names a .NET assembly, which no workspace file supplies.
+    assembly: bool,
+}
+
+/// The bytes of a joined spelling that a stack buffer holds: every built-in type name and the
+/// names of almost every workspace class. A longer one is joined in a string.
+const SPELLING_INLINE: usize = 256;
+
+impl<'a> Spelling<'a> {
+    /// The spelling `name`, with no prefix.
+    pub(crate) fn whole(name: &'a str) -> Self {
+        Spelling {
+            prefix: "",
+            name,
+            assembly: false,
+        }
+    }
+
+    /// Whether the import names a .NET assembly.
+    pub(crate) fn is_assembly(&self) -> bool {
+        self.assembly
+    }
+
+    /// `f` of the text of the spelling: the name itself when there is no prefix, else the two
+    /// joined in a buffer on the stack.
+    pub(crate) fn with_text<R>(&self, f: impl FnOnce(&str) -> R) -> R {
+        if self.prefix.is_empty() {
+            return f(self.name);
+        }
+        let len = self.prefix.len() + self.name.len();
+        if len > SPELLING_INLINE {
+            return f(&format!("{}{}", self.prefix, self.name));
+        }
+        let mut buf = [0u8; SPELLING_INLINE];
+        buf[..self.prefix.len()].copy_from_slice(self.prefix.as_bytes());
+        buf[self.prefix.len()..len].copy_from_slice(self.name.as_bytes());
+        // Two strings joined are a string.
+        f(std::str::from_utf8(&buf[..len]).unwrap_or(""))
+    }
+
+    /// The spelling as an index key, with its atoms.
+    pub(crate) fn index_name(&self) -> IndexName {
+        self.with_text(IndexName::new)
+    }
+
+    /// [`Self::index_name`], or a clone of `known` when the spelling is its written text: the
+    /// same name with no fold and no search of the atom set.
+    pub(crate) fn index_name_or(&self, known: Option<&IndexName>) -> IndexName {
+        match known {
+            Some(known) if self.prefix.is_empty() && self.name == known.as_written() => {
+                debug_assert_eq!(known.as_atom(), self.index_name().as_atom());
+                known.clone()
+            }
+            _ => self.index_name(),
+        }
+    }
+
+    /// The part of the spelling that its first segment is in: the prefix, else the name.
+    fn head(&self) -> &'a str {
+        if self.prefix.is_empty() {
+            self.name
+        } else {
+            self.prefix
+        }
+    }
+
+    /// Whether the spelling starts with the segment `root` and a dot, in any case.
+    #[inline]
+    fn starts_with_root(&self, root: &str) -> bool {
+        let head = self.head().as_bytes();
+        head.len() > root.len()
+            && head[root.len()] == b'.'
+            && head[..root.len()].eq_ignore_ascii_case(root.as_bytes())
+    }
+
+    /// Whether the spelling is in `Progress.*`, whose types the AVM supplies itself.
+    pub(crate) fn is_progress(&self) -> bool {
+        self.starts_with_root("Progress")
+    }
+
+    /// The built-in type of the shipped catalog that the spelling spells, read with no joined
+    /// string ([`builtin_type_named`]).
+    pub(crate) fn builtin_type(&self) -> Option<BuiltinTypeId> {
+        if !BUILTIN_ROOTS.iter().any(|root| self.starts_with_root(root)) {
+            return None;
+        }
+        // A prefix keeps the dot of its import; the catalog puts one between its two parts.
+        let prefix = self.prefix.strip_suffix('.').unwrap_or(self.prefix);
+        Catalog::shipped().type_named(prefix, self.name)
+    }
+
+    /// The spelling as the candidate of [`ImportContext::candidates`].
+    fn candidate(self) -> ImportCandidate {
+        if self.assembly {
+            ImportCandidate::Assembly(self.index_name())
+        } else {
+            ImportCandidate::Name(self.index_name())
+        }
+    }
+}
+
 /// One spelling a bare or qualified type name may stand for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ImportCandidate {
@@ -435,6 +544,17 @@ impl ImportContext {
             .map(|(_, qualified, _)| IndexName::new(qualified))
     }
 
+    /// The qualified name an explicit import maps the bare name `raw` to, first import first,
+    /// as [`Self::explicit`] with no atom made.
+    pub(crate) fn explicit_qualified<'a>(&'a self, raw: &'a str) -> Option<&'a str> {
+        if raw.contains('.') {
+            return None;
+        }
+        self.explicit_imports(raw)
+            .next()
+            .map(|(_, qualified, _)| qualified.as_str())
+    }
+
     /// Every explicit import that maps the bare name `raw`, as qualified names.
     pub(crate) fn explicit_all(&self, raw: &str) -> impl Iterator<Item = &str> {
         let simple = fold_atom(raw);
@@ -470,13 +590,32 @@ impl ImportContext {
     /// `Progress.Lang` class, and for one an explicit import maps to another
     /// class — that import is the name's meaning.
     pub(crate) fn implicit_lang_class(&self, raw: &str) -> Option<IndexName> {
-        if raw.contains('.')
-            || !crate::resolve::is_implicit_lang_class(fold_atom(raw).as_ref())
-            || self.explicit(raw).is_some()
-        {
+        self.implicit_lang_spelling(raw, raw.contains('.'))
+            .map(|spelling| spelling.index_name())
+    }
+
+    /// [`Self::implicit_lang_class`] as a spelling, with no atom made. `dotted` says whether
+    /// `raw` holds a dot.
+    fn implicit_lang_spelling<'a>(&self, raw: &'a str, dotted: bool) -> Option<Spelling<'a>> {
+        debug_assert_eq!(dotted, raw.contains('.'));
+        if dotted || !is_implicit_lang_name(raw) || self.explicit_imports(raw).next().is_some() {
             return None;
         }
-        Some(IndexName::new(&format!("Progress.Lang.{raw}")))
+        Some(Spelling {
+            prefix: IMPLICIT_LANG_PREFIX,
+            name: raw,
+            assembly: false,
+        })
+    }
+
+    /// The explicit imports whose simple name is `raw`, in any case, first import first.
+    fn explicit_imports<'a>(
+        &'a self,
+        raw: &'a str,
+    ) -> impl Iterator<Item = &'a (OxablAtom, String, UsingSource)> + 'a {
+        self.types
+            .iter()
+            .filter(move |(name, ..)| name.as_ref().eq_ignore_ascii_case(raw))
     }
 
     /// The spellings `raw` may stand for, in the order the AVM tries them:
@@ -495,27 +634,40 @@ impl ImportContext {
         &'a self,
         raw: &'a str,
     ) -> impl Iterator<Item = ImportCandidate> + 'a {
-        let dotted = raw.contains('.');
-        let simple = fold_atom(raw);
-        let qualified = move |source, name: &str| match source {
-            UsingSource::Assembly => ImportCandidate::Assembly(IndexName::new(name)),
-            _ => ImportCandidate::Name(IndexName::new(name)),
-        };
+        self.spellings(raw).map(Spelling::candidate)
+    }
+
+    /// [`Self::candidates`] as spellings, in the same order, with no string and no atom made.
+    pub(crate) fn spellings<'a>(&'a self, raw: &'a str) -> impl Iterator<Item = Spelling<'a>> + 'a {
+        self.spellings_of(raw, raw.contains('.'))
+    }
+
+    /// [`Self::spellings`] of a name that holds a dot when `dotted` is true.
+    pub(crate) fn spellings_of<'a>(
+        &'a self,
+        raw: &'a str,
+        dotted: bool,
+    ) -> impl Iterator<Item = Spelling<'a>> + 'a {
+        debug_assert_eq!(dotted, raw.contains('.'));
+        let assembly = |source: &UsingSource| *source == UsingSource::Assembly;
         dotted
-            .then(|| ImportCandidate::Name(IndexName::new(raw)))
+            .then(|| Spelling::whole(raw))
             .into_iter()
             .chain(
-                self.types
-                    .iter()
-                    .filter(move |(name, ..)| *name == simple)
-                    .map(move |(_, name, source)| qualified(*source, name)),
+                self.explicit_imports(raw)
+                    .map(move |(_, name, source)| Spelling {
+                        prefix: "",
+                        name,
+                        assembly: assembly(source),
+                    }),
             )
-            .chain(self.packages.iter().map(move |(prefix, source)| {
-                // One allocation per (name, prefix) pair actually tried.
-                qualified(*source, &format!("{prefix}{raw}"))
+            .chain(self.packages.iter().map(move |(prefix, source)| Spelling {
+                prefix,
+                name: raw,
+                assembly: assembly(source),
             }))
-            .chain((!dotted).then(|| ImportCandidate::Name(IndexName::new(raw))))
-            .chain(self.implicit_lang_class(raw).map(ImportCandidate::Name))
+            .chain((!dotted).then(|| Spelling::whole(raw)))
+            .chain(self.implicit_lang_spelling(raw, dotted))
     }
 }
 
@@ -526,8 +678,8 @@ pub enum ClassResolution {
     /// A class or interface of the workspace.
     Class(Arc<ClassDescriptor>),
     /// A documented built-in type. The AVM supplies it, so no workspace file
-    /// holds it.
-    Builtin(&'static crate::BuiltinClass),
+    /// holds it. The id is that of [`Catalog::shipped`](crate::builtin::Catalog::shipped).
+    Builtin(BuiltinTypeId),
     /// An import from a .NET assembly, which oxabl does not read.
     Assembly,
     /// An index is attached and no candidate spelling matched a class.
@@ -542,7 +694,10 @@ impl ImportContext {
     /// Resolve the type name `raw`, written in the file these imports belong
     /// to, through `index`: the dotted name, the explicit imports, the
     /// wildcard prefixes, the bare name, then the implicit `Progress.Lang`
-    /// import. A workspace class wins over a built-in one of the same name.
+    /// import. The order of one candidate is that of the resolve pass
+    /// (`lookup_candidate`): a `Progress.*` built-in type first, whatever the
+    /// workspace holds; for an `OpenEdge.*` or `Ccs.*` name, a workspace class
+    /// wins over the built-in type of the same name.
     ///
     /// This is the lookup of `search_in_imports` in the resolve pass, without
     /// the scope tree and without minting a symbol, for a consumer that has a
@@ -552,18 +707,72 @@ impl ImportContext {
             let ImportCandidate::Name(name) = candidate else {
                 return ClassResolution::Assembly;
             };
-            match index.class(&name) {
-                IndexAnswer::Found(descriptor) => return ClassResolution::Class(descriptor),
-                IndexAnswer::NotFound => {}
-                IndexAnswer::Unusable => return ClassResolution::Unusable,
-                IndexAnswer::Unknowable => return ClassResolution::Unknowable,
-            }
-            if let Some(class) = crate::builtin_class(name.as_written()) {
-                return ClassResolution::Builtin(class);
+            let asked = lookup_candidate(&name, || match index.class(&name) {
+                IndexAnswer::NotFound => None,
+                answer => Some(answer),
+            });
+            match asked {
+                CandidateAnswer::Builtin(class) => return ClassResolution::Builtin(class),
+                CandidateAnswer::Index(IndexAnswer::Found(descriptor)) => {
+                    return ClassResolution::Class(descriptor);
+                }
+                CandidateAnswer::Index(IndexAnswer::Unusable) => {
+                    return ClassResolution::Unusable;
+                }
+                CandidateAnswer::Index(IndexAnswer::Unknowable) => {
+                    return ClassResolution::Unknowable;
+                }
+                CandidateAnswer::Index(IndexAnswer::NotFound) | CandidateAnswer::Next => {}
             }
         }
         ClassResolution::NotFound
     }
+
+    /// The documented built-in type that the type name `raw` stands for, in
+    /// the search order of the resolve pass (the implicit `Progress.Lang`
+    /// import last). `None` when no candidate is a built-in type.
+    pub fn builtin_type(&self, raw: &str) -> Option<BuiltinTypeId> {
+        self.candidates(raw).find_map(|candidate| match candidate {
+            ImportCandidate::Name(name) => builtin_type_named(name.as_written()),
+            ImportCandidate::Assembly(_) => None,
+        })
+    }
+}
+
+/// The first segment of every built-in type name. A name with another first segment, or with
+/// none, is no built-in type, and the answer needs no read of the catalog: the first read
+/// checks the whole blob, and a file that names no built-in type must not pay for it. The test
+/// `the_roots_name_every_built_in_type` keeps this list equal to the catalog.
+const BUILTIN_ROOTS: [&str; 3] = ["Progress", "OpenEdge", "Ccs"];
+
+/// The prefix of the implicit `USING Progress.Lang.*`.
+const IMPLICIT_LANG_PREFIX: &str = "Progress.Lang.";
+
+/// Whether `raw`, in any case, is the simple name of a `Progress.Lang` class that the implicit
+/// import supplies ([`crate::resolve::is_implicit_lang_class`]), folded on the stack.
+fn is_implicit_lang_name(raw: &str) -> bool {
+    const LONGEST: usize = 32;
+    if raw.len() > LONGEST {
+        return false;
+    }
+    let mut buf = [0u8; LONGEST];
+    for (at, byte) in raw.bytes().enumerate() {
+        buf[at] = byte.to_ascii_lowercase();
+    }
+    std::str::from_utf8(&buf[..raw.len()]).is_ok_and(crate::resolve::is_implicit_lang_class)
+}
+
+/// The type of the shipped catalog that `name` spells, in any case and with
+/// generic arguments left out.
+pub(crate) fn builtin_type_named(name: &str) -> Option<BuiltinTypeId> {
+    let (root, _) = name.split_once('.')?;
+    if !BUILTIN_ROOTS
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(root))
+    {
+        return None;
+    }
+    Catalog::shipped().type_named("", name)
 }
 
 /// What the index knows about one class or interface, *before* any chain
@@ -700,6 +909,89 @@ pub struct MemberDescriptor {
     pub params: Option<Arc<[MemberParam]>>,
 }
 
+/// The members a class declares itself: the flat surface of one class file, built once by the
+/// index for each revision of the file and shared by every file that reads the class.
+///
+/// The rows are in declaration order, and [`Self::named`] finds the rows of a folded name with a
+/// binary search of the hashes of the names, so a reader looks a member up in place and copies
+/// nothing. Derefs to the rows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClassMembers {
+    rows: Box<[MemberDescriptor]>,
+    /// The hash of the folded name of each row ([`name_hash`]) and the place of the row, sorted:
+    /// the rows of a name are one run, in declaration order (a run may hold the rows of another
+    /// name of the same hash).
+    by_name: Box<[(u32, u32)]>,
+}
+
+/// The hash of a folded member name that [`ClassMembers`] sorts its rows by: FNV-1a, 32 bits.
+#[inline]
+pub fn name_hash(folded: &str) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for &byte in folded.as_bytes() {
+        hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
+impl ClassMembers {
+    /// The members `rows`, in declaration order.
+    pub fn new(rows: Vec<MemberDescriptor>) -> Self {
+        let count = u32::try_from(rows.len());
+        assert!(count.is_ok(), "a class has fewer than 2^32 members");
+        let mut by_name: Vec<(u32, u32)> = (0..count.unwrap_or(0))
+            .zip(&rows)
+            .map(|(at, row)| (name_hash(row.name.as_str()), at))
+            .collect();
+        by_name.sort_unstable();
+        assert_eq!(by_name.len(), rows.len());
+        Self {
+            rows: rows.into_boxed_slice(),
+            by_name: by_name.into_boxed_slice(),
+        }
+    }
+
+    /// The members `rows`, shared.
+    pub fn shared(rows: Vec<MemberDescriptor>) -> Arc<Self> {
+        Arc::new(Self::new(rows))
+    }
+
+    /// The rows of the folded name `folded`, in declaration order.
+    pub fn named<'a>(&'a self, folded: &'a str) -> impl Iterator<Item = &'a MemberDescriptor> {
+        self.named_hashed(folded, name_hash(folded))
+            .map(|(_, row)| row)
+    }
+
+    /// [`Self::named`] with the place of each row, with the [`name_hash`] of `folded` given.
+    pub fn named_hashed<'a>(
+        &'a self,
+        folded: &'a str,
+        hash: u32,
+    ) -> impl Iterator<Item = (u32, &'a MemberDescriptor)> {
+        debug_assert_eq!(hash, name_hash(folded));
+        let first = self.by_name.partition_point(|&(h, _)| h < hash);
+        self.by_name[first..]
+            .iter()
+            .take_while(move |&&(h, _)| h == hash)
+            .map(|&(_, at)| (at, &self.rows[at as usize]))
+            .filter(move |(_, row)| row.name.as_str() == folded)
+    }
+}
+
+impl std::ops::Deref for ClassMembers {
+    type Target = [MemberDescriptor];
+
+    fn deref(&self) -> &[MemberDescriptor] {
+        &self.rows
+    }
+}
+
+impl FromIterator<MemberDescriptor> for ClassMembers {
+    fn from_iter<I: IntoIterator<Item = MemberDescriptor>>(rows: I) -> Self {
+        Self::new(rows.into_iter().collect())
+    }
+}
+
 /// The table a buffer member reads, as the declaring file wrote it.
 ///
 /// The consumer decides what the name means in its own scope: an inherited
@@ -779,7 +1071,7 @@ pub trait WorkspaceIndex {
     ///
     /// `NotFound` for a name that is not a class at all — the same answer
     /// [`Self::class`] gives, so a consumer need not special-case the pair.
-    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>>;
+    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<ClassMembers>>;
 
     /// Look up the program a literal `RUN` target names, returning the file
     /// that supplies it.
@@ -887,7 +1179,7 @@ impl WorkspaceIndex for NullIndex {
         IndexAnswer::NotFound
     }
 
-    fn class_members(&self, _class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+    fn class_members(&self, _class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
         IndexAnswer::NotFound
     }
 
@@ -1028,6 +1320,40 @@ mod tests {
     }
 
     #[test]
+    fn the_rows_of_a_name_are_found_in_declaration_order_and_no_other() {
+        let member = |name: &str, kind| MemberDescriptor {
+            name: IndexName::new(name),
+            params: None,
+            kind,
+            ty: MemberType::Untyped,
+            access: AccessModifier::Public,
+            is_static: false,
+            record: None,
+        };
+        // Many names, so that the order of the hashes is not the order of the rows, and each
+        // name twice, as an overload is.
+        let mut rows = Vec::new();
+        for n in 0..600 {
+            rows.push(member(&format!("Name{n}"), SymbolKind::Function));
+            rows.push(member(&format!("name{}", 599 - n), SymbolKind::Property));
+        }
+        let members = ClassMembers::new(rows.clone());
+        assert_eq!(members.len(), rows.len());
+        for n in [0, 1, 299, 598, 599] {
+            let folded = format!("name{n}");
+            let found: Vec<&MemberDescriptor> = members.named(&folded).collect();
+            let expected: Vec<&MemberDescriptor> = rows
+                .iter()
+                .filter(|row| row.name.as_str() == folded)
+                .collect();
+            assert_eq!(found.len(), 2, "{folded}");
+            assert_eq!(found, expected, "{folded}");
+        }
+        assert_eq!(members.named("name600").count(), 0);
+        assert_eq!(members.named("").count(), 0);
+    }
+
+    #[test]
     fn private_and_package_private_members_are_not_inherited() {
         let member = |access| MemberDescriptor {
             name: IndexName::new("calculate-total"),
@@ -1100,6 +1426,74 @@ mod tests {
             spellings(&imports, "Gauge"),
             ["<assembly>", "b.Gauge", "Gauge"]
         );
+    }
+
+    /// A name reaches the same built-in type through the implicit `Progress.Lang` import, a
+    /// wildcard and its qualified name, in any case, and a name that no candidate spells does not.
+    #[test]
+    fn a_built_in_type_is_found_through_the_imports_of_the_file() {
+        let catalog = Catalog::shipped();
+        let app_error = catalog
+            .type_named("", "Progress.Lang.AppError")
+            .expect("AppError is in the catalog");
+        assert_eq!(
+            ImportContext::new().builtin_type("apperror"),
+            Some(app_error)
+        );
+        assert_eq!(
+            imports("USING Progress.Lang.*.\n").builtin_type("AppError"),
+            Some(app_error)
+        );
+        assert_eq!(
+            ImportContext::new().builtin_type("Progress.Lang.AppError"),
+            Some(app_error)
+        );
+        let hash_map = imports("USING Progress.Collections.*.\n").builtin_type("HashMap");
+        assert_eq!(
+            hash_map.map(|id| catalog.ty(id).name()),
+            Some("Progress.Collections.HashMap")
+        );
+        assert_eq!(ImportContext::new().builtin_type("HashMap"), None);
+        assert_eq!(ImportContext::new().builtin_type("NoSuchType"), None);
+        // A type of an assembly ends the candidates: it is no built-in type.
+        assert_eq!(
+            imports("USING Dotnet.AppError FROM ASSEMBLY.\n").builtin_type("AppError"),
+            None
+        );
+    }
+
+    /// The roots that `builtin_type_named` tests before it reads the catalog are the first
+    /// segments of the type names of the catalog: no type has another root, and each root has a
+    /// type. Names with another root, a bare name and a name with only the root are no type.
+    #[test]
+    fn the_roots_name_every_built_in_type() {
+        let catalog = Catalog::shipped();
+        let mut used = [false; BUILTIN_ROOTS.len()];
+        for id in catalog.types() {
+            let name = catalog.ty(id).name();
+            let (root, _) = name.split_once('.').expect("a type name is qualified");
+            let at = BUILTIN_ROOTS
+                .iter()
+                .position(|known| *known == root)
+                .unwrap_or_else(|| panic!("{name} has a root that the list does not name"));
+            used[at] = true;
+            assert_eq!(builtin_type_named(name), Some(id), "{name}");
+            assert_eq!(
+                builtin_type_named(&name.to_ascii_uppercase()),
+                Some(id),
+                "{name} in upper case"
+            );
+        }
+        assert_eq!(used, [true; BUILTIN_ROOTS.len()]);
+        for name in [
+            "x",
+            "Progress",
+            "app.Util",
+            "Other.Progress.Lang.Object",
+            "",
+        ] {
+            assert_eq!(builtin_type_named(name), None, "{name:?}");
+        }
     }
 
     #[test]

@@ -354,7 +354,9 @@ mod records {
 
     impl Records {
         pub(super) fn new(root: Scope) -> Self {
-            Records(vec![root])
+            let mut records = Vec::with_capacity(super::SCOPES_UP_FRONT);
+            records.push(root);
+            Records(records)
         }
 
         pub(super) fn push(&mut self, scope: Scope) -> ScopeId {
@@ -394,6 +396,10 @@ mod records {
 }
 
 use records::Records;
+
+/// The scopes that a tree takes room for when it is made: the root and the few blocks, routines
+/// and classes of a small file, in one allocation of under 400 bytes, with no growth.
+const SCOPES_UP_FRONT: usize = 8;
 
 /// Arena of scopes with a fixed root. Scopes are never removed; the tree
 /// grows monotonically during the declare pass.
@@ -571,6 +577,7 @@ impl ScopeTree {
     /// lower case, as the table folds declared names. For a statement-position
     /// identifier, which carries no `NodeId` and so no `references` entry.
     /// A spelling that no declared name folds to binds nothing.
+    #[inline]
     pub fn resolve_name(&self, scope: ScopeId, ns: NamespaceId, name: &str) -> Option<SymbolId> {
         self.resolve(scope, ns, self.names.lookup(name)?)
     }

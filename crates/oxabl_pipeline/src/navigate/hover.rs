@@ -27,6 +27,7 @@ use oxabl_semantic::{
 
 use oxabl_workspace::is_include_fragment;
 
+mod builtin;
 mod like;
 
 use super::folding::{Entry, Folding, Loaded};
@@ -364,6 +365,14 @@ impl Navigation<'_, '_> {
     pub(crate) fn symbol_hover(&self, sym: SymbolId) -> Option<String> {
         let symbols = &self.model.semantic.symbols;
         let symbol = symbols.get(sym);
+        if let Some(ty) = symbols.builtin_class(sym) {
+            return Some(builtin::type_hover(ty));
+        }
+        if let Some(row) = symbols.builtin_member(sym) {
+            return Some(builtin::member_hover(symbols, sym, row, &|row| {
+                self.builtin_member_docs(row)
+            }));
+        }
         if let Some(file) = symbols.program_file(sym) {
             return self.program_hover(file);
         }

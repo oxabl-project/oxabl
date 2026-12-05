@@ -46,8 +46,8 @@ use oxabl_lexer::oxabl_atom::OxablAtom;
 use oxabl_schema::Schema;
 use oxabl_semantic::{
     AnalysisContext, ClassDescriptor, IndexAnswer, IndexName, IndexRevision, IndexedFileId,
-    MemberDescriptor, PrimitiveTy, Resolution, ResolvedType, Semantic, SymbolFlags, SymbolKind,
-    UnresolvedReason, WorkspaceIndex, analyze_file,
+    PrimitiveTy, Resolution, ResolvedType, Semantic, SymbolFlags, SymbolKind, UnresolvedReason,
+    WorkspaceIndex, analyze_file,
 };
 
 use support::*;
@@ -111,7 +111,10 @@ impl WorkspaceIndex for RunHostileIndex {
         IndexAnswer::NotFound
     }
 
-    fn class_members(&self, _class: &IndexName) -> IndexAnswer<std::sync::Arc<[MemberDescriptor]>> {
+    fn class_members(
+        &self,
+        _class: &IndexName,
+    ) -> IndexAnswer<std::sync::Arc<oxabl_semantic::ClassMembers>> {
         IndexAnswer::NotFound
     }
 

@@ -48,7 +48,7 @@ impl Server<'_> {
     }
 }
 
-fn entry_json(entry: &DocEntry) -> Value {
+pub(crate) fn entry_json(entry: &DocEntry) -> Value {
     json!({
         "kind": match entry.kind {
             DocEntryKind::Statement => "statement",

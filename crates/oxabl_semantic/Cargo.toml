@@ -33,6 +33,10 @@ oxabl_schema = { path = "../oxabl_schema", version = "0.8.1", features = ["test-
 name = "semantic_bench"
 harness = false
 
+[[bench]]
+name = "builtin_catalog_bench"
+harness = false
+
 # Not on the workspace lints yet: its counts are in tigerstyle-ratchet.txt
 # (docs/TIGER_STYLE.md). The empty table tells cargo that this is on purpose.
 [lints]

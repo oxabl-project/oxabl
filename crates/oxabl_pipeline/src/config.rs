@@ -175,6 +175,12 @@ pub struct PipelineConfig {
     /// covered by the built-in catalog and shipped-namespace rules.
     pub dlc_include_paths: Vec<PathBuf>,
 
+    /// The host folder with the OpenEdge sources (`[workspace.sources].dlc`, or
+    /// `OXABL_DLC_SOURCES` over it), as an absolute path. Besides the `$DLC`
+    /// include entries, the class files of the `OpenEdge.*` and `Ccs.*` built-in
+    /// types are read from it, at `<package path>.cls`. `None` when neither is set.
+    pub dlc_sources: Option<PathBuf>,
+
     /// Search directories resolved against each root file's directory and
     /// searched before [`include_paths`](Self::include_paths)
     /// (`[workspace.sources].root_relative_include_paths`), as written. Default
@@ -281,6 +287,7 @@ impl Default for PipelineConfig {
         PipelineConfig {
             include_paths: Vec::new(),
             dlc_include_paths: Vec::new(),
+            dlc_sources: None,
             root_relative_include_paths: Vec::new(),
             lint_severities: LintConfig::default().to_severity_map(),
             style: StyleGuide::default_base(),
@@ -809,6 +816,7 @@ fn derive(
                 PipelineConfig {
                     include_paths,
                     dlc_include_paths,
+                    dlc_sources: dlc,
                     root_relative_include_paths: config
                         .workspace
                         .sources
@@ -851,6 +859,7 @@ fn derive(
         PipelineConfig {
             include_paths,
             dlc_include_paths,
+            dlc_sources: dlc,
             root_relative_include_paths: config
                 .workspace
                 .sources

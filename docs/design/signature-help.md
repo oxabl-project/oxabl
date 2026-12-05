@@ -23,9 +23,9 @@ active. A hint shows only when exactly one declaration is known.
 | Call | Reaches |
 | --- | --- |
 | `f(`, a user function | The `FUNCTION` that the name resolves to. |
-| `obj:m(`, `Cls:m(`, `m(` in a class, `THIS-OBJECT:m(`, `SUPER:m(` | Every declaration of `m` that the receiver's class reaches, in the class and in its supertypes (`class-members.md`). |
-| `NEW cls(` | The constructors of the class. From outside the class, the `PUBLIC` ones, and the `PACKAGE-PRIVATE` and `PACKAGE-PROTECTED` ones when the calling class is in the same package. A class that declares no constructor has the default one, `cls()`. A class that declares constructors has no default one, so none that the caller reaches gives no signature. |
-| `SUPER(` | The constructors of the parent class, except the `PRIVATE` ones, and the `PACKAGE-PRIVATE` ones when the calling class is in another package. |
+| `obj:m(`, `Cls:m(`, `m(` in a class, `THIS-OBJECT:m(`, `SUPER:m(` | Every declaration of `m` that the receiver's class reaches, in the class and in its supertypes (`class-members.md`). For a built-in class: the rows of the catalog ("Built-in classes"). |
+| `NEW cls(` | The constructors of the class. For a built-in class: its `PUBLIC` constructors. From outside the class, the `PUBLIC` ones, and the `PACKAGE-PRIVATE` and `PACKAGE-PROTECTED` ones when the calling class is in the same package. A class that declares no constructor has the default one, `cls()`. A class that declares constructors has no default one, so none that the caller reaches gives no signature. |
+| `SUPER(` | The constructors of the parent class, except the `PRIVATE` ones, and the `PACKAGE-PRIVATE` ones when the calling class is in another package. For a built-in parent class: its `PUBLIC` and `PROTECTED` constructors. |
 | `THIS-OBJECT(` | The constructors of the class itself. |
 | `RUN p (`, `RUN p IN h (`, `RUN prog.p (` | The `PROCEDURE p` of the unit; the procedure that the program of the handle declares; the `DEFINE ... PARAMETER` statements of the main block of the program. |
 | `LENGTH(`, `SUBSTRING(`, and the other built-in functions of the table | The documented syntax. |
@@ -91,10 +91,12 @@ not final.
 `oxabl_semantic::reachable_overloads` does the pick. It is the pick of the
 type-check pass, with the candidate as the result and not its return type.
 Each parameter list goes in with a flag that says whether the list states the
-modes of its parameters (`Sig::modes_known`). The pick does not read the flag
-yet, because every list that has parameters states its modes. It is there for
-the candidates of built-in classes, which state none: the type check fits such
-a candidate in any mode, and the pick must do the same.
+modes of its parameters (`Sig::modes_known`). The list of a built-in class
+member states its modes, as the catalog has them, so the pick reads it as it
+reads a workspace one. A declaration that has no modes (a built-in function, a
+member that only the documentation lists) or whose set is open ("Built-in
+classes", below) is never the one that the answer names active, and it gets no
+hint.
 
 Each signature has its own `activeParameter`: the number of the argument at the
 cursor when the signature has a parameter there, else `null`. A built-in
@@ -120,7 +122,7 @@ A call has no signature when:
 - the file of a class, constructor, procedure or program does not parse, or
   holds an `{include}` that is not one of the parameter includes below, a
   `{&name}` reference or an `&IF` where its members or parameters may be, or
-- the receiver is a handle, a built-in class or a .NET class.
+- the receiver is a handle or a .NET class.
 
 A file that is read as text is checked in its tokens, not in its statements,
 because the parser does not keep a `{&name}` reference as a declaration. The
@@ -224,46 +226,74 @@ arguments is outside the reference: it asks about the first argument. The
 overload pick reads the flat list of the parameters, so an include entry takes
 as many arguments as it has parameters.
 
-### The seam for the built-in classes
+### Built-in classes
 
-The members of built-in classes (`Progress.Lang.*`, `OpenEdge.*`) give no
-signature yet. Two functions of `Resolver` in
-`crates/oxabl_pipeline/src/navigate/signature.rs` are the places for them, and
-both give `None` today:
+The members of built-in classes (`Progress.Lang.*`, `OpenEdge.*`) have no
+declaration in a file, so their signatures come from the catalog
+(`docs/design/builtin-data-layout.md`, "The reader"). The resolve pass gives
+each built-in member that a call may reach a symbol, and
+`SymbolTable::builtin_member` gives the row of the catalog for it. Two
+functions of `Resolver` in `crates/oxabl_pipeline/src/navigate/signature.rs`
+read that row. They do not use `ClassSource` and `class_surface` of the
+completion work (`docs/design/completion.md`, "The class source"): signature
+help already has the candidates of the call, from the analysis.
 
 - `builtin_class_sigs`, for the methods. `Resolver::symbol_sigs` reads each
-  candidate of the call (`call_candidates`). A candidate has a declaration in
-  the unit or in a class file of the workspace. A candidate with neither goes
-  to `builtin_class_sigs`.
+  candidate of the call (`call_candidates`). A candidate that has a
+  declaration in the unit or in a class file of the workspace is read from
+  that text. A candidate that has neither goes to `builtin_class_sigs`. A
+  candidate with no row, or a row that is not a method, gives no signature
+  for the call.
 - `builtin_constructor_sigs`, for `NEW` and for `SUPER(` of a class that
   inherits a built-in class. `Resolver::constructor_sigs` calls it for a class
-  symbol that has no class file and no declaration in the unit. It must give
-  `None` for such a symbol that is not a built-in class.
+  symbol that has no class file and no declaration in the unit. `NEW` reads the
+  `PUBLIC` constructors of a class that `NEW` can make (`TypeView::can_new`).
+  `SUPER(` reads the `PUBLIC` and `PROTECTED` constructors of the parent, also
+  of an abstract one. A `static` constructor is not read. A symbol that is not a
+  built-in class gives no signature.
 
-A signature of a built-in class does not state the mode of its parameters: the
-catalog has none (`docs/design/builtin-classes.md`, "Overloads with modes that
-are not known", of the built-in classes work). `Sig::modes_known` says so, and
-`Param::mode` is `None`. A declaration with no known modes is never the
-declaration that the overload pick chooses (`picked_sig`), and a call that
-reaches one gets no hint, because a hint would have to name a mode. The
-signature help still shows its label, and shows it as the only declaration
-when it is the only candidate. The built-in functions are such declarations
-today.
+The label of a signature is the text that `MemberView::write_signature` writes
+for the row, so the completion item, the hover and the signature have one form:
+`METHOD GetMessage(INPUT index AS INTEGER) AS CHARACTER`, `CONSTRUCTOR
+AppError(INPUT errorMessage AS CHARACTER, INPUT messageNum AS INTEGER)`. An
+`EXTENT`, a `BUFFER` or `TABLE` parameter and the words `APPEND`, `BIND` and
+`BY-REFERENCE` are written as the catalog says. The byte range of each
+parameter is cut from the label at the commas that are outside `<>`. The
+documentation of the signature is "Declared in" and the type that declares the
+row. Two rows that have one label (a method that overrides the method of its
+parent) are one signature.
 
-**Which reader signature help uses once the catalog lands.** The catalog gives
-each built-in member a symbol, with `NodeId::DUMMY`, the parameters as
-`method_params`, and the catalog row as `SymbolTable::builtin_member`. The
-two functions above read that row, through the candidate symbols that the
-call already resolves. They do not use `ClassSource` and `class_surface` of the
-completion work (`docs/design/completion.md`, "The class source"). That
-interface answers "which members does this receiver reach", by class name, for
-a list of items; signature help already has the candidates, from the
-analysis, and needs the declared parameters of each. So there is one catalog
-row for each built-in member, and the three features read the same rows: the
-type check by symbol, completion by `ClassSource`, and signature help by
-symbol. The signature text of a built-in member is made from the row
-(`name(type name, ...)`, with the types as the catalog spells them), and it
-has the same form in the completion item and in the signature.
+The table states the mode of each parameter, so a signature of a built-in
+class has `modes_known` true. The overload pick (`picked_sig`) can choose it
+and the hints name the mode, as for a workspace class. A built-in class with a
+row of the documentation only (`MemberView::is_docs_only`) has no runtime
+signature: the row is shown, its parameters state no mode, and so it is never
+picked and gets no hint. The pick reads the parameters of a method from its
+symbol (`SymbolTable::method_params`), the same list that the type check
+reads. For a constructor there is no symbol, so the list is made from the row:
+a primitive type is itself, a class is the symbol that the analysed file has for
+it, and a class that the file has no symbol for is `Unknown` (no argument of the
+file has that type, and an `Unknown` parameter fits any argument). A fixed
+`EXTENT` and an indeterminate one give an array of the element.
+
+**A set that is not whole.** The type check gives no type to a call of a method
+whose set of declarations may not be whole. For a built-in class that is a type
+that the catalog does not hold whole (`TypeView::is_complete` false: the type
+did not load, or the documentation lists members that the runtime does not
+have), and the call of a static member through an object or an instance
+member through a type name. Signature help still shows the signatures that
+the catalog has, because the rows are real. It makes two differences:
+
+- A call through a type name shows the static declarations only, and a call
+  through an object the others (the compiler reads both and reports an error
+  for the wrong one). The receiver must be a type name or a variable,
+  parameter or property of a built-in class that the analysis knows. A
+  receiver that is the result of a call, or a class of the workspace, gives no
+  signature when the member is marked in this way.
+- When the type is not complete, `Sig::open_set` is true. Another overload may
+  exist, and the arguments may reach it. So no signature is picked
+  (`activeSignature` is not in the answer, also when only one declaration is
+  known) and no hint shows. The signature still has its own active parameter.
 
 ## Built-in functions
 
@@ -301,8 +331,8 @@ keeps the second answer only when it holds a signature. The cursor and
 everything before it keep their place. Closing a call never makes a name
 resolve. A statement that already ends on the cursor's line, with all its
 parentheses closed and no empty argument, is not asked again: closing it would
-change nothing. So a call that does not resolve (a method of a built-in class,
-a function that is not in the table) costs one analysis.
+change nothing. So a call that does not resolve (a function that is not in the
+table) costs one analysis.
 
 ## Parameter-name hints
 
@@ -416,6 +446,12 @@ routines of the unit; the active parameter in and after the include, with
 plain arguments and with an include of arguments; the hints; the hover; and
 each case where the expansion is not known whole, and a class with one method
 that is next to others that are.
+
+`crates/oxabl/tests/lsp_tests/signature_help_builtin_lsp.rs` tests the built-in
+classes: a method, an overload that the arguments pick, a static call and a call
+through an object of a type with static and instance overloads of one name, `NEW`,
+`SUPER(` (also of an abstract parent with a `PROTECTED` constructor), a type that
+is not complete, a row of the documentation only, and the hints with their modes.
 
 `crates/oxabl_pipeline/tests/signature_include_cost.rs` counts the calls of
 `tokenize` of a request: they do not follow the methods of the class, and an

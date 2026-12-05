@@ -614,7 +614,8 @@ impl Engine<'_, '_, '_, '_> {
         if names.is_empty() || names.len() > MAX_CHOICE_TABLES {
             return body;
         }
-        names.sort_by_key(|name| name.to_ascii_lowercase());
+        // Stable: two names that differ only in case keep the order of the schema.
+        names.sort_by_cached_key(|name| name.to_ascii_lowercase());
         let escaped: Vec<String> = names
             .iter()
             .map(|name| {

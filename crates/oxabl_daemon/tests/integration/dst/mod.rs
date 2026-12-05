@@ -29,7 +29,7 @@ use std::time::Duration;
 use oxabl_daemon::completion::{BaseKey, CompletionQuery, compute_completion};
 use oxabl_daemon::db::{buffer_dependencies, compute_diagnostics};
 use oxabl_daemon::hierarchy::{HierarchyQuery, answer_hierarchy};
-use oxabl_daemon::invariants::InvariantReport;
+use oxabl_daemon::invariants::{BuiltinFact, InvariantReport};
 use oxabl_daemon::references::{ReferenceError, ReferenceQuery, answer_references};
 use oxabl_daemon::{ClientContext, Dispatch, SessionHost, default_dispatch};
 use oxabl_daemon_protocol::{
@@ -52,6 +52,12 @@ const DEFAULT_STEPS: usize = 40;
 const ORACLE_INTERVAL: usize = 10;
 /// Upper bound on kept-path table entries for a 14-slot simulated workspace.
 const KEPT_PATH_BOUND: usize = 256;
+/// Built-in type names that the workspace files write, and the file that writes each.
+const BUILT_IN_PROBES: [(FileSlot, &str); 3] = [
+    (FileSlot::AlphaP, "AppError"),
+    (FileSlot::CommonI, "ProError"),
+    (FileSlot::SubACls, "SysError"),
+];
 
 fn call<P: Serialize, R: DeserializeOwned>(
     dispatch: &Dispatch,
@@ -269,14 +275,35 @@ impl SimDaemon {
         slot: FileSlot,
         cancel: &AtomicBool,
     ) -> Result<Vec<(String, u32, u32)>, ReferenceError> {
+        self.reference_rows(slot, &ReferenceQuery::Program, cancel)
+    }
+
+    /// The places that name what the name at byte `offset` of `slot` refers to, with no
+    /// declaration. For the name of a built-in type the search reads the built-in facts of the
+    /// kept files.
+    fn references_at(
+        &self,
+        slot: FileSlot,
+        offset: u32,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<(String, u32, u32)>, ReferenceError> {
+        let file = slot.abs_path(&self.root);
+        let query = ReferenceQuery::References {
+            file,
+            offset,
+            include_declaration: false,
+        };
+        self.reference_rows(slot, &query, cancel)
+    }
+
+    fn reference_rows(
+        &self,
+        slot: FileSlot,
+        query: &ReferenceQuery,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<(String, u32, u32)>, ReferenceError> {
         let path = slot.abs_path(&self.root);
-        let answer = answer_references(
-            &self.host,
-            &self.root,
-            &path,
-            &ReferenceQuery::Program,
-            cancel,
-        )?;
+        let answer = answer_references(&self.host, &self.root, &path, query, cancel)?;
         let mut rows: Vec<(String, u32, u32)> = answer
             .locations
             .into_iter()
@@ -908,12 +935,59 @@ fn verify_oracle_equivalence(daemon: &mut SimDaemon, world: &mut SimWorld) -> Re
         }
     }
 
+    // 6. Find references of a built-in type name: the search reads the built-in facts of the
+    // kept files through the index that it builds from them.
+    for (slot, needle) in BUILT_IN_PROBES {
+        let Some(offset) = world
+            .effective_text(slot)
+            .and_then(|text| text.find(needle))
+            .and_then(|at| u32::try_from(at).ok())
+        else {
+            continue;
+        };
+        let inc_refs = daemon.references_at(slot, offset, &never_cancel);
+        let cold_refs = cold.references_at(slot, offset, &never_cancel);
+        if format!("{inc_refs:?}") != format!("{cold_refs:?}") {
+            return Err(format!(
+                "references of `{needle}` in {} diverged:\n  incremental: {inc_refs:?}\n  cold:        {cold_refs:?}",
+                slot.rel_path()
+            ));
+        }
+    }
+
+    // 7. The built-in uses that the workspace pass keeps for each file (the cold daemon ran its
+    // pass for the queries above). Both daemons share the code that makes a fact, so the files
+    // that keep one are also compared with the files whose text names a built-in type.
+    let inc_facts = sorted_facts(daemon.check_invariants()?.builtin_facts);
+    let cold_facts = sorted_facts(cold.check_invariants()?.builtin_facts);
+    if inc_facts != cold_facts {
+        return Err(format!(
+            "built-in facts of the kept files diverged from cold oracle:\n  incremental: {inc_facts:?}\n  cold:        {cold_facts:?}"
+        ));
+    }
+    let keeping: BTreeSet<PathBuf> = inc_facts.iter().map(|fact| fact.file.clone()).collect();
+    let expected: BTreeSet<PathBuf> = world
+        .expected_built_in_users()
+        .into_iter()
+        .map(|slot| slot.abs_path(&world.root))
+        .collect();
+    if keeping != expected {
+        return Err(format!(
+            "the files that keep a built-in fact are not the files that name a built-in type:\n  keep:     {keeping:?}\n  expected: {expected:?}"
+        ));
+    }
+
     // Re-check invariants after the full query battery.
     let report = daemon.check_invariants()?;
     if report.workspace_pass_in_progress {
         return Err("workspace_progress slot remained occupied after oracle check".to_owned());
     }
     Ok(())
+}
+
+fn sorted_facts(mut facts: Vec<BuiltinFact>) -> Vec<BuiltinFact> {
+    facts.sort_by(|a, b| a.file.cmp(&b.file));
+    facts
 }
 
 struct Failure {
@@ -1111,6 +1185,111 @@ fn cancellation_leaves_no_partial_state() {
     if let Err((step, reason)) = replay_ops(&ops, 4) {
         panic!("cancellation replay failed at step {step}: {reason}");
     }
+}
+
+/// The names of the files that keep a built-in fact, sorted.
+fn files_with_built_in_facts(daemon: &SimDaemon) -> Result<Vec<String>, String> {
+    let mut names: Vec<String> = daemon
+        .check_invariants()?
+        .builtin_facts
+        .iter()
+        .map(|fact| {
+            let name = fact.file.file_name().unwrap_or_default();
+            name.to_string_lossy().into_owned()
+        })
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// The built-in uses of a file come from its own text and from the include files that it
+/// expands, and they follow an edit of either. The seeds above reach the same state at random;
+/// this test names it, so that a fact that stays after its use is gone fails here.
+#[test]
+fn built_in_facts_follow_the_edits_of_a_file_and_of_its_include() {
+    let dir = tempfile::tempdir().expect("create dst tempdir");
+    let base = oxabl_common::canonical_path(dir.path()).expect("canonicalize tempdir");
+    let mut world = SimWorld::initialize(&base);
+    let mut daemon = SimDaemon::start(&world.root, &world.ext_inc, world.watching_files);
+    let steps = |daemon: &mut SimDaemon, world: &mut SimWorld, ops: &[SimOp]| {
+        for op in ops {
+            apply_op(daemon, world, op).expect("the operation applies");
+        }
+    };
+
+    // `alpha.p` and `SubA.cls` name a built-in type, and `caller.p` reaches one through the
+    // include `common.i`.
+    steps(
+        &mut daemon,
+        &mut world,
+        &[SimOp::QuerySymbols { needle: "" }],
+    );
+    assert_eq!(
+        files_with_built_in_facts(&daemon).unwrap(),
+        ["SubA.cls", "alpha.p", "caller.p"]
+    );
+    // The search for the type name that the include writes finds it in the file that holds it
+    // and in the root that expands it.
+    let at = world
+        .effective_text(FileSlot::CommonI)
+        .and_then(|text| text.find("ProError"))
+        .and_then(|at| u32::try_from(at).ok())
+        .expect("common.i names a built-in type");
+    let places = daemon
+        .references_at(FileSlot::CommonI, at, &AtomicBool::new(false))
+        .expect("the references search answers");
+    assert!(
+        places.iter().any(|(file, _, _)| file == "common.i"),
+        "the type name in the include is a reference: {places:?}"
+    );
+    verify_oracle_equivalence(&mut daemon, &mut world).unwrap();
+
+    // The include drops its use: the includer loses its fact, and the files that name a type
+    // themselves keep theirs.
+    steps(
+        &mut daemon,
+        &mut world,
+        &[
+            SimOp::WriteDisk {
+                slot: FileSlot::CommonI,
+                variant: 2,
+            },
+            SimOp::DeliverWatch {
+                mode: WatchDelivery::All,
+            },
+            SimOp::QuerySymbols { needle: "" },
+        ],
+    );
+    assert_eq!(
+        files_with_built_in_facts(&daemon).unwrap(),
+        ["SubA.cls", "alpha.p"]
+    );
+    verify_oracle_equivalence(&mut daemon, &mut world).unwrap();
+
+    // A file drops its own use, and another gets one.
+    steps(
+        &mut daemon,
+        &mut world,
+        &[
+            SimOp::WriteDisk {
+                slot: FileSlot::AlphaP,
+                variant: 3,
+            },
+            SimOp::WriteDisk {
+                slot: FileSlot::CommonI,
+                variant: 0,
+            },
+            SimOp::DeliverWatch {
+                mode: WatchDelivery::All,
+            },
+            SimOp::QuerySymbols { needle: "" },
+        ],
+    );
+    assert_eq!(
+        files_with_built_in_facts(&daemon).unwrap(),
+        ["SubA.cls", "caller.p"]
+    );
+    verify_oracle_equivalence(&mut daemon, &mut world).unwrap();
 }
 
 #[test]

@@ -43,6 +43,7 @@ The code is in `oxabl_pipeline::references` (one compilation unit) and
 | An internal procedure or user-defined function of a program | The program, and each file with a `RUN` edge to it: such a file can set a handle with `RUN ... PERSISTENT SET` |
 | A class | The class file, and each file that names the class |
 | A member of a class (method, property, event, data member, enum member) | The class file, each file that names the class, and each file that names a class in this set, again and again: a class that names the class can inherit the member |
+| A built-in type or member (`Progress.Lang.AppError`, `GetMessage` of an error) | Each file whose analysis used the id (see "Built-in names") |
 
 The edges come from the workspace dependency graph (`ReverseGraph`), the graph
 of `oxabl/impact`. A search reads the edges by file id and turns the files it
@@ -83,12 +84,58 @@ read them, and an open of a file with its disk text runs no pass
 (`docs/design/workspace-pass.md`).
 
 `includeDeclaration` adds the declarations of the referent. A program has no
-declaration.
+declaration. A built-in type or member has none in the workspace, so
+`includeDeclaration` adds nothing for it.
 
 A name that a `{&name}` substitution writes (`&SCOPED-DEFINE DOIT RUN x.p`,
 then `{&DOIT}.`) has no bytes of its own in a file. It is placed at the
 `{&name}` reference in the root that brought it in, for references and for
 calls.
+
+## Built-in names
+
+The referent of a built-in type or member is the id of its row in the catalog
+(`docs/design/builtin-data-layout.md`, "References"). Go to definition has no
+location for it, but its uses in the workspace are known: in one unit, a use
+is a navigation site whose symbol has the id in the side map of the symbol
+table (`oxabl_pipeline::references::builtin`). A type is a use where a file
+names it as a type, in a `USING` that names it, as a bare name under a
+wildcard `USING`, in `NEW`, and in the header of a class that inherits it.
+
+A member is searched with its **family**: the rows of the same name and kind
+that its declaring type, the supertypes of that type and its subtypes declare.
+So the references of `GetMessage` at `e:GetMessage(1)`, where `e` is a `CATCH`
+variable of `Progress.Lang.Error`, list the uses through a variable of
+`Progress.Lang.ProError`, through a user subclass of `Progress.Lang.AppError`
+and through `THIS-OBJECT` in that subclass. They do not list a method
+`GetMessage` that a workspace class declares: that method is its own referent.
+The family does not split an overload set: a call refers to each overload of
+the name, as for a workspace method.
+
+Other files are not found through the dependency graph. The workspace pass keeps
+the built-in uses of each file (`Semantic::builtin_uses`: the types and the
+member rows, sorted) with the other parts of the file
+(`docs/design/workspace-pass.md`). The first search for a built-in name after a
+pass sorts the pairs (id, file) of the pass into one array, and a search reads
+the files of the ids of its family. The search analyses only those files. It
+reads no file under `[workspace.sources].dlc` or `OXABL_DLC_SOURCES`, nor under
+a `$DLC` include path: they are the sources of the installation, and no
+location in them is shown.
+
+The gaps of the answer are those of any search: a unit with a parse error, a
+statement that oxabl does not model, a file of the workspace that could not be
+analysed (it has no recorded uses), the limit of 2000 files, and a call of a
+method of that name through an object whose class oxabl does not know. A name
+that resolves to a built-in or workspace member of another family is not a gap.
+Rename refuses a built-in name (`docs/design/rename.md`).
+
+Limits:
+
+- A call that resolves to a method that a workspace class declares, such as an
+  override of `GetMessage`, is a use of that method and not of the built-in
+  one.
+- A file with no built-in use of the id is not read, so a use through a variable
+  whose type oxabl does not know is not found, and is not a gap of that file.
 
 ## The call hierarchy
 
@@ -329,6 +376,18 @@ class or member when such a call can reach it. Find references does not show
 these marks.
 
 ## Tests
+
+`crates/oxabl/tests/lsp_tests/builtin_references_lsp.rs` tests the built-in
+names through `oxabl lsp` on a workspace of four files: the family of a method
+(a `CATCH` variable of the interface type, a variable of the class that
+implements it, a user subclass, and not the method of an unrelated workspace
+class), a property, an overload set, an enum member, a member of
+`Progress.Lang.Object`, a type (a header, a bare name under `USING`, `NEW`),
+`includeDeclaration`, that the search analyses only the files that hold the id
+(a test build counts the navigation models under the label of each file), that
+no file under the sources of the installation is searched, an edit that adds or
+drops a use, a file with a parse error, and that a workspace method of the same
+name has its own references with no gap.
 
 `crates/oxabl/tests/lsp_tests/references_lsp.rs` runs the real `oxabl lsp` over stdio:
 local names and names declared in an include, a program, an internal procedure

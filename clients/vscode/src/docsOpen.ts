@@ -33,6 +33,17 @@ export function isServerEntry(value: unknown): value is ServerEntry {
   );
 }
 
+/**
+ * The hidden command that opens the page of an `oxabl/docEntry` answer. Other commands of the extension run it
+ * (go to super method does, for a built-in method), so the name is defined once, here.
+ */
+export const OPEN_ENTRY_COMMAND = "oxabl.docs.openEntry";
+
+/** The entry that a caller of `OPEN_ENTRY_COMMAND` passed, or `undefined` when the argument is not an entry. */
+export function entryOfArgument(value: unknown): ServerEntry | undefined {
+  return isServerEntry(value) ? value : undefined;
+}
+
 export type Resolved =
   /** The version has no bundle for this kind of page. */
   | { kind: "no-bundle"; entry: ServerEntry; offers: Action[] }

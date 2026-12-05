@@ -10,7 +10,8 @@ use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
 use oxabl_lexer::{Kind, Lexer, Token};
-use oxabl_semantic::{ClassKind, ClassListing, all_builtin_classes};
+use oxabl_semantic::builtin::Catalog;
+use oxabl_semantic::{ClassKind, ClassListing};
 
 use super::case::Case;
 use super::context::{TypeSlot, is_directive, is_word_byte};
@@ -18,19 +19,23 @@ use super::header::{ends_statement, kind_of, read_header};
 use super::rank::{self, Quality, fit, nearness};
 use super::{Candidate, Engine, Insertion, ItemData, ItemKind, LIMIT, ListedClasses};
 
-/// The documented built-in classes, interfaces and enums, as one list.
-/// The documentation does not say which classes are abstract, so a `NEW`
-/// can offer one.
+/// The documented built-in classes, interfaces and enums, as one list. A
+/// class that `NEW` cannot make (abstract, or with no public constructor)
+/// reads `is_abstract`, so a `NEW` does not offer it.
 pub(crate) fn builtin_listing() -> Arc<[ClassListing]> {
     static LIST: OnceLock<Arc<[ClassListing]>> = OnceLock::new();
     LIST.get_or_init(|| {
-        all_builtin_classes()
-            .iter()
-            .map(|class| ClassListing {
-                name: class.name.to_string(),
-                kind: Some(class.kind),
-                is_abstract: false,
-                is_final: class.is_final,
+        let catalog = Catalog::shipped();
+        catalog
+            .types()
+            .map(|id| {
+                let class = catalog.ty(id);
+                ClassListing {
+                    name: class.name().to_string(),
+                    kind: Some(class.kind()),
+                    is_abstract: class.kind() == ClassKind::Class && !class.can_new(),
+                    is_final: class.is_final(),
+                }
             })
             .collect()
     })
