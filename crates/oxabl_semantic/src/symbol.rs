@@ -951,8 +951,6 @@ struct SymbolSideMaps {
     inherited_sets: InheritedSets,
     /// The built-in types and member rows that the file uses.
     builtin_uses: std::sync::OnceLock<BuiltinUses>,
-    /// The built-in types that the file knows, sorted ([`SymbolTable::builtin_type_symbol`]).
-    known_builtin_types: std::sync::OnceLock<Vec<BuiltinTypeId>>,
     /// What the resolve pass found out about .NET types of the catalog: the
     /// declarations, expressions and members that name one.
     dotnet: crate::dotnet::DotnetFacts,
@@ -983,18 +981,24 @@ impl SymbolSideMaps {
         BuiltinUses { types, members }
     }
 
-    /// The list of [`SymbolTable::builtin_type_symbol`]: the types that the file names and the
-    /// class types of the rows of its sets, sorted.
-    fn collect_known_builtin_types(&self) -> Vec<BuiltinTypeId> {
-        let mut types = self.builtin_types.clone();
+    /// Whether the file knows the built-in type `ty` ([`SymbolTable::builtin_type_symbol`]): it
+    /// names it, or a class type of a row of its sets is `ty`.
+    fn knows_builtin_type(&self, ty: BuiltinTypeId) -> bool {
+        if self.builtin_types.contains(&ty) {
+            return true;
+        }
+        let mut known = false;
         for member in &self.inherited_sets.members {
             if let Overload::Row(row) = member {
-                crate::row_types::row_class_types(row.member(), &mut |ty| types.push(ty));
+                crate::row_types::row_class_types(row.member(), &mut |named| {
+                    known |= named == ty;
+                });
+            }
+            if known {
+                return true;
             }
         }
-        types.sort_unstable();
-        types.dedup();
-        types
+        false
     }
 
     /// [`SymbolTable::overloads`] of an anchor that has a set or an own overload set.
@@ -1759,17 +1763,11 @@ impl SymbolTable {
     /// The symbol of the built-in type `ty` ([`SymbolId::builtin`]) when the file knows the type:
     /// it names it, or a row of one of its overload sets names it (the type of the row, the owner
     /// of an enum value, the type of a parameter of a method). A reader of the constructors of a
-    /// type (`CL006`, signature help) reads a parameter of another type as `Unknown`. The list is
-    /// made at the first call.
+    /// type (`CL006`, signature help) reads a parameter of another type as `Unknown`. Each call
+    /// reads the rows of the sets: only those readers ask, a few times for each file.
     pub fn builtin_type_symbol(&self, ty: BuiltinTypeId) -> Option<SymbolId> {
         let side = self.side.as_deref()?;
-        let known = side
-            .known_builtin_types
-            .get_or_init(|| side.collect_known_builtin_types());
-        known
-            .binary_search(&ty)
-            .is_ok()
-            .then(|| SymbolId::builtin(ty))
+        side.knows_builtin_type(ty).then(|| SymbolId::builtin(ty))
     }
 
     /// The documented built-in class that `sym` is, or that its declaration names as its
@@ -1795,13 +1793,7 @@ impl SymbolTable {
     #[inline]
     pub(crate) fn forget_builtin_uses(&mut self) {
         if let Some(side) = self.side.as_deref_mut() {
-            // Most passes made neither: a test spares the drop of an empty value.
-            if side.builtin_uses.get().is_some() {
-                side.builtin_uses.take();
-            }
-            if side.known_builtin_types.get().is_some() {
-                side.known_builtin_types.take();
-            }
+            side.builtin_uses.take();
         }
     }
 
