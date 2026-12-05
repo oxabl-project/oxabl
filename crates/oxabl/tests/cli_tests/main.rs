@@ -29,6 +29,7 @@ mod check_source_maps;
 mod check_summary_cli;
 #[cfg(unix)]
 mod class_members_cli;
+mod command_text_cli;
 mod conformance_cli;
 #[cfg(unix)]
 mod create_triggers;
