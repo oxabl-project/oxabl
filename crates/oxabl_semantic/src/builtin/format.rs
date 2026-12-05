@@ -227,13 +227,16 @@ const _: () = assert!(COLUMNS.len() == COLUMN_COUNT);
 /// the high bytes of the entries run together in a plane and compress to little; with the bytes
 /// of an entry together they would not (the blob is compressed in the `oxabl_wasm` module). A
 /// read costs one load more for each byte. Only columns that no lookup reads many times are
-/// planar.
-const PLANAR: [Column; 5] = [
+/// planar. The two start columns of the pools of text are `u32`: their starts rise, so the two
+/// high planes are almost all the same byte.
+const PLANAR: [Column; 7] = [
     Column::SurfaceMember,
     Column::ParamListStart,
     Column::TypeMemberStart,
     Column::TypeAncestorStart,
     Column::Subtype,
+    Column::MnameStart,
+    Column::StrStart,
 ];
 
 impl Column {

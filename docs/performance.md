@@ -774,8 +774,10 @@ lowercase pass (including a branchless 4/2/1-byte SWAR tail) that also reports
 whether the input was already lowercase, so `declare_pass` feeds already-folded
 text straight into `atom_from_folded` without re-folding or UTF-8 validation.
 The static system-handle base uses a 512-slot hash table (<10% load) plus a
-length/letter pre-filter for linear mode, and `builtins::seed` copies the 49
-built-in symbols in one allocation (`SymbolTable::seed_builtins`). The resolve
+length/letter pre-filter for linear mode, and `builtins::seed` copies no symbol:
+the 49 system-handle symbols are one static set that every file shares, at the
+ids below the base of its arena (`SymbolTable::seed_builtins`), so their read
+and write counts are not kept. The resolve
 pass uses a lazily allocated per-pass cache (`ResolveNameCache`) keyed by
 `NameId` for undeclared pool lookups and folded atoms, bypassing allocation on
 tiny pools (`<= 32` names).

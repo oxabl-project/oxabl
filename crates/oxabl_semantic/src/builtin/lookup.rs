@@ -109,17 +109,17 @@ pub(super) struct HashTable {
 /// serves both.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Pool<'a> {
-    pub(super) starts: &'a [[u8; 4]],
+    pub(super) starts: super::view::Starts<'a>,
     pub(super) bytes: &'a [u8],
 }
 
 impl<'a> Pool<'a> {
     /// The text of the name with the id `id`.
-    #[inline]
+    #[inline(always)]
     fn text(self, id: u32) -> &'a [u8] {
         let at = id as usize;
-        let start = u32::from_le_bytes(self.starts[at]) as usize;
-        let end = u32::from_le_bytes(self.starts[at + 1]) as usize;
+        let start = self.starts.at(at) as usize;
+        let end = self.starts.at(at + 1) as usize;
         &self.bytes[start..end]
     }
 }
@@ -190,6 +190,10 @@ pub(super) struct Lookup {
     types: OnceLock<HashTable>,
     names: OnceLock<HashTable>,
     refs: OnceLock<Box<[BuiltinType]>>,
+    /// The starts of the strings and of the member names, decoded from the planes of the blob
+    /// (29 KB in the shipped catalog), so a read of a text is two loads.
+    str_starts: OnceLock<Box<[u32]>>,
+    name_starts: OnceLock<Box<[u32]>>,
 }
 
 impl Lookup {
@@ -198,6 +202,8 @@ impl Lookup {
             types: OnceLock::new(),
             names: OnceLock::new(),
             refs: OnceLock::new(),
+            str_starts: OnceLock::new(),
+            name_starts: OnceLock::new(),
         }
     }
 
@@ -210,11 +216,31 @@ impl Lookup {
         (names, name_pool): (u32, Pool<'_>),
         (refs, decode): (u32, &dyn Fn(u32) -> BuiltinType),
     ) {
+        // The starts first: the tables read the text of every name through them.
+        let str_starts = self.str_starts.get_or_init(|| type_pool.starts.decode());
+        let name_starts = self.name_starts.get_or_init(|| name_pool.starts.decode());
+        let type_pool = Pool {
+            starts: type_pool.starts.with_decoded(str_starts),
+            ..type_pool
+        };
+        let name_pool = Pool {
+            starts: name_pool.starts.with_decoded(name_starts),
+            ..name_pool
+        };
         self.types
             .get_or_init(|| HashTable::build(types, type_pool));
         self.names
             .get_or_init(|| HashTable::build(names, name_pool));
         self.refs.get_or_init(|| (0..refs).map(decode).collect());
+    }
+
+    /// The decoded starts of the strings and of the member names, once [`Self::fill`] made them;
+    /// empty before.
+    pub(super) fn starts(&self) -> (&[u32], &[u32]) {
+        fn decoded(cell: &OnceLock<Box<[u32]>>) -> &[u32] {
+            cell.get().map_or(&[], |starts| &**starts)
+        }
+        (decoded(&self.str_starts), decoded(&self.name_starts))
     }
 
     /// The table of the type names, once [`Self::fill`] made it.
@@ -293,15 +319,18 @@ mod tests {
             "x",
             "a-very-long-member-name-1",
         ];
-        let mut starts = vec![[0u8; 4]];
+        let mut ends = vec![0u32];
         let mut bytes = Vec::new();
         for name in names {
             bytes.extend_from_slice(name.as_bytes());
-            let end = u32::try_from(bytes.len()).expect("a short pool");
-            starts.push(end.to_le_bytes());
+            ends.push(u32::try_from(bytes.len()).expect("a short pool"));
         }
+        // The starts as the blob holds them: four planes of bytes.
+        let planes: Vec<u8> = (0..4)
+            .flat_map(|byte| ends.iter().map(move |end| end.to_le_bytes()[byte]))
+            .collect();
         let pool = Pool {
-            starts: &starts,
+            starts: super::super::view::Starts::of(super::super::view::Planes32::of(&planes)),
             bytes: &bytes,
         };
         let table = HashTable::build(6, pool);
