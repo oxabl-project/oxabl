@@ -2101,6 +2101,12 @@ struct CrossFileState {
     builtin: Option<Box<BuiltinRun>>,
 }
 
+/// A bit of the static bits of a set of built-in rows: a row of the set is static (an enum
+/// value is).
+const STATIC_ROWS: u8 = 1;
+/// A bit of the static bits of a set of built-in rows: a row of the set is not static.
+const INSTANCE_ROWS: u8 = 2;
+
 /// A reference to a member through a receiver: its name, the node that records its
 /// resolution, the namespaces it reads and whether it reads or writes.
 #[derive(Clone, Copy)]
@@ -6094,28 +6100,20 @@ impl<'a> ResolveWalker<'a> {
         if !self.reads_by_name(ty) {
             return false;
         }
-        let InheritedLookup::Member(sym) =
-            self.lookup_builtin_member((class, ty), namespaces, member)
+        let (InheritedLookup::Member(sym), statics) =
+            self.lookup_rows_with((class, ty, true), namespaces, member)
         else {
             return false;
         };
         self.references.insert(expr_id, Resolution::Resolved(sym));
         self.bump_count(sym, mode);
-        let wants_static = role == ReceiverRole::TypeName;
-        // The set of a built-in member is its rows: the static bit of each is in the set.
-        let set = self.symbols.overloads(sym);
-        debug_assert_eq!(
-            set.len(),
-            set.inherited().len(),
-            "a built-in set is inherited"
-        );
-        let static_mismatch = set.inherited().iter().any(|overload| {
-            let statik = match overload {
-                Overload::Row(row) => row.is_static(),
-                Overload::Symbol(c) => self.symbols.get(*c).flags.contains(SymbolFlags::STATIC),
-            };
-            statik != wants_static
-        });
+        // The set of a built-in member is its rows, whose static bits the lookup gave.
+        let other = if role == ReceiverRole::TypeName {
+            INSTANCE_ROWS
+        } else {
+            STATIC_ROWS
+        };
+        let static_mismatch = statics & other != 0;
         // The method set of a type read by name is open when the catalog does not have every
         // member of the type (`method_set_open`).
         let open = namespaces.contains(&NamespaceId::Functions)
@@ -8455,10 +8453,21 @@ impl<'a> ResolveWalker<'a> {
     /// from its body (`outside` false: its `PROTECTED` members are reached).
     fn lookup_rows_of(
         &mut self,
-        (class, ty, outside): (SymbolId, BuiltinTypeId, bool),
+        at: (SymbolId, BuiltinTypeId, bool),
         namespaces: &[NamespaceId],
         use_site: &Identifier,
     ) -> InheritedLookup {
+        self.lookup_rows_with(at, namespaces, use_site).0
+    }
+
+    /// [`Self::lookup_rows_of`], with the static bits of the rows of the member it gives
+    /// ([`STATIC_ROWS`], [`INSTANCE_ROWS`]).
+    fn lookup_rows_with(
+        &mut self,
+        (class, ty, outside): (SymbolId, BuiltinTypeId, bool),
+        namespaces: &[NamespaceId],
+        use_site: &Identifier,
+    ) -> (InheritedLookup, u8) {
         // No row is a buffer or a table: a record name is not a member name.
         let name = if is_member_namespace(namespaces) {
             self.builtin_name_id(use_site.name)
@@ -8466,13 +8475,15 @@ impl<'a> ResolveWalker<'a> {
             None
         };
         let Some(name) = name else {
-            return self.builtin_absent(class, namespaces, use_site);
+            return (self.builtin_absent(class, namespaces, use_site), 0);
         };
-        if let Some((sym, namespace)) = self.builtin_run().and_then(|run| run.member(class, name)) {
+        if let Some((sym, namespace, statics)) =
+            self.builtin_run().and_then(|run| run.member(class, name))
+        {
             return if namespaces.contains(&namespace) {
-                InheritedLookup::Member(sym)
+                (InheritedLookup::Member(sym), statics)
             } else {
-                InheritedLookup::Absent
+                (InheritedLookup::Absent, 0)
             };
         }
         let catalog = Catalog::shipped();
@@ -8483,14 +8494,14 @@ impl<'a> ResolveWalker<'a> {
             own
         };
         let at = self.symbols.open_row_set();
-        let first = self.push_reachable_rows((class, outside), rows, use_site);
+        let (first, statics) = self.push_reachable_rows((class, outside), rows, use_site);
         let Some((row, flags, kind, namespace)) = first else {
             self.symbols.drop_row_set(at);
-            return self.builtin_absent(class, namespaces, use_site);
+            return (self.builtin_absent(class, namespaces, use_site), 0);
         };
         if !namespaces.contains(&namespace) {
             self.symbols.drop_row_set(at);
-            return InheritedLookup::Absent;
+            return (InheritedLookup::Absent, 0);
         }
         if self.builtin_run().is_none() {
             self.note_set_row_types(at);
@@ -8504,23 +8515,25 @@ impl<'a> ResolveWalker<'a> {
         );
         self.symbols.close_row_set(anchor, at, class);
         if let Some(run) = self.builtin_run_mut() {
-            run.keep_member(class, name, (anchor, namespace));
+            run.keep_member(class, name, (anchor, namespace, statics));
         }
-        InheritedLookup::Member(anchor)
+        (InheritedLookup::Member(anchor), statics)
     }
 
     /// Push the rows of `rows` that a role outside the type reaches (`outside`) straight into the
     /// set that the symbol table opened, and note the others as inaccessible for the name of
     /// `use_site` on `class`. The first row pushed, with its flags, kind and namespace: a row of
-    /// another kind is not a candidate of a name that its nearer row made a method.
+    /// another kind is not a candidate of a name that its nearer row made a method. And the static
+    /// bits of the rows pushed ([`STATIC_ROWS`], [`INSTANCE_ROWS`]).
     fn push_reachable_rows(
         &mut self,
         (class, outside): (SymbolId, bool),
         rows: crate::builtin::MemberRange<'static>,
         use_site: &Identifier,
-    ) -> Option<(BuiltinMemberId, u32, SymbolKind, NamespaceId)> {
+    ) -> (Option<(BuiltinMemberId, u32, SymbolKind, NamespaceId)>, u8) {
         let catalog = Catalog::shipped();
         let mut first: Option<(BuiltinMemberId, u32, SymbolKind, NamespaceId)> = None;
+        let mut statics = 0u8;
         for id in rows {
             let facts = catalog.row_facts(id);
             let Some((kind, namespace)) = row_shape(facts.flags) else {
@@ -8535,9 +8548,15 @@ impl<'a> ResolveWalker<'a> {
                 Some(_) => {}
                 None => first = Some((id, facts.flags, kind, namespace)),
             }
-            self.symbols.push_set_row(RowRef::of(id, &facts));
+            let row = RowRef::of(id, &facts);
+            statics |= if row.is_static() {
+                STATIC_ROWS
+            } else {
+                INSTANCE_ROWS
+            };
+            self.symbols.push_set_row(row);
         }
-        first
+        (first, statics)
     }
 
     /// Note that a row of the name of `use_site` in `namespace` is hidden from `class` by its

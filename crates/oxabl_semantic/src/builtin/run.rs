@@ -71,10 +71,10 @@ pub(crate) struct BuiltinRun {
     /// The built-in class symbol of the last member lookup and its type: a lookup asks for it
     /// a few times in a row.
     last_receiver: Cell<Option<(SymbolId, BuiltinTypeId)>>,
-    /// The member of each name that a built-in receiver read by name gave: its anchor and its
-    /// namespace. Keyed by ids, so a name that the file uses again is one probe of a hash of two
+    /// The member of each name that a built-in receiver read by name gave: its anchor, its
+    /// namespace and the static bits of its rows. Keyed by ids, so a name that the file uses again is one probe of a hash of two
     /// words, with no atom.
-    members: FxHashMap<(SymbolId, BuiltinNameId), (SymbolId, crate::NamespaceId)>,
+    members: FxHashMap<(SymbolId, BuiltinNameId), (SymbolId, crate::NamespaceId, u8)>,
 }
 
 impl BuiltinRun {
@@ -136,7 +136,7 @@ impl BuiltinRun {
         &self,
         class: SymbolId,
         name: BuiltinNameId,
-    ) -> Option<(SymbolId, crate::NamespaceId)> {
+    ) -> Option<(SymbolId, crate::NamespaceId, u8)> {
         if self.members.is_empty() {
             return None;
         }
@@ -148,7 +148,7 @@ impl BuiltinRun {
         &mut self,
         class: SymbolId,
         name: BuiltinNameId,
-        member: (SymbolId, crate::NamespaceId),
+        member: (SymbolId, crate::NamespaceId, u8),
     ) {
         // A file that names built-in members names a few: one allocation holds them.
         if self.members.capacity() == 0 {
