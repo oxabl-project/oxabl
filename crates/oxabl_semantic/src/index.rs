@@ -578,16 +578,15 @@ impl ImportContext {
     /// `Progress.Lang` class, and for one an explicit import maps to another
     /// class — that import is the name's meaning.
     pub(crate) fn implicit_lang_class(&self, raw: &str) -> Option<IndexName> {
-        self.implicit_lang_spelling(raw)
+        self.implicit_lang_spelling(raw, raw.contains('.'))
             .map(|spelling| spelling.index_name())
     }
 
-    /// [`Self::implicit_lang_class`] as a spelling, with no atom made.
-    fn implicit_lang_spelling<'a>(&self, raw: &'a str) -> Option<Spelling<'a>> {
-        if raw.contains('.')
-            || !is_implicit_lang_name(raw)
-            || self.explicit_imports(raw).next().is_some()
-        {
+    /// [`Self::implicit_lang_class`] as a spelling, with no atom made. `dotted` says whether
+    /// `raw` holds a dot.
+    fn implicit_lang_spelling<'a>(&self, raw: &'a str, dotted: bool) -> Option<Spelling<'a>> {
+        debug_assert_eq!(dotted, raw.contains('.'));
+        if dotted || !is_implicit_lang_name(raw) || self.explicit_imports(raw).next().is_some() {
             return None;
         }
         Some(Spelling {
@@ -628,7 +627,16 @@ impl ImportContext {
 
     /// [`Self::candidates`] as spellings, in the same order, with no string and no atom made.
     pub(crate) fn spellings<'a>(&'a self, raw: &'a str) -> impl Iterator<Item = Spelling<'a>> + 'a {
-        let dotted = raw.contains('.');
+        self.spellings_of(raw, raw.contains('.'))
+    }
+
+    /// [`Self::spellings`] of a name that holds a dot when `dotted` is true.
+    pub(crate) fn spellings_of<'a>(
+        &'a self,
+        raw: &'a str,
+        dotted: bool,
+    ) -> impl Iterator<Item = Spelling<'a>> + 'a {
+        debug_assert_eq!(dotted, raw.contains('.'));
         let assembly = |source: &UsingSource| *source == UsingSource::Assembly;
         dotted
             .then(|| Spelling::whole(raw))
@@ -647,7 +655,7 @@ impl ImportContext {
                 assembly: assembly(source),
             }))
             .chain((!dotted).then(|| Spelling::whole(raw)))
-            .chain(self.implicit_lang_spelling(raw))
+            .chain(self.implicit_lang_spelling(raw, dotted))
     }
 }
 

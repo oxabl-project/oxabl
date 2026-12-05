@@ -2854,11 +2854,12 @@ impl<'a> ResolveWalker<'a> {
         use_span: VirtualSpan,
     ) -> TypeLookup {
         let searched = self.ctx.index_loaded && self.ctx.index_searches_paths;
-        let unseen = !raw.contains('.') && imports.has_unseen_imports();
+        let dotted = raw.contains('.');
+        let unseen = !dotted && imports.has_unseen_imports();
         let mut unlooked = false;
         // A spelling is asked of the scope tree and the catalog as it is; only a question to the
         // index makes its atoms.
-        for candidate in imports.spellings(raw) {
+        for candidate in imports.spellings_of(raw, dotted) {
             // An import from an assembly: no workspace file supplies it, and the catalog of
             // .NET types may.
             if candidate.is_assembly() {
