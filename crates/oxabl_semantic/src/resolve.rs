@@ -2112,6 +2112,10 @@ struct CrossFileState {
     builtin: Option<Box<BuiltinRun>>,
 }
 
+/// The entries of member names that a file with a workspace surface takes room for at its first
+/// read of a name: the names that a file of a few member references reads.
+const ENTRIES_UP_FRONT: usize = 14;
+
 /// The workspace levels of the surface of one class, and the role they are read in.
 struct Surface {
     role: MemberRole,
@@ -9295,6 +9299,11 @@ impl<'a> ResolveWalker<'a> {
         // any built-in row of the name is added. A name with no entry is read again, which finds
         // what the first read found and adds nothing new.
         debug_assert!(!inherited.contains_key(&(class, atom.clone())));
+        // A file that reads one member through a surface reads a few: the entries take room
+        // for them at the first, and do not grow three times on the way.
+        if inherited.capacity() == 0 {
+            inherited.reserve(ENTRIES_UP_FRONT);
+        }
         let hash = crate::index::name_hash(atom);
         for (at, level) in surface.levels.iter().enumerate() {
             let at = u16::try_from(at);
