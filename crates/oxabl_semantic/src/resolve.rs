@@ -9877,17 +9877,36 @@ fn class_shaped_runs(text: &str) -> Vec<ClassShapedRun> {
 /// The name an identifier or a `pkg.sub.Name` field-access chain spells, which
 /// is how the parser shapes a type name in expression position. `None` for any
 /// other expression.
+///
+/// The parts are gathered first, so the name is one allocation of its length.
 fn dotted_name(expr: &Expression, pools: &AstPools) -> Option<String> {
-    match &expr.kind {
-        ExpressionKind::Identifier(id) => Some(pools.ident(*id).to_string()),
-        ExpressionKind::FieldAccess { qualifier, field } => {
-            let mut name = dotted_name(pools.expr(*qualifier), pools)?;
-            name.push('.');
-            name.push_str(pools.ident(*field));
-            Some(name)
+    let mut parts: SmallVec<[&str; 8]> = SmallVec::new();
+    let mut at = expr;
+    // The parser holds at most 4,096 operators in a chain (`Parser::MAX_CHAIN`): one part more.
+    const MAX_PARTS: u32 = 4_097;
+    for _ in 0..MAX_PARTS {
+        match &at.kind {
+            ExpressionKind::Identifier(id) => {
+                parts.push(pools.ident(*id));
+                let len = parts.iter().map(|part| part.len() + 1).sum::<usize>() - 1;
+                let mut name = String::with_capacity(len);
+                for (index, part) in parts.iter().rev().enumerate() {
+                    if index > 0 {
+                        name.push('.');
+                    }
+                    name.push_str(part);
+                }
+                debug_assert_eq!(name.len(), len);
+                return Some(name);
+            }
+            ExpressionKind::FieldAccess { qualifier, field } => {
+                parts.push(pools.ident(*field));
+                at = pools.expr(*qualifier);
+            }
+            _ => return None,
         }
-        _ => None,
     }
+    None
 }
 
 /// Whether a type name the parser carries as a class is a built-in ABL type it
