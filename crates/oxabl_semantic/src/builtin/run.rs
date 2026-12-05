@@ -179,10 +179,12 @@ impl BuiltinRun {
         name: BuiltinNameId,
         member: (SymbolId, crate::NamespaceId, u8),
     ) {
-        assert!(
+        // The caller asked `member` just before: a scan again would cost as much as the keep.
+        debug_assert!(
             self.member(class, name).is_none(),
             "a member is looked up once"
         );
+        assert!(self.members.len() <= MEMBERS_SCANNED);
         let key = member_key(class, name);
         if self.members.len() < MEMBERS_SCANNED {
             // A file that names built-in members names a few: one allocation holds them.
