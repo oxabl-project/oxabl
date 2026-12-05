@@ -1239,13 +1239,31 @@ fn vscode_e2e_windows(context: &Context) -> Job {
             // The unit tests and the type check run here as well: the extension reads Windows
             // paths and the Windows install record.
             pnpm("typecheck", &["run", "check"]),
-            pnpm("test", &["test"]),
+            step("test", unit_tests_with_rustc())
+                .needing(NODE)
+                .needing(PNPM_CMD),
             // The packaged VSIX in a real VS Code. The suite downloads the pinned VS Code.
             step("end-to-end suite", run)
                 .needing(NODE)
                 .needing(PNPM_CMD),
         ],
     )
+}
+
+/// `pnpm test` with the path of the toolchain's `rustc` in `OXABL_TEST_RUSTC`: on Windows the
+/// stand-in programs of the tests are built with it (`clients/vscode/src/standIn.ts`), and a
+/// runner image can start the tests with a `PATH` that has no `rustc`. Cargo names the `cargo` of
+/// the toolchain that runs this program in `CARGO`; its `rustc` is beside it.
+fn unit_tests_with_rustc() -> Command {
+    let test = Command::new("pnpm.cmd", &["test"]).in_directory("clients/vscode");
+    let Some(cargo) = std::env::var_os("CARGO") else {
+        return test;
+    };
+    let rustc = PathBuf::from(cargo).with_file_name("rustc.exe");
+    if !rustc.is_file() {
+        return test;
+    }
+    test.with_env("OXABL_TEST_RUSTC", rustc.display().to_string())
 }
 
 fn vscode_e2e(context: &Context) -> Job {
