@@ -1816,7 +1816,10 @@ pub fn resolve_pass(
     // Flush the write-back-argument usage fact (LINT0002's OUTPUT-argument
     // exemption).
     for sym in &walker.output_args {
-        walker.symbols.get_mut(*sym).flags |= crate::SymbolFlags::PASSED_AS_OUTPUT_ARG;
+        // A system handle and a built-in type keep no fact of a file.
+        if let Some(symbol) = walker.symbols.arena_mut(*sym) {
+            symbol.flags |= crate::SymbolFlags::PASSED_AS_OUTPUT_ARG;
+        }
     }
 
     // Flush the unmodelled-statement usage fact (the three count-gated rules'
@@ -1831,7 +1834,7 @@ pub fn resolve_pass(
     // Mirror every symbol's declared type into the `types` side table keyed
     // by the declaration's NodeId. Skips builtins and synthesized
     // schema-field/buffer symbols (declaration = DUMMY).
-    for (_, sym) in walker.symbols.iter() {
+    for (_, sym) in walker.symbols.file_symbols() {
         if sym.declaration == NodeId::DUMMY {
             continue;
         }
@@ -2669,7 +2672,7 @@ impl<'a> ResolveWalker<'a> {
     fn resolve_supertype_edges(&mut self) {
         let classes: Vec<(SymbolId, ScopeId, Vec<SupertypeRef>)> = self
             .symbols
-            .iter()
+            .file_symbols()
             .filter(|(_, symbol)| {
                 matches!(symbol.kind, SymbolKind::Class | SymbolKind::Interface)
                     && symbol.declaration != NodeId::DUMMY
@@ -5985,7 +5988,7 @@ impl<'a> ResolveWalker<'a> {
         // at most a handful of `SHARED` consumers and most have none — this
         // allocates only when one exists.
         let mut links: Vec<(SymbolId, IndexedFileId)> = Vec::new();
-        for (sid, sym) in self.symbols.iter() {
+        for (sid, sym) in self.symbols.file_symbols() {
             if !sym.flags.contains(SymbolFlags::SHARED) {
                 continue;
             }
@@ -9489,8 +9492,13 @@ impl<'a> ResolveWalker<'a> {
     /// for the count of a type.
     #[inline]
     fn bump_count(&mut self, sym: SymbolId, mode: AccessMode) {
+        // A system handle and a built-in type are shared by every file: their counts are not
+        // kept.
         let Some(symbol) = self.symbols.arena_mut(sym) else {
-            assert!(sym.as_builtin().is_some(), "a symbol of the table");
+            assert!(
+                (sym.raw() as usize) < self.symbols.len() || sym.as_builtin().is_some(),
+                "a symbol of the table"
+            );
             return;
         };
         match mode {

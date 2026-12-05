@@ -89,10 +89,14 @@ fn make_builtin_type_symbol(ty: BuiltinTypeId) -> Symbol {
     )
 }
 
-/// The symbol `id` that is not in an arena: the symbol of a built-in type.
+/// The symbol `id` that is not in an arena: a system handle below `base`, which every file
+/// shares, or the symbol of a built-in type.
 #[cold]
 #[inline(never)]
-fn not_in_arena(id: SymbolId) -> &'static Symbol {
+fn not_in_arena(id: SymbolId, base: u32) -> &'static Symbol {
+    if id.raw() < base {
+        return crate::builtins::seeded_symbol(id.raw());
+    }
     match id.as_builtin() {
         Some(ty) => builtin_type_symbol_of(ty),
         None => panic!("symbol {} is not in the table", id.raw()),
@@ -537,6 +541,10 @@ pub struct SymbolTable {
     /// which is the same answer an empty map gives, so no consumer can tell the
     /// difference.
     side: Option<Box<SymbolSideMaps>>,
+    /// The number of ids below the arena: the system handles that [`Self::seed_builtins`] gave
+    /// the table, which every file shares ([`crate::builtins::seeded_symbol`]). The symbol
+    /// `base + i` is the arena's `i`, so a file copies no symbol of a system handle.
+    base: u32,
     /// A resolve pass counted the reads and the writes of these symbols: the next pass over the
     /// table starts them at zero.
     counted: bool,
@@ -736,6 +744,10 @@ const _: () = assert!(std::mem::size_of::<Overload>() == 8);
 /// so the shared vector of most files is one allocation: a file that calls a few methods of
 /// built-in types with many overloads has some tens of them.
 const MEMBERS_UP_FRONT: usize = 128;
+
+/// The symbols that the arena of a seeded table takes room for: 4 KiB of 64-byte symbols, the
+/// room that the copies of the 49 system handles took.
+const ARENA_UP_FRONT: usize = 64;
 
 /// The built-in types that the table of [`SymbolSideMaps::builtin_types`] holds before it grows.
 const BUILTIN_TYPES_UP_FRONT: usize = 8;
@@ -1119,44 +1131,61 @@ impl SymbolTable {
         self.counted = true;
     }
 
-    /// Number of symbols in the arena.
+    /// Number of symbols: the seeded system handles and the arena.
     pub fn len(&self) -> usize {
-        self.arena.len()
+        self.base as usize + self.arena.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.arena.is_empty()
+        self.len() == 0
+    }
+
+    /// The place in the arena of the symbol `id`. An id below the base (a system handle) wraps
+    /// to a place that no arena has, as an id of a built-in type is past the end.
+    #[inline]
+    fn arena_index(&self, id: SymbolId) -> usize {
+        id.raw().wrapping_sub(self.base) as usize
     }
 
     /// Insert a symbol; the returned id is stable within this table.
     #[inline]
     pub fn insert(&mut self, symbol: Symbol) -> SymbolId {
         // An arena of 0xFFFF_0000 symbols would hold 256 GB: it stays below the built-in ids.
-        debug_assert!(self.arena.len() < BUILTIN_SYMBOL_BASE as usize);
-        let id = SymbolId::new(self.arena.len() as u32);
+        debug_assert!(self.len() < BUILTIN_SYMBOL_BASE as usize);
+        let id = SymbolId::new(self.base + self.arena.len() as u32);
         self.arena.push(symbol);
         id
     }
 
-    /// Populate the arena with the precomputed built-in handles in one
-    /// allocation, avoiding repeated growth during [`crate::builtins::seed`].
-    pub(crate) fn seed_builtins(&mut self, builtins: &[Symbol]) {
-        debug_assert!(
-            self.arena.is_empty(),
-            "seed_builtins requires an empty table"
-        );
-        // Round up to a power of two (64 for 49 handles) so small files do not
-        // reallocate immediately on their first user declaration.
-        self.arena.reserve(builtins.len().next_power_of_two());
-        self.arena.extend_from_slice(builtins);
+    /// Give the table the `count` system handles of [`crate::builtins::seed`] as its first ids:
+    /// their symbols are shared by every file ([`crate::builtins::seeded_symbol`]), so nothing
+    /// is copied, and the arena takes the ids after them.
+    pub(crate) fn seed_builtins(&mut self, count: usize) {
+        assert!(self.is_empty(), "seed_builtins requires an empty table");
+        let base = u32::try_from(count);
+        assert!(base.is_ok(), "the system handles are a few dozen");
+        self.base = base.unwrap_or(0);
+        // The room that the copies of the handles took before they were shared: a small file
+        // declares its symbols with no growth.
+        self.arena.reserve(ARENA_UP_FRONT);
+    }
+
+    /// The symbols of the arena, in the order of the ids: every symbol but the seeded system
+    /// handles, which declare nothing and are shared by every file.
+    pub(crate) fn file_symbols(&self) -> impl Iterator<Item = (SymbolId, &Symbol)> {
+        let base = self.base;
+        self.arena
+            .iter()
+            .enumerate()
+            .map(move |(i, s)| (SymbolId::new(base + i as u32), s))
     }
 
     /// The symbol `id`: of the arena, or of a built-in type ([`SymbolId::builtin`]).
     #[inline]
     pub fn get(&self, id: SymbolId) -> &Symbol {
-        match self.arena.get(id.raw() as usize) {
+        match self.arena.get(self.arena_index(id)) {
             Some(symbol) => symbol,
-            None => not_in_arena(id),
+            None => not_in_arena(id, self.base),
         }
     }
 
@@ -1165,24 +1194,26 @@ impl SymbolTable {
     #[inline]
     pub fn get_mut(&mut self, id: SymbolId) -> &mut Symbol {
         debug_assert!(
-            id.as_builtin().is_none(),
-            "a built-in type symbol does not change"
+            id.as_builtin().is_none() && id.raw() >= self.base,
+            "a built-in type symbol and a system handle do not change"
         );
-        &mut self.arena[id.raw() as usize]
+        let at = self.arena_index(id);
+        &mut self.arena[at]
     }
 
     /// The symbol `id` of the arena, `None` for the symbol of a built-in type, which every file
     /// shares and which does not change.
     #[inline]
     pub(crate) fn arena_mut(&mut self, id: SymbolId) -> Option<&mut Symbol> {
-        self.arena.get_mut(id.raw() as usize)
+        let at = self.arena_index(id);
+        self.arena.get_mut(at)
     }
 
+    /// Every symbol of the table in the order of the ids: the seeded system handles, then the
+    /// arena ([`Self::file_symbols`]).
     pub fn iter(&self) -> impl Iterator<Item = (SymbolId, &Symbol)> {
-        self.arena
-            .iter()
-            .enumerate()
-            .map(|(i, s)| (SymbolId::new(i as u32), s))
+        let seeded = (0..self.base).map(|i| (SymbolId::new(i), crate::builtins::seeded_symbol(i)));
+        seeded.chain(self.file_symbols())
     }
 
     /// Record that `sym` has been reintroduced in `scope` via
