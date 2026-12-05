@@ -8361,12 +8361,11 @@ impl<'a> ResolveWalker<'a> {
         } else if self.symbols.has_resolved_supertypes() && self.builtin_receiver(class).is_none() {
             // With no index only the built-in levels are read, from the header, so a
             // workspace name keeps exactly the answer it has today.
-            self.local_builtin_tails(class);
             // One built-in level that is no enum: its rows are the surface, read by ids as a
             // built-in receiver's are, with its `PROTECTED` members (the reference is in a
             // subclass). Two levels may hide each other's rows, and an enum has more tails: those
             // go through the entry of the name.
-            if let Some(ty) = self.single_plain_tail(class) {
+            if let Some(ty) = self.local_plain_tail(class) {
                 return self.lookup_rows_of((class, ty, false), namespaces, use_site);
             }
         }
@@ -9189,6 +9188,24 @@ impl<'a> ResolveWalker<'a> {
                 cf.opaque_surfaces.insert(class);
             }
         }
+    }
+
+    /// With no index: [`Self::local_builtin_tails`] of `class`, then [`Self::single_plain_tail`].
+    /// The answer for the class asked last is kept, so a run of references in the body of one
+    /// class reads no table.
+    fn local_plain_tail(&mut self, class: SymbolId) -> Option<BuiltinTypeId> {
+        if let Some(kept) = self
+            .builtin_run()
+            .and_then(|run| run.last_plain_tail(class))
+        {
+            return kept;
+        }
+        self.local_builtin_tails(class);
+        let tail = self.single_plain_tail(class);
+        if let Some(run) = self.builtin_run() {
+            run.keep_plain_tail(class, tail);
+        }
+        tail
     }
 
     /// With no index: the built-in ancestors of the class `class` of this file, from its

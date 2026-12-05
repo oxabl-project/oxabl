@@ -80,6 +80,9 @@ pub(crate) struct BuiltinRun {
     /// The built-in class symbol of the last member lookup and its type: a lookup asks for it
     /// a few times in a row.
     last_receiver: Cell<Option<(SymbolId, BuiltinTypeId)>>,
+    /// The class of the file that `local_plain_tail` answered last, and its one plain built-in
+    /// level. A change of any tails forgets it.
+    last_plain_tail: Cell<Option<(SymbolId, Option<BuiltinTypeId>)>>,
 }
 
 impl BuiltinRun {
@@ -93,6 +96,7 @@ impl BuiltinRun {
             names: Vec::new(),
             tails: FxHashMap::default(),
             last_receiver: Cell::new(None),
+            last_plain_tail: Cell::new(None),
         })
     }
 
@@ -134,6 +138,20 @@ impl BuiltinRun {
         self.last_receiver.set(Some((class, ty)));
     }
 
+    /// The one plain built-in level of `class` that [`Self::keep_plain_tail`] kept, if `class`
+    /// is the class it kept.
+    pub(crate) fn last_plain_tail(&self, class: SymbolId) -> Option<Option<BuiltinTypeId>> {
+        self.last_plain_tail
+            .get()
+            .filter(|&(sym, _)| sym == class)
+            .map(|(_, ty)| ty)
+    }
+
+    /// Keep that the one plain built-in level of `class` is `ty`.
+    pub(crate) fn keep_plain_tail(&self, class: SymbolId, ty: Option<BuiltinTypeId>) {
+        self.last_plain_tail.set(Some((class, ty)));
+    }
+
     /// The tails of `class`, if its walk was done.
     pub(crate) fn tails(&self, class: SymbolId) -> Option<&Tails> {
         self.tails.get(&class)
@@ -143,10 +161,12 @@ impl BuiltinRun {
     /// ancestors to them.
     /// The built-in levels of `class`, if the walk of the class found one.
     pub(crate) fn tails_if_any_mut(&mut self, class: SymbolId) -> Option<&mut Tails> {
+        self.last_plain_tail.set(None);
         self.tails.get_mut(&class)
     }
 
     pub(crate) fn tails_mut(&mut self, class: SymbolId) -> &mut Tails {
+        self.last_plain_tail.set(None);
         self.tails.entry(class).or_default()
     }
 
