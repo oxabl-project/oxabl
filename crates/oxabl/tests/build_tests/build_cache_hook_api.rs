@@ -157,7 +157,13 @@ fn a_cancel_offers_what_was_released_before_it_and_nothing_still_compiling() {
 
 #[test]
 fn a_cancel_releases_nothing_that_no_schema_check_released() {
-    let workspace = Built::new();
+    // The checks are paced by the time of the last imaging, so on a slow machine one can start
+    // before the cancel and release `a1`. A budget that is never reached runs no check before
+    // the cancel, and a cancelled build runs no final check.
+    let workspace = Built::with(
+        "include_paths = [\"src\"]",
+        "[build.verify]\nimaging_budget = 100000",
+    );
     workspace.workers("count = 1\ncancel_grace = \"30s\"");
     workspace.databases(&["ledger"]);
     let records: Vec<Vec<String>> =

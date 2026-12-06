@@ -169,20 +169,17 @@ impl<W: Write> Adapter<W> {
         }
     }
 
-    // The wrapper writes its line with the process id of the AVM before the program runs, and
-    // the program is held at its first stop until the start is over. So only the output of the
-    // start can name the AVM, and only once: the same text from the program is output.
+    // The wrapper writes its line with the process id of the AVM before the program runs, so the
+    // first marker line of the standard output is the wrapper's, in whatever phase it arrives:
+    // the thread that reads the output can deliver it after the start is over. The same text
+    // later, from the program, is output (`Debuggee::take_pid_line`).
     fn on_output(&mut self, category: &'static str, text: &str) {
-        if category == "stdout" {
-            if let Phase::Starting(starting) = &mut self.phase {
-                let taken = starting
-                    .debuggee
-                    .as_mut()
-                    .is_some_and(|process| process.take_pid_line(text));
-                if taken {
-                    return;
-                }
-            }
+        if category == "stdout"
+            && self
+                .debuggee_mut()
+                .is_some_and(|process| process.take_pid_line(text))
+        {
+            return;
         }
         let text = self.paths.rewrite_output(text);
         self.out.output(category, &text);

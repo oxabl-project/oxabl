@@ -233,7 +233,10 @@ impl SpanIndex {
         let begin = self.spans[..end].partition_point(|(start, _, _)| *start < from);
         self.spans[begin..end]
             .iter()
-            .filter(move |(start, end, _)| *start <= at && at < *end)
+            .filter(move |(start, end, _)| {
+                oxabl_common::test_tally::count(oxabl_common::test_tally::SPAN_SCAN);
+                *start <= at && at < *end
+            })
             .map(|(_, _, index)| *index)
     }
 }
