@@ -571,6 +571,10 @@ person can set the value back in the settings.
     `crates/oxabl/Cargo.toml` at the extension's tagged commit. The script
     asks GitHub for that release by its tag. It never asks for the newest
     release or tag. The binary is never built in the `vsix` job.
+    A release of the crate alone does not release the extension, so the
+    VSIXs keep the binary of the last extension release until a commit
+    changes `clients/vscode` and the extension is in a release with the
+    crate.
   - **Download and verify.** The script downloads
     `oxabl-x86_64-unknown-linux-musl` (for `linux-x64` and `alpine-x64`) and
     `oxabl-x86_64-pc-windows-msvc.zip` with their `.sha256` files. It stops
