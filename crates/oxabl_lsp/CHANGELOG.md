@@ -1,5 +1,32 @@
 # Changelog
 
+## [6.0.2](https://github.com/oxabl-project/oxabl/compare/oxabl_lsp-v6.0.1...oxabl_lsp-v6.0.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* **lint:** keep LINT0002 and LINT0006 silent for a name that a skipped &IF branch reads ([#564](https://github.com/oxabl-project/oxabl/issues/564)) ([#886](https://github.com/oxabl-project/oxabl/issues/886)) ([c218a45](https://github.com/oxabl-project/oxabl/commit/c218a458e634e6b1e43e8a1ae23aae8585f7a698))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_analyze bumped from 8.0.0 to 8.0.1
+    * oxabl_build bumped from 0.12.1 to 0.12.2
+    * oxabl_common bumped from 4.0.0 to 4.0.1
+    * oxabl_daemon bumped from 0.13.0 to 0.13.1
+    * oxabl_pipeline bumped from 8.0.0 to 8.0.1
+    * oxabl_workspace bumped from 6.0.0 to 6.0.1
+  * dev-dependencies
+    * oxabl_daemon bumped from 0.13.0 to 0.13.1
+    * oxabl_analyze bumped from 8.0.0 to 8.0.1
+    * oxabl_ast bumped from 9.0.0 to 9.0.1
+    * oxabl_schema bumped from 0.8.1 to 0.8.2
+    * oxabl_common bumped from 4.0.0 to 4.0.1
+    * oxabl_workspace bumped from 6.0.0 to 6.0.1
+    * oxabl_pipeline bumped from 8.0.0 to 8.0.1
+
 ## [6.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl_lsp-v6.0.0...oxabl_lsp-v6.0.1) (2026-12-04)
 
 
