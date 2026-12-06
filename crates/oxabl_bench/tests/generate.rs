@@ -185,7 +185,7 @@ fn fingerprint(knobs: &Knobs) -> u64 {
 fn the_ci_workspace_does_not_change() {
     assert_eq!(
         fingerprint(&Preset::Ci.knobs()),
-        4_926_732_877_128_225_756,
+        5_377_428_083_852_799_078,
         "the ci workspace changed"
     );
 }
@@ -257,6 +257,56 @@ fn the_erp_preset_has_the_shape_of_a_large_real_workspace() {
     let new = top_percent_share(&targets(workspace, "NEW"));
     assert!(run > 0.15, "the top 1% of RUN targets take {run:.3}");
     assert!(new > 0.15, "the top 1% of NEW targets take {new:.3}");
+}
+
+/// A class that defines a method of an ancestor again says OVERRIDE, and only
+/// then: the AVM rejects either mistake, and so every class below it.
+#[test]
+fn a_method_of_an_ancestor_is_defined_again_with_override() {
+    let workspace = erp();
+    // Each class: its parent, and its methods with whether each says OVERRIDE.
+    type Class = (Option<String>, Vec<(String, bool)>);
+    let mut classes: BTreeMap<String, Class> = BTreeMap::new();
+    for file in workspace.files.iter().filter(|f| f.path.ends_with(".cls")) {
+        let mut parent = None;
+        let mut methods = Vec::new();
+        for line in file.text.lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("CLASS ") {
+                parent = rest
+                    .split_once(" INHERITS ")
+                    .map(|(_, p)| p.trim_end_matches(':').to_string());
+            } else if let Some(rest) = line.strip_prefix("METHOD PUBLIC ") {
+                let over = rest.starts_with("OVERRIDE ");
+                let rest = rest.trim_start_matches("OVERRIDE ");
+                let name = rest.split_whitespace().nth(1).unwrap_or("");
+                let name = name.split('(').next().unwrap_or("").to_string();
+                methods.push((name, over));
+            }
+        }
+        let name = file.path["src/".len()..file.path.len() - ".cls".len()].replace('/', ".");
+        classes.insert(name, (parent, methods));
+    }
+    let mut checked = 0;
+    for (name, (parent, methods)) in &classes {
+        let mut inherited = BTreeSet::new();
+        let mut up = parent.clone();
+        while let Some(p) = up {
+            let (grand, defined) = &classes[&p];
+            inherited.extend(defined.iter().map(|(m, _)| m.clone()));
+            up = grand.clone();
+        }
+        for (method, over) in methods {
+            assert_eq!(
+                *over,
+                inherited.contains(method),
+                "{name}.{method}: OVERRIDE is {over}, an ancestor defines it: {}",
+                inherited.contains(method)
+            );
+            checked += usize::from(*over);
+        }
+    }
+    assert!(checked > 1000, "{checked} overrides");
 }
 
 #[test]
