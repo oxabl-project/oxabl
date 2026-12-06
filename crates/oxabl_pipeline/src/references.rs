@@ -1746,6 +1746,7 @@ impl Navigation<'_, '_> {
         let mut items: HashMap<KeyId, CallItem> = HashMap::new();
         let mut unplaced = 0;
         for site in &calls.sites {
+            oxabl_common::test_tally::count(oxabl_common::test_tally::OUTGOING_STEP);
             let enclosing = self.enclosing(site.at.start);
             if enclosing.map(|r| r.span) != routine.map(|r| r.span) {
                 continue;
@@ -1753,6 +1754,7 @@ impl Navigation<'_, '_> {
             let (keys, shown) = self.call_keys(site);
             let mut callees: Vec<CallItem> = Vec::new();
             for key in &keys {
+                oxabl_common::test_tally::count(oxabl_common::test_tally::OUTGOING_STEP);
                 // Many calls name one callee: build its item once.
                 let item = items
                     .entry(key_id(key))
@@ -1843,6 +1845,9 @@ impl Navigation<'_, '_> {
                 let named = runs[from..]
                     .iter()
                     .map(|at| &sites[*at])
+                    .inspect(|_| {
+                        oxabl_common::test_tally::count(oxabl_common::test_tally::OUTGOING_STEP);
+                    })
                     .take_while(|named| named.span.start < site.at.end)
                     .find(|named| named.span.end <= site.at.end);
                 match named {
@@ -2143,6 +2148,7 @@ impl Navigation<'_, '_> {
             .partition_point(|routine| routine.span.start <= virt)
             .checked_sub(1);
         while let Some(index) = at {
+            oxabl_common::test_tally::count(oxabl_common::test_tally::OUTGOING_STEP);
             let routine = &routines[index];
             if virt < routine.span.end {
                 return Some(routine);

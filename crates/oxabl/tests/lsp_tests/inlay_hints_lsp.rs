@@ -1086,22 +1086,35 @@ fn edits_of_the_selected_root_run_one_analysis_and_one_refresh() {
     let pid = session.daemon_pid().expect("the daemon registered itself");
 
     // Another file opens and changes: the root reads none of it, so the
-    // answer comes from the cache, with no analysis (which would wait).
+    // answer comes from the cache, with no analysis. An analysis writes its
+    // line and then holds for `HOLD_TIME` before the answer.
     let z = root.path().join("z.p");
     session.open(&z, "MESSAGE 1.\n");
     edit(&mut session, &z, 2, "MESSAGE 2.\n");
-    let start = std::time::Instant::now();
+    let before = analyses(&session);
     let again = hints(&mut session, root.path(), "reads.i");
-    assert!(
-        start.elapsed() < oxabl_common::HOLD_TIME,
-        "an edit of a file the root does not read ran the analysis again: {:?}",
-        start.elapsed()
+    assert_eq!(
+        analyses(&session),
+        before,
+        "an edit of a file the root does not read ran the analysis again: {}",
+        session.stderr()
     );
     assert_eq!(placed(&again, INCLUDE), placed(&first, INCLUDE));
 
     // A burst of edits of the root, each followed by the include's request.
+    // The first request is in its analysis before the rest of the burst
+    // comes, so it is never stale: when the server reads the second edit
+    // before the worker takes the first job, that job is stale too.
     let count = 8u64;
-    for k in 0..count {
+    edit(
+        &mut session,
+        &main_path,
+        2,
+        &format!("{main}/* edit 0 */\n"),
+    );
+    ask(&mut session, 950, &include);
+    wait_for_analyses(&session, before + 1);
+    for k in 1..count {
         edit(
             &mut session,
             &main_path,
@@ -1119,7 +1132,9 @@ fn edits_of_the_selected_root_run_one_analysis_and_one_refresh() {
     // The first is analysed while the rest queue; each but the last then
     // finds the root changed.
     assert_eq!(stale as u64, count - 2, "{answers:?}");
+    assert!(answers[&950].get("result").is_some(), "{answers:?}");
     assert!(answers[&(950 + count - 1)].get("result").is_some());
+    assert_eq!(analyses(&session), before + 2, "{}", session.stderr());
     // The client is asked again once the edits settle, not once per edit.
     let mut refreshes = refreshes;
     while let Some(m) = session.try_next(Duration::from_millis(600)) {

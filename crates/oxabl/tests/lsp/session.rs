@@ -529,7 +529,9 @@ fn names_daemon(_pid: u32) -> bool {
 /// Stop each `oxabl daemon` of this build among `pids`: `SIGTERM` on Unix, and
 /// `SIGKILL` when it is still there after 5 s. Windows has one way to end a process
 /// from outside, which is the first and the last step. Any other process is left
-/// alone.
+/// alone. It returns when each process has ended, or after 10 s more: a process
+/// that a kill was sent to is still there until the system has ended it, and a
+/// caller checks that it is gone.
 pub fn stop_processes(pids: &[u32]) {
     let pids: Vec<u32> = pids
         .iter()
@@ -548,6 +550,10 @@ pub fn stop_processes(pids: &[u32]) {
         if is_running(pid) {
             oxabl_sys::process::terminate_process(pid, true).ok();
         }
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while pids.iter().any(|&pid| is_running(pid)) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
     }
 }
 

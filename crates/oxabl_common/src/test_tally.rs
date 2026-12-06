@@ -9,6 +9,15 @@
 /// pass of a unit with its sites recorded.
 pub const NAVIGATION_MODEL: &str = "navigation.model";
 
+/// The event of one span that a lookup in a span index of `oxabl_pipeline`
+/// examines.
+pub const SPAN_SCAN: &str = "navigation.span_scan";
+
+/// The event of one step of the outgoing calls of a routine in
+/// `oxabl_pipeline`: a call site, a callee of it, a routine that holds it,
+/// a `RUN` name that the search reads.
+pub const OUTGOING_STEP: &str = "references.outgoing_step";
+
 #[cfg(feature = "test-panics")]
 mod armed {
     use std::cell::RefCell;

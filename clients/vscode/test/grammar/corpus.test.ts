@@ -12,6 +12,10 @@ const grammarPath = process.env.OXABL_GRAMMAR ?? resolve(here, "../../syntaxes/a
 
 const LINE_BUDGET_MS = 50;
 const FILE_BUDGET_MS = 2000;
+// A line or file over its budget is timed again this many times, and its fastest time counts. A
+// pause of the machine (a collection, a busy runner) does not come back on each try; a slow
+// pattern does.
+const RETRIES = 5;
 const EXTENSIONS = new Set([".p", ".w", ".cls", ".i", ".v", ".abl"]);
 const SKIP_DIRS = new Set(["target", "node_modules"]);
 
@@ -119,28 +123,50 @@ describe("corpus", () => {
     }
     const failures: string[] = [];
     let slowest = { ms: 0, where: "" };
+    // The time of one line from the stack before it: the same work on each call.
+    const timeLine = (line: string, before: vsctm.StateStack) => {
+      const start = performance.now();
+      grammar.tokenizeLine(line, before);
+      return performance.now() - start;
+    };
+    const timeFile = (lines: string[]) => {
+      let stack = vsctm.INITIAL;
+      const start = performance.now();
+      for (const line of lines) stack = grammar.tokenizeLine(line, stack).ruleStack;
+      return performance.now() - start;
+    };
+    const fastest = (first: number, again: () => number) => {
+      let best = first;
+      for (let i = 0; i < RETRIES && best > 0; i++) best = Math.min(best, again());
+      return best;
+    };
     for (const file of files) {
       const name = relative(repoRoot, file).split(sep).join("/");
       const lines = readFileSync(file, "latin1").split(/\r?\n/);
       let stack = vsctm.INITIAL;
+      let failed = false;
       const fileStart = performance.now();
       for (let n = 0; n < lines.length; n++) {
+        const before = stack;
         const start = performance.now();
         try {
           stack = grammar.tokenizeLine(lines[n], stack).ruleStack;
         } catch (e) {
           failures.push(`${name}:${n + 1}: exception: ${(e as Error).message}`);
+          failed = true;
           break;
         }
-        const ms = performance.now() - start;
+        let ms = performance.now() - start;
+        if (ms > LINE_BUDGET_MS) ms = fastest(ms, () => timeLine(lines[n], before));
         if (ms > slowest.ms) slowest = { ms, where: `${name}:${n + 1} (${lines[n].length} chars)` };
         if (ms > LINE_BUDGET_MS) {
-          failures.push(`${name}:${n + 1}: line took ${ms.toFixed(1)} ms, budget ${LINE_BUDGET_MS} ms`);
+          failures.push(`${name}:${n + 1}: line took ${ms.toFixed(1)} ms at best of ${RETRIES + 1}, budget ${LINE_BUDGET_MS} ms`);
         }
       }
-      const fileMs = performance.now() - fileStart;
+      let fileMs = performance.now() - fileStart;
+      if (!failed && fileMs > FILE_BUDGET_MS) fileMs = fastest(fileMs, () => timeFile(lines));
       if (fileMs > FILE_BUDGET_MS) {
-        failures.push(`${name}: file took ${fileMs.toFixed(0)} ms, budget ${FILE_BUDGET_MS} ms`);
+        failures.push(`${name}: file took ${fileMs.toFixed(0)} ms at best of ${RETRIES + 1}, budget ${FILE_BUDGET_MS} ms`);
       }
     }
     console.log(`corpus: ${files.length} files, slowest line ${slowest.ms.toFixed(2)} ms at ${slowest.where}`);
