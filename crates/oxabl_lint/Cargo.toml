@@ -1,33 +1,33 @@
 [package]
 name = "oxabl_lint"
-version = "9.0.1"
+version = "9.0.2"
 edition = "2024"
 license = "MIT"
 description = "Lint rules for Progress ABL built on the oxabl_semantic model"
 repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_lint"
 
 [dependencies]
-oxabl_ast = { path = "../oxabl_ast", version = "9.0.0" }
-oxabl_common = { path = "../oxabl_common", version = "4.0.0" }
-oxabl_effects = { path = "../oxabl_effects", version = "0.5.1" }
-oxabl_flow = { path = "../oxabl_flow", version = "0.7.1" }
-oxabl_handles = { path = "../oxabl_handles", version = "0.5.1" }
-oxabl_index = { path = "../oxabl_index", version = "10.0.0" }
-oxabl_lexer = { path = "../oxabl_lexer", version = "5.0.1" }
-oxabl_nulls = { path = "../oxabl_nulls", version = "0.5.1" }
-oxabl_scope = { path = "../oxabl_scope", version = "0.5.1" }
-oxabl_semantic = { path = "../oxabl_semantic", version = "10.0.0" }
+oxabl_ast = { path = "../oxabl_ast", version = "9.0.1" }
+oxabl_common = { path = "../oxabl_common", version = "4.0.1" }
+oxabl_effects = { path = "../oxabl_effects", version = "0.5.2" }
+oxabl_flow = { path = "../oxabl_flow", version = "0.7.2" }
+oxabl_handles = { path = "../oxabl_handles", version = "0.5.2" }
+oxabl_index = { path = "../oxabl_index", version = "10.0.1" }
+oxabl_lexer = { path = "../oxabl_lexer", version = "5.0.2" }
+oxabl_nulls = { path = "../oxabl_nulls", version = "0.5.2" }
+oxabl_scope = { path = "../oxabl_scope", version = "0.5.2" }
+oxabl_semantic = { path = "../oxabl_semantic", version = "10.0.1" }
 rustc-hash = "2"
 
 [dev-dependencies]
 # The batch workspace index, for the cross-file resolution tests: they build a
 # real `BatchIndex` over an `InMemoryFileSystem` rather than a hand-written stub,
 # so what they pin is the resolution every client gets.
-oxabl_index = { path = "../oxabl_index", version = "10.0.0" }
-oxabl_schema = { path = "../oxabl_schema", version = "0.8.1", features = ["test-support"] }
-oxabl_parser = { path = "../oxabl_parser", version = "8.0.1" }
-oxabl_preprocessor = { path = "../oxabl_preprocessor", version = "0.12.1" }
-oxabl_workspace = { path = "../oxabl_workspace", version = "6.0.0" }
+oxabl_index = { path = "../oxabl_index", version = "10.0.1" }
+oxabl_schema = { path = "../oxabl_schema", version = "0.8.2", features = ["test-support"] }
+oxabl_parser = { path = "../oxabl_parser", version = "8.0.2" }
+oxabl_preprocessor = { path = "../oxabl_preprocessor", version = "0.12.2" }
+oxabl_workspace = { path = "../oxabl_workspace", version = "6.0.1" }
 rust_decimal = "1.40.0"
 criterion = { version = "4.3.0", package = "codspeed-criterion-compat" }
 

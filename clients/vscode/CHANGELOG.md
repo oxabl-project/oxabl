@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.2](https://github.com/oxabl-project/oxabl/compare/oxabl_vscode-v0.17.1...oxabl_vscode-v0.17.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* **vscode:** bundle oxabl 10.0.2 and its fixes in the platform VSIXs ([#889](https://github.com/oxabl-project/oxabl/issues/889)) ([120742d](https://github.com/oxabl-project/oxabl/commit/120742d76aeb474dd85e96e6ae75e1a5d1436982))
+
 ## [0.17.1](https://github.com/oxabl-project/oxabl/compare/oxabl_vscode-v0.17.0...oxabl_vscode-v0.17.1) (2026-12-04)
 
 

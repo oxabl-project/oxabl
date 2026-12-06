@@ -1,5 +1,26 @@
 # Changelog
 
+## [10.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl_semantic-v10.0.0...oxabl_semantic-v10.0.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* release blockers in format, lint, completion, references and the subtype index ([#882](https://github.com/oxabl-project/oxabl/issues/882)) ([1198e8d](https://github.com/oxabl-project/oxabl/commit/1198e8d799d13a38503c2d6d4108b55e160b00ce))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_ast bumped from 9.0.0 to 9.0.1
+    * oxabl_common bumped from 4.0.0 to 4.0.1
+    * oxabl_lexer bumped from 5.0.1 to 5.0.2
+    * oxabl_schema bumped from 0.8.1 to 0.8.2
+  * dev-dependencies
+    * oxabl_lexer bumped from 5.0.1 to 5.0.2
+    * oxabl_parser bumped from 8.0.1 to 8.0.2
+    * oxabl_schema bumped from 0.8.1 to 0.8.2
+
 ## [10.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_semantic-v9.0.0...oxabl_semantic-v10.0.0) (2026-12-03)
 
 

@@ -1,5 +1,30 @@
 # Changelog
 
+## [8.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl_analyze-v8.0.0...oxabl_analyze-v8.0.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **lint:** keep LINT0002 and LINT0006 silent for a name that a skipped &IF branch reads ([#564](https://github.com/oxabl-project/oxabl/issues/564)) ([#886](https://github.com/oxabl-project/oxabl/issues/886)) ([c218a45](https://github.com/oxabl-project/oxabl/commit/c218a458e634e6b1e43e8a1ae23aae8585f7a698))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_ast bumped from 9.0.0 to 9.0.1
+    * oxabl_common bumped from 4.0.0 to 4.0.1
+    * oxabl_lexer bumped from 5.0.1 to 5.0.2
+    * oxabl_lint bumped from 9.0.1 to 9.0.2
+    * oxabl_parser bumped from 8.0.1 to 8.0.2
+    * oxabl_preprocessor bumped from 0.12.1 to 0.12.2
+    * oxabl_schema bumped from 0.8.1 to 0.8.2
+    * oxabl_semantic bumped from 10.0.0 to 10.0.1
+    * oxabl_workspace bumped from 6.0.0 to 6.0.1
+  * dev-dependencies
+    * oxabl_index bumped from 10.0.0 to 10.0.1
+    * oxabl_schema bumped from 0.8.1 to 0.8.2
+
 ## [8.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_analyze-v7.0.0...oxabl_analyze-v8.0.0) (2026-12-03)
 
 
