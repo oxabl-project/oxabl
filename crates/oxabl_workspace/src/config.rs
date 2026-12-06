@@ -63,12 +63,13 @@ pub struct WorkspaceSection {
 
     /// Formatter style rules (`[workspace.style]`).
     ///
-    /// Embeds [`StyleGuide`] directly (no wrapper type): it already derives
-    /// `Deserialize` with `#[serde(default, deny_unknown_fields)]`, so a partial
-    /// table fills unspecified fields from [`StyleGuide::default_base`], an
-    /// absent section yields `default_base()`, and an unknown key is a hard
-    /// parse error.
-    #[serde(default)]
+    /// An optional `preset` key (`oestandards` or `consultingwerk`) seeds the
+    /// guide, and every other key of the table overrides it. Without `preset`,
+    /// a partial table fills unspecified fields from
+    /// [`StyleGuide::default_base`], and an absent section yields
+    /// `default_base()`. An unknown key or preset name is a hard parse error.
+    #[serde(default, deserialize_with = "deserialize_style")]
+    #[schemars(schema_with = "style_schema")]
     pub style: StyleGuide,
 
     /// The compile environment the preprocessor reports through its predefined
@@ -79,6 +80,143 @@ pub struct WorkspaceSection {
     /// Which oxabl features the project uses (`[workspace.features]`).
     #[serde(default)]
     pub features: FeaturesConfig,
+}
+
+/// The schema of `[workspace.style]`: the guide's own schema with the `preset`
+/// key added, because `preset` is read before the guide and is not a field of
+/// it.
+fn style_schema(generator: &mut SchemaGenerator) -> Schema {
+    let schema = generator.subschema_for::<StyleGuide>();
+    let preset = Schema::Object(SchemaObject {
+        metadata: Some(Box::new(Metadata {
+            description: Some(
+                "Start from a named preset; the other keys of the table override it.".into(),
+            ),
+            ..Metadata::default()
+        })),
+        instance_type: Some(InstanceType::String.into()),
+        enum_values: Some(STYLE_PRESETS.iter().map(|n| (*n).into()).collect()),
+        ..SchemaObject::default()
+    });
+    if let Some(Schema::Object(definition)) = generator.definitions_mut().get_mut("StyleGuide") {
+        definition
+            .object()
+            .properties
+            .insert("preset".into(), preset);
+    }
+    schema
+}
+
+/// Names of the presets `[workspace.style] preset` accepts.
+const STYLE_PRESETS: [&str; 2] = ["oestandards", "consultingwerk"];
+
+/// The presets that `[workspace.style] preset` names, as the typed parse reads
+/// them, so that a wrong name is reported at its own line.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum StylePreset {
+    Oestandards,
+    Consultingwerk,
+}
+
+/// Read `[workspace.style]` as a [`StyleGuide`], with every key checked and
+/// reported at its own place in the file. The table may also hold a `preset`
+/// key: it is checked here and left out of the guide, and
+/// [`WorkspaceConfig::apply_style_preset`] applies it from the raw table.
+fn deserialize_style<'de, D>(deserializer: D) -> Result<StyleGuide, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserializer.deserialize_map(StyleVisitor)
+}
+
+struct StyleVisitor;
+
+impl<'de> serde::de::Visitor<'de> for StyleVisitor {
+    type Value = StyleGuide;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a table of style settings")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<StyleGuide, A::Error> {
+        StyleGuide::deserialize(serde::de::value::MapAccessDeserializer::new(
+            WithoutPreset { inner: map },
+        ))
+    }
+}
+
+/// A map that hides the `preset` key from the guide's own parse. The key and
+/// its value still go through the deserializer of the file, so an unknown name
+/// or a value of the wrong type carries its place in the file, as every other
+/// key of the table does.
+struct WithoutPreset<A> {
+    inner: A,
+}
+
+impl<'de, A: serde::de::MapAccess<'de>> serde::de::MapAccess<'de> for WithoutPreset<A> {
+    type Error = A::Error;
+
+    fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, A::Error> {
+        let mut slot = Some(seed);
+        loop {
+            let mut is_preset = false;
+            let key = self.inner.next_key_seed(KeyUnlessPreset {
+                slot: &mut slot,
+                is_preset: &mut is_preset,
+            });
+            if !is_preset {
+                return key;
+            }
+            self.inner.next_value::<StylePreset>()?;
+        }
+    }
+
+    fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> Result<V::Value, A::Error> {
+        self.inner.next_value_seed(seed)
+    }
+}
+
+/// Gives a key to the guide's seed, except `preset`: that one is only noted,
+/// and ends the key's parse with an error that the caller drops.
+struct KeyUnlessPreset<'a, K> {
+    slot: &'a mut Option<K>,
+    is_preset: &'a mut bool,
+}
+
+impl<'de, K: serde::de::DeserializeSeed<'de>> serde::de::DeserializeSeed<'de>
+    for KeyUnlessPreset<'_, K>
+{
+    type Value = K::Value;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<K::Value, D::Error> {
+        d.deserialize_str(self)
+    }
+}
+
+impl<'de, K: serde::de::DeserializeSeed<'de>> serde::de::Visitor<'de> for KeyUnlessPreset<'_, K> {
+    type Value = K::Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a key")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, key: &str) -> Result<K::Value, E> {
+        if key == "preset" {
+            *self.is_preset = true;
+            return Err(E::custom("preset"));
+        }
+        match self.slot.take() {
+            Some(seed) => seed.deserialize(serde::de::value::StrDeserializer::<E>::new(key)),
+            None => Err(E::custom("key read twice")),
+        }
+    }
 }
 
 /// The `[workspace.features]` table: switches for what oxabl does in a project.
@@ -744,8 +882,43 @@ impl WorkspaceConfig {
             toml::from_str(source).map_err(|e| format!("failed to parse oxabl.toml: {e}"))?;
         if let Ok(table) = source.parse::<toml::Table>() {
             config.note_stated(&table);
+            config.apply_style_preset(&table)?;
         }
         Ok(config)
+    }
+
+    /// Start `[workspace.style]` from its `preset`, and lay over it only the
+    /// keys that the raw table states. The typed parse has checked the name and
+    /// every key, but its per-field defaults cannot tell a key the file set
+    /// from one it left out.
+    pub fn apply_style_preset(&mut self, root: &toml::Table) -> Result<(), String> {
+        let Some(style) = root
+            .get("workspace")
+            .and_then(|w| w.get("style"))
+            .and_then(toml::Value::as_table)
+        else {
+            return Ok(());
+        };
+        let Some(base) = style
+            .get("preset")
+            .and_then(toml::Value::as_str)
+            .and_then(StyleGuide::from_preset_name)
+        else {
+            return Ok(());
+        };
+        // `None` fields (`global_prefix`, `interface_prefix`) are left out of the
+        // table and read back as `None`.
+        let mut merged =
+            toml::Table::try_from(&base).map_err(|e| format!("failed to parse oxabl.toml: {e}"))?;
+        merged.extend(
+            style
+                .iter()
+                .filter(|(key, _)| *key != "preset")
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
+        self.workspace.style = StyleGuide::deserialize(toml::Value::Table(merged))
+            .map_err(|e| format!("failed to parse oxabl.toml: {e}"))?;
+        Ok(())
     }
 
     /// Record which `[workspace.preprocessor]` keys `root`, the whole
@@ -771,6 +944,57 @@ impl WorkspaceConfig {
 mod tests {
     use super::*;
     use oxabl_common::LintRuleRef;
+
+    fn style_of(table: &str) -> Result<StyleGuide, String> {
+        let source = format!("[workspace]\nname = \"t\"\n[workspace.style]\n{table}");
+        WorkspaceConfig::from_toml(&source).map(|config| config.workspace.style)
+    }
+
+    #[test]
+    fn style_preset_seeds_fields_the_table_does_not_set() {
+        let guide = style_of("preset = \"oestandards\"\nindent_size = 2\n").unwrap();
+        let preset = StyleGuide::oestandards();
+        assert_eq!(guide.indent_size, 2);
+        assert_eq!(guide.global_prefix, Some('g'));
+        assert_eq!(guide.end_with_type, preset.end_with_type);
+        assert_eq!(
+            guide.procedure_structure_order,
+            preset.procedure_structure_order
+        );
+
+        let guide = style_of("preset = \"consultingwerk\"\n").unwrap();
+        assert_eq!(guide.interface_prefix, Some('I'));
+        assert!(guide.using_sort);
+    }
+
+    #[test]
+    fn style_without_preset_is_default_base() {
+        let guide = style_of("indent_size = 2\n").unwrap();
+        let base = StyleGuide::default_base();
+        assert_eq!(guide.indent_size, 2);
+        assert_eq!(guide.end_with_type, base.end_with_type);
+        assert_eq!(guide.global_prefix, None);
+    }
+
+    #[test]
+    fn style_preset_names_are_those_of_from_preset_name() {
+        for name in STYLE_PRESETS {
+            assert!(StyleGuide::from_preset_name(name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn style_unknown_preset_or_key_is_an_error() {
+        let error = style_of("preset = \"nope\"\n").unwrap_err();
+        assert!(
+            error.contains("nope")
+                && error.contains("oestandards")
+                && error.contains("consultingwerk")
+        );
+        assert!(style_of("preset = 3\n").is_err());
+        assert!(style_of("preset = \"oestandards\"\nindent_sise = 2\n").is_err());
+        assert!(style_of("preset = \"oestandards\"\nindent_size = \"x\"\n").is_err());
+    }
 
     #[test]
     fn dotnet_table_is_optional_and_absent_means_nothing_is_configured() {
