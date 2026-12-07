@@ -489,16 +489,20 @@ mod tests {
         assert_eq!(res.skipped_links, 1);
         assert!(plan.directories.is_empty());
 
-        // Unreadable dir and unusable top-level names ($DLC, c:x, control char) never panic or fail verify.
+        // Unreadable dir and unusable top-level names ($DLC, $LIB:x, control char, and
+        // drive-like names on Unix) never panic or fail verify.
         let mut hostile = MemoryHost::new();
         hostile.add_file("/p/$DLC/a.p", b"");
-        hostile.add_file("/p/c:x/a.p", b"");
+        hostile.add_file("/p/$LIB:x/a.p", b"");
         hostile.add_file("/p/bad\ndir/a.p", b"");
         hostile.add_file("/p/bad\nschema.df", b"");
+        #[cfg(unix)]
+        hostile.add_file("/p/c:x/a.p", b"");
         hostile.add_file("/p/ok/a.p", b"");
         hostile.fail_dir("/p/locked");
         let res = scan(&hostile, Path::new("/p"));
-        assert_eq!(res.unusable_names, 4);
+        let expected_unusable = if cfg!(unix) { 5 } else { 4 };
+        assert_eq!(res.unusable_names, expected_unusable);
         assert_eq!(res.unreadable_dirs, 1);
         let mut plan = empty_plan();
         apply_full_scan(&mut plan, Path::new("/p"), &res);
