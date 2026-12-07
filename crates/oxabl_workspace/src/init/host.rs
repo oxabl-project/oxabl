@@ -132,7 +132,7 @@ impl Host for RealHost {
     }
 
     fn canonical(&self, path: &Path) -> Option<PathBuf> {
-        std::fs::canonicalize(path).ok()
+        oxabl_common::canonical_path(path).ok()
     }
 }
 

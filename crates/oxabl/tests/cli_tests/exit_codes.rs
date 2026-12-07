@@ -640,34 +640,6 @@ fn format_exits_2_on_a_usage_or_config_error() {
 }
 
 // ===========================================================================
-// Documented unreachable
-// ===========================================================================
-
-/// Two enumerated codes have **no reachable trigger**, and this test records why
-/// rather than faking one. A test that fabricated the state would pin the
-/// fabrication, not the CLI.
-///
-/// * **`analyze` exit 3 — fatal preprocessing failure.**
-///   `Preprocessor::process` returns `Err` only when it emits an error diagnostic
-///   *and* produces an empty span tree. Every loud case in the workspace — an
-///   unresolvable include, an unclosed `&IF`, an undefined macro reference —
-///   still yields text, so the combination is unreachable from ABL source. Six
-///   candidates were probed in an earlier unit and all returned `Ok`. The arm is
-///   nonetheless live in the code and is pinned at the pipeline level, from a
-///   *fabricated* expansion, by
-///   `oxabl_pipeline`'s `fatal_preprocessing_failure_is_computed_without_a_model`
-///   — which is the right altitude for it, since only a fabricated value can get
-///   there.
-///
-/// * **Exit 6 — serialize failure** (`check --json`, `conformance --json`,
-///   `analyze --format json`, `schema`). Every document is assembled from
-///   `serde_json::Value`s and plain derives over `String`/number/bool/array/map;
-///   `serde_json` cannot fail on any of those. There is no input, valid or
-///   malformed, that reaches the error arm. What *was* worth fixing — a panic on
-///   that arm — is fixed: each site returns 6 instead of `expect`ing, which this
-///   test pins by construction below.
-///
-// ===========================================================================
 // init - 0 / 2 (init_cli.rs covers every flag and source mode)
 // ===========================================================================
 
@@ -695,6 +667,34 @@ fn init_exits_0_when_created_and_2_when_refused() {
     assert_eq!(status_refused.code(), Some(2));
 }
 
+// ===========================================================================
+// Documented unreachable
+// ===========================================================================
+
+/// Two enumerated codes have **no reachable trigger**, and this test records why
+/// rather than faking one. A test that fabricated the state would pin the
+/// fabrication, not the CLI.
+///
+/// * **`analyze` exit 3 — fatal preprocessing failure.**
+///   `Preprocessor::process` returns `Err` only when it emits an error diagnostic
+///   *and* produces an empty span tree. Every loud case in the workspace — an
+///   unresolvable include, an unclosed `&IF`, an undefined macro reference —
+///   still yields text, so the combination is unreachable from ABL source. Six
+///   candidates were probed in an earlier unit and all returned `Ok`. The arm is
+///   nonetheless live in the code and is pinned at the pipeline level, from a
+///   *fabricated* expansion, by
+///   `oxabl_pipeline`'s `fatal_preprocessing_failure_is_computed_without_a_model`
+///   — which is the right altitude for it, since only a fabricated value can get
+///   there.
+///
+/// * **Exit 6 — serialize failure** (`check --json`, `conformance --json`,
+///   `analyze --format json`, `schema`). Every document is assembled from
+///   `serde_json::Value`s and plain derives over `String`/number/bool/array/map;
+///   `serde_json` cannot fail on any of those. There is no input, valid or
+///   malformed, that reaches the error arm. What *was* worth fixing — a panic on
+///   that arm — is fixed: each site returns 6 instead of `expect`ing, which this
+///   test pins by construction below.
+///
 /// The positive half of the 6 story is asserted: the JSON paths that would report
 /// it succeed and emit parseable JSON, so the arm is dead because serialization
 /// works, not because the flag is broken.

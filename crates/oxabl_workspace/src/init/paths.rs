@@ -1,6 +1,8 @@
 //! Path classification, Ant-pattern to oxabl-glob conversion, and order-
 //! preserving list deduplication shared by all `oxabl init` importers.
 
+use glob::Pattern;
+
 use crate::exclude::Excludes;
 
 use super::{Entry, PATTERNS_PER_ENTRY_MAX, TEXT_BYTES_MAX};
@@ -34,7 +36,7 @@ pub(crate) enum PathClass {
 
 /// Classify a raw path string from `openedge-project.json` or `.propath`.
 pub(crate) fn classify(raw: &str, dialect: Dialect, placement: &BasePlacement) -> PathClass {
-    let trimmed = raw.trim();
+    let trimmed = raw.trim_ascii();
     if trimmed.is_empty() {
         return PathClass::Rejected("an empty path");
     }
@@ -45,14 +47,15 @@ pub(crate) fn classify(raw: &str, dialect: Dialect, placement: &BasePlacement) -
         return PathClass::Rejected("a control character");
     }
     let slashed = trimmed.replace('\\', "/");
-    let substituted = match substitute_leading_variable(&slashed, dialect) {
+    let (substituted, is_dlc) = match substitute_leading_variable(&slashed, dialect) {
         Ok(value) => value,
         Err(reason) => return PathClass::Rejected(reason),
     };
     if has_unknown_variable(&substituted) {
         return PathClass::Rejected("an unknown variable");
     }
-    if let Some(rest) = substituted.strip_prefix("$DLC") {
+    if is_dlc {
+        let rest = substituted.strip_prefix("$DLC").unwrap_or("");
         return classify_dlc(rest);
     }
     if is_absolute_path(&substituted) {
@@ -61,34 +64,37 @@ pub(crate) fn classify(raw: &str, dialect: Dialect, placement: &BasePlacement) -
     classify_relative(&substituted, placement)
 }
 
-fn substitute_leading_variable(path: &str, dialect: Dialect) -> Result<String, &'static str> {
+fn substitute_leading_variable(
+    path: &str,
+    dialect: Dialect,
+) -> Result<(String, bool), &'static str> {
     match dialect {
         Dialect::Json => {
             if let Some(rest) = path.strip_prefix("${DLC}") {
-                return check_dlc_tail(rest);
+                return check_dlc_tail(rest).map(|s| (s, true));
             }
             if let Some(rest) = path.strip_prefix("$DLC") {
-                return check_dlc_tail(rest);
+                return check_dlc_tail(rest).map(|s| (s, true));
             }
-            Ok(path.to_string())
+            Ok((path.to_string(), false))
         }
         Dialect::Propath => {
             if let Some(rest) = path.strip_prefix("@{DLC}") {
-                return check_dlc_tail(rest);
+                return check_dlc_tail(rest).map(|s| (s, true));
             }
             if let Some(rest) = path.strip_prefix("@{ROOT}") {
                 if rest.is_empty() {
-                    return Ok(".".to_string());
+                    return Ok((".".to_string(), false));
                 }
                 if let Some(after_slash) = rest.strip_prefix('/') {
-                    return Ok(after_slash.to_string());
+                    return Ok((after_slash.to_string(), false));
                 }
                 return Err("an unknown variable");
             }
             if path.starts_with("@{WORK}") {
                 return Err("the PDSOE working directory is specific to one machine");
             }
-            Ok(path.to_string())
+            Ok((path.to_string(), false))
         }
     }
 }
@@ -129,11 +135,14 @@ fn classify_dlc(rest: &str) -> PathClass {
     } else {
         format!("$DLC/{}", parts.join("/"))
     };
+    if u64::try_from(result.len()).unwrap_or(u64::MAX) > TEXT_BYTES_MAX {
+        return PathClass::Rejected("longer than 1024 bytes");
+    }
     assert_portable_invariants(&result);
     PathClass::Portable(result)
 }
 
-fn is_absolute_path(path: &str) -> bool {
+pub(crate) fn is_absolute_path(path: &str) -> bool {
     if path.starts_with('/') {
         return true;
     }
@@ -169,6 +178,15 @@ fn classify_relative(path: &str, placement: &BasePlacement) -> PathClass {
     } else {
         parts.join("/")
     };
+    if u64::try_from(result.len()).unwrap_or(u64::MAX) > TEXT_BYTES_MAX {
+        return PathClass::Rejected("longer than 1024 bytes");
+    }
+    if is_absolute_path(&result) {
+        return PathClass::Outside(result);
+    }
+    if is_dlc_path(&result) || result.starts_with("$LIB:") {
+        return PathClass::Rejected("a name that oxabl reads as a variable");
+    }
     assert_portable_invariants(&result);
     PathClass::Portable(result)
 }
@@ -177,12 +195,25 @@ fn assert_portable_invariants(value: &str) {
     assert!(!value.contains('\\'));
     assert!(u64::try_from(value.len()).unwrap_or(u64::MAX) <= TEXT_BYTES_MAX);
     if value != "." && !value.starts_with("$DLC") {
+        assert!(!is_absolute_path(value));
+        assert!(!value.starts_with("$LIB:"));
         for part in value.split('/') {
             assert!(!part.is_empty());
             assert!(part != ".");
             assert!(part != "..");
         }
     }
+}
+
+/// Whether a directory or relative file path discovered by the plain scan can
+/// safely be emitted as an active portable entry in `oxabl.toml`.
+pub(crate) fn is_usable_scan_path(path: &str) -> bool {
+    !(path.is_empty()
+        || u64::try_from(path.len()).unwrap_or(u64::MAX) > TEXT_BYTES_MAX
+        || path.chars().any(char::is_control)
+        || is_absolute_path(path)
+        || is_dlc_path(path)
+        || path.starts_with("$LIB:"))
 }
 
 /// Convert Ant-style exclude patterns separated by `separator` into oxabl
@@ -198,7 +229,7 @@ pub(crate) fn exclude_globs(
     let mut refused = Vec::new();
     let mut seen: u32 = 0;
     for raw in patterns.split(separator) {
-        let trimmed = raw.trim();
+        let trimmed = raw.trim_ascii();
         if trimmed.is_empty() {
             continue;
         }
@@ -206,8 +237,16 @@ pub(crate) fn exclude_globs(
         if seen > PATTERNS_PER_ENTRY_MAX {
             return Err(seen);
         }
+        if u64::try_from(trimmed.len()).unwrap_or(u64::MAX) > TEXT_BYTES_MAX
+            || trimmed.chars().any(char::is_control)
+        {
+            refused.push(trimmed.to_string());
+            continue;
+        }
         let glob = normalize_ant_pattern(base, trimmed);
-        if Excludes::new(std::slice::from_ref(&glob)).is_ok() {
+        if u64::try_from(glob.len()).unwrap_or(u64::MAX) <= TEXT_BYTES_MAX
+            && Excludes::new(std::slice::from_ref(&glob)).is_ok()
+        {
             accepted.push(glob);
         } else {
             refused.push(trimmed.to_string());
@@ -217,17 +256,16 @@ pub(crate) fn exclude_globs(
 }
 
 fn normalize_ant_pattern(base: &str, raw: &str) -> String {
-    let mut pattern = raw.replace('\\', "/");
-    while let Some(stripped) = pattern.strip_prefix('/') {
-        pattern = stripped.to_string();
-    }
+    let slashed = raw.replace('\\', "/");
+    let trimmed = slashed.trim_start_matches('/');
+    let mut pattern = trimmed.to_string();
     if pattern.ends_with('/') {
         pattern.push_str("**");
     }
     if base.is_empty() || base == "." {
         pattern
     } else {
-        format!("{base}/{pattern}")
+        format!("{}/{pattern}", Pattern::escape(base))
     }
 }
 
@@ -250,9 +288,10 @@ pub(crate) fn push_string_unique(list: &mut Vec<String>, value: String) {
     }
 }
 
-/// Whether `path` ends with `.pl` (ASCII case-insensitive).
+/// Whether `path` ends with `.pl` (ASCII case-insensitive), safe on non-ASCII text.
 pub(crate) fn is_procedure_library(path: &str) -> bool {
-    path.len() >= 3 && path[path.len() - 3..].eq_ignore_ascii_case(".pl")
+    let bytes = path.as_bytes();
+    bytes.len() >= 3 && bytes[bytes.len() - 3..].eq_ignore_ascii_case(b".pl")
 }
 
 /// Whether `path` is `$DLC` or starts with `$DLC/`.
@@ -282,6 +321,7 @@ mod tests {
             (r"@{ROOT}\src", Dialect::Propath, "src"),
             ("@{ROOT}", Dialect::Propath, "."),
             ("@{DLC}/gui", Dialect::Propath, "$DLC/gui"),
+            ("src/données", Dialect::Json, "src/données"),
         ];
         for (raw, dialect, expected) in cases {
             assert_eq!(
@@ -298,6 +338,7 @@ mod tests {
             ("/opt/x", "/opt/x"),
             (r"C:\x", "C:/x"),
             ("c:/x", "c:/x"),
+            ("./c:x", "c:x"),
             (r"\\server\share", "//server/share"),
             ("../x", "../x"),
             ("a/../../x", "a/../../x"),
@@ -320,7 +361,7 @@ mod tests {
     }
 
     #[test]
-    fn classify_rejected_paths_and_length_border() {
+    fn classify_rejected_paths_variables_and_length_border() {
         let rejected = [
             ("", Dialect::Json),
             ("   ", Dialect::Json),
@@ -328,7 +369,11 @@ mod tests {
             ("${FOO}/x", Dialect::Json),
             ("${DLC}x", Dialect::Json),
             ("$DLC/../x", Dialect::Json),
+            ("./$DLC/x", Dialect::Json),
+            ("$LIB:foo", Dialect::Json),
+            ("./$LIB:foo", Dialect::Json),
             ("@{WORK}", Dialect::Propath),
+            ("$DLC/x", Dialect::Propath),
             ("a/${DLC}", Dialect::Json),
             ("%USERPROFILE%/x", Dialect::Json),
         ];
@@ -345,8 +390,17 @@ mod tests {
         let max_len = "a".repeat(usize::try_from(TEXT_BYTES_MAX).unwrap());
         assert_eq!(
             classify(&max_len, Dialect::Json, &root_prefix()),
-            PathClass::Portable(max_len)
+            PathClass::Portable(max_len.clone())
         );
+        // Joining a prefix over the limit rejects instead of panicking.
+        assert!(matches!(
+            classify(
+                &max_len,
+                Dialect::Json,
+                &BasePlacement::Prefix("sub".to_string())
+            ),
+            PathClass::Rejected(_)
+        ));
         let too_long = "a".repeat(usize::try_from(TEXT_BYTES_MAX + 1).unwrap());
         assert!(matches!(
             classify(&too_long, Dialect::Json, &root_prefix()),
@@ -355,18 +409,34 @@ mod tests {
     }
 
     #[test]
-    fn exclude_globs_converts_and_enforces_limit() {
-        let (ok, bad) = exclude_globs("src", "foo/**,bar/ , /baz.p, a[", ',').unwrap();
-        assert_eq!(ok, ["src/foo/**", "src/bar/**", "src/baz.p"]);
-        assert_eq!(bad, ["a["]);
+    fn is_procedure_library_handles_non_ascii_safely() {
+        assert!(is_procedure_library("foo.pl"));
+        assert!(is_procedure_library("données.PL"));
+        assert!(!is_procedure_library("données"));
+        assert!(!is_procedure_library("menü.w"));
+        assert!(!is_procedure_library("文.p"));
+        assert!(!is_procedure_library("🦀"));
+    }
 
-        let (dot_ok, dot_bad) = exclude_globs(".", "foo/**|bar/", '|').unwrap();
-        assert_eq!(dot_ok, ["foo/**", "bar/**"]);
-        assert!(dot_bad.is_empty());
+    #[test]
+    fn exclude_globs_converts_escapes_base_and_enforces_limits() {
+        let (ok, bad) = exclude_globs("src", "foo/**,bar/ , /baz.p, a[, a\tb", ',').unwrap();
+        assert_eq!(ok, ["src/foo/**", "src/bar/**", "src/baz.p"]);
+        assert_eq!(bad, ["a[", "a\tb"]);
+
+        // Base with glob metacharacters is escaped.
+        let (esc_ok, esc_bad) = exclude_globs("src[1]", "gen/**", ',').unwrap();
+        assert_eq!(esc_ok, ["src[[]1[]]/gen/**"]);
+        assert!(esc_bad.is_empty());
+
+        // Very long pattern is refused without quadratic behavior.
+        let long = format!("{}a", "/".repeat(2000));
+        let (long_ok, long_bad) = exclude_globs(".", &long, ',').unwrap();
+        assert!(long_ok.is_empty());
+        assert_eq!(long_bad.len(), 1);
 
         let exact = vec!["a"; usize::try_from(PATTERNS_PER_ENTRY_MAX).unwrap()].join(",");
         assert!(exclude_globs("src", &exact, ',').is_ok());
-
         let over = vec!["a"; usize::try_from(PATTERNS_PER_ENTRY_MAX + 1).unwrap()].join(",");
         assert_eq!(
             exclude_globs("src", &over, ','),

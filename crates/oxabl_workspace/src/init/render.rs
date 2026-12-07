@@ -13,7 +13,7 @@ use crate::exclude::Excludes;
 use crate::run_config::RunConfig;
 
 use super::paths::is_dlc_path;
-use super::{Entry, Origin, Plan, SOURCE_BYTES_MAX};
+use super::{Entry, GENERATED_BYTES_MAX, Origin, Plan};
 
 const COMMENT_BYTES_MAX: usize = 200;
 
@@ -48,7 +48,7 @@ pub fn verify(text: &str, plan: &Plan) -> Result<(), String> {
     if text.contains('\r') {
         return Err("contains CR line endings".to_string());
     }
-    if u64::try_from(text.len()).unwrap_or(u64::MAX) > SOURCE_BYTES_MAX {
+    if u64::try_from(text.len()).unwrap_or(u64::MAX) > GENERATED_BYTES_MAX {
         return Err("exceeds maximum generated size".to_string());
     }
     let config = WorkspaceConfig::from_toml(text)?;

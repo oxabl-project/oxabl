@@ -636,3 +636,62 @@ fn runtime_scan_uses_dlc_path_and_test_roots_without_leaking_host_paths_or_spawn
         "stderr: {err_mis}"
     );
 }
+
+#[test]
+fn bare_from_filename_non_ascii_files_and_error_sanitization() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("sub")).unwrap();
+    write_file(
+        &root.join("other.json"),
+        r#"{"name":"ext","dbConnections":[],"buildPath":[{"type":"source","path":"src"}]}"#,
+    );
+
+    // Bare filename in CWD with DIR in a subdirectory treats relative paths as outside.
+    let (code, stdout, stderr) = run_text(init(root).args([
+        "sub",
+        "--from",
+        "other.json",
+        "--stdout",
+        "--no-runtime-scan",
+    ]));
+    assert_eq!(code, Some(0), "stderr: {stderr}");
+    assert!(stderr.contains("is not below"), "stderr: {stderr}");
+    let cfg = WorkspaceConfig::from_toml(&stdout).unwrap();
+    assert!(cfg.workspace.sources.directories.is_empty());
+    assert!(cfg.workspace.sources.include_paths.is_empty());
+
+    // Non-ASCII source file names never panic in scan or JSON import.
+    let uni = root.join("uni");
+    write_file(&uni.join("src/menü.w"), "MESSAGE \"hi\".\n");
+    write_file(&uni.join("src/données.p"), "MESSAGE \"hi\".\n");
+    let (c_uni, out_uni, err_uni) = run_text(init(&uni).args(["--stdout", "--no-runtime-scan"]));
+    assert_eq!(c_uni, Some(0), "stderr: {err_uni}");
+    WorkspaceConfig::from_toml(&out_uni).unwrap();
+
+    // ANSI escape bytes in untrusted profile names are sanitized on stderr.
+    let esc_dir = root.join("esc");
+    write_file(
+        &esc_dir.join("openedge-project.json"),
+        "{\"name\":\"p\",\"profiles\":[{\"name\":\"a\\u001b[31mRED\",\"value\":{}}]}",
+    );
+    let (c_esc, _, err_esc) =
+        run_text(init(&esc_dir).args(["--profile", "nope", "--no-runtime-scan"]));
+    assert_eq!(c_esc, Some(2));
+    assert!(!err_esc.contains('\u{001b}'), "raw ESC leaked: {err_esc:?}");
+
+    // Dangling symlink with --force reports a clear error (Unix).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let sym_dir = root.join("sym");
+        fs::create_dir_all(&sym_dir).unwrap();
+        symlink(sym_dir.join("nowhere.toml"), sym_dir.join("oxabl.toml")).unwrap();
+        let (c_sym, _, err_sym) = run_text(init(&sym_dir).args(["--force", "--no-runtime-scan"]));
+        assert_eq!(c_sym, Some(2));
+        assert!(
+            err_sym.contains("symbolic link to a file that does not exist"),
+            "stderr: {err_sym}"
+        );
+    }
+}

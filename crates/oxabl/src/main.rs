@@ -1128,7 +1128,9 @@ fn main() -> ExitCode {
     if oxabl_common::INJECTION_ENABLED {
         oxabl_sys::console::suppress_crash_dialogs();
     }
-    let cli = Cli::parse();
+    // Parse CLI arguments on a known-size stack so debug builds stay safe under
+    // low `ulimit -s` limits (see `deep_nesting.rs`).
+    let cli = oxabl_common::stack::run(Cli::parse);
     schema_cache::install();
     // The server runs for hours: its check starts first. A command that ends
     // soon schedules its check after it has done its work.

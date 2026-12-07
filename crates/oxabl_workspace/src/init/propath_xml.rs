@@ -96,6 +96,7 @@ struct OpenTag {
 struct Cursor<'a> {
     text: &'a str,
     pos: usize,
+    line: u32,
     tags_seen: u32,
 }
 
@@ -104,6 +105,7 @@ impl<'a> Cursor<'a> {
         Self {
             text,
             pos: 0,
+            line: 1,
             tags_seen: 0,
         }
     }
@@ -120,19 +122,25 @@ impl<'a> Cursor<'a> {
         self.rest().starts_with(prefix)
     }
 
-    fn line(&self) -> u32 {
-        let newlines = self.text[..self.pos]
+    fn advance(&mut self, bytes: usize) {
+        let next = self.pos + bytes;
+        let newlines = self.text[self.pos..next]
             .bytes()
             .filter(|&b| b == b'\n')
             .count();
-        u32::try_from(newlines)
-            .unwrap_or(u32::MAX)
-            .saturating_add(1)
+        self.line = self
+            .line
+            .saturating_add(u32::try_from(newlines).unwrap_or(u32::MAX));
+        self.pos = next;
+    }
+
+    fn line(&self) -> u32 {
+        self.line
     }
 
     fn error(&self, message: &str) -> XmlError {
         XmlError {
-            line: self.line(),
+            line: self.line,
             message: message.to_string(),
         }
     }
@@ -148,7 +156,7 @@ impl<'a> Cursor<'a> {
     fn skip_ws(&mut self) {
         let rest = self.rest();
         let trimmed = rest.trim_start_matches([' ', '\t', '\n', '\r']);
-        self.pos += rest.len() - trimmed.len();
+        self.advance(rest.len() - trimmed.len());
     }
 
     fn skip_misc(&mut self) -> Result<(), XmlError> {
@@ -156,8 +164,10 @@ impl<'a> Cursor<'a> {
             let before = self.pos;
             self.skip_ws();
             if self.starts_with("<?") {
+                self.bump_tag()?;
                 self.skip_until("?>", "unterminated processing instruction")?;
             } else if self.starts_with("<!--") {
+                self.bump_tag()?;
                 self.skip_until("-->", "unterminated comment")?;
             } else if self.starts_with("<!DOCTYPE") {
                 return Err(self.error("<!DOCTYPE is not supported"));
@@ -174,7 +184,7 @@ impl<'a> Cursor<'a> {
     fn skip_until(&mut self, end: &str, message: &str) -> Result<(), XmlError> {
         let start_line = self.line();
         if let Some(offset) = self.rest().find(end) {
-            self.pos += offset + end.len();
+            self.advance(offset + end.len());
             Ok(())
         } else {
             Err(XmlError {
@@ -347,7 +357,7 @@ impl<'a> Cursor<'a> {
                 message: "'<' is not allowed inside an attribute value".to_string(),
             });
         }
-        self.pos += end_offset + quote.len_utf8();
+        self.advance(end_offset + quote.len_utf8());
         decode_entities(raw, start_line)
     }
 }
@@ -389,9 +399,15 @@ fn resolve_entity(entity: &str, line: u32) -> Result<char, XmlError> {
             if let Some(num) = other.strip_prefix('#') {
                 let code =
                     if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
-                        u32::from_str_radix(hex, 16).ok()
-                    } else {
+                        if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            u32::from_str_radix(hex, 16).ok()
+                        } else {
+                            None
+                        }
+                    } else if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {
                         num.parse::<u32>().ok()
+                    } else {
+                        None
                     };
                 if let Some(ch) = code.and_then(char::from_u32) {
                     return Ok(ch);
@@ -889,6 +905,11 @@ mod tests {
             ))
             .is_err()
         );
+
+        let many_comments = "<!---->\n".repeat(usize::try_from(XML_TAGS_MAX + 5).unwrap());
+        assert!(parse(&format!("<propath>{many_comments}</propath>")).is_err());
+
+        assert!(parse("<propath><propathentry path=\"&#+65;\"/></propath>").is_err());
     }
 
     #[test]

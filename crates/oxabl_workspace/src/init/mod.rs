@@ -17,7 +17,6 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::encoding::SourceEncoding;
-use crate::include_paths::find_workspace_root;
 
 use host::{Host, Kind, ReadError};
 use paths::{BasePlacement, PathClass, is_dlc_path};
@@ -27,6 +26,10 @@ pub use render::{render, verify};
 
 /// Maximum size of an imported project file (`openedge-project.json` or `.propath`).
 pub const SOURCE_BYTES_MAX: u64 = 1024 * 1024;
+/// Maximum size of the rendered `oxabl.toml` checked by [`verify`].
+/// Larger than the worst-case output of `BUILD_PATH_ENTRIES_MAX` +
+/// `EXCLUDES_MAX` + `DB_CONNECTIONS_MAX` entries at `TEXT_BYTES_MAX`.
+pub const GENERATED_BYTES_MAX: u64 = 4 * 1024 * 1024;
 /// Maximum size of `.vscode/profile.json`.
 pub const PROFILE_FILE_BYTES_MAX: u64 = 64 * 1024;
 /// Maximum size of `<dlc>/version`.
@@ -83,6 +86,11 @@ const _: () = assert!(SCAN_DIRECTORIES_MAX <= SCAN_ENTRIES_MAX);
 const _: () = assert!(VERSION_FILE_BYTES_MAX <= SOURCE_BYTES_MAX);
 const _: () = assert!(PROFILE_FILE_BYTES_MAX <= SOURCE_BYTES_MAX);
 const _: () = assert!(SCAN_SCHEMA_FILES_MAX <= SCAN_SCHEMA_FILES_KEPT_MAX);
+const _: () = assert!(
+    (BUILD_PATH_ENTRIES_MAX as u64 * 2 + EXCLUDES_MAX as u64 + DB_CONNECTIONS_MAX as u64)
+        * TEXT_BYTES_MAX
+        < GENERATED_BYTES_MAX
+);
 
 /// Inputs to [`plan`].
 pub struct Request<'a> {
@@ -341,8 +349,14 @@ pub fn plan(host: &dyn Host, request: &Request<'_>) -> Result<Plan, InitError> {
             path,
             display_label,
             also_propath,
+            preloaded,
         } => {
-            let line = run_project_json(host, request, &path, &display_label, &mut plan)?;
+            let input = SourceInput {
+                path: &path,
+                display_label: &display_label,
+                preloaded,
+            };
+            let line = run_project_json_input(host, request, input, &mut plan)?;
             if also_propath {
                 plan.report.push(Line {
                     kind: LineKind::Note,
@@ -355,11 +369,17 @@ pub fn plan(host: &dyn Host, request: &Request<'_>) -> Result<Plan, InitError> {
         ResolvedSource::PropathXml {
             path,
             display_label,
+            preloaded,
         } => {
             if request.profile.is_some() {
                 return Err(InitError::ProfileWithoutProject(request.dir.to_path_buf()));
             }
-            let line = run_propath_xml(host, request, &path, &display_label, &mut plan)?;
+            let input = SourceInput {
+                path: &path,
+                display_label: &display_label,
+                preloaded,
+            };
+            let line = run_propath_xml_input(host, request, input, &mut plan)?;
             (line, true)
         }
         ResolvedSource::Scan => {
@@ -384,10 +404,12 @@ enum ResolvedSource {
         path: PathBuf,
         display_label: String,
         also_propath: bool,
+        preloaded: Option<String>,
     },
     PropathXml {
         path: PathBuf,
         display_label: String,
+        preloaded: Option<String>,
     },
     Scan,
 }
@@ -406,11 +428,13 @@ fn pick_source(host: &dyn Host, request: &Request<'_>) -> Result<ResolvedSource,
                     path: json_path,
                     display_label: "openedge-project.json".to_string(),
                     also_propath: has_propath,
+                    preloaded: None,
                 })
             } else if has_propath {
                 Ok(ResolvedSource::PropathXml {
                     path: propath_path,
                     display_label: ".propath".to_string(),
+                    preloaded: None,
                 })
             } else {
                 Ok(ResolvedSource::Scan)
@@ -420,8 +444,15 @@ fn pick_source(host: &dyn Host, request: &Request<'_>) -> Result<ResolvedSource,
 }
 
 fn classify_explicit_file(host: &dyn Host, file: &Path) -> Result<ResolvedSource, InitError> {
-    if host.kind(file) != Kind::File {
-        return Err(InitError::SourceMissing(file.to_path_buf()));
+    match host.kind(file) {
+        Kind::File => {}
+        Kind::Missing => return Err(InitError::SourceMissing(file.to_path_buf())),
+        Kind::Directory | Kind::Other => {
+            return Err(InitError::SourceUnreadable {
+                path: file.to_path_buf(),
+                reason: "is not a file".to_string(),
+            });
+        }
     }
     let display_label = file.display().to_string();
     let file_name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -431,12 +462,14 @@ fn classify_explicit_file(host: &dyn Host, file: &Path) -> Result<ResolvedSource
             path: file.to_path_buf(),
             display_label,
             also_propath: false,
+            preloaded: None,
         });
     }
     if file_name.eq_ignore_ascii_case(".propath") {
         return Ok(ResolvedSource::PropathXml {
             path: file.to_path_buf(),
             display_label,
+            preloaded: None,
         });
     }
     let text = read_utf8_source(host, file)?;
@@ -446,37 +479,48 @@ fn classify_explicit_file(host: &dyn Host, file: &Path) -> Result<ResolvedSource
             path: file.to_path_buf(),
             display_label,
             also_propath: false,
+            preloaded: Some(text),
         })
     } else if trimmed.starts_with('<') {
         Ok(ResolvedSource::PropathXml {
             path: file.to_path_buf(),
             display_label,
+            preloaded: Some(text),
         })
     } else {
         Err(InitError::SourceKind(file.to_path_buf()))
     }
 }
 
-fn run_project_json(
+struct SourceInput<'a> {
+    path: &'a Path,
+    display_label: &'a str,
+    preloaded: Option<String>,
+}
+
+fn run_project_json_input(
     host: &dyn Host,
     request: &Request<'_>,
-    path: &Path,
-    display_label: &str,
+    input: SourceInput<'_>,
     plan: &mut Plan,
 ) -> Result<String, InitError> {
-    let text = read_utf8_source(host, path)?;
-    let parsed = project_json::parse(path, &text)?;
-    let (base_dir, placement) = resolve_base_placement(host, request.dir, path, plan);
+    let text = match input.preloaded {
+        Some(text) => text,
+        None => read_utf8_source(host, input.path)?,
+    };
+    let parsed = project_json::parse(input.path, &text)?;
+    let (base_dir, placement) = resolve_base_placement(host, request.dir, input.path, plan);
     let ctx = project_json::JsonContext {
         host,
         dir: request.dir,
-        source_path: path,
+        source_path: input.path,
         base_dir: &base_dir,
         placement: &placement,
         requested_profile: request.profile,
     };
     let result = project_json::translate(&ctx, &parsed, plan)?;
-    let file_name = path
+    let file_name = input
+        .path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("openedge-project.json")
@@ -489,30 +533,36 @@ fn run_project_json(
         let scan_result = scan::scan(host, request.dir);
         scan::apply_schema_scan(plan, &scan_result, true);
     }
-    Ok(format!("{display_label} (profile \"{}\")", result.profile))
+    Ok(format!(
+        "{} (profile \"{}\")",
+        input.display_label, result.profile
+    ))
 }
 
-fn run_propath_xml(
+fn run_propath_xml_input(
     host: &dyn Host,
     request: &Request<'_>,
-    path: &Path,
-    display_label: &str,
+    input: SourceInput<'_>,
     plan: &mut Plan,
 ) -> Result<String, InitError> {
-    let text = read_utf8_source(host, path)?;
+    let text = match input.preloaded {
+        Some(text) => text,
+        None => read_utf8_source(host, input.path)?,
+    };
     let doc = propath_xml::parse(&text).map_err(|err| InitError::SourceMalformed {
-        path: path.to_path_buf(),
+        path: input.path.to_path_buf(),
         message: err.to_string(),
     })?;
-    let (_base_dir, placement) = resolve_base_placement(host, request.dir, path, plan);
+    let (_base_dir, placement) = resolve_base_placement(host, request.dir, input.path, plan);
     let ctx = propath_xml::TranslateContext {
         host,
         dir: request.dir,
-        source_path: path,
+        source_path: input.path,
         placement: &placement,
     };
     propath_xml::translate(&ctx, &doc, plan)?;
-    let file_name = path
+    let file_name = input
+        .path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(".propath")
@@ -520,7 +570,7 @@ fn run_propath_xml(
     plan.origin = Origin::PropathXml { file: file_name };
     let scan_result = scan::scan(host, request.dir);
     scan::apply_schema_scan(plan, &scan_result, true);
-    Ok(display_label.to_string())
+    Ok(input.display_label.to_string())
 }
 
 fn read_utf8_source(host: &dyn Host, path: &Path) -> Result<String, InitError> {
@@ -547,42 +597,51 @@ fn resolve_base_placement(
     file: &Path,
     plan: &mut Plan,
 ) -> (PathBuf, BasePlacement) {
-    let file_parent = file.parent().unwrap_or_else(|| Path::new("."));
+    let file_parent = file
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let canon_root = host.canonical(dir);
     let canon_base = host.canonical(file_parent);
     if let (Some(root), Some(base)) = (&canon_root, &canon_base) {
         if let Ok(rel) = base.strip_prefix(root) {
-            let prefix = rel
-                .components()
-                .filter_map(|c| c.as_os_str().to_str())
-                .collect::<Vec<_>>()
-                .join("/");
-            return (base.clone(), BasePlacement::Prefix(prefix));
+            let mut parts = Vec::new();
+            let mut all_utf8 = true;
+            for component in rel.components() {
+                match component.as_os_str().to_str() {
+                    Some(part) => parts.push(part),
+                    None => {
+                        all_utf8 = false;
+                        break;
+                    }
+                }
+            }
+            if all_utf8 {
+                return (base.clone(), BasePlacement::Prefix(parts.join("/")));
+            }
         }
-        plan.report.push(Line {
-            kind: LineKind::Warning,
-            text: format!(
-                "{} is not below {}; its relative paths are outside the project",
-                file.display(),
-                dir.display()
-            ),
-        });
-        return (base.clone(), BasePlacement::OutsideRoot);
     }
-    (
-        file_parent.to_path_buf(),
-        BasePlacement::Prefix(String::new()),
-    )
+    plan.report.push(Line {
+        kind: LineKind::Warning,
+        text: format!(
+            "{} is not below {}; its relative paths are outside the project",
+            file.display(),
+            dir.display()
+        ),
+    });
+    let base_out = canon_base.unwrap_or_else(|| file_parent.to_path_buf());
+    (base_out, BasePlacement::OutsideRoot)
 }
 
 fn note_ancestor_config(host: &dyn Host, dir: &Path, plan: &mut Plan) {
     let Some(canon) = host.canonical(dir) else {
         return;
     };
-    let Some(parent) = canon.parent() else {
-        return;
-    };
-    if let Some(ancestor) = find_workspace_root(parent) {
+    let mut current = canon.parent();
+    for _ in 0..256 {
+        let Some(ancestor) = current else {
+            break;
+        };
         if host.kind(&ancestor.join("oxabl.toml")) == Kind::File {
             plan.report.push(Line {
                 kind: LineKind::Note,
@@ -592,7 +651,9 @@ fn note_ancestor_config(host: &dyn Host, dir: &Path, plan: &mut Plan) {
                     dir.display()
                 ),
             });
+            return;
         }
+        current = ancestor.parent();
     }
 }
 
@@ -901,15 +962,19 @@ pub(crate) fn register_external_library(plan: &mut Plan, path: &str) -> String {
         base.push_str("library");
     }
     let mut candidate = base.clone();
-    let mut suffix: u32 = 2;
-    while plan
+    if plan
         .build
         .libraries
         .iter()
         .any(|(name, _)| name == &candidate)
     {
-        candidate = format!("{base}-{suffix}");
-        suffix = suffix.saturating_add(1);
+        for suffix in 2..=BUILD_PATH_ENTRIES_MAX + 2 {
+            let next = format!("{base}-{suffix}");
+            if !plan.build.libraries.iter().any(|(name, _)| name == &next) {
+                candidate = next;
+                break;
+            }
+        }
     }
     plan.build
         .libraries
@@ -932,9 +997,6 @@ pub(crate) fn apply_build_output_suggestions(plan: &mut Plan, outputs: &[Option<
     let mut distinct: BTreeSet<&str> = BTreeSet::new();
     for item in outputs {
         match item {
-            Some(PathClass::Portable(val)) if !is_dlc_path(val) && val != "." => {
-                distinct.insert(val.as_str());
-            }
             Some(PathClass::Portable(val) | PathClass::Outside(val)) => {
                 distinct.insert(val.as_str());
             }
@@ -963,5 +1025,117 @@ pub(crate) fn apply_build_output_suggestions(plan: &mut Plan, outputs: &[Option<
                 distinct.len()
             ),
         });
+    } else {
+        plan.report.push(Line {
+            kind: LineKind::Warning,
+            text: "the project's build directory is not a portable directory below the project"
+                .to_string(),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::init::host::test_host::MemoryHost;
+
+    #[test]
+    fn plan_sniffs_from_file_notes_ancestor_and_dedups_libraries() {
+        let mut host = MemoryHost::new();
+        host.add_file("/root/oxabl.toml", b"[workspace]\nname = \"parent\"\n");
+        host.add_dir("/root/app/src");
+        host.add_file(
+            "/root/app/custom.cfg",
+            br#"{"name":"app","buildPath":[
+                {"type":"source","path":"src"},
+                {"type":"propath","path":"/opt/a/util.pl"},
+                {"type":"propath","path":"/opt/b/util.pl"}
+            ]}"#,
+        );
+        let req = Request {
+            dir: Path::new("/root/app"),
+            source: SourceChoice::File(Path::new("/root/app/custom.cfg")),
+            profile: None,
+            runtime: None,
+        };
+        let built = plan(&host, &req).unwrap();
+        assert_eq!(built.build.libraries.len(), 2);
+        assert_eq!(built.build.libraries[0].0, "util");
+        assert_eq!(built.build.libraries[1].0, "util-2");
+        assert!(
+            built
+                .report
+                .iter()
+                .any(|l| l.text.contains("oxabl.toml exists"))
+        );
+        verify(&render(&built), &built).unwrap();
+
+        // --from pointing to a directory reports "is not a file".
+        let dir_req = Request {
+            dir: Path::new("/root/app"),
+            source: SourceChoice::File(Path::new("/root/app/src")),
+            profile: None,
+            runtime: None,
+        };
+        let err = plan(&host, &dir_req).unwrap_err();
+        assert!(err.to_string().contains("is not a file"), "{err}");
+    }
+
+    #[test]
+    fn hostile_inputs_never_panic_and_every_ok_plan_passes_verify() {
+        let json_cases = [
+            r#"{"name":"x","dbConnections":[],"buildPath":[{"type":"source","path":"src","excludes":"a\tb"}]}"#,
+            r#"{"name":"x","dbConnections":[],"mainFileExtensions":["p\u0001","cls"]}"#,
+            r#"{"name":"x","dbConnections":[],"buildPath":[{"type":"propath","path":"./c:x"}]}"#,
+            r#"{"name":"x","dbConnections":[],"buildPath":[{"type":"propath","path":"./$DLC/x"}]}"#,
+            r#"{"name":"x","dbConnections":[],"buildPath":[{"type":"propath","path":"$LIB:foo"}]}"#,
+            r#"{"name":"x","dbConnections":[],"buildPath":[{"type":"propath","path":"src/données"}]}"#,
+            r#"{"name":"x","dbConnections":["-db x -P hunter2"]}"#,
+            r#"{"name":"x","dbConnections":"-db x -P hunter2"}"#,
+        ];
+        for sample in json_cases {
+            let mut host = MemoryHost::new();
+            host.add_dir("/p/src");
+            host.add_file("/p/openedge-project.json", sample.as_bytes());
+            let req = Request {
+                dir: Path::new("/p"),
+                source: SourceChoice::Detect,
+                profile: None,
+                runtime: None,
+            };
+            match plan(&host, &req) {
+                Ok(built) => {
+                    let rendered = render(&built);
+                    verify(&rendered, &built).unwrap();
+                    assert!(!rendered.contains("hunter2"));
+                }
+                Err(err) => {
+                    assert!(!err.to_string().contains("hunter2"), "{err}");
+                }
+            }
+        }
+
+        // Max-size 512 source entries of 1024 bytes still passes verify() cleanly.
+        let mut big_host = MemoryHost::new();
+        big_host.add_dir("/big");
+        let entries: String = (0..BUILD_PATH_ENTRIES_MAX)
+            .map(|i| {
+                let pad = "a".repeat(900);
+                format!("{{\"type\":\"source\",\"path\":\"d{i:03}_{pad}\"}}")
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        big_host.add_file(
+            "/big/openedge-project.json",
+            format!("{{\"name\":\"big\",\"dbConnections\":[],\"buildPath\":[{entries}]}}"),
+        );
+        let big_req = Request {
+            dir: Path::new("/big"),
+            source: SourceChoice::Detect,
+            profile: None,
+            runtime: None,
+        };
+        let big_plan = plan(&big_host, &big_req).unwrap();
+        verify(&render(&big_plan), &big_plan).unwrap();
     }
 }

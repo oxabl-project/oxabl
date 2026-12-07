@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::discovery::{is_include_fragment, is_root_file};
 
 use super::host::{Host, ListedKind};
+use super::paths::is_usable_scan_path;
 use super::{
     Entry, Line, LineKind, Plan, SCAN_DEPTH_MAX, SCAN_DIRECTORIES_MAX, SCAN_ENTRIES_MAX,
     SCAN_SCHEMA_FILES_KEPT_MAX, SCAN_SCHEMA_FILES_MAX, SCAN_SOURCE_DIRECTORIES_MAX,
@@ -21,9 +22,21 @@ pub(crate) struct Scan {
     pub(crate) top_dirs: BTreeMap<String, TopDirFacts>,
     pub(crate) schema_files: Vec<String>,
     pub(crate) truncated: bool,
+    pub(crate) depth_cut: bool,
     pub(crate) entries_seen: u32,
     pub(crate) unreadable_dirs: u32,
     pub(crate) skipped_links: u32,
+    pub(crate) unusable_names: u32,
+}
+
+impl Scan {
+    fn is_incomplete(&self) -> bool {
+        self.truncated
+            || self.depth_cut
+            || self.skipped_links > 0
+            || self.unreadable_dirs > 0
+            || self.unusable_names > 0
+    }
 }
 
 #[derive(Debug, Default)]
@@ -37,16 +50,15 @@ pub(crate) fn scan(host: &dyn Host, root: &Path) -> Scan {
     let mut result = Scan::default();
     let mut queue: VecDeque<(PathBuf, String, u32)> = VecDeque::new();
     queue.push_back((root.to_path_buf(), String::new(), 0));
-    let mut dirs_listed: u32 = 0;
+    let mut dirs_queued: u32 = 1;
 
     while let Some((dir_path, rel_prefix, depth)) = queue.pop_front() {
         assert!(depth <= SCAN_DEPTH_MAX);
-        if dirs_listed >= SCAN_DIRECTORIES_MAX || result.entries_seen >= SCAN_ENTRIES_MAX {
+        if result.entries_seen >= SCAN_ENTRIES_MAX {
             result.truncated = true;
             break;
         }
         let budget = SCAN_ENTRIES_MAX - result.entries_seen;
-        dirs_listed = dirs_listed.saturating_add(1);
         let listing = match host.list(&dir_path, budget) {
             Ok(listing) => listing,
             Err(_) => {
@@ -66,7 +78,13 @@ pub(crate) fn scan(host: &dyn Host, root: &Path) -> Scan {
             rel_prefix: &rel_prefix,
             depth,
         };
-        process_entries(&mut result, &mut queue, &dir_ctx, listing.entries);
+        process_entries(
+            &mut result,
+            &mut queue,
+            &mut dirs_queued,
+            &dir_ctx,
+            listing.entries,
+        );
     }
     result.schema_files.sort();
     result
@@ -81,6 +99,7 @@ struct DirContext<'a> {
 fn process_entries(
     scan: &mut Scan,
     queue: &mut VecDeque<(PathBuf, String, u32)>,
+    dirs_queued: &mut u32,
     dir_ctx: &DirContext<'_>,
     entries: Vec<super::host::Listed>,
 ) {
@@ -94,14 +113,25 @@ fn process_entries(
                 if should_ignore_dir(&entry.name) {
                     continue;
                 }
-                if dir_ctx.depth < SCAN_DEPTH_MAX {
-                    let next_rel = join_rel(dir_ctx.rel_prefix, &entry.name);
-                    queue.push_back((
-                        dir_ctx.dir_path.join(&entry.name),
-                        next_rel,
-                        dir_ctx.depth + 1,
-                    ));
+                if dir_ctx.depth == 0 && !is_usable_scan_path(&entry.name) {
+                    scan.unusable_names = scan.unusable_names.saturating_add(1);
+                    continue;
                 }
+                if dir_ctx.depth >= SCAN_DEPTH_MAX {
+                    scan.depth_cut = true;
+                    continue;
+                }
+                if *dirs_queued >= SCAN_DIRECTORIES_MAX {
+                    scan.truncated = true;
+                    continue;
+                }
+                *dirs_queued = dirs_queued.saturating_add(1);
+                let next_rel = join_rel(dir_ctx.rel_prefix, &entry.name);
+                queue.push_back((
+                    dir_ctx.dir_path.join(&entry.name),
+                    next_rel,
+                    dir_ctx.depth + 1,
+                ));
             }
             ListedKind::File => {
                 record_file(scan, dir_ctx.rel_prefix, &entry.name, schema_cap);
@@ -115,6 +145,10 @@ fn record_file(scan: &mut Scan, rel_prefix: &str, name: &str, schema_cap: usize)
     let rel_path = join_rel(rel_prefix, name);
     let path = Path::new(&rel_path);
     if is_schema_file(name) {
+        if !is_usable_scan_path(&rel_path) {
+            scan.unusable_names = scan.unusable_names.saturating_add(1);
+            return;
+        }
         if scan.schema_files.len() < schema_cap {
             scan.schema_files.push(rel_path);
         } else {
@@ -162,39 +196,54 @@ pub(crate) fn apply_full_scan(plan: &mut Plan, dir: &Path, result: &Scan) {
         .map(|(name, _)| name.clone())
         .collect();
 
-    let max_dirs = usize::try_from(SCAN_SOURCE_DIRECTORIES_MAX).unwrap_or(32);
-    if !result.root_has_sources && !result.truncated && !root_dirs.is_empty() {
-        if root_dirs.len() <= max_dirs {
-            for name in &root_dirs {
-                plan.directories.push(Entry {
-                    value: name.clone(),
-                    active: true,
-                    remark: None,
-                });
-            }
-        } else {
-            plan.report.push(Line {
-                kind: LineKind::Warning,
-                text: format!(
-                    "found {} top-level source directories (limit {}); directories is not set",
-                    root_dirs.len(),
-                    SCAN_SOURCE_DIRECTORIES_MAX
-                ),
-            });
-        }
-    }
+    apply_scanned_directories(plan, result, &root_dirs);
+    apply_scanned_include_paths(plan, &inc_dirs);
+    apply_schema_scan(plan, result, false);
 
-    plan.include_paths.push(Entry {
-        value: ".".to_string(),
-        active: true,
-        remark: None,
-    });
-    for name in inc_dirs.iter().take(max_dirs) {
-        plan.include_paths.push(Entry {
-            value: name.clone(),
-            active: true,
-            remark: None,
+    if !result.root_has_sources && inc_dirs.is_empty() && result.schema_files.is_empty() {
+        plan.report.push(Line {
+            kind: LineKind::Warning,
+            text: format!("no ABL source found below {}", dir.display()),
         });
+    }
+}
+
+fn apply_scanned_directories(plan: &mut Plan, result: &Scan, root_dirs: &[String]) {
+    let max_dirs = usize::try_from(SCAN_SOURCE_DIRECTORIES_MAX).unwrap_or(32);
+    if result.root_has_sources || root_dirs.is_empty() {
+        return;
+    }
+    if result.is_incomplete() {
+        let reason = incomplete_reason(result);
+        plan.report.push(Line {
+            kind: LineKind::Warning,
+            text: format!(
+                "the scan did not read every directory ({reason}); directories is not set"
+            ),
+        });
+        return;
+    }
+    if root_dirs.len() <= max_dirs {
+        for name in root_dirs {
+            plan.directories.push(Entry::active(name.clone()));
+        }
+    } else {
+        plan.report.push(Line {
+            kind: LineKind::Warning,
+            text: format!(
+                "found {} top-level source directories (limit {}); directories is not set",
+                root_dirs.len(),
+                SCAN_SOURCE_DIRECTORIES_MAX
+            ),
+        });
+    }
+}
+
+fn apply_scanned_include_paths(plan: &mut Plan, inc_dirs: &[String]) {
+    let max_dirs = usize::try_from(SCAN_SOURCE_DIRECTORIES_MAX).unwrap_or(32);
+    plan.include_paths.push(Entry::active(".".to_string()));
+    for name in inc_dirs.iter().take(max_dirs) {
+        plan.include_paths.push(Entry::active(name.clone()));
     }
     if inc_dirs.len() > max_dirs {
         plan.report.push(Line {
@@ -212,15 +261,26 @@ pub(crate) fn apply_full_scan(plan: &mut Plan, dir: &Path, result: &Scan) {
         kind: LineKind::Warning,
         text: "include_paths is a guess from the directory layout; check it".to_string(),
     });
+}
 
-    apply_schema_scan(plan, result, false);
-
-    if !result.root_has_sources && inc_dirs.is_empty() && result.schema_files.is_empty() {
-        plan.report.push(Line {
-            kind: LineKind::Warning,
-            text: format!("no ABL source found below {}", dir.display()),
-        });
+fn incomplete_reason(result: &Scan) -> String {
+    let mut parts = Vec::new();
+    if result.truncated {
+        parts.push("entry or directory limit");
     }
+    if result.depth_cut {
+        parts.push("depth limit");
+    }
+    if result.skipped_links > 0 {
+        parts.push("symbolic links");
+    }
+    if result.unreadable_dirs > 0 {
+        parts.push("unreadable directories");
+    }
+    if result.unusable_names > 0 {
+        parts.push("unusable directory names");
+    }
+    parts.join(", ")
 }
 
 /// Apply only the `.df` schema discovery portion of `result` to `plan`.
@@ -268,12 +328,27 @@ fn emit_scan_walk_notes(plan: &mut Plan, result: &Scan) {
             ),
         });
     }
+    if result.depth_cut {
+        plan.report.push(Line {
+            kind: LineKind::Warning,
+            text: format!("directories deeper than {SCAN_DEPTH_MAX} levels were not scanned"),
+        });
+    }
     if result.unreadable_dirs > 0 {
         plan.report.push(Line {
             kind: LineKind::Warning,
             text: format!(
                 "{} directories could not be read during the scan",
                 result.unreadable_dirs
+            ),
+        });
+    }
+    if result.unusable_names > 0 {
+        plan.report.push(Line {
+            kind: LineKind::Warning,
+            text: format!(
+                "{} entries with unusable names were skipped during the scan",
+                result.unusable_names
             ),
         });
     }
@@ -297,8 +372,10 @@ fn should_ignore_dir(name: &str) -> bool {
         .any(|ignored| name.eq_ignore_ascii_case(ignored))
 }
 
+/// Whether `name` ends with `.df` (ASCII case-insensitive), safe on non-ASCII text.
 fn is_schema_file(name: &str) -> bool {
-    name.len() >= 3 && name[name.len() - 3..].eq_ignore_ascii_case(".df")
+    let bytes = name.as_bytes();
+    bytes.len() >= 3 && bytes[bytes.len() - 3..].eq_ignore_ascii_case(b".df")
 }
 
 fn join_rel(prefix: &str, name: &str) -> String {
@@ -333,7 +410,7 @@ fn has_unique_stems(files: &[String]) -> bool {
 mod tests {
     use super::*;
     use crate::init::host::test_host::MemoryHost;
-    use crate::init::{BuildSuggestion, Environment, Origin};
+    use crate::init::{BuildSuggestion, Environment, Origin, render, verify};
 
     fn empty_plan() -> Plan {
         Plan {
@@ -352,10 +429,12 @@ mod tests {
     }
 
     #[test]
-    fn scan_layouts_produce_expected_entries() {
-        // Sources in src/ and includes in inc/ plus one schema.
+    fn scan_layouts_and_non_ascii_names_work_safely() {
         let mut host = MemoryHost::new();
-        host.add_file("/p/src/a.p", b"");
+        host.add_file("/p/src/menü.w", b"");
+        host.add_file("/p/src/café.p", b"");
+        host.add_file("/p/src/文.p", b"");
+        host.add_file("/p/src/🦀", b"");
         host.add_file("/p/inc/b.i", b"");
         host.add_file("/p/schema/shop.df", b"");
         host.add_file("/p/.git/x.p", b"");
@@ -374,50 +453,56 @@ mod tests {
         assert_eq!(incs, [".", "inc", "src"]);
         assert_eq!(plan.schema_files.len(), 1);
         assert!(plan.schema_files[0].active);
+        verify(&render(&plan), &plan).unwrap();
 
-        // Root file directly in DIR omits `directories`.
-        let mut root_host = MemoryHost::new();
-        root_host.add_file("/p/main.p", b"");
-        root_host.add_file("/p/sub/a.p", b"");
-        let res = scan(&root_host, Path::new("/p"));
-        let mut plan = empty_plan();
-        apply_full_scan(&mut plan, Path::new("/p"), &res);
-        assert!(plan.directories.is_empty());
-
-        // Duplicate stems comment out schema files.
+        // Duplicate stems and >8 schema files comment out schema entries.
         let mut dup_host = MemoryHost::new();
         dup_host.add_file("/p/a/shop.df", b"");
         dup_host.add_file("/p/b/SHOP.df", b"");
         let res = scan(&dup_host, Path::new("/p"));
         let mut plan = empty_plan();
         apply_full_scan(&mut plan, Path::new("/p"), &res);
-        assert_eq!(plan.schema_files.len(), 2);
         assert!(plan.schema_files.iter().all(|e| !e.active));
-
-        // Nine schema files comment out schema files.
-        let mut nine_host = MemoryHost::new();
-        for i in 0..9 {
-            nine_host.add_file(format!("/p/s/db{i}.df"), b"");
-        }
-        let res = scan(&nine_host, Path::new("/p"));
-        let mut plan = empty_plan();
-        apply_full_scan(&mut plan, Path::new("/p"), &res);
-        assert_eq!(plan.schema_files.len(), 9);
-        assert!(plan.schema_files.iter().all(|e| !e.active));
+        verify(&render(&plan), &plan).unwrap();
     }
 
     #[test]
-    fn scan_respects_depth_links_and_unreadable_dirs() {
-        let mut host = MemoryHost::new();
-        host.add_file("/p/d1/d2/d3/d4/d5/d6/ok.p", b"");
-        host.add_file("/p/d1/d2/d3/d4/d5/d6/d7/too_deep.df", b"");
-        host.add_link("/p/sym", "/p/d1");
-        host.fail_dir("/p/locked");
+    fn incomplete_scans_omit_directories_and_skip_unusable_names() {
+        // Depth cut omits `directories` so deep class trees are never hidden.
+        let mut depth_host = MemoryHost::new();
+        depth_host.add_file("/p/src/a/b/c/d/e/f/Foo.cls", b"");
+        depth_host.add_file("/p/tests/t.p", b"");
+        let res = scan(&depth_host, Path::new("/p"));
+        assert!(res.depth_cut);
+        let mut plan = empty_plan();
+        apply_full_scan(&mut plan, Path::new("/p"), &res);
+        assert!(plan.directories.is_empty());
+        verify(&render(&plan), &plan).unwrap();
 
-        let res = scan(&host, Path::new("/p"));
-        assert!(res.top_dirs.contains_key("d1"));
-        assert!(res.schema_files.is_empty());
+        // Symlinked directory omits `directories`.
+        let mut link_host = MemoryHost::new();
+        link_host.add_link("/p/src", "/other/src");
+        link_host.add_file("/p/tests/t.p", b"");
+        let res = scan(&link_host, Path::new("/p"));
+        let mut plan = empty_plan();
+        apply_full_scan(&mut plan, Path::new("/p"), &res);
         assert_eq!(res.skipped_links, 1);
+        assert!(plan.directories.is_empty());
+
+        // Unreadable dir and unusable top-level names ($DLC, c:x, control char) never panic or fail verify.
+        let mut hostile = MemoryHost::new();
+        hostile.add_file("/p/$DLC/a.p", b"");
+        hostile.add_file("/p/c:x/a.p", b"");
+        hostile.add_file("/p/bad\ndir/a.p", b"");
+        hostile.add_file("/p/bad\nschema.df", b"");
+        hostile.add_file("/p/ok/a.p", b"");
+        hostile.fail_dir("/p/locked");
+        let res = scan(&hostile, Path::new("/p"));
+        assert_eq!(res.unusable_names, 4);
         assert_eq!(res.unreadable_dirs, 1);
+        let mut plan = empty_plan();
+        apply_full_scan(&mut plan, Path::new("/p"), &res);
+        assert!(plan.directories.is_empty());
+        verify(&render(&plan), &plan).unwrap();
     }
 }

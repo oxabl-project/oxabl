@@ -82,17 +82,14 @@ Exit codes: `0` compiled (or plan printed), `1` a unit failed to compile, `2` us
 - With no `oxabl.toml`, defaults apply: no include paths, no schema.
 - A new `oxabl.toml` needs `[workspace]` with `name = "..."`; without it every command exits 2 (`missing field name`).
 - No `oxabl.toml` yet: `oxabl init` writes one. It imports an `openedge-project.json` or a `.propath` when the project has one, and else scans the directory. Read its stderr: it lists what it did not import. It never overwrites a file without `--force`.
-
-```sh
-oxabl init --dry-run
-oxabl init
-```
 - `-I DIR` (repeatable) adds include directories before `[workspace.sources].include_paths`. `--schema PATH` (a `.df` or a directory of them) replaces `[workspace.schema].files`.
 - `oxabl.toml` is strict: an unknown key is a config error (exit 2), and the error lists the valid keys. `oxabl schema` prints its JSON Schema.
 - `[workspace.lint]` `enable = ["strict"]` or one group (`strict.locks`, ...) turns on strict rules; `rule-name = "off"|"hint"|"info"|"warn"|"error"` sets one rule. `[[workspace.lint.overrides]]` scopes settings to globs.
 - Legacy code with many findings: record a baseline once, then gate on new findings only.
 
 ```sh
+oxabl init --dry-run
+oxabl init
 oxabl schema
 oxabl check src --baseline oxabl-baseline.json --update-baseline
 oxabl check src --baseline oxabl-baseline.json

@@ -188,8 +188,10 @@ struct Settings {
     preprocessor: Option<Preprocessor>,
     #[serde(rename = "buildPath")]
     build_path: Option<Vec<BuildPathEntry>>,
+    /// Kept as raw JSON so a wrongly typed value never leaks secrets in a
+    /// `serde_json` error message.
     #[serde(rename = "dbConnections")]
-    db_connections: Option<Vec<DbConnection>>,
+    db_connections: Option<serde_json::Value>,
     #[serde(rename = "numThreads")]
     num_threads: Option<u32>,
     #[serde(rename = "extraParameters")]
@@ -278,10 +280,25 @@ fn check_settings_limits(path: &Path, settings: &Settings) -> Result<(), InitErr
     if let Some(entries) = &settings.build_path {
         check_len(path, "buildPath", entries.len(), BUILD_PATH_ENTRIES_MAX)?;
     }
-    if let Some(conns) = &settings.db_connections {
-        check_len(path, "dbConnections", conns.len(), DB_CONNECTIONS_MAX)?;
-        for conn in conns {
-            if let Some(aliases) = &conn.aliases {
+    if let Some(raw_conns) = &settings.db_connections {
+        if raw_conns.is_null() {
+            return Ok(());
+        }
+        let Some(items) = raw_conns.as_array() else {
+            return Err(InitError::SourceMalformed {
+                path: path.to_path_buf(),
+                message: "dbConnections must be an array of objects".to_string(),
+            });
+        };
+        check_len(path, "dbConnections", items.len(), DB_CONNECTIONS_MAX)?;
+        for (idx, item) in items.iter().enumerate() {
+            let Some(obj) = item.as_object() else {
+                return Err(InitError::SourceMalformed {
+                    path: path.to_path_buf(),
+                    message: format!("dbConnections[{idx}] must be an object"),
+                });
+            };
+            if let Some(aliases) = obj.get("aliases").and_then(serde_json::Value::as_array) {
                 check_len(path, "aliases", aliases.len(), ALIASES_MAX)?;
             }
         }
@@ -327,9 +344,13 @@ pub(crate) fn translate(
     apply_top_level(file, plan);
     apply_preprocessor(&effective, plan);
     apply_build_paths(ctx, &effective, plan)?;
-    let run_schema_scan = effective.db_connections.is_none();
-    if let Some(conns) = &effective.db_connections {
-        apply_db_connections(ctx, conns, plan);
+    let run_schema_scan = matches!(
+        effective.db_connections,
+        None | Some(serde_json::Value::Null)
+    );
+    if let Some(serde_json::Value::Array(items)) = &effective.db_connections {
+        let conns = decode_db_connections(items);
+        apply_db_connections(ctx, &conns, plan);
     }
     apply_misc_settings(&effective, plan);
 
@@ -573,7 +594,18 @@ fn apply_top_level(file: &ProjectFile, plan: &mut Plan) {
         apply_charset(charset, plan);
     }
     if let Some(exts) = &file.main_file_extensions {
-        let normalized = normalize_root_extensions(exts);
+        let mut clean_exts = Vec::with_capacity(exts.len());
+        for ext in exts {
+            if ext.chars().any(char::is_control) {
+                plan.report.push(Line {
+                    kind: LineKind::Skipped,
+                    text: format!("mainFileExtensions \"{ext}\": contains a control character"),
+                });
+            } else {
+                clean_exts.push(ext.clone());
+            }
+        }
+        let normalized = normalize_root_extensions(&clean_exts);
         for bad in normalized.rejected {
             plan.report.push(Line {
                 kind: LineKind::Skipped,
@@ -716,7 +748,10 @@ fn apply_preprocessor_fields(pre: &Preprocessor, plan: &mut Plan) {
         let keys: Vec<&str> = pre.other.keys().map(String::as_str).collect();
         plan.report.push(Line {
             kind: LineKind::Note,
-            text: format!("preprocessor keys not imported: {}", keys.join(", ")),
+            text: format!(
+                "preprocessor keys not imported: {}",
+                format_bounded_list(&keys)
+            ),
         });
     }
 }
@@ -887,7 +922,12 @@ fn record_portable_json_source(
             });
         }
     }
-    let build_raw = item.entry.build.as_deref().or(item.default_build);
+    let build_raw = item
+        .entry
+        .build
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| item.default_build.filter(|s| !s.trim().is_empty()));
     state
         .build_outputs
         .push(build_raw.map(|v| classify(v, Dialect::Json, ctx.placement)));
@@ -896,13 +936,12 @@ fn record_portable_json_source(
             .xref_outputs
             .push(classify(xref, Dialect::Json, ctx.placement));
     }
-    if let Some(inc) = item
+    if item
         .entry
         .includes
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
+        .is_some_and(|s| !s.trim().is_empty())
     {
-        let _ = inc;
         plan.report.push(Line {
             kind: LineKind::Warning,
             text: format!(
@@ -971,7 +1010,10 @@ fn finish_build_paths(plan: &mut Plan, state: &BuildPathState) {
         let keys: Vec<&str> = state.unknown_keys.iter().map(String::as_str).collect();
         plan.report.push(Line {
             kind: LineKind::Note,
-            text: format!("buildPath keys not imported: {}", keys.join(", ")),
+            text: format!(
+                "buildPath keys not imported: {}",
+                format_bounded_list(&keys)
+            ),
         });
     }
     if state.active_sources == 0 {
@@ -1123,6 +1165,49 @@ fn apply_misc_settings(settings: &Settings, plan: &mut Plan) {
     report_other_keys(&settings.other, plan);
 }
 
+fn decode_db_connections(items: &[serde_json::Value]) -> Vec<DbConnection> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let name = obj
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned);
+        let schema_file = obj
+            .get("schemaFile")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned);
+        let aliases = obj
+            .get("aliases")
+            .and_then(serde_json::Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            });
+        let connect = obj.get("connect").filter(|v| !v.is_null()).cloned();
+        out.push(DbConnection {
+            name,
+            schema_file,
+            aliases,
+            connect,
+        });
+    }
+    out
+}
+
+fn format_bounded_list(items: &[&str]) -> String {
+    let joined = items.join(", ");
+    if joined.len() <= 200 {
+        joined
+    } else {
+        format!("{}...", super::render::comment_text(&joined))
+    }
+}
+
 fn report_other_keys(other: &BTreeMap<String, serde_json::Value>, plan: &mut Plan) {
     let mut known_unmapped = Vec::new();
     let mut unknown = Vec::new();
@@ -1136,13 +1221,19 @@ fn report_other_keys(other: &BTreeMap<String, serde_json::Value>, plan: &mut Pla
     if !known_unmapped.is_empty() {
         plan.report.push(Line {
             kind: LineKind::Note,
-            text: format!("no oxabl equivalent: {}", known_unmapped.join(", ")),
+            text: format!(
+                "no oxabl equivalent: {}",
+                format_bounded_list(&known_unmapped)
+            ),
         });
     }
     if !unknown.is_empty() {
         plan.report.push(Line {
             kind: LineKind::Note,
-            text: format!("unknown keys, not imported: {}", unknown.join(", ")),
+            text: format!(
+                "unknown keys, not imported: {}",
+                format_bounded_list(&unknown)
+            ),
         });
     }
 }

@@ -136,7 +136,16 @@ fn check_existing(target: &Path, options: &Options<'_>) -> Result<bool, String> 
             target.display()
         ));
     }
-    Ok(true)
+    match fs::metadata(target) {
+        Ok(resolved) if resolved.is_file() => Ok(true),
+        Ok(resolved) if resolved.is_dir() => Err(format!("{} is a directory", target.display())),
+        Ok(_) => Err(format!("{} is not a regular file", target.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(format!(
+            "{} is a symbolic link to a file that does not exist",
+            target.display()
+        )),
+        Err(error) => Err(format!("cannot inspect {}: {error}", target.display())),
+    }
 }
 
 fn commit_file(
@@ -174,9 +183,19 @@ fn create_new(target: &Path, bytes: &[u8], force: bool) -> Result<WriteOutcome, 
                 ))
             }
         }
-        Err(_) => {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
+            ) =>
+        {
             remove_temp_file(&tmp);
             create_new_direct(target, bytes, force)
+                .map_err(|direct_err| format!("{direct_err} (after hard link failed: {error})"))
+        }
+        Err(error) => {
+            remove_temp_file(&tmp);
+            Err(format!("cannot link {}: {error}", target.display()))
         }
     }
 }
@@ -296,6 +315,7 @@ fn print_report(report: &[Line]) {
     }
     if report.len() > REPORT_LINES_MAX {
         let omitted = report.len() - REPORT_LINES_MAX;
+        // A closed stderr has no other channel to report to.
         if writeln!(err, "note: {omitted} more lines not shown").is_err() {}
     }
 }
@@ -333,10 +353,15 @@ fn write_stdout_line(line: &str) -> ExitCode {
 
 fn write_stderr_line(line: &str) {
     let mut err = io::stderr().lock();
+    // A closed stderr has no other channel to report to.
     if writeln!(err, "{line}").is_err() {}
 }
 
 fn fail(message: &str) -> ExitCode {
-    write_stderr_line(&format!("error: {message}"));
+    let clean: String = message
+        .chars()
+        .map(|ch| if ch.is_control() { '?' } else { ch })
+        .collect();
+    write_stderr_line(&format!("error: {clean}"));
     ExitCode::from(EXIT_ERROR)
 }
