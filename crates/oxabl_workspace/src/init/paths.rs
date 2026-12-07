@@ -181,6 +181,12 @@ fn classify_relative(path: &str, placement: &BasePlacement) -> PathClass {
     if u64::try_from(result.len()).unwrap_or(u64::MAX) > TEXT_BYTES_MAX {
         return PathClass::Rejected("longer than 1024 bytes");
     }
+    if result.chars().any(char::is_control) {
+        return PathClass::Rejected("a control character");
+    }
+    if result.contains('\\') {
+        return PathClass::Rejected("a backslash in the base path");
+    }
     if is_absolute_path(&result) {
         return PathClass::Outside(result);
     }
@@ -211,6 +217,7 @@ pub(crate) fn is_usable_scan_path(path: &str) -> bool {
     !(path.is_empty()
         || u64::try_from(path.len()).unwrap_or(u64::MAX) > TEXT_BYTES_MAX
         || path.chars().any(char::is_control)
+        || path.contains('\\')
         || is_absolute_path(path)
         || is_dlc_path(path)
         || path.starts_with("$LIB:"))
@@ -392,7 +399,7 @@ mod tests {
             classify(&max_len, Dialect::Json, &root_prefix()),
             PathClass::Portable(max_len.clone())
         );
-        // Joining a prefix over the limit rejects instead of panicking.
+        // Joining a prefix over the limit, or with control chars / backslashes, rejects instead of panicking.
         assert!(matches!(
             classify(
                 &max_len,
@@ -401,6 +408,23 @@ mod tests {
             ),
             PathClass::Rejected(_)
         ));
+        assert!(matches!(
+            classify(
+                "src",
+                Dialect::Json,
+                &BasePlacement::Prefix("a\nb".to_string())
+            ),
+            PathClass::Rejected(_)
+        ));
+        assert!(matches!(
+            classify(
+                "src",
+                Dialect::Json,
+                &BasePlacement::Prefix("a\\b".to_string())
+            ),
+            PathClass::Rejected(_)
+        ));
+        assert!(!is_usable_scan_path("a\\b"));
         let too_long = "a".repeat(usize::try_from(TEXT_BYTES_MAX + 1).unwrap());
         assert!(matches!(
             classify(&too_long, Dialect::Json, &root_prefix()),

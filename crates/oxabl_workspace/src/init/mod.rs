@@ -606,17 +606,19 @@ fn resolve_base_placement(
     if let (Some(root), Some(base)) = (&canon_root, &canon_base) {
         if let Ok(rel) = base.strip_prefix(root) {
             let mut parts = Vec::new();
-            let mut all_utf8 = true;
+            let mut usable = true;
             for component in rel.components() {
                 match component.as_os_str().to_str() {
-                    Some(part) => parts.push(part),
-                    None => {
-                        all_utf8 = false;
+                    Some(part) if !part.chars().any(char::is_control) && !part.contains('\\') => {
+                        parts.push(part);
+                    }
+                    _ => {
+                        usable = false;
                         break;
                     }
                 }
             }
-            if all_utf8 {
+            if usable {
                 return (base.clone(), BasePlacement::Prefix(parts.join("/")));
             }
         }
@@ -925,6 +927,15 @@ pub(crate) fn directory_name(host: &dyn Host, dir: &Path) -> String {
     }
 }
 
+pub(crate) fn format_bounded_list(items: &[&str]) -> String {
+    let joined = items.join(", ");
+    if joined.len() <= 200 {
+        joined
+    } else {
+        format!("{}...", render::comment_text(&joined))
+    }
+}
+
 pub(crate) fn sanitize_name(raw: &str) -> String {
     let mut out = String::new();
     for ch in raw.trim().chars() {
@@ -1137,5 +1148,34 @@ mod tests {
         };
         let big_plan = plan(&big_host, &big_req).unwrap();
         verify(&render(&big_plan), &big_plan).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn from_subdir_with_control_or_backslash_falls_back_without_panicking() {
+        for sub in ["a\nb", "a\\b"] {
+            let mut host = MemoryHost::new();
+            let sub_dir = format!("/p/{sub}");
+            let from_file = format!("{sub_dir}/openedge-project.json");
+            host.add_dir("/p");
+            host.add_dir(&sub_dir);
+            host.add_file(
+                &from_file,
+                br#"{"name":"p","dbConnections":[],"buildPath":[{"type":"source","path":"src"}]}"#,
+            );
+            let req = Request {
+                dir: Path::new("/p"),
+                source: SourceChoice::File(Path::new(&from_file)),
+                profile: None,
+                runtime: None,
+            };
+            let built = plan(&host, &req).unwrap();
+            let rendered = render(&built);
+            verify(&rendered, &built).unwrap();
+            assert!(built.directories.is_empty());
+            assert!(built.report.iter().any(|l| {
+                l.kind == LineKind::Warning && l.text.contains("outside the project")
+            }));
+        }
     }
 }

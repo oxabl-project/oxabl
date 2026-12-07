@@ -313,6 +313,9 @@ impl<'a> Cursor<'a> {
         let len = 1 + bytes
             .take_while(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
             .count();
+        if u64::try_from(len).unwrap_or(u64::MAX) > TEXT_BYTES_MAX {
+            return Err(self.error(&format!("XML name exceeds {TEXT_BYTES_MAX} bytes")));
+        }
         self.pos += len;
         Ok(rest[..len].to_string())
     }
@@ -801,7 +804,10 @@ fn finish_propath_state(plan: &mut Plan, state: &PropathState) {
         let names: Vec<&str> = state.unknown_attrs.iter().map(String::as_str).collect();
         plan.report.push(Line {
             kind: LineKind::Note,
-            text: format!("propathentry attributes not read: {}", names.join(", ")),
+            text: format!(
+                "propathentry attributes not read: {}",
+                super::format_bounded_list(&names)
+            ),
         });
     }
     if state.active_sources == 0 {
@@ -902,6 +908,12 @@ mod tests {
         assert!(
             parse(&format!(
                 "<propath><propathentry path=\"{bad_val}\"/></propath>"
+            ))
+            .is_err()
+        );
+        assert!(
+            parse(&format!(
+                "<propath><propathentry {bad_val}=\"x\"/></propath>"
             ))
             .is_err()
         );

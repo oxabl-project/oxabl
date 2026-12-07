@@ -110,15 +110,17 @@ impl Host for RealHost {
         let max_count = usize::try_from(entries_max).unwrap_or(usize::MAX);
         let mut entries = Vec::new();
         let mut truncated = false;
-        for entry_result in reader {
+        for (seen, entry_result) in reader.enumerate() {
             let entry = entry_result.map_err(|error| error.to_string())?;
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
-            if entries.len() >= max_count {
+            if seen >= max_count {
                 truncated = true;
                 break;
             }
+            let Ok(name) = entry.file_name().into_string() else {
+                // Skipping a non-UTF-8 entry makes the listing incomplete.
+                truncated = true;
+                continue;
+            };
             let kind = match entry.file_type() {
                 Ok(ft) if ft.is_symlink() => ListedKind::Link,
                 Ok(ft) if ft.is_dir() => ListedKind::Directory,

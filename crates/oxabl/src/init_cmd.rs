@@ -216,6 +216,8 @@ fn write_temp_file(tmp: &Path, bytes: &[u8]) -> Result<(), String> {
         Err(error) => return Err(format!("cannot write {}: {error}", tmp.display())),
     };
     if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        // Close the handle before removing so Windows does not fail with sharing violation.
+        drop(file);
         remove_temp_file(tmp);
         return Err(format!("cannot write {}: {error}", tmp.display()));
     }
@@ -239,6 +241,8 @@ fn create_new_direct(target: &Path, bytes: &[u8], force: bool) -> Result<WriteOu
         Err(error) => return Err(format!("cannot write {}: {error}", target.display())),
     };
     if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        // Close the handle before removing so Windows does not fail with sharing violation.
+        drop(file);
         if let Err(cleanup_err) = fs::remove_file(target) {
             write_stderr_line(&format!(
                 "warning: could not remove partial {}: {cleanup_err}",

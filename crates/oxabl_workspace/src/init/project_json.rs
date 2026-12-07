@@ -19,7 +19,7 @@ use super::runtime::is_proversion;
 use super::{
     ALIASES_MAX, BUILD_PATH_ENTRIES_MAX, DB_CONNECTIONS_MAX, Entry, InitError, Line, LineKind,
     PROFILE_DEPTH_MAX, PROFILE_FILE_BYTES_MAX, PROFILES_MAX, Plan, ROOT_EXTENSIONS_MAX,
-    apply_build_output_suggestions, register_external_library, sanitize_name,
+    apply_build_output_suggestions, format_bounded_list, register_external_library, sanitize_name,
 };
 
 const KNOWN_UNMAPPED_TOP_KEYS: [&str; 6] = [
@@ -214,10 +214,9 @@ struct BuildPathEntry {
     other: BTreeMap<String, serde_json::Value>,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Clone)]
 struct DbConnection {
     name: Option<String>,
-    #[serde(rename = "schemaFile")]
     schema_file: Option<String>,
     aliases: Option<Vec<String>>,
     connect: Option<serde_json::Value>,
@@ -292,15 +291,49 @@ fn check_settings_limits(path: &Path, settings: &Settings) -> Result<(), InitErr
         };
         check_len(path, "dbConnections", items.len(), DB_CONNECTIONS_MAX)?;
         for (idx, item) in items.iter().enumerate() {
-            let Some(obj) = item.as_object() else {
-                return Err(InitError::SourceMalformed {
-                    path: path.to_path_buf(),
-                    message: format!("dbConnections[{idx}] must be an object"),
-                });
-            };
-            if let Some(aliases) = obj.get("aliases").and_then(serde_json::Value::as_array) {
-                check_len(path, "aliases", aliases.len(), ALIASES_MAX)?;
-            }
+            validate_db_connection_object(path, idx, item)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_db_connection_object(
+    path: &Path,
+    idx: usize,
+    item: &serde_json::Value,
+) -> Result<(), InitError> {
+    let Some(obj) = item.as_object() else {
+        return Err(InitError::SourceMalformed {
+            path: path.to_path_buf(),
+            message: format!("dbConnections[{idx}] must be an object"),
+        });
+    };
+    for field in ["name", "schemaFile"] {
+        if let Some(val) = obj.get(field)
+            && !val.is_null()
+            && !val.is_string()
+        {
+            return Err(InitError::SourceMalformed {
+                path: path.to_path_buf(),
+                message: format!("dbConnections[{idx}].{field} must be a string"),
+            });
+        }
+    }
+    if let Some(raw_aliases) = obj.get("aliases")
+        && !raw_aliases.is_null()
+    {
+        let Some(aliases) = raw_aliases.as_array() else {
+            return Err(InitError::SourceMalformed {
+                path: path.to_path_buf(),
+                message: format!("dbConnections[{idx}].aliases must be an array of strings"),
+            });
+        };
+        check_len(path, "aliases", aliases.len(), ALIASES_MAX)?;
+        if aliases.iter().any(|entry| !entry.is_string()) {
+            return Err(InitError::SourceMalformed {
+                path: path.to_path_buf(),
+                message: format!("dbConnections[{idx}].aliases must be an array of strings"),
+            });
         }
     }
     Ok(())
@@ -1199,15 +1232,6 @@ fn decode_db_connections(items: &[serde_json::Value]) -> Vec<DbConnection> {
     out
 }
 
-fn format_bounded_list(items: &[&str]) -> String {
-    let joined = items.join(", ");
-    if joined.len() <= 200 {
-        joined
-    } else {
-        format!("{}...", super::render::comment_text(&joined))
-    }
-}
-
 fn report_other_keys(other: &BTreeMap<String, serde_json::Value>, plan: &mut Plan) {
     let mut known_unmapped = Vec::new();
     let mut unknown = Vec::new();
@@ -1518,5 +1542,23 @@ mod tests {
             .map(|e| e.value.as_str())
             .collect();
         assert_eq!(incs, ["src", "."]);
+    }
+
+    #[test]
+    fn malformed_db_connection_fields_fail_without_leaking_values() {
+        let cases = [
+            r#"{"dbConnections":[{"name":123,"connect":"-P hunter2"}]}"#,
+            r#"{"dbConnections":[{"schemaFile":["a.df"],"connect":"-P hunter2"}]}"#,
+            r#"{"dbConnections":[{"aliases":"hunter2"}]}"#,
+            r#"{"dbConnections":[{"aliases":[42]}]}"#,
+            r#"{"dbConnections":[{"name":"db","connect":"-P hunter2"},"bad"]}"#,
+        ];
+        for raw in cases {
+            let Err(err) = parse(Path::new("/p/openedge-project.json"), raw) else {
+                panic!("malformed dbConnections field must fail: {raw}");
+            };
+            assert!(matches!(err, InitError::SourceMalformed { .. }), "{err}");
+            assert!(!err.to_string().contains("hunter2"), "{err}");
+        }
     }
 }
