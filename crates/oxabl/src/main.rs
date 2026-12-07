@@ -22,6 +22,7 @@ mod display_path;
 mod dotnet_cmd;
 mod explain;
 mod fix_cmd;
+mod init_cmd;
 mod mcp;
 mod paths;
 mod rename_cmd;
@@ -682,6 +683,61 @@ enum Cli {
     /// no hand-maintained mirror. Editors (e.g. Even Better TOML) consume it for
     /// autocomplete/validation inside `oxabl.toml`.
     Schema,
+    /// Write a first `oxabl.toml` for a project.
+    ///
+    /// It imports the configuration that the project already has: an
+    /// `openedge-project.json` (with its profiles and `.vscode/profile.json`),
+    /// else a `.propath` of Progress Developer Studio, else it scans the
+    /// directory for ABL sources and `.df` files. It reads those files once;
+    /// no other oxabl command reads them. It also looks for a local OpenEdge
+    /// installation (`DLC`, the `PATH`, the usual install directories) to read
+    /// its `version` file. It starts no process and reads no Docker state.
+    ///
+    /// The file holds no path of this machine. What is specific to the
+    /// machine (the installation directory, a worker command) is printed on
+    /// stderr, and the file holds a commented template for it.
+    ///
+    /// The report goes to stderr. Stdout gets one line that names the file,
+    /// or with `--stdout` the file itself.
+    ///
+    /// Exit codes: `0` when the file was written, printed, or would be
+    /// written; `2` on a usage error, an `oxabl.toml` that exists (without
+    /// `--force`), a project file that cannot be read, or an I/O error.
+    Init {
+        /// The project directory; `oxabl.toml` is written into it
+        #[arg(value_name = "DIR", default_value = ".")]
+        dir: PathBuf,
+
+        /// Replace an `oxabl.toml` that exists
+        #[arg(long, conflicts_with = "stdout")]
+        force: bool,
+
+        /// Write nothing; report what a run would import, skip and write
+        #[arg(long, conflicts_with = "stdout")]
+        dry_run: bool,
+
+        /// Print the generated `oxabl.toml` to stdout and write no file
+        #[arg(long)]
+        stdout: bool,
+
+        /// Import this `openedge-project.json` or `.propath` in place of the
+        /// one in DIR
+        #[arg(long, value_name = "FILE", conflicts_with = "no_import")]
+        from: Option<PathBuf>,
+
+        /// The profile of `openedge-project.json` to import. Default: the one
+        /// that `.vscode/profile.json` names, else `default`
+        #[arg(long, value_name = "NAME", conflicts_with = "no_import")]
+        profile: Option<String>,
+
+        /// Import no project file; scan the directory
+        #[arg(long)]
+        no_import: bool,
+
+        /// Do not look for a local OpenEdge installation
+        #[arg(long)]
+        no_runtime_scan: bool,
+    },
     /// Show or install the agent skill that teaches coding agents to use oxabl.
     ///
     /// The skill is a `SKILL.md` with reference files, in the Agent Skills
@@ -1072,7 +1128,9 @@ fn main() -> ExitCode {
     if oxabl_common::INJECTION_ENABLED {
         oxabl_sys::console::suppress_crash_dialogs();
     }
-    let cli = Cli::parse();
+    // Parse CLI arguments on a known-size stack so debug builds stay safe under
+    // low `ulimit -s` limits (see `deep_nesting.rs`).
+    let cli = oxabl_common::stack::run(Cli::parse);
     schema_cache::install();
     // The server runs for hours: its check starts first. A command that ends
     // soon schedules its check after it has done its work.
@@ -1331,6 +1389,25 @@ fn dispatch(cli: Cli) -> ExitCode {
             root: root.as_deref(),
         }),
         Cli::Schema => run_schema(),
+        Cli::Init {
+            dir,
+            force,
+            dry_run,
+            stdout,
+            from,
+            profile,
+            no_import,
+            no_runtime_scan,
+        } => init_cmd::run(&init_cmd::Options {
+            dir: &dir,
+            force,
+            dry_run,
+            stdout,
+            from: from.as_deref(),
+            profile: profile.as_deref(),
+            no_import,
+            no_runtime_scan,
+        }),
         Cli::Skill { command } => skill::run(command),
         Cli::Run {
             root,

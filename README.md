@@ -46,7 +46,9 @@ The extension runs natively on Windows x86_64. In a WSL, SSH or container window
 
 ### Agentic Setup
 
-Paste this into your coding agent from the root of your ABL project to have AI set up your project with oxabl:
+To bootstrap a starter `oxabl.toml` directly from an existing `openedge-project.json`, a PDSOE `.propath`, or a directory scan, run `oxabl init` (add `--dry-run` to preview).
+
+Or paste this into your coding agent from the root of your ABL project to have AI set up your project with oxabl:
 
 ```text
 Set up oxabl for this ABL project. Read
