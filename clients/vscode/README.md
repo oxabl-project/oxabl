@@ -8,11 +8,14 @@ oxabl provides syntax highlighting, code and schema completion, inlay and hover 
 
 ## Getting Started
 
-Using oxabl is easy, and just requires setting up one config file. *Hint: your AI agent will make this very easy!*
+Using oxabl is easy, and just requires setting up one config file.
 
 > Disable any other extensions that provide ABL language features so they don't conflict with oxabl.
 
-First, create an `oxabl.toml` file at the root of your project. This tells oxabl where to find your Progress installation, and tunes oxabl to your liking. [The complete `oxabl.toml` reference can be found here](https://docs.oxabl.org/toolchain/configure/oxabl-toml/). Here's a simple one to get started:
+1. **Install the extension.** The `oxabl` binary comes packaged with the extension, so there is nothing else to install.
+2. **Generate `oxabl.toml`.** Open your project folder and run **oxabl: Initialize Project** from the Command Palette (or run `oxabl init` if you also use the standalone CLI). oxabl imports your existing `openedge-project.json` or `.propath` — or scans your project directory and local OpenEdge installation — and opens the new `oxabl.toml` for you to review.
+
+You can also create or edit `oxabl.toml` by hand. [The complete `oxabl.toml` reference can be found here](https://docs.oxabl.org/toolchain/configure/oxabl-toml/). Here's a simple example:
 
 > Every table is optional except [workspace], which requires a name.
 
@@ -52,9 +55,7 @@ command = ["/usr/dlc/bin/_progres", "-b", "-q", "-pf", "build.pf", "-p", "{progr
 env = { DLC = "/usr/dlc" }
 ```
 
-Next, install the extension. The `oxabl` binary comes packaged with the extension, so there is nothing else to install.
-
-When you open your project with oxabl installed, it will build for the first time. This compiles your project with the OpenEdge runtime on your host and caches the results to be re-used for later builds.
+Once `[build]` is configured, opening your project in VS Code builds it automatically with the OpenEdge runtime on your host and caches the results for later builds.
 
 That's it! Enjoy using oxabl and explore more features and setup below.
 
