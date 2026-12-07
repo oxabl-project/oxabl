@@ -1,5 +1,17 @@
 # Changelog
 
+## [10.0.2](https://github.com/oxabl-project/oxabl/compare/oxabl_semantic-v10.0.1...oxabl_semantic-v10.0.2) (2026-12-07)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_schema bumped from 0.8.2 to 0.8.3
+  * dev-dependencies
+    * oxabl_parser bumped from 8.0.2 to 8.0.3
+    * oxabl_schema bumped from 0.8.2 to 0.8.3
+
 ## [10.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl_semantic-v10.0.0...oxabl_semantic-v10.0.1) (2026-12-06)
 
 

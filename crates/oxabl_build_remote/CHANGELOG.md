@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.5](https://github.com/oxabl-project/oxabl/compare/oxabl_build_remote-v0.3.4...oxabl_build_remote-v0.3.5) (2026-12-07)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_build bumped from 0.12.2 to 0.12.3
+
 ## [0.3.4](https://github.com/oxabl-project/oxabl/compare/oxabl_build_remote-v0.3.3...oxabl_build_remote-v0.3.4) (2026-12-06)
 
 

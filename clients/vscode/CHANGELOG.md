@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.0](https://github.com/oxabl-project/oxabl/compare/oxabl_vscode-v0.17.2...oxabl_vscode-v0.18.0) (2026-12-07)
+
+
+### Features
+
+* **vscode:** add oxabl: Initialize Project command and bundle oxabl 10.1.0 ([#897](https://github.com/oxabl-project/oxabl/issues/897)) ([95568b2](https://github.com/oxabl-project/oxabl/commit/95568b208cc8e501a21b79780a5f0c7643bc58fc))
+
 ## [0.17.2](https://github.com/oxabl-project/oxabl/compare/oxabl_vscode-v0.17.1...oxabl_vscode-v0.17.2) (2026-12-06)
 
 

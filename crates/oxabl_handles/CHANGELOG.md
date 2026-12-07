@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.5.3](https://github.com/oxabl-project/oxabl/compare/oxabl_handles-v0.5.2...oxabl_handles-v0.5.3) (2026-12-07)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_flow bumped from 0.7.2 to 0.7.3
+  * dev-dependencies
+    * oxabl_parser bumped from 8.0.2 to 8.0.3
+
 ## [0.5.2](https://github.com/oxabl-project/oxabl/compare/oxabl_handles-v0.5.1...oxabl_handles-v0.5.2) (2026-12-06)
 
 

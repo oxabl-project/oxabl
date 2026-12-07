@@ -1,5 +1,27 @@
 # Changelog
 
+## [8.0.2](https://github.com/oxabl-project/oxabl/compare/oxabl_pipeline-v8.0.1...oxabl_pipeline-v8.0.2) (2026-12-07)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_effects bumped from 0.5.2 to 0.5.3
+    * oxabl_parser bumped from 8.0.2 to 8.0.3
+    * oxabl_handles bumped from 0.5.2 to 0.5.3
+    * oxabl_flow bumped from 0.7.2 to 0.7.3
+    * oxabl_scope bumped from 0.5.2 to 0.5.3
+    * oxabl_analyze bumped from 8.0.1 to 8.0.2
+    * oxabl_formatter bumped from 5.0.2 to 5.0.3
+    * oxabl_index bumped from 10.0.1 to 10.0.2
+    * oxabl_lint bumped from 9.0.2 to 9.0.3
+    * oxabl_schema bumped from 0.8.2 to 0.8.3
+    * oxabl_semantic bumped from 10.0.1 to 10.0.2
+    * oxabl_workspace bumped from 6.0.1 to 6.1.0
+  * dev-dependencies
+    * oxabl_schema bumped from 0.8.2 to 0.8.3
+
 ## [8.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl_pipeline-v8.0.0...oxabl_pipeline-v8.0.1) (2026-12-06)
 
 

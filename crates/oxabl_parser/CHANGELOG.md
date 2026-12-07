@@ -1,5 +1,15 @@
 # Changelog
 
+## [8.0.3](https://github.com/oxabl-project/oxabl/compare/oxabl_parser-v8.0.2...oxabl_parser-v8.0.3) (2026-12-07)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dev-dependencies
+    * oxabl_preprocessor bumped from 0.12.2 to 0.12.3
+    * oxabl_workspace bumped from 6.0.1 to 6.1.0
+
 ## [8.0.2](https://github.com/oxabl-project/oxabl/compare/oxabl_parser-v8.0.1...oxabl_parser-v8.0.2) (2026-12-06)
 
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.1.0](https://github.com/oxabl-project/oxabl/compare/oxabl_workspace-v6.0.1...oxabl_workspace-v6.1.0) (2026-12-07)
+
+
+### Features
+
+* **cli:** add oxabl init to scaffold oxabl.toml ([#891](https://github.com/oxabl-project/oxabl/issues/891)) ([9136892](https://github.com/oxabl-project/oxabl/commit/913689214033c8e76fb95f9fcbace48209c4f583))
+
 ## [6.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl_workspace-v6.0.0...oxabl_workspace-v6.0.1) (2026-12-06)
 
 

@@ -1,5 +1,24 @@
 # Changelog
 
+## [6.0.3](https://github.com/oxabl-project/oxabl/compare/oxabl_lsp-v6.0.2...oxabl_lsp-v6.0.3) (2026-12-07)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_analyze bumped from 8.0.1 to 8.0.2
+    * oxabl_build bumped from 0.12.2 to 0.12.3
+    * oxabl_daemon bumped from 0.13.1 to 0.13.2
+    * oxabl_pipeline bumped from 8.0.1 to 8.0.2
+    * oxabl_workspace bumped from 6.0.1 to 6.1.0
+  * dev-dependencies
+    * oxabl_daemon bumped from 0.13.1 to 0.13.2
+    * oxabl_analyze bumped from 8.0.1 to 8.0.2
+    * oxabl_schema bumped from 0.8.2 to 0.8.3
+    * oxabl_workspace bumped from 6.0.1 to 6.1.0
+    * oxabl_pipeline bumped from 8.0.1 to 8.0.2
+
 ## [6.0.2](https://github.com/oxabl-project/oxabl/compare/oxabl_lsp-v6.0.1...oxabl_lsp-v6.0.2) (2026-12-06)
 
 

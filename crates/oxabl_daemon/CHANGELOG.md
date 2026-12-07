@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.13.2](https://github.com/oxabl-project/oxabl/compare/oxabl_daemon-v0.13.1...oxabl_daemon-v0.13.2) (2026-12-07)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_analyze bumped from 8.0.1 to 8.0.2
+    * oxabl_index bumped from 10.0.1 to 10.0.2
+    * oxabl_pipeline bumped from 8.0.1 to 8.0.2
+    * oxabl_semantic bumped from 10.0.1 to 10.0.2
+    * oxabl_workspace bumped from 6.0.1 to 6.1.0
+  * dev-dependencies
+    * oxabl_schema bumped from 0.8.2 to 0.8.3
+    * oxabl_pipeline bumped from 8.0.1 to 8.0.2
+
 ## [0.13.1](https://github.com/oxabl-project/oxabl/compare/oxabl_daemon-v0.13.0...oxabl_daemon-v0.13.1) (2026-12-06)
 
 
