@@ -42,6 +42,7 @@
     "onCommand:oxabl.restartServer",
     "onCommand:oxabl.installCli",
     "onCommand:oxabl.installSkill",
+    "onCommand:oxabl.init",
     "onCommand:oxabl.run",
     "onCommand:oxabl.debug",
     "onCommand:oxabl.runStartup",
@@ -96,6 +97,10 @@
       {
         "command": "oxabl.installSkill",
         "title": "oxabl: Install agent skill"
+      },
+      {
+        "command": "oxabl.init",
+        "title": "oxabl: Initialize Project"
       },
       {
         "command": "oxabl.run",
