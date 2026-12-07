@@ -1,6 +1,6 @@
 [package]
 name = "oxabl_preprocessor"
-version = "0.12.2"
+version = "0.12.3"
 edition = "2024"
 license = "MIT"
 description = "Preprocessor for ABL source code: include expansion, &IF evaluation, and preprocessor variable tracking"
@@ -9,7 +9,7 @@ repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_preprocessor"
 [dependencies]
 oxabl_common = { path = "../oxabl_common", version = "4.0.1" }
 oxabl_ast = { path = "../oxabl_ast", version = "9.0.1" }
-oxabl_workspace = { path = "../oxabl_workspace", version = "6.0.1" }
+oxabl_workspace = { path = "../oxabl_workspace", version = "6.1.0" }
 memchr = "2"
 rustc-hash = "2"
 

@@ -1,5 +1,44 @@
 # Changelog
 
+## [10.1.0](https://github.com/oxabl-project/oxabl/compare/oxabl-v10.0.2...oxabl-v10.1.0) (2026-12-07)
+
+
+### Features
+
+* **cli:** add oxabl init to scaffold oxabl.toml ([#891](https://github.com/oxabl-project/oxabl/issues/891)) ([9136892](https://github.com/oxabl-project/oxabl/commit/913689214033c8e76fb95f9fcbace48209c4f583))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_parser bumped from 8.0.2 to 8.0.3
+    * oxabl_workspace bumped from 6.0.1 to 6.1.0
+    * oxabl_preprocessor bumped from 0.12.2 to 0.12.3
+    * oxabl_semantic bumped from 10.0.1 to 10.0.2
+    * oxabl_schema bumped from 0.8.2 to 0.8.3
+    * oxabl_analyze bumped from 8.0.1 to 8.0.2
+    * oxabl_pipeline bumped from 8.0.1 to 8.0.2
+    * oxabl_lint bumped from 9.0.2 to 9.0.3
+    * oxabl_lsp bumped from 6.0.2 to 6.0.3
+    * oxabl_build bumped from 0.12.2 to 0.12.3
+    * oxabl_daemon bumped from 0.13.1 to 0.13.2
+    * oxabl_formatter bumped from 5.0.2 to 5.0.3
+    * oxabl_build_remote bumped from 0.3.4 to 0.3.5
+  * dev-dependencies
+    * oxabl_analyze bumped from 8.0.1 to 8.0.2
+    * oxabl_semantic bumped from 10.0.1 to 10.0.2
+    * oxabl_parser bumped from 8.0.2 to 8.0.3
+    * oxabl_schema bumped from 0.8.2 to 0.8.3
+    * oxabl_workspace bumped from 6.0.1 to 6.1.0
+    * oxabl_pipeline bumped from 8.0.1 to 8.0.2
+    * oxabl_flow bumped from 0.7.2 to 0.7.3
+    * oxabl_handles bumped from 0.5.2 to 0.5.3
+    * oxabl_scope bumped from 0.5.2 to 0.5.3
+    * oxabl_effects bumped from 0.5.2 to 0.5.3
+    * oxabl_nulls bumped from 0.5.2 to 0.5.3
+    * oxabl_index bumped from 10.0.1 to 10.0.2
+
 ## [10.0.2](https://github.com/oxabl-project/oxabl/compare/oxabl-v10.0.1...oxabl-v10.0.2) (2026-12-06)
 
 

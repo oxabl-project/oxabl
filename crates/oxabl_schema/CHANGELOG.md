@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.8.3](https://github.com/oxabl-project/oxabl/compare/oxabl_schema-v0.8.2...oxabl_schema-v0.8.3) (2026-12-07)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_workspace bumped from 6.0.1 to 6.1.0
+
 ## [0.8.2](https://github.com/oxabl-project/oxabl/compare/oxabl_schema-v0.8.1...oxabl_schema-v0.8.2) (2026-12-06)
 
 
