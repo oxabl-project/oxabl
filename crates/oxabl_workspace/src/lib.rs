@@ -8,6 +8,7 @@ mod encrypted;
 mod exclude;
 mod file_system;
 mod include_paths;
+pub mod init;
 mod observations;
 mod observing;
 mod run_config;

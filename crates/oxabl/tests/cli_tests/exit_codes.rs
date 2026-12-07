@@ -667,6 +667,34 @@ fn format_exits_2_on_a_usage_or_config_error() {
 ///   that arm — is fixed: each site returns 6 instead of `expect`ing, which this
 ///   test pins by construction below.
 ///
+// ===========================================================================
+// init - 0 / 2 (init_cli.rs covers every flag and source mode)
+// ===========================================================================
+
+#[test]
+fn init_exits_0_when_created_and_2_when_refused() {
+    let dir = TempDir::new().unwrap();
+    let status_create = oxabl()
+        .current_dir(dir.path())
+        .env_remove("DLC")
+        .env_remove("OXABL_TEST_INIT_ROOTS")
+        .env("PATH", dir.path().join("no-path"))
+        .arg("init")
+        .status()
+        .unwrap();
+    assert_eq!(status_create.code(), Some(0));
+
+    let status_refused = oxabl()
+        .current_dir(dir.path())
+        .env_remove("DLC")
+        .env_remove("OXABL_TEST_INIT_ROOTS")
+        .env("PATH", dir.path().join("no-path"))
+        .arg("init")
+        .status()
+        .unwrap();
+    assert_eq!(status_refused.code(), Some(2));
+}
+
 /// The positive half of the 6 story is asserted: the JSON paths that would report
 /// it succeed and emit parseable JSON, so the arm is dead because serialization
 /// works, not because the flag is broken.
