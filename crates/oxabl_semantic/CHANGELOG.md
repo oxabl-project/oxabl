@@ -1,5 +1,28 @@
 # Changelog
 
+## [11.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_semantic-v10.0.2...oxabl_semantic-v11.0.0) (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* **schema:** workspaces that list delta .df files see the folded schema, and SchemaLoader::load_file_alone is replaced by load_file_after.
+
+### Features
+
+* **schema:** lossless .df tree, schema values and the first schema-aware code rules ([#906](https://github.com/oxabl-project/oxabl/issues/906)) ([0666138](https://github.com/oxabl-project/oxabl/commit/06661380f3dd6434ab72ea0e9ac46f923ac5fdfb))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_lexer bumped from 5.0.2 to 6.0.0
+    * oxabl_schema bumped from 0.8.3 to 0.9.0
+  * dev-dependencies
+    * oxabl_lexer bumped from 5.0.2 to 6.0.0
+    * oxabl_parser bumped from 8.0.3 to 9.0.0
+    * oxabl_schema bumped from 0.8.3 to 0.9.0
+
 ## [10.0.2](https://github.com/oxabl-project/oxabl/compare/oxabl_semantic-v10.0.1...oxabl_semantic-v10.0.2) (2026-12-07)
 
 

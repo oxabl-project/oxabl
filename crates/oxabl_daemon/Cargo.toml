@@ -1,6 +1,6 @@
 [package]
 name = "oxabl_daemon"
-version = "0.13.2"
+version = "0.14.0"
 edition = "2024"
 license = "MIT"
 description = "Long-lived oxabl session core: one salsa instance per workspace root, serving several clients"
@@ -14,15 +14,15 @@ repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_daemon"
 #
 # Absent from `release-please-config.json`, like the other client-layer crates.
 [dependencies]
-oxabl_analyze = { path = "../oxabl_analyze", version = "8.0.2" }
+oxabl_analyze = { path = "../oxabl_analyze", version = "8.0.3" }
 oxabl_ast = { path = "../oxabl_ast", version = "9.0.1" }
 oxabl_common = { path = "../oxabl_common", version = "4.0.1" }
 oxabl_dotnet = { path = "../oxabl_dotnet", version = "0.2.0" }
-oxabl_daemon_protocol = { path = "../oxabl_daemon_protocol", version = "0.7.0" }
-oxabl_index = { path = "../oxabl_index", version = "10.0.2" }
-oxabl_pipeline = { path = "../oxabl_pipeline", version = "8.0.2" }
-oxabl_schema = { path = "../oxabl_schema", version = "0.8.3" }
-oxabl_semantic = { path = "../oxabl_semantic", version = "10.0.2" }
+oxabl_daemon_protocol = { path = "../oxabl_daemon_protocol", version = "0.8.0" }
+oxabl_index = { path = "../oxabl_index", version = "10.0.3" }
+oxabl_pipeline = { path = "../oxabl_pipeline", version = "9.0.0" }
+oxabl_schema = { path = "../oxabl_schema", version = "0.9.0" }
+oxabl_semantic = { path = "../oxabl_semantic", version = "11.0.0" }
 oxabl_sys = { path = "../oxabl_sys", version = "0.2.0" }
 oxabl_workspace = { path = "../oxabl_workspace", version = "6.1.0" }
 anyhow = "1"
@@ -49,7 +49,7 @@ rustix = { version = "1", features = ["fs", "event", "net", "process", "stdio"] 
 
 [dev-dependencies]
 criterion = { version = "4.3.0", package = "codspeed-criterion-compat" }
-oxabl_schema = { path = "../oxabl_schema", version = "0.8.3", features = [
+oxabl_schema = { path = "../oxabl_schema", version = "0.9.0", features = [
     "test-support",
 ] }
 # Arms `panic_if_injected`, so a source carrying an `OXABL-TEST-PANIC:<site>`
@@ -59,7 +59,7 @@ oxabl_common = { path = "../oxabl_common", version = "4.0.1", features = [
     "test-panics",
 ] }
 # The shared cross-client parity fixture table, for the daemon's parity leg.
-oxabl_pipeline = { path = "../oxabl_pipeline", version = "8.0.2", features = [
+oxabl_pipeline = { path = "../oxabl_pipeline", version = "9.0.0", features = [
     "test-support",
 ] }
 tempfile = "3"

@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.5.4](https://github.com/oxabl-project/oxabl/compare/oxabl_nulls-v0.5.3...oxabl_nulls-v0.5.4) (2026-12-11)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_flow bumped from 0.7.3 to 0.7.4
+    * oxabl_lexer bumped from 5.0.2 to 6.0.0
+    * oxabl_schema bumped from 0.8.3 to 0.9.0
+    * oxabl_scope bumped from 0.5.3 to 0.5.4
+  * dev-dependencies
+    * oxabl_parser bumped from 8.0.3 to 9.0.0
+    * oxabl_schema bumped from 0.8.3 to 0.9.0
+
 ## [0.5.3](https://github.com/oxabl-project/oxabl/compare/oxabl_nulls-v0.5.2...oxabl_nulls-v0.5.3) (2026-12-07)
 
 

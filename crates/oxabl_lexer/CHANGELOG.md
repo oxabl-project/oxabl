@@ -1,5 +1,16 @@
 # Changelog
 
+## [6.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_lexer-v5.0.2...oxabl_lexer-v6.0.0) (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* **schema:** workspaces that list delta .df files see the folded schema, and SchemaLoader::load_file_alone is replaced by load_file_after.
+
+### Features
+
+* **schema:** lossless .df tree, schema values and the first schema-aware code rules ([#906](https://github.com/oxabl-project/oxabl/issues/906)) ([0666138](https://github.com/oxabl-project/oxabl/commit/06661380f3dd6434ab72ea0e9ac46f923ac5fdfb))
+
 ## [5.0.2](https://github.com/oxabl-project/oxabl/compare/oxabl_lexer-v5.0.1...oxabl_lexer-v5.0.2) (2026-12-06)
 
 

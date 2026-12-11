@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.19.0](https://github.com/oxabl-project/oxabl/compare/oxabl_vscode-v0.18.0...oxabl_vscode-v0.19.0) (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* **schema:** oxabl check lints the configured .df files under its path and a .df file named on the command line, so a project with such a file can get new findings and a new exit code. The daemon contract goes from 8 to 9.
+
+### Features
+
+* **schema:** .df files as a language, the .df rules and the schema tree from the daemon ([#908](https://github.com/oxabl-project/oxabl/issues/908)) ([40c7494](https://github.com/oxabl-project/oxabl/commit/40c7494f1e9c5b5cbe8070d343e96aac555ac2fd))
+
 ## [0.18.0](https://github.com/oxabl-project/oxabl/compare/oxabl_vscode-v0.17.2...oxabl_vscode-v0.18.0) (2026-12-07)
 
 

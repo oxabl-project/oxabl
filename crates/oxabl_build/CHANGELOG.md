@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.13.0](https://github.com/oxabl-project/oxabl/compare/oxabl_build-v0.12.3...oxabl_build-v0.13.0) (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* **build:** read a cache.toml with the [login] table, and refuse one the client cannot read ([#909](https://github.com/oxabl-project/oxabl/issues/909))
+
+### Bug Fixes
+
+* **build:** read a cache.toml with the [login] table, and refuse one the client cannot read ([#909](https://github.com/oxabl-project/oxabl/issues/909)) ([1173f0a](https://github.com/oxabl-project/oxabl/commit/1173f0a1aff985873c681726db924f21967b6b5f)), closes [#814](https://github.com/oxabl-project/oxabl/issues/814)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_effects bumped from 0.5.3 to 0.6.0
+    * oxabl_index bumped from 10.0.2 to 10.0.3
+    * oxabl_pipeline bumped from 8.0.2 to 9.0.0
+    * oxabl_semantic bumped from 10.0.2 to 11.0.0
+  * dev-dependencies
+    * oxabl_lexer bumped from 5.0.2 to 6.0.0
+
 ## [0.12.3](https://github.com/oxabl-project/oxabl/compare/oxabl_build-v0.12.2...oxabl_build-v0.12.3) (2026-12-07)
 
 
