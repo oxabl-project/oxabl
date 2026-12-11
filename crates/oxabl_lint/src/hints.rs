@@ -8,7 +8,8 @@
 //! - a transaction: the blocks `implicit-transaction` (TX001) and
 //!   `procedure-wide-transaction` (TX002) report;
 //! - an index: the index the effects analysis names for a search, the facts
-//!   `find-in-loop` (DB001) reads.
+//!   `find-in-loop` (DB001) reads; a whole-index search that `whole-index-scan`
+//!   (DB002) reports says so.
 //!
 //! A file the scope analysis cannot judge gives no hint, and a fact that is
 //! Unknown gives no hint. An index hint is also left out for a read that
@@ -24,7 +25,9 @@ use oxabl_semantic::AnalysisContext;
 
 use crate::RunShared;
 use crate::rules::lock_support::{describe_block, not_judged};
-use crate::rules::{default_lock, implicit_transaction, procedure_wide_transaction, scope_widened};
+use crate::rules::{
+    default_lock, implicit_transaction, procedure_wide_transaction, scope_widened, whole_index_scan,
+};
 
 /// The kinds of hint to select. A kind that is off costs nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -63,6 +66,9 @@ pub enum DatabaseHint {
         reason: IndexReason,
         /// The search reads the whole index.
         whole: bool,
+        /// `whole-index-scan` (DB002) reports this search: a database table,
+        /// with a condition that brackets no index.
+        scan_reported: bool,
     },
     /// A buffer scope raised to a routine block: the block, the reference
     /// that raises it, and the first `FOR` block whose scope it raises, each
@@ -121,6 +127,7 @@ pub fn database_hints(
                     name: choice.name.clone(),
                     reason: choice.reason,
                     whole: choice.whole,
+                    scan_reported: whole_index_scan::whole_scan(e).is_some(),
                 });
             }
         }

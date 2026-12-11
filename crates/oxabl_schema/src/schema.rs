@@ -155,10 +155,86 @@ pub struct Field {
     pub help: Option<String>,
     pub valexp: Option<String>,
     pub valmsg: Option<String>,
+    pub column_label: Option<String>,
+    /// The attributes that few fields set (triggers, LOB and `-SA` values),
+    /// boxed so that a schema of many fields does not pay for them.
+    pub details: Option<Box<FieldDetails>>,
     /// Round-tripped unknown or rarely-used attributes. Preserves their raw
     /// textual representation; the loader never fails on drift.
     pub extras: Vec<(OxablAtom, String)>,
     pub source: FileSpan,
+}
+
+// A schema can hold 80,000 fields: an attribute that few fields set goes in
+// `FieldDetails`, behind one pointer, and this bound says when one does not.
+const _: () = assert!(std::mem::size_of::<Field>() <= 328);
+
+/// A schema trigger of a table (`TABLE-TRIGGER`) or a field (`FIELD-TRIGGER`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Trigger {
+    /// The event as the `.df` spells it (`CREATE`, `ASSIGN`, ...).
+    pub event: String,
+    /// The trigger procedure. `None` for a trigger that names none.
+    pub procedure: Option<String>,
+    /// `OVERRIDE` is true and `NO-OVERRIDE` is false. A trigger that writes
+    /// neither is false.
+    pub overridable: bool,
+    /// The CRC the `.df` gives. `CRC "?"` is `None`.
+    pub crc: Option<String>,
+}
+
+/// The attributes of a field that few fields set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct FieldDetails {
+    pub triggers: Vec<Trigger>,
+    pub lob_area: Option<String>,
+    pub lob_bytes: Option<u64>,
+    /// The `LOB-SIZE` text (`100M`). `?` is `None`.
+    pub lob_size: Option<String>,
+    pub clob_codepage: Option<String>,
+    pub clob_collation: Option<String>,
+    pub clob_type: Option<u32>,
+    pub label_sa: Option<String>,
+    pub column_label_sa: Option<String>,
+    pub format_sa: Option<String>,
+    pub initial_sa: Option<String>,
+    pub help_sa: Option<String>,
+    pub valmsg_sa: Option<String>,
+}
+
+impl Field {
+    /// A field that sets no attribute.
+    pub fn new(name: impl Into<String>, data_type: SchemaType, source: FileSpan) -> Self {
+        let display_name = name.into();
+        Field {
+            name: fold_atom(&display_name),
+            display_name,
+            data_type,
+            extent: None,
+            mandatory: false,
+            case_sensitive: false,
+            format: None,
+            label: None,
+            initial: None,
+            description: None,
+            decimals: None,
+            position: None,
+            order: None,
+            max_width: None,
+            help: None,
+            valexp: None,
+            valmsg: None,
+            column_label: None,
+            details: None,
+            extras: Vec::new(),
+            source,
+        }
+    }
+
+    /// The triggers of the field, in file order.
+    pub fn triggers(&self) -> &[Trigger] {
+        self.details.as_ref().map_or(&[], |d| &d.triggers)
+    }
 }
 
 impl Field {
@@ -193,10 +269,32 @@ pub struct Index {
     pub primary: bool,
     pub word: bool,
     pub inactive: bool,
+    /// `IS-LOCAL`: a local index of a partitioned table.
+    pub is_local: bool,
     pub area: Option<String>,
     pub description: Option<String>,
     pub fields: Vec<IndexField>,
     pub source: FileSpan,
+}
+
+impl Index {
+    /// An index with no field and no flag.
+    pub fn new(name: impl Into<String>, source: FileSpan) -> Self {
+        let display_name = name.into();
+        Index {
+            name: fold_atom(&display_name),
+            display_name,
+            unique: false,
+            primary: false,
+            word: false,
+            inactive: false,
+            is_local: false,
+            area: None,
+            description: None,
+            fields: Vec::new(),
+            source,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -213,7 +311,44 @@ pub struct Table {
     pub label: Option<String>,
     pub valexp: Option<String>,
     pub valmsg: Option<String>,
+    pub triggers: Vec<Trigger>,
+    pub category: Option<String>,
+    pub multitenant: bool,
+    pub keep_default_area: bool,
+    pub buffer_pool: Option<String>,
+    /// `ENCRYPTION yes` or `no`. `None` when the `.df` does not say.
+    pub encryption: Option<bool>,
+    pub cipher_name: Option<String>,
     pub source: FileSpan,
+}
+
+impl Table {
+    /// A table with no field, no index and no attribute.
+    pub fn new(name: impl Into<String>, source: FileSpan) -> Self {
+        let display_name = name.into();
+        Table {
+            name: fold_atom(&display_name),
+            display_name,
+            fields: Vec::new(),
+            indexes: Vec::new(),
+            area: None,
+            description: None,
+            dump_name: None,
+            frozen: false,
+            hidden: false,
+            label: None,
+            valexp: None,
+            valmsg: None,
+            triggers: Vec::new(),
+            category: None,
+            multitenant: false,
+            keep_default_area: false,
+            buffer_pool: None,
+            encryption: None,
+            cipher_name: None,
+            source,
+        }
+    }
 }
 
 /// A database sequence declared by `ADD SEQUENCE`.
@@ -315,6 +450,11 @@ pub struct Schema {
     metaschema: bool,
     /// The `.df` file behind each [`FileId`] a `source` span carries.
     source_files: Vec<(FileId, PathBuf)>,
+    /// Arena slots of tables a `DROP TABLE` removed, until [`Schema::compact`]
+    /// closes them. No name leads to such a slot.
+    tombstones: Vec<TableId>,
+    /// Positions in `sequences` of dropped sequences, until `compact`.
+    dead_sequences: Vec<usize>,
 }
 
 impl Schema {
@@ -331,6 +471,8 @@ impl Schema {
             sequence_index: FxHashMap::default(),
             metaschema: false,
             source_files: Vec::new(),
+            tombstones: Vec::new(),
+            dead_sequences: Vec::new(),
         }
     }
 
@@ -606,6 +748,121 @@ impl Schema {
         assert!(!id.is_builtin(), "the built-in catalog is immutable");
         &mut self.arena[id.index()]
     }
+
+    /// The position of `id` among `by_name`. The table must still carry the
+    /// name that `by_name` was sorted by.
+    fn by_name_position(&self, id: TableId) -> Option<usize> {
+        let name = self.arena.get(id.index())?.name.as_ref();
+        let start = self
+            .by_name
+            .partition_point(|i| self.arena[i.index()].name.as_ref() < name);
+        self.by_name[start..]
+            .iter()
+            .position(|i| *i == id)
+            .map(|at| start + at)
+    }
+
+    /// Give table `id` the name `to`. The caller has checked that no other
+    /// table has that name.
+    pub(crate) fn rename_table(&mut self, id: TableId, to: &str) {
+        assert!(!id.is_builtin(), "the built-in catalog is immutable");
+        let Some(at) = self.by_name_position(id) else {
+            return;
+        };
+        self.by_name.remove(at);
+        let table = &mut self.arena[id.index()];
+        self.tables.remove(&table.name);
+        table.name = fold_atom(to);
+        table.display_name = to.to_string();
+        self.tables.insert(table.name.clone(), id);
+        let at = self.by_name.partition_point(|i| {
+            self.arena[i.index()].name.as_ref() < self.arena[id.index()].name.as_ref()
+        });
+        self.by_name.insert(at, id);
+    }
+
+    /// Remove table `id`. Its arena slot stays, with no name that leads to it,
+    /// until [`compact`](Self::compact), so a drop costs no rebuild of the
+    /// dense ids.
+    pub(crate) fn remove_table(&mut self, id: TableId) {
+        assert!(!id.is_builtin(), "the built-in catalog is immutable");
+        let Some(at) = self.by_name_position(id) else {
+            return;
+        };
+        self.by_name.remove(at);
+        self.tables.remove(&self.arena[id.index()].name);
+        self.tombstones.push(id);
+    }
+
+    /// Close the arena slots of removed tables and the positions of removed
+    /// sequences, so that `TableId`s are dense again. Every `TableId` and
+    /// sequence position taken before it is stale.
+    pub(crate) fn compact(&mut self) {
+        if !self.tombstones.is_empty() {
+            let mut dead = vec![false; self.arena.len()];
+            for id in self.tombstones.drain(..) {
+                dead[id.index()] = true;
+            }
+            let mut moved = vec![u32::MAX; self.arena.len()];
+            let mut next = 0u32;
+            for (slot, gone) in dead.iter().enumerate() {
+                if !gone {
+                    moved[slot] = next;
+                    next += 1;
+                }
+            }
+            let mut slot = 0;
+            self.arena.retain(|_| {
+                slot += 1;
+                !dead[slot - 1]
+            });
+            for id in self.tables.values_mut() {
+                *id = TableId::new(moved[id.index()]);
+            }
+            for id in &mut self.by_name {
+                *id = TableId::new(moved[id.index()]);
+            }
+        }
+        if !self.dead_sequences.is_empty() {
+            let mut dead = vec![false; self.sequences.len()];
+            for at in self.dead_sequences.drain(..) {
+                dead[at] = true;
+            }
+            let mut at = 0;
+            self.sequences.retain(|_| {
+                at += 1;
+                !dead[at - 1]
+            });
+            self.sequence_index.clear();
+            for (at, sequence) in self.sequences.iter().enumerate() {
+                self.sequence_index.insert(sequence.name.clone(), at);
+            }
+        }
+    }
+
+    /// Give sequence `from` the name `to`. The caller has checked that no
+    /// other sequence has that name.
+    pub(crate) fn rename_sequence(&mut self, from: &OxablAtom, to: &str) {
+        let Some(at) = self.sequence_index.remove(from) else {
+            return;
+        };
+        let sequence = &mut self.sequences[at];
+        sequence.name = fold_atom(to);
+        sequence.display_name = to.to_string();
+        self.sequence_index.insert(sequence.name.clone(), at);
+    }
+
+    /// Remove sequence `name`; its place stays until [`compact`](Self::compact).
+    pub(crate) fn remove_sequence(&mut self, name: &OxablAtom) {
+        if let Some(at) = self.sequence_index.remove(name) {
+            self.dead_sequences.push(at);
+        }
+    }
+
+    pub(crate) fn sequence_mut(&mut self, name: &OxablAtom) -> Option<&mut Sequence> {
+        let at = *self.sequence_index.get(name)?;
+        self.sequences.get_mut(at)
+    }
 }
 
 /// How many tables a name prefix matches, keeping the table when it is one.
@@ -652,21 +909,7 @@ mod tests {
     }
 
     fn new_table(name: &str) -> Table {
-        Table {
-            name: fold_atom(name),
-            display_name: name.to_string(),
-            fields: Vec::new(),
-            indexes: Vec::new(),
-            area: None,
-            description: None,
-            dump_name: None,
-            frozen: false,
-            hidden: false,
-            label: None,
-            valexp: None,
-            valmsg: None,
-            source: span(),
-        }
+        Table::new(name, span())
     }
 
     #[test]
@@ -721,53 +964,15 @@ mod tests {
     #[test]
     fn table_field_lookup_case_insensitive() {
         let mut t = new_table("Order");
-        t.fields.push(Field {
-            name: fold_atom("CustNum"),
-            display_name: "CustNum".into(),
-            data_type: SchemaType::Integer,
-            extent: None,
-            mandatory: false,
-            case_sensitive: false,
-            format: None,
-            label: None,
-            initial: None,
-            description: None,
-            decimals: None,
-            position: None,
-            order: None,
-            max_width: None,
-            help: None,
-            valexp: None,
-            valmsg: None,
-            extras: Vec::new(),
-            source: span(),
-        });
+        t.fields
+            .push(Field::new("CustNum", SchemaType::Integer, span()));
         assert!(t.get_field(&fold_atom("custnum")).is_some());
         assert!(t.get_field(&fold_atom("other")).is_none());
     }
 
     fn push_field(t: &mut Table, name: &str) {
-        t.fields.push(Field {
-            name: fold_atom(name),
-            display_name: name.into(),
-            data_type: SchemaType::Character,
-            extent: None,
-            mandatory: false,
-            case_sensitive: false,
-            format: None,
-            label: None,
-            initial: None,
-            description: None,
-            decimals: None,
-            position: None,
-            order: None,
-            max_width: None,
-            help: None,
-            valexp: None,
-            valmsg: None,
-            extras: Vec::new(),
-            source: span(),
-        });
+        t.fields
+            .push(Field::new(name, SchemaType::Character, span()));
     }
 
     #[test]

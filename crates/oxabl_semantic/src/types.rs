@@ -348,29 +348,13 @@ mod tests {
 
     fn schema_field(ty: SchemaType, extent: Option<u32>) -> Field {
         use oxabl_common::{FileId, FileSpan};
+        let source = FileSpan {
+            file: FileId::UNKNOWN,
+            span: oxabl_ast::Span { start: 0, end: 0 },
+        };
         Field {
-            name: oxabl_lexer::oxabl_atom::OxablAtom::from("f"),
-            display_name: "f".into(),
-            data_type: ty,
             extent,
-            mandatory: false,
-            case_sensitive: false,
-            format: None,
-            label: None,
-            initial: None,
-            description: None,
-            decimals: None,
-            position: None,
-            order: None,
-            max_width: None,
-            help: None,
-            valexp: None,
-            valmsg: None,
-            extras: Vec::new(),
-            source: FileSpan {
-                file: FileId::UNKNOWN,
-                span: oxabl_ast::Span { start: 0, end: 0 },
-            },
+            ..Field::new("f", ty, source)
         }
     }
 

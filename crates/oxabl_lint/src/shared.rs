@@ -106,7 +106,10 @@ impl<'a> RunShared<'a> {
                 scopes,
                 calls,
                 schema,
-                &EffectOptions { elided: ctx.elided },
+                &EffectOptions {
+                    elided: ctx.elided,
+                    fragment: ctx.source_context.is_include_fragment(),
+                },
             )
         })
     }

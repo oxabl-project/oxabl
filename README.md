@@ -108,6 +108,8 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - unknown-table-or-field
     - type-mismatch-assignment
     - block-var-used-outside
+    - extent-out-of-range
+    - lob-field-misuse
 - Transactions (strict.transactions, TX)
     - implicit-transaction
     - procedure-wide-transaction
@@ -121,6 +123,9 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - lock-upgrade-in-loop
 - Database access (strict.access, DB)
     - find-in-loop
+    - whole-index-scan
+    - find-not-unique
+    - unknown-use-index
 - Handles and memory (strict.handles, HD)
     - handle-not-deleted
     - delete-not-in-finally

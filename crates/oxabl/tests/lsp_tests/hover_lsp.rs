@@ -775,3 +775,77 @@ fn the_range_is_the_hovered_word() {
         })
     );
 }
+
+// ---------------------------------------------------------------------------
+// The attributes of a table, a field and an index that few schemas set
+// ---------------------------------------------------------------------------
+
+const RICH_CONFIG: &str =
+    "[workspace]\nname = \"rich\"\n[workspace.schema]\nfiles = [\"rich.df\"]\n";
+
+const RICH_SCHEMA: &str = "ADD TABLE \"Vault\"\n  AREA \"Data\"\n  CATEGORY \"Archive\"\n\
+    \x20 MULTITENANT yes\n  BUFFER-POOL \"Alternate\"\n  ENCRYPTION yes\n  CIPHER-NAME \"AES_CBC_256\"\n\
+    \x20 TABLE-TRIGGER \"CREATE\" NO-OVERRIDE PROCEDURE \"crvault.p\" CRC \"?\"\n\
+    \x20 TABLE-TRIGGER \"DELETE\" NO-OVERRIDE PROCEDURE \"delvault.p\" CRC \"12\"\n\n\
+    ADD FIELD \"Note\" OF \"Vault\" AS clob\n  COLUMN-LABEL \"Nt\"\n  LOB-AREA \"Lob Area\"\n\
+    \x20 LOB-SIZE 100M\n  FIELD-TRIGGER \"Assign\" OVERRIDE PROCEDURE \"asnote.p\" CRC \"?\"\n\n\
+    ADD FIELD \"Key\" OF \"Vault\" AS integer\n\n\
+    ADD INDEX \"KeyIdx\" ON \"Vault\"\n  IS-LOCAL\n  INDEX-FIELD \"Key\" ASCENDING\n\n\
+    ADD TABLE \"Plain\"\n  AREA \"Data\"\n\n\
+    ADD FIELD \"Name\" OF \"Plain\" AS character\n\n";
+
+const RICH_MAIN: &str = "FIND FIRST Vault NO-LOCK NO-ERROR.\nDISPLAY Vault.Note Vault.Key.\n\
+    FIND FIRST Plain NO-LOCK NO-ERROR.\nDISPLAY Plain.Name.\n";
+
+fn rich(session_text: &str) -> (tempfile::TempDir, PathBuf, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in [
+        ("oxabl.toml", RICH_CONFIG),
+        ("rich.df", RICH_SCHEMA),
+        ("main.p", session_text),
+    ] {
+        std::fs::write(dir.path().join(name), text).unwrap();
+    }
+    let main = dir.path().join("main.p");
+    let mut session = Session::start(dir.path());
+    session.open(&main, session_text);
+    (dir, main, session)
+}
+
+#[test]
+fn a_table_shows_its_category_tenancy_pool_encryption_and_triggers() {
+    let (_dir, main, mut session) = rich(RICH_MAIN);
+    let found = markdown(&mut session, &main, RICH_MAIN, "Vault NO-LOCK", 0);
+    assert_eq!(
+        found,
+        code("TABLE Vault")
+            + "\n\nCategory: `Archive` · Fields: 2 · Multi-tenant · Buffer pool: `Alternate` \
+               · Encryption: `AES_CBC_256`\n\n\
+               Triggers:\n- `CREATE` → `crvault.p`\n- `DELETE` → `delvault.p`\n\n\
+               Indexes:\n- `KeyIdx` (local): Key"
+    );
+    let found = markdown(&mut session, &main, RICH_MAIN, "Plain NO-LOCK", 0);
+    assert_eq!(found, code("TABLE Plain") + "\n\nFields: 1");
+}
+
+#[test]
+fn a_field_shows_its_column_label_lob_facts_and_triggers() {
+    let (_dir, main, mut session) = rich(RICH_MAIN);
+    let found = markdown(&mut session, &main, RICH_MAIN, "Note Vault.Key", 0);
+    assert_eq!(
+        found,
+        code("FIELD Vault.Note AS CLOB")
+            + "\n\nColumn label: `Nt` · LOB area: `Lob Area` · LOB size: `100M`\n\n\
+               Triggers:\n- `Assign` → `asnote.p`\n\nIn no index."
+    );
+}
+
+#[test]
+fn an_index_flagged_local_says_so_on_the_field_it_covers() {
+    let (_dir, main, mut session) = rich(RICH_MAIN);
+    let found = markdown(&mut session, &main, RICH_MAIN, "Key.", 0);
+    assert_eq!(
+        found,
+        code("FIELD Vault.Key AS INTEGER") + "\n\nIndexes:\n- `KeyIdx` (local): Key"
+    );
+}

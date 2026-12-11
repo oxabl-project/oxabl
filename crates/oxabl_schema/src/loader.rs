@@ -1,5 +1,6 @@
 //! Multi-file schema loader with merge and conflict diagnostics.
 
+use std::iter::Peekable;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -7,11 +8,17 @@ use oxabl_ast::Span;
 use oxabl_common::{Diagnostic, FileId, FileSpan};
 use oxabl_workspace::{FileSystem, RealFileSystem};
 
-use crate::diagnostics::{SCHEMA0001, SCHEMA0010, SCHEMA0011, SCHEMA0012, SCHEMA0030, SCHEMA0031};
+use crate::diagnostics::{
+    SCHEMA0001, SCHEMA0010, SCHEMA0011, SCHEMA0012, SCHEMA0020, SCHEMA0030, SCHEMA0031,
+};
 use oxabl_lexer::oxabl_atom::OxablAtom;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::parser::{PendingField, PendingIndex, SkippedDirective, parse_df};
-use crate::schema::{Field, Schema, SchemaType, Table, TableId};
+use crate::schema::{Field, Schema, SchemaType, Sequence, Table, TableId};
+
+mod changes;
+use changes::apply_change;
 
 /// Hard upper bound on table count before `SCHEMA0031` fires. Guards against
 /// crafted `.df` files growing the global `OxablAtom` pool unboundedly.
@@ -223,103 +230,251 @@ pub(crate) fn schema_from_source(source: &str, file_id: FileId) -> (Schema, Vec<
     (schema, diagnostics)
 }
 
-/// What one `.df` file declares, read alone under the loader's merge rules:
+/// What one `.df` file declares or changes, read after the files before it:
 /// the same duplicate warnings, type conflicts and caps as
 /// [`SchemaLoader::load_files`].
 #[derive(Debug)]
 pub struct FileSchema {
+    /// The tables the file declares, and each table of an earlier file that
+    /// the file adds to or changes, as they are after the file. A table
+    /// that the file drops is absent. A table of an earlier file keeps only
+    /// the fields and indexes the file itself declares.
     pub schema: Schema,
-    /// Tables of `schema` that the file adds fields or indexes to without an
-    /// `ADD TABLE`, because an earlier file declares them. Each is a stub
-    /// whose `source` is the first `ADD` of the file that names it.
+    /// Tables of `schema` that the file adds fields or indexes to, or changes,
+    /// without an `ADD TABLE`, because an earlier file declares them. Each is
+    /// placed at the first directive of the file that names it.
     pub extended: Vec<TableId>,
-    /// The directives the parser read past without applying.
+    /// The directives that were not applied: a form the parser does not read,
+    /// and a change that names an object the schema does not have.
     pub skipped: Vec<SkippedDirective>,
     pub diagnostics: Vec<Diagnostic>,
+    /// The schema of the files before this one and this one, folded with the
+    /// loader's rules: the `earlier` of the next file.
+    pub folded: Schema,
+    /// Whether the file reads the files before it: it has a change, or a field
+    /// or an index of a table that it does not declare. A file that does not
+    /// reads the same alone as after any other files.
+    pub needs_earlier: bool,
 }
 
 impl SchemaLoader {
-    /// Read one `.df` file alone. A field or index of a table the file does not
-    /// declare is kept when `declared_before` says an earlier file declares
+    /// Read one `.df` file after the files that `earlier` folds. A field or
+    /// index of a table the file does not declare is kept when `earlier` has
     /// that table, as the loader accepts it; otherwise it is the loader's
-    /// `SCHEMA0001` error and is dropped.
-    pub fn load_file_alone(
-        source: &str,
-        file_id: FileId,
-        declared_before: &dyn Fn(&OxablAtom) -> bool,
-    ) -> FileSchema {
-        let mut schema = Schema::empty();
+    /// `SCHEMA0001` error and is dropped. An `UPDATE`, `RENAME` or `DROP`
+    /// directive is applied to `earlier`'s objects, in file order.
+    ///
+    /// `file_id` must differ from the id of every file that `earlier` was
+    /// folded from: it tells the spans of this file from theirs.
+    ///
+    /// `earlier` is taken by value and comes back as `folded` with the file in
+    /// it, so folding N files copies no schema.
+    pub fn load_file_after(source: &str, file_id: FileId, earlier: Schema) -> FileSchema {
+        let mut folded = earlier;
         let mut diagnostics = Vec::new();
-        let mut extend = Extend {
-            declared_before,
-            extended: Vec::new(),
-        };
-        let skipped = ingest(
-            &mut schema,
+        let done = ingest(
+            &mut folded,
             source,
             file_id,
             &mut diagnostics,
-            Some(&mut extend),
+            Some(ViewFold::default()),
         );
-        // A stub starts at the field or index that made it; fields merge
-        // before indexes, so move it to the first `ADD` that names it.
-        for &id in &extend.extended {
-            let table = schema.table_mut(id);
-            let first = table
-                .fields
-                .iter()
-                .map(|f| f.source)
-                .chain(table.indexes.iter().map(|i| i.source))
-                .min_by_key(|source| source.span.start);
-            if let Some(first) = first {
-                table.source = first;
-            }
-        }
+        let (schema, extended) = view_schema(&folded, done.view.unwrap_or_default(), file_id);
         FileSchema {
             schema,
-            extended: extend.extended,
-            skipped,
+            extended,
+            skipped: done.skipped,
             diagnostics,
+            folded,
+            needs_earlier: done.has_changes || done.orphans,
         }
     }
 }
 
-/// How [`SchemaLoader::load_file_alone`] accepts a field or index of a table
-/// that an earlier file declares.
-struct Extend<'a> {
-    declared_before: &'a dyn Fn(&OxablAtom) -> bool,
-    extended: Vec<TableId>,
+/// The tables a file declared, added to or changed, for the view of that file.
+#[derive(Debug, Default)]
+struct ViewFold {
+    touched: Vec<Touch>,
+    last: Option<OxablAtom>,
 }
 
-impl Extend<'_> {
-    /// The stub of table `name` in `schema`, added at `source` the first time.
-    fn stub(
-        &mut self,
-        schema: &mut Schema,
-        name: &OxablAtom,
-        display: &str,
-        source: FileSpan,
-    ) -> Option<TableId> {
-        if !(self.declared_before)(name) {
-            return None;
+#[derive(Debug)]
+struct Touch {
+    table: OxablAtom,
+    /// Where the file first names the table: its `ADD TABLE` when it has one,
+    /// else the directive that comes first.
+    first: FileSpan,
+    /// Whether the file has an `ADD TABLE` for it.
+    declared: bool,
+}
+
+impl Touch {
+    /// Take in one more place where the file names the table.
+    fn merge(&mut self, first: FileSpan, declared: bool) {
+        if declared && !self.declared {
+            self.first = first;
+            self.declared = true;
+        } else if !self.declared && first.span.start < self.first.span.start {
+            self.first = first;
         }
-        let id = schema.insert_table(Table {
-            name: name.clone(),
-            display_name: display.to_string(),
-            fields: Vec::new(),
-            indexes: Vec::new(),
-            area: None,
-            description: None,
-            dump_name: None,
-            frozen: false,
-            hidden: false,
-            label: None,
-            valexp: None,
-            valmsg: None,
+    }
+}
+
+/// The schema of one file's view: each touched table that is still in
+/// `folded`, with the fields and indexes of `file` only, and the sequences of
+/// `file`.
+fn view_schema(folded: &Schema, view: ViewFold, file: FileId) -> (Schema, Vec<TableId>) {
+    let mut places: Vec<Touch> = Vec::new();
+    let mut at: FxHashMap<OxablAtom, usize> = FxHashMap::default();
+    for touch in view.touched {
+        match at.get(&touch.table) {
+            Some(&known) => places[known].merge(touch.first, touch.declared),
+            None => {
+                at.insert(touch.table.clone(), places.len());
+                places.push(touch);
+            }
+        }
+    }
+    let mut schema = Schema::empty();
+    let mut extended = Vec::new();
+    for touch in places {
+        let Some(id) = folded.own_table_id(&touch.table) else {
+            continue;
+        };
+        let Some(mut table) = folded.get_by_id(id).cloned() else {
+            continue;
+        };
+        table.fields.retain(|f| f.source.file == file);
+        table.indexes.retain(|i| i.source.file == file);
+        if !touch.declared {
+            table.source = touch.first;
+        }
+        let at = schema.insert_table(table);
+        if !touch.declared {
+            extended.push(at);
+        }
+    }
+    for sequence in folded.sequences().filter(|s| s.source.file == file) {
+        schema.insert_sequence(sequence.clone());
+    }
+    (schema, extended)
+}
+
+/// What a fold of one file leaves for its caller.
+struct Ingested {
+    skipped: Vec<SkippedDirective>,
+    view: Option<ViewFold>,
+    has_changes: bool,
+    /// A field or an index named a table that no table of the schema or of
+    /// the file is.
+    orphans: bool,
+}
+
+/// The state of folding one file into a schema.
+struct Fold<'a> {
+    diagnostics: &'a mut Vec<Diagnostic>,
+    view: Option<ViewFold>,
+    /// The tables that the file declares and has not merged yet, for a file
+    /// with changes only: a field or index of one of them waits for the end of
+    /// the file.
+    declared_here: Option<FxHashSet<OxablAtom>>,
+    deferred_fields: Vec<PendingField>,
+    deferred_indexes: Vec<PendingIndex>,
+    skipped: Vec<SkippedDirective>,
+    tables_capped: bool,
+    orphans: bool,
+}
+
+impl Fold<'_> {
+    /// Whether to report that `current` replaces `previous`. A view of one
+    /// file reports only what that file does to itself: a declaration that
+    /// an earlier file made is a fact of the whole schema.
+    fn reports(&self, previous: FileSpan, current: FileSpan) -> bool {
+        self.view.is_none() || previous.file == current.file
+    }
+
+    fn touch(&mut self, table: &OxablAtom, first: FileSpan, declared: bool) {
+        let Some(view) = self.view.as_mut() else {
+            return;
+        };
+        if view.last.as_ref() == Some(table)
+            && let Some(last) = view.touched.last_mut()
+        {
+            last.merge(first, declared);
+            return;
+        }
+        view.last = Some(table.clone());
+        view.touched.push(Touch {
+            table: table.clone(),
+            first,
+            declared,
+        });
+    }
+
+    /// Take in a rename of `from` to `to`. A table that the file declares
+    /// stays declared by the file under its new name.
+    fn touch_rename(&mut self, from: &OxablAtom, to: &OxablAtom, source: FileSpan) {
+        let declared = self.view.as_ref().and_then(|view| {
+            view.touched
+                .iter()
+                .find(|t| t.declared && t.table == *from)
+                .map(|t| t.first)
+        });
+        match declared {
+            Some(first) => self.touch(to, first, true),
+            None => self.touch(to, source, false),
+        }
+    }
+
+    /// A field or index of table `table` that waits for the end of the file:
+    /// the file declares the table and has not merged its `ADD TABLE` yet, so
+    /// the field belongs to that table and not to the one of an earlier file
+    /// that the `ADD TABLE` replaces.
+    fn defers(&self, table: &OxablAtom) -> bool {
+        self.declared_here
+            .as_ref()
+            .is_some_and(|names| names.contains(table))
+    }
+
+    /// Report a directive that was not applied.
+    fn unapplied(&mut self, keyword: &str, source: FileSpan, what: &str, why: &str) {
+        self.diagnostics.push(Diagnostic::warning(
+            SCHEMA0020,
+            format!("`{keyword}` of {what} not applied: {why}"),
+            source,
+        ));
+        self.skipped.push(SkippedDirective {
+            keyword: keyword.to_string(),
             source,
         });
-        self.extended.push(id);
-        Some(id)
+    }
+}
+
+/// The records of one file that no change has met yet, each list in file order.
+struct Items {
+    tables: Peekable<std::vec::IntoIter<Table>>,
+    sequences: Peekable<std::vec::IntoIter<Sequence>>,
+    fields: Peekable<std::vec::IntoIter<PendingField>>,
+    indexes: Peekable<std::vec::IntoIter<PendingIndex>>,
+}
+
+impl Items {
+    /// Merge the records that come before `before` (a byte of the file): the
+    /// tables, then the sequences, the fields and the indexes, as a file with
+    /// no change merges all of them.
+    fn merge_before(&mut self, fold: &mut Fold<'_>, schema: &mut Schema, before: u32) {
+        while let Some(table) = self.tables.next_if(|t| t.source.span.start < before) {
+            merge_table(fold, schema, table);
+        }
+        while let Some(sequence) = self.sequences.next_if(|s| s.source.span.start < before) {
+            merge_sequence(fold, schema, sequence);
+        }
+        while let Some(pending) = self.fields.next_if(|p| p.field.source.span.start < before) {
+            merge_field(fold, schema, pending);
+        }
+        while let Some(pending) = self.indexes.next_if(|p| p.index.source.span.start < before) {
+            merge_index(fold, schema, pending);
+        }
     }
 }
 
@@ -327,107 +482,157 @@ impl Extend<'_> {
 /// there. Factored out of [`SchemaLoader::load_files_with_root`] so the
 /// built-in metaschema catalog goes through exactly the same path as a user
 /// `.df` — there is no second parser and no second merge policy.
+///
+/// The records and the changes of the file are folded in file order: the
+/// records between two changes merge as one run (tables, sequences, fields,
+/// then indexes), and a change applies to what the records before it made.
 fn ingest(
     schema: &mut Schema,
     source: &str,
     file_id: FileId,
     diagnostics: &mut Vec<Diagnostic>,
-    mut extend: Option<&mut Extend<'_>>,
-) -> Vec<SkippedDirective> {
+    view: Option<ViewFold>,
+) -> Ingested {
     let mut outcome = parse_df(source, file_id);
     diagnostics.append(&mut outcome.diagnostics);
-
-    for table in outcome.tables {
-        if schema.len() >= LOAD_TABLE_CAP {
-            diagnostics.push(Diagnostic::error(
-                SCHEMA0031,
-                format!(
-                    "schema table cap exceeded (> {LOAD_TABLE_CAP} tables); refusing to load further tables"
-                ),
-                table.source,
-            ));
-            break;
-        }
-        merge_table(schema, table, diagnostics);
+    let has_changes = !outcome.changes.is_empty() || !outcome.skipped.is_empty();
+    let declared_here = (!outcome.changes.is_empty())
+        .then(|| outcome.tables.iter().map(|t| t.name.clone()).collect());
+    let mut fold = Fold {
+        diagnostics,
+        view,
+        declared_here,
+        deferred_fields: Vec::new(),
+        deferred_indexes: Vec::new(),
+        skipped: Vec::new(),
+        tables_capped: false,
+        orphans: false,
+    };
+    for skipped in outcome.skipped {
+        fold.diagnostics.push(Diagnostic::warning(
+            SCHEMA0020,
+            format!(
+                "`{}` directive not applied: the loader does not read this form",
+                skipped.keyword
+            ),
+            skipped.source,
+        ));
+        fold.skipped.push(skipped);
     }
-
-    for sequence in outcome.sequences {
-        if schema.sequence_count() >= LOAD_TABLE_CAP {
-            diagnostics.push(Diagnostic::error(
-                SCHEMA0031,
-                format!(
-                    "schema sequence cap exceeded (> {LOAD_TABLE_CAP} sequences); refusing to load further sequences"
-                ),
-                sequence.source,
-            ));
-            break;
-        }
-        let (name, source) = (sequence.display_name.clone(), sequence.source);
-        if let Some(previous) = schema.insert_sequence(sequence) {
-            diagnostics.push(
-                Diagnostic::warning(
-                    SCHEMA0010,
-                    format!("duplicate sequence `{name}`; last definition wins"),
-                    source,
-                )
-                .with_label(previous, "previously defined here".to_string()),
-            );
-        }
+    let mut items = Items {
+        tables: outcome.tables.into_iter().peekable(),
+        sequences: outcome.sequences.into_iter().peekable(),
+        fields: outcome.fields.into_iter().peekable(),
+        indexes: outcome.indexes.into_iter().peekable(),
+    };
+    for change in outcome.changes {
+        items.merge_before(&mut fold, schema, change.source.span.start);
+        apply_change(&mut fold, schema, change);
     }
+    items.merge_before(&mut fold, schema, u32::MAX);
 
-    for pending in outcome.fields {
-        merge_field(schema, pending, diagnostics, extend.as_deref_mut());
+    fold.declared_here = None;
+    for pending in std::mem::take(&mut fold.deferred_fields) {
+        merge_field(&mut fold, schema, pending);
     }
-
-    for pending in outcome.indexes {
-        merge_index(schema, pending, diagnostics, extend.as_deref_mut());
+    for pending in std::mem::take(&mut fold.deferred_indexes) {
+        merge_index(&mut fold, schema, pending);
     }
-    outcome.skipped
+    schema.compact();
+    Ingested {
+        skipped: fold.skipped,
+        view: fold.view,
+        has_changes,
+        orphans: fold.orphans,
+    }
 }
 
-fn merge_table(
-    schema: &mut Schema,
-    table: crate::schema::Table,
-    diagnostics: &mut Vec<Diagnostic>,
-) {
+fn merge_table(fold: &mut Fold<'_>, schema: &mut Schema, table: Table) {
+    if fold.tables_capped {
+        return;
+    }
+    if schema.len() >= LOAD_TABLE_CAP {
+        fold.tables_capped = true;
+        fold.diagnostics.push(Diagnostic::error(
+            SCHEMA0031,
+            format!(
+                "schema table cap exceeded (> {LOAD_TABLE_CAP} tables); refusing to load further tables"
+            ),
+            table.source,
+        ));
+        return;
+    }
+    fold.touch(&table.name, table.source, true);
+    if let Some(names) = fold.declared_here.as_mut() {
+        names.remove(&table.name);
+    }
     if let Some(existing_id) = schema.own_table_id(&table.name) {
         let previous = schema
             .get_by_id(existing_id)
             .map(|t| t.source)
             .unwrap_or(table.source);
-        diagnostics.push(
-            Diagnostic::warning(
-                SCHEMA0010,
-                format!(
-                    "duplicate table `{}`; last definition wins",
-                    table.display_name
-                ),
-                table.source,
-            )
-            .with_label(previous, "previously defined here".to_string()),
-        );
+        if fold.reports(previous, table.source) {
+            fold.diagnostics.push(
+                Diagnostic::warning(
+                    SCHEMA0010,
+                    format!(
+                        "duplicate table `{}`; last definition wins",
+                        table.display_name
+                    ),
+                    table.source,
+                )
+                .with_label(previous, "previously defined here".to_string()),
+            );
+        }
         schema.replace_table(existing_id, table);
     } else {
         schema.insert_table(table);
     }
 }
 
-fn merge_field(
-    schema: &mut Schema,
-    pending: PendingField,
-    diagnostics: &mut Vec<Diagnostic>,
-    extend: Option<&mut Extend<'_>>,
-) {
+fn merge_sequence(fold: &mut Fold<'_>, schema: &mut Schema, sequence: Sequence) {
+    if schema.sequence_count() >= LOAD_TABLE_CAP {
+        fold.diagnostics.push(Diagnostic::error(
+            SCHEMA0031,
+            format!(
+                "schema sequence cap exceeded (> {LOAD_TABLE_CAP} sequences); refusing to load further sequences"
+            ),
+            sequence.source,
+        ));
+        return;
+    }
+    let (name, source) = (sequence.display_name.clone(), sequence.source);
+    if let Some(previous) = schema.insert_sequence(sequence)
+        && fold.reports(previous, source)
+    {
+        fold.diagnostics.push(
+            Diagnostic::warning(
+                SCHEMA0010,
+                format!("duplicate sequence `{name}`; last definition wins"),
+                source,
+            )
+            .with_label(previous, "previously defined here".to_string()),
+        );
+    }
+}
+
+fn merge_field(fold: &mut Fold<'_>, schema: &mut Schema, pending: PendingField) {
     let PendingField {
         table,
         table_display,
         field,
     } = pending;
-    let found = schema
-        .own_table_id(&table)
-        .or_else(|| extend.and_then(|e| e.stub(schema, &table, &table_display, field.source)));
-    let Some(table_id) = found else {
-        diagnostics.push(Diagnostic::error(
+    if fold.defers(&table) {
+        fold.deferred_fields.push(PendingField {
+            table,
+            table_display,
+            field,
+        });
+        return;
+    }
+    let Some(table_id) = schema.own_table_id(&table) else {
+        fold.orphans = true;
+        fold.diagnostics.push(Diagnostic::error(
             SCHEMA0001,
             format!(
                 "field `{}` declared `OF \"{}\"` but no such table has been added",
@@ -437,10 +642,11 @@ fn merge_field(
         ));
         return;
     };
+    fold.touch(&table, field.source, false);
 
     let t = schema.table_mut(table_id);
     if t.fields.len() >= LOAD_FIELD_CAP {
-        diagnostics.push(Diagnostic::error(
+        fold.diagnostics.push(Diagnostic::error(
             SCHEMA0031,
             format!(
                 "field cap exceeded on table `{}` (> {LOAD_FIELD_CAP} fields)",
@@ -453,37 +659,41 @@ fn merge_field(
 
     if let Some(existing_idx) = t.fields.iter().position(|f| f.name == field.name) {
         let existing = &t.fields[existing_idx];
+        let previous = existing.source;
+        let reports = fold.reports(previous, field.source);
         if !types_compatible(&existing.data_type, &field.data_type) {
-            let previous = existing.source;
-            diagnostics.push(
-                Diagnostic::error(
-                    SCHEMA0012,
-                    format!(
-                        "field `{}` of table `{}` redeclared with incompatible type",
-                        field.display_name, t.display_name
-                    ),
-                    field.source,
-                )
-                .with_label(previous, "previously declared here".to_string()),
-            );
+            if reports {
+                fold.diagnostics.push(
+                    Diagnostic::error(
+                        SCHEMA0012,
+                        format!(
+                            "field `{}` of table `{}` redeclared with incompatible type",
+                            field.display_name, t.display_name
+                        ),
+                        field.source,
+                    )
+                    .with_label(previous, "previously declared here".to_string()),
+                );
+            }
             let poisoned = Field {
                 data_type: SchemaType::Error,
                 ..field
             };
             t.fields[existing_idx] = poisoned;
         } else {
-            let previous = existing.source;
-            diagnostics.push(
-                Diagnostic::warning(
-                    SCHEMA0011,
-                    format!(
-                        "duplicate field `{}` in table `{}`; last definition wins",
-                        field.display_name, t.display_name
-                    ),
-                    field.source,
-                )
-                .with_label(previous, "previously declared here".to_string()),
-            );
+            if reports {
+                fold.diagnostics.push(
+                    Diagnostic::warning(
+                        SCHEMA0011,
+                        format!(
+                            "duplicate field `{}` in table `{}`; last definition wins",
+                            field.display_name, t.display_name
+                        ),
+                        field.source,
+                    )
+                    .with_label(previous, "previously declared here".to_string()),
+                );
+            }
             t.fields[existing_idx] = field;
         }
     } else {
@@ -491,22 +701,23 @@ fn merge_field(
     }
 }
 
-fn merge_index(
-    schema: &mut Schema,
-    pending: PendingIndex,
-    diagnostics: &mut Vec<Diagnostic>,
-    extend: Option<&mut Extend<'_>>,
-) {
+fn merge_index(fold: &mut Fold<'_>, schema: &mut Schema, pending: PendingIndex) {
     let PendingIndex {
         table,
         table_display,
         index,
     } = pending;
-    let found = schema
-        .own_table_id(&table)
-        .or_else(|| extend.and_then(|e| e.stub(schema, &table, &table_display, index.source)));
-    let Some(table_id) = found else {
-        diagnostics.push(Diagnostic::error(
+    if fold.defers(&table) {
+        fold.deferred_indexes.push(PendingIndex {
+            table,
+            table_display,
+            index,
+        });
+        return;
+    }
+    let Some(table_id) = schema.own_table_id(&table) else {
+        fold.orphans = true;
+        fold.diagnostics.push(Diagnostic::error(
             SCHEMA0001,
             format!(
                 "index `{}` declared `ON \"{}\"` but no such table has been added",
@@ -516,20 +727,23 @@ fn merge_index(
         ));
         return;
     };
+    fold.touch(&table, index.source, false);
     let t = schema.table_mut(table_id);
     if let Some(existing_idx) = t.indexes.iter().position(|i| i.name == index.name) {
         let previous = t.indexes[existing_idx].source;
-        diagnostics.push(
-            Diagnostic::warning(
-                SCHEMA0011,
-                format!(
-                    "duplicate index `{}` on table `{}`; last definition wins",
-                    index.display_name, t.display_name
-                ),
-                index.source,
-            )
-            .with_label(previous, "previously declared here".to_string()),
-        );
+        if fold.reports(previous, index.source) {
+            fold.diagnostics.push(
+                Diagnostic::warning(
+                    SCHEMA0011,
+                    format!(
+                        "duplicate index `{}` on table `{}`; last definition wins",
+                        index.display_name, t.display_name
+                    ),
+                    index.source,
+                )
+                .with_label(previous, "previously declared here".to_string()),
+            );
+        }
         t.indexes[existing_idx] = index;
     } else {
         t.indexes.push(index);

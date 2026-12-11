@@ -1,14 +1,14 @@
 //! `type-mismatch-assignment` (LINT0004) over BLOB, CLOB, CHARACTER, LONGCHAR
 //! and MEMPTR values. Each snippet is one of the compile run `L01` ... `L14`
 //! against OpenEdge 12.8.9. The compiler accepts the silent ones and refuses
-//! L01 and L12 (error 223), which this rule reports.
+//! L01 and L12 (error 223), which `lob-field-misuse` (LINT0008) reports.
 //!
 //! The temp-table cases write the field bare, in a block of its table: the
 //! semantic pass types a field written as `tt.cl` only for a database table.
 
 use crate::support::{LOB_DF, rule_findings};
 use oxabl_common::Diagnostic;
-use oxabl_lint::type_mismatch_assignment;
+use oxabl_lint::{lob_field_misuse, type_mismatch_assignment};
 
 const DB_PREFIX: &str = "DEFINE BUFFER b2 FOR lobt.\n\
                          FIND FIRST lobt EXCLUSIVE-LOCK NO-ERROR.\n\
@@ -19,6 +19,10 @@ const TT_PREFIX: &str = "DEFINE TEMP-TABLE tt NO-UNDO FIELD b AS BLOB FIELD cl A
 
 fn mismatches(source: &str) -> Vec<Diagnostic> {
     rule_findings(type_mismatch_assignment::run, source, Some(LOB_DF))
+}
+
+fn misuses(source: &str) -> Vec<Diagnostic> {
+    rule_findings(lob_field_misuse::run, source, Some(LOB_DF))
 }
 
 fn db(body: &str) -> String {
@@ -123,19 +127,23 @@ fn a_real_mismatch_with_a_clob_field_still_fires() {
     );
 }
 
-/// L01 and L12 are refused by the compiler (error 223), as a plain assignment
-/// and as a pair of an `ASSIGN`.
+/// L01 and L12 are refused by the compiler. `lob-field-misuse` reports them
+/// and this rule stays silent: one finding for each place.
 #[test]
-fn a_refused_assignment_is_reported() {
+fn a_refused_plain_assignment_has_one_finding() {
+    for (snippet, body) in [("L01", "lobt.b = \"abc\"."), ("L12", "lobt.cl = lobt.b.")] {
+        let source = db(body);
+        assert_silent(snippet, &source);
+        let misuse = misuses(&source);
+        assert_eq!(misuse.len(), 1, "{snippet}: {misuse:?}");
+    }
+}
+
+/// `lob-field-misuse` judges no `ASSIGN` pair, so this rule reports the
+/// refused forms there.
+#[test]
+fn a_refused_assign_pair_has_one_finding() {
     for (body, message) in [
-        (
-            "lobt.b = \"abc\".",
-            "type mismatch: cannot assign `CHARACTER` to `BLOB`",
-        ),
-        (
-            "lobt.cl = lobt.b.",
-            "type mismatch: cannot assign `BLOB` to `CLOB`",
-        ),
         (
             "ASSIGN lobt.b = \"x\".",
             "type mismatch: cannot assign `CHARACTER` to `BLOB`",
@@ -145,6 +153,8 @@ fn a_refused_assignment_is_reported() {
             "type mismatch: cannot assign `BLOB` to `CLOB`",
         ),
     ] {
-        assert_one_mismatch(body, &db(body), message);
+        let source = db(body);
+        assert_one_mismatch(body, &source, message);
+        assert!(misuses(&source).is_empty(), "{body}");
     }
 }

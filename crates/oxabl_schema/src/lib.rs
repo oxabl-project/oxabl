@@ -3,9 +3,12 @@
 //! The `.df` format is the standard textual schema interchange for Progress
 //! databases (see Riverside Software's `DumpFileGrammar.g4`). `oxabl_schema`
 //! parses a subset sufficient for semantic analysis — `ADD TABLE`,
-//! `ADD FIELD`, `ADD INDEX`, `ADD SEQUENCE`, and their attributes. Unrecognised directives
-//! and unknown attributes round-trip silently so that format drift across
-//! OpenEdge versions never hard-errors the loader.
+//! `ADD FIELD`, `ADD INDEX`, `ADD SEQUENCE`, their attributes, and the
+//! `UPDATE`, `RENAME` and `DROP` directives of a delta file, which the loader
+//! applies in file order. Unrecognised directives and unknown attributes
+//! round-trip silently so that format drift across OpenEdge versions never
+//! hard-errors the loader; a delta directive that cannot apply is the
+//! warning `SCHEMA0020`.
 //!
 //! ```no_run
 //! use std::path::PathBuf;
@@ -22,13 +25,17 @@
 
 mod atom;
 mod diagnostics;
+mod grammar;
 mod like;
 mod loader;
 mod metaschema;
 mod parser;
+mod patch;
 mod schema;
 #[cfg(feature = "test-support")]
 pub mod test_support;
+mod token;
+mod tree;
 
 pub use atom::fold_atom;
 pub use diagnostics::{
@@ -42,6 +49,26 @@ pub use loader::{
 pub use metaschema::{METASCHEMA_DF, metaschema};
 pub use parser::{ParseOutcome, SkippedDirective, parse_df};
 pub use schema::{
-    Field, FieldResolution, Index, IndexField, Schema, SchemaRevision, SchemaType, Sequence, Table,
-    TableId,
+    Field, FieldDetails, FieldResolution, Index, IndexField, Schema, SchemaRevision, SchemaType,
+    Sequence, Table, TableId, Trigger,
+};
+pub use tree::{
+    Attribute, AttributeValue, DfTree, Directive, IndexFieldTokens, Inventory, ObjectKind, Trailer,
+    TreeToken, TreeTokenKind, TriggerTokens, Verb, inventory, parse_df_tree,
+};
+
+mod names;
+pub use names::{NameProblem, SCHEMA_NAME_LENGTH_MAX, SchemaNameKind, check_schema_name};
+
+mod display_format;
+pub use display_format::{
+    DisplayFormat, FormatError, FormatKind, FormatProblem, parse_display_format,
+};
+
+mod initial;
+pub use initial::{InitialProblem, InitialValue, parse_initial};
+
+pub use patch::{
+    AttributeSet, Change, ChangeAction, ChangeTarget, FieldPatch, IndexPatch, Patch, SequencePatch,
+    TablePatch,
 };

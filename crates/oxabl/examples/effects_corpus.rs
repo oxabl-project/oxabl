@@ -248,7 +248,7 @@ fn main() {
                 Access::Index(c) if c.whole => format!("index whole ({})", c.reason.as_str()),
                 Access::Index(c) => format!("index bracketed ({})", c.reason.as_str()),
                 Access::TableScan => "table-scan".to_string(),
-                Access::Rowid => "rowid".to_string(),
+                Access::Rowid(_) => "rowid".to_string(),
                 Access::Unknown(u) => format!("unknown {}", u.as_str()),
             };
             let scope = match &e.table {
@@ -453,7 +453,10 @@ fn analyse(
         &scopes,
         &calls,
         schema,
-        &EffectOptions { elided },
+        &EffectOptions {
+            elided,
+            ..EffectOptions::default()
+        },
     );
     times.effects += t.elapsed();
 

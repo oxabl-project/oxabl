@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use oxabl_common::FileId;
-use oxabl_schema::{SchemaCache, SchemaLoader, SchemaSource, parse_df};
+use oxabl_schema::{SchemaCache, SchemaLoader, SchemaSource, parse_df, parse_df_tree};
 use oxabl_workspace::InMemoryFileSystem;
 
 const SP2K: &str = include_str!("../fixtures/sp2k.df");
@@ -14,6 +14,15 @@ fn parse_sp2k(c: &mut Criterion) {
         b.iter(|| {
             let out = parse_df(black_box(SP2K), FileId::new(1));
             black_box(out);
+        });
+    });
+}
+
+fn parse_tree_sp2k(c: &mut Criterion) {
+    c.bench_function("parse_df_tree:sp2k", |b| {
+        b.iter(|| {
+            let tree = parse_df_tree(black_box(SP2K), FileId::new(1));
+            black_box(tree);
         });
     });
 }
@@ -99,6 +108,7 @@ fn load_large_merged(c: &mut Criterion) {
 criterion_group!(
     benches,
     parse_sp2k,
+    parse_tree_sp2k,
     load_sp2k,
     load_sp2k_cached,
     load_large_merged

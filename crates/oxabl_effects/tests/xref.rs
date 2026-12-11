@@ -41,6 +41,22 @@ fn files_match_by_suffix() {
     assert!(!xref::same_file("src/xa/b.p", "a/b.p"));
 }
 
+#[test]
+fn dot_segments_do_not_change_the_join_key() {
+    assert_eq!(xref::path_key("/src/./inc/a.i"), "/src/inc/a.i");
+    assert_eq!(xref::path_key("/src//inc/./a.i"), "/src/inc/a.i");
+    assert_eq!(xref::path_key("./src/inc/A.I"), "src/inc/a.i");
+    assert_eq!(xref::path_key("C:\\src\\.\\a.i"), "c:/src/a.i");
+    assert_eq!(xref::path_key("/src/inc/a.i"), "/src/inc/a.i");
+    // An absolute path stays apart from a relative one.
+    assert_ne!(xref::path_key("/a.p"), xref::path_key("a.p"));
+    // The model's include row (include path `.`) joins the compiler's row.
+    assert!(xref::same_file("/work/src/./inc/a.i", "/work/src/inc/a.i"));
+    assert!(xref::same_file("/work/src/inc/./a.i", "inc/a.i"));
+    assert!(!xref::same_file("/work/src/./inc/a.i", "/work/src/inc/b.i"));
+    assert!(!xref::same_file("/work/xinc/./a.i", "inc/a.i"));
+}
+
 /// The model's searches of `xref/search.p`, placed on their statement lines.
 fn model() -> Vec<ModelSearch> {
     let source = fixture("search.p");

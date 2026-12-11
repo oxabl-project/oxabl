@@ -1,0 +1,32 @@
+DROP TABLE "scrap"
+
+UPDATE TABLE "orders"
+  LABEL "Order headers"
+  DESCRIPTION ?
+  HIDDEN
+  TABLE-TRIGGER "WRITE" PROCEDURE "wr2.p" CRC "5"
+  TABLE-TRIGGER "CREATE" DELETE
+
+UPDATE FIELD "num" OF "orders"
+  FORMAT ">>>>9"
+  LABEL ?
+  HELP ""
+
+UPDATE FIELD "amount" OF "orders"
+  DECIMALS 4
+  MANDATORY
+
+DROP INDEX "bynote" ON "orders"
+
+DROP FIELD "note" OF "orders"
+
+DROP SEQUENCE "q2"
+
+UPDATE SEQUENCE "q1"
+  CYCLE-ON-LIMIT yes
+  MIN-VAL 1
+  MAX-VAL 99
+
+RENAME SEQUENCE "q1" TO "main"
+
+.

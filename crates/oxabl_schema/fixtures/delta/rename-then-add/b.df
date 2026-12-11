@@ -1,0 +1,36 @@
+ADD TABLE "client"
+  AREA "Data"
+  LABEL "Customer"
+  DUMP-NAME "client"
+
+ADD FIELD "id" OF "client" AS integer
+  FORMAT ">>9"
+  POSITION 2
+  ORDER 10
+
+ADD FIELD "label2" OF "client" AS character
+  FORMAT "x(20)"
+  POSITION 3
+  ORDER 20
+
+ADD FIELD "phone" OF "client" AS character
+  FORMAT "x(12)"
+  POSITION 4
+  ORDER 30
+
+ADD INDEX "byid" ON "client"
+  AREA "Data"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "id" ASCENDING
+
+ADD INDEX "byname" ON "client"
+  AREA "Data"
+  INDEX-FIELD "label2" ASCENDING
+
+ADD INDEX "bytitle" ON "client"
+  AREA "Data"
+  INDEX-FIELD "label2" ASCENDING
+  INDEX-FIELD "phone" DESCENDING
+
+.

@@ -67,6 +67,9 @@
 //! fields, indexes and sequences, for an editor's schema browser, and
 //! [`schema_table`], one table as the browser and the hover show it.
 //!
+//! [`schema_valexp`] — the `VALEXP` of a `.df` table or field read as one ABL
+//! expression of its table, with its syntax errors and unknown field names.
+//!
 //! [`RawUnit`] and [`ExpandedUnit`] — a text lexed and parsed once, with its
 //! tokens and tree, for the stages that read it. [`LazyRawUnit`] makes the raw
 //! unit of a root on first use, so the format check and the analysis of an
@@ -115,6 +118,7 @@ mod references;
 mod rename;
 mod reverse;
 pub mod schema_hover;
+pub mod schema_valexp;
 mod schema_view;
 mod source_actions;
 mod syntax;
@@ -159,8 +163,8 @@ pub use references::{
 pub use rename::{RenameSubject, check_new_name};
 pub use schema_view::{
     SchemaDatabase, SchemaField, SchemaIndex, SchemaIndexField, SchemaProblem, SchemaSequence,
-    SchemaTable, SchemaView, TextPosition, TextRange, schema_database, schema_table, schema_view,
-    schema_view_table, schema_view_until,
+    SchemaTable, SchemaTrigger, SchemaView, TextPosition, TextRange, schema_database, schema_table,
+    schema_view, schema_view_table, schema_view_until,
 };
 pub use source_actions::{
     KeywordFixBail, KeywordFixFailure, KeywordFixRequest, KeywordFixes, Refused, SourceAction,

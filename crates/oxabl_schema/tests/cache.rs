@@ -37,6 +37,58 @@ ADD SEQUENCE "Seq"
   CYCLE-ON-LIMIT yes
 "#;
 
+/// Sets every attribute that the model keeps beyond the first ones.
+const ATTRIBUTES: &str = r#"
+ADD TABLE "Rich"
+  AREA "Data"
+  CATEGORY "Archive"
+  MULTITENANT yes
+  KEEP-DEFAULT-AREA
+  BUFFER-POOL "Alternate"
+  ENCRYPTION yes
+  CIPHER-NAME "AES_CBC_256"
+  TABLE-TRIGGER "CREATE" NO-OVERRIDE PROCEDURE "crrich.p" CRC "42"
+  TABLE-TRIGGER "WRITE" OVERRIDE PROCEDURE "wrrich.p" CRC "?"
+ADD FIELD "Memo" OF "Rich" AS clob
+  COLUMN-LABEL "Col"
+  LOB-AREA "Lob Area"
+  LOB-BYTES 104857600
+  LOB-SIZE 100M
+  CLOB-CODEPAGE "utf-8"
+  CLOB-COLLATION "basic"
+  CLOB-TYPE 2
+  LABEL-SA "l"
+  COLUMN-LABEL-SA "cl"
+  FORMAT-SA "fo"
+  INITIAL-SA "i"
+  HELP-SA "h"
+  VALMSG-SA "v"
+  FIELD-TRIGGER "Assign" OVERRIDE PROCEDURE "asrich.p" CRC "7"
+ADD FIELD "Num" OF "Rich" AS integer
+ADD INDEX "NumIdx" ON "Rich"
+  IS-LOCAL
+  INDEX-FIELD "Num" ASCENDING
+"#;
+
+/// Changes of earlier files and of itself, one that cannot apply, and a
+/// dropped table, so that the entry holds a folded schema and `SCHEMA0020`.
+const DELTA: &str = r#"
+RENAME TABLE "Lone" TO "Alone"
+UPDATE TABLE "Alone"
+  LABEL "Renamed"
+  TABLE-TRIGGER "CREATE" PROCEDURE "c.p"
+UPDATE FIELD "x" OF "Alone"
+  FORMAT "x(5)"
+  NULL-ALLOWED
+DROP FIELD "y" OF "Alone"
+UPDATE FIELD "Num" OF "Rich"
+  LABEL "Number"
+  FIELD-TRIGGER "Assign" DELETE
+UPDATE INACTIVE INDEX "NumIdx" OF "Rich"
+DROP TABLE "Gone"
+DROP FIELD "zz" OF "Alone"
+"#;
+
 #[derive(Default)]
 struct MemoryCache {
     entries: Mutex<HashMap<String, Vec<u8>>>,
@@ -137,6 +189,9 @@ fn files() -> (InMemoryFileSystem, Vec<PathBuf>) {
              ADD FIELD \"x\" OF \"Lone\" AS integer\nADD FIELD \"y\" OF \"Lone\" AS integer\n\
              ADD FIELD \"y\" OF \"Lone\" AS character\n",
         ),
+        ("/e.df", ATTRIBUTES),
+        ("/f.df", "ADD TABLE \"Gone\"\n"),
+        ("/g.df", DELTA),
     ])
 }
 
@@ -153,6 +208,7 @@ fn a_cached_load_gives_the_load_it_cached() {
         plain.1.iter().any(|d| d.code.0 == "SCHEMA0010")
             && plain.1.iter().any(|d| d.code.0 == "SCHEMA0011")
             && plain.1.iter().any(|d| d.code.0 == "SCHEMA0012")
+            && plain.1.iter().any(|d| d.code.0 == "SCHEMA0020")
             && plain.1.iter().any(|d| !d.labels.is_empty()),
         "the inputs must load with each kind of diagnostic: {:#?}",
         plain.1
@@ -252,6 +308,11 @@ fn a_damaged_entry_is_a_miss() {
     let mut other_version = entry.clone();
     other_version[8] ^= 0xff;
     assert_same(&plain, &load(other_version));
+    // An entry of version 1, which had no triggers, no details and no flag of
+    // a local index, is refused and the load parses.
+    let mut version_one = entry.clone();
+    version_one[8..12].copy_from_slice(&1u32.to_le_bytes());
+    assert_same(&plain, &load(version_one));
     assert_same(&plain, &load(b"not an entry at all".to_vec()));
 
     // A flipped byte may still be a schema, but never a crash.

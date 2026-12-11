@@ -97,6 +97,8 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | DB002 | whole-index-scan | `WHERE` clause not bracketed by any index | No |
 | DB003 | order-from-index | `FOR EACH` without `BY` where the order is consumed (output, `FIRST-OF`, `FIRST`/`LAST`) | No |
 | DB004 | missing-fields-list | Query without `FIELDS` in client/server code paths | Yes, from fields used in scope |
+| DB005 | find-not-unique | `FIND` with no `FIRST` or `LAST` whose condition does not match a unique index in full | No |
+| DB006 | unknown-use-index | `USE-INDEX` that names no index of the table, or an inactive index | No |
 | HD001 | handle-not-deleted | Dynamic object not deleted on every path and not escaping | No |
 | HD002 | delete-not-in-finally | `DELETE OBJECT` on the success path only | Yes, move into `FINALLY` |
 | HD003 | persistent-procedure-leak | `RUN PERSISTENT` without a matching `DELETE PROCEDURE` or owner | No |

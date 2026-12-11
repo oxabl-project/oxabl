@@ -1,0 +1,3 @@
+unit main
+unit method Run
+  @5 read Customer for no-lock once index CustNum whole-index (primary)

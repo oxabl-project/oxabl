@@ -6,7 +6,9 @@ use std::ops::Range;
 use oxabl_lexer::Kind;
 use oxabl_schema::{EffectiveIndex, EffectiveTable};
 
-use crate::model::{Access, IndexChoice, IndexReason, IndexUnknown, TieBreak};
+use crate::model::{
+    Access, IndexChoice, IndexReason, IndexUnknown, RowidKey, TieBreak, UseIndexFault,
+};
 use crate::phrase::{Phrase, Reader};
 
 /// One index of a table, with folded component names.
@@ -106,8 +108,21 @@ enum Tree {
     /// A field of the phrase's table and how it is compared.
     Leaf(String, Match),
     /// `ROWID(b) = ...` or `RECID(b) = ...`.
-    Rowid,
+    Rowid(RowidKey),
+    /// `NOT f` for a field `f` of the phrase's table: it may bracket an index
+    /// that starts with `f`, which the model cannot tell.
+    NotField,
     /// Anything else: brackets nothing.
+    Other,
+}
+
+/// The comparison operator of a leaf.
+enum Comparison {
+    /// An operator at token `.0` of kind `.1`.
+    At(usize, Kind),
+    /// No operator: a bare field, or any other expression.
+    Bare,
+    /// Several operators, or a conditional: brackets nothing.
     Other,
 }
 
@@ -121,6 +136,46 @@ pub(crate) struct Context<'a> {
     /// Names declared as variables or parameters (folded): they win over
     /// fields.
     pub variables: &'a rustc_hash::FxHashSet<String>,
+    /// Names of the buffers of the file (folded): a buffer name in a function
+    /// such as `RECID(b)` is a value unless it is the phrase's own buffer.
+    pub buffers: &'a rustc_hash::FxHashSet<String>,
+    /// The file may use names that it does not declare: an include file read
+    /// on its own (the variables of the includer) or a class with a base
+    /// class (its members). Such a name wins over a field of the table (S11).
+    pub hidden_names: bool,
+    /// The buffers (folded) that are a database table.
+    pub database_buffers: &'a rustc_hash::FxHashSet<String>,
+    /// Where the scope analysis resolved a bare word to a field of some
+    /// buffer.
+    pub field_refs: &'a rustc_hash::FxHashSet<u32>,
+    /// Set when a comparison names a word that is neither a field of the
+    /// phrase's table nor a name the file declares.
+    pub unresolved: std::cell::Cell<bool>,
+}
+
+/// What a bare word in a criterion means.
+#[derive(Debug, PartialEq, Eq)]
+enum Word {
+    /// A field of the phrase's table (folded name).
+    Own(String),
+    /// A value: a literal, a declared variable, parameter or member, a buffer
+    /// other than the phrase's, a field of another buffer, a function call or
+    /// an object expression.
+    Value,
+    /// A name that the file does not show: an abbreviation of a field of the
+    /// phrase's table that nothing declared, or a name with no declaration.
+    Unresolved,
+}
+
+fn is_literal(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::StringLiteral
+            | Kind::IntegerLiteral
+            | Kind::DecimalLiteral
+            | Kind::BigIntLiteral
+            | Kind::DateLiteral
+    )
 }
 
 fn last(name: &str) -> &str {
@@ -135,6 +190,16 @@ impl Context<'_> {
         last(q).eq_ignore_ascii_case(last(self.buffer))
     }
 
+    /// Whether `q` in `q.field` names no buffer of the file and no variable:
+    /// the compiler accepts an abbreviated table name, and the model cannot
+    /// tell which table it is.
+    fn unknown_qualifier(&self, q: &str) -> bool {
+        let folded = last(q).to_ascii_lowercase();
+        !self.own_qualifier(q)
+            && !self.buffers.contains(&folded)
+            && !self.variables.contains(&folded)
+    }
+
     /// The field of the phrase's table that the name at tokens `r` means, if
     /// it is a plain field reference.
     fn own_field(&self, r: Range<usize>) -> Option<String> {
@@ -142,29 +207,101 @@ impl Context<'_> {
             return None;
         }
         let (end, name) = self.reader.name(r.start);
-        if end != r.end {
-            return None;
-        }
-        let kind = self.reader.toks[r.start].kind;
-        if matches!(
-            kind,
-            Kind::StringLiteral
-                | Kind::IntegerLiteral
-                | Kind::DecimalLiteral
-                | Kind::BigIntLiteral
-                | Kind::DateLiteral
-        ) {
+        if end != r.end || is_literal(self.reader.toks[r.start].kind) {
             return None;
         }
         match name.rsplit_once('.') {
             Some((q, f)) if self.own_qualifier(q) => self.table.field(f).map(str::to_string),
             Some(_) => None,
-            None => {
-                if self.variables.contains(&name.to_ascii_lowercase()) {
-                    return None;
-                }
-                self.table.field(&name).map(str::to_string)
+            None => match self.word(r.start, &name) {
+                Word::Own(f) => Some(f),
+                Word::Value | Word::Unresolved => None,
+            },
+        }
+    }
+
+    /// What the bare word at token `i` means. The order is the compiler's: a
+    /// declared name wins over a field (S11); a field is an exact name of the
+    /// phrase's table. An abbreviation is a field only when the scope
+    /// analysis shows no declaration can be meant, and this file cannot show
+    /// the members of a base class or an include that did not arrive, so it
+    /// is unresolved.
+    fn word(&self, i: usize, name: &str) -> Word {
+        let folded = name.to_ascii_lowercase();
+        if self.variables.contains(&folded) {
+            return Word::Value;
+        }
+        let own = self.table.fields.iter().find(|f| **f == folded);
+        if self.hidden_names && own.is_some() {
+            // A name the file does not show may win over the field.
+            return Word::Unresolved;
+        }
+        if self.buffers.contains(&folded) {
+            // A buffer that is also a field of the phrase's table is the field,
+            // except as the argument of `RECID` or `ROWID`.
+            return match own {
+                Some(f) if !self.record_argument(i) => Word::Own(f.clone()),
+                _ => Word::Value,
+            };
+        }
+        if let Some(f) = own {
+            return Word::Own(f.clone());
+        }
+        let toks = self.reader.toks;
+        if toks[i].kind != Kind::Identifier || oxabl_lexer::is_builtin_function(&folded) {
+            return Word::Value;
+        }
+        // A call or an object expression is a value.
+        if toks
+            .get(i + 1)
+            .is_some_and(|t| matches!(t.kind, Kind::LeftParen | Kind::Colon))
+        {
+            return Word::Value;
+        }
+        if self.table.field(name).is_none() && self.field_refs.contains(&toks[i].start) {
+            return Word::Value;
+        }
+        Word::Unresolved
+    }
+
+    /// Whether token `i` is the argument of `RECID(` or `ROWID(`.
+    fn record_argument(&self, i: usize) -> bool {
+        let toks = self.reader.toks;
+        i >= 2
+            && toks[i - 1].kind == Kind::LeftParen
+            && matches!(toks[i - 2].kind, Kind::Recid | Kind::Rowid)
+    }
+
+    /// Whether token `i` is a member of an object or a buffer handle
+    /// (`o:Name`, `h::Name`): the name is the member's, not a name of the
+    /// file.
+    fn is_member(&self, i: usize) -> bool {
+        i > 0
+            && matches!(
+                self.reader.toks[i - 1].kind,
+                Kind::Colon | Kind::DoubleColon
+            )
+    }
+
+    /// Whether a comparison names a word the file does not resolve. The
+    /// access is then Unknown.
+    fn note_unresolved(&self, r: Range<usize>) {
+        let mut i = r.start;
+        while i < r.end {
+            let k = self.reader.toks[i].kind;
+            if self.is_member(i) || is_literal(k) {
+                i += 1;
+                continue;
             }
+            let (end, name) = self.reader.name(i);
+            let unresolved = match name.rsplit_once('.') {
+                None => self.word(i, &name) == Word::Unresolved,
+                Some((q, _)) => self.unknown_qualifier(q),
+            };
+            if unresolved {
+                self.unresolved.set(true);
+            }
+            i = end.min(r.end).max(i + 1);
         }
     }
 
@@ -174,26 +311,16 @@ impl Context<'_> {
         let mut i = r.start;
         while i < r.end {
             let k = self.reader.toks[i].kind;
-            let after_colon = i > 0 && self.reader.toks[i - 1].kind == Kind::Colon;
-            if !after_colon
-                && !matches!(
-                    k,
-                    Kind::StringLiteral
-                        | Kind::IntegerLiteral
-                        | Kind::DecimalLiteral
-                        | Kind::BigIntLiteral
-                        | Kind::DateLiteral
-                )
-            {
+            if !self.is_member(i) && !is_literal(k) {
                 let (end, name) = self.reader.name(i);
                 let end = end.min(r.end);
                 let own = match name.rsplit_once('.') {
                     Some((q, _)) => self.own_qualifier(q),
+                    // A declared name wins over the buffer's name (I16).
                     None => {
                         name.eq_ignore_ascii_case(last(self.buffer))
-                            || k == Kind::Identifier
-                                && !self.variables.contains(&name.to_ascii_lowercase())
-                                && self.table.field(&name).is_some()
+                            && !self.variables.contains(&name.to_ascii_lowercase())
+                            || k == Kind::Identifier && matches!(self.word(i, &name), Word::Own(_))
                     }
                 };
                 if own {
@@ -221,7 +348,10 @@ impl Context<'_> {
             return Tree::Other;
         }
         if toks[r.start].kind == Kind::Not {
-            return Tree::Other;
+            return match self.own_field(r.start + 1..r.end) {
+                Some(_) => Tree::NotField,
+                None => Tree::Other,
+            };
         }
         if toks[r.start].kind == Kind::LeftParen && self.closing(r.start) == Some(r.end - 1) {
             return self.parse(r.start + 1..r.end - 1);
@@ -270,16 +400,17 @@ impl Context<'_> {
         out
     }
 
-    fn leaf(&self, r: Range<usize>) -> Tree {
+    /// The one comparison operator at depth 0 of the tokens `r`.
+    fn comparison(&self, r: Range<usize>) -> Comparison {
         let toks = self.reader.toks;
         let mut depth = 0i32;
         let mut op: Option<(usize, Kind)> = None;
-        for i in r.clone() {
+        for i in r {
             let k = toks[i].kind;
             match k {
                 Kind::LeftParen | Kind::LeftBracket => depth += 1,
                 Kind::RightParen | Kind::RightBracket => depth -= 1,
-                Kind::KwIf | Kind::Then | Kind::KwElse if depth == 0 => return Tree::Other,
+                Kind::KwIf | Kind::Then | Kind::KwElse if depth == 0 => return Comparison::Other,
                 Kind::Equals
                 | Kind::Eq
                 | Kind::NotEqual
@@ -298,21 +429,39 @@ impl Context<'_> {
                     if depth == 0 =>
                 {
                     if op.is_some() {
-                        return Tree::Other;
+                        return Comparison::Other;
                     }
                     op = Some((i, k));
                 }
                 _ => {}
             }
         }
-        let Some((at, k)) = op else {
-            return Tree::Other;
+        match op {
+            Some((at, k)) => Comparison::At(at, k),
+            None => Comparison::Bare,
+        }
+    }
+
+    fn leaf(&self, r: Range<usize>) -> Tree {
+        let (at, k) = match self.comparison(r.clone()) {
+            Comparison::Other => return Tree::Other,
+            Comparison::At(at, k) => (at, k),
+            // A bare logical field is `f = TRUE`.
+            Comparison::Bare => {
+                self.note_unresolved(r.clone());
+                return match self.own_field(r) {
+                    Some(f) => Tree::Leaf(f, Match::Equality),
+                    None => Tree::Other,
+                };
+            }
         };
         let (lhs, rhs) = (r.start..at, at + 1..r.end);
-        if matches!(k, Kind::Equals | Kind::Eq)
-            && (self.rowid(lhs.clone()) || self.rowid(rhs.clone()))
-        {
-            return Tree::Rowid;
+        if matches!(k, Kind::Equals | Kind::Eq) {
+            for (id, key) in [(lhs.clone(), rhs.clone()), (rhs.clone(), lhs.clone())] {
+                if self.rowid(id) {
+                    return Tree::Rowid(self.rowid_key(key));
+                }
+            }
         }
         let m = match k {
             Kind::Equals | Kind::Eq => Some(Match::Equality),
@@ -331,6 +480,8 @@ impl Context<'_> {
         let Some(m) = m else {
             return Tree::Other;
         };
+        self.note_unresolved(lhs.clone());
+        self.note_unresolved(rhs.clone());
         // BEGINS and CONTAINS bracket only with the field on the left.
         let sides: &[(Range<usize>, Range<usize>)] = match m {
             Match::Equality | Match::Range if k != Kind::Begins => {
@@ -348,14 +499,42 @@ impl Context<'_> {
         Tree::Other
     }
 
-    /// `ROWID(b)` or `RECID(b)` of the phrase's own buffer.
+    /// Where the value that a `ROWID`/`RECID` search compares with comes
+    /// from: a field of a database buffer written with its buffer name, or
+    /// anything else (a variable, a temp-table field, which holds a record
+    /// id to read again).
+    fn rowid_key(&self, r: Range<usize>) -> RowidKey {
+        let toks = self.reader.toks;
+        if r.is_empty() || toks[r.start].kind != Kind::Identifier {
+            return RowidKey::Record;
+        }
+        let (end, name) = self.reader.name(r.start);
+        if end != r.end {
+            return RowidKey::Record;
+        }
+        let folded = name.to_ascii_lowercase();
+        let field = folded.rsplit_once('.').is_some_and(|(q, _)| {
+            !self.own_qualifier(q) && self.database_buffers.contains(last(q))
+        });
+        if field {
+            RowidKey::Field
+        } else {
+            RowidKey::Record
+        }
+    }
+
+    /// `ROWID(b)` or `RECID(b)` of the phrase's own buffer, `b` possibly
+    /// written with its database name.
     fn rowid(&self, r: Range<usize>) -> bool {
         let toks = self.reader.toks;
-        r.len() == 4
-            && matches!(toks[r.start].kind, Kind::Rowid | Kind::Recid)
-            && toks[r.start + 1].kind == Kind::LeftParen
-            && toks[r.start + 3].kind == Kind::RightParen
-            && self.own_qualifier(self.reader.text(r.start + 2))
+        if r.len() < 4
+            || !matches!(toks[r.start].kind, Kind::Rowid | Kind::Recid)
+            || toks[r.start + 1].kind != Kind::LeftParen
+        {
+            return false;
+        }
+        let (end, name) = self.reader.name(r.start + 2);
+        end + 1 == r.end && toks[end].kind == Kind::RightParen && self.own_qualifier(&name)
     }
 }
 
@@ -375,7 +554,7 @@ fn brackets_any(t: &Tree, table: &TableInfo) -> bool {
             .indexes
             .iter()
             .any(|i| !i.inactive && !i.word && i.components.first() == Some(f)),
-        Tree::Leaf(_, Match::Contains) | Tree::Rowid => true,
+        Tree::Leaf(_, Match::Contains) | Tree::Rowid(_) => true,
         Tree::Or(branches) => branches.iter().all(|b| brackets_any(b, table)),
         _ => false,
     })
@@ -410,7 +589,16 @@ fn score(idx: &Idx, eq: &[&str], range: &[&str], by: &[String]) -> Score {
     s
 }
 
-fn choice(idx: &Idx, s: Score, reason: IndexReason, tie: TieBreak) -> IndexChoice {
+/// What the search says about the choice, besides the index itself.
+#[derive(Debug, Clone, Copy)]
+struct Facts {
+    /// The phrase has a condition.
+    criteria: bool,
+    /// A unique index has an equality match on every component.
+    unique_match: bool,
+}
+
+fn choice(idx: &Idx, s: Score, reason: IndexReason, tie: TieBreak, facts: Facts) -> IndexChoice {
     IndexChoice {
         name: idx.name.clone(),
         reason,
@@ -418,6 +606,62 @@ fn choice(idx: &Idx, s: Score, reason: IndexReason, tie: TieBreak) -> IndexChoic
         equality: s.equality,
         range: s.range,
         whole: s.equality == 0 && !s.range,
+        criteria: facts.criteria,
+        unique_match: facts.unique_match,
+    }
+}
+
+/// Whether an active, non-word, unique index has an equality match on every
+/// component.
+fn has_unique_match(active: &[&Idx], eq: &[&str]) -> bool {
+    active.iter().any(|i| {
+        i.unique
+            && !i.word
+            && !i.components.is_empty()
+            && i.components.iter().all(|c| eq.contains(&c.as_str()))
+    })
+}
+
+/// What a `USE-INDEX` name stands for.
+enum Resolved<'a> {
+    One(&'a Idx),
+    /// A prefix of several indexes.
+    Several,
+    None,
+}
+
+/// The index with exactly this name, else the one index the name is a unique
+/// prefix of (the compiler accepts an abbreviation).
+fn resolve_index<'a>(table: &'a TableInfo, name: &str) -> Resolved<'a> {
+    if let Some(idx) = table
+        .indexes
+        .iter()
+        .find(|i| i.name.eq_ignore_ascii_case(name))
+    {
+        return Resolved::One(idx);
+    }
+    let folded = name.to_ascii_lowercase();
+    let mut prefixed = table
+        .indexes
+        .iter()
+        .filter(|i| i.name.to_ascii_lowercase().starts_with(&folded));
+    match (prefixed.next(), prefixed.next()) {
+        (Some(idx), None) if !folded.is_empty() => Resolved::One(idx),
+        (Some(_), Some(_)) if !folded.is_empty() => Resolved::Several,
+        _ => Resolved::None,
+    }
+}
+
+/// What is wrong with the `USE-INDEX` name of a phrase, judged apart from the
+/// access: the criteria, an `OF` join and a `ROWID` do not change it.
+pub(crate) fn use_index_fault(table: &TableInfo, phrase: &Phrase) -> Option<UseIndexFault> {
+    if phrase.unexpanded || phrase.table_scan {
+        return None;
+    }
+    match resolve_index(table, phrase.use_index.as_deref()?) {
+        Resolved::One(idx) if idx.inactive => Some(UseIndexFault::Inactive),
+        Resolved::None => Some(UseIndexFault::Unknown),
+        Resolved::One(_) | Resolved::Several => None,
     }
 }
 
@@ -446,8 +690,36 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
     }
     let tree = p.criteria.clone().map(|r| ctx.parse(r));
     let top: Vec<&Tree> = tree.as_ref().map(conjuncts).unwrap_or_default();
-    if top.iter().any(|t| matches!(t, Tree::Rowid)) {
-        return Access::Rowid;
+    let rowids: Vec<RowidKey> = top
+        .iter()
+        .filter_map(|t| match t {
+            Tree::Rowid(key) => Some(*key),
+            _ => None,
+        })
+        .collect();
+    if !rowids.is_empty() {
+        let field = rowids.contains(&RowidKey::Field);
+        return Access::Rowid(if field {
+            RowidKey::Field
+        } else {
+            RowidKey::Record
+        });
+    }
+    // An index name that is no index (and no prefix of one) is compile error
+    // 229 whatever the other criteria are. A `ROWID` search keeps its access
+    // (one record, one request), and an inactive or ambiguous name is judged
+    // after the unresolved-name case; `use_index_fault` judges the name on its
+    // own (DB006).
+    if let Some(name) = &p.use_index
+        && matches!(resolve_index(table, name), Resolved::None)
+    {
+        return Access::Unknown(IndexUnknown::UnknownIndex);
+    }
+    if ctx.unresolved.get() {
+        return Access::Unknown(IndexUnknown::UnresolvedName);
+    }
+    if top.iter().any(|t| matches!(t, Tree::NotField)) {
+        return Access::Unknown(IndexUnknown::LogicalField);
     }
     let mut eq: Vec<&str> = search.of_fields.iter().map(String::as_str).collect();
     let mut range: Vec<&str> = Vec::new();
@@ -462,17 +734,22 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
     }
     let active: Vec<&Idx> = table.indexes.iter().filter(|i| !i.inactive).collect();
     let by: Vec<String> = search.by.clone();
+    let facts = Facts {
+        criteria: p.criteria.is_some() || p.of.is_some() || p.key_value,
+        unique_match: has_unique_match(&active, &eq),
+    };
 
     if let Some(name) = &p.use_index {
-        let Some(idx) = table
-            .indexes
-            .iter()
-            .find(|i| i.name.eq_ignore_ascii_case(name))
-        else {
-            return Access::Unknown(IndexUnknown::UnknownIndex);
+        let idx = match resolve_index(table, name) {
+            Resolved::One(idx) => idx,
+            Resolved::None => return Access::Unknown(IndexUnknown::UnknownIndex),
+            Resolved::Several => return Access::Unknown(IndexUnknown::AmbiguousIndex),
         };
+        if idx.inactive {
+            return Access::Unknown(IndexUnknown::InactiveIndex);
+        }
         let s = score(idx, &eq, &range, &by);
-        return Access::Index(choice(idx, s, IndexReason::UseIndex, TieBreak::None));
+        return Access::Index(choice(idx, s, IndexReason::UseIndex, TieBreak::None, facts));
     }
     if p.key_value {
         let Some(idx) = active.iter().find(|i| i.primary) else {
@@ -483,7 +760,11 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
             range: false,
             sort: 0,
         };
-        return Access::Index(choice(idx, s, IndexReason::KeyValue, TieBreak::None));
+        let facts = Facts {
+            unique_match: idx.unique && idx.components.len() == 1,
+            ..facts
+        };
+        return Access::Index(choice(idx, s, IndexReason::KeyValue, TieBreak::None, facts));
     }
     if let Some(f) = contains.first() {
         return match active
@@ -497,6 +778,8 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
                 equality: 0,
                 range: true,
                 whole: false,
+                criteria: facts.criteria,
+                unique_match: facts.unique_match,
             }),
             None => Access::Unknown(IndexUnknown::NoWordIndex),
         };
@@ -526,7 +809,7 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
         .copied()
         .collect();
     if !unique_full.is_empty() {
-        return pick(unique_full, IndexReason::UniqueEquality);
+        return pick(unique_full, IndexReason::UniqueEquality, facts);
     }
     if search.multi && candidates.iter().filter(|c| full(c)).count() > 1 {
         return Access::Unknown(IndexUnknown::MultiIndex);
@@ -538,11 +821,11 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
             .filter(|c| c.1.equality == best_eq)
             .copied()
             .collect();
-        return pick(top, IndexReason::Equality);
+        return pick(top, IndexReason::Equality, facts);
     }
     let ranged: Vec<(&Idx, Score)> = candidates.iter().filter(|c| c.1.range).copied().collect();
     if !ranged.is_empty() {
-        return pick(ranged, IndexReason::Range);
+        return pick(ranged, IndexReason::Range, facts);
     }
     let best_sort = candidates.iter().map(|c| c.1.sort).max().unwrap_or(0);
     if search.multi && best_sort > 0 {
@@ -551,17 +834,19 @@ pub(crate) fn choose(ctx: &Context<'_>, search: &Search<'_>) -> Access {
             .filter(|c| c.1.sort == best_sort)
             .copied()
             .collect();
-        return pick(sorted, IndexReason::Sort);
+        return pick(sorted, IndexReason::Sort, facts);
     }
     match candidates.iter().find(|c| c.0.primary) {
-        Some(&(idx, s)) => Access::Index(choice(idx, s, IndexReason::Primary, TieBreak::None)),
-        None => pick(candidates, IndexReason::Primary),
+        Some(&(idx, s)) => {
+            Access::Index(choice(idx, s, IndexReason::Primary, TieBreak::None, facts))
+        }
+        None => pick(candidates, IndexReason::Primary, facts),
     }
 }
 
 /// Break a tie among candidates with the same main score: range, then sort,
 /// then the primary index, then the first by name.
-fn pick(mut c: Vec<(&Idx, Score)>, reason: IndexReason) -> Access {
+fn pick(mut c: Vec<(&Idx, Score)>, reason: IndexReason, facts: Facts) -> Access {
     let mut tie = TieBreak::None;
     if c.len() > 1 && reason == IndexReason::Equality && c.iter().any(|x| x.1.range) {
         c.retain(|x| x.1.range);
@@ -585,5 +870,5 @@ fn pick(mut c: Vec<(&Idx, Score)>, reason: IndexReason) -> Access {
         }
     }
     let (idx, s) = c[0];
-    Access::Index(choice(idx, s, reason, tie))
+    Access::Index(choice(idx, s, reason, tie, facts))
 }

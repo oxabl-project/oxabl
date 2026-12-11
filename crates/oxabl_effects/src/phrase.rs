@@ -113,7 +113,8 @@ impl<'a> Reader<'a> {
         let mut where_start: Option<usize> = None;
         let mut first = true;
         let close_where = |p: &mut Phrase, ws: &mut Option<usize>, at: usize| {
-            if let Some(s) = ws.take() {
+            // A `WHERE` with nothing after it is no condition.
+            if let Some(s) = ws.take().filter(|&s| s < at) {
                 p.criteria = Some(s..at);
             }
         };

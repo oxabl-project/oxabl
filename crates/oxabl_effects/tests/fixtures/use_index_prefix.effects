@@ -1,0 +1,10 @@
+unit main
+  @4 read Item find no-lock once index ItemNum eq=1 (use-index)
+  @6 read Customer find no-lock once index CountryCity eq=1 (use-index)
+  @7 read Customer find no-lock once index CountryCity eq=1 (use-index)
+  @8 read Customer for no-lock once index SalesRep whole-index (use-index)
+  @11 read Item find no-lock once index unknown(ambiguous-index)
+  @12 read Item find no-lock once index unknown(ambiguous-index)
+  @14 read Item find no-lock once index unknown(inactive-index) use-index-fault(inactive)
+  @16 read Item find no-lock once index unknown(unknown-index) use-index-fault(unknown)
+  @17 read Item find no-lock once index unknown(unknown-index) use-index-fault(unknown)

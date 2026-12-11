@@ -76,3 +76,33 @@ ADD INDEX "ItemNum" ON "Item"
 
 ADD INDEX "ItemName" ON "Item"
   INDEX-FIELD "ItemName" ASCENDING
+
+ADD INDEX "ItemPrice" ON "Item"
+  INACTIVE
+  INDEX-FIELD "Price" ASCENDING
+
+ADD TABLE "Branch"
+ADD FIELD "Branch" OF "Branch" AS character
+ADD FIELD "Region" OF "Branch" AS character
+
+ADD INDEX "Branch" ON "Branch"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "Branch" ASCENDING
+
+ADD INDEX "Region" ON "Branch"
+  INDEX-FIELD "Region" ASCENDING
+
+ADD TABLE "Shipment"
+ADD FIELD "Branch" OF "Shipment" AS character
+ADD FIELD "Weight" OF "Shipment" AS decimal
+ADD FIELD "Shipped" OF "Shipment" AS logical
+
+ADD INDEX "ShipKey" ON "Shipment"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "Branch" ASCENDING
+  INDEX-FIELD "Weight" ASCENDING
+
+ADD INDEX "Shipped" ON "Shipment"
+  INDEX-FIELD "Shipped" ASCENDING

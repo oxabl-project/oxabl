@@ -4,10 +4,11 @@
 //! (MIT, sonar-openedge) — see `docs/plans/2026-04-16-004-feat-semantic-layer-v1-plan.md`
 //! §`oxabl_schema`. The v1 scope covers `ADD TABLE`, `ADD FIELD`, and
 //! `ADD INDEX` with their attributes; other directives (`ADD SEQUENCE`,
-//! `ADD DATABASE`, `ADD CONSTRAINT`, `UPDATE`, `DROP`, `RENAME`,
-//! `@annotations`, and the `PSC` trailer) are accepted and skipped so that
-//! format drift never hard-errors the loader. The skipped `UPDATE`, `CHANGE`,
-//! `DROP` and `RENAME` directives are listed in [`ParseOutcome::skipped`].
+//! `ADD DATABASE`, `ADD CONSTRAINT`, `@annotations`, and the `PSC` trailer)
+//! are accepted and skipped so that format drift never hard-errors the
+//! loader. The `UPDATE`, `RENAME` and `DROP` directives are read into
+//! [`ParseOutcome::changes`]; a `CHANGE` directive, and a form of the others
+//! that the parser does not know, is listed in [`ParseOutcome::skipped`].
 //!
 //! Unknown attributes on a recognised directive are captured in
 //! `Field::extras` as opaque `(name, value)` pairs so they round-trip into
@@ -22,12 +23,20 @@ use oxabl_lexer::oxabl_atom::OxablAtom;
 
 use crate::atom::fold_atom;
 use crate::diagnostics::SCHEMA0001;
-use crate::schema::{Field, Index, IndexField, SchemaType, Sequence, Table};
+use crate::grammar::starts_directive;
+use crate::patch::{
+    AttributeSet, Change, FieldPatch, IndexPatch, SequencePatch, TablePatch, field_bits,
+    index_bits, sequence_bits, table_bits,
+};
+use crate::schema::{Field, FieldDetails, Index, IndexField, SchemaType, Sequence, Table, Trigger};
+use crate::token::{TokKind, Token, Tokenizer, quoted_contents};
+
+mod change;
 
 /// Parse the contents of a single `.df` file into table/field/index
 /// records, ready to be merged into a [`crate::Schema`] by the loader.
 pub fn parse_df(source: &str, file_id: FileId) -> ParseOutcome {
-    let (tokens, mut diags) = Tokenizer::run(source, file_id);
+    let (tokens, mut diags) = Tokenizer::<false>::run(source, file_id);
     let mut parser = Parser {
         src: source,
         tokens: &tokens,
@@ -35,6 +44,7 @@ pub fn parse_df(source: &str, file_id: FileId) -> ParseOutcome {
         file_id,
         outcome: ParseOutcome::default(),
         last_table: None,
+        patching: false,
     };
     parser.parse_dump();
     let mut outcome = parser.outcome;
@@ -55,9 +65,14 @@ pub struct ParseOutcome {
     pub fields: Vec<PendingField>,
     pub indexes: Vec<PendingIndex>,
     pub sequences: Vec<Sequence>,
+    /// The `UPDATE`, `RENAME` and `DROP` directives the parser read, in file
+    /// order. The loader applies each one between the records above that
+    /// come before it and those that come after it.
+    pub changes: Vec<Change>,
     /// The `UPDATE`, `CHANGE`, `DROP` and `RENAME` directives the parser read
-    /// past without applying. A file that has one describes a schema the
-    /// records above do not.
+    /// past without reading their meaning: a `CHANGE`, and a form of the
+    /// others that it does not know. A file that has one describes a schema
+    /// the records above do not.
     pub skipped: Vec<SkippedDirective>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -86,246 +101,6 @@ pub struct PendingIndex {
 }
 
 // ---------------------------------------------------------------------------
-// Tokenizer
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TokKind {
-    Word,
-    QuotedString,
-    Annotation,
-    LParen,
-    RParen,
-    Equals,
-    Comma,
-    Dot,
-}
-
-#[derive(Debug)]
-struct Token {
-    kind: TokKind,
-    start: u32,
-    end: u32,
-    /// `true` iff this is the first non-whitespace/comment token on its
-    /// physical line. Used to detect directive boundaries — a top-level
-    /// keyword at `line_start` terminates the previous directive's option
-    /// list.
-    line_start: bool,
-}
-
-struct Tokenizer<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-    at_line_start: bool,
-    tokens: Vec<Token>,
-    diagnostics: Vec<Diagnostic>,
-    file_id: FileId,
-}
-
-impl<'a> Tokenizer<'a> {
-    fn run(source: &'a str, file_id: FileId) -> (Vec<Token>, Vec<Diagnostic>) {
-        let mut t = Tokenizer {
-            bytes: source.as_bytes(),
-            pos: 0,
-            at_line_start: true,
-            tokens: Vec::with_capacity(source.len() / 6),
-            diagnostics: Vec::new(),
-            file_id,
-        };
-        t.skip_bom();
-        t.run_loop();
-        (t.tokens, t.diagnostics)
-    }
-
-    fn skip_bom(&mut self) {
-        if self.bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-            self.pos = 3;
-        }
-    }
-
-    fn run_loop(&mut self) {
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            match b {
-                b' ' | b'\t' | b'\r' => {
-                    self.pos += 1;
-                }
-                b'\n' => {
-                    self.pos += 1;
-                    self.at_line_start = true;
-                }
-                b'#' => {
-                    // Line comment: skip to end of line (common in hand-edited .df).
-                    while self.pos < self.bytes.len() && self.bytes[self.pos] != b'\n' {
-                        self.pos += 1;
-                    }
-                }
-                b'/' if self.peek(1) == Some(b'*') => {
-                    self.skip_block_comment();
-                }
-                b'(' => self.push_punct(TokKind::LParen, 1),
-                b')' => self.push_punct(TokKind::RParen, 1),
-                b'=' => self.push_punct(TokKind::Equals, 1),
-                b',' => self.push_punct(TokKind::Comma, 1),
-                b'.' => self.push_punct(TokKind::Dot, 1),
-                b'"' => self.read_quoted_string(),
-                b'@' => self.read_annotation(),
-                _ => self.read_word(),
-            }
-        }
-    }
-
-    fn peek(&self, offset: usize) -> Option<u8> {
-        self.bytes.get(self.pos + offset).copied()
-    }
-
-    fn push_punct(&mut self, kind: TokKind, len: usize) {
-        let start = self.pos as u32;
-        self.pos += len;
-        let end = self.pos as u32;
-        let line_start = self.at_line_start;
-        self.at_line_start = false;
-        self.tokens.push(Token {
-            kind,
-            start,
-            end,
-            line_start,
-        });
-    }
-
-    fn skip_block_comment(&mut self) {
-        let start = self.pos;
-        self.pos += 2; // consume `/*`
-        while self.pos + 1 < self.bytes.len() {
-            if self.bytes[self.pos] == b'*' && self.bytes[self.pos + 1] == b'/' {
-                self.pos += 2;
-                return;
-            }
-            if self.bytes[self.pos] == b'\n' {
-                self.at_line_start = true;
-            }
-            self.pos += 1;
-        }
-        // Unterminated — consume to EOF and flag.
-        self.pos = self.bytes.len();
-        self.diagnostics.push(Diagnostic::error(
-            SCHEMA0001,
-            "unterminated `/* ... */` comment".to_string(),
-            self.span(start, self.pos),
-        ));
-    }
-
-    fn read_quoted_string(&mut self) {
-        let start = self.pos;
-        let line_start = self.at_line_start;
-        self.at_line_start = false;
-        self.pos += 1; // consume opening "
-        loop {
-            if self.pos >= self.bytes.len() {
-                self.diagnostics.push(Diagnostic::error(
-                    SCHEMA0001,
-                    "unterminated quoted string".to_string(),
-                    self.span(start, self.pos),
-                ));
-                break;
-            }
-            let b = self.bytes[self.pos];
-            if b == b'"' {
-                // `""` is an embedded quote; keep going.
-                if self.peek(1) == Some(b'"') {
-                    self.pos += 2;
-                    continue;
-                }
-                self.pos += 1;
-                break;
-            }
-            // `.df` quoted strings may span multiple source lines (see
-            // Riverside `DumpFileGrammar.g4` — `QUOTED_STRING`'s `~'"'`
-            // matches any non-quote char, newlines included). Track
-            // `at_line_start` so tokens following the close-quote stay
-            // correctly classified.
-            if b == b'\n' {
-                self.at_line_start = true;
-            }
-            self.pos += 1;
-        }
-        let end = self.pos as u32;
-        self.tokens.push(Token {
-            kind: TokKind::QuotedString,
-            start: start as u32,
-            end,
-            line_start,
-        });
-    }
-
-    fn read_annotation(&mut self) {
-        let start = self.pos;
-        self.pos += 1; // @
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            if b.is_ascii_alphanumeric() || b == b'.' || b == b'_' {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-        let end = self.pos as u32;
-        let line_start = self.at_line_start;
-        self.at_line_start = false;
-        self.tokens.push(Token {
-            kind: TokKind::Annotation,
-            start: start as u32,
-            end,
-            line_start,
-        });
-    }
-
-    fn read_word(&mut self) {
-        let start = self.pos;
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            // UNQUOTED_STRING excludes: space tab newline " ' ( ) = , . #
-            // `.` is excluded so `.` is always a standalone terminator token.
-            match b {
-                b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'(' | b')' | b'=' | b',' | b'.'
-                | b'#' => break,
-                _ => self.pos += 1,
-            }
-        }
-        let end = self.pos as u32;
-        if end == start as u32 {
-            // Defensive: a char we don't know how to tokenize. Skip it with
-            // a diagnostic rather than looping forever.
-            self.diagnostics.push(Diagnostic::error(
-                SCHEMA0001,
-                format!("unexpected byte 0x{:02x}", self.bytes[start]),
-                self.span(start, start + 1),
-            ));
-            self.pos = start + 1;
-            return;
-        }
-        let line_start = self.at_line_start;
-        self.at_line_start = false;
-        self.tokens.push(Token {
-            kind: TokKind::Word,
-            start: start as u32,
-            end,
-            line_start,
-        });
-    }
-
-    fn span(&self, start: usize, end: usize) -> FileSpan {
-        FileSpan {
-            file: self.file_id,
-            span: Span {
-                start: start as u32,
-                end: end as u32,
-            },
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Parser
 // ---------------------------------------------------------------------------
 
@@ -338,6 +113,9 @@ struct Parser<'a> {
     /// The table the last `OF` or `ON` named: consecutive fields and indexes of
     /// one table share its atom and its spelling.
     last_table: Option<(OxablAtom, Arc<str>)>,
+    /// Whether the attributes being read belong to an `UPDATE`: a bare `?`
+    /// then clears the attribute.
+    patching: bool,
 }
 
 /// A word in upper case, held on the stack. A word longer than any keyword is
@@ -368,10 +146,6 @@ impl Upper {
     }
 }
 
-/// Top-level directive keywords. Encountering one of these as a `Word` at
-/// `line_start` terminates the current directive's option list.
-const DIRECTIVE_KEYWORDS: &[&str] = &["ADD", "UPDATE", "CHANGE", "DROP", "RENAME"];
-
 impl<'a> Parser<'a> {
     fn parse_dump(&mut self) {
         while self.idx < self.tokens.len() {
@@ -392,26 +166,15 @@ impl<'a> Parser<'a> {
                 self.idx += 1;
                 continue;
             };
+            // A directive keyword starts a directive only at the start of a
+            // line, as in the tree (`tree::build`). After other text on the
+            // line it is part of that text.
+            let line_start = self.tokens[self.idx].line_start;
             match word.bytes() {
-                b"ADD" => self.parse_add(),
-                b"UPDATE" | b"CHANGE" | b"DROP" | b"RENAME" => {
+                b"ADD" if line_start => self.parse_add(),
+                b"UPDATE" | b"CHANGE" | b"DROP" | b"RENAME" if line_start => {
                     let keyword = String::from_utf8_lossy(word.bytes()).into_owned();
-                    let start = self.idx;
-                    // Consume the starting keyword so skip doesn't immediately
-                    // re-match on its own `line_start` and stall.
-                    self.idx += 1;
-                    self.skip_to_next_directive();
-                    let end = self.tokens[self.idx - 1].end;
-                    self.outcome.skipped.push(SkippedDirective {
-                        keyword,
-                        source: FileSpan {
-                            file: self.file_id,
-                            span: Span {
-                                start: self.tokens[start].start,
-                                end,
-                            },
-                        },
-                    });
+                    self.parse_change(keyword);
                 }
                 _ => {
                     self.emit_unexpected();
@@ -432,7 +195,8 @@ impl<'a> Parser<'a> {
         }
         let Some(kind) = self.peek_word_upper() else {
             self.emit_unexpected();
-            if self.idx < self.tokens.len() {
+            // The footer or an annotation after a lone `ADD` is not part of it.
+            if !self.is_at_next_directive() {
                 self.idx += 1;
             }
             self.skip_to_next_directive();
@@ -471,30 +235,46 @@ impl<'a> Parser<'a> {
         // Optional `TYPE <ident>` — we ignore the value.
         if self.peek_is("TYPE") {
             self.idx += 1;
-            if self.peek_kind() == Some(TokKind::Word) {
+            if self.peek_kind() == Some(TokKind::Word) && !self.is_at_next_directive() {
                 self.idx += 1;
             }
         }
-        let mut table = Table {
-            name: fold_atom(&display_name),
-            display_name,
-            fields: Vec::new(),
-            indexes: Vec::new(),
-            area: None,
-            description: None,
-            dump_name: None,
-            frozen: false,
-            hidden: false,
-            label: None,
-            valexp: None,
-            valmsg: None,
-            source,
+        let mut patch = TablePatch {
+            table: Table::new(display_name, source),
+            set: AttributeSet::default(),
+            deleted_triggers: Vec::new(),
         };
-        self.consume_table_options(&mut table);
-        self.outcome.tables.push(table);
+        self.consume_table_options(&mut patch);
+        self.outcome.tables.push(patch.table);
     }
 
-    fn consume_table_options(&mut self, t: &mut Table) {
+    /// The text of a table attribute: a quoted string, or in an `UPDATE` the
+    /// bare `?` that clears it.
+    fn table_text(&mut self) -> Option<String> {
+        if self.patching && self.peek_is("?") {
+            self.idx += 1;
+            return None;
+        }
+        if self.is_at_next_directive() {
+            // The attribute has no value: the next directive is not it.
+            self.emit_missing_value();
+            return None;
+        }
+        self.expect_quoted().map(|(s, _)| s)
+    }
+
+    /// The value of an attribute that a `.df` writes quoted or bare: a quoted
+    /// string, a word, or `?` for no value.
+    fn table_value(&mut self) -> Option<String> {
+        if self.peek_is("?") {
+            self.idx += 1;
+            return None;
+        }
+        self.expect_string_or_word()
+    }
+
+    fn consume_table_options(&mut self, p: &mut TablePatch) {
+        use table_bits as b;
         loop {
             if self.is_at_next_directive() {
                 break;
@@ -504,46 +284,181 @@ impl<'a> Parser<'a> {
                 self.idx += 1;
                 continue;
             };
-            match attr.bytes() {
+            let bit = match attr.bytes() {
                 b"AREA" => {
                     self.idx += 1;
-                    t.area = self.expect_quoted().map(|(s, _)| s);
+                    p.table.area = self.table_text();
+                    b::AREA
                 }
                 b"DESCRIPTION" => {
                     self.idx += 1;
-                    t.description = self.expect_quoted().map(|(s, _)| s);
+                    p.table.description = self.table_text();
+                    b::DESCRIPTION
                 }
                 b"LABEL" => {
                     self.idx += 1;
-                    t.label = self.expect_quoted().map(|(s, _)| s);
+                    p.table.label = self.table_text();
+                    b::LABEL
                 }
                 b"DUMP-NAME" => {
                     self.idx += 1;
-                    t.dump_name = self.expect_quoted().map(|(s, _)| s);
+                    p.table.dump_name = self.table_text();
+                    b::DUMP_NAME
                 }
                 b"FROZEN" => {
                     self.idx += 1;
-                    t.frozen = true;
+                    p.table.frozen = true;
+                    b::FROZEN
                 }
                 b"HIDDEN" => {
                     self.idx += 1;
-                    t.hidden = true;
+                    p.table.hidden = true;
+                    b::HIDDEN
                 }
                 b"VALEXP" => {
                     self.idx += 1;
-                    t.valexp = self.expect_quoted().map(|(s, _)| s);
+                    p.table.valexp = self.table_text();
+                    b::VALEXP
                 }
-                b"VALMSG" | b"VALMSG-SA" | b"LABEL-SA" => {
+                b"VALMSG" => {
                     self.idx += 1;
-                    let v = self.expect_quoted().map(|(s, _)| s);
-                    if attr.bytes() == b"VALMSG" {
-                        t.valmsg = v;
-                    }
+                    p.table.valmsg = self.table_text();
+                    b::VALMSG
                 }
-                b"TABLE-TRIGGER" => self.skip_table_trigger(),
-                _ => self.skip_unknown_attr(),
+                b"VALMSG-SA" | b"LABEL-SA" => {
+                    self.idx += 1;
+                    let _ = self.table_text();
+                    0
+                }
+                b"TABLE-TRIGGER" => {
+                    self.read_trigger(&mut p.table.triggers, &mut p.deleted_triggers);
+                    0
+                }
+                _ => self.consume_table_storage(p, &attr),
+            };
+            p.set.insert(bit);
+        }
+    }
+
+    /// The table attributes of storage and tenancy. Returns the bit of the
+    /// attribute it read, or 0 for one it skipped.
+    fn consume_table_storage(&mut self, p: &mut TablePatch, attr: &Upper) -> u64 {
+        use table_bits as b;
+        match attr.bytes() {
+            b"CATEGORY" => {
+                self.idx += 1;
+                p.table.category = self.table_value();
+                b::CATEGORY
+            }
+            b"MULTITENANT" => {
+                p.table.multitenant = self.flag_value();
+                b::MULTITENANT
+            }
+            b"KEEP-DEFAULT-AREA" => {
+                p.table.keep_default_area = self.flag_value();
+                b::KEEP_DEFAULT_AREA
+            }
+            b"BUFFER-POOL" => {
+                self.idx += 1;
+                p.table.buffer_pool = self.table_value();
+                b::BUFFER_POOL
+            }
+            b"ENCRYPTION" => {
+                p.table.encryption = self.flag_option();
+                b::ENCRYPTION
+            }
+            b"CIPHER-NAME" => {
+                self.idx += 1;
+                p.table.cipher_name = self.table_value();
+                b::CIPHER_NAME
+            }
+            _ => {
+                self.skip_unknown_attr();
+                0
             }
         }
+    }
+
+    /// An attribute that is a flag, or a flag with a `yes` or `no` after it
+    /// on the same line. The keyword is at the cursor.
+    fn flag_value(&mut self) -> bool {
+        self.flag_option().unwrap_or(true)
+    }
+
+    /// The keyword at the cursor and the `yes` or `no` after it on the same
+    /// line: `Some` of the answer, or `None` when it has none or another word.
+    fn flag_option(&mut self) -> Option<bool> {
+        self.idx += 1;
+        let t = self.tokens.get(self.idx)?;
+        if t.kind != TokKind::Word || t.line_start || self.is_at_next_directive() {
+            return None;
+        }
+        let word = self.word_text(t);
+        self.idx += 1;
+        if word.eq_ignore_ascii_case("yes") || word.eq_ignore_ascii_case("true") {
+            Some(true)
+        } else if word.eq_ignore_ascii_case("no") || word.eq_ignore_ascii_case("false") {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// A `TABLE-TRIGGER` or `FIELD-TRIGGER`, with the keyword at the cursor:
+    /// `"event" [OVERRIDE|NO-OVERRIDE] PROCEDURE "name" [CRC "x"]`, or
+    /// `"event" DELETE` in an `UPDATE`. A trigger goes to `triggers`; the event
+    /// of a `DELETE` goes to `deleted`.
+    fn read_trigger(&mut self, triggers: &mut Vec<Trigger>, deleted: &mut Vec<String>) {
+        self.idx += 1;
+        let Some(event) = self.trigger_word() else {
+            self.skip_unknown_attr_values();
+            return;
+        };
+        let mut trigger = Trigger {
+            event,
+            procedure: None,
+            overridable: false,
+            crc: None,
+        };
+        let mut delete = false;
+        while let Some(t) = self.tokens.get(self.idx) {
+            if t.line_start || self.is_at_next_directive() {
+                break;
+            }
+            let word = Upper::new(self.word_text(t));
+            let named = t.kind == TokKind::Word;
+            self.idx += 1;
+            match word.bytes() {
+                b"OVERRIDE" if named => trigger.overridable = true,
+                b"NO-OVERRIDE" if named => trigger.overridable = false,
+                b"DELETE" if named => delete = true,
+                b"PROCEDURE" if named => trigger.procedure = self.trigger_word(),
+                b"CRC" if named => {
+                    trigger.crc = self.trigger_word().filter(|crc| crc != "?");
+                }
+                _ => {}
+            }
+        }
+        if delete {
+            deleted.push(trigger.event);
+        } else {
+            triggers.push(trigger);
+        }
+    }
+
+    /// The quoted string or word at the cursor, which `self.idx` passes.
+    fn trigger_word(&mut self) -> Option<String> {
+        let t = self.tokens.get(self.idx)?;
+        if t.line_start {
+            return None;
+        }
+        let text = match t.kind {
+            TokKind::QuotedString => self.quoted_string_contents(t).into_owned(),
+            TokKind::Word => self.word_text(t).to_string(),
+            _ => return None,
+        };
+        self.idx += 1;
+        Some(text)
     }
 
     fn parse_add_sequence(&mut self) {
@@ -551,16 +466,25 @@ impl<'a> Parser<'a> {
             self.skip_to_next_directive();
             return;
         };
-        let mut seq = Sequence {
-            name: fold_atom(&display_name),
-            display_name,
-            initial: None,
-            increment: None,
-            min_val: None,
-            max_val: None,
-            cycle_on_limit: false,
-            source,
+        let mut patch = SequencePatch {
+            sequence: Sequence {
+                name: fold_atom(&display_name),
+                display_name,
+                initial: None,
+                increment: None,
+                min_val: None,
+                max_val: None,
+                cycle_on_limit: false,
+                source,
+            },
+            set: AttributeSet::default(),
         };
+        self.consume_sequence_options(&mut patch);
+        self.outcome.sequences.push(patch.sequence);
+    }
+
+    fn consume_sequence_options(&mut self, p: &mut SequencePatch) {
+        use sequence_bits as b;
         loop {
             if self.is_at_next_directive() {
                 break;
@@ -569,35 +493,43 @@ impl<'a> Parser<'a> {
                 self.idx += 1;
                 continue;
             };
-            match attr.bytes() {
+            let bit = match attr.bytes() {
                 b"INITIAL" => {
                     self.idx += 1;
-                    seq.initial = self.expect_i64();
+                    p.sequence.initial = self.expect_i64();
+                    b::INITIAL
                 }
                 b"INCREMENT" => {
                     self.idx += 1;
-                    seq.increment = self.expect_i64();
+                    p.sequence.increment = self.expect_i64();
+                    b::INCREMENT
                 }
                 b"MIN-VAL" => {
                     self.idx += 1;
-                    seq.min_val = self.expect_i64();
+                    p.sequence.min_val = self.expect_i64();
+                    b::MIN_VAL
                 }
                 b"MAX-VAL" => {
                     self.idx += 1;
-                    seq.max_val = self.expect_i64();
+                    p.sequence.max_val = self.expect_i64();
+                    b::MAX_VAL
                 }
                 b"CYCLE-ON-LIMIT" => {
                     self.idx += 1;
                     if self.peek_kind() == Some(TokKind::Word) && !self.tokens[self.idx].line_start
                     {
-                        seq.cycle_on_limit = self.peek_is("YES");
+                        p.sequence.cycle_on_limit = self.peek_is("YES");
                         self.idx += 1;
                     }
+                    b::CYCLE
                 }
-                _ => self.skip_unknown_attr(),
-            }
+                _ => {
+                    self.skip_unknown_attr();
+                    0
+                }
+            };
+            p.set.insert(bit);
         }
-        self.outcome.sequences.push(seq);
     }
 
     fn parse_add_field(&mut self) {
@@ -624,36 +556,30 @@ impl<'a> Parser<'a> {
                 return;
             }
         };
-        let mut field = Field {
-            name: fold_atom(&field_name),
-            display_name: field_name,
-            data_type,
-            extent: None,
-            mandatory: false,
-            case_sensitive: false,
-            format: None,
-            label: None,
-            initial: None,
-            description: None,
-            decimals: None,
-            position: None,
-            order: None,
-            max_width: None,
-            help: None,
-            valexp: None,
-            valmsg: None,
-            extras: Vec::new(),
-            source: field_source,
+        let mut patch = FieldPatch {
+            field: Field::new(field_name, data_type, field_source),
+            set: AttributeSet::default(),
+            deleted_triggers: Vec::new(),
         };
-        self.consume_field_options(&mut field);
+        self.consume_field_options(&mut patch);
         self.outcome.fields.push(PendingField {
             table,
             table_display,
-            field,
+            field: patch.field,
         });
     }
 
-    fn consume_field_options(&mut self, f: &mut Field) {
+    /// The text of a field attribute: a quoted string or a word, and in an
+    /// `UPDATE` the bare `?` that clears it.
+    fn field_text(&mut self) -> Option<String> {
+        if self.patching && self.peek_is("?") {
+            self.idx += 1;
+            return None;
+        }
+        self.expect_string_or_word()
+    }
+
+    fn consume_field_options(&mut self, p: &mut FieldPatch) {
         loop {
             if self.is_at_next_directive() {
                 break;
@@ -662,79 +588,146 @@ impl<'a> Parser<'a> {
                 self.idx += 1;
                 continue;
             };
-            match attr.bytes() {
-                b"FORMAT" => {
-                    self.idx += 1;
-                    f.format = self.expect_string_or_word();
-                }
-                b"INITIAL" => {
-                    self.idx += 1;
-                    let quoted = self
-                        .tokens
-                        .get(self.idx)
-                        .is_some_and(|t| t.kind == TokKind::QuotedString);
-                    f.initial = self.expect_string_or_word();
-                    if quoted && f.initial.as_deref() == Some("?") {
-                        f.extras
-                            .push((fold_atom(Field::INITIAL_QUOTED), String::new()));
-                    }
-                }
-                b"LABEL" => {
-                    self.idx += 1;
-                    f.label = self.expect_string_or_word();
-                }
-                b"DESCRIPTION" => {
-                    self.idx += 1;
-                    f.description = self.expect_string_or_word();
-                }
-                b"HELP" => {
-                    self.idx += 1;
-                    f.help = self.expect_string_or_word();
-                }
-                b"VALEXP" => {
-                    self.idx += 1;
-                    f.valexp = self.expect_string_or_word();
-                }
-                b"VALMSG" => {
-                    self.idx += 1;
-                    f.valmsg = self.expect_string_or_word();
-                }
-                b"POSITION" => {
-                    self.idx += 1;
-                    f.position = self.expect_u32();
-                }
-                b"ORDER" => {
-                    self.idx += 1;
-                    f.order = self.expect_u32();
-                }
-                b"MAX-WIDTH" => {
-                    self.idx += 1;
-                    f.max_width = self.expect_u32();
-                }
-                b"DECIMALS" => {
-                    self.idx += 1;
-                    f.decimals = self.expect_u32();
-                }
-                b"EXTENT" => {
-                    self.idx += 1;
-                    f.extent = self.expect_u32();
-                }
-                b"MANDATORY" => {
-                    self.idx += 1;
-                    f.mandatory = true;
-                }
-                b"CASE-SENSITIVE" => {
-                    self.idx += 1;
-                    f.case_sensitive = true;
-                }
-                b"NOT-CASE-SENSITIVE" => {
-                    self.idx += 1;
-                    f.case_sensitive = false;
-                }
-                b"FIELD-TRIGGER" => self.skip_field_trigger(),
-                _ => self.collect_extra(f),
+            let bit = self
+                .consume_field_text(p, &attr)
+                .or_else(|| self.consume_field_number(p, &attr))
+                .or_else(|| self.consume_field_flag(p, &attr))
+                .or_else(|| self.consume_field_detail(p, &attr));
+            match bit {
+                Some(bit) => p.set.insert(bit),
+                None => self.collect_extra(&mut p.field),
             }
         }
+    }
+
+    /// The text attributes of a field. `None` when `attr` is another kind.
+    fn consume_field_text(&mut self, p: &mut FieldPatch, attr: &Upper) -> Option<u64> {
+        use field_bits as b;
+        let (bit, slot) = match attr.bytes() {
+            b"FORMAT" => (b::FORMAT, &mut p.field.format),
+            b"LABEL" => (b::LABEL, &mut p.field.label),
+            b"DESCRIPTION" => (b::DESCRIPTION, &mut p.field.description),
+            b"HELP" => (b::HELP, &mut p.field.help),
+            b"VALEXP" => (b::VALEXP, &mut p.field.valexp),
+            b"VALMSG" => (b::VALMSG, &mut p.field.valmsg),
+            b"COLUMN-LABEL" => (b::COLUMN_LABEL, &mut p.field.column_label),
+            b"INITIAL" => {
+                self.idx += 1;
+                let quoted = self
+                    .tokens
+                    .get(self.idx)
+                    .is_some_and(|t| t.kind == TokKind::QuotedString);
+                p.field.initial = self.expect_string_or_word();
+                if quoted && p.field.initial.as_deref() == Some("?") {
+                    p.field
+                        .extras
+                        .push((fold_atom(Field::INITIAL_QUOTED), String::new()));
+                }
+                return Some(b::INITIAL);
+            }
+            _ => return None,
+        };
+        self.idx += 1;
+        *slot = self.field_text();
+        Some(bit)
+    }
+
+    /// The number attributes of a field. `None` when `attr` is another kind.
+    fn consume_field_number(&mut self, p: &mut FieldPatch, attr: &Upper) -> Option<u64> {
+        use field_bits as b;
+        let (bit, slot) = match attr.bytes() {
+            b"POSITION" => (b::POSITION, &mut p.field.position),
+            b"ORDER" => (b::ORDER, &mut p.field.order),
+            b"MAX-WIDTH" => (b::MAX_WIDTH, &mut p.field.max_width),
+            b"DECIMALS" => (b::DECIMALS, &mut p.field.decimals),
+            b"EXTENT" => (b::EXTENT, &mut p.field.extent),
+            _ => return None,
+        };
+        self.idx += 1;
+        *slot = self.expect_u32();
+        Some(bit)
+    }
+
+    /// The flags of a field. `None` when `attr` is another kind.
+    fn consume_field_flag(&mut self, p: &mut FieldPatch, attr: &Upper) -> Option<u64> {
+        use field_bits as b;
+        let (bit, mandatory, case_sensitive) = match attr.bytes() {
+            b"MANDATORY" => (b::MANDATORY, Some(true), None),
+            b"NULL-ALLOWED" => (b::MANDATORY, Some(false), None),
+            b"CASE-SENSITIVE" => (b::CASE_SENSITIVE, None, Some(true)),
+            b"NOT-CASE-SENSITIVE" => (b::CASE_SENSITIVE, None, Some(false)),
+            _ => return None,
+        };
+        self.idx += 1;
+        p.field.mandatory = mandatory.unwrap_or(p.field.mandatory);
+        p.field.case_sensitive = case_sensitive.unwrap_or(p.field.case_sensitive);
+        Some(bit)
+    }
+
+    /// The triggers, the LOB attributes and the `-SA` texts of a field, which
+    /// go to its `details`. `None` when `attr` is another kind.
+    fn consume_field_detail(&mut self, p: &mut FieldPatch, attr: &Upper) -> Option<u64> {
+        use field_bits as b;
+        let bit = match attr.bytes() {
+            b"FIELD-TRIGGER" => {
+                let details = p.field.details.get_or_insert_with(Box::default);
+                self.read_trigger(&mut details.triggers, &mut p.deleted_triggers);
+                return Some(0);
+            }
+            b"LOB-AREA" => b::LOB_AREA,
+            b"LOB-SIZE" => b::LOB_SIZE,
+            b"LOB-BYTES" => b::LOB_BYTES,
+            b"CLOB-CODEPAGE" => b::CLOB_CODEPAGE,
+            b"CLOB-COLLATION" => b::CLOB_COLLATION,
+            b"CLOB-TYPE" => b::CLOB_TYPE,
+            b"LABEL-SA" => b::LABEL_SA,
+            b"COLUMN-LABEL-SA" => b::COLUMN_LABEL_SA,
+            b"FORMAT-SA" => b::FORMAT_SA,
+            b"INITIAL-SA" => b::INITIAL_SA,
+            b"HELP-SA" => b::HELP_SA,
+            b"VALMSG-SA" => b::VALMSG_SA,
+            _ => return None,
+        };
+        self.idx += 1;
+        let text = if bit == b::LOB_BYTES || bit == b::CLOB_TYPE {
+            None
+        } else {
+            self.detail_text()
+        };
+        let number = match bit {
+            b::LOB_BYTES => self.expect_u64(),
+            b::CLOB_TYPE => self.expect_u32().map(u64::from),
+            _ => None,
+        };
+        let details = p.field.details.get_or_insert_with(Box::default);
+        match bit {
+            b::LOB_AREA => details.lob_area = text,
+            b::LOB_SIZE => details.lob_size = text,
+            b::LOB_BYTES => details.lob_bytes = number,
+            b::CLOB_CODEPAGE => details.clob_codepage = text,
+            b::CLOB_COLLATION => details.clob_collation = text,
+            b::CLOB_TYPE => details.clob_type = number.and_then(|n| u32::try_from(n).ok()),
+            b::LABEL_SA => details.label_sa = text,
+            b::COLUMN_LABEL_SA => details.column_label_sa = text,
+            b::FORMAT_SA => details.format_sa = text,
+            b::INITIAL_SA => details.initial_sa = text,
+            b::HELP_SA => details.help_sa = text,
+            _ => details.valmsg_sa = text,
+        }
+        if **details == FieldDetails::default() {
+            p.field.details = None;
+        }
+        Some(bit)
+    }
+
+    /// The value of an attribute that few fields set: a quoted string, a
+    /// word, or `?` for no value.
+    fn detail_text(&mut self) -> Option<String> {
+        if self.peek_is("?") {
+            self.idx += 1;
+            return None;
+        }
+        self.expect_string_or_word()
     }
 
     fn collect_extra(&mut self, f: &mut Field) {
@@ -761,7 +754,15 @@ impl<'a> Parser<'a> {
                 TokKind::LParen | TokKind::RParen | TokKind::Equals | TokKind::Comma => {
                     Cow::Borrowed(self.raw_slice(t))
                 }
-                TokKind::Dot | TokKind::Annotation => break,
+                // The tokenizer of the model gives no trivia.
+                TokKind::Dot
+                | TokKind::Annotation
+                | TokKind::Whitespace
+                | TokKind::Newline
+                | TokKind::LineComment
+                | TokKind::BlockComment
+                | TokKind::Bom
+                | TokKind::Error => break,
             };
             if !first {
                 out.push(' ');
@@ -786,27 +787,22 @@ impl<'a> Parser<'a> {
             self.skip_to_next_directive();
             return;
         };
-        let mut index = Index {
-            name: fold_atom(&name),
-            display_name: name,
-            unique,
-            primary: false,
-            word: false,
-            inactive: false,
-            area: None,
-            description: None,
-            fields: Vec::new(),
-            source,
+        let mut index = Index::new(name, source);
+        index.unique = unique;
+        let mut patch = IndexPatch {
+            index,
+            set: AttributeSet::default(),
         };
-        self.consume_index_options(&mut index);
+        self.consume_index_options(&mut patch);
         self.outcome.indexes.push(PendingIndex {
             table,
             table_display,
-            index,
+            index: patch.index,
         });
     }
 
-    fn consume_index_options(&mut self, i: &mut Index) {
+    fn consume_index_options(&mut self, p: &mut IndexPatch) {
+        use index_bits as b;
         loop {
             if self.is_at_next_directive() {
                 break;
@@ -815,42 +811,56 @@ impl<'a> Parser<'a> {
                 self.idx += 1;
                 continue;
             };
-            match attr.bytes() {
+            let i = &mut p.index;
+            let bit = match attr.bytes() {
                 b"AREA" => {
                     self.idx += 1;
-                    i.area = self.expect_quoted().map(|(s, _)| s);
+                    i.area = self.table_text();
+                    b::AREA
                 }
                 b"UNIQUE" => {
                     self.idx += 1;
                     i.unique = true;
+                    b::UNIQUE
                 }
                 b"PRIMARY" => {
                     self.idx += 1;
                     i.primary = true;
+                    b::PRIMARY
                 }
                 b"WORD" => {
                     self.idx += 1;
                     i.word = true;
+                    b::WORD
                 }
                 b"INACTIVE" => {
                     self.idx += 1;
                     i.inactive = true;
+                    b::INACTIVE
                 }
                 b"DESCRIPTION" => {
                     self.idx += 1;
-                    i.description = self.expect_quoted().map(|(s, _)| s);
+                    i.description = self.table_text();
+                    b::DESCRIPTION
                 }
                 b"INDEX-FIELD" => {
                     self.idx += 1;
                     if let Some(field) = self.parse_index_field() {
-                        i.fields.push(field);
+                        p.index.fields.push(field);
                     }
+                    b::FIELDS
                 }
                 b"IS-LOCAL" => {
                     self.idx += 1;
+                    i.is_local = true;
+                    b::IS_LOCAL
                 }
-                _ => self.skip_unknown_attr(),
-            }
+                _ => {
+                    self.skip_unknown_attr();
+                    0
+                }
+            };
+            p.set.insert(bit);
         }
     }
 
@@ -916,17 +926,7 @@ impl<'a> Parser<'a> {
         let Some(t) = self.tokens.get(self.idx) else {
             return true;
         };
-        match t.kind {
-            TokKind::Annotation => true,
-            TokKind::Dot if t.line_start => true,
-            TokKind::Word if t.line_start => {
-                let word = self.word_text(t);
-                DIRECTIVE_KEYWORDS
-                    .iter()
-                    .any(|keyword| word.eq_ignore_ascii_case(keyword))
-            }
-            _ => false,
-        }
+        starts_directive(t.kind, t.line_start, self.word_text(t))
     }
 
     fn expect_quoted(&mut self) -> Option<(String, FileSpan)> {
@@ -937,15 +937,21 @@ impl<'a> Parser<'a> {
     /// The table that an `OF` or `ON` names: its folded atom and its spelling.
     fn expect_table(&mut self) -> Option<(OxablAtom, Arc<str>)> {
         let (name, _) = self.expect_quoted_cow()?;
+        Some(self.table_ref(&name))
+    }
+
+    /// The folded atom and the shared spelling of table `name`: consecutive
+    /// references to one table share both.
+    fn table_ref(&mut self, name: &str) -> (OxablAtom, Arc<str>) {
         if let Some((atom, shown)) = &self.last_table
             && **shown == *name
         {
-            return Some((atom.clone(), Arc::clone(shown)));
+            return (atom.clone(), Arc::clone(shown));
         }
-        let atom = fold_atom(&name);
-        let shown: Arc<str> = Arc::from(&*name);
+        let atom = fold_atom(name);
+        let shown: Arc<str> = Arc::from(name);
         self.last_table = Some((atom.clone(), Arc::clone(&shown)));
-        Some((atom, shown))
+        (atom, shown)
     }
 
     fn expect_quoted_cow(&mut self) -> Option<(Cow<'a, str>, FileSpan)> {
@@ -971,7 +977,7 @@ impl<'a> Parser<'a> {
 
     fn expect_word(&mut self) -> Option<&'a str> {
         let t = self.tokens.get(self.idx)?;
-        if t.kind != TokKind::Word {
+        if t.kind != TokKind::Word || self.is_at_next_directive() {
             self.emit_at(
                 self.idx,
                 format!("expected identifier, got `{}`", self.raw_slice(t)),
@@ -1014,6 +1020,11 @@ impl<'a> Parser<'a> {
                 self.idx += 1;
                 Some(v)
             }
+            TokKind::Word if self.is_at_next_directive() => {
+                // The attribute has no value: the next directive is not it.
+                self.emit_missing_value();
+                None
+            }
             TokKind::Word => {
                 let v = self.word_text(t).to_string();
                 self.idx += 1;
@@ -1044,6 +1055,21 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn expect_u64(&mut self) -> Option<u64> {
+        let t = self.tokens.get(self.idx)?;
+        if t.kind != TokKind::Word {
+            return None;
+        }
+        let text = self.word_text(t);
+        if text == "?" {
+            self.idx += 1;
+            return None;
+        }
+        let parsed = text.parse::<u64>().ok()?;
+        self.idx += 1;
+        Some(parsed)
+    }
+
     /// A signed integer, or `?` (no value). Anything else is left unconsumed.
     fn expect_i64(&mut self) -> Option<i64> {
         let t = self.tokens.get(self.idx)?;
@@ -1071,36 +1097,17 @@ impl<'a> Parser<'a> {
         // its value(s) until the next attribute or directive. This keeps us
         // resilient to format drift across OpenEdge versions.
         self.idx += 1;
+        self.skip_unknown_attr_values();
+    }
+
+    /// Skip the rest of an attribute: the tokens up to the next one.
+    fn skip_unknown_attr_values(&mut self) {
         while self.idx < self.tokens.len() {
             let t = &self.tokens[self.idx];
             if t.line_start {
                 break;
             }
             if self.is_at_next_directive() {
-                break;
-            }
-            self.idx += 1;
-        }
-    }
-
-    fn skip_table_trigger(&mut self) {
-        // TABLE-TRIGGER "name" (OVERRIDE? NO-OVERRIDE? PROCEDURE "name" (CRC "x")? | DELETE)
-        self.idx += 1;
-        while self.idx < self.tokens.len() {
-            let t = &self.tokens[self.idx];
-            if t.line_start {
-                // Next attribute or directive.
-                break;
-            }
-            self.idx += 1;
-        }
-    }
-
-    fn skip_field_trigger(&mut self) {
-        self.idx += 1;
-        while self.idx < self.tokens.len() {
-            let t = &self.tokens[self.idx];
-            if t.line_start {
                 break;
             }
             self.idx += 1;
@@ -1162,6 +1169,17 @@ impl<'a> Parser<'a> {
             .push(Diagnostic::error(SCHEMA0001, msg, span));
     }
 
+    /// A diagnostic on the attribute keyword just before the cursor, which
+    /// has no value.
+    fn emit_missing_value(&mut self) {
+        let attr = match self.idx.checked_sub(1).and_then(|i| self.tokens.get(i)) {
+            Some(t) => self.raw_slice(t).to_ascii_uppercase(),
+            None => String::new(),
+        };
+        let at = self.idx.saturating_sub(1);
+        self.emit_at(at, format!("attribute `{attr}` has no value"));
+    }
+
     fn emit_unexpected(&mut self) {
         let snippet = self
             .tokens
@@ -1180,33 +1198,7 @@ impl<'a> Parser<'a> {
     }
 
     fn quoted_string_contents(&self, t: &Token) -> Cow<'a, str> {
-        let raw = self.raw_slice(t);
-        // Strip opening/closing quote; decode `""` → `"`.
-        if raw.len() < 2 || !raw.starts_with('"') {
-            return Cow::Borrowed(raw);
-        }
-        let end = if raw.ends_with('"') && raw.len() >= 2 {
-            raw.len() - 1
-        } else {
-            raw.len()
-        };
-        let inner = &raw[1..end];
-        if !inner.contains("\"\"") {
-            return Cow::Borrowed(inner);
-        }
-        let mut out = String::with_capacity(inner.len());
-        let bytes = inner.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'"' && bytes.get(i + 1) == Some(&b'"') {
-                out.push('"');
-                i += 2;
-            } else {
-                out.push(bytes[i] as char);
-                i += 1;
-            }
-        }
-        Cow::Owned(out)
+        quoted_contents(self.raw_slice(t))
     }
 }
 
@@ -1384,18 +1376,69 @@ ADD SEQUENCE "Odd"
     }
 
     #[test]
-    fn skips_update_drop_rename() {
+    fn reads_update_drop_rename_and_skips_change() {
         let out = parse(
             r#"
 UPDATE TABLE "Old"
   ENCRYPTION YES
 DROP TABLE "Gone"
 RENAME FIELD "a" OF "T" TO "b"
+CHANGE TABLE "Odd"
 ADD TABLE "Kept"
 "#,
         );
         assert_eq!(out.tables.len(), 1);
         assert_eq!(out.tables[0].display_name, "Kept");
+        let kinds: Vec<_> = out
+            .changes
+            .iter()
+            .map(|c| (c.action.keyword(), c.target.describe()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("UPDATE", "table `Old`".to_string()),
+                ("DROP", "table `Gone`".to_string()),
+                ("RENAME", "field `a` of table `T`".to_string()),
+            ]
+        );
+        let skipped: Vec<_> = out.skipped.iter().map(|s| s.keyword.as_str()).collect();
+        assert_eq!(skipped, ["CHANGE"]);
+        assert!(out.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn a_change_covers_its_whole_directive() {
+        let src = "DROP INDEX \"i\" ON \"t\"\nUPDATE TABLE \"t\"\n  LABEL \"x\"\n";
+        let out = parse(src);
+        let spans: Vec<&str> = out
+            .changes
+            .iter()
+            .map(|c| &src[c.source.span.start as usize..c.source.span.end as usize])
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                "DROP INDEX \"i\" ON \"t\"",
+                "UPDATE TABLE \"t\"\n  LABEL \"x\""
+            ]
+        );
+    }
+
+    #[test]
+    fn an_update_that_writes_nothing_sets_nothing() {
+        let out = parse("UPDATE TABLE \"t\"\nUPDATE FIELD \"f\" OF \"t\"\n");
+        for change in &out.changes {
+            let crate::patch::ChangeAction::Update(patch) = &change.action else {
+                panic!("an update");
+            };
+            let set = match patch {
+                crate::patch::Patch::Table(p) => p.set,
+                crate::patch::Patch::Field(p) => p.set,
+                _ => panic!("a table or a field"),
+            };
+            assert_eq!(set, crate::patch::AttributeSet::default());
+        }
     }
 
     #[test]

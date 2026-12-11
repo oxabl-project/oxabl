@@ -148,6 +148,13 @@ pub struct IndexChoice {
     pub range: bool,
     /// No bracket: the search reads the whole index (XREF `WHOLE-INDEX`).
     pub whole: bool,
+    /// The phrase has a condition: a `WHERE`, an `OF` join or a key value.
+    /// With no condition, a whole-index search is what the statement asks for.
+    pub criteria: bool,
+    /// An active, non-word, unique index of the table has an equality match on
+    /// every component (the fields of an `OF` join included): a `FIND` finds
+    /// at most one record.
+    pub unique_match: bool,
 }
 
 /// Why the model does not name an index.
@@ -157,8 +164,13 @@ pub enum IndexUnknown {
     NoSchema,
     /// The schema (or the file, for a temp-table) does not define the table.
     UnknownTable,
-    /// `USE-INDEX` names an index the table does not have.
+    /// `USE-INDEX` names no index of the table, neither by its exact name nor
+    /// as a prefix of one (compile error 229).
     UnknownIndex,
+    /// `USE-INDEX` names an index the table has, but it is inactive. The
+    /// program compiles and fails at run time (error 995), so the model names
+    /// no index.
+    InactiveIndex,
     /// The compiler may combine several indexes (`OR`, or `AND` over full
     /// equality matches of several indexes) in a `FOR`, `PRESELECT` or
     /// `OPEN QUERY`.
@@ -171,6 +183,17 @@ pub enum IndexUnknown {
     Unreadable,
     /// A `CONTAINS` on a field with no word index.
     NoWordIndex,
+    /// A name in a criterion is no field of the phrase's table and no name
+    /// the file declares: it may be a member the file does not show (an
+    /// inherited property, a variable of an include that did not arrive), or
+    /// an abbreviation of a field. The model does not choose.
+    UnresolvedName,
+    /// `USE-INDEX` names a prefix of several indexes of the table. The
+    /// compiler's choice is not known to the model.
+    AmbiguousIndex,
+    /// `NOT f` for a logical field `f` of the phrase's table. The compiler may
+    /// bracket an index that starts with `f`; the model does not know.
+    LogicalField,
 }
 
 impl IndexUnknown {
@@ -180,11 +203,15 @@ impl IndexUnknown {
             IndexUnknown::NoSchema => "no-schema",
             IndexUnknown::UnknownTable => "unknown-table",
             IndexUnknown::UnknownIndex => "unknown-index",
+            IndexUnknown::InactiveIndex => "inactive-index",
             IndexUnknown::MultiIndex => "multi-index",
             IndexUnknown::OfJoin => "of-join",
             IndexUnknown::Unexpanded => "unexpanded",
             IndexUnknown::Unreadable => "unreadable",
             IndexUnknown::NoWordIndex => "no-word-index",
+            IndexUnknown::UnresolvedName => "unresolved-name",
+            IndexUnknown::AmbiguousIndex => "ambiguous-index",
+            IndexUnknown::LogicalField => "logical-field",
         }
     }
 }
@@ -196,8 +223,33 @@ pub enum Access {
     /// `TABLE-SCAN`: no index.
     TableScan,
     /// `WHERE ROWID(b) = ...` or `RECID(b) = ...`: no index.
-    Rowid,
+    Rowid(RowidKey),
     Unknown(IndexUnknown),
+}
+
+/// Where the value of a `ROWID`/`RECID` search comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowidKey {
+    /// A record the program already holds (`ROWID(b)` of another buffer, a
+    /// variable, a literal): the search fetches that record again, mostly to
+    /// lock it.
+    Record,
+    /// A field of another buffer that stores a record id: the search follows
+    /// a reference, like a join.
+    Field,
+}
+
+/// The form of a `FIND`: which record of the matches it reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FindForm {
+    /// No `FIRST`, `LAST`, `NEXT`, `PREV` or `CURRENT`: the phrase must match
+    /// one record, and the compiler's run time raises an error for more.
+    Unique,
+    First,
+    Last,
+    Next,
+    Prev,
+    Current,
 }
 
 /// One database or temp-table effect of a statement.
@@ -224,6 +276,33 @@ pub struct Effect {
     /// How a search finds its records. `None` for a write, a `GET`, and
     /// `FIND CURRENT`, which do not search.
     pub access: Option<Access>,
+    /// The form of a `FIND`; `None` for every other effect.
+    pub find: Option<FindForm>,
+    /// The `USE-INDEX` name as written, when the phrase has one.
+    pub use_index: Option<String>,
+    /// What is wrong with that name, whatever the access is.
+    pub use_index_fault: Option<UseIndexFault>,
+}
+
+/// What is wrong with a `USE-INDEX` name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UseIndexFault {
+    /// The name is no index of the table, and no prefix of one (compile error
+    /// 229).
+    Unknown,
+    /// The index is inactive: the program compiles and fails at run time
+    /// (error 995).
+    Inactive,
+}
+
+impl UseIndexFault {
+    /// Kebab-case name used in dumps.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            UseIndexFault::Unknown => "unknown",
+            UseIndexFault::Inactive => "inactive",
+        }
+    }
 }
 
 /// Why a unit's effects may be incomplete.

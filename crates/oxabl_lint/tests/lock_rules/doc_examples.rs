@@ -1,14 +1,15 @@
 //! The two `abl` blocks of each LK, TX, DB and NL rule's module docs: the first is the
 //! bad example and must fire; the second is the fixed one and must not, for
-//! any of the ten rules.
+//! any of the rules. The `strict.access` rules read indexes, so their examples
+//! run against `ACCESS_SCHEMA`.
 
 use oxabl_lint::{
-    default_lock, field_after_failed_find, find_in_loop, implicit_transaction,
+    default_lock, field_after_failed_find, find_in_loop, find_not_unique, implicit_transaction,
     lock_outlives_transaction, lock_upgrade_in_loop, procedure_wide_transaction, scope_widened,
-    transaction_spans_call, transaction_spans_ui,
+    transaction_spans_call, transaction_spans_ui, unknown_use_index, whole_index_scan,
 };
 
-use super::{RuleFn, check};
+use super::{ACCESS_SCHEMA, RuleFn, check, check_with};
 
 /// The `abl` blocks of a module's `//!` docs.
 fn abl_blocks(module: &str) -> Vec<String> {
@@ -33,19 +34,28 @@ fn abl_blocks(module: &str) -> Vec<String> {
 }
 
 fn examples(name: &str, rule: RuleFn, module: &str) {
+    examples_in(name, rule, None, module);
+}
+
+/// [`examples`] against the schema text `df`, when there is one.
+fn examples_in(name: &str, rule: RuleFn, df: Option<&str>, module: &str) {
+    let run = |rule: RuleFn, source: &str| match df {
+        Some(df) => check_with(rule, df, source),
+        None => check(rule, source),
+    };
     let blocks = abl_blocks(module);
     assert_eq!(
         blocks.len(),
         2,
         "{name}: expected a bad and a fixed example"
     );
-    let bad = check(rule, &blocks[0]);
+    let bad = run(rule, &blocks[0]);
     assert!(
         !bad.is_empty(),
         "{name}: the bad example gives no finding\n{}",
         blocks[0]
     );
-    let rules: [(&str, RuleFn); 14] = [
+    let rules: [(&str, RuleFn); 17] = [
         ("LK001", default_lock::run),
         ("LK002", lock_outlives_transaction::run),
         ("LK003", lock_upgrade_in_loop::run),
@@ -55,6 +65,9 @@ fn examples(name: &str, rule: RuleFn, module: &str) {
         ("TX004", transaction_spans_call::run),
         ("TX005", scope_widened::run),
         ("DB001", find_in_loop::run),
+        ("DB002", whole_index_scan::run),
+        ("DB005", find_not_unique::run),
+        ("DB006", unknown_use_index::run),
         ("NL001", oxabl_lint::unknown_in_comparison::run),
         ("NL002", oxabl_lint::unknown_propagation::run),
         ("NL003", field_after_failed_find::run),
@@ -62,7 +75,7 @@ fn examples(name: &str, rule: RuleFn, module: &str) {
         ("NL005", oxabl_lint::missing_return::run),
     ];
     for (other, f) in rules {
-        let fixed = check(f, &blocks[1]);
+        let fixed = run(f, &blocks[1]);
         assert!(
             fixed.is_empty(),
             "{name}: the fixed example gives {other} {:?}\n{}",
@@ -150,6 +163,36 @@ fn db001_examples() {
         "DB001",
         find_in_loop::run,
         include_str!("../../src/rules/find_in_loop.rs"),
+    );
+}
+
+#[test]
+fn db002_examples() {
+    examples_in(
+        "DB002",
+        whole_index_scan::run,
+        Some(ACCESS_SCHEMA),
+        include_str!("../../src/rules/whole_index_scan.rs"),
+    );
+}
+
+#[test]
+fn db005_examples() {
+    examples_in(
+        "DB005",
+        find_not_unique::run,
+        Some(ACCESS_SCHEMA),
+        include_str!("../../src/rules/find_not_unique.rs"),
+    );
+}
+
+#[test]
+fn db006_examples() {
+    examples_in(
+        "DB006",
+        unknown_use_index::run,
+        Some(ACCESS_SCHEMA),
+        include_str!("../../src/rules/unknown_use_index.rs"),
     );
 }
 

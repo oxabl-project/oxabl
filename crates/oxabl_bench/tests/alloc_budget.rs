@@ -133,5 +133,5 @@ const PARSE_RETAINED: u64 = 769_213;
 
 // The parse of `sp2k.df` (the strings the model keeps, and no string for a
 // keyword or an attribute word).
-const DF_ALLOCATIONS: u64 = 1_848;
-const DF_BYTES: u64 = 358_902;
+const DF_ALLOCATIONS: u64 = 1_921;
+const DF_BYTES: u64 = 388_502;

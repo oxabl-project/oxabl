@@ -22,7 +22,7 @@ are not database facts, and they need no strict rule. See
 | Kind | Label and place | Shown for | Selected by |
 | --- | --- | --- | --- |
 | `locks` | `SHARE-LOCK`, after the buffer name | A `FIND`, a `FOR` or `PRESELECT` phrase, a `CAN-FIND` or an `OPEN QUERY` phrase that reads a database table and names no lock | `default-lock` (LK001) |
-| `index` | `index <name>`, after the buffer name; `index <name>, WHOLE-INDEX` when no condition brackets the index | A search of a database table or a temp-table for which the effects analysis names an index | The effects analysis, the facts `find-in-loop` (DB001) reads. No rule turns it on |
+| `index` | `index <name>`, after the buffer name; `index <name>, WHOLE-INDEX` when no condition brackets the index | A search of a database table or a temp-table for which the effects analysis names an index | The effects analysis, the facts `find-in-loop` (DB001) reads. No rule turns it on. A whole-index search of a database table that has a condition is also what `whole-index-scan` (DB002) reports, and its tooltip says so |
 | `scope` | `<buffer> scope starts` before the block, `<buffer> scope ends` after it | A buffer scope that a reference outside a `FOR` block raises to the procedure | `scope-widened` (TX005) |
 | `transactions` | `transaction starts` before the block, `transaction ends` after it | A block that is a transaction block only because it updates the database, and a main block that is the transaction | `implicit-transaction` (TX001), `procedure-wide-transaction` (TX002) |
 

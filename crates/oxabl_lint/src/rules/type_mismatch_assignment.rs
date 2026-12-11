@@ -15,6 +15,12 @@
 //! empty one.
 //!
 //! Skips (captured as tests below):
+//! - A plain assignment of a character value to a BLOB or of a BLOB to a CLOB:
+//!   `lob-field-misuse` (LINT0008) reports it, so a place has one finding. The
+//!   skip does not look at the configuration: with LINT0008 set to `off`, the
+//!   plain assignment `lobt.b = "abc".` has no finding at all, though the
+//!   compiler refuses it. The same pair in an `ASSIGN` statement still gets
+//!   LINT0004.
 //! - Either side `Unknown` or `Error` (suppresses cascades; `?` is ABL's
 //!   universal bottom).
 //! - An assignment with a reference the preprocessor replaced with no text
@@ -86,7 +92,7 @@ impl<'a> Visitor<'a> {
                 }
             }
             StatementKind::Assignment { target, value } if !self.holds_elided(stmt.span) => {
-                self.check_assignment(*target, *value, stmt.span);
+                self.check_assignment(*target, *value, stmt.span, true);
             }
             StatementKind::Assign { assignments } => {
                 for &AssignPair { target, value } in self.ctx.pools.assigns(*assignments) {
@@ -95,7 +101,7 @@ impl<'a> Visitor<'a> {
                         end: self.ctx.pools.expr(value).span.end,
                     };
                     if !self.holds_elided(pair) {
-                        self.check_assignment(target, value, stmt.span);
+                        self.check_assignment(target, value, stmt.span, false);
                     }
                 }
             }
@@ -175,7 +181,14 @@ impl<'a> Visitor<'a> {
         self.ctx.elided.get(from).is_some_and(|&o| o < span.end)
     }
 
-    fn check_assignment(&mut self, target: ExprId, value: ExprId, statement: oxabl_ast::Span) {
+    /// `plain` is true for `target = value`, false for a pair of an `ASSIGN`.
+    fn check_assignment(
+        &mut self,
+        target: ExprId,
+        value: ExprId,
+        statement: oxabl_ast::Span,
+        plain: bool,
+    ) {
         let target = self.ctx.pools.expr(target);
         let value = self.ctx.pools.expr(value);
         // Target type: look up the resolved symbol's declared type. For a
@@ -183,6 +196,9 @@ impl<'a> Visitor<'a> {
         let target_ty = self.target_type(target);
         let value_ty = self.sem.types.get(value.id).cloned();
         if let (Some(to), Some(from)) = (target_ty, value_ty) {
+            if plain && lob_misuse_owns(&from, &to) {
+                return;
+            }
             self.check_pair(&from, &to, value.id, &anchor(target, statement));
         }
     }
@@ -287,6 +303,21 @@ impl<'a> Visitor<'a> {
     {
         ty.display_abl(&self.sem.symbols, self.ctx.schema)
     }
+}
+
+/// Whether `lob-field-misuse` (LINT0008) reports the plain assignment of `from`
+/// to `to`: a character value to a BLOB, and a BLOB to a CLOB. The compiler
+/// refuses both (error 223). This rule stays silent there, so a place has one
+/// finding. LINT0008 judges no `ASSIGN` pair, so this rule still reports those.
+fn lob_misuse_owns(from: &ResolvedType, to: &ResolvedType) -> bool {
+    use PrimitiveTy::*;
+    matches!(
+        (from, to),
+        (
+            ResolvedType::Primitive(Character),
+            ResolvedType::Primitive(Blob)
+        ) | (ResolvedType::Primitive(Blob), ResolvedType::Primitive(Clob))
+    )
 }
 
 /// Whether the compiler converts the `INITIAL` constant `init` from its text to
