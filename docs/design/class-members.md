@@ -465,7 +465,7 @@ change.
   candidates and their parameters, with no allocation for up to eight
   candidates (`SmallVec`).
 
-New benches, each with its own fixture (AGENTS.md, "Benchmarks"):
+New benches, each with its own fixture (`docs/agents/benchmarks.md`):
 
 - `class_members` in `crates/oxabl_semantic/benches/semantic_bench.rs`: one
   class with properties, overload sets, and a method body of `THIS-OBJECT`
