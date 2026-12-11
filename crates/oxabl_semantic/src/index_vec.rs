@@ -4,7 +4,7 @@
 //! on them is a dense `Vec<Option<T>>` with zero hashing and cache-friendly
 //! lookup. Matches Oxc's `IndexVec` and Ruff's `ruff_python_semantic` arenas.
 //! See plan §Proposed Solution ("Side tables are stored as `IndexVec<NodeId,
-//! Option<T>>`") and CLAUDE.md's no-heap-alloc guidance.
+//! Option<T>>`") and the no-heap-alloc guidance in `docs/agents/architecture.md`.
 
 use oxabl_ast::{AstPools, NodeId, StmtList};
 

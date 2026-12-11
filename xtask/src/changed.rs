@@ -2,7 +2,7 @@
 //!
 //! The selection is a pure function of the changed paths, the workspace manifests and the file
 //! names of `crates/oxabl/tests/`. A path that no rule names selects every job: an unknown
-//! path is never a pass. The rules are in `docs` terms in `AGENTS.md`, "Run CI locally".
+//! path is never a pass. The rules are in `docs` terms in `docs/agents/ci-and-release.md`, "Run CI locally".
 //!
 //! - A path of a crate selects the crate and its direct reverse dependencies, without the
 //!   umbrella crate `oxabl`.
