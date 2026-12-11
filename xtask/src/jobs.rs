@@ -918,8 +918,11 @@ fn musl_binary(context: &Context) -> Job {
         .join("target/xtask-ci/dist")
         .display()
         .to_string();
-    let mut build =
-        Command::new("./scripts/build-musl.sh", &[&dist]).with_env("OXABL_MUSL_CACHE", cache);
+    // The `release` profile: it runs on every pull request, and the fat LTO link of the
+    // release's `dist` profile would add minutes to each. The Windows job builds `dist`.
+    let mut build = Command::new("./scripts/build-musl.sh", &[&dist])
+        .with_env("OXABL_MUSL_CACHE", cache)
+        .with_env("OXABL_PROFILE", "release");
     build.make_directories.push(PathBuf::from(&dist));
     let binary = format!("{dist}/oxabl-x86_64-unknown-linux-musl");
     job(
