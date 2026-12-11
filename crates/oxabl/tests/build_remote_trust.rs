@@ -129,22 +129,30 @@ fn the_server_variable_changes_the_server_and_nothing_else() {
 }
 
 #[test]
-fn a_cache_file_that_the_client_cannot_use_is_one_warning_and_a_build_without_the_remote_cache() {
+fn a_cache_file_that_the_client_refuses_is_exit_code_2_naming_the_file_and_the_key() {
     let world = World::start();
-    let (workspace, _local) = workspace(&world, "");
-    workspace.write(".oxabl/cache.toml", &world.cache_toml("bogus = 1\n"));
+    for (extra, named) in [
+        ("bogus = 1\n", "`bogus`"),
+        (
+            "[login]\nissuer = \"https://login.example.test\"\nclient_secret = \"s\"\n",
+            "client secret",
+        ),
+        ("[login]\nissuer = \"not a url\"\n", "login.issuer"),
+    ] {
+        let (workspace, local) = workspace(&world, "");
+        workspace.write(".oxabl/cache.toml", &world.cache_toml(extra));
+        world.proxy.clear();
 
-    let run = workspace.build();
+        let run = workspace.build();
 
-    run.succeeded();
-    assert_eq!(workspace.compiled().len(), UNITS);
-    assert_eq!(
-        run.stderr.matches("the remote cache is not used").count(),
-        1,
-        "{}",
-        run.stderr
-    );
-    assert!(world.proxy.requests().is_empty());
+        assert_refused(&workspace, &run, &local, named);
+        assert!(
+            run.stderr.contains(".oxabl/cache.toml"),
+            "{extra}: {}",
+            run.stderr
+        );
+        assert!(world.proxy.requests().is_empty(), "{extra}");
+    }
 }
 
 #[test]

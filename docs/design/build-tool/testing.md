@@ -608,6 +608,11 @@ Secret files are mode `0600`. No test links the cache's crypto or format crates.
   `OXABL_CACHE_MIN_ROSTER_VERSION`, `OXABL_CACHE_CACHE`, `OXABL_CACHE_TENANT`), one test
   each: exit code 2 naming the variable, no compile and no cache use.
 - `tenant` in `oxabl.toml` or in the overlay: exit code 2.
+- A `.oxabl/cache.toml` that the client refuses (an unknown key, a `[login]` table with a
+  `client_secret`, a `login.issuer` that is not a URL): exit code 2 naming the file and the
+  key, no compile and no request to the server.
+- A `.oxabl/cache.toml` with the `[login]` table: CI stores every set and a second
+  workspace fetches every unit.
 - A workspace under a symbolically linked directory: uploads succeed (a link above the
   final component is allowed). An output file that is itself a symbolic link: that set is
   `NotStored { Unreadable }`, the build exits 0.

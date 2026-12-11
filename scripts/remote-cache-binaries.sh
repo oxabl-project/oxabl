@@ -20,6 +20,16 @@ if [ "$(cat "$dir/rev" 2>/dev/null)" = "$rev" ] \
   exit 0
 fi
 rm -f "$dir/rev"
-cargo install --git https://github.com/oxabl-project/oxabl-cache --rev "$rev" --locked --force \
-  --root "$dir" oxabl-cache-server oxabl-cache-admin oxabl-cache-cli
+# A checkout and `cargo install --path`, not `cargo install --git`: the oxabl-cache
+# repository holds other workspaces (app/, desktop/), and `--git` loads every
+# manifest of the repository, which fails on a member of one of them.
+src="$dir/src"
+rm -rf "$src"
+git init --quiet "$src"
+git -C "$src" fetch --quiet --depth 1 https://github.com/oxabl-project/oxabl-cache "$rev"
+git -C "$src" checkout --quiet --detach FETCH_HEAD
+for crate in oxabl-cache-server oxabl-cache-admin oxabl-cache-cli; do
+  cargo install --path "$src/crates/$crate" --locked --force --root "$dir"
+done
+rm -rf "$src"
 echo "$rev" >"$dir/rev"
