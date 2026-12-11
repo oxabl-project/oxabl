@@ -1,0 +1,18 @@
+RENAME TABLE "cust" TO "client"
+
+UPDATE TABLE "client"
+  DUMP-NAME "client"
+
+RENAME FIELD "name" OF "client" TO "label2"
+
+ADD FIELD "phone" OF "client" AS character
+  FORMAT "x(12)"
+  POSITION 4
+  ORDER 30
+
+ADD INDEX "bytitle" ON "client"
+  AREA "Data"
+  INDEX-FIELD "label2" ASCENDING
+  INDEX-FIELD "phone" DESCENDING
+
+.

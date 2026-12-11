@@ -1,0 +1,4 @@
+unit main
+  @3 read Customer find no-lock once rowid
+  @4 read Customer find no-lock once rowid
+  @5 read Customer find no-lock once rowid

@@ -1,0 +1,33 @@
+ADD TABLE "t"
+  AREA "Data"
+
+ADD FIELD "f1" OF "t" AS integer
+  FORMAT ">>9"
+  POSITION 2
+  ORDER 10
+
+ADD FIELD "f2" OF "t" AS integer
+  FORMAT ">>9"
+  POSITION 3
+  ORDER 20
+
+ADD FIELD "f3" OF "t" AS integer
+  FORMAT ">>9"
+  POSITION 4
+  ORDER 30
+
+ADD INDEX "i1" ON "t"
+  AREA "Data"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "f1" ASCENDING
+
+ADD INDEX "i2" ON "t"
+  AREA "Data"
+  INDEX-FIELD "f2" ASCENDING
+
+ADD INDEX "i3" ON "t"
+  AREA "Data"
+  INDEX-FIELD "f3" ASCENDING
+
+.

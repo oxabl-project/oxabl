@@ -1,0 +1,4 @@
+unit main
+  @4 read Branch find no-lock once index Branch eq=1 (unique-equality)
+  @5 read Branch for no-lock once index Region eq=1 (equality)
+  @7 read Shipment for no-lock once index ShipKey eq=1 range (equality)

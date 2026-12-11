@@ -14,7 +14,8 @@ use oxabl_index::{
     calls::{CallTarget, Callee, UnknownCall},
 };
 use oxabl_lint::CalleeSummaries;
-use oxabl_semantic::AnalysisContext;
+use oxabl_semantic::{AnalysisContext, SourceContext};
+use oxabl_workspace::is_include_fragment;
 
 use crate::{ExpandedUnit, Expansion, LintPipeline, PipelineConfig, ROOT_FILE_ID};
 
@@ -282,7 +283,13 @@ fn direct(
             (parsed.0.as_slice(), &parsed.1)
         }
     };
+    let source_context = if is_include_fragment(path) {
+        SourceContext::IncludeFragment
+    } else {
+        SourceContext::CompilationUnit
+    };
     let mut ctx = AnalysisContext::new(ROOT_FILE_ID, text, &config.schema, &program.pools)
+        .with_source_context(source_context)
         .with_tokens(tokens)
         .with_parse_recovered(!program.errors.is_empty())
         .with_elided(expanded.elided_offsets())

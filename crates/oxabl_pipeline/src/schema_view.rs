@@ -1,15 +1,17 @@
 //! The configured schema as a browsable tree: one database per `.df` file, with
 //! its tables, fields, indexes and sequences, each with its place in the file.
 //!
-//! The tree reads each `.df` file alone, under the loader's merge rules
-//! ([`SchemaLoader::load_file_alone`]). The analysis merges every file into
-//! one schema where the last declaration of a table wins; a browser shows what
-//! each file declares, so a table declared in two files shows in both. A file
-//! that adds fields or indexes to a table that an earlier file declares shows
-//! that table with `declared: false`. Whatever the loader refuses (a field of a
-//! table no earlier file declares, a type conflict, the caps) is a problem of
-//! the file, and an `UPDATE`, `CHANGE`, `DROP` or `RENAME` directive, which the
-//! loader does not apply, makes the file incomplete.
+//! The tree reads each `.df` file after the files before it, under the loader's
+//! merge rules ([`SchemaLoader::load_file_after`]). The analysis merges every
+//! file into one schema where the last declaration of a table wins; a browser
+//! shows what each file declares, so a table declared in two files shows in
+//! both. A file that adds fields or indexes to a table that an earlier file
+//! declares, or changes it with an `UPDATE` or `RENAME`, shows that table with
+//! `declared: false`, as the file leaves it, and a table or a field that the
+//! file drops is absent. Whatever the loader refuses (a field of a table no
+//! earlier file declares, a type conflict, the caps) is a problem of the file,
+//! and so is a directive that cannot apply (`SCHEMA0020`): the file is then
+//! incomplete.
 //!
 //! An attribute the `.df` does not set is left out of the serialized node.
 //!
@@ -17,14 +19,12 @@
 //! [`range`](SchemaTable::range) in its own position encoding with
 //! [`SchemaDatabase::place`]; the tree has no positions of its own.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use oxabl_ast::Span;
 use oxabl_common::{Diagnostic, FileId, Severity};
-use oxabl_lexer::oxabl_atom::OxablAtom;
 use oxabl_schema::{
-    Field, Index, SCHEMA0020, SchemaLoader, SchemaType, Sequence, Table, fold_atom,
+    Field, FileSchema, Index, Schema, SchemaLoader, SchemaType, Sequence, Table, Trigger, fold_atom,
 };
 use oxabl_workspace::{EncodedFileSystem, FileSystem};
 use serde::Serialize;
@@ -118,6 +118,20 @@ pub struct SchemaTable {
     pub area: Option<String>,
     pub hidden: bool,
     pub frozen: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub multitenant: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub keep_default_area: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub buffer_pool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encryption: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cipher_name: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<SchemaTrigger>,
     pub fields: Vec<SchemaField>,
     pub indexes: Vec<SchemaIndex>,
     #[serde(skip)]
@@ -152,9 +166,39 @@ pub struct SchemaField {
     pub help: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub order: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lob_area: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lob_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lob_size: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clob_codepage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clob_collation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clob_type: Option<u32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<SchemaTrigger>,
     #[serde(skip)]
     pub span: Span,
     pub range: Option<TextRange>,
+}
+
+/// A schema trigger of a table or a field.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTrigger {
+    pub event: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub procedure: Option<String>,
+    /// `OVERRIDE`; false for `NO-OVERRIDE`.
+    #[serde(rename = "override")]
+    pub overridable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crc: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -165,6 +209,8 @@ pub struct SchemaIndex {
     pub primary: bool,
     pub word: bool,
     pub inactive: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_local: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub fields: Vec<SchemaIndexField>,
@@ -310,24 +356,29 @@ pub fn schema_view_until(anchor: &Path, stop: &dyn Fn() -> bool) -> Option<Schem
         Err(view) => return Some(*view),
     };
     let fs = EncodedFileSystem::new(resolved.decoding);
-    // Tables declared by the files read so far: the loader accepts a field
-    // of one of them in a later file.
-    let mut declared: HashSet<OxablAtom> = HashSet::new();
+    // The schema that the files read so far fold into: each file is read
+    // after it, as the loader reads the files in order.
+    let mut earlier = Schema::empty();
     let mut databases = Vec::with_capacity(resolved.files.len());
-    for path in &resolved.files {
+    for (at, path) in resolved.files.iter().enumerate() {
         if stop() {
             return None;
         }
-        let database = match fs.read(path) {
+        let mut database = match fs.read(path) {
             Ok(text) => {
-                let (database, names) =
-                    read_database(path, text.to_string(), &|name| declared.contains(name));
-                declared.extend(names);
+                // The schema moves into the read and comes back with the file
+                // folded in, so no file copies it.
+                let (database, folded) = read_database(
+                    path,
+                    text.to_string(),
+                    file_id(at),
+                    std::mem::replace(&mut earlier, Schema::empty()),
+                );
+                earlier = folded;
                 database
             }
             Err(error) => unreadable_database(path, &error.to_string()),
         };
-        let mut database = database;
         check_path(&mut database);
         databases.push(database);
     }
@@ -368,13 +419,16 @@ pub fn schema_view_table(
     let path = &resolved.files[at];
     let database = match fs.read(path) {
         Ok(text) => {
-            let earlier = std::cell::OnceCell::new();
-            let declared_before = |name: &OxablAtom| {
-                earlier
-                    .get_or_init(|| declared_in(&fs, &resolved.files[..at]))
-                    .contains(name)
+            let text = text.to_string();
+            let alone = SchemaLoader::load_file_after(&text, file_id(at), Schema::empty());
+            // The earlier files are read only when the file needs them.
+            let read = if alone.needs_earlier {
+                let earlier = folded_before(&fs, &resolved.files[..at]);
+                SchemaLoader::load_file_after(&text, file_id(at), earlier)
+            } else {
+                alone
             };
-            read_database(path, text.to_string(), &declared_before).0
+            database_of(path, text, read).0
         }
         Err(error) => unreadable_database(path, &error.to_string()),
     };
@@ -384,16 +438,22 @@ pub fn schema_view_table(
     Ok(found.map(|table| (database, table)))
 }
 
-/// The tables that `files` declare with `ADD TABLE`.
-fn declared_in(fs: &EncodedFileSystem, files: &[PathBuf]) -> HashSet<OxablAtom> {
-    let mut declared = HashSet::new();
-    for path in files {
+/// The id of the file at place `at` of the configured list. It differs from
+/// the id of every other file of the list.
+fn file_id(at: usize) -> FileId {
+    FileId::new(u32::try_from(at + 1).unwrap_or(u32::MAX))
+}
+
+/// The schema that `files` fold into, each read after the ones before it.
+fn folded_before(fs: &EncodedFileSystem, files: &[PathBuf]) -> Schema {
+    let mut earlier = Schema::empty();
+    for (at, path) in files.iter().enumerate() {
         if let Ok(text) = fs.read(path) {
-            let (_, names) = read_database(path, text.to_string(), &|name| declared.contains(name));
-            declared.extend(names);
+            let held = std::mem::replace(&mut earlier, Schema::empty());
+            earlier = SchemaLoader::load_file_after(&text, file_id(at), held).folded;
         }
     }
-    declared
+    earlier
 }
 
 fn lossy_path<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
@@ -458,47 +518,39 @@ fn unreadable_database(path: &Path, error: &str) -> SchemaDatabase {
     }
 }
 
-/// What the `.df` file at `path` with the text `text` declares, read alone
-/// under the loader's merge rules ([`SchemaLoader::load_file_alone`]): a
-/// second declaration replaces the first with the loader's warning, a field
-/// redeclared with a conflicting type has no type, and the caps apply.
+/// What the `.df` file at `path` with the text `text` declares or changes, read
+/// after the files that `earlier` folds, under the loader's merge rules
+/// ([`SchemaLoader::load_file_after`]): a second declaration replaces the
+/// first with the loader's warning, a field redeclared with a conflicting type
+/// has no type, and the caps apply.
 ///
 /// A field or index of a table that the file does not declare is shown under
-/// that table, with `declared: false`, when `declared_before` says an earlier
-/// file declares it, as the loader accepts it. Otherwise the loader drops it,
-/// and so does the tree, with the loader's error.
+/// that table, with `declared: false`, when `earlier` has that table, as the
+/// loader accepts it. Otherwise the loader drops it, and so does the tree,
+/// with the loader's error. An `UPDATE`, `RENAME` or `DROP` directive is
+/// applied to `earlier`.
 ///
 /// `complete` is false when the parse or the merge reported an error, and when
-/// the file has an `UPDATE`, `CHANGE`, `DROP` or `RENAME` directive, which the
-/// loader does not apply: the tree then shows a schema that the file changes.
-pub fn schema_database(
-    path: &Path,
-    text: String,
-    declared_before: &dyn Fn(&OxablAtom) -> bool,
-) -> SchemaDatabase {
-    read_database(path, text, declared_before).0
+/// a directive of the file did not apply (`SCHEMA0020`): the tree then shows a
+/// schema that differs from what the file says.
+pub fn schema_database(path: &Path, text: String, earlier: &Schema) -> SchemaDatabase {
+    read_database(path, text, FileId::new(u32::MAX), earlier.clone()).0
 }
 
-/// [`schema_database`], and the tables the file declares.
+/// [`schema_database`] for the file with id `file`, and the schema that
+/// `earlier` and the file fold into.
 fn read_database(
     path: &Path,
     text: String,
-    declared_before: &dyn Fn(&OxablAtom) -> bool,
-) -> (SchemaDatabase, Vec<OxablAtom>) {
-    let read = SchemaLoader::load_file_alone(&text, FileId::new(1), declared_before);
+    file: FileId,
+    earlier: Schema,
+) -> (SchemaDatabase, Schema) {
+    let read = SchemaLoader::load_file_after(&text, file, earlier);
+    database_of(path, text, read)
+}
+
+fn database_of(path: &Path, text: String, read: FileSchema) -> (SchemaDatabase, Schema) {
     let mut problems: Vec<SchemaProblem> = read.diagnostics.iter().map(problem).collect();
-    for skipped in &read.skipped {
-        problems.push(SchemaProblem {
-            severity: Severity::Warning.as_str(),
-            code: SCHEMA0020,
-            message: format!(
-                "`{}` directive not applied: the tree shows the schema without it",
-                skipped.keyword
-            ),
-            span: Some(skipped.source.span),
-            range: None,
-        });
-    }
     problems.sort_by_key(|p| p.span.map(|s| s.start));
     let complete = read.skipped.is_empty()
         && !read
@@ -511,12 +563,7 @@ fn read_database(
         .tables()
         .map(|(id, table)| (table, !read.extended.contains(&id)))
         .collect();
-    let declared = tables
-        .iter()
-        .filter(|(_, declared)| *declared)
-        .map(|(t, _)| t.name.clone())
-        .collect();
-    // File order, with an extended table at its first `ADD`.
+    // File order, with an extended table at its first directive.
     tables.sort_by_key(|(t, _)| t.source.span.start);
     let database = SchemaDatabase {
         name: database_name(path),
@@ -533,7 +580,7 @@ fn read_database(
         sequences: read.schema.sequences().map(schema_sequence).collect(),
         text,
     };
-    (database, declared)
+    (database, read.folded)
 }
 
 fn problem(diagnostic: &Diagnostic) -> SchemaProblem {
@@ -560,6 +607,13 @@ pub fn schema_table(table: &Table) -> SchemaTable {
         area: table.area.clone(),
         hidden: table.hidden,
         frozen: table.frozen,
+        category: table.category.clone(),
+        multitenant: table.multitenant,
+        keep_default_area: table.keep_default_area,
+        buffer_pool: table.buffer_pool.clone(),
+        encryption: table.encryption,
+        cipher_name: table.cipher_name.clone(),
+        triggers: table.triggers.iter().map(schema_trigger).collect(),
         fields: table.fields.iter().map(schema_field).collect(),
         indexes: table.indexes.iter().map(schema_index).collect(),
         span: table.source.span,
@@ -567,7 +621,17 @@ pub fn schema_table(table: &Table) -> SchemaTable {
     }
 }
 
+fn schema_trigger(trigger: &Trigger) -> SchemaTrigger {
+    SchemaTrigger {
+        event: trigger.event.clone(),
+        procedure: trigger.procedure.clone(),
+        overridable: trigger.overridable,
+        crc: trigger.crc.clone(),
+    }
+}
+
 fn schema_field(field: &Field) -> SchemaField {
+    let details = field.details.as_deref();
     SchemaField {
         name: field.display_name.clone(),
         data_type: type_name(&field.data_type),
@@ -581,6 +645,14 @@ fn schema_field(field: &Field) -> SchemaField {
         case_sensitive: field.case_sensitive,
         help: field.help.clone(),
         order: field.order,
+        column_label: field.column_label.clone(),
+        lob_area: details.and_then(|d| d.lob_area.clone()),
+        lob_bytes: details.and_then(|d| d.lob_bytes),
+        lob_size: details.and_then(|d| d.lob_size.clone()),
+        clob_codepage: details.and_then(|d| d.clob_codepage.clone()),
+        clob_collation: details.and_then(|d| d.clob_collation.clone()),
+        clob_type: details.and_then(|d| d.clob_type),
+        triggers: field.triggers().iter().map(schema_trigger).collect(),
         span: field.source.span,
         range: None,
     }
@@ -593,6 +665,7 @@ fn schema_index(index: &Index) -> SchemaIndex {
         primary: index.primary,
         word: index.word,
         inactive: index.inactive,
+        is_local: index.is_local,
         description: index.description.clone(),
         fields: index
             .fields

@@ -56,6 +56,51 @@ nav.mkdir(parents=True, exist_ok=True)
     "o = NEW app.C().\no:M().\no:N().\nRUN p.p.\nRUN p.\nRUN two.p.\nRUN \"p.p\".\nRUN VALUE(\"p\").\n"
     "RUN Local.\nPROCEDURE Local:\nEND PROCEDURE.\n"
     "\0" + df + "\0DEFINE VARIABLE fromInc AS INTEGER NO-UNDO.\nfromInc = 1.\n")
+# A `.df` that declares tables and then changes them with every kind of delta directive, in
+# the order of an incremental dump: a rename before a use of the new name, a drop of an index
+# before the drop of its field, and a directive that cannot apply.
+delta_df = (
+    'ADD TABLE "company"\n  AREA "Data"\n  TABLE-TRIGGER "DELETE" NO-OVERRIDE PROCEDURE "d.p" CRC "?"\n\n'
+    'ADD FIELD "name" OF "company" AS character\n  FORMAT "x(8)"\n  VALEXP "TRUE"\n\n'
+    'ADD FIELD "old" OF "company" AS integer\n\n'
+    'ADD INDEX "byname" ON "company"\n  PRIMARY\n  INDEX-FIELD "name" ASCENDING\n\n'
+    'ADD INDEX "byold" ON "company"\n  INDEX-FIELD "old" ASCENDING\n\n'
+    'ADD SEQUENCE "s"\n  INITIAL 0\n\n'
+    'RENAME TABLE "company" TO "firm"\n\n'
+    'UPDATE TABLE "firm"\n  LABEL "Firm"\n  VALEXP ?\n  TABLE-TRIGGER "DELETE" DELETE\n\n'
+    'RENAME FIELD "name" OF "firm" TO "title"\n\n'
+    'UPDATE FIELD "title" OF "firm"\n  FORMAT "x(20)"\n  VALEXP ?\n  VALMSG ""\n  NULL-ALLOWED\n\n'
+    'DROP INDEX "byold" ON "firm"\nDROP FIELD "old" OF "firm"\n'
+    'DROP FIELD "title" OF "firm"\n'
+    'UPDATE PRIMARY INDEX "byname" ON "firm"\n'
+    'RENAME INDEX "byname" TO "bytitle" ON "firm"\n'
+    'UPDATE SEQUENCE "s"\n  INCREMENT 5\n  MAX-VAL ?\nRENAME SEQUENCE "s" TO "t"\nDROP SEQUENCE "t"\n'
+    'DROP TABLE "nothing"\nUPDATE FIELD "x" OF "firm" AS integer\nCHANGE TABLE "firm"\n.\n')
+(nav / "shape-delta").write_text(
+    "FIND FIRST firm NO-LOCK NO-ERROR.\nDISPLAY firm.title.\n\0" + delta_df + "\0")
+# A `.df` with every kind of trivia and directive the lossless tree reads: CRLF, a BOM, both
+# comment forms, a multi-line string, a doubled quote, an annotation, triggers, the delta
+# directives, `ADD DATABASE`, `ADD CONSTRAINT`, a stray quote and the footer.
+tree_df = (
+    "\ufeff# header\r\n/* block\r\ncomment */\r\n"
+    "ADD DATABASE \"d\" TYPE PROGRESS\r\n"
+    "@Annotation(key=\"v\", other=(1))\r\n.\r\n"
+    "ADD TABLE \"company\"\r\n  AREA \"Data\"\r\n  DESCRIPTION \"two\r\nlines\"\r\n"
+    "  TABLE-TRIGGER \"CREATE\" NO-OVERRIDE PROCEDURE \"c.p\" CRC \"?\"\r\n"
+    "  TABLE-TRIGGER \"DELETE\" OVERRIDE PROCEDURE \"d.p\" CRC \"1\"\r\n\r\n"
+    "ADD FIELD \"name\" OF \"company\" AS character\r\n  FORMAT \"x(8)\"\r\n"
+    "  VALEXP \"name <> \"\"\"\"\"\r\n  VALMSG 'x'\r\n"
+    "  FIELD-TRIGGER \"Assign\" NO-OVERRIDE PROCEDURE \"a.p\" CRC \"?\"\r\n  MANDATORY\r\n\r\n"
+    "ADD UNIQUE INDEX \"name\" ON \"company\"\r\n  INDEX-FIELD \"name\" DESCENDING ABBREVIATED\r\n"
+    "ADD SEQUENCE \"s\"\r\n  INITIAL 0\r\n  CYCLE-ON-LIMIT yes\r\n"
+    "ADD CONSTRAINT \"c\" ON \"company\"\r\n  PRIMARY\r\n"
+    "UPDATE TABLE \"company\"\r\n  ENCRYPTION YES\r\n"
+    "UPDATE PRIMARY INDEX \"name\" OF \"company\"\r\n  BUFFER-POOL \"Alternate\"\r\n"
+    "RENAME FIELD \"name\" OF \"company\" TO \"label\"\r\n"
+    "DROP INDEX \"name\" ON \"company\"\r\nDROP TABLE \"company\"\r\n"
+    "ADD WIDGET \"w\"\r\n  '\r\n"
+    ".\r\nPSC\r\ncpstream=UTF-8\r\n.\r\n0000000012\r\n")
+(nav / "shape-tree-df").write_text("FIND FIRST company.\n\0" + tree_df + "\0")
 (nav / "shape-broken-df").write_text(
     "FIND FIRST company.\nDISPLAY company.company.\n\0ADD TABLE \"company\nADD FIELD \"company\" OF\n\0")
 

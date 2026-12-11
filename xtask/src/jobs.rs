@@ -1017,6 +1017,7 @@ fn grammar_drift() -> Job {
     let snippets = "crates/oxabl_pipeline/src/completion/snippets.rs";
     let handles = "crates/oxabl_pipeline/src/handle_table.rs";
     let classes = "crates/oxabl_semantic/src/builtin_classes.rs";
+    let reserved = "crates/oxabl_lexer/src/reserved.rs";
     let generate = |what: &str| Command::cargo(&["run", "-p", "oxabl_codegen", "--", what]);
     job(
         "grammar-drift",
@@ -1034,9 +1035,14 @@ fn grammar_drift() -> Job {
                 generate("builtin-class-table"),
             ),
             diff("assert no built-in class table drift", classes),
+            step(
+                "regenerate the reserved keyword table",
+                generate("reserved"),
+            ),
+            diff("assert no reserved keyword table drift", reserved),
         ],
     )
-    .restoring(&[grammar, docs, snippets, handles, classes])
+    .restoring(&[grammar, docs, snippets, handles, classes, reserved])
 }
 
 fn pnpm(name: &'static str, args: &[&str]) -> Step {

@@ -1,7 +1,8 @@
 //! Snapshot tests: every `fixtures/<name>.p` has its effects dump in
 //! `fixtures/<name>.effects`. Set `OXABL_BLESS=1` to rewrite them. The schema
 //! is `fixtures/schema.df`; a fixture whose first line is `/* no-schema */`
-//! runs without one.
+//! runs without one. A fixture whose first line is `/* fragment */` is read as
+//! an include file on its own.
 
 use std::path::Path;
 
@@ -9,7 +10,7 @@ use oxabl_effects::EffectOptions;
 use oxabl_index::calls::FileCalls;
 use oxabl_scope::ScopeOptions;
 
-fn dump(source: &str, schema: Option<&oxabl_schema::Schema>) -> String {
+fn dump(source: &str, schema: Option<&oxabl_schema::Schema>, fragment: bool) -> String {
     let tokens = oxabl_lexer::tokenize(source);
     let mut parser = oxabl_parser::Parser::new(&tokens, source);
     let program = parser.parse_program();
@@ -37,7 +38,10 @@ fn dump(source: &str, schema: Option<&oxabl_schema::Schema>) -> String {
         &scopes,
         &calls,
         schema,
-        &EffectOptions::default(),
+        &EffectOptions {
+            fragment,
+            ..EffectOptions::default()
+        },
     )
     .dump(source)
 }
@@ -59,7 +63,7 @@ fn fixtures_match_their_snapshots() {
     for path in entries {
         let source = std::fs::read_to_string(&path).expect("fixture");
         let schema = (!source.starts_with("/* no-schema */")).then_some(&schema);
-        let actual = dump(&source, schema);
+        let actual = dump(&source, schema, source.starts_with("/* fragment */"));
         let expected_path = path.with_extension("effects");
         if bless {
             std::fs::write(&expected_path, &actual).expect("write snapshot");

@@ -110,7 +110,7 @@ impl EffectFile {
                             Some(Access::Unknown(u)) => {
                                 (None, Some(format!("unknown:{}", u.as_str())))
                             }
-                            Some(Access::Rowid) => (None, Some("rowid".into())),
+                            Some(Access::Rowid(_)) => (None, Some("rowid".into())),
                             Some(Access::TableScan) => (None, Some("table-scan".into())),
                             None => (None, None),
                         };

@@ -1257,3 +1257,45 @@ fn an_edit_of_another_file_the_root_reads_refreshes_the_include() {
     let after = hints(&mut session, root.path(), "reads.i");
     assert_eq!(placed(&after, reads), ["1|FIND FIRST customer|index k"]);
 }
+
+#[test]
+fn a_whole_index_search_names_whole_index_scan_only_when_that_rule_reports_it() {
+    let toml = format!("[workspace.lint]\n{STRICT}");
+    let src = "\
+FOR EACH customer NO-LOCK WHERE customer.name <> \"x\":
+END.
+FOR EACH customer NO-LOCK:
+END.
+DEFINE TEMP-TABLE tt NO-UNDO FIELD k AS INTEGER.
+FOR EACH tt WHERE tt.k = 1:
+END.
+";
+    let root = workspace_with(&toml, &[("scan.p", src)]);
+    let found = findings(root.path(), "scan.p");
+    let mut session = Session::start_with(root.path(), capabilities());
+    open(&mut session, root.path(), "scan.p");
+    let hints = hints(&mut session, root.path(), "scan.p");
+    let whole: Vec<_> = hints
+        .iter()
+        .filter(|h| h.label.ends_with("WHOLE-INDEX"))
+        .collect();
+    assert_eq!(whole.len(), 3, "{hints:?}");
+    let line = |n: usize| whole.iter().find(|h| h.line == n).unwrap();
+    // The search with a condition: DB002 reports it, and the tooltip says so.
+    assert!(line(1).tooltip.contains("whole-index-scan (DB002)"));
+    let at = |n: usize| {
+        coded(&found, &["DB002"])
+            .iter()
+            .any(|(s, _)| *s == line(n).at - "customer".len())
+    };
+    assert!(at(1), "{found:?}");
+    // No condition, or a temp-table: no rule reports it.
+    for n in [3, 6] {
+        assert!(
+            line(n).tooltip.contains("No lint rule reports"),
+            "{}",
+            line(n).tooltip
+        );
+        assert!(!at(n), "{found:?}");
+    }
+}

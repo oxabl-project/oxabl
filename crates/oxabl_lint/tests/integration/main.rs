@@ -30,6 +30,8 @@ mod lint0004_inheritance_assignability;
 mod lint0004_lob_assignment;
 mod lint0005_path_aware;
 mod lint0006_dead_store;
+mod lint0007_extent_out_of_range;
+mod lint0008_lob_field_misuse;
 mod lint_message_rendering;
 mod metaschema;
 mod method_call_chain_arguments;

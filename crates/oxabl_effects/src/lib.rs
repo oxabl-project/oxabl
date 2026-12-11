@@ -36,11 +36,13 @@ pub mod xref;
 pub mod xref_xml;
 
 pub use model::{
-    Access, Effect, EffectUnknown, IndexChoice, IndexReason, IndexUnknown, Op, Shape, TieBreak,
-    UnitCall, UnitEffects,
+    Access, Effect, EffectUnknown, FindForm, IndexChoice, IndexReason, IndexUnknown, Op, RowidKey,
+    Shape, TieBreak, UnitCall, UnitEffects, UseIndexFault,
 };
 
-use oxabl_ast::{AstPools, Span, Statement, StatementKind, StmtId, StmtList, TempTableDef};
+use oxabl_ast::{
+    AstPools, ParameterType, Span, Statement, StatementKind, StmtId, StmtList, TempTableDef,
+};
 use oxabl_flow::{BlockId, BlockKind, FileFlow, UnitId};
 use oxabl_index::calls::FileCalls;
 use oxabl_lexer::{Kind, Token};
@@ -57,6 +59,10 @@ pub struct EffectOptions<'a> {
     /// Offsets in the source where the preprocessor replaced a reference with
     /// no text, sorted. One inside a record phrase makes its index Unknown.
     pub elided: &'a [u32],
+    /// The file is an include file read on its own. The file that includes it
+    /// may declare names it does not show, so a bare word that is also a
+    /// field of the phrase's table is not known to be that field.
+    pub fragment: bool,
 }
 
 /// The effects of one file.
@@ -118,7 +124,8 @@ pub fn analyze_file(
         source,
         toks: &toks,
     };
-    let decls = Decls::collect(program, pools, &reader, schema);
+    let mut decls = Decls::collect(program, pools, &reader, scopes, schema);
+    decls.fragment = options.fragment;
     let loops = Loops::find(flow, scopes, &reader);
     let mut tables: FxHashMap<String, Option<TableInfo>> = FxHashMap::default();
 
@@ -197,11 +204,13 @@ pub fn analyze_file(
         }
         let searches =
             !matches!(read.kind, ReadKind::Get) && !is_find_current(&reader, read, name_tok);
+        let hidden = matches!(read.lock, oxabl_scope::Lock::Unknown(_))
+            || phrase
+                .as_ref()
+                .is_some_and(|p| elided_in(options.elided, read.at.start, p.end));
         let access = searches.then(|| match &phrase {
             None => Access::Unknown(IndexUnknown::Unreadable),
             Some(p) => {
-                let hidden = matches!(read.lock, oxabl_scope::Lock::Unknown(_))
-                    || elided_in(options.elided, read.at.start, p.end);
                 if hidden {
                     return Access::Unknown(IndexUnknown::Unexpanded);
                 }
@@ -216,6 +225,13 @@ pub fn analyze_file(
                 access_of(read, p, by, &reader, scopes, schema, &decls, &mut tables)
             }
         });
+        let use_index_fault = phrase
+            .as_ref()
+            .filter(|p| searches && p.use_index.is_some() && !hidden)
+            .and_then(|p| {
+                let info = table_info(&read.table, schema, &decls, &mut tables).ok()?;
+                select::use_index_fault(info, p)
+            });
         let shape = Shape::from_depth(depth);
         units[read.unit.index()].effects.push(effects.len() as u32);
         effects.push(Effect {
@@ -230,6 +246,9 @@ pub fn analyze_file(
             shape,
             per_row_of: per_row_of.filter(|_| depth > 0),
             access,
+            find: find_form(&reader, read, name_tok),
+            use_index: phrase.as_ref().and_then(|p| p.use_index.clone()),
+            use_index_fault,
         });
     }
 
@@ -258,6 +277,9 @@ pub fn analyze_file(
             shape: Shape::from_depth(depth),
             per_row_of: loops.innermost(flow, u.unit, u.block).filter(|_| depth > 0),
             access: None,
+            find: None,
+            use_index: None,
+            use_index_fault: None,
         });
     }
     for u in &mut units {
@@ -378,6 +400,27 @@ fn is_find_current(
 ) -> bool {
     read.kind == ReadKind::Find
         && name.is_some_and(|i| i > 0 && reader.toks[i - 1].kind == Kind::Current)
+}
+
+/// The form of a `FIND`, from the token before the buffer name. `None` for
+/// another statement, or when the buffer name is not found in the tokens.
+fn find_form(
+    reader: &Reader<'_>,
+    read: &oxabl_scope::RecordRead,
+    name: Option<usize>,
+) -> Option<FindForm> {
+    if read.kind != ReadKind::Find {
+        return None;
+    }
+    let before = reader.toks[name?.checked_sub(1)?].kind;
+    Some(match before {
+        Kind::First => FindForm::First,
+        Kind::Last => FindForm::Last,
+        Kind::Next => FindForm::Next,
+        Kind::Prev => FindForm::Prev,
+        Kind::Current => FindForm::Current,
+        _ => FindForm::Unique,
+    })
 }
 
 /// `FIND NEXT`/`PREV` and `GET NEXT`/`PREV`: the read that drives a query
@@ -582,10 +625,41 @@ fn header_has_each(reader: &Reader<'_>, span: Span) -> bool {
     false
 }
 
+/// The folded names of the buffers that are a database table, leaving out a
+/// name that another buffer of the file also uses for a temp-table.
+fn database_buffers(scopes: &FileScopes) -> FxHashSet<String> {
+    let name = |b: &oxabl_scope::Buffer| last(&b.name).to_ascii_lowercase();
+    let other: FxHashSet<String> = scopes
+        .buffers()
+        .iter()
+        .filter(|b| !matches!(b.table, Table::Database(_)))
+        .map(name)
+        .collect();
+    scopes
+        .buffers()
+        .iter()
+        .filter(|b| matches!(b.table, Table::Database(_)))
+        .map(name)
+        .filter(|n| !other.contains(n))
+        .collect()
+}
+
 /// What the file declares that index selection needs: variable names, and the
 /// temp-tables with their indexes.
 struct Decls {
+    /// Folded names of variables, parameters, properties and class members.
     variables: FxHashSet<String>,
+    /// Folded names of the buffers of the file.
+    buffers: FxHashSet<String>,
+    /// Folded names of the buffers of the file that are database tables only.
+    database_buffers: FxHashSet<String>,
+    /// The file is an include file read on its own.
+    fragment: bool,
+    /// A class of the file has a base class, whose members the file does not
+    /// show.
+    inherits: bool,
+    /// Where the scope analysis resolved a bare word to a field.
+    field_refs: FxHashSet<u32>,
     temp_tables: FxHashMap<String, TableInfo>,
 }
 
@@ -594,58 +668,107 @@ impl Decls {
         program: StmtList,
         pools: &AstPools,
         reader: &Reader<'_>,
+        scopes: &FileScopes,
         schema: Option<&Schema>,
     ) -> Decls {
         let mut d = Decls {
             variables: FxHashSet::default(),
+            buffers: scopes
+                .buffers()
+                .iter()
+                .map(|b| last(&b.name).to_ascii_lowercase())
+                .collect(),
+            database_buffers: database_buffers(scopes),
+            fragment: false,
+            inherits: false,
+            field_refs: scopes
+                .references()
+                .iter()
+                .filter(|r| r.field)
+                .map(|r| r.at.start)
+                .collect(),
             temp_tables: FxHashMap::default(),
         };
         walk(pools, pools.stmts(program), &mut |s| match &s.kind {
             StatementKind::VariableDeclaration { name, .. } => {
                 d.variables.insert(pools.ident(*name).to_ascii_lowercase());
             }
-            StatementKind::DefineTempTable(def) => {
-                let TempTableDef {
-                    name,
-                    like_table,
-                    use_indexes,
-                    fields,
-                    indexes,
-                    ..
-                } = &**def;
-                let source = match like_table {
-                    None => None,
-                    Some(like) => {
-                        let like_name = pools.ident(*like);
-                        let known = d
-                            .temp_tables
-                            .get(&like_name.to_ascii_lowercase())
-                            .cloned()
-                            .map(EffectiveTable::from)
-                            .or_else(|| {
-                                schema
-                                    .and_then(|s| s.table(last(like_name)))
-                                    .map(EffectiveTable::from_schema)
-                            });
-                        // The source table is not known: neither are the fields.
-                        let Some(known) = known else { return };
-                        Some(known)
-                    }
-                };
-                let declared = EffectiveTable::declare(
-                    source,
-                    use_indexes,
-                    fields.iter().map(|f| pools.ident(f.name)),
-                    indexes,
-                    &pools.names,
-                );
-                let info = TableInfo::from(declared);
-                d.temp_tables
-                    .insert(pools.ident(*name).to_ascii_lowercase(), info);
+            StatementKind::Class {
+                inherits: Some(_), ..
+            } => d.inherits = true,
+            StatementKind::Catch { error_var, .. } => {
+                d.variables
+                    .insert(pools.ident(*error_var).to_ascii_lowercase());
             }
+            StatementKind::Property(def) => {
+                d.variables
+                    .insert(pools.ident(def.name).to_ascii_lowercase());
+                d.declare_parameters(pools, def.set_parameters);
+            }
+            StatementKind::Method { parameters, .. }
+            | StatementKind::Constructor { parameters, .. } => {
+                d.declare_parameters(pools, *parameters);
+            }
+            StatementKind::Function {
+                prototype_parameters,
+                ..
+            } => d.declare_parameters(pools, *prototype_parameters),
+            kind @ StatementKind::DefineParameter { .. } => d.declare_parameter(pools, kind),
+            StatementKind::DefineTempTable(def) => d.declare_temp_table(pools, def, schema),
             _ => {}
         });
-        // Parameters: the word after PARAMETER.
+        d.declare_parameter_words(reader);
+        d
+    }
+
+    /// A temp-table with its fields and indexes. A table whose `LIKE` source
+    /// is not known is left out: neither are its fields.
+    fn declare_temp_table(
+        &mut self,
+        pools: &AstPools,
+        def: &TempTableDef,
+        schema: Option<&Schema>,
+    ) {
+        let TempTableDef {
+            name,
+            like_table,
+            use_indexes,
+            fields,
+            indexes,
+            ..
+        } = def;
+        let source = match like_table {
+            None => None,
+            Some(like) => {
+                let like_name = pools.ident(*like);
+                let known = self
+                    .temp_tables
+                    .get(&like_name.to_ascii_lowercase())
+                    .cloned()
+                    .map(EffectiveTable::from)
+                    .or_else(|| {
+                        schema
+                            .and_then(|s| s.table(last(like_name)))
+                            .map(EffectiveTable::from_schema)
+                    });
+                let Some(known) = known else { return };
+                Some(known)
+            }
+        };
+        let declared = EffectiveTable::declare(
+            source,
+            use_indexes,
+            fields.iter().map(|f| pools.ident(f.name)),
+            indexes,
+            &pools.names,
+        );
+        let info = TableInfo::from(declared);
+        self.temp_tables
+            .insert(pools.ident(*name).to_ascii_lowercase(), info);
+    }
+
+    /// Parameters: the word after PARAMETER.
+    fn declare_parameter_words(&mut self, reader: &Reader<'_>) {
         for i in 0..reader.toks.len() {
             if reader.toks[i].kind == Kind::Parameter
                 && let Some(n) = reader.toks.get(i + 1)
@@ -654,10 +777,29 @@ impl Decls {
                     Kind::Buffer | Kind::Table | Kind::TableHandle | Kind::Dataset
                 )
             {
-                d.variables.insert(reader.text(i + 1).to_ascii_lowercase());
+                self.variables
+                    .insert(reader.text(i + 1).to_ascii_lowercase());
             }
         }
-        d
+    }
+
+    fn declare_parameters(&mut self, pools: &AstPools, list: StmtList) {
+        for s in pools.stmt_iter(list) {
+            self.declare_parameter(pools, &s.kind);
+        }
+    }
+
+    /// A parameter that is a variable. A buffer, table or dataset parameter
+    /// is no value.
+    fn declare_parameter(&mut self, pools: &AstPools, kind: &StatementKind) {
+        if let StatementKind::DefineParameter {
+            param_type: ParameterType::Variable { name, .. },
+            ..
+        } = kind
+        {
+            self.variables
+                .insert(pools.ident(*name).to_ascii_lowercase());
+        }
     }
 }
 
@@ -756,6 +898,11 @@ fn access_of(
         buffer: &read.name,
         table: info,
         variables: &decls.variables,
+        buffers: &decls.buffers,
+        database_buffers: &decls.database_buffers,
+        hidden_names: decls.fragment || decls.inherits,
+        field_refs: &decls.field_refs,
+        unresolved: std::cell::Cell::new(false),
     };
     // BY fields of the table, in order, up to the first that is not one.
     let mut by_fields = Vec::new();

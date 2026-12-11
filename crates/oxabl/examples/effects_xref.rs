@@ -25,18 +25,25 @@
 //! name (`phrase`): which line XREF reports for a multi-line statement is not
 //! known on this host, and the harness can try both.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 
 use oxabl_ast::Span;
 use oxabl_effects::EffectOptions;
 use oxabl_effects::xref::{self, Comparison, ModelSearch};
+use oxabl_effects::{Access, Op};
 use oxabl_index::calls::FileCalls;
 use oxabl_pipeline::{ConfigOverrides, LintPipeline, PipelineConfig};
-use oxabl_scope::ScopeOptions;
+use oxabl_scope::{ScopeOptions, Table};
 use oxabl_workspace::RealFileSystem;
 use walkdir::WalkDir;
+
+/// The places DB002 would report, and the model's choice at each place.
+type Reported = (
+    HashSet<(String, u32, String)>,
+    HashMap<(String, u32, String), String>,
+);
 
 const EXTENSIONS: &[&str] = &["p", "w", "cls"];
 
@@ -49,6 +56,7 @@ fn main() {
     let xref_dir = std::env::var_os("OXABL_EFFECTS_XREF_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| src.clone());
+    let show_detail = std::env::var_os("OXABL_EFFECTS_XREF_DETAIL").is_some();
     let by_phrase = std::env::var("OXABL_EFFECTS_XREF_LINE").is_ok_and(|v| v == "phrase");
     let (config, warnings) = PipelineConfig::resolve(&src, &ConfigOverrides::default());
     for w in &warnings {
@@ -60,6 +68,7 @@ fn main() {
 
     let mut total = Comparison::default();
     let (mut files, mut without, mut failed, mut disagreeing) = (0, 0, 0, 0);
+    let mut total_reported = 0usize;
     for file in discover(&src) {
         let rel = file.strip_prefix(&src).unwrap_or(&file).to_path_buf();
         let Some(xref_path) = xref_for(&xref_dir, &rel) else {
@@ -75,7 +84,7 @@ fn main() {
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
             model_searches(&pipeline, schema, &file, &rel, &source, by_phrase)
         }));
-        let Ok(Some((model, recovered))) = result else {
+        let Ok(Some((model, recovered, (reported, detail)))) = result else {
             failed += 1;
             eprintln!("{}: could not be analysed", rel.display());
             continue;
@@ -99,8 +108,13 @@ fn main() {
             disagreeing += 1;
         }
         for d in &c.disagreements {
+            let db002 = reported.contains(&(d.file.clone(), d.line, d.table.to_ascii_lowercase()));
+            let key = (d.file.clone(), d.line, d.table.to_ascii_lowercase());
+            if db002 && !d.whole_agrees {
+                total_reported += 1;
+            }
             println!(
-                "  {}:{} {}: model [{}] | xref [{}]{}",
+                "  {}:{} {}: model [{}] | xref [{}]{}{}",
                 d.file,
                 d.line,
                 d.table,
@@ -110,8 +124,12 @@ fn main() {
                     " (whole-index agrees)"
                 } else {
                     ""
-                }
+                },
+                if db002 { " (DB002 reports)" } else { "" }
             );
+            if show_detail && let Some(x) = detail.get(&key) {
+                println!("    {x}");
+            }
         }
     }
     let known = total.matched - total.unknown;
@@ -129,6 +147,7 @@ fn main() {
         "WHOLE-INDEX agrees    {} of {known} known; xref only {}, model only {}",
         total.whole_agree, total.whole_missed, total.whole_extra
     );
+    println!("DB002 would report  {total_reported} of those model-only places");
     println!(
         "unmatched             model only {} (rowid {}), xref only {}",
         total.model_only, total.rowid, total.xref_only
@@ -181,7 +200,7 @@ fn model_searches(
     rel: &Path,
     source: &str,
     by_phrase: bool,
-) -> Option<(Vec<ModelSearch>, bool)> {
+) -> Option<(Vec<ModelSearch>, bool, Reported)> {
     let expansion = pipeline.with_file(file).expand(source);
     let expanded = expansion.expanded()?;
     let text = expanded.text.as_str();
@@ -213,6 +232,7 @@ fn model_searches(
         schema,
         &EffectOptions {
             elided: expanded.elided_offsets(),
+            ..EffectOptions::default()
         },
     );
     let root_name = rel.display().to_string();
@@ -230,6 +250,8 @@ fn model_searches(
         Some((path.display().to_string(), lines.line(real.start)))
     };
     let mut out = Vec::new();
+    let mut reported = HashSet::new();
+    let mut detail = HashMap::new();
     for e in effects.effects() {
         let Some(access) = &e.access else {
             continue;
@@ -245,6 +267,17 @@ fn model_searches(
         let Some((file, line)) = place(at) else {
             continue;
         };
+        detail.insert(
+            (file.clone(), line, e.table.name().to_ascii_lowercase()),
+            format!("{access:?}"),
+        );
+        if let (Op::Read, Table::Database(_), Access::Index(c)) = (e.op, &e.table, access)
+            && e.read.is_some()
+            && c.whole
+            && c.criteria
+        {
+            reported.insert((file.clone(), line, e.table.name().to_ascii_lowercase()));
+        }
         out.push(ModelSearch {
             file,
             line,
@@ -252,7 +285,7 @@ fn model_searches(
             access: access.clone(),
         });
     }
-    Some((out, recovered))
+    Some((out, recovered, (reported, detail)))
 }
 
 struct Lines(Vec<u32>);

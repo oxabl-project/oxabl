@@ -32,6 +32,8 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | LINT0004 | `type-mismatch-assignment` | warning | An assignment whose value type does not fit the target. |
 | LINT0005 | `block-var-used-outside` | info | A block-defined variable read outside its block before it is set. |
 | LINT0006 | `assigned-but-never-read` | warning | A variable that is written but never read. Silent when an `&IF` branch that the preprocessor did not take names it. |
+| LINT0007 | `extent-out-of-range` | error | A constant subscript of a database field that is 0, negative, above its `EXTENT` (compile error 367), or on a field with no `EXTENT` (compile error 13809). A non-constant subscript and a dynamic extent are not judged. Needs a schema. |
+| LINT0008 | `lob-field-misuse` | error | A BLOB or CLOB field used where the compiler refuses it: a CLOB compared (`=`, `>`, `BEGINS`, `MATCHES`) to a character value, joined with `+`, or given to `SUBSTRING`; a character value assigned to a BLOB; a BLOB assigned to a CLOB; a large object in the `WHERE` of `FOR EACH` or `FIND`; one shown with `DISPLAY`, `MESSAGE` or `PUT`. Each context was refused by an OpenEdge compile. Move the data with `COPY-LOB`. Database fields; a temp-table field only when written without its table name. |
 
 `LINT0001` from symbols an include declares usually means the include was not found: look for `PREPROC007` on the same file first.
 
@@ -49,6 +51,9 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | LK002 | `lock-outlives-transaction` | `strict.locks` | A record still locked after its transaction, because the buffer scope is wider. |
 | LK003 | `lock-upgrade-in-loop` | `strict.locks` | A NO-LOCK read upgraded to EXCLUSIVE-LOCK on every iteration of a loop. |
 | DB001 | `find-in-loop` | `strict.access` | A FIND or CAN-FIND that runs once per row of a FOR EACH or query loop (N+1). |
+| DB002 | `whole-index-scan` | `strict.access` | A search with a condition that brackets no index, so it reads the whole index. |
+| DB005 | `find-not-unique` | `strict.access` | A FIND with no FIRST, LAST, NEXT or PREV whose condition does not match a unique index in full. |
+| DB006 | `unknown-use-index` | `strict.access` | A USE-INDEX that names no index of the table, or an inactive index. |
 | HD001 | `handle-not-deleted` | `strict.handles` | A dynamic object that some path loses without deleting it. |
 | HD002 | `delete-not-in-finally` | `strict.handles` | A delete that an error between the create and the delete skips. |
 | HD003 | `persistent-procedure-leak` | `strict.handles` | A persistent procedure that nothing deletes. |
@@ -65,7 +70,7 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | CL004 | `unresolved-call` | `strict.calls` | A RUN of a name that is neither a procedure of the file nor a program on the search paths. |
 | CL005 | `shared-state` | `strict.calls` | NEW SHARED and SHARED definitions. |
 
-Rules on database tables skip temp-tables, and skip every table when no schema is loaded (for example LK001, LK002, TX001, DB001, NL003, NL004).
+Rules on database tables skip temp-tables, and skip every table when no schema is loaded (for example LK001, LK002, TX001, DB001, DB002, DB005, DB006, NL003, NL004).
 
 ## Other codes
 
@@ -93,7 +98,7 @@ These are not lint rules: `[workspace.lint]` does not configure them.
 | SCHEMA0010 | Duplicate table across merged `.df` files (last one wins). |
 | SCHEMA0011 | Duplicate field within a table. |
 | SCHEMA0012 | A field type that conflicts across merged `.df` files. |
-| SCHEMA0020 | An `UPDATE`, `CHANGE`, `DROP` or `RENAME` directive in a `.df` that the loader skips (schema browser). |
+| SCHEMA0020 | An `UPDATE`, `CHANGE`, `DROP` or `RENAME` directive in a `.df` that cannot apply: an object that is not there, a rename onto a name that is taken, a drop of a field that an index uses, a `CHANGE`, or a form the loader does not read. The directive changes nothing. |
 | SCHEMA0021 | A `.df` path that is not UTF-8 (schema browser). |
 | SCHEMA0030 | A schema path outside the workspace root. |
 | SCHEMA0031 | Too many tables or fields (resource cap). |

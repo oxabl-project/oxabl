@@ -189,14 +189,31 @@ impl Comparison {
     }
 }
 
-/// Whether two paths name the same file: equal after normalising slashes and
-/// case, or one ends with the other at a `/`.
+/// The join key of a path: slashes are `/`, ASCII case is folded, and every
+/// `.` segment and empty segment is dropped, so `/src/./a.p`, `/src//a.p` and
+/// `./src/a.p` read as `/src/a.p` and `src/a.p`. A leading `/` stays: it tells
+/// an absolute path from a relative one.
+pub fn path_key(path: &str) -> String {
+    let path = path.replace('\\', "/").to_ascii_lowercase();
+    let mut key = String::with_capacity(path.len());
+    if path.starts_with('/') {
+        key.push('/');
+    }
+    let mut first = true;
+    for segment in path.split('/').filter(|s| !s.is_empty() && *s != ".") {
+        if !first {
+            key.push('/');
+        }
+        key.push_str(segment);
+        first = false;
+    }
+    key
+}
+
+/// Whether two paths name the same file: equal as [`path_key`]s, or one ends
+/// with the other at a `/`.
 pub fn same_file(a: &str, b: &str) -> bool {
-    let norm = |s: &str| {
-        let s = s.replace('\\', "/").to_ascii_lowercase();
-        s.trim_start_matches("./").to_string()
-    };
-    let (a, b) = (norm(a), norm(b));
+    let (a, b) = (path_key(a), path_key(b));
     if a == b {
         return true;
     }
@@ -226,7 +243,7 @@ fn render_model(a: &Access) -> String {
         Access::Index(c) if c.whole => format!("{} whole-index", c.name),
         Access::Index(c) => c.name.clone(),
         Access::TableScan => "table-scan".to_string(),
-        Access::Rowid => "rowid".to_string(),
+        Access::Rowid(_) => "rowid".to_string(),
         Access::Unknown(u) => format!("unknown({})", u.as_str()),
     }
 }
@@ -292,7 +309,7 @@ pub fn compare(model: &[ModelSearch], xref: &[XrefSearch]) -> Comparison {
             whole_agrees,
         };
         if xs.is_empty() {
-            if ms.iter().all(|o| o.access == Access::Rowid) {
+            if ms.iter().all(|o| matches!(o.access, Access::Rowid(_))) {
                 c.rowid += 1;
             } else if ms.iter().any(|o| matches!(o.access, Access::Unknown(_))) {
                 c.unknown += 1;

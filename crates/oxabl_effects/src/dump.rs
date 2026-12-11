@@ -55,7 +55,8 @@ pub fn access(a: &Access) -> String {
             s
         }
         Access::TableScan => "table-scan".to_string(),
-        Access::Rowid => "rowid".to_string(),
+        Access::Rowid(crate::RowidKey::Record) => "rowid".to_string(),
+        Access::Rowid(crate::RowidKey::Field) => "rowid-field".to_string(),
         Access::Unknown(u) => format!("index unknown({})", u.as_str()),
     }
 }
@@ -77,6 +78,11 @@ fn effect(out: &mut String, source: &str, e: &Effect) {
     let _ = write!(out, " {}", e.shape.render());
     if let Some(a) = &e.access {
         let _ = write!(out, " {}", access(a));
+    }
+    if let Some(f) = e.use_index_fault {
+        out.push_str(" use-index-fault(");
+        out.push_str(f.as_str());
+        out.push(')');
     }
     out.push('\n');
 }

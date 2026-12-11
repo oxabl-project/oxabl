@@ -13,17 +13,17 @@ use oxabl_scope::FileScopes;
 use oxabl_semantic::{AnalysisContext, Semantic};
 
 use crate::rules::{
-    CL001, CL002, CL003, CL004, CL005, DB001, HD001, HD002, HD003, HD004, HD005, LINT0001,
-    LINT0002, LINT0003, LINT0004, LINT0005, LINT0006, LK001, LK002, LK003, NL001, NL002, NL003,
-    NL004, NL005, TX001, TX002, TX003, TX004, TX005, TX006, assigned_but_never_read,
-    block_var_used_outside, default_lock, delete_not_in_finally, dynamic_invoke,
-    field_after_failed_find, find_in_loop, handle_not_deleted, implicit_transaction,
-    lock_outlives_transaction, lock_upgrade_in_loop, memptr_not_freed, missing_no_undo,
-    missing_return, missing_widget_pool, nullable_db_field, persistent_procedure_leak,
-    procedure_wide_transaction, run_value, scope_widened, shared_state, signature_mismatch,
-    transaction_spans_call, transaction_spans_ui, type_mismatch_assignment, undefined_symbol,
-    unknown_in_comparison, unknown_propagation, unknown_table_or_field, unresolved_call,
-    unused_variable,
+    CL001, CL002, CL003, CL004, CL005, DB001, DB002, DB005, DB006, HD001, HD002, HD003, HD004,
+    HD005, LINT0001, LINT0002, LINT0003, LINT0004, LINT0005, LINT0006, LINT0007, LINT0008, LK001,
+    LK002, LK003, NL001, NL002, NL003, NL004, NL005, TX001, TX002, TX003, TX004, TX005, TX006,
+    assigned_but_never_read, block_var_used_outside, default_lock, delete_not_in_finally,
+    dynamic_invoke, extent_out_of_range, field_after_failed_find, find_in_loop, find_not_unique,
+    handle_not_deleted, implicit_transaction, lob_field_misuse, lock_outlives_transaction,
+    lock_upgrade_in_loop, memptr_not_freed, missing_no_undo, missing_return, missing_widget_pool,
+    nullable_db_field, persistent_procedure_leak, procedure_wide_transaction, run_value,
+    scope_widened, shared_state, signature_mismatch, transaction_spans_call, transaction_spans_ui,
+    type_mismatch_assignment, undefined_symbol, unknown_in_comparison, unknown_propagation,
+    unknown_table_or_field, unknown_use_index, unresolved_call, unused_variable, whole_index_scan,
 };
 use crate::shared::RunShared;
 
@@ -478,6 +478,29 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         .requiring_compilation_unit(),
         assigned_but_never_read::run,
     ),
+    FnRule::new(
+        RuleMeta::new(
+            LINT0007,
+            "extent-out-of-range",
+            groups::DEFAULT,
+            "A constant subscript of a database field that is 0, negative, above its EXTENT, or \
+             on a field with no EXTENT. Needs a schema.",
+        )
+        .with_default_severity(Severity::Error),
+        extent_out_of_range::run,
+    ),
+    FnRule::new(
+        RuleMeta::new(
+            LINT0008,
+            "lob-field-misuse",
+            groups::DEFAULT,
+            "A BLOB or CLOB field used where the compiler refuses it: compared, joined, \
+             assigned across types, named in a WHERE clause, or shown with DISPLAY, MESSAGE \
+             or PUT. Move the data with COPY-LOB.",
+        )
+        .with_default_severity(Severity::Error),
+        lob_field_misuse::run,
+    ),
     strict_rule(
         CL001,
         run_value::NAME,
@@ -656,6 +679,30 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         find_in_loop::DESCRIPTION,
         find_in_loop::DEFAULT_SEVERITY,
         find_in_loop::check,
+    ),
+    effects_rule(
+        DB002,
+        whole_index_scan::NAME,
+        whole_index_scan::GROUP,
+        whole_index_scan::DESCRIPTION,
+        whole_index_scan::DEFAULT_SEVERITY,
+        whole_index_scan::check,
+    ),
+    effects_rule(
+        DB005,
+        find_not_unique::NAME,
+        find_not_unique::GROUP,
+        find_not_unique::DESCRIPTION,
+        find_not_unique::DEFAULT_SEVERITY,
+        find_not_unique::check,
+    ),
+    effects_rule(
+        DB006,
+        unknown_use_index::NAME,
+        unknown_use_index::GROUP,
+        unknown_use_index::DESCRIPTION,
+        unknown_use_index::DEFAULT_SEVERITY,
+        unknown_use_index::check,
     ),
     FnRule::over_null_values(
         RuleMeta::new(

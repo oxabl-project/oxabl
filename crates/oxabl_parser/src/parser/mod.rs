@@ -142,6 +142,22 @@ pub struct Program {
     pub unclosed_blocks: Vec<NodeId>,
 }
 
+/// The result of parsing one ABL expression from a text.
+///
+/// A `.df` validation expression is one expression. [`root`](Self::root) is
+/// that expression when the parser reached one, and
+/// [`errors`](Self::errors) holds the parse errors, including the error for a
+/// token that follows the expression.
+#[derive(Debug)]
+pub struct ExpressionUnit {
+    /// The parsed expression, or `None` when the parser could not read one.
+    pub root: Option<ExprId>,
+    /// The pools that back `root`.
+    pub pools: AstPools,
+    /// Recovered parse errors.
+    pub errors: Vec<ParseError>,
+}
+
 impl Program {
     /// Resolve an interned [`NameId`] to its authored text.
     #[inline]
@@ -774,6 +790,44 @@ impl<'a> Parser<'a> {
 
     pub fn parse_program(&mut self) -> Program {
         self.parse_program_between(|| {})
+    }
+
+    /// Parse one expression and stop at the end of the text. A token after the
+    /// expression is a parse error, so a caller that reads one expression from
+    /// a text never accepts a second one.
+    pub fn parse_expression_unit(&mut self) -> ExpressionUnit {
+        let root = match self.parse_expression() {
+            Ok(root) => {
+                if !self.at_end() {
+                    let err = ParseError {
+                        message: "expected the end of the expression".to_string(),
+                        span: self.current_span(),
+                    };
+                    self.record_error(err);
+                }
+                Some(root)
+            }
+            Err(err) => {
+                self.record_error(err);
+                None
+            }
+        };
+        if let Some(err) = self.limit_error.take()
+            && !self.errors.iter().any(Self::is_limit_error)
+        {
+            self.errors.push(err);
+        }
+        self.debug_assert_expression_spans();
+        let pools = AstPools {
+            names: std::mem::take(&mut self.names).finish(),
+            exprs: std::mem::take(&mut self.exprs),
+            stmts: std::mem::take(&mut self.stmts),
+        };
+        ExpressionUnit {
+            root,
+            pools,
+            errors: std::mem::take(&mut self.errors),
+        }
     }
 
     /// [`parse_program`](Self::parse_program), calling `between` before each

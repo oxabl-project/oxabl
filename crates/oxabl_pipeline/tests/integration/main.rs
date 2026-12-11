@@ -28,6 +28,7 @@ mod predefined_names;
 mod reference_search;
 mod reverse;
 mod root_relative_paths;
+mod schema_valexp;
 mod shared_producers;
 mod shared_run;
 mod signature_include_root;

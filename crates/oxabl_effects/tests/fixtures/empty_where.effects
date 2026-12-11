@@ -1,0 +1,5 @@
+unit main
+  @3 read Customer for no-lock once index CustNum whole-index (primary)
+  @5 read Customer for no-lock once index CustNum whole-index (primary)
+  @7 read Customer find no-lock once index CustNum whole-index (primary)
+  @8 read Customer for no-lock once index Name eq=1 (equality)

@@ -30,6 +30,19 @@ unit main
   @57 read Order for no-lock once index OrderDate eq=0 range (range)
   @58 read OrderLine for no-lock per-row index OrderLine eq=1 (equality)
   @59 read Item for no-lock nested(2) index ItemNum eq=1 (unique-equality)
-  @62 read Item find no-lock once index unknown(unknown-index)
+  @62 read Item find no-lock once index unknown(unknown-index) use-index-fault(unknown)
   @65 read Customer find no-lock once index CustNum eq=1 (unique-equality)
   @66 read Customer find no-lock once index CustNum whole-index (primary)
+  @68 read Item find no-lock once index unknown(inactive-index) use-index-fault(inactive)
+  @69 read Item for no-lock once index unknown(inactive-index) use-index-fault(inactive)
+  @72 read Customer find no-lock once index unknown(unknown-index) use-index-fault(unknown)
+  @73 read Shipment for no-lock once index unknown(unknown-index) use-index-fault(unknown)
+  @75 read Item find no-lock once index unknown(unresolved-name) use-index-fault(inactive)
+  @80 read Item find no-lock once rowid use-index-fault(inactive)
+  @81 read Item find no-lock once rowid use-index-fault(inactive)
+  @82 read Item find no-lock once rowid
+  @83 read Item find no-lock once rowid
+  @84 read Item find no-lock once rowid
+  @85 read Item find no-lock once index unknown(of-join) use-index-fault(unknown)
+  @86 read Item find no-lock once index unknown(unresolved-name) use-index-fault(inactive)
+  @87 read Item find no-lock once rowid use-index-fault(unknown)

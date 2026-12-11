@@ -1,0 +1,32 @@
+ADD SEQUENCE "main"
+  INITIAL 1
+  INCREMENT 1
+  CYCLE-ON-LIMIT yes
+  MIN-VAL 1
+  MAX-VAL 99
+
+ADD TABLE "orders"
+  AREA "Data"
+  LABEL "Order headers"
+  HIDDEN
+  TABLE-TRIGGER "WRITE" NO-OVERRIDE PROCEDURE "wr2.p" CRC "5"
+
+ADD FIELD "num" OF "orders" AS integer
+  FORMAT ">>>>9"
+  POSITION 2
+  ORDER 10
+
+ADD FIELD "amount" OF "orders" AS decimal
+  FORMAT ">>9.99"
+  POSITION 3
+  DECIMALS 4
+  MANDATORY
+  ORDER 20
+
+ADD INDEX "bynum" ON "orders"
+  AREA "Data"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "num" ASCENDING
+
+.

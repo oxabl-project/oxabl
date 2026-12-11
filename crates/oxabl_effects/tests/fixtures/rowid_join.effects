@@ -1,0 +1,11 @@
+unit main
+  @7 read Order for no-lock once index OrderNum whole-index (primary)
+  @8 read Customer find no-lock per-row rowid-field
+  @9 read Customer find no-lock per-row rowid-field
+  @10 read Customer find no-lock per-row rowid-field
+  @11 read Customer find no-lock per-row rowid
+  @12 read Customer find no-lock per-row rowid
+  @13 read Customer find no-lock per-row rowid
+  @14 read Customer find no-lock per-row rowid
+  @15 read Customer find no-lock per-row rowid
+  @16 read Customer find no-lock per-row rowid

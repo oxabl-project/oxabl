@@ -4,12 +4,13 @@ use std::path::{Path, PathBuf};
 
 use libfuzzer_sys::fuzz_target;
 use lsp_types::PositionEncodingKind;
+use oxabl_common::FileId;
 use oxabl_lsp::position::byte_to_position;
 use oxabl_pipeline::{
     LintPipeline, PipelineConfig, SchemaDatabase, Target, TextPosition, TextRange, schema_database,
     schema_table,
 };
-use oxabl_schema::SchemaLoader;
+use oxabl_schema::{ObjectKind, Schema, SchemaLoader, Verb, parse_df_tree};
 use oxabl_workspace::{FileSystem, InMemoryFileSystem};
 use ropey::Rope;
 
@@ -19,7 +20,9 @@ use ropey::Rope;
 // the workspace, and every span is inside the file it names and on character
 // boundaries. The schema browser's tree of the fuzzed `.df`
 // (docs/design/schema-browser.md) holds every table and field the loader read
-// from it, with every span inside the file.
+// from it, with every span inside the file, and the lossless tree of the same
+// `.df` (docs/design/schema-tree.md) prints it back byte for byte, and its
+// named `ADD TABLE` directives are the tables of the model, in order.
 //
 // Input: `source \0 schema \0 include`, each part optional.
 fuzz_target!(|data: &[u8]| {
@@ -125,7 +128,7 @@ fn check(data: &[u8]) {
 /// with the language server's `byte_to_position`, which must agree with an
 /// independent count of lines and UTF-16 units; and the tree serializes.
 fn check_schema_view(path: &Path, text: &str, loaded: &oxabl_schema::Schema) {
-    let mut view = schema_database(path, text.to_string(), &|_| false);
+    let mut view = schema_database(path, text.to_string(), &Schema::empty());
     for span in view.spans() {
         let (start, end) = (span.start as usize, span.end as usize);
         assert!(
@@ -143,6 +146,7 @@ fn check_schema_view(path: &Path, text: &str, loaded: &oxabl_schema::Schema) {
         "the tree and the loader disagree"
     );
     check_extended(path, text);
+    check_schema_tree(text);
     for (_, table) in loaded.tables() {
         let hover = schema_table(table);
         assert_eq!(hover.fields.len(), table.fields.len());
@@ -178,6 +182,35 @@ fn check_schema_view(path: &Path, text: &str, loaded: &oxabl_schema::Schema) {
     assert_eq!(
         json["tables"].as_array().map(Vec::len),
         Some(view.tables.len())
+    );
+}
+
+/// The lossless tree of the fuzzed `.df` (docs/design/schema-tree.md) prints
+/// the text back byte for byte, and its `ADD TABLE` directives that have a
+/// name are the tables of the model: the same names, in the same order, with
+/// none missing and none extra. `DfTree::outcome` is `parse_df` of the same
+/// text, so comparing the two models would never fail; this compares the
+/// model with the directives that the tree found on its own.
+fn check_schema_tree(text: &str) {
+    let tree = parse_df_tree(text, FileId::new(1));
+    assert_eq!(tree.print(), text, "the tree does not print the text");
+
+    let in_tree: Vec<_> = tree
+        .directives()
+        .iter()
+        .filter(|d| d.verb == Verb::Add && d.object == ObjectKind::Table)
+        .filter_map(|d| d.names.first())
+        .map(|&name| tree.tokens()[name as usize].span)
+        .collect();
+    let in_model: Vec<_> = tree
+        .outcome()
+        .tables
+        .iter()
+        .map(|t| t.source.span)
+        .collect();
+    assert_eq!(
+        in_tree, in_model,
+        "the `ADD TABLE` directives of the tree and the tables of the model differ"
     );
 }
 
@@ -218,10 +251,6 @@ fn fold(name: &str) -> String {
 /// With every table declared by an earlier file, the tree holds what the
 /// loader holds after a file that declares the tables this one extends.
 fn check_extended(path: &Path, text: &str) {
-    let view = schema_database(path, text.to_string(), &|_| true);
-    if view.problems.iter().any(|p| p.severity == "error") {
-        return;
-    }
     // Every table the file names, from the parse rather than from the tree.
     let parsed = oxabl_schema::parse_df(text, oxabl_common::FileId::new(1));
     let named = parsed
@@ -236,6 +265,11 @@ fn check_extended(path: &Path, text: &str) {
     let mut fs = InMemoryFileSystem::new();
     fs.insert(earlier.clone(), stub);
     fs.insert(path.to_path_buf(), text);
+    let (stubs, _) = SchemaLoader::load_files(std::slice::from_ref(&earlier), &fs);
+    let view = schema_database(path, text.to_string(), &stubs);
+    if view.problems.iter().any(|p| p.severity == "error") {
+        return;
+    }
     let (loaded, _) = SchemaLoader::load_files(&[earlier, path.to_path_buf()], &fs);
     assert_eq!(
         tree_tables(&view),

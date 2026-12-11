@@ -1,0 +1,103 @@
+ADD SEQUENCE "s1"
+  INITIAL 0
+  INCREMENT 1
+  CYCLE-ON-LIMIT no
+
+ADD SEQUENCE "s2"
+  INITIAL 0
+  INCREMENT 1
+  CYCLE-ON-LIMIT no
+
+ADD TABLE "t1"
+  AREA "Schema Area"
+  LABEL "Old table"
+  DESCRIPTION "old description"
+  VALEXP "TRUE"
+  VALMSG "old table message"
+  DUMP-NAME "t1"
+  TABLE-TRIGGER "CREATE" NO-OVERRIDE PROCEDURE "tcreate.p" CRC "?" 
+  TABLE-TRIGGER "DELETE" NO-OVERRIDE PROCEDURE "tdelete.p" CRC "?" 
+
+ADD FIELD "f1" OF "t1" AS integer
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 2
+  ORDER 10
+
+ADD FIELD "fold" OF "t1" AS character
+  FORMAT "x(8)"
+  INITIAL ""
+  POSITION 3
+  ORDER 20
+
+ADD FIELD "fdrop" OF "t1" AS character
+  FORMAT "x(8)"
+  INITIAL ""
+  POSITION 4
+  ORDER 30
+
+ADD FIELD "flab" OF "t1" AS character
+  FORMAT "x(10)"
+  INITIAL ""
+  LABEL "Old Label"
+  POSITION 5
+  HELP "old help"
+  CASE-SENSITIVE
+  MANDATORY
+  VALEXP "flab <> ?"
+  VALMSG "old field message"
+  ORDER 40
+  FIELD-TRIGGER "ASSIGN" OVERRIDE PROCEDURE "fassign.p" CRC "?" 
+
+ADD FIELD "fnum" OF "t1" AS decimal
+  FORMAT "->>,>>9.99"
+  INITIAL "0"
+  POSITION 6
+  DECIMALS 2
+  ORDER 50
+
+ADD INDEX "i1" ON "t1"
+  AREA "Schema Area"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "f1" ASCENDING
+
+ADD INDEX "iold" ON "t1"
+  AREA "Schema Area"
+  INDEX-FIELD "fold" ASCENDING
+
+ADD INDEX "ixa" ON "t1"
+  AREA "Schema Area"
+  INDEX-FIELD "flab" ASCENDING
+
+ADD TABLE "tdrop"
+  AREA "Schema Area"
+  DUMP-NAME "tdrop"
+
+ADD FIELD "x" OF "tdrop" AS integer
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 2
+  ORDER 10
+
+ADD INDEX "pk" ON "tdrop"
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "x" ASCENDING
+
+ADD TABLE "tren"
+  AREA "Schema Area"
+  DUMP-NAME "tren"
+
+ADD FIELD "y" OF "tren" AS integer
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 2
+  ORDER 10
+
+ADD INDEX "pk" ON "tren"
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "y" ASCENDING
+
+.

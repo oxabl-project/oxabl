@@ -43,8 +43,10 @@
 //!   (with no schema, nothing is reported);
 //! - `FIND NEXT` or `FIND PREV` that drives its own loop, `FIND CURRENT`,
 //!   which reads the record already in the buffer again, and a `FIND` by
-//!   `ROWID` or `RECID`, which fetches one known record, mostly to lock it
-//!   again (`lock-upgrade-in-loop`, LK003);
+//!   `ROWID` or `RECID` of a record the program holds, which fetches it
+//!   again, mostly to lock it (`lock-upgrade-in-loop`, LK003). A `FIND` whose
+//!   `RECID` is a field of another table (`WHERE RECID(b) = a.b-recid`) is
+//!   reported: it follows a stored reference, as a join does;
 //! - a `CAN-FIND` in the header of the loop (its `WHERE`), which the scope
 //!   model places in the block around the loop;
 //! - a read in another routine that the loop calls (`RUN`, a function): the
@@ -61,7 +63,7 @@
 
 use oxabl_ast::StmtList;
 use oxabl_common::{Diagnostic, Severity};
-use oxabl_effects::{Access, FileEffects, Op};
+use oxabl_effects::{Access, FileEffects, Op, RowidKey};
 use oxabl_scope::{FileScopes, ReadKind, Table};
 use oxabl_semantic::AnalysisContext;
 
@@ -112,8 +114,10 @@ pub fn check(
             continue;
         };
         // FIND CURRENT does not search; a find by ROWID fetches one known
-        // record, mostly to lock it again (LK003).
-        if matches!(e.access, None | Some(Access::Rowid)) || !matches!(e.table, Table::Database(_))
+        // record, mostly to lock it again (LK003). A find whose record id is a
+        // field of another table follows a reference: it is a join.
+        if matches!(e.access, None | Some(Access::Rowid(RowidKey::Record)))
+            || !matches!(e.table, Table::Database(_))
         {
             continue;
         }

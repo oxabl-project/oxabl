@@ -8,10 +8,13 @@ pub mod block_var_used_outside;
 pub mod default_lock;
 pub mod delete_not_in_finally;
 pub mod dynamic_invoke;
+pub mod extent_out_of_range;
 pub mod field_after_failed_find;
 pub mod find_in_loop;
+pub mod find_not_unique;
 pub mod handle_not_deleted;
 pub mod implicit_transaction;
+pub mod lob_field_misuse;
 pub mod lock_outlives_transaction;
 pub mod lock_upgrade_in_loop;
 pub mod memptr_not_freed;
@@ -32,9 +35,11 @@ pub mod undefined_symbol;
 pub mod unknown_in_comparison;
 pub mod unknown_propagation;
 pub mod unknown_table_or_field;
+pub mod unknown_use_index;
 pub mod unresolved_call;
 pub mod unused_symbol_shared;
 pub mod unused_variable;
+pub mod whole_index_scan;
 
 // The `RUN` statements and call-graph entries the call rules read.
 mod call_support;
@@ -61,6 +66,10 @@ pub const LINT0004: &str = "LINT0004";
 pub const LINT0005: &str = "LINT0005";
 /// Diagnostic code for `assigned-but-never-read` (LINT0006).
 pub const LINT0006: &str = "LINT0006";
+/// Diagnostic code for `extent-out-of-range` (LINT0007).
+pub const LINT0007: &str = "LINT0007";
+/// Diagnostic code for `lob-field-misuse` (LINT0008).
+pub const LINT0008: &str = "LINT0008";
 
 /// Diagnostic code for `run-value` (CL001).
 pub const CL001: &str = "CL001";
@@ -105,6 +114,12 @@ pub const LK003: &str = "LK003";
 
 /// Diagnostic code for `find-in-loop` (DB001).
 pub const DB001: &str = "DB001";
+/// Diagnostic code for `whole-index-scan` (DB002).
+pub const DB002: &str = "DB002";
+/// Diagnostic code for `find-not-unique` (DB005).
+pub const DB005: &str = "DB005";
+/// Diagnostic code for `unknown-use-index` (DB006).
+pub const DB006: &str = "DB006";
 
 /// Diagnostic code for `field-after-failed-find` (NL003).
 pub const NL003: &str = "NL003";

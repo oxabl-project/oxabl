@@ -2,7 +2,7 @@
 
 use oxabl_lint::find_in_loop::run;
 
-use super::{check, check_no_schema, check_recovered, help, lines};
+use super::{ACCESS_SCHEMA, check, check_no_schema, check_recovered, check_with, help, lines};
 
 #[test]
 fn a_find_per_row_of_a_for_each_is_reported() {
@@ -133,6 +133,36 @@ END.
 }
 
 #[test]
+fn a_find_whose_record_id_is_a_field_of_another_table_is_reported() {
+    let src = "\
+FOR EACH Order NO-LOCK:
+    FIND Customer WHERE RECID(Customer) = Order.CustNum NO-LOCK NO-ERROR.
+    FIND sports.Customer WHERE RECID(sports.Customer) = Order.CustNum NO-LOCK NO-ERROR.
+    FIND Customer WHERE Order.CustNum = RECID(Customer) NO-LOCK NO-ERROR.
+END.
+";
+    assert_eq!(lines(src, &check(run, src)), [2, 3, 4]);
+}
+
+#[test]
+fn a_find_by_the_record_id_of_a_held_record_is_not_reported() {
+    let src = "\
+DEFINE VARIABLE r AS ROWID NO-UNDO.
+DEFINE TEMP-TABLE tt NO-UNDO FIELD rid AS RECID.
+DEFINE BUFFER bCust FOR Customer.
+FOR EACH Order NO-LOCK:
+    FIND Customer WHERE RECID(Customer) = tt.rid NO-LOCK NO-ERROR.
+    FIND Customer WHERE RECID(Customer) = OrderNum NO-LOCK NO-ERROR.
+    FIND Customer WHERE RECID(Customer) = RECID(bCust) NO-LOCK NO-ERROR.
+    FIND Customer WHERE RECID(Customer) = Customer.CustNum NO-LOCK NO-ERROR.
+    FIND Customer WHERE ROWID(Customer) = r NO-LOCK NO-ERROR.
+    FIND Customer WHERE RECID(Customer) = 5 NO-LOCK NO-ERROR.
+END.
+";
+    assert!(check(run, src).is_empty());
+}
+
+#[test]
 fn a_header_that_ends_with_a_period_is_quoted_alone() {
     let src = "\
 FOR EACH Order NO-LOCK.
@@ -142,4 +172,29 @@ END.
     let diags = check(run, src);
     assert_eq!(lines(src, &diags), [2]);
     assert!(diags[0].message.contains("of `FOR EACH Order NO-LOCK`:"));
+}
+
+#[test]
+fn a_re_find_by_rowid_stays_silent_whatever_its_use_index_is() {
+    let src = "\
+DEFINE VARIABLE r AS ROWID NO-UNDO.
+FOR EACH Order NO-LOCK:
+    FIND Item WHERE ROWID(Item) = r USE-INDEX I NO-LOCK NO-ERROR.
+    FIND Item WHERE ROWID(Item) = r USE-INDEX ItemPrice NO-LOCK NO-ERROR.
+    FIND FIRST Item WHERE ROWID(Item) = r USE-INDEX ItemPrice NO-LOCK NO-ERROR.
+    FIND Item WHERE ROWID(Item) = r USE-INDEX Nope NO-LOCK NO-ERROR.
+    FIND Item WHERE ROWID(Item) = r NO-LOCK NO-ERROR.
+END.
+";
+    assert!(check_with(run, ACCESS_SCHEMA, src).is_empty());
+}
+
+#[test]
+fn a_search_by_a_field_with_an_inactive_use_index_is_still_reported() {
+    let src = "\
+FOR EACH Order NO-LOCK:
+    FIND Item WHERE Item.ItemNum = Order.OrderNum USE-INDEX ItemPrice NO-LOCK NO-ERROR.
+END.
+";
+    assert_eq!(lines(src, &check_with(run, ACCESS_SCHEMA, src)), [2]);
 }

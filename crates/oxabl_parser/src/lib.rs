@@ -6,7 +6,7 @@
 mod literal;
 mod parser;
 
-pub use parser::{ParseError, ParseResult, Parser, Program};
+pub use parser::{ExpressionUnit, ParseError, ParseResult, Parser, Program};
 
 use oxabl_common::{InternalPanic, catch_panic};
 
@@ -32,6 +32,19 @@ pub fn try_parse(source: &str) -> Result<Program, InternalPanic> {
     catch_panic(|| {
         let tokens = oxabl_lexer::tokenize(source);
         Parser::new(&tokens, source).parse_program()
+    })
+}
+
+/// Tokenize and parse `source` as one ABL expression, containing any internal
+/// panic instead of letting it kill the caller.
+///
+/// Recovered parse errors are not failures here. They arrive in the `Ok`
+/// value's [`ExpressionUnit::errors`], together with the error for a token that
+/// follows the expression.
+pub fn try_parse_expression(source: &str) -> Result<ExpressionUnit, InternalPanic> {
+    catch_panic(|| {
+        let tokens = oxabl_lexer::tokenize(source);
+        Parser::new(&tokens, source).parse_expression_unit()
     })
 }
 

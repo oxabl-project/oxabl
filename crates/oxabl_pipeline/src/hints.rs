@@ -318,9 +318,15 @@ impl LintPipeline<'_> {
                     name,
                     reason,
                     whole,
+                    scan_reported,
                 } => {
                     let Some(to) = end(at) else { continue };
-                    let finding = place(at).map(|s| (oxabl_lint::DB001, s));
+                    let code = if scan_reported {
+                        oxabl_lint::DB002
+                    } else {
+                        oxabl_lint::DB001
+                    };
+                    let finding = place(at).map(|s| (code, s));
                     let mut tooltip = format!(
                         "oxabl expects the compiler to use the index `{name}` for this search: {}.",
                         reason_text(reason)
@@ -331,7 +337,11 @@ impl LintPipeline<'_> {
                              (WHOLE-INDEX).",
                         );
                     }
-                    tooltip.push_str(" No lint rule reports this choice; it is an estimate.");
+                    tooltip.push_str(if scan_reported {
+                        " whole-index-scan (DB002) reports this when `strict.access` is on."
+                    } else {
+                        " No lint rule reports this choice; it is an estimate."
+                    });
                     let label = if whole {
                         format!("index {name}, WHOLE-INDEX")
                     } else {

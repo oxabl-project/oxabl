@@ -892,10 +892,10 @@ phrase (the parser keeps only the first phrase's `WHERE`).
 | # | The model | Confidence | Fixture |
 |---|---|---|---|
 | I1 | A criterion is **active** when it is a conjunct of the `WHERE` at the top level: joined to the rest by `AND`, not under `OR` or `NOT`, not inside `IF ... THEN ... ELSE`. Parentheses around a conjunct are looked through. | Documented. | `index.p` |
-| I2 | `USE-INDEX i` makes the search use `i`. The bracket is still decided by I3 and I4 on `i`'s components, so `USE-INDEX` with no matching criterion is `WHOLE-INDEX`. A name the table does not have is Unknown (`unknown-index`). | Documented. | `index.p` |
-| I3 | An **equality match** is an active `field = expr` (or `EQ`), on either side, where the field is of the phrase's table and `expr` does not name the phrase's own record. The equality matches of an index are those on its leading components, without a gap. | Documented for the leading components; Inferred for "does not name its own record" (the record is not there before the search). | `index.p` |
+| I2 | `USE-INDEX i` makes the search use `i`. The bracket is still decided by I3 and I4 on `i`'s components, so `USE-INDEX` with no matching criterion is `WHOLE-INDEX`. The name is the exact name of an index, else the one index it is a prefix of (the compiler accepts an abbreviation: a table with the indexes `k` and `cidx` takes `USE-INDEX ci` and XREF names `cidx`, checked on OpenEdge 12.8.9). A prefix of several indexes is Unknown (`ambiguous-index`). A name that is neither is Unknown (`unknown-index`) and a compile error 229. A name of an inactive index is Unknown (`inactive-index`): it compiles and fails at run time with error 995 (a `FOR EACH` stops the session, a `FIND` with `NO-ERROR` finds no record). A phrase keeps its own access: an unknown name is the answer (`unknown-index`) whatever the criteria are, and an inactive or ambiguous name is judged after the `ROWID` case and after an unresolved name or `NOT f` (I5, I16), so a re-find by `ROWID` stays `rowid`. Each effect also keeps a `use-index-fault` (`unknown` or `inactive`) that does not depend on the access: DB006 reads it, so an `OF` join the model cannot read, a `ROWID` or an unresolved name does not hide the name. A `ROWID` phrase with an inactive index fails with error 995 as well (checked on OpenEdge 12.8.9: `FIND` and `FIND FIRST` compile and fail at run time). | Documented; the unknown and inactive cases were checked with an OpenEdge compile and run. | `index.p` |
+| I3 | An **equality match** is an active `field = expr` (or `EQ`), on either side, where the field is of the phrase's table and `expr` does not name the phrase's own record. A name in `expr` that is a declared variable, parameter, property, data member or buffer, a field of another buffer, a call or a built-in function is a value, like a constant. A bare name that none of these explains makes the access Unknown (`unresolved-name`, I16). The equality matches of an index are those on its leading components, without a gap. | Documented for the leading components; Inferred for "does not name its own record" (the record is not there before the search). | `index.p` |
 | I4 | A **range match** is an active `<`, `<=`, `>`, `>=` (either side) or `field BEGINS expr`, on the first component, or on the component after the equality matches. | Documented. | `index.p` |
-| I5 | Not matches: `<>`, `MATCHES`, a field inside a function (`SUBSTRING(f, 1, 2) = x`), a field of an array element, a field compared with a field of its own record, a bare logical field (`WHERE t.active`). | Documented for `<>`, `MATCHES` and functions; Inferred for the rest. | `index.p` |
+| I5 | Not matches: `<>`, `MATCHES`, a field inside a function (`SUBSTRING(f, 1, 2) = x`), a field of an array element, a field compared with a field of its own record. A bare logical field is `f = TRUE`, an equality match (`WHERE t.active`); `NOT f` may bracket the same way, and the model does not know, so the access is Unknown (`logical-field`). `RECID(b)` and `ROWID(b)` of a buffer other than the phrase's own are values, so `t.f = RECID(b)` is an equality match; only the phrase's own buffer names its own record. | Documented for `<>`, `MATCHES` and functions; Inferred for the rest; the bare logical field follows the XREF rows of a real tree (a logical condition on an indexed field brackets it). | `index.p`, `values_logical.p` |
 | I6 | The choice, in order: `TABLE-SCAN`; `USE-INDEX`; `FIND t constant` (I11); a `CONTAINS` (I14); a unique index whose every component has an equality match; the most equality matches; then a range match on the next component; then the most `BY` fields in index order (I12); then the primary index; then the first by name. With no match at all, the primary index, `WHOLE-INDEX`. Inactive indexes are never chosen; word indexes only by `CONTAINS`. | Documented for unique-equality, equality, range and "primary when nothing matches"; Recalled, low, for the order of the tie breaks. | `index.p` |
 | I7 | **WHOLE-INDEX**: the chosen index has neither an equality match on its first component nor a range match on it. | Documented. | `index.p` |
 | I8 | `TABLE-SCAN` (OpenEdge 11.? and later, Type II areas) reads the table without an index. | Documented. | `index.p` |
@@ -905,9 +905,10 @@ phrase (the parser keeps only the first phrase's `WHERE`).
 | I12 | `BY` fields of the phrase's table count as sort matches in the order of an index's components from the first; they decide only between indexes the criteria leave tied, and choose the index when nothing matches. They apply to the first phrase of the statement. A `BY` on an expression matches nothing. | Recalled, low. | `index.p` |
 | I13 | Temp-tables follow the same rules over the indexes their `DEFINE TEMP-TABLE` gives. With no `INDEX` phrase the table has one index, `default`, with no components: every search is `WHOLE-INDEX`. When no index is marked `PRIMARY`, the first is primary. `LIKE t` with no `INDEX` and no `USE-INDEX` copies `t`'s indexes; with `USE-INDEX` only those; with `INDEX` only its own. | Recalled for `default` and the first-is-primary rule. The `LIKE` forms were checked against `COMPILE ... XREF` on OpenEdge 12.8.9: an own `INDEX` with no `USE-INDEX` inherits no index, `USE-INDEX` keeps the named indexes, and an own `INDEX` is added to them. | `temp_tables.p` |
 | I14 | `field CONTAINS expr` uses the word index on that field (a word index is never chosen otherwise). A `CONTAINS` on a field with no word index is a compile error; the model answers Unknown (`no-word-index`). | Documented. | `index.p` |
-| I15 | `WHERE ROWID(b) = r` (or `RECID`) on the phrase's own buffer fetches one record by its address: no index (`rowid`). Whether XREF writes a `SEARCH` row for it is not known; the harness counts these apart. | Recalled for the access; unknown for XREF. | `index.p` |
-| I16 | An unqualified name in a criterion is a field of the phrase's table (exact name, else a unique abbreviation) unless the file declares a variable or parameter of that name, which wins. A qualified name is a field of the phrase when its qualifier is the phrase's buffer, or its table for a default buffer. | Inferred (follows S11). | `index.p` |
+| I15 | `WHERE ROWID(b) = r` (or `RECID`) on the phrase's own buffer fetches one record by its address: no index (`rowid`). Whether XREF writes a `SEARCH` row for it is not known; the harness counts these apart. The buffer may be written with its database name (`RECID(db.t)`). When the other side is a field of a database buffer written with its buffer name (`WHERE RECID(t) = a.rid`, a stored record id), the search follows a reference, as a join does: the access keeps its name `rowid` and carries the key (`rowid-field` in a dump), and DB001 reports it. A held record, a variable or a temp-table field (a re-read to lock) stays a `rowid` for DB001's purpose. | Recalled for the access; unknown for XREF. | `index.p`, `rowid_names.p` |
+| I16 | An unqualified name in a criterion is a field of the phrase's table only when it is the exact name of one and the file declares no variable, parameter, property or data member of that name (a declared name wins). A qualified name is a field of the phrase when its qualifier is the phrase's buffer, or its table for a default buffer. An unqualified name that is declared, or names another buffer, or is a field that the scope analysis resolves to another buffer, is a value. The order is: a declared name, then a field of the phrase's table, then a buffer (so a name that is both a field of the table and a buffer of the file is the field, except as the argument of `RECID` or `ROWID`). A declared name that is also the phrase's own buffer name is still a value (`FIND t WHERE t.f = t` with a variable `t`). A name after `:` or `::` is a member of an object or of a buffer handle, whatever it is called. An abbreviation of a field, or a name with no declaration in the file (an inherited member, a variable of an include that did not arrive), is not resolved: the access is Unknown (`unresolved-name`) and DB002 says nothing. A file may use names it does not declare in two cases: an include file read on its own (the variables and parameters of the file that includes it) and a class with a base class (its members). In both a bare word that is also a field of the table may be that hidden name, which wins (S11), so the word is unresolved too. A qualifier that names no buffer or variable of the file (`custome.f` for `customer`: the compiler accepts an abbreviated table name) makes the access Unknown the same way. A `WHERE` with no expression after it (`FOR EACH t WHERE NO-LOCK:`) is no condition. | Inferred (follows S11); an XREF comparison showed that the compiler brackets the index when the name is a variable, also when the variable has the name of the table, and that it reads a name that is both a field of the table and a buffer of the file as the field. | `values.p`, `values_class.cls`, `values_shadow.p`, `values_field_or_buffer.p`, `values_member_access.p` |
 | I17 | A phrase whose text the preprocessor did not show (an elided reference, an unexpanded `{...}`, a lock phrase L5 makes Unknown) is Unknown (`unexpanded`). With no schema loaded, every database search is Unknown (`no-schema`). | Inferred. | `no_schema.p` |
+| I18 | Each choice says whether the phrase has a **condition** (a `WHERE`, an `OF` or a key value) and whether a **unique match** exists: an active, non-word, unique index with an equality match on every component, the fields of an `OF` join included. The search of a `FIND` with a unique match reads at most one record. Each effect of a `FIND` also keeps its form (`FIRST`, `LAST`, `NEXT`, `PREV`, `CURRENT`, or none) and the `USE-INDEX` name as written. | Inferred. | `index.p` |
 
 ### 8.3 Access shapes
 
@@ -977,73 +978,149 @@ their existing lazy rule gates. `explain` explicitly requests summaries, regardl
 
 ### 8.7 Corpus check
 
-Verified, counts only. Over the compilation units (`.p`, `.w`, `.cls`) of the two large real
-corpora of section 7.6, expanded as `oxabl check` expands them and with their schemas, the call
-graph, the effects and the summaries ran with no panic (`crates/oxabl/examples/effects_corpus.rs`).
-Counts are per expanded unit, so an internal procedure that a common include brings into many
-programs counts once per program.
+Verified. Over the compilation units (`.p`, `.w`, `.cls`) of the two large real
+corpora of section 7.6, expanded as `oxabl check` expands them and with their
+schemas, the call graph, the effects and the summaries ran with no panic
+(`crates/oxabl/examples/effects_corpus.rs`). An internal procedure that a
+common include brings into many programs is checked once per program.
 
-- **Call graph.** Of the `RUN` sites, 95.8 % (first corpus, 298,446) and 70.9 % (second, 36,579)
-  resolve to a routine. The Unknown ones are, in the first corpus, `RUN p IN h` with a handle the
-  file does not set by one `PERSISTENT SET` (6,406), a program not on the search path (5,287) and
-  `RUN VALUE` (1,090); in the second, the same handles (8,198), a name two files on the search path
-  match (4,249: the index declines to pick one) and programs not on the path (1,984). Calls of the
-  file's own functions resolve (243,897 and 29,389); method calls on objects mostly do not (8,924 and
-  1,010 resolve, 301,725 and 30,668 are Unknown `method`), and `SUPER(...)` gives 6,830 in the first.
-- **Index choice.** Of the searches of database tables (491,833 and 31,482), the model names no
-  index for 0.6 % and 2.6 %: almost all `multi-index` (I9), then `unexpanded` (I17) and `of-join`
-  (I10). `WHOLE-INDEX` is 1.7 % and 1.5 % of them, `ROWID` 5.0 % and 9.0 %.
-- **Unit effects.** 6.5 % and 11.5 % of the units have effects the model cannot see in full,
-  mostly dynamic queries and buffers (O3), then recovered parses.
-- **Summaries.** 71.8 % and 72.1 % are complete. The partial ones mostly call a method of an object
-  (22 % and 15 % of all summaries), hold dynamic access themselves or through a callee (10 % and
-  8 %), or call a super procedure (5 %, first corpus). 1,392 summaries of the first corpus reached
-  the bound of 512 effects.
-- **Cost.** The calls and effects took 12.6 s and 1.0 s, against 28.6 s and 2.4 s for the scope
-  analysis and 38.1 s and 3.6 s to expand and parse; solving every summary took 0.6 s and 0.05 s.
-  With `strict.access` off, `oxabl check` computes none of it: its output on both trees is byte for
-  byte the output before this change, and its wall time is the same within the noise of a shared
-  host (the order of two runs decided which was faster).
+- **Call graph.** Most `RUN` sites resolve to a routine. The Unknown ones are
+  `RUN p IN h` with a handle the file does not set by one `PERSISTENT SET`, a
+  program not on the search path, a name two files on the search path match
+  (the index declines to pick one), and `RUN VALUE`. Calls of the file's own
+  functions resolve; method calls on objects mostly do not, and `SUPER(...)`
+  resolves.
+- **Index choice.** The model names an index for almost all searches of
+  database tables. The rest are almost all `multi-index` (I9), then
+  `unexpanded` (I17) and `of-join` (I10). `WHOLE-INDEX` and `ROWID` are a small
+  share.
+- **Unit effects.** A small share of the units has effects the model cannot
+  see in full, mostly dynamic queries and buffers (O3), then recovered parses.
+- **Summaries.** Most are complete. The partial ones mostly call a method of an
+  object, hold dynamic access themselves or through a callee, or call a super
+  procedure. A few summaries reached the bound of 512 effects.
+- **Cost.** The calls and effects cost less than the scope analysis and less
+  than expansion and parsing; solving every summary is cheap. With
+  `strict.access` off, `oxabl check` computes none of it: its output on both
+  trees is byte for byte the output before this change, and its wall time is
+  the same within the noise of a shared host.
 
-**DB001.** 20,290 and 2,457 findings, 386 and 87 of them at the `{...}` site of an include
-(`crates/oxabl/examples/db_corpus.rs`). Fifteen findings per corpus were read against the code: in
-the first sample of the second corpus 14 were right and 1 was a find by `ROWID` that locks the
-loop's record again, a class DB001 now leaves to LK003; a new sample of 15 there, and the 15 of the
-first corpus, were all right. Every one is a `FIND` or `CAN-FIND` in the body of a `FOR EACH`
-(over a database table or a temp-table) or of a `REPEAT` / `DO WHILE` that `GET NEXT` or a dynamic
-`GET-NEXT()` drives. Many look up a code or master record by a key of the row; some do not depend
+**DB001.** Findings occur in the programs' own text and at the `{...}` site of
+an include (`crates/oxabl/examples/db_corpus.rs`). Samples of findings were
+read against the code. In the first sample of the second corpus one was a find
+by `ROWID` that locks the loop's record again, a class DB001 now leaves to
+LK003; after the fix, no sampled finding was wrong. Every one is a `FIND` or
+`CAN-FIND` in the body of a `FOR EACH` (over a database table or a temp-table)
+or of a `REPEAT` / `DO WHILE` that `GET NEXT` or a dynamic `GET-NEXT()` drives.
+Many look up a code or master record by a key of the row; some do not depend
 on the row at all (a lookup that a read before the loop would answer once).
 
-**TX004 and the summaries.** The brief asked whether a callee summary with no database write could
-silence TX004. Of the TX004 findings in the programs' own text (4,927 and 2,909), the callee of 631
-(12.8 %) and 322 (11.1 %) has a complete summary with no create, update or delete; 2,163 and 283 have
-a callee that writes; 1,204 and 91 a partial one; 929 and 2,213 an Unknown callee. Most of the
-second corpus's silenced findings are label-printing procedures of a persistent library.
-Slice 2 now applies this test through the shared provider. With every strict group enabled,
-the second corpus gives 3,311 TX004 findings before and 2,976 after (335 removed, 10.1 %).
-On the tracked files of the first corpus it gives 6,487 before and 6,149 after (338 removed,
-5.2 %). All other strict findings are unchanged. These totals include fragments and include use sites.
-Ten removed findings were read against the caller and callee source; all ten have no database
-writes, including transitive calls. `strict_corpus` measures this through the actual lint pipeline.
+**TX004 and the summaries.** The brief asked whether a callee summary with no
+database write could silence TX004. Of the TX004 findings in the programs' own
+text, a minority has a callee with a complete summary and no create, update or
+delete; the rest have a callee that writes, a partial summary or an Unknown
+callee. Most of the second corpus's silenced findings are label-printing
+procedures of a persistent library. Slice 2 now applies this test through the
+shared provider. With every strict group enabled, the number of TX004 findings
+fell in both corpora; all other strict findings are unchanged. These totals
+include fragments and include use sites. The removed findings that were read
+against the caller and callee source all have no database writes, including
+transitive calls. `strict_corpus` measures this through the actual lint
+pipeline.
 
 ### 8.8 The access rules (M4)
 
-DB001 (`strict.access`, preview, warning) selects findings from `oxabl_effects`; `oxabl_lint`
-computes one analysis per file through `RunShared`, over the scope analysis the `LK` and `TX` rules
-use, and only when the rule is enabled. It is routed like the `HD`, `LK` and `TX` rules.
+DB001, DB002, DB005 and DB006 (`strict.access`, preview, warning) select findings from
+`oxabl_effects`; `oxabl_lint` computes one analysis per file through `RunShared`, over the scope
+analysis the `LK` and `TX` rules use, and only when the rule is enabled. They are routed like the
+`HD`, `LK` and `TX` rules.
 
 - **DB001** rests on A1-A3 and O1. A `FIND` or `CAN-FIND` of a table of the loaded schema whose
   innermost record loop is in the same unit. Left out: `FIND NEXT`/`PREV` that drives its loop,
-  `FIND CURRENT`, a find by `ROWID`/`RECID` (a re-read to lock, LK003's domain), a `CAN-FIND` in a
-  loop's header (A5), a read in a routine the loop calls (A4), temp-tables, no schema, and files with
+  `FIND CURRENT`, a find by `ROWID`/`RECID` of a record the program holds (a re-read to lock, LK003's
+  domain; a find whose `RECID` is a field of another database table follows a stored reference and
+  is reported: I15), a `CAN-FIND` in a loop's header (A5), a read in a routine the loop calls (A4), temp-tables, no schema, and files with
   a file-level Unknown (section 7.7).
+- **DB002** (whole-index scan, `whole-index-scan`) rests on I7 and I18. A search of a table of the
+  loaded schema that has a condition (a `WHERE`, an `OF` or a key value) and whose chosen index has
+  no bracket. With `USE-INDEX`, the forced index has no bracket. Left out: a search with no condition
+  at all (`FOR EACH t`, `FIND FIRST t` ask for the whole table, so no condition fails to bracket an
+  index), `TABLE-SCAN`, `ROWID`/`RECID`, every Unknown access (several indexes, an `OF` join with no
+  shared unique index, unexpanded text, no schema), temp-tables and files with a file-level Unknown.
+  A name in a condition that is no field of the table is a value when the file declares it (a variable,
+  parameter, property, data member, or `RECID`/`ROWID` of another buffer: I3, I5, I16), and makes the
+  access Unknown when no declaration shows it, so a member of a base class or a variable of an include
+  that did not arrive never gives a finding. The same holds for a bare word that is also a field of
+  the table when the file may hide a declaration (an include file read alone, a class with a base
+  class), for a qualifier that names no buffer of the file (an abbreviated table name), and for a
+  `WHERE` with no expression, which is no condition (I16). The first XREF run showed the model reading such names as
+  fields of the table, which dropped the equality and gave `WHOLE-INDEX` where the compiler brackets
+  an index. The comparison joins XREF and model paths by `xref::path_key`, which drops `.` segments
+  (the model writes an include path `.` as `/./`).
+  **XREF gate:** before it ships, run `effects_xref` on a licensed install and settle R2-R4, I6 (tie
+  breaks), I9, I10, I12, I13 and I15. The first runs compared the XREF and model paths on a sample
+  of files of a large real-world codebase kept outside the repository (statement mode). After the
+  fixes, no DB002 finding in the sample disagreed with the compiler.
+
+  The second fix closes four causes: a variable named like the phrase's own buffer (all such places
+  were reported by DB002), a member name after `::` that is also a field of the table, a `RECID` of
+  the phrase's own buffer written with a database name, and a bare logical field (a logical
+  condition brackets its index). A name that is both a field of the table and a buffer of the file
+  is now the field. The harness reports DB002 false positives with `(DB002 reports)` and a total
+  line; `OXABL_EFFECTS_XREF_DETAIL=1` prints the model's choice.
+
+  The remaining disagreements are all temp-tables, so DB002 reports none of them:
+  - xref only: a temp-table defined `LIKE` a table with its own `INDEX` phrase and no
+    `USE-INDEX`. The compiler searches only the own index. The model kept the inherited ones
+    too; `EffectiveTable::declare` now gives only the own indexes, so these places agree.
+  - model only: a `DEFINE WORKFILE` (the compiler's index is `WORKFILE`, and the parser does not
+    tell a work file from a temp-table).
+  - model only: an index chosen by `BY` with a `NE`/`EQ` condition that the compiler does not
+    report as `WHOLE-INDEX`, while other places of that form (sort index, a condition, no
+    bracket) agree with the model.
+  - model only: a `REFERENCE-ONLY` temp-table, whose `LIKE` clause the parser does not read.
+  - model only: two buffers of one table on a line, which XREF lists once.
+  - model only: a `DEFINE BUFFER ... FOR t` that names a database table, written before a
+    temp-table of the same name; the model binds the buffer to the temp-table.
+- **DB005** (not-unique `FIND`, `find-not-unique`) rests on I18. A `FIND` of a table of the loaded
+  schema with no `FIRST`, `LAST`, `NEXT`, `PREV` or `CURRENT`, whose search has no unique match. Left
+  out: the other `FIND` forms, `CAN-FIND` (with several matches it answers true and raises no error),
+  `FIND t constant` (I11), `ROWID`/`RECID`, every Unknown access (an unreadable phrase gives no
+  finding), temp-tables (the indexes a `LIKE` copies are checked against OpenEdge 12.8.9: I13)
+  and files with a file-level Unknown. A table with no unique index gives a finding for every
+  `FIND` of this form, as the rule says.
+- **DB006** (unknown `USE-INDEX`, `unknown-use-index`) rests on I2. A `USE-INDEX` of a table of the
+  loaded schema that names no index of the table (`unknown-index`), or an inactive index
+  (`inactive-index`). The compiler refuses an unknown name (error 229). It accepts an inactive index
+  and the program fails at run time with error 995 (a `FOR EACH` stops the session; a `FIND` with
+  `NO-ERROR` finds no record), so both cases are findings (row I2). A name that is the prefix of one
+  index is that index (the compiler accepts an abbreviation); a prefix of several is Unknown. The
+  name is judged apart from the access (`use-index-fault`), so a `ROWID`, an `OF` join the model
+  cannot read, an unresolved name or `NOT f` in the phrase does not hide an unknown or inactive
+  index.
+
+- **Regression run and correctness sample.** `oxabl check` of a copy of a large real-world codebase
+  kept outside the repository (`strict.access` on) with the released 0.16.0 binary and with this
+  branch. The first comparison lost DB001 findings and gained DB002 and DB005 findings, and a DB006
+  false positive. Causes and fixes:
+  - DB001 lost: a `FIND` keyed on `RECID` of its own buffer written with a database name was
+    reported by accident before the model read that spelling as a `rowid` access (I15). A `rowid`
+    access now carries its key: a field of a database buffer (a stored record id, an N+1 as a join
+    is) is reported; a held record, a variable or a temp-table field (a re-read to lock) is not.
+  - DB006 false positive: `USE-INDEX` with an abbreviation of an index name (I2).
+  - DB002 and DB005 false positives: in a sample of findings read against the statement and the
+    indexes of the table, the wrong ones were all in include files read on their own, where a name
+    that the includer declares is also a field of the table. Later samples found three more causes:
+    a class with a base class, an abbreviated table qualifier, and a `WHERE` with no expression.
+    Each is a row of I16 or a rule of I18, with a fixture.
+  - After the fixes no finding of any existing rule is lost. The run gains DB001 findings (all the
+    stored-record-id form), DB002 findings (some outside the files of the XREF check), DB005
+    findings and no DB006. A final sample of DB002 (files outside the XREF sample) and of DB005
+    held no false positive. A table with no unique index gives a DB005 finding for every `FIND` of
+    that form; many sampled findings are such tables.
 
 What the later slices need:
 
-- **DB002** (whole-index scan): the `WHOLE-INDEX` answer of 8.2 and the XREF gate. Before it ships,
-  run `effects_xref` on a licensed install and settle R2-R4, I6 (tie breaks), I9, I10, I12, I13 and
-  I15; then decide whether `FIND FIRST`/`LAST` with no criteria (one record) and small code tables
-  are reported.
 - **DB003** (order from index): the `BY` fields (I12), `FIRST-OF`/`LAST-OF`, and whether the chosen
   index gives the order; `SORT-ACCESS` rows (R7) are its oracle.
 - **DB004** (missing fields list): the fields used in the scope of each read (the `ACCESS` rows, R5,

@@ -18,7 +18,10 @@ use oxabl_ast::Span;
 use oxabl_common::{Diagnostic, DiagnosticCode, FileId, FileSpan, Label, Severity};
 use oxabl_lexer::oxabl_atom::OxablAtom;
 
-use super::{Field, Index, IndexField, Schema, SchemaRevision, SchemaType, Sequence, Table};
+use super::{
+    Field, FieldDetails, Index, IndexField, Schema, SchemaRevision, SchemaType, Sequence, Table,
+    Trigger,
+};
 use crate::atom::fold_atom;
 use crate::diagnostics::{
     SCHEMA0001, SCHEMA0010, SCHEMA0011, SCHEMA0012, SCHEMA0020, SCHEMA0021, SCHEMA0030, SCHEMA0031,
@@ -26,7 +29,7 @@ use crate::diagnostics::{
 
 const MAGIC: &[u8; 8] = b"OXSCHEMA";
 /// Raise it with any change of the layout below.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 const CODES: [&str; 8] = [
     SCHEMA0001, SCHEMA0010, SCHEMA0011, SCHEMA0012, SCHEMA0020, SCHEMA0021, SCHEMA0030, SCHEMA0031,
@@ -130,36 +133,67 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(Schema, Vec<Diagnostic>)> {
 
 // The fewest bytes of one element of each list, so a count that the bytes
 // cannot hold is refused before anything is reserved for it.
-const MIN_TABLE: usize = 4 + 1 + 12 + 4 + 4;
-const MIN_FIELD: usize = 4 + 1 + 2 + 4 + 12;
+const MIN_TABLE: usize = 4 + 2 + 12 + 4 + 4 + 4;
+const MIN_FIELD: usize = 4 + 1 + 4 + 4 + 12;
 const MIN_INDEX: usize = 4 + 1 + 4 + 12;
+const MIN_TRIGGER: usize = 4 + 1;
 const MIN_SEQUENCE: usize = 4 + 1 + 12;
 const MIN_DIAGNOSTIC: usize = 1 + 4 + 4 + 12 + 4 + 1;
 
 // Presence and truth bits of a table, a field, an index and a sequence.
-const T_FROZEN: u8 = 1;
-const T_HIDDEN: u8 = 1 << 1;
-const T_AREA: u8 = 1 << 2;
-const T_DESCRIPTION: u8 = 1 << 3;
-const T_DUMP_NAME: u8 = 1 << 4;
-const T_LABEL: u8 = 1 << 5;
-const T_VALEXP: u8 = 1 << 6;
-const T_VALMSG: u8 = 1 << 7;
+const T_FROZEN: u16 = 1;
+const T_HIDDEN: u16 = 1 << 1;
+const T_AREA: u16 = 1 << 2;
+const T_DESCRIPTION: u16 = 1 << 3;
+const T_DUMP_NAME: u16 = 1 << 4;
+const T_LABEL: u16 = 1 << 5;
+const T_VALEXP: u16 = 1 << 6;
+const T_VALMSG: u16 = 1 << 7;
+const T_CATEGORY: u16 = 1 << 8;
+const T_MULTITENANT: u16 = 1 << 9;
+const T_KEEP_DEFAULT_AREA: u16 = 1 << 10;
+const T_BUFFER_POOL: u16 = 1 << 11;
+const T_ENCRYPTION_SET: u16 = 1 << 12;
+const T_ENCRYPTION_ON: u16 = 1 << 13;
+const T_CIPHER_NAME: u16 = 1 << 14;
+const T_KNOWN: u16 = (1 << 15) - 1;
 
-const F_MANDATORY: u16 = 1;
-const F_CASE_SENSITIVE: u16 = 1 << 1;
-const F_EXTENT: u16 = 1 << 2;
-const F_FORMAT: u16 = 1 << 3;
-const F_LABEL: u16 = 1 << 4;
-const F_INITIAL: u16 = 1 << 5;
-const F_DESCRIPTION: u16 = 1 << 6;
-const F_DECIMALS: u16 = 1 << 7;
-const F_POSITION: u16 = 1 << 8;
-const F_ORDER: u16 = 1 << 9;
-const F_MAX_WIDTH: u16 = 1 << 10;
-const F_HELP: u16 = 1 << 11;
-const F_VALEXP: u16 = 1 << 12;
-const F_VALMSG: u16 = 1 << 13;
+const F_MANDATORY: u32 = 1;
+const F_CASE_SENSITIVE: u32 = 1 << 1;
+const F_EXTENT: u32 = 1 << 2;
+const F_FORMAT: u32 = 1 << 3;
+const F_LABEL: u32 = 1 << 4;
+const F_INITIAL: u32 = 1 << 5;
+const F_DESCRIPTION: u32 = 1 << 6;
+const F_DECIMALS: u32 = 1 << 7;
+const F_POSITION: u32 = 1 << 8;
+const F_ORDER: u32 = 1 << 9;
+const F_MAX_WIDTH: u32 = 1 << 10;
+const F_HELP: u32 = 1 << 11;
+const F_VALEXP: u32 = 1 << 12;
+const F_VALMSG: u32 = 1 << 13;
+const F_COLUMN_LABEL: u32 = 1 << 14;
+const F_DETAILS: u32 = 1 << 15;
+const F_KNOWN: u32 = (1 << 16) - 1;
+
+const D_LOB_AREA: u16 = 1;
+const D_LOB_BYTES: u16 = 1 << 1;
+const D_LOB_SIZE: u16 = 1 << 2;
+const D_CLOB_CODEPAGE: u16 = 1 << 3;
+const D_CLOB_COLLATION: u16 = 1 << 4;
+const D_CLOB_TYPE: u16 = 1 << 5;
+const D_LABEL_SA: u16 = 1 << 6;
+const D_COLUMN_LABEL_SA: u16 = 1 << 7;
+const D_FORMAT_SA: u16 = 1 << 8;
+const D_INITIAL_SA: u16 = 1 << 9;
+const D_HELP_SA: u16 = 1 << 10;
+const D_VALMSG_SA: u16 = 1 << 11;
+const D_KNOWN: u16 = (1 << 12) - 1;
+
+const G_PROCEDURE: u8 = 1;
+const G_CRC: u8 = 1 << 1;
+const G_OVERRIDABLE: u8 = 1 << 2;
+const G_KNOWN: u8 = (1 << 3) - 1;
 
 const I_UNIQUE: u8 = 1;
 const I_PRIMARY: u8 = 1 << 1;
@@ -167,6 +201,8 @@ const I_WORD: u8 = 1 << 2;
 const I_INACTIVE: u8 = 1 << 3;
 const I_AREA: u8 = 1 << 4;
 const I_DESCRIPTION: u8 = 1 << 5;
+const I_IS_LOCAL: u8 = 1 << 6;
+const I_KNOWN: u8 = (1 << 7) - 1;
 
 const X_ASCENDING: u8 = 1;
 const X_ABBREVIATED: u8 = 1 << 1;
@@ -224,6 +260,10 @@ impl Writer {
         self.records.extend_from_slice(&v.to_le_bytes());
     }
 
+    fn u64(&mut self, v: u64) {
+        self.records.extend_from_slice(&v.to_le_bytes());
+    }
+
     fn len(&mut self, n: usize) {
         self.u32(u32::try_from(n).unwrap_or(u32::MAX));
     }
@@ -260,7 +300,7 @@ impl Writer {
 
     fn table(&mut self, t: &Table) -> Option<()> {
         self.name(&t.name, &t.display_name)?;
-        let mut bits = 0u8;
+        let mut bits = 0u16;
         for (set, bit) in [
             (t.frozen, T_FROZEN),
             (t.hidden, T_HIDDEN),
@@ -270,12 +310,19 @@ impl Writer {
             (t.label.is_some(), T_LABEL),
             (t.valexp.is_some(), T_VALEXP),
             (t.valmsg.is_some(), T_VALMSG),
+            (t.category.is_some(), T_CATEGORY),
+            (t.multitenant, T_MULTITENANT),
+            (t.keep_default_area, T_KEEP_DEFAULT_AREA),
+            (t.buffer_pool.is_some(), T_BUFFER_POOL),
+            (t.encryption.is_some(), T_ENCRYPTION_SET),
+            (t.encryption == Some(true), T_ENCRYPTION_ON),
+            (t.cipher_name.is_some(), T_CIPHER_NAME),
         ] {
             if set {
                 bits |= bit;
             }
         }
-        self.u8(bits);
+        self.u16(bits);
         for s in [
             &t.area,
             &t.description,
@@ -283,9 +330,13 @@ impl Writer {
             &t.label,
             &t.valexp,
             &t.valmsg,
+            &t.category,
+            &t.buffer_pool,
+            &t.cipher_name,
         ] {
             self.opt_str(s);
         }
+        self.triggers(&t.triggers);
         self.span(t.source);
         self.len(t.fields.len());
         for field in &t.fields {
@@ -298,6 +349,68 @@ impl Writer {
         Some(())
     }
 
+    fn triggers(&mut self, triggers: &[Trigger]) {
+        self.len(triggers.len());
+        for trigger in triggers {
+            self.str(&trigger.event);
+            let mut bits = 0u8;
+            for (set, bit) in [
+                (trigger.procedure.is_some(), G_PROCEDURE),
+                (trigger.crc.is_some(), G_CRC),
+                (trigger.overridable, G_OVERRIDABLE),
+            ] {
+                if set {
+                    bits |= bit;
+                }
+            }
+            self.u8(bits);
+            self.opt_str(&trigger.procedure);
+            self.opt_str(&trigger.crc);
+        }
+    }
+
+    fn details(&mut self, d: &FieldDetails) {
+        self.triggers(&d.triggers);
+        let mut bits = 0u16;
+        for (set, bit) in [
+            (d.lob_area.is_some(), D_LOB_AREA),
+            (d.lob_bytes.is_some(), D_LOB_BYTES),
+            (d.lob_size.is_some(), D_LOB_SIZE),
+            (d.clob_codepage.is_some(), D_CLOB_CODEPAGE),
+            (d.clob_collation.is_some(), D_CLOB_COLLATION),
+            (d.clob_type.is_some(), D_CLOB_TYPE),
+            (d.label_sa.is_some(), D_LABEL_SA),
+            (d.column_label_sa.is_some(), D_COLUMN_LABEL_SA),
+            (d.format_sa.is_some(), D_FORMAT_SA),
+            (d.initial_sa.is_some(), D_INITIAL_SA),
+            (d.help_sa.is_some(), D_HELP_SA),
+            (d.valmsg_sa.is_some(), D_VALMSG_SA),
+        ] {
+            if set {
+                bits |= bit;
+            }
+        }
+        self.u16(bits);
+        self.opt_str(&d.lob_area);
+        if let Some(bytes) = d.lob_bytes {
+            self.u64(bytes);
+        }
+        self.opt_str(&d.lob_size);
+        self.opt_str(&d.clob_codepage);
+        self.opt_str(&d.clob_collation);
+        self.opt_u32(d.clob_type);
+        for s in [
+            &d.label_sa,
+            &d.column_label_sa,
+            &d.format_sa,
+            &d.initial_sa,
+            &d.help_sa,
+            &d.valmsg_sa,
+        ] {
+            self.opt_str(s);
+        }
+    }
+
     fn field(&mut self, f: &Field) -> Option<()> {
         self.name(&f.name, &f.display_name)?;
         match &f.data_type {
@@ -308,7 +421,7 @@ impl Writer {
             SchemaType::Error => self.u8(TYPE_ERROR),
             known => self.u8(TYPES.iter().position(|t| t == known)? as u8),
         }
-        let mut bits = 0u16;
+        let mut bits = 0u32;
         for (set, bit) in [
             (f.mandatory, F_MANDATORY),
             (f.case_sensitive, F_CASE_SENSITIVE),
@@ -324,12 +437,14 @@ impl Writer {
             (f.help.is_some(), F_HELP),
             (f.valexp.is_some(), F_VALEXP),
             (f.valmsg.is_some(), F_VALMSG),
+            (f.column_label.is_some(), F_COLUMN_LABEL),
+            (f.details.is_some(), F_DETAILS),
         ] {
             if set {
                 bits |= bit;
             }
         }
-        self.u16(bits);
+        self.u32(bits);
         self.opt_u32(f.extent);
         self.opt_str(&f.format);
         self.opt_str(&f.label);
@@ -342,6 +457,10 @@ impl Writer {
         self.opt_str(&f.help);
         self.opt_str(&f.valexp);
         self.opt_str(&f.valmsg);
+        self.opt_str(&f.column_label);
+        if let Some(details) = &f.details {
+            self.details(details);
+        }
         self.len(f.extras.len());
         for (key, value) in &f.extras {
             self.str(key);
@@ -361,6 +480,7 @@ impl Writer {
             (i.inactive, I_INACTIVE),
             (i.area.is_some(), I_AREA),
             (i.description.is_some(), I_DESCRIPTION),
+            (i.is_local, I_IS_LOCAL),
         ] {
             if set {
                 bits |= bit;
@@ -468,6 +588,10 @@ impl<'a> Reader<'a> {
         Some(i64::from_le_bytes(self.take(8)?.try_into().ok()?))
     }
 
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+
     /// A list length, refused when `min` bytes for each element are not left.
     fn count(&mut self, min: usize) -> Option<usize> {
         let n = self.u32()? as usize;
@@ -514,14 +638,21 @@ impl<'a> Reader<'a> {
 
     fn table(&mut self) -> Option<Table> {
         let display_name = self.string()?;
-        let bits = self.u8()?;
-        let has = |bit: u8| bits & bit != 0;
+        let bits = self.u16()?;
+        let has = |bit: u16| bits & bit != 0;
+        if bits & !T_KNOWN != 0 || (has(T_ENCRYPTION_ON) && !has(T_ENCRYPTION_SET)) {
+            return None;
+        }
         let area = self.opt_string(has(T_AREA))?;
         let description = self.opt_string(has(T_DESCRIPTION))?;
         let dump_name = self.opt_string(has(T_DUMP_NAME))?;
         let label = self.opt_string(has(T_LABEL))?;
         let valexp = self.opt_string(has(T_VALEXP))?;
         let valmsg = self.opt_string(has(T_VALMSG))?;
+        let category = self.opt_string(has(T_CATEGORY))?;
+        let buffer_pool = self.opt_string(has(T_BUFFER_POOL))?;
+        let cipher_name = self.opt_string(has(T_CIPHER_NAME))?;
+        let triggers = self.triggers()?;
         let source = self.span()?;
         let count = self.count(MIN_FIELD)?;
         let mut fields = Vec::with_capacity(count);
@@ -546,7 +677,75 @@ impl<'a> Reader<'a> {
             label,
             valexp,
             valmsg,
+            triggers,
+            category,
+            multitenant: has(T_MULTITENANT),
+            keep_default_area: has(T_KEEP_DEFAULT_AREA),
+            buffer_pool,
+            encryption: has(T_ENCRYPTION_SET).then(|| has(T_ENCRYPTION_ON)),
+            cipher_name,
             source,
+        })
+    }
+
+    fn triggers(&mut self) -> Option<Vec<Trigger>> {
+        let count = self.count(MIN_TRIGGER)?;
+        let mut triggers = Vec::with_capacity(count);
+        for _ in 0..count {
+            let event = self.string()?;
+            let bits = self.u8()?;
+            if bits & !G_KNOWN != 0 {
+                return None;
+            }
+            let procedure = self.opt_string(bits & G_PROCEDURE != 0)?;
+            let crc = self.opt_string(bits & G_CRC != 0)?;
+            triggers.push(Trigger {
+                event,
+                procedure,
+                overridable: bits & G_OVERRIDABLE != 0,
+                crc,
+            });
+        }
+        Some(triggers)
+    }
+
+    fn details(&mut self) -> Option<FieldDetails> {
+        let triggers = self.triggers()?;
+        let bits = self.u16()?;
+        let has = |bit: u16| bits & bit != 0;
+        if bits & !D_KNOWN != 0 {
+            return None;
+        }
+        let lob_area = self.opt_string(has(D_LOB_AREA))?;
+        let lob_bytes = if has(D_LOB_BYTES) {
+            Some(self.u64()?)
+        } else {
+            None
+        };
+        let lob_size = self.opt_string(has(D_LOB_SIZE))?;
+        let clob_codepage = self.opt_string(has(D_CLOB_CODEPAGE))?;
+        let clob_collation = self.opt_string(has(D_CLOB_COLLATION))?;
+        let clob_type = self.opt_u32(has(D_CLOB_TYPE))?;
+        let label_sa = self.opt_string(has(D_LABEL_SA))?;
+        let column_label_sa = self.opt_string(has(D_COLUMN_LABEL_SA))?;
+        let format_sa = self.opt_string(has(D_FORMAT_SA))?;
+        let initial_sa = self.opt_string(has(D_INITIAL_SA))?;
+        let help_sa = self.opt_string(has(D_HELP_SA))?;
+        let valmsg_sa = self.opt_string(has(D_VALMSG_SA))?;
+        Some(FieldDetails {
+            triggers,
+            lob_area,
+            lob_bytes,
+            lob_size,
+            clob_codepage,
+            clob_collation,
+            clob_type,
+            label_sa,
+            column_label_sa,
+            format_sa,
+            initial_sa,
+            help_sa,
+            valmsg_sa,
         })
     }
 
@@ -557,8 +756,11 @@ impl<'a> Reader<'a> {
             TYPE_ERROR => SchemaType::Error,
             known => TYPES.get(known as usize)?.clone(),
         };
-        let bits = self.u16()?;
-        let has = |bit: u16| bits & bit != 0;
+        let bits = self.u32()?;
+        let has = |bit: u32| bits & bit != 0;
+        if bits & !F_KNOWN != 0 {
+            return None;
+        }
         let extent = self.opt_u32(has(F_EXTENT))?;
         let format = self.opt_string(has(F_FORMAT))?;
         let label = self.opt_string(has(F_LABEL))?;
@@ -571,6 +773,12 @@ impl<'a> Reader<'a> {
         let help = self.opt_string(has(F_HELP))?;
         let valexp = self.opt_string(has(F_VALEXP))?;
         let valmsg = self.opt_string(has(F_VALMSG))?;
+        let column_label = self.opt_string(has(F_COLUMN_LABEL))?;
+        let details = if has(F_DETAILS) {
+            Some(Box::new(self.details()?))
+        } else {
+            None
+        };
         let count = self.count(8)?;
         let mut extras = Vec::with_capacity(count);
         for _ in 0..count {
@@ -595,6 +803,8 @@ impl<'a> Reader<'a> {
             help,
             valexp,
             valmsg,
+            column_label,
+            details,
             extras,
             source,
         })
@@ -604,6 +814,9 @@ impl<'a> Reader<'a> {
         let display_name = self.string()?;
         let bits = self.u8()?;
         let has = |bit: u8| bits & bit != 0;
+        if bits & !I_KNOWN != 0 {
+            return None;
+        }
         let area = self.opt_string(has(I_AREA))?;
         let description = self.opt_string(has(I_DESCRIPTION))?;
         let count = self.count(5)?;
@@ -627,6 +840,7 @@ impl<'a> Reader<'a> {
             primary: has(I_PRIMARY),
             word: has(I_WORD),
             inactive: has(I_INACTIVE),
+            is_local: has(I_IS_LOCAL),
             area,
             description,
             fields,
@@ -705,24 +919,15 @@ mod tests {
     use super::*;
 
     fn table(name: &str, display: &str) -> Table {
-        Table {
-            name: fold_atom(name),
-            display_name: display.to_string(),
-            fields: Vec::new(),
-            indexes: Vec::new(),
-            area: None,
-            description: None,
-            dump_name: None,
-            frozen: false,
-            hidden: false,
-            label: None,
-            valexp: None,
-            valmsg: None,
-            source: FileSpan {
+        let mut table = Table::new(
+            display,
+            FileSpan {
                 file: FileId::UNKNOWN,
                 span: Span { start: 0, end: 0 },
             },
-        }
+        );
+        table.name = fold_atom(name);
+        table
     }
 
     fn encoded(name: &str, display: &str) -> Option<Vec<u8>> {

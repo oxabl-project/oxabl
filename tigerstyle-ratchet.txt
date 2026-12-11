@@ -51,7 +51,7 @@ oxabl_effects allow:clippy::too_many_arguments 2
 oxabl_effects clippy::cast_possible_truncation 6
 oxabl_effects clippy::expect_used 1
 oxabl_effects clippy::let_underscore_must_use 12
-oxabl_effects clippy::too_many_lines 5
+oxabl_effects clippy::too_many_lines 4
 oxabl_fake_avm clippy::let_underscore_must_use 7
 oxabl_fake_avm clippy::too_many_arguments 6
 oxabl_fake_avm clippy::too_many_lines 3
