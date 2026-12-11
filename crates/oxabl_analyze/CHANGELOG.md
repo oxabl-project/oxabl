@@ -1,5 +1,21 @@
 # Changelog
 
+## [8.0.3](https://github.com/oxabl-project/oxabl/compare/oxabl_analyze-v8.0.2...oxabl_analyze-v8.0.3) (2026-12-11)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_lexer bumped from 5.0.2 to 6.0.0
+    * oxabl_lint bumped from 9.0.3 to 10.0.0
+    * oxabl_parser bumped from 8.0.3 to 9.0.0
+    * oxabl_schema bumped from 0.8.3 to 0.9.0
+    * oxabl_semantic bumped from 10.0.2 to 11.0.0
+  * dev-dependencies
+    * oxabl_index bumped from 10.0.2 to 10.0.3
+    * oxabl_schema bumped from 0.8.3 to 0.9.0
+
 ## [8.0.2](https://github.com/oxabl-project/oxabl/compare/oxabl_analyze-v8.0.1...oxabl_analyze-v8.0.2) (2026-12-07)
 
 

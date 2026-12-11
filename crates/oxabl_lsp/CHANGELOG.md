@@ -1,5 +1,32 @@
 # Changelog
 
+## [7.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_lsp-v6.0.3...oxabl_lsp-v7.0.0) (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* **schema:** oxabl check lints the configured .df files under its path and a .df file named on the command line, so a project with such a file can get new findings and a new exit code. The daemon contract goes from 8 to 9.
+
+### Features
+
+* **schema:** .df files as a language, the .df rules and the schema tree from the daemon ([#908](https://github.com/oxabl-project/oxabl/issues/908)) ([40c7494](https://github.com/oxabl-project/oxabl/commit/40c7494f1e9c5b5cbe8070d343e96aac555ac2fd))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_analyze bumped from 8.0.2 to 8.0.3
+    * oxabl_build bumped from 0.12.3 to 0.13.0
+    * oxabl_daemon bumped from 0.13.2 to 0.14.0
+    * oxabl_daemon_protocol bumped from 0.7.0 to 0.8.0
+    * oxabl_pipeline bumped from 8.0.2 to 9.0.0
+  * dev-dependencies
+    * oxabl_daemon bumped from 0.13.2 to 0.14.0
+    * oxabl_analyze bumped from 8.0.2 to 8.0.3
+    * oxabl_schema bumped from 0.8.3 to 0.9.0
+    * oxabl_pipeline bumped from 8.0.2 to 9.0.0
+
 ## [6.0.3](https://github.com/oxabl-project/oxabl/compare/oxabl_lsp-v6.0.2...oxabl_lsp-v6.0.3) (2026-12-07)
 
 

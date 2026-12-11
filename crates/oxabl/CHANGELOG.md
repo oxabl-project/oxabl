@@ -1,5 +1,57 @@
 # Changelog
 
+## [11.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl-v10.1.0...oxabl-v11.0.0) (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* **build:** read a cache.toml with the [login] table, and refuse one the client cannot read ([#909](https://github.com/oxabl-project/oxabl/issues/909))
+* **schema:** oxabl check lints the configured .df files under its path and a .df file named on the command line, so a project with such a file can get new findings and a new exit code. The daemon contract goes from 8 to 9.
+* **schema:** workspaces that list delta .df files see the folded schema, and SchemaLoader::load_file_alone is replaced by load_file_after.
+
+### Features
+
+* **schema:** .df files as a language, the .df rules and the schema tree from the daemon ([#908](https://github.com/oxabl-project/oxabl/issues/908)) ([40c7494](https://github.com/oxabl-project/oxabl/commit/40c7494f1e9c5b5cbe8070d343e96aac555ac2fd))
+* **schema:** lossless .df tree, schema values and the first schema-aware code rules ([#906](https://github.com/oxabl-project/oxabl/issues/906)) ([0666138](https://github.com/oxabl-project/oxabl/commit/06661380f3dd6434ab72ea0e9ac46f923ac5fdfb))
+
+
+### Bug Fixes
+
+* **build:** read a cache.toml with the [login] table, and refuse one the client cannot read ([#909](https://github.com/oxabl-project/oxabl/issues/909)) ([1173f0a](https://github.com/oxabl-project/oxabl/commit/1173f0a1aff985873c681726db924f21967b6b5f)), closes [#814](https://github.com/oxabl-project/oxabl/issues/814)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_parser bumped from 8.0.3 to 9.0.0
+    * oxabl_lexer bumped from 5.0.2 to 6.0.0
+    * oxabl_semantic bumped from 10.0.2 to 11.0.0
+    * oxabl_schema bumped from 0.8.3 to 0.9.0
+    * oxabl_analyze bumped from 8.0.2 to 8.0.3
+    * oxabl_pipeline bumped from 8.0.2 to 9.0.0
+    * oxabl_lint bumped from 9.0.3 to 10.0.0
+    * oxabl_lsp bumped from 6.0.3 to 7.0.0
+    * oxabl_build bumped from 0.12.3 to 0.13.0
+    * oxabl_daemon bumped from 0.13.2 to 0.14.0
+    * oxabl_daemon_protocol bumped from 0.7.0 to 0.8.0
+    * oxabl_formatter bumped from 5.0.3 to 5.0.4
+    * oxabl_build_remote bumped from 0.3.5 to 0.4.0
+  * dev-dependencies
+    * oxabl_daemon_protocol bumped from 0.7.0 to 0.8.0
+    * oxabl_analyze bumped from 8.0.2 to 8.0.3
+    * oxabl_semantic bumped from 10.0.2 to 11.0.0
+    * oxabl_parser bumped from 8.0.3 to 9.0.0
+    * oxabl_schema bumped from 0.8.3 to 0.9.0
+    * oxabl_lexer bumped from 5.0.2 to 6.0.0
+    * oxabl_pipeline bumped from 8.0.2 to 9.0.0
+    * oxabl_flow bumped from 0.7.3 to 0.7.4
+    * oxabl_handles bumped from 0.5.3 to 0.5.4
+    * oxabl_scope bumped from 0.5.3 to 0.5.4
+    * oxabl_effects bumped from 0.5.3 to 0.6.0
+    * oxabl_nulls bumped from 0.5.3 to 0.5.4
+    * oxabl_index bumped from 10.0.2 to 10.0.3
+
 ## [10.1.0](https://github.com/oxabl-project/oxabl/compare/oxabl-v10.0.2...oxabl-v10.1.0) (2026-12-07)
 
 

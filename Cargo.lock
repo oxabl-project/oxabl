@@ -2885,7 +2885,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl"
-version = "10.1.0"
+version = "11.0.0"
 dependencies = [
  "blake3",
  "clap",
@@ -2991,7 +2991,7 @@ checksum = "0ee36bc975851791e285f14d5ae6f613492056775e33a7debb0d7b70eb08bc81"
 
 [[package]]
 name = "oxabl_analyze"
-version = "8.0.2"
+version = "8.0.3"
 dependencies = [
  "oxabl_ast",
  "oxabl_common",
@@ -3020,7 +3020,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_bench"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "codspeed-criterion-compat",
  "oxabl_analyze",
@@ -3036,7 +3036,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_build"
-version = "0.12.3"
+version = "0.13.0"
 dependencies = [
  "blake3",
  "encoding_rs",
@@ -3060,7 +3060,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_build_remote"
-version = "0.3.5"
+version = "0.4.0"
 dependencies = [
  "base64 0.22.1",
  "oxabl-cache-client",
@@ -3070,7 +3070,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_codegen"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "scraper",
  "serde",
@@ -3094,7 +3094,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_daemon"
-version = "0.13.2"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -3122,7 +3122,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_daemon_protocol"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "dunce",
  "serde",
@@ -3157,7 +3157,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_effects"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "oxabl_ast",
  "oxabl_flow",
@@ -3181,7 +3181,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_flow"
-version = "0.7.3"
+version = "0.7.4"
 dependencies = [
  "oxabl_ast",
  "oxabl_lexer",
@@ -3192,7 +3192,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_formatter"
-version = "5.0.3"
+version = "5.0.4"
 dependencies = [
  "codspeed-criterion-compat",
  "oxabl_ast",
@@ -3204,7 +3204,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_handles"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "oxabl_ast",
  "oxabl_flow",
@@ -3216,7 +3216,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_index"
-version = "10.0.2"
+version = "10.0.3"
 dependencies = [
  "oxabl_ast",
  "oxabl_common",
@@ -3232,7 +3232,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_lexer"
-version = "5.0.2"
+version = "6.0.0"
 dependencies = [
  "codspeed-criterion-compat",
  "memchr",
@@ -3244,7 +3244,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_lint"
-version = "9.0.3"
+version = "10.0.0"
 dependencies = [
  "codspeed-criterion-compat",
  "oxabl_ast",
@@ -3267,7 +3267,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_lsp"
-version = "6.0.3"
+version = "7.0.0"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -3291,7 +3291,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_nulls"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "oxabl_ast",
  "oxabl_flow",
@@ -3305,7 +3305,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_parser"
-version = "8.0.3"
+version = "9.0.0"
 dependencies = [
  "codspeed-criterion-compat",
  "oxabl_ast",
@@ -3321,7 +3321,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_pipeline"
-version = "8.0.2"
+version = "9.0.0"
 dependencies = [
  "codspeed-criterion-compat",
  "memchr",
@@ -3362,7 +3362,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_schema"
-version = "0.8.3"
+version = "0.9.0"
 dependencies = [
  "codspeed-criterion-compat",
  "oxabl_ast",
@@ -3375,7 +3375,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_scope"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "oxabl_ast",
  "oxabl_flow",
@@ -3388,7 +3388,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_semantic"
-version = "10.0.2"
+version = "11.0.0"
 dependencies = [
  "bitflags 2.13.2",
  "codspeed-criterion-compat",
@@ -3424,7 +3424,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_wasm"
-version = "3.0.4"
+version = "3.0.5"
 dependencies = [
  "oxabl",
  "oxabl_pipeline",
