@@ -191,6 +191,13 @@ impl ObjectKind {
     }
 }
 
+/// The attribute keywords of `kind` in upper case, in the order of the lists
+/// above. Empty for a kind that has none (a database, a constraint, an unknown
+/// kind). A client that completes a directive reads this list.
+pub fn attribute_keywords(kind: ObjectKind) -> impl Iterator<Item = &'static str> {
+    kind.attributes().iter().map(|spec| spec.name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,5 +299,17 @@ mod tests {
                 assert!(seen.insert(spec.name), "{} twice", spec.name);
             }
         }
+    }
+
+    #[test]
+    fn attribute_keywords_list_each_kind_and_nothing_for_the_others() {
+        let fields: Vec<&str> = attribute_keywords(ObjectKind::Field).collect();
+        assert_eq!(fields.len(), FIELD_ATTRIBUTES.len());
+        assert!(fields.contains(&"INITIAL"));
+        assert!(attribute_keywords(ObjectKind::Table).any(|word| word == "DUMP-NAME"));
+        assert!(attribute_keywords(ObjectKind::Index).any(|word| word == "INDEX-FIELD"));
+        assert!(attribute_keywords(ObjectKind::Sequence).any(|word| word == "MAX-VAL"));
+        assert_eq!(attribute_keywords(ObjectKind::Constraint).count(), 0);
+        assert_eq!(attribute_keywords(ObjectKind::Unknown).count(), 0);
     }
 }

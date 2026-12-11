@@ -733,7 +733,10 @@ impl<'a> SharedRun<'a> {
 }
 
 /// The batch index a run handle over `config` owns.
-fn batch_index<'a>(config: &'a PipelineConfig, fs: &'a dyn FileSystem) -> BatchIndex<'a> {
+pub(crate) fn batch_index<'a>(
+    config: &'a PipelineConfig,
+    fs: &'a dyn FileSystem,
+) -> BatchIndex<'a> {
     BatchIndex::new(fs, &config.include_paths)
         .with_root_relative_paths(&config.root_relative_include_paths)
         .with_run_extensions(&config.run_extensions)

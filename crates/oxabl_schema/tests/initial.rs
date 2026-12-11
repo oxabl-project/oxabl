@@ -91,7 +91,49 @@ fn integer_values_cover_the_signed_32_bit_range() {
         initial("integer", "\"1.0\""),
         Err(InitialProblem::NotANumber)
     );
-    assert_eq!(initial("integer", "\"?\""), Err(InitialProblem::NotANumber));
+    assert_eq!(
+        initial("integer", "\"?\""),
+        Ok(Some(InitialValue::Raw("?".to_string())))
+    );
+}
+
+/// OpenEdge 12.8.9 loads these integers (I13 to I17), so they are valid.
+#[test]
+fn an_integer_that_openedge_loads_in_a_loose_form_is_valid() {
+    // I13: a plus sign
+    assert_eq!(
+        initial("integer", "\"+5\""),
+        Ok(Some(InitialValue::Integer(5)))
+    );
+    // I14: a leading blank
+    assert_eq!(
+        initial("integer", "\" 5\""),
+        Ok(Some(InitialValue::Integer(5)))
+    );
+    // I15: a thousands separator
+    assert_eq!(
+        initial("integer", "\"1,000\""),
+        Ok(Some(InitialValue::Raw("1,000".to_string())))
+    );
+    // I16: no digits, which the dictionary stores as 0
+    assert_eq!(
+        initial("integer", "\"\""),
+        Ok(Some(InitialValue::Integer(0)))
+    );
+    // I17: a quoted question mark
+    assert_eq!(
+        initial("integer", "\"?\""),
+        Ok(Some(InitialValue::Raw("?".to_string())))
+    );
+    // Not run: a trailing blank, a misplaced comma, an int64 in the same forms.
+    for text in ["\"5 \"", "\"1,00\"", "\"1,0000\"", "\",000\""] {
+        assert_eq!(
+            initial("integer", text),
+            Err(InitialProblem::NotANumber),
+            "{text}"
+        );
+    }
+    assert_eq!(initial("int64", "\" 5\""), Err(InitialProblem::NotANumber));
 }
 
 #[test]
@@ -141,9 +183,15 @@ fn decimal_values_are_normalized_and_checked() {
         initial("decimal", "\"abc\""),
         Err(InitialProblem::NotANumber)
     );
+    // I11: more places than DECIMALS is loaded.
     assert_eq!(
         oxabl_schema::parse_initial(&field("decimal", None, Some(2), "\"1.234\"")),
-        Err(InitialProblem::TooManyDecimals { max: 2 })
+        Ok(Some(InitialValue::Decimal("1.234".to_string())))
+    );
+    // I19: an exponent is refused.
+    assert_eq!(
+        initial("decimal", "\"1e5\""),
+        Err(InitialProblem::NotANumber)
     );
 }
 
@@ -166,6 +214,15 @@ fn logical_values_use_the_format_texts_and_the_compiler_words() {
         formatted("logical", "Y/N", "\"N\""),
         Ok(Some(InitialValue::Logical(false)))
     );
+    // I21: TRUE under a Y/N format is loaded. I22: 1 is refused.
+    assert_eq!(
+        formatted("logical", "Y/N", "\"TRUE\""),
+        Ok(Some(InitialValue::Logical(true)))
+    );
+    assert!(matches!(
+        initial("logical", "\"1\""),
+        Err(InitialProblem::NotLogical { .. })
+    ));
     assert_eq!(
         formatted("logical", "yes/no", "\"TRUE\""),
         Ok(Some(InitialValue::Logical(true)))
@@ -174,12 +231,58 @@ fn logical_values_use_the_format_texts_and_the_compiler_words() {
         formatted("logical", "yes/no", "\"false\""),
         Ok(Some(InitialValue::Logical(false)))
     );
+    // F04: two slashes make the format bad, so the value is not judged.
     assert_eq!(
-        formatted("logical", "Y", "\"yes\""),
+        formatted("logical", "yes/no/maybe", "\"yes\""),
         Err(InitialProblem::BadFormat(
-            oxabl_schema::FormatProblem::MissingSlash
+            oxabl_schema::FormatProblem::TwoSlashes
         ))
     );
+}
+
+/// H01 to H06: OpenEdge 12.8.9 loads an abbreviation of a logical word.
+#[test]
+fn a_logical_value_may_be_an_abbreviation_of_a_word() {
+    let cases = [
+        ("H01", "SUPPLEMENT/", "N", false),
+        ("H02", "SUPPLEMENT/", "S", true),
+        ("H03", "SUPPLEMENT/", "SUPP", true),
+        ("H04", "SUPPLEMENT/", "y", true),
+        ("H06", "Y/N", "n", false),
+        ("", "yes/no", "tr", true),
+        ("", "yes/no", "Fal", false),
+    ];
+    for (id, format, value, expected) in cases {
+        assert_eq!(
+            formatted("logical", format, &format!("\"{value}\"")),
+            Ok(Some(InitialValue::Logical(expected))),
+            "{id} {format} {value}"
+        );
+    }
+    assert_eq!(
+        initial("logical", "\"t\""),
+        Ok(Some(InitialValue::Logical(true)))
+    );
+    // H05 and L01: not a prefix of any word.
+    for (id, format, value) in [
+        ("H05", "SUPPLEMENT/", "x"),
+        ("L01", "yes/no", "maybe"),
+        ("", "SUPPLEMENT/", "SUPPLEMENTS"),
+        ("", "yes/no", "yess"),
+    ] {
+        assert!(
+            matches!(
+                formatted("logical", format, &format!("\"{value}\"")),
+                Err(InitialProblem::NotLogical { .. })
+            ),
+            "{id} {format} {value}"
+        );
+    }
+    // No run for an empty value: it stays unread, and DF002 has no row for it.
+    assert!(matches!(
+        formatted("logical", "Y/N", "\"\""),
+        Err(InitialProblem::NotLogical { .. })
+    ));
 }
 
 #[test]
@@ -233,6 +336,33 @@ fn date_values_are_read_as_month_day_year() {
     assert_eq!(
         formatted("date", "99/99/9999", "\"?\""),
         Err(InitialProblem::NotADate)
+    );
+    // I25: a day that the month does not have.
+    assert_eq!(
+        formatted("date", "99/99/9999", "\"2/30/2020\""),
+        Err(InitialProblem::NotADate)
+    );
+    // I24: the year first, under a format that separates with `/`.
+    assert_eq!(
+        formatted("date", "99/99/9999", "\"2020-12-31\""),
+        Err(InitialProblem::NotADate)
+    );
+    // I23: `/` under a format that separates with `-` is loaded.
+    assert_eq!(
+        formatted("date", "99-99-9999", "\"12/31/2020\""),
+        Ok(Some(InitialValue::Date {
+            year: 2020,
+            month: 12,
+            day: 31,
+        }))
+    );
+    assert_eq!(
+        formatted("date", "99-99-9999", "\"12-31-2020\""),
+        Ok(Some(InitialValue::Date {
+            year: 2020,
+            month: 12,
+            day: 31,
+        }))
     );
 }
 
@@ -317,14 +447,34 @@ fn datetime_values_accept_now_and_a_value_in_the_field_format() {
         ),
         Err(InitialProblem::NotADate)
     );
+    // I27: a date-time with no zone is loaded.
     assert_eq!(
         formatted(
             "datetime-tz",
             "99/99/9999 HH:MM:SS.SSS+HH:MM",
-            "\"12/31/2020 23:59:59.123\""
+            "\"01/01/2020 10:00:00.000\""
         ),
-        Err(InitialProblem::NotADate)
+        Ok(Some(InitialValue::DateTime(
+            "01/01/2020 10:00:00.000".to_string()
+        )))
     );
+    // I26: a time that stops after the minutes is loaded.
+    assert_eq!(
+        formatted("datetime", "99/99/9999 HH:MM:SS", "\"01/01/2020 10:00\""),
+        Ok(Some(InitialValue::DateTime("01/01/2020 10:00".to_string())))
+    );
+    // Not run: a time that stops before the minutes, and a part past its end.
+    for text in [
+        "\"01/01/2020 10\"",
+        "\"01/01/2020 10:0\"",
+        "\"01/01/2020 10:00:00:00\"",
+    ] {
+        assert_eq!(
+            formatted("datetime", "99/99/9999 HH:MM:SS", text),
+            Err(InitialProblem::NotADate),
+            "{text}"
+        );
+    }
 }
 
 #[test]

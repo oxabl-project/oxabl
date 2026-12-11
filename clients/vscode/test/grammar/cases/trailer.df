@@ -1,0 +1,23 @@
+# SYNTAX TEST "source.df" "the trailer from a lone dot at the start of a line to the end of the file"
+
+ADD SEQUENCE "NextCust"
+# <--- source.df keyword.control.directive.df
+  INITIAL 1000
+# ^^^^^^^ source.df entity.other.attribute-name.df
+#         ^^^^ source.df constant.numeric.df
+
+.
+# <- source.df meta.trailer.df punctuation.terminator.trailer.df
+PSC
+# <--- source.df meta.trailer.df - keyword.control.directive.df
+cpstream=ISO8859-15
+# <-------- source.df meta.trailer.df
+ADD TABLE "after the trailer"
+# <--- source.df meta.trailer.df - keyword.control.directive.df
+#         ^^^^^^^^^^^^^^^^^^^ source.df meta.trailer.df - string.quoted.double.df
+MAX-WIDTH 4
+# <--------- source.df meta.trailer.df - entity.other.attribute-name.df
+.
+# <- source.df meta.trailer.df
+0000060070
+# <---------- source.df meta.trailer.df - constant.numeric.df

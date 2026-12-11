@@ -12,6 +12,7 @@ use oxabl_nulls::FileNulls;
 use oxabl_scope::FileScopes;
 use oxabl_semantic::{AnalysisContext, Semantic};
 
+use crate::df::DfInput;
 use crate::rules::{
     CL001, CL002, CL003, CL004, CL005, DB001, DB002, DB005, DB006, HD001, HD002, HD003, HD004,
     HD005, LINT0001, LINT0002, LINT0003, LINT0004, LINT0005, LINT0006, LINT0007, LINT0008, LK001,
@@ -43,6 +44,8 @@ pub mod groups {
     pub const STRICT_NULLS: &str = "strict.nulls";
     /// Call and shared-state rules (`CL`).
     pub const STRICT_CALLS: &str = "strict.calls";
+    /// Design rules for `.df` schema files (`DF`).
+    pub const SCHEMA: &str = "schema";
 }
 
 /// How settled a rule is.
@@ -52,6 +55,16 @@ pub enum Stability {
     Stable,
     /// May change behaviour, or false-positive more than a stable rule.
     Preview,
+}
+
+/// What a rule reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RuleTarget {
+    /// An analysed ABL file. Every rule that [`Registry::run_where`] runs.
+    Abl,
+    /// A `.df` schema file. [`Registry::run_df`] runs these rules, and
+    /// [`Registry::run_where`] never does.
+    Df,
 }
 
 /// A rule's metadata: everything about it except how it runs.
@@ -86,6 +99,9 @@ pub struct RuleMeta {
     /// of being dropped. The rule's answer needs the includer: it creates,
     /// names or frees an object that the include alone does not see.
     pub use_site_in_includer: bool,
+    /// What the rule reads. [`RuleMeta::new`] gives [`RuleTarget::Abl`];
+    /// [`FnRule::over_df`] gives [`RuleTarget::Df`].
+    pub target: RuleTarget,
 }
 
 impl RuleMeta {
@@ -107,6 +123,7 @@ impl RuleMeta {
             requires_compilation_unit: false,
             context_free: false,
             use_site_in_includer: false,
+            target: RuleTarget::Abl,
         }
     }
 
@@ -179,6 +196,12 @@ pub trait Rule: Send + Sync {
     ) -> Vec<Diagnostic> {
         self.run(program, sem, ctx)
     }
+
+    /// Run the rule over one `.df` file. A rule over ABL files keeps the
+    /// default, which finds nothing.
+    fn run_df(&self, _input: &DfInput<'_>) -> Vec<Diagnostic> {
+        Vec::new()
+    }
 }
 
 /// The signature of a rule written as a plain function.
@@ -204,6 +227,9 @@ pub type EffectsFn = fn(&FileEffects, &FileScopes, StmtList, &AnalysisContext) -
 /// over.
 pub type NullsFn = fn(&FileNulls, &FileScopes, StmtList, &AnalysisContext) -> Vec<Diagnostic>;
 
+/// The signature of a rule over one `.df` file ([`FnRule::over_df`]).
+pub type DfFn = fn(&DfInput<'_>) -> Vec<Diagnostic>;
+
 #[derive(Debug, Clone, Copy)]
 enum Body {
     Plain(RuleFn),
@@ -216,6 +242,7 @@ enum Body {
     Shared(fn(StmtList, &AnalysisContext, &RunShared) -> Vec<Diagnostic>),
     Flow(fn(StmtList, &AnalysisContext, &RunShared) -> Vec<Diagnostic>),
     Calls(fn(StmtList, &Semantic, &AnalysisContext, &RunShared) -> Vec<Diagnostic>),
+    Df(DfFn),
 }
 
 /// A [`Rule`] made of metadata and a plain function — how every built-in rule
@@ -232,6 +259,17 @@ impl FnRule {
         FnRule {
             meta,
             body: Body::Plain(run),
+        }
+    }
+
+    /// Pair `meta` with a query over one `.df` file, and make it a
+    /// [`RuleTarget::Df`] rule: [`Registry::run_df`] runs it and no run over an
+    /// ABL file does.
+    pub const fn over_df(mut meta: RuleMeta, check: DfFn) -> Self {
+        meta.target = RuleTarget::Df;
+        FnRule {
+            meta,
+            body: Body::Df(check),
         }
     }
 
@@ -330,6 +368,7 @@ impl Rule for FnRule {
         match self.body {
             Body::Shared(check) | Body::Flow(check) => check(program, ctx, shared),
             Body::Calls(check) => check(program, sem, ctx, shared),
+            Body::Df(_) => Vec::new(),
             Body::Plain(run) => run(program, sem, ctx),
             Body::Handles(check) => check(shared.handles(program, ctx), ctx),
             Body::Scopes(check) => check(shared.scopes(program, ctx), program, ctx),
@@ -357,6 +396,13 @@ impl Rule for FnRule {
                 program,
                 ctx,
             ),
+        }
+    }
+
+    fn run_df(&self, input: &DfInput<'_>) -> Vec<Diagnostic> {
+        match self.body {
+            Body::Df(check) => check(input),
+            _ => Vec::new(),
         }
     }
 }
@@ -414,6 +460,7 @@ pub const BUILTIN_GROUPS: &[RuleGroup] = &[
     RuleGroup::opt_in(groups::STRICT_HANDLES, "Leaked dynamic objects."),
     RuleGroup::opt_in(groups::STRICT_NULLS, "Unknown values reaching sinks."),
     RuleGroup::opt_in(groups::STRICT_CALLS, "Dynamic calls and shared state."),
+    RuleGroup::opt_in(groups::SCHEMA, "Design rules for .df schema files."),
 ];
 
 /// The built-in rules, in run order.
@@ -914,7 +961,7 @@ impl Registry {
     /// Every built-in group and rule.
     pub fn builtin() -> Self {
         let mut registry = Self::empty();
-        for rule in BUILTIN_RULES {
+        for rule in BUILTIN_RULES.iter().chain(crate::df::rules()) {
             registry
                 .register(*rule)
                 .expect("built-in rules are unique and name built-in groups");
@@ -1047,7 +1094,10 @@ impl Registry {
         let fragment = ctx.source_context.is_include_fragment();
         let enabled = |rule: &dyn Rule| {
             let meta = rule.meta();
-            if !select(meta) || (fragment && meta.requires_compilation_unit) {
+            if meta.target != RuleTarget::Abl
+                || !select(meta)
+                || (fragment && meta.requires_compilation_unit)
+            {
                 return None;
             }
             self.severity_for(rule, &ctx.lint_severities)
@@ -1077,6 +1127,26 @@ impl Registry {
                         d
                     }),
             );
+        }
+        out
+    }
+
+    /// Run every `.df` rule that `severities` enables over `input`, in
+    /// registration order. Each diagnostic is reported at its rule's resolved
+    /// severity. A rule over ABL files is not run.
+    pub fn run_df(&self, input: &DfInput<'_>, severities: &LintSeverityMap) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        for rule in self.rules() {
+            if rule.meta().target != RuleTarget::Df {
+                continue;
+            }
+            let Some(severity) = self.severity_for(rule, severities) else {
+                continue;
+            };
+            out.extend(rule.run_df(input).into_iter().map(|mut d| {
+                d.severity = severity;
+                d
+            }));
         }
         out
     }

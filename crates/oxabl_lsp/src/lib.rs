@@ -41,6 +41,8 @@ mod code_lens;
 mod compile_view;
 mod completion;
 pub mod debounce;
+mod df_document;
+mod df_jobs;
 pub mod diagnostics;
 mod doc_entry;
 pub mod document;
@@ -1377,7 +1379,7 @@ fn finish_handshake(
     result["capabilities"]["typeHierarchyProvider"] = serde_json::Value::Bool(true);
     // The client sends the old side of a diff only to a server that says it takes it. This sets
     // the whole object: a later experimental capability must merge into it, never replace it.
-    result["capabilities"]["experimental"] = read_only::capability();
+    result["capabilities"]["experimental"] = df_document::capability(read_only::capability());
     // The options type has no `rangesSupport` field either.
     result["capabilities"]["documentRangeFormattingProvider"] = range_formatting::capability();
     connection
@@ -1537,6 +1539,8 @@ struct Server<'c> {
     client_uris: uri::ClientUriMap,
     /// The read-only documents of a diff view. Never open buffers.
     read_only: read_only::ReadOnly,
+    /// The `.df` documents, with their debounce timers. Never open buffers.
+    df: df_document::DfDocuments,
     /// The daemon's one session map. No analysis state lives in this client.
     host: SessionHost,
     /// The session this LSP connection shares with every other client.
@@ -1699,6 +1703,7 @@ impl<'c> Server<'c> {
             documents: DocumentStore::new(),
             client_uris: uri::ClientUriMap::for_root(&session_root, client_root.as_ref()),
             read_only: read_only::ReadOnly::default(),
+            df: df_document::DfDocuments::new(debounce_window),
             host,
             session_root,
             config_resolved: false,
@@ -1756,15 +1761,20 @@ impl<'c> Server<'c> {
         let (result_tx, result_rx) = crossbeam_channel::unbounded::<ComputeResult>();
 
         let (lens_tx, lens_rx) = crossbeam_channel::unbounded();
+        let df_rx = self.df.events();
         let context_rx = self.context_results.clone();
         let listing_rx = self.listing_waits.ticked();
         let mut shutdown_received = false;
         loop {
             // Size the timeout to the nearest pending debounce deadline.
-            let timer = match [self.debouncer.next_deadline(), self.lens_refresh.due()]
-                .into_iter()
-                .flatten()
-                .min()
+            let timer = match [
+                self.debouncer.next_deadline(),
+                self.df.debouncer.next_deadline(),
+                self.lens_refresh.due(),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
             {
                 Some(deadline) => {
                     after(deadline.saturating_duration_since(std::time::Instant::now()))
@@ -1780,6 +1790,16 @@ impl<'c> Server<'c> {
                             if let Some(refusal) = self.read_only_refusal(&req) {
                                 self.respond(refusal)?;
                                 continue;
+                            }
+                            match self.df_document_request(&req) {
+                                df_document::DfReply::Answer(answer) => {
+                                    self.respond(answer)?;
+                                    continue;
+                                }
+                                df_document::DfReply::Parked | df_document::DfReply::Deferred => {
+                                    continue;
+                                }
+                                df_document::DfReply::Other => {}
                             }
                             if req.method == "shutdown" {
                                 shutdown_received = true;
@@ -1925,6 +1945,11 @@ impl<'c> Server<'c> {
                         self.handle_result(res);
                     }
                 }
+                recv(df_rx) -> res => {
+                    if let Ok(res) = res {
+                        self.handle_df_event(res);
+                    }
+                }
                 recv(listing_rx) -> tick => {
                     if tick.is_ok() {
                         self.analyse_again_for_listings();
@@ -1932,6 +1957,7 @@ impl<'c> Server<'c> {
                 }
                 recv(timer) -> _ => {
                     self.fire_due_debounces(&result_tx);
+                    self.fire_due_df();
                     self.fire_lens_refresh();
                 }
             }
@@ -2105,6 +2131,10 @@ impl<'c> Server<'c> {
     fn handle_notification(&mut self, not: Notification) {
         if self.is_read_only_notification(&not) {
             self.handle_read_only_notification(not);
+            return;
+        }
+        if self.is_df_notification(&not) {
+            self.handle_df_notification(not);
             return;
         }
         if matches!(
@@ -2457,6 +2487,8 @@ impl<'c> Server<'c> {
         // Every install moves the generation, so any worker still running against
         // the previous configuration is identifiable when its result lands.
         self.outlines.invalidate_includes();
+        // A `.df` document reads the configuration and the files before it.
+        self.schedule_df_documents(std::time::Instant::now());
         self.formatter = FormatPipeline::new(resolved.style.clone());
         self.features = resolved.features;
         self.host.with(|sessions| {
@@ -2570,6 +2602,7 @@ impl<'c> Server<'c> {
         }
         // A file on disk changed: no session generation says so.
         self.reference_cache.clear();
+        self.forget_df_folds(&changed);
         self.note_files_that_came_or_went(&params);
         oxabl_daemon::hierarchy::forget_subtype_index(&self.host, &self.session_root);
         let mut schema_changed = false;
@@ -2582,7 +2615,7 @@ impl<'c> Server<'c> {
                 continue;
             };
             let ext = path.extension().and_then(|e| e.to_str());
-            if ext == Some("df") {
+            if ext.is_some_and(|e| e.eq_ignore_ascii_case("df")) {
                 schema_changed = true;
             } else if is_config_file(&path) {
                 config_changed = true;

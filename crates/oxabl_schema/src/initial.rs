@@ -7,6 +7,15 @@
 //! A date with a one or two digit year takes the year window of the session
 //! (`-yy`). The value depends on that startup parameter. This module uses the
 //! default, 1950, so `12/31/99` is in 1999 and `1/1/20` is in 2020.
+//!
+//! A value is invalid when OpenEdge refuses it, and not when this module finds
+//! it odd. OpenEdge 12.8.9 loads these values, so they are valid: a decimal with
+//! more places than `DECIMALS`, an integer with a leading blank, with a
+//! thousands separator, with no digits at all or written as a quoted `?`, a date
+//! with `/` under a format that separates with `-`, and a date-time that stops
+//! after the minutes or before the zone. A logical value may also be an
+//! abbreviation: a non-empty prefix of `yes`, `no`, `true`, `false` or a word of
+//! the format, with no regard to case.
 
 use crate::display_format::{DateLayout, FormatProblem, date_layout_prefix, parse_display_format};
 use crate::{Field, SchemaType};
@@ -21,8 +30,15 @@ pub enum InitialValue {
     Decimal(String),
     Logical(bool),
     Character(String),
-    Date { year: i32, month: u8, day: u8 },
+    Date {
+        year: i32,
+        month: u8,
+        day: u8,
+    },
     DateTime(String),
+    /// The text as written, for a value that has no typed reading here: the
+    /// value of a `raw` field, and an integer that OpenEdge loads as a quoted
+    /// `?` or with a thousands separator.
     Raw(String),
 }
 
@@ -40,9 +56,6 @@ pub enum InitialProblem {
     },
     NotADate,
     NotForType,
-    TooManyDecimals {
-        max: u32,
-    },
     BadFormat(FormatProblem),
 }
 
@@ -60,9 +73,9 @@ pub fn parse_initial(field: &Field) -> Result<Option<InitialValue>, InitialProbl
         return Ok(Some(InitialValue::Unknown));
     }
     let value = match field.data_type {
-        SchemaType::Integer => integer_value(text, i64::from(i32::MIN), i64::from(i32::MAX))?,
+        SchemaType::Integer => integer_field_value(text)?,
         SchemaType::Int64 => integer_value(text, i64::MIN, i64::MAX)?,
-        SchemaType::Decimal => InitialValue::Decimal(decimal_value(text, field.decimals)?),
+        SchemaType::Decimal => InitialValue::Decimal(decimal_value(text)?),
         SchemaType::Logical => InitialValue::Logical(logical_value(text, field.format.as_deref())?),
         SchemaType::Date => date_value(text, field.format.as_deref())?,
         SchemaType::Datetime => datetime_value(text, field.format.as_deref(), false)?,
@@ -77,6 +90,36 @@ pub fn parse_initial(field: &Field) -> Result<Option<InitialValue>, InitialProbl
         | SchemaType::Error => return Err(InitialProblem::NotForType),
     };
     Ok(Some(value))
+}
+
+/// The value of an `integer` field. OpenEdge loads more than a plain number
+/// here (I14 to I17): a leading blank, a thousands separator, no digits (stored
+/// as 0) and a quoted `?`.
+fn integer_field_value(text: &str) -> Result<InitialValue, InitialProblem> {
+    if text.is_empty() {
+        return Ok(InitialValue::Integer(0));
+    }
+    if text == "?" || has_thousands_separators(text) {
+        return Ok(InitialValue::Raw(text.to_string()));
+    }
+    integer_value(
+        text.trim_start_matches(' '),
+        i64::from(i32::MIN),
+        i64::from(i32::MAX),
+    )
+}
+
+/// Groups of three digits after a first group of one to three, joined by commas:
+/// `1,000`.
+fn has_thousands_separators(text: &str) -> bool {
+    let mut groups = text.split(',');
+    let first = groups.next().unwrap_or_default();
+    let mut rest = groups.peekable();
+    let digits = |group: &str| group.bytes().all(|byte| byte.is_ascii_digit());
+    (1..=3).contains(&first.len())
+        && digits(first)
+        && rest.peek().is_some()
+        && rest.all(|group| group.len() == 3 && digits(group))
 }
 
 fn integer_value(text: &str, min: i64, max: i64) -> Result<InitialValue, InitialProblem> {
@@ -116,7 +159,7 @@ fn integer_value(text: &str, min: i64, max: i64) -> Result<InitialValue, Initial
     }
 }
 
-fn decimal_value(text: &str, max_decimals: Option<u32>) -> Result<String, InitialProblem> {
+fn decimal_value(text: &str) -> Result<String, InitialProblem> {
     let bytes = text.as_bytes();
     let (negative, unsigned) = match bytes.split_first() {
         Some((b'-', rest)) => (true, rest),
@@ -133,13 +176,8 @@ fn decimal_value(text: &str, max_decimals: Option<u32>) -> Result<String, Initia
     {
         return Err(InitialProblem::NotANumber);
     }
+    // More places than `DECIMALS` is loaded (I11), so it is not a problem.
     let fraction = fraction.unwrap_or_default();
-    let fraction_len = u32::try_from(fraction.len()).unwrap_or(u32::MAX);
-    if let Some(max) = max_decimals
-        && fraction_len > max
-    {
-        return Err(InitialProblem::TooManyDecimals { max });
-    }
     let mut normalized = String::new();
     if negative && has_nonzero_digit(integer, fraction) {
         normalized.push('-');
@@ -196,6 +234,21 @@ fn logical_value(text: &str, format: Option<&str>) -> Result<bool, InitialProble
         || text.eq_ignore_ascii_case(&false_text)
     {
         return Ok(false);
+    }
+    // OpenEdge also loads an abbreviation: a non-empty prefix of a word (H01
+    // to H04). The true words come first, so a prefix of both is true.
+    if !text.is_empty() {
+        let prefix = |word: &str| {
+            word.len() >= text.len()
+                && word.is_char_boundary(text.len())
+                && word[..text.len()].eq_ignore_ascii_case(text)
+        };
+        if ["yes", "true", true_text.as_str()].into_iter().any(prefix) {
+            return Ok(true);
+        }
+        if ["no", "false", false_text.as_str()].into_iter().any(prefix) {
+            return Ok(false);
+        }
     }
     Err(InitialProblem::NotLogical {
         true_text,
@@ -303,7 +356,9 @@ fn date_prefix_value(
             .ok_or(InitialProblem::NotADate)?;
         index = end;
         if part < 2 {
-            if bytes.get(index) != Some(&layout.separators[part]) {
+            // OpenEdge loads `/` under a format that separates with `-` (I23).
+            let separator = bytes.get(index);
+            if separator != Some(&layout.separators[part]) && separator != Some(&b'/') {
                 return Err(InitialProblem::NotADate);
             }
             index += 1;
@@ -350,7 +405,13 @@ fn time_value(text: &str, index: &mut usize, pattern: &str) -> Result<(), Initia
     let mut pattern_index = 0_usize;
     let mut hour = None;
     let mut meridiem = false;
+    let mut minutes_read = false;
     while pattern_index < pattern_bytes.len() {
+        // A time may stop at the end of a component once it has its minutes: the
+        // seconds, the fraction or the zone may be left out (I26, I27).
+        if minutes_read && *index == text.len() {
+            break;
+        }
         if pattern[pattern_index..].starts_with("+HH:MM") {
             timezone_value(text, index)?;
             pattern_index += "+HH:MM".len();
@@ -363,6 +424,7 @@ fn time_value(text: &str, index: &mut usize, pattern: &str) -> Result<(), Initia
         }
         if pattern[pattern_index..].starts_with("MM") {
             clock_part(text, index, 2, 59)?;
+            minutes_read = true;
             pattern_index += 2;
             continue;
         }

@@ -2532,6 +2532,12 @@ fn run_check(
         }
     };
 
+    // A `.df` is not an ABL root: the walk may find one (a project that lists
+    // `df` among its root extensions) and a person may name one, and neither is
+    // parsed as ABL.
+    let (files, named_df) = split_named_df(files);
+    let df_targets = df_targets(path, named_df, &config);
+
     let baseline = match baseline_file.map(|(file, update)| baseline::Run::open(file, update, path))
     {
         None => None,
@@ -2597,7 +2603,7 @@ fn run_check(
     } else {
         Vec::new()
     };
-    if files.is_empty() && fragments.is_empty() {
+    if files.is_empty() && fragments.is_empty() && df_targets.is_empty() {
         eprintln!("error: no ABL files found in {}", path.display());
         return ExitCode::from(2);
     }
@@ -2733,6 +2739,13 @@ fn run_check(
             |unit| totals.absorb(unit),
         );
     }
+    // The `.df` files come after the ABL files, so the output keeps one order
+    // at any thread count. The fix phase has no fix for them and skips them.
+    if fixing.is_none() && channels.diagnostics && !no_lint {
+        for unit in df_units(&pass, &config, &fs, &df_targets) {
+            totals.absorb(unit);
+        }
+    }
     let included_roots = included_roots(&totals);
     drop_fixes_of(&mut totals, &included_roots);
     if let Some(mode) = fixing {
@@ -2770,6 +2783,7 @@ fn run_check(
         include_files_checked,
         encrypted_files,
         withheld_files,
+        df_files_checked,
         includers: _,
         row_files: _,
         included: _,
@@ -2808,7 +2822,7 @@ fn run_check(
             // 6: a diagnostic row carries its quick `fixes`, and `--fix` adds
             // the `fix` object.
             version: 6,
-            files_checked: files.len() - not_checked,
+            files_checked: files.len() - not_checked + df_files_checked,
             include_files_checked,
             encrypted_files,
             withheld_files,
@@ -2875,7 +2889,7 @@ fn run_check(
         && drifted.is_empty()
         && failures.is_empty()
     {
-        let checked = files.len() - not_checked;
+        let checked = files.len() - not_checked + df_files_checked;
         let plural = if checked == 1 { "file" } else { "files" };
         let includes = match include_files_checked {
             0 => String::new(),
@@ -3090,6 +3104,8 @@ struct Unit {
     fragment_root: Option<String>,
     include_file_checked: bool,
     encrypted: bool,
+    /// The unit is a `.df` file that the lint read.
+    df_checked: bool,
     /// The unit reaches encrypted source, so its findings are withheld.
     withheld: bool,
     /// The root's display path and, for each include it read, the include's
@@ -3120,6 +3136,8 @@ struct Totals {
     include_files_checked: usize,
     encrypted_files: usize,
     withheld_files: usize,
+    /// The `.df` files that the lint read.
+    df_files_checked: usize,
     includers: Option<IncludersBuilder>,
     /// The file of each run of rows of `diagnostics`, with the number of rows.
     row_files: Vec<(Option<PathBuf>, usize)>,
@@ -3159,6 +3177,7 @@ impl Totals {
         self.include_files_checked += usize::from(unit.include_file_checked);
         self.encrypted_files += usize::from(unit.encrypted);
         self.withheld_files += usize::from(unit.withheld);
+        self.df_files_checked += usize::from(unit.df_checked);
     }
 }
 
@@ -3622,6 +3641,145 @@ fn in_task_order<'t, T: Sync, S, R: Send>(
             }
         }
     });
+}
+
+/// A `.df` file that `check` lints.
+struct DfTarget {
+    /// The path as the report shows it: as the person typed it for a named
+    /// file, and the path under the walked directory for a configured one.
+    display: String,
+    /// The path that is read and compared with `PipelineConfig::schema_files`.
+    file: PathBuf,
+    /// Whether a person named the file. Only such a file may be unconfigured.
+    named: bool,
+}
+
+/// Whether `file` has the extension `df`, in any case.
+fn is_df_file(file: &Path) -> bool {
+    file.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("df"))
+}
+
+/// The files of a discovery that are not `.df` files, and the `.df` files.
+fn split_named_df(files: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    files.into_iter().partition(|file| !is_df_file(file))
+}
+
+/// The `.df` files that a run over `path` lints: the one that `path` names, or
+/// each configured `.df` file below `path` that no `[workspace.sources].exclude`
+/// pattern covers. A `.df` file that the walk met and nothing configures is an
+/// old dump as likely as a schema: it is not a target.
+fn df_targets(path: &Path, discovered: Vec<PathBuf>, config: &PipelineConfig) -> Vec<DfTarget> {
+    if path.is_file() {
+        return discovered
+            .into_iter()
+            .map(|file| DfTarget {
+                display: file.display().to_string(),
+                file,
+                named: true,
+            })
+            .collect();
+    }
+    let Ok(base) = oxabl_common::canonical_path(path) else {
+        return Vec::new();
+    };
+    let exclude_root = config.exclude_root(path);
+    config
+        .schema_files
+        .iter()
+        .filter_map(|file| {
+            let canonical = canonical_or_self(file);
+            let below = canonical.strip_prefix(&base).ok()?;
+            if config
+                .source_excludes
+                .excludes_path(exclude_root, &canonical)
+            {
+                return None;
+            }
+            Some(DfTarget {
+                display: path.join(below).display().to_string(),
+                file: file.clone(),
+                named: false,
+            })
+        })
+        .collect()
+}
+
+/// The units of the `.df` files: their findings, as lint findings of the file.
+fn df_units(
+    pass: &CheckPass<'_>,
+    config: &PipelineConfig,
+    fs: &dyn oxabl_workspace::FileSystem,
+    targets: &[DfTarget],
+) -> Vec<Unit> {
+    let mut units = Vec::with_capacity(targets.len());
+    let configured = |file: &Path| targets.iter().any(|t| !t.named && t.file == file);
+    let mut linted = if targets.iter().any(|t| !t.named) {
+        oxabl_pipeline::schema_lint::lint_df_files(config, fs, &configured)
+    } else {
+        Vec::new()
+    };
+    for target in targets {
+        let outcome = if target.named {
+            read_source(&target.file, config.decoding)
+                .map(|text| {
+                    let lint =
+                        oxabl_pipeline::schema_lint::lint_df_text(config, fs, &target.file, &text);
+                    (text, lint)
+                })
+                .map_err(|e| e.to_string())
+        } else {
+            match linted.iter().position(|(file, _)| file == &target.file) {
+                Some(at) => linted.swap_remove(at).1,
+                None => Err("not read".to_string()),
+            }
+        };
+        units.push(df_unit(pass, target, outcome));
+    }
+    units
+}
+
+/// One `.df` file's contribution: its rule findings, like those of an ABL file.
+fn df_unit(
+    pass: &CheckPass<'_>,
+    target: &DfTarget,
+    outcome: oxabl_pipeline::schema_lint::DfFileOutcome,
+) -> Unit {
+    let mut unit = Unit::default();
+    let (text, lint) = match outcome {
+        Ok(read) => read,
+        Err(reason) => {
+            unit.output
+                .err(format!("error: cannot read {}: {reason}\n", target.display));
+            unit.failures.push(CheckJsonFailure {
+                path: target.display.clone(),
+                reason: format!("cannot read: {reason}"),
+            });
+            return unit;
+        }
+    };
+    unit.df_checked = true;
+    let mut findings = lint.findings;
+    findings.sort_by_key(|d| d.span.span.start);
+    let collected = findings
+        .into_iter()
+        .map(|diagnostic| oxabl_analyze::CollectedDiagnostic {
+            diagnostic,
+            source: oxabl_analyze::DiagnosticSource::Lint,
+        })
+        .collect();
+    let root = Lines::new(text);
+    let indexed_path = std::path::absolute(&target.file).unwrap_or_else(|_| target.file.clone());
+    report_findings(
+        pass,
+        &target.display,
+        &indexed_path,
+        &root,
+        CollectedDiagnostics::new(collected),
+        None,
+        &mut unit,
+    );
+    unit
 }
 
 /// Apply the baseline to one file's findings, then print them (text mode) and

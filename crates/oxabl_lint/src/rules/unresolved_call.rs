@@ -202,7 +202,7 @@ const SHIPPED_DIRECTORIES: [&str; 11] = [
     "prodict", "protools",
 ];
 
-fn shipped_library(name: &str) -> bool {
+pub(crate) fn shipped_library(name: &str) -> bool {
     name.split_once(['/', '\\']).is_some_and(|(dir, _)| {
         SHIPPED_DIRECTORIES
             .iter()

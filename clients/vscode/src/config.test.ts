@@ -150,6 +150,8 @@ describe("semanticTokenSettings", () => {
       dataset: "type",
       databaseField: "property",
       tempTableField: "property",
+      index: "type",
+      sequence: "variable",
     });
   });
 });

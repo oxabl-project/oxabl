@@ -41,6 +41,7 @@ pub use atom::fold_atom;
 pub use diagnostics::{
     SCHEMA0001, SCHEMA0010, SCHEMA0011, SCHEMA0012, SCHEMA0020, SCHEMA0021, SCHEMA0030, SCHEMA0031,
 };
+pub use grammar::attribute_keywords;
 pub use like::{EffectiveIndex, EffectiveTable};
 pub use loader::{
     FileSchema, LOAD_FIELD_CAP, LOAD_TABLE_CAP, SchemaCache, SchemaLoader, SchemaSource,

@@ -46,7 +46,7 @@ A call is sent again only when it never reached a live daemon. Before it sends, 
 
 ## The daemon methods
 
-`oxabl_daemon_protocol` defines the wire (contract 8):
+`oxabl_daemon_protocol` defines the wire (contract 9):
 
 - `oxabl/tools` takes no arguments and answers a list of `{name, description, inputSchema}`, in the shape of MCP. One list for every client, so none keeps its own copy of a description or a schema. A test of the daemon fails when the list and `ToolCall` name different tools.
 - `oxabl/tool` takes a `ToolCall`: the tool name in `tool`, and its arguments beside it. It answers a `ToolResult`: `text`, `truncated` and `is_error`.

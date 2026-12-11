@@ -1,3 +1,13 @@
+# These tests time a request while another request of the same session works. Each
+# one loads the machine with a large document, so they run one at a time. The
+# default profile's overrides apply to every profile.
+[test-groups]
+timing-waits = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = "test(/_waits_lsp::/)"
+test-group = "timing-waits"
+
 [profile.default]
 # Surface slow tests without killing long integration or soak tests early.
 slow-timeout = { period = "60s", terminate-after = 10 }

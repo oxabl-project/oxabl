@@ -42,11 +42,15 @@ pub enum SemanticKind {
     DatabaseField,
     /// A field of a temp-table, also one that copies a database field.
     TempTableField,
+    /// An index of a database table, in a `.df` file.
+    Index,
+    /// A sequence of a database, in a `.df` file.
+    Sequence,
 }
 
 impl SemanticKind {
     /// Every kind, in legend order.
-    pub const ALL: [SemanticKind; 14] = [
+    pub const ALL: [SemanticKind; 16] = [
         SemanticKind::Variable,
         SemanticKind::Parameter,
         SemanticKind::Property,
@@ -61,6 +65,8 @@ impl SemanticKind {
         SemanticKind::Dataset,
         SemanticKind::DatabaseField,
         SemanticKind::TempTableField,
+        SemanticKind::Index,
+        SemanticKind::Sequence,
     ];
 
     /// The name of the kind in the legend. Standard LSP names where one fits.
@@ -80,6 +86,8 @@ impl SemanticKind {
             SemanticKind::Dataset => "dataset",
             SemanticKind::DatabaseField => "databaseField",
             SemanticKind::TempTableField => "tempTableField",
+            SemanticKind::Index => "index",
+            SemanticKind::Sequence => "sequence",
         }
     }
 

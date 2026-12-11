@@ -1,0 +1,153 @@
+# A synthetic schema that shows every directive form of the grammar.
+/* A block comment
+   over two lines. */
+@Origin.Tool(name="tour").
+ADD DATABASE "tour" TYPE "OPENEDGE"
+
+ADD TABLE "Customer"
+  AREA "Customer Area"
+  LABEL "Customer"
+  DESCRIPTION "A customer with ""quoted"" words
+    and a second line."
+  VALEXP "CAN-FIND(FIRST region)"
+  VALMSG "A region must exist."
+  DUMP-NAME "customer"
+  CATEGORY "Sales"
+  MULTITENANT yes
+  ENCRYPTION yes
+  CIPHER-NAME AES_CBC_128
+  BUFFER-POOL "Alternate"
+  TABLE-TRIGGER "CREATE" NO-OVERRIDE PROCEDURE "triggers/crcust.p" CRC "12345"
+  TABLE-TRIGGER "DELETE" OVERRIDE PROCEDURE "triggers/delcust.p" CRC "?"
+
+ADD FIELD "CustNum" OF "Customer" AS integer
+  FORMAT ">>>>9"
+  INITIAL "0"
+  LABEL "Cust Num"
+  COLUMN-LABEL "Num"
+  POSITION 2
+  MAX-WIDTH 4
+  MANDATORY
+  ORDER 10
+  FIELD-TRIGGER "ASSIGN" NO-OVERRIDE PROCEDURE "triggers/fassign.p" CRC "?"
+
+ADD FIELD "Name" OF "Customer" AS character
+  FORMAT "x(30)"
+  INITIAL ""
+  CASE-SENSITIVE
+  NULL-ALLOWED
+  POSITION 3
+  MAX-WIDTH 60
+  ORDER 20
+
+ADD FIELD "Balance" OF "Customer" AS decimal
+  FORMAT "->>,>>9.99"
+  INITIAL "0"
+  DECIMALS 2
+  POSITION 4
+  MAX-WIDTH 17
+  ORDER 30
+
+ADD FIELD "Since" OF "Customer" AS date
+  FORMAT "99/99/99"
+  INITIAL ?
+  POSITION 5
+  MAX-WIDTH 4
+  ORDER 40
+
+ADD FIELD "Seen" OF "Customer" AS datetime-tz
+  INITIAL ?
+  POSITION 6
+  MAX-WIDTH 12
+  ORDER 50
+
+ADD FIELD "Notes" OF "Customer" AS clob
+  LOB-AREA "Lob Area"
+  LOB-BYTES 100000000
+  LOB-SIZE "100M"
+  CLOB-CODEPAGE "utf-8"
+  CLOB-COLLATION "basic"
+  CLOB-TYPE 2
+  POSITION 7
+  ORDER 60
+
+ADD FIELD "Photo" OF "Customer" AS blob
+  LOB-AREA "Lob Area"
+  LOB-SIZE "10M"
+  POSITION 8
+  ORDER 70
+
+ADD FIELD "Phone" OF "Customer" AS character
+  EXTENT 3
+  FORMAT "x(12)"
+  VIEW-AS "FILL-IN"
+  SQL-WIDTH 40
+  ORDER 80
+
+ADD UNIQUE INDEX "CustNum" ON "Customer"
+  AREA "Customer Index Area"
+  PRIMARY
+  INDEX-FIELD "CustNum" ASCENDING
+
+ADD INDEX "NameIdx" ON "Customer"
+  AREA "Customer Index Area"
+  INDEX-FIELD "Name" ASCENDING ABBREVIATED
+  INDEX-FIELD "CustNum" DESCENDING
+
+ADD INDEX "NotesWord" ON "Customer"
+  INACTIVE
+  WORD
+  INDEX-FIELD "Notes" ASCENDING UNSORTED
+
+ADD INDEX "PerTenant" ON "Customer"
+  IS-LOCAL
+  INDEX-FIELD "Since" ASCENDING
+
+ADD SEQUENCE "NextCust"
+  INITIAL 1000
+  INCREMENT 5
+  CYCLE-ON-LIMIT no
+  MIN-VAL 1000
+  MAX-VAL 999999
+
+ADD CONSTRAINT "CustPk" ON "Customer"
+  PRIMARY
+  ACTIVE
+  CONSTRAINT-INDEX "CustNum"
+
+# Delta directives follow.
+
+UPDATE TABLE "Customer"
+  LABEL "Client"
+  DUMP-NAME "client"
+
+UPDATE FIELD "Name" OF "Customer"
+  FORMAT "x(40)"
+  MAX-WIDTH 80
+
+UPDATE PRIMARY INDEX "NameIdx" ON "Customer"
+
+UPDATE INACTIVE INDEX "NotesWord" OF "Customer"
+  BUFFER-POOL "Alternate"
+
+UPDATE SEQUENCE "NextCust"
+  INCREMENT 1
+
+RENAME TABLE "Customer" TO "Client"
+RENAME FIELD "Name" OF "Client" TO "FullName"
+RENAME INDEX "NameIdx" TO "FullNameIdx" ON "Client"
+RENAME SEQUENCE "NextCust" TO "NextClient"
+
+DROP FIELD "Phone" OF "Client"
+DROP INDEX "PerTenant" ON "Client"
+DROP SEQUENCE "NextClient"
+DROP TABLE "Old"
+
+CHANGE TABLE "Client"
+  LABEL "Changed"
+
+.
+PSC
+cpstream=ISO8859-15
+.
+0000008271

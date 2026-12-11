@@ -44,6 +44,8 @@ mod daemon_cli_smoke;
 mod daemon_exit_lsp;
 mod daemon_start_lsp;
 mod definition_lsp;
+mod df_document_lsp;
+mod df_outline_waits_lsp;
 mod doc_entry_lsp;
 mod document_highlight_lsp;
 mod document_link_lsp;

@@ -141,6 +141,40 @@ answer `ContentModified`, so a burst of saves does not stack full reads. A 12 MB
 80,000 fields gives an answer of about 24 MB in 2 to 4 seconds (release build),
 most of it to send the JSON.
 
+### The daemon method
+
+The language server forwards both requests to `oxabl/schemaTree` of the
+`oxabl_daemon` session (`crates/oxabl_daemon/src/schema_tree.rs`), which reads
+the configuration above the anchor and calls the same
+`oxabl_pipeline::schema_view_until` and `schema_view_table`. The contract
+version is 9: an older client is refused at the handshake.
+
+A request is `{ "table": { "database": <path>, "table": <name> },
+"attributes": true }`. Both members are optional: no `table` asks for the
+whole tree, and `attributes` defaults to false. The answer is
+`{ "schema": { revision, tableCount, loaded }, "answer": ... }`, where
+`schema` is the identity of the session's installed configuration. `answer`
+carries `"kind": "tree"` and the fields of the tree above, or
+`"kind": "table"` and the `database` and `table` of `oxabl/schemaTable`. A
+table that the database does not have is
+`{ "kind": "table", "table": null }`.
+
+The wire tree is the pipeline tree with `span` (a byte range in the file) where
+the LSP answer has `range`, and with no `range` and no `text`. `config`,
+`directories` and a database `path` are text with replacement characters where
+the path is not UTF-8, as in the LSP answer. With `attributes`, each table,
+field, index and sequence also has `attributes`: the attributes of the
+directive that declares it, each `{ name, keyword, value }`, where `keyword`
+and `value` are byte spans. `value` is `null` for a flag and for a composite
+value such as `TABLE-TRIGGER`. The language server never asks for them.
+
+The language server serializes the answer, replaces each `span` with the
+`range` in the negotiated encoding, and adds the `uri` of each database. It
+reads the `.df` files itself for the text of the ranges, because the wire does
+not carry it. `oxabl/schemaTree` reads the disk at each request, as the LSP
+requests always did, so the tree can be one debounce ahead of the `schema`
+identity.
+
 ## VS Code
 
 The view `oxabl.schema` (**ABL Schema**) is in the Explorer. It shows when the
@@ -164,6 +198,17 @@ window that never shows it reads no `.df`.
 - **Show Table Details** (inline on a table) opens a page with the table's
   fields and indexes from `oxabl/schemaTable`. Each name links to its line in
   the `.df`. The page has no script.
+- The attributes that the answer carries beyond the first set (above, "The
+  tree") show too. A table has the facts category, multitenant, buffer pool,
+  encryption (`yes` or `no`, absent when the `.df` does not set it) and cipher
+  name, and a **Table triggers** list (event, procedure, override, CRC). A field
+  with a trigger goes in a **Field triggers** list. The fields table gets a
+  **Column label**, **LOB area** or **LOB size** column only when a field of
+  the table has a value for it, and the indexes table a **Local** column only
+  when an index is local, so a table with none of these attributes has the page
+  it had before. The tooltips of the tree show the same attributes, and an
+  index flag `local` shows after the flags of the index. Every text of the
+  `.df` is escaped, a procedure name too.
 - A change, creation or deletion of a `.df` or an `oxabl.toml`, a restart of
   the server and **Refresh** ask again (after 300 ms, so a save that writes
   twice asks once). Each request is counted, and an answer that a newer request
@@ -184,6 +229,15 @@ layer.
 
 ## Tests
 
+- `crates/oxabl_daemon/tests/integration/schema_tree.rs`: `oxabl/schemaTree`
+  through the dispatch table on two `.df` files, one a delta, and a non-ASCII
+  name. The tree has the same JSON as `oxabl_pipeline::schema_view` once
+  `range`, `span` and `attributes` are removed, and every node's `span` is the
+  pipeline node's span. A `table` request gives the same node as
+  `schema_view_table`, a missing table gives `Table(None)`, `attributes` gives
+  the `FORMAT` keyword and value spans of a field, an anchor outside the root
+  is `InvalidParams`, and `schema` is the identity of the session's installed
+  configuration.
 - `crates/oxabl/tests/lsp_tests/schema_lsp.rs`: the real `oxabl lsp` over stdio. Two
   `.df` files with a table in both, a table and a field with one name,
   non-ASCII names (ranges in UTF-16 and UTF-8), a field added to a table of
@@ -218,7 +272,11 @@ layer.
   and description, a table by an abbreviation, a dump name and a label), the
   escaping of the details page, the view message with warnings, the message
   for a server that is too old, the directories outside the workspace, and
-  the watchers (any case of `.df`, an `oxabl.toml` above the folder).
+  the watchers (any case of `.df`, an `oxabl.toml` above the folder). Also
+  the newer attributes: the table facts, the trigger lists with an escaped
+  procedure name (`<`), the field and index columns that show only when a
+  value is there, a table with none of them whose page is unchanged, and the
+  tooltip text.
 - The e2e scenario `schema` (`clients/vscode/test/e2e`): the view, the filter,
   a click that opens the `.df` on the `ADD FIELD` line, **Copy table.field**,
   the details page, a change of the `.df` on disk, a `.df` outside the

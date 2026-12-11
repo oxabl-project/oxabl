@@ -110,6 +110,9 @@ const GENERATED_FILES: [&str; 4] = [
     "crates/oxabl_semantic/src/builtin_classes.rs",
 ];
 
+/// Source files that the generated `.df` grammar reads: a change of one selects `grammar-drift`.
+const GRAMMAR_SOURCES: [&str; 1] = ["crates/oxabl_schema/src/grammar.rs"];
+
 /// A group of umbrella test files that one set of crates can change.
 pub struct Area {
     pub name: &'static str,
@@ -693,6 +696,14 @@ fn is_grammar_corpus_file(inside: &str) -> bool {
             .any(|e| e.eq_ignore_ascii_case(extension))
 }
 
+/// A `.df` file of a crate: the `.df` grammar tests tokenize every one, in any
+/// directory of the crate. `inside` is the path within the crate.
+fn is_df_file(inside: &str) -> bool {
+    let file = inside.rsplit('/').next().unwrap_or(inside);
+    file.rsplit_once('.')
+        .is_some_and(|(stem, extension)| !stem.is_empty() && extension.eq_ignore_ascii_case("df"))
+}
+
 fn static_job(name: &str) -> &'static str {
     match JOB_NAMES.iter().find(|job| **job == name) {
         Some(job) => job,
@@ -828,10 +839,11 @@ impl Accumulator {
         } else {
             self.krate(workspace, &krate.name);
         }
-        if GENERATED_FILES.contains(&path) {
+        if GENERATED_FILES.contains(&path) || GRAMMAR_SOURCES.contains(&path) {
             self.job("grammar-drift");
         }
-        if CLIENT_READS_RUST.contains(&path) || is_grammar_corpus_file(inside) {
+        if CLIENT_READS_RUST.contains(&path) || is_grammar_corpus_file(inside) || is_df_file(inside)
+        {
             self.job("vscode-client");
         }
     }
@@ -1160,6 +1172,43 @@ mod tests {
                 "{path} is not read by the grammar tests"
             );
         }
+    }
+
+    #[test]
+    fn a_df_file_of_a_crate_selects_the_client_grammar_tests() {
+        for path in [
+            "crates/oxabl_schema/fixtures/sp2k.df",
+            "crates/oxabl_schema/resources/metaschema.df",
+            "crates/oxabl/tests/fixtures/explain/schema.DF",
+            "crates/oxabl_lint/tests/fixtures/df/a/b/c.df",
+        ] {
+            assert!(
+                select_paths(&[path]).jobs.contains("vscode-client"),
+                "{path} is tokenized by the df grammar corpus"
+            );
+        }
+        for path in [
+            "crates/oxabl_schema/fixtures/sp2k.df.txt",
+            "crates/oxabl_schema/fixtures/df",
+            "crates/oxabl_schema/src/df",
+            "crates/oxabl_schema/fixtures/.df",
+        ] {
+            assert!(
+                !select_paths(&[path]).jobs.contains("vscode-client"),
+                "{path} is not a .df file"
+            );
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_schema_keyword_lists_selects_the_grammar_drift_job() {
+        let selection = select_paths(&["crates/oxabl_schema/src/grammar.rs"]);
+        assert!(selection.jobs.contains("grammar-drift"));
+        let selection = select_paths(&["crates/oxabl_schema/src/parser.rs"]);
+        assert!(
+            !selection.jobs.contains("grammar-drift"),
+            "only the keyword lists feed the grammar"
+        );
     }
 
     #[test]

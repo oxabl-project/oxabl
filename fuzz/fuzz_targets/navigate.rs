@@ -6,11 +6,14 @@ use libfuzzer_sys::fuzz_target;
 use lsp_types::PositionEncodingKind;
 use oxabl_common::FileId;
 use oxabl_lsp::position::byte_to_position;
+use oxabl_pipeline::schema_lint::lint_df_text;
 use oxabl_pipeline::{
-    LintPipeline, PipelineConfig, SchemaDatabase, Target, TextPosition, TextRange, schema_database,
-    schema_table,
+    LintPipeline, PipelineConfig, ROOT_FILE_ID, SchemaDatabase, Target, TextPosition, TextRange,
+    schema_database, schema_table,
 };
-use oxabl_schema::{ObjectKind, Schema, SchemaLoader, Verb, parse_df_tree};
+use oxabl_schema::{
+    ObjectKind, Schema, SchemaLoader, Verb, parse_df_tree, parse_display_format, parse_initial,
+};
 use oxabl_workspace::{FileSystem, InMemoryFileSystem};
 use ropey::Rope;
 
@@ -22,7 +25,11 @@ use ropey::Rope;
 // (docs/design/schema-browser.md) holds every table and field the loader read
 // from it, with every span inside the file, and the lossless tree of the same
 // `.df` (docs/design/schema-tree.md) prints it back byte for byte, and its
-// named `ADD TABLE` directives are the tables of the model, in order.
+// named `ADD TABLE` directives are the tables of the model, in order. The `.df`
+// rules (docs/design/schema-rules.md) run over it with the `schema` group on:
+// no panic, and every finding is inside the text, on character boundaries.
+// The display format and the initial value of every field of the loaded schema
+// are read too.
 //
 // Input: `source \0 schema \0 include`, each part optional.
 fuzz_target!(|data: &[u8]| {
@@ -147,6 +154,8 @@ fn check_schema_view(path: &Path, text: &str, loaded: &oxabl_schema::Schema) {
     );
     check_extended(path, text);
     check_schema_tree(text);
+    check_schema_lint(text);
+    check_field_values(loaded);
     for (_, table) in loaded.tables() {
         let hover = schema_table(table);
         assert_eq!(hover.fields.len(), table.fields.len());
@@ -212,6 +221,41 @@ fn check_schema_tree(text: &str) {
         in_tree, in_model,
         "the `ADD TABLE` directives of the tree and the tables of the model differ"
     );
+}
+
+/// The `.df` rules over the fuzzed `.df`, as a file that no configuration
+/// names, with the opt-in `schema` group on. A finding and a loader diagnostic
+/// sit in the root text, inside it, on character boundaries.
+fn check_schema_lint(text: &str) {
+    let mut config = PipelineConfig::default();
+    config.lint_severities.base_mut().enable_group("schema");
+    let fs = InMemoryFileSystem::new();
+    let lint = lint_df_text(&config, &fs, Path::new("/w/db/y.df"), text);
+    for found in lint.findings.iter().chain(&lint.loader) {
+        let (start, end) = (found.span.span.start as usize, found.span.span.end as usize);
+        assert_eq!(found.span.file, ROOT_FILE_ID, "a finding outside the root");
+        assert!(
+            start <= end && end <= text.len(),
+            "a finding outside the file: {found:?}"
+        );
+        assert!(
+            text.is_char_boundary(start) && text.is_char_boundary(end),
+            "a finding off a character boundary: {found:?}"
+        );
+    }
+}
+
+/// The display format and the initial value of every field of the loaded
+/// schema: reading them never panics, whatever the text holds.
+fn check_field_values(schema: &Schema) {
+    for (_, table) in schema.tables() {
+        for field in &table.fields {
+            drop(parse_initial(field));
+            if let Some(format) = &field.format {
+                drop(parse_display_format(format, &field.data_type));
+            }
+        }
+    }
 }
 
 /// Folded table names with their sorted folded field names.

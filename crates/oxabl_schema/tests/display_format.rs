@@ -134,8 +134,6 @@ fn numeric_format_errors_are_typed() {
         ("->>9-", FormatProblem::TwoSigns),
         // ABL Reference, FORMAT phrase / Display formats: one decimal point only.
         ("99.99.9", FormatProblem::TwoDecimalPoints),
-        // ABL Reference, FORMAT phrase / Display formats: parentheses close.
-        ("(>>9", FormatProblem::UnclosedParenthesis),
         // ABL Reference, FORMAT phrase / Display formats: parentheses open.
         (">>9)", FormatProblem::UnclosedParenthesis),
         // ABL Reference, FORMAT phrase / Display formats: a numeric format has a digit.
@@ -154,6 +152,40 @@ fn numeric_format_errors_are_typed() {
             "{format}"
         );
     }
+}
+
+/// The four formats that OpenEdge 12.8.9 loads. One row each; the ids are the
+/// snippet ids of the OpenEdge runs in `docs/design/schema-rules.md`.
+#[test]
+fn a_format_that_openedge_loads_is_valid() {
+    // F03: a logical format with no slash.
+    let logical = parse_display_format("yes", &SchemaType::Logical).unwrap();
+    assert_eq!(logical.width, 3);
+    assert_eq!(
+        logical.kind,
+        FormatKind::Logical {
+            true_text: "yes".to_string(),
+            false_text: String::new()
+        }
+    );
+    // F10: a datetime format with no time.
+    let datetime = parse_display_format("99/99/9999", &SchemaType::Datetime).unwrap();
+    assert_eq!(datetime.width, 10);
+    assert_eq!(datetime.kind, FormatKind::DateTime { fraction_digits: 0 });
+    // F11: a datetime-tz format with no zone.
+    let zoned = parse_display_format("99/99/9999 HH:MM:SS", &SchemaType::DatetimeTz).unwrap();
+    assert_eq!(zoned.width, 19);
+    assert_eq!(zoned.kind, FormatKind::DateTimeTz { fraction_digits: 0 });
+    // F16: an opening parenthesis with no closing one.
+    let numeric = parse_display_format("(>>9", &SchemaType::Integer).unwrap();
+    assert_eq!(numeric.width, 4);
+    assert_eq!(
+        numeric.kind,
+        FormatKind::Numeric {
+            digits: 3,
+            decimals: 0
+        }
+    );
 }
 
 #[test]
@@ -206,8 +238,6 @@ fn logical_formats_take_the_longer_text_as_width() {
 #[test]
 fn logical_format_errors_are_typed() {
     let cases = [
-        // ABL Reference, FORMAT phrase / Display formats: one slash separates the texts.
-        ("maybe", FormatProblem::MissingSlash),
         // ABL Reference, FORMAT phrase / Display formats: only one slash is allowed.
         ("yes/no/maybe", FormatProblem::TwoSlashes),
         // ABL Reference, FORMAT phrase / Display formats: the two texts cannot both be empty.
@@ -282,7 +312,7 @@ fn format_errors_cover_type_mismatches_and_lengths() {
         Err(FormatProblem::TooLong)
     );
     assert_eq!(
-        width("99/99/9999", &SchemaType::Datetime),
+        width("99/99/9999", &SchemaType::DatetimeTz),
         Err(FormatProblem::MissingTime)
     );
     assert_eq!(
@@ -418,5 +448,75 @@ fn seeded_long_inputs_never_panic() {
                 assert!(parsed.width >= 1, "{text:?} as {data_type:?}");
             }
         }
+    }
+}
+
+/// Literal characters around the digits of a number format. The ids are the
+/// snippet ids of the OpenEdge 12.8.9 runs: G01 to G04 and G06 to G11 load, and
+/// G05 and G12 are refused with error 22.
+#[test]
+fn a_number_format_takes_literal_characters_before_and_after_its_digits() {
+    let loads = [
+        ("G01", SchemaType::Integer, "xx9", 3),
+        ("G02", SchemaType::Integer, "xxx,xx9", 7),
+        ("G03", SchemaType::Decimal, "zz9.99-%", 8),
+        ("G04", SchemaType::Integer, "ab9", 3),
+        ("G06", SchemaType::Integer, ">>9 kg", 6),
+        ("G07", SchemaType::Decimal, "zz9.99%", 7),
+        ("G08", SchemaType::Integer, "x9x", 3),
+        ("G09", SchemaType::Integer, "9-x", 3),
+        ("G10", SchemaType::Decimal, "->>9.99 %", 9),
+        ("G11", SchemaType::Integer, "#9", 2),
+    ];
+    for (id, data_type, format, expected) in loads {
+        assert_eq!(width(format, &data_type), Ok(expected), "{id} {format}");
+    }
+}
+
+#[test]
+fn a_literal_between_digit_places_or_a_digit_in_parentheses_is_refused() {
+    let refused = [
+        ("G05", "9x9", FormatProblem::BadCharacter { character: 'x' }),
+        (
+            "G12",
+            "x(8)9",
+            FormatProblem::BadCharacter { character: '8' },
+        ),
+        (
+            "F01",
+            "x(8)",
+            FormatProblem::BadCharacter { character: '8' },
+        ),
+    ];
+    for (id, format, expected) in refused {
+        assert_eq!(
+            width(format, &SchemaType::Integer),
+            Err(expected),
+            "{id} {format}"
+        );
+    }
+}
+
+#[test]
+fn a_literal_prefix_does_not_count_as_a_digit_place() {
+    let parsed = parse_display_format("xxx,xx9", &SchemaType::Integer).unwrap();
+    assert_eq!(
+        parsed.kind,
+        FormatKind::Numeric {
+            digits: 1,
+            decimals: 0
+        }
+    );
+}
+
+#[test]
+fn a_literal_that_no_openedge_run_placed_is_read_as_valid() {
+    // No run for a literal with another format character before the next digit
+    // place, or for a digit other than 9 outside parentheses.
+    for format in ["9x.9", "9x,9", "9x 9", "x19", "9 kg,9"] {
+        assert!(
+            parse_display_format(format, &SchemaType::Integer).is_ok(),
+            "{format}"
+        );
     }
 }

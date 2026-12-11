@@ -79,6 +79,7 @@ See all of oxabl's major features with screenshots at [oxabl.org/vscode](https:/
     - Automatically adds the USING statement for classes added via code completion
     - Preprocessor names
 - ABL Schema viewer for detailed in-editor review
+- `.df` schema files as a language: highlighting, diagnostics, outline, folding, hover and completion
 - Agents
     - Built-in Copilot tools for VS Code
     - Built-in MCP server for any other agent
