@@ -74,6 +74,16 @@ opt-level = "z"
 lto = "fat"
 codegen-units = 1
 
+# The binaries a release ships (`scripts/build-musl.sh`, `scripts/build-windows.ps1`).
+# Fat LTO made the lexer 11-22% and a whole-workspace parse about 7% faster, and the
+# static binary 19% smaller, for a clean build about twice as long. Everyday
+# `--release` builds keep `release`. `codegen-units` stays at its default: one unit
+# made the lexer slower under fat LTO. `panic` stays `unwind`: `panic_guard` and
+# Salsa's cancellation need it.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 too_many_lines = "deny"
