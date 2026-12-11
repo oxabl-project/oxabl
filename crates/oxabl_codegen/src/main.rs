@@ -6,6 +6,7 @@ use std::fs;
 use std::path::Path;
 
 mod builtin_class_table;
+mod df_grammar;
 mod grammar;
 mod handle_table;
 mod progress_docs;
@@ -19,6 +20,8 @@ const BUILTINS_RS_PATH: &str = "crates/oxabl_lexer/src/builtins.rs";
 const RESERVED_RS_PATH: &str = "crates/oxabl_lexer/src/reserved.rs";
 const FORMATTER_SPELLING_PATH: &str = "crates/oxabl_formatter/src/keyword_spelling.rs";
 const GRAMMAR_PATH: &str = "clients/vscode/syntaxes/abl.tmLanguage.json";
+const DF_GRAMMAR_PATH: &str = "clients/vscode/syntaxes/df.tmLanguage.json";
+const DF_GRAMMAR_SOURCE: &str = "crates/oxabl_schema/src/grammar.rs";
 const KEYWORD_DOCS_PATH: &str = "crates/oxabl_pipeline/src/keyword_docs.rs";
 const SNIPPETS_JSON_PATH: &str = "clients/vscode/snippets/abl.json";
 const SNIPPETS_RS_PATH: &str = "crates/oxabl_pipeline/src/completion/snippets.rs";
@@ -1423,8 +1426,11 @@ fn write_handle_table() {
 }
 
 /// Fill the grammar template (default `resources/abl.tmLanguage.template.json`)
-/// and write the grammar.
+/// and write the grammar. With no template argument it also writes the `.df`
+/// grammar, from `resources/df.tmLanguage.template.json` and the keyword lists
+/// of `crates/oxabl_schema/src/grammar.rs`.
 fn write_grammar(resources_dir: &Path, template: Option<&str>) {
+    let both = template.is_none();
     let template = template.map_or_else(
         || resources_dir.join("abl.tmLanguage.template.json"),
         |path| path.into(),
@@ -1434,6 +1440,25 @@ fn write_grammar(resources_dir: &Path, template: Option<&str>) {
         std::process::exit(1);
     });
     write_generated_file(GRAMMAR_PATH, &content).expect("Failed to write abl.tmLanguage.json");
+    if both {
+        write_df_grammar(resources_dir);
+    }
+}
+
+/// Fill the `.df` grammar template and write the `.df` grammar. The keyword
+/// lists come from the text of the schema parser's `grammar.rs`.
+fn write_df_grammar(resources_dir: &Path) {
+    let root = resources_dir.parent().unwrap_or(resources_dir);
+    let template = resources_dir.join("df.tmLanguage.template.json");
+    let source = root.join(DF_GRAMMAR_SOURCE);
+    let content = df_grammar::generate(&template, &source).unwrap_or_else(|e| {
+        eprintln!("grammar (df): {e}");
+        std::process::exit(1);
+    });
+    if let Err(error) = write_generated_file(DF_GRAMMAR_PATH, &content) {
+        eprintln!("grammar (df): {error}");
+        std::process::exit(1);
+    }
 }
 
 /// Write the reserved keyword table without adding an `expect` to a generated

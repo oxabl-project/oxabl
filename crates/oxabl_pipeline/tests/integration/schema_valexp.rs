@@ -119,6 +119,37 @@ fn an_abbreviation_of_a_field_is_accepted() {
 }
 
 #[test]
+fn a_system_handle_is_not_an_unknown_field() {
+    // V06 to V14: OpenEdge compiles each of these.
+    for (id, text) in [
+        ("V06", "SESSION:DATE-FORMAT = \"mdy\""),
+        ("V07", "VALID-HANDLE(SESSION)"),
+        ("V08", "SELF:SCREEN-VALUE <> \"\""),
+        ("V09", "ERROR-STATUS:ERROR = FALSE"),
+        ("V10", "CURRENT-WINDOW:TITLE <> \"\""),
+        ("V11", "VALID-HANDLE(THIS-PROCEDURE)"),
+        ("V12", "VALID-HANDLE(FOCUS)"),
+        ("V13", "LAST-EVENT:LABEL <> ?"),
+        ("V14", "VALID-HANDLE(SOURCE-PROCEDURE)"),
+        ("V06 case", "session:date-format = \"mdy\""),
+    ] {
+        assert!(unknown(text).is_empty(), "{id}: {:#?}", unknown(text));
+    }
+}
+
+#[test]
+fn a_name_that_is_not_a_handle_is_still_an_unknown_field() {
+    // V15: the object of a member access is checked when it is no handle.
+    let found = unknown("nosuch:x = 1");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].kind, ValexpProblemKind::UnknownField);
+    assert!(found[0].message.contains("nosuch"), "{}", found[0].message);
+    // A handle in one place does not excuse an unknown name beside it.
+    let found = unknown("SESSION:DATE-FORMAT = nosuch");
+    assert_eq!(found.len(), 1, "{found:#?}");
+}
+
+#[test]
 fn a_built_in_function_is_accepted() {
     assert!(unknown("TRIM(Name) = \"x\"").is_empty());
 }

@@ -5,8 +5,8 @@ use oxabl_ast::{Span, StmtList};
 use oxabl_common::{Diagnostic, FileId, FileSpan, LintLayer, LintSeverityMap, Severity};
 use oxabl_lexer::tokenize;
 use oxabl_lint::{
-    BUILTIN_GROUPS, FnRule, LINT0002, Registry, RegistryError, Rule, RuleMeta, Stability, groups,
-    lint_file,
+    BUILTIN_GROUPS, FnRule, LINT0002, Registry, RegistryError, Rule, RuleMeta, RuleTarget,
+    Stability, groups, lint_file,
 };
 use oxabl_parser::Parser;
 use oxabl_schema::Schema;
@@ -73,6 +73,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
     let registry = Registry::builtin();
     let rules: Vec<(&str, &str, &str, Severity)> = registry
         .rules()
+        .filter(|r| r.meta().target == RuleTarget::Abl)
         .map(|r| {
             let m = r.meta();
             (m.code, m.name, m.group, m.default_severity)
@@ -156,7 +157,10 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("NL005", "missing-return", "strict.nulls", warning),
         ]
     );
-    for rule in registry.rules() {
+    for rule in registry
+        .rules()
+        .filter(|r| r.meta().target == RuleTarget::Abl)
+    {
         let m = rule.meta();
         let strict = m.group.starts_with("strict.");
         assert!(!m.description.is_empty(), "{}", m.code);
@@ -209,7 +213,7 @@ fn the_strict_rules_run_only_when_their_group_or_rule_is_enabled() {
 }
 
 #[test]
-fn the_builtin_groups_are_default_plus_six_opt_in_strict_groups() {
+fn the_builtin_groups_are_default_plus_six_strict_groups_and_the_schema_group() {
     let names: Vec<_> = BUILTIN_GROUPS.iter().map(|g| g.name).collect();
     assert_eq!(
         names,
@@ -221,6 +225,7 @@ fn the_builtin_groups_are_default_plus_six_opt_in_strict_groups() {
             "strict.handles",
             "strict.nulls",
             "strict.calls",
+            "schema",
         ]
     );
     for group in BUILTIN_GROUPS {

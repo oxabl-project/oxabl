@@ -5,14 +5,16 @@
 //! every `VALEXP` of a [`DfTree`] and places each problem in the `.df` text
 //! through [`Attribute::source_offset`].
 //!
-//! A name can be a field of the table, a built-in function or a table of the
-//! schema. A name qualified by another table and the record operands of
+//! A name can be a field of the table, a built-in function, a table of the
+//! schema or a system handle (`SESSION`, `SELF`, `FOCUS`; the object of a
+//! member access or a method call is one of these names too). A name qualified by another table and the record operands of
 //! `CAN-FIND` are not checked here: a validation expression can name records
 //! that this schema does not hold.
 
 use std::borrow::Cow;
 
 use oxabl_ast::{AstPools, ExprId, ExpressionKind, Identifier, Span};
+use oxabl_common::SYSTEM_HANDLES;
 use oxabl_lexer::is_builtin_function;
 use oxabl_parser::try_parse_expression;
 use oxabl_schema::{
@@ -150,6 +152,14 @@ fn in_tree(tree: &DfTree, attribute: &Attribute, problem: ValexpProblem) -> Vale
     ValexpProblem { span, ..problem }
 }
 
+/// A system handle, in any case. The runs V06 to V14 compiled a `VALEXP` that
+/// names one.
+fn is_system_handle(name: &str) -> bool {
+    SYSTEM_HANDLES
+        .iter()
+        .any(|handle| handle.eq_ignore_ascii_case(name))
+}
+
 struct Names<'a> {
     schema: &'a Schema,
     table: &'a Table,
@@ -252,7 +262,11 @@ impl Names<'_> {
 
     fn identifier(&mut self, ident: Identifier) {
         let name = self.pools.ident(ident);
-        if self.resolves_field(name) || self.is_builtin(name) || self.schema.table(name).is_some() {
+        if self.resolves_field(name)
+            || self.is_builtin(name)
+            || is_system_handle(name)
+            || self.schema.table(name).is_some()
+        {
             return;
         }
         self.unknown(ident);

@@ -38,6 +38,7 @@
   },
   "activationEvents": [
     "onLanguage:abl",
+    "onLanguage:df",
     "workspaceContains:**/oxabl.toml",
     "onCommand:oxabl.restartServer",
     "onCommand:oxabl.installCli",
@@ -273,6 +274,21 @@
           ".v"
         ],
         "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "df",
+        "aliases": [
+          "OpenEdge schema",
+          "df"
+        ],
+        "extensions": [
+          ".df",
+          ".DF"
+        ],
+        "filenamePatterns": [
+          "*.[dD][fF]"
+        ],
+        "configuration": "./df-language-configuration.json"
       }
     ],
     "grammars": [
@@ -280,6 +296,11 @@
         "language": "abl",
         "scopeName": "source.abl",
         "path": "./syntaxes/abl.tmLanguage.json"
+      },
+      {
+        "language": "df",
+        "scopeName": "source.df",
+        "path": "./syntaxes/df.tmLanguage.json"
       },
       {
         "scopeName": "markdown.abl.codeblock",
@@ -476,6 +497,16 @@
         "id": "tempTableField",
         "superType": "property",
         "description": "A field of a temp-table."
+      },
+      {
+        "id": "index",
+        "superType": "type",
+        "description": "An index of a table in a .df file."
+      },
+      {
+        "id": "sequence",
+        "superType": "variable",
+        "description": "A sequence in a .df file."
       }
     ],
     "configurationDefaults": {
@@ -1435,7 +1466,7 @@
     "schema": "cargo run -p oxabl -- schema > schemas/oxabl.schema.json",
     "check": "tsc --noEmit",
     "test": "vitest run",
-    "test:grammar": "vscode-tmgrammar-test \"test/grammar/cases/**/*.p\" && vscode-tmgrammar-snap \"test/grammar/snapshots/**/*.{p,cls,i,w}\"",
+    "test:grammar": "vscode-tmgrammar-test \"test/grammar/cases/**/*.{p,df}\" && vscode-tmgrammar-snap \"test/grammar/snapshots/**/*.{p,cls,i,w,df}\"",
     "test:e2e": "node test/e2e/run.mjs",
     "package": "vsce package --no-dependencies"
   },

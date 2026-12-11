@@ -1,0 +1,44 @@
+# SYNTAX TEST "source.df" "strings, comments and annotations"
+
+# a line comment ADD TABLE "x"
+# <------------------------------ source.df comment.line.number-sign.df
+#                ^^^ source.df - keyword.control.directive.df
+ADD TABLE "t" # trailing comment
+#         ^^^ source.df string.quoted.double.df
+#             ^^^^^^^^^^^^^^^^^^ source.df comment.line.number-sign.df
+/* a block comment */ ADD TABLE "u"
+# <--------------------- source.df comment.block.df
+/* a block
+# <---------- source.df comment.block.df
+   ADD TABLE "inside" LABEL "x" */
+#  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ source.df comment.block.df
+#  ^^^ source.df - keyword.control.directive.df
+#            ^^^^^^^^ source.df - string.quoted.double.df
+ADD FIELD "q" OF "t" AS character
+  LABEL "say ""hi"" now"
+#       ^^^^^^^^^^^^^^^^ source.df string.quoted.double.df
+#            ^^ source.df string.quoted.double.df constant.character.escape.quote.df
+#                ^^ source.df string.quoted.double.df constant.character.escape.quote.df
+# ^^^^^ source.df entity.other.attribute-name.df
+  LABEL ""
+#       ^^ source.df string.quoted.double.df
+  HELP "a # not a comment"
+#      ^^^^^^^^^^^^^^^^^^^ source.df string.quoted.double.df
+#         ^^^^^^^^^^^^^^^ source.df string.quoted.double.df - comment.line.number-sign.df
+  HELP "a /* not a comment */"
+#      ^^^^^^^^^^^^^^^^^^^^^^^ source.df string.quoted.double.df
+  DESCRIPTION "line one
+#             ^^^^^^^^^ source.df string.quoted.double.df
+ADD AND DROP stay text here
+# <--- source.df string.quoted.double.df - keyword.control.directive.df
+#       ^^^^ source.df string.quoted.double.df - keyword.control.directive.df
+  ends here" LABEL "x"
+# ^^^^^^^^^^ source.df string.quoted.double.df
+#            ^^^^^ source.df entity.other.attribute-name.df
+@Tag.Sub(name="x").
+# <-------- source.df entity.name.tag.annotation.df
+#             ^^^ source.df string.quoted.double.df
+@Tag
+# <---- source.df entity.name.tag.annotation.df
+ADD TABLE "after"
+# <--- source.df keyword.control.directive.df

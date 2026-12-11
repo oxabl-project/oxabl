@@ -192,6 +192,14 @@ pub struct PipelineConfig {
     /// The schema driving schema-backed resolution.
     pub schema: Schema,
 
+    /// The `.df` files the configuration names, in load order: the files that
+    /// [`schema`](Self::schema) was folded from, and the files a Skip
+    /// resolution would fold. Directories are expanded and a file named twice
+    /// is listed once, as the loader reads them. Empty with no `.df` named.
+    /// The `.df` rules read this list to fold the files before the one they
+    /// check.
+    pub schema_files: Vec<PathBuf>,
+
     /// Whether a schema was actually loaded.
     ///
     /// Kept **explicit** rather than derived from [`Schema::is_empty`] so a
@@ -285,6 +293,7 @@ impl Default for PipelineConfig {
             lint_severities: LintConfig::default().to_severity_map(),
             style: StyleGuide::default_base(),
             schema: Schema::empty(),
+            schema_files: Vec::new(),
             schema_loaded: false,
             preprocessor: PreprocessorConfig::default(),
             run_extensions: default_run_extensions(),
@@ -805,6 +814,13 @@ fn derive(
         // No `.df` is opened and `[workspace.schema]` is not consulted: the
         // resolution reports exactly what it did, which is nothing.
         SchemaLoading::Skip => {
+            // The names of the files are kept and no file is read.
+            let schema_files = schema_files(
+                config,
+                root,
+                overrides.schema_path.as_ref(),
+                &mut Vec::new(),
+            );
             return (
                 PipelineConfig {
                     include_paths,
@@ -817,6 +833,7 @@ fn derive(
                     lint_severities,
                     style,
                     schema: Schema::empty(),
+                    schema_files,
                     schema_loaded: false,
                     preprocessor,
                     run_extensions,
@@ -836,7 +853,7 @@ fn derive(
         }
     };
 
-    let (schema, schema_loaded) = load_schema(
+    let (schema, schema_loaded, schema_files) = load_schema(
         config,
         root,
         schema_path,
@@ -859,6 +876,7 @@ fn derive(
             lint_severities,
             style,
             schema,
+            schema_files,
             schema_loaded,
             preprocessor,
             run_extensions,
@@ -979,7 +997,7 @@ fn load_schema(
     preprocessor: &mut PreprocessorConfig,
     decoding: SourceDecoding,
     warnings: &mut Vec<ConfigWarning>,
-) -> (Schema, bool) {
+) -> (Schema, bool, Vec<PathBuf>) {
     let files = schema_files(config, root, schema_path, warnings);
 
     // Nothing to open — no entries at all, or every entry was a directory that
@@ -988,7 +1006,7 @@ fn load_schema(
     // non-fatal: a partially-loaded schema drives resolution better than none,
     // and an intentionally empty `.df` is a schema the user supplied.
     if files.is_empty() {
-        return (Schema::empty(), false);
+        return (Schema::empty(), false, files);
     }
     // The databases the schema describes are the ones connected, unless the
     // config says which are. A file name is only a guess at the logical name,
@@ -1002,7 +1020,7 @@ fn load_schema(
         SCHEMA_CACHE.get().map(|cache| &**cache),
     );
     warnings.extend(diags.into_iter().map(ConfigWarning::Schema));
-    (schema, true)
+    (schema, true, files)
 }
 
 /// The `.df` files a configuration names, directories expanded.
@@ -1195,7 +1213,7 @@ impl PipelineConfig {
         overrides: &ConfigOverrides,
     ) -> Vec<ConfigWarning> {
         let mut warnings = Vec::new();
-        let (schema, loaded) = load_schema(
+        let (schema, loaded, files) = load_schema(
             config,
             root,
             overrides.schema_path.as_ref(),
@@ -1204,6 +1222,7 @@ impl PipelineConfig {
             &mut warnings,
         );
         self.schema = schema;
+        self.schema_files = files;
         self.schema_loaded = loaded;
         warnings
     }
@@ -1233,6 +1252,7 @@ impl PipelineConfig {
         let files = schema_files_from_fs(config, root, fs, &mut warnings);
         if files.is_empty() {
             self.schema = Schema::empty();
+            self.schema_files = Vec::new();
             self.schema_loaded = false;
             if self.preprocessor.databases.is_none() {
                 self.preprocessor.inferred_databases = None;
@@ -1245,6 +1265,7 @@ impl PipelineConfig {
         let (schema, diags) = SchemaLoader::load_files(&files, fs);
         warnings.extend(diags.into_iter().map(ConfigWarning::Schema));
         self.schema = schema;
+        self.schema_files = files;
         self.schema_loaded = true;
         warnings
     }

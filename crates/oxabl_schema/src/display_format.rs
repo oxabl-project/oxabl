@@ -57,7 +57,6 @@ pub enum FormatProblem {
     TwoDecimalPoints,
     TwoSigns,
     UnclosedParenthesis,
-    MissingSlash,
     TwoSlashes,
     BadLogical,
     BadCharacter { character: char },
@@ -183,15 +182,22 @@ fn numeric_format(text: &str) -> Result<DisplayFormat, FormatError> {
             '.' => scan.decimal_point(index)?,
             ',' | '$' | '%' | ' ' => scan.literal(index)?,
             '9' | 'z' | 'Z' | '*' | '>' | '<' => scan.digit(text, &mut index, character)?,
-            _ => {
-                return Err(error(
-                    index.saturating_sub(character.len_utf8()),
-                    FormatProblem::BadCharacter { character },
-                ));
+            // A digit inside the sign parentheses is not a literal (`x(8)`).
+            '0'..='8' if scan.parenthesis_open && !scan.parenthesis_closed => {
+                return Err(bad_character(index, character));
             }
+            _ => scan.other(index, character)?,
         }
     }
     scan.finish()
+}
+
+/// `after` is the offset after the character.
+fn bad_character(after: usize, character: char) -> FormatError {
+    error(
+        after.saturating_sub(character.len_utf8()),
+        FormatProblem::BadCharacter { character },
+    )
 }
 
 /// `CR`, `DB` and `DR` are trailing markers. They are recognised only when
@@ -233,18 +239,33 @@ struct NumericScan {
     parenthesis_open: bool,
     parenthesis_closed: bool,
     suffix_seen: bool,
+    /// The first literal character after the digit part began, as the offset
+    /// after it. It is a suffix unless a digit code follows it (`9x9`). Another
+    /// format character after it (`9x.9`, `9x,9`) is a shape that no run decided,
+    /// so it clears the mark.
+    literal_after_digits: Option<(usize, char)>,
 }
 
 impl NumericScan {
     fn literal(&mut self, index: usize) -> Result<(), FormatError> {
-        if self.trailing_sign {
-            return Err(error(index, FormatProblem::BadSign));
-        }
+        self.literal_after_digits = None;
         self.width = add_width(self.width, 1, index)?;
         Ok(())
     }
 
+    /// A character that is no format code. Before the digit codes it is a
+    /// literal prefix (`xx9`, `#9`) and after them a literal suffix (`>>9 kg`,
+    /// `9-x`); each counts one column. `after` is the offset after it.
+    fn other(&mut self, after: usize, character: char) -> Result<(), FormatError> {
+        if self.seen_digit && self.literal_after_digits.is_none() {
+            self.literal_after_digits = Some((after, character));
+        }
+        self.width = add_width(self.width, 1, after)?;
+        Ok(())
+    }
+
     fn parenthesis(&mut self, character: char, index: usize) -> Result<(), FormatError> {
+        self.literal_after_digits = None;
         if self.trailing_sign {
             if character == ')' {
                 self.width = add_width(self.width, 1, index)?;
@@ -267,6 +288,7 @@ impl NumericScan {
     }
 
     fn sign(&mut self, _character: char, index: usize) -> Result<(), FormatError> {
+        self.literal_after_digits = None;
         if self.seen_sign {
             return Err(error(index, FormatProblem::TwoSigns));
         }
@@ -277,6 +299,7 @@ impl NumericScan {
     }
 
     fn decimal_point(&mut self, index: usize) -> Result<(), FormatError> {
+        self.literal_after_digits = None;
         if self.trailing_sign {
             return Err(error(index, FormatProblem::BadSign));
         }
@@ -296,6 +319,9 @@ impl NumericScan {
     ) -> Result<(), FormatError> {
         if self.trailing_sign {
             return Err(error(*index, FormatProblem::BadSign));
+        }
+        if let Some((after, character)) = self.literal_after_digits {
+            return Err(bad_character(after, character));
         }
         let mut count = 1_u32;
         if text.as_bytes().get(*index) == Some(&b'(') {
@@ -327,9 +353,7 @@ impl NumericScan {
     }
 
     fn finish(self) -> Result<DisplayFormat, FormatError> {
-        if self.parenthesis_open && !self.parenthesis_closed {
-            return Err(error(0, FormatProblem::UnclosedParenthesis));
-        }
+        // An opening parenthesis with no closing one loads (F16).
         if !self.seen_digit {
             return Err(error(0, FormatProblem::NoDigits));
         }
@@ -347,7 +371,6 @@ fn logical_format(text: &str) -> Result<DisplayFormat, FormatError> {
     let mut true_text = String::new();
     let mut false_text = String::new();
     let mut in_false = false;
-    let mut saw_slash = false;
     let mut chars = text.chars();
     while let Some(character) = chars.next() {
         match character {
@@ -362,7 +385,6 @@ fn logical_format(text: &str) -> Result<DisplayFormat, FormatError> {
                 }
             }
             '/' if !in_false => {
-                saw_slash = true;
                 in_false = true;
             }
             '/' => return Err(error(0, FormatProblem::TwoSlashes)),
@@ -375,9 +397,7 @@ fn logical_format(text: &str) -> Result<DisplayFormat, FormatError> {
             }
         }
     }
-    if !saw_slash {
-        return Err(error(0, FormatProblem::MissingSlash));
-    }
+    // A text with no slash loads, as `yes` does (F03): it is the true text.
     let true_width = u32::try_from(true_text.chars().count()).unwrap_or(u32::MAX);
     let false_width = u32::try_from(false_text.chars().count()).unwrap_or(u32::MAX);
     let width = true_width.max(false_width);
@@ -470,6 +490,13 @@ fn datetime_format(text: &str, timezone: bool) -> Result<DisplayFormat, FormatEr
     let date = date_layout_prefix(text, 0)?;
     let bytes = text.as_bytes();
     let mut index = date.end;
+    if index == text.len() && !timezone {
+        // A datetime format with no time loads (F10).
+        return Ok(DisplayFormat {
+            width: date.width,
+            kind: FormatKind::DateTime { fraction_digits: 0 },
+        });
+    }
     if bytes.get(index) != Some(&b' ') {
         return Err(error(index, FormatProblem::MissingTime));
     }
@@ -551,6 +578,10 @@ fn fraction_digits(text: &str, index: &mut usize) -> Result<Fraction, FormatErro
 }
 
 fn timezone_suffix(text: &str, index: &mut usize) -> Result<u32, FormatError> {
+    // A datetime-tz format that ends before its zone loads (F11).
+    if *index == text.len() {
+        return Ok(0);
+    }
     if !text[*index..].starts_with("+HH:MM") {
         return Err(error(*index, FormatProblem::MissingTimeZone));
     }

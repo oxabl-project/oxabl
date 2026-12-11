@@ -67,6 +67,9 @@
 //! fields, indexes and sequences, for an editor's schema browser, and
 //! [`schema_table`], one table as the browser and the hover show it.
 //!
+//! [`schema_document`] — the outline, folds, hover, completions and semantic tokens
+//! of one open `.df` text.
+//!
 //! [`schema_valexp`] — the `VALEXP` of a `.df` table or field read as one ABL
 //! expression of its table, with its syntax errors and unknown field names.
 //!
@@ -117,7 +120,9 @@ pub mod position;
 mod references;
 mod rename;
 mod reverse;
+pub mod schema_document;
 pub mod schema_hover;
+pub mod schema_lint;
 pub mod schema_valexp;
 mod schema_view;
 mod source_actions;

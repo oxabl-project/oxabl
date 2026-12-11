@@ -61,6 +61,7 @@ pub mod registry;
 pub mod rename;
 #[cfg(unix)]
 pub mod root_watch;
+pub mod schema_tree;
 // Windows holds no handle to the root, and compares file ids (see the module).
 #[cfg(windows)]
 #[path = "root_watch_windows.rs"]
@@ -86,6 +87,7 @@ pub use registry::{
     DaemonState, Discovery, daemon_state, discover, process_is_alive, register,
     registration_path_for, socket_path_for, stop_daemon, unregister,
 };
+pub use schema_tree::register_schema_tree;
 pub use server::{serve, serve_stdio, serve_with_first};
 pub use session::{
     Analysis, CompletedWork, Disposition, Session, SessionHost, Sessions, analyze_guarded,

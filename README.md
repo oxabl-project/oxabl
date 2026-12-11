@@ -143,6 +143,20 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - unresolved-call
     - run-value and dynamic-invoke
     - shared-state
+- Schema (`.df` files, DF)
+    - Names and values (default, schema)
+        - reserved-schema-name
+        - initial-type-mismatch
+        - format-type-mismatch
+        - sql-width-below-format
+        - mandatory-unknown-initial
+        - missing-trigger-procedure
+        - invalid-valexp
+    - Tables and indexes (default, schema)
+        - invalid-index-definition
+        - redundant-index
+        - table-without-unique-index
+        - duplicate-dump-name
 
 The strict groups are off by default and in preview. `enable = ["strict"]` in `[workspace.lint]` turns on all six strict groups, or you can toggle each group on its own.
 

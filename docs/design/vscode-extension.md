@@ -297,7 +297,8 @@ starts, and when there is no `oxabl` binary.
 
 - The extension contributes the token types that are not standard
   (`table`, `tempTable`, `buffer`, `dataset`, `databaseField`,
-  `tempTableField`) in `contributes.semanticTokenTypes`, each with a
+  `tempTableField`, and `index` and `sequence` for a `.df` document) in
+  `contributes.semanticTokenTypes`, each with a
   `superType`. A theme that has no rule for the new type styles it as its super
   type.
 - The setting `oxabl.semanticTokens.enable` (default `true`) goes to the server
@@ -331,6 +332,106 @@ filter, "Open in .df", copy commands and a details page per table. It asks the
 server only after it is visible for the first time, so activation does not
 read the schema. See [schema-browser.md](schema-browser.md). In a window with
 several folders it has one node for each owning folder (below).
+
+## The df language
+
+A `.df` file (an OpenEdge schema dump) has its own language, `df`, so that it is
+not plain text. The extension contributes the language, its grammar and a
+language configuration. All three work with no `oxabl` binary.
+
+- `contributes.languages` has `df` with the extensions `.df` and `.DF` and the
+  file name pattern `*.[dD][fF]`. `onLanguage:df` activates the extension.
+- `df-language-configuration.json`: `#` is the line comment and `/* */` the
+  block comment (both are tokens of the schema parser, `oxabl_schema`), `(`
+  and `"` close themselves, and a word is `[A-Za-z_][\w#$%&-]*`. There is no
+  format on save for `df`: the formatter is for ABL.
+- `contributes.semanticTokenTypes` has `index` (super type `type`) and `sequence`
+  (super type `variable`), the two names that the server gives to a `.df`
+  document.
+
+### The df grammar is generated
+
+`syntaxes/df.tmLanguage.json` is generated, as the ABL grammar is. The
+structure is in `resources/df.tmLanguage.template.json`. The attribute keywords
+come from the schema parser: `crates/oxabl_codegen/src/df_grammar.rs` reads
+`crates/oxabl_schema/src/grammar.rs` as text (the codegen crate cannot depend on
+`oxabl_schema`: that crate depends on the lexer that the generator writes, and a
+broken lexer would stop the generator). It takes the quoted words of
+`DIRECTIVE_KEYWORDS` and the `read("X")` and `unread("X")` entries of
+`TABLE_ATTRIBUTES`, `FIELD_ATTRIBUTES`, `INDEX_ATTRIBUTES` and
+`SEQUENCE_ATTRIBUTES`. The reader fails closed: a list that is missing or empty,
+and a line in a list that it does not understand, is an error that names the
+list and the line.
+
+- Two placeholders, only inside JSON strings: `{{df:directives}}` and
+  `{{df:attributes}}` (the union of the four attribute lists). Each is an
+  alternation, longest first, for use inside a `(?i)` pattern.
+- `cargo run -p oxabl_codegen -- grammar` (also part of `all`) writes
+  `abl.tmLanguage.json` and `df.tmLanguage.json`. The CI job `Grammar drift`
+  diffs the whole `clients/vscode/syntaxes/` directory, so it covers both. A
+  change of `crates/oxabl_schema/src/grammar.rs` selects that job in
+  `xtask/src/changed.rs`, and a change of a `.df` file under `crates/` selects
+  `vscode-client`.
+- The scopes: `keyword.control.directive.df` for a directive keyword at the start
+  of a line (the tree starts a directive only there), `storage.type.df` for the
+  object kind, `keyword.other.df` for `OF`, `ON`, `TO`, `AS`, `TYPE` and the
+  words that have no value (`UNIQUE`, `PRIMARY`, `INACTIVE`, `WORD`,
+  `ASCENDING`, `DESCENDING`, `ABBREVIATED`, `UNSORTED`, `OVERRIDE`,
+  `NO-OVERRIDE`, `PROCEDURE`, `CRC`, `DELETE`), `support.type.df` for the data
+  type after `AS`, `entity.other.attribute-name.df` for any other attribute
+  keyword, `constant.language.df` for `yes`, `no` and `?`, and
+  `string.quoted.double.df` for a string. A string runs over lines and `""` in
+  it is an escaped quote. `meta.trailer.df` covers the trailer, from a `.` at
+  the start of a line to the end of the file.
+- A directive keyword after a block comment on the same line starts a directive
+  for the parser and does not for the grammar, and so does one after the end of a
+  string that runs over lines. These shapes do not occur in a file that a
+  dictionary dump writes.
+
+### Sending `.df` documents to the server
+
+The language client takes `{ scheme: "file", language: "df" }` in its selector,
+with the pattern of the folder of the client, as it does for ABL. An older
+server has no idea of a `.df` document: it takes the text for an ABL buffer and
+reports ABL findings for it, as it would for the old side of a diff. So the
+gate is the one of the diff views (`src/dfDocuments.ts`, which has no `vscode`
+import): a `.df` document goes to the server only when the server says in
+`initialize` that it takes them, with `experimental.dfDocuments: true`
+(`serverTakesDfDocuments`).
+
+- A `.df` document is a document whose language is `df` or whose path ends in
+  `.df` in any case, the same rule that the server uses.
+- `didOpen`, `didChange`, `didSave` and `didClose` of a `.df` document go to a
+  server that takes them and to no other. The middleware of `src/clients.ts`
+  asks the answer of the current server each time, so a restart with another
+  server applies.
+- A request about a `.df` document gets `null` from the `sendRequest`
+  middleware when the server does not take them, because it would fail there and
+  the library shows each failure.
+- An ABL document and a request that names no document are as they were.
+  `src/dfDocuments.test.ts` has a case for each of these rules.
+
+### What the server gives a `.df` document
+
+The server serves a `.df` document that the extension sends (`docs/design/df-documents.md`):
+the findings of the `.df` rules and of the schema loader in the Problems panel, the
+Outline view and the breadcrumbs (a table with its fields and indexes, and the
+sequences), folding, hover, completion and semantic tokens. The names have the
+token types `table`, `databaseField`, `index` and `sequence`; the `declaration`
+modifier is on the name that an `ADD` directive declares. Format Document, Go to
+Definition and every other request about a `.df` document get no answer, so a
+`.df` is never formatted as ABL. The e2e scenario `df-document` runs this with a
+real `oxabl`.
+
+### Tests
+
+`test/grammar/cases/*.df` are the assertion tests (directives, attributes,
+strings and comments, the trailer), `test/grammar/snapshots/schema-tour.df` is a
+synthetic schema that has every directive form, and
+`test/grammar/dfCorpus.test.ts` checks that every regex of the grammar compiles,
+that none starts with a look-behind, and that every `.df` file under `crates/`
+tokenizes within the time budget of the ABL corpus test. A unit test of the
+generator (`cargo test -p oxabl_codegen`) holds the strict reader.
 
 ## Workspace folders and language servers
 
@@ -966,7 +1067,7 @@ The tools call the daemon's tools, the code that `oxabl mcp` runs (`oxabl_daemon
 - Running the `oxabl` CLI for each call. It starts a process with no unsaved buffers and no caches, and the CLI has no `effects` or `expand`. A tool that answers from the disk while the editor shows other text gives a wrong answer without a sign of it.
 - Connecting to the daemon from TypeScript. It repeats `locate_daemon`, the start lock and the handshake in a second language.
 
-An analysis that the daemon lacks goes into the daemon, not into TypeScript: `effects` and `expand` are new tools of the daemon (so `oxabl mcp` has them too), and the contract version of the daemon protocol is 8. The extension reads no ABL. It finds a whole word in a file to turn a `name` into a position (skipping comments and strings), asking the daemon for `workspace_symbols` with `exact` when there is no file, and reads the rows of `workspace_symbols` to find where the workspace declares a name; the language server answers about that position.
+An analysis that the daemon lacks goes into the daemon, not into TypeScript: `effects` and `expand` are new tools of the daemon (so `oxabl mcp` has them too), and the contract version of the daemon protocol is 9. The extension reads no ABL. It finds a whole word in a file to turn a `name` into a position (skipping comments and strings), asking the daemon for `workspace_symbols` with `exact` when there is no file, and reads the rows of `workspace_symbols` to find where the workspace declares a name; the language server answers about that position.
 
 `oxabl_compile` compiles one file with the worker of `[build.workers]` and returns the messages of the compiler. It sends `oxabl/checkSyntax`, the request of the command **oxabl: Check Syntax with the Compiler**, so the compile reads the open buffer and writes no r-code and no build state. The three view tools send `oxabl/compileView` (`xref`, `listing` or `debug-list`), the request of the view commands (`compile-views.md`), and show the messages of the compile and then `---` and the text of the view, cut at 32 KiB as every answer is. They take the same `path` input and follow the same rules as `oxabl_compile`. When no worker command is configured the answer says so and points to `oxabl_check` (the server's refusal names `[build.workers].command`).
 

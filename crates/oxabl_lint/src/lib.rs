@@ -99,15 +99,22 @@ use oxabl_ast::StmtList;
 use oxabl_common::Diagnostic;
 use oxabl_semantic::{AnalysisContext, Semantic};
 
+mod df;
 pub mod fragment;
 pub mod hints;
 mod registry;
 mod rules;
 mod shared;
 
+pub use df::{
+    DF001, DF002, DF003, DF004, DF005, DF006, DF007, DF008, DF009, DF010, DF011, DfInput,
+    DfProblem, Named, duplicate_dump_name, format_type_mismatch, initial_type_mismatch,
+    invalid_index_definition, invalid_valexp, mandatory_unknown_initial, missing_trigger_procedure,
+    redundant_index, reserved_schema_name, sql_width_below_format, table_without_unique_index,
+};
 pub use registry::{
-    BUILTIN_GROUPS, BUILTIN_RULES, EffectsFn, FnRule, HandlesFn, NullsFn, Registry, RegistryError,
-    Rule, RuleFn, RuleGroup, RuleMeta, ScopesFn, Stability, groups,
+    BUILTIN_GROUPS, BUILTIN_RULES, DfFn, EffectsFn, FnRule, HandlesFn, NullsFn, Registry,
+    RegistryError, Rule, RuleFn, RuleGroup, RuleMeta, RuleTarget, ScopesFn, Stability, groups,
 };
 pub use rules::{
     CL001, CL002, CL003, CL004, CL005, DB001, DB002, DB005, DB006, HD001, HD002, HD003, HD004,

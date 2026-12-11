@@ -41,6 +41,7 @@ oxabl check src --include-findings --json
 - `path` is as you passed it (relative to your current directory). Lines and columns are one-based. `help` is present only when the rule gives one.
 - `severity`: `error`, `warning`, `info` or `hint`. All of them fail the gate.
 - `fixes`: the quick fixes of a finding, preferred first, only when it has one. Each edit replaces the bytes `span` of its `path` with `new_text`; an empty span is an insertion. Apply all edits of one fix together. A finding in an include file, in an include file checked alone, in a file with a parse error, or in a file that another checked file includes has no fix. A fix never edits text that an include or a preprocessor name writes.
+- `files_checked` counts the roots that were checked and the `.df` files that were linted (`version` stays 6).
 - `failures`: files that could not be read or analysed (exit 1).
 - `preproc`: include and preprocessor coverage warnings (no exit effect).
 - Optional keys: `related`, `includers`, `fixes` on a row; `include_files_checked`, `include_diagnostics` (`--include-findings`), `baseline` (`--baseline`; then `diagnostics` holds only new findings), `summary` (`--summary`), `fragment_roots`.

@@ -18,7 +18,7 @@
 //! other, and the refusal names both numbers so the mismatch is diagnosable from
 //! one message. Bump it whenever a type here changes shape.
 //!
-//! The current contract is 7. It is not compatible with 6: there is no
+//! The current contract is 9. It is not compatible with 8: there is no
 //! negotiation step and no window in which the two interoperate, so a client and
 //! a daemon have to be built from the same contract and deployed together. A
 //! client that finds a daemon speaking another contract is refused at the
@@ -48,14 +48,14 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The wire contract's version, compared by value at the handshake.
 ///
 /// Bump on any shape change to a type in this crate. There is no negotiation and
 /// no compatibility window: both products are pre-1.0 and are built together, so a
 /// mismatch means one side is stale and should be told so rather than accommodated.
-pub const CONTRACT_VERSION: u32 = 8;
+pub const CONTRACT_VERSION: u32 = 9;
 
 /// The `oxabl/*` method names, as they travel.
 pub mod method {
@@ -66,6 +66,7 @@ pub mod method {
     pub const REINDEX: &str = "oxabl/reindex";
     pub const TOOLS: &str = "oxabl/tools";
     pub const TOOL: &str = "oxabl/tool";
+    pub const SCHEMA_TREE: &str = "oxabl/schemaTree";
 }
 
 /// A method this crate knows, or one it does not.
@@ -82,6 +83,7 @@ pub enum Method {
     Reindex,
     Tools,
     Tool,
+    SchemaTree,
     Unknown(String),
 }
 
@@ -96,6 +98,7 @@ impl Method {
             method::REINDEX => Method::Reindex,
             method::TOOLS => Method::Tools,
             method::TOOL => Method::Tool,
+            method::SCHEMA_TREE => Method::SchemaTree,
             other => Method::Unknown(other.to_string()),
         }
     }
@@ -110,6 +113,7 @@ impl Method {
             Method::Reindex => method::REINDEX,
             Method::Tools => method::TOOLS,
             Method::Tool => method::TOOL,
+            Method::SchemaTree => method::SCHEMA_TREE,
             Method::Unknown(name) => name,
         }
     }
@@ -253,6 +257,370 @@ pub struct SchemaIdentity {
     pub table_count: u32,
     /// Whether a schema was loaded at all.
     pub loaded: bool,
+}
+
+// ---------------------------------------------------------------------------
+// oxabl/schemaTree
+// ---------------------------------------------------------------------------
+
+/// What a schema tree request asks for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeRequest {
+    /// One table of one configured `.df` file, instead of the whole tree.
+    #[serde(default)]
+    pub table: Option<SchemaTableQuery>,
+    /// Add the `attributes` of each node: the keyword and value spans of the
+    /// directive that declares it, from the lossless tree.
+    #[serde(default)]
+    pub attributes: bool,
+}
+
+/// One table of one configured `.df` file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTableQuery {
+    /// The `path` of a database in the tree answer.
+    pub database: PathBuf,
+    /// A table name, case-insensitive.
+    pub table: String,
+}
+
+/// The schema tree, or one table of it, and the schema the session resolved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeResponse {
+    pub schema: SchemaIdentity,
+    pub answer: SchemaTreeAnswer,
+}
+
+/// The two shapes a request can ask for.
+///
+/// The tag is `kind`, and the fields of the answer sit beside it, as they do in
+/// the pipeline's own serialization of a tree. `Table(None)` is a request for a
+/// table the database does not have: it answers `{"kind":"table","table":null}`.
+// The tree and the table answer are the shapes of the wire contract, so the
+// table is not boxed: a client names `SchemaTableAnswer` with its table inline.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum SchemaTreeAnswer {
+    Tree(SchemaTreeView),
+    Table(Option<SchemaTableAnswer>),
+}
+
+impl Serialize for SchemaTreeAnswer {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Tree<'a> {
+            kind: &'static str,
+            #[serde(flatten)]
+            view: &'a SchemaTreeView,
+        }
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Table<'a> {
+            kind: &'static str,
+            #[serde(flatten)]
+            answer: &'a SchemaTableAnswer,
+        }
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct NoTable {
+            kind: &'static str,
+            table: Option<SchemaTreeTable>,
+        }
+        match self {
+            SchemaTreeAnswer::Tree(view) => Tree { kind: "tree", view }.serialize(serializer),
+            SchemaTreeAnswer::Table(Some(answer)) => Table {
+                kind: "table",
+                answer,
+            }
+            .serialize(serializer),
+            SchemaTreeAnswer::Table(None) => NoTable {
+                kind: "table",
+                table: None,
+            }
+            .serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SchemaTreeAnswer {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "camelCase")]
+        enum Wire {
+            Tree(SchemaTreeView),
+            Table(Box<TableFields>),
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct TableFields {
+            #[serde(default)]
+            database: Option<SchemaTableDatabase>,
+            #[serde(default)]
+            table: Option<SchemaTreeTable>,
+        }
+        Ok(match Wire::deserialize(deserializer)? {
+            Wire::Tree(view) => SchemaTreeAnswer::Tree(view),
+            Wire::Table(fields) => {
+                let TableFields { database, table } = *fields;
+                SchemaTreeAnswer::Table(match (database, table) {
+                    (Some(database), Some(table)) => Some(SchemaTableAnswer { database, table }),
+                    _ => None,
+                })
+            }
+        })
+    }
+}
+
+/// The configured schema, or why there is none. The field names and the skip
+/// rules are those of `oxabl_pipeline::schema_view::SchemaView`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeView {
+    #[serde(default, serialize_with = "path_opt_text")]
+    pub config: Option<PathBuf>,
+    pub databases: Vec<SchemaTreeDatabase>,
+    #[serde(default, serialize_with = "paths_text")]
+    pub directories: Vec<PathBuf>,
+    pub reason: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+/// One `.df` file. `text` is not on the wire: a client reads the file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeDatabase {
+    pub name: String,
+    #[serde(serialize_with = "path_text")]
+    pub path: PathBuf,
+    pub complete: bool,
+    pub problems: Vec<SchemaTreeProblem>,
+    pub tables: Vec<SchemaTreeTable>,
+    pub sequences: Vec<SchemaTreeSequence>,
+}
+
+/// A problem the loader or the parser found in a `.df` file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeProblem {
+    pub severity: String,
+    pub code: String,
+    pub message: String,
+    /// Where the pipeline's `range` is, in bytes.
+    pub span: Option<ByteSpan>,
+}
+
+/// A table as one `.df` file leaves it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeTable {
+    pub name: String,
+    pub declared: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dump_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<String>,
+    pub hidden: bool,
+    pub frozen: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multitenant: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_default_area: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffer_pool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cipher_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<SchemaTreeTrigger>,
+    pub fields: Vec<SchemaTreeField>,
+    pub indexes: Vec<SchemaTreeIndex>,
+    /// The place of the name in the file.
+    pub span: ByteSpan,
+    /// The directive's attributes, when the request asked for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<SchemaAttributeRef>,
+}
+
+/// A field as one `.df` file leaves it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeField {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extent: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial: Option<String>,
+    pub mandatory: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimals: Option<u32>,
+    pub case_sensitive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lob_area: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lob_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lob_size: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clob_codepage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clob_collation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clob_type: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<SchemaTreeTrigger>,
+    pub span: ByteSpan,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<SchemaAttributeRef>,
+}
+
+/// A trigger of a table or a field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeTrigger {
+    pub event: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub procedure: Option<String>,
+    #[serde(rename = "override")]
+    pub overridable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crc: Option<String>,
+}
+
+/// An index as one `.df` file leaves it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeIndex {
+    pub name: String,
+    pub unique: bool,
+    pub primary: bool,
+    pub word: bool,
+    pub inactive: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_local: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub fields: Vec<SchemaTreeIndexField>,
+    pub span: ByteSpan,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<SchemaAttributeRef>,
+}
+
+/// One component of an index.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeIndexField {
+    pub name: String,
+    pub ascending: bool,
+    pub abbreviated: bool,
+}
+
+/// A sequence as one `.df` file leaves it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeSequence {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub increment: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_value: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_value: Option<i64>,
+    pub cycle_on_limit: bool,
+    pub span: ByteSpan,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<SchemaAttributeRef>,
+}
+
+/// One attribute of a directive: the keyword token and the token of its value,
+/// when it has one. The text of `keyword` is the attribute name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaAttributeRef {
+    pub name: String,
+    pub keyword: ByteSpan,
+    pub value: Option<ByteSpan>,
+}
+
+/// The answer to a request for one table.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTableAnswer {
+    pub database: SchemaTableDatabase,
+    pub table: SchemaTreeTable,
+}
+
+/// The database a table answer came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTableDatabase {
+    pub name: String,
+    #[serde(serialize_with = "path_text")]
+    pub path: PathBuf,
+    pub complete: bool,
+}
+
+/// A path as text, with replacement characters where it is not UTF-8, as the
+/// pipeline's schema view writes it.
+fn path_text<S>(path: &Path, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    serializer.serialize_str(&path.to_string_lossy())
+}
+
+fn path_opt_text<S>(path: &Option<PathBuf>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    match path {
+        Some(path) => serializer.serialize_some(&path.to_string_lossy()),
+        None => serializer.serialize_none(),
+    }
+}
+
+fn paths_text<S>(paths: &[PathBuf], serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    use serde::ser::SerializeSeq;
+    let mut seq = serializer.serialize_seq(Some(paths.len()))?;
+    for path in paths {
+        seq.serialize_element(&path.to_string_lossy())?;
+    }
+    seq.end()
 }
 
 /// Why a completed workspace pass never landed as current (R6).
@@ -1300,6 +1668,78 @@ mod tests {
         }
     }
 
+    fn tree_table() -> SchemaTreeTable {
+        let span = ByteSpan { start: 4, end: 12 };
+        SchemaTreeTable {
+            name: "Customer".to_string(),
+            declared: true,
+            label: Some("Client".to_string()),
+            description: None,
+            dump_name: Some("cust".to_string()),
+            area: Some("Data".to_string()),
+            hidden: false,
+            frozen: false,
+            category: None,
+            multitenant: false,
+            keep_default_area: false,
+            buffer_pool: None,
+            encryption: None,
+            cipher_name: None,
+            triggers: vec![SchemaTreeTrigger {
+                event: "CREATE".to_string(),
+                procedure: Some("crcust.p".to_string()),
+                overridable: false,
+                crc: None,
+            }],
+            fields: vec![SchemaTreeField {
+                name: "CustNum".to_string(),
+                data_type: Some("integer".to_string()),
+                extent: None,
+                format: Some(">>>>9".to_string()),
+                label: None,
+                initial: Some("0".to_string()),
+                mandatory: true,
+                description: None,
+                decimals: None,
+                case_sensitive: false,
+                help: None,
+                order: Some(10),
+                column_label: None,
+                lob_area: None,
+                lob_bytes: None,
+                lob_size: None,
+                clob_codepage: None,
+                clob_collation: None,
+                clob_type: None,
+                triggers: Vec::new(),
+                span,
+                attributes: vec![SchemaAttributeRef {
+                    name: "FORMAT".to_string(),
+                    keyword: span,
+                    value: Some(ByteSpan { start: 20, end: 28 }),
+                }],
+            }],
+            indexes: vec![SchemaTreeIndex {
+                name: "CustNum".to_string(),
+                unique: true,
+                primary: true,
+                word: false,
+                inactive: false,
+                is_local: false,
+                description: None,
+                fields: vec![SchemaTreeIndexField {
+                    name: "CustNum".to_string(),
+                    ascending: true,
+                    abbreviated: false,
+                }],
+                span,
+                attributes: Vec::new(),
+            }],
+            span,
+            attributes: Vec::new(),
+        }
+    }
+
     fn impact_response() -> ImpactResponse {
         ImpactResponse {
             subject: Subject::File {
@@ -1497,9 +1937,107 @@ mod tests {
             method::REINDEX,
             method::TOOLS,
             method::TOOL,
+            method::SCHEMA_TREE,
         ] {
             assert_eq!(Method::from_name(name).name(), name);
         }
+    }
+
+    #[test]
+    fn a_schema_tree_response_round_trips() {
+        let response = SchemaTreeResponse {
+            schema: schema(),
+            answer: SchemaTreeAnswer::Tree(SchemaTreeView {
+                config: Some(abs("/proj/oxabl.toml")),
+                databases: vec![SchemaTreeDatabase {
+                    name: "sports".to_string(),
+                    path: abs("/proj/db/sports.df"),
+                    complete: true,
+                    problems: vec![SchemaTreeProblem {
+                        severity: "error".to_string(),
+                        code: "SCHEMA0001".to_string(),
+                        message: "bad".to_string(),
+                        span: Some(ByteSpan { start: 1, end: 2 }),
+                    }],
+                    tables: vec![tree_table()],
+                    sequences: vec![SchemaTreeSequence {
+                        name: "NextCust".to_string(),
+                        initial: Some(1),
+                        increment: Some(1),
+                        min_value: Some(1),
+                        max_value: None,
+                        cycle_on_limit: false,
+                        span: ByteSpan { start: 40, end: 48 },
+                        attributes: Vec::new(),
+                    }],
+                }],
+                directories: vec![abs("/proj/db")],
+                reason: None,
+                warnings: Vec::new(),
+            }),
+        };
+        assert_eq!(roundtrip(&response), response);
+        let json = serde_json::to_value(&response).expect("serialises");
+        assert_eq!(json["answer"]["kind"], "tree");
+        assert_eq!(
+            json["answer"]["databases"][0]["tables"][0]["fields"][0]["attributes"][0]["name"],
+            "FORMAT"
+        );
+        assert_eq!(
+            json["answer"]["databases"][0]["tables"][0]["span"],
+            serde_json::json!({"start": 4, "end": 12})
+        );
+        assert!(
+            json["answer"]["databases"][0]["tables"][0]
+                .get("range")
+                .is_none()
+        );
+
+        let one = SchemaTreeResponse {
+            schema: schema(),
+            answer: SchemaTreeAnswer::Table(Some(SchemaTableAnswer {
+                database: SchemaTableDatabase {
+                    name: "sports".to_string(),
+                    path: abs("/proj/db/sports.df"),
+                    complete: true,
+                },
+                table: tree_table(),
+            })),
+        };
+        assert_eq!(roundtrip(&one), one);
+        assert_eq!(
+            serde_json::to_value(&one).expect("serialises")["answer"]["kind"],
+            "table"
+        );
+
+        let missing = SchemaTreeResponse {
+            schema: schema(),
+            answer: SchemaTreeAnswer::Table(None),
+        };
+        assert_eq!(roundtrip(&missing), missing);
+        assert_eq!(
+            serde_json::to_value(&missing).expect("serialises")["answer"]["table"],
+            serde_json::Value::Null
+        );
+    }
+
+    #[test]
+    fn a_schema_tree_request_defaults_to_the_whole_tree_without_attributes() {
+        let request: SchemaTreeRequest =
+            serde_json::from_value(serde_json::json!({})).expect("an empty request");
+        assert_eq!(request, SchemaTreeRequest::default());
+        let one: SchemaTreeRequest = serde_json::from_value(serde_json::json!({
+            "table": {"database": "/proj/db/sports.df", "table": "Customer"}
+        }))
+        .expect("a table request");
+        assert_eq!(
+            one.table,
+            Some(SchemaTableQuery {
+                database: PathBuf::from("/proj/db/sports.df"),
+                table: "Customer".to_string(),
+            })
+        );
+        assert!(!one.attributes);
     }
 
     #[test]

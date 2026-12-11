@@ -40,6 +40,7 @@ pub fn table_markdown(table: &Table) -> String {
         out.push_str("\n\n");
         out.push_str(&plain(description));
     }
+    validation_lines(&mut out, table.valexp.as_deref(), table.valmsg.as_deref());
     trigger_lines(&mut out, &table.triggers);
     let indexes: Vec<EffectiveIndex> = table
         .indexes
@@ -105,6 +106,7 @@ pub fn field_markdown(table: &Table, field: &Field) -> String {
         out.push_str("\n\n");
         out.push_str(&plain(description));
     }
+    validation_lines(&mut out, field.valexp.as_deref(), field.valmsg.as_deref());
     trigger_lines(&mut out, field.triggers());
     let used: Vec<&Index> = table
         .indexes
@@ -157,6 +159,20 @@ fn index_lines_marked(out: &mut String, indexes: &[EffectiveIndex], local: &[boo
     }
     if indexes.len() > MAX_INDEXES {
         out.push_str(&format!("\n- and {} more", indexes.len() - MAX_INDEXES));
+    }
+}
+
+/// The validation expression of a table or a field, and the message that a
+/// failed validation shows.
+fn validation_lines(out: &mut String, expression: Option<&str>, message: Option<&str>) {
+    fn present(text: Option<&str>) -> Option<&str> {
+        text.map(str::trim).filter(|text| !text.is_empty())
+    }
+    if let Some(expression) = present(expression) {
+        out.push_str(&format!("\n\nValidation: {}", inline(expression)));
+    }
+    if let Some(message) = present(message) {
+        out.push_str(&format!("\n\nMessage: {}", inline(message)));
     }
 }
 

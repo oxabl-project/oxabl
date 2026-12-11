@@ -13,11 +13,13 @@ import {
   type SchemaTable,
   type TableAnswer,
   failureText,
+  fieldFacts,
   filterSchema,
   indexText,
   DF_GLOB,
   outsideWatches,
   qualifiedName,
+  tableFacts,
   tableHtml,
   typeText,
   viewMessage,
@@ -484,6 +486,7 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
           ["Description", table.description],
           ["Dump name", table.dumpName],
           ["Area", table.area],
+          ...tableFacts(table),
           ["Fields", table.fields.length],
           ["Indexes", table.indexes.length],
           ["Declared", table.declared ? null : `not in ${node.db.name}; this file adds to it`],
@@ -507,6 +510,7 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
           ["Decimals", field.decimals],
           ["Description", field.description],
           ["Help", field.help],
+          ...fieldFacts(field),
         ]);
         item.iconPath = new vscode.ThemeIcon("symbol-field");
         item.contextValue = "field";
@@ -525,6 +529,7 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
           ["Unique", index.unique ? "yes" : null],
           ["Word", index.word ? "yes" : null],
           ["Inactive", index.inactive ? "yes" : null],
+          ["Local", index.isLocal ? "yes" : null],
           ["Description", index.description],
         ]);
         item.iconPath = new vscode.ThemeIcon("list-ordered");

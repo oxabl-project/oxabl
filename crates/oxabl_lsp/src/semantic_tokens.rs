@@ -328,6 +328,11 @@ impl Server<'_> {
 }
 
 impl Options {
+    /// Whether the user wants the tokens.
+    pub(crate) fn enabled(&self) -> bool {
+        self.shared.enabled.load(Ordering::SeqCst)
+    }
+
     /// The queue of the one worker thread, started on first use.
     fn worker(
         &mut self,
@@ -606,7 +611,7 @@ fn record_readers<'a>(shared: &Shared, uri: &Uri, files: impl IntoIterator<Item 
 /// The tokens are sorted and none overlaps. A token that spans lines is left
 /// out. A column is counted from the start of the line, or from the token
 /// before on the same line, so a long line costs one pass.
-fn encode(
+pub(crate) fn encode(
     tokens: &[oxabl_pipeline::SemanticToken],
     rope: &Rope,
     text: &str,

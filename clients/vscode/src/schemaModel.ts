@@ -19,6 +19,15 @@ export interface SchemaProblem {
   range: Range | null;
 }
 
+/** A schema trigger of a table or a field. `procedure` and `crc` are absent when the `.df` gives none (`CRC "?"`). */
+export interface SchemaTrigger {
+  event: string;
+  procedure?: string | null;
+  /** `OVERRIDE`; false for `NO-OVERRIDE`. */
+  override: boolean;
+  crc?: string | null;
+}
+
 /** An attribute that the `.df` does not set is absent. */
 export interface SchemaField {
   name: string;
@@ -33,6 +42,11 @@ export interface SchemaField {
   caseSensitive: boolean;
   help?: string | null;
   order?: number | null;
+  columnLabel?: string | null;
+  lobArea?: string | null;
+  lobBytes?: number | null;
+  lobSize?: string | null;
+  triggers?: SchemaTrigger[];
   range: Range | null;
 }
 
@@ -42,6 +56,7 @@ export interface SchemaIndex {
   primary: boolean;
   word: boolean;
   inactive: boolean;
+  isLocal?: boolean;
   description?: string | null;
   fields: { name: string; ascending: boolean; abbreviated: boolean }[];
   range: Range | null;
@@ -56,6 +71,13 @@ export interface SchemaTable {
   area?: string | null;
   hidden: boolean;
   frozen: boolean;
+  category?: string | null;
+  multitenant?: boolean;
+  bufferPool?: string | null;
+  /** `true` or `false` when the `.df` sets `ENCRYPTION`, absent otherwise. */
+  encryption?: boolean | null;
+  cipherName?: string | null;
+  triggers?: SchemaTrigger[];
   fields: SchemaField[];
   indexes: SchemaIndex[];
   range: Range | null;
@@ -246,6 +268,7 @@ export function indexText(index: SchemaIndex): string {
     index.unique && "unique",
     index.word && "word",
     index.inactive && "inactive",
+    index.isLocal && "local",
   ].filter(Boolean);
   const fields = index.fields.map((f) => `${f.name}${f.ascending ? "" : " desc"}`).join(", ");
   return [...flags, `(${fields})`].join(" ");
@@ -259,6 +282,49 @@ const escapeHtml = (text: string): string =>
 
 const cell = (text: string | number | null | undefined): string => `<td>${text === null || text === undefined ? "" : escapeHtml(String(text))}</td>`;
 
+type Fact = [string, string | number | null | undefined];
+
+/** `CREATE: crcust.p, no override, CRC 12345`: one trigger as a line of text. */
+export function triggerText(trigger: SchemaTrigger): string {
+  const parts = [trigger.procedure ?? "no procedure", trigger.override ? "override" : "no override"];
+  if (trigger.crc) {
+    parts.push(`CRC ${trigger.crc}`);
+  }
+  return `${trigger.event}: ${parts.join(", ")}`;
+}
+
+/** The attributes of a table that the tooltip and the details page show beside its label and area. */
+export function tableFacts(table: SchemaTable): Fact[] {
+  const encryption = table.encryption === true ? "yes" : table.encryption === false ? "no" : null;
+  return [
+    ["Category", table.category],
+    ["Multitenant", table.multitenant ? "yes" : null],
+    ["Buffer pool", table.bufferPool],
+    ["Encryption", encryption],
+    ["Cipher name", table.cipherName],
+    ["Triggers", table.triggers?.length ? table.triggers.map(triggerText).join("; ") : null],
+  ];
+}
+
+/** The attributes of a field that the tooltip shows. */
+export function fieldFacts(field: SchemaField): Fact[] {
+  return [
+    ["Column label", field.columnLabel],
+    ["LOB area", field.lobArea],
+    ["LOB size", field.lobSize],
+    ["Triggers", field.triggers?.length ? field.triggers.map(triggerText).join("; ") : null],
+  ];
+}
+
+/** `<tr>` rows of the triggers of one object, with `lead` cells in front of the event. */
+const triggerRows = (triggers: SchemaTrigger[], lead: string): string =>
+  triggers
+    .map(
+      (t) =>
+        `<tr>${lead}${cell(t.event)}${cell(t.procedure)}${cell(t.override ? "yes" : "no")}${cell(t.crc)}</tr>`,
+    )
+    .join("\n");
+
 /**
  * The detail page of one table: its fields as a table, then its indexes. No
  * script: `open(range)` gives the `command:` link that opens a node in the `.df`.
@@ -267,22 +333,56 @@ export function tableHtml(answer: TableAnswer, open: (range: Range | null) => st
   const { database, table } = answer;
   const link = (name: string, range: Range | null) =>
     range ? `<a href="${escapeHtml(open(range))}" title="Open in .df">${escapeHtml(name)}</a>` : escapeHtml(name);
+  // A column that no field of the table has a value for is not shown, so a table with none of the
+  // newer attributes has the page it had before.
+  const fieldColumns: [string, (f: SchemaField) => string | number | null | undefined][] = [
+    ["Column label", (f) => f.columnLabel],
+    ["LOB area", (f) => f.lobArea],
+    ["LOB size", (f) => f.lobSize],
+  ];
+  const shownFieldColumns = fieldColumns.filter(([, value]) => table.fields.some((f) => value(f)));
   const fields = table.fields
     .map(
       (f) =>
         `<tr><td>${link(f.name, f.range)}</td>${cell(typeText(f))}${cell(f.format)}${cell(f.label)}${cell(f.initial)}${cell(
           f.mandatory ? "yes" : "",
-        )}${cell(f.decimals)}${cell(f.description)}</tr>`,
+        )}${cell(f.decimals)}${cell(f.description)}${shownFieldColumns.map(([, value]) => cell(value(f))).join("")}</tr>`,
     )
     .join("\n");
+  const anyLocal = table.indexes.some((i) => i.isLocal);
   const indexes = table.indexes
     .map(
       (i) =>
         `<tr><td>${link(i.name, i.range)}</td>${cell(i.primary ? "yes" : "")}${cell(i.unique ? "yes" : "")}${cell(
           i.fields.map((f) => `${f.name}${f.ascending ? "" : " (desc)"}`).join(", "),
-        )}${cell(i.description)}</tr>`,
+        )}${cell(i.description)}${anyLocal ? cell(i.isLocal ? "yes" : "") : ""}</tr>`,
     )
     .join("\n");
+  const tableTriggers = table.triggers ?? [];
+  const fieldTriggers = table.fields.flatMap((f) => (f.triggers ?? []).map((trigger) => ({ field: f, trigger })));
+  const triggerHead = "<th>Event</th><th>Procedure</th><th>Override</th><th>CRC</th>";
+  const triggerSections = [
+    tableTriggers.length
+      ? `<h2>Table triggers (${tableTriggers.length})</h2>
+<table class="table-triggers">
+<thead><tr>${triggerHead}</tr></thead>
+<tbody>
+${triggerRows(tableTriggers, "")}
+</tbody>
+</table>
+`
+      : "",
+    fieldTriggers.length
+      ? `<h2>Field triggers (${fieldTriggers.length})</h2>
+<table class="field-triggers">
+<thead><tr><th>Field</th>${triggerHead}</tr></thead>
+<tbody>
+${fieldTriggers.map(({ field: f, trigger }) => triggerRows([trigger], `<td>${link(f.name, f.range)}</td>`)).join("\n")}
+</tbody>
+</table>
+`
+      : "",
+  ].join("");
   const facts = [
     ["Database", `${database.name} (${database.path})`],
     ["Label", table.label],
@@ -291,6 +391,8 @@ export function tableHtml(answer: TableAnswer, open: (range: Range | null) => st
     ["Area", table.area],
     ["Hidden", table.hidden ? "yes" : null],
     ["Frozen", table.frozen ? "yes" : null],
+    // The triggers have a section of their own.
+    ...tableFacts(table).filter(([key]) => key !== "Triggers"),
   ]
     .filter(([, value]) => value)
     .map(([key, value]) => `<tr><th>${escapeHtml(key as string)}</th>${cell(value)}</tr>`)
@@ -319,19 +421,21 @@ ${notes}
 <table class="facts">${facts}</table>
 <h2>Fields (${table.fields.length})</h2>
 <table class="fields">
-<thead><tr><th>Name</th><th>Type</th><th>Format</th><th>Label</th><th>Initial</th><th>Mandatory</th><th>Decimals</th><th>Description</th></tr></thead>
+<thead><tr><th>Name</th><th>Type</th><th>Format</th><th>Label</th><th>Initial</th><th>Mandatory</th><th>Decimals</th><th>Description</th>${shownFieldColumns
+    .map(([name]) => `<th>${name}</th>`)
+    .join("")}</tr></thead>
 <tbody>
 ${fields}
 </tbody>
 </table>
 <h2>Indexes (${table.indexes.length})</h2>
 <table class="indexes">
-<thead><tr><th>Name</th><th>Primary</th><th>Unique</th><th>Fields</th><th>Description</th></tr></thead>
+<thead><tr><th>Name</th><th>Primary</th><th>Unique</th><th>Fields</th><th>Description</th>${anyLocal ? "<th>Local</th>" : ""}</tr></thead>
 <tbody>
 ${indexes}
 </tbody>
 </table>
-</body>
+${triggerSections}</body>
 </html>
 `;
 }

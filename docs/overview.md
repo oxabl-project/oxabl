@@ -444,7 +444,7 @@ A project with no `[dotnet]` table reads the same as before. Every path is relat
 
 ### Lint configuration
 
-Lint rules are in groups. The `LINT` rules are in the `default` group, which is always on. The `strict.transactions`, `strict.locks`, `strict.access`, `strict.handles`, `strict.nulls` and `strict.calls` groups are off until you enable them. The plan for all strict rules is in `docs/design/strict-analysis-plan.md`. These strict rules are available now. They are in preview and report at `warn`:
+Lint rules are in groups. The `LINT` rules are in the `default` group, which is always on. The `strict.transactions`, `strict.locks`, `strict.access`, `strict.handles`, `strict.nulls` and `strict.calls` groups are off until you enable them. The `schema` group holds the design rules for `.df` files and is off until you enable it (`enable = ["schema"]`); `enable = ["strict"]` does not turn it on. The plan for all strict rules is in `docs/design/strict-analysis-plan.md`. These strict rules are available now. They are in preview and report at `warn`:
 
 | Code | Name | Group | Reports |
 |---|---|---|---|
@@ -493,6 +493,31 @@ The six rules before `HD001` and the `NL` rules are context-free: each finding d
 - A finding in an include lists the programs of the run that include it (its includers). `--json` adds an `includers` object to the finding: `count` is the number of checked programs that include the file, at any depth, and `first` holds at most three of them as `path:line`, sorted by path and then line. The line is the `{...}` in the program that brings the include in. A program that reaches the file more than once counts once, at its first site. The text output adds one line after the finding: `note: included by 2 files, e.g. a.p:3, b.p:7`. `count` is `0` when no checked program includes the file; the text output then has no note. When the includes of some checked programs are not known (a program that cannot be read or analysed, or that has an include that does not resolve, cannot be read or is elided), `unknown` gives their number and `count` is a lower bound: the note says `included by at least 2 files, e.g. …; the includes of 1 checked file are not known`, or `includers not known: …` when `count` is `0`. `unknown` is omitted when it is `0`. With `--no-preprocess` no include is read, so a finding has no `includers` and no note. Programs outside the checked tree are not counted. `--watch` does not add includers. The baseline key does not read includers, so a baseline that you recorded before still matches. The Language Server does not show them.
 
 See `docs/design/strict-analysis-open-questions.md` for the reasons and for the plan for rules that depend on the includer.
+
+#### Schema rules (`.df` files)
+
+The `DF` rules read `.df` files, not ABL (`docs/design/schema-rules.md`). `oxabl check <dir>` lints the `.df` files that `[workspace.schema].files` names, when they are under `<dir>`, and `oxabl check <file>.df` lints that file. Each `.df` file is judged as it is after its own directives, on top of the files named before it. A rule in the `default` group reports what OpenEdge refuses when it loads the file, and is always on: a project that has such a file now gets a new finding and a new exit code from `oxabl check`. A rule in the `schema` group is a design rule and is off until you enable it. The loader's own codes (`SCHEMA*`) stay configuration warnings. In `--json`, `version` stays 6 and `files_checked` counts the `.df` files that were linted with the roots.
+
+##### Names and values
+
+| Code | Name | Group |
+|---|---|---|
+| DF001 | `reserved-schema-name` | `default` |
+| DF002 | `initial-type-mismatch` | `default` |
+| DF003 | `format-type-mismatch` | `default` |
+| DF004 | `sql-width-below-format` | `schema` |
+| DF005 | `mandatory-unknown-initial` | `schema` |
+| DF006 | `missing-trigger-procedure` | `schema` |
+| DF011 | `invalid-valexp` | `default` |
+
+##### Tables and indexes
+
+| Code | Name | Group |
+|---|---|---|
+| DF007 | `invalid-index-definition` | `default` |
+| DF008 | `redundant-index` | `schema` |
+| DF009 | `table-without-unique-index` | `schema` |
+| DF010 | `duplicate-dump-name` | `schema` |
 
 Configure lint in `[workspace.lint]` in `oxabl.toml`:
 
