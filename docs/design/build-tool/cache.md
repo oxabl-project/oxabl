@@ -552,8 +552,11 @@ unification).
 
 The client owns its configuration. It is one file, **`.oxabl/cache.toml`**, committed in the
 customer's repository, with the keys `server`, `tenant` (the `t_...` id), `cache` (the
-`c_...` id), `owner_keys` and `min_roster_version`. The adapter loads it with
-`Config::from_repo(root)`.
+`c_...` id), `owner_keys` and `min_roster_version`, and the optional `[login]` table that
+the oxabl-cache onboarding writes (where people sign in; a build does not sign in). The
+adapter loads it with `Config::from_repo(root)`. The client refuses every other key. Oxabl
+10.1.0 and older link a client that refuses `[login]` too; the release after 10.1.0 links
+`oxabl-cache-client` 0.5.0, which reads it.
 
 - `tenant`, `owner_keys` and `min_roster_version` are the root of trust. Nothing in oxabl
   can set or override them: not `oxabl.toml`, not the overlay, not a flag, not an
@@ -563,9 +566,16 @@ customer's repository, with the keys `server`, `tenant` (the `t_...` id), `cache
   `ConfigError::TrustOverride` (the environment sets one of the trust variables that the
   client refuses, such as `OXABL_CACHE_OWNER_KEYS`, `OXABL_CACHE_MIN_ROSTER_VERSION`,
   `OXABL_CACHE_CACHE` or `OXABL_CACHE_TENANT`), `oxabl build` stops with exit code 2 and
-  names the variable. This is the one cache error that is not a miss: an attempt to replace
-  the root of trust must be loud. Every other configuration error of the client is reported
-  once, and the build runs without the remote cache.
+  names the variable. An attempt to replace the root of trust must be loud.
+- **A `cache.toml` that the client refuses is exit 2, not a miss.** When the file is there
+  and `Config::from_repo` fails with `UnknownKey`, `Parse`, `Invalid` or `NotRegularFile`,
+  `oxabl build` stops with exit code 2, and the message names `.oxabl/cache.toml` and the
+  key or the reason. A missing file with `[build.cache].remote = true` is exit code 2 for the
+  same reason: as a warning, the mistake hides in CI, where every unit then compiles and the
+  job passes. These two and `TrustOverride` are the only cache errors that are not misses.
+  Every other error of the client (a server that cannot be reached, a credential it
+  refuses, an unusable environment variable) is reported once, and the build runs without
+  the remote cache.
 - The OIDC audience is always `oxabl-cache:<tenant id>`, derived by the client from
   `tenant`. The client never takes an audience from the server.
 - `server` may be overridden by `OXABL_CACHE_SERVER`; the client reads that variable. The
