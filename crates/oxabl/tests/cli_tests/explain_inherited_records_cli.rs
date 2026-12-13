@@ -95,6 +95,23 @@ fn run_effects(dir: &Path, file: &str) -> Vec<Effect> {
         .collect()
 }
 
+/// The reasons that the summary of the method `Run` is partial.
+fn run_partial(dir: &Path, file: &str) -> Vec<String> {
+    let value = oxabl(dir, &["explain", file, "--json"]);
+    let unit = value["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["name"] == "Run")
+        .expect("a unit called Run");
+    unit["summary"]["partial"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap().to_string())
+        .collect()
+}
+
 fn table_at(effects: &[Effect], line: u64) -> &str {
     &effects
         .iter()
@@ -260,46 +277,65 @@ fn inherited_records_are_no_undefined_symbol() {
     );
 }
 
-/// The one effect of `Run` at line 4 of a subclass of `parent` with `statement`.
-fn effect_of(files: &[(&str, &str)], parent: &str, statement: &str) -> Effect {
+/// The method `Run` of a subclass of `parent` with `statement` at line 4.
+fn subclass(files: &[(&str, &str)], parent: &str, statement: &str) -> tempfile::TempDir {
     let text = format!(
         "USING pkg.*.\nCLASS app.Sub INHERITS {parent}:\n    METHOD PUBLIC VOID Run():\n        {statement}\n    END METHOD.\nEND CLASS.\n"
     );
     let mut all = files.to_vec();
     all.push(("app/Sub.cls", &text));
-    let tmp = workspace(&all);
+    workspace(&all)
+}
+
+/// The one effect of `Run` at line 4 of a subclass of `parent` with `statement`.
+fn effect_of(files: &[(&str, &str)], parent: &str, statement: &str) -> Effect {
+    let tmp = subclass(files, parent, statement);
     let mut effects = run_effects(tmp.path(), "app/Sub.cls");
     assert_eq!(effects.len(), 1, "{effects:#?}");
     effects.remove(0)
 }
 
+/// The reasons that the summary of that `Run` is partial.
+fn partial_of(files: &[(&str, &str)], parent: &str, statement: &str) -> Vec<String> {
+    let tmp = subclass(files, parent, statement);
+    run_partial(tmp.path(), "app/Sub.cls")
+}
+
 const FIND_CUSTOMER: &str = "FIND FIRST customer NO-LOCK NO-ERROR.";
 
 #[test]
-fn a_schema_name_is_unknown_below_a_class_that_is_not_read() {
-    // `pkg.Root` is in no file: it may define a temp-table `customer`.
-    let missing = effect_of(&[("pkg/Base.cls", BASE)], "Base", FIND_CUSTOMER);
-    assert_eq!(missing.table, "?:customer", "{missing:#?}");
-    assert_eq!(missing.reason.as_deref(), Some("unknown:unknown-table"));
+fn a_schema_name_is_the_table_with_an_unknown_below_a_class_that_is_not_read() {
+    // `pkg.Root` is in no file: it may define a temp-table `customer`. The
+    // read is of the schema table, and the unit says that it may not be.
+    let files = [("pkg/Base.cls", BASE)];
+    let missing = effect_of(&files, "Base", FIND_CUSTOMER);
+    assert_eq!(missing.table, "customer", "{missing:#?}");
+    assert_eq!(
+        partial_of(&files, "Base", FIND_CUSTOMER),
+        ["unit:unplaced-table"]
+    );
 
     // A class the AVM supplies is not read either.
-    let shipped = effect_of(
-        &[(
-            "pkg/Base.cls",
-            "CLASS pkg.Base INHERITS Progress.Lang.AppError:\nEND CLASS.\n",
-        )],
-        "Base",
-        FIND_CUSTOMER,
+    let shipped_files = [(
+        "pkg/Base.cls",
+        "CLASS pkg.Base INHERITS Progress.Lang.AppError:\nEND CLASS.\n",
+    )];
+    let shipped = effect_of(&shipped_files, "Base", FIND_CUSTOMER);
+    assert_eq!(shipped.table, "customer", "{shipped:#?}");
+    assert_eq!(
+        partial_of(&shipped_files, "Base", FIND_CUSTOMER),
+        ["unit:unplaced-table"]
     );
-    assert_eq!(shipped.table, "?:customer", "{shipped:#?}");
 
-    // The control: a chain that is read to its root keeps the schema table.
-    let read = effect_of(
-        &[("pkg/Root.cls", ROOT), ("pkg/Base.cls", BASE)],
-        "Base",
-        FIND_CUSTOMER,
-    );
+    // The control: a chain that is read to its root has no unknown.
+    let read_files = [("pkg/Root.cls", ROOT), ("pkg/Base.cls", BASE)];
+    let read = effect_of(&read_files, "Base", FIND_CUSTOMER);
     assert_eq!(read.table, "customer", "{read:#?}");
+    assert!(partial_of(&read_files, "Base", FIND_CUSTOMER).is_empty());
+
+    // A name the schema lacks is no table of it.
+    let nosuch = effect_of(&files, "Base", "FIND FIRST nosuch NO-LOCK NO-ERROR.");
+    assert_eq!(nosuch.table, "?:nosuch", "{nosuch:#?}");
 }
 
 #[test]
@@ -433,31 +469,28 @@ fn a_database_qualified_name_is_the_table_even_beside_a_temp_table_of_its_name()
 }
 
 /// In a chain that is not read, the name alone can be a temp-table of the
-/// unread class, so it stays Unknown beside the qualified name, in either
-/// order.
+/// unread class: its table is the schema's and the unit is unknown. The
+/// qualified name is the table, in either order, and alone leaves no unknown.
 #[test]
-fn in_an_unread_chain_a_qualified_name_leaves_the_name_alone_unknown() {
+fn in_an_unread_chain_the_name_alone_leaves_the_unit_unknown_and_the_qualified_one_does_not() {
     let opaque = "CLASS pkg.Base INHERITS pkg.Missing:\nEND CLASS.\n";
     let qualified = "FIND FIRST fixture.customer NO-LOCK NO-ERROR.";
     let alone = "FIND FIRST customer EXCLUSIVE-LOCK NO-ERROR.";
-    for (statements, expected) in [
-        ([qualified, alone], ["customer", "?:customer"]),
-        ([alone, qualified], ["?:customer", "customer"]),
-    ] {
+    for statements in [[qualified, alone], [alone, qualified]] {
         let text = sub("", &statements);
         let tmp = workspace(&[("pkg/Base.cls", opaque), ("app/Sub.cls", &text)]);
         let effects = run_effects(tmp.path(), "app/Sub.cls");
+        assert_eq!(table_at(&effects, 4), "customer", "{statements:?}");
+        assert_eq!(table_at(&effects, 5), "customer", "{statements:?}");
         assert_eq!(
-            table_at(&effects, 4),
-            expected[0],
-            "{statements:?}: {effects:#?}"
-        );
-        assert_eq!(
-            table_at(&effects, 5),
-            expected[1],
-            "{statements:?}: {effects:#?}"
+            run_partial(tmp.path(), "app/Sub.cls"),
+            ["unit:unplaced-table"],
+            "{statements:?}"
         );
     }
+    let text = sub("", &[qualified]);
+    let tmp = workspace(&[("pkg/Base.cls", opaque), ("app/Sub.cls", &text)]);
+    assert!(run_partial(tmp.path(), "app/Sub.cls").is_empty());
 }
 
 /// A field of `db.t` in an expression is a field of the table, also beside a

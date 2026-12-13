@@ -26,6 +26,10 @@ pub(crate) struct Idx {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TableInfo {
     pub fields: Vec<String>,
+    /// The table's own spelling of each field, in the order of `fields`.
+    pub spelled: Vec<String>,
+    /// The place of each folded field name in `fields`, for an exact name.
+    exact: rustc_hash::FxHashMap<String, usize>,
     pub indexes: Vec<Idx>,
 }
 
@@ -34,28 +38,49 @@ impl TableInfo {
         EffectiveTable::from_schema(t).into()
     }
 
-    /// The folded field a name means: exact, else a unique prefix.
-    pub fn field(&self, name: &str) -> Option<&str> {
+    /// The place of the field that a name spells in full, in any case.
+    pub fn exact_at(&self, name: &str) -> Option<usize> {
+        self.exact.get(&name.to_ascii_lowercase()).copied()
+    }
+
+    /// The place of the field a name means: exact, else a unique prefix.
+    pub fn field_at(&self, name: &str) -> Option<usize> {
         let folded = name.to_ascii_lowercase();
-        if let Some(f) = self.fields.iter().find(|f| **f == folded) {
-            return Some(f);
+        if let Some(&i) = self.exact.get(&folded) {
+            return Some(i);
         }
-        let mut it = self.fields.iter().filter(|f| f.starts_with(&folded));
+        let mut it = self
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.starts_with(&folded));
         match (it.next(), it.next()) {
-            (Some(f), None) => Some(f),
+            (Some((i, _)), None) => Some(i),
             _ => None,
         }
+    }
+
+    /// The folded field a name means: exact, else a unique prefix.
+    pub fn field(&self, name: &str) -> Option<&str> {
+        self.field_at(name).map(|i| self.fields[i].as_str())
     }
 }
 
 impl From<EffectiveTable> for TableInfo {
     fn from(table: EffectiveTable) -> TableInfo {
+        let fields: Vec<String> = table
+            .fields
+            .iter()
+            .map(|f| f.to_ascii_lowercase())
+            .collect();
+        let mut exact = rustc_hash::FxHashMap::default();
+        for (i, f) in fields.iter().enumerate() {
+            exact.entry(f.clone()).or_insert(i);
+        }
         TableInfo {
-            fields: table
-                .fields
-                .iter()
-                .map(|f| f.to_ascii_lowercase())
-                .collect(),
+            fields,
+            exact,
+            spelled: table.fields,
             indexes: table
                 .indexes
                 .into_iter()
@@ -75,7 +100,7 @@ impl From<EffectiveTable> for TableInfo {
 impl From<TableInfo> for EffectiveTable {
     fn from(table: TableInfo) -> EffectiveTable {
         EffectiveTable {
-            fields: table.fields,
+            fields: table.spelled,
             indexes: table
                 .indexes
                 .into_iter()
@@ -117,7 +142,7 @@ enum Tree {
 }
 
 /// The comparison operator of a leaf.
-enum Comparison {
+pub(crate) enum Comparison {
     /// An operator at token `.0` of kind `.1`.
     At(usize, Kind),
     /// No operator: a bare field, or any other expression.
@@ -186,7 +211,7 @@ impl Context<'_> {
     /// Whether a dotted name qualifies the phrase's buffer. The table name
     /// names the default buffer, which is the phrase's only when the phrase
     /// names it.
-    fn own_qualifier(&self, q: &str) -> bool {
+    pub(crate) fn own_qualifier(&self, q: &str) -> bool {
         last(q).eq_ignore_ascii_case(last(self.buffer))
     }
 
@@ -202,7 +227,7 @@ impl Context<'_> {
 
     /// The field of the phrase's table that the name at tokens `r` means, if
     /// it is a plain field reference.
-    fn own_field(&self, r: Range<usize>) -> Option<String> {
+    pub(crate) fn own_field(&self, r: Range<usize>) -> Option<String> {
         if r.is_empty() {
             return None;
         }
@@ -275,7 +300,7 @@ impl Context<'_> {
     /// Whether token `i` is a member of an object or a buffer handle
     /// (`o:Name`, `h::Name`): the name is the member's, not a name of the
     /// file.
-    fn is_member(&self, i: usize) -> bool {
+    pub(crate) fn is_member(&self, i: usize) -> bool {
         i > 0
             && matches!(
                 self.reader.toks[i - 1].kind,
@@ -360,7 +385,7 @@ impl Context<'_> {
     }
 
     /// The index of the parenthesis that closes the one at `open`.
-    fn closing(&self, open: usize) -> Option<usize> {
+    pub(crate) fn closing(&self, open: usize) -> Option<usize> {
         let mut depth = 0i32;
         for (i, t) in self.reader.toks.iter().enumerate().skip(open) {
             match t.kind {
@@ -378,7 +403,7 @@ impl Context<'_> {
     }
 
     /// Split at depth-0 tokens of `kind`.
-    fn split(&self, r: Range<usize>, kind: Kind) -> Vec<Range<usize>> {
+    pub(crate) fn split(&self, r: Range<usize>, kind: Kind) -> Vec<Range<usize>> {
         let mut out = Vec::new();
         let mut depth = 0i32;
         let mut from = r.start;
@@ -401,7 +426,7 @@ impl Context<'_> {
     }
 
     /// The one comparison operator at depth 0 of the tokens `r`.
-    fn comparison(&self, r: Range<usize>) -> Comparison {
+    pub(crate) fn comparison(&self, r: Range<usize>) -> Comparison {
         let toks = self.reader.toks;
         let mut depth = 0i32;
         let mut op: Option<(usize, Kind)> = None;

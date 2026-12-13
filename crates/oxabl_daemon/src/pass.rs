@@ -46,6 +46,7 @@ use oxabl_daemon_protocol::SymbolRow;
 use oxabl_index::{DeferredProducers, SharedProducers};
 use oxabl_pipeline::{
     Expansion, FilePart, LintPipeline, LintResult, PipelineConfig, ReverseGraph, SharedFacts,
+    usage::FileUsage,
 };
 use oxabl_semantic::IndexName;
 use oxabl_workspace::{
@@ -265,6 +266,9 @@ pub(crate) struct KeptFile {
     part: FilePart,
     /// The row of the file itself, and the rows of what it declares.
     symbols: Vec<Arc<SymbolRow>>,
+    /// The usage rows of the file, when the pass collected them and the
+    /// analysis made them.
+    usage: Option<Arc<FileUsage>>,
 }
 
 /// A kept file, and what it depends on. Cheap to clone.
@@ -362,10 +366,12 @@ pub(crate) struct ConfigKey {
     features: FeaturesConfig,
     schema_loaded: bool,
     schema: blake3::Hash,
+    /// The pass keeps the usage rows of each file.
+    usage: bool,
 }
 
 impl ConfigKey {
-    pub(crate) fn of(config: &PipelineConfig) -> Self {
+    pub(crate) fn of(config: &PipelineConfig, usage: bool) -> Self {
         ConfigKey {
             include_paths: config.include_paths.clone(),
             root_relative_include_paths: config.root_relative_include_paths.clone(),
@@ -378,6 +384,7 @@ impl ConfigKey {
             features: config.features,
             schema_loaded: config.schema_loaded,
             schema: schema_hash(config),
+            usage,
         }
     }
 }
@@ -435,9 +442,20 @@ impl std::hash::Hasher for BufferedBlake3 {
     }
 }
 
-/// The inspection of each analysis: the symbol rows of a file.
+/// The usage rows of a pass, and the files that gave none with a reason.
+pub(crate) type UsageInputs = (Vec<Arc<FileUsage>>, Vec<(PathBuf, String)>);
+
+/// What the inspection of one analysis keeps: the symbol rows of the file, and
+/// its usage rows when the pass collects them.
+#[derive(Default)]
+pub(crate) struct Inspected {
+    pub symbols: Vec<SymbolRow>,
+    pub usage: Option<Arc<FileUsage>>,
+}
+
+/// The inspection of each analysis.
 pub(crate) type Collect<'c> =
-    &'c (dyn Fn(&Path, &Expansion, &LintResult, &dyn FileSystem) -> Vec<SymbolRow> + Sync);
+    &'c (dyn Fn(&Path, &Expansion, &LintResult, &dyn FileSystem) -> Inspected + Sync);
 
 /// What a pass needs besides its files.
 pub(crate) struct PassContext<'c> {
@@ -445,6 +463,8 @@ pub(crate) struct PassContext<'c> {
     pub fs: &'c PassFileSystem,
     pub jobs: usize,
     pub collect: Collect<'c>,
+    /// Whether the analyses keep the usage rows of their files.
+    pub usage: bool,
     pub progress: &'c WorkspaceProgress,
 }
 
@@ -493,7 +513,7 @@ impl PassContext<'_> {
         &self,
         files: &[PathBuf],
         producers: &Producers<'_>,
-    ) -> Vec<(FilePart, Vec<SymbolRow>, Observations)> {
+    ) -> Vec<(FilePart, Inspected, Observations)> {
         let fs: &dyn FileSystem = self.fs;
         // One set of facts for the pass: a file that many analyses reach is
         // indexed once, by the first thread that reaches it, and not once for
@@ -509,7 +529,7 @@ impl PassContext<'_> {
                     Producers::Known(map) => run.with_shared_producers(map),
                     Producers::Lazy(map) => run.with_deferred_producers(map),
                 };
-                run.with_shared_facts(&facts)
+                run.with_shared_facts(&facts).with_usage(self.usage)
             },
             |path, expansion, result| {
                 let rows = (self.collect)(path, expansion, result, fs);
@@ -606,7 +626,7 @@ pub(crate) fn full_pass(context: &PassContext<'_>, list: PassList) -> Built {
     let (producers, sink) = context.lazy_producers(&files);
     let analysed = context.analyse(&files, &Producers::Lazy(&producers));
     let seen = context.fs.inner().take();
-    let mut kept = KeptPass::empty(ConfigKey::of(context.config));
+    let mut kept = KeptPass::empty(ConfigKey::of(context.config, context.usage));
     kept.tables = table_symbols(context.config)
         .into_iter()
         .map(Arc::new)
@@ -646,8 +666,38 @@ impl KeptPass {
     }
 
     /// Whether a pass over `config` can start from this one.
-    pub fn same_config(&self, config: &PipelineConfig) -> bool {
-        self.config == ConfigKey::of(config)
+    pub fn same_config(&self, config: &PipelineConfig, usage: bool) -> bool {
+        self.config == ConfigKey::of(config, usage)
+    }
+
+    /// Whether the pass kept the usage rows of its files.
+    pub fn keeps_usage(&self) -> bool {
+        self.config.usage
+    }
+
+    /// The usage rows of the files of the pass, in the order of its files, and
+    /// the files that gave none with the reason. `None` when the pass kept no
+    /// usage rows. A file with no rows is never counted as a file with no use.
+    pub fn usage_inputs(&self) -> Option<UsageInputs> {
+        if !self.config.usage {
+            return None;
+        }
+        let mut parts = Vec::with_capacity(self.files.len());
+        let mut missing = Vec::new();
+        for path in self.files.iter() {
+            match self
+                .entries
+                .get(path)
+                .and_then(|entry| entry.file.usage.as_ref())
+            {
+                Some(usage) => parts.push(Arc::clone(usage)),
+                None => missing.push((
+                    path.clone(),
+                    "the analysis kept no usage for this file".to_string(),
+                )),
+            }
+        }
+        Some((parts, missing))
     }
 
     /// Estimated heap bytes of the kept parts and inputs.
@@ -668,6 +718,11 @@ impl KeptPass {
                             .shared
                             .as_ref()
                             .map_or(0, |names| names.len() * std::mem::size_of::<IndexName>())
+                        + entry
+                            .file
+                            .usage
+                            .as_ref()
+                            .map_or(0, |usage| usage.estimated_bytes())
                         + entry
                             .file
                             .symbols
@@ -1156,12 +1211,13 @@ impl KeptPass {
     fn install(
         &mut self,
         again: &[PathBuf],
-        analysed: Vec<(FilePart, Vec<SymbolRow>, Observations)>,
+        analysed: Vec<(FilePart, Inspected, Observations)>,
         scans: Option<Scans>,
         seen: &Seen,
     ) {
         let mut scans = scans.map(Vec::into_iter);
-        for (path, (part, symbols, observed)) in again.iter().zip(analysed) {
+        for (path, (part, inspected, observed)) in again.iter().zip(analysed) {
+            let Inspected { symbols, usage } = inspected;
             let scan = scans.as_mut().and_then(Iterator::next);
             let (ids, shared) = match &scan {
                 Some((names, scan_observed)) => (
@@ -1178,7 +1234,11 @@ impl KeptPass {
             self.entries.insert(
                 path.clone(),
                 Entry {
-                    file: Arc::new(KeptFile { part, symbols }),
+                    file: Arc::new(KeptFile {
+                        part,
+                        symbols,
+                        usage,
+                    }),
                     inputs: ids.into(),
                     shared,
                 },

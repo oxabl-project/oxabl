@@ -329,6 +329,8 @@ impl Navigation<'_, '_> {
                 found.occurrences.push(Occurrence {
                     place,
                     declaration: true,
+                    abbreviated: false,
+                    write: false,
                     expanded: span,
                 });
             }

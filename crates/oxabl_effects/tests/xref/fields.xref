@@ -1,0 +1,29 @@
+./fields.p ./fields.p 1 COMPILE fields.p
+./fields.p ./fields.p 1 CPINTERNAL iso8859-1
+./fields.p ./fields.p 1 CPSTREAM ibm850
+./fields.p ./fields.p 1 STRING "src" 3 NONE UNTRANSLATABLE 
+./fields.p ./fields.p 1 STRING "CustName" 8 NONE UNTRANSLATABLE 
+./fields.p ./fields.p 1 STRING "CustNum" 7 NONE UNTRANSLATABLE 
+./fields.p ./fields.p 1 STRING "Region" 6 NONE UNTRANSLATABLE 
+./fields.p ./fields.p 1 REFERENCE tdb.customer 
+./fields.p ./fields.p 2 STRING "customer" 8 NONE UNTRANSLATABLE 
+./fields.p ./fields.p 2 ACCESS tdb.customer CustNum 
+./fields.p ./fields.p 2 SEARCH tdb.customer CustNum
+./fields.p ./fields.p 3 ACCESS tdb.customer CustName 
+./fields.p ./fields.p 3 STRING "x(30)" 5 NONE TRANSLATABLE  FORMAT 
+./fields.p ./fields.p 4 ACCESS tdb.customer Region 
+./fields.p ./fields.p 4 STRING "n" 1 NONE TRANSLATABLE 
+./fields.p ./fields.p 4 UPDATE tdb.customer Region
+./fields.p ./fields.p 5 REFERENCE tdb.customer 
+./fields.p ./fields.p 5 ACCESS tdb.customer CustName 
+./fields.p ./fields.p 5 ACCESS tdb.customer CustNum 
+./fields.p ./fields.p 5 ACCESS tdb.customer Region 
+./fields.p ./fields.p 6 REFERENCE src CustNum TEMPTABLE
+./fields.p ./fields.p 6 REFERENCE tdb.customer 
+./fields.p ./fields.p 6 UPDATE tdb.customer CustName
+./fields.p ./fields.p 6 UPDATE tdb.customer Region
+./fields.p ./fields.p 7 ACCESS tdb.customer CustName 
+./fields.p ./fields.p 7 STRING "CustNum" 7 NONE UNTRANSLATABLE 
+./fields.p ./fields.p 7 STRING "CustName" 8 LEFT TRANSLATABLE 
+./fields.p ./fields.p 7 STRING "CustName" 8 NONE UNTRANSLATABLE 
+./fields.p ./fields.p 7 STRING "------------------------------" 30 NONE UNTRANSLATABLE 

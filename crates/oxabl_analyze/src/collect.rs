@@ -2004,6 +2004,7 @@ pub fn collect_from_expanded_with_summaries(
             summaries,
             external_packages: &[],
             workspace_class_listing_opaque: false,
+            sink: None,
         },
     )
 }
@@ -2037,6 +2038,23 @@ pub struct CollectSettings<'a> {
     pub external_packages: &'a [String],
     /// Whether the workspace names .NET assemblies or unlisted include paths.
     pub workspace_class_listing_opaque: bool,
+    /// Reads the run's shared facts once the rules ran, so a client can keep
+    /// what they computed (the database effects) with no second analysis.
+    pub sink: Option<&'a dyn SharedFactsSink>,
+}
+
+/// What a collection hands its shared facts to. The facts are computed on
+/// first use and kept for the run, so a sink that asks for one the rules did
+/// not need pays for it, and one the rules needed pays nothing.
+pub trait SharedFactsSink {
+    /// Called once for each collection, after the rules ran, with the tree and
+    /// the context they read.
+    fn collect(
+        &self,
+        shared: &oxabl_lint::RunShared<'_>,
+        program: StmtList,
+        ctx: &AnalysisContext<'_>,
+    );
 }
 
 /// [`collect_from_expanded_with_summaries`] for a caller that holds the tokens
@@ -2063,6 +2081,7 @@ pub fn collect_from_parsed(
         summaries,
         external_packages,
         workspace_class_listing_opaque,
+        sink,
     } = *settings;
     assert_tokens_end(tokens, expanded);
     let root = expanded.root;
@@ -2163,6 +2182,9 @@ pub fn collect_from_parsed(
         |meta| everything || meta.context_free,
         &shared,
     );
+    if let Some(sink) = sink {
+        sink.collect(&shared, program.statements, &ctx);
+    }
     let registry = oxabl_lint::Registry::builtin_shared();
     for mut d in linted {
         // Another compile of the file can take a branch that this one skipped.
@@ -2482,20 +2504,45 @@ pub fn analyze_from_expanded_inspecting<T>(
     source_context: SourceContext,
     inspect: impl FnOnce(StmtList, &AstPools, &str, &[Token]) -> T,
 ) -> ((Semantic, bool), T) {
-    let mut inspect = Some(inspect);
-    let mut inspected = None;
-    let (semantic, first_error) = analyze_expanded(
-        expanded,
+    let env = AnalysisEnv {
         schema,
         schema_loaded,
         index,
         source_context,
+    };
+    analyze_from_expanded_sinking(expanded, env, inspect, None)
+}
+
+/// What an analysis of one expanded file runs against.
+#[derive(Clone, Copy)]
+pub struct AnalysisEnv<'a> {
+    pub schema: &'a Schema,
+    pub schema_loaded: bool,
+    pub index: &'a dyn WorkspaceIndex,
+    pub source_context: SourceContext,
+}
+
+/// [`analyze_from_expanded_inspecting`] that also hands the run's shared facts
+/// to `sink`, with no lint rule run: the sink asks for the facts it wants
+/// (the database effects, say) and nothing else is computed.
+pub fn analyze_from_expanded_sinking<T>(
+    expanded: &ExpandedFile,
+    env: AnalysisEnv<'_>,
+    inspect: impl FnOnce(StmtList, &AstPools, &str, &[Token]) -> T,
+    sink: Option<&dyn SharedFactsSink>,
+) -> ((Semantic, bool), T) {
+    let mut inspect = Some(inspect);
+    let mut inspected = None;
+    let (semantic, first_error) = analyze_expanded(
+        expanded,
+        env,
         false,
         &mut |program, pools, text, tokens| {
             if let Some(inspect) = inspect.take() {
                 inspected = Some(inspect(program, pools, text, tokens));
             }
         },
+        sink,
     );
     (
         (semantic, first_error.is_some()),
@@ -2526,15 +2573,13 @@ pub fn analyze_for_navigation_checked(
     index: &dyn WorkspaceIndex,
     source_context: SourceContext,
 ) -> (Semantic, Option<VirtualSpan>) {
-    analyze_expanded(
-        expanded,
+    let env = AnalysisEnv {
         schema,
         schema_loaded,
         index,
         source_context,
-        true,
-        &mut |_, _, _, _| (),
-    )
+    };
+    analyze_expanded(expanded, env, true, &mut |_, _, _, _| (), None)
 }
 
 /// [`analyze_for_navigation_checked`] for a caller that holds the tokens and
@@ -2567,13 +2612,17 @@ type ParseInspector<'a> = dyn FnMut(StmtList, &AstPools, &str, &[Token]) + 'a;
 
 fn analyze_expanded(
     expanded: &ExpandedFile,
-    schema: &Schema,
-    schema_loaded: bool,
-    index: &dyn WorkspaceIndex,
-    source_context: SourceContext,
+    env: AnalysisEnv<'_>,
     record_sites: bool,
     inspect: &mut ParseInspector<'_>,
+    sink: Option<&dyn SharedFactsSink>,
 ) -> (Semantic, Option<VirtualSpan>) {
+    let AnalysisEnv {
+        schema,
+        schema_loaded,
+        index,
+        source_context,
+    } = env;
     let timing = std::env::var_os("OXABL_EDGE_PROFILE").map(|_| std::time::Instant::now());
     let tokens = tokenize(&expanded.text);
     let lexed = timing.map(|t| t.elapsed());
@@ -2588,6 +2637,20 @@ fn analyze_expanded(
         source_context,
         record_sites,
     );
+    if let Some(sink) = sink {
+        let include_spans = expanded.include_spans();
+        let ctx = lint_context(
+            expanded,
+            &program.pools,
+            &tokens,
+            &include_spans,
+            schema,
+            schema_loaded,
+            source_context,
+        )
+        .with_index(index);
+        sink.collect(&oxabl_lint::RunShared::default(), program.statements, &ctx);
+    }
     let analyzed = timing.map(|t| t.elapsed());
     drop(program);
     drop(tokens);

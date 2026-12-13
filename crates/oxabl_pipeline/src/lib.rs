@@ -118,6 +118,7 @@ mod parity;
 mod pf;
 pub mod position;
 mod references;
+pub mod relations;
 mod rename;
 mod reverse;
 pub mod schema_document;
@@ -128,6 +129,7 @@ mod schema_view;
 mod source_actions;
 mod syntax;
 mod unit;
+pub mod usage;
 pub mod usings;
 
 pub use config::{

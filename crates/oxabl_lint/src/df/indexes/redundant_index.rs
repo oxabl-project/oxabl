@@ -23,7 +23,8 @@
 //! earlier file. The finding sits on the name of the redundant index and names
 //! the other one.
 //!
-//! An index `X` is redundant to an index `Y` when all these hold:
+//! An index `X` is redundant to an index `Y` when all these hold (the predicate
+//! is `oxabl_schema::redundant_to`, which the index usage report reads too):
 //!
 //! - both are active and neither is a `WORD` index;
 //! - `X` has at least one field;
@@ -44,7 +45,7 @@
 //! hold under the name of the `ADD` gives no finding.
 
 use oxabl_common::{Diagnostic, Severity};
-use oxabl_schema::{Index, IndexField, Table, fold_atom};
+use oxabl_schema::{Index, fold_atom, redundant_to};
 
 use super::added_indexes_by_table;
 use crate::df::DfInput;
@@ -74,79 +75,25 @@ fn check(input: &DfInput<'_>) -> Vec<Diagnostic> {
             continue;
         };
         for &(index, directive) in indexes {
-            if !reportable(index) {
-                continue;
-            }
-            let Some((other, same)) = redundant_with(table, index) else {
+            let Some((other, same)) = redundant_to(table, index) else {
                 continue;
             };
             let span = input.name_span(directive, 0);
-            out.push(finding(input, index, other, same, span));
+            let chosen = input
+                .uses
+                .and_then(|uses| uses.index_chosen(&table.display_name, &index.display_name));
+            out.push(finding(input, (index, other, same), chosen, span));
         }
     }
     out
 }
 
-/// Whether `X` can be redundant: active, not a word index, with a field.
-fn reportable(index: &Index) -> bool {
-    !index.primary && !index.inactive && !index.word && !index.fields.is_empty()
-}
-
-/// Whether an index can be the one that makes another redundant. A primary
-/// index counts: the index that gives the same path is still there.
-fn can_cover(index: &Index) -> bool {
-    !index.inactive && !index.word && !index.fields.is_empty()
-}
-
-fn redundant_with<'a>(table: &'a Table, index: &Index) -> Option<(&'a Index, bool)> {
-    let at = table
-        .indexes
-        .iter()
-        .position(|candidate| std::ptr::eq(candidate, index))?;
-    for (other_at, other) in table.indexes.iter().enumerate() {
-        if at == other_at || !can_cover(other) || !is_prefix(index, other) {
-            continue;
-        }
-        let same = index.fields.len() == other.fields.len();
-        if same {
-            if index.unique == other.unique {
-                // Two equal indexes: only the later one is redundant.
-                if at < other_at {
-                    continue;
-                }
-            } else if index.unique {
-                // A unique index beside the same non-unique one is not
-                // redundant: it still enforces uniqueness.
-                continue;
-            }
-        } else if index.unique {
-            continue;
-        }
-        return Some((other, same));
-    }
-    None
-}
-
-/// Whether the fields of `index` are a leading prefix of the fields of
-/// `other`, with the same name, direction and `ABBREVIATED` flag.
-fn is_prefix(index: &Index, other: &Index) -> bool {
-    index.fields.len() <= other.fields.len()
-        && index
-            .fields
-            .iter()
-            .zip(&other.fields)
-            .all(|(a, b)| same_component(a, b))
-}
-
-fn same_component(a: &IndexField, b: &IndexField) -> bool {
-    a.name == b.name && a.ascending == b.ascending && a.abbreviated == b.abbreviated
-}
-
+/// `chosen` says whether a search of the workspace chooses `index`, when a
+/// workspace pass knows.
 fn finding(
     input: &DfInput<'_>,
-    index: &Index,
-    other: &Index,
-    same: bool,
+    (index, other, same): (&Index, &Index, bool),
+    chosen: Option<bool>,
     span: oxabl_ast::Span,
 ) -> Diagnostic {
     let name = &index.display_name;
@@ -156,12 +103,20 @@ fn finding(
     } else {
         "starts with the same fields"
     };
+    let usage = match chosen {
+        Some(false) => ", and no search of the workspace chooses it",
+        Some(true) => {
+            "; a search of the workspace chooses it, so check the access before you \
+                       drop it"
+        }
+        None => "",
+    };
     input
         .finding(
             DF008,
             format!(
                 "index `{name}` is redundant: index `{other_name}` {relation}, so `{name}` adds \
-                 no access path"
+                 no access path{usage}"
             ),
             span,
         )

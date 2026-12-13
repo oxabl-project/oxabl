@@ -6,7 +6,7 @@ oxabl is high-performance tooling for ABL. Build, check, format and edit with no
 
 ## Install
 
-> Currently, oxabl targets Linux x86_64 and Windows x86_64. On both, every command runs natively: `check`, `format`, `explain`, the daemon, the language server, the MCP server, `build`, `run`, the debug adapter and `dotnet-catalog`. The remote build cache is the one exception: it needs a Unix system for now, so the Windows binary has no `remote-cache` until its client supports Windows. It has not been tested on Mac or any ARM hardware.
+> Currently, oxabl targets Linux x86_64 and Windows x86_64. On both, every command runs natively: `check`, `format`, `explain`, `effects`, the daemon, the language server, the MCP server, `build`, `run`, the debug adapter and `dotnet-catalog`. The remote build cache is the one exception: it needs a Unix system for now, so the Windows binary has no `remote-cache` until its client supports Windows. It has not been tested on Mac or any ARM hardware.
 
 On Linux x86_64, this installs the release binary in `~/.local/bin`. It updates itself later (oxabl self-update):
 
@@ -143,6 +143,12 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - unresolved-call
     - run-value and dynamic-invoke
     - shared-state
+- Integrity (strict.integrity, IG)
+    - create-misses-mandatory
+    - create-misses-unique-key
+    - valexp-bypassed
+- Style (style, ST)
+    - abbreviated-schema-name
 - Schema (`.df` files, DF)
     - Names and values (default, schema)
         - reserved-schema-name
@@ -152,13 +158,14 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
         - mandatory-unknown-initial
         - missing-trigger-procedure
         - invalid-valexp
+        - name-shadows-abbreviation
     - Tables and indexes (default, schema)
         - invalid-index-definition
         - redundant-index
         - table-without-unique-index
         - duplicate-dump-name
 
-The strict groups are off by default and in preview. `enable = ["strict"]` in `[workspace.lint]` turns on all six strict groups, or you can toggle each group on its own.
+The strict groups are off by default and in preview. The `style` group is off by default too, and `strict` does not turn it on. `enable = ["strict"]` in `[workspace.lint]` turns on all seven strict groups, or you can toggle each group on its own.
 
 ### Format
 
@@ -252,7 +259,7 @@ files = ["schema"]
 [workspace.lint]
 # Core rules are always on. "strict" turns on every strict.* group,
 # or name groups one at a time: strict.transactions, strict.locks,
-# strict.access, strict.handles, strict.nulls, strict.calls.
+# strict.access, strict.handles, strict.nulls, strict.calls, strict.integrity.
 enable = ["strict.locks", "strict.nulls"]
 unused-variable = "info"      # change one rule's severity, or "off"
 

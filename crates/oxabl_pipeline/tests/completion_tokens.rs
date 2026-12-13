@@ -78,6 +78,7 @@ fn ask(base_text: &str, text: &str, offset: usize, keyword_case: KeywordCase) ->
         config: &config,
         listing: &FreshListing(&fs),
         classes: None,
+        relations: None,
     };
     let base = |tokens| CompletionBase {
         navigation: &navigation,
@@ -180,6 +181,7 @@ fn a_request_answers_as_with_a_full_lex_and_lexes_only_the_edit() {
         config: &config,
         listing: &listing,
         classes: None,
+        relations: None,
     };
     let base = CompletionBase {
         navigation: &navigation,

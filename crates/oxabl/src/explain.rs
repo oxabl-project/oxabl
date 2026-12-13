@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use oxabl_pipeline::{ConfigOverrides, LintPipeline, PipelineConfig};
+use oxabl_pipeline::relations::{Relations, read_overrides};
+use oxabl_pipeline::{
+    ConfigInputs, ConfigOverrides, EffectFile, Expansion, LintPipeline, PipelineConfig,
+};
 use oxabl_workspace::RealFileSystem;
 
 pub fn run(file: &str, json: bool, include_paths: &[PathBuf], schema: Option<&Path>) -> ExitCode {
@@ -64,8 +67,9 @@ pub fn run(file: &str, json: bool, include_paths: &[PathBuf], schema: Option<&Pa
         let Some(effects) = summaries.file(path) else {
             return Err((3, "no effects were produced".into()));
         };
+        let relations = file_relations(path, &config, &expansion, effects);
         effects
-            .explain(file, root_offset, json)
+            .explain_with_relations(file, root_offset, json, Some(&relations))
             .map_err(|e| (6, e.to_string()))
     });
     match result {
@@ -82,4 +86,21 @@ pub fn run(file: &str, json: bool, include_paths: &[PathBuf], schema: Option<&Pa
             ExitCode::from(4)
         }
     }
+}
+
+/// The relations that the joins of this file and the schema show, under the
+/// overrides file beside `oxabl.toml`.
+fn file_relations(
+    path: &Path,
+    config: &PipelineConfig,
+    expansion: &Expansion,
+    effects: &EffectFile,
+) -> Relations {
+    let (overrides, warnings) = match ConfigInputs::discover_root(path) {
+        Some(root) => read_overrides(&RealFileSystem, &root),
+        None => Default::default(),
+    };
+    effects
+        .relations(path, expansion, &config.schema, &overrides)
+        .with_warnings(warnings)
 }

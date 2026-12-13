@@ -272,6 +272,13 @@ impl Server<'_> {
         let encoding = self.encoding.clone();
         let uris = self.client_uris.clone();
         let sender = self.connection.sender.clone();
+        // A hover shows how the workspace uses a table or a field.
+        let usage = matches!(query, NavigationQuery::Hover { .. }).then(|| {
+            oxabl_daemon::relations::UsageSource {
+                host: self.host.clone(),
+                root: self.session_root.clone(),
+            }
+        });
         let spawned = oxabl_common::stack::builder()
             .name("oxabl-navigation".to_string())
             .spawn({
@@ -327,7 +334,12 @@ impl Server<'_> {
                             }
                             None => compute(),
                         };
-                        answer.map(|answer| answer.map(|answer| render(answer, &encoding, &uris)))
+                        answer.map(|answer| {
+                            answer.map(|mut answer| {
+                                add_hover_usage(usage.as_ref(), &mut answer);
+                                render(answer, &encoding, &uris)
+                            })
+                        })
                     });
                     let response = match answered {
                         Ok(Some(Ok(Ok(value)))) => Response::new_ok(id, value),
@@ -368,6 +380,22 @@ impl Server<'_> {
             ));
         }
         Ok(())
+    }
+}
+
+/// Add the use of the workspace to the hover of a table or a field, from the
+/// last workspace pass. It never starts a pass, never builds the index and
+/// never waits for a build: until a request or the job of the pass has built
+/// the index, the hover has no usage line.
+fn add_hover_usage(
+    usage: Option<&oxabl_daemon::relations::UsageSource>,
+    answer: &mut NavigationAnswer,
+) {
+    let (Some(source), Some((_, hover))) = (usage, answer.hover.as_mut()) else {
+        return;
+    };
+    if let Some(latest) = oxabl_daemon::usage::latest_built(&source.host, &source.root) {
+        hover.add_usage(latest.index(), latest.schema());
     }
 }
 

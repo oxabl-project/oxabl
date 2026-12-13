@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+mod support;
+
 use oxabl_effects::EffectOptions;
 use oxabl_index::calls::FileCalls;
 use oxabl_scope::ScopeOptions;
@@ -123,4 +125,37 @@ fn truncated_calls_never_produce_a_complete_summary() {
                 oxabl_effects::EffectUnknown::TooComplex
             ))
     );
+}
+
+/// Every `fields/<name>.p` has its field dump in `fields/<name>.fields`; the
+/// schema is `fields/schema.df`. Set `OXABL_BLESS=1` to rewrite them.
+#[test]
+fn field_fixtures_match_their_snapshots() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fields");
+    let bless = std::env::var_os("OXABL_BLESS").is_some();
+    let mut entries: Vec<_> = std::fs::read_dir(&dir)
+        .expect("fields dir")
+        .map(|e| e.expect("entry").path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("p"))
+        .collect();
+    entries.sort();
+    assert!(!entries.is_empty());
+    let mut failures = Vec::new();
+    for path in entries {
+        let source = std::fs::read_to_string(&path).expect("fixture");
+        let actual = support::with_schema(&source).dump_fields(&source);
+        let expected_path = path.with_extension("fields");
+        if bless {
+            std::fs::write(&expected_path, &actual).expect("write snapshot");
+            continue;
+        }
+        let expected = std::fs::read_to_string(&expected_path).unwrap_or_default();
+        if expected != actual {
+            failures.push(format!(
+                "{}: snapshot differs\n--- expected\n{expected}\n--- actual\n{actual}",
+                path.display()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

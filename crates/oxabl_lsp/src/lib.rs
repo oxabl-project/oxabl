@@ -69,6 +69,7 @@ mod semantic_tokens;
 mod signature_help;
 mod tools;
 pub mod uri;
+mod usage;
 mod watch_scope;
 mod work_progress;
 mod workspace_symbol;
@@ -1886,6 +1887,8 @@ impl<'c> Server<'c> {
                                 self.handle_schema(req)?;
                             } else if req.method == schema::TABLE_METHOD {
                                 self.handle_schema_table(req)?;
+                            } else if usage::is_usage_method(&req.method) {
+                                self.handle_usage(req);
                             } else if req.method == tools::LIST_METHOD {
                                 self.respond(tools::list(req.id))?;
                             } else if req.method == tools::CALL_METHOD {

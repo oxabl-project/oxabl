@@ -80,6 +80,7 @@ pub(crate) fn ask(fs: &dyn FileSystem, name: &str, marked: &str) -> Option<Compl
         config: &config,
         listing: &FreshListing(fs),
         classes: None,
+        relations: None,
     };
     complete(&request, Some(&base))
 }

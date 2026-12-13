@@ -3,7 +3,7 @@
 use oxabl_ast::Span;
 use oxabl_flow::{BlockId, UnitId, UnitKind};
 use oxabl_index::calls::{CallKind, CallTarget};
-use oxabl_scope::{Lock, ReadKind, Table};
+use oxabl_scope::{BufferId, Lock, ReadKind, Table, UpdateKind};
 
 /// What an effect does to a table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -194,6 +194,9 @@ pub enum IndexUnknown {
     /// `NOT f` for a logical field `f` of the phrase's table. The compiler may
     /// bracket an index that starts with `f`; the model does not know.
     LogicalField,
+    /// The table may be a record that an unread superclass defines instead of
+    /// the table of the schema, so the search may not be a search of it.
+    UnplacedTable,
 }
 
 impl IndexUnknown {
@@ -212,6 +215,7 @@ impl IndexUnknown {
             IndexUnknown::UnresolvedName => "unresolved-name",
             IndexUnknown::AmbiguousIndex => "ambiguous-index",
             IndexUnknown::LogicalField => "logical-field",
+            IndexUnknown::UnplacedTable => "unplaced-table",
         }
     }
 }
@@ -282,6 +286,214 @@ pub struct Effect {
     pub use_index: Option<String>,
     /// What is wrong with that name, whatever the access is.
     pub use_index_fault: Option<UseIndexFault>,
+    /// The buffer the effect reads or writes; `None` when it does not
+    /// resolve.
+    pub buffer: Option<BufferId>,
+    /// The fields the statement shows (see [`FieldSet`]).
+    pub fields: FieldSet,
+    /// The conditions of a search that compare a field with a field of
+    /// another buffer, in source order. Empty for a write.
+    pub joins: Vec<Join>,
+}
+
+/// How a statement reaches one field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FieldAccess {
+    Read,
+    /// An assignment target, `UPDATE`, `SET`, `IMPORT` or `INSERT` of the
+    /// field.
+    Write(UpdateKind),
+}
+
+/// One reference to a field of a database table or temp-table that the table
+/// has, in a statement the model reads. A name that is no field of its table
+/// is not here, and neither is a dynamic access ([`EffectUnknown::DynamicField`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldUse {
+    pub unit: UnitId,
+    pub block: BlockId,
+    pub buffer: BufferId,
+    /// The buffer's table.
+    pub table: Table,
+    /// The field name as written: the last `.` segment, with no subscript.
+    pub at: Span,
+    pub statement: Span,
+    /// The table's own spelling of the field.
+    pub field: String,
+    pub access: FieldAccess,
+    /// The written name is a proper prefix of [`field`](Self::field), ASCII
+    /// case ignored.
+    pub abbreviated: bool,
+    /// The buffer's table may be a record that an unread superclass defines
+    /// instead: the use is a use of the schema table only if none exists.
+    pub unread: bool,
+}
+
+/// The fields a whole-record statement names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FieldList {
+    All,
+    /// Every field but these (the table's own spelling).
+    Except(Vec<String>),
+    /// These fields only (the table's own spelling).
+    Only(Vec<String>),
+}
+
+/// What a whole-record statement does with a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RecordUseKind {
+    BufferCopySource,
+    BufferCopyTarget,
+    RawTransferSource,
+    RawTransferTarget,
+    Export,
+    Import,
+    /// `UPDATE`, `SET` or `INSERT` of a record.
+    Input,
+    /// `DISPLAY b [EXCEPT f ...]`.
+    Display,
+    /// `BUFFER-COMPARE a [USING f ... | EXCEPT f ...] TO b`: each side is one
+    /// use.
+    BufferCompare,
+}
+
+impl RecordUseKind {
+    /// Kebab-case name used in dumps.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RecordUseKind::BufferCopySource => "buffer-copy-source",
+            RecordUseKind::BufferCopyTarget => "buffer-copy-target",
+            RecordUseKind::RawTransferSource => "raw-transfer-source",
+            RecordUseKind::RawTransferTarget => "raw-transfer-target",
+            RecordUseKind::Export => "export",
+            RecordUseKind::Import => "import",
+            RecordUseKind::Input => "input",
+            RecordUseKind::Display => "display",
+            RecordUseKind::BufferCompare => "buffer-compare",
+        }
+    }
+
+    /// Whether the statement writes the record.
+    pub fn writes(self) -> bool {
+        matches!(
+            self,
+            RecordUseKind::BufferCopyTarget
+                | RecordUseKind::RawTransferTarget
+                | RecordUseKind::Import
+                | RecordUseKind::Input
+        )
+    }
+}
+
+/// A statement that reads or writes a whole record or a list of its fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordUse {
+    pub unit: UnitId,
+    pub block: BlockId,
+    pub buffer: BufferId,
+    pub table: Table,
+    /// The buffer name in the statement.
+    pub at: Span,
+    pub statement: Span,
+    pub kind: RecordUseKind,
+    pub fields: FieldList,
+    /// The table may be a record that an unread superclass defines instead
+    /// (`oxabl_scope::Buffer::unread`): the statement is a use of the table
+    /// only if the class defines no record of that name.
+    pub unread: bool,
+}
+
+/// The fields an effect shows: what the statement says about its own buffer,
+/// not every field it reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FieldSet {
+    /// The table's own spelling, in source order, each once.
+    pub read: Vec<String>,
+    pub written: Vec<String>,
+    /// The statement reads every field of the record.
+    pub all_read: bool,
+    /// The statement writes every field of the record, or every field but a
+    /// list.
+    pub all_written: bool,
+    /// The fields an `EXCEPT` list leaves out of a whole-record write, in the
+    /// table's own spelling. Only with `all_written`.
+    pub except: Vec<String>,
+}
+
+/// A table name written in a statement, with its schema spelling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableNameUse {
+    pub unit: UnitId,
+    pub at: Span,
+    /// The schema's spelling of the table.
+    pub table: String,
+    /// The written name is shorter than the schema name.
+    pub abbreviated: bool,
+}
+
+/// Where a join condition comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JoinKind {
+    Where,
+    Of,
+}
+
+impl JoinKind {
+    /// Lowercase name used in reports.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JoinKind::Where => "where",
+            JoinKind::Of => "of",
+        }
+    }
+}
+
+/// The comparison of a join condition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JoinOp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Begins,
+    Matches,
+}
+
+impl JoinOp {
+    /// Lowercase name used in reports.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JoinOp::Eq => "eq",
+            JoinOp::Ne => "ne",
+            JoinOp::Lt => "lt",
+            JoinOp::Le => "le",
+            JoinOp::Gt => "gt",
+            JoinOp::Ge => "ge",
+            JoinOp::Begins => "begins",
+            JoinOp::Matches => "matches",
+        }
+    }
+}
+
+/// A condition of a search that compares a field of the searched table with a
+/// field of another buffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Join {
+    /// The searched table's spelling of its field.
+    pub field: String,
+    /// The other buffer, as written.
+    pub other_buffer: String,
+    pub other_table: Table,
+    /// The other table's spelling of its field.
+    pub other_field: String,
+    pub op: JoinOp,
+    pub kind: JoinKind,
+    /// The comparison, or the `OF name` phrase.
+    pub at: Span,
+    /// A top-level `AND` of the phrase: it holds for every record found.
+    pub conjunct: bool,
 }
 
 /// What is wrong with a `USE-INDEX` name.
@@ -314,8 +526,15 @@ pub enum EffectUnknown {
     Dynamic,
     /// A statement the parser skips names a database buffer.
     SkippedStatement,
-    /// A read or a write of a table the loaded schema does not have.
+    /// A read or a write of a table the loaded schema does not have, and
+    /// cannot have under that name: it is no table of the schema and no
+    /// leading part of one.
     UnknownTable,
+    /// A read or a write of a name that may be a table of the loaded schema
+    /// that the analysis could not place: the leading part of two tables, a
+    /// name that an include or a superclass that was not read can define. A
+    /// use of it may be a use of a table of the schema.
+    UnplacedTable,
     /// No schema is loaded: a name may be a field.
     NoSchema,
     /// An include was not expanded.
@@ -324,6 +543,9 @@ pub enum EffectUnknown {
     RecoveredParse,
     /// Past the scope analysis's work budget.
     TooComplex,
+    /// `BUFFER-FIELD(`, `h::name` or `:BUFFER-VALUE`: a field named at run
+    /// time.
+    DynamicField,
 }
 
 impl EffectUnknown {
@@ -333,10 +555,12 @@ impl EffectUnknown {
             EffectUnknown::Dynamic => "dynamic",
             EffectUnknown::SkippedStatement => "skipped-statement",
             EffectUnknown::UnknownTable => "unknown-table",
+            EffectUnknown::UnplacedTable => "unplaced-table",
             EffectUnknown::NoSchema => "no-schema",
             EffectUnknown::UnexpandedInclude => "unexpanded-include",
             EffectUnknown::RecoveredParse => "recovered-parse",
             EffectUnknown::TooComplex => "too-complex",
+            EffectUnknown::DynamicField => "dynamic-field",
         }
     }
 }

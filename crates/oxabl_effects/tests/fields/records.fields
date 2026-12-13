@@ -1,0 +1,22 @@
+field @9 write(assign) customer.CustName
+record @6 buffer-copy-source tt:src all
+record @6 buffer-copy-target customer all
+record @7 buffer-copy-source tt:src except(CustNum)
+record @7 buffer-copy-target customer except(CustNum)
+record @8 buffer-copy-source tt:src only(Region,CustName)
+record @8 buffer-copy-target customer only(Region,CustName)
+record @9 buffer-copy-source tt:src only(Region)
+record @9 buffer-copy-target customer only(Region)
+record @10 export customer all
+record @11 input customer all
+record @12 import customer all
+record @13 input customer all
+record @14 raw-transfer-source customer all
+record @14 raw-transfer-target tt:src all
+table @5 customer
+effect @6 update customer all-written
+effect @7 update customer all-written except[CustNum]
+effect @8 update customer written[Region,CustName]
+effect @9 update customer written[Region,CustName]
+effect @11 update customer all-written
+effect @12 update customer all-written

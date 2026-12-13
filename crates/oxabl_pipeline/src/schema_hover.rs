@@ -128,6 +128,26 @@ pub fn field_markdown(table: &Table, field: &Field) -> String {
     out
 }
 
+/// What the hover text of [`table_markdown`] or [`field_markdown`] is about:
+/// the table, and the field for a field. `None` for any other text. The title
+/// line of those two texts is the only thing read, so a client that adds a line
+/// about a table or a field (its use in the workspace) need not carry the
+/// table through the answers of a hover.
+pub fn subject(markdown: &str) -> Option<(String, Option<String>)> {
+    let mut lines = markdown.lines();
+    let fence = lines.next()?;
+    let title = lines.next()?;
+    if !fence.starts_with("```") || !fence.ends_with("abl") {
+        return None;
+    }
+    if let Some(table) = title.strip_prefix("TABLE ") {
+        return Some((table.trim().to_string(), None));
+    }
+    let named = title.strip_prefix("FIELD ")?.split(' ').next()?;
+    let (table, field) = named.split_once('.')?;
+    Some((table.to_string(), Some(field.to_string())))
+}
+
 /// One list line per index: its name, its flags and its fields.
 pub(crate) fn index_lines(out: &mut String, indexes: &[EffectiveIndex]) {
     index_lines_marked(out, indexes, &[]);
@@ -272,4 +292,36 @@ fn one_line(text: &str) -> String {
         line = line.chars().take(MAX_LINE).collect::<String>() + "…";
     }
     line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxabl_schema::test_support::schema_from_df;
+
+    #[test]
+    fn the_subject_of_a_table_and_of_a_field_is_read_back() {
+        let schema = schema_from_df(
+            "ADD TABLE \"order-line\"\n  AREA \"Data\"\n\n\
+             ADD FIELD \"Item-Num\" OF \"order-line\" AS integer\n  EXTENT 3\n  ORDER 10\n\n.\n",
+        );
+        let table = schema.table("order-line").unwrap();
+        assert_eq!(
+            subject(&table_markdown(table)),
+            Some(("order-line".to_string(), None))
+        );
+        let field = table.field("item-num").unwrap();
+        assert_eq!(
+            subject(&field_markdown(table, field)),
+            Some(("order-line".to_string(), Some("Item-Num".to_string())))
+        );
+    }
+
+    #[test]
+    fn another_text_has_no_subject() {
+        assert_eq!(subject(&code("TEMP-TABLE tt")), None);
+        assert_eq!(subject("TABLE x"), None);
+        assert_eq!(subject(""), None);
+        assert_eq!(subject(&code("FIELD nodot")), None);
+    }
 }

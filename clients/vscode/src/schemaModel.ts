@@ -277,7 +277,7 @@ export function indexText(index: SchemaIndex): string {
 /** The text for "Copy table.field". */
 export const qualifiedName = (table: SchemaTable, field: SchemaField): string => `${table.name}.${field.name}`;
 
-const escapeHtml = (text: string): string =>
+export const escapeHtml = (text: string): string =>
   text.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
 
 const cell = (text: string | number | null | undefined): string => `<td>${text === null || text === undefined ? "" : escapeHtml(String(text))}</td>`;

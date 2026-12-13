@@ -42,9 +42,11 @@ mod debug_variables_cli;
 #[cfg(unix)]
 mod deep_nesting;
 mod dotnet_catalog_cli;
+mod effects_cli;
 mod encrypted_source_cli;
 mod exit_codes;
 mod explain_cli;
+mod explain_fields_cli;
 mod explain_inherited_records_cli;
 mod explain_like_cli;
 mod explain_unknown_read_cli;
@@ -63,6 +65,7 @@ mod include_reference_end_cli;
 mod include_strict_cli;
 mod include_widget_pool_cli;
 mod init_cli;
+mod integrity_cli;
 #[cfg(unix)]
 mod large_inputs;
 mod lint0004_cli;

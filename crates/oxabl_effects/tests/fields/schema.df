@@ -1,0 +1,47 @@
+ADD TABLE "customer"
+ADD FIELD "CustNum" OF "customer" AS integer
+ADD FIELD "CustName" OF "customer" AS character
+ADD FIELD "Region" OF "customer" AS character
+ADD FIELD "Balance" OF "customer" AS decimal
+
+ADD INDEX "CustNum" ON "customer"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "CustNum" ASCENDING
+
+ADD INDEX "CustName" ON "customer"
+  INDEX-FIELD "CustName" ASCENDING
+
+ADD TABLE "ordhead"
+ADD FIELD "OrdNum" OF "ordhead" AS integer
+ADD FIELD "CustNum" OF "ordhead" AS integer
+ADD FIELD "Status" OF "ordhead" AS character
+
+ADD INDEX "OrdNum" ON "ordhead"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "OrdNum" ASCENDING
+
+ADD INDEX "CustNum" ON "ordhead"
+  INDEX-FIELD "CustNum" ASCENDING
+
+ADD TABLE "x"
+ADD FIELD "a" OF "x" AS integer
+ADD FIELD "b" OF "x" AS integer
+
+ADD INDEX "a" ON "x"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "a" ASCENDING
+
+ADD INDEX "b" ON "x"
+  UNIQUE
+  INDEX-FIELD "b" ASCENDING
+
+ADD TABLE "y"
+ADD FIELD "a" OF "y" AS integer
+ADD FIELD "b" OF "y" AS integer
+
+ADD INDEX "a" ON "y"
+  PRIMARY
+  INDEX-FIELD "a" ASCENDING

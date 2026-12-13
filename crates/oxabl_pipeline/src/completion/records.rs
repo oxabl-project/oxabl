@@ -457,14 +457,12 @@ impl Engine<'_, '_, '_, '_> {
     /// for each record of the statement that has it.
     pub(super) fn where_names(&self) -> Option<(Vec<Candidate>, bool)> {
         let text = self.request.text;
-        let from = self
-            .tokens
-            .partition_point(|token| token.start < self.found.window_start);
-        let window: Vec<&Token> = self
-            .tokens
-            .iter_range(from, self.found.before)
-            .filter(|token| token.kind != Kind::Comment)
-            .collect();
+        let window = self.statement_window();
+        let joins = if self.found.after_where {
+            self.join_items(&window)
+        } else {
+            Vec::new()
+        };
         let mut incomplete = false;
         let mut records: Vec<(&str, Record)> = Vec::new();
         for name in statement_records(text, &window) {
@@ -476,6 +474,7 @@ impl Engine<'_, '_, '_, '_> {
         let only: Vec<Record> = records.iter().map(|(_, record)| *record).collect();
         let expected = self.compared_type(text, &window, &only);
         let (mut items, names_incomplete) = self.names_with(Wanted::Values, expected.as_ref())?;
+        items.extend(joins);
         incomplete |= names_incomplete;
         let mut lists = Vec::new();
         for (name, record) in &records {
@@ -525,6 +524,23 @@ impl Engine<'_, '_, '_, '_> {
             }
         }
         Some((items, incomplete))
+    }
+
+    /// The options of a record phrase, right after the name of its record:
+    /// the `OF` phrases that join it with another record.
+    pub(super) fn record_options(&self) -> Option<(Vec<Candidate>, bool)> {
+        self.of_items(&self.statement_window())
+    }
+
+    /// The tokens of the statement window before the cursor, with no comment.
+    fn statement_window(&self) -> Vec<&Token> {
+        let from = self
+            .tokens
+            .partition_point(|token| token.start < self.found.window_start);
+        self.tokens
+            .iter_range(from, self.found.before)
+            .filter(|token| token.kind != Kind::Comment)
+            .collect()
     }
 
     /// The records of the buffers bound in the scope at the cursor and its
@@ -661,7 +677,7 @@ fn table_of(schema: &Schema, path: &Path, name: &str) -> Option<TableId> {
 /// The record names of a statement window: the name after `FIND [FIRST|...]`,
 /// after `EACH`, `FIRST` or `LAST` of a `FOR`, `PRESELECT` or `OPEN QUERY`
 /// header, and after `CAN-FIND(`, with a database qualifier when it has one.
-fn statement_records<'t>(text: &'t str, window: &[&Token]) -> Vec<&'t str> {
+pub(super) fn statement_records<'t>(text: &'t str, window: &[&Token]) -> Vec<&'t str> {
     let mut names = Vec::new();
     for (at, token) in window.iter().enumerate() {
         let before = at.checked_sub(1).map(|i| window[i].kind);

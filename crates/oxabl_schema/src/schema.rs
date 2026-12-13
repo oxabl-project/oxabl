@@ -656,6 +656,25 @@ impl Schema {
         self.resolve_table_inner(name, self.metaschema)
     }
 
+    /// Whether `name` is a table of this schema, or the leading part of one or
+    /// more: a written name that the compiler could read as one of its tables.
+    /// It costs one binary search for each source of tables.
+    ///
+    /// `name` is expected to be case-folded.
+    pub fn may_name_table(&self, name: &OxablAtom) -> bool {
+        if self.table_id(name).is_some() {
+            return true;
+        }
+        if !matches!(self.prefix_matches(name.as_ref()), PrefixMatch::None) {
+            return true;
+        }
+        self.metaschema
+            && !matches!(
+                crate::metaschema::metaschema().prefix_matches(name.as_ref()),
+                PrefixMatch::None
+            )
+    }
+
     /// Resolve an explicit record name or abbreviation with the metaschema
     /// available, even when no application schema is loaded.
     pub fn resolve_table_with_metaschema(&self, name: &OxablAtom) -> Option<TableId> {
@@ -1058,6 +1077,25 @@ mod tests {
         assert_eq!(s.resolve_table(&fold_atom("gadgetsx")), None);
         // The exact lookup stays exact.
         assert_eq!(s.table_id(&fold_atom("gadget")), None);
+    }
+
+    #[test]
+    fn may_name_table_takes_a_table_or_the_leading_part_of_one() {
+        let mut s = Schema::empty();
+        s.insert_table(new_table("order"));
+        s.insert_table(new_table("orders"));
+        s.insert_table(new_table("Gadgets"));
+        for name in ["order", "orders", "ord", "o", "gadget", "GADGETS"] {
+            assert!(s.may_name_table(&fold_atom(name)), "{name}");
+        }
+        // A name that is no table and the start of none, and a longer one.
+        for name in ["widget", "gadgetsx", "rder"] {
+            assert!(!s.may_name_table(&fold_atom(name)), "{name}");
+        }
+        // The built-in catalog counts only when it is enabled.
+        assert!(!s.may_name_table(&fold_atom("_areast")));
+        s.enable_metaschema();
+        assert!(s.may_name_table(&fold_atom("_areast")));
     }
 
     #[test]

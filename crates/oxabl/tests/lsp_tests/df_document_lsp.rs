@@ -1515,3 +1515,133 @@ fn a_lint_of_an_earlier_open_of_the_same_document_is_dropped() {
         }
     }
 }
+
+// The rules that say what the workspace does with a name read the last
+// workspace pass, and only when a client asked for usage.
+
+const USAGE_CONFIG: &str = "[workspace]\nname = \"shop\"\n\
+    [workspace.schema]\nfiles = [\"db/shop.df\"]\n\
+    [workspace.lint]\nenable = [\"schema\"]\n";
+
+const CUSTOMERS: &str = "ADD TABLE \"customer\"\n  AREA \"Data\"\n\n\
+    ADD FIELD \"CustNum\" OF \"customer\" AS integer\n  ORDER 10\n\n\
+    ADD FIELD \"CustName\" OF \"customer\" AS character\n  ORDER 20\n\n\
+    ADD FIELD \"Region\" OF \"customer\" AS character\n  ORDER 30\n\n\
+    ADD INDEX \"CustNum\" ON \"customer\"\n  AREA \"Data\"\n  UNIQUE\n  PRIMARY\n  \
+    INDEX-FIELD \"CustNum\" ASCENDING\n\n";
+
+const REDUNDANT: &str = "ADD INDEX \"Region\" ON \"customer\"\n  AREA \"Data\"\n  \
+    INDEX-FIELD \"Region\" ASCENDING\n\n\
+    ADD INDEX \"RegionNum\" ON \"customer\"\n  AREA \"Data\"\n  \
+    INDEX-FIELD \"Region\" ASCENDING\n  INDEX-FIELD \"CustNum\" ASCENDING\n\n.\n";
+
+fn usage_workspace(schema: &str, programs: &[(&str, &str)]) -> Workspace {
+    let dir = tempfile::tempdir().unwrap();
+    let root = oxabl_common::canonical_path(dir.path()).unwrap();
+    let mut files: Vec<(&str, &str)> = vec![("oxabl.toml", USAGE_CONFIG), ("db/shop.df", schema)];
+    files.extend_from_slice(programs);
+    for (name, text) in files {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    Workspace { _dir: dir, root }
+}
+
+fn ask_usage(session: &mut Session) {
+    answer(session, "oxabl/tableUsage", json!({"table": "customer"}));
+}
+
+/// The messages of the findings of `code` that the lint of `text` published.
+fn messages(session: &mut Session, path: &Path, text: &str, code: &str) -> Vec<String> {
+    let uri = open_df(session, path, 1, text);
+    published(session, &uri, Some(1))
+        .iter()
+        .filter(|d| d["code"] == json!(code))
+        .map(|d| d["message"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_new_name_that_an_abbreviation_in_the_workspace_means_names_the_place_of_the_use() {
+    let base = format!("{CUSTOMERS}.\n");
+    let ws = usage_workspace(
+        &base,
+        &[(
+            "a.p",
+            "FIND FIRST customer NO-LOCK.\nDISPLAY customer.CustNum.\nDISPLAY customer.CustNa.\n",
+        )],
+    );
+    let edited =
+        format!("{CUSTOMERS}ADD FIELD \"CustNa\" OF \"customer\" AS character\n  ORDER 40\n\n.\n");
+    let mut session = Session::start(&ws.root);
+    // With no usage asked for, the message is the plain one.
+    let plain = messages(&mut session, &ws.path("db/shop.df"), &edited, "DF012");
+    assert_eq!(plain.len(), 1, "{plain:?}");
+    assert!(!plain[0].contains("would break"), "{plain:?}");
+
+    ask_usage(&mut session);
+    let uri = file_uri(&ws.path("db/shop.df"));
+    change(&mut session, &uri, 2, &edited);
+    let found = published(&session, &uri, Some(2));
+    let message = found
+        .iter()
+        .find(|d| d["code"] == json!("DF012"))
+        .map(|d| d["message"].as_str().unwrap().to_string())
+        .unwrap_or_else(|| panic!("{found:#?}"));
+    assert!(
+        message.ends_with("; 1 use would break, such as a.p:3"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_redundant_index_says_whether_a_search_of_the_workspace_chooses_it() {
+    let schema = format!("{CUSTOMERS}{REDUNDANT}");
+    for (program, ending) in [
+        (
+            "FOR EACH customer NO-LOCK BY customer.Region:\nEND.\n",
+            "; a search of the workspace chooses it, so check the access before you drop it",
+        ),
+        (
+            "FIND FIRST customer WHERE customer.CustNum = 1 NO-LOCK.\n",
+            ", and no search of the workspace chooses it",
+        ),
+    ] {
+        let ws = usage_workspace(&schema, &[("a.p", program)]);
+        let mut session = Session::start(&ws.root);
+        let plain = messages(&mut session, &ws.path("db/shop.df"), &schema, "DF008");
+        assert_eq!(plain.len(), 1, "{plain:?}");
+        assert!(
+            plain[0].ends_with("so `Region` adds no access path"),
+            "{plain:?}"
+        );
+
+        ask_usage(&mut session);
+        let uri = file_uri(&ws.path("db/shop.df"));
+        change(&mut session, &uri, 2, &schema);
+        let found = published(&session, &uri, Some(2));
+        let message = found
+            .iter()
+            .find(|d| d["code"] == json!("DF008"))
+            .map(|d| d["message"].as_str().unwrap().to_string())
+            .unwrap_or_else(|| panic!("{found:#?}"));
+        assert!(message.ends_with(ending), "{message}");
+    }
+}
+
+#[test]
+fn a_dynamic_query_hides_the_claim_that_no_search_chooses_an_index() {
+    let schema = format!("{CUSTOMERS}{REDUNDANT}");
+    let dynamic = "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nCREATE QUERY h.\n\
+                   h:QUERY-PREPARE(\"FOR EACH customer\").\n";
+    let ws = usage_workspace(&schema, &[("a.p", dynamic)]);
+    let mut session = Session::start(&ws.root);
+    ask_usage(&mut session);
+    let found = messages(&mut session, &ws.path("db/shop.df"), &schema, "DF008");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].ends_with("so `Region` adds no access path"),
+        "{found:?}"
+    );
+}

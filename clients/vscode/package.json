@@ -226,6 +226,12 @@
         "icon": "$(preview)"
       },
       {
+        "command": "oxabl.schema.fieldUsage",
+        "title": "Show Readers and Writers",
+        "category": "oxabl",
+        "icon": "$(references)"
+      },
+      {
         "command": "oxabl.docs.openAtCursor",
         "title": "oxabl: Open Documentation at Cursor"
       },
@@ -600,9 +606,14 @@
           "group": "1_open@1"
         },
         {
+          "command": "oxabl.schema.fieldUsage",
+          "when": "view == oxabl.schema && viewItem == field",
+          "group": "1_open@2"
+        },
+        {
           "command": "oxabl.schema.open",
           "when": "view == oxabl.schema && viewItem =~ /^(database|table|field|index|sequence|problem)$/",
-          "group": "1_open@2"
+          "group": "1_open@3"
         },
         {
           "command": "oxabl.schema.copyName",
@@ -630,6 +641,10 @@
         },
         {
           "command": "oxabl.schema.showTable",
+          "when": "false"
+        },
+        {
+          "command": "oxabl.schema.fieldUsage",
           "when": "false"
         },
         {

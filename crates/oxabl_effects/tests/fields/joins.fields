@@ -1,0 +1,30 @@
+field @5 read ordhead.CustNum
+field @5 read customer.CustNum
+field @6 read customer.CustNum
+field @6 read ordhead.CustNum
+field @6 read ordhead.Status
+field @7 read ordhead.CustNum
+field @7 read customer.CustNum
+field @7 read ordhead.OrdNum
+field @9 read ordhead.CustNum
+field @9 read ordhead.OrdNum
+field @11 read ordhead.CustNum
+field @11 read customer.CustNum
+table @5 customer
+table @5 ordhead
+table @6 customer
+table @6 ordhead
+table @7 customer
+table @7 ordhead
+table @8 customer
+table @8 ordhead
+table @9 customer
+table @9 ordhead
+table @10 customer
+table @11 ordhead
+effect @5 read ordhead read[CustNum] join(CustNum eq customer.CustNum where)
+effect @6 read ordhead read[CustNum,Status] join(CustNum gt customer.CustNum where)
+effect @7 read ordhead read[CustNum,OrdNum] join(CustNum eq customer.CustNum where or)
+effect @8 read ordhead read[CustNum] join(CustNum eq customer.CustNum of)
+effect @9 read ordhead read[CustNum,OrdNum]
+effect @11 read ordhead read[CustNum] join(CustNum eq customer.CustNum where)

@@ -68,6 +68,29 @@ DF001 reports a table, field, index or sequence name that OpenEdge refuses to lo
 
 The finding sits on the quoted name. `UPDATE` and `DROP` name an object that exists, so they are not judged. A name that no row names, for example an empty field name, gives no finding.
 
+### DF012 `name-shadows-abbreviation`
+
+A field name that is a proper prefix of another field name of the same table, and a table name that is a proper prefix of another table name of the same database, are loaded as written. The cost is in the programs. OpenEdge reads a name that a program writes as the exact name when one has it, else as the one name that has the written text as a prefix (AB11, AB12). A new name that is a prefix of an old name therefore changes two things:
+
+- a program that writes the new name for the old one now means the new object (AB11a, AB12a);
+- a program that writes a shorter prefix of both stops compiling: the compiler refuses a field prefix with error 3509 (AB11c) and a table prefix with error 725 (AB12b).
+
+A program that writes a longer prefix of the old name only (`CustNam`) still compiles (AB11b).
+
+| Id | Schema | Result |
+|---|---|---|
+| NS01 | one table with fields `CustName` and `CustNa` | loads |
+| NS02 | tables `cust` and `customer` | load |
+| NS03 | a base with `CustName` and a delta that adds `CustNa` | loads |
+
+The three load, so the rule is in the `schema` group (a design rule) and not in `default`.
+
+The names of a table, or the tables of a database, are folded to ASCII lower case and sorted once. Each name then scans the names that follow it while they start with it, so the work is O(n log n) for n names plus the pairs. A name has at most 32 characters, so a name is the prefix of the names after it and has at most 31 prefixes among the others, and the pairs are at most 32 for each name. At most 100 pairs are reported for each table and for the database. The scaling test counts the comparisons at 2,000 and at 4,000 tables, and in a table of 2,000 and of 4,000 fields.
+
+A pair is reported when a directive of the file adds a name of it (`ADD FIELD`, `ADD TABLE`) or renames to it (`RENAME FIELD ... TO`, `RENAME TABLE ... TO`). The finding sits on that name, on the shorter one when the file adds both. The names that the file adds are matched with the names that the schema holds after the file, so a name that a later directive renames or drops gives no finding, and neither does a pair that only earlier files make. The tables of a database are those that the file adds, plus every table of the fold when the file reads the files before it, as for DF010.
+
+With the uses of the workspace (`DfInput::uses`, a `SchemaUses`), the message adds how many uses would break, with the first three places. `oxabl check` has no workspace pass, so it gives the plain message. The editor gives the uses when a workspace pass with usage exists (`docs/design/schema-usage.md`).
+
 ## Values
 
 The rules about values read the attributes of a field or a table.
@@ -261,7 +284,7 @@ A `WORD` index on a character array field loads (X15), so the array row skips a 
 
 DF008 reports an index that another index of the same table makes redundant. It is a design rule in `schema`, at warning, in preview: OpenEdge loads the file.
 
-Only an index that an `ADD INDEX` of the file declares can be reported, and only when an `ADD TABLE` or `UPDATE TABLE` of the file names its table. The table and its indexes are judged in the schema after the file, so the covering index can come from an earlier configured file. An index `X` is redundant to an index `Y` when both are active, neither is a `WORD` index, `X` has a field, and the fields of `X` are a leading prefix of the fields of `Y` with the same field name, direction and `ABBREVIATED` flag, and either `X` is not unique or `X` and `Y` have the same fields and `Y` is unique. Two indexes with the same fields and the same uniqueness: the later one in fold order is redundant. A primary `X` is never reported. The finding sits on the name of `X` and names `Y`.
+Only an index that an `ADD INDEX` of the file declares can be reported, and only when an `ADD TABLE` or `UPDATE TABLE` of the file names its table. The table and its indexes are judged in the schema after the file, so the covering index can come from an earlier configured file. An index `X` is redundant to an index `Y` when both are active, neither is a `WORD` index, `X` has a field, and the fields of `X` are a leading prefix of the fields of `Y` with the same field name, direction and `ABBREVIATED` flag, and either `X` is not unique or `X` and `Y` have the same fields and `Y` is unique. Two indexes with the same fields and the same uniqueness: the later one in fold order is redundant. A primary `X` is never reported. The finding sits on the name of `X` and names `Y`. In the editor, when a workspace pass kept usage, the message adds whether a search of the workspace chooses `X` (`SchemaUses::index_chosen`; `docs/design/schema-usage.md`, "In the editor"): a search that does says to check the access before dropping the index, and no search, with no search that oxabl cannot place, says so. Without a pass, or when the pass cannot tell, the message is the plain one.
 
 A unique index that is a proper prefix of another index still enforces its own uniqueness and is not reported. A word index, an inactive index, an empty index and a difference in direction are not reported.
 

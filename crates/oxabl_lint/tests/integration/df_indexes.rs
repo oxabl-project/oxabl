@@ -573,3 +573,61 @@ fn an_ordinary_schema_has_no_finding_of_these_rules() {
         assert!(fields(&found, code).is_empty(), "{code}: {found:?}");
     }
 }
+
+/// What a workspace pass says about the index `ix-a`: the answer of
+/// `SchemaUses::index_chosen`, with the names it was asked about checked.
+struct Chosen(Option<bool>);
+
+impl oxabl_lint::SchemaUses for Chosen {
+    fn breaking_uses(&self, _: &str, _: &str, _: bool, _: usize) -> (Vec<String>, usize) {
+        (Vec::new(), 0)
+    }
+
+    fn index_chosen(&self, table: &str, index: &str) -> Option<bool> {
+        assert_eq!((table, index), ("t", "ix-a"));
+        self.0
+    }
+}
+
+fn df008_message(chosen: Option<Option<bool>>) -> String {
+    use oxabl_lint::{DfInput, Registry};
+
+    let text = two_indexes(
+        &index("ix-a", &index_field("a", "")),
+        &index(
+            "ix-ab",
+            &format!("{}{}", index_field("a", ""), index_field("b", "")),
+        ),
+    );
+    let fixture = super::df_engine::fixture(&[], &text);
+    let uses = chosen.map(Chosen);
+    let input = DfInput {
+        uses: uses
+            .as_ref()
+            .map(|uses| uses as &dyn oxabl_lint::SchemaUses),
+        ..fixture.input()
+    };
+    let found = Registry::builtin().run_df(&input, &super::df_engine::schema_group_on());
+    let found: Vec<_> = found.iter().filter(|d| d.code.0 == DF008).collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    found[0].message.clone()
+}
+
+#[test]
+fn a_redundant_index_says_what_the_searches_of_the_workspace_do_with_it() {
+    let plain = "index `ix-a` is redundant: index `ix-ab` starts with the same fields, so \
+                 `ix-a` adds no access path";
+    // No pass, or a pass that cannot tell: the plain message.
+    assert_eq!(df008_message(None), plain);
+    assert_eq!(df008_message(Some(None)), plain);
+    assert_eq!(
+        df008_message(Some(Some(false))),
+        format!("{plain}, and no search of the workspace chooses it")
+    );
+    assert_eq!(
+        df008_message(Some(Some(true))),
+        format!(
+            "{plain}; a search of the workspace chooses it, so check the access before you drop it"
+        )
+    );
+}

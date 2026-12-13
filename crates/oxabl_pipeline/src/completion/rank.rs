@@ -113,6 +113,8 @@ pub(crate) mod nearness {
 pub(crate) mod fit {
     /// Its type fits the type the place expects.
     pub const FITS: u8 = 0;
+    /// A join of two records: it comes before the names of the place.
+    pub const JOIN: u8 = 0;
     /// A field of a record the statement names, in its `WHERE`.
     pub const STATEMENT_FIELD: u8 = 1;
     pub const OTHER: u8 = 2;

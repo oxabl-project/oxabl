@@ -1,0 +1,193 @@
+//! A run of `oxabl check` pays nothing for the field facts of the database
+//! effects when no enabled rule reads them.
+//!
+//! The field uses, the record uses, the joins and the fields of each effect
+//! cost time in every file and, in the summaries that a run keeps for each
+//! file it reaches, memory for the whole run. This test measures both on a
+//! synthetic workspace where every statement names fields of a table:
+//!
+//! - the bytes that the summaries of a run keep for each file
+//!   (`LintPipeline::build_run_effect_summaries`, what `oxabl check` builds), and
+//! - the allocations of the lint run of one file for each field it names, with
+//!   a strict rule that reads database effects enabled.
+//!
+//! Both are measured as a slope between two sizes, so the cost of the first
+//! file and of the lazy statics is not counted. All input is synthetic.
+
+use std::path::PathBuf;
+
+use oxabl_bench::alloc::{Counting, measure};
+use oxabl_pipeline::{LintPipeline, PipelineConfig};
+use oxabl_schema::SchemaLoader;
+use oxabl_workspace::InMemoryFileSystem;
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+const FEW_FILES: usize = 20;
+const MANY_FILES: usize = 60;
+const FEW_USES: usize = 50;
+const MANY_USES: usize = 250;
+const FIELDS: usize = 20;
+/// Statements for each procedure of a generated file, so a file has several
+/// units and several searches.
+const STATEMENTS: usize = 12;
+
+/// The bytes that the summaries keep for each file of the run: the units and
+/// their solved summaries, about 2,900. With the effects kept it is 24,500, and
+/// with the field facts 48,500.
+const MAX_RETAINED_BYTES_PER_FILE: f64 = 3_300.0;
+/// The allocations of the lint run for each field that a file names. The
+/// scope analysis, the semantic pass and the rules take 17; the field facts of
+/// the effects add 15.
+const MAX_ALLOCATIONS_PER_FIELD_USE: f64 = 20.0;
+
+fn schema() -> oxabl_schema::Schema {
+    let mut df = String::from("ADD TABLE \"item\"\n  AREA \"Data\"\n\n");
+    for field in 0..FIELDS {
+        df.push_str(&format!(
+            "ADD FIELD \"f{field}\" OF \"item\" AS character\n  FORMAT \"x(8)\"\n\n"
+        ));
+    }
+    df.push_str(
+        "ADD INDEX \"i\" ON \"item\"\n  UNIQUE\n  PRIMARY\n  INDEX-FIELD \"f0\" ASCENDING\n\n.\n",
+    );
+    let mut fs = InMemoryFileSystem::new();
+    fs.insert(PathBuf::from("/s.df"), df);
+    let (schema, problems) = SchemaLoader::load_files(&[PathBuf::from("/s.df")], &fs);
+    assert!(problems.is_empty(), "{problems:?}");
+    schema
+}
+
+fn config() -> PipelineConfig {
+    let mut config = PipelineConfig {
+        schema: schema(),
+        schema_loaded: true,
+        include_paths: vec![PathBuf::from("/w")],
+        ..PipelineConfig::default()
+    };
+    config
+        .lint_severities
+        .base_mut()
+        .enable_group("strict.transactions");
+    config
+        .lint_severities
+        .base_mut()
+        .enable_group("strict.access");
+    config
+}
+
+/// A program that reads and writes fields of `item` in `STATEMENTS` places of
+/// each of its procedures, and runs the next program.
+fn program(at: usize, next: Option<usize>) -> String {
+    let mut text = String::new();
+    for procedure in 0..4 {
+        text.push_str(&format!("PROCEDURE p{procedure}:\n"));
+        for s in 0..STATEMENTS {
+            let a = (s * 3) % FIELDS;
+            let b = (s * 3 + 1) % FIELDS;
+            text.push_str(&format!(
+                "  FIND FIRST item WHERE item.f{a} = \"x\" AND item.f{b} = \"y\" NO-LOCK NO-ERROR.\n  item.f{a} = item.f{b}.\n"
+            ));
+        }
+        text.push_str("END PROCEDURE.\n");
+    }
+    if let Some(next) = next {
+        text.push_str(&format!("RUN p{next}.p.\n"));
+    }
+    let _ = at;
+    text
+}
+
+fn workspace(files: usize) -> (InMemoryFileSystem, Vec<PathBuf>) {
+    let mut fs = InMemoryFileSystem::new();
+    let mut known = Vec::new();
+    for at in 0..files {
+        let path = PathBuf::from(format!("/w/p{at}.p"));
+        fs.insert(
+            path.clone(),
+            program(at, (at + 1 < files).then_some(at + 1)),
+        );
+        known.push(path);
+    }
+    (fs, known)
+}
+
+/// The bytes that the summaries of `files` files keep, and how many files they
+/// reached.
+fn retained(files: usize) -> (u64, usize) {
+    let (fs, known) = workspace(files);
+    let config = config();
+    let pipeline = LintPipeline::new(&config, &fs);
+    // One build first, so the lazy statics are not counted.
+    drop(pipeline.build_run_effect_summaries(&known, 1));
+    let (summaries, usage) = measure(|| pipeline.build_run_effect_summaries(&known, 1));
+    let reached = known.iter().filter(|p| summaries.file(p).is_some()).count();
+    drop(summaries);
+    (u64::try_from(usage.retained).unwrap_or(0), reached)
+}
+
+/// A file that names `uses` fields of `item` (two for each statement).
+fn named(uses: usize) -> String {
+    let mut text = String::from("DO TRANSACTION:\n");
+    for s in 0..uses / 2 {
+        let a = s % FIELDS;
+        let b = (s + 1) % FIELDS;
+        text.push_str(&format!(
+            "  FIND FIRST item WHERE item.f{a} = \"x\" EXCLUSIVE-LOCK NO-ERROR.\n  item.f{b} = \"y\".\n"
+        ));
+    }
+    text.push_str("END.\n");
+    text
+}
+
+fn allocations(uses: usize) -> u64 {
+    let config = config();
+    let fs = InMemoryFileSystem::new();
+    let pipeline = LintPipeline::new(&config, &fs);
+    let source = named(uses);
+    // One run first, so the lazy statics and the rule registry are not
+    // counted.
+    drop(pipeline.run(&source));
+    let (result, usage) = measure(|| pipeline.run(&source));
+    assert!(!result.failed_run());
+    usage.allocations
+}
+
+/// The counters are global, so the two measurements run in one test, one
+/// after the other.
+#[test]
+fn field_facts_cost_nothing_when_no_rule_reads_them() {
+    let (few, few_reached) = retained(FEW_FILES);
+    let (many, many_reached) = retained(MANY_FILES);
+    assert_eq!(
+        (few_reached, many_reached),
+        (FEW_FILES, MANY_FILES),
+        "the summaries reached every file"
+    );
+    let per_file = many.saturating_sub(few) as f64 / (MANY_FILES - FEW_FILES) as f64;
+    eprintln!(
+        "retained: {few} bytes for {FEW_FILES} files, {many} for {MANY_FILES}: {per_file} each"
+    );
+
+    let few = allocations(FEW_USES);
+    let many = allocations(MANY_USES);
+    let per_use = many.saturating_sub(few) as f64 / (MANY_USES - FEW_USES) as f64;
+    eprintln!("allocations: {few} for {FEW_USES} uses, {many} for {MANY_USES}: {per_use} each");
+
+    let mut problems = Vec::new();
+    if per_file > MAX_RETAINED_BYTES_PER_FILE {
+        problems.push(format!(
+            "the summaries keep {per_file} bytes for each file, over \
+             {MAX_RETAINED_BYTES_PER_FILE}: the effects of each file are kept for a run that \
+             reads none of them"
+        ));
+    }
+    if per_use > MAX_ALLOCATIONS_PER_FIELD_USE {
+        problems.push(format!(
+            "{per_use} allocations for each field use, over {MAX_ALLOCATIONS_PER_FIELD_USE}: \
+             the field facts of the effects are computed for a run that reads none"
+        ));
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+}

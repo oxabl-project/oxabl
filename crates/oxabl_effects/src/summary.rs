@@ -123,7 +123,15 @@ impl Node {
         Node {
             effects,
             calls,
-            unknown: unit.unknown.iter().map(|(r, _)| *r).collect(),
+            // A field named at run time leaves the table of a read known: a
+            // summary is by table, so the reason belongs to the field
+            // facts of the unit and not to its summary.
+            unknown: unit
+                .unknown
+                .iter()
+                .map(|(r, _)| *r)
+                .filter(|r| *r != EffectUnknown::DynamicField)
+                .collect(),
         }
     }
 }

@@ -431,3 +431,294 @@ fn the_valexp_of_a_real_schema_gives_no_finding() {
         run.stdout
     );
 }
+
+// The rules of `docs/design/integrity-rules.md` read ABL, and need the schema.
+
+/// A table `t` with a mandatory field that starts at `?`.
+const INTEGRITY_DF: &str = "ADD TABLE \"t\"\n  AREA \"Schema Area\"\n\n\
+                            ADD FIELD \"f\" OF \"t\" AS character\n  INITIAL ?\n  MANDATORY\n  \
+                            POSITION 2\n  ORDER 10\n\n\
+                            ADD FIELD \"g\" OF \"t\" AS integer\n  INITIAL \"0\"\n  \
+                            POSITION 3\n  ORDER 20\n\n.\n";
+
+fn lint_config(enable: &str) -> String {
+    format!(
+        "[workspace]\nname = \"p\"\n\n[workspace.schema]\nfiles = [\"db/a.df\"]\n\n\
+         [workspace.lint]\nenable = {enable}\n"
+    )
+}
+
+/// An ABL workspace with the schema `db/a.df` and the given files.
+fn abl_workspace(config: &str, df: &str, files: &[(&str, &str)]) -> TempDir {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    write(&root.join("oxabl.toml"), config);
+    write(&root.join("db/a.df"), df);
+    for (path, contents) in files {
+        write(&root.join(path), contents);
+    }
+    dir
+}
+
+fn rows_of(run: &Run, code: &str) -> Vec<serde_json::Value> {
+    rows(run)
+        .into_iter()
+        .filter(|row| row["code"] == code)
+        .collect()
+}
+
+#[test]
+fn ig001_is_reported_at_the_create_when_its_group_is_on() {
+    let program = "DO TRANSACTION:\n    CREATE t.\n    t.g = 1.\nEND.\n";
+    let dir = abl_workspace(
+        &lint_config("[\"strict.integrity\", \"style\"]"),
+        INTEGRITY_DF,
+        &[("src/x.p", program)],
+    );
+    let run = check(dir.path(), &[".", "--json"]);
+    let found = rows_of(&run, "IG001");
+    assert_eq!(
+        found.len(),
+        1,
+        "stdout:\n{}\nstderr:\n{}",
+        run.stdout,
+        run.stderr
+    );
+    let row = &found[0];
+    assert!(row["path"].as_str().unwrap().ends_with("src/x.p"), "{row}");
+    assert_eq!(row["severity"], "warning");
+    assert_eq!(row["start"]["line"], 2);
+    assert!(row["message"].as_str().unwrap().contains("`t.f`"), "{row}");
+}
+
+#[test]
+fn the_strict_group_turns_on_the_integrity_rules() {
+    let program = "DO TRANSACTION:\n    CREATE t.\n    t.g = 1.\nEND.\n";
+    let dir = abl_workspace(
+        &lint_config("[\"strict\"]"),
+        INTEGRITY_DF,
+        &[("src/x.p", program)],
+    );
+    let run = check(dir.path(), &[".", "--json"]);
+    assert_eq!(rows_of(&run, "IG001").len(), 1, "{}", run.stdout);
+}
+
+#[test]
+fn the_integrity_rules_are_off_by_default() {
+    let program = "DO TRANSACTION:\n    CREATE t.\n    t.g = 1.\nEND.\n";
+    let dir = abl_workspace(
+        "[workspace]\nname = \"p\"\n\n[workspace.schema]\nfiles = [\"db/a.df\"]\n",
+        INTEGRITY_DF,
+        &[("src/x.p", program)],
+    );
+    let run = check(dir.path(), &[".", "--json"]);
+    assert!(rows_of(&run, "IG001").is_empty(), "{}", run.stdout);
+}
+
+#[test]
+fn ig001_is_silent_for_an_assigned_field_and_for_a_call() {
+    let program = "DO TRANSACTION:\n    CREATE t.\n    t.f = \"x\".\nEND.\n\
+                   DO TRANSACTION:\n    CREATE t.\n    RUN other.p.\nEND.\n";
+    let dir = abl_workspace(
+        &lint_config("[\"strict.integrity\"]"),
+        INTEGRITY_DF,
+        &[("src/x.p", program)],
+    );
+    let run = check(dir.path(), &[".", "--json"]);
+    assert!(rows_of(&run, "IG001").is_empty(), "{}", run.stdout);
+}
+
+/// A table `u` whose unique key starts at `0`, and a table `v` whose key
+/// starts at `?`.
+const KEY_DF: &str = "ADD TABLE \"u\"\n  AREA \"Schema Area\"\n\n\
+                      ADD FIELD \"k\" OF \"u\" AS integer\n  INITIAL \"0\"\n  \
+                      POSITION 2\n  ORDER 10\n\n\
+                      ADD FIELD \"n\" OF \"u\" AS integer\n  INITIAL \"0\"\n  \
+                      POSITION 3\n  ORDER 20\n\n\
+                      ADD INDEX \"uk\" ON \"u\"\n  AREA \"Schema Area\"\n  UNIQUE\n  PRIMARY\n  \
+                      INDEX-FIELD \"k\" ASCENDING\n\n\
+                      ADD TABLE \"v\"\n  AREA \"Schema Area\"\n\n\
+                      ADD FIELD \"k\" OF \"v\" AS integer\n  INITIAL ?\n  \
+                      POSITION 2\n  ORDER 10\n\n\
+                      ADD INDEX \"vk\" ON \"v\"\n  AREA \"Schema Area\"\n  UNIQUE\n  PRIMARY\n  \
+                      INDEX-FIELD \"k\" ASCENDING\n\n.\n";
+
+#[test]
+fn ig002_is_reported_for_a_key_left_at_its_initial_value_and_not_for_one_at_unknown() {
+    let program = "REPEAT TRANSACTION:\n    CREATE u.\n    u.n = 1.\n    LEAVE.\nEND.\n\
+                   REPEAT TRANSACTION:\n    CREATE v.\n    LEAVE.\nEND.\n";
+    let dir = abl_workspace(
+        &lint_config("[\"strict.integrity\"]"),
+        KEY_DF,
+        &[("src/x.p", program)],
+    );
+    let run = check(dir.path(), &[".", "--json"]);
+    let found = rows_of(&run, "IG002");
+    assert_eq!(
+        found.len(),
+        1,
+        "stdout:\n{}\nstderr:\n{}",
+        run.stdout,
+        run.stderr
+    );
+    assert_eq!(found[0]["start"]["line"], 2);
+    assert!(found[0]["message"].as_str().unwrap().contains("`uk` (`k`)"));
+}
+
+/// A table `v` with a validation on `f`.
+const VALEXP_DF: &str = "ADD TABLE \"v\"\n  AREA \"Schema Area\"\n\n\
+                         ADD FIELD \"f\" OF \"v\" AS integer\n  INITIAL \"0\"\n  \
+                         VALEXP \"f > 0\"\n  VALMSG \"f must be positive\"\n  \
+                         POSITION 2\n  ORDER 10\n\n\
+                         ADD FIELD \"g\" OF \"v\" AS integer\n  INITIAL \"0\"\n  \
+                         POSITION 3\n  ORDER 20\n\n.\n";
+
+#[test]
+fn ig003_is_reported_at_an_assignment_and_not_at_set() {
+    let program = "FIND FIRST v.\nASSIGN v.f = -1.\nv.g = 1.\nSET v.f.\n";
+    let dir = abl_workspace(
+        &lint_config("[\"strict.integrity\"]"),
+        VALEXP_DF,
+        &[("src/x.p", program)],
+    );
+    let run = check(dir.path(), &[".", "--json"]);
+    let found = rows_of(&run, "IG003");
+    assert_eq!(
+        found.len(),
+        1,
+        "stdout:\n{}\nstderr:\n{}",
+        run.stdout,
+        run.stderr
+    );
+    assert_eq!(found[0]["start"]["line"], 2);
+    assert!(found[0]["message"].as_str().unwrap().contains("`f > 0`"));
+}
+
+/// A table `customer` with the fields that the style cases abbreviate.
+const NAMES_DF: &str = "ADD TABLE \"customer\"\n  AREA \"Schema Area\"\n\n\
+                        ADD FIELD \"CustNum\" OF \"customer\" AS integer\n  INITIAL \"0\"\n  \
+                        POSITION 2\n  ORDER 10\n\n\
+                        ADD FIELD \"CustName\" OF \"customer\" AS character\n  INITIAL \"\"\n  \
+                        POSITION 3\n  ORDER 20\n\n\
+                        ADD FIELD \"Region\" OF \"customer\" AS character\n  INITIAL \"\"\n  \
+                        POSITION 4\n  ORDER 30\n\n.\n";
+
+const NAMES_PROGRAM: &str = "FIND FIRST cust NO-LOCK.\nDISPLAY customer.CustNa.\n";
+
+#[test]
+fn st001_is_reported_with_the_style_group_and_not_with_the_strict_group() {
+    let dir = abl_workspace(
+        &lint_config("[\"strict.integrity\", \"style\"]"),
+        NAMES_DF,
+        &[("src/x.p", NAMES_PROGRAM)],
+    );
+    let run = check(dir.path(), &[".", "--json"]);
+    let found = rows_of(&run, "ST001");
+    assert_eq!(
+        found.len(),
+        2,
+        "stdout:\n{}\nstderr:\n{}",
+        run.stdout,
+        run.stderr
+    );
+    let mut at: Vec<_> = found.iter().map(|r| r["start"]["line"].as_u64()).collect();
+    at.sort();
+    assert_eq!(at, [Some(1), Some(2)]);
+    assert_eq!(found[0]["severity"], "warning");
+
+    let strict = abl_workspace(
+        &lint_config("[\"strict\"]"),
+        NAMES_DF,
+        &[("src/x.p", NAMES_PROGRAM)],
+    );
+    let run = check(strict.path(), &[".", "--json"]);
+    assert!(rows_of(&run, "ST001").is_empty(), "{}", run.stdout);
+}
+
+#[test]
+fn ig001_and_st001_are_both_reported_when_both_groups_are_on() {
+    let df = format!("{}\n{}", INTEGRITY_DF.trim_end_matches(".\n"), NAMES_DF);
+    let program = "DO TRANSACTION:\n    CREATE t.\n    t.g = 1.\nEND.\nFIND FIRST cust NO-LOCK.\n";
+    let dir = abl_workspace(
+        &lint_config("[\"strict.integrity\", \"style\"]"),
+        &df,
+        &[("src/x.p", program)],
+    );
+    let run = check(dir.path(), &[".", "--json"]);
+    assert_eq!(rows_of(&run, "IG001").len(), 1, "{}", run.stdout);
+    assert_eq!(rows_of(&run, "ST001").len(), 1, "{}", run.stdout);
+}
+
+#[test]
+fn check_fix_writes_the_full_names_in_the_root_and_leaves_an_include_alone() {
+    let config = format!(
+        "{}\n[workspace.sources]\ninclude_paths = [\"src\"]\n",
+        lint_config("[\"style\"]")
+    );
+    let program = "FIND FIRST cust NO-LOCK.\nDISPLAY customer.CustNa.\n{inc.i}\n";
+    let include = "DISPLAY customer.Reg.\n";
+    let dir = abl_workspace(
+        &config,
+        NAMES_DF,
+        &[("src/x.p", program), ("src/inc.i", include)],
+    );
+    let run = check(dir.path(), &["--fix", "src/x.p"]);
+    assert!(
+        run.stderr.is_empty() || !run.stderr.contains("error"),
+        "{}",
+        run.stderr
+    );
+    let root = fs::read_to_string(dir.path().join("src/x.p")).unwrap();
+    assert_eq!(
+        root, "FIND FIRST customer NO-LOCK.\nDISPLAY customer.CustName.\n{inc.i}\n",
+        "stdout:\n{}",
+        run.stdout
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("src/inc.i")).unwrap(),
+        include
+    );
+    // The include still has its finding, with no fix to write.
+    let again = check(dir.path(), &["--json", "src"]);
+    let left = rows_of(&again, "ST001");
+    assert_eq!(left.len(), 1, "{}", again.stdout);
+    assert!(
+        left[0]["path"].as_str().unwrap().ends_with("inc.i"),
+        "{}",
+        left[0]
+    );
+    assert!(left[0].get("fixes").is_none(), "{}", left[0]);
+}
+
+#[test]
+fn df012_is_reported_at_the_name_that_the_file_adds() {
+    let a = "ADD TABLE \"customer\"\n  AREA \"Schema Area\"\n\n\
+             ADD FIELD \"CustName\" OF \"customer\" AS character\n  POSITION 2\n\n.\n";
+    let b = "ADD FIELD \"CustNa\" OF \"customer\" AS character\n  POSITION 3\n\n.\n";
+    let config = format!("{CONFIG}\n[workspace.lint]\nenable = [\"schema\"]\n");
+    let dir = workspace_with(&config, a, b);
+    let run = check(dir.path(), &[".", "--json"]);
+    let found = rows_of(&run, "DF012");
+    assert_eq!(
+        found.len(),
+        1,
+        "stdout:\n{}\nstderr:\n{}",
+        run.stdout,
+        run.stderr
+    );
+    let row = &found[0];
+    assert!(row["path"].as_str().unwrap().ends_with("db/b.df"), "{row}");
+    assert_eq!(row["severity"], "warning");
+    assert_eq!(row["start"]["line"], 1);
+    assert_eq!(row["start"]["column"], 11);
+    assert!(
+        row["message"].as_str().unwrap().contains("`CustName`"),
+        "{row}"
+    );
+    // The schema group is off by default, and `strict` does not turn it on.
+    for enable in ["", "[workspace.lint]\nenable = [\"strict\"]\n"] {
+        let dir = workspace_with(&format!("{CONFIG}\n{enable}"), a, b);
+        let run = check(dir.path(), &[".", "--json"]);
+        assert!(rows_of(&run, "DF012").is_empty(), "{}", run.stdout);
+    }
+}

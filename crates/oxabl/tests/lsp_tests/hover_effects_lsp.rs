@@ -248,7 +248,8 @@ fn effects_through_a_run_are_marked_apart() {
          - `Item`: read EXCLUSIVE-LOCK, update\n\
          - `Item` through `ReadItems`: read NO-LOCK\n\
          - `Item` through `archive.p`: read EXCLUSIVE-LOCK, delete\n\
-         - `Ledger` through `archive.p`: create, update"
+         - `Ledger` through `archive.p`: create, update\n\n\
+         Writes fields: Item.Price"
     );
     // A RUN target program: its own effects are direct.
     let hover = markdown(&mut session, &main, MAIN, "jobs/archive.p.\nDISPLAY");
@@ -256,7 +257,8 @@ fn effects_through_a_run_are_marked_apart() {
         effects(&hover),
         "**Database effects**\n\
          - `Item`: read EXCLUSIVE-LOCK, delete\n\
-         - `Ledger`: create, update"
+         - `Ledger`: create, update\n\n\
+         Writes fields: Ledger.Note"
     );
 }
 

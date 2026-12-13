@@ -10,9 +10,11 @@ use oxabl_scope::{FileScopes, ReadKind, Table, TxKind, UnitScopes, Update, Updat
 
 use super::handle_support::quote;
 
-/// Whether the file is left unjudged: something the analysis cannot see (a
-/// recovered parse, an unexpanded include, the work budget) may change every
-/// answer, and an Unknown answer never makes a finding.
+/// Whether the scope analysis gave an unknown for the file (a name or write it
+/// could not place). It does not cover a recovered parse or an include that
+/// did not arrive: the scope analysis gives no unknown for those, and a rule
+/// that must stay silent for them also checks `AnalysisContext::parse_recovered`
+/// and `elided_includes` (see `integrity_support::not_judged`).
 pub(crate) fn not_judged(scopes: &FileScopes) -> bool {
     !scopes.unknown().is_empty()
 }

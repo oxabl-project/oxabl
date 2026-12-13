@@ -259,6 +259,11 @@ pub mod panic_sites {
     /// [`count_requested`](super::count_requested). The marker is in one of the
     /// call's arguments, as the JSON text of the call carries it.
     pub const DAEMON_TOOL: &str = "daemon.tool";
+    /// A usage request in the daemon (`oxabl/tableUsage`, `oxabl/fieldUsage`,
+    /// `oxabl/indexUsage`), before it asks for the workspace pass, for
+    /// [`hold_if_injected`](super::hold_if_injected). The marker is in the
+    /// request's JSON text or in the workspace root path.
+    pub const DAEMON_USAGE: &str = "daemon.usage";
     /// The longest wait of `oxabl mcp` for the daemon's answer to one call, for
     /// [`injected_limit_at`](super::injected_limit_at). The marker is in the
     /// workspace root path.

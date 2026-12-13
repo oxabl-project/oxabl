@@ -82,11 +82,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use oxabl_analyze::{
-    BranchDirective, CollectSettings, CollectedDiagnostic, CollectedDiagnostics, DiagnosticSource,
-    DirectInclude, ExpandOptions, ExpandedFile, IncludeOrigin, IncludeOriginDiagnostic,
-    PreprocessMode, RuleSelection, SkippedText, UnresolvedInclude, analyze_from_expanded,
-    analyze_from_expanded_inspecting, collect_from_expanded_with_settings, collect_from_parsed,
-    expand_source_recording, expand_source_with,
+    AnalysisEnv, BranchDirective, CollectSettings, CollectedDiagnostic, CollectedDiagnostics,
+    DiagnosticSource, DirectInclude, ExpandOptions, ExpandedFile, IncludeOrigin,
+    IncludeOriginDiagnostic, PreprocessMode, RuleSelection, SharedFactsSink, SkippedText,
+    UnresolvedInclude, analyze_from_expanded, analyze_from_expanded_sinking,
+    collect_from_expanded_with_settings, collect_from_parsed, expand_source_recording,
+    expand_source_with,
 };
 
 use crate::unit::{ExpandedUnit, LazyRawUnit};
@@ -143,7 +144,9 @@ use oxabl_semantic::{
 };
 use oxabl_workspace::{FileSystem, Observations, Observed, is_include_fragment};
 
+use crate::usage::FileUsage;
 use crate::{PipelineConfig, ROOT_FILE_ID};
+use oxabl_schema::Schema;
 
 /// The preprocessed root buffer — the output of the first phase.
 ///
@@ -285,6 +288,50 @@ pub fn encrypted_root_diagnostics() -> CollectedDiagnostics {
     }])
 }
 
+/// Turns the effects that the run's shared analyses made into the compact rows
+/// of [`LintResult::usage`], so the effects themselves are not kept.
+struct UsageSlot<'a> {
+    root: &'a Path,
+    expanded: &'a ExpandedFile,
+    schema: &'a Schema,
+    kept: RefCell<Option<Arc<FileUsage>>>,
+}
+
+impl SharedFactsSink for UsageSlot<'_> {
+    fn collect(
+        &self,
+        shared: &oxabl_lint::RunShared<'_>,
+        program: oxabl_ast::StmtList,
+        ctx: &oxabl_semantic::AnalysisContext<'_>,
+    ) {
+        // The run keeps the table level only when no enabled rule reads field
+        // facts, and the usage rows are made of them: analyse again, with a
+        // run of its own, rather than read what was not computed.
+        let fresh;
+        let effects = match shared.effects(program, ctx) {
+            kept if !kept.tables_only() => kept,
+            _ => {
+                fresh = oxabl_lint::RunShared::default();
+                fresh.effects(program, ctx)
+            }
+        };
+        let usage = FileUsage::of(self.root, self.expanded, effects, self.schema);
+        *self.kept.borrow_mut() = Some(Arc::new(usage));
+    }
+}
+
+/// The usage rows of an analysis with no lint rules. Its sink reads a context
+/// that does not say that the parse recovered from an error, so the run says it
+/// afterwards: such a parse is a gap of the file.
+fn kept_usage(slot: Option<UsageSlot<'_>>, parse_recovered: bool) -> Option<Arc<FileUsage>> {
+    let mut usage = slot?.kept.take()?;
+    if parse_recovered {
+        // The sink made the only handle, so this copies nothing.
+        Arc::make_mut(&mut usage).note_recovered_parse();
+    }
+    Some(usage)
+}
+
 /// One lint run's outcome, kept private so a [`LintResult`] cannot be built into
 /// a contradictory state (diagnostics *and* a panic).
 enum Outcome {
@@ -300,6 +347,9 @@ enum Outcome {
         dependency_paths: Vec<PathBuf>,
         /// The names of the include references the run did not read.
         unread_includes: Vec<String>,
+        /// The usage rows of the file, kept when the run was asked for them
+        /// ([`LintPipeline::with_usage`]).
+        usage: Option<Arc<FileUsage>>,
     },
     /// The run never produced a result: a contained panic (R3, R20).
     Failed(InternalPanic),
@@ -346,7 +396,27 @@ impl LintResult {
                 semantic,
                 dependency_paths,
                 unread_includes: Vec::new(),
+                usage: None,
             },
+        }
+    }
+
+    /// The result with the usage rows of the file.
+    fn with_usage(mut self, kept: Option<Arc<FileUsage>>) -> Self {
+        if let Outcome::Computed { usage, .. } = &mut self.outcome {
+            *usage = kept;
+        }
+        self
+    }
+
+    /// The usage rows of the file: what its database effects read and write,
+    /// in the places of the files that wrote them. `None` on a failed run, on
+    /// a fatal preprocessing failure, with no schema loaded, and when the run
+    /// was not asked for them ([`LintPipeline::with_usage`]).
+    pub fn usage(&self) -> Option<&Arc<FileUsage>> {
+        match &self.outcome {
+            Outcome::Computed { usage, .. } => usage.as_ref(),
+            Outcome::Failed(_) => None,
         }
     }
 
@@ -565,12 +635,14 @@ impl std::fmt::Debug for LintResult {
                 semantic,
                 dependency_paths,
                 unread_includes,
+                usage,
             } => f
                 .debug_struct("LintResult::Computed")
                 .field("diagnostics", diagnostics)
                 .field("semantic", &semantic.as_ref().map(|_| "<Semantic>"))
                 .field("dependency_paths", dependency_paths)
                 .field("unread_includes", unread_includes)
+                .field("usage", &usage.as_ref().map(|_| "<FileUsage>"))
                 .finish(),
         }
     }
@@ -635,6 +707,8 @@ pub struct LintPipeline<'a> {
     class_catalog: Option<&'a (dyn crate::completion::ClassCatalog + Sync)>,
     /// See [`LintPipeline::with_deferred_class_listing`].
     defer_class_listing: bool,
+    /// See [`LintPipeline::with_usage`].
+    usage: bool,
 }
 
 /// What the run handles of one walk share across threads: one cross-file index
@@ -722,6 +796,7 @@ impl<'a> SharedRun<'a> {
             closures: Some(&self.closures),
             class_catalog: None,
             defer_class_listing: false,
+            usage: false,
         }
     }
 
@@ -926,6 +1001,7 @@ impl<'a> LintPipeline<'a> {
             closures: None,
             class_catalog: None,
             defer_class_listing: false,
+            usage: false,
         }
     }
 
@@ -979,6 +1055,18 @@ impl<'a> LintPipeline<'a> {
     #[must_use]
     pub fn with_deferred_class_listing(mut self) -> Self {
         self.defer_class_listing = true;
+        self
+    }
+
+    /// Keep the usage rows of each analysed file on its [`LintResult`]
+    /// ([`LintResult::usage`]): made from the effects that the strict rules
+    /// read, taken from the run's shared analyses, so no second analysis runs.
+    /// Off by default, because a client that wants no usage pays for the
+    /// scope and effects analyses of every file only when it asks. A run with
+    /// no schema loaded keeps none.
+    #[must_use]
+    pub fn with_usage(mut self, usage: bool) -> Self {
+        self.usage = usage;
         self
     }
 
@@ -1212,6 +1300,7 @@ impl<'a> LintPipeline<'a> {
             closures: self.closures,
             class_catalog: self.class_catalog,
             defer_class_listing: self.defer_class_listing,
+            usage: self.usage,
         }
     }
 
@@ -1278,7 +1367,7 @@ impl<'a> LintPipeline<'a> {
         }
         cache
             .get_or_insert_with(|| {
-                Arc::new(self.build_effect_summaries(expansion, self.known_files))
+                Arc::new(self.build_lint_effect_summaries(expansion, self.known_files))
             })
             .clone()
     }
@@ -1918,22 +2007,40 @@ impl<'a> LintPipeline<'a> {
         } else {
             SourceContext::CompilationUnit
         };
+        let usage_slot = self.usage_slot(expanded);
         let ((semantic, parse_recovered), inspected) = self.with_run_index(|index| {
-            analyze_from_expanded_inspecting(
-                expanded,
-                &self.config.schema,
-                self.config.schema_loaded,
+            let env = AnalysisEnv {
+                schema: &self.config.schema,
+                schema_loaded: self.config.schema_loaded,
                 index,
                 source_context,
+            };
+            analyze_from_expanded_sinking(
+                expanded,
+                env,
                 inspect,
+                usage_slot.as_ref().map(|slot| slot as &dyn SharedFactsSink),
             )
         });
         let mut diagnostics = CollectedDiagnostics::new(Vec::new());
         diagnostics.parse_recovered = parse_recovered;
+        let usage = kept_usage(usage_slot, parse_recovered);
         (
-            LintResult::computed(Some(Box::new(semantic)), diagnostics, dependency_paths),
+            LintResult::computed(Some(Box::new(semantic)), diagnostics, dependency_paths)
+                .with_usage(usage),
             inspected,
         )
+    }
+
+    /// The collector of the usage rows of `expanded`, when the run was asked
+    /// for them and a schema is loaded.
+    fn usage_slot<'e>(&'e self, expanded: &'e ExpandedFile) -> Option<UsageSlot<'e>> {
+        (self.usage && self.config.schema_loaded).then(|| UsageSlot {
+            root: self.file().unwrap_or(Path::new("")),
+            expanded,
+            schema: &self.config.schema,
+            kept: RefCell::new(None),
+        })
     }
 
     /// Whether any context-free rule is enabled for this handle's file.
@@ -2049,6 +2156,7 @@ impl<'a> LintPipeline<'a> {
                     .as_ref()
                     .and_then(|s| s.file(self.file().unwrap_or(Path::new(""))))
                     .map(|f| f as &dyn oxabl_lint::CalleeSummaries);
+                let usage_slot = self.usage_slot(expanded);
                 let settings = CollectSettings {
                     schema: &self.config.schema,
                     schema_loaded: self.config.schema_loaded,
@@ -2058,6 +2166,7 @@ impl<'a> LintPipeline<'a> {
                     summaries: provider,
                     external_packages: &self.config.external_packages,
                     workspace_class_listing_opaque: self.config.class_listing_opaque(),
+                    sink: usage_slot.as_ref().map(|slot| slot as &dyn SharedFactsSink),
                 };
                 let (semantic, mut diagnostics) = self.with_run_index(|index| match unit {
                     Some((tokens, program)) => {
@@ -2068,6 +2177,7 @@ impl<'a> LintPipeline<'a> {
                 self.place_fixes(expansion, &mut diagnostics);
                 LintResult::computed(semantic.map(Box::new), diagnostics, dependency_paths)
                     .with_unread_includes(expanded)
+                    .with_usage(usage_slot.and_then(|slot| slot.kept.take()))
             }
             // Fatal preprocessing failure: no model, and the preprocessor's own
             // loud errors are the whole diagnostic set.

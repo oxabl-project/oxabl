@@ -190,6 +190,7 @@ fn ask(with_catalog: bool, marked: &str) -> Option<CompletionList> {
         config: &config,
         listing: &FreshListing(&fs),
         classes: None,
+        relations: None,
     };
     complete(&request, Some(&base))
 }
@@ -356,6 +357,7 @@ fn a_type_with_a_base_the_catalog_lacks_gives_an_incomplete_list() {
         config: &config,
         listing: &FreshListing(&fs),
         classes: None,
+        relations: None,
     };
     let list = complete(&request, Some(&base)).unwrap();
     assert_eq!(labels(&list), ["Rows"]);
