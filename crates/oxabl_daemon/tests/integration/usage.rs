@@ -123,15 +123,15 @@ fn available<T>(answer: Sourced<T>) -> T {
     }
 }
 
+/// `path` with `/` between its parts, to compare with a literal on every system.
+fn slashed(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 fn names(root: &Path, paths: impl IntoIterator<Item = PathBuf>) -> Vec<String> {
     let mut found: Vec<String> = paths
         .into_iter()
-        .map(|path| {
-            path.strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .into_owned()
-        })
+        .map(|path| slashed(path.strip_prefix(root).unwrap_or(&path)))
         .collect();
     found.sort();
     found
@@ -495,7 +495,12 @@ fn the_units_of_the_table_answer_are_the_routines_of_the_effects_tool() {
         })
         .collect();
     assert_eq!(from_usage, from_tool, "{text}");
-    assert!(from_usage.contains(&("inc/rd.i".to_string(), "main".to_string())));
+    assert!(
+        from_usage
+            .iter()
+            .any(|(file, routine)| slashed(Path::new(file)) == "inc/rd.i" && routine == "main"),
+        "{from_usage:?}"
+    );
 }
 
 #[test]

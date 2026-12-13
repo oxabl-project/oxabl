@@ -240,7 +240,7 @@ fn ended_jobs(daemon: &Daemon, root: &Path, started: u64) -> oxabl_daemon::usage
 #[test]
 fn a_stored_pass_with_usage_gets_one_job_that_builds_its_index_and_relations() {
     let dir = workspace(&[("a.p", OF_JOIN)]);
-    let root = dir.path().canonicalize().unwrap();
+    let root = oxabl_common::canonical_path(dir.path()).unwrap();
     let mut daemon = Daemon::start(&root);
     // The request makes the pass keep usage; the job follows the pass.
     let _: TableUsageResponse = daemon.call(method::TABLE_USAGE, json!({"table": "customer"}));
@@ -265,7 +265,7 @@ fn an_edit_that_lands_before_the_job_looks_at_its_pass_ends_the_job() {
         "# OXABL-TEST-HOLD:daemon.usage-job@1500\n",
     )
     .unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = oxabl_common::canonical_path(dir.path()).unwrap();
     let mut daemon = Daemon::start(&root);
     let _: TableUsageResponse = daemon.call(method::TABLE_USAGE, json!({"table": "customer"}));
     // An edit of a buffer: the stored pass is behind the session.
@@ -299,7 +299,7 @@ fn a_job_runs_for_a_pass_once_however_often_it_is_asked_for() {
         "# OXABL-TEST-HOLD:daemon.relations@600\n",
     )
     .unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = oxabl_common::canonical_path(dir.path()).unwrap();
     let mut daemon = Daemon::start(&root);
     let _: TableUsageResponse = daemon.call(method::TABLE_USAGE, json!({"table": "customer"}));
     for _ in 0..10 {
@@ -324,7 +324,7 @@ fn a_request_that_waits_for_the_build_of_the_relations_ends_when_it_is_cancelled
         "# OXABL-TEST-HOLD:daemon.relations@1500\n",
     )
     .unwrap();
-    let root = dir.path().canonicalize().unwrap();
+    let root = oxabl_common::canonical_path(dir.path()).unwrap();
     let mut daemon = Daemon::start(&root);
     // The first request makes the pass keep usage, and the job of the pass
     // starts to build the relations.

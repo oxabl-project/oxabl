@@ -201,10 +201,14 @@ impl<'h> Unit<'h> {
     }
 
     /// `file` as the answers name it: relative to the workspace root when it is
-    /// below it.
+    /// below it. The parts are joined again, because an include path keeps the
+    /// separators it was written with: on Windows `inc/rd.i` and `src\a.p` must
+    /// not appear in one answer.
     pub(super) fn display(&self, file: &Path) -> String {
         file.strip_prefix(&self.root)
             .unwrap_or(file)
+            .components()
+            .collect::<PathBuf>()
             .display()
             .to_string()
     }
