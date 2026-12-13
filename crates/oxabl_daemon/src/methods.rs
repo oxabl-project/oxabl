@@ -635,7 +635,7 @@ fn freshness(
                 let freshness = workspace_freshness(&workspace);
                 (workspace, provenance, freshness)
             })
-            .map(EitherFreshness::Ready)
+            .map(|ready| EitherFreshness::Ready(Box::new(ready)))
             .or_else(|| session.workspace_progress().map(EitherFreshness::Indexing));
         let claimed = if state.is_none() {
             session.claim_workspace_pass()
@@ -670,11 +670,14 @@ fn freshness(
     }
 
     let response = match state {
-        Some(EitherFreshness::Ready((workspace, provenance, freshness))) => FreshnessResponse {
-            freshness,
-            schema: schema_identity(&workspace),
-            provenance,
-        },
+        Some(EitherFreshness::Ready(ready)) => {
+            let (workspace, provenance, freshness) = *ready;
+            FreshnessResponse {
+                freshness,
+                schema: schema_identity(&workspace),
+                provenance,
+            }
+        }
         Some(EitherFreshness::Indexing(progress)) => {
             let (indexed, total) = progress.values();
             FreshnessResponse {
@@ -717,8 +720,10 @@ fn freshness(
     serde_json::to_value(Sourced::Available { value: response }).map_err(MethodError::internal)
 }
 
+/// The snapshot is boxed: it is many times the size of the progress, and the
+/// difference passes the lint bound on some targets.
 enum EitherFreshness {
-    Ready((WorkspaceSnapshot, Provenance, Freshness)),
+    Ready(Box<(WorkspaceSnapshot, Provenance, Freshness)>),
     Indexing(WorkspaceProgress),
 }
 
