@@ -11,6 +11,7 @@ mod include_paths;
 pub mod init;
 mod observations;
 mod observing;
+mod relations_file;
 mod run_config;
 mod workspace;
 
@@ -47,5 +48,6 @@ pub use include_paths::{
 };
 pub use observations::{Observations, Observed, unobserved};
 pub use observing::ObservingFileSystem;
+pub use relations_file::{RELATIONS_FILE, RelationEntry, RelationsFile, parse_relations_file};
 pub use run_config::{RunConfig, RunMode};
 pub use workspace::Workspace;

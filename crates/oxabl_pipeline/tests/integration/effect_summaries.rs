@@ -68,6 +68,47 @@ fn persistent_procedure_uses_the_named_unit() {
     assert!(findings(&files, src).is_empty());
 }
 
+const PEEK: &str = "PROCEDURE peek:\nDEFINE INPUT PARAMETER hb AS HANDLE NO-UNDO.\nFIND FIRST Customer NO-LOCK.\nDISPLAY hb::name.\nEND PROCEDURE.";
+const PEEK_AND_CREATE: &str = "PROCEDURE peek:\nDEFINE INPUT PARAMETER hb AS HANDLE NO-UNDO.\nCREATE Customer.\nDISPLAY hb::name.\nEND PROCEDURE.";
+const CALL_PEEK: &str = "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nRUN library.p PERSISTENT SET h.\nDO TRANSACTION:\nRUN peek IN h (INPUT BUFFER Customer:HANDLE).\nEND.";
+
+/// A field that the callee names at run time does not change which tables it
+/// touches, so its summary stays complete: the callee reads, and the `RUN` is
+/// silent, as it is when the callee names every field in the source.
+#[test]
+fn a_callee_that_names_a_field_at_run_time_keeps_a_complete_summary() {
+    assert!(findings(&[("library.p", PEEK)], CALL_PEEK).is_empty());
+    // A write in the same callee still keeps the finding.
+    assert_eq!(
+        findings(&[("library.p", PEEK_AND_CREATE)], CALL_PEEK).len(),
+        1
+    );
+}
+
+/// The summaries that hover and `explain` build keep the field facts, and
+/// give the same answer.
+#[test]
+fn summaries_with_the_field_facts_give_the_same_findings() {
+    for (callee, expected) in [(PEEK, 0), (PEEK_AND_CREATE, 1)] {
+        let mut fs = InMemoryFileSystem::new();
+        fs.insert("/src/library.p".into(), callee);
+        let config = config();
+        let run = LintPipeline::new(&config, &fs);
+        let handle = run.with_file("/src/main.p");
+        let expansion = handle.expand(CALL_PEEK);
+        let summaries = handle.build_effect_summaries(&expansion, &[]);
+        let result = run
+            .with_file("/src/main.p")
+            .with_effect_summaries(std::sync::Arc::new(summaries))
+            .run(CALL_PEEK);
+        let count = result
+            .all()
+            .filter(|d| d.diagnostic.code.0 == "TX004")
+            .count();
+        assert_eq!(count, expected, "{callee}");
+    }
+}
+
 #[test]
 fn recursive_graph_reaches_a_fixed_point() {
     let src = "DO TRANSACTION:\nRUN a.p.\nEND.";
@@ -263,4 +304,109 @@ fn the_thread_count_changes_no_summary() {
             "{threads} threads"
         );
     }
+}
+
+const FIELDS_DF: &str = "\
+ADD TABLE \"customer\"
+ADD FIELD \"CustNum\" OF \"customer\" AS integer
+ADD FIELD \"CustName\" OF \"customer\" AS character
+ADD FIELD \"Region\" OF \"customer\" AS character
+ADD INDEX \"CustNum\" ON \"customer\"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD \"CustNum\" ASCENDING
+";
+
+/// The hover text of procedure `name` in `/src/main.p`.
+fn hover(source: &str, name: &str) -> String {
+    let mut fs = InMemoryFileSystem::new();
+    fs.insert(PathBuf::from("/src/main.p"), source);
+    let config = PipelineConfig {
+        schema: oxabl_schema::test_support::schema_from_df(FIELDS_DF),
+        schema_loaded: true,
+        include_paths: vec!["/src".into()],
+        ..PipelineConfig::default()
+    };
+    let run = LintPipeline::new(&config, &fs);
+    let effects = run.build_workspace_effect_summaries(&[PathBuf::from("/src/main.p")]);
+    let routine = oxabl_pipeline::Routine::Unit {
+        file: PathBuf::from("/src/main.p"),
+        kind: oxabl_flow::UnitKind::Procedure,
+        name: name.to_string(),
+        elsewhere: None,
+    };
+    effects.routine_markdown(&routine).expect("a hover")
+}
+
+#[test]
+fn the_hover_of_a_procedure_lists_the_fields_it_writes_and_reads() {
+    let text = hover(
+        "PROCEDURE bump:\n\
+         FIND FIRST customer WHERE customer.CustNum = 1 EXCLUSIVE-LOCK.\n\
+         customer.Region = \"n\".\n\
+         END PROCEDURE.",
+        "bump",
+    );
+    assert!(
+        text.contains("\n\nWrites fields: customer.Region"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\n\nReads fields: customer.CustNum"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_whole_record_write_shows_as_all_fields() {
+    let text = hover(
+        "PROCEDURE load:\nCREATE customer.\nIMPORT customer.\nEND PROCEDURE.",
+        "load",
+    );
+    assert!(text.contains("Writes fields: customer.*"), "{text}");
+}
+
+#[test]
+fn a_hover_with_no_fields_has_no_field_lines() {
+    let text = hover(
+        "PROCEDURE all-rows:\nFOR EACH customer NO-LOCK: END.\nEND PROCEDURE.",
+        "all-rows",
+    );
+    assert!(!text.contains("fields:"), "{text}");
+}
+
+#[test]
+fn the_field_lines_stop_at_ten_names() {
+    let mut df = String::from("ADD TABLE \"wide\"\n");
+    for i in 0..13 {
+        df.push_str(&format!("ADD FIELD \"f{i}\" OF \"wide\" AS integer\n"));
+    }
+    let mut body = String::from("PROCEDURE many:\nFIND FIRST wide EXCLUSIVE-LOCK.\n");
+    for i in 0..13 {
+        body.push_str(&format!("wide.f{i} = {i}.\n"));
+    }
+    body.push_str("END PROCEDURE.");
+    let mut fs = InMemoryFileSystem::new();
+    fs.insert(PathBuf::from("/src/main.p"), body.as_str());
+    let config = PipelineConfig {
+        schema: oxabl_schema::test_support::schema_from_df(&df),
+        schema_loaded: true,
+        include_paths: vec!["/src".into()],
+        ..PipelineConfig::default()
+    };
+    let run = LintPipeline::new(&config, &fs);
+    let effects = run.build_workspace_effect_summaries(&[PathBuf::from("/src/main.p")]);
+    let routine = oxabl_pipeline::Routine::Unit {
+        file: PathBuf::from("/src/main.p"),
+        kind: oxabl_flow::UnitKind::Procedure,
+        name: "many".to_string(),
+        elsewhere: None,
+    };
+    let text = effects.routine_markdown(&routine).expect("a hover");
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("Writes fields:"))
+        .expect("a line");
+    assert_eq!(line.matches("wide.f").count(), 10, "{line}");
+    assert!(line.ends_with(", +3 more"), "{line}");
 }

@@ -34,6 +34,9 @@ const DF = [
   "  PRIMARY",
   '  INDEX-FIELD "CustNum" ASCENDING',
   "",
+  'ADD INDEX "Phone" ON "Customer"',
+  '  INDEX-FIELD "Phone" ASCENDING',
+  "",
   'ADD TABLE "Bin"',
   '  AREA "Data"',
   "",
@@ -47,7 +50,7 @@ const EXTRA = 'ADD TABLE "Crate"\n  AREA "Data"\n';
 const FILES = {
   "oxabl.toml": '[workspace]\nname = "schema"\n[workspace.schema]\nfiles = ["db/shop.df", "nodf", "../outside/extra.df", "../later"]\n',
   "db/shop.df": DF,
-  "main.p": "/* reads the shop */\nFIND FIRST Customer NO-LOCK NO-ERROR.\n",
+  "main.p": "/* reads the shop */\nFIND FIRST Customer WHERE Customer.CustNum = 1 NO-LOCK NO-ERROR.\nFOR EACH Customer NO-LOCK: DISPLAY Customer.Phone. END.\n",
 };
 
 /** The rows of the ABL Schema view, top to bottom. */
@@ -66,6 +69,20 @@ const schemaMessage = (page) =>
 
 const tabs = (page, selector) =>
   page.evaluate((sel) => [...document.querySelectorAll(sel)].map((r) => r.textContent.replace(/\u00a0/g, " ").trim()), selector);
+
+/** The frame of a schema webview whose heading is `title`, when one shows. */
+async function usageFrame(page, title) {
+  for (const frame of page.frames()) {
+    if (!frame.url().startsWith("vscode-webview://") && frame.url() !== "about:blank") continue;
+    try {
+      const heading = frame.locator("h1");
+      if ((await heading.count()) > 0 && (await heading.first().textContent())?.trim() === title) return frame;
+    } catch {
+      // A frame that is gone.
+    }
+  }
+  return undefined;
+}
 
 /** The 1-based cursor position from the status bar ("Ln 5, Col 3"). */
 const cursor = async (page) => {
@@ -219,6 +236,80 @@ export async function schema(ctx) {
     const details = await until("the details tab", async () => (await tabs(page, ".tab")).some((t) => t.includes("Customer (shop)")));
     check(`${name}: Show Table Details opens a page for the table`, details, `tabs: ${(await tabs(page, ".tab")).join(" | ")}`);
     await screenshot(page, `${name}-details`);
+
+    // 5b. The page lists the programs of the table, the searches of each index,
+    // and the field page lists the reader of Phone. Each row opens its statement.
+    let frame;
+    const usage = await until(
+      "the usage of Customer on its details page",
+      async () => {
+        frame = await usageFrame(page, "Customer");
+        if (!frame) return false;
+        const text = await frame.locator("body").textContent();
+        return text.includes("Programs") && text.includes("main.p") && text.includes("Index use");
+      },
+      60_000,
+    );
+    const programs = usage ? await frame.locator("section.usage").textContent() : "";
+    check(
+      `${name}: the details page lists main.p under Programs as a read`,
+      usage && programs.includes("read (no-lock)") && programs.includes("main — main.p:2"),
+      `programs: ${programs}`,
+    );
+    const indexRow = async (index) => {
+      if (!frame) return [];
+      const row = frame.locator("section.index-usage tr", { hasText: index }).first();
+      return (await row.count()) ? (await row.locator("td").allTextContents()).map((t) => t.trim()) : [];
+    };
+    // The FIND chooses CustNum by its key, and the FOR EACH with no WHERE reads
+    // the whole primary index, CustNum: two searches.
+    const custNum = await indexRow("CustNum");
+    check(`${name}: the index CustNum has 2 searches`, custNum[1] === "2", `cells: ${custNum.join(" | ")}`);
+    const phoneIndex = await indexRow("Phone");
+    check(`${name}: the index Phone is unused`, phoneIndex[2]?.includes("unused"), `cells: ${phoneIndex.join(" | ")}`);
+    await screenshot(page, `${name}-usage`);
+
+    // The field page of Phone: the context menu of the field opens it.
+    await runCommand(page, "Explorer: Focus on ABL Schema View");
+    await filter(page, "mobile");
+    const phone = page.locator(".pane .monaco-list-row", { hasText: "Phone" }).first();
+    await phone.waitFor({ state: "visible", timeout: 15_000 });
+    await phone.click({ button: "right" });
+    const readers = page.locator(".context-view .monaco-menu .action-label", { hasText: "Show Readers and Writers" }).first();
+    await readers.waitFor({ state: "visible", timeout: 15_000 });
+    await sleep(1000);
+    await readers.click();
+    let fieldFrame;
+    const fieldShown = await until(
+      "the readers and writers of Phone",
+      async () => {
+        fieldFrame = await usageFrame(page, "Customer.Phone");
+        if (!fieldFrame) return false;
+        const text = await fieldFrame.locator("body").textContent();
+        return text.includes("Readers") && text.includes("main.p");
+      },
+      60_000,
+    );
+    const readersText = fieldShown ? await fieldFrame.locator("body").textContent() : "";
+    check(
+      `${name}: the field page lists the reader in main.p`,
+      fieldShown && readersText.includes("main — main.p:3"),
+      `page: ${readersText}`,
+    );
+    await screenshot(page, `${name}-field-usage`);
+
+    // A click on the reader opens main.p on the DISPLAY line.
+    let openedMain = false;
+    if (fieldFrame) {
+      const reader = fieldFrame.locator("a", { hasText: "main — main.p:3" }).first();
+      await reader.click();
+      openedMain = await until("main.p open at the reader", async () => {
+        const active = await tabs(page, ".editor-group-container.active .tab.active");
+        return active.some((t) => t.includes("main.p")) && (await cursor(page))?.line === 3;
+      });
+    }
+    check(`${name}: a click on the reader opens main.p at its line`, openedMain, `cursor: ${JSON.stringify(await cursor(page))}`);
+    await screenshot(page, `${name}-usage-opened`);
   } finally {
     await vs.close();
     await sleep(1500);

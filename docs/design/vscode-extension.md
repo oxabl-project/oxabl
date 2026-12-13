@@ -330,8 +330,13 @@ The **ABL Schema** view in the Explorer shows the `.df` files of
 `[workspace.schema]` from the language server's `oxabl/schema` request, with a
 filter, "Open in .df", copy commands and a details page per table. It asks the
 server only after it is visible for the first time, so activation does not
-read the schema. See [schema-browser.md](schema-browser.md). In a window with
-several folders it has one node for each owning folder (below).
+read the schema. When the server's `initialize` has
+`experimental.schemaUsage`, the details page also asks `oxabl/tableUsage` and
+`oxabl/indexUsage` and shows the programs and the index use, and the context
+menu of a field has **Show Readers and Writers**, a page from
+`oxabl/fieldUsage`; an older server gets no such request. See
+[schema-browser.md](schema-browser.md). In a window with several folders it has
+one node for each owning folder (below).
 
 ## The df language
 

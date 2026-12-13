@@ -43,6 +43,7 @@ impl Fixture {
             index: None,
             rcode: None,
             valexp: &[],
+            uses: None,
         }
     }
 }

@@ -231,6 +231,10 @@ files, 12 threads) a full pass takes 677 ms and 7.0 CPU seconds, against
 780 ms and 8.1 CPU seconds without the sharing, and the pass after an edit of
 a hot include 572 ms against 637 ms.
 
+## The usage rows
+
+When a client has asked for the usage of the schema (`docs/design/schema-usage.md`), each analysis of the pass also keeps the usage rows of its file, made from the effects of the same analysis with no lint rule run. `SessionGenerations::usage` and `ConfigKey::usage` make the first pass after the first request a full one, and every later pass incremental. A request that asks while a pass without the rows runs makes that pass stale (the cause `configuration_changed`): the pass does not install as current, not even when the buffers moved in a way that it reads the same, and the caller runs another pass with the rows. A session that never asks runs none of this. The rows are part of `estimated_heap_bytes`.
+
 ## What follows a pass
 
 In a session that has asked for a type hierarchy or for go to implementation

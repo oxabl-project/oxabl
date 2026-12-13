@@ -6,9 +6,9 @@ use oxabl_index::calls::{CallKind, CallTarget};
 use oxabl_scope::{Lock, Table};
 
 use crate::FileEffects;
-use crate::model::{Access, Effect};
+use crate::model::{Access, Effect, EffectUnknown};
 
-fn line_of(source: &str, at: u32) -> usize {
+pub(crate) fn line_of(source: &str, at: u32) -> usize {
     let at = (at as usize).min(source.len());
     source.as_bytes()[..at]
         .iter()
@@ -133,7 +133,13 @@ pub(crate) fn dump(fe: &FileEffects, source: &str) -> String {
                 c.shape.render()
             );
         }
-        for (r, at) in &u.unknown {
+        // `dump_fields` shows a dynamic field access; the snapshots of this
+        // text were taken before the model knew it.
+        for (r, at) in u
+            .unknown
+            .iter()
+            .filter(|(r, _)| *r != EffectUnknown::DynamicField)
+        {
             let _ = writeln!(
                 out,
                 "  unknown {} @{}",

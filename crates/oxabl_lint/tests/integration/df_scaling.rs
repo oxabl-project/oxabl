@@ -147,3 +147,82 @@ fn the_df_rules_do_linear_work_in_the_size_of_the_file() {
         );
     }
 }
+
+/// The names that DF012 compares. Every comparison of a name with the name
+/// that follows it in the sorted list goes through `follows`.
+const DF012_WORK: &str = "df012.prefix_steps";
+
+/// A `.df` of `tables` tables with 10 fields each. The names have one width, so
+/// no name is a prefix of another except the one pair that the file adds on
+/// purpose: a table `pfx` beside `pfx_a`, and a field `ab` beside `abc`.
+fn prefix_text(tables: usize) -> String {
+    let mut text = String::new();
+    for table in 0..tables {
+        text.push_str(&format!(
+            "ADD TABLE \"t{table:06}\"\n  AREA \"Schema Area\"\n\n"
+        ));
+        for field in 0..10 {
+            text.push_str(&format!(
+                "ADD FIELD \"f{field:03}\" OF \"t{table:06}\" AS integer\n  POSITION {}\n\n",
+                field + 2
+            ));
+        }
+    }
+    text.push_str("ADD TABLE \"pfx_a\"\n  AREA \"Schema Area\"\n\nADD TABLE \"pfx\"\n  AREA \"Schema Area\"\n\n");
+    text.push_str("ADD FIELD \"abc\" OF \"pfx\" AS integer\n  POSITION 2\n\n");
+    text.push_str("ADD FIELD \"ab\" OF \"pfx\" AS integer\n  POSITION 3\n\n");
+    text.push_str(".\n");
+    text
+}
+
+/// A `.df` of one table with `fields` fields of one width, and one pair.
+fn wide_table_text(fields: usize) -> String {
+    let mut text = String::from("ADD TABLE \"wide\"\n  AREA \"Schema Area\"\n\n");
+    for field in 0..fields {
+        text.push_str(&format!(
+            "ADD FIELD \"f{field:06}\" OF \"wide\" AS integer\n  POSITION {}\n\n",
+            field + 2
+        ));
+    }
+    text.push_str("ADD FIELD \"g\" OF \"wide\" AS integer\n  POSITION 1\n\n");
+    text.push_str("ADD FIELD \"g1\" OF \"wide\" AS integer\n  POSITION 1\n\n.\n");
+    text
+}
+
+fn df012_steps(text: &str, label: &str) -> (usize, usize) {
+    let fixture = fixture(&[], text);
+    let input = fixture.input();
+    let registry = Registry::builtin();
+    let severities = schema_group_on();
+    let found = oxabl_common::test_tally::within(
+        || label.to_string(),
+        || registry.run_df(&input, &severities),
+    );
+    let reported = found.iter().filter(|d| d.code.0 == "DF012").count();
+    let steps = oxabl_common::test_tally::counts()
+        .expect("a test build counts")
+        .into_iter()
+        .filter(|(counted, event, _)| counted == label && *event == DF012_WORK)
+        .map(|(_, _, n)| n)
+        .sum();
+    (reported, steps)
+}
+
+#[test]
+fn df012_compares_each_name_with_the_names_that_follow_it_while_they_share_its_prefix() {
+    for (label, make) in [
+        ("df012-tables", prefix_text as fn(usize) -> String),
+        ("df012-fields", wide_table_text as fn(usize) -> String),
+    ] {
+        let (found_small, small) = df012_steps(&make(2_000), &format!("{label}-2000"));
+        let (found_large, large) = df012_steps(&make(4_000), &format!("{label}-4000"));
+        // The names that the file adds on purpose are the only pairs.
+        assert_eq!(found_small, found_large, "{label}");
+        assert!(found_large >= 1, "{label}: no finding");
+        assert!(small > 0, "{label}: no work counted");
+        assert!(
+            large <= small * 5 / 2,
+            "{label}: {small} steps at 2,000 and {large} at 4,000: a quadratic path"
+        );
+    }
+}

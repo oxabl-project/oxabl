@@ -33,6 +33,8 @@ pub(crate) struct Phrase {
     pub each: bool,
     /// The buffer name `OF` names, as written.
     pub of: Option<String>,
+    /// The `OF name` phrase, from the keyword to the end of the name.
+    pub of_at: Option<oxabl_ast::Span>,
     /// The `WHERE` criteria, as a range of token indexes.
     pub criteria: Option<Range<usize>>,
     pub use_index: Option<String>,
@@ -142,6 +144,10 @@ impl<'a> Reader<'a> {
                     if i + 1 < self.toks.len() {
                         let (end, of) = self.name(i + 1);
                         p.of = Some(of);
+                        p.of_at = Some(oxabl_ast::Span {
+                            start: self.toks[i].start,
+                            end: self.toks[end - 1].end,
+                        });
                         i = end;
                         first = false;
                         continue;
@@ -183,6 +189,40 @@ impl<'a> Reader<'a> {
         close_where(&mut p, &mut where_start, i);
         p.end = self.toks.get(i).map_or(limit, |t| t.start.min(limit));
         p
+    }
+
+    /// Where the header of a block or the statement that holds the phrase at
+    /// token `from` ends: the `:` or `.` that is followed by white space, or
+    /// `limit`.
+    pub fn header_end(&self, from: usize, limit: u32) -> u32 {
+        let mut depth = 0i32;
+        for i in from..self.toks.len() {
+            if self.toks[i].start >= limit {
+                break;
+            }
+            match self.toks[i].kind {
+                Kind::LeftParen | Kind::LeftBracket => depth += 1,
+                Kind::RightParen | Kind::RightBracket => depth -= 1,
+                Kind::Colon | Kind::Period if depth == 0 && self.ends(i) => {
+                    return self.toks[i].start;
+                }
+                _ => {}
+            }
+        }
+        limit
+    }
+
+    /// Whether the name that ends at token `i` is the operand of `BY`: it
+    /// follows the keyword, with a qualifier or without.
+    pub fn after_by(&self, mut i: usize) -> bool {
+        while i >= 2
+            && self.toks[i - 1].kind == Kind::Period
+            && self.toks[i - 1].end == self.toks[i].start
+            && self.toks[i - 2].end == self.toks[i - 1].start
+        {
+            i -= 2;
+        }
+        i > 0 && self.toks[i - 1].kind == Kind::By
     }
 
     /// The `BY` fields of a block header or `OPEN QUERY` statement, from

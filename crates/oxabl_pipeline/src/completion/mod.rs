@@ -16,6 +16,7 @@ pub(crate) mod case;
 mod context;
 mod handles;
 mod header;
+mod joins;
 mod keywords;
 mod listing_cache;
 mod members;
@@ -46,6 +47,7 @@ pub use oxabl_lexer::Token;
 pub use tokens::Prior;
 
 use crate::keyword_docs::KEYWORD_DOCS;
+use crate::relations::Relations;
 use crate::{Navigation, PipelineConfig};
 use base::Mapped;
 use case::Case;
@@ -84,6 +86,10 @@ pub struct CompletionRequest<'r> {
     /// The classes of the include paths, for the types. `None`: no class is
     /// listed and a list of types is incomplete.
     pub classes: Option<&'r dyn ClassCatalog>,
+    /// The relations between the tables of the schema, for the join items
+    /// after `WHERE` and the `OF` items after a record. `None`: no join item.
+    /// [`Needs::relations`] says whether a request reads them.
+    pub relations: Option<&'r Relations>,
 }
 
 /// The classes, interfaces and enums of the include paths, for type
@@ -428,6 +434,7 @@ fn collector(context: &Context) -> Option<Collector> {
         },
         Context::Values { .. } => |engine, _| engine.names(Wanted::Values),
         Context::Where => |engine, _| engine.where_names(),
+        Context::RecordOptions => |engine, _| engine.record_options(),
         Context::PhraseOptions(_) => |engine, context| match context {
             Context::PhraseOptions(phrase) => Some((
                 keywords::phrase_options(phrase)
@@ -461,6 +468,16 @@ fn collector(context: &Context) -> Option<Collector> {
     })
 }
 
+/// What the answer to a request reads besides its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Needs {
+    /// An analysis of the document: see [`wants_base`].
+    pub base: bool,
+    /// The relations between tables: the cursor is where the join items of
+    /// `WHERE` and `OF` come.
+    pub relations: bool,
+}
+
 /// Whether the answer to `request` reads a base, so the caller needs one.
 /// False when the text at the cursor asks for nothing completion answers, when
 /// the trigger character does not start the context (the answer is `null`
@@ -473,25 +490,39 @@ fn collector(context: &Context) -> Option<Collector> {
 /// `prior` is an older analysis' text and tokens, when the caller has one: the
 /// request then lexes only what the edit changed.
 pub fn wants_base(request: &CompletionRequest<'_>, prior: Option<Prior<'_>>) -> bool {
+    needs(request, prior).base
+}
+
+/// What `request` reads: [`wants_base`], and whether the relations are read.
+pub fn needs(request: &CompletionRequest<'_>, prior: Option<Prior<'_>>) -> Needs {
     let text = request.text;
     let cursor = request.offset.min(text.len() as u32);
     let tokens = tokens::of_request(text, cursor, prior);
-    context::find(text, &tokens, cursor).is_some_and(|found| {
-        request
-            .trigger
-            .is_none_or(|trigger| found.context.takes_trigger(trigger))
-            && collector(&found.context).is_some()
-            // A window after an include needs the expanded text to say
-            // whether the reference ends a statement, whatever the context.
-            && (found.after_include
-                || match found.context {
-                    Context::Qualified { after_record, .. } => !after_record,
-                    Context::IncludeFiles => is_include(request.path),
-                    // The types come from the text and the class listing.
-                    Context::Types(_) => false,
-                    _ => true,
-                })
-    })
+    let Some(found) = context::find(text, &tokens, cursor) else {
+        return Needs {
+            base: false,
+            relations: false,
+        };
+    };
+    let answered = request
+        .trigger
+        .is_none_or(|trigger| found.context.takes_trigger(trigger))
+        && collector(&found.context).is_some();
+    // A window after an include needs the expanded text to say whether the
+    // reference ends a statement, whatever the context.
+    let base = answered
+        && (found.after_include
+            || match found.context {
+                Context::Qualified { after_record, .. } => !after_record,
+                Context::IncludeFiles => is_include(request.path),
+                // The types come from the text and the class listing.
+                Context::Types(_) => false,
+                _ => true,
+            });
+    Needs {
+        base,
+        relations: base && found.reads_relations(),
+    }
 }
 
 /// One request's state, shared by the collectors.

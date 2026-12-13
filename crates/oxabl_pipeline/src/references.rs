@@ -287,7 +287,28 @@ pub struct Occurrence {
     pub place: Target,
     /// Whether this is a declaration of the referent rather than a use.
     pub declaration: bool,
+    /// For a database table or field: whether the text names it by a proper
+    /// prefix of its name (`customer.CustNa` for `CustName`). False for every
+    /// other referent.
+    pub abbreviated: bool,
+    /// Whether the statement changes what the name stands for: an assignment
+    /// target, a record it creates, changes or deletes.
+    pub write: bool,
     pub(crate) expanded: VirtualSpan,
+}
+
+/// Whether the last `.` segment of `text`, with no subscript, is a proper
+/// prefix of `name`, ASCII case ignored.
+pub(crate) fn is_abbreviation(text: &str, name: &str) -> bool {
+    let text = text.trim();
+    let text = text.split('[').next().unwrap_or(text);
+    let written = text.rsplit('.').next().unwrap_or(text);
+    written.len() < name.len()
+        && !written.is_empty()
+        && name
+            .as_bytes()
+            .get(..written.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(written.as_bytes()))
 }
 
 /// The references one unit holds.
@@ -1384,6 +1405,10 @@ impl Navigation<'_, '_> {
     ) -> (Vec<Occurrence>, usize, usize) {
         let keys = &referent.keys;
         let symbols = &self.model.semantic.symbols;
+        let table_reach = referent
+            .reach
+            .iter()
+            .any(|reach| matches!(reach, Reach::Table(_)));
         if memo.site_keys.len() != symbols.sites().len() {
             memo.site_keys = vec![None; symbols.sites().len()];
         }
@@ -1441,9 +1466,16 @@ impl Navigation<'_, '_> {
             match self.place_or_site(span) {
                 Some(place) => {
                     let declaration = keys.contains(&Key::At(place.clone()));
+                    let abbreviated = table_reach
+                        && !declaration
+                        && self
+                            .text(span)
+                            .is_some_and(|text| is_abbreviation(text, &referent.name));
                     found.push(Occurrence {
                         place,
                         declaration,
+                        abbreviated,
+                        write: table_reach && !declaration && site.write,
                         expanded: span,
                     });
                 }
@@ -1468,6 +1500,8 @@ impl Navigation<'_, '_> {
                 found.push(Occurrence {
                     place: place.clone(),
                     declaration: true,
+                    abbreviated: false,
+                    write: false,
                     expanded: *name_span,
                 });
             }

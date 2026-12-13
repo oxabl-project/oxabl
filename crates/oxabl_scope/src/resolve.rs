@@ -7,7 +7,7 @@
 //! expression gives a buffer only when one is known by then. A bare word is a
 //! variable first, then a buffer, then a field (section 7.2, S11).
 
-use oxabl_ast::Span;
+use oxabl_ast::{NodeId, Span};
 use oxabl_flow::{BlockId, FileFlow, UnitId};
 use oxabl_schema::{FieldResolution, Schema};
 use std::cell::RefCell;
@@ -41,6 +41,7 @@ pub(crate) struct Ref {
     pub skipped: bool,
     /// A field of the buffer, not the buffer itself.
     pub field: bool,
+    pub stmt: Option<NodeId>,
 }
 
 #[derive(Debug, Default)]
@@ -179,8 +180,14 @@ struct Resolver<'a> {
     /// Buffers of an inherited temp-table: its fields are not the fields of a
     /// temp-table of the file that has the same name.
     inherited_tt: FxHashSet<BufferId>,
+    /// Buffers of a schema table in a class with a superclass that was not
+    /// read: that class may define a temp-table or buffer of the name instead,
+    /// so the table is the likely one and not a certain one.
+    unread_base: FxHashSet<BufferId>,
     /// Schema tables by folded name, and their fields by folded word.
     tables: RefCell<FxHashMap<String, Option<&'a oxabl_schema::Table>>>,
+    /// The one schema table that a folded name abbreviates, by folded name.
+    abbreviations: RefCell<FxHashMap<String, Option<&'a oxabl_schema::Table>>>,
     fields: RefCell<FxHashMap<String, FxHashMap<String, Has>>>,
     /// The exact field names of the schema tables of buffers.
     exact: RefCell<ExactFields<'a>>,
@@ -236,7 +243,9 @@ impl<'a> Resolver<'a> {
                 .collect(),
             opaque: inherited.opaque,
             inherited_tt: FxHashSet::default(),
+            unread_base: FxHashSet::default(),
             tables: RefCell::default(),
+            abbreviations: RefCell::default(),
             fields: RefCell::default(),
             exact: RefCell::default(),
             of_def: vec![None; c.buffers.len()],
@@ -269,6 +278,28 @@ impl<'a> Resolver<'a> {
         }
         let t = schema.table(key);
         self.tables.borrow_mut().insert(key.to_string(), t);
+        t
+    }
+
+    /// The one table of the schema that `key` abbreviates, as the compiler
+    /// reads a table name: only a schema table takes an abbreviation, and a
+    /// name that matches two tables is none. `None` for an exact name too.
+    fn abbreviated_table(&self, key: &str) -> Option<&'a oxabl_schema::Table> {
+        let schema = self.schema?;
+        // A name that the includer, a superclass or an include that did not
+        // arrive may define is not shown.
+        if self.opaque || self.c.fragment || self.c.lost_include || self.schema_table(key).is_some()
+        {
+            return None;
+        }
+        if let Some(t) = self.abbreviations.borrow().get(key) {
+            return *t;
+        }
+        let atom = oxabl_schema::fold_atom(key);
+        let t = schema
+            .resolve_table(&atom)
+            .and_then(|id| schema.get_by_id(id));
+        self.abbreviations.borrow_mut().insert(key.to_string(), t);
         t
     }
 
@@ -345,6 +376,7 @@ impl<'a> Resolver<'a> {
             seen: Vec::new(),
             unknown: Vec::new(),
             references: 0,
+            unread: false,
         });
         id
     }
@@ -359,6 +391,7 @@ impl<'a> Resolver<'a> {
         let qualified = d.table.contains('.');
         let tt = self.temp_table_in(&key, d.unit).filter(|_| !qualified);
         let mut inherited_tt = false;
+        let mut from_schema = false;
         let table = match tt {
             None if qualified => self.db_table(&key, last_segment(&d.table)),
             Some(t) => {
@@ -375,6 +408,7 @@ impl<'a> Resolver<'a> {
             None => {
                 let (table, inherited) = self.for_table(&key, last_segment(&d.table));
                 inherited_tt = inherited;
+                from_schema = true;
                 table
             }
         };
@@ -384,6 +418,9 @@ impl<'a> Resolver<'a> {
         }
         if let Some(t) = tt {
             self.temp_table_of.insert(id, t);
+        }
+        if from_schema {
+            self.note_unread(&key, id);
         }
         self.of_def[i] = Some(id);
         id
@@ -422,9 +459,62 @@ impl<'a> Resolver<'a> {
     /// the schema, unless a superclass that was not read may define it.
     fn schema_or_unknown(&self, key: &str, written: &str) -> Table {
         if self.opaque {
-            Table::Unknown(written.to_string())
+            // The schema has the name: it is that table unless the unread
+            // class defines a record of the name (see `unread_base`).
+            match self.schema_table(key) {
+                Some(t) => Table::Database(t.display_name.clone()),
+                None => Table::Unknown(written.to_string()),
+            }
+        } else if let Some(t) = self.abbreviated_table(key) {
+            Table::Database(t.display_name.clone())
         } else {
             self.db_table(key, written)
+        }
+    }
+
+    /// Whether `table`, taken for `key`, may be a record that an unread
+    /// superclass defines instead: the class has one, and no record that the
+    /// file inherits explains the name.
+    fn may_be_unread(&self, key: &str, table: &Table) -> bool {
+        self.opaque
+            && matches!(table, Table::Database(_))
+            && !self
+                .inherited
+                .get(key)
+                .is_some_and(|r| matches!(r.table, InheritedTable::Named(_)))
+    }
+
+    /// Make the scopes of buffer `b` unknown when its table may be one that an
+    /// unread superclass defines.
+    fn note_unread(&mut self, key: &str, b: BufferId) {
+        if self.may_be_unread(key, &self.out.buffers[b.index()].table) {
+            self.unread_base.insert(b);
+            self.out.buffers[b.index()].unread = true;
+            self.out.buffer_unknowns.push((
+                b,
+                Unknown {
+                    reason: UnknownReason::UnplacedTable,
+                    at: Span::DUMMY,
+                },
+            ));
+        }
+    }
+
+    /// Why a use of the unknown table `name` is not established: the schema
+    /// may have a table it stands for (it is the name or the leading part of
+    /// a table name), a definition that the file does not show may bind the
+    /// name to one (an unread superclass, the includer of a fragment), or
+    /// nothing can, as for a table of another database.
+    fn unknown_table_reason(&self, name: &str) -> UnknownReason {
+        let named = self.opaque
+            || self.c.fragment
+            || self
+                .schema
+                .is_some_and(|s| s.may_name_table(&oxabl_schema::fold_atom(name)));
+        if named {
+            UnknownReason::UnplacedTable
+        } else {
+            UnknownReason::UnknownTable
         }
     }
 
@@ -488,8 +578,13 @@ impl<'a> Resolver<'a> {
         if !known && !create {
             return None;
         }
+        if !known && let Some(t) = self.abbreviated_table(key) {
+            let (full, display) = (fold(&t.display_name), t.display_name.clone());
+            return self.qualified_default(&full, &display, create);
+        }
         let table = self.schema_or_unknown(key, written);
         let id = self.new_buffer(written, BufferKind::Default, table, main, None);
+        self.note_unread(key, id);
         self.defaults.insert_first(key, main, id);
         Some(id)
     }
@@ -570,8 +665,23 @@ impl<'a> Resolver<'a> {
             if self.schema.is_none() {
                 self.no_schema(r);
             }
+            if let Some(b) = self.abbreviated_qualifier(qualifier, &words[1]) {
+                return (Some(b), true);
+            }
         }
         (None, false)
+    }
+
+    /// The default buffer of the table that `qualifier` abbreviates, when the
+    /// table has the field `field`: `custo.CustName` is `customer.CustName`.
+    /// A bare word never abbreviates a table: it may be a field.
+    fn abbreviated_qualifier(&mut self, qualifier: &str, field: &str) -> Option<BufferId> {
+        let table = self.abbreviated_table(qualifier)?;
+        let (full, display) = (fold(&table.display_name), table.display_name.clone());
+        if self.schema_has_field(&full, field) == Has::No {
+            return None;
+        }
+        self.qualified_default(&full, &display, true)
     }
 
     fn no_schema(&mut self, r: &RawRef) {
@@ -683,9 +793,13 @@ impl<'a> Resolver<'a> {
                 .filter(|&b| self.visible(self.out.buffers[b.index()].owner, unit))
                 .collect(),
         };
-        // An abbreviation counts only against a record phrase or an
-        // enclosing record block, never against every buffer of the file.
-        let level = self.level(word, true, &named, &[], unit);
+        // The exact name of a field wins over every abbreviation. OpenEdge
+        // takes a unique abbreviation of the field of a buffer the file names
+        // too, with no record phrase or block around it (AB03).
+        let mut level = self.level(word, true, &named, &[], unit);
+        if matches!(level, Level::Miss) {
+            level = self.level(word, false, &named, &[], unit);
+        }
         self.named_in[unit.index()] = Some(named);
         level
     }
@@ -703,9 +817,20 @@ impl<'a> Resolver<'a> {
         None
     }
 
+    /// Whether the table of buffer `b` may be a table of the schema that the
+    /// file cannot place.
+    fn may_be_placed(&self, b: BufferId) -> bool {
+        match &self.out.buffers[b.index()].table {
+            Table::Unknown(name) => self.unknown_table_reason(name) == UnknownReason::UnplacedTable,
+            _ => self.unread_base.contains(&b),
+        }
+    }
+
     fn maybe(&mut self, bs: &[BufferId], r: &RawRef) -> Option<BufferId> {
         let reason = if self.schema.is_none() {
             UnknownReason::NoSchema
+        } else if bs.iter().any(|&b| self.may_be_placed(b)) {
+            UnknownReason::UnplacedTable
         } else {
             UnknownReason::UnknownTable
         };
@@ -1018,6 +1143,19 @@ impl<'a> Resolver<'a> {
             if let Some(kind) = r.write {
                 self.write(r.unit, block, kind, r.at, buffer);
             }
+            // A field, and a whole record too: `BUFFER-COPY` and `EXPORT` of
+            // the buffer are uses of the schema table only if the class
+            // defines no record of that name.
+            if self.unread_base.contains(&buffer) {
+                self.out.tx_unknowns.push((
+                    r.unit,
+                    block,
+                    Unknown {
+                        reason: UnknownReason::UnplacedTable,
+                        at: r.at,
+                    },
+                ));
+            }
             self.out.refs.push(Ref {
                 buffer,
                 unit: r.unit,
@@ -1029,6 +1167,7 @@ impl<'a> Resolver<'a> {
                 opaque: r.form == Form::UnknownSkipped && database,
                 skipped: r.form == Form::UnknownSkipped,
                 field: self.field[i],
+                stmt: r.stmt,
             });
         }
     }
@@ -1037,23 +1176,33 @@ impl<'a> Resolver<'a> {
     fn write(&mut self, unit: UnitId, block: BlockId, kind: UpdateKind, at: Span, b: BufferId) {
         match &self.out.buffers[b.index()].table {
             Table::TempTable { .. } => {}
-            Table::Unknown(_) if self.schema.is_some() => self.out.tx_unknowns.push((
-                unit,
-                block,
-                Unknown {
-                    reason: UnknownReason::UnknownTable,
-                    at,
-                },
-            )),
-            _ => self.out.updates.push((
-                unit,
-                block,
-                Update {
-                    kind,
-                    at,
-                    buffer: Some(b),
-                },
-            )),
+            Table::Unknown(name) if self.schema.is_some() => {
+                let reason = self.unknown_table_reason(name);
+                self.out
+                    .tx_unknowns
+                    .push((unit, block, Unknown { reason, at }));
+            }
+            _ => {
+                if self.unread_base.contains(&b) {
+                    self.out.tx_unknowns.push((
+                        unit,
+                        block,
+                        Unknown {
+                            reason: UnknownReason::UnplacedTable,
+                            at,
+                        },
+                    ));
+                }
+                self.out.updates.push((
+                    unit,
+                    block,
+                    Update {
+                        kind,
+                        at,
+                        buffer: Some(b),
+                    },
+                ));
+            }
         }
     }
 
@@ -1076,9 +1225,18 @@ impl<'a> Resolver<'a> {
                 // A CAN-FIND reads with a buffer of its own: only its table
                 // counts.
                 ReadTarget::Private => {
-                    let (table, _) =
-                        self.private_table(&Folded::new(last_segment(&read.name)), read.unit);
+                    let key = Folded::new(last_segment(&read.name));
+                    let (table, _) = self.private_table(&key, read.unit);
                     self.hidden_lock(read, &table);
+                    let mut lock = lock_for(&table);
+                    let unread = self.may_be_unread(&key, &table);
+                    let unplaced = self.unplaced(&table);
+                    if unread {
+                        self.unread_read(read);
+                        if lock == Lock::Default {
+                            lock = Lock::Unknown(UnknownReason::UnknownTable);
+                        }
+                    }
                     self.out.reads.push(RecordRead {
                         unit: read.unit,
                         block: read.block,
@@ -1087,10 +1245,12 @@ impl<'a> Resolver<'a> {
                         name: read.name.clone(),
                         buffer: None,
                         at: read.at,
-                        lock: lock_for(&table),
+                        lock,
                         table,
                         written: Written::No,
                         phrase: read.phrase,
+                        unread,
+                        unplaced,
                     });
                     continue;
                 }
@@ -1113,6 +1273,14 @@ impl<'a> Resolver<'a> {
                 if read.kind == ReadKind::Get && lock == Lock::Default {
                     lock = self.opened_with(read, &name);
                 }
+                let unread = self.unread_base.contains(&b);
+                let unplaced = self.unplaced(&table);
+                if unread {
+                    self.unread_read(read);
+                    if lock == Lock::Default {
+                        lock = Lock::Unknown(UnknownReason::UnknownTable);
+                    }
+                }
                 if let ReadTarget::Query(_) = read.target {
                     self.out.refs.push(Ref {
                         buffer: b,
@@ -1125,6 +1293,7 @@ impl<'a> Resolver<'a> {
                         opaque: false,
                         skipped: false,
                         field: false,
+                        stmt: None,
                     });
                 }
                 if read.lock == Some(LockMode::ExclusiveLock) {
@@ -1142,9 +1311,31 @@ impl<'a> Resolver<'a> {
                     lock,
                     written: Written::No,
                     phrase: read.phrase,
+                    unread,
+                    unplaced,
                 });
             }
         }
+    }
+
+    /// Whether `table` is a name that the schema or a definition the file
+    /// does not show may place (see [`Self::unknown_table_reason`]).
+    fn unplaced(&self, table: &Table) -> bool {
+        matches!(table, Table::Unknown(name)
+            if self.unknown_table_reason(name) == UnknownReason::UnplacedTable)
+    }
+
+    /// A read of a table that an unread superclass may define another record
+    /// for: the unit's effects are not established.
+    fn unread_read(&mut self, read: &crate::collect::RawRead) {
+        self.out.tx_unknowns.push((
+            read.unit,
+            read.block,
+            Unknown {
+                reason: UnknownReason::UnplacedTable,
+                at: read.at,
+            },
+        ));
     }
 
     /// A lock phrase the file may hide can be `EXCLUSIVE-LOCK`, which makes

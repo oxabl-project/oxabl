@@ -155,6 +155,20 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("NL003", "field-after-failed-find", "strict.nulls", warning),
             ("NL004", "nullable-db-field", "strict.nulls", warning),
             ("NL005", "missing-return", "strict.nulls", warning),
+            (
+                "IG001",
+                "create-misses-mandatory",
+                "strict.integrity",
+                warning
+            ),
+            (
+                "IG002",
+                "create-misses-unique-key",
+                "strict.integrity",
+                warning
+            ),
+            ("IG003", "valexp-bypassed", "strict.integrity", warning),
+            ("ST001", "abbreviated-schema-name", "style", warning),
         ]
     );
     for rule in registry
@@ -162,7 +176,8 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
         .filter(|r| r.meta().target == RuleTarget::Abl)
     {
         let m = rule.meta();
-        let strict = m.group.starts_with("strict.");
+        // The `style` rule is in preview, as the strict rules are.
+        let strict = m.group.starts_with("strict.") || m.group == "style";
         assert!(!m.description.is_empty(), "{}", m.code);
         assert_eq!(m.context_free, strict, "{}", m.code);
         assert_eq!(
@@ -171,6 +186,8 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
                 || m.group == "strict.locks"
                 || m.group == "strict.access"
                 || m.group == "strict.nulls"
+                || m.group == "strict.integrity"
+                || m.group == "style"
                 || (m.group == "strict.transactions" && m.code != "TX006")
                 || matches!(m.code, "CL003" | "CL004"),
             "{}",
@@ -213,7 +230,7 @@ fn the_strict_rules_run_only_when_their_group_or_rule_is_enabled() {
 }
 
 #[test]
-fn the_builtin_groups_are_default_plus_six_strict_groups_and_the_schema_group() {
+fn the_builtin_groups_are_default_plus_seven_strict_groups_the_schema_group_and_the_style_group() {
     let names: Vec<_> = BUILTIN_GROUPS.iter().map(|g| g.name).collect();
     assert_eq!(
         names,
@@ -225,7 +242,9 @@ fn the_builtin_groups_are_default_plus_six_strict_groups_and_the_schema_group() 
             "strict.handles",
             "strict.nulls",
             "strict.calls",
+            "strict.integrity",
             "schema",
+            "style",
         ]
     );
     for group in BUILTIN_GROUPS {
@@ -234,7 +253,7 @@ fn the_builtin_groups_are_default_plus_six_strict_groups_and_the_schema_group() 
         assert_eq!(group.toggleable, !is_default, "{}", group.name);
     }
     let registry = Registry::empty();
-    assert_eq!(registry.groups_selected_by("strict").len(), 6);
+    assert_eq!(registry.groups_selected_by("strict").len(), 7);
     assert_eq!(registry.groups_selected_by("STRICT.calls").len(), 1);
     assert!(registry.groups_selected_by("stri").is_empty());
 }

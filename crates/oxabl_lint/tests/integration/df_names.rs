@@ -242,3 +242,282 @@ fn the_rule_is_on_by_default_and_a_project_can_turn_it_off() {
         Severity::Warning
     );
 }
+
+// DF012 `name-shadows-abbreviation`: a name that is a prefix of another name of
+// its table or database, when a directive of the file adds or renames one of
+// them. The ids are those of the OpenEdge runs in the module doc of the rule.
+
+mod df012 {
+    use oxabl_common::{Diagnostic, LintSeverityMap};
+    use oxabl_lint::{DF012, DfInput, Registry, SchemaUses};
+
+    use super::super::df_engine::{at, fixture, lint, schema_group_on};
+
+    const BASE: &str = "\
+ADD TABLE \"customer\"
+  AREA \"Schema Area\"
+
+ADD FIELD \"CustNum\" OF \"customer\" AS integer
+  POSITION 2
+
+ADD FIELD \"CustName\" OF \"customer\" AS character
+  POSITION 3
+
+.
+";
+
+    /// The DF012 findings of `text` read after the files `earlier`.
+    fn found(earlier: &[&str], text: &str) -> Vec<Diagnostic> {
+        lint(earlier, text)
+            .into_iter()
+            .filter(|d| d.code.0 == DF012)
+            .collect()
+    }
+
+    fn places(earlier: &[&str], text: &str) -> Vec<String> {
+        found(earlier, text)
+            .iter()
+            .map(|d| at(text, d).to_string())
+            .collect()
+    }
+
+    #[test]
+    fn two_fields_of_one_table_that_the_file_adds_are_reported_on_the_shorter_name() {
+        // NS01.
+        let text = "\
+ADD TABLE \"customer\"
+  AREA \"Schema Area\"
+
+ADD FIELD \"CustName\" OF \"customer\" AS character
+  POSITION 2
+
+ADD FIELD \"CustNa\" OF \"customer\" AS character
+  POSITION 3
+
+.
+";
+        let diags = found(&[], text);
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(at(text, &diags[0]), "\"CustNa\"");
+        let m = &diags[0].message;
+        assert!(m.contains("`CustNa`") && m.contains("`CustName`"), "{m}");
+        assert!(m.contains("table `customer`"), "{m}");
+        assert!(m.contains("now means `CustNa`"), "{m}");
+        assert!(m.contains("no longer compiles"), "{m}");
+        assert_eq!(diags[0].severity, oxabl_common::Severity::Warning);
+    }
+
+    #[test]
+    fn two_tables_of_one_database_are_reported_on_the_shorter_name() {
+        // NS02.
+        let text = "\
+ADD TABLE \"customer\"
+  AREA \"Schema Area\"
+
+ADD TABLE \"cust\"
+  AREA \"Schema Area\"
+
+.
+";
+        let diags = found(&[], text);
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(at(text, &diags[0]), "\"cust\"");
+        assert!(
+            diags[0]
+                .message
+                .contains("the table `cust` is a prefix of the table `customer`")
+        );
+    }
+
+    #[test]
+    fn a_delta_that_adds_the_shorter_name_is_reported_in_the_delta() {
+        // NS03, AB11, AB12.
+        let delta = "\
+ADD FIELD \"CustNa\" OF \"customer\" AS character
+  POSITION 4
+
+.
+";
+        assert_eq!(places(&[BASE], delta), ["\"CustNa\""]);
+        // A delta that adds a table reads the tables of the files before it
+        // only when it changes one of them, so it is the fold that decides.
+        let both = "\
+ADD TABLE \"cust\"
+  AREA \"Schema Area\"
+
+UPDATE TABLE \"customer\"
+  LABEL \"c\"
+
+.
+";
+        assert_eq!(places(&[BASE], both), ["\"cust\""]);
+    }
+
+    #[test]
+    fn a_delta_that_adds_the_longer_name_is_reported_on_it() {
+        let base = "\
+ADD TABLE \"customer\"
+  AREA \"Schema Area\"
+
+ADD FIELD \"CustNa\" OF \"customer\" AS character
+  POSITION 2
+
+.
+";
+        let delta = "\
+ADD FIELD \"CustName\" OF \"customer\" AS character
+  POSITION 3
+
+.
+";
+        let diags = found(&[base], delta);
+        assert_eq!(diags.len(), 1, "{diags:?}");
+        assert_eq!(at(delta, &diags[0]), "\"CustName\"");
+        assert!(
+            diags[0]
+                .message
+                .contains("begins with the name of the field `CustNa`")
+        );
+    }
+
+    #[test]
+    fn a_pair_that_only_earlier_files_make_is_not_judged() {
+        let base = "\
+ADD TABLE \"customer\"
+  AREA \"Schema Area\"
+
+ADD FIELD \"CustName\" OF \"customer\" AS character
+  POSITION 2
+
+ADD FIELD \"CustNa\" OF \"customer\" AS character
+  POSITION 3
+
+.
+";
+        let unrelated = "ADD FIELD \"Region\" OF \"customer\" AS character\n  POSITION 4\n\n.\n";
+        assert!(found(&[base], unrelated).is_empty());
+        // A change of the field is not an add or a rename.
+        let update = "UPDATE FIELD \"CustNa\" OF \"customer\"\n  LABEL \"x\"\n\n.\n";
+        assert!(found(&[base], update).is_empty());
+    }
+
+    #[test]
+    fn a_name_that_a_later_directive_renames_is_judged_after_the_rename() {
+        let renamed_away = "\
+ADD FIELD \"CustNa\" OF \"customer\" AS character
+  POSITION 4
+
+RENAME FIELD \"CustNa\" OF \"customer\" TO \"Zed\"
+
+.
+";
+        assert!(found(&[BASE], renamed_away).is_empty());
+        let renamed_to = "\
+ADD FIELD \"Zed\" OF \"customer\" AS character
+  POSITION 4
+
+RENAME FIELD \"Zed\" OF \"customer\" TO \"CustNa\"
+
+.
+";
+        assert_eq!(places(&[BASE], renamed_to), ["\"CustNa\""]);
+    }
+
+    #[test]
+    fn the_comparison_folds_case_and_needs_a_proper_prefix() {
+        let delta = "ADD FIELD \"custna\" OF \"customer\" AS character\n  POSITION 4\n\n.\n";
+        assert_eq!(places(&[BASE], delta), ["\"custna\""]);
+        // Neither is a prefix of the other, or the names are equal in length.
+        for name in ["CustNom", "Cust", "Region"] {
+            let text =
+                format!("ADD FIELD \"{name}\" OF \"customer\" AS character\n  POSITION 4\n\n.\n");
+            let hits = places(&[BASE], &text);
+            // `Cust` is a prefix of both names: it is reported, the other two are not.
+            assert_eq!(hits.is_empty(), name != "Cust", "{name}: {hits:?}");
+        }
+    }
+
+    #[test]
+    fn two_independent_files_are_two_databases() {
+        let other = "ADD TABLE \"cust\"\n  AREA \"Schema Area\"\n\n.\n";
+        assert!(found(&[BASE], other).is_empty());
+    }
+
+    #[test]
+    fn at_most_100_pairs_are_reported_for_a_table() {
+        let mut text = String::from("ADD TABLE \"t\"\n  AREA \"Schema Area\"\n\n");
+        text.push_str("ADD FIELD \"a\" OF \"t\" AS integer\n  POSITION 2\n\n");
+        for i in 0..150 {
+            text.push_str(&format!(
+                "ADD FIELD \"a{i}\" OF \"t\" AS integer\n  POSITION {}\n\n",
+                i + 3
+            ));
+        }
+        text.push_str(".\n");
+        assert_eq!(found(&[], &text).len(), 100);
+    }
+
+    /// A fake that knows the uses of one name.
+    struct Fake;
+
+    impl SchemaUses for Fake {
+        fn breaking_uses(
+            &self,
+            table: &str,
+            name: &str,
+            field: bool,
+            limit: usize,
+        ) -> (Vec<String>, usize) {
+            assert_eq!((table, name, field, limit), ("customer", "CustNa", true, 3));
+            (vec!["a.p:12".to_string(), "b.p:7".to_string()], 2)
+        }
+
+        fn index_chosen(&self, _: &str, _: &str) -> Option<bool> {
+            None
+        }
+    }
+
+    #[test]
+    fn the_uses_of_the_workspace_are_in_the_message_when_there_are_some() {
+        let delta = "ADD FIELD \"CustNa\" OF \"customer\" AS character\n  POSITION 4\n\n.\n";
+        let fixture = fixture(&[BASE], delta);
+        let with_uses = DfInput {
+            uses: Some(&Fake),
+            ..fixture.input()
+        };
+        let registry = Registry::builtin();
+        let hits: Vec<_> = registry
+            .run_df(&with_uses, &schema_group_on())
+            .into_iter()
+            .filter(|d| d.code.0 == DF012)
+            .collect();
+        assert_eq!(hits.len(), 1);
+        assert!(
+            hits[0]
+                .message
+                .ends_with("; 2 uses would break, such as a.p:12, b.p:7"),
+            "{}",
+            hits[0].message
+        );
+        // With no pass, the message is the plain one.
+        let plain = found(&[BASE], delta);
+        assert_eq!(plain.len(), 1);
+        assert!(
+            !plain[0].message.contains("would break"),
+            "{}",
+            plain[0].message
+        );
+    }
+
+    #[test]
+    fn the_rule_is_in_the_schema_group_and_off_by_default() {
+        let delta = "ADD FIELD \"CustNa\" OF \"customer\" AS character\n  POSITION 4\n\n.\n";
+        let fixture = fixture(&[BASE], delta);
+        let registry = Registry::builtin();
+        let off = registry.run_df(&fixture.input(), &LintSeverityMap::new());
+        assert!(off.iter().all(|d| d.code.0 != DF012), "{off:?}");
+        let meta = registry.rule("DF012").unwrap().meta();
+        assert_eq!(meta.group, "schema");
+        assert_eq!(meta.name, "name-shadows-abbreviation");
+    }
+}

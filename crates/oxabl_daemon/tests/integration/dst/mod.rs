@@ -399,6 +399,7 @@ impl SimDaemon {
             config,
             generation,
             watched,
+            usage: None,
         };
         let mut answer = compute_completion(&bases, &query)?;
         if settle {

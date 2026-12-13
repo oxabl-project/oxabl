@@ -18,7 +18,7 @@
 //! other, and the refusal names both numbers so the mismatch is diagnosable from
 //! one message. Bump it whenever a type here changes shape.
 //!
-//! The current contract is 9. It is not compatible with 8: there is no
+//! The current contract is 10. It is not compatible with 9: there is no
 //! negotiation step and no window in which the two interoperate, so a client and
 //! a daemon have to be built from the same contract and deployed together. A
 //! client that finds a daemon speaking another contract is refused at the
@@ -55,7 +55,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// Bump on any shape change to a type in this crate. There is no negotiation and
 /// no compatibility window: both products are pre-1.0 and are built together, so a
 /// mismatch means one side is stale and should be told so rather than accommodated.
-pub const CONTRACT_VERSION: u32 = 9;
+pub const CONTRACT_VERSION: u32 = 10;
 
 /// The `oxabl/*` method names, as they travel.
 pub mod method {
@@ -67,6 +67,10 @@ pub mod method {
     pub const TOOLS: &str = "oxabl/tools";
     pub const TOOL: &str = "oxabl/tool";
     pub const SCHEMA_TREE: &str = "oxabl/schemaTree";
+    pub const TABLE_USAGE: &str = "oxabl/tableUsage";
+    pub const FIELD_USAGE: &str = "oxabl/fieldUsage";
+    pub const INDEX_USAGE: &str = "oxabl/indexUsage";
+    pub const RELATIONS: &str = "oxabl/relations";
 }
 
 /// A method this crate knows, or one it does not.
@@ -84,6 +88,10 @@ pub enum Method {
     Tools,
     Tool,
     SchemaTree,
+    TableUsage,
+    FieldUsage,
+    IndexUsage,
+    Relations,
     Unknown(String),
 }
 
@@ -99,6 +107,10 @@ impl Method {
             method::TOOLS => Method::Tools,
             method::TOOL => Method::Tool,
             method::SCHEMA_TREE => Method::SchemaTree,
+            method::TABLE_USAGE => Method::TableUsage,
+            method::FIELD_USAGE => Method::FieldUsage,
+            method::INDEX_USAGE => Method::IndexUsage,
+            method::RELATIONS => Method::Relations,
             other => Method::Unknown(other.to_string()),
         }
     }
@@ -114,6 +126,10 @@ impl Method {
             Method::Tools => method::TOOLS,
             Method::Tool => method::TOOL,
             Method::SchemaTree => method::SCHEMA_TREE,
+            Method::TableUsage => method::TABLE_USAGE,
+            Method::FieldUsage => method::FIELD_USAGE,
+            Method::IndexUsage => method::INDEX_USAGE,
+            Method::Relations => method::RELATIONS,
             Method::Unknown(name) => name,
         }
     }
@@ -1017,6 +1033,309 @@ pub struct ToolResult {
     pub text: String,
     pub truncated: bool,
     pub is_error: bool,
+}
+
+// ---------------------------------------------------------------------------
+// oxabl/tableUsage, oxabl/fieldUsage and oxabl/indexUsage
+// ---------------------------------------------------------------------------
+
+/// A span in a file that a usage answer names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsagePlace {
+    #[serde(serialize_with = "path_text")]
+    pub path: PathBuf,
+    pub span: ByteSpan,
+    /// The path is an include file of the root that the row belongs to.
+    pub include: bool,
+}
+
+/// What `oxabl/tableUsage` asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableUsageRequest {
+    /// A table name as the schema resolves it: exact, else a unique prefix.
+    pub table: String,
+    /// The `next` of the answer before, to read the next page of the same pass.
+    #[serde(default)]
+    pub cursor: Option<String>,
+    /// Units a page holds: 200 when absent, at most 1000.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// How a search found its records.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessUsage {
+    /// `index`, `table-scan`, `rowid` or `unknown`.
+    pub kind: String,
+    pub index: Option<String>,
+    /// Why the model chose the index.
+    pub reason: Option<String>,
+    pub tie: Option<String>,
+    /// The search reads the whole index.
+    pub whole: bool,
+    /// Why the model names no index.
+    pub unknown: Option<String>,
+}
+
+/// The fields of the buffer of one statement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldSetUsage {
+    pub read: Vec<String>,
+    pub written: Vec<String>,
+    pub all_read: bool,
+    pub all_written: bool,
+    /// The fields an `EXCEPT` list leaves out of `all_written`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub except: Vec<String>,
+}
+
+/// One statement that reads or writes the table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectUsage {
+    pub operation: String,
+    pub lock: Option<String>,
+    pub read: Option<String>,
+    pub shape: String,
+    pub access: Option<AccessUsage>,
+    pub fields: Option<FieldSetUsage>,
+    pub place: UsagePlace,
+}
+
+/// The statements of one unit of one root file that touch the table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnitUsage {
+    #[serde(serialize_with = "path_text")]
+    pub root: PathBuf,
+    /// `main`, `procedure Recalc`.
+    pub unit: String,
+    pub effects: Vec<EffectUsage>,
+}
+
+/// A unit or file whose rows cannot show everything: it can touch any table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageUnknown {
+    #[serde(serialize_with = "path_text")]
+    pub root: PathBuf,
+    pub unit: Option<String>,
+    /// `dynamic`, `dynamic-field`, `skipped-statement`, `unexpanded-include`,
+    /// `recovered-parse`, `unknown-table`, `too-complex`, `unplaced`,
+    /// `unplaced-name`, `truncated`, or the words of a file that was not
+    /// analysed.
+    pub reason: String,
+    pub place: Option<UsagePlace>,
+}
+
+/// The answer to `oxabl/tableUsage`. Travels as [`Sourced`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableUsageResponse {
+    pub schema: SchemaIdentity,
+    pub freshness: Freshness,
+    pub provenance: Provenance,
+    /// The schema's spelling of the table, or `None` when it has no such table.
+    pub table: Option<String>,
+    pub units: Vec<UnitUsage>,
+    /// Gaps of the workspace, at most 1000. A gap is never a use.
+    pub unknowns: Vec<UsageUnknown>,
+    pub total_unknowns: u32,
+    /// The cursor of the next page, when there is one.
+    pub next: Option<String>,
+    pub total_units: u32,
+}
+
+/// What `oxabl/fieldUsage` asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldUsageRequest {
+    pub table: String,
+    /// A field name as the table resolves it: exact, else a unique prefix.
+    pub field: String,
+    #[serde(default)]
+    pub cursor: Option<String>,
+    /// Rows a page holds: 500 when absent, at most 2000.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// One reference to a field, or a statement that covers it as part of a record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldUseRow {
+    #[serde(serialize_with = "path_text")]
+    pub root: PathBuf,
+    pub unit: String,
+    pub place: UsagePlace,
+    pub write: bool,
+    pub abbreviated: bool,
+    /// The name as written; empty for a whole-record statement.
+    pub written: String,
+    pub whole_record: bool,
+}
+
+/// The answer to `oxabl/fieldUsage`. Travels as [`Sourced`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldUsageResponse {
+    pub schema: SchemaIdentity,
+    pub freshness: Freshness,
+    pub provenance: Provenance,
+    pub table: Option<String>,
+    /// The table's spelling of the field, or `None` when it has no such field.
+    pub field: Option<String>,
+    pub rows: Vec<FieldUseRow>,
+    /// What the rows cannot show, one line for each kind of gap.
+    pub gaps: Vec<String>,
+    pub next: Option<String>,
+    pub total_rows: u32,
+}
+
+/// What `oxabl/indexUsage` asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexUsageRequest {
+    pub table: String,
+}
+
+/// What the searches of the workspace do to one index.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexUsageRow {
+    pub name: String,
+    pub unique: bool,
+    pub primary: bool,
+    pub active: bool,
+    pub word: bool,
+    /// Known searches that chose the index.
+    pub searches: u32,
+    /// Of those, searches that read the whole index.
+    pub whole: u32,
+    /// No search chose it, with every search of the workspace known: no unknown
+    /// search of the table and no gap can have chosen it. An unknown search is
+    /// neither a use nor a non-use, so it makes this false.
+    pub unused: bool,
+    /// No known search chose it, but an unknown search or a gap can have: its
+    /// use is not known. False when `unused` is true.
+    #[serde(default)]
+    pub use_unknown: bool,
+    /// The index that makes this one redundant, as the lint rule DF008 decides.
+    pub redundant_to: Option<String>,
+}
+
+/// One search of the table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchUsage {
+    #[serde(serialize_with = "path_text")]
+    pub root: PathBuf,
+    pub unit: String,
+    pub place: UsagePlace,
+    pub access: AccessUsage,
+}
+
+/// The answer to `oxabl/indexUsage`. Travels as [`Sourced`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexUsageResponse {
+    pub schema: SchemaIdentity,
+    pub freshness: Freshness,
+    pub provenance: Provenance,
+    pub table: Option<String>,
+    pub indexes: Vec<IndexUsageRow>,
+    /// Known searches, at most 2000.
+    pub searches: Vec<SearchUsage>,
+    /// Searches of the table whose index the model cannot name, and the gaps
+    /// that can hold a search of any index, at most 2000.
+    pub unknown: Vec<SearchUsage>,
+    /// A list was cut at its bound.
+    pub truncated: bool,
+}
+
+// ---------------------------------------------------------------------------
+// oxabl/relations
+// ---------------------------------------------------------------------------
+
+/// What `oxabl/relations` asks for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationsRequest {
+    /// Only the relations that have this table on either side, as the schema
+    /// resolves the name: exact, else a unique prefix. Absent: every relation.
+    #[serde(default)]
+    pub table: Option<String>,
+}
+
+/// One pair of fields of a relation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationPair {
+    /// The field of the table the relation goes from.
+    pub from: String,
+    /// The field of the table that holds the key.
+    pub to: String,
+}
+
+/// One piece of evidence of a relation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationEvidence {
+    /// `of`, `join` or `name-match`.
+    pub kind: String,
+    /// The weight in per mille.
+    pub weight: u16,
+    /// The root file whose analysis read the place; absent for a name match.
+    #[serde(default, serialize_with = "path_opt_text")]
+    pub root: Option<PathBuf>,
+    /// Where the join is written; absent for a name match.
+    #[serde(default)]
+    pub place: Option<UsagePlace>,
+}
+
+/// A relation between two tables.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationRow {
+    pub from: String,
+    /// The table that holds the key.
+    pub to: String,
+    /// In the order of the key's fields.
+    pub pairs: Vec<RelationPair>,
+    /// The unique index of `to` that the pairs cover.
+    pub key: String,
+    /// In per mille: 1000 for a confirmed relation, 0 for a rejected one.
+    pub confidence: u16,
+    /// `inferred`, `confirmed` or `rejected`.
+    pub state: String,
+    /// At most 20, the strongest first.
+    pub evidence: Vec<RelationEvidence>,
+    /// All the evidence, kept or not.
+    pub evidence_count: u32,
+}
+
+/// The answer to `oxabl/relations`. Travels as [`Sourced`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationsResponse {
+    pub schema: SchemaIdentity,
+    pub freshness: Freshness,
+    pub provenance: Provenance,
+    /// The schema's spelling of the table that the request named, when it did
+    /// and the schema has it.
+    pub table: Option<String>,
+    /// At most 5000, the most confident first.
+    pub relations: Vec<RelationRow>,
+    /// The relations of the answer before the cut.
+    pub total: u32,
+    /// The relations were cut at a bound: the answer's, or the inference's.
+    pub truncated: bool,
+    /// What the overrides file says that cannot be used.
+    pub warnings: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1938,9 +2257,101 @@ mod tests {
             method::TOOLS,
             method::TOOL,
             method::SCHEMA_TREE,
+            method::TABLE_USAGE,
+            method::FIELD_USAGE,
+            method::INDEX_USAGE,
+            method::RELATIONS,
         ] {
+            assert!(Method::from_name(name).is_known(), "{name}");
             assert_eq!(Method::from_name(name).name(), name);
         }
+    }
+
+    #[test]
+    fn a_usage_request_and_place_use_camel_case_names() {
+        let request: TableUsageRequest = serde_json::from_value(
+            serde_json::json!({"table": "customer", "cursor": "3:200", "limit": 5}),
+        )
+        .unwrap();
+        assert_eq!(request.cursor.as_deref(), Some("3:200"));
+        // The cursor and the limit are optional.
+        let bare: FieldUsageRequest =
+            serde_json::from_value(serde_json::json!({"table": "t", "field": "f"})).unwrap();
+        assert_eq!((bare.cursor, bare.limit), (None, None));
+        let place = UsagePlace {
+            path: abs("/w/inc/a.i"),
+            span: ByteSpan { start: 1, end: 4 },
+            include: true,
+        };
+        let row = FieldUseRow {
+            root: abs("/w/a.p"),
+            unit: "main".to_string(),
+            place: place.clone(),
+            write: true,
+            abbreviated: true,
+            written: "Cu".to_string(),
+            whole_record: false,
+        };
+        let json = serde_json::to_value(&row).unwrap();
+        assert_eq!(json["wholeRecord"], serde_json::json!(false));
+        assert_eq!(json["place"]["include"], serde_json::json!(true));
+        assert_eq!(roundtrip(&row), row);
+        let index = IndexUsageRow {
+            name: "x".to_string(),
+            unique: false,
+            primary: false,
+            active: true,
+            word: false,
+            searches: 1,
+            whole: 0,
+            unused: false,
+            use_unknown: true,
+            redundant_to: Some("y".to_string()),
+        };
+        assert_eq!(
+            serde_json::to_value(&index).unwrap()["redundantTo"],
+            serde_json::json!("y")
+        );
+    }
+
+    #[test]
+    fn a_relations_answer_uses_camel_case_names() {
+        let request: RelationsRequest = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(request.table, None);
+        let row = RelationRow {
+            from: "ordhead".to_string(),
+            to: "customer".to_string(),
+            pairs: vec![RelationPair {
+                from: "CustNum".to_string(),
+                to: "CustNum".to_string(),
+            }],
+            key: "CustNum".to_string(),
+            confidence: 800,
+            state: "inferred".to_string(),
+            evidence: vec![
+                RelationEvidence {
+                    kind: "of".to_string(),
+                    weight: 600,
+                    root: Some(abs("/w/a.p")),
+                    place: Some(UsagePlace {
+                        path: abs("/w/a.p"),
+                        span: ByteSpan { start: 1, end: 4 },
+                        include: false,
+                    }),
+                },
+                RelationEvidence {
+                    kind: "name-match".to_string(),
+                    weight: 500,
+                    root: None,
+                    place: None,
+                },
+            ],
+            evidence_count: 2,
+        };
+        let json = serde_json::to_value(&row).unwrap();
+        assert_eq!(json["evidenceCount"], serde_json::json!(2));
+        assert_eq!(json["evidence"][1]["root"], serde_json::Value::Null);
+        assert_eq!(roundtrip(&row), row);
     }
 
     #[test]

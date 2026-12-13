@@ -64,6 +64,7 @@ fn ask(
         config: &config,
         listing: &listing,
         classes: Some(catalog),
+        relations: None,
     };
     complete(&request, None)
 }

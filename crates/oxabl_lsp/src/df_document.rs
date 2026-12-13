@@ -36,7 +36,8 @@ use oxabl_pipeline::schema_document::{
     DfCompletionKind, DfSymbol, DfSymbolKind, DfTree, completion, folding, hover, outline, parse,
     tokens,
 };
-use oxabl_pipeline::schema_lint::{DfLint, FoldCache, lint_df_text_cached};
+use oxabl_pipeline::schema_lint::{DfLint, FoldCache, LintAids, SchemaUses, lint_df_text_with};
+use oxabl_pipeline::usage::UsageUses;
 use oxabl_workspace::FileSystem;
 use ropey::Rope;
 use serde_json::{Value, json};
@@ -96,7 +97,7 @@ const MAX_MODELS: usize = 8;
 const MAX_ANALYSES: usize = 8;
 
 /// The `experimental` server capability: `base` (the read-only document
-/// capability, which can be `null`) and `dfDocuments`. A client sends a `.df`
+/// capability, which can be `null`), `dfDocuments` and `schemaUsage`. A client sends a `.df`
 /// document only to a server that says it takes it: an older server would take
 /// the text for ABL.
 pub(crate) fn capability(base: Value) -> Value {
@@ -105,6 +106,9 @@ pub(crate) fn capability(base: Value) -> Value {
         _ => serde_json::Map::new(),
     };
     experimental.insert("dfDocuments".to_string(), Value::Bool(true));
+    // The usage requests (`oxabl/tableUsage`, `oxabl/fieldUsage`,
+    // `oxabl/indexUsage`) of this server.
+    experimental.insert("schemaUsage".to_string(), Value::Bool(true));
     Value::Object(experimental)
 }
 
@@ -451,6 +455,8 @@ impl DfDocuments {
 
 /// What the lint of a document reads.
 struct LintInputs {
+    /// The session that the uses of the workspace are read from.
+    usage: oxabl_daemon::relations::UsageSource,
     pipeline: Arc<PipelineConfig>,
     fs: Arc<dyn FileSystem>,
     path: PathBuf,
@@ -671,11 +677,21 @@ impl Server<'_> {
         };
         match hover(&lint.tree, &lint.file.folded, offset) {
             Some(found) => json!({
-                "contents": { "kind": "markdown", "value": found.markdown },
+                "contents": { "kind": "markdown", "value": self.with_usage(found.markdown) },
                 "range": range_of(rope, found.span.start, found.span.end, &self.encoding),
             }),
             None => Value::Null,
         }
+    }
+
+    /// `markdown`, the hover of a table or a field, with how the last workspace
+    /// pass uses it. The loop never builds the index of a pass, so a pass whose
+    /// index no request built gives no line.
+    fn with_usage(&self, mut markdown: String) -> String {
+        if let Some(latest) = oxabl_daemon::usage::latest_built(&self.host, &self.session_root) {
+            oxabl_pipeline::usage::add_usage_line(&mut markdown, latest.index(), latest.schema());
+        }
+        markdown
     }
 
     fn df_completion(&self, tree: &DfTree, rope: &Rope, params: &Value) -> Value {
@@ -864,6 +880,10 @@ impl Server<'_> {
             .map(|path| oxabl_daemon::canonical_path(&path))
             .unwrap_or_else(|| PathBuf::from("untitled.df"));
         let inputs = LintInputs {
+            usage: oxabl_daemon::relations::UsageSource {
+                host: self.host.clone(),
+                root: self.session_root.clone(),
+            },
             pipeline,
             fs,
             path,
@@ -1083,12 +1103,22 @@ fn spawn_lint(
             oxabl_common::hold_if_injected(LINT_SITE, &text);
             let lint = oxabl_common::catch_panic(|| {
                 oxabl_common::panic_if_injected(LINT_SITE, &text);
-                lint_df_text_cached(
+                // The uses of the last workspace pass, when it kept some; this
+                // thread never waits for a pass.
+                let latest = oxabl_daemon::usage::latest(&inputs.usage.host, &inputs.usage.root);
+                let read = |path: &std::path::Path| inputs.fs.read(path).ok();
+                let uses = latest.as_ref().map(|latest| {
+                    UsageUses::new(latest.index(), latest.schema(), &inputs.usage.root, &read)
+                });
+                lint_df_text_with(
                     &inputs.pipeline,
                     inputs.fs.as_ref(),
                     &inputs.path,
                     &text,
-                    Some(&inputs.folds),
+                    &LintAids {
+                        cache: Some(&inputs.folds),
+                        uses: uses.as_ref().map(|uses| uses as &dyn SchemaUses),
+                    },
                 )
             })
             .ok()

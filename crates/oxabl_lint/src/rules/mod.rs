@@ -3,8 +3,11 @@
 //! Each rule lives in its own file with inline tests. [`crate::Registry`]
 //! registers and runs them.
 
+pub mod abbreviated_schema_name;
 pub mod assigned_but_never_read;
 pub mod block_var_used_outside;
+pub mod create_misses_mandatory;
+pub mod create_misses_unique_key;
 pub mod default_lock;
 pub mod delete_not_in_finally;
 pub mod dynamic_invoke;
@@ -39,6 +42,7 @@ pub mod unknown_use_index;
 pub mod unresolved_call;
 pub mod unused_symbol_shared;
 pub mod unused_variable;
+pub mod valexp_bypassed;
 pub mod whole_index_scan;
 
 // The `RUN` statements and call-graph entries the call rules read.
@@ -47,6 +51,8 @@ mod call_support;
 mod handle_support;
 // Shared queries over the scope analysis for the lock and transaction rules.
 pub(crate) mod lock_support;
+// The window of a created record, shared by the integrity rules.
+mod integrity_support;
 // Related locations for the unknown-value rules.
 mod null_support;
 // Walk and source helpers for the syntactic strict rules.
@@ -135,3 +141,13 @@ pub const NL002: &str = "NL002";
 
 /// Diagnostic code for `missing-return` (NL005).
 pub const NL005: &str = "NL005";
+
+/// Diagnostic code for `create-misses-mandatory` (IG001).
+pub const IG001: &str = "IG001";
+/// Diagnostic code for `create-misses-unique-key` (IG002).
+pub const IG002: &str = "IG002";
+/// Diagnostic code for `valexp-bypassed` (IG003).
+pub const IG003: &str = "IG003";
+
+/// Diagnostic code for `abbreviated-schema-name` (ST001).
+pub const ST001: &str = "ST001";

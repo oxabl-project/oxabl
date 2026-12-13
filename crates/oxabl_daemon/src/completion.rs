@@ -28,15 +28,17 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use oxabl_pipeline::completion::{
     CachedListing, CallArguments, ClassCatalog, ClassMemo, CompletionBase, CompletionList,
     CompletionRequest, DeclaredCallees, DirListing, ListingCache, Prior, Token, complete,
-    keyword_documentation, lex, member_documentation, path_documentation, reference_documentation,
-    symbol_documentation, table_documentation, wants_base,
+    keyword_documentation, lex, member_documentation, needs, path_documentation,
+    reference_documentation, symbol_documentation, table_documentation,
 };
+use oxabl_pipeline::relations::Relations;
 use oxabl_pipeline::{Expansion, LintPipeline, Navigation, NavigationModel};
 use oxabl_workspace::{Excludes, FileSystem};
 
 use self::listing::{Catalog, ClassListings};
 use self::prewarm::Prewarm;
 use crate::db::{AnalysisConfig, OverlayFs, spelled_as_expanded};
+use crate::relations::{NameRelationsSlot, UsageSource};
 use crate::session::canonical_path;
 
 /// The hold-marker site of a refresh, for the tests that show a request does
@@ -158,6 +160,9 @@ pub struct Bases {
     class_epoch: AtomicU64,
     /// The first bases of the documents that opened, made in the background.
     prewarm: Prewarm,
+    /// The relations that name matches give, for a request when the session
+    /// has no usage.
+    names: NameRelationsSlot,
 }
 
 impl Bases {
@@ -481,6 +486,9 @@ pub struct CompletionQuery {
     /// The folder whose file events the client reports, when it reports
     /// them: the class listings under it are kept until an event drops them.
     pub watched: Option<PathBuf>,
+    /// Where the relations between tables come from, for the join items. A
+    /// request that is not at such a place never reads them.
+    pub usage: Option<UsageSource>,
 }
 
 impl CompletionQuery {
@@ -503,6 +511,7 @@ fn request<'q>(
     path: &'q Path,
     listing: &'q dyn DirListing,
     classes: &'q dyn ClassCatalog,
+    relations: Option<&'q Relations>,
 ) -> CompletionRequest<'q> {
     CompletionRequest {
         text: &query.text,
@@ -515,6 +524,7 @@ fn request<'q>(
         config: &query.config.pipeline,
         listing,
         classes: Some(classes),
+        relations,
     }
 }
 
@@ -596,12 +606,21 @@ pub fn compute_completion(
     // A position that reads no analysis needs no base: a `.` that ends a
     // statement must not start one.
     let newest = bases.newest(&query.key, query.generation);
-    if !wants_base(
-        &request(query, &query.path, listing, classes),
+    let needed = needs(
+        &request(query, &query.path, listing, classes, None),
         newest.as_deref().map(Base::prior),
-    ) {
+    );
+    let relations = needed
+        .relations
+        .then(|| relations_of(bases, query))
+        .flatten();
+    let relations = relations.as_deref();
+    if !needed.base {
         return Ok(CompletionAnswer {
-            list: complete(&request(query, &query.path, listing, classes), None),
+            list: complete(
+                &request(query, &query.path, listing, classes, relations),
+                None,
+            ),
             base: 0,
         });
     }
@@ -613,7 +632,10 @@ pub fn compute_completion(
         let list = match query.key.root {
             // The root no longer reads the include: no list.
             Some(_) => None,
-            None => complete(&request(query, &query.path, listing, classes), None),
+            None => complete(
+                &request(query, &query.path, listing, classes, relations),
+                None,
+            ),
         };
         return Ok(CompletionAnswer { list, base: 0 });
     };
@@ -635,7 +657,7 @@ pub fn compute_completion(
             callees: query.fills().then(|| base.callees(navigation)),
         };
         complete(
-            &request(query, &document, listing, classes),
+            &request(query, &document, listing, classes, relations),
             Some(&completion),
         )
     })
@@ -644,6 +666,16 @@ pub fn compute_completion(
         list,
         base: base.id,
     })
+}
+
+/// The relations between tables that the join items of `query` read.
+fn relations_of(bases: &Bases, query: &CompletionQuery) -> Option<Arc<Relations>> {
+    crate::relations::for_completion(
+        query.usage.as_ref()?,
+        &bases.names,
+        &query.config.pipeline,
+        query.generation.1,
+    )
 }
 
 /// The base of a document that is its own root: the newest one, made now

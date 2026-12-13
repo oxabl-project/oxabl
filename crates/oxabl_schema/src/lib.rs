@@ -26,6 +26,7 @@
 mod atom;
 mod diagnostics;
 mod grammar;
+mod index_rules;
 mod like;
 mod loader;
 mod metaschema;
@@ -42,7 +43,7 @@ pub use diagnostics::{
     SCHEMA0001, SCHEMA0010, SCHEMA0011, SCHEMA0012, SCHEMA0020, SCHEMA0021, SCHEMA0030, SCHEMA0031,
 };
 pub use grammar::attribute_keywords;
-pub use like::{EffectiveIndex, EffectiveTable};
+pub use like::{EffectiveIndex, EffectiveTable, of_join_fields};
 pub use loader::{
     FileSchema, LOAD_FIELD_CAP, LOAD_TABLE_CAP, SchemaCache, SchemaLoader, SchemaSource,
     df_files_in_dir,
@@ -73,3 +74,5 @@ pub use patch::{
     AttributeSet, Change, ChangeAction, ChangeTarget, FieldPatch, IndexPatch, Patch, SequencePatch,
     TablePatch,
 };
+
+pub use index_rules::redundant_to;

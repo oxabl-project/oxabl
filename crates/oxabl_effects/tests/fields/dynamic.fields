@@ -1,0 +1,3 @@
+field @8 read customer.CustName
+table @4 customer
+unknown dynamic-field @6

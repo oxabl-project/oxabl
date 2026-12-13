@@ -58,6 +58,7 @@ pub mod methods;
 mod pass;
 pub mod references;
 pub mod registry;
+pub mod relations;
 pub mod rename;
 #[cfg(unix)]
 pub mod root_watch;
@@ -77,6 +78,7 @@ pub mod stderr;
 mod subtypes;
 pub mod tools;
 pub mod transport;
+pub mod usage;
 
 pub use dispatch::{ClientContext, Dispatch, MethodError, MethodResult};
 pub use handshake::{default_dispatch, register_handshake};

@@ -20,6 +20,7 @@ mod build_view;
 mod check_fix;
 mod display_path;
 mod dotnet_cmd;
+mod effects_cmd;
 mod explain;
 mod fix_cmd;
 mod init_cmd;
@@ -353,6 +354,20 @@ enum Cli {
         #[arg(long = "schema")]
         schema: Option<PathBuf>,
     },
+    /// Reports from the database effects of every file of a workspace.
+    ///
+    /// `--index-report` lists, for each table a statement touches, the indexes
+    /// that no known search chose, the indexes that DF008 calls redundant, and
+    /// the searches that read a whole index. A search that oxabl cannot place
+    /// (a dynamic query, a statement it skips) is listed apart and never counts
+    /// as a use. A PATH that is a folder or a file inside the workspace makes a
+    /// partial report: an index is unused only in the files read. `--relations` lists the relations between tables that the joins
+    /// of the workspace and the schema show (an OF join, an equality of a WHERE,
+    /// field names that match a unique key), each with its evidence and a
+    /// confidence; `oxabl-relations.toml` beside `oxabl.toml` confirms or rejects
+    /// one. Exit 0 with a report, 2 for a configuration error, no schema, or a
+    /// table the schema does not have.
+    Effects(effects_cmd::EffectsArgs),
     /// Format ABL source: fix layout (indentation, blank-line runs, comment
     /// placement) in place, or check/print without writing.
     ///
@@ -1296,6 +1311,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             include_paths,
             schema,
         } => explain::run(&file, json, &include_paths, schema.as_deref()),
+        Cli::Effects(args) => effects_cmd::run(&args),
         Cli::Format {
             path,
             check,
@@ -2693,10 +2709,8 @@ fn run_check(
 
     // TX004 asks for the summaries of its callees. Built once over the walk and
     // shared, as each thread's handle would otherwise build its own.
-    let summaries =
-        (channels.diagnostics && !no_lint && lint.callee_summaries_enabled()).then(|| {
-            std::sync::Arc::new(lint.build_workspace_effect_summaries_parallel(&indexed, jobs))
-        });
+    let summaries = (channels.diagnostics && !no_lint && lint.callee_summaries_enabled())
+        .then(|| std::sync::Arc::new(lint.build_run_effect_summaries(&indexed, jobs)));
     let lint = match &summaries {
         Some(s) => lint.with_effect_summaries(std::sync::Arc::clone(s)),
         None => lint,

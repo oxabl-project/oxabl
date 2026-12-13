@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use oxabl_common::{Diagnostic, FileId, LintSeverityMap};
+pub use oxabl_lint::SchemaUses;
 use oxabl_lint::{DfInput, DfProblem, Registry};
 use oxabl_schema::{DfTree, FileSchema, Schema, SchemaLoader, parse_df_tree};
 use oxabl_semantic::WorkspaceIndex;
@@ -162,6 +163,30 @@ pub fn lint_df_text_cached(
     text: &str,
     cache: Option<&FoldCache>,
 ) -> DfLint {
+    lint_df_text_with(config, fs, path, text, &LintAids { cache, uses: None })
+}
+
+/// What a lint of a document may read besides the document and the files.
+#[derive(Clone, Copy, Default)]
+pub struct LintAids<'a> {
+    /// A fold of the files before the document: see [`lint_df_text_cached`].
+    pub cache: Option<&'a FoldCache>,
+    /// The uses of the workspace, for the rules that say what a change would
+    /// break. `None`: they give their plain message. The answers are those of
+    /// the last workspace pass and are never waited for.
+    pub uses: Option<&'a dyn SchemaUses>,
+}
+
+/// As [`lint_df_text_cached`], with the `aids` the caller has.
+#[must_use]
+pub fn lint_df_text_with(
+    config: &PipelineConfig,
+    fs: &dyn FileSystem,
+    path: &Path,
+    text: &str,
+    aids: &LintAids<'_>,
+) -> DfLint {
+    let (cache, uses) = (aids.cache, aids.uses);
     let place = place_of(config, path);
     let (earlier, at, folded_files) = match place {
         Some(place) => {
@@ -178,6 +203,7 @@ pub fn lint_df_text_cached(
             config,
             fs,
             index: &index,
+            uses,
         },
         path,
         text,
@@ -206,6 +232,7 @@ pub fn lint_df_files(
         config,
         fs,
         index: &index,
+        uses: None,
     };
     let mut earlier = Schema::empty();
     let mut out = Vec::new();
@@ -242,6 +269,7 @@ struct Run<'a> {
     config: &'a PipelineConfig,
     fs: &'a dyn FileSystem,
     index: &'a dyn WorkspaceIndex,
+    uses: Option<&'a dyn SchemaUses>,
 }
 
 /// Run the rules over one file that the loader has read.
@@ -296,6 +324,7 @@ fn run_rules(
         index: Some(run.index),
         rcode: Some(&rcode),
         valexp: &valexp,
+        uses: run.uses,
     };
     registry
         .run_df(&input, &severities)

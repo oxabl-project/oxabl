@@ -1,0 +1,9 @@
+ADD TABLE "customer"
+ADD FIELD "CustNum" OF "customer" AS integer
+ADD FIELD "CustName" OF "customer" AS character
+ADD FIELD "Region" OF "customer" AS character
+
+ADD INDEX "CustNum" ON "customer"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "CustNum" ASCENDING

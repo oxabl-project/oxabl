@@ -134,6 +134,7 @@ fn bench_completion(c: &mut Criterion) {
             config: &config,
             listing: &listing,
             classes: None,
+            relations: None,
         };
         let base_tokens = lex(&text);
         // The daemon makes the table once for each base, off the request path.
@@ -253,6 +254,7 @@ fn bench_large_directory(c: &mut Criterion) {
             config: &config,
             listing,
             classes: None,
+            relations: None,
         };
         let tokens = lex(&text);
         let callees = DeclaredCallees::of(
@@ -368,6 +370,7 @@ fn bench_members(c: &mut Criterion) {
             config: &config,
             listing: &listing,
             classes: None,
+            relations: None,
         };
         let base_run = LintPipeline::new(&config, &fs).with_define_record(true);
         let base_handle = base_run.with_file(path);
@@ -472,6 +475,7 @@ fn bench_types(c: &mut Criterion) {
             config: &config,
             listing: &listing,
             classes: Some(&catalog),
+            relations: None,
         };
         assert!(
             !wants_base(&request, None),

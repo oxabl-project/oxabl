@@ -2,11 +2,13 @@
 
 use std::fmt::Write;
 
-use oxabl_effects::{Access, Shape, summary::SummaryLock};
+use oxabl_effects::{Access, FieldSet, Join, Shape, summary::SummaryLock};
 use oxabl_scope::{Lock, Table};
 use serde::Serialize;
 
 use crate::EffectFile;
+use crate::relations::{Relation, RelationOverrides, Relations, relation_json};
+use crate::usage::FileUsage;
 
 #[derive(Serialize)]
 struct Document<'a> {
@@ -14,6 +16,53 @@ struct Document<'a> {
     file: &'a str,
     coordinates: &'static str,
     units: Vec<Unit>,
+    /// The relations this file's joins and the schema show; absent when the
+    /// caller made none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relations: Option<RelationsDoc>,
+}
+
+#[derive(Serialize)]
+struct RelationsDoc {
+    /// The relations come from this file's joins only.
+    scope: &'static str,
+    /// The objects of `oxabl effects --relations --json`.
+    relations: Vec<serde_json::Value>,
+    warnings: Vec<String>,
+    /// The text line of each relation.
+    #[serde(skip)]
+    lines: Vec<String>,
+}
+
+impl RelationsDoc {
+    fn of(relations: &Relations) -> RelationsDoc {
+        RelationsDoc {
+            scope: "file",
+            relations: relations.all().iter().map(relation_json).collect(),
+            warnings: relations.warnings().to_vec(),
+            lines: relations.all().iter().map(relation_line).collect(),
+        }
+    }
+}
+
+/// One relation as a line of the text output.
+fn relation_line(relation: &Relation) -> String {
+    let pairs: Vec<String> = relation
+        .pairs
+        .iter()
+        .map(|(from, to)| format!("{from} = {to}"))
+        .collect();
+    let kinds: Vec<&str> = relation.evidence.iter().map(|e| e.as_str()).collect();
+    format!(
+        "  {} -> {} {}% {} ({}; key {}): {}\n",
+        relation.from,
+        relation.to,
+        relation.confidence / 10,
+        relation.state.as_str(),
+        pairs.join(", "),
+        relation.key,
+        kinds.join(", ")
+    )
 }
 
 #[derive(Serialize)]
@@ -35,6 +84,51 @@ struct Effect {
     index: Option<String>,
     reason: Option<String>,
     via: Option<String>,
+    /// What the statement shows about its own buffer; direct effects only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fields: Option<Fields>,
+    /// The comparisons with a field of another buffer; direct effects only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    joins: Option<Vec<JoinRow>>,
+}
+
+#[derive(Serialize)]
+struct Fields {
+    read: Vec<String>,
+    written: Vec<String>,
+    all_read: bool,
+    all_written: bool,
+    /// The fields an `EXCEPT` list leaves out of `all_written`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    except: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct JoinRow {
+    field: String,
+    other_buffer: String,
+    other_table: String,
+    other_field: String,
+    op: &'static str,
+    kind: &'static str,
+    line: usize,
+    conjunct: bool,
+}
+
+impl Fields {
+    fn of(set: &FieldSet) -> Fields {
+        Fields {
+            read: set.read.clone(),
+            written: set.written.clone(),
+            all_read: set.all_read,
+            all_written: set.all_written,
+            except: set.except.clone(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.read.is_empty() && self.written.is_empty() && !self.all_read && !self.all_written
+    }
 }
 
 #[derive(Serialize)]
@@ -64,6 +158,28 @@ fn lock(l: Option<&Lock>) -> String {
 }
 
 impl EffectFile {
+    /// The relations that the joins of this file and the schema show, for the
+    /// tables that the file touches. The expansion is the one these effects were made from; without it (a fatal
+    /// preprocessing failure) there are none.
+    pub fn relations(
+        &self,
+        root: &std::path::Path,
+        expansion: &crate::Expansion,
+        schema: &oxabl_schema::Schema,
+        overrides: &RelationOverrides,
+    ) -> Relations {
+        let Some(expanded) = expansion.expanded() else {
+            return Relations::default();
+        };
+        let usage = FileUsage::of(root, expanded, &self.effects, schema);
+        Relations::infer_touching(
+            schema,
+            usage.join_evidence(0),
+            overrides,
+            usage.touched_tables(),
+        )
+    }
+
     /// Render each unit, or the innermost unit containing a root byte offset.
     /// Lines in the result refer to expanded text. `json` uses document version 1.
     pub fn explain(
@@ -71,6 +187,19 @@ impl EffectFile {
         file: &str,
         root_offset: Option<u32>,
         json: bool,
+    ) -> Result<String, serde_json::Error> {
+        self.explain_with_relations(file, root_offset, json, None)
+    }
+
+    /// [`explain`](Self::explain) with the relations of this file, which the
+    /// JSON carries under `relations` (`scope` is `file`) and the text lists
+    /// after the units.
+    pub fn explain_with_relations(
+        &self,
+        file: &str,
+        root_offset: Option<u32>,
+        json: bool,
+        relations: Option<&Relations>,
     ) -> Result<String, serde_json::Error> {
         let selected = root_offset.and_then(|at| {
             self.root_units
@@ -123,6 +252,8 @@ impl EffectFile {
                             index,
                             reason,
                             via: None,
+                            fields: Some(Fields::of(&e.fields)),
+                            joins: Some(e.joins.iter().map(|j| join_row(j, &line)).collect()),
                         }
                     })
                     .collect();
@@ -144,6 +275,8 @@ impl EffectFile {
                         index: None,
                         reason: None,
                         via: e.via.and_then(|n| self.callee_name(n)).map(str::to_owned),
+                        fields: None,
+                        joins: None,
                     })
                     .collect();
                 Unit {
@@ -165,6 +298,7 @@ impl EffectFile {
             file,
             coordinates: "expanded-lines",
             units,
+            relations: relations.map(RelationsDoc::of),
         };
         if json {
             return serde_json::to_string_pretty(&doc).map(|mut s| {
@@ -173,6 +307,7 @@ impl EffectFile {
             });
         }
         let mut out = format!("{} (expanded lines)\n", doc.file);
+        let relations = doc.relations;
         for u in doc.units {
             let _ = writeln!(
                 out,
@@ -208,8 +343,45 @@ impl EffectFile {
                 render_effect(&mut out, "transitive", &e);
             }
         }
+        if let Some(relations) = relations.filter(|doc| !doc.relations.is_empty()) {
+            render_relations(&mut out, &relations);
+        }
         Ok(out)
     }
+}
+
+fn join_row(j: &Join, line: &impl Fn(u32) -> usize) -> JoinRow {
+    JoinRow {
+        field: j.field.clone(),
+        other_buffer: j.other_buffer.clone(),
+        other_table: table(&j.other_table),
+        other_field: j.other_field.clone(),
+        op: j.op.as_str(),
+        kind: j.kind.as_str(),
+        line: line(j.at.start),
+        conjunct: j.conjunct,
+    }
+}
+
+/// The `fields:` line under an effect: `read a, b; written c`.
+fn fields_line(f: &Fields) -> String {
+    let mut parts = Vec::new();
+    if !f.read.is_empty() {
+        parts.push(format!("read {}", f.read.join(", ")));
+    }
+    if f.all_read {
+        parts.push("read all".to_string());
+    }
+    if !f.written.is_empty() {
+        parts.push(format!("written {}", f.written.join(", ")));
+    }
+    if f.all_written && f.except.is_empty() {
+        parts.push("written all".to_string());
+    }
+    if f.all_written && !f.except.is_empty() {
+        parts.push(format!("written all except {}", f.except.join(", ")));
+    }
+    parts.join("; ")
 }
 
 fn render_effect(out: &mut String, scope: &str, e: &Effect) {
@@ -231,4 +403,29 @@ fn render_effect(out: &mut String, scope: &str, e: &Effect) {
         let _ = write!(out, " via {via}");
     }
     out.push('\n');
+    if let Some(f) = e.fields.as_ref().filter(|f| !f.is_empty()) {
+        out.push_str(&format!("    fields: {}\n", fields_line(f)));
+    }
+    for j in e.joins.iter().flatten() {
+        out.push_str(&format!(
+            "    join: {} {} {}.{} ({}{})\n",
+            j.field,
+            j.op,
+            j.other_buffer,
+            j.other_field,
+            j.kind,
+            if j.conjunct { "" } else { ", or" }
+        ));
+    }
+}
+
+/// The `relations:` block of the text output: one line for each relation.
+fn render_relations(out: &mut String, doc: &RelationsDoc) {
+    out.push_str("relations:\n");
+    for line in &doc.lines {
+        out.push_str(line);
+    }
+    for warning in &doc.warnings {
+        out.push_str(&format!("  warning: {warning}\n"));
+    }
 }

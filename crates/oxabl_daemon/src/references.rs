@@ -934,6 +934,17 @@ fn graph_or_stop(
     stop: &dyn Fn() -> bool,
     waiting: &dyn Fn(),
 ) -> Result<GraphAnswer, ReferenceError> {
+    pass_or_stop(host, session_root, stop, waiting, reference_graph)
+}
+
+/// [`graph_or_stop`] for another way to ask for the pass.
+pub(crate) fn pass_or_stop(
+    host: &SessionHost,
+    session_root: &Path,
+    stop: &dyn Fn() -> bool,
+    waiting: &dyn Fn(),
+    ask: fn(&SessionHost, &Path) -> GraphAnswer,
+) -> Result<GraphAnswer, ReferenceError> {
     let (sender, receiver) = std::sync::mpsc::channel();
     let spawned = oxabl_common::stack::builder()
         .name("oxabl-reference-graph".to_string())
@@ -941,7 +952,7 @@ fn graph_or_stop(
             let host = host.clone();
             let session_root = session_root.to_path_buf();
             move || {
-                let answer = oxabl_common::catch_panic(|| reference_graph(&host, &session_root))
+                let answer = oxabl_common::catch_panic(|| ask(&host, &session_root))
                     .unwrap_or_else(|panic| Ok(Err(format!("the workspace pass failed: {panic}"))));
                 let _ = sender.send(answer);
             }

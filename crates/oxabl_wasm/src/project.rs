@@ -590,6 +590,7 @@ impl ProjectState {
             config: &self.pipeline_config,
             listing: &listing,
             classes: None,
+            relations: None,
         };
         let list = completion::complete(&request, Some(&base))?;
         Some(completion_list_to_wire(

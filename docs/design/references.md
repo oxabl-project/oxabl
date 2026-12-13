@@ -28,6 +28,14 @@ outline:
   says that its declaration and its uses in the class can be missed. An enum
   member is a member like any other.
 
+Each occurrence of a database table or field also says two things about the
+use. `write` is true when the statement changes what the name stands for (an
+assignment target, a record that it creates, changes or deletes). `abbreviated`
+is true when the last `.` segment of the written text is a proper prefix of
+the name, ASCII case ignored: ABL accepts `customer.CustNa` for `CustName`
+when the prefix is unique. Both are false for every other referent and for a
+declaration. A name written in full is never abbreviated.
+
 The code is in `oxabl_pipeline::references` (one compilation unit) and
 `oxabl_daemon::references` (the search over the workspace).
 

@@ -25,6 +25,7 @@ mod completion_call_fill_lsp;
 mod completion_cases_lsp;
 mod completion_handles_lsp;
 mod completion_include_lsp;
+mod completion_joins_lsp;
 mod completion_keywords_lsp;
 mod completion_members_extra_lsp;
 mod completion_members_lsp;
@@ -85,6 +86,8 @@ mod related_information_lsp;
 mod rename_lsp;
 mod schema_cache_lsp;
 mod schema_lsp;
+mod schema_usage_hover_lsp;
+mod schema_usage_lsp;
 #[cfg(unix)]
 mod semantic_tokens_lsp;
 mod signature_help_include_lsp;

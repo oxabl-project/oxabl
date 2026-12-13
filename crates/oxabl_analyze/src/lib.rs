@@ -64,11 +64,12 @@
 mod collect;
 
 pub use collect::{
-    CollectSettings, CollectedDiagnostic, CollectedDiagnostics, DiagnosticSource, DirectInclude,
-    ExpandOptions, ExpandedFile, IncludeExpansion, IncludeFinding, IncludeOccurrence,
-    IncludeOrigin, IncludeOriginDiagnostic, IncludeStep, LabelFile, ParsedExpanded, PlacedDefine,
-    PreprocessMode, RuleSelection, analyze_for_navigation, analyze_for_navigation_checked,
-    analyze_for_navigation_parsed, analyze_from_expanded, analyze_from_expanded_inspecting,
+    AnalysisEnv, CollectSettings, CollectedDiagnostic, CollectedDiagnostics, DiagnosticSource,
+    DirectInclude, ExpandOptions, ExpandedFile, IncludeExpansion, IncludeFinding,
+    IncludeOccurrence, IncludeOrigin, IncludeOriginDiagnostic, IncludeStep, LabelFile,
+    ParsedExpanded, PlacedDefine, PreprocessMode, RuleSelection, SharedFactsSink,
+    analyze_for_navigation, analyze_for_navigation_checked, analyze_for_navigation_parsed,
+    analyze_from_expanded, analyze_from_expanded_inspecting, analyze_from_expanded_sinking,
     collect_diagnostics, collect_from_expanded, collect_from_expanded_selecting,
     collect_from_expanded_with_settings, collect_from_expanded_with_source_context,
     collect_from_expanded_with_summaries, collect_from_parsed, collect_with_model,

@@ -18,6 +18,7 @@
 //! | DF009 | [`indexes::table_without_unique_index`] | `schema` | a table with no unique index |
 //! | DF010 | [`indexes::duplicate_dump_name`]    | `schema`  | two tables of one database with one dump name |
 //! | DF011 | [`values::invalid_valexp`]          | `default` | the `VALEXP` of a field that is not valid ABL or names an unknown field |
+//! | DF012 | [`names::name_shadows_abbreviation`] | `schema` | a field or table name that is a prefix of another name of its table or database |
 //!
 //! # The judged state
 //!
@@ -57,6 +58,8 @@ pub use indexes::redundant_index;
 pub use indexes::redundant_index::DF008;
 pub use indexes::table_without_unique_index;
 pub use indexes::table_without_unique_index::DF009;
+pub use names::name_shadows_abbreviation;
+pub use names::name_shadows_abbreviation::DF012;
 pub use names::reserved_schema_name;
 pub use names::reserved_schema_name::DF001;
 pub use values::format_type_mismatch;
@@ -105,6 +108,29 @@ pub struct DfInput<'a> {
     /// The problems that the pipeline found in the `VALEXP` texts of this file.
     /// Empty when it did not compute them.
     pub valexp: &'a [DfProblem],
+    /// What the workspace does with the names of the schema, from a workspace
+    /// pass. `None` when there is no pass: a rule then gives the plain message.
+    pub uses: Option<&'a dyn SchemaUses>,
+}
+
+/// The uses of the schema in the programs of the workspace, for a rule that
+/// says what a change would break. Each answer is from the last workspace pass
+/// and is never waited for.
+pub trait SchemaUses {
+    /// The places (already formatted `path:line`) of the uses that the new name
+    /// `name` (a field of `table`, or a table when `field` is false) would make
+    /// ambiguous or rebind, at most `limit`, and their count.
+    fn breaking_uses(
+        &self,
+        table: &str,
+        name: &str,
+        field: bool,
+        limit: usize,
+    ) -> (Vec<String>, usize);
+
+    /// Whether some search of the workspace chooses the index; `None` when it
+    /// is not known.
+    fn index_chosen(&self, table: &str, index: &str) -> Option<bool>;
 }
 
 /// A problem in a validation expression, in the bytes of the `.df` text.

@@ -115,6 +115,8 @@ pub fn database_hints(
         }
     }
     if kinds.index {
+        // Only the access of each search is read.
+        shared.fields_read(false);
         for e in shared.effects(program, ctx).effects() {
             // An include that did not arrive may hold a temp-table or buffer
             // of the same name, so the table of a later read is a guess.

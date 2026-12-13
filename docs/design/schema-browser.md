@@ -147,7 +147,7 @@ The language server forwards both requests to `oxabl/schemaTree` of the
 `oxabl_daemon` session (`crates/oxabl_daemon/src/schema_tree.rs`), which reads
 the configuration above the anchor and calls the same
 `oxabl_pipeline::schema_view_until` and `schema_view_table`. The contract
-version is 9: an older client is refused at the handshake.
+version is 10: an older client is refused at the handshake.
 
 A request is `{ "table": { "database": <path>, "table": <name> },
 "attributes": true }`. Both members are optional: no `table` asks for the
@@ -197,7 +197,26 @@ window that never shows it reads no `.df`.
 - **Copy Name** and, on a field, **Copy table.field**.
 - **Show Table Details** (inline on a table) opens a page with the table's
   fields and indexes from `oxabl/schemaTable`. Each name links to its line in
-  the `.df`. The page has no script.
+  the `.df`. The page has no script. When the server's `initialize` has
+  `experimental.schemaUsage`, the page then asks `oxabl/tableUsage` and
+  `oxabl/indexUsage` (first page) and adds two sections below the indexes.
+  **Programs** groups the effects by operation (reads by their lock), each row
+  `unit — file:line` linking to the statement, and lists the units and files
+  that could not be counted as a note, never as a use or a non-use. A page with
+  a `next` cursor says `showing N of M units`. **Index use** gives each index
+  its known searches and marks it `unused`, `use unknown` (no known search chose
+  it, but an unknown search or a gap can have) or `redundant to X`, lists the
+  searches with no known index, and says when its list was cut. A row whose
+  file cannot be read when the answer is made has a `null` range and shows as
+  text with no link (`unit — file`). Each render of a page cancels the usage requests of the render before it, and so do closing the page and the end of its scope (`latestRender.ts`): the server keeps at most four usage requests for each workspace, and a request that nobody reads must not keep one. A cancelled request is not shown as a problem. A request that
+  fails shows a note in its own section and leaves the rest of the page. The
+  page sends no usage request to a server without `experimental.schemaUsage`.
+- **Show Readers and Writers** in the context menu of a field opens a page from
+  `oxabl/fieldUsage`: **Readers** and **Writers**, each row linked to its
+  statement, with the marks `abbreviated: <written>`, `whole record` and
+  `include`, the gaps as a note, and `showing N of M rows` for a next page. A
+  server without `experimental.schemaUsage` gets no request, and its page says
+  that this oxabl does not report where a field is used.
 - The attributes that the answer carries beyond the first set (above, "The
   tree") show too. A table has the facts category, multitenant, buffer pool,
   encryption (`yes` or `no`, absent when the `.df` does not set it) and cipher
@@ -277,13 +296,23 @@ layer.
   procedure name (`<`), the field and index columns that show only when a
   value is there, a table with none of them whose page is unchanged, and the
   tooltip text.
+- `clients/vscode/src/latestRender.test.ts`: a later render, and the close of a
+  page, cancel the render before it; the cancel codes.
+- `clients/vscode/src/schemaUsage.test.ts`: the `experimental.schemaUsage`
+  gate, the Programs groups with one link for each effect, a gap that is not
+  counted, the `showing N of M units` note, the escaped unit name, the index
+  columns with an unused, an unknown-use and a redundant index and an unknown
+  search that is listed but not counted, the field readers and writers with the abbreviated
+  and whole-record marks, a place with no range shown as text with no link, and the escaped gap.
 - The e2e scenario `schema` (`clients/vscode/test/e2e`): the view, the filter,
   a click that opens the `.df` on the `ADD FIELD` line, **Copy table.field**,
-  the details page, a change of the `.df` on disk, a `.df` outside the
-  workspace folder and its change, a `.DF` created in an empty schema
-  directory outside the workspace, and the warning of a schema directory
-  without a `.df`. The scenario `schema-config-above` opens a folder whose
-  `oxabl.toml` is one directory above it, and an edit of that file shows.
+  the details page with the programs and the index use, the field page of
+  `Phone` and a click on a reader that opens `main.p` at its line, a change of
+  the `.df` on disk, a `.df` outside the workspace folder and its change, a
+  `.DF` created in an empty schema directory outside the workspace, and the
+  warning of a schema directory without a `.df`. The scenario
+  `schema-config-above` opens a folder whose `oxabl.toml` is one directory
+  above it, and an edit of that file shows.
 - The fuzz target `navigate` also checks the tree of the fuzzed `.df`: every
   span is in the file and on character boundaries, the tree and the loader
   hold the same tables and fields (both ways, also when an earlier file

@@ -40,6 +40,7 @@ unit procedure bumpBalance @13
 Each line is `<direct|transitive>: <operation> <table> <lock> <shape> [@line] [index=NAME (reason)] [via ROUTINE]`.
 
 - `direct`: what this unit's own statements do. `transitive`: the unit plus everything it calls, merged per table, operation and lock.
+- A `direct` line can have two kinds of line under it. `fields: read a, b; written c` lists the fields of the effect's own buffer that the statement shows: the `WHERE`, `BY` and `OF` fields of a read, the field of an assignment. `read all` and `written all` stand for a whole record (`UPDATE b`, `IMPORT b`, `BUFFER-COPY` with no `USING` list). `join: CustNum eq customer.CustNum (where)` lists a comparison of a search with a field of another buffer (`where`, or `of` for an `OF` phrase, with `, or` when the comparison is a branch of an `OR`).
 - `summary: partial` means the transitive list may miss effects; the `unknown:` lines under it say why.
 
 ## Values
@@ -48,11 +49,11 @@ Each line is `<direct|transitive>: <operation> <table> <lock> <shape> [@line] [i
 |---|---|
 | unit kind | `main`, `procedure`, `function`, `method`, `constructor`, `destructor`, `property-get`, `property-set`, `trigger`, `db-trigger` |
 | operation | `read`, `create`, `update`, `delete` |
-| table | a database table; `tt:NAME` a temp-table (direct only); `?:NAME` (direct) or `?NAME` (transitive) a table the schema does not have, or any table with no schema. With a schema loaded, a read or write of such a table makes the summary partial (`unit:unknown-table`) |
+| table | a database table; `tt:NAME` a temp-table (direct only); `?:NAME` (direct) or `?NAME` (transitive) a table the schema does not have, or any table with no schema. With a schema loaded, a read or write of such a table makes the summary partial (`unit:unknown-table`, or `unit:unplaced-table` when the name may be a table of the schema that oxabl could not place) |
 | lock | `no-lock`, `share-lock`, `exclusive-lock`, `share-lock(default)` (no lock phrase), `n/a` (writes, temp-tables), `unknown` / `unknown(...)` |
 | shape | `once`, `per-row` (inside one record loop), `nested(N)` (N loops deep). A `FOR EACH`'s own read is `once`; a `FIND` inside it is `per-row`. |
 | index reason | `use-index`, `contains`, `key-value`, `unique-equality`, `equality`, `range`, `sort`, `primary`, then `tie=`, `whole=`, `equality=`, `range=`; or `rowid`, `table-scan`, `unknown:<why>` |
-| partial reason | `unit:<why>` (own effects unknown: `dynamic`, `skipped-statement`, `unknown-table`, `no-schema`, `unexpanded-include`, `recovered-parse`, `too-complex`), `call:<why>` (a call target unknown: `dynamic`, `handle`, `super`, `event`, `method`, `unexpanded`, `not-found`, `unusable`, `ambiguous`, `no-routine`), `bound` (an analysis limit was reached) |
+| partial reason | `unit:<why>` (own effects unknown: `dynamic`, `skipped-statement`, `unknown-table`, `unplaced-table`, `no-schema`, `unexpanded-include`, `recovered-parse`, `too-complex`, `dynamic-field`), `call:<why>` (a call target unknown: `dynamic`, `handle`, `super`, `event`, `method`, `unexpanded`, `not-found`, `unusable`, `ambiguous`, `no-routine`), `bound` (an analysis limit was reached) |
 
 Index choices are estimates of what the compiler picks.
 
@@ -64,13 +65,53 @@ Index choices are estimates of what the compiler picks.
     "effects": [ { "table": "Customer", "operation": "read", "lock": "exclusive-lock",
                    "shape": "once", "line": 15, "index": "CustNum",
                    "reason": "unique-equality; tie=none; whole=false; equality=1; range=false",
-                   "via": null } ],
+                   "via": null,
+                   "fields": { "read": ["CustNum"], "written": [], "all_read": false,
+                               "all_written": false },
+                   "joins": [ { "field": "CustNum", "other_buffer": "Order",
+                                "other_table": "Order", "other_field": "CustNum", "op": "eq",
+                                "kind": "where", "line": 15, "conjunct": true } ] } ],
     "summary": { "complete": false, "partial": ["call:not-found"], "recursive": false,
                  "effects": [ { "table": "Customer", "operation": "read", "lock": "exclusive-lock",
                                 "shape": "once", "line": null, "index": null,
                                 "reason": null, "via": null } ] } } ] }
 ```
 
-`name` is `null` for the main block. Summary effects have no `line`, `index` or `reason`; `via` names the first routine called on the way (`<path>::<routine>`). The shape may change before oxabl 1.0: read `version`.
+The document also has `relations`, the relations between tables that the joins of this file and the schema show, for the tables that the file touches (see below): `{ "scope": "file", "relations": [...], "warnings": [...] }`. Each relation is the object of `oxabl effects --relations --json` (`pairs` as `{from, to}` objects, `evidenceCount`, evidence with `path`, `root`, `start`, `end`), so one parser reads both. The text output lists them after the units under `relations:`.
+
+`name` is `null` for the main block. A direct effect has `fields` and `joins`: `fields` lists the table's own spelling of each field, and `all_read` and `all_written` are true for a whole record, with `except` naming the fields that an `EXCEPT` list leaves out (absent when there is none); a join has `op` (`eq`, `ne`, `lt`, `le`, `gt`, `ge`, `begins`, `matches`), `kind` (`where`, `of`), the `line` of the comparison and `conjunct` (true when it holds for every record the search finds). Summary effects have no `fields` or `joins`, and no `line`, `index` or `reason`; `via` names the first routine called on the way (`<path>::<routine>`). The shape may change before oxabl 1.0: read `version`.
+
+## Index report
+
+`oxabl effects --index-report [--table T] [--json] [PATH]` reads the effects of every file under `PATH` and lists, for each table that a statement touches, the indexes that no search chose (`unused`), the indexes that no known search chose while an unknown search can have (`useUnknown` in the JSON, `use not known` in the text), the indexes that the lint rule `redundant-index` calls redundant, and the searches that read a whole index. A search that oxabl cannot place (a dynamic query, a statement it skips, an include that did not expand) is listed under the gaps and never counts as a use, so an index is `unused` only when oxabl can read every search of the pass; with a gap it is of unknown use. A unique or primary index that no search chose is still listed as `unused`, with the reason it is no candidate to drop (`it enforces the key`): the text adds it to the line and the JSON has `unusedKeys` (`index`, `note`). When `PATH` is a folder or a file inside the workspace, the report reads only those files: it begins with `partial report: N file(s) read ...`, `unused` then means that no search in the files read chose the index, and the JSON has `partial: true` and `filesRead`. It needs a schema: exit 2 without one, and for a table the schema does not have. `--json` has `version` 1. The text shows each place as `path:line`; the JSON gives its byte `start` and `end` in the file.
+
+```sh
+oxabl effects --index-report --table Customer src
+```
+
+## Relations
+
+OpenEdge has no foreign keys, so oxabl guesses the relations between tables. A relation goes from a table `from` to the table `to` that holds a unique key, with the pairs of fields, a confidence (per mille) and its evidence: an `OF` join (600), an equality of a `WHERE` that holds for every record found (300 for each unit, at most five units), and field names of `from` that match every field of the key (500). The evidences combine as independent. A join whose other side is no unique key is no evidence. `explain` gives the relations of one file; `oxabl effects --relations [--table T] [--json] [PATH]` gives those of every file under `PATH`, with the places of the evidence.
+
+```sh
+oxabl effects --relations --table Customer src
+```
+
+`oxabl-relations.toml` beside `oxabl.toml` confirms or rejects a relation by table and field names:
+
+```text
+# oxabl-relations.toml
+[[confirm]]
+from = "OrderLine"
+to = "Order"
+fields = [["OrderNum", "OrderNum"]]
+
+[[reject]]
+from = "Item"
+to = "Category"
+fields = [["Cat", "Cat"]]
+```
+
+A confirmed relation has confidence 1000. A rejected one stays in the answer with confidence 0, and completion never offers it. An entry that names an unknown table or field, or fields that cover no unique key, is a warning in the answer.
 
 Docs: https://docs.oxabl.org/toolchain/commands/explain/

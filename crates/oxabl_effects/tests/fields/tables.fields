@@ -1,0 +1,4 @@
+table @2 customer abbreviated(cust)
+table @3 customer
+table @4 customer abbreviated(cust)
+table @5 ordhead

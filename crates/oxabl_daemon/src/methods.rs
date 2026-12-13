@@ -374,6 +374,8 @@ pub fn included_by_another_unit(host: &SessionHost, root: &Path, file: &Path) ->
 /// short.
 pub struct ReferenceGraph {
     pub graph: Arc<ReverseGraph>,
+    /// The pass the graph came from, when it came from a pass of this session.
+    pub(crate) workspace: Option<WorkspaceSnapshot>,
     /// Why the graph may not describe the workspace as it is now. Empty when
     /// the pass is current.
     pub gaps: Vec<String>,
@@ -393,6 +395,22 @@ pub fn reference_graph(
     if let Some(reason) = cross_file_refusal(root) {
         return Ok(Err(reason));
     }
+    workspace_graph(host, root)
+}
+
+/// [`reference_graph`] for a client that needs no include path: the usage of
+/// the schema reads the rows of each file, not the edges between files.
+pub(crate) fn usage_graph(
+    host: &SessionHost,
+    root: &Path,
+) -> Result<Result<ReferenceGraph, String>, MethodError> {
+    workspace_graph(host, root)
+}
+
+fn workspace_graph(
+    host: &SessionHost,
+    root: &Path,
+) -> Result<Result<ReferenceGraph, String>, MethodError> {
     // A walk for added files is reused for a shorter time than a poll's, so
     // a file added a moment ago is seen without a walk per request.
     let mut workspace = ensure_workspace(host, root, Refresh::IfMoved)?;
@@ -412,6 +430,7 @@ pub fn reference_graph(
     let gaps = state_gaps(freshness.state);
     Ok(Ok(ReferenceGraph {
         graph: Arc::clone(&workspace.graph),
+        workspace: Some(workspace),
         gaps,
     }))
 }
@@ -616,7 +635,7 @@ fn freshness(
                 let freshness = workspace_freshness(&workspace);
                 (workspace, provenance, freshness)
             })
-            .map(EitherFreshness::Ready)
+            .map(|ready| EitherFreshness::Ready(Box::new(ready)))
             .or_else(|| session.workspace_progress().map(EitherFreshness::Indexing));
         let claimed = if state.is_none() {
             session.claim_workspace_pass()
@@ -651,11 +670,14 @@ fn freshness(
     }
 
     let response = match state {
-        Some(EitherFreshness::Ready((workspace, provenance, freshness))) => FreshnessResponse {
-            freshness,
-            schema: schema_identity(&workspace),
-            provenance,
-        },
+        Some(EitherFreshness::Ready(ready)) => {
+            let (workspace, provenance, freshness) = *ready;
+            FreshnessResponse {
+                freshness,
+                schema: schema_identity(&workspace),
+                provenance,
+            }
+        }
         Some(EitherFreshness::Indexing(progress)) => {
             let (indexed, total) = progress.values();
             FreshnessResponse {
@@ -698,8 +720,10 @@ fn freshness(
     serde_json::to_value(Sourced::Available { value: response }).map_err(MethodError::internal)
 }
 
+/// The snapshot is boxed: it is many times the size of the progress, and the
+/// difference passes the lint bound on some targets.
 enum EitherFreshness {
-    Ready((WorkspaceSnapshot, Provenance, Freshness)),
+    Ready(Box<(WorkspaceSnapshot, Provenance, Freshness)>),
     Indexing(WorkspaceProgress),
 }
 
@@ -791,6 +815,7 @@ fn ensure_workspace(
                 if files_current
                     && workspace.generations.config == current.config
                     && workspace.generations.schema == current.schema
+                    && workspace.generations.usage == current.usage
                 {
                     let overlay = session.buffer_overlay();
                     if workspace.reads_same(&overlay) {
@@ -996,6 +1021,7 @@ fn run_claimed_pass(
                     .is_some_and(|stored| Arc::ptr_eq(&stored.graph, &workspace.graph))
                 {
                     crate::subtypes::after_pass(host, session, &workspace.graph);
+                    crate::usage::after_pass(host, session.root(), &workspace);
                 }
                 Ok(Some(workspace))
             })
@@ -1040,7 +1066,10 @@ fn superseding_cause(
     if current.schema != claimed.schema {
         return Some(StalenessCause::SchemaChanged);
     }
-    if current.config != claimed.config {
+    // A pass that kept no usage rows is behind a session that has since been
+    // asked for them. Carrying it to the new generations would stamp it as a
+    // pass that keeps them, and every usage request would then read it as such.
+    if current.config != claimed.config || current.usage != claimed.usage {
         return Some(StalenessCause::ConfigurationChanged);
     }
     if current.buffers != claimed.buffers {
@@ -1382,23 +1411,29 @@ fn build_workspace_from(
     let disk = config.file_system();
     let fs = pass::pass_file_system(overlay.clone(), config.file_system());
     let collect = |path: &Path, expansion: &Expansion, result: &LintResult, fs: &dyn FileSystem| {
-        collect_symbols(path, expansion, result, fs)
+        pass::Inspected {
+            symbols: collect_symbols(path, expansion, result, fs),
+            usage: collect_usage(result),
+        }
     };
     let context = pass::PassContext {
         config: &config,
         fs: &fs,
         jobs: pass_jobs(),
         collect: &collect,
+        usage: generations.usage,
         progress,
     };
     let previous = previous.filter(|previous| {
         if reused_config && Arc::ptr_eq(&previous.config, &config) {
-            debug_assert!(previous.kept.same_config(&config));
-            return true;
+            // The configuration is the one the pass read, so only the usage
+            // rows can differ: a pass that kept none cannot start a pass that
+            // does.
+            return previous.kept.same_config(&config, generations.usage);
         }
         previous.generations.config == generations.config
             && previous.generations.schema == generations.schema
-            && previous.kept.same_config(&config)
+            && previous.kept.same_config(&config, generations.usage)
     });
     let list_kept =
         previous.is_some_and(|previous| Arc::ptr_eq(previous.kept.files(), &pass_list.files));
@@ -1436,7 +1471,13 @@ fn build_workspace_from(
         superseded: None,
         kept,
         overlay: Arc::new(pass::overlay_hashes(&overlay)),
+        usage: Arc::new(crate::usage::UsageSlot::new()),
     })
+}
+
+/// The usage rows of an analysis, when it made them.
+fn collect_usage(result: &LintResult) -> Option<Arc<oxabl_pipeline::usage::FileUsage>> {
+    result.usage().cloned()
 }
 
 fn collect_symbols(
@@ -1493,7 +1534,7 @@ fn collect_symbols(
     rows
 }
 
-fn session_stamps(
+pub(crate) fn session_stamps(
     host: &SessionHost,
     root: &Path,
     workspace: &WorkspaceSnapshot,
@@ -1651,7 +1692,7 @@ fn added_since_pass(workspace: &WorkspaceSnapshot, interval: Duration) -> AddedF
     }
 }
 
-fn schema_identity(workspace: &WorkspaceSnapshot) -> SchemaIdentity {
+pub(crate) fn schema_identity(workspace: &WorkspaceSnapshot) -> SchemaIdentity {
     SchemaIdentity {
         revision: workspace.config.schema.revision().raw(),
         table_count: workspace.config.schema.len() as u32,

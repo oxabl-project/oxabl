@@ -12,7 +12,7 @@ oxabl clippy::too_many_lines 14
 oxabl_analyze allow:clippy::too_many_arguments 3
 oxabl_analyze clippy::cast_possible_truncation 3
 oxabl_analyze clippy::expect_used 1
-oxabl_analyze clippy::too_many_arguments 8
+oxabl_analyze clippy::too_many_arguments 7
 oxabl_analyze clippy::too_many_lines 3
 oxabl_analyze clippy::unwrap_used 6
 oxabl_bench clippy::cast_possible_truncation 9
