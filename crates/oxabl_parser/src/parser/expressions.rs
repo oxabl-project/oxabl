@@ -631,6 +631,20 @@ impl Parser<'_> {
     }
 
     fn parse_primary_inner(&mut self) -> ParseResult<ExprId> {
+        // Most operands are a plain name or a literal. Those go straight to
+        // their parser, a jump, and skip the frame of the whole dispatch
+        // below; it takes the same arms for them.
+        match self.peek().kind {
+            Kind::Identifier => return self.parse_identifier_or_call_primary(),
+            Kind::IntegerLiteral | Kind::StringLiteral => return self.parse_literal_primary(),
+            _ => {}
+        }
+        self.parse_primary_dispatch()
+    }
+
+    /// [`parse_primary_inner`](Self::parse_primary_inner) for every kind.
+    #[inline(never)]
+    fn parse_primary_dispatch(&mut self) -> ParseResult<ExprId> {
         match self.peek().kind {
             // Inline ternary: IF expr THEN expr ELSE expr — valid in any expression position
             Kind::KwIf => self.nested(Self::parse_ternary),
@@ -863,6 +877,7 @@ impl Parser<'_> {
         Ok(self.expr(ExpressionKind::PreprocIf(id)))
     }
 
+    #[inline(never)]
     fn parse_literal_primary(&mut self) -> ParseResult<ExprId> {
         let source = self.source;
         let token = self.advance();
@@ -1339,6 +1354,7 @@ impl Parser<'_> {
         }
     }
 
+    #[inline(never)]
     fn parse_identifier_or_call_primary(&mut self) -> ParseResult<ExprId> {
         let token = self.advance();
 
