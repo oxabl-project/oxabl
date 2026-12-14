@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use oxabl_pipeline::{EdgeKind, FilePart, LintPipeline, PipelineConfig, ReverseGraph, Subject};
-use oxabl_schema::test_support::customer_schema;
+use oxabl_schema::test_support::{customer_schema, schema_from_df};
 use oxabl_workspace::InMemoryFileSystem;
 
 /// A workspace under `/proj`, with `/proj` as the only include root.
@@ -48,6 +48,17 @@ impl Workspace {
         PipelineConfig {
             include_paths: vec![PathBuf::from("/proj")],
             schema: customer_schema(),
+            schema_loaded: true,
+            ..PipelineConfig::default()
+        }
+    }
+
+    fn with_sequences(&self) -> PipelineConfig {
+        PipelineConfig {
+            include_paths: vec![PathBuf::from("/proj")],
+            schema: schema_from_df(
+                "ADD SEQUENCE \"Cust-Seq\"\n  INITIAL 1\n\nADD SEQUENCE \"Order-Seq\"\n  INITIAL 1\n",
+            ),
             schema_loaded: true,
             ..PipelineConfig::default()
         }
@@ -294,6 +305,44 @@ fn a_table_under_a_loaded_schema_has_dependents_keyed_by_folded_name() {
             "a table is depended on as a table"
         );
     }
+}
+
+// A sequence has dependents keyed by folded name. A dynamic call depends on every
+// sequence, and a plain read of another sequence does not.
+#[test]
+fn a_sequence_has_dependents_keyed_by_folded_name() {
+    let head = "DEFINE VARIABLE i AS INT64 NO-UNDO.\n";
+    let ws = Workspace::new(&[
+        ("cust.p", &format!("{head}i = NEXT-VALUE(Cust-Seq).\n")),
+        ("shouty.p", &format!("{head}i = CURRENT-VALUE(CUST-SEQ).\n")),
+        ("order.p", &format!("{head}i = NEXT-VALUE(Order-Seq).\n")),
+        (
+            "computed.p",
+            &format!(
+                "DEFINE VARIABLE n AS CHARACTER NO-UNDO.\n{head}i = DYNAMIC-NEXT-VALUE(n, \"db\").\n"
+            ),
+        ),
+        ("unrelated.p", "MESSAGE \"nothing\".\n"),
+    ]);
+    let config = ws.with_sequences();
+    let graph = ws.graph(&config);
+
+    for spelling in ["Cust-Seq", "CUST-SEQ", "cust-seq"] {
+        let answer = graph.dependents(&Subject::sequence(spelling));
+        let mut files = names(&answer.files());
+        files.sort();
+        assert_eq!(files, vec!["cust.p", "shouty.p"], "asked as {spelling:?}");
+        assert!(
+            answer
+                .all()
+                .iter()
+                .all(|d| d.kind == EdgeKind::SchemaSequence),
+            "a sequence is depended on as a sequence"
+        );
+    }
+    // The dynamic call is the dependent of the name that stands for every sequence.
+    let any = graph.dependents(&Subject::any_sequence());
+    assert_eq!(names(&any.files()), vec!["computed.p"]);
 }
 
 // Unresolved references survive into the query result with their reasons, and are

@@ -203,6 +203,10 @@ pub enum Subject {
     /// A schema table, by folded name. It carries no CRC: a CRC needs a compiler,
     /// and a table id means nothing outside the schema that minted it.
     Table { name: String },
+    /// A schema sequence, by folded name. The answer also lists the files that
+    /// call `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE`, which can read any
+    /// sequence.
+    Sequence { name: String },
 }
 
 /// Why one file depends on another — the cause an impact answer groups by.
@@ -219,17 +223,19 @@ pub enum Cause {
     Class,
     Program,
     SharedProducer,
+    SchemaSequence,
 }
 
 impl Cause {
     /// Every cause, in the order an answer renders its groups.
-    pub const ALL: [Cause; 6] = [
+    pub const ALL: [Cause; 7] = [
         Cause::DirectInclude,
         Cause::TransitiveInclude,
         Cause::SchemaTable,
         Cause::Class,
         Cause::Program,
         Cause::SharedProducer,
+        Cause::SchemaSequence,
     ];
 
     /// A short label for a group header.
@@ -241,6 +247,7 @@ impl Cause {
             Cause::Class => "Class reference",
             Cause::Program => "Program reference",
             Cause::SharedProducer => "Shared producer",
+            Cause::SchemaSequence => "Schema sequence",
         }
     }
 }

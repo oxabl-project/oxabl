@@ -140,7 +140,7 @@ fn main() {
             .filter_map(|e| match &e.target {
                 EdgeTarget::IncludePath(path) => Some(path.clone()),
                 EdgeTarget::IndexedFile { file, .. } => pipeline.indexed_path(*file),
-                EdgeTarget::SchemaTable(_) => None,
+                EdgeTarget::SchemaTable(_) | EdgeTarget::SchemaSequence(_) => None,
             })
             .collect();
         let references = edges.conditional_references();

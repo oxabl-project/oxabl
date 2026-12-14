@@ -1167,3 +1167,68 @@ fn a_configured_workspace_is_unaffected_by_the_refusal() {
         IndexState::Ready
     );
 }
+
+/// A workspace whose schema has two sequences, read by name in two programs and
+/// by a computed name in a third.
+fn sequence_workspace() -> tempfile::TempDir {
+    let root = tempfile::tempdir().expect("a workspace");
+    fs::write(
+        root.path().join("oxabl.toml"),
+        "[workspace]\nname = \"seq\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+         [workspace.schema]\nfiles = [\"schema.df\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("schema.df"),
+        "ADD SEQUENCE \"Cust-Seq\"\n  INITIAL 1\n  INCREMENT 1\n\n\
+         ADD SEQUENCE \"Order-Seq\"\n  INITIAL 1\n  INCREMENT 1\n\n.\n",
+    )
+    .unwrap();
+    let head = "DEFINE VARIABLE i AS INT64 NO-UNDO.\nDEFINE VARIABLE n AS CHARACTER NO-UNDO.\n";
+    for (name, call) in [
+        ("cust.p", "i = NEXT-VALUE(Cust-Seq)."),
+        ("order.p", "i = CURRENT-VALUE(Order-Seq)."),
+        ("computed.p", "i = DYNAMIC-NEXT-VALUE(n, \"db\")."),
+    ] {
+        fs::write(root.path().join(name), format!("{head}{call}\n")).unwrap();
+    }
+    root
+}
+
+#[test]
+fn impact_of_a_sequence_lists_its_readers_and_every_dynamic_call() {
+    let root = sequence_workspace();
+    let dispatch = default_dispatch();
+    let host = SessionHost::new();
+    let mut client = handshake(&dispatch, &host, root.path(), ClientKind::Desktop);
+    reindex(&dispatch, &host, &mut client);
+
+    let answer = impact(
+        &dispatch,
+        &host,
+        &mut client,
+        Subject::Sequence {
+            name: "CUST-SEQ".to_string(),
+        },
+    );
+
+    let [group] = answer.groups.as_slice() else {
+        panic!("one group expected, got {:?}", answer.groups);
+    };
+    assert_eq!(group.cause, oxabl_daemon_protocol::Cause::SchemaSequence);
+    let mut files: Vec<String> = group
+        .files
+        .iter()
+        .map(|row| {
+            Path::new(&row.path)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    files.sort();
+    // `order.p` reads another sequence by name and is not in the answer.
+    assert_eq!(files, vec!["computed.p", "cust.p"]);
+    assert_eq!(answer.direct_reference_count, 2);
+}
