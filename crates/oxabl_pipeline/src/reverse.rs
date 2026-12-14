@@ -1470,6 +1470,15 @@ impl ReverseGraph {
         }
     }
 
+    /// The folded names of the tables that at least one file depends on, in no
+    /// order.
+    pub fn table_names(&self) -> impl Iterator<Item = &str> {
+        self.dependents.keys().filter_map(|subject| match subject {
+            Subject::Table(name) => Some(name.as_str()),
+            _ => None,
+        })
+    }
+
     /// Files the pass could not analyse. Never folded into "depends on nothing".
     pub fn unanalysed(&self) -> &[Unanalysed] {
         &self.unanalysed
@@ -1696,6 +1705,16 @@ impl ReverseGraph {
 fn sort_blockers(blockers: &mut Vec<BlockingFile>) {
     blockers.sort_by(|a, b| cmp_paths(&a.file, &b.file).then_with(|| a.reason.cmp(&b.reason)));
     blockers.dedup();
+}
+
+impl Degraded {
+    /// Whether the file can hide a use of a table or a sequence: an include that
+    /// did not resolve or could not be read, a parse error, or text that the
+    /// preprocessor dropped. A statement that the parser does not model hides no
+    /// such use.
+    pub fn can_hide_uses(&self) -> bool {
+        hides_calls(self)
+    }
 }
 
 /// Whether a degraded file can hide a dynamic call: an include that did not
