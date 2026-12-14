@@ -1,0 +1,353 @@
+//! A canonical `.df` printer (`docs/design/schema-print.md`).
+//!
+//! It writes a [`Schema`] in the layout of the OpenEdge dump: the sequences,
+//! then each table with its fields and its indexes, the attributes of each
+//! object in the order of the layout table (`layout.rs`), the values quoted as
+//! the dump quotes them (`value.rs`) and the trailer (`trailer.rs`). It writes
+//! what the model keeps and nothing else: comments, `ADD DATABASE`,
+//! `ADD CONSTRAINT` and the attributes the model drops are not in its output.
+//!
+//! The functions of one object end the text with a blank line, so the text of
+//! several objects is their concatenation.
+
+mod layout;
+mod trailer;
+mod value;
+
+use crate::grammar::ObjectKind;
+use crate::schema::{Field, Index, Schema, SchemaType, Sequence, Table};
+
+use self::layout::{Line, Subject, attribute_lines, row_for};
+use self::value::{Rendered, quote, render};
+
+pub use self::trailer::{trailer, trailer_count};
+pub use self::value::AttrValue;
+
+/// The line end of a printed file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LineEnd {
+    /// `\n`, as the dump writes it on Unix.
+    #[default]
+    Lf,
+    /// `\r\n`.
+    CrLf,
+}
+
+impl LineEnd {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            LineEnd::Lf => "\n",
+            LineEnd::CrLf => "\r\n",
+        }
+    }
+}
+
+/// What [`print_schema`] writes besides the objects.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrintOptions {
+    /// The code page of the trailer (`cpstream=`). `None` writes no trailer.
+    pub codepage: Option<String>,
+    /// The end of each line. A line break inside a value stays as the model
+    /// holds it.
+    pub line_end: LineEnd,
+}
+
+/// The attribute of a directive, written: the keyword and the text after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttrText {
+    /// The keyword in upper case.
+    pub keyword: String,
+    /// The value as the `.df` writes it; `None` for a keyword with no value.
+    pub value: Option<String>,
+}
+
+/// The object that a `DROP`, `RENAME` or `UPDATE` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectName<'a> {
+    Table(&'a str),
+    Field { table: &'a str, name: &'a str },
+    Index { table: &'a str, name: &'a str },
+    Sequence(&'a str),
+}
+
+/// The object that an `ADD` writes.
+#[derive(Debug, Clone, Copy)]
+pub enum AddObject<'a> {
+    /// `ADD TABLE` with its own attributes; its fields and indexes are
+    /// directives of their own.
+    Table(&'a Table),
+    Field {
+        table: &'a Table,
+        field: &'a Field,
+    },
+    Index {
+        table: &'a Table,
+        index: &'a Index,
+    },
+    Sequence(&'a Sequence),
+}
+
+/// A directive of a delta file.
+#[derive(Debug, Clone)]
+pub enum PrintDirective<'a> {
+    Add(AddObject<'a>),
+    Drop(ObjectName<'a>),
+    Rename {
+        from: ObjectName<'a>,
+        to: &'a str,
+    },
+    /// An `UPDATE` with the attributes it sets, from [`attribute_text`].
+    Update {
+        object: ObjectName<'a>,
+        attributes: Vec<AttrText>,
+    },
+    UpdatePrimaryIndex {
+        table: &'a str,
+        index: &'a str,
+    },
+    UpdateInactiveIndex {
+        table: &'a str,
+        index: &'a str,
+    },
+}
+
+/// The text of the attribute `keyword` of an object of kind `object`, set to
+/// `value`, as an `UPDATE` directive writes it. The same function writes the
+/// attributes of the printed objects, so a delta and a dump cannot disagree.
+///
+/// `None` when the attribute cannot be written: the keyword is not one that
+/// the model keeps for this kind, the value is not of the kind that the
+/// attribute takes, or a flag is `false` where the grammar has no keyword for
+/// it. `AttrValue::Unknown` writes `?`, which clears the attribute.
+pub fn attribute_text(
+    object: ObjectKind,
+    keyword: &str,
+    value: &AttrValue<'_>,
+) -> Option<AttrText> {
+    let row = row_for(object, keyword)?;
+    let flag = |keyword: &str| AttrText {
+        keyword: keyword.to_string(),
+        value: None,
+    };
+    if matches!(row.style, value::Style::Inverse) && *value == AttrValue::Flag(true) {
+        return Some(flag(row.keyword));
+    }
+    if *value == AttrValue::Flag(false)
+        && let Some(negative) = row.negative
+    {
+        return Some(flag(negative));
+    }
+    match render(row.style, value) {
+        Rendered::Skip => None,
+        Rendered::Flag => Some(flag(row.keyword)),
+        Rendered::Value(text) => Some(AttrText {
+            keyword: row.keyword.to_string(),
+            value: Some(text),
+        }),
+    }
+}
+
+/// The text of `schema`: the sequences, then each table with its fields and
+/// indexes in the order the model has them. The tables of the built-in
+/// metaschema are never printed.
+pub fn print_schema(schema: &Schema, options: &PrintOptions) -> String {
+    let mut sink = Sink::new(options.line_end);
+    for sequence in schema.sequences() {
+        sink.sequence(sequence);
+    }
+    for (_, table) in schema.tables() {
+        sink.table(table);
+        for field in &table.fields {
+            sink.field(table, field);
+        }
+        for index in &table.indexes {
+            sink.index(table, index);
+        }
+    }
+    let mut text = sink.out;
+    if let Some(codepage) = &options.codepage {
+        let count = trailer_count(&text);
+        text.push_str(&trailer(codepage, count, options.line_end));
+    }
+    text
+}
+
+/// `ADD TABLE` with its fields and then its indexes.
+pub fn print_table(table: &Table) -> String {
+    let mut sink = Sink::new(LineEnd::Lf);
+    sink.table(table);
+    for field in &table.fields {
+        sink.field(table, field);
+    }
+    for index in &table.indexes {
+        sink.index(table, index);
+    }
+    sink.out
+}
+
+/// `ADD FIELD` of `field` of `table`.
+pub fn print_field(table: &Table, field: &Field) -> String {
+    let mut sink = Sink::new(LineEnd::Lf);
+    sink.field(table, field);
+    sink.out
+}
+
+/// `ADD INDEX` of `index` of `table`.
+pub fn print_index(table: &Table, index: &Index) -> String {
+    let mut sink = Sink::new(LineEnd::Lf);
+    sink.index(table, index);
+    sink.out
+}
+
+/// `ADD SEQUENCE` of `sequence`.
+pub fn print_sequence(sequence: &Sequence) -> String {
+    let mut sink = Sink::new(LineEnd::Lf);
+    sink.sequence(sequence);
+    sink.out
+}
+
+/// One directive of a delta file, with a blank line after it.
+pub fn print_directive(directive: &PrintDirective<'_>) -> String {
+    let mut sink = Sink::new(LineEnd::Lf);
+    match directive {
+        PrintDirective::Add(AddObject::Table(table)) => sink.table(table),
+        PrintDirective::Add(AddObject::Field { table, field }) => sink.field(table, field),
+        PrintDirective::Add(AddObject::Index { table, index }) => sink.index(table, index),
+        PrintDirective::Add(AddObject::Sequence(sequence)) => sink.sequence(sequence),
+        PrintDirective::Drop(object) => sink.directive(&format!("DROP {}", header(object)), &[]),
+        PrintDirective::Rename { from, to } => sink.directive(&rename_header(from, to), &[]),
+        PrintDirective::Update { object, attributes } => {
+            let lines: Vec<Line> = attributes
+                .iter()
+                .map(|attribute| Line {
+                    keyword: attribute.keyword.clone(),
+                    value: attribute.value.clone(),
+                    trailing_space: false,
+                })
+                .collect();
+            sink.directive(&format!("UPDATE {}", header(object)), &lines);
+        }
+        PrintDirective::UpdatePrimaryIndex { table, index } => sink.directive(
+            &format!("UPDATE PRIMARY INDEX {} ON {}", quote(index), quote(table)),
+            &[],
+        ),
+        PrintDirective::UpdateInactiveIndex { table, index } => sink.directive(
+            &format!("UPDATE INACTIVE INDEX {} ON {}", quote(index), quote(table)),
+            &[],
+        ),
+    }
+    sink.out
+}
+
+/// `TABLE "t"`, `FIELD "f" OF "t"`, `INDEX "i" ON "t"` or `SEQUENCE "s"`.
+fn header(object: &ObjectName<'_>) -> String {
+    match object {
+        ObjectName::Table(name) => format!("TABLE {}", quote(name)),
+        ObjectName::Field { table, name } => format!("FIELD {} OF {}", quote(name), quote(table)),
+        ObjectName::Index { table, name } => format!("INDEX {} ON {}", quote(name), quote(table)),
+        ObjectName::Sequence(name) => format!("SEQUENCE {}", quote(name)),
+    }
+}
+
+/// The header of a `RENAME`: the index form puts `ON` after `TO`.
+fn rename_header(from: &ObjectName<'_>, to: &str) -> String {
+    let to = quote(to);
+    match from {
+        ObjectName::Table(name) => format!("RENAME TABLE {} TO {to}", quote(name)),
+        ObjectName::Field { table, name } => {
+            format!("RENAME FIELD {} OF {} TO {to}", quote(name), quote(table))
+        }
+        ObjectName::Index { table, name } => {
+            format!("RENAME INDEX {} TO {to} ON {}", quote(name), quote(table))
+        }
+        ObjectName::Sequence(name) => format!("RENAME SEQUENCE {} TO {to}", quote(name)),
+    }
+}
+
+/// The type word of an `AS` clause.
+fn type_text(data_type: &SchemaType) -> &str {
+    match data_type {
+        SchemaType::Integer => "integer",
+        SchemaType::Int64 => "int64",
+        SchemaType::Decimal => "decimal",
+        SchemaType::Character => "character",
+        SchemaType::Longchar => "longchar",
+        SchemaType::Logical => "logical",
+        SchemaType::Date => "date",
+        SchemaType::Datetime => "datetime",
+        SchemaType::DatetimeTz => "datetime-tz",
+        SchemaType::Handle => "handle",
+        SchemaType::Raw => "raw",
+        SchemaType::Recid => "recid",
+        SchemaType::Rowid => "rowid",
+        SchemaType::Blob => "blob",
+        SchemaType::Clob => "clob",
+        SchemaType::Unknown(word) => word.as_ref(),
+        // A field that two files declare with different types has no type to
+        // write; the word keeps the text loadable.
+        SchemaType::Error => "unknown",
+    }
+}
+
+/// The output text and its line end.
+struct Sink {
+    out: String,
+    nl: &'static str,
+}
+
+impl Sink {
+    fn new(line_end: LineEnd) -> Self {
+        Sink {
+            out: String::new(),
+            nl: line_end.as_str(),
+        }
+    }
+
+    /// A header line, its attribute lines and a blank line.
+    fn directive(&mut self, header: &str, lines: &[Line]) {
+        self.out.push_str(header);
+        self.out.push_str(self.nl);
+        for line in lines {
+            self.out.push_str("  ");
+            self.out.push_str(&line.keyword);
+            if let Some(value) = &line.value {
+                self.out.push(' ');
+                self.out.push_str(value);
+            }
+            if line.trailing_space {
+                self.out.push(' ');
+            }
+            self.out.push_str(self.nl);
+        }
+        self.out.push_str(self.nl);
+    }
+
+    fn sequence(&mut self, sequence: &Sequence) {
+        let header = format!("ADD SEQUENCE {}", quote(&sequence.display_name));
+        self.directive(&header, &attribute_lines(Subject::Sequence(sequence)));
+    }
+
+    fn table(&mut self, table: &Table) {
+        let header = format!("ADD TABLE {}", quote(&table.display_name));
+        self.directive(&header, &attribute_lines(Subject::Table(table)));
+    }
+
+    fn field(&mut self, table: &Table, field: &Field) {
+        let header = format!(
+            "ADD FIELD {} OF {} AS {} ",
+            quote(&field.display_name),
+            quote(&table.display_name),
+            type_text(&field.data_type)
+        );
+        self.directive(&header, &attribute_lines(Subject::Field(field)));
+    }
+
+    fn index(&mut self, table: &Table, index: &Index) {
+        let header = format!(
+            "ADD INDEX {} ON {} ",
+            quote(&index.display_name),
+            quote(&table.display_name)
+        );
+        self.directive(&header, &attribute_lines(Subject::Index(index)));
+    }
+}

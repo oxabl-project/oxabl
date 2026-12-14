@@ -1,0 +1,26 @@
+ADD TABLE "t"
+  AREA "Schema Area"
+
+ADD FIELD "a" OF "t" AS integer 
+  ORDER 10
+
+ADD FIELD "b" OF "t" AS character 
+  ORDER 20
+
+ADD INDEX "full" ON "t" 
+  AREA "Schema Area"
+  UNIQUE
+  INACTIVE
+  PRIMARY
+  IS-LOCAL
+  DESCRIPTION "An index that sets each attribute but WORD."
+  INDEX-FIELD "a" ASCENDING 
+  INDEX-FIELD "b" DESCENDING ABBREVIATED UNSORTED 
+
+ADD INDEX "words" ON "t" 
+  AREA "Index Area"
+  WORD
+  INDEX-FIELD "b" ASCENDING 
+
+ADD INDEX "bare" ON "t" 
+

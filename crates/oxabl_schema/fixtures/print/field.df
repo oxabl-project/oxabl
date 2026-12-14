@@ -1,0 +1,71 @@
+ADD TABLE "t"
+  AREA "Schema Area"
+
+ADD FIELD "all" OF "t" AS clob 
+  DESCRIPTION "A field that sets each text and number attribute."
+  FORMAT "x(20)"
+  FORMAT-SA "x(21)"
+  INITIAL "abc"
+  INITIAL-SA "def"
+  LABEL "All"
+  LABEL-SA "All, SA"
+  POSITION 2
+  SQL-WIDTH 40
+  MAX-WIDTH 40
+  VIEW-AS "VIEW-AS EDITOR SIZE 41 BY 5"
+  COLUMN-LABEL "Col"
+  COLUMN-LABEL-SA "Col, SA"
+  VALEXP "all <> ''"
+  VALMSG "Not empty."
+  VALMSG-SA "Not empty, SA."
+  HELP "Enter the text."
+  HELP-SA "Enter the text, SA."
+  LENGTH 0
+  LOB-AREA "Lobs"
+  LOB-BYTES 104857600
+  LOB-SIZE 100M
+  CLOB-CODEPAGE "UTF-8"
+  CLOB-COLLATION "BASIC"
+  CLOB-TYPE 2
+  CAN-READ "*"
+  CAN-WRITE "?"
+  ORDER 10
+  MANDATORY
+  CASE-SENSITIVE
+  FIELD-TRIGGER "ASSIGN" OVERRIDE PROCEDURE "trg/assign.p" CRC "99"
+
+ADD FIELD "amount" OF "t" AS decimal 
+  FORMAT "->>,>>9.99"
+  INITIAL "0"
+  POSITION 3
+  MAX-WIDTH 17
+  DECIMALS 2
+  ORDER 20
+
+ADD FIELD "month" OF "t" AS integer 
+  FORMAT ">>9"
+  INITIAL "0"
+  POSITION 4
+  MAX-WIDTH 52
+  EXTENT 12
+  ORDER 30
+
+ADD FIELD "seen" OF "t" AS date 
+  FORMAT "99/99/99"
+  INITIAL ?
+  POSITION 5
+  MAX-WIDTH 4
+  ORDER 40
+
+ADD FIELD "mark" OF "t" AS character 
+  FORMAT "x(1)"
+  INITIAL "?"
+  POSITION 6
+  MAX-WIDTH 2
+  ORDER 50
+
+ADD FIELD "bare" OF "t" AS character 
+  FLAG-OF-NO-VALUE
+  CUSTOM-ATTRIBUTE "two words"
+  CUSTOM-NUMBER 7
+
