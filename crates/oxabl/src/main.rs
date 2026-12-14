@@ -30,6 +30,7 @@ mod rename_cmd;
 mod run_cmd;
 mod schema_cache;
 mod schema_cmd;
+mod schema_drift;
 mod self_update;
 mod skill;
 mod watch;
@@ -842,6 +843,12 @@ enum Cli {
     /// an include file name the include file. `--stdin` compiles the text on
     /// standard input in place of the file, as an editor compiles an unsaved
     /// buffer.
+    /// `--schema-drift` dumps each database that a worker connects, loads the
+    /// dumps in connection order as one schema, and shows how that schema
+    /// differs from the union of the `[workspace.schema]` files (as
+    /// `oxabl db diff` shows it, with the database of each table). It compares
+    /// the logical attributes; `--physical` adds areas, buffer pools and LOB
+    /// storage. Exit `0` when they are the same and `1` when they differ.
     /// Exit codes: `0` when everything compiled or a plan or a probe was
     /// printed, `1` when a unit failed to compile, `2` on a usage or
     /// configuration error (including workers that disagree), `3` when the
@@ -874,7 +881,7 @@ enum Cli {
         #[arg(long, value_name = "REV", requires = "plan", conflicts_with = "files")]
         since: Option<String>,
 
-        /// Print the plan or the probe as one JSON document.
+        /// Print the plan, the probe or the schema drift as one JSON document.
         #[arg(long)]
         json: bool,
 
@@ -962,6 +969,16 @@ enum Cli {
         #[arg(long, hide = true, conflicts_with_all = ["stdin", "print_config"])]
         stop_on_stdin_eof: bool,
 
+        /// Compare the databases that a worker connects with the configured
+        /// `.df` files, and print the difference.
+        #[arg(long, conflicts_with_all = SCHEMA_DRIFT_CONFLICTS)]
+        schema_drift: bool,
+
+        /// With `--schema-drift`, compare the physical attributes (areas,
+        /// buffer pools, LOB storage) too.
+        #[arg(long, requires = "schema_drift")]
+        physical: bool,
+
         /// The file to compile for `--view` or `--check-syntax`, below the
         /// workspace root.
         #[arg(value_name = "FILE", requires = "view_choice")]
@@ -985,6 +1002,27 @@ const VIEW_CONFLICTS: [&str; 14] = [
     "no_remote_cache",
     "wait_lock",
     "yield_to_newer",
+];
+
+/// The options of a build that `--schema-drift` does not take.
+const SCHEMA_DRIFT_CONFLICTS: [&str; 17] = [
+    "plan",
+    "probe",
+    "all",
+    "files",
+    "since",
+    "print_config",
+    "workers",
+    "events",
+    "report",
+    "fail_fast",
+    "no_cache",
+    "no_remote_cache",
+    "wait_lock",
+    "yield_to_newer",
+    "view",
+    "check_syntax",
+    "stdin",
 ];
 
 enum FileResult {
@@ -1472,6 +1510,8 @@ fn dispatch(cli: Cli) -> ExitCode {
             check_syntax,
             stdin,
             stop_on_stdin_eof,
+            schema_drift,
+            physical,
             file,
         } => {
             #[cfg(windows)]
@@ -1501,6 +1541,8 @@ fn dispatch(cli: Cli) -> ExitCode {
                 },
                 stdin,
                 stop_on_stdin_eof,
+                schema_drift,
+                physical,
                 file: file.as_deref(),
             })
         }

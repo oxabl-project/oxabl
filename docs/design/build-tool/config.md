@@ -449,9 +449,42 @@ Precedence for one key: CLI flag, then environment variable, then overlay, then
 | `--config-overlay <file>` | Overlay file. |
 | `--print-config` | Print the effective configuration, with the source of each value, and stop ([below](#the-effective-configuration)). |
 | `--workers <n>` | Overrides `[build.workers].count`. |
+| `--schema-drift` | Compare the databases that a worker connects with the `.df` files of `[workspace.schema]` ([below](#schema-drift)). |
+| `--physical` | With `--schema-drift`, compare the physical attributes too. |
 | `--no-cache`, `--no-remote-cache` | Turn off caches. |
 | `--fail-fast` | Stop dispatch at the first failure. |
 | `--wait-lock <seconds>` | Wait for the workspace lock. |
+
+## Schema drift
+
+`oxabl build --schema-drift [--json] [--physical]` starts one worker of the normal pool, sends
+`DUMPDF` for each database that its handshake names (`worker-protocol.md`, "Dump and load"),
+and compares the dumps with the configured `[workspace.schema]` files. It loads nothing, makes
+no scratch database and needs no `[build.scratch]`. It runs in the umbrella crate
+(`crates/oxabl/src/schema_drift.rs`), because `oxabl_build` does not depend on `oxabl_schema`.
+
+- **Two unions.** The dumps, in connection order, are one schema; the configured files, in
+  their order, are another. `[workspace.schema]` lists files and does not say which database
+  each one describes, so the databases are not compared one by one. A table of the same name in
+  two dumps is one table of the union (the loader keeps the last, as it does for two files), and
+  the report names both databases.
+- **The comparison** is `oxabl_schema::diff` with no rename hints, configured files first, and
+  its output is that of `oxabl db diff` (`docs/design/schema-diff.md`) followed by a block that
+  names the database of each reported table and sequence (`configured files only` for an object
+  that no database has). `--json` adds `mode`, `databases` and `origin`.
+- **Logical by default.** A dump holds storage (areas, buffer pools, encryption, LOB areas)
+  that a project's `.df` may leave out, so the default drops the attributes of the physical
+  class (`SchemaDiff::logical_only`; the class of each attribute is a row of
+  `diff/attributes.rs`). `--physical` keeps them.
+- **Fail closed.** A schema that did not load whole (an error, or a directive that the loader
+  does not apply, `SCHEMA0020`) makes no comparison: exit 2 for a configured file and exit 3
+  for a dump. A dump that fails or a worker that ends is exit 3, and nothing is printed.
+- **Exit codes.** 0 the same, 1 a difference, 2 no `[workspace.schema]` file, a configured file
+  that did not load whole, or no connected database, 3 a worker that did not start or a dump
+  that failed, 130 cancelled.
+- The dumps are written to `<state>/schema/<id>/` (private, removed when the command ends).
+
+It combines with `--json`, `--physical` and `--root`, `--config-overlay`; any other mode is exit 2.
 
 ## The overlay
 

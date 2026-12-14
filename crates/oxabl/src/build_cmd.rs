@@ -12,7 +12,7 @@ use oxabl_build::error::BuildError;
 use oxabl_build::plan::{PlanRequest, Probe, plan, render, render_json};
 use oxabl_build::verify::policy::Policy;
 
-use crate::{build_probe, build_run, build_view};
+use crate::{build_probe, build_run, build_view, schema_drift};
 
 /// How many reads the watch of standard input makes before it gives up. A
 /// parent that holds the pipe writes nothing, so a stream that sends data is
@@ -129,6 +129,10 @@ pub struct Options<'a> {
     pub stdin: bool,
     /// Stop as a `SIGINT` does when standard input ends (hidden flag).
     pub stop_on_stdin_eof: bool,
+    /// Compare the databases of a worker with the configured `.df` files.
+    pub schema_drift: bool,
+    /// With `schema_drift`, compare the physical attributes too.
+    pub physical: bool,
     pub file: Option<&'a Path>,
 }
 
@@ -154,6 +158,8 @@ pub fn run(options: Options<'_>) -> ExitCode {
         view,
         stdin,
         stop_on_stdin_eof: stop_on_stdin_eof_requested,
+        schema_drift,
+        physical,
         file,
     } = options;
     if probe && !plan_only && !files.is_empty() {
@@ -209,6 +215,9 @@ pub fn run(options: Options<'_>) -> ExitCode {
                 json,
             },
         );
+    }
+    if schema_drift {
+        return schema_drift::run(&workspace, schema_drift::Options { json, physical });
     }
     if probe && !plan_only {
         return build_probe::run(&workspace, json, workers);
