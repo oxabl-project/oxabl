@@ -1773,12 +1773,10 @@ impl<'a> Parser<'a> {
     /// Checks for a specific kind
     /// If not found, throws a ParseError with a message and span
     /// If available, advances the cursor
+    #[inline]
     fn expect_kind(&mut self, kind: Kind, msg: &str) -> ParseResult<()> {
         if !self.check(kind) {
-            return Err(ParseError {
-                message: msg.to_string(),
-                span: self.current_span(),
-            });
+            return Err(self.error_here(msg));
         }
         self.advance();
         Ok(())
@@ -1786,6 +1784,7 @@ impl<'a> Parser<'a> {
 
     /// Consume a period statement terminator, or silently accept EoF.
     /// ABL allows the final statement in a file to omit the trailing `.`.
+    #[inline]
     fn expect_period(&mut self, msg: &str) -> ParseResult<()> {
         if self.check(Kind::Period) {
             self.advance();
@@ -1794,10 +1793,19 @@ impl<'a> Parser<'a> {
         if self.at_end() {
             return Ok(());
         }
-        Err(ParseError {
+        Err(self.error_here(msg))
+    }
+
+    /// The error `msg` at the current token. Out of line, so that the checks
+    /// that call it stay small enough to inline: they pass far more often
+    /// than they fail.
+    #[cold]
+    #[inline(never)]
+    fn error_here(&self, msg: &str) -> ParseError {
+        ParseError {
             message: msg.to_string(),
             span: self.current_span(),
-        })
+        }
     }
 
     /// Consumes a string literal that may carry an ABL translation suffix (`:U`, `:T`, etc.).

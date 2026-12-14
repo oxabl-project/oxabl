@@ -743,7 +743,20 @@ impl Parser<'_> {
 
     /// Extend a compound identifier end offset across directly-adjacent
     /// preprocessor/identifier/hyphen-word segments.
-    fn extend_adjacent_compound_end(&mut self, mut end: u32, allow_include_arg: bool) -> u32 {
+    ///
+    /// Inlined for its first check: after most names the next token does not
+    /// touch them, and a call for each name cost more than the check.
+    #[inline(always)]
+    fn extend_adjacent_compound_end(&mut self, end: u32, allow_include_arg: bool) -> u32 {
+        if self.peek().start != end {
+            return end;
+        }
+        self.extend_adjacent_parts(end, allow_include_arg)
+    }
+
+    /// [`extend_adjacent_compound_end`](Self::extend_adjacent_compound_end)
+    /// when the next token touches the name.
+    fn extend_adjacent_parts(&mut self, mut end: u32, allow_include_arg: bool) -> u32 {
         // Extend with directly-adjacent parts (identifiers, preprops, or
         // hyphen-separated word suffixes like `{&preproc}-control`).
         loop {
