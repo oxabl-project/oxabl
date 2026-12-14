@@ -71,9 +71,12 @@ fn the_list_is_the_list_of_the_mcp_server() {
             "effects",
             "expand",
             "explain",
+            "field_usage",
             "hover",
+            "index_usage",
             "outline",
             "references",
+            "table_usage",
             "workspace_symbols"
         ]
     );
@@ -110,6 +113,22 @@ fn each_new_tool_answers_over_the_open_buffer_of_the_editor() {
     assert!(
         text.contains("main.p:8  procedure extra: read EXCLUSIVE-LOCK"),
         "the routine of the unsaved buffer is listed: {text}"
+    );
+
+    // The usage tools read the unsaved text through the workspace pass, too.
+    let usage = tool(
+        &mut session,
+        json!({"tool": "table_usage", "table": "Customer"}),
+    );
+    assert_eq!(usage["is_error"], false, "{usage}");
+    let text = usage["text"].as_str().unwrap();
+    assert!(
+        text.contains("main.p:9  procedure extra: read EXCLUSIVE-LOCK"),
+        "the statement of the unsaved buffer is listed: {text}"
+    );
+    assert!(
+        text.contains("main.p:3  procedure greet: read NO-LOCK"),
+        "got {text}"
     );
 
     let check = tool(&mut session, json!({"tool": "check", "path": "main.p"}));

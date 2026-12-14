@@ -35,6 +35,7 @@ mod expand;
 mod navigate;
 mod text;
 mod unit;
+mod usage;
 
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -157,6 +158,13 @@ fn run(
         ToolCall::Explain { path, line } => browse::explain(&unit, &path, line),
         ToolCall::Expand { path } => expand::expand(&unit, &path),
         ToolCall::Effects { table, limit } => effects::effects(&unit, &table, limit),
+        ToolCall::TableUsage { table, limit } => usage::table_usage(&unit, &table, limit),
+        ToolCall::FieldUsage {
+            table,
+            field,
+            limit,
+        } => usage::field_usage(&unit, &table, &field, limit),
+        ToolCall::IndexUsage { table } => usage::index_usage(&unit, &table),
     }
 }
 
@@ -196,6 +204,9 @@ pub fn descriptors() -> Value {
         explain_tool(),
         expand_tool(),
         effects_tool(),
+        table_usage_tool(),
+        field_usage_tool(),
+        index_usage_tool(),
     ])
 }
 
@@ -371,7 +382,9 @@ fn effects_tool() -> Value {
     json!({
         "name": "effects",
         "description": "The routines of the workspace that read, write or lock a database \
-            table, with the operations and locks of each.",
+            table, with the operations and locks of each, from the usage index of the \
+            workspace pass. Needs a loaded schema. Lists what is not known. The first call \
+            waits for the pass.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -383,6 +396,83 @@ fn effects_tool() -> Value {
                     "description": "Most routines to list. Default 50."
                 }
             },
+            "required": ["table"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn table_property() -> Value {
+    json!({
+        "type": "string",
+        "description": "Table name, as the schema spells it or a unique prefix of it. Case is \
+            ignored."
+    })
+}
+
+fn table_usage_tool() -> Value {
+    json!({
+        "name": "table_usage",
+        "description": "Every statement of the workspace that reads, writes or locks a database \
+            table, unit by unit, with its operation, lock, index and fields, from the usage \
+            index of the workspace pass. Lists what is not known (dynamic queries, statements \
+            oxabl does not read, files not analysed): a table is not used only when none of \
+            these can hide a use. The first call waits for the pass.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "table": table_property(),
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "description": "Most units to list. Default 50."
+                }
+            },
+            "required": ["table"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn field_usage_tool() -> Value {
+    json!({
+        "name": "field_usage",
+        "description": "Every reference to one field of a database table, with its file and \
+            line, and whether it reads or writes the field, from the usage index of the \
+            workspace pass. Lists what is not known: a field is not used only when no gap can \
+            hide a use. The first call waits for the pass.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "table": table_property(),
+                "field": {
+                    "type": "string",
+                    "description": "Field name, or a unique prefix of it. Case is ignored."
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "description": "Most references to list. Default 50."
+                }
+            },
+            "required": ["table", "field"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn index_usage_tool() -> Value {
+    json!({
+        "name": "index_usage",
+        "description": "What the searches of the workspace do to each index of a database \
+            table: how many choose it, how many read the whole index, and which indexes no \
+            search uses or are redundant. Says when a dynamic search makes the use of an index \
+            not known. The first call waits for the pass.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"table": table_property()},
             "required": ["table"],
             "additionalProperties": false
         }
@@ -414,6 +504,9 @@ mod tests {
             json!({"tool": "explain", "path": "a.p"}),
             json!({"tool": "expand", "path": "a.p"}),
             json!({"tool": "effects", "table": "Customer"}),
+            json!({"tool": "table_usage", "table": "Customer"}),
+            json!({"tool": "field_usage", "table": "Customer", "field": "Name"}),
+            json!({"tool": "index_usage", "table": "Customer"}),
         ];
         assert_eq!(names.len(), calls.len());
         for call in calls {

@@ -189,6 +189,9 @@ const TOOLS = [
   "oxabl_check",
   "oxabl_explain",
   "oxabl_effects",
+  "oxabl_table_usage",
+  "oxabl_field_usage",
+  "oxabl_index_usage",
   "oxabl_expand",
   "oxabl_references",
   "oxabl_definition",
@@ -208,7 +211,7 @@ export async function lmTools(ctx) {
       return answer.tools?.length === TOOLS.length ? answer : undefined;
     }, { timeout: 60_000, interval: 500 });
     const byName = Object.fromEntries(listed.tools.map((t) => [t.name, t]));
-    check(`${name}: the eleven tools are registered`, TOOLS.every((t) => byName[t]), Object.keys(byName).join(", "));
+    check(`${name}: all the tools are registered`, TOOLS.every((t) => byName[t]), Object.keys(byName).join(", "));
     check(
       `${name}: each tool has an input schema and a description`,
       listed.tools.every((t) => t.inputSchema?.type === "object" && t.description.length > 40),

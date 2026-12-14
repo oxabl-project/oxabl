@@ -1,28 +1,34 @@
 //! The `effects` tool: which routines of the workspace read, write or lock a table.
+//!
+//! It reads the usage index of the workspace pass, the one `oxabl/tableUsage`
+//! reads, and groups the statements of each unit into one line for the routine
+//! (`docs/design/mcp-server.md`). It walks no file. Like the usage tools it says
+//! what is not known: a gap of the pass can hide a routine, and an answer with
+//! gaps never says that no routine uses the table.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use oxabl_daemon_protocol::ToolResult;
+use oxabl_pipeline::usage::{PlaceUsage, UnitUsage, UsageIndex, Window};
 
-use super::text::{Lines, Report};
+use super::text::Report;
 use super::unit::Unit;
-use super::{CANCELLED, workspace_budget};
-use crate::db::compute_file_effects;
+use super::usage::{
+    MAX_LISTED, Places, Wait, configuration_warnings, listed, no_such, pass_files, plural,
+    push_gaps, ready, table_name,
+};
+use crate::usage::lookup_table;
 
-/// The most routines an `effects` call lists, and its default.
-const MAX_ROUTINES: u32 = 200;
-const DEFAULT_ROUTINES: u32 = 50;
+/// The most units of the index an `effects` call reads. The routines of a table
+/// that more units touch are counted from this many, and the answer says so.
+const MAX_UNITS_READ: usize = 5000;
 
-/// What the walk over the workspace found.
-struct Walk {
-    rows: Vec<String>,
-    files: usize,
-    with_uses: usize,
-    analysed: usize,
-    unreadable: usize,
-    budget_secs: u64,
+/// One routine, once, with where it starts.
+struct Routine {
+    place: PlaceUsage,
+    name: String,
+    operations: Vec<String>,
 }
 
 pub(super) fn effects(
@@ -30,155 +36,172 @@ pub(super) fn effects(
     table: &str,
     limit: Option<u32>,
 ) -> Result<ToolResult, String> {
-    let name = table.rsplit('.').next().unwrap_or(table).trim();
-    if name.is_empty() {
-        return Err("the table name is empty".to_string());
-    }
-    let limit = limit.unwrap_or(DEFAULT_ROUTINES).clamp(1, MAX_ROUTINES) as usize;
-    let walk = walk(unit, name)?;
+    let name = table_name(table)?;
+    let limit = listed(limit);
+    let ready = match ready(unit, &format!("`{name}`"))? {
+        Wait::Done(result) => return Ok(result),
+        Wait::Ready(ready) => *ready,
+    };
+    let schema = &ready.workspace.config.schema;
+    let Some(usage) = lookup_table(schema, name).and_then(|id| {
+        let window = Window {
+            offset: 0,
+            limit: MAX_UNITS_READ,
+        };
+        ready.index.table_usage(schema, id, window)
+    }) else {
+        return Ok(no_such(&format!("table `{name}`"), schema));
+    };
+    let routines = routines(&ready.index, &usage.units.rows);
     let mut report = Report::new();
-    for warning in unit.warnings.iter() {
-        report.push(&format!("configuration warning: {warning}"));
-    }
-    if walk.rows.is_empty() && walk.analysed == walk.files && walk.unreadable == 0 {
+    configuration_warnings(unit, &mut report);
+    let mut places = Places::new(unit);
+    let files = pass_files(&ready);
+    if routines.is_empty() && usage.gaps.total == 0 && usage.units.total == 0 {
         report.push(&format!(
-            "No routine of the {} files uses `{name}`.",
-            walk.files
+            "No routine of the analysed code uses `{}` ({files}).",
+            usage.table
         ));
         return Ok(report.finish(""));
     }
-    describe(&mut report, &walk, name, limit);
+    heading(&mut report, &routines, &usage.table, &files);
+    if routines.len() > limit {
+        report.push(&format!(
+            "Showing {limit} of {} routines (raise `limit`, at most {MAX_LISTED}).",
+            routines.len()
+        ));
+        report.mark_limited();
+    }
+    for routine in routines.iter().take(limit) {
+        if report.is_full() {
+            break;
+        }
+        let place = places.at(&routine.place);
+        report.push(&format!(
+            "{place}  {}: {}",
+            routine.name,
+            routine.operations.join(", ")
+        ));
+    }
+    if usage.units.total > usage.units.rows.len() {
+        report.push(&format!(
+            "Read the first {} of {} units: the list can miss routines.",
+            usage.units.rows.len(),
+            usage.units.total
+        ));
+        report.mark_limited();
+    }
+    push_gaps(
+        &mut report,
+        &mut places,
+        &usage.gaps.rows,
+        usage.gaps.total,
+        &usage.table,
+    );
+    report.push(
+        "Each line is a routine's own statements, at the line where the routine starts; a \
+         routine that reaches the table only through a call is not listed, but the routine it \
+         calls is.",
+    );
     Ok(report.finish("Ask for fewer routines with `limit`."))
 }
 
-/// The routines of every program of the workspace that use `name`, each once.
-fn walk(unit: &Unit<'_>, name: &str) -> Result<Walk, String> {
-    let extensions = &unit.config.pipeline.root_extensions;
-    let files = oxabl_workspace::discover_path_in_excluding(
-        &unit.root,
-        extensions,
-        unit.config.pipeline.exclude_root(&unit.root),
-        &unit.config.pipeline.source_excludes,
-    )?;
-    let started = Instant::now();
-    let budget = workspace_budget(&unit.root);
-    let mut walk = Walk {
-        rows: Vec::new(),
-        files: files.len(),
-        with_uses: 0,
-        analysed: 0,
-        unreadable: 0,
-        budget_secs: budget.as_secs(),
-    };
-    // An include that declares a routine is read by every root that includes it.
-    let mut from_includes: HashSet<(PathBuf, String)> = HashSet::new();
-    for file in &files {
-        if unit.cancelled() {
-            return Err(CANCELLED.to_string());
-        }
-        if started.elapsed() >= budget {
-            break;
-        }
-        walk.analysed += 1;
-        let Some(uses) = uses_in(unit, file, name, &mut from_includes) else {
-            walk.unreadable += 1;
+fn heading(report: &mut Report, routines: &[Routine], table: &str, files: &str) {
+    let in_files: HashSet<&Path> = routines
+        .iter()
+        .map(|routine| routine.place.path.as_path())
+        .collect();
+    if routines.is_empty() {
+        report.push(&format!("No routine is known to use `{table}` ({files})."));
+        return;
+    }
+    report.push(&format!(
+        "{} routine{} in {} file{} use `{table}` ({files}):",
+        routines.len(),
+        plural(routines.len()),
+        in_files.len(),
+        plural(in_files.len())
+    ));
+}
+
+/// The routines of `units`, each once, in the order of the units. A routine that
+/// an include declares is listed once, at its place in the include file: every
+/// root that includes the file has it.
+fn routines(index: &UsageIndex, units: &[UnitUsage]) -> Vec<Routine> {
+    let roots: HashMap<&Path, &oxabl_pipeline::usage::FileUsage> = index
+        .parts()
+        .iter()
+        .filter_map(|part| Some((part.root()?, part.as_ref())))
+        .collect();
+    let mut seen: HashSet<(PathBuf, String, u32)> = HashSet::new();
+    let mut found = Vec::new();
+    for unit in units {
+        let Some(first) = unit.effects.first() else {
             continue;
         };
-        walk.with_uses += usize::from(!uses.is_empty());
-        walk.rows.extend(uses);
+        let place = roots
+            .get(unit.root.as_path())
+            .and_then(|part| unit_start(part, unit, &first.place))
+            .unwrap_or_else(|| first.place.clone());
+        let key = (place.path.clone(), unit.unit.clone(), place.start);
+        if place.include && !seen.insert(key) {
+            continue;
+        }
+        found.push(Routine {
+            place,
+            name: unit.unit.clone(),
+            operations: operations(unit),
+        });
     }
-    assert!(walk.analysed <= walk.files);
-    assert!(walk.with_uses <= walk.analysed);
-    Ok(walk)
+    debug_assert!(found.len() <= units.len());
+    found
 }
 
-fn describe(report: &mut Report, walk: &Walk, name: &str, limit: usize) {
-    let total = walk.rows.len();
-    report.push(&format!(
-        "{total} routine{} in {} file{} use `{name}` (checked {} of {} files):",
-        plural(total),
-        walk.with_uses,
-        plural(walk.with_uses),
-        walk.analysed,
-        walk.files
-    ));
-    if total > limit {
-        report.push(&format!(
-            "Showing {limit} of {total} routines (raise `limit`, at most {MAX_ROUTINES})."
-        ));
-        report.mark_limited();
+/// Each operation of the unit's statements once: `read NO-LOCK`, `update`.
+fn operations(unit: &UnitUsage) -> Vec<String> {
+    let mut operations: Vec<String> = Vec::new();
+    for effect in &unit.effects {
+        let text = super::usage::operation(effect);
+        if !operations.contains(&text) {
+            operations.push(text);
+        }
     }
-    for row in walk.rows.iter().take(limit) {
-        report.push(row);
-    }
-    if walk.analysed < walk.files {
-        report.push(&format!(
-            "Stopped after {} files (the limit is {} s): the list can miss routines.",
-            walk.analysed, walk.budget_secs
-        ));
-        report.mark_limited();
-    }
-    if walk.unreadable > 0 {
-        report.push(&format!(
-            "{} file{} could not be analysed (preprocessing failed or no program): the list can \
-             miss routines.",
-            walk.unreadable,
-            plural(walk.unreadable)
-        ));
-    }
-    report.push(
-        "Each line is a routine's own statements; a routine that reaches the table only through a \
-         call is not listed, but the routine it calls is.",
-    );
+    operations
 }
 
-fn plural(count: usize) -> &'static str {
-    if count == 1 { "" } else { "s" }
-}
-
-/// The lines for the routines of `file` that use `table`, or `None` when the file
-/// gives no effects. A routine that an include declares is listed once for the
-/// run, at its place in the include file: `from_includes` holds the ones listed.
-fn uses_in(
-    unit: &Unit<'_>,
-    file: &Path,
-    table: &str,
-    from_includes: &mut HashSet<(PathBuf, String)>,
-) -> Option<Vec<String>> {
-    let buffer = unit.buffer(file);
-    let (effects, spelled) = unit
-        .settle(|snapshot| {
-            compute_file_effects(&snapshot.db, snapshot.schema, file, buffer).map(Ok)
+/// Where the unit starts: the span of the unit of the part that has the label
+/// and holds `first`, in the file that wrote it. `None` when the part keeps no
+/// such unit, and the caller shows the statement.
+fn unit_start(
+    part: &oxabl_pipeline::usage::FileUsage,
+    unit: &UnitUsage,
+    first: &PlaceUsage,
+) -> Option<PlaceUsage> {
+    let candidates: Vec<_> = part
+        .units
+        .iter()
+        .filter(|row| !row.place.is_none() && row.label() == unit.unit)
+        .collect();
+    let resolve = |row: &oxabl_pipeline::usage::UnitRow| {
+        let path = part.files.get(usize::from(row.place.file))?.clone();
+        Some(PlaceUsage {
+            path,
+            start: row.place.start,
+            end: row.place.end,
+            include: row.place.file != 0,
         })
-        .ok()?;
-    let found = effects.file(&spelled)?.table_uses(table);
-    if found.is_empty() {
-        return Some(Vec::new());
-    }
-    let lines = unit.read(file).ok().map(Lines::new);
-    let mut rows = Vec::new();
-    for usage in found {
-        let place = match (&usage.include, &lines, usage.at) {
-            (Some((include, offset)), _, _) => {
-                if !from_includes.insert((include.clone(), usage.routine.clone())) {
-                    continue;
-                }
-                let shown = unit.display(include);
-                match unit.read(include) {
-                    Ok(text) => format!("{shown}:{}", Lines::new(text).position(*offset).0),
-                    Err(_) => shown,
-                }
-            }
-            (None, Some(lines), Some(at)) => {
-                format!("{}:{}", unit.display(file), lines.position(at).0)
-            }
-            (None, _, _) => unit.display(file),
-        };
-        rows.push(format!(
-            "{place}  {}: {}",
-            usage.routine,
-            usage.operations.join(", ")
-        ));
-    }
-    Some(rows)
+    };
+    let holds = |place: &PlaceUsage| {
+        place.path == first.path && place.start <= first.start && first.start <= place.end
+    };
+    candidates
+        .iter()
+        .filter_map(|row| resolve(row))
+        .find(holds)
+        .or_else(|| {
+            candidates
+                .iter()
+                .filter_map(|row| resolve(row))
+                .find(|place| place.path == first.path)
+        })
 }

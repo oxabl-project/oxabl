@@ -75,6 +75,7 @@ describe("validate", () => {
   it("names a required property that is missing", () => {
     expect(validate(schema("oxabl_expand"), {})).toBe("`path` is required");
     expect(validate(schema("oxabl_effects"), { limit: 5 })).toBe("`table` is required");
+    expect(validate(schema("oxabl_field_usage"), { table: "T" })).toBe("`field` is required");
     expect(validate(schema("oxabl_compile"), { path: undefined })).toBe("`path` is required");
   });
 
@@ -173,6 +174,15 @@ describe("plan", () => {
     expect(plan("oxabl_explain", { path: "a.p" })).toEqual({ request: { kind: "daemon", call: { tool: "explain", path: "a.p" } } });
     expect(plan("oxabl_effects", { table: "Customer", limit: 5 })).toEqual({
       request: { kind: "daemon", call: { tool: "effects", table: "Customer", limit: 5 } },
+    });
+    expect(plan("oxabl_table_usage", { table: "Customer", limit: 5 })).toEqual({
+      request: { kind: "daemon", call: { tool: "table_usage", table: "Customer", limit: 5 } },
+    });
+    expect(plan("oxabl_field_usage", { table: "Customer", field: "Name" })).toEqual({
+      request: { kind: "daemon", call: { tool: "field_usage", table: "Customer", field: "Name" } },
+    });
+    expect(plan("oxabl_index_usage", { table: "Customer" })).toEqual({
+      request: { kind: "daemon", call: { tool: "index_usage", table: "Customer" } },
     });
     expect(plan("oxabl_expand", { path: "a.p" })).toEqual({ request: { kind: "daemon", call: { tool: "expand", path: "a.p" } } });
     expect(plan("oxabl_compile", { path: "a.p" })).toEqual({ request: { kind: "compile", path: "a.p" } });

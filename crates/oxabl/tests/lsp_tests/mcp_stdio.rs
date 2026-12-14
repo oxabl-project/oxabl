@@ -357,9 +357,12 @@ fn initialize_names_the_server_and_lists_the_tools() {
             "effects",
             "expand",
             "explain",
+            "field_usage",
             "hover",
+            "index_usage",
             "outline",
             "references",
+            "table_usage",
             "workspace_symbols"
         ]
     );
@@ -563,8 +566,93 @@ fn expand_and_effects_answer_from_the_same_analysis() {
         qualified.contains("main.p:4  procedure greet: read NO-LOCK"),
         "a database prefix is ignored: {qualified}"
     );
+    // A table that the schema lacks is neither used nor unused: nothing is known.
     let none = mcp.text("effects", json!({"table": "Order"}));
-    assert!(none.starts_with("No routine of the"), "got {none}");
+    assert!(
+        none.contains("the usage index knows nothing about it"),
+        "got {none}"
+    );
+}
+
+#[test]
+fn the_usage_tools_answer_the_first_call_of_a_session_and_list_what_they_found() {
+    let workspace = Workspace::new();
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+
+    // The first call of the session asks for the usage rows and waits for the pass.
+    let table = mcp.text("table_usage", json!({"table": "customer"}));
+    assert!(
+        table.contains("main.p:7  procedure greet: read NO-LOCK"),
+        "got {table}"
+    );
+    assert!(
+        table.starts_with("1 unit touches `Customer`"),
+        "got {table}"
+    );
+    let field = mcp.text(
+        "field_usage",
+        json!({"table": "Customer", "field": "Name", "limit": 5}),
+    );
+    assert!(
+        field.contains("main.p:8  procedure greet: read `Name`"),
+        "got {field}"
+    );
+    // Nothing names `CustNum`, but two files of the fixture cannot be read whole (an
+    // include that does not expand, a parse that recovered): the use is not known,
+    // and the answer does not say that the field is unused.
+    let unused = mcp.text(
+        "field_usage",
+        json!({"table": "Customer", "field": "CustNum"}),
+    );
+    assert!(
+        unused.contains("No statement is known to name `Customer.CustNum`")
+            && unused.contains("an include did not expand")
+            && unused.contains("the parse recovered from an error")
+            && !unused.contains("No gap hides a use"),
+        "got {unused}"
+    );
+    let index = mcp.text("index_usage", json!({"table": "customer"}));
+    assert!(index.starts_with("Indexes of `Customer`"), "got {index}");
+    let effects = mcp.text("effects", json!({"table": "customer"}));
+    assert!(
+        effects.contains("main.p:4  procedure greet: read NO-LOCK"),
+        "the effects tool reads the same index: {effects}"
+    );
+
+    // The answers follow an edit on disk, with no file event.
+    workspace.write(
+        "main.p",
+        &format!("{MAIN}PROCEDURE extra:\n    FIND FIRST Customer EXCLUSIVE-LOCK NO-ERROR.\nEND PROCEDURE.\n"),
+    );
+    let after = mcp.text("table_usage", json!({"table": "customer"}));
+    assert!(
+        after.contains("procedure extra: read EXCLUSIVE-LOCK"),
+        "got {after}"
+    );
+}
+
+#[test]
+fn a_usage_call_past_the_budget_says_the_pass_has_not_ended() {
+    let workspace = Workspace::marked("OXABL-TEST-LIMIT=daemon.workspace-budget@0");
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    for (tool, arguments) in [
+        ("table_usage", json!({"table": "customer"})),
+        ("field_usage", json!({"table": "customer", "field": "name"})),
+        ("index_usage", json!({"table": "customer"})),
+        ("effects", json!({"table": "customer"})),
+    ] {
+        let text = mcp.text(tool, arguments);
+        assert!(
+            text.contains("usage pass has not ended after 0 s"),
+            "{tool}: got {text}"
+        );
+        assert!(
+            !text.contains("No statement") && !text.contains("No routine"),
+            "{tool}: a pass that has not ended is not an answer of no use: {text}"
+        );
+    }
 }
 
 /// The same question asked through `oxabl mcp` and through the language server
@@ -583,6 +671,9 @@ fn mcp_and_the_language_server_give_the_same_answers() {
         json!({"tool": "expand", "path": "main.p"}),
         json!({"tool": "expand", "path": "needs_inc.p"}),
         json!({"tool": "effects", "table": "customer"}),
+        json!({"tool": "table_usage", "table": "customer"}),
+        json!({"tool": "field_usage", "table": "customer", "field": "name"}),
+        json!({"tool": "index_usage", "table": "customer"}),
         json!({"tool": "explain", "path": "main.p"}),
         json!({"tool": "outline", "path": "main.p"}),
         json!({"tool": "workspace_symbols", "query": "greet"}),

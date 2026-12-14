@@ -70,6 +70,9 @@
     "onLanguageModelTool:oxabl_check",
     "onLanguageModelTool:oxabl_explain",
     "onLanguageModelTool:oxabl_effects",
+    "onLanguageModelTool:oxabl_table_usage",
+    "onLanguageModelTool:oxabl_field_usage",
+    "onLanguageModelTool:oxabl_index_usage",
     "onLanguageModelTool:oxabl_expand",
     "onLanguageModelTool:oxabl_references",
     "onLanguageModelTool:oxabl_definition",
@@ -744,7 +747,7 @@
         "toolReferenceName": "oxablEffects",
         "displayName": "Effects on a Table",
         "userDescription": "Which routines of the workspace read, write or lock a database table.",
-        "modelDescription": "The routines of the workspace that read, write or lock a database table, with the operations and locks of each. The answer says when the list can miss routines.",
+        "modelDescription": "The routines of the workspace that read, write or lock a database table, with the operations and locks of each, from the usage index of the workspace pass. Needs a loaded schema. The answer says when the list can miss routines. The first call waits for the pass.",
         "canBeReferencedInPrompt": true,
         "icon": "$(symbol-misc)",
         "tags": [
@@ -765,6 +768,123 @@
               "minimum": 1,
               "maximum": 200,
               "description": "Most routines to list. Default 50."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [
+            "table"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_table_usage",
+        "toolReferenceName": "oxablTableUsage",
+        "displayName": "Usage of a Table",
+        "userDescription": "Every statement of the workspace that reads, writes or locks a database table.",
+        "modelDescription": "Every statement of the workspace that reads, writes or locks a database table, unit by unit, with its operation, lock, index and fields, from the usage index of the workspace pass. Lists what is not known (dynamic queries, statements oxabl does not read, files not analysed): a table is not used only when none of these can hide a use. The first call waits for the pass.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "table": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Table name, as the schema spells it or a unique prefix of it. Case is ignored."
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "description": "Most units to list. Default 50."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [
+            "table"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_field_usage",
+        "toolReferenceName": "oxablFieldUsage",
+        "displayName": "Usage of a Field",
+        "userDescription": "Every reference to one field of a database table, with its file and line.",
+        "modelDescription": "Every reference to one field of a database table, with its file and line, and whether it reads or writes the field, from the usage index of the workspace pass. Lists what is not known: a field is not used only when no gap can hide a use. The first call waits for the pass.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "table": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Table name, as the schema spells it or a unique prefix of it. Case is ignored."
+            },
+            "field": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Field name, or a unique prefix of it. Case is ignored."
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "description": "Most references to list. Default 50."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [
+            "table",
+            "field"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_index_usage",
+        "toolReferenceName": "oxablIndexUsage",
+        "displayName": "Usage of the Indexes of a Table",
+        "userDescription": "What the searches of the workspace do to each index of a database table.",
+        "modelDescription": "What the searches of the workspace do to each index of a database table: how many choose it, how many read the whole index, and which indexes no search uses or are redundant. Says when a dynamic search makes the use of an index not known. The first call waits for the pass.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "table": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Table name, as the schema spells it or a unique prefix of it. Case is ignored."
             },
             "folder": {
               "type": "string",

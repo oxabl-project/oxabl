@@ -31,7 +31,12 @@ A `path` is absolute or relative to the workspace root, and it names a file belo
 - `workspace_symbols` (`query`, `limit`, `exact`): programs, classes, procedures, functions and tables whose name contains `query`, or with `exact: true`, is `query`. The first call can take as long as a workspace pass.
 - `explain` (`path`, `line`): the database effects of a program, as `oxabl explain` gives them. The `line` selects the routine at that line of the file.
 - `expand` (`path`): the file after preprocessing: its includes, `&IF` branches and `{&name}` references resolved as the compiler reads them. A `note:` line names each include that could not be read.
-- `effects` (`table`, `limit`): the routines of the workspace that read, write or lock the table, as `file:line  routine: operations`. It analyses every program, so it takes about as long as `check` of the workspace, and it says when it stopped early.
+- `effects` (`table`, `limit`): the routines of the workspace that read, write or lock the table, as `file:line  routine: operations`. It answers from the usage index of the workspace pass, so it needs a loaded schema (`[workspace.schema]`). The first call of a session waits for the pass.
+- `table_usage` (`table`, `limit`): each statement that reads, writes or locks the table, unit by unit, with its lock, the index its search chooses and its fields, as `file:line  unit: operation, index, fields`. A statement in an include file names the root that includes it.
+- `field_usage` (`table`, `field`, `limit`): each reference to one field, as `file:line  unit: read|write name`, and each statement that covers it as part of a record.
+- `index_usage` (`table`): what the known searches do to each index of the table: how many choose it, how many read the whole index, which no search uses, and which another index makes redundant.
+
+The four usage tools (`effects`, `table_usage`, `field_usage`, `index_usage`) have three states, and the text keeps them apart. *Used*: the listed statements. *Not used*: no statement, and the line `No gap hides a use`. *Not known*: a `Not known:` list of the places that can touch any table (a dynamic query, a statement oxabl does not read, an include that did not expand, a file that was not analysed). When a `Not known:` list is there, do not read the list above it as complete, and do not tell the person that the table or field is unused. A table or field that the schema lacks is a different answer (`the usage index knows nothing about it`). The first call waits for a full workspace pass, at most 25 s. When the pass has not ended by then, the answer says `The usage pass has not ended` and lists nothing: ask again.
 
 ### Tools that start a worker
 

@@ -82,9 +82,38 @@ fn workspace(files: &[(&str, &str)]) -> tempfile::TempDir {
 fn workspace_named(prefix: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::Builder::new().prefix(prefix).tempdir().unwrap();
     for (name, text) in files {
-        fs::write(dir.path().join(name), text).unwrap();
+        let path = dir.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
     }
     dir
+}
+
+/// The schema and configuration of the workspaces that ask for usage: the usage
+/// index needs the tables of a loaded schema.
+const SHOP_CONFIG: &str = "[workspace]\nname = \"x\"\n[workspace.sources]\n\
+    include_paths = [\".\"]\n[workspace.schema]\nfiles = [\"shop.df\"]\n";
+
+const SHOP_DF: &str = "ADD TABLE \"Customer\"\n  AREA \"Data\"\n\n\
+    ADD FIELD \"CustNum\" OF \"Customer\" AS integer\n  ORDER 10\n\n\
+    ADD FIELD \"Name\" OF \"Customer\" AS character\n  ORDER 20\n\n\
+    ADD INDEX \"CustNum\" ON \"Customer\"\n  AREA \"Data\"\n  UNIQUE\n  PRIMARY\n  \
+    INDEX-FIELD \"CustNum\" ASCENDING\n\n\
+    ADD INDEX \"Name\" ON \"Customer\"\n  AREA \"Data\"\n  INDEX-FIELD \"Name\" ASCENDING\n\n\
+    ADD TABLE \"Order\"\n  AREA \"Data\"\n\n\
+    ADD FIELD \"OrderNum\" OF \"Order\" AS integer\n  ORDER 10\n\n\
+    ADD INDEX \"OrderNum\" ON \"Order\"\n  AREA \"Data\"\n  UNIQUE\n  PRIMARY\n  \
+    INDEX-FIELD \"OrderNum\" ASCENDING\n\n.\n";
+
+/// A workspace with the shop schema, and `files` besides.
+fn shop(files: &[(&str, &str)]) -> tempfile::TempDir {
+    shop_named("ws-", files)
+}
+
+fn shop_named(prefix: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+    let mut all = vec![("oxabl.toml", SHOP_CONFIG), ("shop.df", SHOP_DF)];
+    all.extend_from_slice(files);
+    workspace_named(prefix, &all)
 }
 
 #[test]
@@ -112,7 +141,10 @@ fn the_list_of_tools_names_what_the_call_takes() {
             "workspace_symbols",
             "explain",
             "expand",
-            "effects"
+            "effects",
+            "table_usage",
+            "field_usage",
+            "index_usage"
         ]
     );
 }
@@ -247,13 +279,13 @@ fn effects_stops_at_its_limit_and_says_so() {
             format!("PROCEDURE p{n}:\n    FIND FIRST Customer NO-LOCK NO-ERROR.\nEND PROCEDURE.\n")
         })
         .collect();
-    let dir = workspace(&[("a.p", &source)]);
+    let dir = shop(&[("a.p", &source)]);
     let mut daemon = Daemon::start(dir.path());
     let all = daemon.tool(json!({"tool": "effects", "table": "customer"}));
     assert!(!all.is_error, "got {}", all.text);
     assert!(!all.truncated, "got {}", all.text);
     assert!(
-        all.text.starts_with("3 routines in 1 file use `customer`"),
+        all.text.starts_with("3 routines in 1 file use `Customer`"),
         "got {}",
         all.text
     );
@@ -285,12 +317,12 @@ fn three_programs() -> tempfile::TempDir {
     let body = |n: u32| {
         format!("PROCEDURE p{n}:\n    FIND FIRST Customer NO-LOCK NO-ERROR.\nEND PROCEDURE.\n")
     };
-    workspace(&[("a.p", &body(1)), ("b.p", &body(2)), ("c.p", &body(3))])
+    shop(&[("a.p", &body(1)), ("b.p", &body(2)), ("c.p", &body(3))])
 }
 
 #[test]
 fn the_budget_of_a_walk_over_the_workspace_ends_it_and_says_so() {
-    let dir = workspace_named(
+    let dir = shop_named(
         "ws-OXABL-TEST-LIMIT=daemon.workspace-budget@0-",
         &[
             (
@@ -301,19 +333,28 @@ fn the_budget_of_a_walk_over_the_workspace_ends_it_and_says_so() {
         ],
     );
     let mut daemon = Daemon::start(dir.path());
-    let effects = daemon.tool(json!({"tool": "effects", "table": "customer"}));
-    assert!(!effects.is_error, "got {}", effects.text);
-    assert!(
-        effects.text.contains("Stopped after 0 files"),
-        "got {}",
-        effects.text
-    );
-    assert!(
-        effects.text.contains("can miss routines"),
-        "got {}",
-        effects.text
-    );
-    assert!(effects.truncated, "a stopped walk is a cut answer");
+    // The usage tools wait for the pass within the same budget. Past it they say
+    // that the pass has not ended: never that nothing uses the table.
+    for call in [
+        json!({"tool": "effects", "table": "customer"}),
+        json!({"tool": "table_usage", "table": "customer"}),
+        json!({"tool": "field_usage", "table": "customer", "field": "name"}),
+        json!({"tool": "index_usage", "table": "customer"}),
+    ] {
+        let late = daemon.tool(call.clone());
+        assert!(!late.is_error, "{call}: got {}", late.text);
+        assert!(
+            late.text.contains("usage pass has not ended after 0 s"),
+            "{call}: got {}",
+            late.text
+        );
+        assert!(
+            !late.text.contains("No routine") && !late.text.contains("No statement"),
+            "{call}: a pass that has not ended is not an answer of no use: {}",
+            late.text
+        );
+        assert!(late.truncated, "{call}: a late answer is a cut answer");
+    }
     let check = daemon.tool(json!({"tool": "check"}));
     assert!(!check.is_error, "got {}", check.text);
     assert!(
@@ -325,8 +366,8 @@ fn the_budget_of_a_walk_over_the_workspace_ends_it_and_says_so() {
 }
 
 #[test]
-fn a_file_that_cannot_be_analysed_is_counted_and_says_the_list_can_miss_routines() {
-    let dir = workspace(&[(
+fn a_file_that_cannot_be_analysed_is_a_gap_and_the_list_says_it_can_miss_routines() {
+    let dir = shop(&[(
         "a.p",
         "PROCEDURE p1:\n    FIND FIRST Customer NO-LOCK NO-ERROR.\nEND PROCEDURE.\n",
     )]);
@@ -336,7 +377,14 @@ fn a_file_that_cannot_be_analysed_is_counted_and_says_the_list_can_miss_routines
     let effects = daemon.tool(json!({"tool": "effects", "table": "customer"}));
     assert!(!effects.is_error, "got {}", effects.text);
     assert!(
-        effects.text.contains("1 file could not be analysed"),
+        effects
+            .text
+            .contains("Not known: 1 place can touch any table"),
+        "got {}",
+        effects.text
+    );
+    assert!(
+        effects.text.contains("broken.p  not analysed"),
         "got {}",
         effects.text
     );
@@ -360,6 +408,9 @@ fn a_cancelled_call_stops_at_its_next_file() {
     for call in [
         json!({"tool": "check"}),
         json!({"tool": "effects", "table": "customer"}),
+        json!({"tool": "table_usage", "table": "customer"}),
+        json!({"tool": "field_usage", "table": "customer", "field": "name"}),
+        json!({"tool": "index_usage", "table": "customer"}),
     ] {
         let running = ask(call.clone(), false);
         assert!(!running.is_error, "{call}: got {}", running.text);
@@ -374,28 +425,27 @@ fn a_cancelled_call_stops_at_its_next_file() {
 }
 
 #[test]
-fn qualified_unknown_table_names_match_and_an_include_routine_is_listed_once() {
+fn a_qualified_table_name_matches_and_an_include_routine_is_listed_once() {
     let routine = "PROCEDURE inc:\n    FIND FIRST Customer NO-LOCK NO-ERROR.\nEND PROCEDURE.\n";
-    let dir = workspace(&[
-        ("oxabl.toml", CONFIG),
+    let dir = shop(&[
         ("lib.i", routine),
-        ("a.p", "{lib.i}\nFIND FIRST shop.Order NO-LOCK NO-ERROR.\n"),
+        ("a.p", "{lib.i}\nFIND FIRST Order NO-LOCK NO-ERROR.\n"),
         ("b.p", "{lib.i}\nMESSAGE 1.\n"),
         ("c.p", "{lib.i}\nMESSAGE 2.\n"),
     ]);
     let mut daemon = Daemon::start(dir.path());
-    let order = daemon.tool(json!({"tool": "effects", "table": "order"}));
+    let order = daemon.tool(json!({"tool": "effects", "table": "shop.order"}));
     assert!(!order.is_error, "got {}", order.text);
     assert!(
-        order.text.starts_with("1 routine in 1 file use `order`"),
-        "a qualified name of an unknown table matches: {}",
+        order.text.starts_with("1 routine in 1 file use `Order`"),
+        "a database prefix of the name is ignored: {}",
         order.text
     );
     let customer = daemon.tool(json!({"tool": "effects", "table": "customer"}));
     assert!(
         customer
             .text
-            .starts_with("1 routine in 1 file use `customer`"),
+            .starts_with("1 routine in 1 file use `Customer`"),
         "three programs include the routine, and it is one routine: {}",
         customer.text
     );
@@ -714,6 +764,274 @@ fn an_edit_during_a_search_of_references_never_deadlocks_the_daemon() {
     assert!(
         result.text.contains("oBase:Calc()"),
         "the search did not reach the other files: {}",
+        &result.text[..result.text.len().min(300)]
+    );
+    assert!(
+        slowest < Duration::from_secs(10),
+        "an edit waited {slowest:?} for the tool"
+    );
+}
+
+/// Programs that touch `Customer` in a procedure, a main block, an include that
+/// two programs run, and a dynamic query that can touch any table.
+fn usage_files(dynamic: bool) -> Vec<(&'static str, &'static str)> {
+    let mut files = vec![
+        (
+            "a.p",
+            "PROCEDURE p1:\n    FIND FIRST Customer WHERE Customer.CustNum = 1 NO-LOCK NO-ERROR.\n    \
+             DISPLAY Customer.Name.\nEND PROCEDURE.\nFOR EACH Customer EXCLUSIVE-LOCK:\n    \
+             Customer.Name = \"x\".\nEND.\n",
+        ),
+        ("lib.i", "FIND FIRST Customer NO-LOCK NO-ERROR.\n"),
+        ("b.p", "{lib.i}\n"),
+        ("d.p", "{lib.i}\nMESSAGE 1.\n"),
+    ];
+    if dynamic {
+        files.push((
+            "c.p",
+            "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nCREATE QUERY h.\n\
+             h:QUERY-PREPARE(\"FOR EACH \" + \"Customer\").\n",
+        ));
+    }
+    files
+}
+
+#[test]
+fn the_usage_tools_list_the_uses_and_what_is_not_known() {
+    let dir = shop(&usage_files(true));
+    let mut daemon = Daemon::start(dir.path());
+
+    let table = daemon.tool(json!({"tool": "table_usage", "table": "customer"}));
+    assert!(!table.is_error, "got {}", table.text);
+    for line in [
+        "a.p:2  procedure p1: read NO-LOCK, index CustNum",
+        "a.p:5  main: read EXCLUSIVE-LOCK",
+        "a.p:6  main: update",
+        "lib.i:1 (include of b.p)  main: read NO-LOCK",
+    ] {
+        assert!(table.text.contains(line), "no `{line}` in {}", table.text);
+    }
+    assert!(
+        table
+            .text
+            .contains("Not known: 1 place can touch any table")
+            && table.text.contains("c.p:2  main: dynamic"),
+        "the dynamic query is a gap: {}",
+        table.text
+    );
+    // A table that nothing names is not "unused" while a gap can hide a use.
+    let order = daemon.tool(json!({"tool": "table_usage", "table": "order"}));
+    assert!(
+        order
+            .text
+            .contains("No statement is known to touch `Order`"),
+        "got {}",
+        order.text
+    );
+    assert!(
+        order.text.contains("c.p:2  main: dynamic"),
+        "got {}",
+        order.text
+    );
+    assert!(
+        !order.text.contains("No gap hides a use"),
+        "got {}",
+        order.text
+    );
+
+    let field = daemon.tool(json!({"tool": "field_usage", "table": "customer", "field": "Name"}));
+    assert!(!field.is_error, "got {}", field.text);
+    for line in [
+        "2 references to `Customer.Name`",
+        "a.p:3  procedure p1: read `Name`",
+        "a.p:6  main: write `Name`",
+        "Not known: the list above can miss uses of `Customer.Name`",
+    ] {
+        assert!(field.text.contains(line), "no `{line}` in {}", field.text);
+    }
+
+    let index = daemon.tool(json!({"tool": "index_usage", "table": "customer"}));
+    assert!(!index.is_error, "got {}", index.text);
+    for line in [
+        "CustNum (primary, unique): 4 searches",
+        "Name: no known search uses it, but a search that is not known can have",
+        "Places that can hold a search of any index (1):",
+        "c.p:2  main: dynamic",
+    ] {
+        assert!(index.text.contains(line), "no `{line}` in {}", index.text);
+    }
+}
+
+#[test]
+fn without_a_gap_the_usage_tools_say_a_name_is_not_used() {
+    // The control of the test above: the same programs with no dynamic query.
+    let dir = shop(&usage_files(false));
+    let mut daemon = Daemon::start(dir.path());
+    let order = daemon.tool(json!({"tool": "table_usage", "table": "order"}));
+    assert!(
+        order
+            .text
+            .contains("No statement is known to touch `Order`")
+            && order.text.contains("No gap hides a use"),
+        "got {}",
+        order.text
+    );
+    assert!(!order.text.contains("Not known"), "got {}", order.text);
+    let field = daemon.tool(json!({"tool": "field_usage", "table": "order", "field": "OrderNum"}));
+    assert!(
+        field.text.contains("No gap hides a use"),
+        "got {}",
+        field.text
+    );
+    let index = daemon.tool(json!({"tool": "index_usage", "table": "customer"}));
+    assert!(
+        index
+            .text
+            .contains("Name: no search uses it, and every search of the workspace is known"),
+        "got {}",
+        index.text
+    );
+    let effects = daemon.tool(json!({"tool": "effects", "table": "order"}));
+    assert!(
+        effects
+            .text
+            .starts_with("No routine of the analysed code uses `Order`"),
+        "got {}",
+        effects.text
+    );
+}
+
+#[test]
+fn a_name_the_schema_does_not_have_is_neither_used_nor_unused() {
+    let dir = shop(&usage_files(false));
+    let mut daemon = Daemon::start(dir.path());
+    for call in [
+        json!({"tool": "table_usage", "table": "nosuch"}),
+        json!({"tool": "index_usage", "table": "nosuch"}),
+        json!({"tool": "effects", "table": "nosuch"}),
+        json!({"tool": "field_usage", "table": "nosuch", "field": "x"}),
+        json!({"tool": "field_usage", "table": "customer", "field": "nosuch"}),
+    ] {
+        let result = daemon.tool(call.clone());
+        assert!(!result.is_error, "{call}: got {}", result.text);
+        assert!(
+            result
+                .text
+                .contains("the usage index knows nothing about it"),
+            "{call}: got {}",
+            result.text
+        );
+        assert!(!result.text.contains("No gap hides a use"), "{call}");
+    }
+    for call in [
+        json!({"tool": "table_usage", "table": " "}),
+        json!({"tool": "field_usage", "table": "customer", "field": " "}),
+    ] {
+        assert!(daemon.tool(call.clone()).is_error, "{call}");
+    }
+}
+
+#[test]
+fn a_workspace_with_no_schema_cannot_answer_usage() {
+    let dir = workspace(&usage_files(false));
+    let mut daemon = Daemon::start(dir.path());
+    for call in [
+        json!({"tool": "table_usage", "table": "customer"}),
+        json!({"tool": "effects", "table": "customer"}),
+    ] {
+        let result = daemon.tool(call.clone());
+        assert!(result.is_error, "{call}: got {}", result.text);
+        assert!(
+            result.text.contains("no schema is loaded"),
+            "{call}: got {}",
+            result.text
+        );
+    }
+}
+
+/// The `file:line  routine: operations` lines of an `effects` answer.
+fn effect_lines(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|line| {
+            let (place, rest) = line.split_once("  ")?;
+            let (path, number) = place.rsplit_once(':')?;
+            number.parse::<u32>().ok()?;
+            let (routine, _) = rest.split_once(": ")?;
+            Some((path.to_string(), routine.to_string()))
+        })
+        .collect()
+}
+
+#[test]
+fn the_routines_of_effects_are_the_units_of_the_table_usage_answer() {
+    let dir = shop(&usage_files(true));
+    let mut daemon = Daemon::start(dir.path());
+    let wire = daemon
+        .dispatch
+        .call(
+            &daemon.host,
+            &mut daemon.client,
+            method::TABLE_USAGE,
+            json!({"table": "customer", "limit": 1000}),
+        )
+        .expect("the usage of the table");
+    let units = wire["value"]["units"].as_array().expect("units");
+    // A routine that an include declares is one routine, however many roots run it.
+    let mut expected: Vec<(String, String)> = Vec::new();
+    for unit in units {
+        let place = &unit["effects"][0]["place"];
+        let root = unit["root"].as_str().unwrap();
+        let file = if place["include"] == true {
+            place["path"].as_str().unwrap()
+        } else {
+            root
+        };
+        let name = Path::new(file).file_name().unwrap().to_string_lossy();
+        let routine = (name.to_string(), unit["unit"].as_str().unwrap().to_string());
+        if !expected.contains(&routine) {
+            expected.push(routine);
+        }
+    }
+    let effects = daemon.tool(json!({"tool": "effects", "table": "customer"}));
+    let mut listed = effect_lines(&effects.text);
+    listed.sort();
+    expected.sort();
+    assert_eq!(listed, expected, "got {}", effects.text);
+    assert!(
+        units.len() > expected.len(),
+        "the include is run by two roots and listed once: {} units, {} routines",
+        units.len(),
+        expected.len()
+    );
+    // The gaps are the same too.
+    assert_eq!(wire["value"]["totalUnknowns"], 1);
+    assert!(effects.text.contains("c.p:2  main: dynamic"));
+}
+
+#[test]
+fn an_edit_during_a_usage_call_never_deadlocks_the_daemon() {
+    let mut files = vec![
+        ("oxabl.toml", SHOP_CONFIG.to_string()),
+        ("shop.df", SHOP_DF.to_string()),
+    ];
+    for n in 1..60 {
+        files.push((
+            Box::leak(format!("p{n}.p").into_boxed_str()) as &str,
+            "FIND FIRST Customer NO-LOCK NO-ERROR.\n".to_string(),
+        ));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in &files {
+        fs::write(dir.path().join(name), text).unwrap();
+    }
+    let (result, slowest) = call_while_an_editor_types(
+        dir.path(),
+        json!({"tool": "table_usage", "table": "customer"}),
+    );
+    assert!(!result.is_error, "got {}", result.text);
+    assert!(
+        result.text.contains("touch `Customer`"),
+        "got {}",
         &result.text[..result.text.len().min(300)]
     );
     assert!(
