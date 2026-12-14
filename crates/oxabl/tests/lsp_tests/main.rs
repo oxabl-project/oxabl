@@ -94,4 +94,5 @@ mod signature_help_include_lsp;
 mod signature_help_lsp;
 mod tools_lsp;
 mod watched_files_scope_lsp;
+mod what_if_lsp;
 mod workspace_symbol_lsp;

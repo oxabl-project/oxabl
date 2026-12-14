@@ -222,7 +222,7 @@ fn json_of<T: Serialize>(answer: Option<Sourced<T>>) -> Result<Sourced<Value>, M
 
 /// The text of the files an answer places spans in, read once for each file:
 /// the open buffer of the editor, else the file on disk.
-struct Texts<'a> {
+pub(crate) struct Texts<'a> {
     overlay: HashMap<PathBuf, std::sync::Arc<str>>,
     ropes: HashMap<PathBuf, Option<Rope>>,
     /// The URI of each path an answer names, made once.
@@ -233,7 +233,7 @@ struct Texts<'a> {
 }
 
 impl Texts<'_> {
-    fn uri(&mut self, path: &Path) -> Value {
+    pub(crate) fn uri(&mut self, path: &Path) -> Value {
         if let Some(known) = self.uris.get(path) {
             return known.clone();
         }
@@ -260,7 +260,7 @@ impl Texts<'_> {
         self.ropes.get(path)?.as_ref()
     }
 
-    fn range(&mut self, path: &Path, start: u32, end: u32) -> Value {
+    pub(crate) fn range(&mut self, path: &Path, start: u32, end: u32) -> Value {
         let encoding = self.encoding.clone();
         let Some(rope) = self.rope(path) else {
             return Value::Null;
@@ -281,27 +281,32 @@ impl Texts<'_> {
 }
 
 fn rendered(mut value: Value, host: &SessionHost, root: &Path, render: &Render) -> Value {
+    let mut texts = texts_for(host, root, render);
+    place_all(&mut value, &mut texts);
+    value
+}
+
+/// The texts that an answer of `root` places its spans in.
+pub(crate) fn texts_for<'a>(host: &SessionHost, root: &Path, render: &'a Render) -> Texts<'a> {
     let overlay = host.with(|sessions| {
         sessions
             .get(root)
             .map(|session| session.buffer_overlay())
             .unwrap_or_default()
     });
-    let mut texts = Texts {
+    Texts {
         overlay,
         ropes: HashMap::new(),
         uris: HashMap::new(),
         client: &render.uris,
         decoding: render.decoding,
         encoding: &render.encoding,
-    };
-    place_all(&mut value, &mut texts);
-    value
+    }
 }
 
 /// Write each `place` of the daemon as `location`, and each `root` as
 /// `rootUri`, everywhere in `value`.
-fn place_all(value: &mut Value, texts: &mut Texts<'_>) {
+pub(crate) fn place_all(value: &mut Value, texts: &mut Texts<'_>) {
     match value {
         Value::Object(map) => {
             if let Some(place) = map.get("place").cloned()

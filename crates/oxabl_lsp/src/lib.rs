@@ -71,6 +71,7 @@ mod tools;
 pub mod uri;
 mod usage;
 mod watch_scope;
+mod what_if;
 mod work_progress;
 mod workspace_symbol;
 
@@ -1889,6 +1890,8 @@ impl<'c> Server<'c> {
                                 self.handle_schema_table(req)?;
                             } else if usage::is_usage_method(&req.method) {
                                 self.handle_usage(req);
+                            } else if req.method == what_if::METHOD {
+                                self.handle_what_if(req);
                             } else if req.method == tools::LIST_METHOD {
                                 self.respond(tools::list(req.id))?;
                             } else if req.method == tools::CALL_METHOD {
