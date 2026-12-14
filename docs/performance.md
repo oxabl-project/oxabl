@@ -510,6 +510,62 @@ stops after the lex) and 28% fewer branch misses; the parse went from 151 to
 tree` gives the same hash of the `Debug` text of every tree before and after,
 on the `medium` and the `erp` workspaces.
 
+## Profile-guided build
+
+`cargo xtask build-pgo` builds `target/pgo/oxabl-pgo`: an instrumented `dist` build (`-Cprofile-generate`), a training run, `llvm-profdata merge`, and a second `dist` build with `-Cprofile-use`. It takes about 18 minutes on a 24-core host (two fat-LTO builds). Nothing in `.github/` calls it. A profile-guided build is not bit-for-bit reproducible, so publish numbers from the binary that you measured and keep that binary.
+
+Requirements: `llvm-profdata` of the LLVM major version of `rustc` (`rustc -vV`), from `rustup component add llvm-tools` or the `LLVM_PROFDATA` variable. The command refuses another major version, because the compiler refuses its profile after the whole training run. `python3` runs the language server session. The command passes `--target <host>` to both builds. Without it, cargo gives the flags to the build scripts and procedural macros too, and they write a profile of their own into the same directory.
+
+### The training list
+
+Training must cover each code path that is shipped: a path with no profile loses its inlining and layout, and a build can then be slower than a build with no profile. The commands run in a workspace that `scripts/bench/gen-workspace` generates (preset `ci` by default, `--preset` changes it), except the two `check-file` and `format-check-file` commands, which run on `resources/lsp_bench.p` in the checkout. `TRAINING` in `xtask/src/pgo.rs` is the list. Change both together.
+
+| Command | Path it covers |
+| --- | --- |
+| `check -j 1 src` | the walk on one thread, no findings |
+| `check src` | the walk on all cores, no findings |
+| `check -j 1 --include-findings src` | findings, include rows and sorting, one thread |
+| `check --include-findings src` | the same on all cores |
+| `check resources/lsp_bench.p -I resources` | one file |
+| `format --check -j 1 src`, `format --check src`, `format --check resources/lsp_bench.p` | the formatter on one thread, all cores and one file |
+| `build --plan --probe --json --all` | the build planner with the fake AVM |
+| `scripts/bench/pgo-train-lsp.py` | one language server session: open, 11 requests, edit and `documentSymbol` for each of 8 files, `workspace/symbol` |
+
+The daemon of the language server writes its profile only when it exits normally, so the script sets `OXABL_DAEMON_IDLE_TIMEOUT=1s`, sends `shutdown` and `exit`, and waits for the daemon to end. The command fails when fewer than one profile file for each training command and two for the session exist. Paths that no command covers: `conformance`, `explain`, `fix`, `rename`, the debugger, the compile views, and the remote cache.
+
+### The result
+
+`scripts/bench/pgo-compare.py <base> <pgo> target/pgo/work` runs both binaries in turns on each surface and prints the ratio of user-space instructions (`perf stat`, mean of 15 runs) and of the median wall time (`hyperfine`, 15 runs). Host: 24 cores, quiet, THP `always`, `perf_event_paranoid` 2 (user-space counts only). The commit is `d34447c7f` with the `remote-cache,self-update` features. The `dist` binary is 43,157,584 bytes and the profile-guided one 43,719,096 bytes (+1.3%).
+
+| Surface | Trained | Instructions | Wall time |
+| --- | --- | --- | --- |
+| `check -j 1 src` | yes | 0.820 | 0.825 |
+| `check src` | yes | 0.823 | 0.938 |
+| `check -j 1 --include-findings src` | yes | 0.841 | 0.808 |
+| `check --include-findings src` | yes | 0.842 | 0.993 |
+| `check resources/lsp_bench.p -I resources` | yes | 0.843 | 0.871 |
+| `format --check -j 1 src` | yes | 0.834 | 0.871 |
+| `format --check src` | yes | 0.837 | 0.956 |
+| `format --check resources/lsp_bench.p` | yes | 0.864 | 0.986 |
+| `build --plan --probe --json --all` | yes | 0.892 | 0.886 |
+| `explain resources/lsp_bench.p -I resources` | no | 0.926 | 0.974 |
+| `conformance -j 1 big.p` | no | 0.816 | 0.888 |
+| `check big.p` (1 MB file) | no | 0.923 | 0.992 |
+
+A ratio below 1 is a gain. The instruction gain is 16 to 18% on the trained walks and 7 to 18% on the paths that no command trained. The wall gain is large on one thread and small on all cores, where the run is limited by memory and by the start of the threads. The profile moves the inlining: `tokenize` takes `match_keyword`, `read_next_token` and `read_identifier_or_keyword` (together 12.3% of the user-space cycles of `check -j 1`) into one frame of 12.6%.
+
+### Allocator: jemalloc and mimalloc
+
+Tried with a local patch (`mimalloc` 0.1.52 as the global allocator under `--cfg oxabl_mimalloc`), `dist` builds, with and without THP. THP is switched off for a whole process with `prctl(PR_SET_THP_DISABLE)` before `exec`, the same for both allocators. Median wall time and peak RSS:
+
+| Input | jemalloc | jemalloc, THP off | mimalloc | mimalloc, THP off |
+| --- | --- | --- | --- | --- |
+| `check resources/lsp_bench.p -I resources` | 10.0 ms, 18 MiB | 9.9 ms, 11 MiB | 9.9 ms, 17 MiB | 9.5 ms, 11 MiB |
+| `check big.p` | 103.8 ms, 72 MiB | 123.8 ms, 57 MiB | 102.7 ms, 101 MiB | 134.7 ms, 67 MiB |
+| `check src` in the `erp` workspace | 1819 ms, 658 MiB | 1778 ms, 453 MiB | 1760 ms, 1113 MiB | 1852 ms, 732 MiB |
+
+mimalloc does not win: its wall time is the same within the noise (3% on `erp`, where the minimum differs by 2%), and its peak RSS is up to 69% higher. THP off saves 30 to 40% of RSS but costs 19% of wall time on a 1 MB file, where page faults of 4 KiB pages show as system time. jemalloc with the default THP stays.
+
 ## Other parsers
 
 `scripts/bench/compare/compare.sh` parses one tree with oxabl and with the two maintained Proparse lines (Riverside's, which its VS Code extension bundles, and Consultingwerk's), and prints the wall time, the peak RSS and the failed files of each. `scripts/bench/compare/README.md` says what each harness calls and how to read the numbers: compare warm JVM passes, give the failed files of each tool, and run on a tree that compiles.
