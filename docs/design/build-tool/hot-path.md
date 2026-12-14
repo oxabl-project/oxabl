@@ -203,7 +203,12 @@ Gate: `crates/oxabl_index/tests/declared_head.rs` (the bytes lexed for a class n
 top) and the tests of `key::layout` (the bytes read, and the same answer as the whole text
 wherever the header is).
 
-### Stage 1: no re-analysis when the tokens of a file are equal
+### Stage 1: no re-analysis when the tokens of a file are equal (done)
+
+Done in `refresh/tokens.rs` and `refresh/cutoff.rs`, with `STORE_FORMAT` 7 (`files.tokens`); [store.md](store.md) has the rules. One change to the plan below: the line ends after the last token count only as empty or not, so a comment line added at the end of an include keeps its token hash. The plan after a comment line in `inc/hot/h0.i` on `erp` went from 4.2 to 4.8 s to 0.254 s (196.8 G to 3.07 G instructions, peak heap 143 MB to 62 MB). A plan with no change costs 0.8% more instructions. A plan with no store costs 8.7% more instructions and 2.9% more wall time, because it lexes each file once more. The first edit of a file after a new binary is not cut off, because the token hash is keyed by the analysis identity. The gate is `scripts/bench/build-plan.sh` (`hot-comment`), and the tests are in `crates/oxabl/tests/build_tests/build_plan_cutoff.rs`.
+
+The plan as written before the work:
+
 
 Store a second hash for each file: the hash of its tokens without comments, with the
 number of line ends between two tokens. When the content hash of a file changes and its
