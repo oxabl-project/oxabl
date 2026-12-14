@@ -24,6 +24,10 @@ pub struct Context<'a> {
     pub schema_names: &'a [String],
     /// `[build.workers].startup`: the program the worker runs first.
     pub startup: Option<&'a StartupSpec>,
+    /// The worker is a scratch worker: it connects the scratch database and
+    /// not the project's, so the databases of `[workspace.preprocessor]` are
+    /// not compared with the ones it reports. Every other name is.
+    pub scratch: bool,
 }
 
 /// Why a handshake failed.
@@ -235,7 +239,19 @@ fn check_facts(facts: &Facts, context: &Context<'_>) -> Result<(), Failure> {
             context.worker_root
         )));
     }
-    match predefined::check(facts, context.preprocessor, context.schema_names) {
+    let scratch_names;
+    let preprocessor = match context.scratch {
+        true => {
+            scratch_names = PreprocessorConfig {
+                databases: Some(facts.databases.iter().map(|d| d.ldb.clone()).collect()),
+                database_types: Default::default(),
+                ..context.preprocessor.clone()
+            };
+            &scratch_names
+        }
+        false => context.preprocessor,
+    };
+    match predefined::check(facts, preprocessor, context.schema_names) {
         Ok(()) => Ok(()),
         Err(Disagreement::ProversionUnset) => Err(Failure::Config(
             "[workspace.preprocessor].proversion is not set; `oxabl build` needs the OpenEdge version the workers compile with".into(),

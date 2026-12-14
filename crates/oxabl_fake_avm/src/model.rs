@@ -27,8 +27,15 @@ pub struct Database {
     pub guid: Option<String>,
     /// The `_DbStatus-CacheStamp` the fake reports; default `stamp-1`.
     pub stamp: Option<String>,
-    /// The physical name the raw digest reports; default `/db/<ldb>`.
+    /// The physical name the raw digest reports; default `/db/<ldb>`. A
+    /// scratch database (`--db <path>`) has the path of its files here.
     pub physical: Option<String>,
+    /// The `.df` text that `DUMPDF` writes for this database. A loaded file
+    /// appends to it. A scratch database keeps its text in `<physical>.db`
+    /// instead, so that it outlives the worker.
+    pub df: Option<String>,
+    /// A `DUMPDF` of this database fails with this text.
+    pub dump_error: Option<String>,
 }
 
 fn progress() -> String {

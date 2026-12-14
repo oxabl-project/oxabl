@@ -18,6 +18,8 @@ pub struct Session {
     pub compiler: Compiler,
     /// The `RAWDIGEST` requests this process answered.
     pub raw_requests: usize,
+    /// The path that `SCRATCH` named: the one database a load may reach.
+    pub scratch: Option<String>,
 }
 
 const ENV_FIELDS: &[&str] = &[
@@ -44,7 +46,7 @@ const ENV_FIELDS: &[&str] = &[
 ];
 
 impl Session {
-    fn database(&self, ldb: &str) -> Option<&crate::model::Database> {
+    pub(crate) fn database(&self, ldb: &str) -> Option<&crate::model::Database> {
         self.model
             .databases
             .iter()
@@ -235,7 +237,7 @@ impl Session {
         Ok(true)
     }
 
-    fn text(line: &Line, index: usize) -> String {
+    pub(crate) fn text(line: &Line, index: usize) -> String {
         line.fields
             .get(index)
             .map(|field| String::from_utf8_lossy(field).into_owned())
@@ -468,6 +470,9 @@ impl Session {
                 "PING" if handshook => {
                     emit(out, "PONG", &[Self::text(&line, 0).as_bytes()])?;
                 }
+                "SCRATCH" if handshook => self.name_scratch(out, &line)?,
+                "DUMPDF" if handshook => self.dump_df(out, &line)?,
+                "LOADDF" if handshook => self.load_df(out, &line)?,
                 "QUIT" => {
                     emit(out, "BYE", &[])?;
                     return Ok(());
