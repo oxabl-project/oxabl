@@ -2324,17 +2324,25 @@ fn lint_context<'a>(
     ctx
 }
 
+/// What the database inlay hints read besides the expanded file: the context
+/// of the lint run.
+pub struct HintSettings<'a> {
+    pub schema: &'a Schema,
+    /// Whether `schema` came from files, so a miss in it is a fact.
+    pub schema_loaded: bool,
+    pub source_context: SourceContext,
+    /// The index the lint run reads: a class whose base class it cannot read
+    /// gets no hint for a table the base class may shadow, as it gets no
+    /// finding.
+    pub index: &'a dyn WorkspaceIndex,
+}
+
 /// The database inlay hints of an expanded file, in its expanded coordinates:
 /// the facts the strict database rules read, selected as they select them
-/// ([`oxabl_lint::hints`]). No lint rule runs. `index` is the index the lint
-/// run reads: a class whose base class it cannot read gets no hint for a
-/// table the base class may shadow, as it gets no finding.
+/// ([`oxabl_lint::hints`]). No lint rule runs.
 pub fn database_hints_from_expanded(
     expanded: &ExpandedFile,
-    schema: &Schema,
-    schema_loaded: bool,
-    source_context: SourceContext,
-    index: &dyn WorkspaceIndex,
+    settings: &HintSettings<'_>,
     kinds: oxabl_lint::hints::HintKinds,
 ) -> Vec<oxabl_lint::hints::DatabaseHint> {
     if kinds.none() {
@@ -2350,10 +2358,7 @@ pub fn database_hints_from_expanded(
             tokens: &tokens,
             program: &program,
         },
-        schema,
-        schema_loaded,
-        source_context,
-        index,
+        settings,
         kinds,
     )
 }
@@ -2362,10 +2367,7 @@ pub fn database_hints_from_expanded(
 /// the tree of `expanded.text`, with the contract of [`collect_from_parsed`].
 pub fn database_hints_from_parsed(
     parsed: ParsedExpanded<'_>,
-    schema: &Schema,
-    schema_loaded: bool,
-    source_context: SourceContext,
-    index: &dyn WorkspaceIndex,
+    settings: &HintSettings<'_>,
     kinds: oxabl_lint::hints::HintKinds,
 ) -> Vec<oxabl_lint::hints::DatabaseHint> {
     let ParsedExpanded {
@@ -2373,6 +2375,12 @@ pub fn database_hints_from_parsed(
         tokens,
         program,
     } = parsed;
+    let HintSettings {
+        schema,
+        schema_loaded,
+        source_context,
+        index,
+    } = *settings;
     if kinds.none() {
         return Vec::new();
     }
@@ -3364,11 +3372,12 @@ mod tests {
         );
     }
 
-    // A missing include between statements may write or release the record:
-    // LK001 suggests no lock, and LK002 stays quiet. A file that has no such
-    // include is judged as before.
+    // A missing include anywhere in a file leaves it unjudged by the lock
+    // rules: the text may write or release the record, or hold a block, a
+    // buffer or a transaction. A file that has no such include is judged as
+    // before.
     #[test]
-    fn a_missing_include_between_statements_hides_a_write_from_the_lock_rules() {
+    fn a_missing_include_hides_a_write_from_the_lock_rules() {
         let mut map = LintSeverityMap::new();
         map.base_mut().enable_group("strict.locks");
         let schema = customer_schema();
@@ -3376,25 +3385,20 @@ mod tests {
             let fs = InMemoryFileSystem::new();
             collect_diagnostics(ROOT, src, &fs, &[], &schema, true, &map, true)
         };
-        let lk001_help = |src: &str| {
-            let out = run(src);
-            let d = out.all().find(|d| d.diagnostic.code.0 == "LK001");
-            d.and_then(|d| d.diagnostic.help.clone())
-                .unwrap_or_default()
-        };
+        let lk001 = |src: &str| codes(&run(src)).iter().filter(|c| **c == "LK001").count();
         let lk002 = |src: &str| codes(&run(src)).iter().filter(|c| **c == "LK002").count();
 
         let read = "DO FOR Customer:\n  FIND FIRST Customer WHERE Customer.CustNum = 1.\n";
         let tail = "  MESSAGE Customer.Name.\nEND.\n";
-        assert!(lk001_help(&format!("{read}  MESSAGE \"a\".\n{tail}")).contains("add `NO-LOCK`"));
-        let hidden = lk001_help(&format!("{read}  {{missing.i}}\n{tail}"));
-        assert!(!hidden.contains("NO-LOCK"), "{hidden}");
-        let before = lk001_help(&format!(
-            "DO FOR Customer:\n  {{missing.i}}\n{}{tail}",
-            &read[17..]
-        ));
-        assert!(before.contains("add `NO-LOCK`"), "{before}");
-        assert!(hidden.contains("Write the lock phrase"), "{hidden}");
+        assert_eq!(lk001(&format!("{read}  MESSAGE \"a\".\n{tail}")), 1);
+        assert_eq!(lk001(&format!("{read}  {{missing.i}}\n{tail}")), 0);
+        assert_eq!(
+            lk001(&format!(
+                "DO FOR Customer:\n  {{missing.i}}\n{}{tail}",
+                &read[17..]
+            )),
+            0
+        );
 
         let tx =
             "DO TRANSACTION:\n  FIND FIRST Customer WHERE Customer.CustNum = 1 EXCLUSIVE-LOCK.\n";
@@ -3411,7 +3415,7 @@ mod tests {
                 "DO TRANSACTION:\n  {{missing.i}}\n{}  MESSAGE \"a\".\nEND.\nMESSAGE \"b\".\n",
                 &tx[16..]
             )),
-            1
+            0
         );
     }
 
