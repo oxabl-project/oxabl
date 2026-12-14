@@ -61,6 +61,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "df_format"
+path = "fuzz_targets/df_format.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "outline"
 path = "fuzz_targets/outline.rs"
 test = false
