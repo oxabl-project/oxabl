@@ -2853,9 +2853,7 @@ dependencies = [
 name = "oxabl_ast"
 version = "9.0.1"
 dependencies = [
- "hashbrown 0.17.1",
  "rust_decimal",
- "rustc-hash",
  "serde",
 ]
 

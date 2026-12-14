@@ -510,8 +510,9 @@ statement node of one parse. The tree holds only handles into it.
 - **`NameId`** (4 bytes) is a handle into `NamePool`. `Identifier.name`, the value of a
   `StringLiteral` and the other names of the tree are `NameId`s. Read the text with
   `pools.name(id)` or `pools.ident(identifier)`. While it parses, the parser interns each
-  text once (`NameInterner`, case-sensitive; a `hashbrown::HashTable` of ids that compares
-  against the pool); `finish` drops the table, so a kept tree has no map.
+  text once (`NameInterner`, case-sensitive; an open-addressing table of the id, start and
+  length of each text, which compares against the pool's bytes); `finish` drops the table,
+  so a kept tree has no map.
   The pool also holds each `RUN` path and each statement include text, and `FoldedNames::from_pool`
   folds them too: a long include text turns off the length filter of `may_contain` for that file.
   Results do not change.
