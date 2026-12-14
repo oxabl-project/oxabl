@@ -645,6 +645,45 @@ N sets in a new directory and prints the time of each step.
 cargo run --release -p oxabl_build --example local_cache_harness -- target/cache-10k 10000
 ```
 
+## JSON in the language server answers
+
+`scripts/bench/lsp-json.py` asks `oxabl lsp` (or `oxabl mcp`) for one kind of large answer many times and prints the p50 wall time and the size of the answer. Kinds: `tokens` (semantic tokens of `src/app/m17/p1792.p`, 18,000 lines of the `erp` workspace, 281 KB), `symbols` (document symbols of the same file, 136 KB), `diagnostics` (open and close of a file with 5,000 `LINT0002` findings, 837 KB), `completion` (2 KB), `mcp` (`workspace_symbols`, 7 KB). Give it a short runtime directory of its own, like `lsp-edit-pass.py`. The `JSON_WAIT` variable pauses after the first answer, so a profiler can attach to the printed pids (the proxy and the daemon).
+
+```sh
+python3 -I scripts/bench/lsp-json.py target/release/oxabl target/ws-erp ~/rt-json tokens 100
+```
+
+Measured with `perf record --call-graph fp` on a release build with `-C force-frame-pointers=yes`, over both processes. The share is the self time of the `serde_json`, `serde` content buffer, `itoa` and `lsp_types` symbols:
+
+| Answer | JSON share of the CPU, before | After |
+| --- | --- | --- |
+| tokens (281 KB) | 44% | 27% |
+| symbols (136 KB) | 44% | not measured again |
+| diagnostics (837 KB) | 40% | 22% |
+| completion (2 KB) | 5.5% | 5.5% |
+| `oxabl mcp` `workspace_symbols` (7 KB) | 0% | 0% |
+
+Before, a large answer went through four JSON steps: the daemon built a `Value` and wrote it, the proxy of `oxabl lsp` read it into a `Value` again (the untagged `Message` of `lsp_server` buffers it a second time) and wrote it again for the editor. The proxy only forwards the frames of the daemon, so it now reads them as text (`transport::Inbound::Frames`, `forwarding_connection_over`) and writes them as they are. The two steps of the proxy were 28 to 33% of the CPU of a large answer.
+
+Instructions and cycles of both processes for 100 requests (`perf stat -p`), and the p50 wall time (three alternating runs; a load average of 3 to 8 from other work, so read the instructions first):
+
+| Answer | Instructions before / after | Cycles before / after | p50 before / after |
+| --- | --- | --- | --- |
+| tokens | 16.10 G / 10.92 G (-32%) | 10.89 G / 4.47 G | 25.4 / 18.4-20.1 ms |
+| symbols | 4.65 G / 2.80 G (-40%) | 4.21 G / 1.35 G | 7.1 / 5.1 ms |
+| diagnostics | 42.91 G / 27.86 G (-35%) | 36.95 G / 12.94 G | 27.1-28.5 / 21.5-23.4 ms |
+| completion | 0.51 G / 0.49 G | 0.39 G / 0.39 G | 0.9 / 0.9 ms |
+
+The cycles fall more than the instructions because the answer no longer waits on a chain of four threads that each touch every byte.
+
+Measured, not worth it:
+
+- `oxabl mcp` answers are text that the daemon bounds (`oxabl_daemon::tools::text`). The call took no JSON time in the profile. The analysis is the whole cost.
+- A completion list is small. JSON is 5% of a 1 ms request.
+- Building the `data` array of the semantic tokens by hand, with no `to_value` of the typed struct, saved nothing that a repeat of the run could tell from noise (11.1 G / 10.9 G / 11.2 G instructions against 10.8 G to 11.2 G). It was not kept.
+
+Open: the daemon still builds a `serde_json::Value` for each answer and writes it (`Message` of `lsp_server` holds a `Value`): 27% of the CPU of the tokens answer and 22% of the diagnostics answer. A write straight from the typed struct needs a frame that is not a `Message` in the daemon's send path, and the in-memory connections of the tests would have to take it too.
+
 ## CodSpeed
 
 The job `codspeed` uses the Simulation instrument: it runs each bench one time

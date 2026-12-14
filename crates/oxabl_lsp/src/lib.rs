@@ -252,7 +252,7 @@ fn initialize_daemon(
             registration.pid, registration.socket_path
         ))
     })?;
-    let (daemon, daemon_threads) = oxabl_daemon::connection_over(stream);
+    let (daemon, daemon_threads) = oxabl_daemon::forwarding_connection_over(stream);
     let answer = match daemon.sender.send(initialize.clone()) {
         Ok(()) => daemon.receiver.recv_timeout(limit),
         Err(_) => Err(RecvTimeoutError::Disconnected),
