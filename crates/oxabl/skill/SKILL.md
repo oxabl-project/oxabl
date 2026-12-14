@@ -54,6 +54,12 @@ oxabl explain src/orders/post.p:120 --json
 
 `:120` picks the innermost procedure, function or method at that line of the file. Lines in the output are expanded lines (after includes). A unit marked `partial` may miss effects; its reasons say why. Details: `references/explain.md`.
 
+To see what a change of a `.df` schema did, compare the two versions (files or folders). Exit `1` means they differ; `references/schema.md` has the output:
+
+```sh
+oxabl db diff db/old.df db/new.df
+```
+
 To list the units a change to an include or class reaches (no OpenEdge, no compile; needs an `oxabl.toml`):
 
 ```sh
@@ -111,6 +117,7 @@ Only update a baseline when the person asks; it hides findings.
 - `references/rules.md`: every rule code, group and severity.
 - `references/explain.md`: the `explain` text and JSON fields.
 - `references/build.md`: build flags, JSON report, events, no-OpenEdge fallback, and `oxabl run` (a session for a person).
+- `references/schema.md`: `oxabl db diff`, the changes between two `.df` schemas, and the rename file.
 - `references/mcp.md`: register the MCP server, its tools, bounds and errors.
 - Docs: https://docs.oxabl.org/llms.txt, https://docs.oxabl.org/toolchain/configure/oxabl-toml/, https://docs.oxabl.org/toolchain/commands/check/
 - This skill ships with oxabl. Print a file of it, or refresh installed copies after an upgrade:

@@ -1,0 +1,53 @@
+# oxabl db
+
+Read this when you change a `.df` schema, or review a change of one, and need to know what changed, object by object. `oxabl db` is the command for the database that the `.df` files describe. The word `database` is an alias of `db`. It is not `oxabl schema`, which prints the JSON Schema of `oxabl.toml`.
+
+## Diff
+
+```sh
+oxabl db diff db/old.df db/new.df
+oxabl db diff db/old.df db/new.df --format json
+oxabl db diff db/old db/new --renames renames.txt
+```
+
+- Each side is a `.df` file or a folder of `.df` files. A folder loads its `.df` files in the order of their names, and later files add to earlier ones as the loader merges them. The built-in OpenEdge tables are not part of either side.
+- Exit codes: `0` the schemas are the same, `1` they differ, `2` a usage error, a path that cannot be read, a folder with no `.df` file, or a side that did not load whole. A load error, and a directive that the loader does not apply (`CHANGE`, an unknown form of `UPDATE`, `RENAME` or `DROP`), can hide a difference, so no diff is made. The reason goes to stderr.
+- Objects are matched by name, ignoring case. A name that differs only in case is a change of the attribute `NAME`.
+- A table, field, index or sequence that has another name is a removal and an addition, never a rename, unless `--renames` says so.
+
+## Text output
+
+One line for each change:
+
+```text
++ table invoice
+- field customer.fax
+~ field customer.name: FORMAT "x(8)" -> "x(10)"
+~ table customer: AREA "Data" -> "Archive" (physical)
+> field customer.phone -> customer.tel
+```
+
+- `+` added, `-` removed, `~` an attribute changed, `>` renamed. A field or index is written as `table.name`.
+- Values are `.df` texts: a quoted text, `yes` or `no`, a number. `(none)` is an attribute that a side does not set.
+- An added or removed table is one line. Its fields and indexes are not listed.
+- A physical attribute (areas, buffer pools, LOB storage, encryption) ends with `(physical)`. A dump of a database may differ from a project's `.df` in these only.
+- An index shows its field list as one attribute, `INDEX-FIELD`, in order. A field that a hint renames also changes the field list of each index that uses it, which the diff shows as a change of that index.
+
+## JSON
+
+`--format json` prints one object: `version` (1), `a` and `b` (the files of each side), `tables`, `sequences` and `hintProblems`. Each table and sequence has `name`, `change` (`added`, `removed`, `renamed`, `changed` or `same`), `from` (a renamed object) and `attributes`. Each attribute has `keyword`, `class` (`logical` or `physical`), `old` and `new` (a text, or `null`). A table also has `fields` and `indexes`, each a list of the same form. A table with the change `same` has only the fields and indexes that differ.
+
+## Renames
+
+A rename file has the form that `prodict/dump_inc.p` reads, one hint a line:
+
+```text
+T,old_table,new_table
+F,table,old_field,new_field
+I,table,old_index,new_index
+S,old_sequence,new_sequence
+```
+
+- The table of an `F` or `I` line is the name that the table has in the first schema.
+- A hint that names an object that is not in the schema, or an object that another hint names too, is not applied. The diff lists it on stderr and in `hintProblems`, and the exit code does not change. The diff never guesses a rename.
+- A sequence hint (`S`) is read and reported and is not applied yet: the sequence shows as a removal and an addition.

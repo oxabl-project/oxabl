@@ -3,13 +3,15 @@
 
 use std::process::Command;
 
-const COMMANDS: [&str; 19] = [
+const COMMANDS: [&str; 21] = [
     "check",
     "format",
     "fix",
     "lsp",
     "mcp",
     "schema",
+    "db",
+    "db diff",
     "init",
     "explain",
     "effects",
