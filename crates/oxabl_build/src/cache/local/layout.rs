@@ -44,6 +44,10 @@ impl Layout {
         self.base.join("size")
     }
 
+    pub fn index(&self) -> PathBuf {
+        self.base.join("index")
+    }
+
     /// `entries/<first 2 hex>/<64 hex>`.
     pub fn entry(&self, key: &CompileKey) -> PathBuf {
         let hex = key.hex();

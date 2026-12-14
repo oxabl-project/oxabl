@@ -5,9 +5,12 @@ mod accounting;
 mod directory;
 mod fetch;
 mod hashing;
+mod index;
 mod layout;
+mod lock;
 mod manifest;
 mod place;
+mod replace;
 mod store;
 
 use std::path::Path;
@@ -31,6 +34,7 @@ impl LocalCache {
     pub fn open(directory: &Path, limit: u64) -> Result<LocalCache, String> {
         let layout = Layout::new(directory);
         directory::prepare(directory, &layout)?;
+        accounting::start_index(&layout);
         Ok(LocalCache { layout, limit })
     }
 }

@@ -125,6 +125,22 @@ fn install(layout: &Layout, built: Vec<Built>) -> Vec<(CompileKey, StoreOutcome,
         .collect()
 }
 
+/// Records the entries of `installed` that this process renamed into place, in the index and
+/// in the size, after the rename: a row for an entry that is not there yet could be dropped by
+/// an eviction in another process, and the entry would then never be evicted. Returns the
+/// recorded size of the cache, or 0 when nothing was stored.
+fn record(layout: &Layout, installed: &[(CompileKey, StoreOutcome, u64)]) -> u64 {
+    let stored: Vec<(CompileKey, u64)> = installed
+        .iter()
+        .filter(|(_, outcome, _)| *outcome == StoreOutcome::Stored)
+        .map(|&(key, _, bytes)| (key, bytes))
+        .collect();
+    match stored.is_empty() {
+        true => 0,
+        false => accounting::record_stored(layout, &stored),
+    }
+}
+
 /// Takes the sets of one build and installs them in batches.
 pub struct Uploader {
     layout: Layout,
@@ -158,16 +174,13 @@ impl Uploader {
                 Err(outcome) => self.done.push((set.key, outcome)),
             }
         }
-        let mut added = 0;
-        for (key, outcome, bytes) in install(&self.layout, built) {
-            if outcome == StoreOutcome::Stored {
-                added += bytes;
-            }
-            self.done.push((key, outcome));
-        }
-        if added > 0 {
-            accounting::add(&self.layout, added);
-        }
+        let installed = install(&self.layout, built);
+        record(&self.layout, &installed);
+        self.done.extend(
+            installed
+                .into_iter()
+                .map(|(key, outcome, _)| (key, outcome)),
+        );
     }
 }
 
@@ -202,12 +215,7 @@ pub fn store_remote(layout: &Layout, sets: Vec<(ArtifactSetRef, RemoteOrigin)>, 
         return;
     }
     let installed = install(layout, built);
-    let added: u64 = installed
-        .into_iter()
-        .filter(|(_, outcome, _)| *outcome == StoreOutcome::Stored)
-        .map(|(_, _, bytes)| bytes)
-        .sum();
-    if added > 0 && accounting::add(layout, added) > limit {
+    if record(layout, &installed) > limit {
         accounting::evict(layout, limit);
     }
 }

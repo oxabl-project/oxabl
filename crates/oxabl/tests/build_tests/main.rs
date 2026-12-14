@@ -15,6 +15,7 @@ mod build_cache_fetch_batch_api;
 mod build_cache_hook_api;
 mod build_cache_local;
 mod build_cache_local_api;
+mod build_cache_local_index;
 mod build_cache_seam_api;
 mod build_cache_trust;
 mod build_cache_verify;
