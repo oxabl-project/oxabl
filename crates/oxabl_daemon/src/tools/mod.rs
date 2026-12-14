@@ -33,6 +33,7 @@ mod check;
 mod effects;
 mod expand;
 mod navigate;
+mod schema_diff;
 mod text;
 mod unit;
 mod usage;
@@ -165,6 +166,9 @@ fn run(
             limit,
         } => usage::field_usage(&unit, &table, &field, limit),
         ToolCall::IndexUsage { table } => usage::index_usage(&unit, &table),
+        ToolCall::SchemaDiff { a, b, renames } => {
+            schema_diff::schema_diff(&unit, &a, &b, renames.as_deref())
+        }
     }
 }
 
@@ -207,6 +211,7 @@ pub fn descriptors() -> Value {
         table_usage_tool(),
         field_usage_tool(),
         index_usage_tool(),
+        schema_diff_tool(),
     ])
 }
 
@@ -479,6 +484,36 @@ fn index_usage_tool() -> Value {
     })
 }
 
+fn schema_diff_tool() -> Value {
+    json!({
+        "name": "schema_diff",
+        "description": "The structural difference of two database schemas, as `oxabl db diff` \
+            prints it: one line for each added, removed, changed or renamed table, field, \
+            index and sequence. Each side is a `.df` file or a folder of `.df` files below the \
+            workspace root.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "a": {
+                    "type": "string",
+                    "description": "The first schema: a `.df` file or a folder of `.df` files."
+                },
+                "b": {
+                    "type": "string",
+                    "description": "The second schema: a `.df` file or a folder of `.df` files."
+                },
+                "renames": {
+                    "type": "string",
+                    "description": "A rename file in the form of `prodict/dump_inc.p`: \
+                        `T,old,new`, `F,table,old,new`, `I,table,old,new`, one for each line."
+                }
+            },
+            "required": ["a", "b"],
+            "additionalProperties": false
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,6 +542,7 @@ mod tests {
             json!({"tool": "table_usage", "table": "Customer"}),
             json!({"tool": "field_usage", "table": "Customer", "field": "Name"}),
             json!({"tool": "index_usage", "table": "Customer"}),
+            json!({"tool": "schema_diff", "a": "a.df", "b": "b.df"}),
         ];
         assert_eq!(names.len(), calls.len());
         for call in calls {

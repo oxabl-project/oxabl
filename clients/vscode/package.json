@@ -73,6 +73,7 @@
     "onLanguageModelTool:oxabl_table_usage",
     "onLanguageModelTool:oxabl_field_usage",
     "onLanguageModelTool:oxabl_index_usage",
+    "onLanguageModelTool:oxabl_schema_diff",
     "onLanguageModelTool:oxabl_expand",
     "onLanguageModelTool:oxabl_references",
     "onLanguageModelTool:oxabl_definition",
@@ -894,6 +895,50 @@
           },
           "required": [
             "table"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_schema_diff",
+        "toolReferenceName": "oxablSchemaDiff",
+        "displayName": "Diff Two Schemas",
+        "userDescription": "The structural difference of two database schemas given as .df files.",
+        "modelDescription": "The structural difference of two database schemas, as `oxabl db diff` prints it: one line for each added, removed, changed or renamed table, field, index and sequence. Each side is a `.df` file or a folder of `.df` files below the workspace root.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The first schema: a `.df` file or a folder of `.df` files."
+            },
+            "b": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The second schema: a `.df` file or a folder of `.df` files."
+            },
+            "renames": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A rename file in the form of `prodict/dump_inc.p`: `T,old,new`, `F,table,old,new`, `I,table,old,new`, one for each line."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [
+            "a",
+            "b"
           ],
           "additionalProperties": false
         }

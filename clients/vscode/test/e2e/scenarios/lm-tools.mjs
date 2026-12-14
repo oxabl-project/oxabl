@@ -192,6 +192,7 @@ const TOOLS = [
   "oxabl_table_usage",
   "oxabl_field_usage",
   "oxabl_index_usage",
+  "oxabl_schema_diff",
   "oxabl_expand",
   "oxabl_references",
   "oxabl_definition",

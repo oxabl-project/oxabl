@@ -362,6 +362,7 @@ fn initialize_names_the_server_and_lists_the_tools() {
             "index_usage",
             "outline",
             "references",
+            "schema_diff",
             "table_usage",
             "workspace_symbols"
         ]
@@ -655,6 +656,41 @@ fn a_usage_call_past_the_budget_says_the_pass_has_not_ended() {
     }
 }
 
+#[test]
+fn schema_diff_diffs_two_schema_files_and_refuses_a_path_outside_the_root() {
+    let workspace = Workspace::new();
+    workspace.write(
+        "db/next.df",
+        &format!(
+            "{SCHEMA}ADD FIELD \"Region\" OF \"Customer\" AS character\n  FORMAT \"x(8)\"\n\n"
+        ),
+    );
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    let diff = mcp.text("schema_diff", json!({"a": "db/shop.df", "b": "db/next.df"}));
+    assert!(diff.contains("+ field Customer.Region"), "got {diff}");
+    let same = mcp.text("schema_diff", json!({"a": "db/shop.df", "b": "db/shop.df"}));
+    assert_eq!(same, "The schemas are the same.\n");
+
+    let outside = tempfile::tempdir().unwrap();
+    let elsewhere = outside.path().join("other.df");
+    std::fs::write(&elsewhere, SCHEMA).unwrap();
+    for b in [
+        elsewhere.to_string_lossy().to_string(),
+        "../other.df".to_string(),
+    ] {
+        let result = mcp.call("schema_diff", json!({"a": "db/shop.df", "b": b}));
+        assert_eq!(result["isError"], true, "{b} gave {result}");
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("outside the workspace"), "{b}: {text}");
+    }
+    let bad = mcp.request(
+        "tools/call",
+        json!({"name": "schema_diff", "arguments": {"a": "x"}}),
+    );
+    assert_eq!(bad["error"]["code"], -32602, "got {bad}");
+}
+
 /// The same question asked through `oxabl mcp` and through the language server
 /// (the route of an editor's language model tools), over one tree with no unsaved
 /// buffer, gets the same text and the same error state.
@@ -674,6 +710,7 @@ fn mcp_and_the_language_server_give_the_same_answers() {
         json!({"tool": "table_usage", "table": "customer"}),
         json!({"tool": "field_usage", "table": "customer", "field": "name"}),
         json!({"tool": "index_usage", "table": "customer"}),
+        json!({"tool": "schema_diff", "a": "db/shop.df", "b": "db/shop.df"}),
         json!({"tool": "explain", "path": "main.p"}),
         json!({"tool": "outline", "path": "main.p"}),
         json!({"tool": "workspace_symbols", "query": "greet"}),

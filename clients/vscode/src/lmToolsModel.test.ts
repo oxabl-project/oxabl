@@ -76,6 +76,7 @@ describe("validate", () => {
     expect(validate(schema("oxabl_expand"), {})).toBe("`path` is required");
     expect(validate(schema("oxabl_effects"), { limit: 5 })).toBe("`table` is required");
     expect(validate(schema("oxabl_field_usage"), { table: "T" })).toBe("`field` is required");
+    expect(validate(schema("oxabl_schema_diff"), { a: "a.df" })).toBe("`b` is required");
     expect(validate(schema("oxabl_compile"), { path: undefined })).toBe("`path` is required");
   });
 
@@ -183,6 +184,9 @@ describe("plan", () => {
     });
     expect(plan("oxabl_index_usage", { table: "Customer" })).toEqual({
       request: { kind: "daemon", call: { tool: "index_usage", table: "Customer" } },
+    });
+    expect(plan("oxabl_schema_diff", { a: "old.df", b: "new.df", renames: "r.txt" })).toEqual({
+      request: { kind: "daemon", call: { tool: "schema_diff", a: "old.df", b: "new.df", renames: "r.txt" } },
     });
     expect(plan("oxabl_expand", { path: "a.p" })).toEqual({ request: { kind: "daemon", call: { tool: "expand", path: "a.p" } } });
     expect(plan("oxabl_compile", { path: "a.p" })).toEqual({ request: { kind: "compile", path: "a.p" } });

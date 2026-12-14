@@ -1044,6 +1044,14 @@ pub enum ToolCall {
     /// What the searches of the workspace do to each index of a table
     /// (`oxabl/indexUsage`).
     IndexUsage { table: String },
+    /// The structural difference of two schemas: each side is a `.df` file or a
+    /// folder of `.df` files below the workspace root. `renames` is a rename
+    /// file in the form of `prodict/dump_inc.p`.
+    SchemaDiff {
+        a: String,
+        b: String,
+        renames: Option<String>,
+    },
 }
 
 /// The answer to an `oxabl/tool` request.

@@ -144,7 +144,8 @@ fn the_list_of_tools_names_what_the_call_takes() {
             "effects",
             "table_usage",
             "field_usage",
-            "index_usage"
+            "index_usage",
+            "schema_diff"
         ]
     );
 }
@@ -1038,4 +1039,158 @@ fn an_edit_during_a_usage_call_never_deadlocks_the_daemon() {
         slowest < Duration::from_secs(10),
         "an edit waited {slowest:?} for the tool"
     );
+}
+
+/// `SHOP_DF` with a field added to `Customer`, a field renamed and `Order` gone.
+fn shop_changed() -> String {
+    SHOP_DF
+        .replace(
+            "ADD FIELD \"Name\" OF \"Customer\" AS character\n  ORDER 20\n",
+            "ADD FIELD \"FullName\" OF \"Customer\" AS character\n  ORDER 20\n\n\
+             ADD FIELD \"Region\" OF \"Customer\" AS character\n  ORDER 30\n",
+        )
+        .replace("INDEX-FIELD \"Name\"", "INDEX-FIELD \"FullName\"")
+        .split("ADD TABLE \"Order\"")
+        .next()
+        .unwrap()
+        .to_string()
+        + ".\n"
+}
+
+#[test]
+fn schema_diff_prints_the_changes_between_two_schemas() {
+    let changed = shop_changed();
+    let dir = workspace(&[
+        ("a.df", SHOP_DF),
+        ("b.df", &changed),
+        ("same.df", SHOP_DF),
+        ("renames.txt", "F,Customer,Name,FullName\n"),
+    ]);
+    let mut daemon = Daemon::start(dir.path());
+    let same = daemon.tool(json!({"tool": "schema_diff", "a": "a.df", "b": "same.df"}));
+    assert!(!same.is_error, "got {}", same.text);
+    assert_eq!(same.text, "The schemas are the same.\n");
+
+    let plain = daemon.tool(json!({"tool": "schema_diff", "a": "a.df", "b": "b.df"}));
+    assert!(!plain.is_error, "got {}", plain.text);
+    for line in [
+        "- table Order",
+        "- field Customer.Name",
+        "+ field Customer.FullName",
+        "+ field Customer.Region",
+    ] {
+        assert!(plain.text.contains(line), "no `{line}` in {}", plain.text);
+    }
+    // Two names are one renamed field only when the rename file says so.
+    let renamed = daemon
+        .tool(json!({"tool": "schema_diff", "a": "a.df", "b": "b.df", "renames": "renames.txt"}));
+    assert!(!renamed.is_error, "got {}", renamed.text);
+    assert!(
+        renamed
+            .text
+            .contains("> field Customer.Name -> Customer.FullName"),
+        "got {}",
+        renamed.text
+    );
+    assert!(
+        !renamed.text.contains("- field Customer.Name"),
+        "got {}",
+        renamed.text
+    );
+}
+
+#[test]
+fn schema_diff_takes_a_folder_and_reports_a_rename_hint_it_cannot_apply() {
+    let changed = shop_changed();
+    let dir = workspace(&[
+        ("old/shop.df", SHOP_DF),
+        ("new/shop.df", &changed),
+        ("renames.txt", "F,Customer,Missing,FullName\nX,1\n"),
+    ]);
+    let mut daemon = Daemon::start(dir.path());
+    let result = daemon
+        .tool(json!({"tool": "schema_diff", "a": "old", "b": "new", "renames": "renames.txt"}));
+    assert!(!result.is_error, "got {}", result.text);
+    assert!(
+        result.text.contains("warning: rename hint, "),
+        "a hint that names nothing is reported: {}",
+        result.text
+    );
+    assert!(
+        result.text.contains("- field Customer.Name"),
+        "the diff never guesses a rename: {}",
+        result.text
+    );
+}
+
+#[test]
+fn schema_diff_refuses_a_side_that_does_not_load_whole_or_does_not_exist() {
+    let dir = workspace(&[
+        ("a.df", SHOP_DF),
+        ("bad.df", "ADD FIELD \"X\" OF \"Nowhere\" AS integer\n.\n"),
+        ("empty/readme.txt", "no schema here\n"),
+    ]);
+    let mut daemon = Daemon::start(dir.path());
+    for (b, wanted) in [
+        ("bad.df", "did not load whole"),
+        ("empty", "holds no .df file"),
+        ("missing.df", "is not a file or a folder"),
+    ] {
+        let result = daemon.tool(json!({"tool": "schema_diff", "a": "a.df", "b": b}));
+        assert!(result.is_error, "{b}: got {}", result.text);
+        assert!(
+            result.text.contains(wanted),
+            "{b}: wanted `{wanted}` in {}",
+            result.text
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn schema_diff_reads_nothing_outside_the_workspace() {
+    let outside = workspace(&[("o.df", SHOP_DF), ("renames.txt", "T,a,b\n")]);
+    let dir = workspace(&[("a.df", SHOP_DF), ("folder/a.df", SHOP_DF)]);
+    std::os::unix::fs::symlink(
+        outside.path().join("o.df"),
+        dir.path().join("folder").join("link.df"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(outside.path().join("o.df"), dir.path().join("link.df")).unwrap();
+    let mut daemon = Daemon::start(dir.path());
+    let absolute = outside.path().join("o.df").to_string_lossy().to_string();
+    let relative = format!(
+        "../{}/o.df",
+        outside.path().file_name().unwrap().to_string_lossy()
+    );
+    for b in [
+        absolute,
+        relative,
+        "link.df".to_string(),
+        "folder".to_string(),
+    ] {
+        let result = daemon.tool(json!({"tool": "schema_diff", "a": "a.df", "b": b}));
+        assert!(result.is_error, "{b}: got {}", result.text);
+        assert!(
+            result.text.contains("outside the workspace"),
+            "{b}: got {}",
+            result.text
+        );
+    }
+    let renames = outside
+        .path()
+        .join("renames.txt")
+        .to_string_lossy()
+        .to_string();
+    let result =
+        daemon.tool(json!({"tool": "schema_diff", "a": "a.df", "b": "a.df", "renames": renames}));
+    assert!(result.is_error, "got {}", result.text);
+    assert!(
+        result.text.contains("outside the workspace"),
+        "got {}",
+        result.text
+    );
+    // The control: a side inside the workspace is read.
+    let inside = daemon.tool(json!({"tool": "schema_diff", "a": "a.df", "b": "a.df"}));
+    assert!(!inside.is_error, "got {}", inside.text);
 }
