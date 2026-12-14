@@ -277,6 +277,11 @@ pub struct Parser<'a> {
     /// When `has_comments` is `false`, no comments exist at or after this
     /// index, so `collect_comments` stops here instead of scanning the file.
     leading_comments_end: usize,
+    /// Whether the text the tokens cover holds a backslash. When it does not,
+    /// no name has a UNIX backslash escape, and
+    /// [`intern_ident`](Self::intern_ident) interns the source text as it is
+    /// without scanning each name for one.
+    has_backslash: bool,
     /// Whether [`parse_program_between`](Self::parse_program_between) builds
     /// [`Program::comments`]. Defaults to `true`; non-formatter callers disable
     /// it via [`Parser::without_comments`].
@@ -421,6 +426,15 @@ impl<'a> Parser<'a> {
             _ => 0,
         };
         let byte_cap = if tok_count >= 64 { covered / 12 } else { 0 };
+        // One scan of the covered text, not of the whole source, so the parse
+        // of a slice of the tokens of a file reads only its own text.
+        let has_backslash = match (tokens.first(), tokens.last()) {
+            (Some(first), Some(last)) => source
+                .as_bytes()
+                .get(first.start as usize..last.end as usize)
+                .is_none_or(|text| memchr::memchr(b'\\', text).is_some()),
+            _ => true,
+        };
         Parser {
             tokens,
             source,
@@ -428,6 +442,7 @@ impl<'a> Parser<'a> {
             has_comments,
             first_comment,
             leading_comments_end,
+            has_backslash,
             collect_comments: true,
             node_ids: NodeIdAllocator::new(),
             names: NameInterner::with_capacity(name_cap, byte_cap),
@@ -688,6 +703,9 @@ impl<'a> Parser<'a> {
     #[inline]
     pub(crate) fn intern_ident(&mut self, start: u32, end: u32) -> NameId {
         let authored = self.slice(start, end);
+        if !self.has_backslash {
+            return self.names.intern(authored);
+        }
         match oxabl_lexer::normalize_identifier(authored) {
             std::borrow::Cow::Borrowed(s) => self.names.intern(s),
             std::borrow::Cow::Owned(s) => self.names.intern(&s),

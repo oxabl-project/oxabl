@@ -3152,6 +3152,7 @@ name = "oxabl_parser"
 version = "9.0.0"
 dependencies = [
  "codspeed-criterion-compat",
+ "memchr",
  "oxabl_ast",
  "oxabl_common",
  "oxabl_lexer",
