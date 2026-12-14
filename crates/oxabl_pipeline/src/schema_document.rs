@@ -18,6 +18,7 @@ use oxabl_schema::{
 use crate::navigate::{SemanticKind, SemanticModifiers, SemanticToken};
 use crate::outline_marker::LIMIT_REACHED;
 use crate::schema_hover::{code, field_markdown, inline, table_markdown};
+use crate::usage::{GapKind, UsageIndex};
 use crate::{MAX_INCLUDED_SYMBOLS, ROOT_FILE_ID};
 
 pub use oxabl_schema::DfTree;
@@ -332,6 +333,300 @@ pub fn hover(tree: &DfTree, schema: &Schema, offset: u32) -> Option<DfHover> {
         Named::Sequence => sequence_markdown(schema.sequence(&name)?),
     };
     Some(DfHover { span, markdown })
+}
+
+/// The object a name of a `.df` document stands for. The names are as the
+/// document writes them: a lookup in a schema ignores their case.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SchemaObject {
+    Table { table: String },
+    Field { table: String, field: String },
+    Index { table: String, index: String },
+    Sequence { sequence: String },
+}
+
+impl SchemaObject {
+    /// The name of the table, for an object that has one.
+    #[must_use]
+    pub fn table(&self) -> Option<&str> {
+        match self {
+            SchemaObject::Table { table }
+            | SchemaObject::Field { table, .. }
+            | SchemaObject::Index { table, .. } => Some(table),
+            SchemaObject::Sequence { .. } => None,
+        }
+    }
+
+    /// Whether `other` is this object, ASCII case ignored.
+    fn same_as(&self, other: &SchemaObject) -> bool {
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        match (self, other) {
+            (SchemaObject::Table { table: a }, SchemaObject::Table { table: b }) => same(a, b),
+            (
+                SchemaObject::Field {
+                    table: t1,
+                    field: f1,
+                },
+                SchemaObject::Field {
+                    table: t2,
+                    field: f2,
+                },
+            ) => same(t1, t2) && same(f1, f2),
+            (
+                SchemaObject::Index {
+                    table: t1,
+                    index: i1,
+                },
+                SchemaObject::Index {
+                    table: t2,
+                    index: i2,
+                },
+            ) => same(t1, t2) && same(i1, i2),
+            (SchemaObject::Sequence { sequence: a }, SchemaObject::Sequence { sequence: b }) => {
+                same(a, b)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// A name token of a `.df` document, the object it stands for, and whether it
+/// declares that object: it is the name that a directive gives its own object
+/// (`ADD FIELD "f"`, `DROP TABLE "t"`, `RENAME INDEX "a" TO "b"`). The table
+/// of `OF "t"` and `ON "t"` and the names of an `INDEX-FIELD` only use theirs.
+struct NamedPlace {
+    span: Span,
+    object: SchemaObject,
+    declares: bool,
+}
+
+/// The name tokens of `directive`: the header names, and the field names of an
+/// `INDEX-FIELD`. This is the one table of the forms (`named_object` and
+/// `table_place` say what a place of a header is).
+fn named_places(tree: &DfTree, directive: &Directive) -> Vec<NamedPlace> {
+    let mut out = Vec::new();
+    let table = directive
+        .names
+        .get(table_place(directive))
+        .map(|&at| name_of(tree, at));
+    for (place, &at) in directive.names.iter().enumerate() {
+        let Some(kind) = named_object(directive, place) else {
+            continue;
+        };
+        let name = name_of(tree, at);
+        let (object, declares) = match (kind, &table) {
+            (Named::Table, _) => (
+                SchemaObject::Table { table: name },
+                directive.object == ObjectKind::Table,
+            ),
+            (Named::Field, Some(table)) => (
+                SchemaObject::Field {
+                    table: table.clone(),
+                    field: name,
+                },
+                true,
+            ),
+            (Named::Index, Some(table)) => (
+                SchemaObject::Index {
+                    table: table.clone(),
+                    index: name,
+                },
+                true,
+            ),
+            (Named::Sequence, _) => (SchemaObject::Sequence { sequence: name }, true),
+            _ => continue,
+        };
+        out.push(NamedPlace {
+            span: token(tree, at, SemanticKind::Table, false).span,
+            object,
+            declares,
+        });
+    }
+    if directive.object == ObjectKind::Index
+        && let Some(table) = table
+    {
+        for attribute in &directive.attributes {
+            if let AttributeValue::IndexField(parts) = attribute.value
+                && let Some(field) = parts.field
+            {
+                out.push(NamedPlace {
+                    span: token(tree, field, SemanticKind::DatabaseField, false).span,
+                    object: SchemaObject::Field {
+                        table: table.clone(),
+                        field: name_of(tree, field),
+                    },
+                    declares: false,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// The object whose name is at `offset`: a name of a directive header, the
+/// table of an `OF` or an `ON`, or the field of an `INDEX-FIELD`. `None` on
+/// anything else, and for a directive that is no table, field, index or
+/// sequence directive.
+#[must_use]
+pub fn object_at(tree: &DfTree, offset: u32) -> Option<SchemaObject> {
+    let directive = tree.directive_at(offset)?;
+    named_places(tree, directive)
+        .into_iter()
+        .find(|place| place.span.start <= offset && offset <= place.span.end)
+        .map(|place| place.object)
+}
+
+/// A place of a `.df` text that names an object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ObjectPlace {
+    /// The name, without its quotes.
+    pub span: Span,
+    /// The directive that gives the object its own name: `ADD`, `UPDATE`, `DROP`
+    /// or `RENAME` of the object. False for an `OF`, an `ON` and an `INDEX-FIELD`.
+    pub declares: bool,
+}
+
+/// Every place of `tree` that names `object`. The names are compared as
+/// written, so a name that a `RENAME` changed is two objects here, as in a
+/// reading of the file from the top.
+#[must_use]
+pub fn object_places(tree: &DfTree, object: &SchemaObject) -> Vec<ObjectPlace> {
+    tree.directives()
+        .iter()
+        .flat_map(|directive| named_places(tree, directive))
+        .filter(|place| place.object.same_as(object))
+        .map(|place| ObjectPlace {
+            span: place.span,
+            declares: place.declares,
+        })
+        .collect()
+}
+
+/// How far from the name of a table a `USE-INDEX` is looked for: the longest
+/// phrase that is read. A longer one is not placed, and the caller says so.
+const USE_INDEX_WINDOW: usize = 8192;
+
+/// The name that the `USE-INDEX` of the search at byte `from` of `text` gives,
+/// when it names the index `index` (ASCII case ignored, or an abbreviation of
+/// it). `from` is the buffer name of the search: the phrase runs to the next
+/// period, colon or comma outside brackets, so a `USE-INDEX` of another phrase
+/// or of a `CAN-FIND` inside it is never read. `None` when the phrase names no
+/// index, names another one, or is longer than [`USE_INDEX_WINDOW`].
+#[must_use]
+pub fn use_index_name(text: &str, from: u32, index: &str) -> Option<Span> {
+    use oxabl_lexer::Kind;
+    let from = from as usize;
+    let tail = text.get(from..)?;
+    let mut end = tail.len().min(USE_INDEX_WINDOW);
+    while !tail.is_char_boundary(end) {
+        end -= 1;
+    }
+    let window = &tail[..end];
+    let ends_phrase = |token: &oxabl_lexer::Token| {
+        window
+            .as_bytes()
+            .get(token.end as usize)
+            .is_none_or(u8::is_ascii_whitespace)
+    };
+    let mut depth = 0u32;
+    let mut tokens = oxabl_lexer::tokenize(window)
+        .into_iter()
+        .filter(|token| token.kind != Kind::Comment);
+    while let Some(token) = tokens.next() {
+        match token.kind {
+            Kind::LeftParen => depth += 1,
+            Kind::RightParen => depth = depth.checked_sub(1)?,
+            Kind::Comma | Kind::Eof if depth == 0 => return None,
+            Kind::Period | Kind::Colon if depth == 0 && ends_phrase(&token) => return None,
+            Kind::UseIndex if depth == 0 => {
+                let name = tokens.next()?;
+                let written = window.get(name.start as usize..name.end as usize)?;
+                let wanted = !written.is_empty()
+                    && index
+                        .get(..written.len())
+                        .is_some_and(|head| head.eq_ignore_ascii_case(written));
+                let base = u32::try_from(from).ok()?;
+                return wanted.then(|| Span {
+                    start: base + name.start,
+                    end: base + name.end,
+                });
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// What the gaps of a workspace pass say about a count of uses. A gap can touch
+/// any table, so one of any kind makes a count of a table or a field a lower
+/// bound; the index of a table is judged apart (`UsageIndex::index_choice`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GapSummary {
+    /// The kinds of gap the pass has, each with the words that say what it can
+    /// hide.
+    kinds: Vec<(GapKind, &'static str)>,
+    /// Files the pass could not analyse.
+    unanalysed: usize,
+}
+
+impl GapSummary {
+    /// The gaps of `index`. One walk over the gap rows of every file.
+    #[must_use]
+    pub fn of(index: &UsageIndex) -> GapSummary {
+        let mut kinds: Vec<(GapKind, &'static str)> = Vec::new();
+        for part in index.parts() {
+            for row in &part.unknowns {
+                if !kinds.iter().any(|(kind, _)| *kind == row.kind) {
+                    kinds.push((row.kind, gap_kind_words(row.kind)));
+                }
+            }
+        }
+        kinds.sort_by_key(|(kind, _)| *kind);
+        GapSummary {
+            kinds,
+            unanalysed: index.unanalysed_count(),
+        }
+    }
+
+    /// What the code of the pass can hide from a count of the uses of a table
+    /// or a field: one text for each kind of gap. Empty for a pass with none.
+    #[must_use]
+    pub fn code_reasons(&self) -> Vec<String> {
+        self.kinds
+            .iter()
+            .map(|(_, words)| (*words).to_string())
+            .collect()
+    }
+
+    /// Why a count of the uses of a table or a field can be short, the first
+    /// reason first: [`code_reasons`](Self::code_reasons), then the files that
+    /// the pass could not analyse. Empty for a pass with no gap.
+    #[must_use]
+    pub fn reasons(&self) -> Vec<String> {
+        let mut out = self.code_reasons();
+        if self.unanalysed > 0 {
+            out.push(format!(
+                "{} file(s) of the pass could not be analysed",
+                self.unanalysed
+            ));
+        }
+        out
+    }
+}
+
+fn gap_kind_words(kind: GapKind) -> &'static str {
+    match kind {
+        GapKind::Dynamic => "a dynamic query or buffer can name any table",
+        GapKind::DynamicField => "a field is named at run time",
+        GapKind::SkippedStatement => "a statement the parser skipped can name a table",
+        GapKind::UnexpandedInclude => "an include did not expand",
+        GapKind::RecoveredParse => "the parse recovered from an error",
+        GapKind::TooComplex => "a file is past the analysis limit",
+        GapKind::UnknownTable => "a name the analysis could not place can be a table",
+        GapKind::Unplaced => "a search comes from text no file writes",
+        GapKind::UnplacedName => "a name comes from text no file writes",
+        GapKind::Truncated => "a file has more uses than the index keeps",
+    }
 }
 
 #[derive(Clone, Copy)]

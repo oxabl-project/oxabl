@@ -581,11 +581,6 @@ fn a_request_that_a_df_document_does_not_serve_gets_null() {
             json!({"textDocument": at(&shop), "position": position}),
         ),
         (
-            "textDocument/references",
-            json!({"textDocument": at(&shop), "position": position,
-                   "context": {"includeDeclaration": true}}),
-        ),
-        (
             "textDocument/codeAction",
             json!({"textDocument": at(&shop),
                    "range": {"start": position, "end": position},

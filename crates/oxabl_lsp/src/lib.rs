@@ -43,6 +43,7 @@ mod completion;
 pub mod debounce;
 mod df_document;
 mod df_jobs;
+mod df_references;
 pub mod diagnostics;
 mod doc_entry;
 pub mod document;

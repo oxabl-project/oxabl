@@ -7,9 +7,9 @@
 //! the file is saved. The text lives here. Its diagnostics are the findings of
 //! `oxabl_pipeline::schema_lint::lint_df_text_cached` over that text, computed on a
 //! worker thread after the same debounce as a buffer. Its outline, folds,
-//! hover, completions and semantic tokens come from
-//! `oxabl_pipeline::schema_document`. Every other `textDocument/*` request
-//! about it gets `null`, so a `.df` is never formatted as ABL.
+//! hover, completions, semantic tokens and references come from
+//! `oxabl_pipeline::schema_document` and `df_references.rs`. Every other
+//! `textDocument/*` request about it gets `null`, so a `.df` is never read as ABL.
 //!
 //! Nothing here runs a parse or a lint on the main loop. The lint and the parse of
 //! a document are jobs on worker threads (`df_jobs.rs`: one job of a kind for each
@@ -145,7 +145,7 @@ pub(crate) struct DfModel {
 
 /// The tree of a document at its current version: its own parse, or the tree of
 /// an analysis of the same version.
-enum CurrentTree {
+pub(crate) enum CurrentTree {
     Model(Arc<DfModel>),
     Lint(Arc<DfLint>),
 }
@@ -374,13 +374,13 @@ impl DfDocuments {
     }
 
     /// The last parse of the document, of any version.
-    fn model(&self, uri: &Uri) -> Option<Arc<DfModel>> {
+    pub(crate) fn model(&self, uri: &Uri) -> Option<Arc<DfModel>> {
         self.models.get(uri).map(Arc::clone)
     }
 
     /// The tree of the document at its current version, if a parse or an
     /// analysis of that version is done.
-    fn current_tree(&self, uri: &Uri) -> Option<CurrentTree> {
+    pub(crate) fn current_tree(&self, uri: &Uri) -> Option<CurrentTree> {
         let version = self.texts.get(uri)?.version;
         if let Some(model) = self.models.get(uri)
             && model.version == version
@@ -467,7 +467,7 @@ struct LintInputs {
 /// An answer from a model that the answer thread makes: it copies a large
 /// value or encodes the tokens, which the loop that serves every request of the
 /// session must not do.
-enum Work {
+pub(crate) enum Work {
     /// The `documentSymbol` result.
     Symbols(Arc<Value>),
     /// The `foldingRange` result.
@@ -523,10 +523,12 @@ impl AnswerJob {
 }
 
 /// What the loop got for a request: the answer, or the work that makes it.
-enum DfAnswer {
+pub(crate) enum DfAnswer {
     Value(Value),
     /// The work, and whether a test build logs the thread that does it.
     Work(Work, bool),
+    /// A worker thread answers the request.
+    Deferred,
 }
 
 /// What the server does with a request.
@@ -555,9 +557,14 @@ impl Server<'_> {
         if !self.df.knows(&uri) || self.read_only.contains(&uri) {
             return DfReply::Other;
         }
-        match self.df_value(req, &uri) {
+        let answer = match req.method.as_str() {
+            "textDocument/references" => self.df_references(req, &uri),
+            _ => self.df_value(req, &uri),
+        };
+        match answer {
             Some(DfAnswer::Value(value)) => DfReply::Answer(ok_response(req.id.clone(), value)),
             Some(DfAnswer::Work(work, counted)) => self.defer(req.id.clone(), work, counted),
+            Some(DfAnswer::Deferred) => DfReply::Deferred,
             None if self.df.parked.len() < MAX_PARKED => {
                 self.df.parked.push((uri, req.clone()));
                 DfReply::Parked
@@ -630,6 +637,19 @@ impl Server<'_> {
                 Some(DfAnswer::Work(self.df_model_work(req, model), counted))
             }
         }
+    }
+
+    /// The tree of the document at its current version, or the reply that stands
+    /// in for it: `None` to wait for the parse that is on its way (the request is
+    /// answered again when it arrives), `null` when none can come.
+    pub(crate) fn tree_for_request(&mut self, uri: &Uri) -> Result<CurrentTree, Option<DfAnswer>> {
+        if let Some(tree) = self.df.current_tree(uri) {
+            return Ok(tree);
+        }
+        if self.df.parses.pending(uri) {
+            return Err(None);
+        }
+        Err(self.null_or_wait(uri))
     }
 
     /// `None` to wait for a parse of a document that has no model: the first
@@ -1323,13 +1343,17 @@ fn byte_range(params: &Value, rope: &Rope, encoding: &PositionEncodingKind) -> O
 }
 
 /// The byte offset of the `position` of the params of a request.
-fn offset_of(params: &Value, rope: &Rope, encoding: &PositionEncodingKind) -> Option<u32> {
+pub(crate) fn offset_of(
+    params: &Value,
+    rope: &Rope,
+    encoding: &PositionEncodingKind,
+) -> Option<u32> {
     let position: lsp_types::Position =
         serde_json::from_value(params.get("position")?.clone()).ok()?;
     u32::try_from(position_to_byte(rope, position, encoding)).ok()
 }
 
-fn range_of(
+pub(crate) fn range_of(
     rope: &Rope,
     start: u32,
     end: u32,

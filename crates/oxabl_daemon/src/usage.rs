@@ -257,6 +257,7 @@ impl Latest {
     pub fn config_dir(&self) -> std::path::PathBuf {
         crate::relations::overrides_dir(&self.workspace)
     }
+
 }
 
 /// The usage of the last workspace pass of the session of `root`, for a client
@@ -583,10 +584,22 @@ pub(crate) fn prepare(
     root: &Path,
     cancel: &AtomicBool,
 ) -> Result<Prepared, MethodError> {
+    prepare_until(host, root, &|| cancel.load(Ordering::Relaxed), cancel)
+}
+
+/// [`prepare`] for a caller that stops by a function and not a flag. The wait
+/// for the pass looks at `stop`; the wait for the index that another thread
+/// builds looks at `cancel`, which such a caller keeps clear (the build is
+/// bounded).
+pub(crate) fn prepare_until(
+    host: &SessionHost,
+    root: &Path,
+    stop: &dyn Fn() -> bool,
+    cancel: &AtomicBool,
+) -> Result<Prepared, MethodError> {
     host.with(|sessions| sessions.for_root(root).want_usage());
     let waiting = || {};
-    let stop = || cancel.load(Ordering::Relaxed);
-    let graph = match pass_or_stop(host, root, &stop, &waiting, usage_graph) {
+    let graph = match pass_or_stop(host, root, stop, &waiting, usage_graph) {
         Ok(answer) => answer,
         Err(ReferenceError::Cancelled) => return Ok(Prepared::Stopped),
         Err(other) => return Err(MethodError::internal(format!("{other:?}"))),
