@@ -633,6 +633,18 @@ pass ... kept`, in a test build), as many after an edit as after the cold
 pass. While a pass that analysed files joins its parts, the daemon holds two
 sets of parts, so the peak after the edit of `p1.p` is higher than before.
 
+## `oxabl build` and the local cache
+
+`docs/design/build-tool/hot-path.md` measures `oxabl build --plan` and a build
+with the fake AVM on the `erp` workspace (no change, an edit of a leaf include,
+an edit of an include that 5,037 units read) and splits a plan into its
+phases. The local cache has a harness of its own: it stores, fetches and evicts
+N sets in a new directory and prints the time of each step.
+
+```sh
+cargo run --release -p oxabl_build --example local_cache_harness -- target/cache-10k 10000
+```
+
 ## CodSpeed
 
 The job `codspeed` uses the Simulation instrument: it runs each bench one time
