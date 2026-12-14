@@ -139,7 +139,7 @@ compares the bytes that the returned `Program` keeps:
 | Stage | Allocations | Bytes | Kept |
 | --- | --- | --- | --- |
 | lex | 1 | 310,284 | |
-| parse | 26 | 685,113 | 655,477 |
+| parse | 26 | 687,145 | 655,477 |
 
 The kept bytes include the capacity that the pools of the program do not use:
 the parser sizes the pools from the number of tokens and does not shrink them,
@@ -509,6 +509,48 @@ stops after the lex) and 28% fewer branch misses; the parse went from 151 to
 175 MiB/s under load. The trees are the same: `front_end_throughput <dir> 1
 tree` gives the same hash of the `Debug` text of every tree before and after,
 on the `medium` and the `erp` workspaces.
+
+## The parser's cursor, names and tables
+
+A second round on the parser, measured the same way (`perf stat -e
+instructions:u` on `front_end_throughput <erp> 1 parse` minus the same run
+with `lex`, one thread, the trees and the tokens checked with the `tree` stop
+on `medium` and `erp`). The parse went from 72.22 G to 55.10 G instructions
+(−23.7%), and its branch misses from 77 M to 56 M:
+
+| Change | Parse instructions (erp) |
+| --- | ---: |
+| `Parser::cur`, a copy of the token at the cursor that `advance` and `seek` keep, in place of a clamped, bounds-checked read of the slice for each check | −9.0% |
+| the name interner: a hash of at most two words for a name of up to 16 bytes, and an open-addressing table of `(id, start, length)` slots, with no hashbrown, no FxHash and no `memcmp` for a short name | −4.0% |
+| `advance` gives the token from `cur` and walks the comments from the token it loaded | −2.2% |
+| `can_be_identifier` and `binary_operator_follows` read a `[bool; Kind::COUNT]` table built at compile time from `Kind::ALL` | −3.2% and −2.4% |
+| the rare forms of `parse_unary`, `parse_primary_inner` and `parse_ternary` out of line, so the common path is a jump with no saved registers | −2.9%, −1.9% and −0.8% |
+
+Every rewind goes through `Parser::seek`, which keeps `cur`; a debug assertion
+in `peek` checks the copy against the slice. A release build with
+`debug-assertions` on parses the `medium` and `erp` workspaces with no failure.
+
+Tries that did not help, with the numbers:
+
+- A statement pool sized from the count of periods that end a statement, in
+  place of one slot for 10 tokens. The vector then never grew on `erp`, but the
+  count cost more than it saved: +1.7 G instructions with a scan of the bytes
+  and +2.5 G with a scan of the tokens, and no difference in cycles. The copy
+  of a growth is `rep movsb` in glibc, a few instructions, so callgrind (where
+  `memcpy` is a loop) shows a gain that a native run does not.
+- `ParseResult` with a boxed `ParseError`, so a result fits in two registers:
+  −0.3% instructions and no difference in cycles.
+- `prev_end` kept by `advance` in place of a scan back over comments: −0.7%.
+  The parser keeps the scan, which needs no state that a rewind must restore.
+- `parse_postfix` split at its first token (−0.1%), the `CASE` branches
+  gathered on the stack (−0.1%), `NameInterner::intern` inlined in the parser
+  (−0.2%), and a digit loop in front of `str::parse` for an integer literal
+  (no gain).
+- Reuse of the token vector and the pools across the files of a worker. Under
+  jemalloc, the allocator of the release binary, the allocator takes 3.3% of
+  the samples of the whole front end (`perf record`), and the parse adds 21 k
+  page faults on `erp` (128 k under glibc); the change to every batch driver
+  was not made for that.
 
 ## Profile-guided build
 
