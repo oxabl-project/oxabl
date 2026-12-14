@@ -120,3 +120,20 @@ oxabl run --mode character src/orders/post.p
 - `--print-command` shows the command and its added environment and starts nothing; `--json` gives `command`, `env`, `cwd`, `mode`, `program`, `tool`, `propath`, `program_at`, `parameter_files` and `warnings`. Use it to see what a run would do. A warning says that the r-code which the PROPATH reaches first is older than its source: run `oxabl build` first.
 - `--tool dictionary|editor|proenv|appbuilder` opens an OpenEdge tool. On Windows the Data Dictionary and the Procedure Editor are the graphical tools and `[run].mode = "gui"` starts `prowin.exe`; the AppBuilder runs only on Windows. On Windows the PROPATH is comma-separated and a generated ini file passes it to the client.
 - `[run].command` replaces the derived command (placeholders `{root}`, `{propath}`, `{program}`).
+
+## Schema drift
+
+`oxabl build --schema-drift` asks whether the databases that a worker connects still match the `.df` files of `[workspace.schema]`. One worker dumps each connected database (`prodict/dump_df.p`), and oxabl compares the dumps, in connection order and as one schema, with the configured files, as one schema. It loads nothing into a database. It needs `[build.workers].command` and at least one `[workspace.schema]` file.
+
+```sh
+oxabl build --schema-drift
+oxabl build --schema-drift --json
+oxabl build --schema-drift --physical
+```
+
+- The lines are those of `oxabl db diff` (`+ table t`, `- field t.f`, `~ field t.f: FORMAT "x(8)" -> "x(10)"`): the first schema is the configured files, so `+` is in a database and not in the files, and `-` is in the files and not in a database. A last block, `databases`, names the database of each reported table and sequence, or `configured files only`.
+- The default compares logical attributes. `--physical` adds areas, buffer pools, encryption and LOB storage, which a dump holds and a project's `.df` may leave out.
+- `--json` is the JSON of `oxabl db diff` with `mode` (`logical` or `physical`), `databases` and `origin` (the databases of each reported object).
+- A table of the same name in two databases is one table of the union, and the report names both databases.
+- Exit `0` the same, `1` a difference, `2` no `[workspace.schema]` file, a configured file that does not load whole, or a worker that connects no database, `3` a worker that could not start or could not dump a database (nothing is compared), `130` cancelled.
+- The worker start checks that the names of the configured files and the connected databases agree (set `[workspace.preprocessor].databases` when a file name differs from the database name); a disagreement is exit `2` before any dump.

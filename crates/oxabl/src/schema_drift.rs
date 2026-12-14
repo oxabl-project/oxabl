@@ -1,0 +1,348 @@
+//! `oxabl build --schema-drift`: compare the databases that a worker connects
+//! with the `.df` files of `[workspace.schema]`.
+//!
+//! One worker of the normal pool dumps each database it connects. The dumps,
+//! in connection order, are one schema; the configured files, in their
+//! configured order, are another. The two are compared as unions, not database
+//! by database, because `[workspace.schema]` lists files and does not say which
+//! database each one describes. The report names the database of each table.
+//! The comparison is `oxabl_schema::diff` with no rename hints, over the
+//! logical attributes unless `--physical` is given: a dump holds storage
+//! (areas, buffer pools) that a project's `.df` may leave out.
+//!
+//! The diff is made here and not in `oxabl_build`, which does not depend on
+//! `oxabl_schema`.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use oxabl_build::config::BuildWorkspace;
+use oxabl_build::error::BuildError;
+use oxabl_build::key::DatabaseInfo;
+use oxabl_build::worker::{Cancel, DfError, Pool, PoolSpec, SchemaDir, WorkerError, random};
+use oxabl_common::Severity;
+use oxabl_pipeline::{ConfigOverrides, configured_schema_files};
+use oxabl_schema::{RenameHints, SCHEMA0020, Schema, SchemaDiff, SchemaLoader, diff};
+use oxabl_workspace::RealFileSystem;
+
+use crate::build_probe;
+
+/// The most databases one worker connects, as OpenEdge allows. A handshake
+/// that names more is not trusted.
+const DATABASES_MAX: usize = 240;
+
+/// What the command line asked of the comparison.
+pub struct Options {
+    pub json: bool,
+    /// Keep the physical attributes in the comparison.
+    pub physical: bool,
+}
+
+/// The `.df` text of one connected database, as a file on the host.
+struct Dump {
+    ldb: String,
+    file: PathBuf,
+}
+
+/// The databases that hold each object of a report, by folded name.
+#[derive(Default)]
+struct Origins {
+    tables: BTreeMap<String, Vec<String>>,
+    sequences: BTreeMap<String, Vec<String>>,
+}
+
+pub fn run(workspace: &BuildWorkspace, options: Options) -> ExitCode {
+    match compare(workspace, &options) {
+        Ok(code) => code,
+        Err(error) => {
+            if !matches!(error, BuildError::Cancelled) {
+                eprintln!("error: {error}");
+            }
+            ExitCode::from(error.exit_code())
+        }
+    }
+}
+
+fn compare(workspace: &BuildWorkspace, options: &Options) -> Result<ExitCode, BuildError> {
+    let configured_files = configured_files(workspace)?;
+    let configured = load(&configured_files).map_err(BuildError::Usage)?;
+    let run = dump_databases(workspace)?;
+    let (dumped, origins) = load_dumps(&run.dumps).map_err(BuildError::Infrastructure)?;
+
+    let hints = RenameHints::default();
+    let mut result = diff(&configured, &dumped, &hints);
+    if !options.physical {
+        result = result.logical_only();
+    }
+    let a: Vec<String> = configured_files
+        .iter()
+        .map(|file| file.display().to_string())
+        .collect();
+    let b: Vec<String> = run
+        .dumps
+        .iter()
+        .map(|dump| format!("database {}", dump.ldb))
+        .collect();
+    let report = Report {
+        diff: &result,
+        origins: &origins,
+        physical: options.physical,
+        a: &a,
+        b: &b,
+    };
+    let text = match options.json {
+        true => report.json()?,
+        false => report.text(),
+    };
+    println!("{text}");
+    Ok(ExitCode::from(u8::from(!result.is_empty())))
+}
+
+/// The files of `[workspace.schema]`, directories expanded, in load order.
+fn configured_files(workspace: &BuildWorkspace) -> Result<Vec<PathBuf>, BuildError> {
+    let (files, warnings) = configured_schema_files(
+        &workspace.config,
+        &workspace.settings.root,
+        &ConfigOverrides::default(),
+    );
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
+    }
+    if files.is_empty() {
+        return Err(BuildError::Usage(
+            "--schema-drift compares the databases with the .df files of [workspace.schema], and none is configured"
+                .to_string(),
+        ));
+    }
+    Ok(files)
+}
+
+/// Starts one worker, dumps each database it connects into the schema
+/// directory of this run, and stops the worker.
+fn dump_databases(workspace: &BuildWorkspace) -> Result<DumpDir, BuildError> {
+    let spec = PoolSpec::from_config(workspace, Some(1), random::build_id())?;
+    let cancel = Cancel::new();
+    build_probe::install_signal_handler(&cancel);
+    let (mut pool, profile, warnings) = Pool::start_one(&spec, &cancel)?;
+    for warning in &warnings {
+        eprintln!("warning: {warning}");
+    }
+    let databases = &profile.facts.databases;
+    let result = dump_all(&mut pool, &spec, databases);
+    pool.shutdown();
+    result
+}
+
+/// The directory of one run and the dumps in it. The directory is removed when
+/// this is dropped, so the dumps live as long as the comparison needs them.
+struct DumpDir {
+    _dir: SchemaDir,
+    dumps: Vec<Dump>,
+}
+
+fn dump_all(
+    pool: &mut Pool,
+    spec: &PoolSpec,
+    databases: &[DatabaseInfo],
+) -> Result<DumpDir, BuildError> {
+    if databases.is_empty() {
+        return Err(BuildError::Usage(
+            "the worker connects no database, so there is nothing to compare with the .df files"
+                .to_string(),
+        ));
+    }
+    if databases.len() > DATABASES_MAX {
+        return Err(BuildError::Usage(format!(
+            "the worker names {} databases, more than the {DATABASES_MAX} that OpenEdge connects",
+            databases.len()
+        )));
+    }
+    let dir = SchemaDir::new(&spec.state_dir, &spec.host_root, &spec.build_id);
+    dir.create().map_err(|error| {
+        BuildError::Infrastructure(format!("cannot create the schema directory: {error}"))
+    })?;
+    let timeout: Duration = spec.unit_timeout;
+    let worker = &mut pool.workers_mut()[0];
+    let mut dumps = Vec::with_capacity(databases.len());
+    for database in databases {
+        let name = format!("database-{}.df", database.number);
+        worker
+            .dump_df(&database.ldb, &dir.worker_file(&name), timeout)
+            .map_err(|error| dump_failure(&database.ldb, &error))?;
+        dumps.push(Dump {
+            ldb: database.ldb.clone(),
+            file: dir.host_file(&name),
+        });
+    }
+    Ok(DumpDir { _dir: dir, dumps })
+}
+
+fn dump_failure(ldb: &str, error: &DfError) -> BuildError {
+    match error {
+        DfError::Worker(WorkerError::Cancelled) => BuildError::Cancelled,
+        DfError::Worker(error) => BuildError::Infrastructure(format!(
+            "the worker failed while it dumped the database {ldb}: {error}"
+        )),
+        DfError::Failed(text) => BuildError::Infrastructure(format!(
+            "the worker could not dump the database {ldb}: {text}"
+        )),
+        DfError::NotScratch => BuildError::Infrastructure(format!(
+            "the dump of the database {ldb} was refused: {error}"
+        )),
+    }
+}
+
+/// The dumps as one schema, and the databases that hold each object. A table
+/// of the same name in two databases is one table of the union (the loader
+/// keeps the last), so the report lists both databases for it.
+fn load_dumps(dumps: &[Dump]) -> Result<(Schema, Origins), String> {
+    let files: Vec<PathBuf> = dumps.iter().map(|dump| dump.file.clone()).collect();
+    let schema = load_named(&files, |index| {
+        dumps
+            .get(index)
+            .map_or_else(String::new, |dump| format!("database {}", dump.ldb))
+    })?;
+    let mut origins = Origins::default();
+    for dump in dumps {
+        let own = load_named(std::slice::from_ref(&dump.file), |_| {
+            format!("database {}", dump.ldb)
+        })?;
+        for (_, table) in own.tables() {
+            origins
+                .tables
+                .entry(table.name.to_string())
+                .or_default()
+                .push(dump.ldb.clone());
+        }
+        for sequence in own.sequences() {
+            origins
+                .sequences
+                .entry(sequence.name.to_string())
+                .or_default()
+                .push(dump.ldb.clone());
+        }
+    }
+    Ok((schema, origins))
+}
+
+/// The configured files as one schema. A load error, and a directive that the
+/// loader read and did not apply, make a schema that is not what the files
+/// say, so no comparison of it is true.
+fn load(files: &[PathBuf]) -> Result<Schema, String> {
+    load_named(files, |index| {
+        files
+            .get(index)
+            .map_or_else(String::new, |file| file.display().to_string())
+    })
+}
+
+/// Loads `files` as one schema; `name` gives the text of the file at an index
+/// for a message. Fails on an error, and on `SCHEMA0020`.
+fn load_named(files: &[PathBuf], name: impl Fn(usize) -> String) -> Result<Schema, String> {
+    let (schema, diagnostics) = SchemaLoader::load_files_without_metaschema(files, &RealFileSystem);
+    let mut failed = false;
+    for diagnostic in &diagnostics {
+        failed |= diagnostic.severity == Severity::Error || diagnostic.code.0 == SCHEMA0020;
+        let level = match diagnostic.severity {
+            Severity::Error => "error",
+            _ => "warning",
+        };
+        let place = usize::try_from(diagnostic.span.file.raw())
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .map(&name)
+            .filter(|text| !text.is_empty())
+            .map_or_else(String::new, |text| format!("{text}: "));
+        eprintln!(
+            "{level}[{}]: {place}{}",
+            diagnostic.code.0, diagnostic.message
+        );
+    }
+    if failed {
+        return Err(
+            "a schema did not load whole (an error, or a directive that the loader does not apply, can hide a difference), so no comparison is made"
+                .to_string(),
+        );
+    }
+    Ok(schema)
+}
+
+/// What the command prints.
+struct Report<'a> {
+    diff: &'a SchemaDiff,
+    origins: &'a Origins,
+    physical: bool,
+    a: &'a [String],
+    b: &'a [String],
+}
+
+/// The label of an object that only the configured files have.
+const CONFIGURED_ONLY: &str = "configured files only";
+
+impl Report<'_> {
+    /// The lines of `oxabl db diff`, then, for a difference, the databases that
+    /// hold each reported object.
+    fn text(&self) -> String {
+        if self.diff.is_empty() {
+            let kind = if self.physical {
+                ""
+            } else {
+                " (logical attributes)"
+            };
+            return format!("the databases and the configured files are the same{kind}");
+        }
+        let mut out = self.diff.to_text();
+        out.push_str("databases\n");
+        for (kind, name, databases) in self.placed() {
+            let place = if databases.is_empty() {
+                CONFIGURED_ONLY.to_string()
+            } else {
+                databases.join(", ")
+            };
+            out.push_str(&format!("  {kind} {name}: {place}\n"));
+        }
+        out.trim_end_matches('\n').to_string()
+    }
+
+    /// Each reported table and sequence with the databases that hold it, in
+    /// the order of the report.
+    fn placed(&self) -> Vec<(&'static str, &str, &[String])> {
+        let tables = self.diff.tables.iter().map(|table| {
+            let found = self.origins.tables.get(&fold(&table.name));
+            ("table", table.name.as_str(), found)
+        });
+        let sequences = self.diff.sequences.iter().map(|sequence| {
+            let found = self.origins.sequences.get(&fold(&sequence.name));
+            ("sequence", sequence.name.as_str(), found)
+        });
+        tables
+            .chain(sequences)
+            .map(|(kind, name, found)| (kind, name, found.map_or(&[][..], Vec::as_slice)))
+            .collect()
+    }
+
+    /// The JSON of `oxabl db diff`, with `mode` and, for each reported object,
+    /// the databases that hold it (`origin`; an empty list is an object that
+    /// only the configured files have).
+    fn json(&self) -> Result<String, BuildError> {
+        let mut value: serde_json::Value = serde_json::from_str(&self.diff.to_json(self.a, self.b))
+            .map_err(|error| {
+                BuildError::Infrastructure(format!("cannot form the report: {error}"))
+            })?;
+        let mut origin = serde_json::Map::new();
+        for (kind, name, databases) in self.placed() {
+            origin.insert(format!("{kind} {name}"), serde_json::json!(databases));
+        }
+        value["mode"] = serde_json::json!(if self.physical { "physical" } else { "logical" });
+        value["databases"] = serde_json::json!(self.b);
+        value["origin"] = serde_json::Value::Object(origin);
+        Ok(value.to_string())
+    }
+}
+
+/// The key that `Origins` uses: the name as the schema folds it.
+fn fold(name: &str) -> String {
+    name.to_ascii_lowercase()
+}
