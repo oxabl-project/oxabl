@@ -1,0 +1,24 @@
+ADD TABLE "Everything"
+  AREA "Schema Area"
+  LABEL "Every attribute"
+  DESCRIPTION "A table that sets each attribute that the model keeps."
+  VALEXP "CAN-FIND(FIRST other)"
+  VALMSG "Needs a related record."
+  FROZEN
+  HIDDEN
+  CATEGORY "Tests"
+  MULTITENANT yes
+  KEEP-DEFAULT-AREA yes
+  BUFFER-POOL "Alternate"
+  ENCRYPTION yes
+  CIPHER-NAME "AES_CBC_128"
+  DUMP-NAME "every"
+  TABLE-TRIGGER "CREATE" NO-OVERRIDE PROCEDURE "trg/create.p" CRC "1234" 
+  TABLE-TRIGGER "DELETE" OVERRIDE PROCEDURE "trg/delete.p" CRC "?" 
+
+ADD TABLE "Plain"
+
+ADD TABLE "Open"
+  AREA "Schema Area"
+  ENCRYPTION no
+

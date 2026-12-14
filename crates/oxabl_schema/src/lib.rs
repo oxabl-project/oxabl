@@ -70,6 +70,13 @@ pub use display_format::{
 mod initial;
 pub use initial::{InitialProblem, InitialValue, parse_initial};
 
+mod print;
+pub use print::{
+    AddObject, AttrText, AttrValue, LineEnd, ObjectName, PrintDirective, PrintOptions,
+    attribute_text, print_directive, print_field, print_index, print_schema, print_sequence,
+    print_table, trailer, trailer_count,
+};
+
 pub use patch::{
     AttributeSet, Change, ChangeAction, ChangeTarget, FieldPatch, IndexPatch, Patch, SequencePatch,
     TablePatch,

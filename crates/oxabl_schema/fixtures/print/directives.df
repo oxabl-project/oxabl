@@ -1,0 +1,104 @@
+ADD TABLE "Everything"
+  AREA "Schema Area"
+  LABEL "Every attribute"
+  DESCRIPTION "A table that sets each attribute that the model keeps."
+  VALEXP "CAN-FIND(FIRST other)"
+  VALMSG "Needs a related record."
+  FROZEN
+  HIDDEN
+  CATEGORY "Tests"
+  MULTITENANT yes
+  KEEP-DEFAULT-AREA yes
+  BUFFER-POOL "Alternate"
+  ENCRYPTION yes
+  CIPHER-NAME "AES_CBC_128"
+  DUMP-NAME "every"
+  TABLE-TRIGGER "CREATE" NO-OVERRIDE PROCEDURE "trg/create.p" CRC "1234" 
+  TABLE-TRIGGER "DELETE" OVERRIDE PROCEDURE "trg/delete.p" CRC "?" 
+
+ADD FIELD "all" OF "t" AS clob 
+  DESCRIPTION "A field that sets each text and number attribute."
+  FORMAT "x(20)"
+  FORMAT-SA "x(21)"
+  INITIAL "abc"
+  INITIAL-SA "def"
+  LABEL "All"
+  LABEL-SA "All, SA"
+  POSITION 2
+  SQL-WIDTH 40
+  MAX-WIDTH 40
+  VIEW-AS "VIEW-AS EDITOR SIZE 41 BY 5"
+  COLUMN-LABEL "Col"
+  COLUMN-LABEL-SA "Col, SA"
+  VALEXP "all <> ''"
+  VALMSG "Not empty."
+  VALMSG-SA "Not empty, SA."
+  HELP "Enter the text."
+  HELP-SA "Enter the text, SA."
+  LENGTH 0
+  LOB-AREA "Lobs"
+  LOB-BYTES 104857600
+  LOB-SIZE 100M
+  CLOB-CODEPAGE "UTF-8"
+  CLOB-COLLATION "BASIC"
+  CLOB-TYPE 2
+  CAN-READ "*"
+  CAN-WRITE "?"
+  ORDER 10
+  MANDATORY
+  CASE-SENSITIVE
+  FIELD-TRIGGER "ASSIGN" OVERRIDE PROCEDURE "trg/assign.p" CRC "99"
+
+ADD INDEX "full" ON "t" 
+  AREA "Schema Area"
+  UNIQUE
+  INACTIVE
+  PRIMARY
+  IS-LOCAL
+  DESCRIPTION "An index that sets each attribute but WORD."
+  INDEX-FIELD "a" ASCENDING 
+  INDEX-FIELD "b" DESCENDING ABBREVIATED UNSORTED 
+
+ADD SEQUENCE "down"
+  INITIAL -1
+  INCREMENT -1
+  CYCLE-ON-LIMIT no
+  MIN-VAL -100
+  MAX-VAL -1
+
+UPDATE TABLE "t"
+  LABEL "New ""label"""
+  DESCRIPTION ?
+  TABLE-TRIGGER "CREATE" DELETE
+
+UPDATE FIELD "a" OF "t"
+  MAX-WIDTH 80
+  NULL-ALLOWED
+
+UPDATE INDEX "ia" ON "t"
+
+UPDATE SEQUENCE "s"
+  INCREMENT 7
+
+UPDATE PRIMARY INDEX "ib" ON "t"
+
+UPDATE INACTIVE INDEX "ia" ON "t"
+
+RENAME TABLE "t" TO "renamed"
+
+RENAME FIELD "b" OF "renamed" TO "c"
+
+RENAME INDEX "ib" TO "ic" ON "renamed"
+
+RENAME SEQUENCE "s" TO "s2"
+
+DROP INDEX "ia" ON "renamed"
+
+DROP INDEX "full" ON "renamed"
+
+DROP FIELD "a" OF "renamed"
+
+DROP SEQUENCE "s2"
+
+DROP TABLE "gone"
+
