@@ -1,0 +1,196 @@
+# What-if analysis of a proposed schema
+
+`oxabl/whatIf` answers one question: which findings of the code change if the
+schema changes this way. A client proposes new texts for configured `.df`
+files and a delta. The daemon loads the proposed schema, lists the differences
+from the current one, finds the root files that the change can affect, and
+analyses each of them twice, under the current schema and under the proposed
+one. The answer lists, for each root, the findings that exist on one side only.
+
+The method is in contract 11 (`oxabl_daemon_protocol`). The code is
+`oxabl_pipeline::{schema_impact, what_if}` (the logic, with no session),
+`oxabl_daemon::what_if` (the method) and `oxabl_lsp::what_if` (the language
+server request).
+
+## The request
+
+```text
+WhatIfRequest { files: [ProposedFile { path, text }], delta?: text, limit?: u32 }
+```
+
+- `files` replace the configured schema files of the same paths. A path that
+  `[workspace.schema]` does not name is `-32602`. Files that are not named stay
+  as they are on disk (or in an open buffer).
+- `delta` is the text of a `.df` of changes (`ADD`, `UPDATE`, `DROP`,
+  `RENAME`), read after every configured file.
+- The texts are at most 64 MiB together (`-32602` beyond).
+- `limit` is the most roots to analyse: 500, at most 5000.
+
+Only texts are taken. A wire form of the edit engine's edits can come when a
+client needs one.
+
+## The answer
+
+`Sourced<WhatIfResponse>`, with the `SchemaIdentity` of the **current** schema,
+the `Freshness` and the `Provenance` of the stored workspace pass.
+
+| Field | Meaning |
+|---|---|
+| `proposed` | the number of tables and sequences of the proposed schema |
+| `changes` | the differences, at most 1000 (`changesTruncated`) |
+| `files` | one entry for each analysed root: `added`, `removed`, `failed` |
+| `unanalysed` | files the pass could not read in full: they can use a changed name |
+| `dynamic` | the gaps of the usage rows that can hide a use of a changed table |
+| `notAnalysed` | roots over `limit`: no analysis covers them |
+| `affected`, `analysed` | the roots the change affects, and the ones in `files` |
+
+A proposed schema that does not load (a load diagnostic of severity error) is
+`Unavailable("the proposed schema does not load: …")`. A schema that does not
+load cannot say what breaks. With no schema configured the answer is
+`Unavailable("no schema is loaded")`.
+
+A finding is a code, a severity, a message and a span. A finding in an include
+file has the include's `path` and its span in that file. The language server
+writes each file as `uri`, each span as `range` in the position encoding of the
+session, each place as `location` and each root as `rootUri`.
+
+## The affected roots
+
+`schema_impact::changed_names` reads the diff (`oxabl_schema::diff`, with no
+rename hints: a rename is a removed and an added name) and lists the names of
+the current schema that the change touches:
+
+- a table is **changed** when it is changed, removed, renamed (under its old
+  name), or holds a field or an index that is added, removed, renamed or
+  changed. A new field can add a finding to a file that never names it (a
+  `CREATE` that now misses a mandatory field), so every dependent of the table
+  is analysed;
+- a sequence is changed when it is changed, removed or renamed;
+- an added or renamed table, and an added or renamed field, are **new names**.
+
+`schema_impact::affected` takes the roots from the dependency graph of the
+stored pass (`ReverseGraph::dependents`):
+
+- the dependents of each changed table;
+- the dependents of each changed sequence: the files that read it by name
+  (`SchemaSequence` edges), and the files that call `DYNAMIC-NEXT-VALUE` or
+  `DYNAMIC-CURRENT-VALUE`, whose operand can be computed (`Subject::any_sequence`;
+  only these two functions make that edge: a plain `NEXT-VALUE` of another
+  sequence does not);
+- for the new names, the uses that they make ambiguous or rebind: the
+  `abbreviation_conflicts` of the usage index (the daemon always has it), and,
+  with no index, every dependent of a table whose name starts with the first
+  character of a new table name.
+
+The set of roots is an **upper bound** of the roots whose findings change: it
+holds roots whose findings stay the same. It can be **short** (a lower bound
+for the findings that it shows) in these cases, and the answer says so:
+
+- a file that the pass could not read, or whose edges are incomplete (a parse
+  that recovered, an include that did not resolve, text that the preprocessor
+  dropped) is in `unanalysed`, never counted as safe;
+- a dynamic query, a field named at run time or a skipped statement can use a
+  changed table with no edge: the gaps are in `dynamic`;
+- roots over `limit` are in `notAnalysed`;
+- an added table or sequence can only remove findings (a name that was unknown
+  is known now). Those removals are shown only for roots that the change
+  affects for another reason.
+
+## The comparison
+
+`what_if::compare` analyses each root twice with the same pipeline code
+(`LintPipeline::run`), once with the current configuration and once with the
+proposed schema in its place, outside the session's salsa database. A
+difference of findings therefore comes only from the schema. The two sides use
+one `SharedFacts` each, so a file that many roots reach is indexed once for a
+side. The threads are half of the cores, at least one. The cancel flag is read
+before each root, and a cancelled request gives no partial answer.
+
+A finding is the same on both sides when its code, file, span and message are
+the same. A root that cannot be read, or whose analysis fails on either side,
+has `failed` set and empty lists: it is never "no change".
+
+Both sides run without the map of `SHARED` producers of the whole workspace: a
+`SHARED` name that only a producer defines is unknown on both sides, so it
+cannot make a difference.
+
+## Cost
+
+| Step | Where | Cost |
+|---|---|---|
+| the pass and the usage index | the workspace pass | built once for each pass, not for the request |
+| the proposed schema | request thread | one load of the configured files |
+| the diff | request thread | linear in the objects and the attributes |
+| the affected roots | request thread | graph lookups, one lookup of the index for each new name |
+| the comparison | worker threads | two analyses for each root, at most `limit` roots |
+
+The request waits for the pass through the cancellable wait of the usage
+requests. The language server runs one what-if request at a time for each
+workspace and refuses a second (`RequestFailed`).
+
+## The spike: two analyses, or a second session
+
+The issue asked to compare this design (A) with a temporary second session in
+the daemon (B): a second `Session` whose configuration has the proposed schema,
+with the `check` of each root asked of both sessions. The design stays unless B
+is at least 2× faster for the same memory.
+
+Setup: the generated `medium` workspace (`scripts/bench/gen-workspace --preset
+medium`: 1,502 files, 1,040 roots, 200 tables), a release build, a machine
+with 24 cores. The change drops one field of `tbl0049`, the table with the most
+dependents (781 roots). The pass and the usage index are built before the
+timing in both designs (about 0.5 to 1 s, a peak of 400 to 425 MiB). B starts
+its session cold, as a request would: the schema differs for each request.
+
+| Design | Time | Peak memory of the process |
+|---|---|---|
+| A, 1 thread | 4.0 to 4.8 s | 419 to 422 MiB |
+| A, 12 threads (the default here) | 0.46 to 0.79 s | 411 to 440 MiB |
+| B, one thread (the `check` tool) | 5.7 to 8.7 s | 398 to 410 MiB |
+
+Three runs of B and two or three of A for each row. B was never faster than A
+on one thread and was 8 to 15 times slower than A on 12 threads. The peaks are
+inside the run to run noise of the pass alone (398 to 425 MiB): the second
+session did not raise the peak of the process, and A raised it by up to about
+20 MiB. B's loop is serial because each tool call holds its session; running B
+on threads would need a second session for each thread. So A stays.
+
+## What the analysis says, row by row
+
+Each row is a change to a base schema of two tables (`customer`, `ordhead`)
+and two sequences, and what `oxabl/whatIf` answers for it. The compiler's side
+of each row is **pending OpenEdge confirmation** (step WI): nobody has run it
+against a compiler yet.
+
+| Row | Change | `oxabl/whatIf` says | Compiler |
+|---|---|---|---|
+| WI01 | drop `customer.CustName` | `LINT0003` unknown field in each reader, also through an include | pending (WI01) |
+| WI02 | rename a table | `LINT0001` and `LINT0003` in each reader of the old name | pending (WI02) |
+| WI03 | change a field to character | `LINT0004` type mismatch where the field is assigned | pending (WI03) |
+| WI04 | add `CustNameAlt` beside `CustName` | `LINT0003` unknown field in a file that writes `CustNam` (the message says unknown, the compiler says ambiguous) | pending (WI04) |
+| WI05 | drop a sequence | `LINT0003` unknown sequence in each reader and no finding for a reader of another sequence | pending (WI05) |
+| WI06 | drop an index | nothing: no rule that runs reports a `USE-INDEX` of an index that is gone. A **known gap**; the compiler refuses it (error 229) | pending (WI06) |
+| WI07 | change a `FORMAT` and a `LABEL` | nothing, in every analysed root | pending (WI07) |
+
+WI06 is the one row where oxabl says nothing and the compiler refuses. The
+effects model has the fault (`UseIndexFault`), and `oxabl db check` reads it;
+the what-if comparison shows only the findings that the configured rules
+emit.
+
+## Tests
+
+- `crates/oxabl_pipeline/tests/integration/schema_impact.rs`: the affected set
+  for a changed table, a dropped sequence (with a dynamic caller and a plain
+  reader of another sequence), a new table with and without the usage index, a
+  file the pass could not read; `compare` for a dropped field and for a change
+  of no name; the cancel before the next file; the proposed schema from texts
+  and from a delta.
+- `crates/oxabl_index/tests/deps.rs` and `crates/oxabl_pipeline/tests/integration/reverse.rs`:
+  the sequence edges.
+- `crates/oxabl_daemon/tests/integration/what_if.rs`: each case of the table
+  above through `Dispatch`, the schema identity, a proposal that does not load,
+  a path that is no schema file, the limit, a cancel, a text over the bound.
+- `crates/oxabl/tests/lsp_tests/what_if_lsp.rs`: the answer with URIs and
+  ranges (also in an include), one request at a time, `RequestCanceled`. A text
+  with `OXABL-TEST-HOLD:daemon.what-if@<ms>` holds a request before it asks for
+  the pass, in test builds only.

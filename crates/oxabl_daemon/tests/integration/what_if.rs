@@ -32,7 +32,12 @@ const TOML: &str = "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_path
     [workspace.schema]\nfiles = [\"schema.df\"]\n";
 
 /// The programs: each reads one thing that a case below changes.
-const PROGRAMS: [(&str, &str); 7] = [
+const PROGRAMS: [(&str, &str); 8] = [
+    // An index that a case drops.
+    (
+        "src/indexed.p",
+        "FIND FIRST customer USE-INDEX CustNum NO-LOCK.\nMESSAGE customer.CustNum.\n",
+    ),
     // The name of a field that a case drops.
     (
         "src/name.p",
@@ -475,4 +480,64 @@ fn the_answer_serialises_with_camel_case_names() {
     assert_eq!(value["schema"]["loaded"], json!(true));
     assert_eq!(value["changes"], json!([]));
     assert_eq!(value["files"], json!([]));
+}
+
+#[test]
+fn a_dropped_index_is_listed_and_no_rule_reports_its_use_index() {
+    let dir = workspace();
+    let mut daemon = Daemon::start(dir.path());
+    let without = CUSTOMER.replace(
+        "ADD INDEX \"CustNum\" ON \"customer\"\n  AREA \"Data\"\n  UNIQUE\n  PRIMARY\n  \
+         INDEX-FIELD \"CustNum\" ASCENDING\n\n",
+        "",
+    );
+    let request = daemon.replacing(&df(&[&without, ORDHEAD, SEQUENCES]));
+    let answer = daemon.answer(&request);
+    assert!(
+        answer
+            .changes
+            .iter()
+            .any(|row| row.object == "index" && row.change == "removed"),
+        "{:?}",
+        answer.changes
+    );
+    // The reader of the index is analysed, because its table changed.
+    assert!(analysed(&answer).contains(&"indexed.p".to_string()));
+    // A known gap: the rules that run say nothing about a `USE-INDEX` of an
+    // index that is gone, and the compiler refuses it.
+    // pending OpenEdge confirmation (step WI06)
+    assert!(added(&answer).is_empty(), "{:?}", added(&answer));
+}
+
+#[test]
+fn a_changed_format_and_label_break_nothing() {
+    let dir = workspace();
+    let mut daemon = Daemon::start(dir.path());
+    let with = CUSTOMER.replace(
+        "ADD FIELD \"CustName\" OF \"customer\" AS character\n  ORDER 20\n",
+        "ADD FIELD \"CustName\" OF \"customer\" AS character\n  FORMAT \"x(40)\"\n  \
+         LABEL \"Name\"\n  ORDER 20\n",
+    );
+    let request = daemon.replacing(&df(&[&with, ORDHEAD, SEQUENCES]));
+    let answer = daemon.answer(&request);
+    assert!(
+        answer
+            .changes
+            .iter()
+            .any(|row| row.object == "field"
+                && row.attributes.iter().any(|a| a.starts_with("LABEL"))),
+        "{:?}",
+        answer.changes
+    );
+    // The readers of the table are analysed, and no finding changes.
+    // pending OpenEdge confirmation (step WI07)
+    assert!(analysed(&answer).contains(&"name.p".to_string()));
+    assert!(
+        answer
+            .files
+            .iter()
+            .all(|f| f.added.is_empty() && f.removed.is_empty() && f.failed.is_none()),
+        "{:?}",
+        answer.files
+    );
 }
