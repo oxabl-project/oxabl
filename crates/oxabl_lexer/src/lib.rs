@@ -195,7 +195,10 @@ impl Token {
 /// `raw` unchanged in the common case where no backslash is present.
 #[inline]
 pub fn normalize_identifier(raw: &str) -> Cow<'_, str> {
-    if memchr::memchr(b'\\', raw.as_bytes()).is_some() {
+    // The parser calls this for each name it interns, and names are short:
+    // `<[u8]>::contains` scans them inline, where `memchr::memchr` pays its
+    // dispatch on every call (about 45 instructions for a 10-byte name).
+    if raw.as_bytes().contains(&b'\\') {
         Cow::Owned(raw.replace('\\', ""))
     } else {
         Cow::Borrowed(raw)
