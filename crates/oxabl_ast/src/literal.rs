@@ -34,7 +34,7 @@ const _: () = assert!(std::mem::size_of::<Literal>() <= 28);
 /// [`Expression`](crate::Expression) 8-byte alignment and four bytes of padding.
 /// Read the fields by value, never by reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(packed(4))]
+#[repr(Rust, packed(4))]
 pub struct IntegerLiteral {
     pub span: Span,
 

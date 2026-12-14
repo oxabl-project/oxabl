@@ -6,6 +6,10 @@ pub struct Span {
     pub end: u32,
 }
 
+// Lock the size of a span deliberately: every statement, expression and name
+// holds one. Bump the bound deliberately.
+const _: () = assert!(std::mem::size_of::<Span>() == 8);
+
 impl Span {
     /// A zero-width placeholder span (`start == end == 0`).
     ///

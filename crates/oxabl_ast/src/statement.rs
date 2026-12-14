@@ -23,9 +23,10 @@ pub struct PreprocIf<T> {
 // (`DefineTempTable`, `DefineDataset`, `TriggerProcedure`, `Property`, the
 // handle form of `Create`, the `REFERENCING` phrase of a database trigger) are
 // boxed, so `StatementKind` fits within 72 bytes. `Method` sets that size
-// (71 bytes, one byte too many for 64); `DefineParameter`, `Display`, `Message`,
-// `DefineBuffer`, `Class` and `On` come next at 63. Gated to 64-bit; bump the
-// bound deliberately if a variant legitimately grows.
+// (68 bytes of fields); `Class`, `DefineBuffer` and `DefineParameter` come next
+// at 67, 66 and 65, and `Display`, `Message` and `On` at 64. A variant of 64
+// bytes or less gives 64 for the whole enum. Gated to 64-bit; bump the bound
+// deliberately if a variant legitimately grows.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<StatementKind>() <= 72);
 
@@ -35,6 +36,25 @@ const _: () = assert!(std::mem::size_of::<StatementKind>() <= 72);
 // the wrapper legitimately grows.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Statement>() <= 96);
+
+// Lock the payloads that set the size of `StatementKind`, and the elements of
+// the flat pools, deliberately. A `CREATE` of a plain buffer holds only an
+// `Identifier` (12 bytes) and `On` holds an `OnKind`, so each of these is the
+// size of the widest form that a statement keeps inline. Gated to 64-bit; bump
+// the bounds deliberately.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<CreateTarget>() <= 16);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<OnKind>() <= 56);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<DataType>() <= 24);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<TypeSource>() <= 24);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<ParameterType>() <= 56);
+const _: () = assert!(std::mem::size_of::<AssignPair>() <= 8);
+const _: () = assert!(std::mem::size_of::<RunArgument>() <= 8);
+const _: () = assert!(std::mem::size_of::<DisplayItem>() <= 8);
 
 /// A statement in ABL — an executable unit that performs an action.
 /// All statements are terminated by a period.

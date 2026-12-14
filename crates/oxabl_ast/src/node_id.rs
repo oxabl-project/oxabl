@@ -21,6 +21,10 @@
 #[derive(Clone, Copy, Eq, PartialEq, Hash, Debug)]
 pub struct NodeId(u32);
 
+// Lock the size of an id deliberately: every statement and expression holds
+// one. Bump the bound deliberately.
+const _: () = assert!(std::mem::size_of::<NodeId>() == 4);
+
 impl NodeId {
     /// Reserved id for hand-constructed AST nodes outside of parsing.
     ///

@@ -559,13 +559,13 @@ statement node of one parse. The tree holds only handles into it.
   statement. `xml_options` of these two definitions and of `DefineBuffer` is an
   `Option<Box<XmlSerializeOptions>>`: `None` means that no option took effect. The default
   value is never stored, so there is one representation of "no options".
-- **Size guards.** `StatementKind` is at most 72 bytes (`Method` sets it at 71, then
-  `DefineParameter`, `Display`, `Message`, `DefineBuffer`, `Class` and `On` at 63) and
+- **Size guards.** `StatementKind` is at most 72 bytes (`Method` sets it at 68, then
+  `Class` 67, `DefineBuffer` 66, `DefineParameter` 65, and `Display`, `Message` and `On` at 64) and
   `Statement` at most 96; `Expression` is at most 40 bytes. A `const` assertion fails when a
   variant makes any of them larger. The handle form of `CREATE` (`CreateHandle`) and the
   `REFERENCING` phrase of an `ON` database trigger are boxed, the `EXCEPT` list of `DISPLAY`
   is an `ExprList`, and the label of `DEFINE BUFFER` is a `Box<str>`. `IntegerLiteral` is
-  `repr(packed(4))` and the index of an include argument is an `i32`: an 8-byte aligned field
+  `repr(Rust, packed(4))` and the index of an include argument is an `i32`: an 8-byte aligned field
   in any expression variant gives every pool slot four bytes of padding. Read the fields of
   a packed struct by value.
 - **Pool order is not source order.** The parser stores a statement when it is done, so a

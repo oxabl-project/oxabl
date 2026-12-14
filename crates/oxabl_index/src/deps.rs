@@ -195,6 +195,11 @@ pub struct DependencyEdge {
     pub include_site: Option<Span>,
 }
 
+// Lock the size of an edge: the graph keeps one for each include, run and class reference of each file deliberately. Gated to 64-bit; bump the bound
+// deliberately.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<DependencyEdge>() <= 64);
+
 /// One reference that named something oxabl could not resolve.
 ///
 /// A first-class member of the edge set rather than a dropped row or a bump to a

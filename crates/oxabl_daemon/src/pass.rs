@@ -271,6 +271,11 @@ pub(crate) struct KeptFile {
     usage: Option<Arc<FileUsage>>,
 }
 
+// Lock the size of the row of a kept file: a pass keeps one for each file of the workspace deliberately. Gated to 64-bit; bump the bound
+// deliberately.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<KeptFile>() <= 320);
+
 /// A kept file, and what it depends on. Cheap to clone.
 #[derive(Clone)]
 struct Entry {

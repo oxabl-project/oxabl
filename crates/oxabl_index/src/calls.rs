@@ -133,6 +133,11 @@ pub struct CallSite {
     pub target: CallTarget,
 }
 
+// Lock the size of a call site: the index keeps one for each call of each file deliberately. Gated to 64-bit; bump the bound
+// deliberately.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<CallSite>() <= 64);
+
 /// The calls of one file, and the routines they may name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileCalls {

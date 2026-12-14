@@ -191,10 +191,15 @@ length of the source asks for 34,174 bytes for the slice.
 ### Type sizes
 
 A `const` assertion holds the size of each type that a file has many of:
-`Token` (12 bytes), `NameId` (4), `ExprId` (4), `ExprList`
-(8), `StmtId` (4), `StmtList` (8), `AssignList` (8), `RunArgList` (8), `Identifier` (12), `Literal` (28), `Expression` (40), `StatementKind` (72), `Statement` (96),
-`Scope` (48), `BindingMap` (80) and `Symbol` (64), and `FoldedNameId` is 4. A type that grows does not
-compile. `Expression` is also `Copy` and has no drop glue. To see the sizes of the
+`Token` (12 bytes), `Span` (8), `NodeId` (4), `NameId` (4), `ExprId` (4), `ExprList`
+(8), `StmtId` (4), `StmtList` (8), `AssignList` (8), `RunArgList` (8), `AssignPair`,
+`RunArgument` and `DisplayItem` (8 each), `Identifier` (12), `Literal` (28),
+`Expression` (40), `StatementKind` (72), `Statement` (96), `DataType` and `TypeSource`
+(24), `ParameterType` (56), `OnKind` (56), `CreateTarget` (16), `Scope` (48),
+`BindingMap` (80), `Symbol` (64), `Site` (32), the scope model's `Reference` (32), the
+flow graph's `Node` (40) and `Edge` (16), the index's `CallSite` and `DependencyEdge`
+(64 each) and the daemon's `KeptFile` (320). `FoldedNameId` is 4. A type that grows does
+not compile. `Expression` is also `Copy` and has no drop glue. To see the sizes of the
 variants:
 
 ```sh
@@ -202,6 +207,30 @@ touch crates/oxabl_ast/src/lib.rs
 CARGO_INCREMENTAL=0 cargo +nightly rustc -q -p oxabl_ast --lib --target-dir target/nightly-sizes -- -Zprint-type-sizes \
   | grep -A4 'type: .statement::StatementKind'
 ```
+
+#### Where the bytes are
+
+The parse of `lsp_bench.p` keeps 655,477 bytes. The expression pool is the
+largest part (10,155 slots of 40 bytes, 8,259 in use), then the statement pool
+(2,031 slots of 96 bytes). The next steps, with the bytes each would save on
+this input:
+
+- `Expression` from 40 to 32 bytes (-81 KB). Put the four payloads wider than
+  16 bytes in side pools of `ExprPool`, as `PreprocIfId` and `TypeArgsId`
+  already are: `FunctionCall` and `MethodCall` (a `CallId`), `CanFind`, and
+  the value of a decimal literal. Then `ExpressionKind` is 20 bytes. About 150
+  match sites change (`FunctionCall` 65, `MethodCall` 26, `CanFind` 14, decimal
+  literals 46), and a call node reads one more cache line.
+- `Statement` from 96 to 88 bytes (-16 KB) needs `Method` (68 bytes of fields),
+  `Class` (67), `DefineBuffer` (66) and `DefineParameter` (65) at 64 or less: a
+  flags byte for the `STATIC`, `ABSTRACT` and `OVERRIDE` of a method and a
+  boxed `EXTENT` fit the first. To 80 bytes, move `skipped_tail` (8 bytes in
+  every statement, set in 4% of the statements of the mixed fixtures) to a pool
+  of its own, with the names of all tails in one flat vector.
+- `DataType` and `TypeSource` from 24 to 16 bytes: `DataType::Class(String)`
+  makes both 24. A class name as a `NameId` in the name pool also saves one
+  allocation for each class-typed declaration, and needs the pools at 38 sites.
+  A `Box<str>` does not help: the enum still needs a tag.
 
 ## The generated workspace
 

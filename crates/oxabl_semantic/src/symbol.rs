@@ -664,6 +664,11 @@ pub struct Site {
     pub write: bool,
 }
 
+// Lock the size of a site: the file has one for each name it writes deliberately. Gated to 64-bit; bump the bound
+// deliberately.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Site>() <= 32);
+
 /// What a [`Site`] names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SiteTarget {
