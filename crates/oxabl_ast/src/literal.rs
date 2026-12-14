@@ -25,10 +25,16 @@ pub enum Literal {
 // Lock the size of a literal deliberately. Gated to 64-bit; bump the bound
 // deliberately.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<Literal>() <= 32);
+const _: () = assert!(std::mem::size_of::<Literal>() <= 28);
 
 /// An integer literal value.
+///
+/// Packed to 4-byte alignment: an `i64` field would give every
+/// [`Literal`], [`ExpressionKind`](crate::ExpressionKind) and
+/// [`Expression`](crate::Expression) 8-byte alignment and four bytes of padding.
+/// Read the fields by value, never by reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(packed(4))]
 pub struct IntegerLiteral {
     pub span: Span,
 

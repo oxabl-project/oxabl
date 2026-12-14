@@ -774,7 +774,7 @@ impl Parser<'_> {
 
     fn parse_include_arg_primary(&mut self) -> ExprId {
         let token = *self.advance();
-        let index = i64::from(token.include_arg_index(self.source).unwrap_or(0));
+        let index = token.include_arg_index(self.source).unwrap_or(0);
         self.expr(ExpressionKind::IncludeArgReference {
             index,
             span: tok_span(&token),

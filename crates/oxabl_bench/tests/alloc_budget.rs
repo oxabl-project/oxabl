@@ -128,8 +128,8 @@ fn parse_of_sp2k_df_stays_in_budget() {
 const LEX_ALLOCATIONS: u64 = 1;
 const LEX_BYTES: u64 = 310_284;
 const PARSE_ALLOCATIONS: u64 = 26;
-const PARSE_BYTES: u64 = 798_849;
-const PARSE_RETAINED: u64 = 769_213;
+const PARSE_BYTES: u64 = 717_609;
+const PARSE_RETAINED: u64 = 687_973;
 
 // The parse of `sp2k.df` (the strings the model keeps, and no string for a
 // keyword or an attribute word).

@@ -6615,7 +6615,7 @@ impl Parser<'_> {
     fn parse_include_arg_reference_statement(&mut self) -> ParseResult<StmtId> {
         let token = *self.advance();
         let span = tok_span(&token);
-        let Some(index) = token.include_arg_index(self.source).map(i64::from) else {
+        let Some(index) = token.include_arg_index(self.source) else {
             return Err(ParseError {
                 message: "Expected integer index in include argument reference".to_string(),
                 span,
