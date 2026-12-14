@@ -12,10 +12,13 @@
 //! tree. No stage reads the disk.
 //!
 //! `stop` is `preprocess`, `lex` or `parse` (the default): the run ends each
-//! root after that stage. Under `perf stat -e instructions`, the difference of
+//! root after that stage. `tree` parses and also prints a hash of the `Debug`
+//! text of every tree, so two builds can be shown to parse the same trees; it
+//! is slow, and its times are not the parser's. Under `perf stat -e instructions`, the difference of
 //! two runs is the instructions of a stage, which the load of the machine does
 //! not change.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -54,6 +57,20 @@ struct Totals {
     /// A hash of every token's kind and span, so two builds can be shown to
     /// lex the same text to the same tokens.
     token_hash: u64,
+    /// With `tree`: a hash of the `Debug` text of every tree.
+    tree_hash: u64,
+}
+
+/// A hash of the text written to it, so a tree's `Debug` text is never held.
+struct TreeHash(u64);
+
+impl std::fmt::Write for TreeHash {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        for &b in text.as_bytes() {
+            self.0 = (self.0 ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+        Ok(())
+    }
 }
 
 fn rate(bytes: u64, time: Duration) -> f64 {
@@ -71,8 +88,8 @@ fn main() {
         .map_or(1, |p| p.parse().expect("passes is a number"));
     let stop = args.next().unwrap_or_else(|| "parse".to_string());
     assert!(
-        matches!(stop.as_str(), "preprocess" | "lex" | "parse"),
-        "stop is preprocess, lex or parse"
+        matches!(stop.as_str(), "preprocess" | "lex" | "parse" | "tree"),
+        "stop is preprocess, lex, parse or tree"
     );
     let mut files = Vec::new();
     walk(&dir, &mut files);
@@ -123,6 +140,11 @@ fn main() {
             }
             let program = Parser::new(&tokens, &text).parse_program();
             totals.errors += u64::from(!program.errors.is_empty());
+            if stop == "tree" {
+                let mut hasher = TreeHash(totals.tree_hash);
+                write!(hasher, "{program:?}").expect("hashing never fails");
+                totals.tree_hash = hasher.0;
+            }
             drop(program);
             let done = Instant::now();
             totals.preprocess += lexing - started;
@@ -139,6 +161,9 @@ fn main() {
             totals.tokens,
             totals.token_hash
         );
+        if stop == "tree" {
+            println!("  tree hash {:016x}", totals.tree_hash);
+        }
         for (stage, time) in [
             ("preprocess", totals.preprocess),
             ("lex", totals.lex),

@@ -447,7 +447,9 @@ workspace. It prints the time and the MiB/s of the expanded text of each stage,
 and a hash of every token's kind and span, so two builds can be shown to lex a
 workspace to the same tokens. The third argument stops each root after
 `preprocess` or `lex`; the difference of the instructions of two runs is the
-cost of one stage, which the load of the machine does not change.
+cost of one stage, which the load of the machine does not change. With `tree`
+it also prints a hash of the `Debug` text of every tree, so two builds can be
+shown to parse the same trees.
 
 ```sh
 cargo build --release -p oxabl_bench --example front_end_throughput --bin gen-workspace
@@ -485,6 +487,28 @@ folded words) cost as much as the `memcmp`, because the fold of each byte and
 the masks cost as much as the calls; and `#[inline(always)]` on the whole of
 `read_next_token` with `read_next_kind` inlined in it, which added 5% to the
 instructions of `tokenize`.
+
+## The parser's expressions
+
+The expression grammar has a function for each level: `parse_or`,
+`parse_and`, `parse_comparison`, `parse_additive`, `parse_multiplicative`,
+`parse_unary`. Each level parsed its first operand through the level below,
+so every operand went down and back up through all of them, with a call and a
+check of the next token at each one, also when no operator followed, which is
+the case for most operands. Each entry level now parses its first operand with
+`parse_unary` and returns it at once when the next token cannot go on with a
+binary expression at any level (`binary_operator_follows`); otherwise it goes
+on with the first operand through `parse_<level>_from`, the old body.
+`every_binary_form_goes_on_after_its_first_operand` in
+`crates/oxabl_parser/src/parser/tests.rs` fails when a level reads a token as
+an operator that the check misses.
+
+On the `erp` workspace the parse took 9.1% fewer instructions (84.20 G to
+76.51 G, `perf stat -e instructions:u`, the run that parses minus the run that
+stops after the lex) and 28% fewer branch misses; the parse went from 151 to
+175 MiB/s under load. The trees are the same: `front_end_throughput <dir> 1
+tree` gives the same hash of the `Debug` text of every tree before and after,
+on the `medium` and the `erp` workspaces.
 
 ## Other parsers
 

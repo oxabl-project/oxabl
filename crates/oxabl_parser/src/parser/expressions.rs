@@ -54,9 +54,41 @@ impl Parser<'_> {
         ))
     }
 
+    /// Whether the token after an operand can go on with a binary expression
+    /// at any level from `OR` down to the multiplicative one: an operator, a
+    /// string literal (an implicit concatenation) or `IN` (an `IN FRAME`
+    /// qualifier). When it cannot, each level would return the operand as it
+    /// is, so `parse_or` and the levels below it return it at once instead of
+    /// passing it back up through each level. Most operands are not followed
+    /// by an operator.
+    #[inline]
+    fn binary_operator_follows(&self) -> bool {
+        matches!(
+            self.peek().kind,
+            Kind::Or
+                | Kind::And
+                | Kind::Add
+                | Kind::Minus
+                | Kind::Star
+                | Kind::Slash
+                | Kind::Modulo
+                | Kind::StringLiteral
+                | Kind::KwIn
+        ) || self.is_comparison_operator()
+    }
+
     pub fn parse_or(&mut self) -> ParseResult<ExprId> {
+        let first = self.parse_unary()?;
+        if !self.binary_operator_follows() {
+            return Ok(first);
+        }
+        self.parse_or_from(first)
+    }
+
+    /// [`parse_or`](Self::parse_or) with its first operand parsed.
+    fn parse_or_from(&mut self, first: ExprId) -> ParseResult<ExprId> {
         let mut links = 0;
-        let mut expr = self.parse_and()?;
+        let mut expr = self.parse_and_from(first)?;
         while self.check(Kind::Or) {
             self.link(&mut links)?;
             let lo = self.exprs.get(expr).span.start;
@@ -70,8 +102,17 @@ impl Parser<'_> {
     }
 
     pub fn parse_and(&mut self) -> ParseResult<ExprId> {
+        let first = self.parse_unary()?;
+        if !self.binary_operator_follows() {
+            return Ok(first);
+        }
+        self.parse_and_from(first)
+    }
+
+    /// [`parse_and`](Self::parse_and) with its first operand parsed.
+    fn parse_and_from(&mut self, first: ExprId) -> ParseResult<ExprId> {
         let mut links = 0;
-        let mut expr = self.parse_comparison()?;
+        let mut expr = self.parse_comparison_from(first)?;
         while self.check(Kind::And) {
             self.link(&mut links)?;
             let lo = self.exprs.get(expr).span.start;
@@ -106,7 +147,17 @@ impl Parser<'_> {
     }
 
     pub fn parse_comparison(&mut self) -> ParseResult<ExprId> {
-        let left = self.parse_additive()?;
+        let first = self.parse_unary()?;
+        if !self.binary_operator_follows() {
+            return Ok(first);
+        }
+        self.parse_comparison_from(first)
+    }
+
+    /// [`parse_comparison`](Self::parse_comparison) with its first operand
+    /// parsed.
+    fn parse_comparison_from(&mut self, first: ExprId) -> ParseResult<ExprId> {
+        let left = self.parse_additive_from(first)?;
 
         // Consume optional "IN FRAME/BROWSE name" widget qualifier that scopes a widget attribute
         // before the comparison operator (e.g. widget:attr IN FRAME fname EQ value).
@@ -149,8 +200,17 @@ impl Parser<'_> {
     }
 
     pub fn parse_additive(&mut self) -> ParseResult<ExprId> {
+        let first = self.parse_unary()?;
+        if !self.binary_operator_follows() {
+            return Ok(first);
+        }
+        self.parse_additive_from(first)
+    }
+
+    /// [`parse_additive`](Self::parse_additive) with its first operand parsed.
+    fn parse_additive_from(&mut self, first: ExprId) -> ParseResult<ExprId> {
         let mut links = 0;
-        let mut expr = self.parse_multiplicative()?;
+        let mut expr = self.parse_multiplicative_from(first)?;
         loop {
             if self.check(Kind::Add) || self.check(Kind::Minus) {
                 self.link(&mut links)?;
@@ -185,8 +245,18 @@ impl Parser<'_> {
     }
 
     pub fn parse_multiplicative(&mut self) -> ParseResult<ExprId> {
+        let first = self.parse_unary()?;
+        if !self.binary_operator_follows() {
+            return Ok(first);
+        }
+        self.parse_multiplicative_from(first)
+    }
+
+    /// [`parse_multiplicative`](Self::parse_multiplicative) with its first
+    /// operand parsed.
+    fn parse_multiplicative_from(&mut self, first: ExprId) -> ParseResult<ExprId> {
         let mut links = 0;
-        let mut expr = self.parse_unary()?;
+        let mut expr = first;
         while self.check(Kind::Star) || self.check(Kind::Slash) || self.check(Kind::Modulo) {
             self.link(&mut links)?;
             let lo = self.exprs.get(expr).span.start;

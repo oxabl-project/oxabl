@@ -17191,3 +17191,64 @@ fn finish_stmts_checks_only_the_statements_above_its_base() {
     assert_eq!(parser.stmt_list(list), &[inner]);
     assert_eq!(parser.scratch.len(), 1);
 }
+
+/// Each binary operator, the implicit concatenation of strings and the
+/// `IN FRAME` qualifier join their operands from every entry level of the
+/// expression grammar at or above their own. The entry levels return an
+/// operand that no operator follows at once (`binary_operator_follows`), so a
+/// token that a level reads as an operator but that check misses would end
+/// the expression after its first operand.
+#[test]
+fn every_binary_form_goes_on_after_its_first_operand() {
+    type Entry = fn(&mut Parser<'_>) -> ParseResult<ExprId>;
+    // Each entry with its level: 0 for OR, down to 4 for the multiplicative.
+    let entries: [(&str, usize, Entry); 6] = [
+        ("expression", 0, |p| p.parse_expression()),
+        ("or", 0, |p| p.parse_or()),
+        ("and", 1, |p| p.parse_and()),
+        ("comparison", 2, |p| p.parse_comparison()),
+        ("additive", 3, |p| p.parse_additive()),
+        ("multiplicative", 4, |p| p.parse_multiplicative()),
+    ];
+    let forms = [
+        ("a OR b", 0),
+        ("a AND b", 1),
+        ("a = b", 2),
+        ("a <> b", 2),
+        ("a < b", 2),
+        ("a <= b", 2),
+        ("a > b", 2),
+        ("a >= b", 2),
+        ("a EQ b", 2),
+        ("a NE b", 2),
+        ("a LT b", 2),
+        ("a LE b", 2),
+        ("a GT b", 2),
+        ("a GE b", 2),
+        ("a BEGINS b", 2),
+        ("a MATCHES b", 2),
+        ("a CONTAINS b", 2),
+        ("a:x IN FRAME f = b", 2),
+        ("a + b", 3),
+        ("a - b", 3),
+        ("\"a\" \"b\"", 3),
+        ("\"a\" + \"b\" \"c\"", 3),
+        ("a * b", 4),
+        ("a / b", 4),
+        ("a MODULO b", 4),
+    ];
+    for (source, level) in forms {
+        let tokens = tokenize(source);
+        for (name, entry_level, entry) in entries {
+            if entry_level > level {
+                continue;
+            }
+            let mut parser = Parser::new(&tokens, source);
+            entry(&mut parser).expect(source);
+            assert!(
+                parser.at_end(),
+                "{source:?} from {name} stops before its end"
+            );
+        }
+    }
+}
