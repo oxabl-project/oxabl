@@ -2776,7 +2776,7 @@ impl Parser<'_> {
 
         if !self.check(Kind::Equals) {
             // not a counting loop
-            self.current = saved_pos;
+            self.seek(saved_pos);
             return Ok(None);
         }
 
@@ -2875,7 +2875,7 @@ impl Parser<'_> {
                 return true;
             }
         }
-        self.current = saved_pos; // not a counting loop; backtrack
+        self.seek(saved_pos); // not a counting loop; backtrack
         false
     }
 
@@ -2948,7 +2948,7 @@ impl Parser<'_> {
             if !self.check(Kind::KwElse) {
                 // Not an IF placeholder — restore position and let the outer
                 // parser handle the Preprop as its own statement.
-                self.current = saved;
+                self.seek(saved);
             }
         }
 
@@ -3234,7 +3234,7 @@ impl Parser<'_> {
                     self.advance();
                     return Ok(self.stmt(StatementKind::Throw(value)));
                 }
-                self.current = after_modifier;
+                self.seek(after_modifier);
             }
             let tail = self.skip_tail_to_statement_end();
             return Ok(self.stmt_with_tail(StatementKind::Return(None), tail));
@@ -4307,7 +4307,7 @@ impl Parser<'_> {
         match self.parse_stream_name() {
             Ok(name) => Ok(Some(name)),
             Err(_) => {
-                self.current = mark;
+                self.seek(mark);
                 Err(())
             }
         }
@@ -4324,7 +4324,7 @@ impl Parser<'_> {
         match self.parse_expression() {
             Ok(e) if self.current > mark => Some(e),
             _ => {
-                self.current = mark;
+                self.seek(mark);
                 None
             }
         }
@@ -4347,7 +4347,7 @@ impl Parser<'_> {
                 let mark = self.current;
                 match self.parse_expression() {
                     Ok(e) => delimiter = Some(e),
-                    Err(_) => self.current = mark,
+                    Err(_) => self.seek(mark),
                 }
             } else if import && self.check(Kind::Unformatted) {
                 self.advance();
@@ -4370,7 +4370,7 @@ impl Parser<'_> {
                                 | ExpressionKind::FieldAccess { .. }
                                 | ExpressionKind::ArrayAccess { .. }
                         ) {
-                            self.current = mark;
+                            self.seek(mark);
                             break;
                         }
                         items.push(target);
@@ -4445,7 +4445,7 @@ impl Parser<'_> {
             let events = self.current;
             while !self.check(Kind::Of) {
                 if self.at_end() || self.check(Kind::Period) || self.check(Kind::LeftParen) {
-                    self.current = events;
+                    self.seek(events);
                     break 'lists;
                 }
                 self.advance();
@@ -4459,7 +4459,7 @@ impl Parser<'_> {
                 match self.parse_comparison() {
                     Ok(e) if self.current > mark => widgets.push(e),
                     _ => {
-                        self.current = mark;
+                        self.seek(mark);
                         break 'lists;
                     }
                 }
@@ -4489,7 +4489,7 @@ impl Parser<'_> {
             self.advance();
             target = self.parse_head_item(|k| matches!(k, Kind::Frame | Kind::Browse));
             if target.is_none() {
-                self.current = to;
+                self.seek(to);
             }
         }
         let tail = self.skip_tail_to_statement_end();
@@ -4578,7 +4578,7 @@ impl Parser<'_> {
                         self.advance(); // =
                         self.advance(); // PROC-STATUS
                     }
-                    _ => self.current = mark,
+                    _ => self.seek(mark),
                 }
             }
             if self.check(Kind::KwWhere)
@@ -4591,7 +4591,7 @@ impl Parser<'_> {
                 self.advance();
                 handle = self.parse_head_item(|_| false);
                 if handle.is_none() {
-                    self.current = mark;
+                    self.seek(mark);
                 }
             }
         }
@@ -4671,7 +4671,7 @@ impl Parser<'_> {
             self.advance();
             match self.parse_identifier() {
                 Ok(name) => frame = Some(name),
-                Err(_) => self.current = mark,
+                Err(_) => self.seek(mark),
             }
         }
         let tail = self.skip_tail_to_statement_end();
@@ -4749,7 +4749,7 @@ impl Parser<'_> {
             match self.parse_expression() {
                 Ok(e) if self.current == open => Some(e),
                 _ => {
-                    self.current = start;
+                    self.seek(start);
                     None
                 }
             }
@@ -4839,7 +4839,7 @@ impl Parser<'_> {
                     items.push(e)
                 }
                 _ => {
-                    self.current = mark;
+                    self.seek(mark);
                     break;
                 }
             }
@@ -5153,7 +5153,7 @@ impl Parser<'_> {
                 Some(e) if matches!(self.exprs.get(e).kind, ExpressionKind::Literal(_)) => {}
                 Some(e) => dest.push(e),
                 None => {
-                    self.current = mark;
+                    self.seek(mark);
                     return false;
                 }
             }
@@ -5183,12 +5183,12 @@ impl Parser<'_> {
             let (Some(fields), ExpressionKind::Identifier(name)) =
                 (fields, &self.exprs.get(item).kind)
             else {
-                self.current = mark;
+                self.seek(mark);
                 return false;
             };
             let name = *name;
             let Ok(type_source) = self.parse_type_source() else {
-                self.current = mark;
+                self.seek(mark);
                 return false;
             };
             fields.push(FrameField { name, type_source });
@@ -5203,7 +5203,7 @@ impl Parser<'_> {
                 true
             }
             _ if targets => {
-                self.current = mark;
+                self.seek(mark);
                 false
             }
             _ => {
@@ -5228,7 +5228,7 @@ impl Parser<'_> {
                         // (`LABEL v-name`); keep it as an option.
                         dest.push(e);
                     } else {
-                        self.current = option;
+                        self.seek(option);
                         return false;
                     }
                 }
@@ -5238,7 +5238,7 @@ impl Parser<'_> {
                     let option = self.current;
                     self.advance();
                     if !Self::is_widget_type_kind(self.peek().kind) {
-                        self.current = option;
+                        self.seek(option);
                         return false;
                     }
                     self.advance();
@@ -5256,7 +5256,7 @@ impl Parser<'_> {
                 Kind::Validate | Kind::When => {
                     let option = self.current;
                     if !self.parse_condition_option(dest) {
-                        self.current = option;
+                        self.seek(option);
                         return false;
                     }
                 }
@@ -5273,7 +5273,7 @@ impl Parser<'_> {
                     let option = self.current;
                     self.advance();
                     if !self.consume_number() {
-                        self.current = option;
+                        self.seek(option);
                         return false;
                     }
                 }
@@ -5295,12 +5295,12 @@ impl Parser<'_> {
         let option = self.current;
         self.advance();
         if !self.consume_number() || !self.check(Kind::By) {
-            self.current = option;
+            self.seek(option);
             return false;
         }
         self.advance(); // BY
         if !self.consume_number() {
-            self.current = option;
+            self.seek(option);
             return false;
         }
         true
@@ -5314,7 +5314,7 @@ impl Parser<'_> {
             let option = self.current;
             self.advance();
             if !self.consume_at_offset() {
-                self.current = option;
+                self.seek(option);
                 return false;
             }
             return true;
@@ -5334,7 +5334,7 @@ impl Parser<'_> {
                 true
             }
             None => {
-                self.current = at;
+                self.seek(at);
                 false
             }
         }
@@ -5487,7 +5487,7 @@ impl Parser<'_> {
             match self.parse_stream_name() {
                 Ok(name) => Some(name),
                 Err(_) => {
-                    self.current = stream_mark;
+                    self.seek(stream_mark);
                     let tail = self.skip_tail_to_statement_end();
                     let kind = StatementKind::Put {
                         stream_name: None,
@@ -5512,7 +5512,7 @@ impl Parser<'_> {
                     match self.parse_expression() {
                         Ok(e) => items.push(e),
                         Err(_) => {
-                            self.current = mark;
+                            self.seek(mark);
                             break;
                         }
                     }
@@ -5541,7 +5541,7 @@ impl Parser<'_> {
             match self.parse_expression() {
                 Ok(e) if self.current > mark => items.push(e),
                 _ => {
-                    self.current = mark;
+                    self.seek(mark);
                     break;
                 }
             }
@@ -5895,7 +5895,7 @@ impl Parser<'_> {
                 match self.parse_type_source() {
                     Ok(type_source) => fields.push(FrameField { name, type_source }),
                     Err(_) => {
-                        self.current = after_name;
+                        self.seek(after_name);
                         set_targets.push(name);
                     }
                 }
@@ -7403,7 +7403,7 @@ impl Parser<'_> {
             && !self.check(Kind::NoError)
             && !self.check(Kind::Period)
         {
-            self.current = resume.0;
+            self.seek(resume.0);
             let (_, hi) = self.skip_to_statement_end_triggers_aware();
             return Ok(self.skipped_stmt(hi));
         }
@@ -7440,7 +7440,7 @@ impl Parser<'_> {
         self.failed_creates.insert(resume, error.clone());
         self.record_error(error);
         self.stmt_start_token = anchor;
-        self.current = resume;
+        self.seek(resume);
         let (_, hi) = self.skip_to_statement_end_triggers_aware();
         self.skipped_stmt(hi)
     }
@@ -7793,7 +7793,7 @@ impl Parser<'_> {
 
     fn recover_release_as_skipped(&mut self, (resume, error_count): (usize, usize)) -> StmtId {
         self.errors.truncate(error_count);
-        self.current = resume;
+        self.seek(resume);
         let (_, hi) = self.skip_to_statement_end();
         self.skipped_stmt(hi)
     }
@@ -8241,7 +8241,7 @@ impl Parser<'_> {
                     Kind::Period | Kind::Colon | Kind::DoubleColon
                 );
             if declares && !after_access && Self::can_be_identifier(kind) {
-                self.current = i;
+                self.seek(i);
                 if let Ok(name) = self.parse_identifier()
                     && let Ok(type_source) = self.parse_type_source()
                     && self.current <= to
@@ -8253,7 +8253,7 @@ impl Parser<'_> {
             }
             i += 1;
         }
-        self.current = resume;
+        self.seek(resume);
         fields
     }
 

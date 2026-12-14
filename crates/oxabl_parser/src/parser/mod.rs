@@ -263,7 +263,14 @@ impl Program {
 pub struct Parser<'a> {
     tokens: &'a [Token],
     source: &'a str,
+    /// Index of the token at the cursor. Write it only through
+    /// [`seek`](Self::seek) and [`advance`](Self::advance), which keep `cur`
+    /// equal to the token it names.
     current: usize,
+    /// A copy of [`token_at(current)`](Self::token_at). Every check reads the
+    /// token at the cursor, so it is kept beside the parser's other fields and
+    /// not looked up, clamped and bounds-checked again for each read.
+    cur: Token,
     /// True iff the remaining token stream (after the initial skip) contains at
     /// least one Comment token.  When false, `advance()` skips the
     /// `skip_comments()` call entirely, eliminating the per-advance overhead in
@@ -439,6 +446,7 @@ impl<'a> Parser<'a> {
             tokens,
             source,
             current,
+            cur: tokens[current.min(tokens.len() - 1)],
             has_comments,
             first_comment,
             leading_comments_end,
@@ -1687,7 +1695,15 @@ impl<'a> Parser<'a> {
 
     #[inline(always)]
     pub fn peek(&self) -> &Token {
-        self.token_at(self.current)
+        debug_assert_eq!(self.cur, *self.token_at(self.current));
+        &self.cur
+    }
+
+    /// Put the cursor at token `index`, as a rewind does.
+    #[inline]
+    fn seek(&mut self, index: usize) {
+        self.current = index;
+        self.cur = *self.token_at(index);
     }
 
     pub fn advance(&mut self) -> &Token {
@@ -1697,6 +1713,7 @@ impl<'a> Parser<'a> {
         if self.has_comments {
             self.skip_comments();
         }
+        self.cur = *self.token_at(self.current);
         token
     }
 
