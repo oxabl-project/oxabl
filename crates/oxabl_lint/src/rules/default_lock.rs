@@ -63,6 +63,8 @@
 //! - a `GET`, which takes the lock its query was opened with;
 //! - a file the scope analysis cannot judge: a recovered parse, an unexpanded
 //!   include, or a file past its work budget;
+//! - a read of a table that a base class the index cannot read may shadow with
+//!   a temp-table of the same name;
 //! - a read where text the file does not show stands after the record phrase:
 //!   an include the preprocessor did not find, or a `{&name}` that expanded
 //!   to nothing (in an include checked alone, anywhere in the read). That text
@@ -106,7 +108,7 @@ pub fn run(
 /// The findings over an analysed file.
 pub fn check(scopes: &FileScopes, _program: StmtList, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    for read in reported_reads(scopes) {
+    for read in reported_reads(scopes, ctx) {
         let wait = if read.kind == ReadKind::CanFind {
             ": it waits while another session holds the record with EXCLUSIVE-LOCK"
         } else {
@@ -187,9 +189,14 @@ fn fixes(scopes: &FileScopes, ctx: &AnalysisContext, read: &RecordRead) -> Vec<F
 }
 
 /// The reads [`check`] reports: database reads with no lock phrase, `GET`
-/// aside, in a file the scope analysis judges. The inlay hints show the same.
-pub(crate) fn reported_reads(scopes: &FileScopes) -> impl Iterator<Item = &RecordRead> {
-    let judged = !not_judged(scopes);
+/// aside, in a file the rules judge. The inlay hints show the same. A read of a
+/// table that an unread base class may shadow has an Unknown lock, so it is
+/// never selected.
+pub(crate) fn reported_reads<'s>(
+    scopes: &'s FileScopes,
+    ctx: &AnalysisContext,
+) -> impl Iterator<Item = &'s RecordRead> {
+    let judged = !not_judged(scopes, ctx);
     scopes.reads().iter().filter(move |read| {
         judged
             && read.lock == Lock::Default

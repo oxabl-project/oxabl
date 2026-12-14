@@ -49,7 +49,7 @@ use oxabl_scope::{BufferId, FileScopes, Table};
 use oxabl_semantic::AnalysisContext;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::lock_support::not_judged as scopes_unknown;
+pub(super) use super::lock_support::not_judged;
 use super::syntactic::{Visitor, walk_block};
 
 /// What a rule needs of one created record: where its window runs.
@@ -208,14 +208,6 @@ fn scope_list(scopes: &FileScopes, scoped: &[oxabl_scope::Scope]) -> Vec<ScopeEn
         open.push(i);
     }
     list
-}
-
-/// Whether the `strict.integrity` rules leave the file unjudged. The scope
-/// analysis gives no unknown for an include that did not arrive, and the text
-/// that is missing can assign any field or write any record, so a recovered
-/// parse and a missing include leave the whole file unjudged.
-pub(super) fn not_judged(scopes: &FileScopes, ctx: &AnalysisContext) -> bool {
-    scopes_unknown(scopes) || ctx.parse_recovered || !ctx.elided_includes.is_empty()
 }
 
 impl<'a> Facts<'a> {

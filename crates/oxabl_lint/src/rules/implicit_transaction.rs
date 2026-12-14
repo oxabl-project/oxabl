@@ -49,6 +49,8 @@
 //!   or of any table when no schema is loaded;
 //! - in an include checked alone, a block of its main block: the includer may
 //!   put it inside a transaction;
+//! - a table that a base class the index cannot read may shadow with a
+//!   temp-table or buffer of the same name;
 //! - a file the scope analysis cannot judge: a recovered parse, an unexpanded
 //!   include, or a file past its work budget.
 //!
@@ -89,7 +91,7 @@ pub fn run(
 /// The findings over an analysed file.
 pub fn check(scopes: &FileScopes, _program: StmtList, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     let fragment = ctx.source_context.is_include_fragment();
-    reported_blocks(scopes, fragment)
+    reported_blocks(scopes, ctx, fragment)
         .into_iter()
         .map(|(unit, block, update)| {
             warning(
@@ -109,11 +111,12 @@ pub fn check(scopes: &FileScopes, _program: StmtList, ctx: &AnalysisContext) -> 
 
 /// The blocks [`check`] reports, each with the update that makes it a
 /// transaction block. The inlay hints show the same.
-pub(crate) fn reported_blocks(
-    scopes: &FileScopes,
+pub(crate) fn reported_blocks<'s>(
+    scopes: &'s FileScopes,
+    ctx: &AnalysisContext,
     fragment: bool,
-) -> Vec<(&UnitScopes, BlockId, Update)> {
-    if not_judged(scopes) {
+) -> Vec<(&'s UnitScopes, BlockId, Update)> {
+    if not_judged(scopes, ctx) {
         return Vec::new();
     }
     let mut blocks = Vec::new();

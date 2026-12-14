@@ -70,7 +70,7 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | CL004 | `unresolved-call` | `strict.calls` | A RUN of a name that is neither a procedure of the file nor a program on the search paths. |
 | CL005 | `shared-state` | `strict.calls` | NEW SHARED and SHARED definitions. |
 
-Rules on database tables skip temp-tables, and skip every table when no schema is loaded (for example LK001, LK002, TX001, DB001, DB002, DB005, DB006, NL003, NL004, IG001, IG002, IG003, ST001).
+Rules on database tables skip temp-tables, and skip every table when no schema is loaded (for example LK001, LK002, TX001, DB001, DB002, DB005, DB006, NL003, NL004, IG001, IG002, IG003, ST001). The `strict.transactions`, `strict.locks`, `strict.access` and `strict.integrity` rules also report nothing in a file with a recovered parse or an include that did not expand, because the missing text can hold a block, a buffer, a transaction or a temp-table. In a class whose base class the index cannot read, they report nothing for a table that the base class may shadow with a temp-table.
 
 ### Code rules that read the schema
 
