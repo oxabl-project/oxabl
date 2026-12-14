@@ -18,3 +18,4 @@ mod schema_tree;
 mod threading;
 mod tools;
 mod usage;
+mod what_if;

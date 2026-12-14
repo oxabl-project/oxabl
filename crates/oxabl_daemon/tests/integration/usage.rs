@@ -155,8 +155,8 @@ fn workspace() -> tempfile::TempDir {
 }
 
 #[test]
-fn the_contract_is_ten_at_the_handshake() {
-    assert_eq!(CONTRACT_VERSION, 10);
+fn the_contract_is_eleven_at_the_handshake() {
+    assert_eq!(CONTRACT_VERSION, 11);
     let dir = workspace();
     // `start` checks the version the daemon answers with.
     Daemon::start(dir.path());

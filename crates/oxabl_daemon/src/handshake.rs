@@ -21,6 +21,7 @@ pub fn default_dispatch() -> Dispatch {
     crate::schema_tree::register_schema_tree(&mut dispatch);
     crate::usage::register_usage(&mut dispatch);
     crate::relations::register_relations(&mut dispatch);
+    crate::what_if::register_what_if(&mut dispatch);
     dispatch
 }
 

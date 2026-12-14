@@ -860,7 +860,7 @@ fn field_set(set: pipeline::FieldSetUsage) -> FieldSetUsage {
     }
 }
 
-fn unknown(gap: pipeline::UsageGap) -> UsageUnknown {
+pub(crate) fn unknown(gap: pipeline::UsageGap) -> UsageUnknown {
     UsageUnknown {
         root: gap.root,
         unit: gap.unit,
