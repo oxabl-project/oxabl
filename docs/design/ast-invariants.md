@@ -559,9 +559,15 @@ statement node of one parse. The tree holds only handles into it.
   statement. `xml_options` of these two definitions and of `DefineBuffer` is an
   `Option<Box<XmlSerializeOptions>>`: `None` means that no option took effect. The default
   value is never stored, so there is one representation of "no options".
-- **Size guards.** `StatementKind` is at most 88 bytes (`On` sets it, then `Create` 81,
-  `Display` 80 and `Method` 76) and `Statement` at most 112; a `const` assertion fails when
-  a variant makes either larger.
+- **Size guards.** `StatementKind` is at most 72 bytes (`Method` sets it at 71, then
+  `DefineParameter`, `Display`, `Message`, `DefineBuffer`, `Class` and `On` at 63) and
+  `Statement` at most 96; `Expression` is at most 40 bytes. A `const` assertion fails when a
+  variant makes any of them larger. The handle form of `CREATE` (`CreateHandle`) and the
+  `REFERENCING` phrase of an `ON` database trigger are boxed, the `EXCEPT` list of `DISPLAY`
+  is an `ExprList`, and the label of `DEFINE BUFFER` is a `Box<str>`. `IntegerLiteral` is
+  `repr(packed(4))` and the index of an include argument is an `i32`: an 8-byte aligned field
+  in any expression variant gives every pool slot four bytes of padding. Read the fields of
+  a packed struct by value.
 - **Pool order is not source order.** The parser stores a statement when it is done, so a
   child comes before its parent. A pass must follow the lists to read statements in source
   order, never walk `StmtPool` by index. A rewind of the parser can leave a node that no list

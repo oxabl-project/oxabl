@@ -8,11 +8,11 @@
 
 use oxabl_ast::{
     AccessModifier, Annotation, AnnotationAttribute, AnnotationValue, AssignList, AssignPair,
-    BufferTarget, CloseKind, CreateAssignment, CreateConnect, CreateTarget, CreateTargetKind,
-    DataRelation, DataSourceBuffer, DataSourceKeys, DatasetDef, DbTriggerEvent, DeleteObjectKind,
-    DisplayItem, ExprId, ExprList, ExpressionKind, FileName, FindType, FrameField, HandleParamKind,
-    HandlePassingOptions, Identifier, IndexField, Literal, LockType, NameId, OnAction,
-    OnEventClause, OnKind, ParameterDirection, ParameterType, ParentIdRelation,
+    BufferTarget, CloseKind, CreateAssignment, CreateConnect, CreateHandle, CreateTarget,
+    CreateTargetKind, DataRelation, DataSourceBuffer, DataSourceKeys, DatasetDef, DbTriggerEvent,
+    DeleteObjectKind, DisplayItem, ExprId, ExprList, ExpressionKind, FileName, FindType,
+    FrameField, HandleParamKind, HandlePassingOptions, Identifier, IndexField, Literal, LockType,
+    NameId, OnAction, OnEventClause, OnKind, ParameterDirection, ParameterType, ParentIdRelation,
     PersistentRunTarget, PreprocIf, PropertyDef, RunArgList, RunArgument, RunTarget, SkippedTail,
     SortDirection, Span, StatementKind, StmtId, StmtList, StreamDirection, StreamOperation,
     StreamTarget, StringLiteral, SubscribeTarget, TempTableDef, TempTableField, TempTableIndex,
@@ -2201,7 +2201,7 @@ impl Parser<'_> {
             name,
             target,
             preselect,
-            label,
+            label: label.map(String::into_boxed_str),
             access: modifiers.access,
             is_static: modifiers.is_static,
             xml_options,
@@ -5584,6 +5584,8 @@ impl Parser<'_> {
             }
         }
 
+        let except = self.push_expr_list(&except);
+
         let mut frame = None;
         // Parse optional FRAME clause (may appear without WITH), the window
         // and NO-ERROR: the tail of the statement.
@@ -7550,7 +7552,7 @@ impl Parser<'_> {
 
         self.expect_period("Expected '.' after CREATE statement")?;
         Ok(self.stmt(StatementKind::Create {
-            target: CreateTarget::Handle {
+            target: CreateTarget::Handle(Box::new(CreateHandle {
                 kind,
                 handle,
                 widget_pool,
@@ -7559,7 +7561,7 @@ impl Parser<'_> {
                 triggers,
                 connect,
                 for_table,
-            },
+            })),
             no_error,
         }))
     }
@@ -8784,7 +8786,7 @@ impl Parser<'_> {
             kind: OnKind::DbEvent {
                 event,
                 target,
-                referencing,
+                referencing: Box::new(referencing),
                 is_override,
                 action,
             },

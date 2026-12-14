@@ -251,15 +251,12 @@ impl Visitor<'_> {
                 ..
             } => self.record_ident(result),
             StatementKind::Create {
-                target:
-                    CreateTarget::Handle {
-                        handle, triggers, ..
-                    },
+                target: CreateTarget::Handle(create),
                 ..
             } => {
-                self.record_target(*handle);
+                self.record_target(create.handle);
                 self.within(owner, ScopeKind::Trigger, |v| {
-                    for t in triggers {
+                    for t in &create.triggers {
                         if let OnAction::Block(body) = &t.action {
                             v.walk_statement(v.pools.stmt(*body));
                         }
@@ -421,9 +418,9 @@ mod tests {
     use crate::rules::test_ast;
     use oxabl_ast::Expression;
     use oxabl_ast::{
-        CreateTarget, CreateTargetKind, DataType, Identifier, IntegerLiteral, Literal,
-        ParameterDirection, ParameterType, RunArgList, RunArgument, RunTarget, Span, TempTableDef,
-        TypeSource,
+        CreateHandle, CreateTarget, CreateTargetKind, DataType, Identifier, IntegerLiteral,
+        Literal, ParameterDirection, ParameterType, RunArgList, RunArgument, RunTarget, Span,
+        TempTableDef, TypeSource,
     };
     use oxabl_schema::Schema;
     use oxabl_semantic::analyze_file;
@@ -810,7 +807,7 @@ mod tests {
         let stmts = vec![
             var_decl("hWidget"),
             stmt(StatementKind::Create {
-                target: CreateTarget::Handle {
+                target: CreateTarget::Handle(Box::new(CreateHandle {
                     kind: CreateTargetKind::Widget,
                     handle: test_ast::expr(ident_expr("hWidget", 90)),
                     widget_pool: None,
@@ -819,7 +816,7 @@ mod tests {
                     triggers: Vec::new(),
                     connect: None,
                     for_table: None,
-                },
+                })),
                 no_error: false,
             }),
         ];
@@ -853,7 +850,7 @@ mod tests {
             var_decl("hWidget"),
             var_decl("x"),
             stmt(StatementKind::Create {
-                target: CreateTarget::Handle {
+                target: CreateTarget::Handle(Box::new(CreateHandle {
                     kind: CreateTargetKind::Widget,
                     handle: test_ast::expr(ident_expr("hWidget", 90)),
                     widget_pool: None,
@@ -865,7 +862,7 @@ mod tests {
                     }],
                     connect: None,
                     for_table: None,
-                },
+                })),
                 no_error: false,
             }),
         ];
