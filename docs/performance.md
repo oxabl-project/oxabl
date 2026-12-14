@@ -456,6 +456,28 @@ target/release/examples/front_end_throughput /tmp/erp 1          # every stage
 perf stat -e instructions:u target/release/examples/front_end_throughput /tmp/erp 1 lex
 ```
 
+## The lexer
+
+The lexer reads each word once with a byte loop and asks the keyword matcher
+(`crates/oxabl_lexer/src/keywords.rs`) for its kind. On the `medium`
+workspace, 8.6 M of the 18.2 M tokens of the expanded text are words, so the
+matcher runs for about half of the tokens.
+
+The matcher is a hash table that a `const fn` builds at compile time from the
+generated `SPELLINGS`. Instructions of the lex (`perf stat -e instructions:u`,
+`front_end_throughput` with `lex` minus the same with `preprocess`, release
+build, the `erp` workspace of 1,320 MiB of expanded text and 239.7 M tokens):
+50.15 G with the old `(length, first byte)` jump and a `memcmp` for each
+spelling, 42.92 G with the table (−14.4%). Under callgrind on the `medium`
+workspace, `tokenize` went from 3,757 M to 3,222 M instructions, and the
+matcher with its caller from 1,049 M (121 for each word, a third of them in
+`memcmp`) to about 600 M.
+
+Two tries that did not help: integer compares in the old buckets (`match` on
+the folded words) cost as much as the `memcmp`, because the fold of each byte
+and the masks cost as much as the calls; and `#[inline(always)]` on
+`read_next_token`, which added 5% to the instructions of `tokenize`.
+
 ## Other parsers
 
 `scripts/bench/compare/compare.sh` parses one tree with oxabl and with the two maintained Proparse lines (Riverside's, which its VS Code extension bundles, and Consultingwerk's), and prints the wall time, the peak RSS and the failed files of each. `scripts/bench/compare/README.md` says what each harness calls and how to read the numbers: compare warm JVM passes, give the failed files of each tool, and run on a tree that compiles.

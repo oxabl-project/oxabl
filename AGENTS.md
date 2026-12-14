@@ -68,7 +68,7 @@ The lexer uses generated code for ABL keywords, operators, and the keyword match
 cargo run -p oxabl_codegen
 
 # Write specific file(s)
-cargo run -p oxabl_codegen -- kind     # Writes kind.rs (enum + match function)
+cargo run -p oxabl_codegen -- kind     # Writes kind.rs (enum + keyword spelling table)
 cargo run -p oxabl_codegen -- atoms    # Writes build.rs (complete file)
 cargo run -p oxabl_codegen -- callable # Writes callable.rs (is_callable_kind)
 cargo run -p oxabl_codegen -- builtins # Writes builtins.rs (built-in function registry)
@@ -221,7 +221,7 @@ See `crates/oxabl_schema/METASCHEMA.md`.
 
 The lexer should classify tokens as distinctly as possible so the parser dispatches on `Kind` enum variants (O(1) integer comparison), never on runtime string comparison or `to_uppercase()` allocations. When a new keyword is needed by the parser, add it to `keyword_overrides.toml` and regenerate — do not use `eq_ignore_ascii_case()` workarounds.
 
-**Avoid heap allocations on hot paths.** ABL keywords are ASCII-only, so case-insensitive matching uses a `[u8; 64]` stack buffer with `to_ascii_lowercase()` byte folding — never `s.to_lowercase()` which heap-allocates a `String`. Eliminating the `to_lowercase()` allocation in `match_keyword()` (called on every token) yielded a ~20% overall performance improvement. The codegen emits a compile-time assertion that the longest keyword fits in the buffer. The same principle applies anywhere in the lexer: prefer `eq_ignore_ascii_case()` (zero-allocation byte comparison) over `to_lowercase()` + match.
+**Avoid heap allocations on hot paths.** ABL keywords are ASCII-only, so the keyword matcher (`match_keyword` in `src/keywords.rs`, called for every word) folds no copy of the word: it loads the first 16 bytes as two `u64`s (`src/fold.rs`), hashes them with the case bit of each byte set, and compares them with the spelling of a slot of a hash table that a `const fn` builds from the generated `SPELLINGS` at compile time; a word matches a lower-case spelling `s` when `word | letters(s) == s`. A word of 16 bytes or less costs two `or`s and two integer compares, and no `memcmp` call. It replaced a `[u8; 64]` buffer with a byte loop and a `memcmp` for each spelling of a `(length, first byte)` bucket, and cut the instructions of the lex by 14% (`docs/performance.md`, "The lexer"). The lexer passes the rest of its source as the window, so the load reads 16 bytes past the word's start; a short window has its own cold path. `src/keyword_table_tests.rs` asks the matcher for every spelling in other cases and for the words one byte longer or shorter, and `src/fold.rs` checks the case rule for every pair of bytes. The same principle applies anywhere in the lexer: never `s.to_lowercase()`, which heap-allocates a `String`; prefer `eq_ignore_ascii_case()` (zero-allocation byte comparison) over `to_lowercase()` + match.
 
 The lexer tokenizes ABL source code into a stream of tokens. Key components:
 
@@ -253,7 +253,7 @@ Parses ABL keyword reference data from:
 Generates:
 - `Kind` enum with categorized token types
 - Atom list for `string_cache_codegen`
-- `match_keyword()` function handling abbreviations and case-insensitive matching
+- `SPELLINGS`, every keyword spelling from its shortest abbreviation to its full name with its `Kind`, which the hash table of `match_keyword()` (`crates/oxabl_lexer/src/keywords.rs`) is built from at compile time
 
 ## CI & Release Process
 

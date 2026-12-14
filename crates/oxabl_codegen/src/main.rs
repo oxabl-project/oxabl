@@ -804,7 +804,7 @@ pub fn generate_build_rs(keywords: &[Keyword]) -> String {
     output
 }
 
-/// Generate a keyword matching function
+/// Generate the table of keyword spellings that the lexer's matcher hashes.
 /// The `alternates` map contains keywords that have both space and hyphen forms
 /// (e.g., "ACTIVE WINDOW" -> "ACTIVE-WINDOW" if both exist in sources)
 pub fn generate_keyword_match(
@@ -813,24 +813,6 @@ pub fn generate_keyword_match(
 ) -> String {
     let mut output = String::new();
 
-    output.push_str("/// Match a string to a keyword Kind\n");
-    output.push_str("/// Handles ABL prefix abbreviations and case-insensitive matching\n");
-    output.push_str("/// e.g., \"def\", \"defi\", \"defin\", \"define\" all match Kind::Define\n");
-    output.push_str(
-        "// Generated keyword dispatch table; length is bounded by the ABL keyword catalog.\n",
-    );
-    output.push_str("#[allow(clippy::too_many_lines)]\n");
-    output.push_str("pub fn match_keyword(s: &str) -> Option<Kind> {\n");
-    output.push_str("    const MAX_KEYWORD_LEN: usize = 64;\n");
-    output.push_str("    let bytes = s.as_bytes();\n");
-    output.push_str("    if bytes.is_empty() || bytes.len() > MAX_KEYWORD_LEN {\n");
-    output.push_str("        return None;\n");
-    output.push_str("    }\n");
-    output.push_str("    let mut buf = [0u8; MAX_KEYWORD_LEN];\n");
-    output.push_str("    for (i, &b) in bytes.iter().enumerate() {\n");
-    output.push_str("        buf[i] = b.to_ascii_lowercase();\n");
-    output.push_str("    }\n");
-    output.push_str("    let lower = &buf[..bytes.len()];\n");
     // Track all string -> Kind mappings, detecting collisions
     let mut match_to_kind: HashMap<String, String> = HashMap::new();
     let mut collisions: Vec<(String, String, String)> = Vec::new();
@@ -894,40 +876,38 @@ pub fn generate_keyword_match(
         );
     }
 
-    // Dispatch on length and the first byte before comparing spellings.
-    let mut buckets = std::collections::BTreeMap::<(usize, u8), Vec<_>>::new();
-    for (spelling, kind) in &match_to_kind {
-        buckets
-            .entry((spelling.len(), spelling.as_bytes()[0]))
-            .or_default()
-            .push((spelling, kind));
-    }
-    output.push_str("    match (lower.len(), buf[0]) {\n");
-    for ((length, first), mut entries) in buckets {
-        entries.sort_by(|a, b| a.0.cmp(b.0));
-        output.push_str(&format!("        ({length}, {first}) => match lower {{\n"));
-        for (spelling, kind) in entries {
-            output.push_str(&format!(
-                "            b\"{spelling}\" => Some(Kind::{kind}),\n"
-            ));
-        }
-        output.push_str("            _ => None,\n");
-        output.push_str("        },\n");
-    }
+    output.push_str(&spelling_table(&match_to_kind));
+    output
+}
 
-    output.push_str("        _ => None,\n");
-    output.push_str("    }\n");
-    output.push_str("}\n\n");
-
-    // Emit a compile-time assertion that the longest keyword fits in the stack buffer
-    let longest = match_to_kind.keys().map(|s| s.len()).max().unwrap_or(0);
+/// The table of keyword spellings that `oxabl_lexer`'s `keywords.rs` builds
+/// its hash table from at compile time: each spelling in lower case with its
+/// kind, sorted by spelling.
+fn spelling_table(match_to_kind: &HashMap<String, String>) -> String {
+    assert!(
+        match_to_kind.keys().all(|s| !s.is_empty()
+            && s.len() <= 64
+            && s.is_ascii()
+            && *s == s.to_ascii_lowercase()),
+        "every spelling is lower case ASCII of 1 to 64 bytes"
+    );
+    let mut spellings: Vec<(&String, &String)> = match_to_kind.iter().collect();
+    spellings.sort();
+    let mut output = String::new();
+    output
+        .push_str("/// Every keyword spelling, in lower case, with its kind: each name from its\n");
+    output
+        .push_str("/// shortest abbreviation to its full length. `keywords.rs` builds the hash\n");
+    output.push_str("/// table of the keyword matcher from it at compile time.\n");
     output.push_str(&format!(
-        "// Compile-time check: longest keyword ({} bytes) fits in match_keyword() stack buffer\n",
-        longest
+        "pub(crate) static SPELLINGS: [(&[u8], Kind); {}] = [\n",
+        spellings.len()
     ));
-    output.push_str("#[allow(clippy::assertions_on_constants)]\n");
-    output.push_str(&format!("const _: () = assert!({} <= 64);\n", longest));
-
+    for (spelling, kind) in spellings {
+        let escaped = spelling.replace('\\', "\\\\").replace('"', "\\\"");
+        output.push_str(&format!("    (b\"{escaped}\", Kind::{kind}),\n"));
+    }
+    output.push_str("];\n");
     output
 }
 
@@ -1330,7 +1310,7 @@ fn generate_keyword_docs_rs(
     out
 }
 
-/// Generate the complete kind.rs file (enum + match function)
+/// Generate the complete kind.rs file (enum + keyword spelling table)
 pub fn generate_kind_rs(keywords: &[Keyword], alternates: &HashMap<String, String>) -> String {
     let mut output = String::new();
 
@@ -1340,7 +1320,7 @@ pub fn generate_kind_rs(keywords: &[Keyword], alternates: &HashMap<String, Strin
     // Kind enum
     output.push_str(&generate_kind_enum(keywords));
 
-    // Match function
+    // Keyword spelling table
     output.push('\n');
     output.push_str(&generate_keyword_match(keywords, alternates));
 
@@ -1738,7 +1718,7 @@ fn main() {
             eprintln!("Usage: cargo run -p oxabl_codegen [command]");
             eprintln!("Commands:");
             eprintln!("  all      - Write all generated files (default)");
-            eprintln!("  kind     - Write kind.rs (enum + match function)");
+            eprintln!("  kind     - Write kind.rs (enum + keyword spelling table)");
             eprintln!("  atoms    - Write build.rs (atom list)");
             eprintln!("  callable - Write callable.rs (is_callable_kind function)");
             eprintln!("  builtins - Write builtins.rs (built-in function registry)");

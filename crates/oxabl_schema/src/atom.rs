@@ -1,9 +1,8 @@
 use oxabl_lexer::oxabl_atom::OxablAtom;
 
-/// Maximum length that case-folds on the stack. Matches the lexer's keyword
-/// buffer (`match_keyword` in `oxabl_lexer/src/kind.rs`) — `.df` identifiers
-/// and keywords never exceed this, and fold_atom falls back to a heap
-/// allocation only for the rare pathological case.
+/// Maximum length that case-folds on the stack. `.df` identifiers and
+/// keywords never exceed this, and fold_atom falls back to a heap allocation
+/// only for the rare pathological case.
 const INLINE_BUF: usize = 64;
 
 /// Case-fold `s` (ASCII) and intern it as an `OxablAtom`.
