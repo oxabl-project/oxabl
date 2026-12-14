@@ -1,0 +1,21 @@
+//! The schema tracker on a real AVM (opt-in; see the module docs of
+//! `build_openedge.rs`): the dump and load through the workers, the canonical
+//! printer's fixed point, the delta order, the drift report and the compile of
+//! a changed schema. Every test is `#[ignore]` and fails, never skips, without
+//! its `OXABL_OPENEDGE_*` variables.
+//!
+//! | Variable | Meaning |
+//! | --- | --- |
+//! | `OXABL_OPENEDGE_SCRATCH_CREATE` | The command that makes an empty database at `{db}`, as a JSON array, for example `["prodb","{db}","empty"]`. It runs on the host and the path it gets is the path that the worker command sees. |
+//! | `OXABL_OPENEDGE_SCRATCH_COMMAND` | The worker command that connects `{db}` alone, single-user, as a JSON array with the placeholders `{db}`, `{root}` and `{program}`, for example `["_progres","-b","-q","-db","{db}","-1","-p","{program}"]`. |
+
+#[path = "check_delta.rs"]
+mod check_delta;
+#[path = "delta.rs"]
+mod delta;
+#[path = "drift.rs"]
+mod drift;
+#[path = "print.rs"]
+mod print;
+#[path = "workers.rs"]
+mod workers;

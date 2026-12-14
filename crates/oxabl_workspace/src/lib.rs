@@ -16,8 +16,8 @@ mod run_config;
 mod workspace;
 
 pub use build_config::{
-    BuildCache, BuildCompile, BuildConfig, BuildOutputs, BuildVerify, BuildWorkers, RcodePlace,
-    Size, TimeSpan, XrefFormat,
+    BuildCache, BuildCompile, BuildConfig, BuildOutputs, BuildScratch, BuildVerify, BuildWorkers,
+    RcodePlace, Size, TimeSpan, XrefFormat,
 };
 pub use cached::CachedFileSystem;
 pub use config::{

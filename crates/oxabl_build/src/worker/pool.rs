@@ -15,6 +15,7 @@ use super::imaging;
 use super::logs::{self, Logs};
 use super::program;
 use super::reuse::{self, Origin, Schemas};
+use super::schema_dump::ScratchTarget;
 use super::session::Session;
 use super::slot::{Restart, Worker};
 use super::start::{Slot, SlotFailure, start_slot};
@@ -53,6 +54,10 @@ pub struct PoolSpec {
     /// `[build.workers].startup`: the program each worker runs before its
     /// first compile.
     pub startup: Option<StartupSpec>,
+    /// The scratch database of a scratch worker. `None` for every worker of
+    /// a build: only [`crate::scratch::ScratchDb`] sets it, and a worker that
+    /// has it may load a `.df` file.
+    pub scratch: Option<ScratchTarget>,
 }
 
 /// The number of workers when none is configured: the CPUs, at most 8.
@@ -125,6 +130,7 @@ impl PoolSpec {
             schema_names,
             images: None,
             startup,
+            scratch: None,
         })
     }
 }

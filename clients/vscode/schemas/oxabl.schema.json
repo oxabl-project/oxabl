@@ -217,6 +217,18 @@
           "default": "directory",
           "description": "Where the r-code of a unit goes."
         },
+        "scratch": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/BuildScratch"
+            }
+          ],
+          "default": {
+            "command": [],
+            "create": []
+          },
+          "description": "The scratch database that `oxabl build --check-delta` loads a delta into, and the worker that connects it."
+        },
         "state": {
           "default": ".oxabl/build",
           "description": "State directory, under the workspace root. Default `.oxabl/build`.",
@@ -285,6 +297,29 @@
             }
           ],
           "default": "xml"
+        }
+      },
+      "type": "object"
+    },
+    "BuildScratch": {
+      "additionalProperties": false,
+      "description": "The `[build.scratch]` table: how to make a throwaway database and how to start a worker that connects only that database. A load of a `.df` file runs in such a worker and nowhere else. Both keys are required to use it: oxabl guesses neither from `[build.workers].command`. Unix only.",
+      "properties": {
+        "command": {
+          "default": [],
+          "description": "The argument list that starts one worker that connects `{db}` and no other database, in single-user mode. Placeholders: `{db}`, `{root}` and `{program}`, as for `[build.workers].command`. Empty means unset.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "create": {
+          "default": [],
+          "description": "The argument list that makes an empty database at `{db}`, for example `[\"prodb\", \"{db}\", \"empty\"]`. `{db}` is the path of the database without `.db`, in a new directory below the build state directory. Empty means unset.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -1457,6 +1492,10 @@
           "xref_format": "xml"
         },
         "rcode": "directory",
+        "scratch": {
+          "command": [],
+          "create": []
+        },
         "state": ".oxabl/build",
         "store": "",
         "verify": {

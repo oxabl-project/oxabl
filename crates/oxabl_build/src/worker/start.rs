@@ -10,6 +10,7 @@ use super::logs::Logs;
 use super::pool::PoolSpec;
 use super::program::Program;
 use super::random;
+use super::schema_dump::{self, ScratchTarget};
 use super::session::{Session, SpawnSpec};
 use crate::key::Profile;
 use std::time::Instant;
@@ -39,6 +40,7 @@ fn try_start(
             root: &spec.worker_root,
             worker: number,
             build: &spec.build_id,
+            db: spec.scratch.as_ref().map(|scratch| scratch.db.as_str()),
         },
     )
     .map_err(Failure::Config)?;
@@ -61,15 +63,42 @@ fn try_start(
         preprocessor: &spec.preprocessor,
         schema_names: &spec.schema_names,
         startup: spec.startup.as_ref(),
+        scratch: spec.scratch.is_some(),
     };
     let deadline = Instant::now() + spec.start_timeout;
-    match handshake::run(&mut session, &context, &random::token(), deadline) {
+    let started = handshake::run(&mut session, &context, &random::token(), deadline).and_then(
+        |(environment, warnings)| {
+            if let Some(scratch) = &spec.scratch {
+                scratch_worker(&mut session, &environment, scratch, deadline)?;
+            }
+            Ok((environment, warnings))
+        },
+    );
+    match started {
         Ok((environment, warnings)) => Ok((session, environment, warnings)),
         Err(failure) => {
             session.kill();
             Err(failure)
         }
     }
+}
+
+/// Checks what the scratch worker connected, then names its database to it.
+/// A worker that connects anything else is a configuration error: oxabl never
+/// loads a `.df` file into it.
+fn scratch_worker(
+    session: &mut Session,
+    environment: &Profile,
+    scratch: &ScratchTarget,
+    deadline: Instant,
+) -> Result<(), Failure> {
+    let ldb = schema_dump::scratch_refusal(&environment.facts.databases).map_err(|why| {
+        Failure::Config(format!(
+            "[build.scratch].command is not a scratch worker: {why}"
+        ))
+    })?;
+    schema_dump::name_scratch(session, &scratch.db, ldb, deadline)?;
+    Ok(())
 }
 
 pub(super) fn start_slot(

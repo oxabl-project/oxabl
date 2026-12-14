@@ -231,6 +231,42 @@ CREATE ALIAS dictdb FOR DATABASE ledger.
   Make the program deterministic: what it reads that is not an include is not in the key.
 - The `--config-overlay` file may set `startup`, as it may set `command`.
 
+### `[build.scratch]`
+
+```toml
+[build.scratch]
+create = ["prodb", "{db}", "empty"]
+command = ["_progres", "-b", "-q", "-db", "{db}", "-1", "-p", "{program}"]
+```
+
+A scratch database is a throwaway database that one run of `oxabl build` makes, loads `.df`
+files into, and removes. `oxabl build --check-delta` is the command that uses it. Both keys are
+required to use it, and oxabl guesses neither from `[build.workers].command`. Without them a
+command that needs a scratch database stops with exit code 2 and names both keys. **Unix
+only:** on another system such a command stops with exit code 2 and says so.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `create` | none | The argument list that makes an empty database at `{db}`. It runs on the host, in the workspace root, with the environment of oxabl plus `[build.workers].env`, and has `[build.workers].start_timeout` to end. A failure (a non-zero exit) stops the command with exit code 3 and shows the end of its output. |
+| `command` | none | The argument list that starts one worker that connects `{db}` and no other database, single-user (`-1`). Placeholders: `{db}`, `{root}` and `{program}`, as for `[build.workers].command` ([worker-protocol.md](worker-protocol.md#the-worker-command)). A literal `{` is `{{`. |
+
+`{db}` is `<state>/scratch/<id>/db`, with no `.db`, and the worker must see that path as it is
+(a container command mounts the state directory at the same path). `<state>/scratch/<id>/` is
+made with mode 0700 for each run. The run removes it by its name when it ends, also after a failure. A run
+that finds directories of earlier runs that no process holds lists them and removes them by name.
+A directory that another run still uses has a lock file, and stays.
+
+The scratch worker is not a worker of the build. It runs no `[build.workers].startup` program,
+because that program is the project's and may name databases that this worker does not connect.
+Its handshake does not compare the databases that `[workspace.preprocessor]` names with the ones
+it reports, because it connects the scratch database; every other predefined name is compared.
+The worker's logical name for the database is the one its command gives it: the default is
+`db`, the last part of `{db}`, and `-ld <name>` sets another. The worker is the only place where a
+`.df` file loads, and it refuses unless it is the scratch worker that oxabl started
+([worker-protocol.md](worker-protocol.md#dump-and-load)).
+
+An overlay may set `[build.scratch]`, as it may set the rest of `[build]`.
+
 ### `[run]`
 
 ```toml
