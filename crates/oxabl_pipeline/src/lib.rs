@@ -123,6 +123,7 @@ mod rename;
 mod reverse;
 pub mod schema_document;
 pub mod schema_hover;
+pub mod schema_impact;
 pub mod schema_lint;
 pub mod schema_valexp;
 mod schema_view;
@@ -131,6 +132,7 @@ mod syntax;
 mod unit;
 pub mod usage;
 pub mod usings;
+pub mod what_if;
 
 pub use config::{
     ConfigInputs, ConfigOverrides, ConfigWarning, ConfiguredInputs, PipelineConfig,

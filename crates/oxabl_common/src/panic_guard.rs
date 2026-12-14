@@ -264,6 +264,11 @@ pub mod panic_sites {
     /// [`hold_if_injected`](super::hold_if_injected). The marker is in the
     /// request's JSON text or in the workspace root path.
     pub const DAEMON_USAGE: &str = "daemon.usage";
+    /// A what-if request in the daemon (`oxabl/whatIf`), before it asks for the
+    /// workspace pass, for [`hold_if_injected`](super::hold_if_injected). The
+    /// marker is in the request's JSON text (the delta text carries it) or in
+    /// the workspace root path.
+    pub const DAEMON_WHAT_IF: &str = "daemon.what-if";
     /// The longest wait of `oxabl mcp` for the daemon's answer to one call, for
     /// [`injected_limit_at`](super::injected_limit_at). The marker is in the
     /// workspace root path.

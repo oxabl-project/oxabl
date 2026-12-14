@@ -80,7 +80,9 @@ pub fn dependency_section(edges: &DependencyEdges, index_revision: u32) -> Depen
                 file: match &edge.target {
                     EdgeTarget::IndexedFile { file, .. } => Some(file.raw()),
                     // An include mints no index id, and a table has no file.
-                    EdgeTarget::IncludePath(_) | EdgeTarget::SchemaTable(_) => None,
+                    EdgeTarget::IncludePath(_)
+                    | EdgeTarget::SchemaTable(_)
+                    | EdgeTarget::SchemaSequence(_) => None,
                 },
                 span: edge.span.map(span_row),
                 include_site: edge.include_site.map(span_row),
@@ -119,6 +121,8 @@ pub enum Subject {
     File(PathBuf),
     /// A schema table, by folded name (KTD14).
     Table(String),
+    /// A schema sequence, by folded name.
+    Sequence(String),
 }
 
 impl Subject {
@@ -130,6 +134,17 @@ impl Subject {
     /// A table subject, name folded.
     pub fn table(name: &str) -> Self {
         Subject::Table(name.to_ascii_lowercase())
+    }
+
+    /// A sequence subject, name folded.
+    pub fn sequence(name: &str) -> Self {
+        Subject::Sequence(name.to_ascii_lowercase())
+    }
+
+    /// The subject of the dynamic sequence calls: files that can read any
+    /// sequence, whichever name they compute.
+    pub fn any_sequence() -> Self {
+        Subject::Sequence(EdgeTarget::ANY_SEQUENCE.to_string())
     }
 }
 
@@ -623,7 +638,7 @@ impl ReverseGraph {
     pub fn estimated_heap_bytes(&self) -> usize {
         let subject_bytes = |subject: &Subject| match subject {
             Subject::File(path) => path.to_string_lossy().len(),
-            Subject::Table(name) => name.capacity(),
+            Subject::Table(name) | Subject::Sequence(name) => name.capacity(),
         };
         let unresolved_bytes = |row: &UnresolvedEntry| row.reference.name.capacity();
 
@@ -1181,6 +1196,7 @@ impl ReverseGraph {
             EdgeTarget::IncludePath(path) => Some(Subject::file(path)),
             EdgeTarget::IndexedFile { file, .. } => pipeline.indexed_path(*file).map(Subject::file),
             EdgeTarget::SchemaTable(name) => Some(Subject::table(name.as_str())),
+            EdgeTarget::SchemaSequence(name) => Some(Subject::sequence(name.as_str())),
         }
     }
 
@@ -1226,6 +1242,28 @@ impl ReverseGraph {
                 .into_iter()
                 .map(|row| self.unresolved_row(row))
                 .collect(),
+        }
+    }
+
+    /// Every file whose compilation can change when the sequence `name`
+    /// changes: the files that read it by name, and the files that call
+    /// `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE`, which can read any
+    /// sequence ([`Subject::any_sequence`]). A file in both lists has one row.
+    pub fn sequence_dependents(&self, name: &str) -> Dependents {
+        let named = self.file_edges(&Subject::sequence(name));
+        let any = self.file_edges(&Subject::any_sequence());
+        let mut rows: Vec<FileEdge> = named.iter().chain(any).cloned().collect();
+        sort_dependents(&mut rows);
+        Dependents {
+            dependents: rows
+                .iter()
+                .map(|edge| Dependent {
+                    file: self.file_path(edge.file).to_path_buf(),
+                    kind: edge.kind,
+                    span: edge.span,
+                })
+                .collect(),
+            unresolved: Vec::new(),
         }
     }
 
@@ -1302,6 +1340,9 @@ impl ReverseGraph {
     fn candidate_names(&self, subject: &Subject) -> Vec<(String, NameShape)> {
         match subject {
             Subject::Table(name) => vec![(name.clone(), NameShape::Table)],
+            // An unresolved use of a sequence is not a row: the resolve pass
+            // records no unresolved reference for a name the schema lacks.
+            Subject::Sequence(_) => Vec::new(),
             Subject::File(path) => {
                 let mut names = Vec::new();
                 if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
@@ -1427,6 +1468,15 @@ impl ReverseGraph {
                 hides_calls(file) && !degraded_unreadable(file, rows)
             })
         }
+    }
+
+    /// The folded names of the tables that at least one file depends on, in no
+    /// order.
+    pub fn table_names(&self) -> impl Iterator<Item = &str> {
+        self.dependents.keys().filter_map(|subject| match subject {
+            Subject::Table(name) => Some(name.as_str()),
+            _ => None,
+        })
     }
 
     /// Files the pass could not analyse. Never folded into "depends on nothing".
@@ -1598,7 +1648,7 @@ impl ReverseGraph {
             .iter()
             .chain(self.dependents.keys().filter_map(|subject| match subject {
                 Subject::File(path) => Some(path),
-                Subject::Table(_) => None,
+                Subject::Table(_) | Subject::Sequence(_) => None,
             }))
             .filter(|path| keep(path))
             .cloned()
@@ -1655,6 +1705,16 @@ impl ReverseGraph {
 fn sort_blockers(blockers: &mut Vec<BlockingFile>) {
     blockers.sort_by(|a, b| cmp_paths(&a.file, &b.file).then_with(|| a.reason.cmp(&b.reason)));
     blockers.dedup();
+}
+
+impl Degraded {
+    /// Whether the file can hide a use of a table or a sequence: an include that
+    /// did not resolve or could not be read, a parse error, or text that the
+    /// preprocessor dropped. A statement that the parser does not model hides no
+    /// such use.
+    pub fn can_hide_uses(&self) -> bool {
+        hides_calls(self)
+    }
 }
 
 /// Whether a degraded file can hide a dynamic call: an include that did not

@@ -73,11 +73,13 @@ use oxabl_ast::Span;
 use oxabl_common::VirtualSpan;
 use oxabl_lexer::oxabl_atom::OxablAtom;
 use oxabl_schema::Schema;
-use oxabl_semantic::{ClassLookup, IndexName, IndexedFileId, Semantic, UnresolvedReason};
+use oxabl_semantic::{
+    ClassLookup, IndexName, IndexedFileId, Resolution, Semantic, SymbolKind, UnresolvedReason,
+};
 
 /// Why one file depends on another.
 ///
-/// The six kinds are the vocabulary a consumer groups an impact answer by, so it
+/// The seven kinds are the vocabulary a consumer groups an impact answer by, so it
 /// never has to re-derive the reason from the shape of the answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EdgeKind {
@@ -94,6 +96,8 @@ pub enum EdgeKind {
     /// The file whose `DEFINE NEW [GLOBAL] SHARED` a local `DEFINE SHARED`
     /// consumes.
     SharedProducer,
+    /// The dependent file reads a schema sequence (`NEXT-VALUE`, `CURRENT-VALUE`).
+    SchemaSequence,
 }
 
 impl EdgeKind {
@@ -106,6 +110,7 @@ impl EdgeKind {
             EdgeKind::ClassReference => "class",
             EdgeKind::ProgramReference => "program",
             EdgeKind::SharedProducer => "shared_producer",
+            EdgeKind::SchemaSequence => "schema_sequence",
         }
     }
 
@@ -143,15 +148,31 @@ pub enum EdgeTarget {
     /// into one `Schema` arena rather than a workspace-stable identity (KTD14), so
     /// the folded name is the only identity that travels.
     SchemaTable(IndexName),
+    /// A schema sequence, by folded name, for the reason a table has no id.
+    ///
+    /// [`EdgeTarget::any_sequence`] is the one name that is no sequence: a
+    /// dynamic call that can read any of them.
+    SchemaSequence(IndexName),
 }
 
 impl EdgeTarget {
+    /// The folded name of the target of a dynamic sequence call. No sequence
+    /// has it: a schema name has no `*`.
+    pub const ANY_SEQUENCE: &'static str = "*";
+
+    /// The target of a call that can read any sequence.
+    pub fn any_sequence() -> Self {
+        EdgeTarget::SchemaSequence(IndexName::new(Self::ANY_SEQUENCE))
+    }
+
     /// A stable string identity, for ordering and for a consumer that groups by
     /// target without matching on the variant.
     pub fn key(&self) -> &str {
         match self {
             EdgeTarget::IncludePath(path) => path.to_str().unwrap_or_default(),
-            EdgeTarget::IndexedFile { name, .. } | EdgeTarget::SchemaTable(name) => name.as_str(),
+            EdgeTarget::IndexedFile { name, .. }
+            | EdgeTarget::SchemaTable(name)
+            | EdgeTarget::SchemaSequence(name) => name.as_str(),
         }
     }
 }
@@ -763,6 +784,7 @@ pub fn build_edge_set(inputs: &EdgeInputs<'_>) -> DependencyEdges {
     symbol_linked_edges(inputs, &mut edges);
     unlinked_run_rows(inputs, &mut edges, &mut unresolved);
     schema_edges(inputs, &mut edges);
+    sequence_edges(inputs, &mut edges);
 
     // Both collections are built partly from hash maps, so an unstable order would
     // make two edge sets over one unchanged file compare unequal and defeat the
@@ -1090,6 +1112,55 @@ fn class_edges(
             include_site,
         });
     }
+}
+
+/// Sequence edges, keyed by folded sequence name.
+///
+/// The resolve pass mints one `Sequence` symbol for each sequence a file reads,
+/// and only when the loaded schema has it, so a file with a use of a name that
+/// the schema lacks has no edge. The edge holds the name and no id, so it does
+/// not depend on the schema revision.
+///
+/// A call of `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` also gets the edge
+/// of [`EdgeTarget::any_sequence`]: its operand can be computed, so the call can
+/// read any sequence. Only these two functions make it; `NEXT-VALUE` and
+/// `CURRENT-VALUE` always name their sequence.
+fn sequence_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
+    for (_id, symbol) in inputs.semantic.symbols.iter() {
+        if symbol.kind != SymbolKind::Sequence {
+            continue;
+        }
+        let (span, include_site) = sites_of(inputs, symbol.name_span);
+        out.push(DependencyEdge {
+            kind: EdgeKind::SchemaSequence,
+            target: EdgeTarget::SchemaSequence(IndexName::new(symbol.name.as_ref())),
+            span,
+            include_site,
+        });
+    }
+    if calls_dynamic_sequence_function(inputs.semantic) {
+        out.push(DependencyEdge {
+            kind: EdgeKind::SchemaSequence,
+            target: EdgeTarget::any_sequence(),
+            span: None,
+            include_site: None,
+        });
+    }
+}
+
+/// Whether the file calls `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE`.
+///
+/// The resolve pass records the callee of a built-in function as an unresolved
+/// reference of reason `External`, under the folded name of the function.
+fn calls_dynamic_sequence_function(semantic: &Semantic) -> bool {
+    semantic.references.iter().any(|(_id, resolution)| {
+        matches!(
+            resolution,
+            Resolution::Unresolved { name, reason: UnresolvedReason::External }
+                if str::eq_ignore_ascii_case(name, "dynamic-next-value")
+                    || str::eq_ignore_ascii_case(name, "dynamic-current-value")
+        )
+    })
 }
 
 /// The two edges the model records per symbol: a `RUN` target and the producer of

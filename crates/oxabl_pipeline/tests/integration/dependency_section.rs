@@ -1,4 +1,4 @@
-//! The envelope's `dependencies` section at version 4 (R2).
+//! The envelope's `dependencies` section at version 5 (R2).
 //!
 //! The section reports typed dependency edges, and the conversion from an edge set
 //! into its rows lives in this crate — the only one that depends on both the
@@ -180,7 +180,7 @@ fn unresolved_rows_keep_their_shape_and_reason_values() {
     );
 }
 
-// The envelope reports `dependencies` at 4 and leaves every other section alone.
+// The envelope reports `dependencies` at 5 and leaves every other section alone.
 #[test]
 fn the_envelope_reports_dependencies_at_version_four_and_nothing_else_moves() {
     let schema = customer_schema();
@@ -202,7 +202,7 @@ fn the_envelope_reports_dependencies_at_version_four_and_nothing_else_moves() {
         true,
         &DependencySection::default(),
     );
-    assert_eq!(v["sections"]["dependencies"], 4);
+    assert_eq!(v["sections"]["dependencies"], 5);
     for (name, version) in [
         ("scopes", 1),
         ("types", 1),
