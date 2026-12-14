@@ -73,6 +73,12 @@ pub use display_format::{
     DisplayFormat, FormatError, FormatKind, FormatProblem, parse_display_format,
 };
 
+mod edit;
+pub use edit::{
+    DfEdit, EDITS_MAX, EditError, EditPlan, ObjectRef, TextEdit, Untouched, apply_model,
+    apply_text, plan_edits,
+};
+
 mod initial;
 pub use initial::{InitialProblem, InitialValue, parse_initial};
 
