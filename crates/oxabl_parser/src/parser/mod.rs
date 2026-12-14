@@ -272,8 +272,8 @@ pub struct Parser<'a> {
     /// not looked up, clamped and bounds-checked again for each read.
     cur: Token,
     /// True iff the remaining token stream (after the initial skip) contains at
-    /// least one Comment token.  When false, `advance()` skips the
-    /// `skip_comments()` call entirely, eliminating the per-advance overhead in
+    /// least one Comment token.  When false, `advance()` skips its comment
+    /// loop entirely, eliminating the per-advance overhead in
     /// files that only have leading comments (e.g. the expression benchmark).
     has_comments: bool,
     /// Index of the first `Kind::Comment` token in `tokens`, or `None` when the
@@ -392,7 +392,7 @@ impl<'a> Parser<'a> {
         }
         let leading_comments_end = current;
         // Record the first comment after the leading block so `advance()` can
-        // skip `skip_comments()` when none remain and `collect_comments()` can
+        // skip its comment loop when none remain and `collect_comments()` can
         // return in O(1) for comment-free files.
         let first_body_comment = tokens[current..]
             .iter()
@@ -1706,25 +1706,25 @@ impl<'a> Parser<'a> {
         self.cur = *self.token_at(index);
     }
 
-    pub fn advance(&mut self) -> &Token {
-        let tokens = self.tokens;
-        let token = &tokens[self.current.min(tokens.len() - 1)];
-        self.current += 1;
+    /// Step past the token at the cursor and the comments after it, and give
+    /// that token.
+    pub fn advance(&mut self) -> Token {
+        let token = self.cur;
+        let last = self.tokens.len() - 1;
+        let mut index = self.current + 1;
+        let mut next = self.tokens[index.min(last)];
+        // The EOF token that ends the tokens is never a comment, so the loop
+        // stops there; the bound keeps a slice that ends in a comment from
+        // reading past it.
         if self.has_comments {
-            self.skip_comments();
+            while next.kind == Kind::Comment && index <= last {
+                index += 1;
+                next = self.tokens[index.min(last)];
+            }
         }
-        self.cur = *self.token_at(self.current);
+        self.current = index;
+        self.cur = next;
         token
-    }
-
-    fn skip_comments(&mut self) {
-        // Direct bounds check + indexing is faster than `.get().is_some_and()`.
-        // The EOF sentinel at the end of the stream is never Comment, so we
-        // always stop before going out of bounds.
-        let len = self.tokens.len();
-        while self.current < len && self.token_at(self.current).kind == Kind::Comment {
-            self.current += 1;
-        }
     }
 
     #[inline(always)]
@@ -2437,7 +2437,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             self.advance(); // consume '.'
-            let next = *self.advance();
+            let next = self.advance();
             let buf = joined.get_or_insert_with(|| self.names.get(first.name).to_owned());
             buf.push('.');
             buf.push_str(&self.identifier_source(next.start, next.end));
@@ -2468,7 +2468,7 @@ impl<'a> Parser<'a> {
                 span: self.current_span(),
             });
         }
-        let start_tok = *self.advance();
+        let start_tok = self.advance();
         let start = start_tok.start;
         let mut end = start_tok.end;
         let first_name = self.intern_ident(start_tok.start, start_tok.end);
@@ -2486,7 +2486,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             self.advance(); // consume '.'
-            let next = *self.advance();
+            let next = self.advance();
             let buf = joined.get_or_insert_with(|| self.names.get(first_name).to_owned());
             buf.push('.');
             buf.push_str(&self.identifier_source(next.start, next.end));
@@ -2549,7 +2549,7 @@ impl<'a> Parser<'a> {
                 span: self.current_span(),
             });
         }
-        let token = *self.advance();
+        let token = self.advance();
         let start = token.start;
         let mut end = token.end;
 

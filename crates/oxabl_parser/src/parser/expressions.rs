@@ -378,7 +378,7 @@ impl Parser<'_> {
             });
         }
 
-        let token = *self.advance();
+        let token = self.advance();
         let member = Identifier {
             span: tok_span(&token),
             name: self.intern_ident(token.start, token.end),
@@ -573,7 +573,7 @@ impl Parser<'_> {
             });
         }
 
-        let token = *self.advance();
+        let token = self.advance();
         let field = Identifier {
             span: tok_span(&token),
             name: self.intern_ident(token.start, token.end),
@@ -707,9 +707,9 @@ impl Parser<'_> {
 
     fn parse_implicit_widget_member(&mut self) -> ExprId {
         // consume ':'
-        let colon_token = *self.advance();
+        let colon_token = self.advance();
         if Self::can_be_identifier(self.peek().kind) {
-            let attr_token = *self.advance();
+            let attr_token = self.advance();
             let prefixed = format!(":{}", attr_token.slice(self.source));
             let ident = Identifier {
                 span: Span {
@@ -728,8 +728,8 @@ impl Parser<'_> {
 
     fn parse_implicit_buffer_field(&mut self) -> ExprId {
         // consume '.'
-        let period_token = *self.advance();
-        let field_token = *self.advance();
+        let period_token = self.advance();
+        let field_token = self.advance();
         let prefixed = format!(".{}", field_token.slice(self.source));
         let ident = Identifier {
             span: Span {
@@ -792,7 +792,7 @@ impl Parser<'_> {
     }
 
     fn parse_preprop_primary(&mut self) -> ParseResult<ExprId> {
-        let first = *self.advance();
+        let first = self.advance();
         let compound_end = self.extend_adjacent_compound_end(first.end, false);
         // Bare {&name} with no adjacent parts → PreprocReference
         if compound_end == first.end {
@@ -833,7 +833,7 @@ impl Parser<'_> {
 
     fn parse_literal_primary(&mut self) -> ParseResult<ExprId> {
         let source = self.source;
-        let token = *self.advance();
+        let token = self.advance();
         let literal =
             token_to_literal(&token, source, &mut self.names).ok_or_else(|| ParseError {
                 message: "Failed to convert token to literal".to_string(),
@@ -843,7 +843,7 @@ impl Parser<'_> {
     }
 
     fn parse_include_ref_primary(&mut self) -> ExprId {
-        let token = *self.advance();
+        let token = self.advance();
         let text = match token.text(self.source) {
             Some(text) => text,
             None => self.slice(token.start + 1, token.end - 1).trim(),
@@ -856,7 +856,7 @@ impl Parser<'_> {
     }
 
     fn parse_include_arg_primary(&mut self) -> ExprId {
-        let token = *self.advance();
+        let token = self.advance();
         let index = token.include_arg_index(self.source).unwrap_or(0);
         self.expr(ExpressionKind::IncludeArgReference {
             index,
@@ -866,7 +866,7 @@ impl Parser<'_> {
 
     fn parse_new_primary(&mut self) -> ParseResult<ExprId> {
         // consume NEW
-        let new_token = *self.advance();
+        let new_token = self.advance();
         // `NEW(buffer)` is the record-buffer test; a class name never starts with '('.
         if self.check(Kind::LeftParen) {
             let name = Identifier {
@@ -995,7 +995,7 @@ impl Parser<'_> {
     }
 
     fn parse_dynamic_new_primary(&mut self) -> ParseResult<ExprId> {
-        let token = *self.advance();
+        let token = self.advance();
         let name = Identifier {
             span: tok_span(&token),
             name: self.intern(token.slice(self.source)),
@@ -1032,7 +1032,7 @@ impl Parser<'_> {
     }
 
     fn parse_dynamic_function_primary(&mut self) -> ParseResult<ExprId> {
-        let token = *self.advance();
+        let token = self.advance();
         let name = Identifier {
             span: tok_span(&token),
             name: self.intern(token.slice(self.source)),
@@ -1159,7 +1159,7 @@ impl Parser<'_> {
     }
 
     fn parse_locked_primary(&mut self) -> ParseResult<ExprId> {
-        let token = *self.advance();
+        let token = self.advance();
         let name = Identifier {
             span: tok_span(&token),
             name: self.intern(token.slice(self.source)),
@@ -1168,7 +1168,7 @@ impl Parser<'_> {
             return self.parse_function_call(name);
         }
         // Bare form: LOCKED table — parse the table name as the sole argument
-        let arg_token = *self.advance();
+        let arg_token = self.advance();
         let arg_span = tok_span(&arg_token);
         let arg_name = Identifier {
             span: arg_span,
@@ -1184,7 +1184,7 @@ impl Parser<'_> {
     }
 
     fn parse_record_predicate_primary(&mut self) -> ParseResult<ExprId> {
-        let token = *self.advance();
+        let token = self.advance();
         let name = Identifier {
             span: tok_span(&token),
             name: self.intern(token.slice(self.source)),
@@ -1213,7 +1213,7 @@ impl Parser<'_> {
         // consume TEMP-TABLE or BUFFER
         let _kw_token = self.advance();
         // consume the table/buffer name
-        let name_token = *self.advance();
+        let name_token = self.advance();
 
         // Extend with directly-adjacent Preprop or identifier parts so that
         // compound names like `dataset ds{&mainTable}` or `buffer b-{&tbl}`
@@ -1235,7 +1235,7 @@ impl Parser<'_> {
     }
 
     fn parse_accum_primary(&mut self) -> ParseResult<ExprId> {
-        let token = *self.advance();
+        let token = self.advance();
         let name = Identifier {
             span: tok_span(&token),
             name: self.intern(token.slice(self.source)),
@@ -1308,7 +1308,7 @@ impl Parser<'_> {
     }
 
     fn parse_identifier_or_call_primary(&mut self) -> ParseResult<ExprId> {
-        let token = *self.advance();
+        let token = self.advance();
 
         // identifier{&suffix} compound: e.g. b-{&line-buffer} (direct adjacency only).
         // Also handles adjacent hyphen-word: e.g. b-{&preproc}-suffix.
