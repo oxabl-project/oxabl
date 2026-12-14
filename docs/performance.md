@@ -473,10 +473,18 @@ workspace, `tokenize` went from 3,757 M to 3,222 M instructions, and the
 matcher with its caller from 1,049 M (121 for each word, a third of them in
 `memcmp`) to about 600 M.
 
-Two tries that did not help: integer compares in the old buckets (`match` on
-the folded words) cost as much as the `memcmp`, because the fold of each byte
-and the masks cost as much as the calls; and `#[inline(always)]` on
-`read_next_token`, which added 5% to the instructions of `tokenize`.
+`tokenize` inlines `read_next_token`, and with it the whitespace skip and the
+read of a word; every other token goes to `read_next_kind`, which stays out of
+line. On the `erp` workspace this cut the cycles of the run that stops after
+the lex by 9.7% (15.98 G to 14.43 G, `perf stat -e cycles:u`, under load) and
+its instructions by 3.5%: a call and a return for each word, with the six
+registers that the large function saved, cost more cycles than instructions.
+
+Tries that did not help: integer compares in the old buckets (`match` on the
+folded words) cost as much as the `memcmp`, because the fold of each byte and
+the masks cost as much as the calls; and `#[inline(always)]` on the whole of
+`read_next_token` with `read_next_kind` inlined in it, which added 5% to the
+instructions of `tokenize`.
 
 ## Other parsers
 

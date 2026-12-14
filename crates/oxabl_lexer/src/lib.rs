@@ -474,6 +474,7 @@ impl<'a> Lexer<'a> {
         debug_assert!(self.source.is_char_boundary(self.pos));
     }
 
+    #[inline(always)]
     fn skip_whitespace(&mut self) {
         let bytes = self.bytes;
         loop {
@@ -524,6 +525,7 @@ impl<'a> Lexer<'a> {
         false
     }
 
+    #[inline(never)]
     fn read_next_kind(&mut self, start: usize) -> Kind {
         while let Some(&b) = self.bytes.get(self.pos) {
             self.pos += 1;
@@ -689,12 +691,22 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    // Read and return the next token in the source.
+    // Read and return the next token in the source. A word, about half of
+    // the tokens, is read here; every other token in `read_next_kind`, which
+    // stays out of line so that this function, inlined in the loop of
+    // `tokenize`, keeps few registers.
+    #[inline(always)]
     fn read_next_token(&mut self) -> Token {
         debug_assert!(self.source.is_char_boundary(self.pos));
         self.skip_whitespace();
         let start = self.pos;
-        let mut kind = self.read_next_kind(start);
+        let mut kind = match self.bytes.get(start) {
+            Some(b'a'..=b'z' | b'A'..=b'Z' | b'_') => {
+                self.pos = start + 1;
+                self.read_identifier_or_keyword(start)
+            }
+            _ => self.read_next_kind(start),
+        };
 
         // If EOF reached while inside a &DEFINE directive, emit PreprocEnd first.
         // The next call will produce Eof.
@@ -772,6 +784,7 @@ impl<'a> Lexer<'a> {
     }
 
     /// Reads the word that will resolve to either a keyword or identifier.
+    #[inline(always)]
     fn read_identifier_or_keyword(&mut self, start: usize) -> Kind {
         // Keep consuming alphanumeric chars, underscores, hyphens, '#', '$', '%' and '&'.
         // ABL allows them in identifiers (e.g. pPrintDoc#, v-tot-sum$, r&d).
