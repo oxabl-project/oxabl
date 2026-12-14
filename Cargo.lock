@@ -2870,6 +2870,7 @@ dependencies = [
  "oxabl_lexer",
  "oxabl_parser",
  "oxabl_pipeline",
+ "oxabl_preprocessor",
  "oxabl_schema",
  "oxabl_semantic",
  "oxabl_workspace",

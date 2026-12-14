@@ -37,6 +37,8 @@ reads the disk, but outside the measured part.
 | `semantic/large/nested_blocks/{declare,resolve,check}` | 400 procedures with blocks 8 deep | the scope lookup of the resolve pass |
 | `parser/temp_tables_v2` | `resources/bench_parser_temp_tables_v2.abl` | the parse of temp-table definitions |
 | `parser/pipeline_with_includes_in_memory` | `bench_preprocessor_pipeline.abl` and its includes in memory | preprocess, lex, parse |
+| `throughput/lex/{lsp_bench_expanded,1mb}`, `throughput/lex_parse/{lsp_bench_expanded,1mb}` | `lsp_bench.p` with its includes expanded; the input of `lexer/large_mixed/1mb` | `tokenize`, and `tokenize` then `parse_program` with the drop of the tree. Criterion prints MiB/s (`Throughput::Bytes` of the lexed text) |
+| `throughput/front_end/lsp_bench` | `lsp_bench.p` and its two includes in memory | the preprocessor, then the lex and the parse of the expanded text, in MiB/s of that text |
 
 `parser/temp_tables` measures the error recovery: its fixture names a field
 `status`, which is a reserved keyword. Its input does not change, so its
@@ -435,6 +437,24 @@ python3 -I scripts/bench/callgrind_summary.py target/check.out      # the summar
 ```
 
 To count only one stage, use `--toggle-collect='*parse_program*'`.
+
+### MiB/s of each stage on a workspace
+
+The example `front_end_throughput` of `oxabl_bench` reads a workspace into
+memory, then preprocesses, lexes and parses each root (`.p`, `.w`, `.cls`) on
+one thread with the include paths `<dir>` and `<dir>/src` of a generated
+workspace. It prints the time and the MiB/s of the expanded text of each stage,
+and a hash of every token's kind and span, so two builds can be shown to lex a
+workspace to the same tokens. The third argument stops each root after
+`preprocess` or `lex`; the difference of the instructions of two runs is the
+cost of one stage, which the load of the machine does not change.
+
+```sh
+cargo build --release -p oxabl_bench --example front_end_throughput --bin gen-workspace
+target/release/gen-workspace --preset erp /tmp/erp
+target/release/examples/front_end_throughput /tmp/erp 1          # every stage
+perf stat -e instructions:u target/release/examples/front_end_throughput /tmp/erp 1 lex
+```
 
 ## Other parsers
 
