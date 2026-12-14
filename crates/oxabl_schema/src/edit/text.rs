@@ -22,7 +22,7 @@ pub(super) fn quote(text: &str) -> String {
 
 /// The line end of the first line of `text`: `\r\n` when the first line feed
 /// has a carriage return before it, else `\n`.
-pub(super) fn file_line_end(text: &str) -> &'static str {
+pub(crate) fn file_line_end(text: &str) -> &'static str {
     match text.find('\n') {
         Some(at) if at > 0 && text.as_bytes()[at - 1] == b'\r' => "\r\n",
         _ => "\n",

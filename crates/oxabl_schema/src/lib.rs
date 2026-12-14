@@ -79,6 +79,9 @@ pub use edit::{
     apply_text, plan_edits,
 };
 
+mod format;
+pub use format::{DfFormat, df_parse_problem, format_df};
+
 mod initial;
 pub use initial::{InitialProblem, InitialValue, parse_initial};
 

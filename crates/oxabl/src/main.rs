@@ -2043,48 +2043,95 @@ fn format_one<'a>(
         }
     };
     let source = &stored.text;
-    let encoded = |text: &str| {
-        let mut bytes = Vec::new();
-        write_stored(&stored, text, &mut bytes).map(|()| bytes)
-    };
-
-    let outcome = pipeline.format(source);
-    if let Some(formatted) = outcome.output() {
-        if check {
-            let _ = writeln!(messages, "{}: would reformat", file.display());
-            result.would_change = true;
-        } else if stdout {
-            result.stdout = Some(encoded(formatted));
-        } else if let Err(e) = stored
-            .encode(formatted)
-            .and_then(|bytes| write_atomic(file, &bytes))
-        {
-            let _ = writeln!(messages, "error: cannot write {}: {e}", file.display());
-            result.io_error = true;
-        }
+    // A `.df` file named on the command line takes the formatter of the schema
+    // crate; a walk of a directory never finds one (`root_extensions`).
+    let df = is_df_file(file);
+    let outcome = (!df).then(|| pipeline.format(source));
+    let (df_text, df_note) = if df {
+        format_df_text(source)
     } else {
-        // Unchanged or a refusal: nothing to write in any mode, and --stdout
-        // still emits the original bytes so a pipeline never loses the file.
-        if let Some(not_formatted) = outcome.not_formatted() {
-            // A contained panic keeps its own wording — the reason alone
-            // reads as an ordinary refusal, and an oxabl bug should not
-            // (R5).
+        (None, None)
+    };
+    let output = match &outcome {
+        Some(outcome) => outcome.output(),
+        None => df_text.as_deref(),
+    };
+    if let Some(formatted) = output {
+        write_formatted(&mut result, &stored, formatted, check, stdout);
+        return result;
+    }
+    let note = match &outcome {
+        // A contained panic keeps its own wording — the reason alone reads as
+        // an ordinary refusal, and an oxabl bug should not (R5).
+        Some(outcome) => outcome.not_formatted().map(|not_formatted| {
             if not_formatted.is_internal_panic() {
-                let _ = writeln!(
-                    messages,
-                    "{}: internal panic while formatting; left unchanged ({})",
-                    file.display(),
+                format!(
+                    "internal panic while formatting; left unchanged ({})",
                     not_formatted.reason()
-                );
+                )
             } else {
-                let _ = writeln!(messages, "{}: {}", file.display(), not_formatted.reason());
+                not_formatted.reason().to_string()
             }
-        }
-        if stdout {
-            result.stdout = Some(encoded(source));
-        }
+        }),
+        None => df_note,
+    };
+    // Unchanged or a refusal: nothing to write in any mode, and --stdout still
+    // emits the original bytes so a pipeline never loses the file.
+    if let Some(note) = note {
+        let _ = writeln!(result.messages, "{}: {note}", file.display());
+    }
+    if stdout {
+        result.stdout = Some(encode_stored(&stored, source));
     }
     result
+}
+
+/// What `format` does with the text of a file that changed: says it would
+/// (`--check`), hands it back (`--stdout`) or writes it in place.
+fn write_formatted(
+    result: &mut FormattedFile<'_>,
+    stored: &oxabl_workspace::DecodedSource,
+    formatted: &str,
+    check: bool,
+    stdout: bool,
+) {
+    use std::fmt::Write as _;
+    let file = result.file;
+    if check {
+        let _ = writeln!(result.messages, "{}: would reformat", file.display());
+        result.would_change = true;
+    } else if stdout {
+        result.stdout = Some(encode_stored(stored, formatted));
+    } else if let Err(e) = stored
+        .encode(formatted)
+        .and_then(|bytes| write_atomic(file, &bytes))
+    {
+        let _ = writeln!(
+            result.messages,
+            "error: cannot write {}: {e}",
+            file.display()
+        );
+        result.io_error = true;
+    }
+}
+
+/// `text` in the encoding that `stored` was read in.
+fn encode_stored(stored: &oxabl_workspace::DecodedSource, text: &str) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    write_stored(stored, text, &mut bytes).map(|()| bytes)
+}
+
+/// The formatted text of a `.df` file and, when there is none, why: a text with
+/// a parse error is left as it is, and a refusal says what it would change.
+fn format_df_text(source: &str) -> (Option<String>, Option<String>) {
+    match oxabl_schema::format_df(source) {
+        oxabl_schema::DfFormat::Formatted(text) => (Some(text), None),
+        oxabl_schema::DfFormat::Unchanged => (
+            None,
+            oxabl_schema::df_parse_problem(source).map(|why| format!("not formatted: {why}")),
+        ),
+        oxabl_schema::DfFormat::Refused(why) => (None, Some(format!("not formatted: {why}"))),
+    }
 }
 
 /// `oxabl check`'s machine-readable report — **two findings keys**, not one

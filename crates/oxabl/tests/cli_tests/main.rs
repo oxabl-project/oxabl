@@ -53,6 +53,7 @@ mod explain_unknown_read_cli;
 mod features_cli;
 mod fix_cli;
 mod format_cli;
+mod format_df_cli;
 mod format_stability;
 mod handles_recovered_cli;
 mod head_parse_forms_cli;

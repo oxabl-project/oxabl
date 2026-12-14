@@ -51,3 +51,19 @@ S,old_sequence,new_sequence
 - The table of an `F` or `I` line is the name that the table has in the first schema.
 - A hint that names an object that is not in the schema, or an object that another hint names too, is not applied. The diff lists it on stderr and in `hintProblems`, and the exit code does not change. The diff never guesses a rename.
 - A sequence hint (`S`) is read and reported and is not applied yet: the sequence shows as a removal and an addition.
+
+## Format
+
+```sh
+oxabl format db/schema.df
+oxabl format db/schema.df --check
+oxabl format db/schema.df --stdout
+```
+
+- Name the `.df` file. A directory walk does not take `.df` files, so `oxabl format --check .` does not change when a `.df` file is in the folder.
+- Each directive is written in the layout of the dump: the header on one line, one attribute on each line with two spaces, the attributes in the order of the dump, and one blank line between directives. A value is copied as written, so the format changes no value and no quoting. The count of the trailer is made again.
+- A directive that holds a comment, an attribute the object does not know, or a value that the loader reads by its line layout stays as it is. A comment between directives stays on its own line. Keywords of the header and of the attributes are written in upper case.
+- In place it prints nothing and exits 0. `--check` writes nothing, prints `<file>: would reformat` and exits 1 when the file would change. `--stdout` prints the new text and leaves the file alone.
+- A file with a parse error is left as it is, with the message `not formatted: <reason>`, and the exit code stays 0. A text that mixes `\r\n` and `\n` line ends is left as it is.
+- The check that guards the format reads the old and the new text with the loader. If the schema or its diagnostics would differ, the file is left as it is, with the message `not formatted: the formatted text would change the schema`, and the exit code stays 0.
+- The file is read and written in the encoding of `[workspace.sources] encoding`, as an ABL file is.
