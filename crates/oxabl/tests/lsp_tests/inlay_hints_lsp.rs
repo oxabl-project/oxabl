@@ -510,6 +510,54 @@ fn a_read_after_an_include_that_did_not_arrive_gives_no_index_hint() {
     }
 }
 
+/// The hints that follow a strict rule: every kind but the index hint.
+fn rule_hints(hints: &[Hint]) -> Vec<&Hint> {
+    hints
+        .iter()
+        .filter(|h| !h.label.starts_with("index "))
+        .collect()
+}
+
+#[test]
+fn a_file_the_rules_do_not_judge_gives_no_hint_of_a_rule_and_no_finding() {
+    let body =
+        "FIND FIRST customer.\nFOR EACH invoice EXCLUSIVE-LOCK:\n    invoice.invnum = 1.\nEND.\n";
+    let method = |header: &str| {
+        let indented: String = body.lines().map(|l| format!("        {l}\n")).collect();
+        format!(
+            "CLASS {header}:\n    METHOD PUBLIC VOID m():\n{indented}    END METHOD.\nEND CLASS.\n"
+        )
+    };
+    let root = workspace_with(
+        &format!("[workspace.sources]\ninclude_paths = [\".\"]\n[workspace.lint]\n{STRICT}"),
+        &[
+            ("control.p", body),
+            // An include that did not arrive may hold a block, a buffer or a
+            // transaction.
+            ("lost.p", &format!("{body}{{missing.i}}\n")),
+            ("control.cls", &method("control")),
+            // A base class that is not read may define a temp-table named
+            // `customer` or `invoice`.
+            ("unread.cls", &method("unread INHERITS Nobody")),
+        ],
+    );
+    let mut session = Session::start_with(root.path(), capabilities());
+    for name in ["control.p", "lost.p", "control.cls", "unread.cls"] {
+        open(&mut session, root.path(), name);
+    }
+    for name in ["control.p", "control.cls"] {
+        let found = database(&findings(root.path(), name));
+        assert!(!found.is_empty(), "{name}: the control has no finding");
+        let hints = hints(&mut session, root.path(), name);
+        assert!(!rule_hints(&hints).is_empty(), "{name}: {hints:?}");
+    }
+    for name in ["lost.p", "unread.cls"] {
+        assert_eq!(database(&findings(root.path(), name)), [], "{name}");
+        let hints = hints(&mut session, root.path(), name);
+        assert!(rule_hints(&hints).is_empty(), "{name}: {hints:?}");
+    }
+}
+
 #[test]
 fn only_the_requested_range_is_answered() {
     let root = workspace(STRICT);

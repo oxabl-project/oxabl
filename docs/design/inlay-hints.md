@@ -51,8 +51,12 @@ Its tooltip says that no lint rule reports it. The tests compare it with
 - Each rule that a kind follows has a selection function: `reported_reads`
   (LK001), `reported_scopes` (TX005), `reported_blocks` (TX001) and
   `reported_main` (TX002). The rule makes its findings from it, and the hints
-  are made from it.
+  are made from it. Each takes the analysis context, because the check that
+  decides whether a file is judged reads it (see "Unknown facts give no hint").
 - The facts come from one `RunShared` (scopes, effects, flow), as in a lint run.
+  The analysis context carries the run's workspace index, as in a lint run: a
+  class whose base class the index cannot read gets the same silence in the
+  hints as in the rules.
 - `oxabl_analyze::database_hints_from_expanded` builds the analysis context
   with the same function as the lint run (`lint_context`).
 
@@ -63,9 +67,17 @@ index choices of `oxabl explain --json`.
 
 ## Unknown facts give no hint
 
-- A file that the scope analysis cannot judge gives no hint of any kind: a
-  recovered parse, an include that did not arrive where it can change the
-  answer, or a file past the work budget. The rules make no finding there.
+- A file that the rules do not judge gives no lock, scope or transaction hint:
+  a recovered parse, an include that did not arrive (anywhere in the file),
+  or a file past the work budget. The rules make no finding there. They all
+  read one check, `lock_support::not_judged`, and so do the selection
+  functions that the hints use, so a hint never says more than its rule. The
+  index hint has no rule and keeps its place before an include that did not
+  arrive (below), but a recovered parse or a file past the work budget gives
+  it none either.
+- A read of a table that a base class the index cannot read may shadow with a
+  temp-table or buffer of the same name gives no lock, transaction or index
+  hint, as it gives no finding.
 - A read whose lock is Unknown (text that the preprocessor did not expand stands
   after the record phrase) gives no lock hint.
 - A search for which the effects analysis names no index (no schema, a table
@@ -74,7 +86,9 @@ index choices of `oxabl explain --json`.
 - A read that follows an include that did not arrive gives no index hint. The
   missing include can define a temp-table or a buffer of the same name, so the
   table of the read is not known. A read that comes before the include keeps
-  its hint, and so does a read in a file where every include arrived.
+  its hint, and so does a read in a file where every include arrived. The
+  tooltip names `whole-index-scan` (DB002) only when that rule reports the
+  search, so a file with an include that did not arrive never says it.
 - A temp-table and a table the schema does not have give no lock, scope or
   transaction hint.
 - A hint whose place is in an include gives no hint in the file that includes

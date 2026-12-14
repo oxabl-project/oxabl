@@ -2326,12 +2326,15 @@ fn lint_context<'a>(
 
 /// The database inlay hints of an expanded file, in its expanded coordinates:
 /// the facts the strict database rules read, selected as they select them
-/// ([`oxabl_lint::hints`]). No lint rule runs.
+/// ([`oxabl_lint::hints`]). No lint rule runs. `index` is the index the lint
+/// run reads: a class whose base class it cannot read gets no hint for a
+/// table the base class may shadow, as it gets no finding.
 pub fn database_hints_from_expanded(
     expanded: &ExpandedFile,
     schema: &Schema,
     schema_loaded: bool,
     source_context: SourceContext,
+    index: &dyn WorkspaceIndex,
     kinds: oxabl_lint::hints::HintKinds,
 ) -> Vec<oxabl_lint::hints::DatabaseHint> {
     if kinds.none() {
@@ -2350,6 +2353,7 @@ pub fn database_hints_from_expanded(
         schema,
         schema_loaded,
         source_context,
+        index,
         kinds,
     )
 }
@@ -2361,6 +2365,7 @@ pub fn database_hints_from_parsed(
     schema: &Schema,
     schema_loaded: bool,
     source_context: SourceContext,
+    index: &dyn WorkspaceIndex,
     kinds: oxabl_lint::hints::HintKinds,
 ) -> Vec<oxabl_lint::hints::DatabaseHint> {
     let ParsedExpanded {
@@ -2382,6 +2387,7 @@ pub fn database_hints_from_parsed(
         schema_loaded,
         source_context,
     )
+    .with_index(index)
     .with_parse_recovered(!program.errors.is_empty());
     let shared = oxabl_lint::RunShared::default();
     oxabl_lint::hints::database_hints(program.statements, &ctx, &shared, kinds)

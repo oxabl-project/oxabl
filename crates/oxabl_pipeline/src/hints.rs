@@ -219,7 +219,9 @@ impl LintPipeline<'_> {
         };
         let schema = &self.config().schema;
         let loaded = self.config().schema_loaded;
-        let facts = match unit {
+        // The run's index, as the lint run reads it: a class whose base class
+        // it cannot read gets no hint a rule would not make.
+        let facts = self.with_run_index(|index| match unit {
             Some(unit) => oxabl_analyze::database_hints_from_parsed(
                 oxabl_analyze::ParsedExpanded {
                     expanded,
@@ -229,6 +231,7 @@ impl LintPipeline<'_> {
                 schema,
                 loaded,
                 source_context,
+                index,
                 kinds,
             ),
             None => oxabl_analyze::database_hints_from_expanded(
@@ -236,9 +239,10 @@ impl LintPipeline<'_> {
                 schema,
                 loaded,
                 source_context,
+                index,
                 kinds,
             ),
-        };
+        });
         let text = expanded.text.as_str();
         let start = |span: Span| {
             place(Span {
