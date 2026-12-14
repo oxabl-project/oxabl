@@ -14,6 +14,18 @@ use smallvec::SmallVec;
 use super::{ParseError, ParseResult, Parser, tok_span};
 use crate::literal::token_to_literal;
 
+/// Whether a binary expression can go on at a token of each kind, by `kind as
+/// usize`; see [`Parser::binary_operator_follows`].
+static BINARY_FOLLOWS: [bool; Kind::COUNT] = {
+    let mut table = [false; Kind::COUNT];
+    let mut index = 0;
+    while index < Kind::COUNT {
+        table[index] = Parser::binary_operator_kind(Kind::ALL[index]);
+        index += 1;
+    }
+    table
+};
+
 impl Parser<'_> {
     /// Every expression the grammar nests goes through here or through one of
     /// the few `nested` calls that bypass it, so each is one nesting level.
@@ -61,10 +73,15 @@ impl Parser<'_> {
     /// is, so `parse_or` and the levels below it return it at once instead of
     /// passing it back up through each level. Most operands are not followed
     /// by an operator.
-    #[inline]
+    #[inline(always)]
     fn binary_operator_follows(&self) -> bool {
+        BINARY_FOLLOWS[self.peek().kind as usize]
+    }
+
+    /// The rule that [`BINARY_FOLLOWS`] holds for each kind.
+    const fn binary_operator_kind(kind: Kind) -> bool {
         matches!(
-            self.peek().kind,
+            kind,
             Kind::Or
                 | Kind::And
                 | Kind::Add
@@ -74,7 +91,7 @@ impl Parser<'_> {
                 | Kind::Modulo
                 | Kind::StringLiteral
                 | Kind::KwIn
-        ) || self.is_comparison_operator()
+        ) || Self::comparison_kind(kind)
     }
 
     pub fn parse_or(&mut self) -> ParseResult<ExprId> {
@@ -126,8 +143,12 @@ impl Parser<'_> {
     }
 
     pub(super) fn is_comparison_operator(&self) -> bool {
+        Self::comparison_kind(self.peek().kind)
+    }
+
+    const fn comparison_kind(kind: Kind) -> bool {
         matches!(
-            self.peek().kind,
+            kind,
             Kind::Equals
                 | Kind::NotEqual
                 | Kind::LessThan
@@ -277,6 +298,17 @@ impl Parser<'_> {
     }
 
     pub fn parse_unary(&mut self) -> ParseResult<ExprId> {
+        // Most operands have no prefix: this path is a jump to
+        // `parse_postfix`, with none of the registers the prefix forms save.
+        if matches!(self.peek().kind, Kind::Minus | Kind::Add | Kind::Not) {
+            return self.parse_prefixed();
+        }
+        self.parse_postfix()
+    }
+
+    /// An operand after a prefix `-`, `+` or `NOT`.
+    #[inline(never)]
+    fn parse_prefixed(&mut self) -> ParseResult<ExprId> {
         if self.check(Kind::Minus) {
             // Prefix form: `lo` is the `-` token, captured before advancing.
             let lo = self.peek().start;
