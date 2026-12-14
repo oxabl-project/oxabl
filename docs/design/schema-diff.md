@@ -117,3 +117,96 @@ The pairing and the comparison are linear in the number of objects and attribute
 - `crates/oxabl_schema/tests/diff.rs`: each kind of change for each kind of object, one test for each row of the attribute table, renames with and without a hint, the hints that are refused, the case-only change, the pending rows, the real rename file and `.df` pair of `prodict/dump_inc.p` (`fixtures/delta/dump-inc/`), and the JSON shape.
 - `crates/oxabl_schema/src/diff/attributes.rs`: the model structs against the table.
 - `crates/oxabl/tests/cli_tests/schema_diff_cli.rs`: the exit codes, the text, the JSON, a folder as a side, the rename file, and that the bare `oxabl schema` is as it was.
+
+## Delta
+
+`oxabl db diff A B --format df` writes the delta `.df` that turns A into B (`diff/delta.rs`). `--reverse` swaps the two sides and reverses each rename hint (`RenameHints::reversed`: old and new swap, and the table of an `F` or `I` line becomes the name that the table has in the other schema).
+
+```text
+pub fn write_delta(diff: &SchemaDiff, a: &Schema, b: &Schema, options: &PrintOptions) -> Result<Delta, DeltaError>;
+pub struct Delta { pub text: String, pub data_loss: Vec<String> }
+pub enum DeltaError { NotWritable(Vec<String>) }
+```
+
+The writer takes the changes from the diff, so the attribute table of `attributes.rs` is the one source of what changed. It writes each `UPDATE` line with the printer (`print::update_lines`, which uses the layout table of `print/layout.rs`), in the order of the layout. A delta and a dump spell an attribute the same way.
+
+### Order
+
+`SCHEMA_ORDER` and `TABLE_ORDER` in `delta.rs` are the order. The writer runs the stages in the order of those two tables, and each row that depends on OpenEdge has a `pending OpenEdge confirmation` marker with its step. The order is not the order of `prodict/dump_inc.p` (`DROP TABLE` first), and it is not the order of the issue ("drops last") for fields and indexes.
+
+| Stage | Step | Why it is here |
+|---|---|---|
+| `RenameTables` | DL03 | a later directive names the table by its new name |
+| `RenameSequences` | RN01 | a sequence hint is not applied yet, so this stage is empty |
+| `AddTables` | | a new table needs nothing from another change |
+| for each table that is in both schemas, `TABLE_ORDER` | | |
+| `AddSequences`, `UpdateSequences` | | |
+| `DropTables`, `DropSequences` | DL06 | a dropped object is named by no other directive |
+
+| Stage of a table | Step | Why it is here |
+|---|---|---|
+| `RenameFields` | DL03 | the new name of a field is free before a directive names it |
+| `DropReplacedIndexes` | DL04 | an index that is dropped and added again has the same name; an index that uses a field that is dropped and added again must go before the field |
+| `DropRecreatedFields` | DL05 | the new field has the old name |
+| `AddFields`, `UpdateFields`, `RenameIndexes` | | |
+| `AddIndexes` | | the new index has no `PRIMARY` and no `INACTIVE`, as in the `dump_inc.p` delta |
+| `SetPrimaryIndex` | DL01 | the new primary index comes before the old one is dropped |
+| `SetInactiveIndexes`, `UpdateIndexes` | DL14 | the form `UPDATE INACTIVE INDEX "i" ON "t"` |
+| `DropIndexes` | DL02 | an index goes before the field that it uses |
+| `DropFields` | DL02 | no index uses the field any more |
+| `UpdateTable` | | after the objects of the table |
+
+A rename is ordered so that its new name is free when it runs: a chain (`x` to `y`, `y` to `z`) runs from its end, a name that stays taken (by a dropped object, for example) and a cycle (two objects that swap names) are refused. The order is made with one pass over the chains, with no recursion.
+
+### What each change becomes
+
+- An added table is `ADD TABLE`, then each of its fields and then each of its indexes, with `PRIMARY` and `INACTIVE` in `ADD INDEX` (the table has no other index). An added field, index and sequence is an `ADD`.
+- A changed attribute is an `UPDATE` line. A text that the new object does not set is cleared with `?` (`""` for `VALMSG`, as `dump_inc.p` writes it); a `yes`/`no` attribute with `no`; a flag with its negative keyword (`NULL-ALLOWED`, `NOT-CASE-SENSITIVE`); the limit of a sequence with `?`. A trigger is `"event" ...` when it is new or changed and `"event" DELETE` when it is gone.
+- A field whose `AS` or `EXTENT` changes is dropped and added again, and each is a line of `data_loss`. The indexes that use it go with it (dropped first, added after). A renamed field that also changes type is a drop and an add, not a rename.
+- An index whose `INDEX-FIELD`, `UNIQUE`, `WORD` or `IS-LOCAL` changes, an inactive index that becomes active, and an index that names a renamed field (RN03) are dropped and added again.
+- A new primary index is `UPDATE PRIMARY INDEX`; a new inactive index and an index that becomes inactive are `UPDATE INACTIVE INDEX`.
+- A name that differs only in case is a `RENAME` to the new spelling (DL12).
+- A change that no line can write is named in `DeltaError::NotWritable` and nothing is written: a flag that is cleared and has no negative keyword, a number that is cleared, an attribute of a field that the grammar does not know and that goes away, a primary index that loses its flag with no index to take it, a field that is dropped while a kept index uses it.
+
+### The check
+
+The last step of `write_delta` is a check: it applies the text to a copy of A with `SchemaLoader::load_file_after`, and the result must have no diagnostic and no difference from B. A delta that fails is refused with the differences that are left. No quirk of the model can make a delta that looks right and is not. A test makes the check fail on purpose (`INITIAL` cleared: `?` is the unknown value, not no value), and the guard has a break check.
+
+### OpenEdge confirmation
+
+Each row is pending until the director's OpenEdge run decides it. A pending row keeps the conservative path, and its test says so with the marker.
+
+| Row | What the code does while it is pending |
+|---|---|
+| DL01 new primary before the drop of the old | `UPDATE PRIMARY INDEX` comes before `DROP INDEX` of the old one |
+| DL02 `DROP INDEX` before `DROP FIELD` | an index goes first |
+| DL03 `RENAME TABLE` first, then the new name in `OF` and `ON` | renames first |
+| DL04 an index whose fields change | `DROP INDEX` and `ADD INDEX` |
+| DL05 a field whose data type changes | `DROP FIELD` and `ADD FIELD` |
+| DL06 drops at the end | `DROP TABLE` and `DROP SEQUENCE` last |
+| DL08 a `#` comment in a delta | the writer writes no comment |
+| RN01 the `S` line | a sequence is dropped and added |
+| RN02 `DUMP-NAME` after a table rename | the delta writes the `UPDATE TABLE` for the `DUMP-NAME` change that the diff shows |
+| RN03 the `INDEX-FIELD` name after `RENAME FIELD` | an index that names a renamed field is dropped and added again, though the loader renames its field |
+| TR01, TR03 the trailer | no trailer unless `--codepage` is given |
+
+Rows that the code needs and the plan does not have yet (proposed ids, to add to section 4 of the plan):
+
+| Row | What the code does while it is pending |
+|---|---|
+| DL09 a flag with no negative keyword, a number and an unknown attribute cleared | refused (`NotWritable`) |
+| DL10 the text that clears a validation message | `""` for `VALMSG` (as `dump_inc.p` writes it) and `?` for every other text |
+| DL11 `UPDATE` of a physical attribute (`AREA`, `BUFFER-POOL`) | written as any other `UPDATE` |
+| DL12 `RENAME` to a name that differs only in case | written |
+| DL13 `UNIQUE`, `WORD` or `IS-LOCAL` changes, and an inactive index that becomes active | `DROP INDEX` and `ADD INDEX` |
+| DL14 the form of `UPDATE INACTIVE INDEX` | `ON`, as the printer writes it (the real `dump_inc.p` output in `fixtures/delta/dump-inc/delta.df` has `OF`) |
+
+### Bounds
+
+The writer is linear in the objects and attributes of the diff: a hash map for each lookup, one pass for each stage, and one copy of A for the check. The delta is written in memory. A long chain of renames is a loop (`a_long_chain_of_renames_is_ordered_from_its_end`, 5,000 renames).
+
+### Tests
+
+- `crates/oxabl_schema/tests/delta_write.rs`: each pair of `fixtures/delta/` and `fixtures/delta-write/` (one for each row of the order table) loads to the second schema and back, with the merging loader and not with the check of the writer; the order of the pending rows; the data loss; the refusals; the trailer and the line end; `RenameHints::reversed`; a seeded generator of pairs.
+- `crates/oxabl/tests/cli_tests/schema_diff_cli.rs`: `--format df` and `--reverse` through the binary, the data-loss line, the exit codes, `--codepage`, and the JSON fields `dataLoss` and `notWritable`.
+- `crates/oxabl/tests/build_openedge/schema/delta.rs` (opt-in, needs OpenEdge): our delta and the delta of `dump_inc.p` for the same rename file, each loaded into a scratch database that holds A, dump to schemas with no difference from each other and from B.

@@ -158,7 +158,7 @@ pub(crate) enum Subject<'a> {
 }
 
 impl Subject<'_> {
-    fn kind(self) -> ObjectKind {
+    pub(crate) fn kind(self) -> ObjectKind {
         match self {
             Subject::Table(_) => ObjectKind::Table,
             Subject::Field(_) => ObjectKind::Field,
@@ -223,7 +223,7 @@ fn on(value: bool) -> Vec<AttrValue<'static>> {
 
 /// The model values of attribute `keyword` of `subject`: none when the model
 /// holds nothing to write.
-fn values<'a>(subject: Subject<'a>, keyword: &str) -> Vec<AttrValue<'a>> {
+pub(crate) fn values<'a>(subject: Subject<'a>, keyword: &str) -> Vec<AttrValue<'a>> {
     match subject {
         Subject::Table(table) => table_values(table, keyword),
         Subject::Field(field) => field_values(field, keyword),
@@ -273,6 +273,7 @@ fn field_values<'a>(f: &'a Field, keyword: &str) -> Vec<AttrValue<'a>> {
         "CASE-SENSITIVE" => on(f.case_sensitive),
         "FIELD-TRIGGER" => f.triggers().iter().map(AttrValue::Trigger).collect(),
         "SQL-WIDTH" | "VIEW-AS" | "LENGTH" | "CAN-READ" | "CAN-WRITE" => extras_named(f, keyword),
+        _ if row_for(ObjectKind::Field, keyword).is_none() => extras_named(f, keyword),
         _ => detail_values(f, keyword),
     }
 }

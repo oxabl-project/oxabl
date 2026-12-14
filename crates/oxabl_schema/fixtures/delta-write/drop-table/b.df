@@ -1,0 +1,7 @@
+ADD TABLE "keep"
+  AREA "Data"
+
+ADD FIELD "k" OF "keep" AS integer
+  FORMAT ">>9"
+
+.

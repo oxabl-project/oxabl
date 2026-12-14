@@ -1,0 +1,35 @@
+ADD SEQUENCE "s"
+  INITIAL 1
+  INCREMENT 1
+  CYCLE-ON-LIMIT no
+
+ADD TABLE "keep"
+  AREA "Data"
+
+ADD FIELD "k" OF "keep" AS integer
+  FORMAT ">>9"
+
+ADD TABLE "fresh"
+  AREA "Data"
+  LABEL "Fresh"
+  TABLE-TRIGGER "CREATE" NO-OVERRIDE PROCEDURE "cr.p" CRC "?"
+
+ADD FIELD "id" OF "fresh" AS integer
+  FORMAT ">>9"
+
+ADD FIELD "note" OF "fresh" AS character
+  FORMAT "x(30)"
+  INITIAL ""
+
+ADD INDEX "pk" ON "fresh"
+  AREA "Data"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "id" ASCENDING
+
+ADD INDEX "bynote" ON "fresh"
+  AREA "Data"
+  INACTIVE
+  INDEX-FIELD "note" ASCENDING
+
+.

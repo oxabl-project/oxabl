@@ -1,0 +1,17 @@
+ADD SEQUENCE "seq"
+  INITIAL 1
+  INCREMENT 1
+  CYCLE-ON-LIMIT no
+
+ADD TABLE "customer"
+  AREA "Data"
+
+ADD FIELD "custnum" OF "customer" AS integer
+  FORMAT ">>9"
+
+ADD INDEX "custidx" ON "customer"
+  AREA "Data"
+  PRIMARY
+  INDEX-FIELD "custnum" ASCENDING
+
+.

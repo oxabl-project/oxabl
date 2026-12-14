@@ -30,7 +30,17 @@ pub enum Command {
     /// `~ field t.f: FORMAT "x(8)" -> "x(10)"` and `> field t.a -> t.b`. An
     /// attribute of the physical class (areas, buffer pools, LOB storage) ends
     /// with `(physical)`. `--format json` prints the same changes as one JSON
-    /// object.
+    /// object, with `dataLoss` and `notWritable` for the delta.
+    ///
+    /// `--format df` prints the delta `.df` that turns A into B: `ADD`,
+    /// `UPDATE`, `RENAME` and `DROP` directives, so that A and the delta load
+    /// to B. A field whose data type or extent changes is dropped and added
+    /// again, which loses its data: each such field is a `warning: data loss`
+    /// line on stderr. A change that no directive can make (a flag that
+    /// cannot be cleared, two tables that swap names) is an error that names
+    /// it, with exit 2 and no delta. `--codepage NAME` ends the delta with the
+    /// trailer of a dump. `--reverse` swaps the two sides and reverses each
+    /// rename hint, for the delta that undoes the change.
     ///
     /// Exit codes: `0` when the schemas are the same, `1` when they differ,
     /// `2` for a usage error, a path that cannot be read, a folder with no

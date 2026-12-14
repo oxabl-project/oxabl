@@ -64,8 +64,9 @@ pub use names::{NameProblem, SCHEMA_NAME_LENGTH_MAX, SchemaNameKind, check_schem
 
 mod diff;
 pub use diff::{
-    AttrChange, AttrClass, FieldDiff, IndexDiff, MAX_HINT_LINES, NameHint, ObjectChange,
-    RenameHints, SchemaDiff, SequenceDiff, TableDiff, diff, read_rename_hints,
+    AttrChange, AttrClass, Delta, DeltaError, FieldDiff, IndexDiff, MAX_HINT_LINES, NameHint,
+    ObjectChange, RenameHints, SchemaDiff, SequenceDiff, TableDiff, diff, read_rename_hints,
+    write_delta,
 };
 
 mod display_format;
@@ -79,8 +80,8 @@ pub use initial::{InitialProblem, InitialValue, parse_initial};
 mod print;
 pub use print::{
     AddObject, AttrText, AttrValue, LineEnd, ObjectName, PrintDirective, PrintOptions,
-    attribute_text, print_directive, print_field, print_index, print_schema, print_sequence,
-    print_table, trailer, trailer_count,
+    attribute_text, print_directive, print_directive_ended, print_field, print_index, print_schema,
+    print_sequence, print_table, trailer, trailer_count,
 };
 
 pub use patch::{
