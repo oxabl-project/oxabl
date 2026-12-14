@@ -1,0 +1,361 @@
+//! `oxabl db diff` through the binary: the exit codes, the text, the JSON, the
+//! rename file, folders as sides, and that the bare `oxabl schema` is as it was.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::Value;
+
+const TABLE: &str = "ADD TABLE \"t\"\n  LABEL \"first\"\nADD FIELD \"f\" OF \"t\" AS integer\n";
+const CHANGED: &str = "ADD TABLE \"t\"\n  LABEL \"second\"\nADD FIELD \"f\" OF \"t\" AS integer\n";
+
+fn oxabl(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_oxabl"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn db_diff(args: &[&Path]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oxabl"));
+    command.args(["db", "diff"]).args(args);
+    command.output().unwrap()
+}
+
+fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+fn out(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+fn err(output: &Output) -> String {
+    String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../oxabl_schema/fixtures/delta/dump-inc")
+        .join(name)
+}
+
+#[test]
+fn equal_files_exit_0_and_print_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(tmp.path(), "a.df", TABLE);
+    let b = write(tmp.path(), "b.df", TABLE);
+    let output = db_diff(&[&a, &b]);
+    assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+    assert_eq!(out(&output), "");
+}
+
+#[test]
+fn a_difference_exits_1_and_prints_one_line_for_each_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(tmp.path(), "a.df", TABLE);
+    let b = write(
+        tmp.path(),
+        "b.df",
+        &format!("{CHANGED}ADD FIELD \"g\" OF \"t\" AS character\n"),
+    );
+    let output = db_diff(&[&a, &b]);
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    assert_eq!(
+        out(&output),
+        "~ table t: LABEL \"first\" -> \"second\"\n+ field t.g\n"
+    );
+}
+
+#[test]
+fn a_missing_path_exits_2_on_either_side() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(tmp.path(), "a.df", TABLE);
+    let missing = tmp.path().join("nope.df");
+    for args in [
+        [a.as_path(), missing.as_path()],
+        [missing.as_path(), a.as_path()],
+    ] {
+        let output = db_diff(&args);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(
+            err(&output).contains("nope.df is not a file or a folder"),
+            "{}",
+            err(&output)
+        );
+        assert_eq!(out(&output), "");
+    }
+}
+
+#[test]
+fn a_file_with_a_load_error_exits_2_and_makes_no_diff() {
+    let tmp = tempfile::tempdir().unwrap();
+    let good = write(tmp.path(), "good.df", TABLE);
+    let other = write(tmp.path(), "other.df", CHANGED);
+    // A control: the same pair without the bad directive gives a diff.
+    assert_eq!(db_diff(&[&good, &other]).status.code(), Some(1));
+    // An error: a field of a table that no `ADD TABLE` made.
+    let orphan = write(
+        tmp.path(),
+        "orphan.df",
+        &format!("{TABLE}ADD FIELD \"g\" OF \"nope\" AS integer\n"),
+    );
+    // A warning that the schema is not what the file says: a directive that the
+    // loader reads and does not apply.
+    let skipped = write(
+        tmp.path(),
+        "skipped.df",
+        &format!("{TABLE}CHANGE TABLE \"t\" TO \"u\"\n"),
+    );
+    for (bad, code) in [(&orphan, "SCHEMA0001"), (&skipped, "SCHEMA0020")] {
+        for args in [
+            [good.as_path(), bad.as_path()],
+            [bad.as_path(), good.as_path()],
+        ] {
+            let output = db_diff(&args);
+            assert_eq!(output.status.code(), Some(2), "{code}: {}", err(&output));
+            assert!(
+                err(&output).contains("can hide a difference"),
+                "{}",
+                err(&output)
+            );
+            assert!(err(&output).contains(code), "{}", err(&output));
+            assert_eq!(out(&output), "");
+        }
+    }
+}
+
+#[test]
+fn a_folder_with_no_df_file_exits_2() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(tmp.path(), "a.df", TABLE);
+    let empty = tmp.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let output = db_diff(&[&a, &empty]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        err(&output).contains("holds no .df file"),
+        "{}",
+        err(&output)
+    );
+}
+
+#[test]
+fn a_missing_argument_is_a_usage_error() {
+    let output = oxabl(&["db", "diff", "only-one.df"]);
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn a_folder_is_a_schema_and_a_file_is_another_with_the_same_content() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("split");
+    std::fs::create_dir(&dir).unwrap();
+    write(&dir, "1.df", "ADD TABLE \"one\"\n");
+    write(
+        &dir,
+        "2.df",
+        "ADD TABLE \"two\"\nADD FIELD \"f\" OF \"two\" AS integer\n",
+    );
+    write(&dir, "notes.txt", "not a schema file");
+    let single = write(
+        tmp.path(),
+        "all.df",
+        "ADD TABLE \"one\"\nADD TABLE \"two\"\nADD FIELD \"f\" OF \"two\" AS integer\n",
+    );
+    for args in [
+        [dir.as_path(), single.as_path()],
+        [single.as_path(), dir.as_path()],
+    ] {
+        let output = db_diff(&args);
+        assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+    }
+    // A control: the folder does read both files.
+    let only_one = write(tmp.path(), "one.df", "ADD TABLE \"one\"\n");
+    let output = db_diff(&[&dir, &only_one]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(out(&output).starts_with("- table two"), "{}", out(&output));
+}
+
+#[test]
+fn a_physical_attribute_is_marked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(tmp.path(), "a.df", "ADD TABLE \"t\"\n  AREA \"a\"\n");
+    let b = write(tmp.path(), "b.df", "ADD TABLE \"t\"\n  AREA \"b\"\n");
+    let output = db_diff(&[&a, &b]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(out(&output), "~ table t: AREA \"a\" -> \"b\" (physical)\n");
+}
+
+#[test]
+fn the_rename_file_pairs_what_it_names() {
+    let (a, b, renames) = (fixture("a.df"), fixture("b.df"), fixture("rename.txt"));
+    let plain = db_diff(&[&a, &b]);
+    assert_eq!(plain.status.code(), Some(1));
+    assert!(out(&plain).contains("- table tren\n"), "{}", out(&plain));
+    assert!(out(&plain).contains("+ field t1.fnew\n"), "{}", out(&plain));
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oxabl"));
+    command
+        .args(["db", "diff"])
+        .arg(&a)
+        .arg(&b)
+        .arg("--renames")
+        .arg(&renames);
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    let text = out(&output);
+    for want in [
+        "> table tren -> tnew\n",
+        "> field t1.fold -> t1.fnew\n",
+        "> index t1.iold -> t1.irenamed\n",
+    ] {
+        assert!(text.contains(want), "{text}");
+    }
+    assert!(!text.contains("- table tren"), "{text}");
+    assert_eq!(err(&output), "");
+}
+
+#[test]
+fn a_hint_that_cannot_be_applied_is_a_warning_and_changes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(tmp.path(), "a.df", "ADD TABLE \"a\"\n");
+    let b = write(tmp.path(), "b.df", "ADD TABLE \"b\"\n");
+    let renames = write(tmp.path(), "renames.txt", "T,ghost,b\nnonsense\n");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oxabl"));
+    command
+        .args(["db", "diff"])
+        .arg(&a)
+        .arg(&b)
+        .arg("--renames")
+        .arg(&renames);
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(out(&output), "- table a\n+ table b\n");
+    let stderr = err(&output);
+    assert!(
+        stderr.contains("line 1: the table `ghost` is not in the first schema"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("line 2: "), "{stderr}");
+}
+
+#[test]
+fn a_rename_file_that_cannot_be_read_exits_2() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(tmp.path(), "a.df", TABLE);
+    let missing = tmp.path().join("none.txt");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oxabl"));
+    command
+        .args(["db", "diff"])
+        .arg(&a)
+        .arg(&a)
+        .arg("--renames")
+        .arg(&missing);
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        err(&output).contains("cannot read the rename file"),
+        "{}",
+        err(&output)
+    );
+}
+
+#[test]
+fn the_json_has_the_documented_shape() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(
+        tmp.path(),
+        "a.df",
+        "ADD TABLE \"t\"\n  LABEL \"say \"\"hi\"\"\"\n  AREA \"a\"\nADD SEQUENCE \"s\"\n",
+    );
+    let b = write(
+        tmp.path(),
+        "b.df",
+        "ADD TABLE \"t\"\n  LABEL \"x\"\n  AREA \"b\"\nADD FIELD \"f\" OF \"t\" AS integer\nADD TABLE \"u\"\n",
+    );
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oxabl"));
+    command
+        .args(["db", "diff"])
+        .arg(&a)
+        .arg(&b)
+        .args(["--format", "json"]);
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    let json: Value = serde_json::from_str(&out(&output)).unwrap();
+    assert_eq!(json["version"], 1);
+    assert_eq!(json["a"], serde_json::json!([a.display().to_string()]));
+    assert_eq!(json["b"], serde_json::json!([b.display().to_string()]));
+    assert_eq!(json["hintProblems"], serde_json::json!([]));
+    let tables = json["tables"].as_array().unwrap();
+    assert_eq!(tables.len(), 2);
+    assert_eq!(tables[0]["name"], "t");
+    assert_eq!(tables[0]["change"], "changed");
+    assert_eq!(tables[0]["attributes"][0]["class"], "physical");
+    assert_eq!(
+        tables[0]["attributes"][1],
+        serde_json::json!({
+            "keyword": "LABEL",
+            "class": "logical",
+            "old": "\"say \"\"hi\"\"\"",
+            "new": "\"x\""
+        })
+    );
+    assert_eq!(
+        tables[0]["fields"],
+        serde_json::json!([{ "name": "f", "change": "added", "attributes": [] }])
+    );
+    assert_eq!(tables[0]["indexes"], serde_json::json!([]));
+    assert_eq!(tables[1]["change"], "added");
+    assert_eq!(
+        json["sequences"],
+        serde_json::json!([{ "name": "s", "change": "removed", "attributes": [] }])
+    );
+}
+
+#[test]
+fn the_json_of_a_renamed_object_names_where_it_came_from() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(tmp.path(), "a.df", "ADD TABLE \"old\"\n");
+    let b = write(tmp.path(), "b.df", "ADD TABLE \"new\"\n");
+    let renames = write(tmp.path(), "r.txt", "T,old,new\n");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oxabl"));
+    command
+        .args(["db", "diff", "--format", "json"])
+        .arg(&a)
+        .arg(&b)
+        .arg("--renames")
+        .arg(&renames);
+    let output = command.output().unwrap();
+    let json: Value = serde_json::from_str(&out(&output)).unwrap();
+    assert_eq!(json["tables"][0]["change"], "renamed");
+    assert_eq!(json["tables"][0]["from"], "old");
+    assert_eq!(json["tables"][0]["name"], "new");
+}
+
+#[test]
+fn database_is_an_alias_of_db() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(tmp.path(), "a.df", TABLE);
+    let b = write(tmp.path(), "b.df", CHANGED);
+    let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+        .args(["database", "diff"])
+        .arg(&a)
+        .arg(&b)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let help = out(&oxabl(&["--help"]));
+    assert!(help.contains("db "), "{help}");
+}
+
+#[test]
+fn the_bare_schema_command_still_prints_the_json_schema_of_oxabl_toml() {
+    let output = oxabl(&["schema"]);
+    assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+    let json: Value = serde_json::from_str(&out(&output)).unwrap();
+    assert!(json.get("properties").is_some(), "{json}");
+    assert!(json["properties"].get("workspace").is_some(), "{json}");
+}

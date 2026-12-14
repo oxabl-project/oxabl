@@ -29,6 +29,7 @@ mod paths;
 mod rename_cmd;
 mod run_cmd;
 mod schema_cache;
+mod schema_cmd;
 mod self_update;
 mod skill;
 mod watch;
@@ -698,6 +699,12 @@ enum Cli {
     /// no hand-maintained mirror. Editors (e.g. Even Better TOML) consume it for
     /// autocomplete/validation inside `oxabl.toml`.
     Schema,
+    /// Commands about the database that the `.df` schema files describe.
+    #[command(name = "db", visible_alias = "database")]
+    Db {
+        #[command(subcommand)]
+        command: schema_cmd::Command,
+    },
     /// Write a first `oxabl.toml` for a project.
     ///
     /// It imports the configuration that the project already has: an
@@ -1405,6 +1412,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             root: root.as_deref(),
         }),
         Cli::Schema => run_schema(),
+        Cli::Db { command } => schema_cmd::run(command),
         Cli::Init {
             dir,
             force,

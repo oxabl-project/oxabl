@@ -1,0 +1,119 @@
+# The structural diff of two schemas
+
+`oxabl_schema::diff` lists what changed between two loaded schemas, object by object and attribute by attribute. `oxabl db diff A B` prints it. A pull request that changes a `.df` needs this list: a text diff of a `.df` shows lines, and a reviewer needs to know that a field lost its `FORMAT` or an index changed its field order.
+
+The module is `crates/oxabl_schema/src/diff/`: `mod.rs` (the types and the pairing), `attributes.rs` (the table of attributes), `hints.rs` (the rename file) and `render.rs` (the text and the JSON). The command is `crates/oxabl/src/schema_cmd/`.
+
+## The model
+
+```text
+diff(a: &Schema, b: &Schema, hints: &RenameHints) -> SchemaDiff
+SchemaDiff { tables: Vec<TableDiff>, sequences: Vec<SequenceDiff>, hint_problems: Vec<String> }
+TableDiff  { name, change: ObjectChange, attributes: Vec<AttrChange>, fields: Vec<FieldDiff>, indexes: Vec<IndexDiff> }
+ObjectChange = Added | Removed | Renamed { from } | Changed | Same
+AttrChange { keyword: String, class: AttrClass, old: Option<String>, new: Option<String> }
+```
+
+- Only an object that differs is listed. A table with the change `Same` has attributes that are the same and fields or indexes that differ.
+- An added or removed table has no fields and no indexes of its own in the result: the table is the change. The reader of a delta takes the members from the schema.
+- Every list is in the order of the case-folded name of the object, so the same two schemas always give the same result.
+- `old` and `new` are `.df` texts, ready to print after the keyword (`"x(8)"`, `yes`, `10`). A text has its quotes, and a quote inside it is doubled. `None` is an attribute that the side does not set. A flag always has a value, `no` when the `.df` does not write it.
+- `SchemaDiff::is_empty` is true when there is no table and no sequence in the result. A problem of a hint is not a difference of the schemas.
+- `SchemaDiff::logical_only` drops the physical attributes. An object whose only changes were physical goes away, and so does a table that holds no other change.
+
+## Pairing
+
+Two objects are one when their folded names are equal, or when a hint renames one to the other. The pairing builds one map from folded name to object for each side and one pass over each list, so the cost is linear in the number of objects. A name that differs only in case is one object with a change of the attribute `NAME`.
+
+A hint takes precedence over a name: a hint `T,a,b` pairs the table `a` of the first schema with the table `b` of the second, even if both schemas have a table of the other name too. Two hints can swap two names.
+
+The members of a table (fields, indexes) are paired inside the pair of tables that holds them. A member of a table that was added or removed is not listed.
+
+## The attributes
+
+`attributes.rs` has one table for each kind of object. A row has the `.df` keyword, the class and a getter of the model. The delta writer reads the same rows, so a diff and a delta cannot disagree about what a change is.
+
+| Object | Rows |
+|---|---|
+| table | `NAME`, `AREA`\*, `DESCRIPTION`, `DUMP-NAME`, `FROZEN`, `HIDDEN`, `LABEL`, `VALEXP`, `VALMSG`, `TABLE-TRIGGER`, `CATEGORY`, `MULTITENANT`, `KEEP-DEFAULT-AREA`\*, `BUFFER-POOL`\*, `ENCRYPTION`\*, `CIPHER-NAME`\* |
+| field | `NAME`, `AS`, `EXTENT`, `MANDATORY`, `CASE-SENSITIVE`, `FORMAT`, `LABEL`, `INITIAL`, `DESCRIPTION`, `DECIMALS`, `POSITION`, `ORDER`, `MAX-WIDTH`, `HELP`, `VALEXP`, `VALMSG`, `COLUMN-LABEL`, `FIELD-TRIGGER`, `LOB-AREA`\*, `LOB-BYTES`\*, `LOB-SIZE`\*, `CLOB-CODEPAGE`, `CLOB-COLLATION`, `CLOB-TYPE`, and the five `-SA` texts of the field |
+| index | `NAME`, `AREA`\*, `DESCRIPTION`, `UNIQUE`, `PRIMARY`, `WORD`, `INACTIVE`, `IS-LOCAL`, `INDEX-FIELD` |
+| sequence | `NAME`, `INITIAL`, `INCREMENT`, `MIN-VAL`, `MAX-VAL`, `CYCLE-ON-LIMIT` |
+
+\* the physical class: where the database keeps the data, not what the data is. A dump of a database holds storage that a project's `.df` may not, so a comparison of the two ignores these by default.
+
+- `TABLE-TRIGGER` and `FIELD-TRIGGER` are one attribute each: the triggers of the object as one text, ordered by event, because a trigger belongs to its event and the order of a `.df` is not a difference.
+- `INDEX-FIELD` is the whole field list in order, with the direction, `ABBREVIATED` and `UNSORTED` of each field. A new order is a change.
+- `INITIAL ?` (the unknown value) and `INITIAL "?"` (a text) are different values.
+- The attributes that the model keeps as opaque extras of a field are compared by key, with the key in upper case as the keyword, after the rows of the table. A key that only one side has is a change.
+- A test destructures every model struct (`Table`, `Field`, `FieldDetails`, `Index`, `Sequence`) and changes each value in turn, so a new public field fails the build until it has a row, and a row that reads the wrong value fails its own check.
+
+## Renames
+
+A rename comes only from a hint. `read_rename_hints` reads the rename file of `prodict/dump_inc.p`:
+
+| Line | Meaning |
+|---|---|
+| `T,old,new` | a table |
+| `F,table,old,new` | a field; the table is the name that it has in the first schema |
+| `I,table,old,new` | an index, with the table as for `F` |
+| `S,old,new` | a sequence, see the table of pending rows below |
+
+At most 100,000 lines are read (`MAX_HINT_LINES`). A blank line is skipped. Any other line that is not a hint is a problem with its line number, and the other lines still count; there is no comment form.
+
+A hint is applied only when all of these hold. Otherwise it is a problem, listed with its line, and it changes nothing; the diff never guesses a rename and never applies half of a hint.
+
+- Both names are present: the old name in the first schema, the new name in the second one. For a field or index, in the table that the hint names (its counterpart in the second schema when a hint renames the table).
+- The two names differ in more than case.
+- No other hint names the same old name or the same new name in the same scope. All the hints that share a name are refused, because the file does not say which one is right.
+
+## OpenEdge confirmation
+
+| Row | What the code does while it is pending | Test |
+|---|---|---|
+| RN01: the `S` line of the rename file | a sequence hint is read and reported, and not applied: the sequence is a removal and an addition (`SEQUENCE_HINTS_CONFIRMED`) | `a_sequence_rename_hint_is_not_applied` |
+| RN03: the `INDEX-FIELD` name after a `RENAME FIELD` | the field list of an index is compared as written, so an index that names a renamed field also shows a change of its field list | `an_index_that_names_a_renamed_field_shows_its_field_list_change` |
+
+## The command
+
+`oxabl db diff <a> <b> [--renames FILE] [--format text|json]`. `db` has the alias `database`; the name is in one place, the attribute of the `Db` variant in `main.rs`. `oxabl schema` is another command (the JSON Schema of `oxabl.toml`) and is not changed.
+
+- A side is a `.df` file or a folder (`df_files_in_dir`, loaded in that order with `SchemaLoader::load_files_without_metaschema`). The built-in tables are not part of either side. A folder with no `.df` file is refused, because an empty side would make every object of the other side an addition.
+- Exit `0`: the schemas are the same. `1`: they differ. `2`: a usage error, a path that cannot be read, a rename file that cannot be read (or over 16 MiB), or a side that did not load whole. A load error (`SCHEMA0001`) and a directive that the loader read and does not apply (`SCHEMA0020`: a `CHANGE`, an unknown form of `UPDATE`, `RENAME` or `DROP`) can hide a difference, so the command makes no diff. Other warnings go to stderr and the diff is made.
+- A hint problem is a warning on stderr and a line of `hintProblems` in the JSON. It does not change the exit code.
+
+### Text
+
+One line for each change. The first character says what: `+` added, `-` removed, `~` an attribute changed, `>` renamed. A field or index is `table.name`, and under a renamed table it has the new name of the table.
+
+```text
++ table t
+- field t.f
+~ field t.f: FORMAT "x(8)" -> "x(10)"
+~ table t: AREA "a" -> "b" (physical)
+> field t.a -> t.b
+```
+
+`(none)` is an attribute that the side does not set.
+
+### JSON
+
+```text
+{ "version": 1, "a": [paths], "b": [paths],
+  "tables": [ { "name", "change", "from"?, "attributes": [ { "keyword", "class", "old", "new" } ],
+                "fields": [ { "name", "change", "from"?, "attributes" } ], "indexes": [ ... ] } ],
+  "sequences": [ { "name", "change", "from"?, "attributes" } ],
+  "hintProblems": [ "line 3: ..." ] }
+```
+
+`change` is `added`, `removed`, `renamed`, `changed` or `same`. `old` and `new` are a text or `null`. The JSON is written by hand in `render.rs`, because `oxabl_schema` has no JSON dependency; the strings are escaped as JSON requires, and `crates/oxabl/tests/cli_tests/schema_diff_cli.rs` parses the output.
+
+## Bounds
+
+The pairing and the comparison are linear in the number of objects and attributes. The loader already bounds the number of tables and fields. The rename file has at most 100,000 lines, and the command reads at most 16 MiB of it. The reader and the diff take any text and never panic: a seeded test feeds the reader random text.
+
+## Tests
+
+- `crates/oxabl_schema/tests/diff.rs`: each kind of change for each kind of object, one test for each row of the attribute table, renames with and without a hint, the hints that are refused, the case-only change, the pending rows, the real rename file and `.df` pair of `prodict/dump_inc.p` (`fixtures/delta/dump-inc/`), and the JSON shape.
+- `crates/oxabl_schema/src/diff/attributes.rs`: the model structs against the table.
+- `crates/oxabl/tests/cli_tests/schema_diff_cli.rs`: the exit codes, the text, the JSON, a folder as a side, the rename file, and that the bare `oxabl schema` is as it was.
