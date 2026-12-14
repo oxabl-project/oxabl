@@ -82,7 +82,7 @@ pub fn run(
 /// The findings over an analysed file.
 pub fn check(scopes: &FileScopes, _program: StmtList, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     let fragment = ctx.source_context.is_include_fragment();
-    let Some((_, update)) = reported_main(scopes, fragment) else {
+    let Some((_, update)) = reported_main(scopes, ctx, fragment) else {
         return Vec::new();
     };
     vec![warning(
@@ -103,8 +103,12 @@ pub fn check(scopes: &FileScopes, _program: StmtList, ctx: &AnalysisContext) -> 
 
 /// The main block [`check`] reports, with its first update. The inlay hints
 /// show the same.
-pub(crate) fn reported_main(scopes: &FileScopes, fragment: bool) -> Option<(&UnitScopes, Update)> {
-    if not_judged(scopes) {
+pub(crate) fn reported_main<'s>(
+    scopes: &'s FileScopes,
+    ctx: &AnalysisContext,
+    fragment: bool,
+) -> Option<(&'s UnitScopes, Update)> {
+    if not_judged(scopes, ctx) {
         return None;
     }
     let main = scopes.units().first()?;

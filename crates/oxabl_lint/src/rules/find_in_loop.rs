@@ -53,6 +53,8 @@
 //!   transitive summaries that would show it are a later slice;
 //! - a loop that only counts (`DO i = 1 TO n`, `REPEAT` with no `GET NEXT` or
 //!   `FIND NEXT`), and `FOR FIRST` / `FOR LAST`, which read one record;
+//! - a table that a base class the index cannot read may shadow with a
+//!   temp-table or buffer of the same name;
 //! - a file the scope analysis cannot judge: a recovered parse, an unexpanded
 //!   include, or a file past its work budget.
 //!
@@ -69,7 +71,7 @@ use oxabl_semantic::AnalysisContext;
 
 use super::DB001;
 use super::handle_support::{quote, warning};
-use super::lock_support::{describe_block, not_judged};
+use super::lock_support::{Unread, describe_block, not_judged};
 
 /// Kebab-case rule name.
 pub const NAME: &str = "find-in-loop";
@@ -103,11 +105,16 @@ pub fn check(
     _program: StmtList,
     ctx: &AnalysisContext,
 ) -> Vec<Diagnostic> {
-    if not_judged(scopes) {
+    if not_judged(scopes, ctx) {
         return Vec::new();
     }
+    let unread = Unread::of(scopes);
     let mut diags = Vec::new();
     for e in effects.effects() {
+        // The table may be a temp-table that an unread base class defines.
+        if unread.effect(scopes, e) {
+            continue;
+        }
         let (Op::Read, Some(kind @ (ReadKind::Find | ReadKind::CanFind)), Some(lp)) =
             (e.op, e.read, e.per_row_of)
         else {

@@ -24,7 +24,7 @@ use oxabl_scope::{LockMode, Table};
 use oxabl_semantic::AnalysisContext;
 
 use crate::RunShared;
-use crate::rules::lock_support::{describe_block, not_judged};
+use crate::rules::lock_support::{describe_block, not_judged, scopes_not_judged};
 use crate::rules::{
     default_lock, implicit_transaction, procedure_wide_transaction, scope_widened, whole_index_scan,
 };
@@ -102,13 +102,17 @@ pub fn database_hints(
         return Vec::new();
     }
     let scopes = shared.scopes(program, ctx);
-    if not_judged(scopes) {
+    if scopes_not_judged(scopes) {
         return Vec::new();
     }
+    // Every kind but the index hint follows a rule, and a rule is silent in a
+    // file that is not judged. The index hint keeps its place before an
+    // include that did not arrive, but its DB002 flag follows the rule.
+    let judged = !not_judged(scopes, ctx);
     let tokens = shared.tokens(ctx);
     let mut hints = Vec::new();
     if kinds.locks {
-        for read in default_lock::reported_reads(scopes) {
+        for read in default_lock::reported_reads(scopes, ctx) {
             if let Some(mode) = read.lock.effective() {
                 hints.push(DatabaseHint::Lock { at: read.at, mode });
             }
@@ -129,7 +133,7 @@ pub fn database_hints(
                     name: choice.name.clone(),
                     reason: choice.reason,
                     whole: choice.whole,
-                    scan_reported: whole_index_scan::whole_scan(e).is_some(),
+                    scan_reported: judged && whole_index_scan::whole_scan(e).is_some(),
                 });
             }
         }
@@ -149,7 +153,9 @@ pub fn database_hints(
     }
     if kinds.transactions {
         let fragment = ctx.source_context.is_include_fragment();
-        if let Some((main, update)) = procedure_wide_transaction::reported_main(scopes, fragment) {
+        if let Some((main, update)) =
+            procedure_wide_transaction::reported_main(scopes, ctx, fragment)
+        {
             hints.push(DatabaseHint::Transaction {
                 block: trim(tokens, main.block(BlockId::ROUTINE).span),
                 described: describe_block(ctx.source, main, BlockId::ROUTINE),
@@ -157,7 +163,7 @@ pub fn database_hints(
                 procedure: true,
             });
         }
-        for (unit, block, update) in implicit_transaction::reported_blocks(scopes, fragment) {
+        for (unit, block, update) in implicit_transaction::reported_blocks(scopes, ctx, fragment) {
             hints.push(DatabaseHint::Transaction {
                 block: trim(tokens, unit.block(block).span),
                 described: describe_block(ctx.source, unit, block),

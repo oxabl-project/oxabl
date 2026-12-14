@@ -4,19 +4,62 @@
 //! here.
 
 use oxabl_ast::Span;
+use oxabl_effects::{Effect, Op};
 use oxabl_flow::{BlockId, BlockKind, UnitId, UnitKind};
 use oxabl_lexer::{Kind, Lexer};
 use oxabl_scope::{FileScopes, ReadKind, Table, TxKind, UnitScopes, Update, UpdateKind};
+use oxabl_semantic::AnalysisContext;
 
 use super::handle_support::quote;
 
-/// Whether the scope analysis gave an unknown for the file (a name or write it
-/// could not place). It does not cover a recovered parse or an include that
-/// did not arrive: the scope analysis gives no unknown for those, and a rule
-/// that must stay silent for them also checks `AnalysisContext::parse_recovered`
-/// and `elided_includes` (see `integrity_support::not_judged`).
-pub(crate) fn not_judged(scopes: &FileScopes) -> bool {
+/// Whether the rules over scopes, locks, transactions and the database leave
+/// the file unjudged: the scope analysis gave an unknown (a name or write it
+/// could not place), the parse recovered, or an include did not arrive. The
+/// scope analysis gives no unknown for the last two, and the text that is
+/// missing can hold a block, a buffer, a transaction, a field assignment or a
+/// record write. Every rule of `strict.transactions`, `strict.locks`,
+/// `strict.access` and `strict.integrity`, their selection functions and the
+/// inlay hints that follow them call this one function.
+pub(crate) fn not_judged(scopes: &FileScopes, ctx: &AnalysisContext) -> bool {
+    scopes_not_judged(scopes) || ctx.parse_recovered || !ctx.elided_includes.is_empty()
+}
+
+/// Whether the scope analysis gave an unknown for the file, and nothing else.
+/// Only the index inlay hint reads it: that hint keeps its place before an
+/// include that did not arrive, because the table of a read that comes before
+/// the include is known. Its `scan_reported` flag, which names DB002, and
+/// every other kind use [`not_judged`].
+pub(crate) fn scopes_not_judged(scopes: &FileScopes) -> bool {
     !scopes.unknown().is_empty()
+}
+
+/// The reads and buffers that an unread base class may shadow: the table of
+/// such a read is a guess, because the base class can define a temp-table or
+/// a buffer of the same name.
+pub(crate) struct Unread {
+    /// Where each unread read is, sorted.
+    reads: Vec<u32>,
+}
+
+impl Unread {
+    pub(crate) fn of(scopes: &FileScopes) -> Self {
+        let mut reads: Vec<u32> = scopes
+            .reads()
+            .iter()
+            .filter(|r| r.unread)
+            .map(|r| r.at.start)
+            .collect();
+        reads.sort_unstable();
+        Unread { reads }
+    }
+
+    /// Whether the effect is of a record that an unread base class may
+    /// shadow: a read marked so (a `CAN-FIND` reads with no buffer of its
+    /// own), or an effect of a marked buffer.
+    pub(crate) fn effect(&self, scopes: &FileScopes, e: &Effect) -> bool {
+        e.buffer.is_some_and(|b| scopes.buffer(b).unread)
+            || (e.op == Op::Read && self.reads.binary_search(&e.at.start).is_ok())
+    }
 }
 
 /// The statement form of a read, for a sentence.
@@ -125,7 +168,7 @@ pub(super) fn transaction_documented(unit: &UnitScopes, tx: BlockId) -> bool {
 
 /// Whether `block` is a transaction block the transaction rules report on:
 /// explicit, or implicit by a documented rule with an update of a table of
-/// the loaded schema. The main block of an include fragment is none: the
+/// the loaded schema that no unread base class may shadow. The main block of an include fragment is none: the
 /// includer decides which block the fragment's statements are in.
 pub(super) fn known_transaction(
     scopes: &FileScopes,
@@ -141,7 +184,8 @@ pub(super) fn known_transaction(
             !(fragment && unit.parent.is_none() && block == BlockId::ROUTINE)
                 && update
                     .buffer
-                    .is_some_and(|b| matches!(scopes.buffer(b).table, Table::Database(_)))
+                    .map(|b| scopes.buffer(b))
+                    .is_some_and(|b| matches!(b.table, Table::Database(_)) && !b.unread)
         }
         kind => kind == TxKind::Explicit,
     }

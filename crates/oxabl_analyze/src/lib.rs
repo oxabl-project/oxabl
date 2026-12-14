@@ -65,7 +65,7 @@ mod collect;
 
 pub use collect::{
     AnalysisEnv, CollectSettings, CollectedDiagnostic, CollectedDiagnostics, DiagnosticSource,
-    DirectInclude, ExpandOptions, ExpandedFile, IncludeExpansion, IncludeFinding,
+    DirectInclude, ExpandOptions, ExpandedFile, HintSettings, IncludeExpansion, IncludeFinding,
     IncludeOccurrence, IncludeOrigin, IncludeOriginDiagnostic, IncludeStep, LabelFile,
     ParsedExpanded, PlacedDefine, PreprocessMode, RuleSelection, SharedFactsSink,
     analyze_for_navigation, analyze_for_navigation_checked, analyze_for_navigation_parsed,

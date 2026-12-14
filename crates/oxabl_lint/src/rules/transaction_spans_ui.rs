@@ -51,6 +51,8 @@
 //!   routine block of a function, method or trigger), only because of a
 //!   temp-table update, or only when no schema is loaded;
 //! - in an include checked alone, its main block;
+//! - a table that a base class the index cannot read may shadow with a
+//!   temp-table or buffer of the same name;
 //! - a file the scope analysis cannot judge: a recovered parse, an unexpanded
 //!   include, or a file past its work budget.
 //!
@@ -93,7 +95,7 @@ pub fn run(
 
 /// The findings over an analysed file.
 pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> Vec<Diagnostic> {
-    if not_judged(scopes) {
+    if not_judged(scopes, ctx) {
         return Vec::new();
     }
     let fragment = ctx.source_context.is_include_fragment();

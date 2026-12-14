@@ -117,7 +117,7 @@ pub fn run(
 
 /// The findings over an analysed file.
 pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> Vec<Diagnostic> {
-    if not_judged(scopes) || is_class(scopes) {
+    if not_judged(scopes, ctx) || is_class(scopes) {
         return Vec::new();
     }
     // Reads into one buffer inside one outermost transaction block.
