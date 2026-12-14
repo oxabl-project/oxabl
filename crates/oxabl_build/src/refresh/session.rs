@@ -16,11 +16,11 @@ use super::outcome::{Delta, Observed, Outcome};
 use super::probe::now_ns;
 use super::settle::{Analyses, Settle};
 use super::snapshot::SnapshotFs;
-use super::tokens::TokenKey;
 use super::walk::walk_units;
 use crate::config::BuildWorkspace;
 use crate::paths::PathMap;
 use crate::store::{Analysis, FileRow, Loaded, Reading, tracked};
+use oxabl_pipeline::tokens::TokenKey;
 
 /// What a caller needs from a refresh besides the store changes.
 #[derive(Debug, Clone, Copy, Default)]

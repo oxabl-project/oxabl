@@ -2,16 +2,18 @@
 //! comments and without the amount of its white space.
 //!
 //! Two texts with one token hash give one analysis, so an edit that keeps the
-//! token hash of a file does not analyse again the nodes that read it
-//! (`docs/design/build-tool/store.md`, "Token hashes"). The hash covers the
-//! kind and the bytes of each token, the number of line ends between two
-//! tokens and whether they touch. It drops a comment only where the
-//! preprocessor and the lexer cannot read its text, and it keeps every byte of
-//! a directive line. A text that the preprocessor could read differently from
-//! its tokens has no token hash: [`token_hash`] gives `None`, and every edit of
-//! such a file analyses again what read it.
+//! token hash of a file does not analyse again what read it: the nodes of
+//! `oxabl build` (`docs/design/build-tool/store.md`, "Token hashes") and the
+//! kept parts of the daemon's workspace pass (`docs/design/workspace-pass.md`,
+//! "Token-equal edits"). The hash covers the kind and the bytes of each token,
+//! the number of line ends between two tokens and whether they touch. It drops
+//! a comment only where the preprocessor and the lexer cannot read its text,
+//! and it keeps every byte of a directive line. A text that the preprocessor
+//! could read differently from its tokens has no token hash: [`token_hash`]
+//! gives `None`, and every edit of such a file analyses again what read it.
 
 use oxabl_lexer::{Kind, Token, tokenize};
+use oxabl_workspace::PreprocessorConfig;
 
 /// The context of the key that a token hash is made with.
 const CONTEXT: &str = "oxabl 2026-12 token hash v1";
@@ -438,6 +440,28 @@ fn escapes_other_than_line_ends(line: &[u8], strings: &[std::ops::Range<usize>])
             .count();
         rest.get(skipped) != Some(&b'\n')
     })
+}
+
+/// Whether each predefined name that `preprocessor` gives a value expands to
+/// text that cannot open a comment or a string or escape a byte. When one does
+/// not, a dropped comment could land inside its value, so no analysis may be
+/// kept on a token hash.
+pub fn environment_is_neutral(preprocessor: &PreprocessorConfig) -> bool {
+    let neutral = |value: &str| {
+        value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_'))
+    };
+    neutral(&preprocessor.opsys)
+        && neutral(&preprocessor.window_system)
+        && preprocessor.proversion.as_deref().is_none_or(neutral)
+}
+
+/// Whether `{&FILE-NAME}` of a file with the path `name` expands to neutral
+/// text: a quote or a `~` in the path could open a string or escape a byte
+/// where the name lands.
+pub fn path_is_neutral(name: &str) -> bool {
+    !name.contains(['"', '\'', '~'])
 }
 
 fn contains_any(haystack: &str, needles: &[&str]) -> bool {

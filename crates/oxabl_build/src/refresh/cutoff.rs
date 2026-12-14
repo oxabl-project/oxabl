@@ -5,6 +5,7 @@
 
 use rustc_hash::FxHashSet;
 
+use oxabl_pipeline::tokens::{environment_is_neutral, path_is_neutral};
 use oxabl_workspace::PreprocessorConfig;
 
 use super::files::{Current, Files};
@@ -43,7 +44,7 @@ impl Cutoff {
         let token_equal_names = token_equal.iter().map(|id| name_of(*id)).collect();
         let awkward_paths = files
             .ids()
-            .filter(|id| name_of(*id).contains(['"', '\'', '~']))
+            .filter(|id| !path_is_neutral(&name_of(*id)))
             .collect();
         Cutoff {
             token_equal,
@@ -114,17 +115,4 @@ fn token_equal(files: &Files) -> FxHashSet<u32> {
             }
         })
         .collect()
-}
-
-/// Whether each predefined name the configuration gives a value expands to
-/// text that cannot open a comment or a string or escape a byte.
-fn environment_is_neutral(preprocessor: &PreprocessorConfig) -> bool {
-    let neutral = |value: &str| {
-        value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_'))
-    };
-    neutral(&preprocessor.opsys)
-        && neutral(&preprocessor.window_system)
-        && preprocessor.proversion.as_deref().is_none_or(neutral)
 }

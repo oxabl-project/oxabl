@@ -13,7 +13,6 @@ mod probe;
 mod session;
 mod settle;
 mod snapshot;
-mod tokens;
 mod walk;
 
 pub(crate) use listing::{is_rcode_name, is_temp_name};

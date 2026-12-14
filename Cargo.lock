@@ -2880,7 +2880,6 @@ version = "0.13.0"
 dependencies = [
  "blake3",
  "encoding_rs",
- "memchr",
  "oxabl_common",
  "oxabl_effects",
  "oxabl_index",
@@ -3167,6 +3166,7 @@ dependencies = [
 name = "oxabl_pipeline"
 version = "9.0.0"
 dependencies = [
+ "blake3",
  "codspeed-criterion-compat",
  "memchr",
  "oxabl_analyze",

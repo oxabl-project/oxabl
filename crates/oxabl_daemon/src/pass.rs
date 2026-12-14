@@ -15,6 +15,13 @@
 //! the kept parts of the other files into a new graph. The graph is the graph
 //! of a full pass over the same text.
 //!
+//! An input whose text changed and whose token hash did not
+//! ([`oxabl_pipeline::tokens`]) changes no part that read it, when every file
+//! that part read has a token hash and none of its rows holds a place in the
+//! changed file. The file itself is analysed again. So a save that only
+//! touches the comments or the white space of an include does not analyse its
+//! includers again.
+//!
 //! Two inputs of an analysis are not files, and a change of either makes a
 //! full pass (fail closed):
 //!
@@ -43,7 +50,11 @@ use std::sync::{Arc, Mutex};
 
 use oxabl_common::LintSeverityMap;
 use oxabl_daemon_protocol::SymbolRow;
+use oxabl_index::search::normalize_lexically;
 use oxabl_index::{DeferredProducers, SharedProducers};
+use oxabl_pipeline::tokens::{
+    TokenKey, environment_is_neutral, may_hide_text, path_is_neutral, token_hash,
+};
 use oxabl_pipeline::{
     Expansion, FilePart, LintPipeline, LintResult, PipelineConfig, ReverseGraph, SharedFacts,
     usage::FileUsage,
@@ -116,14 +127,33 @@ impl FileSystem for OverlayFileSystem {
     }
 }
 
-/// What a pass read of one file: the hash of the text, and the disk stamp
-/// taken before the read (`None` when the text came from a buffer).
+/// The key of the token hashes of the daemon. The kept parts live in the
+/// memory of one process, so one binary makes every hash, and a token hash
+/// depends only on the text it is made from: the decoding and the rest of the
+/// configuration change the text or nothing. The key needs no part of either.
+static TOKEN_KEY: std::sync::LazyLock<TokenKey> =
+    std::sync::LazyLock::new(|| TokenKey::new(blake3::hash(b"oxabl daemon pass").as_bytes()));
+
+/// The token hash of a text that a pass read, or `None` when its analysis may
+/// depend on more than its tokens.
+fn tokens_of(text: &str) -> Option<[u8; 32]> {
+    if may_hide_text(text.as_bytes()) {
+        return None;
+    }
+    token_hash(&TOKEN_KEY, text)
+}
+
+/// What a pass read of one file: the hash of the text, its token hash, and
+/// the disk stamp taken before the read (`None` when the text came from a
+/// buffer).
 #[derive(Clone)]
 struct ReadStamp {
     /// `None` when the read failed for another reason than a missing file:
     /// such a file counts as changed at each pass, so the files that read it
     /// are analysed again until it reads.
     hash: Option<blake3::Hash>,
+    /// The token hash of the text; `None` when the text has none.
+    tokens: Option<[u8; 32]>,
     disk: Option<FileStamp>,
 }
 
@@ -133,6 +163,9 @@ pub(crate) struct Stamping {
     fs: OverlayFileSystem,
     seen: Mutex<HashMap<PathBuf, ReadStamp>>,
     listed: Mutex<HashMap<PathBuf, FileStamp>>,
+    /// The pass before, whose records give the token hash of a text that it
+    /// read too, so a pass lexes only the texts that are new to it.
+    known: Option<Arc<KeptPass>>,
 }
 
 /// What a pass took from the file system, taken out of [`Stamping`].
@@ -142,12 +175,26 @@ struct Seen {
 }
 
 impl Stamping {
-    pub fn new(fs: OverlayFileSystem) -> Self {
+    pub fn new(fs: OverlayFileSystem, known: Option<Arc<KeptPass>>) -> Self {
         Stamping {
             fs,
             seen: Mutex::new(HashMap::new()),
             listed: Mutex::new(HashMap::new()),
+            known,
         }
+    }
+
+    /// The token hash of `text`, read at `path` with the content hash `hash`:
+    /// the one of the pass before when it read the same text there.
+    fn tokens(&self, path: &Path, hash: blake3::Hash, text: &str) -> Option<[u8; 32]> {
+        let known = self.known.as_ref().and_then(|kept| {
+            let &id = kept.table.ids.get(path)?;
+            match &kept.inputs[id as usize].read {
+                Some(Some(stamp)) if stamp.hash == Some(hash) => Some(stamp.tokens),
+                _ => None,
+            }
+        });
+        known.unwrap_or_else(|| tokens_of(text))
     }
 
     fn take(&self) -> Seen {
@@ -186,8 +233,11 @@ impl FileSystem for Stamping {
         // the next pass reads the file again.
         let disk = (!self.fs.overlay.contains_key(path)).then(|| FileStamp::capture(path.into()));
         let read = self.fs.read(path);
-        let hash = match &read {
-            Ok(text) => Some(blake3::hash(text.as_bytes())),
+        let (hash, tokens) = match &read {
+            Ok(text) => {
+                let hash = blake3::hash(text.as_bytes());
+                (Some(hash), self.tokens(path, hash, text))
+            }
             Err(error)
                 if matches!(
                     error.kind(),
@@ -196,11 +246,11 @@ impl FileSystem for Stamping {
             {
                 return read;
             }
-            Err(_) => None,
+            Err(_) => (None, None),
         };
         self.seen()
             .entry(path.to_path_buf())
-            .or_insert(ReadStamp { hash, disk });
+            .or_insert(ReadStamp { hash, tokens, disk });
         read
     }
 
@@ -243,9 +293,13 @@ impl FileSystem for Stamping {
 /// The file system of a pass.
 pub(crate) type PassFileSystem = ObservingFileSystem<Stamping>;
 
-/// The file system a pass reads through.
-pub(crate) fn pass_file_system(overlay: Overlay, disk: EncodedFileSystem) -> PassFileSystem {
-    ObservingFileSystem::new(Stamping::new(OverlayFileSystem { overlay, disk }))
+/// The file system a pass reads through. `known` is the pass before, if any.
+pub(crate) fn pass_file_system(
+    overlay: Overlay,
+    disk: EncodedFileSystem,
+    known: Option<Arc<KeptPass>>,
+) -> PassFileSystem {
+    ObservingFileSystem::new(Stamping::new(OverlayFileSystem { overlay, disk }, known))
 }
 
 /// What the analyses of a pass took from one path.
@@ -1168,11 +1222,15 @@ impl KeptPass {
     }
 
     /// The ids whose file is not as the pass read it. The table holds only the
-    /// ids that an entry reads.
-    fn changed_inputs(&mut self, overlay: &Overlay, disk: &EncodedFileSystem) -> Vec<bool> {
+    /// ids that an entry reads. An id whose text changed and whose token hash
+    /// did not is not changed: it is in [`Changes::token_equal`], and its
+    /// record now holds the new text.
+    fn changed_inputs(&mut self, overlay: &Overlay, disk: &EncodedFileSystem) -> Changes {
         let exists = |path: &Path| overlay.contains_key(path) || disk.exists(path);
         let mut changed = vec![false; self.inputs.len()];
+        let mut token_equal = vec![false; self.inputs.len()];
         let mut touched = Vec::new();
+        let mut retokened = Vec::new();
         for (id, moved) in changed.iter_mut().enumerate() {
             let path = &self.table.paths[id];
             let input = &self.inputs[id];
@@ -1181,6 +1239,11 @@ impl KeptPass {
                     ReadSince::Same => false,
                     ReadSince::Touched(now) => {
                         touched.push((id, now));
+                        false
+                    }
+                    ReadSince::TokenEqual(now) => {
+                        token_equal[id] = true;
+                        retokened.push((id, now));
                         false
                     }
                     ReadSince::Moved => true,
@@ -1201,7 +1264,21 @@ impl KeptPass {
                 stamp.disk = Some(now);
             }
         }
-        changed
+        // A file with the same tokens reads from its new text: a part kept on
+        // it holds for that text. One that also changed otherwise is cleared
+        // after the analyses (`clear_moved`).
+        for (id, now) in retokened {
+            if let Some(Some(stamp)) = &mut Arc::make_mut(&mut self.inputs[id]).read {
+                *stamp = now;
+            }
+        }
+        for (moved, equal) in changed.iter().zip(token_equal.iter_mut()) {
+            *equal &= !moved;
+        }
+        Changes {
+            changed,
+            token_equal,
+        }
     }
 
     /// Clear the record of each path that changed: the analyses of this pass
@@ -1212,18 +1289,70 @@ impl KeptPass {
         }
     }
 
-    /// The files to analyse: the new ones and the ones that read a path that
-    /// changed.
-    fn to_analyse(&self, files: &[PathBuf], changed: &[bool]) -> Vec<PathBuf> {
+    /// The files to analyse: the new ones, the ones that read a path that
+    /// changed, and the ones that read a path whose tokens did not change when
+    /// that path is the file itself or [`keeps`](Self::keeps) says no.
+    fn to_analyse(
+        &self,
+        files: &[PathBuf],
+        changes: &Changes,
+        preprocessor: &PreprocessorConfig,
+    ) -> Vec<PathBuf> {
+        let any_token_equal = changes.token_equal.contains(&true);
+        let neutral = any_token_equal && environment_is_neutral(preprocessor);
         files
             .iter()
             .filter(|path| {
-                self.entries
-                    .get(*path)
-                    .is_none_or(|entry| entry.inputs.iter().any(|&id| changed[id as usize]))
+                let Some(entry) = self.entries.get(*path) else {
+                    return true;
+                };
+                if entry.inputs.iter().any(|&id| changes.changed[id as usize]) {
+                    return true;
+                }
+                if !any_token_equal
+                    || !entry
+                        .inputs
+                        .iter()
+                        .any(|&id| changes.token_equal[id as usize])
+                {
+                    return false;
+                }
+                !neutral || !self.keeps(path, entry, &changes.token_equal)
             })
             .cloned()
             .collect()
+    }
+
+    /// Whether the part of `file`, which read a path whose text changed and
+    /// whose token hash did not, holds for the new text:
+    ///
+    /// - `file` is not one of those paths: the edited file is analysed again;
+    /// - every file it read has a token hash, as a file with none could make
+    ///   the text around a dropped comment read differently (a define with an
+    ///   open quote), and has a path that `{&FILE-NAME}` gives as neutral text;
+    /// - none of its rows holds a place in such a path. The edges and the
+    ///   symbol rows hold places in the bytes of `file` itself, and the usage
+    ///   rows name the include of each place they hold.
+    fn keeps(&self, file: &Path, entry: &Entry, token_equal: &[bool]) -> bool {
+        let usage_files = entry.file.usage.as_ref().map_or(&[][..], |u| &u.files[..]);
+        for &id in entry.inputs.iter() {
+            let path = &self.table.paths[id as usize];
+            if let Some(Some(stamp)) = &self.inputs[id as usize].read
+                && (stamp.tokens.is_none() || !path.to_str().is_some_and(path_is_neutral))
+            {
+                return false;
+            }
+            if !token_equal[id as usize] {
+                continue;
+            }
+            if path == file {
+                return false;
+            }
+            if !usage_files.is_empty() && usage_files.contains(&normalize_lexically(path)) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Keep the files of `again` that were analysed, with `scans` (the scan of
@@ -1267,11 +1396,22 @@ impl KeptPass {
     }
 }
 
+/// Which inputs of the kept parts changed, by id of [`PathTable`].
+struct Changes {
+    /// The text, the existence or the listing is not what the pass read.
+    changed: Vec<bool>,
+    /// The text is other text with the same token hash, and nothing else
+    /// changed.
+    token_equal: Vec<bool>,
+}
+
 /// How the text at a path compares with what a pass read there.
 enum ReadSince {
     Same,
     /// The same text, written since: the stamp to read from now on.
     Touched(FileStamp),
+    /// Other text with the same token hash: the record to read from now on.
+    TokenEqual(ReadStamp),
     Moved,
 }
 
@@ -1282,16 +1422,30 @@ fn read_since(
     disk: &EncodedFileSystem,
 ) -> ReadSince {
     let moved = |text: &str| Some(blake3::hash(text.as_bytes())) != stamp.hash;
+    // Other text: the record of it when its tokens are those of the text the
+    // pass read.
+    let retokened = |text: &str, disk: Option<FileStamp>| {
+        let tokens = stamp.tokens.and_then(|_| tokens_of(text));
+        if tokens.is_none() || tokens != stamp.tokens {
+            return ReadSince::Moved;
+        }
+        ReadSince::TokenEqual(ReadStamp {
+            hash: Some(blake3::hash(text.as_bytes())),
+            tokens,
+            disk,
+        })
+    };
     match overlay.get(path) {
         _ if stamp.hash.is_none() => ReadSince::Moved,
-        Some(text) if moved(text) => ReadSince::Moved,
+        Some(text) if moved(text) => retokened(text, None),
         Some(_) => ReadSince::Same,
         None if stamp.disk.as_ref().is_some_and(|disk| !disk.changed()) => ReadSince::Same,
         None => {
             let now = FileStamp::capture(path.to_path_buf());
             match disk.read(path) {
                 Ok(text) if !moved(&text) => ReadSince::Touched(now),
-                _ => ReadSince::Moved,
+                Ok(text) => retokened(&text, Some(now)),
+                Err(_) => ReadSince::Moved,
             }
         }
     }
@@ -1352,8 +1506,8 @@ pub(crate) fn incremental_pass(
         walk_met_link,
     } = list;
     let mut kept = previous.start(&files);
-    let changed = kept.changed_inputs(overlay, disk);
-    let mut again = kept.to_analyse(&files, &changed);
+    let changes = kept.changed_inputs(overlay, disk);
+    let mut again = kept.to_analyse(&files, &changes, &context.config.preprocessor);
     if Arc::ptr_eq(&files, &previous.files) {
         drop_missing_from_kept_list(&mut files, &mut kept, &mut again, overlay, disk);
     }
@@ -1377,7 +1531,7 @@ pub(crate) fn incremental_pass(
         let analysed = context.analyse(&again, &Producers::Lazy(&producers));
         (analysed, None, Some(sink))
     };
-    kept.clear_moved(&changed);
+    kept.clear_moved(&changes.changed);
     let seen = context.fs.inner().take();
     kept.install(&again, analysed, scans, &seen);
     kept.files = files;

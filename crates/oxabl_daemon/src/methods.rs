@@ -1409,7 +1409,11 @@ fn build_workspace_from(
     let (config, config_stamps, reused_config) = resolve_pass_config(root, generations, previous);
     let pass_list = resolve_pass_files(root, &config, start, reused_config)?;
     let disk = config.file_system();
-    let fs = pass::pass_file_system(overlay.clone(), config.file_system());
+    let fs = pass::pass_file_system(
+        overlay.clone(),
+        config.file_system(),
+        previous.map(|previous| Arc::clone(&previous.kept)),
+    );
     let collect = |path: &Path, expansion: &Expansion, result: &LintResult, fs: &dyn FileSystem| {
         pass::Inspected {
             symbols: collect_symbols(path, expansion, result, fs),

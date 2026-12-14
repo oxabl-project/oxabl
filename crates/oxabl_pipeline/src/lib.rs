@@ -128,6 +128,7 @@ pub mod schema_valexp;
 mod schema_view;
 mod source_actions;
 mod syntax;
+pub mod tokens;
 mod unit;
 pub mod usage;
 pub mod usings;

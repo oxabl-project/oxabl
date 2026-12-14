@@ -10,15 +10,12 @@ repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_build"
 oxabl_common = { path = "../oxabl_common", version = "5.0.0" }
 oxabl_effects = { path = "../oxabl_effects", version = "0.6.0" }
 oxabl_index = { path = "../oxabl_index", version = "11.0.0" }
-# The token hash of a file lexes its text (`refresh/tokens.rs`).
-oxabl_lexer = { path = "../oxabl_lexer", version = "6.0.0" }
 oxabl_pipeline = { path = "../oxabl_pipeline", version = "9.0.0" }
 oxabl_semantic = { path = "../oxabl_semantic", version = "11.0.0" }
 oxabl_sys = { path = "../oxabl_sys", version = "0.2.0" }
 oxabl_workspace = { path = "../oxabl_workspace", version = "7.0.0" }
 blake3 = "1"
 encoding_rs = "0.8"
-memchr = "2"
 rusqlite = { version = "0.41", features = ["bundled"] }
 rustc-hash = "2"
 serde_json = "1"
@@ -30,6 +27,7 @@ walkdir = "2"
 rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
+oxabl_lexer = { path = "../oxabl_lexer", version = "6.0.0" }
 tempfile = "3"
 
 # Not on the workspace lints yet: its counts are in tigerstyle-ratchet.txt

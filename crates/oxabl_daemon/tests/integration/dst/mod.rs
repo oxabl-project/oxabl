@@ -236,7 +236,9 @@ impl SimDaemon {
         Ok(rows)
     }
 
-    fn symbols(&mut self, needle: &str) -> Result<Vec<(String, String, String)>, String> {
+    /// The name, kind, file and span of each row. The span is compared too:
+    /// a kept row of a file whose text moved would hold an old place.
+    fn symbols(&mut self, needle: &str) -> Result<Vec<(String, String, String, String)>, String> {
         let response: SymbolSearchResponse = call(
             &self.dispatch,
             &self.host,
@@ -247,7 +249,7 @@ impl SimDaemon {
                 limit: 500,
             },
         )?;
-        let mut rows: Vec<(String, String, String)> = response
+        let mut rows: Vec<(String, String, String, String)> = response
             .symbols
             .into_iter()
             .map(|row| {
@@ -257,7 +259,12 @@ impl SimDaemon {
                     .and_then(|p| Path::new(p).file_name())
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                (row.name, format!("{:?}", row.kind), file)
+                (
+                    row.name,
+                    format!("{:?}", row.kind),
+                    file,
+                    format!("{:?}", row.span),
+                )
             })
             .collect();
         rows.sort();

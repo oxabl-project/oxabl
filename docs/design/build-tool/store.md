@@ -411,9 +411,9 @@ nothing.
 
 ### Token hashes
 
-A file that the refresh hashes also gets a token hash (`refresh/tokens.rs`): BLAKE3, keyed
-with a key derived from the [analysis identity](#analysis-identity), over the tokens of the
-decoded text. When the content hash of a file changes and its token hash does not, an
+A file that the refresh hashes also gets a token hash (`oxabl_pipeline::tokens`, which the
+daemon's workspace pass also uses): BLAKE3, keyed with a key derived from the [analysis
+identity](#analysis-identity), over the tokens of the decoded text. When the content hash of a file changes and its token hash does not, an
 analysis that read the file is kept (step 6): an edit of a comment or of white space in an
 include analyses none of its includers. The file still gets its new content hash and
 `changed_gen`, so every compile key that holds it changes and its units compile again.

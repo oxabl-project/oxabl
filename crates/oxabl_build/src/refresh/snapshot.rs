@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use oxabl_workspace::{EncodedFileSystem, FileSystem, SourceDecoding};
 
 use super::probe::{directory_hash, unreadable_hash};
-use super::tokens::{TokenKey, may_hide_text, token_hash};
+use oxabl_pipeline::tokens::{TokenKey, may_hide_text, token_hash};
 
 /// What the refresh knows about the bytes of one file: their hash, and the
 /// token hash of their text when it has one.
