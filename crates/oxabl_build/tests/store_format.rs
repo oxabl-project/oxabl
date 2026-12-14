@@ -42,6 +42,11 @@ const FORMATS: &[Format] = &[
         tables: "fa961bebb1b3daf169b0faca6ccd69b07589dc1a74161eb5be95afdd40098aa5",
         encodings: "70b6388cc929a4bbf3946864edd6d34517390a7727932d9ddb5ef805c6819bec",
     },
+    Format {
+        format: 8,
+        tables: "TBD",
+        encodings: "TBD",
+    },
 ];
 
 const FORMAT_5_TABLES: &str = include_str!("fixtures/store/format-5.sql");

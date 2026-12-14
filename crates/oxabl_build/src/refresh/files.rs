@@ -3,15 +3,37 @@ use std::path::Path;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::parallel;
-use super::probe::{Probe, Stat, hash_file, hash_holds, is_racy, probe};
+use super::probe::{Probe, Stat, hash_holds, is_racy, probe};
 use super::snapshot::{Known, SnapshotFs};
 use crate::store::FileRow;
 
-/// What a tracked path is now.
+/// What a tracked path is now. `tokens` is the token hash of a present file
+/// whose text has one (`refresh/tokens.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Current {
     Absent,
-    Present { stat: Stat, hash: [u8; 32] },
+    Present {
+        stat: Stat,
+        hash: [u8; 32],
+        tokens: Option<[u8; 32]>,
+    },
+}
+
+impl Current {
+    fn present(stat: Stat, known: Known) -> Self {
+        Current::Present {
+            stat,
+            hash: known.hash,
+            tokens: known.tokens,
+        }
+    }
+
+    fn known(&self) -> Option<Known> {
+        match *self {
+            Current::Absent => None,
+            Current::Present { hash, tokens, .. } => Some(Known { hash, tokens }),
+        }
+    }
 }
 
 /// One tracked path: its state now, and the row the store held for it.
@@ -37,15 +59,18 @@ pub struct Files {
     generation: u64,
 }
 
-fn current_of(path: &Path, probed: Probe, old: Option<&FileRow>) -> Current {
+fn current_of(path: &Path, probed: Probe, old: Option<&FileRow>, snapshot: &SnapshotFs) -> Current {
     match probed {
         Probe::Absent => Current::Absent,
         Probe::Present { stat, is_dir } => {
-            let hash = match old {
-                Some(row) if hash_holds(row, &stat) => row.hash.unwrap_or_default(),
-                _ => hash_file(path, is_dir),
+            let known = match old {
+                Some(row) if hash_holds(row, &stat) => Known {
+                    hash: row.hash.unwrap_or_default(),
+                    tokens: row.tokens,
+                },
+                _ => snapshot.hash_file(path, is_dir),
             };
-            Current::Present { stat, hash }
+            Current::present(stat, known)
         }
     }
 }
@@ -80,7 +105,7 @@ impl Files {
     ) {
         let probed = parallel::map(&jobs, |job| {
             let stat = job.stat.unwrap_or_else(|| probe(job.path));
-            current_of(job.path, stat, old.get(&job.id))
+            current_of(job.path, stat, old.get(&job.id), snapshot)
         });
         for (job, current) in jobs.iter().zip(probed) {
             self.insert(job.id, job.path, current, old.remove(&job.id), snapshot);
@@ -95,8 +120,8 @@ impl Files {
         old: Option<FileRow>,
         snapshot: &SnapshotFs,
     ) {
-        if let Current::Present { hash, .. } = current {
-            snapshot.learn(path.to_path_buf(), Known { hash });
+        if let Some(known) = current.known() {
+            snapshot.learn(path.to_path_buf(), known);
         }
         if differs(old.as_ref(), &current) {
             self.changed.insert(id);
@@ -122,14 +147,14 @@ impl Files {
         let current = match probe(path) {
             Probe::Absent => Current::Absent,
             Probe::Present { stat, is_dir } => {
-                let hash = snapshot
+                let known = snapshot
                     .known(path)
-                    .map_or_else(|| hash_file(path, is_dir), |k| k.hash);
-                Current::Present { stat, hash }
+                    .unwrap_or_else(|| snapshot.hash_file(path, is_dir));
+                Current::present(stat, known)
             }
         };
-        if let Current::Present { hash, .. } = current {
-            snapshot.learn(path.to_path_buf(), Known { hash });
+        if let Some(known) = current.known() {
+            snapshot.learn(path.to_path_buf(), known);
         }
         self.map.insert(id, Tracked { current, old: None });
     }
@@ -138,13 +163,12 @@ impl Files {
     pub fn reprobe(&mut self, id: u32, path: &Path, snapshot: &SnapshotFs) {
         let current = match probe(path) {
             Probe::Absent => Current::Absent,
-            Probe::Present { stat, is_dir } => Current::Present {
-                stat,
-                hash: hash_file(path, is_dir),
-            },
+            Probe::Present { stat, is_dir } => {
+                Current::present(stat, snapshot.hash_file(path, is_dir))
+            }
         };
-        if let Current::Present { hash, .. } = current {
-            snapshot.learn(path.to_path_buf(), Known { hash });
+        if let Some(known) = current.known() {
+            snapshot.learn(path.to_path_buf(), known);
         }
         if let Some(tracked) = self.map.get_mut(&id) {
             if differs(tracked.old.as_ref(), &current) {
@@ -171,9 +195,9 @@ impl Files {
             (Some(old), false) => old.changed_gen,
             _ => self.generation,
         };
-        let (present, stat, hash) = match tracked.current {
-            Current::Absent => (false, None, None),
-            Current::Present { stat, hash } => (true, Some(stat), Some(hash)),
+        let (present, stat, hash, tokens) = match tracked.current {
+            Current::Absent => (false, None, None, None),
+            Current::Present { stat, hash, tokens } => (true, Some(stat), Some(hash), tokens),
         };
         let stat = stat.unwrap_or(Stat::ABSENT);
         let row = FileRow {
@@ -185,6 +209,7 @@ impl Files {
             ino_high: stat.ino_high,
             dev: stat.dev,
             hash,
+            tokens,
             observed_ns: self.observed_ns,
             changed_gen,
             tracked_by: bits,
@@ -193,6 +218,7 @@ impl Files {
             None => true,
             Some(old) => {
                 changed
+                    || old.tokens != row.tokens
                     || old.tracked_by != bits
                     || old.present != row.present
                     || (present && Stat::of_row(old) != stat)

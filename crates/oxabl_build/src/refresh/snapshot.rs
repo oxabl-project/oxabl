@@ -5,12 +5,15 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use oxabl_workspace::{EncodedFileSystem, FileSystem, SourceDecoding};
 
-use super::probe::unreadable_hash;
+use super::probe::{directory_hash, unreadable_hash};
+use super::tokens::{TokenKey, may_hide_text, token_hash};
 
-/// What the refresh knows about the bytes of one file.
-#[derive(Debug, Clone, Copy)]
+/// What the refresh knows about the bytes of one file: their hash, and the
+/// token hash of their text when it has one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Known {
     pub hash: [u8; 32],
+    pub tokens: Option<[u8; 32]>,
 }
 
 /// The files of one refresh as it hashed them. A read hashes the bytes it
@@ -21,15 +24,17 @@ pub struct Known {
 pub struct SnapshotFs {
     inner: EncodedFileSystem,
     decoding: SourceDecoding,
+    key: TokenKey,
     known: RwLock<HashMap<PathBuf, Known>>,
     drift: Mutex<BTreeSet<PathBuf>>,
 }
 
 impl SnapshotFs {
-    pub fn new(decoding: SourceDecoding) -> Self {
+    pub fn new(decoding: SourceDecoding, key: TokenKey) -> Self {
         SnapshotFs {
             inner: EncodedFileSystem::new(decoding),
             decoding,
+            key,
             known: RwLock::default(),
             drift: Mutex::default(),
         }
@@ -58,8 +63,55 @@ impl SnapshotFs {
         std::mem::take(&mut *self.drift.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// The raw bytes of `path` and their hash, compared with what is known.
-    fn read_bytes(&self, path: &Path) -> io::Result<(Vec<u8>, [u8; 32])> {
+    /// The hash of the bytes at `path` and the token hash of their text. A
+    /// directory and an unreadable file have their own marker hashes and no
+    /// token hash.
+    pub fn hash_file(&self, path: &Path, is_dir: bool) -> Known {
+        if is_dir {
+            return Known {
+                hash: directory_hash(),
+                tokens: None,
+            };
+        }
+        match std::fs::read(path) {
+            Ok(bytes) => Known {
+                hash: *blake3::hash(&bytes).as_bytes(),
+                tokens: self.tokens_of_bytes(bytes),
+            },
+            Err(_) => Known {
+                hash: unreadable_hash(),
+                tokens: None,
+            },
+        }
+    }
+
+    fn tokens_of_bytes(&self, bytes: Vec<u8>) -> Option<[u8; 32]> {
+        if may_hide_text(&bytes) {
+            return None;
+        }
+        let text = self.decoding.decode(bytes).ok()?.text;
+        token_hash(&self.key, &text)
+    }
+
+    /// Record the token hash of the text of `path`, read for the first time
+    /// in this refresh with the bytes that hash to `hash`.
+    fn learn_tokens(&self, path: &Path, hash: [u8; 32], raw_hides_text: bool, text: &str) {
+        let tokens = if raw_hides_text {
+            None
+        } else {
+            token_hash(&self.key, text)
+        };
+        let mut known = self.known.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = known.get_mut(path)
+            && entry.hash == hash
+        {
+            entry.tokens = tokens;
+        }
+    }
+
+    /// The raw bytes of `path` and their hash, compared with what is known,
+    /// and whether this read is the first one of `path` in this refresh.
+    fn read_bytes(&self, path: &Path) -> io::Result<(Vec<u8>, [u8; 32], bool)> {
         let mut file = std::fs::File::open(path)?;
         let mut bytes = Vec::with_capacity(file.metadata()?.len() as usize);
         file.read_to_end(&mut bytes)?;
@@ -70,6 +122,7 @@ impl SnapshotFs {
             .unwrap_or_else(|e| e.into_inner())
             .get(path)
             .map(|known| known.hash == hash);
+        let mut first = false;
         match agrees {
             Some(true) => {}
             Some(false) => {
@@ -79,14 +132,31 @@ impl SnapshotFs {
                     .insert(path.to_path_buf());
             }
             None => {
-                self.known
-                    .write()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .entry(path.to_path_buf())
-                    .or_insert(Known { hash });
+                let mut known = self.known.write().unwrap_or_else(|e| e.into_inner());
+                if !known.contains_key(path) {
+                    known.insert(path.to_path_buf(), Known { hash, tokens: None });
+                    first = true;
+                }
             }
         }
-        Ok((bytes, hash))
+        Ok((bytes, hash, first))
+    }
+
+    /// The text of `bytes`, read from `path`, and the token hash of a first
+    /// read recorded.
+    fn decode_read(
+        &self,
+        path: &Path,
+        bytes: Vec<u8>,
+        hash: [u8; 32],
+        first: bool,
+    ) -> io::Result<Arc<str>> {
+        let hides = first && may_hide_text(&bytes);
+        let text: Arc<str> = Arc::from(self.decoding.decode(bytes)?.text);
+        if first {
+            self.learn_tokens(path, hash, hides, &text);
+        }
+        Ok(text)
     }
 
     /// The text of `path` as the analysis of that file reads it, and the hash
@@ -94,10 +164,7 @@ impl SnapshotFs {
     /// fails.
     pub fn read_hashed(&self, path: &Path) -> (io::Result<Arc<str>>, [u8; 32]) {
         match self.read_bytes(path) {
-            Ok((bytes, hash)) => {
-                let text = self.decoding.decode(bytes).map(|t| Arc::from(t.text));
-                (text, hash)
-            }
+            Ok((bytes, hash, first)) => (self.decode_read(path, bytes, hash, first), hash),
             Err(e) => (Err(e), unreadable_hash()),
         }
     }
@@ -105,8 +172,8 @@ impl SnapshotFs {
 
 impl FileSystem for SnapshotFs {
     fn read(&self, path: &Path) -> io::Result<Arc<str>> {
-        let (bytes, _) = self.read_bytes(path)?;
-        Ok(Arc::from(self.decoding.decode(bytes)?.text))
+        let (bytes, hash, first) = self.read_bytes(path)?;
+        self.decode_read(path, bytes, hash, first)
     }
 
     fn exists(&self, path: &Path) -> bool {

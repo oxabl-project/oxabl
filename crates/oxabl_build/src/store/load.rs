@@ -90,11 +90,15 @@ impl Reading<'_> {
         let mut files = Vec::new();
         let mut statement = self.tx.prepare(
             "SELECT path_id, present, size, mtime_ns, ctime_ns, ino, dev, hash,
-                    observed_ns, changed_gen, tracked_by, ino_high FROM files",
+                    observed_ns, changed_gen, tracked_by, ino_high, tokens FROM files",
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
             let hash = match row.get::<_, Option<Vec<u8>>>(7)? {
+                Some(bytes) => Some(hash_of(bytes)?),
+                None => None,
+            };
+            let tokens = match row.get::<_, Option<Vec<u8>>>(12)? {
                 Some(bytes) => Some(hash_of(bytes)?),
                 None => None,
             };
@@ -109,6 +113,7 @@ impl Reading<'_> {
                     ino_high: row.get::<_, i64>(11)?.cast_unsigned(),
                     dev: row.get::<_, Option<i64>>(6)?.unwrap_or(0) as u64,
                     hash,
+                    tokens,
                     observed_ns: row.get(8)?,
                     changed_gen: row.get::<_, i64>(9)? as u64,
                     tracked_by: row.get::<_, i64>(10)? as u8,

@@ -843,6 +843,36 @@ Measured, not worth it:
 
 Open: the daemon still builds a `serde_json::Value` for each answer and writes it (`Message` of `lsp_server` holds a `Value`): 27% of the CPU of the tokens answer and 22% of the diagnostics answer. A write straight from the typed struct needs a frame that is not a `Message` in the daemon's send path, and the in-memory connections of the tests would have to take it too.
 
+## The build plan after an edit
+
+`scripts/bench/build-plan.sh` measures `oxabl build --plan` on a generated
+workspace with a settled store: a plan with no change (`noop`), a plan after a
+comment line is added to `inc/hot/h0.i` (`hot-comment`, which the token hash
+of the file keeps from analysing any includer, `docs/design/build-tool/store.md`,
+"Token hashes"), and a plan after a statement is added to it (`hot-token`,
+which analyses every includer). The workers are the fake AVM, and each binary
+has its own copy of the workspace, because the hash of the executable is in
+the analysis identity.
+
+```sh
+scripts/bench/build-plan.sh --preset erp --oxabl target/release/oxabl --runs 10
+```
+
+On `erp` (`inc/hot/h0.i` has 5,037 includers), 12 threads, a release build
+with frame pointers, before and after the token hash:
+
+| Plan | Before | After |
+| --- | --- | --- |
+| No change | 223.5 ms, 2.87 G instructions | 228.8 ms, 2.89 G instructions |
+| A comment line in `h0.i` | 4.2 to 5.1 s, 196.8 G instructions | 254 ms, 3.07 G instructions |
+| A statement in `h0.i` | 5.2 s, 196.9 G instructions | 5.2 s, 197.1 G instructions |
+| No store (every file analysed) | 6.03 s, 255.2 G instructions | 6.21 s, 277.4 G instructions |
+
+The plan with no store lexes each file once more for its token hash. The first
+edit of a file after a change of the analysis identity (a new binary) still
+analyses its includers, because its stored token hash was made under the old
+identity.
+
 ## CodSpeed
 
 The job `codspeed` uses the Simulation instrument: it runs each bench one time
