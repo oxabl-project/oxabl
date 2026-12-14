@@ -13,7 +13,7 @@ use crate::Kind;
 /// // - TRIM(x)          -> Kind::Trim
 /// ```
 #[inline]
-pub fn is_callable_kind(kind: Kind) -> bool {
+pub const fn is_callable_kind(kind: Kind) -> bool {
     matches!(
         kind,
         Kind::Identifier

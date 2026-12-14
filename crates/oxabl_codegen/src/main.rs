@@ -740,6 +740,43 @@ pub fn generate_kind_enum(keywords: &[Keyword]) -> String {
     output.push_str("    /// Include positional argument reference: {0}, {1}, {2}, etc.\n");
     output.push_str("    IncludeArgReference,\n");
     output.push_str("}\n");
+    output.push_str(&generate_kind_list(&output));
+    output
+}
+
+/// `Kind::COUNT` and `Kind::ALL`, read from the variant lines of the generated
+/// enum, so a table indexed by `kind as usize` can be built at compile time.
+fn generate_kind_list(enum_text: &str) -> String {
+    let variants: Vec<&str> = enum_text
+        .lines()
+        .filter_map(|line| line.strip_prefix("    ")?.strip_suffix(','))
+        .filter(|name| name.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .collect();
+    let mut output = String::new();
+    output.push_str("\nimpl Kind {\n");
+    output.push_str("    /// The number of kinds.\n");
+    output.push_str(&format!(
+        "    pub const COUNT: usize = {};\n\n",
+        variants.len()
+    ));
+    output
+        .push_str("    /// Every kind, in the order of the enum: `Kind::ALL[k as usize] == k`.\n");
+    output.push_str("    pub const ALL: [Kind; Kind::COUNT] = [\n");
+    for variant in &variants {
+        output.push_str(&format!("        Kind::{variant},\n"));
+    }
+    output.push_str("    ];\n");
+    output.push_str("}\n\n");
+    output.push_str("const _: () = {\n");
+    output.push_str("    let mut index = 0;\n");
+    output.push_str("    while index < Kind::COUNT {\n");
+    output.push_str("        assert!(Kind::ALL[index] as usize == index);\n");
+    output.push_str("        index += 1;\n");
+    output.push_str("    }\n");
+    output.push_str("    // `IncludeArgReference` is the last kind of the enum, so no kind\n");
+    output.push_str("    // follows the ones that `ALL` holds.\n");
+    output.push_str("    assert!(Kind::IncludeArgReference as usize + 1 == Kind::COUNT);\n");
+    output.push_str("};\n");
     output
 }
 
@@ -945,7 +982,7 @@ pub fn generate_callable_rs(keywords: &[Keyword]) -> String {
     output.push_str("/// // - TRIM(x)          -> Kind::Trim\n");
     output.push_str("/// ```\n");
     output.push_str("#[inline]\n");
-    output.push_str("pub fn is_callable_kind(kind: Kind) -> bool {\n");
+    output.push_str("pub const fn is_callable_kind(kind: Kind) -> bool {\n");
     output.push_str("    matches!(\n");
     output.push_str("        kind,\n");
     output.push_str("        Kind::Identifier\n");

@@ -377,6 +377,19 @@ pub struct Parser<'a> {
     end_tokens: Option<u32>,
 }
 
+/// Whether each kind can stand as an identifier, by `kind as usize`: one load
+/// in place of the chain of `matches!` of [`Parser::identifier_kind`], which
+/// the parser asks about for most tokens.
+static IDENTIFIER_KINDS: [bool; Kind::COUNT] = {
+    let mut table = [false; Kind::COUNT];
+    let mut index = 0;
+    while index < Kind::COUNT {
+        table[index] = Parser::identifier_kind(Kind::ALL[index]);
+        index += 1;
+    }
+    table
+};
+
 impl<'a> Parser<'a> {
     pub fn new(tokens: &'a [Token], source: &'a str) -> Self {
         debug_assert!(!tokens.is_empty(), "Token slice must contain at least EOF");
@@ -1866,7 +1879,13 @@ impl<'a> Parser<'a> {
     /// ABL is very permissive about using keywords as identifiers. This includes
     /// all callable kinds (functions) plus many statement/option keywords like
     /// BUFFER, TEMP-TABLE, PRIMARY, INITIAL, EXTENT, etc.
+    #[inline(always)]
     fn can_be_identifier(kind: Kind) -> bool {
+        IDENTIFIER_KINDS[kind as usize]
+    }
+
+    /// The rule that [`IDENTIFIER_KINDS`] holds for each kind.
+    const fn identifier_kind(kind: Kind) -> bool {
         is_callable_kind(kind)
             || Self::is_general_ident_keyword(kind)
             || Self::is_oo_or_type_ident_keyword(kind)
@@ -1876,7 +1895,7 @@ impl<'a> Parser<'a> {
             || Self::is_widget_or_ui_ident_keyword(kind)
     }
 
-    fn is_general_ident_keyword(kind: Kind) -> bool {
+    const fn is_general_ident_keyword(kind: Kind) -> bool {
         matches!(
             kind,
             Kind::Buffer
@@ -1944,7 +1963,7 @@ impl<'a> Parser<'a> {
         )
     }
 
-    fn is_oo_or_type_ident_keyword(kind: Kind) -> bool {
+    const fn is_oo_or_type_ident_keyword(kind: Kind) -> bool {
         matches!(
             kind,
             // OO-ABL keywords (all unreserved except SET which is already handled)
@@ -1992,7 +2011,7 @@ impl<'a> Parser<'a> {
         )
     }
 
-    fn is_dataset_or_event_ident_keyword(kind: Kind) -> bool {
+    const fn is_dataset_or_event_ident_keyword(kind: Kind) -> bool {
         matches!(
             kind,
             // Dataset / data-source keywords (unreserved)
@@ -2049,7 +2068,7 @@ impl<'a> Parser<'a> {
         )
     }
 
-    fn is_system_handle_ident_keyword(kind: Kind) -> bool {
+    const fn is_system_handle_ident_keyword(kind: Kind) -> bool {
         matches!(
             kind,
             // System handles and built-in functions used in expression position
@@ -2102,7 +2121,7 @@ impl<'a> Parser<'a> {
         )
     }
 
-    fn is_method_ident_keyword(kind: Kind) -> bool {
+    const fn is_method_ident_keyword(kind: Kind) -> bool {
         matches!(
             kind,
             // Handle attribute/method names (used after ':' in postfix access)
@@ -2163,7 +2182,7 @@ impl<'a> Parser<'a> {
         )
     }
 
-    fn is_widget_or_ui_ident_keyword(kind: Kind) -> bool {
+    const fn is_widget_or_ui_ident_keyword(kind: Kind) -> bool {
         matches!(
             kind,
             // Frame/widget attribute names (e.g. frame hdr:page-top = false.)
