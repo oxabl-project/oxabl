@@ -457,6 +457,68 @@ The test `crates/oxabl/tests/cli_tests/schema_cache.rs` is the guard: a test bui
 the schema files that a run parses, and the second run of a command must parse
 none.
 
+## File discovery and file reads
+
+Discovery is the walk of `oxabl_workspace::discovery`: `walkdir`, one thread,
+the output sorted. A read is `EncodedFileSystem::read`: `std::fs::read`, then
+the decode. They are a small part of a run, so they stay as they are.
+
+The share of a run, on the generated `medium` and `erp` workspaces
+(`oxabl check src`, release binary, warm page cache, Linux, btrfs):
+
+| Part | Input | Cost |
+| --- | --- | --- |
+| The walk | `erp/src`, 10,386 roots | 31 M user and 12 M kernel instructions for each walk, about 5 ms; `check` of `erp` is 308 G instructions, so 0.014% |
+| The walk, syscalls | the same | 282 `getdents64`, 145 `openat`, 145 `fstat`, no `statx` for a file (`walkdir` reads the file type from the directory entry) |
+| The reads and path lookups | `check src` of `medium` | 2.9% of the cycles: the kernel side of `read` 1.0%, `statx` 1.0%, `openat` 0.7%, `close` 0.2% (`perf record -g`, kernel frames) |
+| All of the kernel | `check src` of `medium` | 8.8% of the cycles; the rest is page faults, `futex` and `madvise` |
+| The same reads in the daemon | first `workspace_symbols` call through `oxabl mcp` on `medium` | 17,829 `openat`, 50,711 `statx`, 35,634 `read`, as `check` has (16,681, 49,701, 33,284) |
+
+Both discovery and reads are under 5% of a run, so a parallel walk and an
+asynchronous reader have nothing to win. A cold page cache (the pages of the
+files dropped with `posix_fadvise`) makes the serial read of the 150 MB of
+`erp/src` take 0.92 s instead of 0.08 to 0.10 s. `check` reads on all of its
+threads, so it overlaps this wait.
+
+The syscall count is higher than the file count, and it is not the walk. A
+root expands its includes, and each root that uses an include reads it again:
+`erp` has 14,380 files and `check src` makes 287,114 `openat` calls (20 for
+each file). On `medium`, 13,722 of the 16,675 `openat` calls of `check -j 1
+src` open an include, and `inc/lib/l0.i` is opened 785 times. Each include lookup also asks `statx` for
+each include path in order, and about half of the answers are `ENOENT`.
+
+Tossed, with the numbers (`read_probe`, a throwaway program that read the 14,380
+files of `erp` three times, perf stat, three runs of each):
+
+- Reading into a reusable 64 KiB buffer with no `statx` on the descriptor, then
+  copying the bytes into a `Vec` of the right size. Kernel instructions fall
+  5.5% (950 M to 900 M), because the `statx` is gone. User cycles rise from 71 M
+  to 122 M, because of the extra copy, so the cycles of the two together are
+  941 M and 957 M. No gain.
+- `Vec::with_capacity(16 KiB)`, `read_to_end` and `shrink_to_fit`. User
+  instructions rise from 73 M to 86 M, the total cycles do not change.
+- Skipping the second `read` (the probe that returns 0 at the end of the file),
+  which would make a short read the end of the file. That holds for a local
+  file system and not for every network file system, and the failure is a
+  silent cut of a source file. Not measured, because the risk is not worth one
+  cheap `read` call.
+
+What is left is the second path lookup of an include: `resolve_include` calls
+`exists` (one `statx` of the path), and the read opens the same path. A single
+"open, or not found" call would save one lookup for each include read, about
+14,500 of the 29,000 path `statx` calls of `check src` on `medium`. The
+most it can save is below 0.5% of the cycles, and it changes the
+`FileSystem` trait and the observations that `ObservingFileSystem` records, so
+it stays undone until a measurement says otherwise.
+
+Before a timing of anything that opens files, compare `openat` and `openat2`.
+On the machine of this measurement, `openat` took 4.6 to 6.9 µs and `openat2`
+2.5 to 4.0 µs in a loop of 200,000 calls, and `perf record -g` of that loop
+showed `perf_syscall_enter`, `trace_call_bpf_faultable` and `bpf_trace_printk`
+under `openat`: a BPF program was hooked to the syscall. Time from such a
+machine is not comparable with a clean one. The counts and the instructions
+above do not depend on the hook.
+
 ## The scan for SHARED producers
 
 A `DEFINE SHARED` consumer finds its `NEW SHARED` producer in a map of the
