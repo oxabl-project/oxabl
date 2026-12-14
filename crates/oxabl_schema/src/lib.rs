@@ -62,6 +62,12 @@ pub use tree::{
 mod names;
 pub use names::{NameProblem, SCHEMA_NAME_LENGTH_MAX, SchemaNameKind, check_schema_name};
 
+mod diff;
+pub use diff::{
+    AttrChange, AttrClass, FieldDiff, IndexDiff, MAX_HINT_LINES, NameHint, ObjectChange,
+    RenameHints, SchemaDiff, SequenceDiff, TableDiff, diff, read_rename_hints,
+};
+
 mod display_format;
 pub use display_format::{
     DisplayFormat, FormatError, FormatKind, FormatProblem, parse_display_format,
