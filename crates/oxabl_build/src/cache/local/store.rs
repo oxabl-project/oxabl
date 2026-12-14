@@ -98,6 +98,9 @@ fn fill(
 /// Unix, a flush of each file on Windows). An entry that another process installed first
 /// is dropped.
 fn install(layout: &Layout, built: Vec<Built>) -> Vec<(CompileKey, StoreOutcome, u64)> {
+    if built.is_empty() {
+        return Vec::new();
+    }
     let _ = flush_batch(
         layout.base(),
         built.iter().map(|entry| entry.directory.clone()),
