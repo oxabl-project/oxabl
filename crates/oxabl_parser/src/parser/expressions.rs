@@ -37,7 +37,12 @@ impl Parser<'_> {
         if !self.check(Kind::KwIf) {
             return self.parse_or();
         }
+        self.parse_if_then_else()
+    }
 
+    /// `IF condition THEN value ELSE value`, at its `IF`.
+    #[inline(never)]
+    fn parse_if_then_else(&mut self) -> ParseResult<ExprId> {
         // Prefix form: capture `lo` from the IF token before advancing so the
         // span covers the leading IF (R1.1 full-extent rule).
         let lo = self.peek().start;
