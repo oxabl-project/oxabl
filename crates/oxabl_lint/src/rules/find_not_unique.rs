@@ -92,7 +92,7 @@ pub fn check(
     _program: StmtList,
     ctx: &AnalysisContext,
 ) -> Vec<Diagnostic> {
-    if not_judged(scopes) {
+    if not_judged(scopes, ctx) {
         return Vec::new();
     }
     let mut diags = Vec::new();

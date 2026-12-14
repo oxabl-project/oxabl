@@ -40,6 +40,8 @@
 //! - a read of a temp-table, or of a table the loaded schema does not have
 //!   (with no schema, nothing is reported);
 //! - a search with text the preprocessor did not expand in its phrase;
+//! - a table that a base class the index cannot read may shadow with a
+//!   temp-table or buffer of the same name;
 //! - a file the scope analysis cannot judge: a recovered parse, an unexpanded
 //!   include, or a file past its work budget.
 //!
@@ -56,7 +58,7 @@ use oxabl_semantic::AnalysisContext;
 
 use super::DB006;
 use super::handle_support::warning;
-use super::lock_support::not_judged;
+use super::lock_support::{Unread, not_judged};
 
 /// Kebab-case rule name.
 pub const NAME: &str = "unknown-use-index";
@@ -89,11 +91,16 @@ pub fn check(
     _program: StmtList,
     ctx: &AnalysisContext,
 ) -> Vec<Diagnostic> {
-    if not_judged(scopes) {
+    if not_judged(scopes, ctx) {
         return Vec::new();
     }
+    let unread = Unread::of(scopes);
     let mut diags = Vec::new();
     for e in effects.effects() {
+        // The table may be a temp-table that an unread base class defines.
+        if unread.effect(scopes, e) {
+            continue;
+        }
         let (Op::Read, Table::Database(table), Some(problem), Some(name)) =
             (e.op, &e.table, e.use_index_fault, &e.use_index)
         else {
