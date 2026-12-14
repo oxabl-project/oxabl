@@ -17,8 +17,10 @@ mod value;
 use crate::grammar::ObjectKind;
 use crate::schema::{Field, Index, Schema, SchemaType, Sequence, Table};
 
-use self::layout::{Line, Subject, attribute_lines, row_for};
-use self::value::{Rendered, quote, render};
+use self::layout::{Line, attribute_lines, row_for, rows, values};
+use self::value::{Rendered, Style, is_keyword_text, quote, render};
+
+pub(crate) use self::layout::Subject;
 
 pub use self::trailer::{trailer, trailer_count};
 pub use self::value::AttrValue;
@@ -147,6 +149,84 @@ pub fn attribute_text(
     }
 }
 
+/// The lines that make an `UPDATE` give attribute `keyword` of `subject` the
+/// value that `subject` holds. An attribute that `subject` does not set is
+/// cleared when the grammar has a way to write that: `?` for a text, `no` for
+/// a `yes`/`no` value, the negative keyword of a flag, and `?` for the limit of
+/// a sequence (`VALMSG` is the exception: `""`). `None` when no line can write it: a flag with no negative
+/// keyword (`FROZEN`, `UNIQUE`), a number, or an attribute that the grammar
+/// does not know. A trigger is not written here: the event of a removed
+/// trigger needs the old object.
+pub(crate) fn update_lines(subject: Subject<'_>, keyword: &str) -> Option<Vec<AttrText>> {
+    let kind = subject.kind();
+    let held = values(subject, keyword);
+    if held.is_empty() {
+        return cleared_text(kind, keyword).map(|text| vec![text]);
+    }
+    held.iter()
+        .map(|value| value_line(kind, keyword, value))
+        .collect()
+}
+
+/// The place of attribute `keyword` in the layout of `kind`: the order in
+/// which a dump writes it. An attribute with no row (an unknown field
+/// attribute) comes after every row.
+pub(crate) fn layout_position(kind: ObjectKind, keyword: &str) -> usize {
+    rows(kind)
+        .iter()
+        .position(|row| row.keyword.eq_ignore_ascii_case(keyword))
+        .unwrap_or(usize::MAX)
+}
+
+fn value_line(kind: ObjectKind, keyword: &str, value: &AttrValue<'_>) -> Option<AttrText> {
+    if row_for(kind, keyword).is_some() {
+        return attribute_text(kind, keyword, value);
+    }
+    if kind != ObjectKind::Field || !is_keyword_text(keyword) {
+        return None;
+    }
+    let keyword = keyword.to_ascii_uppercase();
+    match render(Style::ExtraAuto, value) {
+        Rendered::Flag => Some(AttrText {
+            keyword,
+            value: None,
+        }),
+        Rendered::Value(text) => Some(AttrText {
+            keyword,
+            value: Some(text),
+        }),
+        Rendered::Skip => None,
+    }
+}
+
+fn cleared_text(kind: ObjectKind, keyword: &str) -> Option<AttrText> {
+    let row = row_for(kind, keyword)?;
+    let line = |keyword: &str, value: Option<&str>| AttrText {
+        keyword: keyword.to_string(),
+        value: value.map(str::to_string),
+    };
+    // The delta of `prodict/dump_inc.p` clears a validation message with `""`
+    // and every other text with `?`.
+    // pending OpenEdge confirmation (step DL10)
+    if row.keyword == "VALMSG" {
+        return Some(line(row.keyword, Some("\"\"")));
+    }
+    // pending OpenEdge confirmation (step DL09): a flag with no negative keyword
+    // (`FROZEN`, `HIDDEN`, `UNIQUE`), a number and an unknown attribute are not
+    // cleared by any directive that is known to load.
+    match row.style {
+        Style::Quoted | Style::Word => Some(line(row.keyword, Some("?"))),
+        Style::YesNo => Some(line(row.keyword, Some("no"))),
+        Style::Flag => row.negative.map(|negative| line(negative, None)),
+        Style::Number
+            if kind == ObjectKind::Sequence && matches!(row.keyword, "MIN-VAL" | "MAX-VAL") =>
+        {
+            Some(line(row.keyword, Some("?")))
+        }
+        _ => None,
+    }
+}
+
 /// The text of `schema`: the sequences, then each table with its fields and
 /// indexes in the order the model has them. The tables of the built-in
 /// metaschema are never printed.
@@ -208,7 +288,12 @@ pub fn print_sequence(sequence: &Sequence) -> String {
 
 /// One directive of a delta file, with a blank line after it.
 pub fn print_directive(directive: &PrintDirective<'_>) -> String {
-    let mut sink = Sink::new(LineEnd::Lf);
+    print_directive_ended(directive, LineEnd::Lf)
+}
+
+/// As [`print_directive`], with the line end of the file it goes in.
+pub fn print_directive_ended(directive: &PrintDirective<'_>, line_end: LineEnd) -> String {
+    let mut sink = Sink::new(line_end);
     match directive {
         PrintDirective::Add(AddObject::Table(table)) => sink.table(table),
         PrintDirective::Add(AddObject::Field { table, field }) => sink.field(table, field),

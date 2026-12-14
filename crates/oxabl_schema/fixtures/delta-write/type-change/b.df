@@ -1,0 +1,23 @@
+ADD TABLE "t"
+  AREA "Data"
+
+ADD FIELD "id" OF "t" AS integer
+  FORMAT ">>9"
+
+ADD FIELD "code" OF "t" AS character
+  FORMAT "x(8)"
+
+ADD FIELD "qty" OF "t" AS integer
+  FORMAT ">>9"
+  EXTENT 3
+
+ADD INDEX "byid" ON "t"
+  AREA "Data"
+  PRIMARY
+  INDEX-FIELD "id" ASCENDING
+
+ADD INDEX "bycode" ON "t"
+  AREA "Data"
+  INDEX-FIELD "code" ASCENDING
+
+.

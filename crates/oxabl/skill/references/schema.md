@@ -67,3 +67,23 @@ oxabl format db/schema.df --stdout
 - A file with a parse error is left as it is, with the message `not formatted: <reason>`, and the exit code stays 0. A text that mixes `\r\n` and `\n` line ends is left as it is.
 - The check that guards the format reads the old and the new text with the loader. If the schema or its diagnostics would differ, the file is left as it is, with the message `not formatted: the formatted text would change the schema`, and the exit code stays 0.
 - The file is read and written in the encoding of `[workspace.sources] encoding`, as an ABL file is.
+
+## Delta
+
+```sh
+oxabl db diff db/old.df db/new.df --format df > delta.df
+oxabl db diff db/old.df db/new.df --format df --reverse > undo.df
+oxabl db diff db/old db/new --renames renames.txt --format df --codepage utf-8
+```
+
+`--format df` prints the delta `.df` that turns A into B. The directives are `ADD`, `UPDATE`, `RENAME` and `DROP`. A and the delta, loaded as two files, give B. `--reverse` swaps the two sides and reverses each rename hint, so it writes the delta that turns B into A.
+
+- Exit codes: `0` the schemas are the same (the delta is empty), `1` they differ, `2` a usage error, a side that did not load whole, or a change that no directive can make.
+- A rename needs a hint in `--renames`. Without it the delta drops the object and adds a new one, and the data of the old object is lost.
+- The order is: renames, new tables, the changes of each table, new sequences, and then the drops of tables and sequences. Inside a table a new primary index comes before the old one is dropped, and an index is dropped before the field that it uses.
+- A field whose data type or extent changes is dropped and added again. This loses its data. Each such field is a line on stderr: `warning: data loss, t.f: the data type changes; the field is dropped and added`. `--format json` lists them in `dataLoss`.
+- An index whose field list changes is dropped and added again. So is an index that gets `UNIQUE`, `WORD` or `IS-LOCAL`, or an inactive index that becomes active.
+- A change that no directive can make is an error that names it, with exit 2 and no delta. Examples: a flag cleared that has no negative keyword (`FROZEN`, `HIDDEN`), a number or an unknown attribute removed from a field, and two tables that swap names. `--format json` lists them in `notWritable`.
+- The writer checks its own result. It applies the delta to A with the loader and compares with B. A delta that does not give B is refused.
+- The delta has no comments. With `--codepage NAME` it ends with the trailer of a dump (`cpstream=NAME`); the default writes no trailer.
+- OpenEdge has not confirmed every order and form yet. The rows that are open are in `docs/design/schema-diff.md`, "Delta". Load a delta into a scratch database before you trust it.

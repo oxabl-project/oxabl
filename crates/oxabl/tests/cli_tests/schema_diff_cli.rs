@@ -359,3 +359,179 @@ fn the_bare_schema_command_still_prints_the_json_schema_of_oxabl_toml() {
     assert!(json.get("properties").is_some(), "{json}");
     assert!(json["properties"].get("workspace").is_some(), "{json}");
 }
+
+// `--format df` and `--reverse`: the delta that turns one schema into the other.
+
+/// `base` and then `delta` loaded as two files, compared with `want`.
+fn assert_delta_gives(base: &Path, delta: &str, want: &Path) {
+    let tmp = tempfile::tempdir().unwrap();
+    let delta_file = write(tmp.path(), "delta.df", delta);
+    let load = |files: &[PathBuf]| {
+        let (schema, diagnostics) = oxabl_schema::SchemaLoader::load_files_without_metaschema(
+            files,
+            &oxabl_workspace::RealFileSystem,
+        );
+        assert_eq!(diagnostics, [], "{files:?}\n{delta}");
+        schema
+    };
+    let applied = load(&[base.to_path_buf(), delta_file]);
+    let wanted = load(&[want.to_path_buf()]);
+    let rest = oxabl_schema::diff(&applied, &wanted, &oxabl_schema::RenameHints::default());
+    assert!(rest.is_empty(), "left over:\n{}\n{delta}", rest.to_text());
+}
+
+fn db_diff_df(args: &[&Path], extra: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_oxabl"))
+        .args(["db", "diff"])
+        .args(args)
+        .args(["--format", "df"])
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+fn db_diff_json(a: &Path, b: &Path) -> Value {
+    let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+        .args(["db", "diff", "--format", "json"])
+        .args([a, b])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    serde_json::from_str(&out(&output)).unwrap()
+}
+
+#[test]
+fn the_delta_that_it_writes_turns_a_into_b() {
+    let (a, b, renames) = (fixture("a.df"), fixture("b.df"), fixture("rename.txt"));
+    let renames_arg = renames.to_str().unwrap();
+    let output = db_diff_df(&[&a, &b], &["--renames", renames_arg]);
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    let delta = out(&output);
+    assert!(
+        delta.starts_with("RENAME TABLE \"tren\" TO \"tnew\"\n"),
+        "{delta}"
+    );
+    assert_delta_gives(&a, &delta, &b);
+}
+
+#[test]
+fn reverse_writes_the_delta_that_turns_b_into_a() {
+    let (a, b, renames) = (fixture("a.df"), fixture("b.df"), fixture("rename.txt"));
+    let renames_arg = renames.to_str().unwrap();
+    let output = db_diff_df(&[&a, &b], &["--renames", renames_arg, "--reverse"]);
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    let delta = out(&output);
+    assert!(
+        delta.starts_with("RENAME TABLE \"tnew\" TO \"tren\"\n"),
+        "{delta}"
+    );
+    assert_delta_gives(&b, &delta, &a);
+    // The forward delta is another text.
+    let forward = db_diff_df(&[&a, &b], &["--renames", renames_arg]);
+    assert_ne!(out(&forward), delta);
+}
+
+#[test]
+fn reverse_also_swaps_the_sides_of_the_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(tmp.path(), "a.df", TABLE);
+    let b = write(tmp.path(), "b.df", CHANGED);
+    let forward = db_diff(&[&a, &b]);
+    let back = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+        .args(["db", "diff", "--reverse"])
+        .args([&a, &b])
+        .output()
+        .unwrap();
+    assert_eq!(out(&forward), "~ table t: LABEL \"first\" -> \"second\"\n");
+    assert_eq!(out(&back), "~ table t: LABEL \"second\" -> \"first\"\n");
+}
+
+#[test]
+fn equal_files_give_an_empty_delta_and_exit_0() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(tmp.path(), "a.df", TABLE);
+    let b = write(tmp.path(), "b.df", TABLE);
+    let output = db_diff_df(&[&a, &b], &[]);
+    assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+    assert_eq!(out(&output), "");
+    assert_eq!(err(&output), "");
+}
+
+#[test]
+fn a_field_that_changes_type_is_a_data_loss_line_on_stderr() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(
+        tmp.path(),
+        "a.df",
+        "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS integer\n  FORMAT \">9\"\n",
+    );
+    let b = write(
+        tmp.path(),
+        "b.df",
+        "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS character\n  FORMAT \"x(9)\"\n",
+    );
+    let output = db_diff_df(&[&a, &b], &[]);
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    assert_eq!(
+        err(&output),
+        "warning: data loss, t.f: the data type changes; the field is dropped and added\n"
+    );
+    let delta = out(&output);
+    assert!(delta.contains("DROP FIELD \"f\" OF \"t\""), "{delta}");
+    assert_delta_gives(&a, &delta, &b);
+
+    let json = db_diff_json(&a, &b);
+    assert_eq!(
+        json["dataLoss"],
+        serde_json::json!(["t.f: the data type changes; the field is dropped and added"])
+    );
+    assert_eq!(json["notWritable"], serde_json::json!([]));
+}
+
+#[test]
+fn a_change_that_no_directive_makes_exits_2_with_no_delta() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(tmp.path(), "a.df", "ADD TABLE \"t\"\n  FROZEN\n");
+    let b = write(tmp.path(), "b.df", "ADD TABLE \"t\"\n");
+    let output = db_diff_df(&[&a, &b], &[]);
+    assert_eq!(output.status.code(), Some(2), "{}", err(&output));
+    assert_eq!(out(&output), "");
+    assert!(err(&output).contains("table t: FROZEN"), "{}", err(&output));
+
+    let json = db_diff_json(&a, &b);
+    assert_eq!(json["dataLoss"], serde_json::json!([]));
+    assert!(
+        json["notWritable"][0].as_str().unwrap().contains("FROZEN"),
+        "{json}"
+    );
+}
+
+#[test]
+fn the_codepage_option_ends_the_delta_with_the_trailer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(tmp.path(), "a.df", TABLE);
+    let b = write(tmp.path(), "b.df", CHANGED);
+    let plain = db_diff_df(&[&a, &b], &[]);
+    let with = db_diff_df(&[&a, &b], &["--codepage", "utf-8"]);
+    assert!(!out(&plain).contains("PSC"), "{}", out(&plain));
+    let text = out(&with);
+    let body = out(&plain);
+    assert!(text.starts_with(&body), "{text}");
+    let trailer = format!(".\nPSC\ncpstream=utf-8\n.\n{:010}\n", body.len());
+    assert!(text.ends_with(&trailer), "{text:?}");
+    assert_delta_gives(&a, &text, &b);
+}
+
+#[test]
+fn a_delta_loads_both_ways_for_each_direction() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(tmp.path(), "a.df", TABLE);
+    let b = write(tmp.path(), "b.df", CHANGED);
+    let forward = db_diff_df(&[&a, &b], &[]);
+    assert_delta_gives(&a, &out(&forward), &b);
+    let back = db_diff_df(&[&b, &a], &[]);
+    assert_delta_gives(&b, &out(&back), &a);
+    // `--reverse` of a, b is the delta of b, a.
+    let reversed = db_diff_df(&[&a, &b], &["--reverse"]);
+    assert_eq!(out(&reversed), out(&back));
+}

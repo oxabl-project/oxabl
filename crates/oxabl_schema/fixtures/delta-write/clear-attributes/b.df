@@ -1,0 +1,7 @@
+ADD TABLE "t"
+  AREA "Data"
+
+ADD FIELD "f" OF "t" AS character
+  FORMAT "x(8)"
+
+.

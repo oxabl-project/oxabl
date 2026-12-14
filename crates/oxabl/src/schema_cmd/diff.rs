@@ -7,7 +7,8 @@ use std::process::ExitCode;
 
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_schema::{
-    SCHEMA0020, Schema, SchemaDiff, SchemaLoader, df_files_in_dir, diff, read_rename_hints,
+    DeltaError, LineEnd, PrintOptions, RenameHints, SCHEMA0020, Schema, SchemaDiff, SchemaLoader,
+    df_files_in_dir, diff, read_rename_hints, write_delta,
 };
 use oxabl_workspace::RealFileSystem;
 
@@ -19,6 +20,8 @@ const RENAMES_BYTES_MAX: u64 = 16 * 1024 * 1024;
 pub enum Format {
     Text,
     Json,
+    /// The delta `.df` that turns A into B.
+    Df,
 }
 
 #[derive(clap::Args)]
@@ -33,6 +36,14 @@ pub struct DiffArgs {
     /// Output format.
     #[arg(long, value_enum, default_value = "text")]
     format: Format,
+    /// Swap the two sides: the change that turns B into A, with each rename
+    /// hint reversed.
+    #[arg(long)]
+    reverse: bool,
+    /// With `--format df`, end the delta with the trailer of a dump for this
+    /// code page (`cpstream=NAME`). The default writes no trailer.
+    #[arg(long, value_name = "NAME")]
+    codepage: Option<String>,
 }
 
 pub fn run(args: &DiffArgs) -> ExitCode {
@@ -46,27 +57,82 @@ pub fn run(args: &DiffArgs) -> ExitCode {
 }
 
 fn make(args: &DiffArgs) -> Result<ExitCode, String> {
-    let (a_paths, a) = load_side(&args.a)?;
-    let (b_paths, b) = load_side(&args.b)?;
-    let (hints, mut problems) = match &args.renames {
+    let (mut a_paths, mut a) = load_side(&args.a)?;
+    let (mut b_paths, mut b) = load_side(&args.b)?;
+    let (mut hints, mut problems) = match &args.renames {
         Some(path) => read_rename_hints(&read_renames(path)?),
-        None => (Default::default(), Vec::new()),
+        None => (RenameHints::default(), Vec::new()),
     };
+    if args.reverse {
+        std::mem::swap(&mut a, &mut b);
+        std::mem::swap(&mut a_paths, &mut b_paths);
+        hints = hints.reversed();
+    }
     let mut result: SchemaDiff = diff(&a, &b, &hints);
     problems.append(&mut result.hint_problems);
     result.hint_problems = problems;
     for problem in &result.hint_problems {
         eprintln!("warning: rename hint, {problem}");
     }
+    let options = PrintOptions {
+        codepage: args.codepage.clone(),
+        line_end: LineEnd::Lf,
+    };
     match args.format {
         Format::Text => print!("{}", result.to_text()),
-        Format::Json => println!("{}", result.to_json(&a_paths, &b_paths)),
+        Format::Json => println!("{}", json(&result, &a, &b, (&a_paths, &b_paths), &options)),
+        Format::Df => {
+            if let Err(error) = write_df(&result, &a, &b, &options) {
+                eprintln!("error: {error}");
+                return Ok(ExitCode::from(2));
+            }
+        }
     }
     Ok(if result.is_empty() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
     })
+}
+
+/// The delta on stdout, and each line of lost data on stderr.
+fn write_df(
+    result: &SchemaDiff,
+    a: &Schema,
+    b: &Schema,
+    options: &PrintOptions,
+) -> Result<(), DeltaError> {
+    let delta = write_delta(result, a, b, options)?;
+    for line in &delta.data_loss {
+        eprintln!("warning: data loss, {line}");
+    }
+    print!("{}", delta.text);
+    Ok(())
+}
+
+/// The JSON of the diff with what the delta would lose (`dataLoss`) and what
+/// it cannot write (`notWritable`), each a list of lines.
+fn json(
+    result: &SchemaDiff,
+    a: &Schema,
+    b: &Schema,
+    paths: (&[String], &[String]),
+    options: &PrintOptions,
+) -> String {
+    let (data_loss, not_writable) = match write_delta(result, a, b, options) {
+        Ok(delta) => (delta.data_loss, Vec::new()),
+        Err(DeltaError::NotWritable(lines)) => (Vec::new(), lines),
+    };
+    let mut text = result.to_json(paths.0, paths.1);
+    // The diff's JSON is one object: its last byte closes it.
+    assert_eq!(text.pop(), Some('}'));
+    let lines = |lines: &[String]| serde_json::to_string(lines).unwrap_or_else(|_| "[]".into());
+    text.push_str(&format!(
+        ",\"dataLoss\":{},\"notWritable\":{}}}",
+        lines(&data_loss),
+        lines(&not_writable)
+    ));
+    text
 }
 
 /// The files of one side as strings, and the schema they make. A load error,
