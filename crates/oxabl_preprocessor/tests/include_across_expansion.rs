@@ -199,3 +199,42 @@ fn an_escaped_reference_that_the_value_does_not_close_waits_for_the_text() {
     );
     assert_clean(&result);
 }
+
+#[test]
+fn the_scans_that_find_no_closer_count_against_the_expansion_limit() {
+    // Each use reads the 4,096 bytes after it for a `}` and finds none. The
+    // reads add up to more than the limit, so the run stops expanding, as it
+    // does for text that it builds.
+    // The limit is 32 MiB (`MAX_EXPANSION_BYTES`).
+    let uses = 32 * 1024 * 1024 / 4096 + 100;
+    let mut text = String::from("&GLOBAL-DEFINE OPEN ~{chk.i a\n");
+    for _ in 0..uses {
+        text.push_str("{&OPEN}");
+        text.push_str(&" ".repeat(4100));
+        text.push('\n');
+    }
+    let result = preprocess(&text);
+    let limit: Vec<_> = result
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.0 == "PREPROC011")
+        .collect();
+    assert_eq!(limit.len(), 1, "{:?}", result.diagnostics);
+    assert!(result.missed_expansion);
+}
+
+#[test]
+fn a_few_scans_that_find_no_closer_stay_inside_the_limit() {
+    let mut text = String::from("&GLOBAL-DEFINE OPEN ~{chk.i a\n");
+    for _ in 0..200 {
+        text.push_str("{&OPEN}");
+        text.push_str(&" ".repeat(4100));
+        text.push('\n');
+    }
+    let result = preprocess(&text);
+    assert!(
+        !result.diagnostics.iter().any(|d| d.code.0 == "PREPROC011"),
+        "{:?}",
+        result.diagnostics
+    );
+}

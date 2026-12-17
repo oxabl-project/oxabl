@@ -2036,7 +2036,16 @@ impl ProcessContext<'_> {
         } = split;
         let tail = &value[open + 1..];
         let ref_end = site.span.end as usize;
-        let closer = self.find_closer(source, ref_end, open_depth(tail))?;
+        if self.over_limit {
+            return None;
+        }
+        let mut scanned = 0;
+        let Some(closer) = self.find_closer(source, ref_end, open_depth(tail), &mut scanned) else {
+            // The scan read its bytes for no text. Charging them keeps the sum
+            // of such scans inside the expansion limit.
+            self.admit(scanned, site);
+            return None;
+        };
         let mut inner = String::with_capacity(tail.len() + closer.start - ref_end);
         inner.push_str(tail);
         inner.push_str(&source[ref_end..closer.start]);
@@ -2088,17 +2097,33 @@ impl ProcessContext<'_> {
     /// from `from` in `source`: a `}` in the text, or a `{&name}` whose value
     /// starts with the `}` when one brace is open. A `{&name}` with another
     /// value must be balanced. `None` when the text holds neither within
-    /// [`MAX_SPLIT_SCAN`] bytes.
-    fn find_closer(&self, source: &str, from: usize, mut depth: usize) -> Option<Closer> {
+    /// [`MAX_SPLIT_SCAN`] bytes. `scanned` is how many bytes the search read.
+    fn find_closer(
+        &self,
+        source: &str,
+        from: usize,
+        mut depth: usize,
+        scanned: &mut usize,
+    ) -> Option<Closer> {
         let bytes = source.as_bytes();
         let end = bytes.len().min(from.saturating_add(MAX_SPLIT_SCAN));
         let mut at = from;
+        *scanned = 0;
         while at < end {
-            at += memchr::memchr3(b'~', b'{', b'}', &bytes[at..end])?;
+            *scanned = at - from;
+            let Some(step) = memchr::memchr3(b'~', b'{', b'}', &bytes[at..end]) else {
+                *scanned = end - from;
+                return None;
+            };
+            at += step;
             match bytes[at] {
                 b'~' => at += 2,
                 b'{' if bytes.get(at + 1) == Some(&b'&') => {
-                    let close = at + memchr::memchr(b'}', &bytes[at..end])?;
+                    let Some(close) = memchr::memchr(b'}', &bytes[at..end]) else {
+                        *scanned = end - from;
+                        return None;
+                    };
+                    let close = at + close;
                     let name = source[at + 2..close].trim_ascii_end();
                     let value = self.vars.get(name);
                     match value {
@@ -2110,7 +2135,10 @@ impl ProcessContext<'_> {
                                 rest: Some(Arc::from(&value[1..])),
                             });
                         }
-                        Some(value) if fill_moves_reference_end(value) => return None,
+                        Some(value) if fill_moves_reference_end(value) => {
+                            *scanned = at - from;
+                            return None;
+                        }
                         _ => {}
                     }
                     at = close + 1;
@@ -2133,6 +2161,7 @@ impl ProcessContext<'_> {
                 }
             }
         }
+        *scanned = end.saturating_sub(from);
         None
     }
 
