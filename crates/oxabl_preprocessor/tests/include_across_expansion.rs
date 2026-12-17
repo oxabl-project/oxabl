@@ -123,3 +123,24 @@ fn a_name_that_closes_one_brace_too_many_is_not_read() {
         result.unresolved_includes
     );
 }
+
+#[test]
+fn a_scan_window_that_ends_inside_a_character_does_not_panic() {
+    // The window of the search for the closing brace is 4,096 bytes from the
+    // name. A two-byte character on its edge must not split the text.
+    for filler in ["\u{e9}", "\u{20ac}", "\u{1f600}"] {
+        for pad in 0..4 {
+            let text = format!(
+                "&GLOBAL-DEFINE OPEN ~{{chk.i a\nX {{&OPEN}} {{&{}{}",
+                "x".repeat(pad),
+                filler.repeat(4200)
+            );
+            let result = preprocess(&text);
+            assert!(
+                result.unresolved_includes.iter().any(|u| u.unterminated),
+                "{:?}",
+                result.unresolved_includes
+            );
+        }
+    }
+}

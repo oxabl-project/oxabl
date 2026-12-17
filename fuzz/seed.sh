@@ -30,10 +30,13 @@ shapes = {
     "macro-doubling": "&SCOPED-DEFINE a0 x\n"
     + "".join(f"&SCOPED-DEFINE a{i + 1} {{&a{i}}}{{&a{i}}}\n" for i in range(24))
     + "{&a24}\n",
+    # A define that opens an include reference, used where the search for its
+    # closing brace ends inside a multi-byte character.
+    "split-multibyte": "&GLOBAL-DEFINE OPEN ~{chk.i a\nX {&OPEN} {&" + "\u00e9" * 4200 + "\n",
 }
 for target in ("lex", "preprocess_parse", "lint", "format", "outline"):
     for name, text in shapes.items():
-        (Path(sys.argv[1]) / target / f"shape-{name}").write_text(text)
+        (Path(sys.argv[1]) / target / f"shape-{name}").write_text(text, encoding="utf-8")
 
 # navigate: `source \0 schema \0 include`. Names a table and its field share,
 # names that are keywords, hyphens, digits, non-ASCII and very long names, a

@@ -2097,7 +2097,7 @@ impl ProcessContext<'_> {
             match bytes[at] {
                 b'~' => at += 2,
                 b'{' if bytes.get(at + 1) == Some(&b'&') => {
-                    let close = at + source[at..end].find('}')?;
+                    let close = at + memchr::memchr(b'}', &bytes[at..end])?;
                     let name = source[at + 2..close].trim_ascii_end();
                     let value = self.vars.get(name);
                     match value {
