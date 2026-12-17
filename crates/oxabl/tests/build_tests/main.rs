@@ -41,6 +41,7 @@ mod build_observed;
 mod build_overlay;
 mod build_package_root;
 mod build_plan_json;
+mod build_plan_macro_include;
 mod build_plan_named;
 mod build_plan_never_compiled;
 mod build_plan_parity;

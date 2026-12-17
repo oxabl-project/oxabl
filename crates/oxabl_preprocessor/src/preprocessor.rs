@@ -494,6 +494,7 @@ impl ProcessContext<'_> {
         let value = self
             .expand_defined_preproc_vars(&value, source, at, site)
             .unwrap_or(value);
+        let value = unescape_include_opens(value);
         if !value.contains(NESTED_OPEN) {
             return (value, None);
         }
@@ -961,15 +962,18 @@ impl ProcessContext<'_> {
                             // ABL expands undefined {&name} to empty; do not
                             // preserve the literal reference text (#64).
                             if let Some(next) = self.expand_var_ref_at(
-                                file,
-                                source,
-                                i,
+                                Place {
+                                    file,
+                                    source,
+                                    at: i,
+                                },
                                 Expansion {
                                     depth,
                                     args: positional_args,
                                 },
                                 &mut chunk_start,
                                 &mut nodes,
+                                true,
                             ) {
                                 i = next;
                                 continue;
@@ -995,34 +999,6 @@ impl ProcessContext<'_> {
                                     },
                                 };
 
-                                // The arguments of this include (none at the top
-                                // level of a unit) fill any `{N}` in the reference,
-                                // as the compiler reads it: a missing one is empty.
-                                let args = if self.admit(
-                                    positional_expansion_len(raw_inner, positional_args),
-                                    include_site,
-                                ) {
-                                    positional_args
-                                } else {
-                                    &[]
-                                };
-                                let filled_inner = expand_positional_refs(raw_inner, args);
-
-                                // Pre-expand any `{&var}` references inside the
-                                // inner content to support dynamic include names.
-                                let expanded_inner = self.expand_preproc_vars(
-                                    &filled_inner,
-                                    source,
-                                    i,
-                                    include_site,
-                                );
-                                let inner_ref: &str =
-                                    expanded_inner.as_deref().unwrap_or(&filled_inner);
-
-                                // Parse the include name (first token before space or &)
-                                let include_name = parse_include_name(inner_ref);
-                                let inner = inner_ref;
-
                                 if i as u32 > chunk_start {
                                     nodes.push(SpanNode::Chunk {
                                         file,
@@ -1030,97 +1006,27 @@ impl ProcessContext<'_> {
                                         end: i as u32,
                                     });
                                 }
-
-                                // The compiler reads the end of the reference in the
-                                // filled text. A value with an unbalanced `}` ends
-                                // it early (the text after it is code), and a value
-                                // that ends in `~` or holds an unclosed `{` takes
-                                // the closing `}` (error 374). oxabl does not model
-                                // either.
-                                if matches!(filled_inner, Cow::Owned(_))
-                                    && fill_moves_reference_end(&filled_inner)
-                                {
-                                    self.report_escaped_reference_end(include_site);
-                                    self.knowledge.all_uncertain = true;
-                                    self.missed_expansion = true;
-                                    self.elide(ElidedKind::Include, include_site);
-                                    i = ref_end;
-                                    chunk_start = i as u32;
-                                    continue;
-                                }
-
-                                if depth >= MAX_INCLUDE_DEPTH {
-                                    self.diagnostics.push(Diagnostic::error(
-                                        "PREPROC003",
-                                        format!(
-                                            "include depth limit ({MAX_INCLUDE_DEPTH}) exceeded for '{include_name}'"
-                                        ),
-                                        include_site,
-                                    ));
-                                    self.text_losses.push(TextLoss {
-                                        kind: TextLossKind::IncludeDepthLimit,
-                                        site: include_site,
-                                    });
-                                    self.knowledge.all_uncertain = true;
-                                    self.missed_expansion = true;
-                                    self.elide(ElidedKind::Include, include_site);
-                                    i = ref_end;
-                                    chunk_start = i as u32;
-                                    continue;
-                                }
-
-                                // Resolve include. A resolved include yields a
-                                // node even when its content is empty: the edge
-                                // "this file includes that one" is a fact about
-                                // the source, not about how much text arrived.
-                                let unresolved_before = self.unresolved_includes.len();
-                                let site_unknown = self.reads_unknown(raw_inner);
-                                if site_unknown {
-                                    // Another value of the name or the arguments
-                                    // names another include, or passes it other text.
-                                    self.missed_expansion = true;
-                                }
-                                let written_name = written_include_name(raw_inner);
-                                let written_computed = self
-                                    .include_name_is_computed(&written_name, args)
-                                    .then_some(written_name.as_str());
-                                let expanded = self.expand_include(IncludeCall {
-                                    name: &include_name,
-                                    written_computed,
-                                    site: include_site,
-                                    inner,
-                                    depth,
-                                    site_unknown,
-                                });
-                                if expanded.is_none() {
-                                    // Text the run never read may define any name.
-                                    self.knowledge.all_uncertain = true;
-                                    // A file that did not arrive (not found here, which
-                                    // the compiler's PROPATH may find, unreadable, a
-                                    // cycle, the expansion limit) may include any other.
-                                    self.missed_expansion = true;
-                                }
-                                if let Some((path, children)) = expanded {
-                                    nodes.push(SpanNode::Include {
-                                        site: include_site,
-                                        path: Some(path),
-                                        children,
-                                    });
-                                } else if self.unresolved_includes.len() > unresolved_before
-                                    && in_list_position(bytes, i, ref_end)
-                                {
-                                    // Keep the reference as text so the parser sees
-                                    // an opaque include node, as it does on a raw
-                                    // parse, rather than a hole in a list.
-                                    nodes.push(SpanNode::Chunk {
+                                let keep_as_text = in_list_position(bytes, i, ref_end).then_some(
+                                    SpanNode::Chunk {
                                         file,
                                         start: i as u32,
                                         end: ref_end as u32,
-                                    });
-                                } else {
-                                    self.elide(ElidedKind::Include, include_site);
-                                }
-
+                                    },
+                                );
+                                let reference = IncludeReference {
+                                    site: include_site,
+                                    raw_inner,
+                                    place: (source, i),
+                                    keep_as_text,
+                                };
+                                self.expand_include_reference(
+                                    reference,
+                                    Expansion {
+                                        depth,
+                                        args: positional_args,
+                                    },
+                                    &mut nodes,
+                                );
                                 i = ref_end;
                                 chunk_start = i as u32;
                                 continue;
@@ -1180,15 +1086,18 @@ impl ProcessContext<'_> {
                             && bytes[i] == b'{'
                             && bytes[i + 1] == b'&'
                             && let Some(next) = self.expand_var_ref_at(
-                                file,
-                                source,
-                                i,
+                                Place {
+                                    file,
+                                    source,
+                                    at: i,
+                                },
                                 Expansion {
                                     depth,
                                     args: positional_args,
                                 },
                                 &mut chunk_start,
                                 &mut nodes,
+                                false,
                             )
                         {
                             // `{&name}` inside strings — AVM substitutes these.
@@ -1872,18 +1781,23 @@ impl ProcessContext<'_> {
     /// reference is what removes the `{&name}` bytes from the output.
     ///
     /// Returns the offset just past the closing `}`, or `None` when the
-    /// reference has no closing brace (caller advances normally).
+    /// reference has no closing brace (caller advances normally). `code` is
+    /// false inside a string, where an include reference that the value opens
+    /// is not closed by the text that follows.
     fn expand_var_ref_at(
         &mut self,
-        file: FileId,
-        source: &str,
-        i: usize,
+        Place {
+            file,
+            source,
+            at: i,
+        }: Place<'_>,
         Expansion {
             depth,
             args: positional_args,
         }: Expansion<'_>,
         chunk_start: &mut u32,
         nodes: &mut Vec<SpanNode>,
+        code: bool,
     ) -> Option<usize> {
         let close = source[i..].find('}')?;
         let ref_end = i + close + 1;
@@ -1933,6 +1847,32 @@ impl ProcessContext<'_> {
                 *chunk_start = ref_end as u32;
                 return Some(ref_end);
             }
+            if code
+                && depth < MAX_INCLUDE_DEPTH
+                && !self
+                    .expanding_vars
+                    .iter()
+                    .any(|open| open.eq_ignore_ascii_case(var_name))
+                && let Some(open) = unclosed_include_open(&val)
+                && let Some(next) = self.splice_open_include(
+                    SplitValue {
+                        file,
+                        source,
+                        site,
+                        name: var_name,
+                        value: &val,
+                        open,
+                    },
+                    Expansion {
+                        depth,
+                        args: positional_args,
+                    },
+                    nodes,
+                )
+            {
+                *chunk_start = next as u32;
+                return Some(next);
+            }
             // Create a synthetic chunk for the expanded value.
             // We store it as a new source entry.
             let expanded_id = self.next_file_id();
@@ -1980,6 +1920,129 @@ impl ProcessContext<'_> {
 
         *chunk_start = ref_end as u32;
         Some(ref_end)
+    }
+
+    /// Expand a `{&name}` whose value opens an include reference that the text
+    /// after the name closes: `{&open} &fact="x" {&close}`. The compiler reads a
+    /// value where the name is used and goes on with the text after it, so the
+    /// reference is the value from its `{`, the text between and the closing
+    /// `}`. Returns the offset past the closing `}`, or `None` (nothing is
+    /// pushed) when the reference closes in no way that this function reads: the
+    /// caller then keeps the reference as unterminated.
+    fn splice_open_include(
+        &mut self,
+        split: SplitValue<'_>,
+        outer: Expansion<'_>,
+        nodes: &mut Vec<SpanNode>,
+    ) -> Option<usize> {
+        let SplitValue {
+            file,
+            source,
+            site,
+            name,
+            value,
+            open,
+        } = split;
+        let tail = &value[open + 1..];
+        let ref_end = site.span.end as usize;
+        let closer = self.find_closer(source, ref_end, open_depth(tail))?;
+        let mut inner = String::with_capacity(tail.len() + closer.start - ref_end);
+        inner.push_str(tail);
+        inner.push_str(&source[ref_end..closer.start]);
+        let whole = FileSpan {
+            file,
+            span: Span {
+                start: site.span.start,
+                end: closer.end as u32,
+            },
+        };
+        if !self.admit(inner.len() + NODE_COST, whole) {
+            return None;
+        }
+        if closer.by_name && self.reads_unknown_name(&source[closer.start..closer.end]) {
+            // Another value of the closing name may not close the reference.
+            self.missed_expansion = true;
+        }
+        let prefix_id = self.next_file_id();
+        self.sources.push((prefix_id, Arc::from(&value[..open])));
+        self.expanding_vars.push(name.to_string());
+        self.site_stack.push(whole);
+        let mut children = Vec::new();
+        if open > 0 {
+            children.extend(self.process_source(prefix_id, &value[..open], outer.depth + 1, &[]));
+        }
+        let reference = IncludeReference {
+            site: whole,
+            raw_inner: inner.trim_start(),
+            place: (source, site.span.start as usize),
+            keep_as_text: None,
+        };
+        self.expand_include_reference(reference, outer, &mut children);
+        if let Some(rest) = closer.rest.filter(|rest| !rest.is_empty()) {
+            let rest_id = self.next_file_id();
+            self.sources.push((rest_id, Arc::clone(&rest)));
+            children.extend(self.process_source(rest_id, &rest, outer.depth + 1, &[]));
+        }
+        self.site_stack.pop();
+        self.expanding_vars.pop();
+        nodes.push(SpanNode::Include {
+            site: whole,
+            path: None,
+            children,
+        });
+        Some(closer.end)
+    }
+
+    /// The `}` that closes an include reference with `depth` open braces, read
+    /// from `from` in `source`: a `}` in the text, or a `{&name}` whose value
+    /// starts with the `}` when one brace is open. A `{&name}` with another
+    /// value must be balanced. `None` when the text holds neither within
+    /// [`MAX_SPLIT_SCAN`] bytes.
+    fn find_closer(&self, source: &str, from: usize, mut depth: usize) -> Option<Closer> {
+        let bytes = source.as_bytes();
+        let end = bytes.len().min(from.saturating_add(MAX_SPLIT_SCAN));
+        let mut at = from;
+        while at < end {
+            at += memchr::memchr3(b'~', b'{', b'}', &bytes[at..end])?;
+            match bytes[at] {
+                b'~' => at += 2,
+                b'{' if bytes.get(at + 1) == Some(&b'&') => {
+                    let close = at + source[at..end].find('}')?;
+                    let name = source[at + 2..close].trim_ascii_end();
+                    let value = self.vars.get(name);
+                    match value {
+                        Some(value) if depth == 1 && value.starts_with('}') => {
+                            return Some(Closer {
+                                start: at,
+                                end: close + 1,
+                                by_name: true,
+                                rest: Some(Arc::from(&value[1..])),
+                            });
+                        }
+                        Some(value) if fill_moves_reference_end(value) => return None,
+                        _ => {}
+                    }
+                    at = close + 1;
+                }
+                b'{' => {
+                    depth += 1;
+                    at += 1;
+                }
+                _ => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(Closer {
+                            start: at,
+                            end: at + 1,
+                            by_name: false,
+                            rest: None,
+                        });
+                    }
+                    at += 1;
+                }
+            }
+        }
+        None
     }
 
     /// Keep a define or undefine that the run carried out at `[start, end)`
@@ -2431,6 +2494,141 @@ impl ProcessContext<'_> {
             i = end + 1;
         }
         false
+    }
+
+    /// Expand the include reference `reference` and push its node.
+    fn expand_include_reference(
+        &mut self,
+        reference: IncludeReference<'_>,
+        Expansion {
+            depth,
+            args: outer_args,
+        }: Expansion<'_>,
+        nodes: &mut Vec<SpanNode>,
+    ) {
+        let IncludeReference {
+            site,
+            raw_inner,
+            place: (source, at),
+            keep_as_text,
+        } = reference;
+        // The arguments of this include (none at the top
+        // level of a unit) fill any `{N}` in the reference,
+        // as the compiler reads it: a missing one is empty.
+        let args = if self.admit(positional_expansion_len(raw_inner, outer_args), site) {
+            outer_args
+        } else {
+            &[]
+        };
+        let filled_inner = expand_positional_refs(raw_inner, args);
+
+        // Pre-expand any `{&var}` references inside the
+        // inner content to support dynamic include names.
+        let expanded_inner = self.expand_preproc_vars(&filled_inner, source, at, site);
+        let inner: &str = expanded_inner.as_deref().unwrap_or(&filled_inner);
+
+        // Parse the include name (first token before space or &)
+        let include_name = parse_include_name(inner);
+
+        // The compiler reads the end of the reference in the
+        // filled text. A value with an unbalanced `}` ends
+        // it early (the text after it is code), and a value
+        // that ends in `~` or holds an unclosed `{` takes
+        // the closing `}` (error 374). oxabl does not model
+        // either.
+        if matches!(filled_inner, Cow::Owned(_)) && fill_moves_reference_end(&filled_inner) {
+            self.report_escaped_reference_end(site);
+            self.knowledge.all_uncertain = true;
+            self.missed_expansion = true;
+            self.elide(ElidedKind::Include, site);
+            return;
+        }
+
+        if depth >= MAX_INCLUDE_DEPTH {
+            self.diagnostics.push(Diagnostic::error(
+                "PREPROC003",
+                format!("include depth limit ({MAX_INCLUDE_DEPTH}) exceeded for '{include_name}'"),
+                site,
+            ));
+            self.text_losses.push(TextLoss {
+                kind: TextLossKind::IncludeDepthLimit,
+                site,
+            });
+            self.knowledge.all_uncertain = true;
+            self.missed_expansion = true;
+            self.elide(ElidedKind::Include, site);
+            return;
+        }
+
+        let call = IncludeCall {
+            name: &include_name,
+            written_computed: None,
+            site,
+            inner,
+            depth,
+            site_unknown: false,
+        };
+        let spliced = SplicedInclude {
+            call,
+            raw_inner,
+            args,
+            keep_as_text,
+        };
+        self.splice_include(spliced, nodes);
+    }
+
+    /// Resolve the include of `spliced` and push its node. A resolved include
+    /// yields a node even when its content is empty: the edge "this file
+    /// includes that one" is a fact about the source, not about how much text
+    /// arrived.
+    fn splice_include(&mut self, spliced: SplicedInclude<'_>, nodes: &mut Vec<SpanNode>) {
+        let SplicedInclude {
+            call,
+            raw_inner,
+            args,
+            keep_as_text,
+        } = spliced;
+        let site = call.site;
+        let unresolved_before = self.unresolved_includes.len();
+        let site_unknown = self.reads_unknown(raw_inner);
+        if site_unknown {
+            // Another value of the name or the arguments
+            // names another include, or passes it other text.
+            self.missed_expansion = true;
+        }
+        let written_name = written_include_name(raw_inner);
+        let written_computed = self
+            .include_name_is_computed(&written_name, args)
+            .then_some(written_name.as_str());
+        let expanded = self.expand_include(IncludeCall {
+            written_computed,
+            site_unknown,
+            ..call
+        });
+        if expanded.is_none() {
+            // Text the run never read may define any name.
+            self.knowledge.all_uncertain = true;
+            // A file that did not arrive (not found here, which
+            // the compiler's PROPATH may find, unreadable, a
+            // cycle, the expansion limit) may include any other.
+            self.missed_expansion = true;
+        }
+        if let Some((path, children)) = expanded {
+            nodes.push(SpanNode::Include {
+                site,
+                path: Some(path),
+                children,
+            });
+        } else if self.unresolved_includes.len() > unresolved_before
+            && let Some(written) = keep_as_text
+        {
+            // Keep the reference as text so the parser sees
+            // an opaque include node, as it does on a raw
+            // parse, rather than a hole in a list.
+            nodes.push(written);
+        } else {
+            self.elide(ElidedKind::Include, site);
+        }
     }
 
     /// Expand one `{file.i}` include site.
@@ -3422,6 +3620,34 @@ struct Expansion<'a> {
     args: &'a [String],
 }
 
+/// An include reference to expand: its text without the braces and leading
+/// space, where it starts, and the node that keeps it as text when it is
+/// unresolved in a list position.
+struct IncludeReference<'a> {
+    site: FileSpan,
+    raw_inner: &'a str,
+    /// The source and the offset where the reference starts.
+    place: (&'a str, usize),
+    keep_as_text: Option<SpanNode>,
+}
+
+/// An include to resolve, with the reference as written (`raw_inner`) and the
+/// arguments that filled it.
+struct SplicedInclude<'a> {
+    call: IncludeCall<'a>,
+    raw_inner: &'a str,
+    args: &'a [String],
+    keep_as_text: Option<SpanNode>,
+}
+
+/// A byte of a source: the file, its text and the offset.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    file: FileId,
+    source: &'a str,
+    at: usize,
+}
+
 /// Inputs to [`PreprocessorCtx::expand_include`].
 struct IncludeCall<'a> {
     name: &'a str,
@@ -3432,6 +3658,101 @@ struct IncludeCall<'a> {
     inner: &'a str,
     depth: usize,
     site_unknown: bool,
+}
+
+/// `value` with the `~` of each `~{` removed that escapes the `{` of an
+/// include reference outside quotes. The compiler reads the escape when it
+/// reads the definition, so the value holds `{file.i ...}`, which it includes
+/// where the name is used.
+fn unescape_include_opens(value: String) -> String {
+    if !value.contains("~{") {
+        return value;
+    }
+    let bytes = value.as_bytes();
+    let mut out = String::with_capacity(value.len());
+    let mut quote = None;
+    let mut copied = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'~' => {
+                if quote.is_none()
+                    && bytes.get(i + 1) == Some(&b'{')
+                    && bytes.get(i + 2) != Some(&b'&')
+                    && include_ref_start(bytes, i + 1)
+                {
+                    out.push_str(&value[copied..i]);
+                    copied = i + 1;
+                }
+                i += 2;
+                continue;
+            }
+            q @ (b'"' | b'\'') if quote.is_none() => quote = Some(q),
+            q if quote == Some(q) => quote = None,
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push_str(&value[copied.min(value.len())..]);
+    out
+}
+
+/// A value that opens an include reference, and where.
+struct SplitValue<'a> {
+    file: FileId,
+    source: &'a str,
+    /// The `{&name}` reference that the value replaces.
+    site: FileSpan,
+    name: &'a str,
+    value: &'a str,
+    /// The byte of the value where the reference opens.
+    open: usize,
+}
+
+/// The end of an include reference that a value opens: see
+/// [`PreprocessorCtx::find_closer`].
+struct Closer {
+    start: usize,
+    end: usize,
+    /// Set when a `{&name}` reference closes it.
+    by_name: bool,
+    /// The text of that name's value after its `}`.
+    rest: Option<Arc<str>>,
+}
+
+/// How far past a value the text is read for the `}` of an include reference
+/// that the value opens.
+const MAX_SPLIT_SCAN: usize = 4096;
+
+/// The byte where an include reference in `text` opens and never closes.
+fn unclosed_include_open(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut braces = BraceMatches::default();
+    (0..bytes.len().saturating_sub(1)).find(|&i| {
+        bytes[i] == b'{'
+            && bytes[i + 1] != b'&'
+            && (i == 0 || bytes[i - 1] != b'~')
+            && include_ref_start(bytes, i)
+            && braces.find(text, i).is_none()
+    })
+}
+
+/// How many `{` the text after the `{` of an include reference leaves open,
+/// counting that `{`. A `~` escapes the next byte.
+fn open_depth(tail: &str) -> usize {
+    let mut depth = 1usize;
+    let mut chars = tail.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '~' => {
+                chars.next();
+            }
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    depth
 }
 
 /// Whether the `{` at `open` starts a file include reference: optional
