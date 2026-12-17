@@ -1046,6 +1046,38 @@ fn preselect_without_while_and_other_header_errors_stay() {
     assert_errors("DO PRESELECT EACH t TO 3:\n  x = 2.\nEND.");
 }
 
+/// The sort group of a `PRESELECT` clause, `[BREAK] BY ...`, comes once, before
+/// or after the `WHILE`. The compiler gives error 277 for a second group. Each
+/// text is with the compiler's answer.
+#[test]
+fn a_preselect_clause_takes_one_sort_group() {
+    let accepted = [
+        // `DO` and `REPEAT` are each checked with the same tails.
+        "PRESELECT EACH t WHILE x = 1 BREAK BY t.a:",
+        "PRESELECT EACH t WHILE x = 1 BY t.a:",
+        "PRESELECT EACH t BREAK BY t.a WHILE x = 1:",
+        "PRESELECT EACH t WHILE x = 1 BY t.a BY t.b:",
+        "PRESELECT EACH t WHILE x = 1 BREAK BY t.a BY t.b:",
+        "PRESELECT EACH t WHILE x = 1 BY t.a DESCENDING BY t.b:",
+    ];
+    let refused = [
+        "PRESELECT EACH t BY t.a WHILE x = 1 BY t.b:",
+        "PRESELECT EACH t BREAK BY t.a WHILE x = 1 BREAK BY t.b:",
+        "PRESELECT EACH t BREAK BY t.a WHILE x = 1 BY t.b:",
+        "PRESELECT EACH t BY t.a BREAK BY t.b:",
+        "PRESELECT EACH t BREAK BY t.a BREAK BY t.b:",
+        "PRESELECT EACH t WHILE x = 1 BREAK BY t.a WHILE x = 1:",
+    ];
+    for head in ["DO", "REPEAT"] {
+        for tail in accepted {
+            parse_clean(&format!("{head} {tail}\n  x = 2.\nEND."));
+        }
+        for tail in refused {
+            assert_errors(&format!("{head} {tail}\n  x = 2.\nEND."));
+        }
+    }
+}
+
 // ---- 8. `&` and `%` inside a name ------------------------------------------
 
 #[test]

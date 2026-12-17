@@ -2650,11 +2650,14 @@ impl Parser<'_> {
 
         // The options may follow the clause too: DO PRESELECT EACH t WHILE ok:
         while self.check(Kind::Preselect) {
-            self.skip_preselect_clause()?;
+            let mut sorted = self.skip_preselect_clause()?;
             loop {
                 let before = self.current;
                 self.parse_do_options(&mut header)?;
-                self.skip_preselect_sort();
+                // The compiler takes one sort group for the whole clause.
+                if !sorted {
+                    sorted = self.skip_preselect_sort();
+                }
                 if self.current == before {
                     break;
                 }
@@ -3027,7 +3030,7 @@ impl Parser<'_> {
         // WHILE and the other options may follow it: REPEAT PRESELECT EACH t WHILE ok:
         let mut while_condition = while_condition;
         while self.check(Kind::Preselect) {
-            self.skip_preselect_clause()?;
+            let mut sorted = self.skip_preselect_clause()?;
             loop {
                 let before = self.current;
                 if while_condition.is_none() && self.check(Kind::KwWhile) {
@@ -3038,7 +3041,10 @@ impl Parser<'_> {
                 if self.check(Kind::Transaction) {
                     self.advance();
                 }
-                self.skip_preselect_sort();
+                // The compiler takes one sort group for the whole clause.
+                if !sorted {
+                    sorted = self.skip_preselect_sort();
+                }
                 if self.current == before {
                     break;
                 }
@@ -3063,7 +3069,8 @@ impl Parser<'_> {
     }
 
     /// Skip one `PRESELECT EACH/FIRST/LAST ... [BREAK BY ...]` clause on a `DO` or `REPEAT` header.
-    fn skip_preselect_clause(&mut self) -> ParseResult<()> {
+    /// Returns whether it took the sort group, which the clause has once.
+    fn skip_preselect_clause(&mut self) -> ParseResult<bool> {
         let preselect_start = self.current;
         self.advance(); // consume PRESELECT
         // Inner loop: handle comma-joined table entries
@@ -3101,18 +3108,20 @@ impl Parser<'_> {
             break;
         }
         // optional BREAK BY / BY field [BY field ...] — applies to the whole PRESELECT
+        let sorted = self.skip_preselect_sort();
+        self.note_dropped(preselect_start);
+        Ok(sorted)
+    }
+
+    /// Skip the sort group `[BREAK] BY field [DESCENDING] [BY ...]` of a
+    /// `PRESELECT` clause, which the compiler takes once, before or after the
+    /// `WHILE` of the header. A second group is an error, as the compiler's
+    /// error 277. Returns whether it took a group.
+    fn skip_preselect_sort(&mut self) -> bool {
+        let sort_start = self.current;
         if self.check(Kind::KwBreak) {
             self.advance();
         }
-        self.skip_preselect_sort();
-        self.note_dropped(preselect_start);
-        Ok(())
-    }
-
-    /// Skip `BY field [DESCENDING]` of a `PRESELECT` clause, which the compiler
-    /// also takes after the `WHILE` of the header.
-    fn skip_preselect_sort(&mut self) {
-        let sort_start = self.current;
         while self.check(Kind::By) {
             self.advance();
             if Self::can_be_identifier(self.peek().kind) {
@@ -3123,6 +3132,7 @@ impl Parser<'_> {
             }
         }
         self.note_dropped(sort_start);
+        self.current != sort_start
     }
 
     /// Consume the `ERROR` modifier of `RETURN ERROR`; it lexes as an identifier.
