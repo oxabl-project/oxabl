@@ -78,10 +78,16 @@ fn uploads_stream_while_the_build_runs_and_the_cache_gets_paths_not_bytes() {
         last > last_compile + 1_500_000_000,
         "the last unit is pushed when it has finished, two seconds after its request"
     );
+    let messages = workspace.root().join(".oxabl/build/stage");
     for push in &pushes {
         for disk in &push.disk_paths {
-            assert!(disk.is_absolute() && disk.starts_with(workspace.root().join("build/r")));
+            assert!(disk.is_absolute(), "{}", disk.display());
+            let rcode = disk.starts_with(workspace.root().join("build/r"));
+            let message_file = disk.starts_with(&messages)
+                && disk.extension().is_some_and(|extension| extension == "msg");
+            assert!(rcode || message_file, "{}", disk.display());
         }
+        assert_eq!(push.disk_paths.len(), 2, "the r-code and the messages");
     }
 }
 
@@ -466,7 +472,7 @@ fn a_set_under_a_key_of_declared_reads_neither_reaches_nor_comes_from_a_remote_t
     );
     assert_eq!(
         remote.pushed_paths(),
-        ["r/other.r"],
+        ["msg/other.p.msg", "r/other.r"],
         "a declared key leaves undeclared files out, so another machine may differ"
     );
     assert_eq!(
@@ -497,5 +503,5 @@ fn a_remote_tier_with_no_local_one_keeps_declared_sets_away_too() {
     let remote = Remote::new();
     let first = declared_reads();
     run(&first, Box::new(Layered::remote_only(remote.cache())));
-    assert_eq!(remote.pushed_paths(), ["r/other.r"]);
+    assert_eq!(remote.pushed_paths(), ["msg/other.p.msg", "r/other.r"]);
 }

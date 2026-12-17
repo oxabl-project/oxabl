@@ -424,6 +424,7 @@ fn the_entries_are_built_from_the_files_of_the_build() {
         [
             "dbg/main.p.dbg",
             "lst/main.p.lst",
+            "msg/main.p.msg",
             "r/main.r",
             "xref/main.p.xref.xml"
         ]

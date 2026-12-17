@@ -1,4 +1,5 @@
-//! The encoding of the blobs of the `analyses` table.
+//! The encoding of the blobs of the `analyses` table, of the observed
+//! closures and of the compiler messages of a result.
 //!
 //! A blob starts with one byte, the blob version. A `varint` is unsigned
 //! LEB128. Edges and observations are sorted by `(kind, path id)`, and each
@@ -9,6 +10,7 @@ use super::rows::{
     Analysis, Edge, Observation, ObservedClosure, StoredAnalysis, UnmodelledPlace, Unresolved,
 };
 use crate::kinds::{EdgeKind, ObservationKind};
+use crate::worker::compile::CompilerMessage;
 
 const VERSION: u8 = 1;
 
@@ -330,5 +332,124 @@ impl StoredAnalysis {
             unresolved: decode_unresolved(&self.unresolved)?,
             observations: decode_observations(&self.observations)?,
         })
+    }
+}
+
+/// The most messages of one unit that a result or a cache entry keeps. A
+/// unit with more keeps the first `MAX_KEPT_MESSAGES - 1` and one message
+/// of oxabl that counts the others.
+pub const MAX_KEPT_MESSAGES: usize = 500;
+
+/// The messages of a unit as a result and a cache entry keep them: at most
+/// [`MAX_KEPT_MESSAGES`], the last of a longer list a count of the rest.
+pub fn kept_messages(unit: &str, messages: &[CompilerMessage]) -> Vec<CompilerMessage> {
+    if messages.len() <= MAX_KEPT_MESSAGES {
+        return messages.to_vec();
+    }
+    let shown = MAX_KEPT_MESSAGES - 1;
+    let mut kept = messages[..shown].to_vec();
+    kept.push(CompilerMessage {
+        kind: "warning".to_string(),
+        number: "0".to_string(),
+        file: unit.to_string(),
+        row: "0".to_string(),
+        column: "0".to_string(),
+        text: format!(
+            "oxabl keeps {shown} messages of a unit; {} more messages of the compiler are not shown",
+            messages.len() - shown
+        ),
+    });
+    assert!(kept.len() == MAX_KEPT_MESSAGES);
+    kept
+}
+
+/// Encode the compiler messages of one unit, in their order: `varint count`,
+/// then each message as six texts (type, number, file, row, column, text).
+/// The list must be kept ([`kept_messages`]).
+pub fn encode_messages(messages: &[CompilerMessage]) -> Vec<u8> {
+    assert!(messages.len() <= MAX_KEPT_MESSAGES);
+    let mut out = vec![VERSION];
+    put_varint(&mut out, messages.len() as u64);
+    for message in messages {
+        for text in [
+            &message.kind,
+            &message.number,
+            &message.file,
+            &message.row,
+            &message.column,
+            &message.text,
+        ] {
+            put_text(&mut out, text);
+        }
+    }
+    out
+}
+
+pub fn decode_messages(bytes: &[u8]) -> Result<Vec<CompilerMessage>, StoreError> {
+    let mut reader = Reader::new(bytes)?;
+    let count = usize::try_from(reader.varint()?)
+        .ok()
+        .filter(|count| *count <= MAX_KEPT_MESSAGES)
+        .ok_or_else(|| corrupt("message count out of range"))?;
+    let mut messages = Vec::with_capacity(count);
+    for _ in 0..count {
+        messages.push(CompilerMessage {
+            kind: reader.text()?,
+            number: reader.text()?,
+            file: reader.text()?,
+            row: reader.text()?,
+            column: reader.text()?,
+            text: reader.text()?,
+        });
+    }
+    reader.finish()?;
+    Ok(messages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(at: usize) -> CompilerMessage {
+        CompilerMessage {
+            kind: "warning".to_string(),
+            number: "214".to_string(),
+            file: "src/a.p".to_string(),
+            row: at.to_string(),
+            column: "1".to_string(),
+            text: format!("text {at}"),
+        }
+    }
+
+    #[test]
+    fn messages_round_trip_in_their_order() {
+        let messages: Vec<CompilerMessage> = (0..3).rev().map(message).collect();
+        let decoded = decode_messages(&encode_messages(&messages)).unwrap();
+        assert_eq!(decoded, messages);
+        assert_eq!(decode_messages(&encode_messages(&[])).unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn a_long_list_keeps_its_first_messages_and_counts_the_rest() {
+        let messages: Vec<CompilerMessage> = (0..MAX_KEPT_MESSAGES + 7).map(message).collect();
+        let kept = kept_messages("src/a.p", &messages);
+        assert_eq!(kept.len(), MAX_KEPT_MESSAGES);
+        assert_eq!(
+            kept[..MAX_KEPT_MESSAGES - 1],
+            messages[..MAX_KEPT_MESSAGES - 1]
+        );
+        assert!(kept[MAX_KEPT_MESSAGES - 1].text.contains("8 more messages"));
+        let short: Vec<CompilerMessage> = (0..MAX_KEPT_MESSAGES).map(message).collect();
+        assert_eq!(kept_messages("src/a.p", &short), short);
+    }
+
+    #[test]
+    fn a_damaged_messages_blob_is_refused() {
+        let encoded = encode_messages(&[message(1)]);
+        assert!(decode_messages(&encoded[..encoded.len() - 1]).is_err());
+        let mut long = vec![VERSION];
+        put_varint(&mut long, (MAX_KEPT_MESSAGES + 1) as u64);
+        assert!(decode_messages(&long).is_err());
+        assert!(decode_messages(&[]).is_err());
     }
 }

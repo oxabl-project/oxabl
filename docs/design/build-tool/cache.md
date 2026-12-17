@@ -41,6 +41,7 @@ directory per output kind.
 | `xref` / `xref-xml` | `xref/<output name>.xref` or `.xref.xml` | `[build.outputs].xref/...` |
 | `debug-list` | `dbg/<output name>.dbg` | `[build.outputs].debug_list/...` |
 | `listing` | `lst/<output name>.lst` | `[build.outputs].listing/...` |
+| `messages` | `msg/<output name>.msg` | none: the store keeps them ([Messages](#messages)) |
 
 The output name is defined in
 [compile-key.md](compile-key.md#the-unit-propath-and-the-compile-name): with `[build].rcode = "beside-source"`
@@ -53,9 +54,30 @@ a compile.
 The output directories are configuration and are not in the key. So the artifact path is
 relative to the artifact root, not to the workspace root, and two workspaces with different
 output directories share entries. Oxabl creates only canonical relative paths
-([compile-key.md](compile-key.md#canonical-paths)) whose first component is one of the four
+([compile-key.md](compile-key.md#canonical-paths)) whose first component is one of the five
 kinds. The client treats them as opaque relative paths and validates them on its own: no
 `..`, no absolute path, no duplicate.
+
+### Messages
+
+Every set holds the compiler messages of the compile that made it, `msg/<output name>.msg`, in
+the encoding of `results.messages` ([store.md](store.md#blob-encoding)); a compile with no
+message gives a file with a count of 0. So a unit from a cache shows the warnings of its
+compile, as an up-to-date unit does. A build writes the file of each set it offers to
+`<state>/stage/<build-id>/messages/`, and a fetch leaves it in the fetch stage: it has no
+final path, and the store keeps the messages of the result. A fill of the local cache from a
+remote hit reads it there. A messages file that is larger than 16 MiB, or that does not
+decode, makes the set a miss, and the unit compiles.
+
+**The set key.** A cache files the set of a unit under `derive_key("oxabl 2026-12 artifact
+set with messages v1", compile_key)`, not under the compile key itself. A set of an older
+oxabl has no messages file and is filed under the compile key, so this build never reads
+it: a unit is never fetched without its messages, and the older set cannot hold the key
+that a new set needs (a local entry or a remote set that exists is `AlreadyPresent`, and is
+never replaced). The compile key, the plan and the store do not change. A change of what a
+set holds, or of the encoding of its messages, needs a new context string. The cost is one
+compile of each unit that no new set holds yet; old entries leave the local cache by
+eviction.
 
 ### The trait
 
@@ -269,7 +291,8 @@ A unit's artifact set is written when all of these hold:
 - the unit compiled in this build with status `ok`;
 - the unit is keyable;
 - the unit is not tainted (no unit in its closure failed in this build);
-- the unit passed [verification](#verification).
+- the unit passed [verification](#verification);
+- its messages file could be written to the messages stage (else a note names the unit).
 
 Fetched units are not written again, except the local fill of remote hits in step 4.
 

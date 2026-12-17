@@ -12,5 +12,5 @@ pub mod prune;
 pub mod stage;
 
 pub use check::{OutputState, check};
-pub use layout::{Expected, OutputLayout, Rcode};
+pub use layout::{Expected, OutputLayout, Rcode, messages_artifact};
 pub use stage::Stage;

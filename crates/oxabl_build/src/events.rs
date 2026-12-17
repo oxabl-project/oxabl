@@ -29,6 +29,12 @@ pub enum Event<'a> {
         path: &'a str,
         message: &'a CompilerMessage,
     },
+    /// A unit that needs no work, with the messages of the compile that made
+    /// its outputs: its `message` events come before it. A unit with no
+    /// messages gets no event.
+    UnitUpToDate {
+        path: &'a str,
+    },
     UnitFinished {
         path: &'a str,
         ok: bool,
@@ -68,6 +74,9 @@ impl Event<'_> {
                 "units": units,
                 "rebuild": rebuild,
                 "workers": workers,
+                // The stream gives the messages of every unit that has some,
+                // up-to-date units included.
+                "kept_messages": true,
             }),
             Event::UnitStarted { path, worker } => {
                 json!({ "event": "unit-started", "path": path, "worker": worker })
@@ -85,6 +94,9 @@ impl Event<'_> {
                 "column": number(&message.column),
                 "text": message.text,
             }),
+            Event::UnitUpToDate { path } => {
+                json!({ "event": "unit-up-to-date", "path": path })
+            }
             Event::UnitFinished { path, ok, ms } => json!({
                 "event": "unit-finished",
                 "path": path,

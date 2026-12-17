@@ -5,10 +5,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::context::{Ctx, State, UnitState};
 use super::types::{Hit, UnitDone};
-use crate::cache::{ArtifactFileRef, ArtifactPath, ArtifactSetRef, CompileKey, Origin};
+use crate::cache::{ArtifactFileRef, ArtifactPath, ArtifactSetRef, Origin, set_key};
 use crate::events::Event;
 use crate::observe::observe;
-use crate::store::{COMPILED, Components, FAILED, LOCAL_CACHE, REMOTE_CACHE, ResultRow, SUCCESS};
+use crate::store::{
+    COMPILED, Components, FAILED, LOCAL_CACHE, REMOTE_CACHE, ResultRow, SUCCESS, encode_messages,
+    kept_messages,
+};
+use crate::worker::compile::CompilerMessage;
 
 pub fn seconds() -> i64 {
     SystemTime::now()
@@ -189,23 +193,16 @@ pub fn complete(ctx: &Ctx<'_>, state: &mut State<'_>, done: UnitDone) {
         duration_ms: done.ms,
         finished_at: seconds(),
         note,
+        messages: kept_messages(&info.path, &done.messages),
     };
     if cacheable && let (Some(key), Some(release)) = (info.key, state.release.as_mut()) {
-        let set = ArtifactSetRef {
-            key: CompileKey(key),
-            files: info
-                .expected
-                .iter()
-                .zip(&done.outputs)
-                .map(|(expected, row)| ArtifactFileRef {
-                    path: ArtifactPath(expected.artifact.clone()),
-                    disk_path: ctx.root.join(&row.path),
-                    size: row.size,
-                    blake3: row.hash,
-                })
-                .collect(),
-        };
-        release.offer(done.unit, &info.path, set, done.finished);
+        match offered_set(ctx, &done, &key, &result.messages) {
+            Ok(set) => release.offer(done.unit, &info.path, set, done.finished),
+            Err(error) => state.notes.push(format!(
+                "{}: cannot write its messages for the cache: {error}; the unit is not cached",
+                info.path
+            )),
+        }
     }
     state.recorder.push(done.unit, result, done.outputs);
     state.units.insert(
@@ -222,17 +219,53 @@ pub fn complete(ctx: &Ctx<'_>, state: &mut State<'_>, done: UnitDone) {
     );
 }
 
-/// Records a unit that a cache gave: no compile ran.
+/// The set of a unit that compiled: its outputs at their final paths and its
+/// messages, written to the messages stage of the build.
+fn offered_set(
+    ctx: &Ctx<'_>,
+    done: &UnitDone,
+    key: &[u8; 32],
+    messages: &[CompilerMessage],
+) -> std::io::Result<ArtifactSetRef> {
+    let info = &ctx.infos[&done.unit];
+    let mut files: Vec<ArtifactFileRef> = info
+        .expected
+        .iter()
+        .zip(&done.outputs)
+        .map(|(expected, row)| ArtifactFileRef {
+            path: ArtifactPath(expected.artifact.clone()),
+            disk_path: ctx.root.join(&row.path),
+            size: row.size,
+            blake3: row.hash,
+        })
+        .collect();
+    let bytes = encode_messages(messages);
+    let disk_path = ctx.messages_stage.join(&info.messages_artifact);
+    if let Some(parent) = disk_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&disk_path, &bytes)?;
+    files.push(ArtifactFileRef {
+        path: ArtifactPath(info.messages_artifact.clone()),
+        disk_path,
+        size: bytes.len() as u64,
+        blake3: *blake3::hash(&bytes).as_bytes(),
+    });
+    Ok(ArtifactSetRef {
+        key: set_key(key),
+        files,
+    })
+}
+
+/// Records a unit that a cache gave: no compile ran. Its messages are those
+/// of the compile that made the set; their events come before its
+/// `unit-fetched`, as those of a compile come before its `unit-finished`.
 pub fn fetched(ctx: &Ctx<'_>, state: &mut State<'_>, unit: u32, hit: Hit) {
     let info = &ctx.infos[&unit];
     let (cache, origin) = match &hit.origin {
         Origin::Local { .. } => ("local", LOCAL_CACHE),
         Origin::Remote(_) => ("remote", REMOTE_CACHE),
     };
-    state.emit(&Event::UnitFetched {
-        path: &info.path,
-        cache,
-    });
     state.failed.remove(&unit);
     let result = ResultRow {
         status: SUCCESS,
@@ -243,14 +276,25 @@ pub fn fetched(ctx: &Ctx<'_>, state: &mut State<'_>, unit: u32, hit: Hit) {
         duration_ms: 0,
         finished_at: seconds(),
         note: None,
+        messages: hit.messages.clone(),
     };
+    for message in &hit.messages {
+        state.emit(&Event::Message {
+            path: &info.path,
+            message,
+        });
+    }
+    state.emit(&Event::UnitFetched {
+        path: &info.path,
+        cache,
+    });
     state.recorder.push(unit, result, hit.outputs);
     state.units.insert(
         unit,
         UnitState {
             ok: true,
             ms: 0,
-            messages: Vec::new(),
+            messages: hit.messages,
             note: None,
             tainted: false,
             lost: false,

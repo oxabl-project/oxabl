@@ -1152,6 +1152,27 @@ fn build_lists_the_messages_of_a_failed_unit() {
 }
 
 #[test]
+fn build_lists_a_warning_again_when_its_unit_is_up_to_date() {
+    let built = project("");
+    built.write("src/warn.p", "/* FAKE-WARN */\nMESSAGE \"warn\".\n");
+    let mut mcp = builder(&built);
+    let warning = "messages: src/warn.p (compiled)\n  src/warn.p:1:1: warning: FAKE-WARN (2345)";
+
+    let first = mcp.text("build", json!({}));
+
+    assert!(first.contains(warning), "{first}");
+    built.clear_log();
+    let second = mcp.text("build", json!({}));
+    assert!(second.contains("succeeded: 0 compiled"), "{second}");
+    assert!(
+        second.contains(
+            "messages: src/warn.p (up to date)\n  src/warn.p:1:1: warning: FAKE-WARN (2345)"
+        ),
+        "{second}"
+    );
+}
+
+#[test]
 fn a_worker_tool_refuses_a_path_outside_the_root_before_it_starts_a_worker() {
     let built = project("");
     let outside = tempfile::tempdir().unwrap();

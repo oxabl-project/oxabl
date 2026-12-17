@@ -3,11 +3,12 @@
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use rustc_hash::FxHashMap;
 
-use super::blob::encode_observed;
+use super::blob::{decode_messages, encode_messages, encode_observed};
 use super::load::Reading;
 use super::meta;
 use super::rows::ObservedClosure;
 use super::{Store, StoreError};
+use crate::worker::compile::CompilerMessage;
 
 /// `results.status`.
 pub const SUCCESS: u8 = 1;
@@ -48,6 +49,10 @@ pub struct ResultRow {
     pub finished_at: i64,
     /// The file a read check found outside the closure.
     pub note: Option<String>,
+    /// The messages of the compile that made the outputs, kept
+    /// ([`kept_messages`](super::kept_messages)): a fetched unit has the
+    /// messages of the compile that made its set.
+    pub messages: Vec<CompilerMessage>,
 }
 
 /// One output file a result owns.
@@ -143,7 +148,7 @@ impl Reading<'_> {
         };
         let mut statement = tx.prepare(
             "SELECT unit_id, status, key, components, compiled_gen, origin, duration_ms,
-                    finished_at, note FROM results",
+                    finished_at, note, messages FROM results",
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
@@ -162,6 +167,7 @@ impl Reading<'_> {
                     duration_ms: row.get::<_, i64>(6)? as u64,
                     finished_at: row.get(7)?,
                     note: row.get(8)?,
+                    messages: decode_messages(&row.get::<_, Vec<u8>>(9)?)?,
                 },
             );
         }
@@ -282,8 +288,8 @@ impl Store {
                 .collect();
             tx.execute(
                 "INSERT OR REPLACE INTO results (unit_id, status, key, components, compiled_gen,
-                    origin, duration_ms, finished_at, note)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    origin, duration_ms, finished_at, note, messages)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     unit,
                     result.status,
@@ -294,6 +300,7 @@ impl Store {
                     result.duration_ms as i64,
                     result.finished_at,
                     result.note,
+                    encode_messages(&result.messages),
                 ],
             )?;
             for output in outputs {

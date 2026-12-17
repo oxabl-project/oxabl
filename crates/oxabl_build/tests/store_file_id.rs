@@ -104,6 +104,7 @@ fn an_output_row_keeps_both_halves_of_a_file_id() {
         duration_ms: 0,
         finished_at: 0,
         note: None,
+        messages: Vec::new(),
     };
     store
         .commit_results(&ResultBatch {

@@ -6,6 +6,20 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CompileKey(pub [u8; 32]);
 
+/// The context of [`set_key`]. A change of what a set holds, or of the
+/// encoding of its messages, needs a new context.
+const SET_KEY_CONTEXT: &str = "oxabl 2026-12 artifact set with messages v1";
+
+/// The key that a cache files the set of a unit under, made from the unit's
+/// compile key. A set holds the compiler messages beside the outputs since
+/// this key: a set made before it, filed under the compile key itself, is
+/// never read, so no unit is fetched without its messages.
+pub fn set_key(compile_key: &[u8; 32]) -> CompileKey {
+    let key = *crate::key::encode::derive(SET_KEY_CONTEXT, compile_key).as_bytes();
+    assert!(&key != compile_key);
+    CompileKey(key)
+}
+
 impl CompileKey {
     /// The key as 64 lower-case hex digits.
     pub fn hex(&self) -> String {
@@ -14,16 +28,16 @@ impl CompileKey {
 }
 
 /// A file's place in the artifact tree: relative, `/`-separated, and below one
-/// of `r`, `xref`, `dbg` or `lst`.
+/// of `r`, `xref`, `dbg`, `lst` or `msg`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ArtifactPath(pub String);
 
 impl ArtifactPath {
     /// Whether the path is relative, has no `.` or `..` component and starts
-    /// below one of the four artifact kinds.
+    /// below one of the five artifact kinds.
     pub fn is_valid(&self) -> bool {
         let mut parts = self.0.split('/');
-        let kind_ok = matches!(parts.next(), Some("r" | "xref" | "dbg" | "lst"));
+        let kind_ok = matches!(parts.next(), Some("r" | "xref" | "dbg" | "lst" | "msg"));
         let mut any = false;
         let rest_ok = parts.all(|part| {
             any = true;

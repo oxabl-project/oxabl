@@ -87,9 +87,9 @@ rebuild    src/update.p  named: inc/defs.i
 - `--report FILE`: the same report written to a file; works with any output.
 - `--events`: one JSON object per line on stdout while the build runs, human text on stderr. Not combinable with `--json`.
 
-Report fields: `exit`, `summary` (`compiled`, `fetched`, `failed`, `skipped`, `not_run`, ...), and `units[]` with `path`, `status` (`ok`, `fail`, `skipped`, `not-run`), `reason`, `messages[]` (`type` `warning`|`error`, `number`, `file`, `row`, `column`, `text`). A message's `file` can be an include. Row and column `0` mean no position. Up-to-date units are not listed.
+Report fields: `exit`, `summary` (`compiled`, `fetched`, `failed`, `skipped`, `not_run`, `up_to_date`, `warnings`, ...), and `units[]` with `path`, `status` (`ok`, `fail`, `skipped`, `not-run`, `up-to-date`), `reason`, `messages[]` (`type` `warning`|`error`, `number`, `file`, `row`, `column`, `text`). A message's `file` can be an include. Row and column `0` mean no position. An up-to-date unit is listed only when it has messages: the store and the caches keep the messages of the compile that made the r-code of each unit.
 
-Events: `build-started`, `unit-started`, `message`, `unit-finished` (`status` `ok`|`fail`), `unit-fetched`, `worker-lost`, `summary` (last, with `exit`).
+Events: `build-started`, `unit-started`, `message`, `unit-finished` (`status` `ok`|`fail`), `unit-fetched`, `unit-up-to-date`, `worker-lost`, `summary` (last, with `exit`). The `message` events of a unit come before its `unit-finished`, `unit-fetched` or `unit-up-to-date`.
 
 ## Files it writes
 

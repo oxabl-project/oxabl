@@ -20,6 +20,9 @@ pub enum UnitStatus {
     Skipped(String),
     /// The build stopped before the unit compiled.
     NotRun,
+    /// The unit needed no work. The report holds such a unit only when the
+    /// compile that made its outputs gave messages.
+    UpToDate,
 }
 
 impl UnitStatus {
@@ -29,6 +32,7 @@ impl UnitStatus {
             UnitStatus::Failed => "fail",
             UnitStatus::Skipped(_) => "skipped",
             UnitStatus::NotRun => "not-run",
+            UnitStatus::UpToDate => "up-to-date",
         }
     }
 }
@@ -57,6 +61,9 @@ pub struct Summary {
     pub not_run: usize,
     pub tainted: usize,
     pub up_to_date: usize,
+    /// The warnings of the units of the report, those of up-to-date units
+    /// included.
+    pub warnings: usize,
 }
 
 /// What the caches did in one build.
@@ -220,6 +227,7 @@ impl BuildReport {
                 "not_run": summary.not_run,
                 "tainted": summary.tainted,
                 "up_to_date": summary.up_to_date,
+                "warnings": summary.warnings,
             },
             "cache": {
                 "label": self.cache.label,

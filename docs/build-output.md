@@ -29,8 +29,11 @@ The order of the keys in an object is not defined. A new field can appear at any
 
 For one unit, the order is:
 
-- A unit that a cache gives: `unit-fetched`.
+- A unit that a cache gives: its `message` events, then `unit-fetched`.
 - A unit that compiles: `unit-started`, then its `message` events, then `unit-finished`.
+- A unit that is up to date and has messages: its `message` events, then `unit-up-to-date`. These come right after `build-started`. An up-to-date unit with no messages has no event.
+
+The store keeps the messages of the compile that made the outputs of each unit, and a cache keeps them with the outputs. So the messages of a unit come in every build, also when the unit is up to date or comes from a cache, until a compile of the unit no longer gives them. A store of an older oxabl has no messages: the first build with this one replaces it (see [the store](design/build-tool/store.md#versioning)) and compiles or fetches every unit again.
 
 A unit that fails compiles a second time in the retry pass. It then has a second `unit-started`, second `message` events and a second `unit-finished`. A unit that cannot compile where it is (a skipped unit) has no event. It is in the report.
 
@@ -41,7 +44,7 @@ If oxabl stops before the build starts, there is no event. The error goes to std
 The build began. The refresh, the probe and the plan are done.
 
 ```json
-{"build":"01M6J9YBYMXZSXNTHHPMRGQZG7","event":"build-started","format":1,"rebuild":4,"units":4,"workers":2}
+{"build":"01M6J9YBYMXZSXNTHHPMRGQZG7","event":"build-started","format":1,"kept_messages":true,"rebuild":4,"units":4,"workers":2}
 ```
 
 | Field | Meaning |
@@ -51,6 +54,7 @@ The build began. The refresh, the probe and the plan are done.
 | `units` | The number of compile units in the workspace. |
 | `rebuild` | The number of units in the rebuild set. |
 | `workers` | The number of workers that started. |
+| `kept_messages` | `true`: the stream gives the messages of every unit that has some, also of a fetched or up-to-date unit. An oxabl that does not send it gives no messages for those units. A reader that sees `true` and a `summary` with `exit` `0` knows that a unit with no `message` event has no messages now. |
 
 ### `unit-started`
 
@@ -67,7 +71,7 @@ A worker began to compile a unit.
 
 ### `message`
 
-The compiler gave a message for a unit. Oxabl writes the messages of a unit just before its `unit-finished`.
+The compiler gave a message for a unit. Oxabl writes the messages of a unit just before its `unit-finished`, `unit-fetched` or `unit-up-to-date`. For a fetched or up-to-date unit, they are the messages of the compile that made its outputs.
 
 ```json
 {"column":1,"event":"message","file":"src/ar/close.p","number":2345,"path":"src/ar/close.p","row":1,"text":"Variable x is not used","type":"warning"}
@@ -75,7 +79,7 @@ The compiler gave a message for a unit. Oxabl writes the messages of a unit just
 
 | Field | Meaning |
 | --- | --- |
-| `path` | The unit that was compiled. |
+| `path` | The unit. |
 | `type` | `warning` or `error`. A warning does not fail the unit. |
 | `number` | The number of the compiler message. `0` when the compiler gave none. |
 | `file` | The file that the message is about. It can be an include file. It is the unit when the compiler names no file. |
@@ -111,6 +115,18 @@ A cache gave the outputs of a unit. No compile ran. There is no `unit-started` o
 | `path` | The unit. |
 | `cache` | `local` or `remote`. |
 
+### `unit-up-to-date`
+
+The unit needs no work, and the compile that made its outputs gave messages. Its `message` events come just before. Oxabl sends it only for such a unit.
+
+```json
+{"event":"unit-up-to-date","path":"src/gl/trial.p"}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `path` | The unit. |
+
 ### `worker-lost`
 
 A worker stopped working: it exited, it broke the protocol, or a unit took longer than `unit_timeout`. Oxabl starts another worker and puts the unit back in the queue. A unit that loses its worker twice fails.
@@ -141,7 +157,7 @@ The build ended.
 | `skipped` | Units that cannot compile where they are. |
 | `exit` | The exit code of the build. It equals the exit code of the process. |
 
-The report has more counts (`not_run`, `tainted`, `up_to_date`).
+The report has more counts (`not_run`, `tainted`, `up_to_date`, `warnings`).
 
 ## The report
 
@@ -173,7 +189,8 @@ The report has more counts (`not_run`, `tainted`, `up_to_date`).
     "not_run": 0,
     "skipped": 0,
     "tainted": 0,
-    "up_to_date": 0
+    "up_to_date": 0,
+    "warnings": 0
   },
   "timing": {
     "elapsed_ms": 275,
@@ -206,26 +223,26 @@ The report has more counts (`not_run`, `tainted`, `up_to_date`).
 | `build` | The id of the build. |
 | `environment` | The identity of the compile environment (64 hex characters). |
 | `store.generation` | The generation of the graph store after the build. |
-| `summary` | The counts: `compiled`, `fetched`, `failed`, `skipped`, `not_run` (units that did not run because of `--fail-fast` or a cancel), `tainted` (units that compiled after a unit in their closure failed), `up_to_date` (units that needed no work). |
+| `summary` | The counts: `compiled`, `fetched`, `failed`, `skipped`, `not_run` (units that did not run because of `--fail-fast` or a cancel), `tainted` (units that compiled after a unit in their closure failed), `up_to_date` (units that needed no work), `warnings` (the warnings of the units in `units`, those of up-to-date units included). |
 | `timing` | `setup_ms` is the time before the first compile (refresh, probe, keys). `elapsed_ms` is the total. `setup` splits `setup_ms` into phases, in milliseconds: `refresh_ms` (the refresh of the graph), `workers_ms` (the start and the handshake of the workers), `raw_digest_ms` (the raw digest passes that tell whether the schema image of the last build still holds) and `imaging_ms` (the schema image of the databases whose stored image did not hold; `0` when every image was reused), `keys_ms` (the keys, with the `$DLC` hash phase, which `dlc_hash_ms` gives alone), `plan_ms`, and `prune_ms` (the pruning of the output directories). The refresh runs at the same time as the worker start and the imaging, so the phases do not add up to `setup_ms`. |
 | `schema_images` | The logical names of the databases whose schema image the build `reused` from the last build (the raw digest was equal) and the ones it `imaged`. |
 | `notes` | Warnings of the build, as text. Oxabl prints the same warnings on stderr. |
 | `cache` | What the caches did (see below). |
-| `units` | One entry for each unit that compiled, was fetched, failed, was skipped or did not run. Units that were up to date are not listed. |
+| `units` | One entry for each unit that compiled, was fetched, failed, was skipped or did not run, and for each up-to-date unit with messages. The other up-to-date units are only counted. |
 
 Each entry of `units`:
 
 | Field | Meaning |
 | --- | --- |
 | `path` | The unit. |
-| `status` | `ok`, `fail`, `skipped` or `not-run`. |
-| `source` | `compiled`, `local-cache` or `remote-cache`. `null` for a skipped unit and for a unit that did not run. A unit that failed has `compiled`. |
+| `status` | `ok`, `fail`, `skipped`, `not-run` or `up-to-date`. |
+| `source` | `compiled`, `local-cache` or `remote-cache`. `null` for a skipped unit, for a unit that did not run and for an up-to-date unit. A unit that failed has `compiled`. |
 | `reason` | Why the plan put the unit in the rebuild set, for example `new`, `source-changed` or `dependency-changed`. |
 | `ms` | The time of the compile, in milliseconds. `0` for a fetched unit. |
 | `tainted` | `true` when a unit in its closure failed. Oxabl records a tainted unit but never offers it to a cache. |
 | `skipped` | Why a skipped unit cannot compile, or `null`. |
 | `note` | Extra information, for example why a unit has no compile key. `null` when there is none. |
-| `messages` | The compiler messages. Each one has the fields of the `message` event, without `path`. |
+| `messages` | The compiler messages. Each one has the fields of the `message` event, without `path`. For a fetched or up-to-date unit, those of the compile that made its outputs. |
 | `origin_unverified` | For a unit from the local cache that says it came from a remote cache: `remote <tier> <signer>`. Nothing proves this text. `null` otherwise. |
 
 A failed unit always has a reason in `note` or in its first message. When the compiler gives no message, oxabl writes one.

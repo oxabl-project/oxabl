@@ -55,8 +55,11 @@ not lose it ([build-tool.md](../build-tool.md#r-code-beside-the-source)). Format
 statement a degraded reason names. Format 6 adds `ino_high` to `files`, `listings` and
 `outputs`, and to the `binary_hash` row: the high half of the 128-bit file id of NTFS and
 ReFS. `ino` holds the low half (on Unix, the inode, and `ino_high` is 0), `dev` the volume
-serial number. A file id that differs in either half is another file. (The tree hash cache
-has its own version, `OXTREE02`.)
+serial number. A file id that differs in either half is another file. Format 7 adds the
+`messages` blob to `results`: the compiler messages of the compile that made the outputs, so
+that a build shows the warnings of an up-to-date unit. A store of format 6 is replaced, and
+its units compile again or come from a cache, which keeps the messages with the outputs
+([cache.md](cache.md#messages)). (The tree hash cache has its own version, `OXTREE02`.)
 
 oxabl 10.0.0 added `ino_high` and kept format 5. It read a store of oxabl 9.0.0 as its own
 and stopped with `no such column: ino_high`. Format 6 makes such a store a store of
@@ -160,7 +163,8 @@ CREATE TABLE results (
     origin       INTEGER NOT NULL,
     duration_ms  INTEGER NOT NULL,
     finished_at  INTEGER NOT NULL,
-    note         TEXT
+    note         TEXT,
+    messages     BLOB NOT NULL
 );
 
 CREATE TABLE outputs (
@@ -213,7 +217,10 @@ CREATE TABLE environments (
   `components` holds the component digests of the key
   ([compile-key.md](compile-key.md#component-digests)), which the planner compares to name a
   reason. `origin`: `1` compiled, `2` local cache, `3` remote cache. `note` holds the
-  file that check V3 found outside the closure, for the `unverified` reason.
+  file that check V3 found outside the closure, for the `unverified` reason. `messages`
+  holds the compiler messages of the compile that made the outputs (for a fetched unit,
+  those of its cache set), at most 500 (see [Blob encoding](#blob-encoding)). The report
+  and the events of a build give them for an up-to-date unit.
 - `observed` holds the [observed closure](compile-key.md#the-observed-closure) of each unit
   that has one: the files its last observed compile read, the paths that must stay
   absent and the class sources the compile could read, as canonical paths (see [Blob encoding](#blob-encoding)). A row goes when its unit
@@ -281,6 +288,13 @@ Observation kinds: `1` read, `2` absent, `3` listed.
   closure, `2` an absent path, `3` a listed class source), `varint length` and the UTF-8
   canonical path, sorted by `(kind, path)`. Paths, not path ids: a build records the closure, and only a refresh mints
   path ids.
+
+- `results.messages`: `varint count`, then each message as six texts in the order of the
+  compiler: type, number, file, row, column and text, each `varint length` and UTF-8, as
+  the worker reported them. A unit with more than 500 messages keeps the first 499 and one
+  warning of oxabl with number `0` that counts the others. A cache set holds its messages
+  in the same encoding ([cache.md](cache.md#messages)), so a change of it needs a new
+  `STORE_FORMAT` and a new set key.
 
 Unresolved kinds are the edge kinds. Reasons: `1` absent from workspace, `2` present but
 unusable, `3` unknowable, `4` external, `5` computed name.

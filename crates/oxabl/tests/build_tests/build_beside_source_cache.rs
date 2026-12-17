@@ -90,12 +90,16 @@ fn a_second_workspace_fetches_into_place_and_runs_what_the_first_built() {
     assert_eq!(
         artifacts(cache.path()),
         [
+            "msg/src/greet.p.msg",
+            "msg/src/hello.p.msg",
+            "msg/src/pkg/Greet.cls.msg",
+            "msg/src/withinc.p.msg",
             "r/src/greet.r",
             "r/src/hello.r",
             "r/src/pkg/Greet.r",
             "r/src/withinc.r"
         ],
-        "an entry holds the r-code by the unit path"
+        "an entry holds the r-code and the messages by the unit path"
     );
 
     let second = beside();

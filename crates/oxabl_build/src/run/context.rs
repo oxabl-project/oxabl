@@ -70,6 +70,9 @@ pub struct Ctx<'a> {
     pub cancel: &'a Cancel,
     pub cache: &'a dyn ArtifactCache,
     pub fetch: Option<FetchPlan>,
+    /// Where a build writes the messages file of each set it offers a cache,
+    /// `<state>/stage/<build id>/messages`.
+    pub messages_stage: PathBuf,
     pub verify: Option<Verify<'a>>,
     /// Observes what the compiler reads for units oxabl cannot read.
     pub observer: Option<Observer<'a>>,
