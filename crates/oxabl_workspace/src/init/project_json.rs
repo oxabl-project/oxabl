@@ -652,22 +652,18 @@ fn apply_top_level(file: &ProjectFile, plan: &mut Plan) {
 }
 
 fn apply_charset(charset: &str, plan: &mut Plan) {
-    let folded: String = charset
-        .trim()
-        .chars()
-        .filter(|&c| c != '-' && c != '_')
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    match folded.as_str() {
-        "" | "utf8" => {}
-        "iso88591" | "latin1" => plan.encoding = Some(SourceEncoding::Iso8859_1),
-        "windows1252" | "cp1252" | "1252" => plan.encoding = Some(SourceEncoding::Windows1252),
-        _ => {
+    if charset.trim().is_empty() {
+        return;
+    }
+    match SourceEncoding::from_code_page(charset) {
+        Some(SourceEncoding::Utf8) => {}
+        Some(encoding) => plan.encoding = Some(encoding),
+        None => {
             plan.report.push(Line {
                 kind: LineKind::Warning,
                 text: format!(
                     "charset \"{charset}\" has no oxabl encoding \
-                     (utf-8, iso-8859-1, windows-1252); the file keeps utf-8"
+                     (`oxabl schema` lists them); the file keeps utf-8"
                 ),
             });
         }
@@ -1560,5 +1556,26 @@ mod tests {
             assert!(matches!(err, InitError::SourceMalformed { .. }), "{err}");
             assert!(!err.to_string().contains("hunter2"), "{err}");
         }
+    }
+
+    #[test]
+    fn an_openedge_charset_becomes_its_encoding() {
+        for (charset, expected) in [
+            ("1251", Some(SourceEncoding::Windows1251)),
+            ("IBM866", Some(SourceEncoding::Ibm866)),
+            ("KOI8-R", Some(SourceEncoding::Koi8R)),
+            ("ISO8859-15", Some(SourceEncoding::Iso8859_15)),
+            ("UTF-8", None),
+            ("", None),
+        ] {
+            let mut plan = test_plan();
+            apply_charset(charset, &mut plan);
+            assert_eq!(plan.encoding, expected, "{charset}");
+            assert!(plan.report.is_empty(), "{charset}");
+        }
+        let mut plan = test_plan();
+        apply_charset("BIG-5", &mut plan);
+        assert_eq!(plan.encoding, None);
+        assert!(plan.report[0].text.contains("BIG-5"));
     }
 }

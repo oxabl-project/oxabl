@@ -1,5 +1,6 @@
 mod build_config;
 mod cached;
+mod code_page_tables;
 mod config;
 mod discovery;
 mod dotnet_config;

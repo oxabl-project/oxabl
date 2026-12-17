@@ -800,10 +800,196 @@
           "type": "string"
         },
         {
+          "description": "ISO 8859-2 (Latin-2, Central European).",
+          "enum": [
+            "iso-8859-2",
+            "latin2"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "ISO 8859-3 (Latin-3, South European).",
+          "enum": [
+            "iso-8859-3",
+            "latin3"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "ISO 8859-4 (Latin-4, North European).",
+          "enum": [
+            "iso-8859-4",
+            "latin4"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "ISO 8859-5 (Cyrillic).",
+          "enum": [
+            "iso-8859-5"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "ISO 8859-6 (Arabic).",
+          "enum": [
+            "iso-8859-6"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "ISO 8859-7 (Greek).",
+          "enum": [
+            "iso-8859-7"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "ISO 8859-8 (Hebrew).",
+          "enum": [
+            "iso-8859-8"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "ISO 8859-9 (Latin-5, Turkish).",
+          "enum": [
+            "iso-8859-9",
+            "latin5"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "ISO 8859-10 (Latin-6, Nordic).",
+          "enum": [
+            "iso-8859-10",
+            "latin6"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "ISO 8859-15 (Latin-9, Latin-1 with the euro sign).",
+          "enum": [
+            "iso-8859-15",
+            "latin9"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Windows code page 1250 (Central European).",
+          "enum": [
+            "windows-1250",
+            "cp1250"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Windows code page 1251 (Cyrillic).",
+          "enum": [
+            "windows-1251",
+            "cp1251"
+          ],
+          "type": "string"
+        },
+        {
           "description": "Windows code page 1252. Every byte decodes; the five bytes the code page leaves undefined (0x81, 0x8D, 0x8F, 0x90, 0x9D) become the C1 control of the same value.",
           "enum": [
             "windows-1252",
             "cp1252"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Windows code page 1253 (Greek).",
+          "enum": [
+            "windows-1253",
+            "cp1253"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Windows code page 1254 (Turkish).",
+          "enum": [
+            "windows-1254",
+            "cp1254"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Windows code page 1255 (Hebrew).",
+          "enum": [
+            "windows-1255",
+            "cp1255"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Windows code page 1256 (Arabic).",
+          "enum": [
+            "windows-1256",
+            "cp1256"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Windows code page 1257 (Baltic).",
+          "enum": [
+            "windows-1257",
+            "cp1257"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Windows code page 1258 (Vietnamese).",
+          "enum": [
+            "windows-1258",
+            "cp1258"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "IBM code page 437 (DOS, United States).",
+          "enum": [
+            "ibm437",
+            "cp437"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "IBM code page 850 (DOS, Western European).",
+          "enum": [
+            "ibm850",
+            "cp850"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "IBM code page 852 (DOS, Central European).",
+          "enum": [
+            "ibm852",
+            "cp852"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "IBM code page 866 (DOS, Cyrillic).",
+          "enum": [
+            "ibm866",
+            "cp866"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "KOI8-R (Russian).",
+          "enum": [
+            "koi8-r"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "KOI8-U (Ukrainian).",
+          "enum": [
+            "koi8-u"
           ],
           "type": "string"
         }

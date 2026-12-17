@@ -213,23 +213,124 @@ fn accepted(key: &str, value: &str) -> bool {
 /// is accepted for both keys, and the values a user might guess are refused.
 #[test]
 fn the_schema_lists_exactly_the_accepted_encodings() {
-    assert_eq!(
-        schema_encodings(),
-        [
-            "cp1252",
-            "iso-8859-1",
-            "latin1",
-            "utf-8",
-            "utf8",
-            "windows-1252"
-        ]
-    );
+    let mut expected = vec![
+        "cp1250",
+        "cp1251",
+        "cp1252",
+        "cp1253",
+        "cp1254",
+        "cp1255",
+        "cp1256",
+        "cp1257",
+        "cp1258",
+        "cp437",
+        "cp850",
+        "cp852",
+        "cp866",
+        "ibm437",
+        "ibm850",
+        "ibm852",
+        "ibm866",
+        "iso-8859-1",
+        "iso-8859-10",
+        "iso-8859-15",
+        "iso-8859-2",
+        "iso-8859-3",
+        "iso-8859-4",
+        "iso-8859-5",
+        "iso-8859-6",
+        "iso-8859-7",
+        "iso-8859-8",
+        "iso-8859-9",
+        "koi8-r",
+        "koi8-u",
+        "latin1",
+        "latin2",
+        "latin3",
+        "latin4",
+        "latin5",
+        "latin6",
+        "latin9",
+        "utf-8",
+        "utf8",
+        "windows-1250",
+        "windows-1251",
+        "windows-1252",
+        "windows-1253",
+        "windows-1254",
+        "windows-1255",
+        "windows-1256",
+        "windows-1257",
+        "windows-1258",
+    ];
+    expected.sort();
+    assert_eq!(schema_encodings(), expected);
     for value in schema_encodings() {
         for key in ["encoding", "fallback_encoding"] {
             assert!(accepted(key, &value), "{key} = {value} is listed");
         }
     }
-    for value in ["UTF-8", "latin-1", "ascii", "ebcdic", "windows1252"] {
+    for value in [
+        "UTF-8",
+        "latin-1",
+        "ascii",
+        "ebcdic",
+        "windows1252",
+        "CP866",
+        "1251",
+        "big5",
+    ] {
         assert!(!accepted("encoding", value), "{value} is not listed");
     }
+}
+
+/// IBM866 bytes: `Привет` is 8F E0 A8 A2 A5 E2 and `мир` is AC A8 E0.
+const CP866_ROOT: &[u8] = b"/* \xac\xa8\xe0 */\nDO:\nMESSAGE \"\x8f\xe0\xa8\xa2\xa5\xe2\".\nEND.\n";
+
+/// A Cyrillic DOS tree (OpenEdge `-cpstream IBM866`) checks clean with
+/// `encoding = "cp866"`, and `format` writes it back in the same code page.
+#[test]
+fn a_cyrillic_dos_tree_checks_and_formats_in_its_own_code_page() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("a.p");
+    fs::write(&file, CP866_ROOT).unwrap();
+    config(tmp.path(), "encoding = \"cp866\"\n");
+
+    let checked = oxabl()
+        .args(["check", "--no-format", "a.p"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(checked.status.code(), Some(0), "{}", stderr(&checked));
+
+    let formatted = oxabl()
+        .args(["format", "a.p"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert!(formatted.status.success(), "{}", stderr(&formatted));
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        b"/* \xac\xa8\xe0 */\nDO:\n    MESSAGE \"\x8f\xe0\xa8\xa2\xa5\xe2\".\nEND.\n"
+    );
+}
+
+/// An OpenEdge spelling of a code page is refused with the name to write.
+#[test]
+fn an_openedge_code_page_name_is_refused_with_the_name_to_write() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join("a.p"), b"MESSAGE \"x\".\n").unwrap();
+    config(tmp.path(), "encoding = \"1251\"\n");
+
+    let out = oxabl()
+        .args(["check", "--no-format", "a.p"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("write it as `windows-1251`"),
+        "{}",
+        stderr(&out)
+    );
 }

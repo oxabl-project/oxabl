@@ -7,10 +7,14 @@
 use std::io;
 use std::path::Path;
 
+use encoding_rs::Encoding;
 use schemars::JsonSchema;
 use schemars::r#gen::SchemaGenerator;
 use schemars::schema::{InstanceType, Metadata, Schema, SchemaObject, SubschemaValidation};
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::code_page_tables;
 
 const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
@@ -19,69 +23,229 @@ const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 ///
 /// Every encoding decodes to the same Unicode text in memory; spans and offsets
 /// the tools report are byte offsets into that text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize, Serialize)]
+///
+/// Every encoding but UTF-8 is a single-byte code page whose lower half is
+/// ASCII, the same as the OpenEdge code page of the same number. A byte that a
+/// code page leaves undefined decodes to U+FFFD, and a text that holds U+FFFD
+/// cannot be written back in that code page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum SourceEncoding {
     /// UTF-8. A file with invalid UTF-8 cannot be read.
     #[default]
-    #[serde(rename = "utf-8", alias = "utf8")]
     Utf8,
     /// ISO 8859-1 (Latin-1): every byte is the code point of the same value.
-    #[serde(rename = "iso-8859-1", alias = "latin1")]
     Iso8859_1,
+    Iso8859_2,
+    Iso8859_3,
+    Iso8859_4,
+    Iso8859_5,
+    Iso8859_6,
+    Iso8859_7,
+    Iso8859_8,
+    Iso8859_9,
+    Iso8859_10,
+    Iso8859_15,
+    Windows1250,
+    Windows1251,
     /// Windows code page 1252. Every byte decodes; the five bytes the code page
     /// leaves undefined (0x81, 0x8D, 0x8F, 0x90, 0x9D) become the C1 control of
     /// the same value.
-    #[serde(rename = "windows-1252", alias = "cp1252")]
     Windows1252,
+    Windows1253,
+    Windows1254,
+    Windows1255,
+    Windows1256,
+    Windows1257,
+    Windows1258,
+    Ibm437,
+    Ibm850,
+    Ibm852,
+    Ibm866,
+    Koi8R,
+    Koi8U,
 }
+
+/// The names of one encoding in `oxabl.toml`, and the text the schema shows for
+/// it. The first name is the one oxabl writes.
+struct Spec {
+    encoding: SourceEncoding,
+    names: &'static [&'static str],
+    description: &'static str,
+}
+
+const fn spec(
+    encoding: SourceEncoding,
+    names: &'static [&'static str],
+    description: &'static str,
+) -> Spec {
+    Spec {
+        encoding,
+        names,
+        description,
+    }
+}
+
+/// Every encoding, in the order the schema lists them. Each name appears once.
+const SPECS: [Spec; 27] = {
+    use SourceEncoding as E;
+    [
+        spec(
+            E::Utf8,
+            &["utf-8", "utf8"],
+            "UTF-8. A file with invalid UTF-8 cannot be read.",
+        ),
+        spec(
+            E::Iso8859_1,
+            &["iso-8859-1", "latin1"],
+            "ISO 8859-1 (Latin-1): every byte is the code point of the same value.",
+        ),
+        spec(
+            E::Iso8859_2,
+            &["iso-8859-2", "latin2"],
+            "ISO 8859-2 (Latin-2, Central European).",
+        ),
+        spec(
+            E::Iso8859_3,
+            &["iso-8859-3", "latin3"],
+            "ISO 8859-3 (Latin-3, South European).",
+        ),
+        spec(
+            E::Iso8859_4,
+            &["iso-8859-4", "latin4"],
+            "ISO 8859-4 (Latin-4, North European).",
+        ),
+        spec(E::Iso8859_5, &["iso-8859-5"], "ISO 8859-5 (Cyrillic)."),
+        spec(E::Iso8859_6, &["iso-8859-6"], "ISO 8859-6 (Arabic)."),
+        spec(E::Iso8859_7, &["iso-8859-7"], "ISO 8859-7 (Greek)."),
+        spec(E::Iso8859_8, &["iso-8859-8"], "ISO 8859-8 (Hebrew)."),
+        spec(
+            E::Iso8859_9,
+            &["iso-8859-9", "latin5"],
+            "ISO 8859-9 (Latin-5, Turkish).",
+        ),
+        spec(
+            E::Iso8859_10,
+            &["iso-8859-10", "latin6"],
+            "ISO 8859-10 (Latin-6, Nordic).",
+        ),
+        spec(
+            E::Iso8859_15,
+            &["iso-8859-15", "latin9"],
+            "ISO 8859-15 (Latin-9, Latin-1 with the euro sign).",
+        ),
+        spec(
+            E::Windows1250,
+            &["windows-1250", "cp1250"],
+            "Windows code page 1250 (Central European).",
+        ),
+        spec(
+            E::Windows1251,
+            &["windows-1251", "cp1251"],
+            "Windows code page 1251 (Cyrillic).",
+        ),
+        spec(
+            E::Windows1252,
+            &["windows-1252", "cp1252"],
+            "Windows code page 1252. Every byte decodes; the five bytes the code page leaves \
+             undefined (0x81, 0x8D, 0x8F, 0x90, 0x9D) become the C1 control of the same value.",
+        ),
+        spec(
+            E::Windows1253,
+            &["windows-1253", "cp1253"],
+            "Windows code page 1253 (Greek).",
+        ),
+        spec(
+            E::Windows1254,
+            &["windows-1254", "cp1254"],
+            "Windows code page 1254 (Turkish).",
+        ),
+        spec(
+            E::Windows1255,
+            &["windows-1255", "cp1255"],
+            "Windows code page 1255 (Hebrew).",
+        ),
+        spec(
+            E::Windows1256,
+            &["windows-1256", "cp1256"],
+            "Windows code page 1256 (Arabic).",
+        ),
+        spec(
+            E::Windows1257,
+            &["windows-1257", "cp1257"],
+            "Windows code page 1257 (Baltic).",
+        ),
+        spec(
+            E::Windows1258,
+            &["windows-1258", "cp1258"],
+            "Windows code page 1258 (Vietnamese).",
+        ),
+        spec(
+            E::Ibm437,
+            &["ibm437", "cp437"],
+            "IBM code page 437 (DOS, United States).",
+        ),
+        spec(
+            E::Ibm850,
+            &["ibm850", "cp850"],
+            "IBM code page 850 (DOS, Western European).",
+        ),
+        spec(
+            E::Ibm852,
+            &["ibm852", "cp852"],
+            "IBM code page 852 (DOS, Central European).",
+        ),
+        spec(
+            E::Ibm866,
+            &["ibm866", "cp866"],
+            "IBM code page 866 (DOS, Cyrillic).",
+        ),
+        spec(E::Koi8R, &["koi8-r"], "KOI8-R (Russian)."),
+        spec(E::Koi8U, &["koi8-u"], "KOI8-U (Ukrainian)."),
+    ]
+};
+
+/// How the bytes of one encoding become text.
+#[derive(Clone, Copy)]
+enum Codec {
+    Utf8,
+    /// Every byte is the code point of the same value. WHATWG, and so
+    /// `encoding_rs`, reads the label `iso-8859-1` as windows-1252.
+    Latin1,
+    Whatwg(&'static Encoding),
+    /// The upper half of a code page that `encoding_rs` lacks.
+    Table(&'static [char; 128]),
+}
+
+const TEXT_DESCRIPTION: &str = "The character encoding of ABL source files on disk \
+     (`[workspace.sources].encoding`).\n\nEvery encoding decodes to the same Unicode text in \
+     memory; spans and offsets the tools report are byte offsets into that text.";
 
 impl JsonSchema for SourceEncoding {
     fn schema_name() -> String {
         "SourceEncoding".to_string()
     }
 
-    // Hand-written so the aliases are offered too; the derive lists the
-    // canonical names only. Keep in step with the `serde` attributes above.
+    // Hand-written so that every accepted name is offered, from `SPECS`, the
+    // table that `Deserialize` reads.
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        let variant = |description: &str, names: &[&str]| {
+        let variant = |spec: &Spec| {
             Schema::Object(SchemaObject {
                 metadata: Some(Box::new(Metadata {
-                    description: Some(description.to_string()),
+                    description: Some(spec.description.to_string()),
                     ..Default::default()
                 })),
                 instance_type: Some(InstanceType::String.into()),
-                enum_values: Some(names.iter().map(|n| (*n).into()).collect()),
+                enum_values: Some(spec.names.iter().map(|n| (*n).into()).collect()),
                 ..Default::default()
             })
         };
         SchemaObject {
             metadata: Some(Box::new(Metadata {
-                description: Some(
-                    "The character encoding of ABL source files on disk \
-                     (`[workspace.sources].encoding`).\n\nEvery encoding decodes to the same \
-                     Unicode text in memory; spans and offsets the tools report are byte \
-                     offsets into that text."
-                        .to_string(),
-                ),
+                description: Some(TEXT_DESCRIPTION.to_string()),
                 ..Default::default()
             })),
             subschemas: Some(Box::new(SubschemaValidation {
-                one_of: Some(vec![
-                    variant(
-                        "UTF-8. A file with invalid UTF-8 cannot be read.",
-                        &["utf-8", "utf8"],
-                    ),
-                    variant(
-                        "ISO 8859-1 (Latin-1): every byte is the code point of the same value.",
-                        &["iso-8859-1", "latin1"],
-                    ),
-                    variant(
-                        "Windows code page 1252. Every byte decodes; the five bytes the code \
-                         page leaves undefined (0x81, 0x8D, 0x8F, 0x90, 0x9D) become the C1 \
-                         control of the same value.",
-                        &["windows-1252", "cp1252"],
-                    ),
-                ]),
+                one_of: Some(SPECS.iter().map(variant).collect()),
                 ..Default::default()
             })),
             ..Default::default()
@@ -90,19 +254,139 @@ impl JsonSchema for SourceEncoding {
     }
 }
 
+impl Serialize for SourceEncoding {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for SourceEncoding {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        match SourceEncoding::from_name(&name) {
+            Some(encoding) => Ok(encoding),
+            None => Err(D::Error::custom(unknown_name(&name))),
+        }
+    }
+}
+
+/// The error for a name that `oxabl.toml` does not accept. It names the
+/// spelling to use when the name is an OpenEdge or editor spelling of one.
+fn unknown_name(name: &str) -> String {
+    if let Some(encoding) = SourceEncoding::from_code_page(name) {
+        return format!(
+            "unknown encoding `{name}`; write it as `{}`",
+            encoding.name()
+        );
+    }
+    let names: Vec<String> = SPECS
+        .iter()
+        .map(|spec| format!("`{}`", spec.names[0]))
+        .collect();
+    format!(
+        "unknown encoding `{name}`, expected one of {} (`oxabl schema` lists the other \
+         accepted names)",
+        names.join(", ")
+    )
+}
+
 impl SourceEncoding {
+    /// Every encoding, in the order of the schema.
+    pub const ALL: [SourceEncoding; SPECS.len()] = {
+        let mut all = [SourceEncoding::Utf8; SPECS.len()];
+        let mut index = 0;
+        while index < SPECS.len() {
+            all[index] = SPECS[index].encoding;
+            index += 1;
+        }
+        all
+    };
+
+    fn spec(self) -> &'static Spec {
+        match SPECS.iter().find(|spec| spec.encoding == self) {
+            Some(spec) => spec,
+            None => unreachable!("SPECS lists every encoding"),
+        }
+    }
+
     /// The name `oxabl.toml` uses for this encoding.
     pub fn name(self) -> &'static str {
+        self.spec().names[0]
+    }
+
+    /// The names `oxabl.toml` accepts for this encoding; the first is
+    /// [`name`](Self::name).
+    pub fn names(self) -> &'static [&'static str] {
+        self.spec().names
+    }
+
+    /// The encoding of a name that `oxabl.toml` accepts. The match is exact.
+    pub fn from_name(name: &str) -> Option<SourceEncoding> {
+        SPECS
+            .iter()
+            .find(|spec| spec.names.contains(&name))
+            .map(|spec| spec.encoding)
+    }
+
+    /// The encoding of a code page name as other tools write it: OpenEdge
+    /// (`-cpstream 1251`, `IBM866`, `ISO8859-5`, `KOI8-R`), VS Code
+    /// (`windows1251`, `cp866`, `koi8r`) or WHATWG. Case, `-`, `_` and spaces
+    /// do not count, and a bare number is a Windows or an IBM code page.
+    pub fn from_code_page(name: &str) -> Option<SourceEncoding> {
+        let folded = fold_code_page(name);
+        if folded.is_empty() {
+            return None;
+        }
+        let numbered = folded.bytes().all(|b| b.is_ascii_digit());
+        let candidates = if numbered {
+            vec![format!("windows{folded}"), format!("ibm{folded}")]
+        } else {
+            vec![folded]
+        };
+        candidates.iter().find_map(|candidate| {
+            SPECS
+                .iter()
+                .find(|spec| spec.names.iter().any(|n| fold_code_page(n) == *candidate))
+                .map(|spec| spec.encoding)
+        })
+    }
+
+    fn codec(self) -> Codec {
+        use SourceEncoding as E;
         match self {
-            SourceEncoding::Utf8 => "utf-8",
-            SourceEncoding::Iso8859_1 => "iso-8859-1",
-            SourceEncoding::Windows1252 => "windows-1252",
+            E::Utf8 => Codec::Utf8,
+            E::Iso8859_1 => Codec::Latin1,
+            E::Iso8859_2 => Codec::Whatwg(encoding_rs::ISO_8859_2),
+            E::Iso8859_3 => Codec::Whatwg(encoding_rs::ISO_8859_3),
+            E::Iso8859_4 => Codec::Whatwg(encoding_rs::ISO_8859_4),
+            E::Iso8859_5 => Codec::Whatwg(encoding_rs::ISO_8859_5),
+            E::Iso8859_6 => Codec::Whatwg(encoding_rs::ISO_8859_6),
+            E::Iso8859_7 => Codec::Whatwg(encoding_rs::ISO_8859_7),
+            E::Iso8859_8 => Codec::Whatwg(encoding_rs::ISO_8859_8),
+            E::Iso8859_9 => Codec::Table(&code_page_tables::ISO_8859_9),
+            E::Iso8859_10 => Codec::Whatwg(encoding_rs::ISO_8859_10),
+            E::Iso8859_15 => Codec::Whatwg(encoding_rs::ISO_8859_15),
+            E::Windows1250 => Codec::Whatwg(encoding_rs::WINDOWS_1250),
+            E::Windows1251 => Codec::Whatwg(encoding_rs::WINDOWS_1251),
+            E::Windows1252 => Codec::Whatwg(encoding_rs::WINDOWS_1252),
+            E::Windows1253 => Codec::Whatwg(encoding_rs::WINDOWS_1253),
+            E::Windows1254 => Codec::Whatwg(encoding_rs::WINDOWS_1254),
+            E::Windows1255 => Codec::Whatwg(encoding_rs::WINDOWS_1255),
+            E::Windows1256 => Codec::Whatwg(encoding_rs::WINDOWS_1256),
+            E::Windows1257 => Codec::Whatwg(encoding_rs::WINDOWS_1257),
+            E::Windows1258 => Codec::Whatwg(encoding_rs::WINDOWS_1258),
+            E::Ibm437 => Codec::Table(&code_page_tables::IBM437),
+            E::Ibm850 => Codec::Table(&code_page_tables::IBM850),
+            E::Ibm852 => Codec::Table(&code_page_tables::IBM852),
+            E::Ibm866 => Codec::Whatwg(encoding_rs::IBM866),
+            E::Koi8R => Codec::Whatwg(encoding_rs::KOI8_R),
+            E::Koi8U => Codec::Whatwg(encoding_rs::KOI8_U),
         }
     }
 
     fn decode(self, bytes: Vec<u8>) -> io::Result<String> {
-        match self {
-            SourceEncoding::Utf8 => String::from_utf8(bytes).map_err(|e| {
+        match self.codec() {
+            Codec::Utf8 => String::from_utf8(bytes).map_err(|e| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!(
@@ -113,11 +397,11 @@ impl SourceEncoding {
                 )
             }),
             _ if bytes.is_ascii() => Ok(ascii_to_string(bytes)),
-            SourceEncoding::Iso8859_1 => Ok(bytes.iter().map(|&b| char::from(b)).collect()),
-            SourceEncoding::Windows1252 => Ok(encoding_rs::WINDOWS_1252
-                .decode_without_bom_handling(&bytes)
-                .0
-                .into_owned()),
+            Codec::Latin1 => Ok(bytes.iter().map(|&b| char::from(b)).collect()),
+            Codec::Whatwg(encoding) => {
+                Ok(encoding.decode_without_bom_handling(&bytes).0.into_owned())
+            }
+            Codec::Table(upper) => Ok(bytes.iter().map(|&b| table_char(upper, b)).collect()),
         }
     }
 
@@ -128,28 +412,56 @@ impl SourceEncoding {
                 format!("`{c}` cannot be written as {}", self.name()),
             )
         };
-        match self {
-            SourceEncoding::Utf8 => Ok(text.as_bytes().to_vec()),
-            SourceEncoding::Iso8859_1 => text
+        match self.codec() {
+            Codec::Utf8 => Ok(text.as_bytes().to_vec()),
+            Codec::Latin1 => text
                 .chars()
                 .map(|c| u8::try_from(u32::from(c)).map_err(|_| unmappable(c)))
                 .collect(),
-            SourceEncoding::Windows1252 => {
-                let (bytes, _, had_unmappable) = encoding_rs::WINDOWS_1252.encode(text);
+            Codec::Whatwg(encoding) => {
+                let (bytes, _, had_unmappable) = encoding.encode(text);
                 if had_unmappable {
                     let culprit = text
                         .chars()
                         .find(|c| {
                             let mut buf = [0; 4];
-                            encoding_rs::WINDOWS_1252.encode(c.encode_utf8(&mut buf)).2
+                            encoding.encode(c.encode_utf8(&mut buf)).2
                         })
                         .unwrap_or(char::REPLACEMENT_CHARACTER);
                     return Err(unmappable(culprit));
                 }
                 Ok(bytes.into_owned())
             }
+            Codec::Table(upper) => text
+                .chars()
+                .map(|c| table_byte(upper, c).ok_or_else(|| unmappable(c)))
+                .collect(),
         }
     }
+}
+
+/// `name` in lower case with no `-`, `_` or space.
+fn fold_code_page(name: &str) -> String {
+    name.trim()
+        .chars()
+        .filter(|&c| c != '-' && c != '_' && c != ' ')
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn table_char(upper: &[char; 128], byte: u8) -> char {
+    match byte.checked_sub(0x80) {
+        Some(index) => upper[usize::from(index)],
+        None => char::from(byte),
+    }
+}
+
+fn table_byte(upper: &[char; 128], c: char) -> Option<u8> {
+    if c.is_ascii() {
+        return u8::try_from(c).ok();
+    }
+    let index = upper.iter().position(|&u| u == c)?;
+    u8::try_from(index + 0x80).ok()
 }
 
 fn ascii_to_string(bytes: Vec<u8>) -> String {
@@ -325,6 +637,140 @@ mod tests {
             .decode(b"\xef\xbb\xbfa".to_vec())
             .unwrap();
         assert_eq!(bom.encode("a").unwrap(), b"\xef\xbb\xbfa");
+    }
+
+    #[test]
+    fn every_defined_byte_round_trips_in_every_single_byte_encoding() {
+        for encoding in SourceEncoding::ALL {
+            if encoding == SourceEncoding::Utf8 {
+                continue;
+            }
+            let mut seen = std::collections::HashSet::new();
+            for byte in 0..=u8::MAX {
+                let text = encoding.decode(vec![byte]).unwrap();
+                let mut chars = text.chars();
+                let c = chars.next().unwrap();
+                assert_eq!(chars.next(), None, "{} {byte:#x}", encoding.name());
+                if c == char::REPLACEMENT_CHARACTER {
+                    assert!(encoding.encode(&text).is_err(), "{}", encoding.name());
+                    continue;
+                }
+                assert!(
+                    seen.insert(c),
+                    "{} decodes two bytes to {c:?}",
+                    encoding.name()
+                );
+                assert_eq!(
+                    encoding.encode(&text).unwrap(),
+                    [byte],
+                    "{} {byte:#x}",
+                    encoding.name()
+                );
+            }
+            // The ASCII fast path of `decode` holds only for code pages whose
+            // lower half is ASCII.
+            for byte in 0..0x80u8 {
+                let text = encoding.decode(vec![byte, 0x80]).unwrap();
+                assert_eq!(text.chars().next(), Some(char::from(byte)));
+            }
+        }
+    }
+
+    #[test]
+    fn each_code_page_decodes_its_known_letters() {
+        use SourceEncoding as E;
+        let cases: [(E, u8, char); 22] = [
+            (E::Ibm866, 0x80, '\u{410}'),
+            (E::Ibm866, 0xA0, '\u{430}'),
+            (E::Ibm866, 0xF0, '\u{401}'),
+            (E::Koi8R, 0xE1, '\u{410}'),
+            (E::Koi8R, 0xC1, '\u{430}'),
+            (E::Koi8U, 0xA4, '\u{454}'),
+            (E::Windows1251, 0xC0, '\u{410}'),
+            (E::Windows1251, 0xA8, '\u{401}'),
+            (E::Iso8859_5, 0xB0, '\u{410}'),
+            (E::Windows1250, 0x8A, '\u{160}'),
+            (E::Iso8859_2, 0xA9, '\u{160}'),
+            (E::Iso8859_15, 0xA4, '\u{20ac}'),
+            (E::Iso8859_9, 0xD0, '\u{11e}'),
+            (E::Iso8859_9, 0xFD, '\u{131}'),
+            (E::Iso8859_9, 0x80, '\u{80}'),
+            (E::Windows1254, 0x80, '\u{20ac}'),
+            (E::Ibm437, 0x80, '\u{c7}'),
+            (E::Ibm437, 0xE1, '\u{df}'),
+            (E::Ibm850, 0x9B, '\u{f8}'),
+            (E::Ibm850, 0xD5, '\u{131}'),
+            (E::Ibm852, 0x85, '\u{16f}'),
+            (E::Windows1253, 0xC1, '\u{391}'),
+        ];
+        for (encoding, byte, expected) in cases {
+            let text = encoding.decode(vec![byte]).unwrap();
+            assert_eq!(text, expected.to_string(), "{} {byte:#x}", encoding.name());
+        }
+    }
+
+    #[test]
+    fn an_undefined_byte_reads_as_a_replacement_and_cannot_be_written() {
+        let decoded = decoding(SourceEncoding::Windows1253, None)
+            .decode(b"a \xaa".to_vec())
+            .unwrap();
+        assert_eq!(decoded.text, "a \u{fffd}");
+        let err = decoded.encode(&decoded.text).unwrap_err();
+        assert!(err.to_string().contains("windows-1253"), "{err}");
+    }
+
+    #[test]
+    fn every_name_is_unique_and_names_its_own_encoding() {
+        let mut names = std::collections::HashSet::new();
+        for spec in &SPECS {
+            assert_eq!(spec.encoding.spec().names, spec.names);
+            for name in spec.names {
+                assert!(names.insert(*name), "{name} is listed twice");
+                assert_eq!(SourceEncoding::from_name(name), Some(spec.encoding));
+                assert_eq!(SourceEncoding::from_code_page(name), Some(spec.encoding));
+            }
+        }
+        assert_eq!(SourceEncoding::from_name("CP866"), None);
+    }
+
+    #[test]
+    fn a_code_page_name_of_another_tool_finds_its_encoding() {
+        use SourceEncoding as E;
+        for (name, expected) in [
+            ("1251", Some(E::Windows1251)),
+            ("866", Some(E::Ibm866)),
+            ("IBM866", Some(E::Ibm866)),
+            ("ISO8859-5", Some(E::Iso8859_5)),
+            ("iso8859_15", Some(E::Iso8859_15)),
+            ("KOI8-R", Some(E::Koi8R)),
+            ("koi8r", Some(E::Koi8R)),
+            ("windows1251", Some(E::Windows1251)),
+            (" UTF-8 ", Some(E::Utf8)),
+            ("ibm-850", Some(E::Ibm850)),
+            ("8859", None),
+            ("ebcdic", None),
+            ("big-5", None),
+            ("", None),
+        ] {
+            assert_eq!(SourceEncoding::from_code_page(name), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_name_round_trips_through_serde() {
+        for encoding in SourceEncoding::ALL {
+            let json = serde_json::to_string(&encoding).unwrap();
+            assert_eq!(json, format!("\"{}\"", encoding.name()));
+            assert_eq!(
+                serde_json::from_str::<SourceEncoding>(&json).unwrap(),
+                encoding
+            );
+        }
+        let err = serde_json::from_str::<SourceEncoding>("\"1251\"").unwrap_err();
+        assert!(
+            err.to_string().contains("write it as `windows-1251`"),
+            "{err}"
+        );
     }
 
     #[test]

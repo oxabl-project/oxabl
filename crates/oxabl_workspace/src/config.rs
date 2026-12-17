@@ -981,7 +981,20 @@ proversion = "12.8"
         assert_eq!(sources.fallback_encoding, Some(SourceEncoding::Iso8859_1));
 
         let bad = "[workspace]\nname = \"p\"\n[workspace.sources]\nencoding = \"ebcdic\"\n";
-        assert!(WorkspaceConfig::from_toml(bad).is_err());
+        let error = WorkspaceConfig::from_toml(bad).unwrap_err();
+        assert!(error.contains("unknown encoding `ebcdic`"), "{error}");
+        assert!(error.contains("`ibm866`"), "{error}");
+
+        let cyrillic = "[workspace]\nname = \"p\"\n[workspace.sources]\nencoding = \"cp866\"\n";
+        let sources = WorkspaceConfig::from_toml(cyrillic)
+            .unwrap()
+            .workspace
+            .sources;
+        assert_eq!(sources.encoding, SourceEncoding::Ibm866);
+
+        let openedge = "[workspace]\nname = \"p\"\n[workspace.sources]\nencoding = \"IBM866\"\n";
+        let error = WorkspaceConfig::from_toml(openedge).unwrap_err();
+        assert!(error.contains("write it as `ibm866`"), "{error}");
     }
 
     #[test]
