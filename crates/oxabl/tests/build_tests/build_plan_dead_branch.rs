@@ -80,6 +80,29 @@ fn a_branch_decided_on_text_that_is_not_ascii_keeps_no_key() {
 }
 
 #[test]
+fn a_branch_decided_on_the_order_of_two_strings_keeps_no_key() {
+    // The AVM orders text by the collation of the session, which the evaluator
+    // does not read.
+    for condition in [
+        "\"a-b\" < \"a_b\"",
+        "\"a\" LT \"b\"",
+        "\"b\" > \"a\"",
+        "\"b\" GT \"a\"",
+        "\"a\" <= \"b\"",
+        "\"a\" LE \"b\"",
+        "\"b\" >= \"a\"",
+        "\"b\" GE \"a\"",
+    ] {
+        // Each condition is true for the evaluator, so the include is in the
+        // branch it does not take.
+        assert_no_key(&format!(
+            "&IF {condition} &THEN\nMESSAGE \"x\".\n&ELSE\n{{}}\n&ENDIF\n"
+        ));
+        assert_no_key(&format!("&IF NOT ({condition}) &THEN\n{{}}\n&ENDIF\n"));
+    }
+}
+
+#[test]
 fn a_branch_decided_on_a_count_of_sequence_keeps_no_key() {
     // The compiler counts a `{&SEQUENCE}` in the `&ELSEIF` that it does not
     // evaluate, so the second `&IF` reads 1 there.

@@ -42,6 +42,11 @@ pub struct Evaluation {
     /// on a stated fact: the `OPSYS` function while `opsys` is not set, or
     /// `DBTYPE` of a database that `database-types` does not name.
     pub reads_default: bool,
+    /// Whether the condition orders two strings (`<`, `>`, `<=`, `>=`, or
+    /// `MAXIMUM` and `MINIMUM` of strings). The AVM orders text by the collation
+    /// of the session, which the evaluator does not read: the value is the
+    /// editor's best answer, not one to decide a cache key on.
+    pub orders_text: bool,
 }
 
 /// Evaluate a preprocessor `&IF` condition.
@@ -101,6 +106,7 @@ pub fn evaluate(condition: &str, env: &Environment<'_>) -> Evaluation {
             gaps: Vec::new(),
             reads_unknown_name,
             reads_default: false,
+            orders_text: false,
         };
     }
     let mut parser = CondParser {
@@ -110,6 +116,7 @@ pub fn evaluate(condition: &str, env: &Environment<'_>) -> Evaluation {
         gaps: Vec::new(),
         guesses: 0,
         read_default: false,
+        orders_text: false,
     };
     let value = parser.parse_or();
     if parser.pos < tokens.len() {
@@ -121,6 +128,7 @@ pub fn evaluate(condition: &str, env: &Environment<'_>) -> Evaluation {
         gaps: parser.gaps,
         reads_unknown_name,
         reads_default: parser.read_default,
+        orders_text: parser.orders_text,
     }
 }
 
@@ -665,6 +673,8 @@ struct CondParser<'a> {
     /// is not set, or `DBTYPE` of a database that `database-types` does not
     /// name.
     read_default: bool,
+    /// See [`Evaluation::orders_text`].
+    orders_text: bool,
 }
 
 impl<'a> CondParser<'a> {
@@ -954,6 +964,11 @@ impl<'a> CondParser<'a> {
         if matches!(upper.as_str(), "DBTYPE" | "CONNECTED" | "LDBNAME") {
             return self.database_call(&upper, &args);
         }
+        if matches!(upper.as_str(), "MAXIMUM" | "MINIMUM")
+            && args.iter().any(|a| matches!(a, CondValue::Str(_)))
+        {
+            self.orders_text = true;
+        }
         match call(&upper, &args) {
             Some(v) => v,
             None => {
@@ -1064,6 +1079,10 @@ impl<'a> CondParser<'a> {
             // Two character values compare as text, however they look.
             _ => match (lhs, rhs) {
                 (CondValue::Str(l), CondValue::Str(r)) => {
+                    self.orders_text |= matches!(
+                        op,
+                        CondToken::Lt | CondToken::Gt | CondToken::Le | CondToken::Ge
+                    );
                     self.check_text_order(l, op, r);
                     compare_text(l, op, r)
                 }

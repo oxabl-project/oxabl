@@ -148,9 +148,9 @@ pub struct SkippedInclude {
     /// Every enclosing condition was decided for a cache key: it read names
     /// whose values the run knows and nothing the evaluator does not model, and
     /// it read no value that the compiler computes differently (`FILE-NAME`,
-    /// `LINE-NUMBER`, `SEQUENCE`), so a compile in the environment of the run
-    /// does not take the branch. Never `true` for a computed name. Always
-    /// `false` unless the run tracks branches
+    /// `LINE-NUMBER`, `SEQUENCE`) and ordered no two strings, so a compile in
+    /// the environment of the run does not take the branch. Never `true` for a
+    /// computed name. Always `false` unless the run tracks branches
     /// ([`crate::Preprocessor::with_branch_tracking`]).
     pub decided: bool,
 }

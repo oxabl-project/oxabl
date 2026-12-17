@@ -1474,7 +1474,8 @@ impl ProcessContext<'_> {
     /// compiler reads the compile name, and the compiler counts `SEQUENCE` in
     /// conditions that it does not evaluate. A condition that reads one of them,
     /// or a define or include reference that baked one in earlier, is not key
-    /// safe.
+    /// safe. Neither is one that orders two strings: the AVM uses the collation
+    /// of the session, which the evaluator does not read.
     fn evaluate_condition(
         &mut self,
         condition: &str,
@@ -1492,7 +1493,7 @@ impl ProcessContext<'_> {
         };
         let raw = condition;
         let condition = expand_positional_refs(condition, args);
-        let key_safe = !self.volatile_taint && !reads_computed_name(&condition);
+        let key_safe_text = !self.volatile_taint && !reads_computed_name(&condition);
         if condition.contains(NESTED_OPEN) {
             self.report_unmodelled_condition("a nested reference from an include argument", site);
         }
@@ -1530,7 +1531,7 @@ impl ProcessContext<'_> {
         Verdict {
             value: evaluation.value,
             decided,
-            key_safe,
+            key_safe: key_safe_text && !evaluation.orders_text,
         }
     }
 
@@ -2967,7 +2968,8 @@ struct Verdict {
     value: bool,
     /// No gap, and every name the condition reads is known.
     decided: bool,
-    /// The compiler reads the same value for everything the condition reads.
+    /// The compiler reads the same value for everything the condition reads,
+    /// and orders no text.
     key_safe: bool,
 }
 

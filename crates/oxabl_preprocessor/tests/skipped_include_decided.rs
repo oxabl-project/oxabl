@@ -124,3 +124,55 @@ fn a_branch_that_an_earlier_safe_condition_skips_stays_safe() {
     let source = "&IF TRUE &THEN\nA\n&ELSEIF {&SEQUENCE} = 5 &THEN\n{gone.i}\n&ENDIF\n";
     assert_eq!(decided(&preprocess(source, true, true)), [("gone.i", true)]);
 }
+
+#[test]
+fn a_condition_that_orders_two_strings_is_not_key_safe() {
+    for condition in [
+        "\"a\" < \"b\"",
+        "\"a\" LT \"b\"",
+        "\"b\" > \"a\"",
+        "\"b\" GT \"a\"",
+        "\"a\" <= \"b\"",
+        "\"a\" LE \"b\"",
+        "\"b\" >= \"a\"",
+        "\"b\" GE \"a\"",
+        "MAXIMUM(\"a\", \"b\") = \"b\"",
+        "MINIMUM(\"a\", \"b\") = \"a\"",
+        // The value of a name is a string too.
+        "\"{&v}\" < \"b\"",
+    ] {
+        // The editor still gets the branch the evaluator computes.
+        let taken = format!("&SCOP v a\n&IF {condition} &THEN\nA\n&ELSE\n{{gone.i}}\n&ENDIF\n");
+        let dead =
+            format!("&SCOP v a\n&IF NOT ({condition}) &THEN\nA\n&ELSE\n{{gone.i}}\n&ENDIF\n");
+        for source in [taken, dead] {
+            let result = preprocess(&source, true, true);
+            assert!(
+                result.skipped_includes.iter().all(|s| !s.decided),
+                "{source:?}: {:?}",
+                decided(&result)
+            );
+        }
+    }
+}
+
+#[test]
+fn an_ordering_of_numbers_and_an_equality_of_strings_stay_key_safe() {
+    for condition in [
+        "1 < 2",
+        "\"a\" = \"a\"",
+        "\"a\" <> \"b\"",
+        "\"a\" BEGINS \"b\"",
+        "MAXIMUM(1, 2) = 2",
+    ] {
+        let source = format!(
+            "&IF {condition} &THEN\nA\n&ELSE\n{{gone.i}}\n&ENDIF\n&IF NOT ({condition}) &THEN\n{{gone2.i}}\n&ENDIF\n"
+        );
+        let result = preprocess(&source, true, true);
+        assert!(
+            result.skipped_includes.iter().all(|s| s.decided),
+            "{condition}: {:?}",
+            decided(&result)
+        );
+    }
+}

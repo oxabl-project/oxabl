@@ -227,8 +227,13 @@ target in `S`. `U` itself is never in `S`.
   compares no text that is not ASCII, and has no `~` escape or control character in a
   compared text, and no ordering of text with a trailing blank. Text that is not ASCII
   folds by the collation of the session, and the AVM ignores trailing blanks in an equality
-  (the evaluator does the same) but not by one rule in an ordering. These last facts are
-  gaps of the evaluator, so the editor's `decided` has them too. The facts about
+  (the evaluator does the same) but not by one rule in an ordering. These facts are gaps of
+  the evaluator, so the editor's `decided` has them too. It also orders no two strings: no
+  `<`, `>`, `<=`, `>=` (or `LT`, `GT`, `LE`, `GE`) between strings, and no `MAXIMUM` or
+  `MINIMUM` of strings, because the AVM orders text by the collation of the session, which
+  the evaluator does not read (it orders by ASCII, ignoring case). The evaluator keeps that
+  answer for the editor, so the editor's `decided` does not have this fact. An equality,
+  `BEGINS`, `MATCHES` and an ordering of numbers are not orderings of text. The facts about
   `FILE-NAME`, `LINE-NUMBER` and `SEQUENCE` are for the key only. When every condition around a
   conditional include with a plain name that does not resolve is decided for the key, the
   compile in the same environment does not take the branch and never opens the file, so
