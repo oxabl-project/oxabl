@@ -14,6 +14,17 @@ use crate::worker::compile::CompilerMessage;
 
 const VERSION: u8 = 1;
 
+/// The version byte of the messages encoding. It is not [`VERSION`]: a change
+/// of an analysis blob must not make every cached set unreadable. A change of
+/// this encoding needs a new `SET_KEY_CONTEXT` in `cache/seam.rs`, whose test
+/// fails otherwise.
+pub const MESSAGES_VERSION: u8 = 1;
+
+/// The largest messages file of a set: the most messages a set keeps, each at
+/// the length of the longest line of the protocol. A build offers no larger
+/// set and reads no larger file.
+pub const MAX_MESSAGES_BYTES: u64 = 16 * 1024 * 1024;
+
 fn put_varint(out: &mut Vec<u8>, mut value: u64) {
     while value >= 0x80 {
         out.push((value as u8 & 0x7f) | 0x80);
@@ -34,8 +45,12 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn new(bytes: &'a [u8]) -> Result<Self, StoreError> {
+        Self::versioned(bytes, VERSION)
+    }
+
+    fn versioned(bytes: &'a [u8], version: u8) -> Result<Self, StoreError> {
         match bytes.first() {
-            Some(&VERSION) => Ok(Reader { bytes, at: 1 }),
+            Some(&found) if found == version => Ok(Reader { bytes, at: 1 }),
             _ => Err(corrupt("unknown blob version")),
         }
     }
@@ -368,7 +383,7 @@ pub fn kept_messages(unit: &str, messages: &[CompilerMessage]) -> Vec<CompilerMe
 /// The list must be kept ([`kept_messages`]).
 pub fn encode_messages(messages: &[CompilerMessage]) -> Vec<u8> {
     assert!(messages.len() <= MAX_KEPT_MESSAGES);
-    let mut out = vec![VERSION];
+    let mut out = vec![MESSAGES_VERSION];
     put_varint(&mut out, messages.len() as u64);
     for message in messages {
         for text in [
@@ -385,8 +400,15 @@ pub fn encode_messages(messages: &[CompilerMessage]) -> Vec<u8> {
     out
 }
 
+/// [`encode_messages`], or `None` when the file is larger than a build reads
+/// ([`MAX_MESSAGES_BYTES`]): a set with such a file is never offered.
+pub fn encode_offered_messages(messages: &[CompilerMessage]) -> Option<Vec<u8>> {
+    let bytes = encode_messages(messages);
+    (bytes.len() as u64 <= MAX_MESSAGES_BYTES).then_some(bytes)
+}
+
 pub fn decode_messages(bytes: &[u8]) -> Result<Vec<CompilerMessage>, StoreError> {
-    let mut reader = Reader::new(bytes)?;
+    let mut reader = Reader::versioned(bytes, MESSAGES_VERSION)?;
     let count = usize::try_from(reader.varint()?)
         .ok()
         .filter(|count| *count <= MAX_KEPT_MESSAGES)
@@ -444,10 +466,23 @@ mod tests {
     }
 
     #[test]
+    fn a_set_the_reader_would_refuse_is_not_offered() {
+        let mut messages: Vec<CompilerMessage> = (0..MAX_KEPT_MESSAGES).map(message).collect();
+        let offered = encode_offered_messages(&messages).unwrap();
+        assert_eq!(decode_messages(&offered).unwrap(), messages);
+        // Each text of the stream code page can grow when it is decoded.
+        for message in &mut messages {
+            message.text = "\u{20ac}".repeat(15_000);
+        }
+        assert!(encode_messages(&messages).len() as u64 > MAX_MESSAGES_BYTES);
+        assert!(encode_offered_messages(&messages).is_none());
+    }
+
+    #[test]
     fn a_damaged_messages_blob_is_refused() {
         let encoded = encode_messages(&[message(1)]);
         assert!(decode_messages(&encoded[..encoded.len() - 1]).is_err());
-        let mut long = vec![VERSION];
+        let mut long = vec![MESSAGES_VERSION];
         put_varint(&mut long, (MAX_KEPT_MESSAGES + 1) as u64);
         assert!(decode_messages(&long).is_err());
         assert!(decode_messages(&[]).is_err());

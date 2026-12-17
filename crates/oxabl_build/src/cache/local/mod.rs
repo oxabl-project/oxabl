@@ -14,7 +14,8 @@ use std::path::Path;
 
 use self::layout::Layout;
 use super::seam::{
-    ArtifactCache, ArtifactSetRef, ArtifactUploader, FetchOutcome, FetchRequest, RemoteOrigin,
+    ArtifactCache, ArtifactSetRef, ArtifactUploader, CompileKey, FetchOutcome, FetchRequest,
+    RemoteOrigin,
 };
 
 /// A local cache in one directory.
@@ -46,6 +47,10 @@ impl ArtifactCache for LocalCache {
         on_outcome: &mut dyn FnMut(FetchOutcome),
     ) {
         fetch::fetch(&self.layout, requests, stage, on_outcome);
+    }
+
+    fn reject(&self, keys: &[CompileKey]) {
+        fetch::reject(&self.layout, keys);
     }
 
     fn uploader(&self) -> Box<dyn ArtifactUploader> {

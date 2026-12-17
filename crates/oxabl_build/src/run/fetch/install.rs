@@ -15,7 +15,7 @@ use crate::output::promote;
 use crate::refresh::parallel;
 use crate::run::context::{Ctx, FetchPlan};
 use crate::run::types::{Hit, Msg};
-use crate::store::decode_messages;
+use crate::store::{MAX_MESSAGES_BYTES, decode_messages};
 use crate::worker::compile::CompilerMessage;
 
 /// A set the cache installed in the stage with the expected files.
@@ -44,7 +44,7 @@ pub fn run(
         let installed = parallel::map(&batch, |arrival| {
             match (ctx.cancel.is_cancelled(), durable) {
                 (true, _) => None,
-                (false, true) => Some(install(ctx, plan, arrival)),
+                (false, true) => Some(install(ctx, plan, arrival, tx)),
                 (false, false) => Some(None),
             }
         });
@@ -66,39 +66,48 @@ pub fn run(
     }
 }
 
-/// The largest messages file of a set that a build reads: the most messages
-/// a set keeps, each at the length of the longest line of the protocol.
-const MAX_MESSAGES_BYTES: u64 = 16 * 1024 * 1024;
-
 /// The messages of a set in the stage, with the size and hash of the file.
-/// `None` when the file cannot be read or is not a messages file: the set is
-/// then a miss.
-fn staged_messages(file: &Path) -> Option<(Vec<CompilerMessage>, u64, [u8; 32])> {
+/// `Err` names why the file is refused: the set is then a miss.
+fn staged_messages(file: &Path) -> Result<(Vec<CompilerMessage>, u64, [u8; 32]), String> {
     let mut bytes = Vec::new();
     File::open(file)
-        .ok()?
-        .take(MAX_MESSAGES_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    let size = u64::try_from(bytes.len()).ok()?;
+        .and_then(|file| file.take(MAX_MESSAGES_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|error| format!("its messages file cannot be read: {error}"))?;
+    let size = bytes.len() as u64;
     if size > MAX_MESSAGES_BYTES {
-        return None;
+        return Err(format!(
+            "its messages file is larger than {MAX_MESSAGES_BYTES} bytes"
+        ));
     }
-    let messages = decode_messages(&bytes).ok()?;
-    Some((messages, size, *blake3::hash(&bytes).as_bytes()))
+    let messages = decode_messages(&bytes)
+        .map_err(|error| format!("its messages file does not decode: {error}"))?;
+    Ok((messages, size, *blake3::hash(&bytes).as_bytes()))
 }
 
 /// Moves one set to its final paths. A remote hit comes with what the
 /// filler stores. The messages file stays in the stage: the store keeps the
-/// messages, and the filler reads the file there.
+/// messages, and the filler reads the file there. A set whose messages file is
+/// refused is reported to the build and to the cache, which sets a local entry
+/// aside: left in place, it would be a silent miss at every build.
 fn install(
     ctx: &Ctx<'_>,
     plan: &FetchPlan,
     arrival: &Arrival,
+    tx: &Sender<Msg>,
 ) -> Option<(Hit, Option<(ArtifactSetRef, RemoteOrigin)>)> {
     let info = &ctx.infos[&arrival.unit];
     let messages_file = plan.stage.join(&info.messages_artifact);
-    let (messages, size, hash) = staged_messages(&messages_file)?;
+    let (messages, size, hash) = match staged_messages(&messages_file) {
+        Ok(read) => read,
+        Err(why) => {
+            ctx.cache.reject(&[arrival.key]);
+            let _ = tx.send(Msg::FetchRefused {
+                unit: arrival.unit,
+                why,
+            });
+            return None;
+        }
+    };
     let outputs = promote::promote(ctx.root, &plan.stage, &info.expected, |e| &e.artifact).ok()?;
     let fill = match &arrival.origin {
         Origin::Remote(remote) => {

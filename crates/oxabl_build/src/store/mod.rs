@@ -11,9 +11,10 @@ mod results;
 mod rows;
 
 pub use blob::{
-    MAX_KEPT_MESSAGES, decode_completeness, decode_edges, decode_messages, decode_observations,
-    decode_observed, decode_unmodelled, decode_unresolved, encode_edges, encode_messages,
-    encode_observations, encode_observed, encode_unmodelled, kept_messages,
+    MAX_KEPT_MESSAGES, MAX_MESSAGES_BYTES, MESSAGES_VERSION, decode_completeness, decode_edges,
+    decode_messages, decode_observations, decode_observed, decode_unmodelled, decode_unresolved,
+    encode_edges, encode_messages, encode_observations, encode_observed, encode_offered_messages,
+    encode_unmodelled, kept_messages,
 };
 pub use commit::Changes;
 pub use ddl::STORE_FORMAT;

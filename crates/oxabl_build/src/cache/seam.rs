@@ -178,6 +178,12 @@ pub trait ArtifactCache: Send + Sync {
     /// calls it before the first fetch.
     fn keep_local(&self, _keys: &[CompileKey]) {}
 
+    /// Names sets that a fetch installed and the build could not use (its
+    /// messages file is refused). A local cache sets the entries aside, so the
+    /// next compile can store a good set under the key; a remote tier keeps
+    /// what it has.
+    fn reject(&self, _keys: &[CompileKey]) {}
+
     /// Ends a `fetch` that runs on another thread, at once: the keys it has
     /// not reported are misses.
     fn cancel_fetch(&self) {}
@@ -192,4 +198,53 @@ pub trait ArtifactCache: Send + Sync {
     /// are nearer the machine. The build calls it with batches, on a thread of
     /// its own. Best effort.
     fn fill(&self, _sets: Vec<(ArtifactSetRef, RemoteOrigin)>) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SET_KEY_CONTEXT;
+    use crate::store::{MAX_KEPT_MESSAGES, MAX_MESSAGES_BYTES, MESSAGES_VERSION, encode_messages};
+    use crate::worker::compile::CompilerMessage;
+
+    /// One row for each set key context: the fingerprint of the messages
+    /// encoding that sets under it hold. A row never changes. A change of the
+    /// encoding, of its version byte or of its bounds is a new context, so no
+    /// build reads a set that an older build wrote and fails on it for good.
+    const ENCODINGS: &[(&str, &str)] = &[(
+        "oxabl 2026-12 artifact set with messages v1",
+        "cfacbb020438c970e85afd99762c305d6fbab272cbb904e8341600f58733050e",
+    )];
+
+    fn fingerprint() -> String {
+        let message = |at: usize| CompilerMessage {
+            kind: "warning".to_string(),
+            number: "214".to_string(),
+            file: format!("src/a{at}.p"),
+            row: at.to_string(),
+            column: "7".to_string(),
+            text: format!("text {at} \u{e9}"),
+        };
+        let messages: Vec<CompilerMessage> = (1..4).map(message).collect();
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&[MESSAGES_VERSION]);
+        hasher.update(&encode_messages(&messages));
+        hasher.update(&(MAX_KEPT_MESSAGES as u64).to_le_bytes());
+        hasher.update(&MAX_MESSAGES_BYTES.to_le_bytes());
+        hasher.finalize().to_hex().to_string()
+    }
+
+    #[test]
+    fn the_messages_encoding_of_the_current_set_key_context_is_the_one_pinned() {
+        let row = ENCODINGS
+            .iter()
+            .find(|(context, _)| *context == SET_KEY_CONTEXT)
+            .unwrap_or_else(|| {
+                panic!("SET_KEY_CONTEXT {SET_KEY_CONTEXT:?} has no row in ENCODINGS")
+            });
+        assert_eq!(
+            row.1,
+            fingerprint(),
+            "the messages encoding changed: give SET_KEY_CONTEXT a new name and add a row"
+        );
+    }
 }

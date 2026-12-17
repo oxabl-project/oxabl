@@ -9,8 +9,8 @@ use crate::cache::{ArtifactFileRef, ArtifactPath, ArtifactSetRef, Origin, set_ke
 use crate::events::Event;
 use crate::observe::observe;
 use crate::store::{
-    COMPILED, Components, FAILED, LOCAL_CACHE, REMOTE_CACHE, ResultRow, SUCCESS, encode_messages,
-    kept_messages,
+    COMPILED, Components, FAILED, LOCAL_CACHE, MAX_MESSAGES_BYTES, REMOTE_CACHE, ResultRow,
+    SUCCESS, encode_offered_messages, kept_messages,
 };
 use crate::worker::compile::CompilerMessage;
 
@@ -239,7 +239,12 @@ fn offered_set(
             blake3: row.hash,
         })
         .collect();
-    let bytes = encode_messages(messages);
+    let Some(bytes) = encode_offered_messages(messages) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("its messages take more than {MAX_MESSAGES_BYTES} bytes"),
+        ));
+    };
     let disk_path = ctx.messages_stage.join(&info.messages_artifact);
     if let Some(parent) = disk_path.parent() {
         std::fs::create_dir_all(parent)?;

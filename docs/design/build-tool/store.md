@@ -256,7 +256,7 @@ CREATE TABLE environments (
 The blobs in `analyses` use one small encoding, in `store/blob.rs`. It is not a general
 format.
 
-- A blob starts with one byte, the blob version (`1`).
+- A blob starts with one byte, the blob version (`1`). The messages blob has a version byte of its own (`MESSAGES_VERSION`), because the cache files it under a set key that names this encoding.
 - `varint` is unsigned LEB128.
 - `edges` and `observations`: `varint count`, then the entries sorted by `(kind,
   path_id)`. Each entry is `u8 kind` and `varint delta`, where `delta` is the path id minus

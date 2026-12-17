@@ -67,7 +67,11 @@ compile, as an up-to-date unit does. A build writes the file of each set it offe
 `<state>/stage/<build-id>/messages/`, and a fetch leaves it in the fetch stage: it has no
 final path, and the store keeps the messages of the result. A fill of the local cache from a
 remote hit reads it there. A messages file that is larger than 16 MiB, or that does not
-decode, makes the set a miss, and the unit compiles.
+decode, makes the set a miss, and the unit compiles. The build adds a note that names the unit
+and tells the cache (`ArtifactCache::reject`): the local cache sets the entry aside, so the
+compile can store a good set under the key and the unit is not a silent miss at every build.
+A remote tier keeps what it has. A build never offers a set whose messages file is larger than
+that bound, so it does not write a set that it would refuse to read.
 
 **The set key.** A cache files the set of a unit under `derive_key("oxabl 2026-12 artifact
 set with messages v1", compile_key)`, not under the compile key itself. A set of an older
@@ -75,7 +79,9 @@ oxabl has no messages file and is filed under the compile key, so this build nev
 it: a unit is never fetched without its messages, and the older set cannot hold the key
 that a new set needs (a local entry or a remote set that exists is `AlreadyPresent`, and is
 never replaced). The compile key, the plan and the store do not change. A change of what a
-set holds, or of the encoding of its messages, needs a new context string. The cost is one
+set holds, or of the encoding of its messages (`MESSAGES_VERSION`, its own byte and not the
+version of the analysis blobs), or of its bounds, needs a new context string. A test of
+`cache/seam.rs` pins the encoding of each context and fails otherwise. The cost is one
 compile of each unit that no new set holds yet; old entries leave the local cache by
 eviction.
 

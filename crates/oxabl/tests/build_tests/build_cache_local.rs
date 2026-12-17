@@ -6,7 +6,9 @@ use crate::common;
 use std::collections::BTreeMap;
 
 use common::built::{Built, of_kind, unit};
-use common::cache::{entries, entry_files, entry_with, flip_a_byte, quarantined, set_origin, tree};
+use common::cache::{
+    entries, entry_files, entry_with, flip_a_byte, quarantined, replace_file, set_origin, tree,
+};
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -179,6 +181,43 @@ fn a_flipped_byte_in_a_cached_rcode_is_a_miss_the_entry_is_quarantined_and_the_u
     assert_ne!(installed.as_bytes(), damaged.as_slice());
     assert!(installed.starts_with("oxabl-fake-r 1"), "{installed}");
     assert_reads_current(&second, "build/r/main.r");
+}
+
+#[test]
+fn an_entry_whose_messages_file_does_not_decode_is_set_aside_named_and_replaced_by_the_compile() {
+    let cache = TempDir::new().unwrap();
+    let first = project("");
+    cached(&first, &cache);
+    first.build().succeeded();
+    let entry = entry_with(cache.path(), "r/main.r");
+    replace_file(&entry, "msg/main.p.msg", b"not a messages file");
+
+    let second = project("");
+    cached(&second, &cache);
+    let run = second.build();
+
+    run.succeeded();
+    assert_eq!(second.compiled(), ["main.p"]);
+    assert!(
+        run.stderr
+            .contains("main.p: a cached set was not used: its messages file does not decode"),
+        "the build names the unit: {}",
+        run.stderr
+    );
+    assert_eq!(
+        quarantined(cache.path()),
+        1,
+        "the entry is set aside, not kept as a silent miss"
+    );
+
+    let third = project("");
+    cached(&third, &cache);
+    third.build().succeeded();
+    assert!(
+        third.compiled().is_empty(),
+        "the compile stored a good set in its place: {:?}",
+        third.compiled()
+    );
 }
 
 #[test]

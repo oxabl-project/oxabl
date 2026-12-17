@@ -114,6 +114,12 @@ pub enum Msg {
         unit: u32,
         hit: Option<Hit>,
     },
+    /// A set was installed in the stage and refused: the unit is a miss. `why`
+    /// goes to the notes of the build.
+    FetchRefused {
+        unit: u32,
+        why: String,
+    },
     /// The fetch call returned: keys it did not report are misses.
     FetchEnded,
 }
