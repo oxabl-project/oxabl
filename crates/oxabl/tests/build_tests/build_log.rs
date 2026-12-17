@@ -1,5 +1,7 @@
-//! The messages of a unit stay known while the unit is up to date or comes
-//! from a cache. The worker is the fake AVM.
+//! The build log: the text of `oxabl build` names what happened to each unit,
+//! and the messages of a unit stay known while the unit is up to date or
+//! comes from a cache. The worker is the fake
+//! AVM.
 
 use crate::common;
 
@@ -12,6 +14,56 @@ const CLEAN: &str = "MESSAGE \"w\".\n";
 
 fn report(run: &common::built::Run) -> Value {
     serde_json::from_str(&run.stdout).unwrap_or_else(|e| panic!("{e}: {}", run.stdout))
+}
+
+/// The lines of the text of a build before its counts.
+fn unit_lines(stdout: &str) -> Vec<&str> {
+    stdout
+        .lines()
+        .take_while(|line| !line.starts_with("compiled ") || line.starts_with("compiled   "))
+        .collect()
+}
+
+#[test]
+fn a_warning_is_shown_again_by_a_build_that_compiles_nothing() {
+    let workspace = Built::new();
+    workspace.write("src/w.p", WARNS);
+    workspace.write("src/ok.p", CLEAN);
+    let first = workspace.build();
+    first.succeeded();
+    assert!(
+        first
+            .stdout
+            .contains("compiled   src/w.p\n  warning 214 src/w.p: FAKE-WARN-NOPOS\n"),
+        "{}",
+        first.stdout
+    );
+
+    workspace.clear_log();
+    let second = workspace.build();
+
+    second.succeeded();
+    assert!(
+        workspace.compiled().is_empty(),
+        "{:?}",
+        workspace.compiled()
+    );
+    assert_eq!(
+        unit_lines(&second.stdout),
+        [
+            "up to date src/w.p",
+            "  warning 214 src/w.p: FAKE-WARN-NOPOS"
+        ],
+        "{}",
+        second.stdout
+    );
+    assert!(
+        second
+            .stdout
+            .contains("\ncompiled 0, 2 up to date, 1 warning in "),
+        "{}",
+        second.stdout
+    );
 }
 
 #[test]
@@ -64,12 +116,15 @@ fn a_warning_goes_away_when_the_unit_compiles_without_it() {
     workspace.build().succeeded();
     workspace.write("src/w.p", CLEAN);
 
-    let fixed = workspace.build_with(&["--json"]);
+    let fixed = workspace.build();
 
     fixed.succeeded();
-    let w = unit(&report(&fixed), "src/w.p").clone();
-    assert_eq!(w["status"], "ok");
-    assert_eq!(w["messages"], Value::Array(Vec::new()));
+    assert_eq!(
+        unit_lines(&fixed.stdout),
+        ["compiled   src/w.p"],
+        "{}",
+        fixed.stdout
+    );
     let again = workspace.build_with(&["--events"]);
     again.succeeded();
     let events = again.events();
@@ -103,13 +158,99 @@ fn a_unit_fetched_from_a_cache_has_the_messages_of_the_compile_that_made_it() {
         "the messages come before the unit, as for a compile: {events:?}"
     );
     assert_eq!(of_kind(&events, "message")[0]["number"], 214);
+    assert!(
+        run.stderr
+            .contains("fetched    src/w.p\n  warning 214 src/w.p: FAKE-WARN-NOPOS\n"),
+        "{}",
+        run.stderr
+    );
 
-    let third = second.build_with(&["--json"]);
+    let third = second.build();
     third.succeeded();
-    let w = unit(&report(&third), "src/w.p").clone();
-    assert_eq!(w["status"], "up-to-date", "{w}");
     assert_eq!(
-        w["messages"][0]["number"], 214,
-        "the store keeps the messages of a fetched unit: {w}"
+        unit_lines(&third.stdout),
+        [
+            "up to date src/w.p",
+            "  warning 214 src/w.p: FAKE-WARN-NOPOS"
+        ],
+        "the store keeps the messages of a fetched unit: {}",
+        third.stdout
+    );
+}
+
+#[test]
+fn the_text_names_each_unit_the_build_touched_and_the_counts_come_last() {
+    let workspace = Built::new();
+    workspace.write("src/a.p", "/* FAKE-FAIL */\nMESSAGE \"a\".\n");
+    workspace.write("src/b.p", CLEAN);
+    workspace.write("src/c.p", WARNS);
+
+    let run = workspace.build_with(&["--fail-fast"]);
+
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert_eq!(lines[0], "failed     src/a.p", "{}", run.stdout);
+    assert!(lines[1].starts_with("  error "), "{}", run.stdout);
+    assert_eq!(
+        &lines[2..4],
+        ["not run    src/b.p", "not run    src/c.p"],
+        "{}",
+        run.stdout
+    );
+    assert!(
+        lines[4].starts_with("compiled 0, failed 1, not run 2, 0 up to date in "),
+        "{}",
+        run.stdout
+    );
+
+    let run = workspace.build();
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    assert_eq!(lines[0], "failed     src/a.p", "{}", run.stdout);
+    assert_eq!(lines[2], "compiled   src/b.p", "{}", run.stdout);
+    assert_eq!(lines[3], "compiled   src/c.p", "{}", run.stdout);
+    assert_eq!(
+        lines[4], "  warning 214 src/c.p: FAKE-WARN-NOPOS",
+        "{}",
+        run.stdout
+    );
+    assert!(
+        lines[5].starts_with("compiled 2, failed 1, 0 up to date, 1 warning in "),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn quiet_names_only_the_problems_and_all_names_every_up_to_date_unit() {
+    let workspace = Built::new();
+    workspace.write("src/a.p", CLEAN);
+    workspace.write("src/w.p", WARNS);
+
+    let quiet = workspace.build_with(&["--quiet"]);
+
+    quiet.succeeded();
+    assert_eq!(
+        unit_lines(&quiet.stdout),
+        [
+            "compiled   src/w.p",
+            "  warning 214 src/w.p: FAKE-WARN-NOPOS"
+        ],
+        "{}",
+        quiet.stdout
+    );
+    workspace.write("src/b.p", CLEAN);
+    let all = workspace.build_with(&["--all"]);
+    all.succeeded();
+    assert_eq!(
+        unit_lines(&all.stdout),
+        [
+            "up to date src/a.p",
+            "compiled   src/b.p",
+            "up to date src/w.p",
+            "  warning 214 src/w.p: FAKE-WARN-NOPOS",
+        ],
+        "{}",
+        all.stdout
     );
 }

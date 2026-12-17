@@ -142,5 +142,6 @@ pub fn report(
         setup: facts.setup,
         elapsed_ms: facts.elapsed_ms,
         schema_images: Default::default(),
+        up_to_date: plan.unchanged.clone(),
     }
 }

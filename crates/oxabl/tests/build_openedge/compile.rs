@@ -150,7 +150,7 @@ fn warning_without_position() {
     workspace.drop_rcode();
     let text = workspace.build(&[], 0);
     let text = String::from_utf8_lossy(&text.stdout);
-    assert!(text.contains("compiled  src/nested.p"), "{text}");
+    assert!(text.contains("compiled   src/nested.p"), "{text}");
     assert!(text.contains("  warning 214 src/nested.p: "), "{text}");
 }
 

@@ -10,6 +10,7 @@ use oxabl_build::config::{
 };
 use oxabl_build::error::BuildError;
 use oxabl_build::plan::{PlanRequest, Probe, plan, render, render_json};
+use oxabl_build::run::Listing;
 use oxabl_build::verify::policy::Policy;
 
 use crate::{build_probe, build_run, build_view};
@@ -110,6 +111,7 @@ pub struct Options<'a> {
     pub plan: bool,
     pub probe: bool,
     pub all: bool,
+    pub quiet: bool,
     pub files: &'a [PathBuf],
     pub since: Option<String>,
     pub json: bool,
@@ -137,6 +139,7 @@ pub fn run(options: Options<'_>) -> ExitCode {
         plan: plan_only,
         probe,
         all,
+        quiet,
         files,
         since,
         json,
@@ -221,6 +224,11 @@ pub fn run(options: Options<'_>) -> ExitCode {
         return build_run::run(
             &workspace,
             build_run::Options {
+                listing: match (quiet, all) {
+                    (true, _) => Listing::Problems,
+                    (false, true) => Listing::All,
+                    (false, false) => Listing::Touched,
+                },
                 workers,
                 json,
                 events,

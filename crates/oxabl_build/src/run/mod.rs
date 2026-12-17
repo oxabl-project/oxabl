@@ -30,7 +30,9 @@ use self::context::{Ctx, FetchPlan, Imaging, State, Verify};
 use self::pass::PassEnd;
 use self::prepare::{Prepared, prepare};
 use self::record::Recorder;
-pub use self::report::{BuildReport, SchemaImages, Setup, Summary, UnitReport, UnitStatus};
+pub use self::report::{
+    BuildReport, Listing, SchemaImages, Setup, Summary, UnitReport, UnitStatus,
+};
 pub use self::request::BuildRequest;
 use self::types::UnitInfo;
 use self::upload::Upload;

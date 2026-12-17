@@ -57,7 +57,7 @@ oxabl build --view xref --json src/orders/post.p
 - `--print-config`: the effective settings, each with where it came from (flag, environment, overlay, `oxabl.toml`, default). Run it first when a setting looks wrong.
 - `--plan`: list the units a change reaches, and why. Compiles nothing, starts no worker. A plan lists each unit that no build compiled as `new` and, after a build, what changed since. Name a change with `--files PATH...` or `--since REV` (needs git; committed, staged, unstaged and untracked files): each unit that the change reaches has a `named` reason, also while it is `new`. `--all` adds the up-to-date units.
 - `--probe`: start the workers and print the environment and database schema identity. Use it to test a new `[build.workers].command`.
-- `build` alone compiles every unit that changed since its last recorded result (it refreshes the graph from the working tree). `--files`, `--since` and `--all` work only with `--plan`. Failed units are retried once.
+- `build` alone compiles every unit that changed since its last recorded result (it refreshes the graph from the working tree). `--since` works only with `--plan`; `--files` treats files as changed in a plan and in a build. Failed units are retried once.
 - `--check-syntax FILE` asks the real compiler for the messages of one file and makes no r-code, so it is safe in any state of the workspace. `--view listing|debug-list|xref|xref-xml|preprocess FILE` prints one output of that compile. A message in an include names the include file. `--stdin` compiles the text on standard input as the text of FILE. Both need `[build.workers].command`; exit `1` when the compile had an error.
 - `--fail-fast` stops at the first failure. `--no-cache` skips the compile caches. `--workers N` overrides the worker count.
 - A second build in the same workspace exits 3 while the first holds the lock; `--wait-lock SECONDS` waits instead. Do not use `--yield` (it is for editors).
@@ -81,13 +81,15 @@ rebuild    src/update.p  named: inc/defs.i
 
 ## Reading the results
 
-- Text (default) on stdout: `failed    <unit>` (or `compiled  <unit>` when it has messages), then one line per compiler message,
-  `  <error|warning> <number> <file>:<row>:<column>: <text>`, then a `compiled N, failed N, ...` summary.
+- Text (default) on stdout: one line for each unit the build touched, `<what> <unit>` with `<what>` in 10 columns (`compiled`, `fetched`, `failed`, `not run`, `skipped`, `up to date`), sorted by unit. Below a unit, one line per compiler message,
+  `  <error|warning> <number> <file>:<row>:<column>: <text>`. The counts come last: `compiled N, failed N, ..., N up to date, N warnings in 1.2s`.
+- A warning stays: an up-to-date unit, or a unit from a cache, is listed as `up to date` or `fetched` with the messages of the compile that made its r-code, until a compile no longer gives them.
+- `--quiet` lists only failed and not-run units and units with messages. `--all` also lists every up-to-date unit.
 - `--json`: the report as one JSON document on stdout (with `--plan`, the plan; with `--probe`, the probe).
 - `--report FILE`: the same report written to a file; works with any output.
 - `--events`: one JSON object per line on stdout while the build runs, human text on stderr. Not combinable with `--json`.
 
-Report fields: `exit`, `summary` (`compiled`, `fetched`, `failed`, `skipped`, `not_run`, `up_to_date`, `warnings`, ...), and `units[]` with `path`, `status` (`ok`, `fail`, `skipped`, `not-run`, `up-to-date`), `reason`, `messages[]` (`type` `warning`|`error`, `number`, `file`, `row`, `column`, `text`). A message's `file` can be an include. Row and column `0` mean no position. An up-to-date unit is listed only when it has messages: the store and the caches keep the messages of the compile that made the r-code of each unit.
+Report fields: `exit`, `summary` (`compiled`, `fetched`, `failed`, `skipped`, `not_run`, `up_to_date`, `warnings`, ...), and `units[]` with `path`, `status` (`ok`, `fail`, `skipped`, `not-run`, `up-to-date`), `reason`, `messages[]` (`type` `warning`|`error`, `number`, `file`, `row`, `column`, `text`). A message's `file` can be an include. Row and column `0` mean no position. An up-to-date unit is listed only when it has messages.
 
 Events: `build-started`, `unit-started`, `message`, `unit-finished` (`status` `ok`|`fail`), `unit-fetched`, `unit-up-to-date`, `worker-lost`, `summary` (last, with `exit`). The `message` events of a unit come before its `unit-finished`, `unit-fetched` or `unit-up-to-date`.
 

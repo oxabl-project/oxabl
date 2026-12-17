@@ -851,9 +851,16 @@ enum Cli {
         #[arg(long)]
         probe: bool,
 
-        /// With `--plan`, also list the units that do not need to rebuild.
-        #[arg(long, requires = "plan")]
+        /// Also list the units that do not need to rebuild: with `--plan`,
+        /// in the plan; in a build, as `up to date` lines.
+        #[arg(long)]
         all: bool,
+
+        /// In a build, list only the units that failed or did not run and the
+        /// units with compiler messages, then the counts. The log file of
+        /// the build still lists every unit the build touched.
+        #[arg(long, conflicts_with_all = ["plan", "probe", "json", "all"])]
+        quiet: bool,
 
         /// Treat these files as changed, as if each one had been edited: with
         /// `--plan`, list the units that reach them; in a build, compile
@@ -889,7 +896,7 @@ enum Cli {
         /// and stop. With `--json`, print it as a JSON document.
         #[arg(
             long,
-            conflicts_with_all = ["plan", "probe", "all", "files", "since", "events", "report", "fail_fast", "wait_lock", "yield_to_newer"]
+            conflicts_with_all = ["plan", "probe", "all", "quiet", "files", "since", "events", "report", "fail_fast", "wait_lock", "yield_to_newer"]
         )]
         print_config: bool,
 
@@ -963,10 +970,11 @@ enum Cli {
 }
 
 /// The options of a build that a view does not take.
-const VIEW_CONFLICTS: [&str; 14] = [
+const VIEW_CONFLICTS: [&str; 15] = [
     "plan",
     "probe",
     "all",
+    "quiet",
     "files",
     "since",
     "print_config",
@@ -1446,6 +1454,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             plan,
             probe,
             all,
+            quiet,
             files,
             since,
             json,
@@ -1472,6 +1481,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                 plan,
                 probe,
                 all,
+                quiet,
                 files: &files,
                 since,
                 json,

@@ -1,12 +1,12 @@
 # What `oxabl build` reports
 
-This page is for people who run `oxabl build` and for tools that read what it prints. It covers the event stream (`--events`), the report file (`--report`) and the exit codes. For the other parts of the command, see [`oxabl build`](overview.md#oxabl-build). To drive `oxabl build` from another tool, see the [wrapper guide](build-wrapper.md).
+This page is for people who run `oxabl build` and for tools that read what it prints. It covers the text, the event stream (`--events`), the report file (`--report`) and the exit codes. For the other parts of the command, see [`oxabl build`](overview.md#oxabl-build). To drive `oxabl build` from another tool, see the [wrapper guide](build-wrapper.md).
 
 ## Where the output goes
 
 | Flag | stdout | stderr |
 | --- | --- | --- |
-| none | The summary text. It lists each failed unit, and each compiled unit that has messages, with its messages. | Warnings and errors. |
+| none | The text of the build (see [The text](#the-text)). | Warnings and errors. |
 | `--json` | The report as one JSON document. | Warnings and errors. |
 | `--events` | One JSON object per line, while the build runs. | The summary text, warnings and errors. |
 | `--report <file>` | No change. | No change. |
@@ -14,6 +14,40 @@ This page is for people who run `oxabl build` and for tools that read what it pr
 `--report <file>` writes the report to a file and works with the other flags. `--events` and `--json` cannot be used together.
 
 A tool that reads the output must read stdout until the end of the stream. It must keep stdout and stderr apart: stdout holds only JSON when `--events` or `--json` is on.
+
+## The text
+
+The text names each unit that the build touched, one line for each unit, sorted by path. The line is the state of the unit in 10 columns, a space and the unit. The messages of a unit are below it, each indented by two spaces. The counts are the last line, and the line of the cache follows them when a cache was used.
+
+```text
+compiled   src/ar/close.p
+  warning 214 src/ar/close.p:12:1: TRANSACTION keyword given within an actual transaction level.
+failed     src/ar/post.p
+  error 196 src/ar/post.p:4:9: ** Unable to understand after -- "DISPLAY x". (196)
+fetched    src/gl/ledger.p
+up to date src/gl/trial.p
+  warning 214 src/gl/trial.p:40:3: TRANSACTION keyword given within an actual transaction level.
+compiled 1, fetched 1, failed 1, 2305 up to date, 2 warnings in 2.2s
+```
+
+| State | Meaning |
+| --- | --- |
+| `compiled` | The unit compiled. |
+| `fetched` | A cache gave the outputs of the unit. Its messages are those of the compile that made them. |
+| `failed` | The unit failed after the retry pass. Its errors, or the note that says why, are below it. |
+| `not run` | `--fail-fast` or a cancel stopped the build before the unit compiled. |
+| `skipped` | The unit cannot compile where it is. The reason is below it. |
+| `up to date` | The unit needed no work, and the compile that made its outputs gave messages, which are below it. |
+
+A message is `<type> <number> <file>[:<row>:<column>]: <text>`. A message with no position has no `:<row>:<column>`. A warning shows in every build until a compile of its unit no longer gives it (see [Order of events](#order-of-events)).
+
+Three levels:
+
+- The default names every unit that the build compiled, fetched, failed, did not run or skipped, and every up-to-date unit with messages. The other up-to-date units are a count. A first build of 2,000 units prints 2,000 lines: the counts stay the last line, so the end of the output still says how the build went.
+- `--quiet` names only the failed and not-run units and the units with messages.
+- `--all` also names every up-to-date unit.
+
+With `--events`, the text goes to stderr.
 
 ## The event stream
 
