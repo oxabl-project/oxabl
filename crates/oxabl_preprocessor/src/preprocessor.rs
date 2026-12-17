@@ -1327,6 +1327,7 @@ impl ProcessContext<'_> {
             via: self.site_stack.clone(),
             branches: skipped_branches(if_stack),
             computed_name,
+            decided: self.tracking && self.region_decided,
         });
         Some(close)
     }

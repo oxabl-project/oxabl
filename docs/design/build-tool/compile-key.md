@@ -209,6 +209,14 @@ target in `S`. `U` itself is never in `S`.
   no class name when the main block of the unit defines a variable or parameter `x` earlier
   in the same file and include, or in an include or at a place of the root file that comes
   earlier.
+
+  A conditional include that does not resolve, or whose name is computed, is an unresolved
+  include (K2, K4) only when the branch is a guess. When every condition around it was decided
+  (each reads only names with a known value and only what the evaluator models), the compile
+  in the same environment does not take the branch and never opens the file, so the missing
+  file or the computed name is no unknown input. The analysis of a build counts `opsys`,
+  `window-system`, `batch-mode` and `process-architecture` as stated where a key keeps its
+  default, because a worker that reports other values stops the build before any key.
 - Not in `S`: `RUN` targets, shared producers and schema tables. The compiler does not open
   a `RUN` target or a shared producer. Schema enters the key through the environment.
 
@@ -1383,7 +1391,7 @@ source.
 | Rule | Condition | Reason text |
 | --- | --- | --- |
 | K1 | The unit, or a class source in its closure, has a degraded edge set. For `unmodelled-statement`, the reason also lists the `file:line:column` of each place the analysis could not attribute, at most eight, sorted by file, line and column. | `degraded: <path>: <reason>` (`degraded: <path>: unmodelled-statement (<file>:<line>:<column>, ...)`) |
-| K2 | The unit, or a class source in its closure, has an unresolved include (any kind, any reason). | `unresolved-include: <name> in <path>` |
+| K2 | The unit, or a class source in its closure, has an unresolved include (any kind, any reason), except a conditional include in a branch that oxabl decided ([The closure](#the-closure)). | `unresolved-include: <name> in <path>` |
 | K3 | ... has an unresolved class, unless its reason is *absent from workspace* or *external*, its name starts with a prefix of `[build.external_packages]` (compared ignoring ASCII case), and one of the library entries listed for that prefix is on the unit PROPATH (so the library's bytes are in the key). | `unresolved-class: <name> in <path>` |
 | K4 | ... has a reference with a computed name in an include or class position (`{{&x}.i}`, a conditional include with `{&...}` in its name). A class unit whose `CLASS` name is not written out is also K4 (`computed-name: class statement in <path>`, `conditional-name: class statement in <path>`), unless exactly one directory can be its package root, and, with `root_relative_include_paths` non-empty, that directory is the unit's own directory (the analysis searches from there). | `computed-name: <name> in <path>` |
 | K5 | A file in the closure, or the unit, is absent, cannot be read, or has no canonical path. | `outside-workspace: <path>`, `unreadable: <path>` |

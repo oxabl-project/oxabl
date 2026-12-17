@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use oxabl_pipeline::{ConfigOverrides, configured_schema_files, resolve_from_config_deferred};
-use oxabl_workspace::ObservingFileSystem;
+use oxabl_workspace::{ObservingFileSystem, StatedEnvironment};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::RefreshError;
@@ -50,6 +50,16 @@ pub fn run(
     let overrides = ConfigOverrides::default();
     let (mut pipeline, config_warnings) =
         resolve_from_config_deferred(config, &settings.root, &overrides);
+    // A build keys a unit only after the worker reported the same OPSYS,
+    // WINDOW-SYSTEM, BATCH-MODE and PROCESS-ARCHITECTURE as the configuration
+    // (`key::predefined`), also where a key keeps its default. So a branch that
+    // reads one of them is decided.
+    pipeline.preprocessor.stated = StatedEnvironment {
+        opsys: true,
+        window_system: true,
+        batch_mode: true,
+        process_architecture: true,
+    };
     let (schema_files, schema_warnings) =
         configured_schema_files(config, &settings.root, &overrides);
     let mut warnings: Vec<String> = config_warnings

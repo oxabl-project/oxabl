@@ -328,6 +328,10 @@ pub struct ConditionalInclude {
     /// The name holds a `{&name}` or `{N}` reference, so the file it names depends
     /// on values that were not substituted.
     pub computed_name: bool,
+    /// Every enclosing condition was decided, so a compile in the environment of
+    /// the analysis does not take the branch. `false` when the analysis did not
+    /// track branches.
+    pub decided: bool,
 }
 
 /// A class or program name written in a branch the preprocessor did not take.
@@ -374,6 +378,12 @@ pub struct ConditionalIncludeClosure {
     /// not-taken branch. `None` for a name the dependent file's own expansion
     /// skipped.
     pub via: Option<String>,
+    /// Every reference of the name in the dependent file's own expansion is in a
+    /// branch whose conditions were all decided
+    /// ([`ConditionalInclude::decided`]), so a compile in the environment of the
+    /// analysis never reads the target. Always `false` for an entry with a
+    /// [`via`](Self::via).
+    pub decided: bool,
     /// The file the name resolves to, lexically normalised. `None` when the name is
     /// computed or resolves to no file.
     pub path: Option<PathBuf>,
@@ -390,6 +400,28 @@ pub struct ConditionalIncludeClosure {
     /// once. Empty unless the caller supplied an analysis
     /// ([`conditional_include_closure_with`](crate::conditional_include_closure_with)).
     pub references: Vec<ClosureReference>,
+}
+
+impl ConditionalIncludeClosure {
+    /// An entry whose target was not read: `path` is the file the name resolved
+    /// to, if any.
+    pub(crate) fn unread(
+        name: String,
+        via: Option<String>,
+        decided: bool,
+        path: Option<PathBuf>,
+    ) -> Self {
+        ConditionalIncludeClosure {
+            name,
+            via,
+            decided,
+            path,
+            reaches: Vec::new(),
+            unresolved: Vec::new(),
+            complete: false,
+            references: Vec::new(),
+        }
+    }
 }
 
 /// A class or program name a [`ConditionalIncludeClosure`]'s target writes.

@@ -810,6 +810,7 @@ fn conditional(name: &str, at: Option<u32>) -> ConditionalInclude {
             condition: "FALSE".to_string(),
         }],
         computed_name: false,
+        decided: false,
     }
 }
 

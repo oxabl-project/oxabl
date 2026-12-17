@@ -40,7 +40,10 @@ impl Analyser<'_> {
             let (text, hash) = self.fs.inner().read_hashed(&node.path);
             let analysis = match text {
                 Ok(text) => {
-                    let handle = run.handle().with_conditional_include_closure(true);
+                    let handle = run
+                        .handle()
+                        .with_conditional_include_closure(true)
+                        .with_branch_tracking(true);
                     let pipeline = handle.with_file(node.path.clone());
                     match pipeline.edges_of_observed(&text) {
                         Ok(ObservedEdges {
