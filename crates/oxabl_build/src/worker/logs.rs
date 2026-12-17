@@ -102,7 +102,7 @@ fn remove_staged_latest(logs: &Path) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         if name.to_string_lossy().starts_with(STAGED_PREFIX) && entry.path().is_file() {
-            let _ = fs::remove_file(entry.path());
+            fs::remove_file(entry.path()).ok();
         }
     }
 }

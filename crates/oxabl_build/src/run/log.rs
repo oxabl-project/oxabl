@@ -57,7 +57,7 @@ fn copy_to_latest(logs: &Path, build: &str, text: &str) -> io::Result<()> {
     let copied = fs::write(&staged, text)
         .and_then(|()| files::rename_replacing(&staged, &logs.join(LATEST)));
     if copied.is_err() {
-        let _ = fs::remove_file(&staged);
+        fs::remove_file(&staged).ok();
     }
     copied
 }

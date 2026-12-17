@@ -112,13 +112,7 @@ impl Compiler {
         }
         out.says.extend(found_in_text.says.iter().cloned());
         for (fault, row) in &found_in_text.faults {
-            match fault {
-                Fault::WarnDlc => {
-                    let file = format!("{}/src/dlc-include.i", ctx.dlc.display());
-                    out.warn(&file, *row, "FAKE-WARN-DLC");
-                }
-                _ => apply(*fault, *row, &found.shown, unit, ctx.faults, out),
-            }
+            apply(*fault, *row, (&found.shown, ctx.dlc), unit, ctx.faults, out);
         }
         for path in &found_in_text.reads {
             if let Ok(bytes) = std::fs::read(path) {
@@ -277,12 +271,25 @@ fn marker(faults: &Faults, kind: &str, unit: &str) -> Option<PathBuf> {
     Some(state.join(format!("{kind}-{}", unit.replace('/', "_"))))
 }
 
-fn apply(fault: Fault, row: usize, file: &str, unit: &str, faults: &Faults, out: &mut Outcome) {
+/// `at` is the file the fault is in, as the compiler shows it, and the DLC.
+fn apply(
+    fault: Fault,
+    row: usize,
+    at: (&str, &Path),
+    unit: &str,
+    faults: &Faults,
+    out: &mut Outcome,
+) {
+    let (file, dlc) = at;
     match fault {
         Fault::Fail => out.fail(file, row, 1234, "FAKE-FAIL"),
         Fault::FailNamed => out.fail(file, row, 1234, &format!("\"{file}\" was not found.")),
         Fault::Warn => out.warn(file, row, "FAKE-WARN"),
-        Fault::WarnDlc => {}
+        Fault::WarnDlc => out.warn(
+            &format!("{}/src/dlc-include.i", dlc.display()),
+            row,
+            "FAKE-WARN-DLC",
+        ),
         Fault::WarnNoPosition => out.warn_without_position("FAKE-WARN-NOPOS"),
         Fault::Crash => std::process::exit(1),
         Fault::FailOnce => {

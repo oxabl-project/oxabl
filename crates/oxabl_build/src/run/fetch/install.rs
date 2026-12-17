@@ -101,10 +101,11 @@ fn install(
         Ok((messages, size, hash)) => (ctx.message_names.local_set(messages), size, hash),
         Err(why) => {
             ctx.cache.reject(&[arrival.key]);
-            let _ = tx.send(Msg::FetchRefused {
+            tx.send(Msg::FetchRefused {
                 unit: arrival.unit,
                 why,
-            });
+            })
+            .ok();
             return None;
         }
     };
