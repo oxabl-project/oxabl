@@ -44,11 +44,13 @@ pub(crate) const UNRESERVED_FUNCTION_ABBREVS: &[(&str, &str)] = &[
 /// Functions that real code calls but the function index does not list: the
 /// settable MEMPTR and codepage forms (`SET-SIZE(m) = 16`) and the case
 /// conversions. OS-DIR is the `INPUT FROM OS-DIR(path)` source; the byte-order
-/// names are the constants `SET-BYTE-ORDER(m) = BIG-ENDIAN` takes.
+/// names are the constants `SET-BYTE-ORDER(m) = BIG-ENDIAN` takes. LAST-KEY is
+/// the hyphenated spelling of the LASTKEY function.
 pub(crate) const UNINDEXED_FUNCTIONS: &[&str] = &[
     "big-endian",
     "fix-codepage",
     "host-byte-order",
+    "last-key",
     "little-endian",
     "lower",
     "os-dir",

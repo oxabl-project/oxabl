@@ -242,7 +242,10 @@ scope covers the whole text. A block that the parser closed at the end of the
 text without `END` covers up to the end of the text: the parser marks it
 (`Program::unclosed_blocks`, for each block kind whose `END` the end of the
 text replaced), so that a routine the person is still writing holds the
-cursor. Both spans end at `u32::MAX`, so the scope tree needs no text length.
+cursor. The compiler accepts such a block with no error when no other `END`
+(apart from the `END` of a `CASE`) is in the text, and the parser then records
+no error; with another `END` in the text it records the missing `END`. Both
+spans end at `u32::MAX`, so the scope tree needs no text length.
 The scope at an offset (`ScopeTree::innermost_at`) is the innermost scope whose
 span holds it; completion then steps out of the implicit scope of a
 `DEFINE TEMP-TABLE` or a frame.

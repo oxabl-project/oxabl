@@ -12411,8 +12411,9 @@ fn block_survives_in_body_error_keeping_header_and_statements() {
 #[test]
 fn unterminated_block_recovers_and_survives() {
     // Missing END at EOF is recovered: the DO survives with its header rather
-    // than being discarded, and the missing-END error is reported.
-    let source = "do while not lcheck:\n  x = 1.\n";
+    // than being discarded, and the missing-END error is reported. The compiler
+    // accepts the missing END only in a text with no other END.
+    let source = "do:\n  y = 2.\nend.\ndo while not lcheck:\n  x = 1.\n";
     let tokens = tokenize(source);
     let mut parser = Parser::new(&tokens, source);
     let program = parser.parse_program();
@@ -12421,17 +12422,17 @@ fn unterminated_block_recovers_and_survives() {
         !program.errors.is_empty(),
         "an unterminated block must still report an error"
     );
-    assert_eq!(program.statements.len(), 1, "the DO block must survive");
+    assert_eq!(program.statements.len(), 2, "the DO block must survive");
     assert!(
         matches!(
-            &stmts_of(&program, program.statements)[0].kind,
+            &stmts_of(&program, program.statements)[1].kind,
             StatementKind::Do {
                 while_condition: Some(_),
                 ..
             }
         ),
         "unterminated DO WHILE must survive with its header: {:?}",
-        stmts_of(&program, program.statements)[0].kind
+        stmts_of(&program, program.statements)[1].kind
     );
 }
 
@@ -16210,13 +16211,19 @@ fn block_headers_cut_at_the_end_of_the_file_do_not_panic() {
         "DO FOR customer TRANSACTION ON",
         "DO TRANSACTION",
         "REPEAT FOR",
-        "DO FOR sports.",
         "FOR EACH customer ON",
     ] {
         let tokens = tokenize(source);
         let program = Parser::new(&tokens, source).parse_program();
         assert!(!program.errors.is_empty(), "{source}");
     }
+    // The period opens the block, and the end of the text closes it, as the
+    // compiler reads it.
+    let source = "DO FOR sports.";
+    let tokens = tokenize(source);
+    let program = Parser::new(&tokens, source).parse_program();
+    assert!(program.errors.is_empty(), "{:?}", program.errors);
+    assert_eq!(program.unclosed_blocks.len(), 1);
 }
 
 // ── INTERFACE members never have bodies ──

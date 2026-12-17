@@ -355,6 +355,14 @@ pub struct Parser<'a> {
     unclosed_pending: u32,
     /// See [`Program::unclosed_blocks`].
     unclosed_blocks: Vec<NodeId>,
+    /// Token index one past the last `END` that closed a `CASE` block. A
+    /// block parsed again after a rewind meets the same `END`, so a count
+    /// keyed on the index never counts it twice.
+    case_end_limit: usize,
+    /// How many `END` tokens closed a `CASE` block.
+    case_ends: u32,
+    /// How many `END` tokens the text holds, counted on the first need.
+    end_tokens: Option<u32>,
 }
 
 impl<'a> Parser<'a> {
@@ -441,6 +449,9 @@ impl<'a> Parser<'a> {
             reread_failed_creates: false,
             unclosed_pending: 0,
             unclosed_blocks: Vec::new(),
+            case_end_limit: 0,
+            case_ends: 0,
+            end_tokens: None,
         }
     }
 
@@ -889,6 +900,7 @@ impl<'a> Parser<'a> {
         // contract even though block bodies now recover instead of bubbling.
         debug_assert_eq!(self.scratch.len(), kept, "a block left ids on the stack");
         let statements = self.finish_stmts(top_base);
+        self.check_unclosed_cases();
         self.debug_assert_expression_spans();
         let comments = self.collect_comments();
         let pools = AstPools {
@@ -1094,6 +1106,9 @@ impl<'a> Parser<'a> {
     /// trailing keyword handle their terminator inline instead.
     fn recover_block_end(&mut self, trailing: Option<Kind>, end_msg: &str, period_msg: &str) {
         if self.check(Kind::End) {
+            if trailing == Some(Kind::Case) {
+                self.note_case_end();
+            }
             self.advance();
             if let Some(kw) = trailing
                 && self.check(kw)
@@ -1104,11 +1119,76 @@ impl<'a> Parser<'a> {
                 self.record_error(err);
             }
         } else {
-            self.record_error(ParseError {
-                message: end_msg.to_string(),
-                span: self.current_span(),
-            });
+            // A `CASE` that the end of the text closes is judged after the parse:
+            // it needs no count of `END` tokens, but no other block may enclose it.
+            let is_case = trailing == Some(Kind::Case);
+            if !(self.at_end() && is_case) && !self.text_end_closes_blocks() {
+                self.record_error(ParseError {
+                    message: end_msg.to_string(),
+                    span: self.current_span(),
+                });
+            }
             self.note_unclosed();
+        }
+    }
+
+    /// The compiler gives error 3585 for a `CASE` that the end of the text closes
+    /// when a block other than a `CASE` encloses it (`DO: CASE x: WHEN 1 THEN ...`).
+    /// A `CASE` that no such block encloses is no error, whatever other `END`
+    /// the text holds.
+    fn check_unclosed_cases(&mut self) {
+        if self.unclosed_blocks.is_empty() {
+            return;
+        }
+        // The kind and span of each unclosed block, innermost first.
+        let mut blocks: Vec<Option<(bool, Span)>> = vec![None; self.unclosed_blocks.len()];
+        for stmt in self.stmts.nodes() {
+            if let Some(at) = self.unclosed_blocks.iter().position(|id| *id == stmt.id) {
+                blocks[at] = Some((matches!(stmt.kind, StatementKind::Case { .. }), stmt.span));
+            }
+        }
+        let mut enclosed = false;
+        for (is_case, span) in blocks.into_iter().rev().flatten() {
+            if !is_case {
+                enclosed = true;
+            } else if enclosed {
+                self.record_error(ParseError {
+                    message: "Expected END of CASE before the end of the text".to_string(),
+                    span,
+                });
+            }
+        }
+    }
+
+    /// Whether the end of the text closes the open blocks with no error.
+    ///
+    /// The compiler accepts a text that ends inside a `DO`, `FOR`, `REPEAT`,
+    /// `PROCEDURE` or `FUNCTION` block when no `END` other than the one of a
+    /// `CASE` closed anything: legacy programs end their one block with the
+    /// file. A text where any other `END` appears must close every block, or
+    /// the compiler reports error 246. A `CASE` follows another rule: see
+    /// [`check_unclosed_cases`](Self::check_unclosed_cases).
+    pub(crate) fn text_end_closes_blocks(&mut self) -> bool {
+        if !self.at_end() {
+            return false;
+        }
+        let total = match self.end_tokens {
+            Some(total) => total,
+            None => {
+                let counted = self.tokens.iter().filter(|t| t.kind == Kind::End).count();
+                let counted = u32::try_from(counted).unwrap_or(u32::MAX);
+                self.end_tokens = Some(counted);
+                counted
+            }
+        };
+        total <= self.case_ends
+    }
+
+    /// Record that the `END` at the cursor closes a `CASE` block.
+    fn note_case_end(&mut self) {
+        if self.current >= self.case_end_limit {
+            self.case_end_limit = self.current + 1;
+            self.case_ends += 1;
         }
     }
 

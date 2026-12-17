@@ -2239,7 +2239,7 @@ fn include_variable_references_ignore_recovered_and_unmodelled_files_while_progr
         ("lib/util.p", UTIL),
         ("main.p", MAIN),
         ("defs.i", DEFS),
-        ("broken.p", "DO:\n  MESSAGE \"unclosed\".\n"),
+        ("broken.p", "DO:\nEND.\nDO:\n  MESSAGE \"unclosed\".\n"),
         ("unmod.p", "UNDERLINE orders.nothere:two().\n"),
     ]);
     let uses = ws.path("uses-vars.p");

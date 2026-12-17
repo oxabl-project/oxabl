@@ -97,7 +97,7 @@ warning:
 
 | Case | Message | Popup |
 |---|---|---|
-| The file has a parse error or only parses after expansion | the reason that whole-file formatting gives, for example `file has parse errors; left unchanged (no partial formatting)` | no |
+| The file has a parse error, only parses after expansion, or ends inside a block and holds an include or a reference (that include can hold the `END`) | the reason that whole-file formatting gives, for example `file has parse errors; left unchanged (no partial formatting)` | no |
 | The selection holds no statement and no comment on its own line: blank lines only, text between statements, a comment after code, or no range | `the selection holds no statement and no comment on its own line; left unchanged` | no |
 | The whole-file format trips the guard | `formatting would have altered the token stream; left unchanged` | yes |
 | The edits would change the token stream | `formatting the selection would have altered the token stream; left unchanged` | yes |

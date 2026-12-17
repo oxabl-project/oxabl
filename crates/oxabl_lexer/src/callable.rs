@@ -44,6 +44,7 @@ pub fn is_callable_kind(kind: Kind) -> bool {
             | Kind::Keylabel
             | Kind::Keyword
             | Kind::Last
+            | Kind::LastKey
             | Kind::LastOf
             | Kind::Lastkey
             | Kind::Ldbname
@@ -105,6 +106,7 @@ pub const CALLABLE_FUNCTION_KINDS: &[Kind] = &[
     Kind::Keylabel,
     Kind::Keyword,
     Kind::Last,
+    Kind::LastKey,
     Kind::LastOf,
     Kind::Lastkey,
     Kind::Ldbname,

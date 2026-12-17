@@ -157,8 +157,9 @@ fn directory_formats_every_abl_file_and_ignores_others() {
 fn parse_error_bails_unchanged_and_reports_write_mode() {
     let tmp = TempDir::new().unwrap();
     let file = tmp.path().join("bad.p");
-    // An unterminated DO block (no matching END) → parse errors → bail.
-    let bad = "DO:\n  MESSAGE \"hi\".\n";
+    // An unterminated DO block (no matching END) in a text that has another END
+    // → parse errors → bail.
+    let bad = "DO:\nEND.\nDO:\n  MESSAGE \"hi\".\n";
     write(&file, bad);
 
     let out = oxabl().arg("format").arg(&file).output().unwrap();
@@ -198,7 +199,7 @@ fn stdout_emits_original_bytes_on_unchanged_and_on_a_refusal() {
 
     // A refusal (unterminated DO → parse errors): still the original bytes, and
     // still exit 0 — declining is expected behavior, not a failure.
-    let bad_source = "DO:\n  MESSAGE \"hi\".\n";
+    let bad_source = "DO:\nEND.\nDO:\n  MESSAGE \"hi\".\n";
     let bad = tmp.path().join("bad.p");
     write(&bad, bad_source);
     let out = oxabl()
@@ -224,7 +225,10 @@ fn batch_continues_past_a_bailing_file() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
     write(&root.join("a_good.p"), MIS_INDENTED);
-    write(&root.join("b_bad.p"), "DO:\n  MESSAGE \"unterminated\".\n");
+    write(
+        &root.join("b_bad.p"),
+        "DO:\nEND.\nDO:\n  MESSAGE \"unterminated\".\n",
+    );
     write(&root.join("c_good.p"), MIS_INDENTED);
 
     let out = oxabl().arg("format").arg(root).output().unwrap();
@@ -241,7 +245,7 @@ fn batch_continues_past_a_bailing_file() {
     // The bad file is untouched and reported.
     assert_eq!(
         fs::read_to_string(root.join("b_bad.p")).unwrap(),
-        "DO:\n  MESSAGE \"unterminated\".\n"
+        "DO:\nEND.\nDO:\n  MESSAGE \"unterminated\".\n"
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("b_bad.p"), "bailing file must be reported");
@@ -254,7 +258,7 @@ fn check_treats_bail_as_no_change() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
     write(&root.join("good.p"), FORMATTED_4);
-    write(&root.join("bad.p"), "DO:\n  MESSAGE \"x\".\n");
+    write(&root.join("bad.p"), "DO:\nEND.\nDO:\n  MESSAGE \"x\".\n");
 
     let out = oxabl()
         .arg("format")
@@ -513,7 +517,7 @@ fn mixed_tree() -> TempDir {
         let body = match i % 3 {
             0 => MIS_INDENTED,
             1 => FORMATTED_4,
-            _ => "DO:\n  MESSAGE \"unterminated\".\n",
+            _ => "DO:\nEND.\nDO:\n  MESSAGE \"unterminated\".\n",
         };
         write(&root.join(format!("d{}/f{i:02}.p", i % 2)), body);
     }
@@ -653,4 +657,69 @@ fn preserve_follows_each_token_in_a_mixed_case_file() {
         ),
         "DEFINE VARIABLE i as integer.\nprocedure foo:\nend procedure.\nFUNCTION f RETURNS INTEGER ():\n    RETURN 1.\nEND FUNCTION.\n"
     );
+}
+
+/// Programs whose `END` lives in an include or a macro: the text as written
+/// ends inside a block, but the compiler sees the closed block. `format` must
+/// not indent what follows, and `check` must not report drift for them.
+const END_IN_INCLUDE: &[(&str, &str)] = &[
+    (
+        "do.p",
+        "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nDO:\n  x = 1.\n{endblk.i}\nx = 2.\nMESSAGE x.\n",
+    ),
+    (
+        "proc.p",
+        "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nPROCEDURE p:\n  x = 1.\n{procend.i}\n\nPROCEDURE q:\n  x = 2.\n{procend.i}\n",
+    ),
+    (
+        "macro.p",
+        "{defs.i}\nDEFINE VARIABLE x AS INTEGER NO-UNDO.\nDO:\n  x = 1.\n{&close-it}\nx = 2.\nMESSAGE x.\n",
+    ),
+];
+
+#[test]
+fn a_block_closed_by_an_include_or_a_macro_is_left_alone() {
+    let tmp = TempDir::new().unwrap();
+    write(&tmp.path().join("endblk.i"), "END.\n");
+    write(&tmp.path().join("procend.i"), "END PROCEDURE.\n");
+    write(&tmp.path().join("defs.i"), "&SCOPED-DEFINE close-it END.\n");
+    for (name, text) in END_IN_INCLUDE {
+        write(&tmp.path().join(name), text);
+    }
+
+    for (name, text) in END_IN_INCLUDE {
+        let file = tmp.path().join(name);
+        let out = oxabl()
+            .args(["format", "--stdout"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{name}: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), *text, "{name}");
+
+        let out = oxabl()
+            .args(["format", "--check"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{name}: format --check found drift: {out:?}"
+        );
+
+        let out = oxabl().arg("format").arg(&file).output().unwrap();
+        assert!(out.status.success(), "{name}: {out:?}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), *text, "{name}");
+
+        let out = oxabl()
+            .current_dir(tmp.path())
+            .args(["check", "-I", ".", name])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !stdout.contains("would be reformatted"),
+            "{name}: check reports drift:\n{stdout}"
+        );
+    }
 }

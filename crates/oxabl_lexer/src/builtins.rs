@@ -10,7 +10,7 @@
 //! (`AVAILABLE` -> `AVAIL`, ...) are registered under every legal
 //! prefix, not just the full name.
 
-/// Sorted, ASCII-lowercased names of all built-in ABL functions (355 entries).
+/// Sorted, ASCII-lowercased names of all built-in ABL functions (356 entries).
 pub static BUILTIN_FUNCTIONS: &[&str] = &[
     "abs",
     "abso",
@@ -192,6 +192,7 @@ pub static BUILTIN_FUNCTIONS: &[&str] = &[
     "keyword",
     "keyword-all",
     "last",
+    "last-key",
     "last-of",
     "lastkey",
     "lc",

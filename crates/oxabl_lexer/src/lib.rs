@@ -25,12 +25,17 @@ pub use kind::Kind;
 pub use reserved::{RESERVED_KEYWORDS, is_reserved_keyword};
 
 /// Lookup table for ASCII bytes that may continue an ABL identifier or keyword
-/// (`a-z`, `A-Z`, `0-9`, `_`, `-`, `#`, `$`).
+/// (`a-z`, `A-Z`, `0-9`, `_`, `-`, `#`, `$`, `%`, `&`). `%` and `&` never start
+/// a word: `&` at a word start is a preprocessor directive. `oxabl_preprocessor`
+/// keeps a table of the same set, because this crate cannot depend on it and
+/// the preprocessor reads a `&` after one of these bytes as part of a name; a
+/// test in each crate pins the set.
 const WORD_BYTES: [bool; 256] = {
     let mut table = [false; 256];
     let mut b: u8 = 0;
     loop {
-        table[b as usize] = b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'#' | b'$');
+        table[b as usize] =
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'#' | b'$' | b'%' | b'&');
         if b == u8::MAX {
             break;
         }
@@ -352,6 +357,11 @@ pub struct Lexer<'a> {
     /// When set, newlines emit `Kind::PreprocEnd` instead of being skipped.
     in_directive: bool,
 
+    /// True between an `&IF` or `&ELSEIF` and the next directive. In the
+    /// condition the compiler reads `&THEN` as the directive even when a word
+    /// directly precedes it (`a&THEN`); outside a condition it is part of a name.
+    in_condition: bool,
+
     /// True once the terminal [`Kind::Eof`] token has been yielded through the
     /// [`Iterator`] impl, so iteration stops instead of re-reading past EOF.
     finished: bool,
@@ -389,6 +399,7 @@ impl<'a> Lexer<'a> {
             bytes: source.as_bytes(),
             pos: 0,
             in_directive: false,
+            in_condition: false,
             finished: false,
             #[cfg(feature = "test-counters")]
             started_at: None,
@@ -400,6 +411,7 @@ impl<'a> Lexer<'a> {
     /// `from` must be a char boundary at which no `&SCOPED-DEFINE` or
     /// `&GLOBAL-DEFINE` value is open: the end of a token that no such
     /// directive precedes on its line, or of the `PreprocEnd` that closes it.
+    /// No `&IF` or `&ELSEIF` condition may be open there either.
     pub fn starting_at(source: &'a str, from: usize) -> Self {
         assert!(
             u32::try_from(source.len()).is_ok(),
@@ -416,6 +428,7 @@ impl<'a> Lexer<'a> {
             bytes: source.as_bytes(),
             pos: from,
             in_directive: false,
+            in_condition: false,
             finished: false,
             #[cfg(feature = "test-counters")]
             started_at: Some(from),
@@ -752,14 +765,17 @@ impl<'a> Lexer<'a> {
 
     /// Reads the word that will resolve to either a keyword or identifier.
     fn read_identifier_or_keyword(&mut self, start: usize) -> Kind {
-        // Keep consuming alphanumeric chars, underscores, hyphens, '#', and '$'.
-        // ABL allows '#' and '$' in identifiers (e.g. pPrintDoc#, v-tot-sum$).
+        // Keep consuming alphanumeric chars, underscores, hyphens, '#', '$', '%' and '&'.
+        // ABL allows them in identifiers (e.g. pPrintDoc#, v-tot-sum$, r&d).
         let bytes = self.bytes;
         let mut escaped = bytes.get(start) == Some(&b'\\');
         let mut pos = self.pos;
         while pos < bytes.len() {
             let b = bytes[pos];
             if WORD_BYTES[usize::from(b)] {
+                if b == b'&' && self.in_condition && self.directive_then_at(pos) {
+                    break;
+                }
                 pos += 1;
             } else if b == b'\\'
                 && bytes
@@ -779,6 +795,19 @@ impl<'a> Lexer<'a> {
             return self.classify_word(raw);
         }
         self.classify_escaped_word(raw)
+    }
+
+    /// Whether the bytes at `pos` spell the directive `&THEN`, a whole word.
+    #[cold]
+    fn directive_then_at(&self, pos: usize) -> bool {
+        let Some(word) = self.bytes.get(pos..pos + 5) else {
+            return false;
+        };
+        word.eq_ignore_ascii_case(b"&then")
+            && !self
+                .bytes
+                .get(pos + 5)
+                .is_some_and(|&next| next.is_ascii_alphanumeric() || matches!(next, b'-' | b'_'))
     }
 
     #[cold]
@@ -1074,6 +1103,7 @@ impl<'a> Lexer<'a> {
         if matches!(kind, Kind::PreprocScopedDefine | Kind::PreprocGlobalDefine) {
             self.in_directive = true;
         }
+        self.in_condition = matches!(kind, Kind::PreprocIf | Kind::PreprocElseif);
 
         // Unknown &-directives (e.g. AppBuilder's &ANALYZE-SUSPEND/&ANALYZE-RESUME) are
         // not part of standard ABL syntax. Treat them as line comments: skip to EOL.
@@ -2817,6 +2847,116 @@ mod byte_scan_tests {
 }
 
 #[cfg(test)]
+mod word_char_tests {
+    use super::*;
+
+    fn words(source: &str) -> Vec<(Kind, &str)> {
+        tokenize(source)
+            .iter()
+            .filter(|t| t.kind != Kind::Eof)
+            .map(|t| (t.kind, t.slice(source)))
+            .collect()
+    }
+
+    /// The compiler reads `&` and `%` inside a word as part of its name, as it
+    /// does `#` and `$`.
+    #[test]
+    fn percent_and_ampersand_continue_a_word() {
+        for name in ["r&d", "a%b", "ab&", "a&&b", "a-&b", "a1&2", "a&if", "p%"] {
+            assert_eq!(words(name), [(Kind::Identifier, name)], "{name}");
+        }
+        assert_eq!(
+            words("tt.r&d,"),
+            [
+                (Kind::Identifier, "tt"),
+                (Kind::Period, "."),
+                (Kind::Identifier, "r&d"),
+                (Kind::Comma, ","),
+            ]
+        );
+    }
+
+    /// A word never starts with `%`, and a `&` at a word start is still a
+    /// preprocessor directive.
+    #[test]
+    fn percent_and_ampersand_start_no_word() {
+        assert_eq!(words("&IF x")[0].0, Kind::PreprocIf);
+        assert_eq!(words("%x")[0].0, Kind::Invalid);
+        assert_eq!(words("x = 1")[0], (Kind::Identifier, "x"));
+    }
+
+    /// The preprocessor keeps its own table of this set (the crates do not
+    /// depend on each other); its test pins the same string.
+    #[test]
+    fn the_word_bytes_are_the_pinned_set() {
+        let set: String = (0..=u8::MAX)
+            .filter(|&b| WORD_BYTES[usize::from(b)])
+            .map(char::from)
+            .collect();
+        assert_eq!(
+            set,
+            "#$%&-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
+        );
+    }
+
+    /// In an `&IF` or `&ELSEIF` condition the compiler reads `&THEN` as the
+    /// directive even when a word precedes it. Outside a condition `x&THEN` is a
+    /// name. The compiler gives these answers.
+    #[test]
+    fn then_ends_a_word_in_a_condition_only() {
+        assert_eq!(
+            words("&IF a&THEN x"),
+            [
+                (Kind::PreprocIf, "&IF"),
+                (Kind::Identifier, "a"),
+                (Kind::PreprocThen, "&THEN"),
+                (Kind::Identifier, "x"),
+            ]
+        );
+        assert_eq!(
+            words("&IF 1 = 1 AND TRUE&then x &ELSEIF b&THEN y &ENDIF"),
+            [
+                (Kind::PreprocIf, "&IF"),
+                (Kind::IntegerLiteral, "1"),
+                (Kind::Equals, "="),
+                (Kind::IntegerLiteral, "1"),
+                (Kind::And, "AND"),
+                (Kind::KwTrue, "TRUE"),
+                (Kind::PreprocThen, "&then"),
+                (Kind::Identifier, "x"),
+                (Kind::PreprocElseif, "&ELSEIF"),
+                (Kind::Identifier, "b"),
+                (Kind::PreprocThen, "&THEN"),
+                (Kind::Identifier, "y"),
+                (Kind::PreprocEndif, "&ENDIF"),
+            ]
+        );
+        // After the condition `&THEN` is part of a name again.
+        assert_eq!(
+            words("&IF a THEN b &THEN x&THEN"),
+            [
+                (Kind::PreprocIf, "&IF"),
+                (Kind::Identifier, "a"),
+                (Kind::Then, "THEN"),
+                (Kind::Identifier, "b"),
+                (Kind::PreprocThen, "&THEN"),
+                (Kind::Identifier, "x&THEN"),
+            ]
+        );
+        for text in ["x&THEN", "DO x&THEN:", "a&THENb", "a&then-b"] {
+            assert!(
+                words(text)
+                    .iter()
+                    .all(|(kind, _)| *kind != Kind::PreprocThen),
+                "{text}"
+            );
+        }
+        // A longer word that starts with `&THEN` is no directive.
+        assert_eq!(words("&IF a&THENb")[1], (Kind::Identifier, "a&THENb"));
+    }
+}
+
+#[cfg(test)]
 mod object_keyword_tests {
     use super::*;
 
@@ -2831,6 +2971,7 @@ mod object_keyword_tests {
             "fix-codepage",
             "widget-h",
             "widget-handl",
+            "last-key",
         ] {
             assert!(is_builtin_function(name), "`{name}` should be a built-in");
         }

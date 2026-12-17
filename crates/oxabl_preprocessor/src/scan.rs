@@ -2,6 +2,25 @@
 //! byte that the scan acts on with `memchr` and give the position the byte by
 //! byte scan gave.
 
+/// The ASCII bytes that may continue an ABL word: `a-z`, `A-Z`, `0-9`, `_`,
+/// `-`, `#`, `$`, `%` and `&`. A `&` that follows one is part of the name, not a
+/// directive (`x&IF`), as the compiler reads it. `oxabl_lexer` keeps the same
+/// set for its words and cannot be a dependency of this crate; a test in each
+/// pins the set.
+pub(crate) const WORD_BYTES: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut b: u8 = 0;
+    loop {
+        table[b as usize] =
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'#' | b'$' | b'%' | b'&');
+        if b == u8::MAX {
+            break;
+        }
+        b += 1;
+    }
+    table
+};
+
 /// The position of the first byte at or after `from` that the body scan of
 /// `process_source` acts on outside a comment (`&`, `{`, `/`, `'` or `"`), or
 /// `bytes.len()`. Every byte before it is plain text.
@@ -100,6 +119,21 @@ pub(crate) fn skip_comment_body(bytes: &[u8], from: usize, mut depth: u32) -> (u
 
 #[cfg(test)]
 mod tests {
+    use super::WORD_BYTES;
+
+    /// `oxabl_lexer` pins the same string for its own table.
+    #[test]
+    fn the_word_bytes_are_the_pinned_set() {
+        let set: String = (0..=u8::MAX)
+            .filter(|&b| WORD_BYTES[usize::from(b)])
+            .map(char::from)
+            .collect();
+        assert_eq!(
+            set,
+            "#$%&-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
+        );
+    }
+
     use super::*;
 
     // The byte by byte scans these functions replaced.
