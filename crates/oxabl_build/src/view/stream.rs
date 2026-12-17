@@ -2,32 +2,24 @@
 //! compiler reads a source file and writes a listing, an XREF or a debug list.
 
 use encoding_rs::Encoding;
-
-/// The upper half (`0x80..=0xFF`) of code page 850, which `encoding_rs` lacks.
-const CP850: [char; 128] = [
-    'Ç', 'ü', 'é', 'â', 'ä', 'à', 'å', 'ç', 'ê', 'ë', 'è', 'ï', 'î', 'ì', 'Ä', 'Å', 'É', 'æ', 'Æ',
-    'ô', 'ö', 'ò', 'û', 'ù', 'ÿ', 'Ö', 'Ü', 'ø', '£', 'Ø', '×', 'ƒ', 'á', 'í', 'ó', 'ú', 'ñ', 'Ñ',
-    'ª', 'º', '¿', '®', '¬', '½', '¼', '¡', '«', '»', '░', '▒', '▓', '│', '┤', 'Á', 'Â', 'À', '©',
-    '╣', '║', '╗', '╝', '¢', '¥', '┐', '└', '┴', '┬', '├', '─', '┼', 'ã', 'Ã', '╚', '╔', '╩', '╦',
-    '╠', '═', '╬', '¤', 'ð', 'Ð', 'Ê', 'Ë', 'È', 'ı', 'Í', 'Î', 'Ï', '┘', '┌', '█', '▄', '¦', 'Ì',
-    '▀', 'Ó', 'ß', 'Ô', 'Ò', 'õ', 'Õ', 'µ', 'þ', 'Þ', 'Ú', 'Û', 'Ù', 'ý', 'Ý', '¯', '´', '\u{ad}',
-    '±', '‗', '¾', '¶', '§', '÷', '¸', '°', '¨', '·', '¹', '³', '²', '■', '\u{a0}',
-];
+use oxabl_workspace::SourceEncoding;
 
 #[derive(Clone, Copy)]
 enum Codec {
+    /// A single-byte code page or UTF-8, read as the sources of a workspace are.
+    Source(SourceEncoding),
+    /// A code page that only a WHATWG label names (the multi-byte ones).
     Label(&'static Encoding),
-    Cp850,
 }
 
 /// The codec of an OpenEdge code page name (`SESSION:CPSTREAM`), or `None`.
-/// OpenEdge says `1252` and `ISO8859-15`; WHATWG says `windows-1252` and
-/// `iso-8859-15`.
+/// `SourceEncoding` knows the OpenEdge spellings (`1252`, `ISO8859-15`,
+/// `IBM850`); a name it lacks goes through the WHATWG labels (`shift-jis`).
 fn codec_of(name: &str) -> Option<Codec> {
-    let upper = name.trim().to_ascii_uppercase();
-    if matches!(upper.as_str(), "IBM850" | "CP850" | "850") {
-        return Some(Codec::Cp850);
+    if let Some(encoding) = SourceEncoding::from_code_page(name) {
+        return Some(Codec::Source(encoding));
     }
+    let upper = name.trim().to_ascii_uppercase();
     let spellings = [
         upper.clone(),
         format!("windows-{upper}"),
@@ -64,49 +56,33 @@ impl Codec {
     /// The bytes of `text`, and whether a character was not representable.
     fn encode(self, text: &str) -> (Vec<u8>, bool) {
         match self {
+            Codec::Source(encoding) => encoding.encode_lossy(text),
             Codec::Label(encoding) => {
                 let (bytes, _, lost) = encoding.encode(text);
-                (bytes.into_owned(), lost)
-            }
-            Codec::Cp850 => {
-                let mut lost = false;
-                let bytes = text
-                    .chars()
-                    .map(|character| match u8::try_from(character) {
-                        Ok(byte) if byte < 0x80 => byte,
-                        _ => match CP850
-                            .iter()
-                            .position(|c| *c == character)
-                            .and_then(|at| u8::try_from(at + 0x80).ok())
-                        {
-                            Some(byte) => byte,
-                            None => {
-                                lost = true;
-                                b'?'
-                            }
-                        },
-                    })
-                    .collect();
-                (bytes, lost)
+                if !lost {
+                    return (bytes.into_owned(), false);
+                }
+                // Per character, so one bad character does not damage the rest.
+                let mut bytes = Vec::with_capacity(text.len());
+                let mut buffer = [0; 4];
+                for character in text.chars() {
+                    let (one, _, lost) = encoding.encode(character.encode_utf8(&mut buffer));
+                    match lost {
+                        true => bytes.push(b'?'),
+                        false => bytes.extend_from_slice(&one),
+                    }
+                }
+                (bytes, true)
             }
         }
     }
 
     fn decode(self, bytes: &[u8]) -> (String, bool) {
         match self {
+            Codec::Source(encoding) => encoding.decode_lossy(bytes),
             Codec::Label(encoding) => {
                 let (text, bad) = encoding.decode_without_bom_handling(bytes);
                 (text.into_owned(), bad)
-            }
-            Codec::Cp850 => {
-                let text = bytes
-                    .iter()
-                    .map(|byte| match byte.checked_sub(0x80) {
-                        Some(at) => CP850[usize::from(at)],
-                        None => char::from(*byte),
-                    })
-                    .collect();
-                (text, false)
             }
         }
     }
@@ -141,31 +117,18 @@ impl Stream {
             };
         };
         let (bytes, lost) = codec.encode(text);
-        if !lost {
-            return Encoded { bytes, note: None };
-        }
-        // Per character, so one bad character does not damage the rest.
-        let mut bytes = Vec::with_capacity(text.len());
-        let mut buffer = [0; 4];
-        for character in text.chars() {
-            let (one, lost) = codec.encode(character.encode_utf8(&mut buffer));
-            match lost {
-                true => bytes.push(b'?'),
-                false => bytes.extend_from_slice(&one),
-            }
-        }
-        Encoded {
-            bytes,
-            note: Some(format!(
+        let note = lost.then(|| {
+            format!(
                 "the buffer has characters that the stream code page `{}` cannot hold; the compiler reads each as `?`",
                 self.name
-            )),
-        }
+            )
+        });
+        Encoded { bytes, note }
     }
 
     /// The text of a file the compiler wrote.
     pub(super) fn decode(&self, bytes: &[u8]) -> Decoded {
-        let codec = self.codec.unwrap_or(Codec::Label(encoding_rs::UTF_8));
+        let codec = self.codec.unwrap_or(Codec::Source(SourceEncoding::Utf8));
         let (text, replaced) = codec.decode(bytes);
         let note = replaced.then(|| {
             format!(
@@ -236,5 +199,55 @@ mod tests {
         assert!(decoded.text.contains('\u{fffd}'));
         assert!(decoded.note.unwrap().contains("UTF-8"));
         assert!(Stream::named("UTF-8").decode(b"plain").note.is_none());
+    }
+
+    #[test]
+    fn the_code_pages_of_the_workspace_sources_are_known() {
+        let cases: [(&str, &str, &[u8]); 4] = [
+            ("IBM437", "\u{e7}\u{2591}", &[0x87, 0xb0]),
+            ("IBM852", "\u{16f}\u{142}", &[0x85, 0x88]),
+            ("IBM866", "\u{436}", &[0xa6]),
+            ("ISO8859-9", "\u{11e}\u{131}", &[0xd0, 0xfd]),
+        ];
+        for (name, text, bytes) in cases {
+            let stream = Stream::named(name);
+            let encoded = stream.encode(text);
+            assert_eq!(encoded.bytes, bytes, "{name}");
+            assert!(encoded.note.is_none(), "{name}");
+            let decoded = stream.decode(bytes);
+            assert_eq!(decoded.text, text, "{name}");
+            assert!(decoded.note.is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn iso8859_9_is_not_windows_1254() {
+        let stream = Stream::named("ISO8859-9");
+        assert_eq!(stream.decode(b"\x80").text, "\u{80}");
+        let encoded = stream.encode("\u{20ac}");
+        assert_eq!(encoded.bytes, b"?");
+        assert!(encoded.note.is_some());
+        assert_eq!(Stream::named("1254").decode(b"\x80").text, "\u{20ac}");
+    }
+
+    #[test]
+    fn iso8859_1_is_latin1_with_c1_controls() {
+        let stream = Stream::named("ISO8859-1");
+        assert_eq!(stream.decode(b"\x80").text, "\u{80}");
+        assert!(stream.encode("\u{20ac}").note.is_some());
+    }
+
+    #[test]
+    fn a_code_page_that_only_a_label_names_still_works() {
+        for name in ["shift-jis", "GB2312", "big5", "euc-kr"] {
+            let stream = Stream::named(name);
+            let encoded = stream.encode("\u{4e2d}");
+            assert!(encoded.note.is_none(), "{name}");
+            assert_ne!(encoded.bytes, "\u{4e2d}".as_bytes(), "{name}");
+            assert_eq!(stream.decode(&encoded.bytes).text, "\u{4e2d}", "{name}");
+        }
+        let lossy = Stream::named("shift-jis").encode("a\u{1f600}\u{3042}");
+        assert_eq!(lossy.bytes, b"a?\x82\xa0");
+        assert!(lossy.note.is_some());
     }
 }

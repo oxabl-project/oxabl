@@ -483,6 +483,75 @@ impl SourceEncoding {
                 .collect(),
         }
     }
+
+    /// The text of `bytes` in this encoding, and whether a byte was invalid
+    /// (not UTF-8, or undefined in the code page). Each such byte reads as
+    /// U+FFFD. A byte order mark is not removed.
+    pub fn decode_lossy(self, bytes: &[u8]) -> (String, bool) {
+        if bytes.is_ascii() {
+            return (String::from_utf8_lossy(bytes).into_owned(), false);
+        }
+        match self.codec() {
+            Codec::Utf8 => match String::from_utf8_lossy(bytes) {
+                std::borrow::Cow::Borrowed(text) => (text.to_string(), false),
+                std::borrow::Cow::Owned(text) => (text, true),
+            },
+            Codec::Latin1 => (bytes.iter().map(|&b| char::from(b)).collect(), false),
+            Codec::Whatwg(encoding) => {
+                let (text, bad) = encoding.decode_without_bom_handling(bytes);
+                (text.into_owned(), bad)
+            }
+            Codec::Table(upper) => {
+                let text: String = bytes.iter().map(|&b| table_char(upper, b)).collect();
+                let bad = text.contains(char::REPLACEMENT_CHARACTER);
+                (text, bad)
+            }
+        }
+    }
+
+    /// The bytes of `text` in this encoding, and whether a character was lost.
+    /// A character that the code page cannot hold, and U+FFFD, is written as
+    /// `?`; the rest of the text is not damaged.
+    pub fn encode_lossy(self, text: &str) -> (Vec<u8>, bool) {
+        if matches!(self.codec(), Codec::Utf8) || text.is_ascii() {
+            return (text.as_bytes().to_vec(), false);
+        }
+        let mut lost = false;
+        let mut bytes = Vec::with_capacity(text.len());
+        let mut buffer = [0; 4];
+        for c in text.chars() {
+            match self.byte_of(c, &mut buffer) {
+                Some(byte) => bytes.push(byte),
+                None => {
+                    lost = true;
+                    bytes.push(b'?');
+                }
+            }
+        }
+        (bytes, lost)
+    }
+
+    /// The byte of one character in a single-byte encoding, or `None`.
+    fn byte_of(self, c: char, buffer: &mut [u8; 4]) -> Option<u8> {
+        if c.is_ascii() {
+            return u8::try_from(c).ok();
+        }
+        if c == char::REPLACEMENT_CHARACTER {
+            return None;
+        }
+        match self.codec() {
+            Codec::Utf8 => None,
+            Codec::Latin1 => u8::try_from(u32::from(c)).ok(),
+            Codec::Whatwg(encoding) => {
+                let (bytes, _, unmappable) = encoding.encode(c.encode_utf8(buffer));
+                match (unmappable, bytes.as_ref()) {
+                    (false, [byte]) => Some(*byte),
+                    _ => None,
+                }
+            }
+            Codec::Table(upper) => table_byte(upper, c),
+        }
+    }
 }
 
 /// `name` in lower case with no `-`, `_` or space.
@@ -829,5 +898,41 @@ mod tests {
             .decode(b"a".to_vec())
             .unwrap();
         assert!(latin.encode("\u{20ac}").is_err());
+    }
+
+    #[test]
+    fn a_lossy_decode_says_whether_a_byte_was_invalid() {
+        use SourceEncoding as E;
+        assert_eq!(E::Ibm852.decode_lossy(b"a\x85"), ("a\u{16f}".into(), false));
+        assert_eq!(
+            E::Windows1253.decode_lossy(b"a\xaa"),
+            ("a\u{fffd}".into(), true)
+        );
+        assert_eq!(
+            E::Utf8.decode_lossy(b"caf\xe9"),
+            ("caf\u{fffd}".into(), true)
+        );
+        assert!(!E::Utf8.decode_lossy("caf\u{e9}".as_bytes()).1);
+        // The C1 bytes are controls, not windows-125x punctuation.
+        assert_eq!(E::Iso8859_1.decode_lossy(b"\x80"), ("\u{80}".into(), false));
+        assert_eq!(E::Iso8859_9.decode_lossy(b"\x80"), ("\u{80}".into(), false));
+    }
+
+    #[test]
+    fn a_lossy_encode_replaces_what_the_encoding_lacks_and_says_so() {
+        use SourceEncoding as E;
+        for encoding in [E::Iso8859_1, E::Windows1252, E::Ibm437, E::Iso8859_9] {
+            let (bytes, lost) = encoding.encode_lossy("a\u{263a}b\u{fffd}c");
+            assert_eq!(bytes, b"a?b?c", "{}", encoding.name());
+            assert!(lost, "{}", encoding.name());
+        }
+        assert_eq!(
+            E::Ibm852.encode_lossy("\u{16f}x"),
+            (vec![0x85, b'x'], false)
+        );
+        assert_eq!(
+            E::Utf8.encode_lossy("\u{263a}"),
+            ("\u{263a}".as_bytes().to_vec(), false)
+        );
     }
 }
