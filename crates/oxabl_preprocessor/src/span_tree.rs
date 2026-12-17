@@ -145,10 +145,13 @@ pub struct SkippedInclude {
     /// The name holds a `{&name}` or `{N}` reference, so the file it would name
     /// depends on values the preprocessor did not substitute.
     pub computed_name: bool,
-    /// Every enclosing condition was decided: it read names whose values the
-    /// run knows and nothing the evaluator does not model, so a compile in the
-    /// environment of the run does not take the branch. Always `false` unless
-    /// the run tracks branches ([`crate::Preprocessor::with_branch_tracking`]).
+    /// Every enclosing condition was decided for a cache key: it read names
+    /// whose values the run knows and nothing the evaluator does not model, and
+    /// it read no value that the compiler computes differently (`FILE-NAME`,
+    /// `LINE-NUMBER`, `SEQUENCE`), so a compile in the environment of the run
+    /// does not take the branch. Never `true` for a computed name. Always
+    /// `false` unless the run tracks branches
+    /// ([`crate::Preprocessor::with_branch_tracking`]).
     pub decided: bool,
 }
 

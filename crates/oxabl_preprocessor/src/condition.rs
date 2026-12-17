@@ -499,6 +499,14 @@ fn tokenize(input: &str) -> Vec<CondToken> {
     tokens
 }
 
+/// Whether `condition`, as written, ends in an `&ELSE` that stands before
+/// `&THEN`, which [`only_else_left`] reads as no text. The compiler accepts that
+/// only when no `&ELSE` or `&ELSEIF` follows in the chain.
+pub(crate) fn ends_in_else(condition: &str) -> bool {
+    let end = condition.trim_end().as_bytes();
+    end.len() >= 5 && end[end.len() - 5..].eq_ignore_ascii_case(b"&else")
+}
+
 /// Whether `rest`, which starts at a `&`, is `&ELSE` and then nothing.
 fn only_else_left(rest: &[u8]) -> bool {
     rest.get(1..5)
@@ -1055,10 +1063,46 @@ impl<'a> CondParser<'a> {
             }
             // Two character values compare as text, however they look.
             _ => match (lhs, rhs) {
-                (CondValue::Str(l), CondValue::Str(r)) => compare_text(l, op, r),
+                (CondValue::Str(l), CondValue::Str(r)) => {
+                    self.check_text_order(l, op, r);
+                    compare_text(l, op, r)
+                }
                 _ => compare_values(lhs, op, rhs),
             },
         })
+    }
+
+    /// Raise a gap for a text comparison whose result depends on what the
+    /// evaluator does not carry: the collation of non-ASCII text, a `~` escape
+    /// or a control character, and the trailing blanks of an ordering (an
+    /// equality ignores them, an ordering of the AVM does not follow one rule
+    /// that is checked here).
+    fn check_text_order(&mut self, lhs: &str, op: &CondToken, rhs: &str) {
+        let comparison = !matches!(op, CondToken::Matches | CondToken::Begins);
+        if comparison && lhs == rhs {
+            // The same bytes are equal under every collation.
+            return;
+        }
+        // A nested reference (`~{`, which the run holds as `NESTED_OPEN`, and
+        // `~}`) has a gap of its own.
+        let odd = |s: &str| {
+            let s = s.replace(crate::preprocessor::NESTED_OPEN, "");
+            let bytes = s.as_bytes();
+            bytes.iter().enumerate().any(|(at, &b)| {
+                !b.is_ascii()
+                    || b.is_ascii_control()
+                    || (b == b'~' && !matches!(bytes.get(at + 1), Some(b'{' | b'}')))
+            })
+        };
+        if odd(lhs) || odd(rhs) {
+            self.gap("a comparison of text with non-ASCII, `~` or control characters".to_string());
+        } else if matches!(
+            op,
+            CondToken::Lt | CondToken::Gt | CondToken::Le | CondToken::Ge
+        ) && (lhs.ends_with(' ') || rhs.ends_with(' '))
+        {
+            self.gap("an ordering of text with trailing blanks".to_string());
+        }
     }
 }
 
@@ -1126,17 +1170,19 @@ fn compare_values(lhs: &CondValue, op: &CondToken, rhs: &CondValue) -> bool {
     compare_text(&as_string(lhs), op, &as_string(rhs))
 }
 
-/// Case-insensitive comparison as text.
+/// Case-insensitive comparison as text. A comparison operator ignores trailing
+/// blanks, as the AVM does (`"a " = "a"`); `BEGINS` and `MATCHES` do not.
 fn compare_text(lhs: &str, op: &CondToken, rhs: &str) -> bool {
     let l = lhs.to_ascii_lowercase();
     let r = rhs.to_ascii_lowercase();
+    let (lt, rt) = (l.trim_end_matches(' '), r.trim_end_matches(' '));
     match op {
-        CondToken::Eq => l == r,
-        CondToken::Neq => l != r,
-        CondToken::Lt => l < r,
-        CondToken::Gt => l > r,
-        CondToken::Le => l <= r,
-        CondToken::Ge => l >= r,
+        CondToken::Eq => lt == rt,
+        CondToken::Neq => lt != rt,
+        CondToken::Lt => lt < rt,
+        CondToken::Gt => lt > rt,
+        CondToken::Le => lt <= rt,
+        CondToken::Ge => lt >= rt,
         CondToken::Matches => glob_matches(&l, &r),
         CondToken::Begins => l.starts_with(&r),
         _ => false,
@@ -1294,7 +1340,7 @@ fn call(name: &str, args: &[CondValue]) -> Option<CondValue> {
                     let mut pick = first;
                     for arg in rest {
                         let CondValue::Str(s) = arg else { return None };
-                        if beats(s.to_ascii_lowercase().cmp(&pick.to_ascii_lowercase())) {
+                        if beats(fold(s)?.cmp(&fold(pick)?)) {
                             pick = s;
                         }
                     }

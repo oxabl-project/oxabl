@@ -10,7 +10,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::PreprocVarTable;
 use crate::condition::{
-    Environment, Gap, evaluate, find_var_ref, last_var_ref, skip_comment, visit_ref_names,
+    Environment, Gap, ends_in_else, evaluate, find_var_ref, last_var_ref, skip_comment,
+    visit_ref_names,
 };
 use crate::scan;
 use crate::span_tree::{
@@ -230,6 +231,9 @@ impl<'fs> Preprocessor<'fs> {
                 Knowledge::default()
             },
             region_decided: true,
+            region_key_safe: true,
+            volatile_reads: 0,
+            volatile_taint: false,
             missed_expansion: false,
             args_uncertain: self.includer_unknown,
             text_losses: Vec::new(),
@@ -358,6 +362,16 @@ struct ProcessContext<'a> {
     knowledge: Knowledge,
     /// Whether every enclosing branch, through the include sites, is decided.
     region_decided: bool,
+    /// Whether every enclosing condition, through the include sites, is safe to
+    /// decide a cache key on: none reads a value that the compiler computes
+    /// differently from this run (`FILE-NAME`, `SEQUENCE`, `LINE-NUMBER`).
+    region_key_safe: bool,
+    /// How many times a computed name was read. A define or an include
+    /// reference that reads one bakes the value in.
+    volatile_reads: u32,
+    /// A computed name was baked into a define value or an include reference,
+    /// so a later condition may read it through a name. Never cleared in a run.
+    volatile_taint: bool,
     /// See [`PreprocessedFile::missed_expansion`].
     missed_expansion: bool,
     /// Whether the arguments of the include being expanded read a name that is
@@ -492,7 +506,7 @@ impl ProcessContext<'_> {
             expand_positional_refs(&value, &[]).into_owned()
         };
         let value = self
-            .expand_defined_preproc_vars(&value, source, at, site)
+            .baking(|run| run.expand_defined_preproc_vars(&value, source, at, site))
             .unwrap_or(value);
         let value = unescape_include_opens(value);
         if !value.contains(NESTED_OPEN) {
@@ -594,6 +608,7 @@ impl ProcessContext<'_> {
         // Whether the include site, or the substitution, that brought this
         // source in sits in a decided region.
         let base_decided = self.region_decided;
+        let base_key_safe = self.region_key_safe;
 
         // The next quote at or after the scan position, kept between plain
         // stretches so a file with few quotes is not searched again from each
@@ -737,7 +752,7 @@ impl ProcessContext<'_> {
                                         end: i as u32,
                                     });
                                 }
-                                let (cond_result, cond_decided) = if emitting {
+                                let verdict = if emitting {
                                     let site = FileSpan {
                                         file,
                                         span: Span {
@@ -753,8 +768,10 @@ impl ProcessContext<'_> {
                                         site,
                                     )
                                 } else {
-                                    (false, true)
+                                    Verdict::not_read()
                                 };
+                                let (cond_result, cond_decided) = (verdict.value, verdict.decided);
+                                let ignored_else = ends_in_else(&condition);
                                 let parent_decided = self.region_decided;
                                 let chain_decided = parent_decided && cond_decided;
                                 if_stack.push(IfState {
@@ -764,6 +781,8 @@ impl ProcessContext<'_> {
                                     directive: BranchDirective::If,
                                     condition,
                                     chain_decided,
+                                    chain_key_safe: verdict.key_safe,
+                                    ignored_else,
                                     state: match (chain_decided, cond_result) {
                                         (false, _) => BranchState::Undecided,
                                         (true, true) => BranchState::Taken,
@@ -775,6 +794,8 @@ impl ProcessContext<'_> {
                                 emitting = emitting && cond_result;
                                 if self.tracking {
                                     self.region_decided = region_decided(base_decided, &if_stack);
+                                    self.region_key_safe =
+                                        region_key_safe(base_key_safe, &if_stack);
                                 }
                                 i = directive.end;
                                 skipped_from = i;
@@ -800,8 +821,11 @@ impl ProcessContext<'_> {
                                 }
                                 if let Some(state) = if_stack.last_mut() {
                                     self.close_branch(file, state, i);
+                                    self.note_ignored_else(state, file, (i, directive.end));
+                                    state.ignored_else |= ends_in_else(&condition);
                                     let was_taken = state.any_branch_taken;
                                     let mut cond_decided = true;
+                                    let mut cond_key_safe = true;
                                     if state.parent_emitting && !state.any_branch_taken {
                                         let site = FileSpan {
                                             file,
@@ -810,14 +834,16 @@ impl ProcessContext<'_> {
                                                 end: directive.end as u32,
                                             },
                                         };
-                                        let (cond_result, decided) = self.evaluate_condition(
+                                        let verdict = self.evaluate_condition(
                                             &condition,
                                             positional_args,
                                             source,
                                             i,
                                             site,
                                         );
-                                        cond_decided = decided;
+                                        cond_decided = verdict.decided;
+                                        cond_key_safe = verdict.key_safe;
+                                        let cond_result = verdict.value;
                                         state.emitting = cond_result;
                                         if cond_result {
                                             state.any_branch_taken = true;
@@ -837,6 +863,7 @@ impl ProcessContext<'_> {
                                         BranchState::NotTaken
                                     };
                                     state.chain_decided &= cond_decided;
+                                    state.chain_key_safe &= cond_key_safe;
                                     state.body_start = directive.end;
                                     state.directive = BranchDirective::ElseIf;
                                     state.condition = condition;
@@ -844,6 +871,8 @@ impl ProcessContext<'_> {
                                 emitting = if_stack.iter().all(|s| s.emitting);
                                 if self.tracking {
                                     self.region_decided = region_decided(base_decided, &if_stack);
+                                    self.region_key_safe =
+                                        region_key_safe(base_key_safe, &if_stack);
                                 }
                                 i = directive.end;
                                 skipped_from = i;
@@ -869,6 +898,7 @@ impl ProcessContext<'_> {
                                 }
                                 if let Some(state) = if_stack.last_mut() {
                                     self.close_branch(file, state, i);
+                                    self.note_ignored_else(state, file, (i, directive.end));
                                     state.emitting =
                                         state.parent_emitting && !state.any_branch_taken;
                                     state.state = match (state.chain_decided, state.emitting) {
@@ -882,6 +912,8 @@ impl ProcessContext<'_> {
                                 emitting = if_stack.iter().all(|s| s.emitting);
                                 if self.tracking {
                                     self.region_decided = region_decided(base_decided, &if_stack);
+                                    self.region_key_safe =
+                                        region_key_safe(base_key_safe, &if_stack);
                                 }
                                 i = directive.end;
                                 skipped_from = i;
@@ -915,6 +947,8 @@ impl ProcessContext<'_> {
                                 emitting = if_stack.iter().all(|s| s.emitting);
                                 if self.tracking {
                                     self.region_decided = region_decided(base_decided, &if_stack);
+                                    self.region_key_safe =
+                                        region_key_safe(base_key_safe, &if_stack);
                                 }
                                 i = directive.end;
                                 skipped_from = i;
@@ -1175,8 +1209,37 @@ impl ProcessContext<'_> {
             });
         }
         self.region_decided = base_decided;
+        self.region_key_safe = base_key_safe;
 
         nodes
+    }
+
+    /// A chain whose condition ended in an `&ELSE` before `&THEN` meets another
+    /// `&ELSE` or `&ELSEIF` at `(start, end)` of `file`: the compiler rejects it,
+    /// so no branch of the chain is known.
+    fn note_ignored_else(
+        &mut self,
+        state: &mut IfState,
+        file: FileId,
+        (start, end): (usize, usize),
+    ) {
+        if !state.ignored_else {
+            return;
+        }
+        // Once for the chain; its later branches are undecided from here on.
+        state.ignored_else = false;
+        state.chain_decided = false;
+        let site = FileSpan {
+            file,
+            span: Span {
+                start: u32::try_from(start).unwrap_or(u32::MAX),
+                end: u32::try_from(end).unwrap_or(u32::MAX),
+            },
+        };
+        self.report_unmodelled_condition(
+            "an `&ELSE` before `&THEN` in a chain that goes on with `&ELSE` or `&ELSEIF`",
+            site,
+        );
     }
 
     /// Record the branch `state` opened, which ends at byte `end` of `file`.
@@ -1327,7 +1390,9 @@ impl ProcessContext<'_> {
             via: self.site_stack.clone(),
             branches: skipped_branches(if_stack),
             computed_name,
-            decided: self.tracking && self.region_decided,
+            // A computed name stands for a file that this run never names, so
+            // no decision about the branch makes the include no input.
+            decided: self.tracking && self.region_decided && self.region_key_safe && !computed_name,
         });
         Some(close)
     }
@@ -1344,9 +1409,22 @@ impl ProcessContext<'_> {
         self.computed_value(computed, source, at)
     }
 
+    /// Run `read`, which expands the references of a define value or an include
+    /// reference. A computed name that it reads is baked into text that a later
+    /// condition may read by another name, so the run is tainted for keys.
+    fn baking<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        let before = self.volatile_reads;
+        let out = read(self);
+        if self.volatile_reads != before {
+            self.volatile_taint = true;
+        }
+        out
+    }
+
     /// Compute a predefined name for a reference at byte offset `at` of
     /// `source`. `None` for `{&FILE-NAME}` when the root file has no name.
     fn computed_value(&mut self, name: ComputedName, source: &str, at: usize) -> Option<Arc<str>> {
+        self.volatile_reads = self.volatile_reads.saturating_add(1);
         match name {
             ComputedName::FileName => self.file_names.last().map(Arc::from),
             ComputedName::LineNumber => {
@@ -1388,8 +1466,14 @@ impl ProcessContext<'_> {
     /// PREPROC009. A part of the condition the evaluator does not model raises
     /// PREPROC010.
     ///
-    /// Returns the branch taken and whether it is decided: no gap, and every
-    /// name the condition reads is known.
+    /// Returns the branch taken, whether it is decided (no gap, and every name
+    /// the condition reads is known) and whether it is safe to decide a cache
+    /// key on. The editor's `decided` trusts this run's values of `FILE-NAME`,
+    /// `LINE-NUMBER` and `SEQUENCE`: a build analyses the host path where the
+    /// compiler reads the compile name, and the compiler counts `SEQUENCE` in
+    /// conditions that it does not evaluate. A condition that reads one of them,
+    /// or a define or include reference that baked one in earlier, is not key
+    /// safe.
     fn evaluate_condition(
         &mut self,
         condition: &str,
@@ -1397,7 +1481,7 @@ impl ProcessContext<'_> {
         source: &str,
         at: usize,
         site: FileSpan,
-    ) -> (bool, bool) {
+    ) -> Verdict {
         let losses = self.text_losses.len();
         let reads_unknown = self.reads_unknown(condition);
         let args = if self.admit(positional_expansion_len(condition, positional_args), site) {
@@ -1407,6 +1491,7 @@ impl ProcessContext<'_> {
         };
         let raw = condition;
         let condition = expand_positional_refs(condition, args);
+        let key_safe = !self.volatile_taint && !reads_computed_name(&condition);
         if condition.contains(NESTED_OPEN) {
             self.report_unmodelled_condition("a nested reference from an include argument", site);
         }
@@ -1441,7 +1526,11 @@ impl ProcessContext<'_> {
             && self.text_losses.len() == losses
             && !evaluation.reads_unknown_name
             && !(self.tracking && evaluation.reads_default);
-        (evaluation.value, decided)
+        Verdict {
+            value: evaluation.value,
+            decided,
+            key_safe,
+        }
     }
 
     fn substitute_computed_names<'t>(
@@ -2525,7 +2614,8 @@ impl ProcessContext<'_> {
 
         // Pre-expand any `{&var}` references inside the
         // inner content to support dynamic include names.
-        let expanded_inner = self.expand_preproc_vars(&filled_inner, source, at, site);
+        let expanded_inner =
+            self.baking(|run| run.expand_preproc_vars(&filled_inner, source, at, site));
         let inner: &str = expanded_inner.as_deref().unwrap_or(&filled_inner);
 
         // Parse the include name (first token before space or &)
@@ -2815,6 +2905,12 @@ struct IfState {
     /// Whether the region is decided and every condition of the chain
     /// evaluated so far was decided.
     chain_decided: bool,
+    /// Whether every condition of the chain evaluated so far is safe to decide
+    /// a cache key on.
+    chain_key_safe: bool,
+    /// A condition of the chain ended in an `&ELSE` that stands before `&THEN`.
+    /// The compiler stops at a later `&ELSE` or `&ELSEIF` of the chain.
+    ignored_else: bool,
     /// What is known of the current branch.
     state: BranchState,
     /// Where the text of the current branch starts.
@@ -2827,6 +2923,33 @@ struct IfState {
 /// decided or not (`base`).
 fn region_decided(base: bool, if_stack: &[IfState]) -> bool {
     base && if_stack.iter().all(|s| s.state != BranchState::Undecided)
+}
+
+/// Whether the region inside `if_stack` rests only on conditions that are safe
+/// to decide a cache key on, in a source whose site does (`base`).
+fn region_key_safe(base: bool, if_stack: &[IfState]) -> bool {
+    base && if_stack.iter().all(|s| s.chain_key_safe)
+}
+
+/// What one `&IF` or `&ELSEIF` condition came to.
+struct Verdict {
+    /// The branch taken.
+    value: bool,
+    /// No gap, and every name the condition reads is known.
+    decided: bool,
+    /// The compiler reads the same value for everything the condition reads.
+    key_safe: bool,
+}
+
+impl Verdict {
+    /// A condition the run did not read, in a branch that is not taken.
+    fn not_read() -> Self {
+        Verdict {
+            value: false,
+            decided: true,
+            key_safe: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3141,6 +3264,14 @@ fn with_folded<T>(name: &str, f: impl FnOnce(&str) -> T) -> T {
         }
         None => f(&name.to_ascii_lowercase()),
     }
+}
+
+/// Whether `condition` names a value that the compiler computes where this run
+/// does not: the name of the file, the line, or the count of `{&SEQUENCE}`.
+fn reads_computed_name(condition: &str) -> bool {
+    ["file-name", "line-number", "sequence"]
+        .iter()
+        .any(|name| contains_ignore_case(condition, name))
 }
 
 fn contains_ignore_case(text: &str, lower_needle: &str) -> bool {
@@ -4041,7 +4172,7 @@ fn parse_include_args(inner: &str, include_name: &str) -> IncludeArgs {
 
 /// Stands for the `{` of a `~{` in include argument text, which opens a
 /// nested reference. A private-use character, so no ABL text holds it.
-const NESTED_OPEN: char = '\u{E000}';
+pub(crate) const NESTED_OPEN: char = '\u{E000}';
 const NESTED_OPEN_BYTES: &[u8] = "\u{E000}".as_bytes();
 
 /// How deep nested references in one include argument may nest.

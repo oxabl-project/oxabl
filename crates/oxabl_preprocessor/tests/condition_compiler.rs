@@ -101,3 +101,71 @@ fn the_opsys_forms_of_a_workspace_decide_their_branch() {
         "B"
     );
 }
+
+#[test]
+fn an_else_before_then_is_a_guess_when_the_chain_goes_on() {
+    // OpenEdge 12.8.9 stops with errors 2950, 2947, 2964 and 2951 on each.
+    guessed("&If TRUE\n&Else\n&Then\nA\n&Else\nB\n&EndIf");
+    guessed("&If TRUE\n&Else\n&Then\nA\n&ElseIf FALSE &Then\nB\n&EndIf");
+    guessed("&If TRUE &Then\nA\n&ElseIf FALSE\n&Else\n&Then\nB\n&Else\nC\n&EndIf");
+    guessed("&If TRUE &Else &Then A &Else B &EndIf");
+}
+
+#[test]
+fn an_else_before_then_in_the_last_branch_of_a_chain_is_no_text() {
+    assert_eq!(
+        decided("&If FALSE &Then\nA\n&ElseIf TRUE\n&Else\n&Then\nB\n&EndIf"),
+        "B"
+    );
+}
+
+#[test]
+fn a_trailing_blank_does_not_change_an_equality() {
+    // OpenEdge 12.8.9: `=` and `<>` ignore it.
+    assert_eq!(
+        decided("&IF \"a \" = \"a\" &THEN\nA\n&ELSE\nB\n&ENDIF"),
+        "A"
+    );
+    assert_eq!(
+        decided("&IF \"a\" = \"a  \" &THEN\nA\n&ELSE\nB\n&ENDIF"),
+        "A"
+    );
+    assert_eq!(decided("&IF \"\" = \" \" &THEN\nA\n&ELSE\nB\n&ENDIF"), "A");
+    assert_eq!(
+        decided("&IF \"a \" <> \"a\" &THEN\nA\n&ELSE\nB\n&ENDIF"),
+        "B"
+    );
+    // `BEGINS` and `MATCHES` do not ignore it, and a leading blank counts.
+    assert_eq!(
+        decided("&IF \"a\" BEGINS \"a \" &THEN\nA\n&ELSE\nB\n&ENDIF"),
+        "B"
+    );
+    assert_eq!(
+        decided("&IF \"a \" MATCHES \"a\" &THEN\nA\n&ELSE\nB\n&ENDIF"),
+        "B"
+    );
+    assert_eq!(
+        decided("&IF \" a\" = \"a\" &THEN\nA\n&ELSE\nB\n&ENDIF"),
+        "B"
+    );
+}
+
+#[test]
+fn an_ordering_with_a_trailing_blank_is_a_guess() {
+    // The compiler gives `FALSE` for `"a " < "a~001"`, which no trimming reads.
+    guessed("&IF \"a \" < \"b\" &THEN\nA\n&ENDIF");
+    guessed("&IF \"b\" >= \"a  \" &THEN\nA\n&ENDIF");
+}
+
+#[test]
+fn a_comparison_of_text_that_is_not_ascii_is_a_guess() {
+    // The compiler folds the case of `É` and `é` by its collation.
+    guessed("&IF \"\u{c9}\" = \"\u{e9}\" &THEN\nA\n&ENDIF");
+    guessed("&IF \"caf\u{e9}\" < \"cafe\" &THEN\nA\n&ENDIF");
+    guessed("&IF MAXIMUM(\"\u{e9}\", \"a\") = \"a\" &THEN\nA\n&ENDIF");
+    // The same bytes are equal under every collation.
+    assert_eq!(
+        decided("&IF \"caf\u{e9}\" = \"caf\u{e9}\" &THEN\nA\n&ELSE\nB\n&ENDIF"),
+        "A"
+    );
+}
