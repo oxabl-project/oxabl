@@ -276,11 +276,13 @@ impl Parser<'_> {
     /// Whether the statement at the cursor starts with a keyword that the compiler
     /// also accepts as a variable name, and an `=` or `[` follows it. No statement
     /// of that keyword has such a form, so the word is the target of an assignment.
+    /// A reserved word is no name: the compiler refuses `display = 1.` (error 329).
     fn keyword_names_assignment_target(&self) -> bool {
         let kind = self.peek().kind;
         kind != Kind::Identifier
             && matches!(self.peek_at(1).kind, Kind::Equals | Kind::LeftBracket)
             && Self::can_be_identifier(kind)
+            && !oxabl_lexer::is_reserved_keyword(self.peek().slice(self.source))
     }
 
     fn parse_statement_inner(&mut self) -> ParseResult<StmtId> {

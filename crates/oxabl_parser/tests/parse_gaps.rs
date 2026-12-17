@@ -1051,6 +1051,22 @@ fn a_statement_keyword_still_starts_its_statement() {
     }
 }
 
+/// A reserved word is no variable name: the compiler gives error 329 for each
+/// of these, so the parser keeps its error.
+#[test]
+fn a_reserved_statement_keyword_is_no_assignment_target() {
+    for source in [
+        "display = 1.",
+        "run = 1.",
+        "message[1] = 1.",
+        "find = 1.",
+        "assign = 1.",
+        "delete = 1.",
+    ] {
+        assert_errors(source);
+    }
+}
+
 // ---- 11. LAST-KEY, the hyphenated LASTKEY ----------------------------------
 
 #[test]
