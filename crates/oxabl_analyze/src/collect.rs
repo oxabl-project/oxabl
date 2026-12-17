@@ -2147,6 +2147,7 @@ pub fn collect_from_parsed(
     .with_external_packages(external_packages)
     .with_workspace_class_listing_opaque(workspace_class_listing_opaque)
     .with_parse_recovered(out.parse_recovered)
+    .with_unclosed_blocks(&program.unclosed_blocks)
     .with_lint_severities(lint_severities.clone())
     .with_index(index);
     let sem = analyze_file(program.statements, &ctx);

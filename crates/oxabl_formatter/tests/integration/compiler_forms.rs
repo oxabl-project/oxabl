@@ -1,0 +1,46 @@
+//! Legal ABL that the parser once rejected. The formatter must take each form,
+//! keep its tokens, and leave an already formatted text alone. All text here
+//! is synthetic.
+
+use oxabl_formatter::format;
+use oxabl_lexer::tokenize;
+use oxabl_parser::Parser;
+use oxabl_style::StyleGuide;
+
+fn run(src: &str) -> String {
+    let tokens = tokenize(src);
+    let program = Parser::new(&tokens, src).parse_program();
+    assert!(program.is_ok(), "fixture must parse: {:?}", program.errors);
+    format(src, &program, &StyleGuide::default_base())
+        .unwrap_or_else(|e| panic!("unexpected bail: {e}\n{src}"))
+}
+
+/// `src` is already formatted: it comes back unchanged.
+#[track_caller]
+fn assert_stable(src: &str) {
+    let out = run(src);
+    assert_eq!(out, src);
+    assert_eq!(run(&out), out, "not idempotent");
+}
+
+/// `input` formats to `expected`, and the result is a fixpoint.
+#[track_caller]
+fn assert_formats(input: &str, expected: &str) {
+    let out = run(input);
+    assert_eq!(out, expected);
+    assert_eq!(run(&out), out, "not idempotent");
+}
+
+#[test]
+fn a_block_the_end_of_the_text_closes_gets_its_body_indented() {
+    assert_formats(
+        "FOR EACH tt WHERE tt.k = 1:\nDISPLAY tt.k.\nUPDATE tt.k.\n",
+        "FOR EACH tt WHERE tt.k = 1:\n    DISPLAY tt.k.\n    UPDATE tt.k.\n",
+    );
+    assert_formats(
+        "PROCEDURE p:\nDO:\nx = 1.\nREPEAT:\nx = 2.\n",
+        "PROCEDURE p:\n    DO:\n        x = 1.\n        REPEAT:\n            x = 2.\n",
+    );
+    assert_stable("REPEAT:\n    UPDATE x.\n    IF x = 1 THEN\n        UPDATE y.\n");
+}
+

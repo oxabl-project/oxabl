@@ -1344,12 +1344,16 @@ fn zero_jobs_is_a_usage_error() {
     assert_eq!(run.code, Some(2), "{}", run.stderr);
 }
 
-/// A parse error at the end of the file, such as a block with no `END.`, has no
-/// byte to point at. It is still reported, at the end of the file, and fails
-/// the gate.
+/// A parse error at the end of the file, such as a block with no `END.` in a
+/// text that has another `END`, has no byte to point at. It is still reported,
+/// at the end of the file, and fails the gate. The compiler accepts the same
+/// block in a text with no other `END`.
 #[test]
 fn a_parse_error_at_the_end_of_the_file_fails_the_gate() {
-    let (_tmp, file) = project("open.p", "DO:\n    MESSAGE \"x\".\n");
+    let (_tmp, file) = project(
+        "open.p",
+        "DO:\n    MESSAGE \"x\".\nEND.\nDO:\n    MESSAGE \"x\".\n",
+    );
 
     let run = check([Path::new("--json").as_os_str(), file.as_os_str()]);
 
@@ -1391,7 +1395,7 @@ fn parse_error_starts(json: &Value) -> Vec<(u64, u64)> {
 #[test]
 fn a_parse_error_at_the_end_of_text_after_an_include_fails_the_gate() {
     for (name, source) in [
-        ("end-include.p", "DO:\n{inc.i}"),
+        ("end-include.p", "DO:\nEND.\nDO:\n{inc.i}"),
         (
             "create-include.p",
             "CREATE BUTTON h TRIGGERS: ON CHOOSE DO:\n{inc.i}",

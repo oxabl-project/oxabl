@@ -383,8 +383,9 @@ mod tests {
 
     #[test]
     fn parse_errors_bail() {
-        // An unterminated DO block (no matching END) produces parse errors.
-        let src = "DO:\n  MESSAGE \"hi\".\n";
+        // An unterminated DO block (no matching END) produces parse errors in a
+        // text that has another END.
+        let src = "DO:\n  MESSAGE \"hi\".\nEND.\nDO:\n  MESSAGE \"hi\".\n";
         let program = parse(src);
         assert!(
             !program.errors.is_empty(),

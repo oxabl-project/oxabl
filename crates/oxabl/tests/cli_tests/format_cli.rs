@@ -157,8 +157,9 @@ fn directory_formats_every_abl_file_and_ignores_others() {
 fn parse_error_bails_unchanged_and_reports_write_mode() {
     let tmp = TempDir::new().unwrap();
     let file = tmp.path().join("bad.p");
-    // An unterminated DO block (no matching END) → parse errors → bail.
-    let bad = "DO:\n  MESSAGE \"hi\".\n";
+    // An unterminated DO block (no matching END) in a text that has another END
+    // → parse errors → bail.
+    let bad = "DO:\nEND.\nDO:\n  MESSAGE \"hi\".\n";
     write(&file, bad);
 
     let out = oxabl().arg("format").arg(&file).output().unwrap();
@@ -198,7 +199,7 @@ fn stdout_emits_original_bytes_on_unchanged_and_on_a_refusal() {
 
     // A refusal (unterminated DO → parse errors): still the original bytes, and
     // still exit 0 — declining is expected behavior, not a failure.
-    let bad_source = "DO:\n  MESSAGE \"hi\".\n";
+    let bad_source = "DO:\nEND.\nDO:\n  MESSAGE \"hi\".\n";
     let bad = tmp.path().join("bad.p");
     write(&bad, bad_source);
     let out = oxabl()
@@ -224,7 +225,10 @@ fn batch_continues_past_a_bailing_file() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
     write(&root.join("a_good.p"), MIS_INDENTED);
-    write(&root.join("b_bad.p"), "DO:\n  MESSAGE \"unterminated\".\n");
+    write(
+        &root.join("b_bad.p"),
+        "DO:\nEND.\nDO:\n  MESSAGE \"unterminated\".\n",
+    );
     write(&root.join("c_good.p"), MIS_INDENTED);
 
     let out = oxabl().arg("format").arg(root).output().unwrap();
@@ -241,7 +245,7 @@ fn batch_continues_past_a_bailing_file() {
     // The bad file is untouched and reported.
     assert_eq!(
         fs::read_to_string(root.join("b_bad.p")).unwrap(),
-        "DO:\n  MESSAGE \"unterminated\".\n"
+        "DO:\nEND.\nDO:\n  MESSAGE \"unterminated\".\n"
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("b_bad.p"), "bailing file must be reported");
@@ -254,7 +258,7 @@ fn check_treats_bail_as_no_change() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
     write(&root.join("good.p"), FORMATTED_4);
-    write(&root.join("bad.p"), "DO:\n  MESSAGE \"x\".\n");
+    write(&root.join("bad.p"), "DO:\nEND.\nDO:\n  MESSAGE \"x\".\n");
 
     let out = oxabl()
         .arg("format")
@@ -513,7 +517,7 @@ fn mixed_tree() -> TempDir {
         let body = match i % 3 {
             0 => MIS_INDENTED,
             1 => FORMATTED_4,
-            _ => "DO:\n  MESSAGE \"unterminated\".\n",
+            _ => "DO:\nEND.\nDO:\n  MESSAGE \"unterminated\".\n",
         };
         write(&root.join(format!("d{}/f{i:02}.p", i % 2)), body);
     }

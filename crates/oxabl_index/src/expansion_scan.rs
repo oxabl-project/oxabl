@@ -42,6 +42,13 @@ pub(crate) fn may_declare_a_type(tokens: &[Token]) -> bool {
     false
 }
 
+/// Whether the text as written is a whole program. A block that the end of the
+/// text closes is no error for the parser, but an include can hold its `END`,
+/// so such a text may be mended by its expansion like one that does not parse.
+pub(crate) fn is_whole(program: &oxabl_parser::Program) -> bool {
+    program.is_ok() && program.unclosed_blocks.is_empty()
+}
+
 /// The answer of the parse, as [`crate::index_file`] judges a file: it does
 /// not parse, is nothing but includes and directives, or declares a class or
 /// interface at file level.
@@ -49,7 +56,7 @@ pub(crate) fn parsed(source: &str, tokens: &[Token]) -> bool {
     let program = Parser::new(tokens, source)
         .without_comments()
         .parse_program();
-    !program.is_ok()
+    !is_whole(&program)
         || crate::only_includes(program.statements, &program.pools)
         || program.top_level().any(is_header)
 }

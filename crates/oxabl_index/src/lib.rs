@@ -185,8 +185,7 @@ pub fn program_signatures_at(
         let program = Parser::new(&tokens, source)
             .without_comments()
             .parse_program();
-        program
-            .is_ok()
+        expansion_scan::is_whole(&program)
             .then(|| ProgramSignatures::of(program.statements, &program.pools))
     }
     let Some(written) = parse(source) else {
@@ -403,7 +402,7 @@ pub(crate) fn may_be_expanded_tokens(source: &str, tokens: &[Token]) -> bool {
 
 /// [`may_be_expanded`] of a text already parsed.
 pub(crate) fn may_be_expanded_parsed(program: &Program) -> bool {
-    !program.is_ok()
+    !expansion_scan::is_whole(program)
         || only_includes(program.statements, &program.pools)
         || program.top_level().any(|stmt| {
             matches!(
@@ -511,13 +510,14 @@ struct Written<'s> {
 }
 
 impl<'s> Written<'s> {
-    /// `None` when the parse recovered an error.
+    /// `None` when the parse recovered an error, or a block runs to the end of
+    /// the text: an include may hold its `END`.
     fn parse(source: &'s str) -> Option<Self> {
         let tokens = oxabl_lexer::tokenize(source);
         let program = Parser::new(&tokens, source)
             .without_comments()
             .parse_program();
-        program.is_ok().then_some(Written {
+        expansion_scan::is_whole(&program).then_some(Written {
             source,
             tokens,
             program,

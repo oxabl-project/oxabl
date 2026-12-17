@@ -351,7 +351,9 @@ fn candidates_in(path: &Path, source: &str, includes: &IncludeContext<'_>) -> Ve
         // The text as written answers when it parses, unless the index reads
         // the expanded text; and when the expanded text does not parse, the
         // index falls back to it. So its names are kept in both cases.
-        if program.is_ok() && !scan_definitions(&mut tokens, source, &mut names) {
+        if crate::expansion_scan::is_whole(&program)
+            && !scan_definitions(&mut tokens, source, &mut names)
+        {
             // A statement that does not parse alone in a text that parses
             // whole: the names of the declare pass, as the index finds them.
             names = crate::declared_shared(program.statements, &program.pools, source);
@@ -376,7 +378,7 @@ fn candidates_in(path: &Path, source: &str, includes: &IncludeContext<'_>) -> Ve
             let program = Parser::new(&whole, &text)
                 .without_comments()
                 .parse_program();
-            if program.is_ok() {
+            if crate::expansion_scan::is_whole(&program) {
                 names.extend(crate::declared_shared(
                     program.statements,
                     &program.pools,

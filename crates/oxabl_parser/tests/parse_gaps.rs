@@ -835,3 +835,49 @@ fn display_except_still_rejects_a_broken_list() {
         assert_errors(bad);
     }
 }
+
+// ---- 6. a text that ends inside a block ------------------------------------
+
+/// The compiler takes a text that ends inside a `DO`, `FOR`, `REPEAT`,
+/// `PROCEDURE` or `FUNCTION` block with no error when no `END` other than the
+/// one of a `CASE` appears in it. The end of the text closes each open block.
+#[test]
+fn a_text_with_no_end_may_end_inside_its_blocks() {
+    for (source, unclosed) in [
+        ("FOR EACH tt WHERE tt.k = 1:\n  DISPLAY tt.k.\n", 1),
+        (
+            "REPEAT:\n  UPDATE x.\n  IF AVAILABLE tt THEN UPDATE tt.\n",
+            1,
+        ),
+        ("DO:\n  DO:\n    DISPLAY x.\n", 2),
+        ("PROCEDURE p:\n  DO:\n    DISPLAY x.\n", 2),
+        ("FUNCTION f RETURNS INTEGER ():\n  RETURN 1.\n", 1),
+        ("CASE x:\n  WHEN 1 THEN DISPLAY x.\n", 1),
+        // The `END` of a `CASE` closes no other block.
+        (
+            "DO:\n  CASE x:\n    WHEN 1 THEN DISPLAY x.\n  END CASE.\n",
+            1,
+        ),
+        ("DO:\n  CASE x:\n    WHEN 1 THEN DISPLAY x.\n  END.\n", 1),
+    ] {
+        let program = parse_clean(source);
+        assert_eq!(program.unclosed_blocks.len(), unclosed, "{source}");
+    }
+}
+
+/// Any other `END` in the text makes the compiler report error 246, and the
+/// parser the missing `END`.
+#[test]
+fn a_block_may_not_lack_its_end_in_a_text_that_has_another() {
+    for source in [
+        "DO:\n  DISPLAY x.\nEND.\nREPEAT:\n  DISPLAY x.\n",
+        "DO:\n  DO:\n    DISPLAY x.\n  END.\n",
+        "REPEAT:\n  IF x THEN DO:\n    DISPLAY x.\n  END.\n",
+        "PROCEDURE p:\n  DISPLAY x.\nEND PROCEDURE.\nREPEAT:\n  DISPLAY x.\n",
+        "FUNCTION f RETURNS INTEGER ():\n  RETURN 1.\nEND FUNCTION.\nDO:\n  DISPLAY x.\n",
+        "DO:\n  CASE x:\n    WHEN 1 THEN DO:\n      DISPLAY x.\n    END.\n  END CASE.\n",
+    ] {
+        assert_errors(source);
+    }
+}
+

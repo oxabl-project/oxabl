@@ -3781,10 +3781,12 @@ impl Parser<'_> {
                 self.advance();
             }
         } else {
-            self.record_error(ParseError {
-                message: "Expected END at end of PROCEDURE body".to_string(),
-                span: self.current_span(),
-            });
+            if !self.text_end_closes_blocks() {
+                self.record_error(ParseError {
+                    message: "Expected END at end of PROCEDURE body".to_string(),
+                    span: self.current_span(),
+                });
+            }
             self.note_unclosed();
         }
 
