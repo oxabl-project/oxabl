@@ -273,6 +273,16 @@ impl Parser<'_> {
         next == Some(Kind::Period)
     }
 
+    /// Whether the statement at the cursor starts with a keyword that the compiler
+    /// also accepts as a variable name, and an `=` or `[` follows it. No statement
+    /// of that keyword has such a form, so the word is the target of an assignment.
+    fn keyword_names_assignment_target(&self) -> bool {
+        let kind = self.peek().kind;
+        kind != Kind::Identifier
+            && matches!(self.peek_at(1).kind, Kind::Equals | Kind::LeftBracket)
+            && Self::can_be_identifier(kind)
+    }
+
     fn parse_statement_inner(&mut self) -> ParseResult<StmtId> {
         // Skip empty statements
         if self.check(Kind::Period) {
@@ -286,6 +296,10 @@ impl Parser<'_> {
         // A statement keyword directly followed by `(` is a call to a method of that
         // name when the file declares one.
         if self.is_receiverless_method_call() {
+            return self.parse_expression_statement();
+        }
+        // An unreserved statement keyword that names a variable: `empty = true.`
+        if self.keyword_names_assignment_target() {
             return self.parse_expression_statement();
         }
         // CATCH / FINALLY blocks — must be checked before the block-label heuristic because

@@ -67,3 +67,10 @@ fn can_find_of_a_database_qualified_keyword_table_is_stable() {
     assert_stable("IF CAN-FIND(sports.item WHERE sports.item.num EQ x) THEN\n    x = 2.\n");
 }
 
+#[test]
+fn a_statement_keyword_as_a_variable_is_stable() {
+    assert_stable(
+        "empty = LOGICAL(GetValue(h, \"x\")).\nIF empty THEN\n    empty = FALSE.\nEMPTY TEMP-TABLE tt NO-ERROR.\n",
+    );
+}
+

@@ -1004,3 +1004,50 @@ fn can_find_still_rejects_a_dangling_qualifier() {
     assert_errors("IF CAN-FIND(sports. customer) THEN x = 1.");
 }
 
+// ---- 10. an unreserved statement keyword as a variable name ----------------
+
+#[test]
+fn a_statement_keyword_may_name_a_variable() {
+    for source in [
+        "empty = TRUE.",
+        "empty = LOGICAL(GetValue(h, \"x\")).",
+        "IF y THEN empty = FALSE. ELSE empty = TRUE.",
+        "empty[2] = TRUE.",
+        "catch = 1.",
+        "finally = 1.",
+        "class = 1.",
+        "interface = 1.",
+        "constructor = 1.",
+        "destructor = 1.",
+        "method = 1.",
+        "procedure = 1.",
+        "validate = 1.",
+    ] {
+        let program = parse_clean(source);
+        let top = stmts(&program, program.statements);
+        assert!(
+            top.iter().any(|s| matches!(
+                s.kind,
+                StatementKind::Assignment { .. } | StatementKind::If { .. }
+            )),
+            "{source}: {:?}",
+            top.iter().map(|s| &s.kind).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn a_statement_keyword_still_starts_its_statement() {
+    let program = parse_clean("EMPTY TEMP-TABLE tt NO-ERROR.\nEMPTY TEMP-TABLE tt.");
+    for stmt in stmts(&program, program.statements) {
+        let StatementKind::Skipped {
+            names,
+            may_reference_tables: true,
+        } = &stmt.kind
+        else {
+            panic!("expected EMPTY TEMP-TABLE, got {:?}", stmt.kind);
+        };
+        assert_eq!(names.len(), 1);
+    }
+}
+
