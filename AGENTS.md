@@ -236,6 +236,7 @@ ABL-specific features handled:
 - A doubled delimiter quote inside a string (`"a""b"`) and a delimiter quote directly before a tilde-escaped one (`"~"100"~""`) are one quote of the string, not its end; the lexer keeps the raw text and no code decodes the value
 - Date constants: digit runs joined by `/` with no whitespace (`02/01/2026`, `2/1/26`, `10/2`) are one `Kind::DateLiteral` token, as the compiler reads them. `10 / 2` is a division. The token keeps its spelling, because the order of the parts follows the `-d` startup parameter
 - Hyphens allowed in identifiers (`my-variable-name`)
+- `#`, `$`, `%` and `&` continue a word (`v-tot-sum$`, `r&d`) but never start one; a `&` after a word byte is part of the name, not a directive (`x&IF`), in the lexer and in the preprocessor, which keep one pinned set of word bytes. In an `&IF` or `&ELSEIF` condition, `&THEN` still ends the word before it (`TRUE&THEN`). The word scanners of completion and of the USING scan do not take `&` and `%` yet
 - Preprocessor directives (`&if`, `&scoped-define`) and references (`{&variable}`)
 - Include file references (`{file.i}`, `{file.i args}`, `{file.i &name=value}`)
 - Include positional argument references (`{0}`, `{1}`, `{2}`)
