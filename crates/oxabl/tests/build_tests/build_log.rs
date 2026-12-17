@@ -287,3 +287,50 @@ fn each_build_writes_its_log_file_and_the_latest_log() {
     let latest = workspace.read(".oxabl/build/logs/latest.log");
     assert!(latest.starts_with("up to date src/w.p\n"), "{latest}");
 }
+
+#[test]
+fn a_latest_log_that_cannot_be_replaced_is_a_note_and_leaves_no_staged_file() {
+    let workspace = Built::new();
+    workspace.write("src/w.p", WARNS);
+    // A rename of a file onto a directory with content fails on every system.
+    workspace.write(".oxabl/build/logs/latest.log/keep", "x");
+
+    let run = workspace.build_with(&["--report", "report.json"]);
+
+    run.succeeded();
+    let report: Value = serde_json::from_str(&workspace.read("report.json")).unwrap();
+    let log = report["log"]
+        .as_str()
+        .expect("build.log was written, so the report names it");
+    assert!(
+        std::fs::read_to_string(log)
+            .unwrap()
+            .contains("compiled   src/w.p")
+    );
+    let notes = report["notes"].to_string();
+    assert!(notes.contains("cannot update latest.log"), "{notes}");
+    assert!(!notes.contains("cannot write the log"), "{notes}");
+    let staged: Vec<_> = std::fs::read_dir(workspace.path(".oxabl/build/logs"))
+        .unwrap()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".latest.log.")
+        })
+        .collect();
+    assert!(staged.is_empty(), "{staged:?}");
+}
+
+#[test]
+fn a_build_removes_the_staged_latest_log_that_a_crash_left() {
+    let workspace = Built::new();
+    workspace.write("src/w.p", CLEAN);
+    workspace.write(".oxabl/build/logs/.latest.log.01OLDBUILD", "stale");
+
+    workspace.build().succeeded();
+
+    assert!(!workspace.exists(".oxabl/build/logs/.latest.log.01OLDBUILD"));
+    assert!(workspace.exists(".oxabl/build/logs/latest.log"));
+}

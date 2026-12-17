@@ -4,6 +4,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// The start of the name of the file that `latest.log` is staged in. A crash
+/// can leave one; `Logs::create` removes them.
+pub const STAGED_PREFIX: &str = ".latest.log.";
+
 /// Builds whose logs stay on disk.
 const KEPT_BUILDS: usize = 5;
 
@@ -27,6 +31,7 @@ impl Logs {
         let parent = state_dir.join("logs");
         let directory = parent.join(build_id);
         fs::create_dir_all(&directory)?;
+        remove_staged_latest(&parent);
         let mut builds: Vec<String> = fs::read_dir(&parent)?
             .filter_map(|entry| entry.ok())
             .filter(|entry| entry.path().is_dir())
@@ -119,5 +124,20 @@ mod tests {
         assert_eq!(kept, KEPT_VIEWS);
         assert!(state.path().join("logs/view/0113").is_dir());
         assert!(!state.path().join("logs/view/0100").exists());
+    }
+}
+
+/// Removes the files that an earlier build staged `latest.log` in and did not
+/// move, after a crash. The build holds the lock of the workspace, so no other
+/// build stages one now.
+fn remove_staged_latest(logs: &Path) {
+    let Ok(entries) = fs::read_dir(logs) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with(STAGED_PREFIX) && entry.path().is_file() {
+            let _ = fs::remove_file(entry.path());
+        }
     }
 }

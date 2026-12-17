@@ -399,7 +399,14 @@ pub fn build(
         imaged: origin.imaged,
     };
     match log::write(&settings.state_dir, &report) {
-        Ok(path) => report.log = Some(path),
+        Ok(written) => {
+            report.log = Some(written.path);
+            if let Some(error) = written.latest_error {
+                report
+                    .notes
+                    .push(format!("cannot update {}: {error}", log::LATEST));
+            }
+        }
         Err(error) => report
             .notes
             .push(format!("cannot write the log of the build: {error}")),
