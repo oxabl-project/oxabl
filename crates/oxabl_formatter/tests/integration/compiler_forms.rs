@@ -126,3 +126,13 @@ fn a_text_that_ends_in_a_block_and_holds_an_include_or_a_reference_is_refused() 
 fn a_text_that_ends_in_a_block_with_no_reference_is_still_formatted() {
     assert_formats("DO:\nx = 1.\n", "DO:\n    x = 1.\n");
 }
+
+/// `&THEN` ends the last word of an `&IF` condition, so the file parses and is
+/// not refused.
+#[test]
+fn a_then_directive_glued_to_a_condition_word_is_stable() {
+    assert_formats(
+        "&IF 1 = 1 AND TRUE&THEN\nx = 1.\n&ELSE\nx = 2.\n&ENDIF\nMESSAGE x.\n",
+        "&IF 1 = 1 AND TRUE&THEN\n    x = 1.\n&ELSE\n    x = 2.\n&ENDIF\nMESSAGE x.\n",
+    );
+}
