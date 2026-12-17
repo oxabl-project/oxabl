@@ -167,11 +167,11 @@ const report = (units: unknown[], summary: Record<string, number> = {}, notes: s
   JSON.stringify({ summary: { compiled: 3, fetched: 1, failed: 0, skipped: 0, up_to_date: 9, ...summary }, notes, units });
 
 describe("the answer of a build", () => {
-  it("counts the units and lists the messages of each failed unit", () => {
+  it("counts the units and lists the messages of each failed unit, then those of the other units", () => {
     const view = parseBuildReport(
       report(
         [
-          { path: "a.p", status: "ok", messages: [{ type: "warning", number: 1, file: "a.p", row: 1, column: 1, text: "w" }] },
+          { path: "a.p", status: "ok", source: "compiled", messages: [{ type: "warning", number: 1, file: "a.p", row: 1, column: 1, text: "w" }] },
           { path: "b.p", status: "fail", messages: [{ type: "error", number: 0, file: "inc/b.i", row: 0, column: 0, text: "no position" }] },
         ],
         { failed: 1 },
@@ -184,6 +184,31 @@ describe("the answer of a build", () => {
         "note: a note",
         "failed: b.p",
         "  inc/b.i: error: no position",
+        "messages: a.p (compiled)",
+        "  a.p:1:1: warning: w (1)",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("lists the messages of an up-to-date unit and of a fetched unit", () => {
+    const warning = { type: "warning", number: 214, file: "w.p", row: 0, column: 0, text: "nested" };
+    const view = parseBuildReport(
+      report(
+        [
+          { path: "f.p", status: "ok", source: "local-cache", messages: [warning] },
+          { path: "w.p", status: "up-to-date", source: null, messages: [warning] },
+        ],
+        { compiled: 0 },
+      ),
+    )!;
+    expect(formatBuild("/w/shop", 0, view, 0).text).toBe(
+      [
+        "Build of /w/shop succeeded: 0 compiled, 1 fetched from a cache, 9 up to date, 0 failed.",
+        "messages: f.p (fetched)",
+        "  w.p: warning: nested (214)",
+        "messages: w.p (up to date)",
+        "  w.p: warning: nested (214)",
         "",
       ].join("\n"),
     );

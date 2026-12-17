@@ -17,6 +17,8 @@ const state = vi.hoisted(() => ({
   /** The setup of every root that `readRootConfig` finds; none removes the root. */
   config: undefined as unknown,
   folder: "",
+  /** The diagnostics of each file, by path, as the controller last set them. */
+  diagnostics: new Map<string, { message: string; severity: number }[]>(),
 }));
 
 vi.mock("node:child_process", async () => {
@@ -59,7 +61,13 @@ const { disposable, item } = vi.hoisted(() => ({
 vi.mock("vscode", () => ({
   StatusBarAlignment: { Left: 1 },
   DiagnosticSeverity: { Error: 0, Warning: 1 },
-  Diagnostic: class {},
+  Diagnostic: class {
+    constructor(
+      readonly range: unknown,
+      readonly message: string,
+      readonly severity: number,
+    ) {}
+  },
   Range: class {},
   Uri: { file: (fsPath: string) => ({ fsPath, scheme: "file" }) },
   window: {
@@ -75,7 +83,14 @@ vi.mock("vscode", () => ({
       task({}, { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) }),
   },
   ProgressLocation: { Notification: 15 },
-  languages: { createDiagnosticCollection: () => ({ set() {}, dispose() {} }) },
+  languages: {
+    createDiagnosticCollection: () => ({
+      set(uri: { fsPath: string }, list: { message: string; severity: number }[]) {
+        state.diagnostics.set(uri.fsPath, list.map(({ message, severity }) => ({ message, severity })));
+      },
+      dispose() {},
+    }),
+  },
   commands: { executeCommand: () => Promise.resolve() },
   workspace: {
     getConfiguration: () => ({ get: (key: string, fallback: unknown) => (key === "debounce" ? 0 : fallback) }),
@@ -153,6 +168,7 @@ beforeEach(() => {
   fs.mkdirSync(state.folder);
   state.spawned = [];
   state.warnings = [];
+  state.diagnostics.clear();
   state.config = config;
 });
 
@@ -309,5 +325,69 @@ describe("a run that waits for the build of the loop", () => {
     expect(await controller.settled(state.folder)).toBe(true);
     expect(state.warnings).toHaveLength(1);
     expect(state.warnings[0]).toContain("did not end");
+  });
+});
+
+describe("the compiler messages in the Problems panel", () => {
+  const loopBuilds = () => state.spawned.filter((run) => run.args.includes("--yield")).map((run) => run.child as Child & { stdout: NodeJS.WritableStream });
+  const send = (child: { stdout: NodeJS.WritableStream }, events: object[]) => events.forEach((e) => child.stdout.write(`${JSON.stringify(e)}\n`));
+  const started = { event: "build-started", format: 1, kept_messages: true, rebuild: 1, units: 2, workers: 1 };
+  const warning = { event: "message", path: "w.p", type: "warning", number: 214, file: "w.p", row: 0, column: 0, text: "nested" };
+  const shown = () => state.diagnostics.get(path.join(state.folder, "w.p"));
+
+  async function firstBuild(): Promise<void> {
+    controller = new BuildController({
+      log: { info() {}, warn() {} } as never,
+      prepare: async () => "/bin/oxabl",
+      binary: () => "/bin/oxabl",
+      storageDir: storage,
+      memory: { keys: () => [], get: () => undefined, update: async () => undefined },
+    });
+    await controller.start();
+    await vi.waitFor(() => expect(loopBuilds()).toHaveLength(1));
+    // A window that opens on a project built before: the unit is up to date.
+    send(loopBuilds()[0], [{ ...started, rebuild: 0 }, warning, { event: "unit-up-to-date", path: "w.p" }, { event: "summary", exit: 0 }]);
+    await vi.waitFor(() => expect(shown()).toEqual([{ message: "nested", severity: 1 }]));
+    loopBuilds()[0].end(0);
+  }
+
+  async function secondBuild(events: object[], exit: number): Promise<void> {
+    await controller.buildNow();
+    await vi.waitFor(() => expect(loopBuilds()).toHaveLength(2));
+    send(loopBuilds()[1], [...events, { event: "summary", exit }]);
+    await settle();
+    loopBuilds()[1].end(exit);
+  }
+
+  it("shows the warning of an up-to-date unit, and clears it when the unit compiles without it", async () => {
+    await firstBuild();
+
+    await secondBuild([started, { event: "unit-started", path: "w.p" }, { event: "unit-finished", path: "w.p", status: "ok" }], 0);
+
+    expect(shown()).toEqual([]);
+  });
+
+  it("clears the warning of a unit that a complete build no longer names", async () => {
+    await firstBuild();
+
+    await secondBuild([{ ...started, rebuild: 0 }], 0);
+
+    expect(shown()).toEqual([]);
+  });
+
+  it("keeps the warning of a unit after a failed build that did not name it", async () => {
+    await firstBuild();
+
+    await secondBuild([started, { event: "unit-started", path: "x.p" }, { event: "unit-finished", path: "x.p", status: "fail" }], 1);
+
+    expect(shown()).toEqual([{ message: "nested", severity: 1 }]);
+  });
+
+  it("shows the warning of a unit that a cache gave", async () => {
+    await firstBuild();
+
+    await secondBuild([started, warning, { event: "unit-fetched", path: "w.p", cache: "local" }], 0);
+
+    expect(shown()).toEqual([{ message: "nested", severity: 1 }]);
   });
 });

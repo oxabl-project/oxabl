@@ -57,7 +57,7 @@ describe("BuildProgress", () => {
     expect(p.fetchedFrom("remote")).toBe(3);
   });
 
-  it("returns the messages of a unit at its unit-finished and clears at unit-fetched", () => {
+  it("returns the messages of a unit at its unit-finished, and none at a unit-fetched with no message", () => {
     const p = new BuildProgress();
     const effects = apply(
       p,
@@ -72,8 +72,41 @@ describe("BuildProgress", () => {
         unit: "a.p",
         messages: [{ type: "error", file: "inc/x.i", row: 3, column: 0, number: 12, text: "bad" }],
       },
-      { kind: "clear", unit: "b.p" },
+      { kind: "messages", unit: "b.p", messages: [] },
     ]);
+  });
+
+  it("returns the messages that come before a unit-fetched or a unit-up-to-date", () => {
+    const p = new BuildProgress();
+    const warning = (path: string) => ({ event: "message", path, file: path, row: 2, column: 1, number: 214, text: "nested", type: "warning" });
+    const effects = apply(
+      p,
+      warning("a.p"),
+      { event: "unit-up-to-date", path: "a.p" },
+      warning("b.p"),
+      { event: "unit-fetched", path: "b.p", cache: "remote" },
+    );
+    expect(effects).toEqual(
+      ["a.p", "b.p"].map((unit) => ({
+        kind: "messages",
+        unit,
+        messages: [{ type: "warning", file: unit, row: 2, column: 1, number: 214, text: "nested" }],
+      })),
+    );
+  });
+
+  it("names the units with messages at the summary of a complete build that names them all", () => {
+    const events = (keptMessages: boolean, exit: number) => [
+      { event: "build-started", rebuild: 2, units: 3, kept_messages: keptMessages },
+      { event: "message", path: "a.p", file: "a.p", row: 1, column: 1, number: 214, text: "w", type: "warning" },
+      { event: "unit-up-to-date", path: "a.p" },
+      { event: "unit-started", path: "b.p" },
+      { event: "unit-finished", path: "b.p", status: "ok" },
+      { event: "summary", compiled: 1, failed: 0, fetched: 0, exit },
+    ];
+    expect(apply(new BuildProgress(), ...events(true, 0)).at(-1)).toEqual({ kind: "only", units: ["a.p"] });
+    expect(apply(new BuildProgress(), ...events(true, 1)).at(-1)).toMatchObject({ kind: "messages", unit: "b.p" });
+    expect(apply(new BuildProgress(), ...events(false, 0)).at(-1)).toMatchObject({ kind: "messages", unit: "b.p" });
   });
 
   it("attributes a message with no file to its unit and keeps row 0 as no position", () => {

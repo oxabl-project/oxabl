@@ -17,7 +17,8 @@ export interface BuildMessage {
 /** What one event changes outside the counts. */
 export type Effect =
   | { kind: "messages"; unit: string; messages: BuildMessage[] }
-  | { kind: "clear"; unit: string };
+  /** The build ended with every unit in place: no unit outside `units` has messages now. */
+  | { kind: "only"; units: string[] };
 
 /** Counts of one build, from its events. A unit counts once, even when the retry pass compiles it again. */
 export class BuildProgress {
@@ -28,6 +29,10 @@ export class BuildProgress {
   readonly fetched = new Map<string, "local" | "remote">();
   private readonly finished = new Map<string, "ok" | "fail">();
   private readonly pending = new Map<string, BuildMessage[]>();
+  /** `build-started` says that the stream names every unit with messages, up-to-date units included. */
+  private keptMessages = false;
+  /** The units that this build gave messages. */
+  private readonly withMessages = new Set<string>();
   /** The `summary` event, once it has come. */
   summary: { compiled: number; failed: number; fetched: number; exit: number } | undefined;
 
@@ -42,6 +47,7 @@ export class BuildProgress {
       case "build-started":
         this.total = typeof e.rebuild === "number" ? e.rebuild : 0;
         this.units = typeof e.units === "number" ? e.units : 0;
+        this.keptMessages = e.kept_messages === true;
         return [];
       case "unit-started":
         if (unit) {
@@ -65,17 +71,19 @@ export class BuildProgress {
       case "unit-finished":
         if (unit) {
           this.finished.set(unit, e.status === "ok" ? "ok" : "fail");
-          const messages = this.pending.get(unit) ?? [];
-          this.pending.delete(unit);
-          return [{ kind: "messages", unit, messages }];
+          return [this.take(unit)];
         }
         return [];
       case "unit-fetched":
+        // The messages of the compile that made the set come before it; an
+        // older oxabl sends none, which clears the unit.
         if (unit) {
           this.fetched.set(unit, e.cache === "remote" ? "remote" : "local");
-          return [{ kind: "clear", unit }];
+          return [this.take(unit)];
         }
         return [];
+      case "unit-up-to-date":
+        return unit ? [this.take(unit)] : [];
       case "summary":
         this.summary = {
           compiled: num(e.compiled),
@@ -83,10 +91,25 @@ export class BuildProgress {
           fetched: num(e.fetched),
           exit: num(e.exit),
         };
-        return [];
+        // Only a build that put every unit in place names every unit with
+        // messages: after a failure or a cancel, a unit that did not run
+        // keeps what an earlier build said.
+        return this.keptMessages && this.summary.exit === 0 ? [{ kind: "only", units: [...this.withMessages] }] : [];
       default:
         return [];
     }
+  }
+
+  /** The messages that came for `unit` since its last effect, as one effect. */
+  private take(unit: string): Effect {
+    const messages = this.pending.get(unit) ?? [];
+    this.pending.delete(unit);
+    if (messages.length > 0) {
+      this.withMessages.add(unit);
+    } else {
+      this.withMessages.delete(unit);
+    }
+    return { kind: "messages", unit, messages };
   }
 
   get done(): number {
@@ -149,6 +172,11 @@ export class MessageStore {
 
   clear(unit: string): string[] {
     return this.set(unit, []);
+  }
+
+  /** The units that have messages. */
+  units(): string[] {
+    return [...this.byUnit.keys()];
   }
 
   forFile(file: string): BuildMessage[] {
