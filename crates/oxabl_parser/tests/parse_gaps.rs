@@ -1066,3 +1066,50 @@ fn last_key_is_a_function_with_no_arguments() {
     }
 }
 
+// ---- 12. SQL DELETE FROM ---------------------------------------------------
+
+#[test]
+fn delete_from_is_a_skipped_sql_statement_that_names_its_table() {
+    for source in [
+        "DELETE FROM customer .",
+        "DELETE FROM customer WHERE customer.num = 1.",
+        "DELETE FROM customer\n  WHERE num = 1 AND region = \"\".",
+    ] {
+        let program = parse_clean(source);
+        let top = stmts(&program, program.statements);
+        assert_eq!(top.len(), 1, "{source}");
+        let StatementKind::Skipped {
+            names,
+            may_reference_tables: true,
+        } = &top[0].kind
+        else {
+            panic!("expected a skipped statement, got {:?}", top[0].kind);
+        };
+        let names: Vec<&str> = names.iter().map(|n| program.ident(*n)).collect();
+        assert!(
+            names.iter().any(|n| n.ends_with("customer")),
+            "{source}: {names:?}"
+        );
+    }
+}
+
+#[test]
+fn delete_from_takes_a_table_qualified_by_its_database() {
+    let program = parse_clean("DELETE FROM sports.customer WHERE sports.customer.num = 1.");
+    let top = stmts(&program, program.statements);
+    assert!(matches!(
+        top[0].kind,
+        StatementKind::Skipped {
+            may_reference_tables: true,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn delete_of_a_record_stays_a_delete() {
+    let program = parse_clean("DELETE customer NO-ERROR.\nDELETE sports.customer.");
+    for stmt in stmts(&program, program.statements) {
+        assert!(matches!(stmt.kind, StatementKind::Delete { .. }));
+    }
+}

@@ -7671,6 +7671,12 @@ impl Parser<'_> {
             self.expect_period("Expected '.' after DELETE WIDGET-POOL statement")?;
             return Ok(self.stmt(StatementKind::DeleteWidgetPool { name, no_error }));
         }
+        if self.check(Kind::From) {
+            // DELETE FROM table [WHERE cond]. — embedded SQL, skipped like the other SQL
+            // statements; the table stays a candidate for the name harvest.
+            let (_, hi) = self.skip_to_statement_end();
+            return Ok(self.skipped_table_stmt(hi));
+        }
         if self.check(Kind::Alias) {
             // DELETE ALIAS name. — delete a database alias; skip to period.
             let (_, hi) = self.skip_to_statement_end();

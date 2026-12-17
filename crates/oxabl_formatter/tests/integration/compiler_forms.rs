@@ -79,3 +79,9 @@ fn last_key_is_stable() {
     assert_stable("IF ((last-key EQ ASC(\"X\")) OR (last-key EQ ASC(\"x\"))) THEN\n    x = 1.\n");
 }
 
+#[test]
+fn sql_delete_from_is_stable() {
+    assert_stable(
+        "DELETE FROM customer.\nDELETE FROM customer\n    WHERE num = 1 AND region = \"\".\n",
+    );
+}
