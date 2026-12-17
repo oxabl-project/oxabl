@@ -932,3 +932,25 @@ fn preselect_without_while_and_other_header_errors_stay() {
     assert_errors("DO PRESELECT EACH t TO 3:\n  x = 2.\nEND.");
 }
 
+// ---- 8. `&` and `%` inside a name ------------------------------------------
+
+#[test]
+fn an_ampersand_or_percent_inside_a_name_is_part_of_it() {
+    let program = parse_clean(
+        "DEFINE TEMP-TABLE tt NO-UNDO FIELD r&d AS DECIMAL FIELD r%k AS INTEGER.\n\
+         DEFINE INPUT PARAMETER r&d AS DECIMAL NO-UNDO.\n\
+         x = tt.r&d + r&d + tt.r%k.\n",
+    );
+    let top = stmts(&program, program.statements);
+    let StatementKind::DefineTempTable(def) = &top[0].kind else {
+        panic!("expected a temp-table, got {:?}", top[0].kind);
+    };
+    let fields: Vec<&str> = def.fields.iter().map(|f| program.ident(f.name)).collect();
+    assert_eq!(fields, ["r&d", "r%k"]);
+    assert!(
+        matches!(&top[1].kind, StatementKind::DefineParameter { .. }),
+        "expected a parameter, got {:?}",
+        top[1].kind
+    );
+}
+

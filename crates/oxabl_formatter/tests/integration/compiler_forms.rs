@@ -55,3 +55,10 @@ fn preselect_with_a_while_phrase_is_stable() {
     assert_stable("DO PRESELECT EACH tt WHILE x = 1 BY tt.k:\n    x = 2.\nEND.\n");
 }
 
+#[test]
+fn names_with_an_ampersand_or_percent_are_stable() {
+    assert_stable(
+        "DEFINE TEMP-TABLE tt NO-UNDO\n    FIELD r&d AS DECIMAL\n    FIELD r%k AS INTEGER.\nDEFINE INPUT PARAMETER r&d AS DECIMAL NO-UNDO.\nx = tt.r&d + r&d + tt.r%k.\n",
+    );
+}
+

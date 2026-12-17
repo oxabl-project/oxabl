@@ -25,12 +25,14 @@ pub use kind::Kind;
 pub use reserved::{RESERVED_KEYWORDS, is_reserved_keyword};
 
 /// Lookup table for ASCII bytes that may continue an ABL identifier or keyword
-/// (`a-z`, `A-Z`, `0-9`, `_`, `-`, `#`, `$`).
+/// (`a-z`, `A-Z`, `0-9`, `_`, `-`, `#`, `$`, `%`, `&`). `%` and `&` never start
+/// a word: `&` at a word start is a preprocessor directive.
 const WORD_BYTES: [bool; 256] = {
     let mut table = [false; 256];
     let mut b: u8 = 0;
     loop {
-        table[b as usize] = b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'#' | b'$');
+        table[b as usize] =
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'#' | b'$' | b'%' | b'&');
         if b == u8::MAX {
             break;
         }
@@ -752,8 +754,8 @@ impl<'a> Lexer<'a> {
 
     /// Reads the word that will resolve to either a keyword or identifier.
     fn read_identifier_or_keyword(&mut self, start: usize) -> Kind {
-        // Keep consuming alphanumeric chars, underscores, hyphens, '#', and '$'.
-        // ABL allows '#' and '$' in identifiers (e.g. pPrintDoc#, v-tot-sum$).
+        // Keep consuming alphanumeric chars, underscores, hyphens, '#', '$', '%' and '&'.
+        // ABL allows them in identifiers (e.g. pPrintDoc#, v-tot-sum$, r&d).
         let bytes = self.bytes;
         let mut escaped = bytes.get(start) == Some(&b'\\');
         let mut pos = self.pos;
@@ -2813,6 +2815,46 @@ mod byte_scan_tests {
         assert!(authored.contains(&(Kind::PreprocEnd, "\n")));
         assert!(authored.contains(&(Kind::NoLock, "NO LOCK")));
         assert_eq!(tokens, Lexer::new(source).collect::<Vec<_>>());
+    }
+}
+
+#[cfg(test)]
+mod word_char_tests {
+    use super::*;
+
+    fn words(source: &str) -> Vec<(Kind, &str)> {
+        tokenize(source)
+            .iter()
+            .filter(|t| t.kind != Kind::Eof)
+            .map(|t| (t.kind, t.slice(source)))
+            .collect()
+    }
+
+    /// The compiler reads `&` and `%` inside a word as part of its name, as it
+    /// does `#` and `$`.
+    #[test]
+    fn percent_and_ampersand_continue_a_word() {
+        for name in ["r&d", "a%b", "ab&", "a&&b", "a-&b", "a1&2", "a&if", "p%"] {
+            assert_eq!(words(name), [(Kind::Identifier, name)], "{name}");
+        }
+        assert_eq!(
+            words("tt.r&d,"),
+            [
+                (Kind::Identifier, "tt"),
+                (Kind::Period, "."),
+                (Kind::Identifier, "r&d"),
+                (Kind::Comma, ","),
+            ]
+        );
+    }
+
+    /// A word never starts with `%`, and a `&` at a word start is still a
+    /// preprocessor directive.
+    #[test]
+    fn percent_and_ampersand_start_no_word() {
+        assert_eq!(words("&IF x")[0].0, Kind::PreprocIf);
+        assert_eq!(words("%x")[0].0, Kind::Invalid);
+        assert_eq!(words("x = 1")[0], (Kind::Identifier, "x"));
     }
 }
 
