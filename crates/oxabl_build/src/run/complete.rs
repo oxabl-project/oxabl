@@ -114,8 +114,11 @@ fn observe_compile(ctx: &Ctx<'_>, state: &mut State<'_>, done: &UnitDone) -> Opt
 }
 
 /// Records the end of one unit, tells the events and offers the outputs.
-pub fn complete(ctx: &Ctx<'_>, state: &mut State<'_>, done: UnitDone) {
+pub fn complete(ctx: &Ctx<'_>, state: &mut State<'_>, mut done: UnitDone) {
     let info = &ctx.infos[&done.unit];
+    // The events, the report, the store and the caches all hold the same
+    // capped list, so a unit shows the same messages in every build.
+    done.messages = kept_messages(&info.path, &done.messages);
     state.failed.remove(&done.unit);
     let verifying = ctx.verify.is_some() && done.ok && info.key.is_some();
     let closure = if verifying || (done.ok && !state.failed.is_empty()) {
@@ -193,7 +196,7 @@ pub fn complete(ctx: &Ctx<'_>, state: &mut State<'_>, done: UnitDone) {
         duration_ms: done.ms,
         finished_at: seconds(),
         note,
-        messages: kept_messages(&info.path, &done.messages),
+        messages: done.messages.clone(),
     };
     if cacheable && let (Some(key), Some(release)) = (info.key, state.release.as_mut()) {
         match offered_set(ctx, &done, &key, &result.messages) {

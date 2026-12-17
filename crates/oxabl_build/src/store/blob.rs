@@ -355,6 +355,16 @@ impl StoredAnalysis {
 /// of oxabl that counts the others.
 pub const MAX_KEPT_MESSAGES: usize = 500;
 
+/// The start of the text of the message of oxabl that counts the messages a
+/// capped unit does not show.
+const CAP_NOTICE: &str = "oxabl keeps ";
+
+/// Whether `message` is the message of oxabl that [`kept_messages`] adds to a
+/// capped list: it is not a message of the compiler and no count includes it.
+pub fn is_cap_notice(message: &CompilerMessage) -> bool {
+    message.kind == "warning" && message.number == "0" && message.text.starts_with(CAP_NOTICE)
+}
+
 /// The messages of a unit as a result and a cache entry keep them: at most
 /// [`MAX_KEPT_MESSAGES`], the last of a longer list a count of the rest.
 pub fn kept_messages(unit: &str, messages: &[CompilerMessage]) -> Vec<CompilerMessage> {
@@ -370,7 +380,7 @@ pub fn kept_messages(unit: &str, messages: &[CompilerMessage]) -> Vec<CompilerMe
         row: "0".to_string(),
         column: "0".to_string(),
         text: format!(
-            "oxabl keeps {shown} messages of a unit; {} more messages of the compiler are not shown",
+            "{CAP_NOTICE}{shown} messages of a unit; {} more messages of the compiler are not shown",
             messages.len() - shown
         ),
     });
@@ -461,6 +471,8 @@ mod tests {
             messages[..MAX_KEPT_MESSAGES - 1]
         );
         assert!(kept[MAX_KEPT_MESSAGES - 1].text.contains("8 more messages"));
+        assert!(is_cap_notice(&kept[MAX_KEPT_MESSAGES - 1]));
+        assert!(!kept[..MAX_KEPT_MESSAGES - 1].iter().any(is_cap_notice));
         let short: Vec<CompilerMessage> = (0..MAX_KEPT_MESSAGES).map(message).collect();
         assert_eq!(kept_messages("src/a.p", &short), short);
     }

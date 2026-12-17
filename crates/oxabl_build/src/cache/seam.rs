@@ -2,7 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-/// The 32-byte key of one compile.
+/// A 32-byte key under which a cache files a set. The build only gives a cache
+/// a [`set_key`], made from the compile key of a unit; the type keeps its name
+/// from the time the two were the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CompileKey(pub [u8; 32]);
 
@@ -60,6 +62,7 @@ pub struct ArtifactFileRef {
 /// The outputs of one compiled unit.
 #[derive(Clone, Debug)]
 pub struct ArtifactSetRef {
+    /// The set key of the unit ([`set_key`]).
     pub key: CompileKey,
     pub files: Vec<ArtifactFileRef>,
 }
@@ -86,6 +89,7 @@ pub enum NotStoredReason {
 /// One key to look up and the artifact paths the build requires of its set.
 #[derive(Clone, Debug)]
 pub struct FetchRequest {
+    /// The set key of the unit ([`set_key`]), never its compile key.
     pub key: CompileKey,
     pub expect: Vec<ArtifactPath>,
 }

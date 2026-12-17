@@ -388,3 +388,90 @@ fn a_cached_message_about_a_dlc_file_names_the_dlc_of_the_machine_that_reads_it(
     assert!(text.contains("$DLC/src/dlc-include.i"), "{text}");
     assert!(!text.contains("machine-a"), "{text}");
 }
+
+#[test]
+fn the_default_text_counts_the_skipped_units_in_one_line_and_all_names_each() {
+    let workspace = Built::new();
+    workspace.write("src/ar/x.p", CLEAN);
+    workspace.write("src/ar/x.w", CLEAN);
+    workspace.write("src/ar/y.p", CLEAN);
+    workspace.write("src/ar/y.w", CLEAN);
+
+    let first = workspace.build();
+    first.succeeded();
+    let again = workspace.build();
+
+    for run in [&first, &again] {
+        let lines = unit_lines(&run.stdout);
+        assert!(
+            lines.contains(&"skipped 2, see --all"),
+            "one count line: {}",
+            run.stdout
+        );
+        assert!(
+            !lines.iter().any(|line| line.starts_with("skipped   ")),
+            "no unit line: {}",
+            run.stdout
+        );
+        assert!(!run.stdout.contains("output-collision"), "{}", run.stdout);
+    }
+
+    let all = workspace.build_with(&["--all"]);
+    all.succeeded();
+    assert!(
+        all.stdout
+            .contains("skipped    src/ar/x.w\n  output-collision: src/ar/x.p\n"),
+        "{}",
+        all.stdout
+    );
+    assert!(!all.stdout.contains("see --all"), "{}", all.stdout);
+
+    let quiet = workspace.build_with(&["--quiet"]);
+    assert!(!quiet.stdout.contains("see --all"), "{}", quiet.stdout);
+}
+
+#[test]
+fn all_with_json_in_a_build_is_a_usage_error_as_quiet_with_json_is() {
+    let workspace = Built::new();
+    workspace.write("src/a.p", CLEAN);
+
+    let quiet = workspace.build_with(&["--quiet", "--json"]);
+    let all = workspace.build_with(&["--all", "--json"]);
+
+    assert_eq!(quiet.code, 2, "{}", quiet.stderr);
+    assert_eq!(all.code, 2, "{}", all.stderr);
+    assert!(all.stderr.contains("--all"), "{}", all.stderr);
+    assert!(workspace.compiled().is_empty(), "no build ran");
+    let plan = workspace.build_with(&["--plan", "--json", "--all"]);
+    assert_eq!(plan.code, 0, "{}", plan.stderr);
+}
+
+#[test]
+fn a_unit_with_too_many_messages_shows_the_same_capped_list_after_a_compile_and_in_the_next_build()
+{
+    let workspace = Built::new();
+    let many: String = (0..600).map(|_| "/* FAKE-WARN */\n").collect();
+    workspace.write("src/w.p", &many);
+
+    let compiled = workspace.build_with(&["--json"]);
+    let again = workspace.build_with(&["--json"]);
+
+    for run in [&compiled, &again] {
+        run.succeeded();
+        let report = report(run);
+        let messages = unit(&report, "src/w.p")["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 500, "{}", run.stdout);
+        assert!(
+            messages[499]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("oxabl keeps 499 messages"),
+            "{:?}",
+            messages[499]
+        );
+        assert_eq!(
+            report["summary"]["warnings"], 499,
+            "the notice of oxabl is no warning of the compiler"
+        );
+    }
+}

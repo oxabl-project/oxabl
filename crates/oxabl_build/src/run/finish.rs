@@ -6,6 +6,7 @@ use super::context::UnitState;
 use super::pass::PassEnd;
 use super::report::{BuildReport, Setup, Summary, UnitReport, UnitStatus};
 use crate::plan::Plan;
+use crate::store::is_cap_notice;
 use crate::worker::compile::CompilerMessage;
 
 /// What the report holds besides the units.
@@ -48,7 +49,7 @@ fn warnings(reports: &[UnitReport]) -> usize {
     reports
         .iter()
         .flat_map(|unit| &unit.messages)
-        .filter(|message| message.kind == "warning")
+        .filter(|message| message.kind == "warning" && !is_cap_notice(message))
         .count()
 }
 

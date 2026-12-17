@@ -573,7 +573,8 @@ oxabl build [--plan [--probe]] [--all | --quiet] [--files <path>... | --since <r
 - `--json` applies to `--plan` output and to the final build summary.
 - The text of a build names each unit it touched, with its messages, and the counts last;
   `--quiet` names only the failed and not-run units and the units with messages, and
-  `--all` also names every up-to-date unit. The store and the caches keep the messages of
+  `--all` also names every up-to-date unit and each skipped unit (the default has one
+  line, `skipped N, see --all`). `--all` is a usage error with `--json` in a build. The store and the caches keep the messages of
   each unit, so an up-to-date or fetched unit shows the warnings of the compile that made
   its outputs. Each build writes the text to `<state>/logs/<build-id>/build.log` and
   `<state>/logs/latest.log`. The text, the log file and the fields are in

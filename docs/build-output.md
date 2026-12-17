@@ -36,22 +36,28 @@ compiled 1, fetched 1, failed 1, 2305 up to date, 2 warnings in 2.2s
 | `fetched` | A cache gave the outputs of the unit. Its messages are those of the compile that made them. |
 | `failed` | The unit failed after the retry pass. Its errors, or the note that says why, are below it. |
 | `not run` | `--fail-fast` or a cancel stopped the build before the unit compiled. |
-| `skipped` | The unit cannot compile where it is. The reason is below it. |
+| `skipped` | The unit cannot compile where it is. The reason is below it. The default text counts these units in one line; `--all` names them. |
 | `up to date` | The unit needed no work, and the compile that made its outputs gave messages, which are below it. |
 
 A message is `<type> <number> <file>[:<row>:<column>]: <text>`. A message with no position has no `:<row>:<column>`. A warning shows in every build until a compile of its unit no longer gives it (see [Order of events](#order-of-events)).
 
 Three levels:
 
-- The default names every unit that the build compiled, fetched, failed, did not run or skipped, and every up-to-date unit with messages. The other up-to-date units are a count. A first build of 2,000 units prints 2,000 lines: the counts stay the last line, so the end of the output still says how the build went.
+- The default names every unit that the build compiled, fetched, failed or did not run, and every up-to-date unit with messages. The other up-to-date units are a count. The skipped units are one line, `skipped <N>, see --all`, before the counts: they stay skipped in every build, and a list of them in each build would hide the units that changed. A first build of 2,000 units prints 2,000 lines: the counts stay the last line, so the end of the output still says how the build went.
 - `--quiet` names only the failed and not-run units and the units with messages.
-- `--all` also names every up-to-date unit.
+- `--all` also names every up-to-date unit, and each skipped unit with its reason. `--all` and `--json` cannot be used together in a build (the report has every unit the build touched); `--plan --json --all` is the plan.
+
+The list of messages of one unit holds at most 500 messages, in the text, the events, the report, the store and the caches alike. A unit with more shows the first 499 and one message of oxabl, a `warning` with number `0`, that counts the others. That message is not a message of the compiler: `summary.warnings` does not count it.
+
+A message about a file below the `$DLC` of the worker, or in a `[build.libraries]` library, names the file by the path that the worker gives. A cache holds such a name in the form `$DLC/<path>` or `$LIB:<name>...`, and a build gives it back as a path of its own worker, so a set from another machine names no directory of that machine.
 
 With `--events`, the text goes to stderr.
 
 ## The log file
 
-Each build writes the default text, with the warnings of the build first (`warning: <text>`), to `<state>/logs/<build id>/build.log`, and copies it to `<state>/logs/latest.log`. `<state>` is `[build].state` (default `.oxabl/build`). The log file has the default level whatever level the command line asks for. The report names it in `log`. Oxabl keeps the log directories of the last five builds; `latest.log` is the log of the last build that ended. A build that stops with an error before it starts writes no log file: the error is on stderr.
+Each build writes the default text, with the warnings of the build first (`warning: <text>`), to `<state>/logs/<build id>/build.log`, and copies it to `<state>/logs/latest.log`. `<state>` is `[build].state` (default `.oxabl/build`). The log file has the default level whatever level the command line asks for. The report names it in `log`. Oxabl keeps the log directories of the last five builds; `latest.log` is the log of the last build that ended. If oxabl cannot replace `latest.log`, `build.log` is still written and named in the report, and a note says why. Oxabl removes the staging files (`.latest.log.*`) that a crash left.
+
+A build writes no log file when it ends before it has a report: it stops with an error before it starts, or it ends with a fatal error (the store, the output manifest, the schedule) after it compiled units. The error is on stderr. The warnings that the choice of the cache gives go to stderr before the build and are not in the log or in `notes`.
 
 The same directory holds `worker-<n>.log` for each worker that printed something outside the protocol, such as a message of the AVM at its start. A worker log that stays empty is removed when the build ends.
 
@@ -59,7 +65,9 @@ The same directory holds `worker-<n>.log` for each worker that printed something
 
 `--events` writes one JSON object on each line of stdout. Oxabl writes the line and flushes it at once, so a reader sees an event as soon as it happens. Each object has an `event` field. Paths are relative to the workspace root and use `/`.
 
-The order of the keys in an object is not defined. A new field can appear at any time in the same `format`. A change to an existing field gets a new `format` number (shown in `build-started`).
+The order of the keys in an object is not defined. A new field can appear at any time in the same `format`. So can a new kind of event, and a new value of `status` in a unit of the report. A reader skips an event kind and a `status` that it does not know. A change to the meaning of an existing field gets a new `format` number (shown in `build-started`).
+
+Some changes of this kind are in `format` 1 already, and a reader written before them can miscount. `unit-up-to-date` is an event kind, and the `message` events of an up-to-date or fetched unit come with no `unit-started` for it. `units` of the report holds `up-to-date` entries, so its length is not the size of the rebuild set. A warning of an up-to-date unit comes in every build: count the warnings of a build from the `summary` or the report, and read `kept_messages` in `build-started` to know that the stream does this.
 
 ### Order of events
 
@@ -270,7 +278,7 @@ The report has more counts (`not_run`, `tainted`, `up_to_date`, `warnings`).
 | `schema_images` | The logical names of the databases whose schema image the build `reused` from the last build (the raw digest was equal) and the ones it `imaged`. |
 | `notes` | Warnings of the build, as text. Oxabl prints the same warnings on stderr. |
 | `cache` | What the caches did (see below). |
-| `units` | One entry for each unit that compiled, was fetched, failed, was skipped or did not run, and for each up-to-date unit with messages. The other up-to-date units are only counted. |
+| `units` | One entry for each unit that compiled, was fetched, failed, was skipped or did not run, and for each up-to-date unit with messages. The other up-to-date units are only counted. Its length is not the size of the rebuild set. |
 
 Each entry of `units`:
 

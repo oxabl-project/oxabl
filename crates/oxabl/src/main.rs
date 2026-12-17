@@ -852,7 +852,9 @@ enum Cli {
         probe: bool,
 
         /// Also list the units that do not need to rebuild: with `--plan`,
-        /// in the plan; in a build, as `up to date` lines.
+        /// in the plan; in a build, as `up to date` lines, and each skipped
+        /// unit. Not with `--json` in a build: its report has every unit the
+        /// build touched.
         #[arg(long)]
         all: bool,
 

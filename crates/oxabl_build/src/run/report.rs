@@ -55,8 +55,9 @@ pub enum Listing {
     /// The failed and not-run units and every unit with messages
     /// (`--quiet`).
     Problems,
-    /// Every unit the build compiled, fetched, failed, did not run or
-    /// skipped, and every up-to-date unit with messages (the default).
+    /// Every unit the build compiled, fetched, failed or did not run, and
+    /// every up-to-date unit with messages, and one line that counts the
+    /// skipped units (the default).
     Touched,
     /// `Touched` and every up-to-date unit (`--all`).
     All,
@@ -203,7 +204,10 @@ fn listed(unit: &UnitReport, listing: Listing) -> bool {
             matches!(unit.status, UnitStatus::Failed | UnitStatus::NotRun)
                 || !unit.messages.is_empty()
         }
-        Listing::Touched | Listing::All => true,
+        // A skipped unit stays skipped build after build: the default text
+        // counts them in one line.
+        Listing::Touched => !matches!(unit.status, UnitStatus::Skipped(_)),
+        Listing::All => true,
     }
 }
 
@@ -370,6 +374,9 @@ impl BuildReport {
             }
         }
         let s = &self.summary;
+        if listing == Listing::Touched && s.skipped > 0 {
+            out.push_str(&format!("skipped {}, see --all\n", s.skipped));
+        }
         out.push_str(&format!("compiled {}", s.compiled));
         if s.fetched > 0 {
             out.push_str(&format!(", fetched {}", s.fetched));

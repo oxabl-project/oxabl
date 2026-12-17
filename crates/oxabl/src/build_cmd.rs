@@ -164,6 +164,12 @@ pub fn run(options: Options<'_>) -> ExitCode {
             "--files takes effect with --plan or in a build, not with --probe alone".to_string(),
         ));
     }
+    if all && json && !plan_only && !probe && view.is_none() && !print_config {
+        return fail(&BuildError::Usage(
+            "--all lists units in the text of a build; the JSON report of a build holds every unit it touched"
+                .to_string(),
+        ));
+    }
     if stop_on_stdin_eof_requested {
         stop_on_stdin_eof();
     }

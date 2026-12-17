@@ -81,10 +81,10 @@ rebuild    src/update.p  named: inc/defs.i
 
 ## Reading the results
 
-- Text (default) on stdout: one line for each unit the build touched, `<what> <unit>` with `<what>` in 10 columns (`compiled`, `fetched`, `failed`, `not run`, `skipped`, `up to date`), sorted by unit. Below a unit, one line per compiler message,
+- Text (default) on stdout: one line for each unit the build touched, `<what> <unit>` with `<what>` in 10 columns (`compiled`, `fetched`, `failed`, `not run`, `up to date`), sorted by unit, and one line `skipped N, see --all` when units are skipped. Below a unit, one line per compiler message,
   `  <error|warning> <number> <file>:<row>:<column>: <text>`. The counts come last: `compiled N, failed N, ..., N up to date, N warnings in 1.2s`.
 - A warning stays: an up-to-date unit, or a unit from a cache, is listed as `up to date` or `fetched` with the messages of the compile that made its r-code, until a compile no longer gives them.
-- `--quiet` lists only failed and not-run units and units with messages. `--all` also lists every up-to-date unit.
+- `--quiet` lists only failed and not-run units and units with messages. `--all` also lists every up-to-date unit and each skipped unit with its reason; it is a usage error with `--json` in a build.
 - Each build also writes its text to `.oxabl/build/logs/<build id>/build.log` and `.oxabl/build/logs/latest.log` (the report's `log` field names the first).
 - `--json`: the report as one JSON document on stdout (with `--plan`, the plan; with `--probe`, the probe).
 - `--report FILE`: the same report written to a file; works with any output.
