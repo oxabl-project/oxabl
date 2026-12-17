@@ -7,6 +7,7 @@ use std::fs::{self, File};
 use std::time::{Duration, Instant};
 
 use build_support::Workspace;
+use oxabl::build::store::STORE_FORMAT;
 
 fn workspace() -> Workspace {
     let workspace = Workspace::with_sources("include_paths = [\"inc\", \"src\"]");
@@ -156,14 +157,14 @@ fn a_plan_replaces_the_store_of_oxabl_9() {
     let replaced = workspace.plan();
     replaced.succeeded();
     assert!(
-        replaced
-            .stderr
-            .contains("the build store has format 5, not 6: replaced it"),
+        replaced.stderr.contains(&format!(
+            "the build store has format 5, not {STORE_FORMAT}: replaced it"
+        )),
         "{}",
         replaced.stderr
     );
     assert_eq!(replaced.rebuild().len(), 2, "{}", replaced.stdout);
-    assert_eq!(user_version(&workspace), 6);
+    assert_eq!(user_version(&workspace), i64::from(STORE_FORMAT));
 
     workspace.baseline_build();
     let settled = workspace.plan();
@@ -185,13 +186,13 @@ fn a_build_replaces_the_store_of_oxabl_9() {
     let build = workspace.baseline_build_any();
     build.succeeded();
     assert!(
-        build
-            .stderr
-            .contains("the build store has format 5, not 6: replaced it"),
+        build.stderr.contains(&format!(
+            "the build store has format 5, not {STORE_FORMAT}: replaced it"
+        )),
         "{}",
         build.stderr
     );
-    assert_eq!(user_version(&workspace), 6);
+    assert_eq!(user_version(&workspace), i64::from(STORE_FORMAT));
     let settled = workspace.plan();
     settled.succeeded();
     assert_eq!(

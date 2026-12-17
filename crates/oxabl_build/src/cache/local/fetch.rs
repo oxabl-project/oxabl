@@ -12,7 +12,9 @@ use super::hashing::{CopyError, copy_and_hash};
 use super::layout::{FILES, LAST_USED, Layout, MANIFEST};
 use super::manifest::Manifest;
 use super::place::open_no_follow;
-use crate::cache::seam::{ArtifactPath, FetchOutcome, FetchRequest, MissReason, Origin};
+use crate::cache::seam::{
+    ArtifactPath, CompileKey, FetchOutcome, FetchRequest, MissReason, Origin,
+};
 use crate::files::rename_replacing;
 use crate::worker::random;
 
@@ -151,6 +153,14 @@ fn install(source: &Path, target: &Path, size: u64, blake3: [u8; 32]) -> Result<
                 CopyError::Write => Failure::Stage,
             })
         }
+    }
+}
+
+/// Sets aside the entries of `keys`, which a build could not use although
+/// their bytes are as recorded.
+pub fn reject(layout: &Layout, keys: &[CompileKey]) {
+    for key in keys {
+        quarantine(layout, &layout.entry(key));
     }
 }
 

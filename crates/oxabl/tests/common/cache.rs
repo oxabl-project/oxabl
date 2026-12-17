@@ -105,3 +105,28 @@ pub fn flip_a_byte(path: &Path) {
     fs::remove_file(path).unwrap();
     fs::write(path, bytes).unwrap();
 }
+
+/// Replaces the bytes of one file of an entry and makes the manifest say so
+/// (its size, its hash and its closing `end` line): the entry then passes
+/// every check of the cache and only the build can refuse it.
+pub fn replace_file(entry: &Path, artifact: &str, bytes: &[u8]) {
+    let file = entry.join("files").join(artifact);
+    fs::remove_file(&file).unwrap();
+    fs::write(&file, bytes).unwrap();
+    let path = entry.join("manifest");
+    let text = fs::read_to_string(&path).unwrap();
+    let body: String = text
+        .lines()
+        .take_while(|line| !line.starts_with("end "))
+        .map(|line| match line.rsplit_once(' ') {
+            Some((_, name)) if line.starts_with("file ") && name == artifact => format!(
+                "file {} {} {artifact}\n",
+                bytes.len(),
+                blake3::hash(bytes).to_hex()
+            ),
+            _ => format!("{line}\n"),
+        })
+        .collect();
+    let end = blake3::hash(body.as_bytes()).to_hex();
+    fs::write(path, format!("{body}end {end}\n")).unwrap();
+}

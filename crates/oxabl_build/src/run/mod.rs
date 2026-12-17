@@ -6,6 +6,8 @@ mod coordinate;
 mod fetch;
 mod finish;
 mod installed;
+mod log;
+mod message_names;
 mod pass;
 mod prepare;
 mod record;
@@ -30,11 +32,15 @@ use self::context::{Ctx, FetchPlan, Imaging, State, Verify};
 use self::pass::PassEnd;
 use self::prepare::{Prepared, prepare};
 use self::record::Recorder;
-pub use self::report::{BuildReport, SchemaImages, Setup, Summary, UnitReport, UnitStatus};
+pub use self::report::{
+    BuildReport, Listing, SchemaImages, Setup, Summary, UnitReport, UnitStatus,
+};
 pub use self::request::BuildRequest;
 use self::types::UnitInfo;
 use self::upload::Upload;
-use crate::cache::{ArtifactPath, CompileKey, FetchRequest, NotStoredReason, StoreOutcome};
+use crate::cache::{
+    ArtifactPath, CompileKey, FetchRequest, NotStoredReason, StoreOutcome, set_key,
+};
 use crate::config::BuildWorkspace;
 use crate::error::BuildError;
 use crate::events::Event;
@@ -52,7 +58,7 @@ use crate::verify::policy::Policy;
 use crate::verify::reads::{Reads, trim_slash};
 use crate::verify::rehash::Rehasher;
 use crate::verify::release::{Releaser, Settings};
-use crate::worker::compile::Limits;
+use crate::worker::compile::{CompilerMessage, Limits};
 
 /// Compiles what the plan says must compile. The report says how it went; an
 /// error is a build that could not run at all.
@@ -237,7 +243,7 @@ pub fn build(
         .units
         .iter()
         .filter(|unit| unit.reads == Some(ReadsKind::Declared))
-        .filter_map(|unit| unit.key.map(CompileKey))
+        .filter_map(|unit| unit.key.as_ref().map(set_key))
         .collect();
     cache.keep_local(&declared);
     let fetch = fetch_plan(&infos, &settings.state_dir, &spec.build_id);
@@ -262,6 +268,15 @@ pub fn build(
         cancel: &cancel,
         cache: &*cache,
         fetch,
+        message_names: message_names::MessageNames::new(
+            environment.facts.get("dlc"),
+            &workspace.config.build.libraries,
+        ),
+        messages_stage: settings
+            .state_dir
+            .join("stage")
+            .join(&spec.build_id)
+            .join("messages"),
         verify,
         observer,
         user_xref: layout.xref.as_ref().map(|(_, format)| *format),
@@ -306,6 +321,14 @@ pub fn build(
         rebuild: plan.rebuild.len(),
         workers: pool.len(),
     });
+
+    let kept = kept_messages(&plan, &id_of, &results);
+    for (path, messages) in &kept {
+        for message in messages {
+            state.emit(&Event::Message { path, message });
+        }
+        state.emit(&Event::UnitUpToDate { path });
+    }
 
     let mut targets: Vec<u32> = ctx.infos.keys().copied().collect();
     targets.sort_unstable();
@@ -364,6 +387,7 @@ pub fn build(
         &plan,
         &id_of,
         units,
+        kept,
         end,
         notes,
         finish::Facts {
@@ -379,6 +403,19 @@ pub fn build(
         reused: origin.reused,
         imaged: origin.imaged,
     };
+    match log::write(&settings.state_dir, &report) {
+        Ok(written) => {
+            report.log = Some(written.path);
+            if let Some(error) = written.latest_error {
+                report
+                    .notes
+                    .push(format!("cannot update {}: {error}", log::LATEST));
+            }
+        }
+        Err(error) => report
+            .notes
+            .push(format!("cannot write the log of the build: {error}")),
+    }
     if let Some(sink) = &mut sink {
         let summary = &report.summary;
         sink(&Event::Summary {
@@ -390,6 +427,22 @@ pub fn build(
         });
     }
     Ok(report)
+}
+
+/// The up-to-date units whose last compile gave messages, with them, sorted
+/// by path.
+fn kept_messages(
+    plan: &Plan,
+    id_of: &FxHashMap<&str, u32>,
+    results: &crate::store::Results,
+) -> Vec<(String, Vec<CompilerMessage>)> {
+    plan.unchanged
+        .iter()
+        .filter_map(|path| {
+            let row = results.by_unit.get(id_of.get(path.as_str())?)?;
+            (!row.messages.is_empty()).then(|| (path.clone(), row.messages.clone()))
+        })
+        .collect()
 }
 
 pub(crate) fn ms(since: Instant) -> u64 {
@@ -429,6 +482,7 @@ fn info(layout: &OutputLayout, path: &str, key: &UnitKey) -> UnitInfo {
     UnitInfo {
         path: path.to_string(),
         expected: layout.expected(&name, output),
+        messages_artifact: crate::output::messages_artifact(output),
         name,
         propath: key.propath.expect("a compiling unit has a PROPATH"),
         key: key.key,
@@ -618,13 +672,12 @@ fn fetch_plan(
     let mut requests = Vec::with_capacity(keyed.len());
     let mut unit_of = FxHashMap::default();
     for (unit, info) in keyed {
-        let key = CompileKey(info.key.expect("filtered on a key"));
+        let key = set_key(info.key.as_ref().expect("filtered on a key"));
         requests.push(FetchRequest {
             key,
             expect: info
-                .expected
-                .iter()
-                .map(|expected| ArtifactPath(expected.artifact.clone()))
+                .artifacts()
+                .map(|artifact| ArtifactPath(artifact.to_string()))
                 .collect(),
         });
         unit_of.insert(key, *unit);

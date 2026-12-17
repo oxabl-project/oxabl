@@ -49,7 +49,10 @@ fn every_keyable_unit_that_compiled_is_offered_once_and_the_uploader_finishes_on
     let (report, seen) = run_build(&workspace, Cancel::new());
 
     assert_eq!(report.exit, 1, "an unresolved include fails the compile");
-    assert_eq!(seen.paths(), ["r/a.r", "r/b.r"]);
+    assert_eq!(
+        seen.paths(),
+        ["msg/a.p.msg", "msg/b.p.msg", "r/a.r", "r/b.r"]
+    );
     assert_eq!(seen.finished(), 1);
     assert_eq!(
         seen.0.outcomes().len(),
@@ -76,7 +79,14 @@ fn units_without_a_key_are_not_offered_and_the_others_are() {
     assert_eq!(report.exit, 0);
     assert_eq!(
         seen.paths(),
-        ["r/a/plain.r", "r/a/x.r", "r/pkg/Foo.r"],
+        [
+            "msg/a/plain.p.msg",
+            "msg/a/x.p.msg",
+            "msg/pkg/Foo.cls.msg",
+            "r/a/plain.r",
+            "r/a/x.r",
+            "r/pkg/Foo.r"
+        ],
         "only the units with a key are offered: b/y.p binds a/pkg/Foo.cls, which its analysis did not find"
     );
 }
@@ -103,7 +113,7 @@ fn a_unit_that_compiled_after_a_failure_in_its_closure_is_not_offered() {
     );
     assert_eq!(
         seen.paths(),
-        ["r/solo.r"],
+        ["msg/solo.p.msg", "r/solo.r"],
         "a tainted unit is recorded but never offered"
     );
 }
@@ -144,7 +154,7 @@ fn a_cancel_offers_what_was_released_before_it_and_nothing_still_compiling() {
     assert_eq!(report.exit, 130);
     assert_eq!(
         seen.paths(),
-        ["r/a1.r", "r/a2.r"],
+        ["msg/a1.p.msg", "msg/a2.p.msg", "r/a1.r", "r/a2.r"],
         "z1 was still compiling at the signal and is recorded but not offered"
     );
     assert_eq!(seen.finished(), 1, "finish runs once");
@@ -254,5 +264,17 @@ fn a_slow_cache_does_not_hold_up_the_compiles() {
         [names.len()],
         "the compiles waited for the cache to take a set"
     );
-    assert_eq!(remote.pushed_paths(), ["r/a.r", "r/b.r", "r/c.r", "r/d.r"]);
+    assert_eq!(
+        remote.pushed_paths(),
+        [
+            "msg/a.p.msg",
+            "msg/b.p.msg",
+            "msg/c.p.msg",
+            "msg/d.p.msg",
+            "r/a.r",
+            "r/b.r",
+            "r/c.r",
+            "r/d.r"
+        ]
+    );
 }

@@ -62,7 +62,11 @@ fn the_text_report_prints_the_warnings_of_a_compiled_unit_without_a_position() {
     let run = workspace.build();
 
     run.succeeded();
-    assert!(run.stdout.contains("compiled  src/w.p\n"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("compiled   src/w.p\n"),
+        "{}",
+        run.stdout
+    );
     assert!(
         run.stdout
             .contains("  warning 214 src/w.p: FAKE-WARN-NOPOS\n"),
@@ -76,7 +80,11 @@ fn the_text_report_prints_the_warnings_of_a_compiled_unit_without_a_position() {
         run.stdout
     );
     assert!(!run.stdout.contains(":0:0"), "{}", run.stdout);
-    assert!(!run.stdout.contains("src/ok.p"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("compiled   src/ok.p\n"),
+        "{}",
+        run.stdout
+    );
 }
 
 #[test]

@@ -203,6 +203,11 @@ export interface FailedUnit {
   messages: string[];
 }
 
+/** A unit that did not fail and has messages: `compiled`, `fetched` or `up to date`. */
+export interface MessageUnit extends FailedUnit {
+  state: string;
+}
+
 /** What the answer needs of the report of `oxabl build --report`. */
 export interface BuildReportView {
   compiled: number;
@@ -212,6 +217,8 @@ export interface BuildReportView {
   skipped: number;
   notes: string[];
   failedUnits: FailedUnit[];
+  /** The other units with messages, up-to-date and fetched units included. */
+  messageUnits: MessageUnit[];
 }
 
 const count = (value: unknown): number => (typeof value === "number" ? value : 0);
@@ -252,12 +259,30 @@ export function parseBuildReport(text: string): BuildReportView | undefined {
         path: typeof unit.path === "string" ? unit.path : "?",
         messages: (Array.isArray(unit.messages) ? (unit.messages as Record<string, unknown>[]) : []).map(messageLine),
       })),
+    messageUnits: units
+      .filter((unit) => unit.status !== "fail" && Array.isArray(unit.messages) && unit.messages.length > 0)
+      .map((unit) => ({
+        path: typeof unit.path === "string" ? unit.path : "?",
+        state: unitState(unit),
+        messages: (unit.messages as Record<string, unknown>[]).map(messageLine),
+      })),
   };
 }
 
+/** What became of a unit that did not fail, as the answer names it. */
+function unitState(unit: Record<string, unknown>): string {
+  if (unit.status === "up-to-date") {
+    return "up to date";
+  }
+  if (unit.status === "ok") {
+    return unit.source === "compiled" ? "compiled" : "fetched";
+  }
+  return typeof unit.status === "string" ? unit.status : "?";
+}
+
 /**
- * The answer of a build that ran (exit 0 or 1): the counts, the notes, and the
- * messages of each failed unit, bounded. The lines are the ones of the `build`
+ * The answer of a build that ran (exit 0 or 1): the counts, the notes, the
+ * messages of each failed unit, and those of the other units, bounded. The lines are the ones of the `build`
  * tool of `oxabl mcp`.
  */
 export function formatBuild(root: string, exit: number, report: BuildReportView, named: number): { text: string; truncated: boolean } {
@@ -288,6 +313,18 @@ export function formatBuild(root: string, exit: number, report: BuildReportView,
   if (report.failedUnits.length > MAX_FAILED_UNITS) {
     limited = true;
     lines.push(`${report.failedUnits.length - MAX_FAILED_UNITS} more failed units not shown`);
+  }
+  for (const unit of report.messageUnits.slice(0, MAX_FAILED_UNITS)) {
+    lines.push(`messages: ${unit.path} (${unit.state})`);
+    lines.push(...unit.messages.slice(0, MAX_UNIT_MESSAGES).map((message) => `  ${message}`));
+    if (unit.messages.length > MAX_UNIT_MESSAGES) {
+      limited = true;
+      lines.push(`  ${unit.messages.length - MAX_UNIT_MESSAGES} more messages not shown`);
+    }
+  }
+  if (report.messageUnits.length > MAX_FAILED_UNITS) {
+    limited = true;
+    lines.push(`${report.messageUnits.length - MAX_FAILED_UNITS} more units with messages not shown`);
   }
   return bound(lines.join("\n"), "Fix the first failed units and build again.", limited);
 }

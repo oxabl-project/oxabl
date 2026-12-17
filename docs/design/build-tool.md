@@ -564,15 +564,23 @@ full path of its source (measured: [compile-key.md](build-tool/compile-key.md#me
 ## CLI surface
 
 ```text
-oxabl build [--plan [--all] [--probe]] [--files <path>... | --since <rev>]
+oxabl build [--plan [--probe]] [--all | --quiet] [--files <path>... | --since <rev>]
             [--json] [--events] [--report <file>]
             [--root <dir>] [--config-overlay <file>]
             [--workers <n>] [--no-cache] [--no-remote-cache] [--fail-fast]
 ```
 
 - `--json` applies to `--plan` output and to the final build summary.
+- The text of a build names each unit it touched, with its messages, and the counts last;
+  `--quiet` names only the failed and not-run units and the units with messages, and
+  `--all` also names every up-to-date unit and each skipped unit (the default has one
+  line, `skipped N, see --all`). `--all` is a usage error with `--json` in a build. The store and the caches keep the messages of
+  each unit, so an up-to-date or fetched unit shows the warnings of the compile that made
+  its outputs. Each build writes the text to `<state>/logs/<build-id>/build.log` and
+  `<state>/logs/latest.log`. The text, the log file and the fields are in
+  [What `oxabl build` reports](../build-output.md).
 - `--events` writes one JSON object per line to stdout as the build runs (`unit-started`,
-  `unit-finished`, `unit-fetched`, `message`, `worker-lost`, `summary`). The downstream
+  `unit-finished`, `unit-fetched`, `unit-up-to-date`, `message`, `worker-lost`, `summary`). The downstream
   wrapper reads it for its own interface. The shape is in
   [config.md](build-tool/config.md#event-stream).
 - `--report <file>` writes the final per-unit results (status, source: compiled, local

@@ -10,6 +10,7 @@ use oxabl_build::config::{
 };
 use oxabl_build::error::BuildError;
 use oxabl_build::plan::{PlanRequest, Probe, plan, render, render_json};
+use oxabl_build::run::Listing;
 use oxabl_build::verify::policy::Policy;
 
 use crate::{build_probe, build_run, build_view};
@@ -110,6 +111,7 @@ pub struct Options<'a> {
     pub plan: bool,
     pub probe: bool,
     pub all: bool,
+    pub quiet: bool,
     pub files: &'a [PathBuf],
     pub since: Option<String>,
     pub json: bool,
@@ -137,6 +139,7 @@ pub fn run(options: Options<'_>) -> ExitCode {
         plan: plan_only,
         probe,
         all,
+        quiet,
         files,
         since,
         json,
@@ -159,6 +162,12 @@ pub fn run(options: Options<'_>) -> ExitCode {
     if probe && !plan_only && !files.is_empty() {
         return fail(&BuildError::Usage(
             "--files takes effect with --plan or in a build, not with --probe alone".to_string(),
+        ));
+    }
+    if all && json && !plan_only && !probe && view.is_none() && !print_config {
+        return fail(&BuildError::Usage(
+            "--all lists units in the text of a build; the JSON report of a build holds every unit it touched"
+                .to_string(),
         ));
     }
     if stop_on_stdin_eof_requested {
@@ -221,6 +230,11 @@ pub fn run(options: Options<'_>) -> ExitCode {
         return build_run::run(
             &workspace,
             build_run::Options {
+                listing: match (quiet, all) {
+                    (true, _) => Listing::Problems,
+                    (false, true) => Listing::All,
+                    (false, false) => Listing::Touched,
+                },
                 workers,
                 json,
                 events,

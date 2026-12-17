@@ -37,6 +37,7 @@ mod build_key_inherited_record;
 mod build_key_inputs;
 mod build_key_rules;
 mod build_key_vectors;
+mod build_log;
 mod build_observed;
 mod build_overlay;
 mod build_package_root;

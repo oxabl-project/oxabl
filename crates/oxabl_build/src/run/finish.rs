@@ -6,6 +6,8 @@ use super::context::UnitState;
 use super::pass::PassEnd;
 use super::report::{BuildReport, Setup, Summary, UnitReport, UnitStatus};
 use crate::plan::Plan;
+use crate::store::is_cap_notice;
+use crate::worker::compile::CompilerMessage;
 
 /// What the report holds besides the units.
 pub struct Facts {
@@ -27,11 +29,37 @@ fn exit_code(end: PassEnd, failed: usize) -> u8 {
     }
 }
 
-/// Turns the final state of the units into the report.
+/// An up-to-date unit with the messages of the compile that made its
+/// outputs.
+fn up_to_date((path, messages): (String, Vec<CompilerMessage>)) -> UnitReport {
+    assert!(!messages.is_empty());
+    UnitReport {
+        path,
+        status: UnitStatus::UpToDate,
+        reason: String::new(),
+        duration_ms: 0,
+        messages,
+        tainted: false,
+        note: None,
+    }
+}
+
+/// The warnings of the units of a report.
+fn warnings(reports: &[UnitReport]) -> usize {
+    reports
+        .iter()
+        .flat_map(|unit| &unit.messages)
+        .filter(|message| message.kind == "warning" && !is_cap_notice(message))
+        .count()
+}
+
+/// Turns the final state of the units into the report. `kept` holds the
+/// up-to-date units whose last compile gave messages.
 pub fn report(
     plan: &Plan,
     id_of: &FxHashMap<&str, u32>,
     mut units: FxHashMap<u32, UnitState>,
+    kept: Vec<(String, Vec<CompilerMessage>)>,
     end: PassEnd,
     notes: Vec<String>,
     facts: Facts,
@@ -78,7 +106,7 @@ pub fn report(
             UnitStatus::Fetched(_) => summary.fetched += 1,
             UnitStatus::Failed => summary.failed += 1,
             UnitStatus::NotRun => summary.not_run += 1,
-            UnitStatus::Skipped(_) => {}
+            UnitStatus::Skipped(_) | UnitStatus::UpToDate => {}
         }
         summary.tainted += usize::from(report.tainted);
         reports.push(report);
@@ -99,7 +127,9 @@ pub fn report(
             note: None,
         });
     }
+    reports.extend(kept.into_iter().map(up_to_date));
     reports.sort_by(|a, b| a.path.cmp(&b.path));
+    summary.warnings = warnings(&reports);
     BuildReport {
         exit: exit_code(end, summary.failed),
         build: facts.build,
@@ -113,5 +143,7 @@ pub fn report(
         setup: facts.setup,
         elapsed_ms: facts.elapsed_ms,
         schema_images: Default::default(),
+        up_to_date: plan.unchanged.clone(),
+        log: None,
     }
 }

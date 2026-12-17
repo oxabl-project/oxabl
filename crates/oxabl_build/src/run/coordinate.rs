@@ -230,6 +230,10 @@ impl<'a, 'b> Coordinator<'a, 'b> {
                     }
                 }
                 Ok(Msg::Fetched { unit, hit }) => self.answered(state, unit, hit),
+                Ok(Msg::FetchRefused { unit, why }) => state.notes.push(format!(
+                    "{}: a cached set was not used: {why}",
+                    self.ctx.infos[&unit].path
+                )),
                 Ok(Msg::FetchEnded) => self.fetch_ended(),
                 Ok(Msg::WorkerLost {
                     worker,

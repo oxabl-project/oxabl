@@ -66,6 +66,12 @@ fn relative(root: &Path, key: &str, directory: &Path) -> Result<String, BuildErr
     Ok(parts.join("/"))
 }
 
+/// The artifact path of the compiler messages of the unit whose output name
+/// is `output`: `msg/<output name>.msg`.
+pub fn messages_artifact(output: &str) -> String {
+    format!("msg/{output}.msg")
+}
+
 /// `name` without its extension.
 fn stem(name: &str) -> &str {
     match name.rsplit_once('.') {
