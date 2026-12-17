@@ -334,3 +334,57 @@ fn a_build_removes_the_staged_latest_log_that_a_crash_left() {
     assert!(!workspace.exists(".oxabl/build/logs/.latest.log.01OLDBUILD"));
     assert!(workspace.exists(".oxabl/build/logs/latest.log"));
 }
+
+/// A project whose worker has its installation at `dlc`, with the cache in
+/// `cache`: two of them stand for two machines.
+fn machine(cache: &TempDir, dlc: &str) -> Built {
+    let workspace = Built::new();
+    workspace.cache_in(cache.path());
+    workspace.set_environment(&serde_json::json!({
+        "env": { "dlc": dlc, "dlc_real": "/opt/openedge/real" }
+    }));
+    workspace.write("src/w.p", "/* FAKE-WARN-DLC */\nMESSAGE \"w\".\n");
+    workspace
+}
+
+fn message_files(run: &common::built::Run) -> Vec<String> {
+    of_kind(&run.events(), "message")
+        .iter()
+        .map(|event| event["file"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn a_cached_message_about_a_dlc_file_names_the_dlc_of_the_machine_that_reads_it() {
+    let cache = TempDir::new().unwrap();
+    let first = machine(&cache, "/opt/machine-a/dlc");
+    let run = first.build_with(&["--events"]);
+    run.succeeded();
+    assert_eq!(
+        message_files(&run),
+        ["/opt/machine-a/dlc/src/dlc-include.i"],
+        "a compile shows the name that the compiler gave"
+    );
+
+    let second = machine(&cache, "/opt/machine-b/dlc");
+    let run = second.build_with(&["--events"]);
+
+    run.succeeded();
+    assert!(second.compiled().is_empty(), "{:?}", second.compiled());
+    assert_eq!(
+        message_files(&run),
+        ["/opt/machine-b/dlc/src/dlc-include.i"],
+        "the set names no directory of the first machine: {}",
+        run.stderr
+    );
+    let held: Vec<_> = common::cache::entries(cache.path())
+        .into_iter()
+        .flat_map(|entry| common::cache::entry_files(&entry))
+        .filter(|(path, _)| path.starts_with("msg/"))
+        .map(|(_, disk)| std::fs::read(disk).unwrap())
+        .collect();
+    assert_eq!(held.len(), 1);
+    let text = String::from_utf8_lossy(&held[0]);
+    assert!(text.contains("$DLC/src/dlc-include.i"), "{text}");
+    assert!(!text.contains("machine-a"), "{text}");
+}

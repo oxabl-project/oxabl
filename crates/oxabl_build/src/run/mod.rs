@@ -7,6 +7,7 @@ mod fetch;
 mod finish;
 mod installed;
 mod log;
+mod message_names;
 mod pass;
 mod prepare;
 mod record;
@@ -267,6 +268,10 @@ pub fn build(
         cancel: &cancel,
         cache: &*cache,
         fetch,
+        message_names: message_names::MessageNames::new(
+            environment.facts.get("dlc"),
+            &workspace.config.build.libraries,
+        ),
         messages_stage: settings
             .state_dir
             .join("stage")

@@ -1422,7 +1422,10 @@ outputs, so the warnings of a project come back at the first build after the
 editor starts, which finds every unit up to date. `MessageStore` skips a set
 equal to the stored one and keeps a second index by file, so a build in which
 no message changed makes no `diagnostics.set` call and a call costs the
-messages of its file. When `build-started` says
+messages of its file. A message file is relative to the root, or absolute (an
+include of the worker's installation, which stays where the compiler put it and is
+never joined under the root); a name in canonical form that no build resolved
+(`$DLC/...`, `$LIB:...`) gets no diagnostic. When `build-started` says
 `kept_messages` and the build ends with exit 0, every unit that the build gave
 no messages has none now, and its set is cleared; a failed or cancelled build
 keeps the sets of the units it did not reach. An older `oxabl` sends no

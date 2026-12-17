@@ -112,7 +112,13 @@ impl Compiler {
         }
         out.says.extend(found_in_text.says.iter().cloned());
         for (fault, row) in &found_in_text.faults {
-            apply(*fault, *row, &found.shown, unit, ctx.faults, out);
+            match fault {
+                Fault::WarnDlc => {
+                    let file = format!("{}/src/dlc-include.i", ctx.dlc.display());
+                    out.warn(&file, *row, "FAKE-WARN-DLC");
+                }
+                _ => apply(*fault, *row, &found.shown, unit, ctx.faults, out),
+            }
         }
         for path in &found_in_text.reads {
             if let Ok(bytes) = std::fs::read(path) {
@@ -276,6 +282,7 @@ fn apply(fault: Fault, row: usize, file: &str, unit: &str, faults: &Faults, out:
         Fault::Fail => out.fail(file, row, 1234, "FAKE-FAIL"),
         Fault::FailNamed => out.fail(file, row, 1234, &format!("\"{file}\" was not found.")),
         Fault::Warn => out.warn(file, row, "FAKE-WARN"),
+        Fault::WarnDlc => {}
         Fault::WarnNoPosition => out.warn_without_position("FAKE-WARN-NOPOS"),
         Fault::Crash => std::process::exit(1),
         Fault::FailOnce => {

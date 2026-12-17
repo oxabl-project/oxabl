@@ -98,7 +98,7 @@ fn install(
     let info = &ctx.infos[&arrival.unit];
     let messages_file = plan.stage.join(&info.messages_artifact);
     let (messages, size, hash) = match staged_messages(&messages_file) {
-        Ok(read) => read,
+        Ok((messages, size, hash)) => (ctx.message_names.local_set(messages), size, hash),
         Err(why) => {
             ctx.cache.reject(&[arrival.key]);
             let _ = tx.send(Msg::FetchRefused {

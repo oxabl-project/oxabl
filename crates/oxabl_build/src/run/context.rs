@@ -73,6 +73,9 @@ pub struct Ctx<'a> {
     /// Where a build writes the messages file of each set it offers a cache,
     /// `<state>/stage/<build id>/messages`.
     pub messages_stage: PathBuf,
+    /// The worker's `$DLC` and libraries, for the file names of the messages
+    /// that a cache set holds.
+    pub message_names: super::message_names::MessageNames,
     pub verify: Option<Verify<'a>>,
     /// Observes what the compiler reads for units oxabl cannot read.
     pub observer: Option<Observer<'a>>,

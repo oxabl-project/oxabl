@@ -239,7 +239,7 @@ fn offered_set(
             blake3: row.hash,
         })
         .collect();
-    let Some(bytes) = encode_offered_messages(messages) else {
+    let Some(bytes) = encode_offered_messages(&ctx.message_names.canonical_set(messages)) else {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             format!("its messages take more than {MAX_MESSAGES_BYTES} bytes"),

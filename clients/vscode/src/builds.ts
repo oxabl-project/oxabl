@@ -15,6 +15,7 @@ import { readRootConfig, type RootConfig } from "./cli";
 import {
   BuildProgress,
   MessageStore,
+  messagePath,
   finishedText,
   renderStatus,
   shouldWarnUnkeyed,
@@ -692,7 +693,11 @@ export class BuildController implements vscode.Disposable {
   /** Replace the messages of one unit and refresh the diagnostics of the files it touched. */
   private applyMessages(root: Root, unit: string, messages: BuildMessage[]): void {
     for (const file of root.messages.set(unit, messages)) {
-      const uri = vscode.Uri.file(path.join(root.dir, file));
+      const where = messagePath(root.dir, file);
+      if (where === undefined) {
+        continue;
+      }
+      const uri = vscode.Uri.file(where);
       this.diagnostics.set(
         uri,
         root.messages.forFile(file).map((m) => {

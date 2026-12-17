@@ -8,7 +8,7 @@ pub struct CompileKey(pub [u8; 32]);
 
 /// The context of [`set_key`]. A change of what a set holds, or of the
 /// encoding of its messages, needs a new context.
-const SET_KEY_CONTEXT: &str = "oxabl 2026-12 artifact set with messages v1";
+const SET_KEY_CONTEXT: &str = "oxabl 2026-12 artifact set with messages v2";
 
 /// The key that a cache files the set of a unit under, made from the unit's
 /// compile key. A set holds the compiler messages beside the outputs since
@@ -210,10 +210,17 @@ mod tests {
     /// encoding that sets under it hold. A row never changes. A change of the
     /// encoding, of its version byte or of its bounds is a new context, so no
     /// build reads a set that an older build wrote and fails on it for good.
-    const ENCODINGS: &[(&str, &str)] = &[(
-        "oxabl 2026-12 artifact set with messages v1",
-        "cfacbb020438c970e85afd99762c305d6fbab272cbb904e8341600f58733050e",
-    )];
+    const ENCODINGS: &[(&str, &str)] = &[
+        (
+            "oxabl 2026-12 artifact set with messages v1",
+            "cfacbb020438c970e85afd99762c305d6fbab272cbb904e8341600f58733050e",
+        ),
+        // The file names of the messages became canonical (`$DLC/...`).
+        (
+            "oxabl 2026-12 artifact set with messages v2",
+            "cfacbb020438c970e85afd99762c305d6fbab272cbb904e8341600f58733050e",
+        ),
+    ];
 
     fn fingerprint() -> String {
         let message = |at: usize| CompilerMessage {

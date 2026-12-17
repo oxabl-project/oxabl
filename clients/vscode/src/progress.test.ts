@@ -1,8 +1,10 @@
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
   BuildProgress,
   MessageStore,
+  messagePath,
   finishedText,
   formatDuration,
   renderStatus,
@@ -124,6 +126,18 @@ describe("BuildProgress", () => {
         messages: [{ type: "warning", file: "a.p", row: 0, column: 0, number: 214, text: "nested" }],
       },
     ]);
+  });
+});
+
+describe("messagePath", () => {
+  it("joins a relative name under the root and keeps an absolute one", () => {
+    expect(messagePath("/w/root", "src/a.p")).toBe(path.join("/w/root", "src/a.p"));
+    expect(messagePath("/w/root", "/psc/dlc/src/x.i")).toBe("/psc/dlc/src/x.i");
+  });
+
+  it("names no file for a canonical form that no build resolved", () => {
+    expect(messagePath("/w/root", "$DLC/src/x.i")).toBeUndefined();
+    expect(messagePath("/w/root", "$LIB:acme<<a.p>>")).toBeUndefined();
   });
 });
 

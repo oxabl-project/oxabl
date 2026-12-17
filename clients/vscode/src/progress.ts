@@ -5,6 +5,8 @@
 //
 // Like `server.ts`, this module is free of any `vscode` import.
 
+import * as path from "node:path";
+
 export interface BuildMessage {
   type: "error" | "warning";
   file: string;
@@ -153,6 +155,20 @@ export class BuildProgress {
 const FIRST_BUILD_MIN_UNITS = 500;
 
 const num = (v: unknown): number => (typeof v === "number" ? v : 0);
+
+/**
+ * The host path that a message's file names, or undefined when it names none.
+ * A name under the root is relative to it. An absolute name (an include of the
+ * worker's installation) stays as it is, and is never joined under the root. A
+ * name in canonical form that no build resolved (`$DLC/...`, `$LIB:...`) is no
+ * file here.
+ */
+export function messagePath(rootDir: string, file: string): string | undefined {
+  if (file.startsWith("$")) {
+    return undefined;
+  }
+  return path.isAbsolute(file) ? file : path.join(rootDir, file);
+}
 
 const sameMessage = (a: BuildMessage, b: BuildMessage): boolean =>
   a.type === b.type && a.file === b.file && a.row === b.row && a.column === b.column && a.number === b.number && a.text === b.text;

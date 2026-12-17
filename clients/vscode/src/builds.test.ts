@@ -397,6 +397,18 @@ describe("the compiler messages in the Problems panel", () => {
     expect(shown()).toEqual([{ message: "nested", severity: 1 }]);
   });
 
+  it("puts the message of a file outside the root where it is, and none for a name that no build resolved", async () => {
+    await firstBuild();
+    const dlc = { ...warning, file: "/psc/dlc/src/x.i" };
+    const unresolved = { ...warning, file: "$DLC/src/y.i" };
+
+    await secondBuild([{ ...started, rebuild: 0 }, dlc, unresolved, { event: "unit-up-to-date", path: "w.p" }], 0);
+
+    expect(state.diagnostics.get("/psc/dlc/src/x.i")).toEqual([{ message: "nested", severity: 1 }]);
+    expect([...state.diagnostics.keys()].filter((file) => file.includes("$DLC"))).toEqual([]);
+    expect(state.diagnostics.has(path.join(state.folder, "psc/dlc/src/x.i"))).toBe(false);
+  });
+
   it("shows the warning of a unit that a cache gave", async () => {
     await firstBuild();
 

@@ -73,8 +73,16 @@ compile can store a good set under the key and the unit is not a silent miss at 
 A remote tier keeps what it has. A build never offers a set whose messages file is larger than
 that bound, so it does not write a set that it would refuse to read.
 
+**File names in a set.** The compiler names a file below the worker's `$DLC`, or in a
+`[build.libraries]` library, by the worker's own path. The messages file of a set holds the
+canonical form instead (`$DLC/<path>`, `$LIB:<name><rest>`), so a set that another machine
+fetches names no directory of the machine that made it. A build that reads a set gives each
+such name back as a path of its own worker. A compile, an up-to-date unit and a fetched unit
+therefore show the same name that the compiler gave: the worker's absolute path. Any other name
+(relative to the root, or outside `$DLC` and the libraries) stays as it is.
+
 **The set key.** A cache files the set of a unit under `derive_key("oxabl 2026-12 artifact
-set with messages v1", compile_key)`, not under the compile key itself. A set of an older
+set with messages v2", compile_key)`, not under the compile key itself. A set of an older
 oxabl has no messages file and is filed under the compile key, so this build never reads
 it: a unit is never fetched without its messages, and the older set cannot hold the key
 that a new set needs (a local entry or a remote set that exists is `AlreadyPresent`, and is

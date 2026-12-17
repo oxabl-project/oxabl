@@ -50,6 +50,7 @@
 //! `FAKE-FAIL-NAMED` (an error whose text quotes the file name as the compiler
 //! sees it), `FAKE-FAIL-ONCE` (the first compile only), `FAKE-FAIL-TWICE` (the first two compiles), `FAKE-FAIL-SILENT` (a
 //! failure with no message), `FAKE-WARN`,
+//! `FAKE-WARN-DLC` (a warning that names a file below the DLC by its absolute path),
 //! `FAKE-WARN-NOPOS` (a warning with a number and no file, row or column),
 //! `FAKE-CRASH` (exit 1), `FAKE-CRASH-ONCE`, `FAKE-HANG`, `FAKE-SLOW` (two
 //! seconds before the outputs), `FAKE-NO-OUTPUT` (success with no output
