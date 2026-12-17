@@ -1,6 +1,6 @@
 # What `oxabl build` reports
 
-This page is for people who run `oxabl build` and for tools that read what it prints. It covers the text, the event stream (`--events`), the report file (`--report`) and the exit codes. For the other parts of the command, see [`oxabl build`](overview.md#oxabl-build). To drive `oxabl build` from another tool, see the [wrapper guide](build-wrapper.md).
+This page is for people who run `oxabl build` and for tools that read what it prints. It covers the text, the log file, the event stream (`--events`), the report file (`--report`) and the exit codes. For the other parts of the command, see [`oxabl build`](overview.md#oxabl-build). To drive `oxabl build` from another tool, see the [wrapper guide](build-wrapper.md).
 
 ## Where the output goes
 
@@ -48,6 +48,12 @@ Three levels:
 - `--all` also names every up-to-date unit.
 
 With `--events`, the text goes to stderr.
+
+## The log file
+
+Each build writes the default text, with the warnings of the build first (`warning: <text>`), to `<state>/logs/<build id>/build.log`, and copies it to `<state>/logs/latest.log`. `<state>` is `[build].state` (default `.oxabl/build`). The log file has the default level whatever level the command line asks for. The report names it in `log`. Oxabl keeps the log directories of the last five builds; `latest.log` is the log of the last build that ended. A build that stops with an error before it starts writes no log file: the error is on stderr.
+
+The same directory holds `worker-<n>.log` for each worker that printed something outside the protocol, such as a message of the AVM at its start. A worker log that stays empty is removed when the build ends.
 
 ## The event stream
 
@@ -213,6 +219,7 @@ The report has more counts (`not_run`, `tainted`, `up_to_date`, `warnings`).
   "environment": "a33724bac811a0901d4c94fa2ec3e74d5952dff47a09362e9223a40ffd24fdac",
   "exit": 1,
   "format": 1,
+  "log": "/work/acme/.oxabl/build/logs/01M6J9YBYMXZSXNTHHPMRGQZG7/build.log",
   "notes": [],
   "schema_images": { "imaged": ["ledger"], "reused": [] },
   "store": { "generation": 1 },
@@ -258,6 +265,7 @@ The report has more counts (`not_run`, `tainted`, `up_to_date`, `warnings`).
 | `environment` | The identity of the compile environment (64 hex characters). |
 | `store.generation` | The generation of the graph store after the build. |
 | `summary` | The counts: `compiled`, `fetched`, `failed`, `skipped`, `not_run` (units that did not run because of `--fail-fast` or a cancel), `tainted` (units that compiled after a unit in their closure failed), `up_to_date` (units that needed no work), `warnings` (the warnings of the units in `units`, those of up-to-date units included). |
+| `log` | The absolute path of the log file of the build (see [The log file](#the-log-file)), or `null` when oxabl could not write it; a note then says why. |
 | `timing` | `setup_ms` is the time before the first compile (refresh, probe, keys). `elapsed_ms` is the total. `setup` splits `setup_ms` into phases, in milliseconds: `refresh_ms` (the refresh of the graph), `workers_ms` (the start and the handshake of the workers), `raw_digest_ms` (the raw digest passes that tell whether the schema image of the last build still holds) and `imaging_ms` (the schema image of the databases whose stored image did not hold; `0` when every image was reused), `keys_ms` (the keys, with the `$DLC` hash phase, which `dlc_hash_ms` gives alone), `plan_ms`, and `prune_ms` (the pruning of the output directories). The refresh runs at the same time as the worker start and the imaging, so the phases do not add up to `setup_ms`. |
 | `schema_images` | The logical names of the databases whose schema image the build `reused` from the last build (the raw digest was equal) and the ones it `imaged`. |
 | `notes` | Warnings of the build, as text. Oxabl prints the same warnings on stderr. |

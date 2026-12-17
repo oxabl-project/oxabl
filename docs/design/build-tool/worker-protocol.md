@@ -65,7 +65,9 @@ A literal `{` is written `{{`. Any other placeholder is a configuration error.
 
 Oxabl starts the command with its working directory at the host workspace root, in a new
 process group, with stdin and stdout as pipes and stderr to the worker log
-(`<state>/logs/<build-id>/worker-<n>.log`; oxabl keeps the logs of the last five builds).
+(`<state>/logs/<build-id>/worker-<n>.log`; oxabl keeps the logs of the last five builds,
+and removes a worker log that stayed empty when the build ends: the log holds only what a
+worker prints outside the protocol).
 The environment is oxabl's own environment plus `[build.workers].env`. The working
 directory of the AVM must be the worker root. For a local `_progres` it is, because the
 host root and the worker root are equal. A container command must set it (`-w {root}`).

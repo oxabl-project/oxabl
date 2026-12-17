@@ -575,7 +575,8 @@ oxabl build [--plan [--probe]] [--all | --quiet] [--files <path>... | --since <r
   `--quiet` names only the failed and not-run units and the units with messages, and
   `--all` also names every up-to-date unit. The store and the caches keep the messages of
   each unit, so an up-to-date or fetched unit shows the warnings of the compile that made
-  its outputs. The text and the fields are in
+  its outputs. Each build writes the text to `<state>/logs/<build-id>/build.log` and
+  `<state>/logs/latest.log`. The text, the log file and the fields are in
   [What `oxabl build` reports](../build-output.md).
 - `--events` writes one JSON object per line to stdout as the build runs (`unit-started`,
   `unit-finished`, `unit-fetched`, `unit-up-to-date`, `message`, `worker-lost`, `summary`). The downstream

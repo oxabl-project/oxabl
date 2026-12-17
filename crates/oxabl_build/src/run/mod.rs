@@ -6,6 +6,7 @@ mod coordinate;
 mod fetch;
 mod finish;
 mod installed;
+mod log;
 mod pass;
 mod prepare;
 mod record;
@@ -397,6 +398,12 @@ pub fn build(
         reused: origin.reused,
         imaged: origin.imaged,
     };
+    match log::write(&settings.state_dir, &report) {
+        Ok(path) => report.log = Some(path),
+        Err(error) => report
+            .notes
+            .push(format!("cannot write the log of the build: {error}")),
+    }
     if let Some(sink) = &mut sink {
         let summary = &report.summary;
         sink(&Event::Summary {

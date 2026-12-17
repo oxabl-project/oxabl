@@ -16,7 +16,8 @@ Part of [the oxabl build PRD](../build-tool.md).
 | `<state>/build.lock` | The workspace lock. |
 | `<state>/stage/<build-id>/` | Compile and fetch stages of one build. |
 | `<state>/worker/<program-hash>/oxabl_worker.p` | The worker program (header, compile part and driver part), written once per hash of the whole program. |
-| `<state>/logs/<build-id>/` | Worker logs of the last five builds. |
+| `<state>/logs/<build-id>/` | The log of the build (`build.log`) and the worker logs (`worker-<n>.log`, only for a worker that printed something outside the protocol) of the last five builds. |
+| `<state>/logs/latest.log` | A copy of the `build.log` of the last build. |
 
 `<state>` is `[build].state`, default `.oxabl/build`. It must be under the workspace root,
 because the workers read the program and write the stage through the root. The store file

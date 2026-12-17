@@ -85,11 +85,12 @@ rebuild    src/update.p  named: inc/defs.i
   `  <error|warning> <number> <file>:<row>:<column>: <text>`. The counts come last: `compiled N, failed N, ..., N up to date, N warnings in 1.2s`.
 - A warning stays: an up-to-date unit, or a unit from a cache, is listed as `up to date` or `fetched` with the messages of the compile that made its r-code, until a compile no longer gives them.
 - `--quiet` lists only failed and not-run units and units with messages. `--all` also lists every up-to-date unit.
+- Each build also writes its text to `.oxabl/build/logs/<build id>/build.log` and `.oxabl/build/logs/latest.log` (the report's `log` field names the first).
 - `--json`: the report as one JSON document on stdout (with `--plan`, the plan; with `--probe`, the probe).
 - `--report FILE`: the same report written to a file; works with any output.
 - `--events`: one JSON object per line on stdout while the build runs, human text on stderr. Not combinable with `--json`.
 
-Report fields: `exit`, `summary` (`compiled`, `fetched`, `failed`, `skipped`, `not_run`, `up_to_date`, `warnings`, ...), and `units[]` with `path`, `status` (`ok`, `fail`, `skipped`, `not-run`, `up-to-date`), `reason`, `messages[]` (`type` `warning`|`error`, `number`, `file`, `row`, `column`, `text`). A message's `file` can be an include. Row and column `0` mean no position. An up-to-date unit is listed only when it has messages.
+Report fields: `exit`, `summary` (`compiled`, `fetched`, `failed`, `skipped`, `not_run`, `up_to_date`, `warnings`, ...), `log`, and `units[]` with `path`, `status` (`ok`, `fail`, `skipped`, `not-run`, `up-to-date`), `reason`, `messages[]` (`type` `warning`|`error`, `number`, `file`, `row`, `column`, `text`). A message's `file` can be an include. Row and column `0` mean no position. An up-to-date unit is listed only when it has messages.
 
 Events: `build-started`, `unit-started`, `message`, `unit-finished` (`status` `ok`|`fail`), `unit-fetched`, `unit-up-to-date`, `worker-lost`, `summary` (last, with `exit`). The `message` events of a unit come before its `unit-finished`, `unit-fetched` or `unit-up-to-date`.
 

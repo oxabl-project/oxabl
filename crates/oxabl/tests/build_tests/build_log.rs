@@ -1,6 +1,6 @@
 //! The build log: the text of `oxabl build` names what happened to each unit,
-//! and the messages of a unit stay known while the unit is up to date or
-//! comes from a cache. The worker is the fake
+//! the log file holds the same text, and the messages of a unit stay known
+//! while the unit is up to date or comes from a cache. The worker is the fake
 //! AVM.
 
 use crate::common;
@@ -253,4 +253,37 @@ fn quiet_names_only_the_problems_and_all_names_every_up_to_date_unit() {
         "{}",
         all.stdout
     );
+}
+
+#[test]
+fn each_build_writes_its_log_file_and_the_latest_log() {
+    let workspace = Built::new();
+    workspace.write("src/w.p", WARNS);
+    workspace.write("src/ok.p", CLEAN);
+
+    let run = workspace.build_with(&["--quiet", "--report", "report.json"]);
+
+    run.succeeded();
+    let report: Value = serde_json::from_str(&workspace.read("report.json")).unwrap();
+    let log = report["log"].as_str().expect("the report names the log");
+    let text = std::fs::read_to_string(log).unwrap();
+    assert!(
+        text.contains("compiled   src/ok.p\ncompiled   src/w.p\n  warning 214"),
+        "the log lists every unit the build touched, also with --quiet: {text}"
+    );
+    let build = report["build"].as_str().unwrap();
+    let directory = workspace.path(".oxabl/build/logs").join(build);
+    assert_eq!(std::path::Path::new(log), directory.join("build.log"));
+    assert_eq!(workspace.read(".oxabl/build/logs/latest.log"), text);
+    let empty_worker_logs: Vec<_> = std::fs::read_dir(&directory)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.metadata().unwrap().len() == 0)
+        .map(|entry| entry.file_name())
+        .collect();
+    assert!(empty_worker_logs.is_empty(), "{empty_worker_logs:?}");
+
+    workspace.build().succeeded();
+    let latest = workspace.read(".oxabl/build/logs/latest.log");
+    assert!(latest.starts_with("up to date src/w.p\n"), "{latest}");
 }

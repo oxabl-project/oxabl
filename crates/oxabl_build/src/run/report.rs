@@ -162,6 +162,9 @@ pub struct BuildReport {
     pub schema_images: SchemaImages,
     /// Every up-to-date unit, sorted by path, for [`Listing::All`].
     pub up_to_date: Vec<String>,
+    /// The log file of the build, `<state>/logs/<build id>/build.log`, when
+    /// it was written.
+    pub log: Option<std::path::PathBuf>,
 }
 
 impl CacheReport {
@@ -321,6 +324,7 @@ impl BuildReport {
                 "imaged": self.schema_images.imaged,
             },
             "notes": self.notes,
+            "log": self.log.as_ref().map(|log| log.to_string_lossy()),
             "units": units,
         })
     }

@@ -143,5 +143,6 @@ pub fn report(
         elapsed_ms: facts.elapsed_ms,
         schema_images: Default::default(),
         up_to_date: plan.unchanged.clone(),
+        log: None,
     }
 }
