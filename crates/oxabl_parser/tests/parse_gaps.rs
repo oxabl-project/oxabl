@@ -881,3 +881,54 @@ fn a_block_may_not_lack_its_end_in_a_text_that_has_another() {
     }
 }
 
+// ---- 7. WHILE after the PRESELECT clause -----------------------------------
+
+#[track_caller]
+fn do_while(source: &str) -> (bool, bool) {
+    let program = parse_clean(source);
+    let top = stmts(&program, program.statements);
+    let [stmt] = top.as_slice() else {
+        panic!("expected one statement: {source}");
+    };
+    match &stmt.kind {
+        StatementKind::Do {
+            while_condition,
+            transaction,
+            ..
+        } => (while_condition.is_some(), *transaction),
+        StatementKind::Repeat {
+            while_condition, ..
+        } => (while_condition.is_some(), false),
+        other => panic!("expected a block, got {other:?}"),
+    }
+}
+
+#[test]
+fn preselect_takes_the_while_phrase_after_the_record_phrase() {
+    for source in [
+        "DO PRESELECT EACH t WHERE t.k = 1 EXCLUSIVE-LOCK WHILE TRUE:\n  FIND NEXT t.\nEND.",
+        "DO PRESELECT EACH t WHERE t.k = 1 EXCLUSIVE-LOCK WHILE TRUE\n  :\n  FIND NEXT t.\nEND.",
+        "DO PRESELECT EACH t WHILE x = 1 BY t.k:\n  FIND NEXT t.\nEND.",
+        "DO PRESELECT EACH t BY t.k DESCENDING WHILE x = 1:\n  FIND NEXT t.\nEND.",
+        "DO PRESELECT EACH t WHILE x = 1 BY t.k DESCENDING:\n  FIND NEXT t.\nEND.",
+        "REPEAT PRESELECT EACH t WHILE x = 1:\n  FIND NEXT t.\nEND.",
+    ] {
+        assert_eq!(do_while(source), (true, false), "{source}");
+    }
+    let (has_while, transaction) = do_while(
+        "DO PRESELECT EACH t WHILE x = 1 TRANSACTION ON ERROR UNDO, LEAVE:\n  x = 2.\nEND.",
+    );
+    assert!(has_while && transaction);
+}
+
+#[test]
+fn preselect_without_while_and_other_header_errors_stay() {
+    assert_eq!(
+        do_while("DO PRESELECT EACH t BY t.k DESCENDING:\n  x = 2.\nEND."),
+        (false, false)
+    );
+    // The compiler takes no second `WHILE` and no `TO` after the clause.
+    assert_errors("DO PRESELECT EACH t WHILE x = 1 WHILE y = 2:\n  x = 2.\nEND.");
+    assert_errors("DO PRESELECT EACH t TO 3:\n  x = 2.\nEND.");
+}
+

@@ -104,6 +104,27 @@ struct DoCountingLoop {
     by: Option<ExprId>,
 }
 
+/// What the options of a `DO` header give, read in any order.
+#[derive(Default)]
+struct DoHeader {
+    loop_var: Option<Identifier>,
+    from: Option<ExprId>,
+    to: Option<ExprId>,
+    by: Option<ExprId>,
+    while_condition: Option<ExprId>,
+    transaction: bool,
+    on_actions: SmallVec<[ExprId; 8]>,
+}
+
+impl DoHeader {
+    fn take_counting(&mut self, counting: DoCountingLoop) {
+        self.loop_var = Some(counting.var);
+        self.from = Some(counting.from);
+        self.to = Some(counting.to);
+        self.by = counting.by;
+    }
+}
+
 /// Access, static, abstract, and `SHARED` modifiers parsed after `DEFINE`.
 #[derive(Clone, Copy)]
 struct DefineModifiers {
@@ -2588,19 +2609,14 @@ impl Parser<'_> {
     fn parse_do_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // Consume DO
 
-        let mut loop_var = None;
-        let mut from = None;
-        let mut to = None;
-        let mut by = None;
-        let mut while_condition = None;
+        let mut header = DoHeader::default();
 
         // `DO [FOR b1, b2] [TRANSACTION]`, in either order: strongly scoped
         // buffers and the TRANSACTION keyword.
-        let mut transaction = false;
         loop {
             if self.check(Kind::Transaction) {
                 self.advance();
-                transaction = true;
+                header.transaction = true;
             } else if self.check(Kind::KwFor) {
                 self.skip_strong_scope_buffers();
             } else {
@@ -2611,42 +2627,22 @@ impl Parser<'_> {
         self.skip_do_stop_after();
 
         if let Some(counting) = self.parse_do_counting_loop()? {
-            loop_var = Some(counting.var);
-            from = Some(counting.from);
-            to = Some(counting.to);
-            by = counting.by;
+            header.take_counting(counting);
         }
 
-        // WHILE, TRANSACTION and the ON phrases, in any order:
-        // DO ON ERROR UNDO, LEAVE TRANSACTION WHILE i < 3:
-        // The counting loop may also follow WHILE: DO WHILE more i = 1 TO 10:
-        let mut on_actions: SmallVec<[ExprId; 8]> = SmallVec::new();
-        loop {
-            let before = self.current;
-            if while_condition.is_none() && self.check(Kind::KwWhile) {
-                self.advance();
-                while_condition = Some(self.parse_expression()?);
-                if loop_var.is_none()
-                    && let Some(counting) = self.parse_do_counting_loop()?
-                {
-                    loop_var = Some(counting.var);
-                    from = Some(counting.from);
-                    to = Some(counting.to);
-                    by = counting.by;
-                }
-            }
-            if self.check(Kind::Transaction) {
-                self.advance();
-                transaction = true;
-            }
-            on_actions.extend(self.parse_block_on_phrases());
-            if self.current == before {
-                break;
-            }
-        }
+        self.parse_do_options(&mut header)?;
 
+        // The options may follow the clause too: DO PRESELECT EACH t WHILE ok:
         while self.check(Kind::Preselect) {
             self.skip_preselect_clause()?;
+            loop {
+                let before = self.current;
+                self.parse_do_options(&mut header)?;
+                self.skip_preselect_sort();
+                if self.current == before {
+                    break;
+                }
+            }
         }
 
         self.skip_with_clause_until_block_open();
@@ -2659,18 +2655,44 @@ impl Parser<'_> {
         }
 
         let body = self.parse_block_body()?;
-        let on_actions = self.push_expr_list(&on_actions);
+        let on_actions = self.push_expr_list(&header.on_actions);
 
         Ok(self.stmt(StatementKind::Do {
-            loop_var,
-            from,
-            to,
-            by,
-            while_condition,
-            transaction,
+            loop_var: header.loop_var,
+            from: header.from,
+            to: header.to,
+            by: header.by,
+            while_condition: header.while_condition,
+            transaction: header.transaction,
             on_actions,
             body,
         }))
+    }
+
+    /// The WHILE, TRANSACTION and ON phrases of a `DO` header, in any order:
+    /// `DO ON ERROR UNDO, LEAVE TRANSACTION WHILE i < 3:`.
+    /// The counting loop may also follow WHILE: `DO WHILE more i = 1 TO 10:`.
+    fn parse_do_options(&mut self, header: &mut DoHeader) -> ParseResult<()> {
+        loop {
+            let before = self.current;
+            if header.while_condition.is_none() && self.check(Kind::KwWhile) {
+                self.advance();
+                header.while_condition = Some(self.parse_expression()?);
+                if header.loop_var.is_none()
+                    && let Some(counting) = self.parse_do_counting_loop()?
+                {
+                    header.take_counting(counting);
+                }
+            }
+            if self.check(Kind::Transaction) {
+                self.advance();
+                header.transaction = true;
+            }
+            header.on_actions.extend(self.parse_block_on_phrases());
+            if self.current == before {
+                return Ok(());
+            }
+        }
     }
 
     /// Consume an optional `STOP-AFTER expr` clause on a `DO` header.
@@ -2986,8 +3008,25 @@ impl Parser<'_> {
 
         // Optional PRESELECT EACH/FIRST/LAST table [lock] [WHERE cond] [lock]
         // Multiple tables may be comma-joined: PRESELECT EACH t1 NO-LOCK, EACH t2 NO-LOCK
+        // WHILE and the other options may follow it: REPEAT PRESELECT EACH t WHILE ok:
+        let mut while_condition = while_condition;
         while self.check(Kind::Preselect) {
             self.skip_preselect_clause()?;
+            loop {
+                let before = self.current;
+                if while_condition.is_none() && self.check(Kind::KwWhile) {
+                    self.advance();
+                    while_condition = Some(self.parse_expression()?);
+                }
+                on_actions.extend(self.parse_block_on_phrases());
+                if self.check(Kind::Transaction) {
+                    self.advance();
+                }
+                self.skip_preselect_sort();
+                if self.current == before {
+                    break;
+                }
+            }
         }
 
         // Expect colon (or period for legacy code)
@@ -3049,14 +3088,25 @@ impl Parser<'_> {
         if self.check(Kind::KwBreak) {
             self.advance();
         }
+        self.skip_preselect_sort();
+        self.note_dropped(preselect_start);
+        Ok(())
+    }
+
+    /// Skip `BY field [DESCENDING]` of a `PRESELECT` clause, which the compiler
+    /// also takes after the `WHILE` of the header.
+    fn skip_preselect_sort(&mut self) {
+        let sort_start = self.current;
         while self.check(Kind::By) {
             self.advance();
             if Self::can_be_identifier(self.peek().kind) {
-                self.parse_postfix().ok();
+                self.parse_expression_dropped();
+            }
+            if self.check(Kind::Descending) || self.check(Kind::Ascending) {
+                self.advance();
             }
         }
-        self.note_dropped(preselect_start);
-        Ok(())
+        self.note_dropped(sort_start);
     }
 
     /// Consume the `ERROR` modifier of `RETURN ERROR`; it lexes as an identifier.

@@ -44,3 +44,14 @@ fn a_block_the_end_of_the_text_closes_gets_its_body_indented() {
     assert_stable("REPEAT:\n    UPDATE x.\n    IF x = 1 THEN\n        UPDATE y.\n");
 }
 
+#[test]
+fn preselect_with_a_while_phrase_is_stable() {
+    assert_stable(
+        "DO PRESELECT EACH tt WHERE tt.k = 1 EXCLUSIVE-LOCK WHILE TRUE:\n    FIND NEXT tt NO-ERROR.\nEND.\n",
+    );
+    assert_stable(
+        "REPEAT PRESELECT EACH tt WHILE x = 1 BY tt.k DESCENDING TRANSACTION:\n    x = 2.\nEND.\n",
+    );
+    assert_stable("DO PRESELECT EACH tt WHILE x = 1 BY tt.k:\n    x = 2.\nEND.\n");
+}
+
