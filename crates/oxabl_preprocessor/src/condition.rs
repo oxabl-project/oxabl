@@ -334,6 +334,13 @@ fn tokenize(input: &str) -> Vec<CondToken> {
     while i < bytes.len() {
         match bytes[i] {
             b' ' | b'\t' | b'\r' | b'\n' => i += 1,
+            // A period that ends a word ends the condition, as it ends a
+            // statement: `&IF NOT {&DEBUG} &THEN` with the value `FALSE .`
+            // reads `NOT FALSE`. A period inside a name or number does not.
+            b'.' if bytes.get(i + 1).is_none_or(u8::is_ascii_whitespace) => break,
+            // The compiler takes an `&ELSE` that stands last before `&THEN` as
+            // no text.
+            b'&' if only_else_left(&bytes[i..]) => break,
             b'(' => {
                 tokens.push(CondToken::LParen);
                 i += 1;
@@ -490,6 +497,13 @@ fn tokenize(input: &str) -> Vec<CondToken> {
     }
 
     tokens
+}
+
+/// Whether `rest`, which starts at a `&`, is `&ELSE` and then nothing.
+fn only_else_left(rest: &[u8]) -> bool {
+    rest.get(1..5)
+        .is_some_and(|word| word.eq_ignore_ascii_case(b"else"))
+        && rest[5..].iter().all(u8::is_ascii_whitespace)
 }
 
 /// The offset after the block comment that starts at `start`. Comments nest.
