@@ -204,6 +204,54 @@ const SPECS: [Spec; 27] = {
     ]
 };
 
+/// The position of each encoding in `SPECS`. The match has no wildcard arm, so
+/// a new variant does not compile until it is listed here.
+const fn position(encoding: SourceEncoding) -> usize {
+    use SourceEncoding as E;
+    match encoding {
+        E::Utf8 => 0,
+        E::Iso8859_1 => 1,
+        E::Iso8859_2 => 2,
+        E::Iso8859_3 => 3,
+        E::Iso8859_4 => 4,
+        E::Iso8859_5 => 5,
+        E::Iso8859_6 => 6,
+        E::Iso8859_7 => 7,
+        E::Iso8859_8 => 8,
+        E::Iso8859_9 => 9,
+        E::Iso8859_10 => 10,
+        E::Iso8859_15 => 11,
+        E::Windows1250 => 12,
+        E::Windows1251 => 13,
+        E::Windows1252 => 14,
+        E::Windows1253 => 15,
+        E::Windows1254 => 16,
+        E::Windows1255 => 17,
+        E::Windows1256 => 18,
+        E::Windows1257 => 19,
+        E::Windows1258 => 20,
+        E::Ibm437 => 21,
+        E::Ibm850 => 22,
+        E::Ibm852 => 23,
+        E::Ibm866 => 24,
+        E::Koi8R => 25,
+        E::Koi8U => 26,
+    }
+}
+
+// `SourceEncoding::spec` indexes `SPECS` by discriminant: a row that is
+// missing, doubled or out of order fails the build.
+const _: () = {
+    let mut index = 0;
+    while index < SPECS.len() {
+        let encoding = SPECS[index].encoding;
+        assert!(encoding as usize == index);
+        assert!(position(encoding) == index);
+        index += 1;
+    }
+    assert!(position(SourceEncoding::Koi8U) + 1 == SPECS.len());
+};
+
 /// How the bytes of one encoding become text.
 #[derive(Clone, Copy)]
 enum Codec {
@@ -303,10 +351,7 @@ impl SourceEncoding {
     };
 
     fn spec(self) -> &'static Spec {
-        match SPECS.iter().find(|spec| spec.encoding == self) {
-            Some(spec) => spec,
-            None => unreachable!("SPECS lists every encoding"),
-        }
+        &SPECS[self as usize]
     }
 
     /// The name `oxabl.toml` uses for this encoding.
