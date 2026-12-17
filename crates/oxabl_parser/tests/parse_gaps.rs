@@ -881,6 +881,120 @@ fn a_block_may_not_lack_its_end_in_a_text_that_has_another() {
     }
 }
 
+/// No error from the compiler.
+const OK: &str = "";
+
+/// Texts that end in an open `CASE` or in a block around one, with the
+/// compiler's answer: `OK`, or the number of its error. An open `CASE` follows
+/// its own rule: the `END` count of the text does not matter, but a block other
+/// than a `CASE` that encloses it is error 3585.
+const OPEN_CASE_ROWS: &[(&str, &str)] = &[
+    // A `CASE` that no other block encloses is no error.
+    ("CASE x:\n  WHEN 1 THEN DO:\n    x = 2.\n  END.\n", OK),
+    (
+        "CASE x:\n  WHEN 1 THEN DO:\n    x = 2.\n  END.\n  WHEN 2 THEN x = 3.\n",
+        OK,
+    ),
+    ("DO:\n  x = 1.\nEND.\nCASE x:\n  WHEN 1 THEN x = 2.\n", OK),
+    (
+        "PROCEDURE p:\n  x = 1.\nEND PROCEDURE.\nCASE x:\n  WHEN 1 THEN x = 2.\n",
+        OK,
+    ),
+    (
+        "CASE x:\n  WHEN 1 THEN x = 2.\nEND CASE.\nCASE y:\n  WHEN 1 THEN x = 2.\n",
+        OK,
+    ),
+    (
+        "CASE x:\n  WHEN 1 THEN x = 2.\nEND.\nCASE y:\n  WHEN 1 THEN x = 3.\n",
+        OK,
+    ),
+    (
+        "IF x = 1 THEN DO:\n  x = 2.\nEND.\nCASE x:\n  WHEN 1 THEN x = 2.\n",
+        OK,
+    ),
+    (
+        "DO:\n  x = 1.\nEND.\nCASE x:\n  WHEN 1 THEN DO:\n    x = 2.\n  END.\n  OTHERWISE x = 3.\n",
+        OK,
+    ),
+    // The `WHEN` branch is no block: a `CASE` in it, or after an `IF`, is not enclosed.
+    (
+        "CASE x:\n  WHEN 1 THEN CASE y:\n    WHEN 1 THEN x = 3.\n",
+        OK,
+    ),
+    ("IF x = 1 THEN CASE y:\n  WHEN 1 THEN x = 2.\n", OK),
+    // An open `DO` inside an open `CASE`, and no `END` elsewhere.
+    ("CASE x:\n  WHEN 1 THEN DO:\n    x = 2.\n", OK),
+    // A block that encloses the open `CASE` is error 3585.
+    ("DO:\n  CASE x:\n    WHEN 1 THEN x = 2.\n", "3585"),
+    (
+        "DO:\n  CASE x:\n    WHEN 1 THEN DO:\n      x = 2.\n    END.\n",
+        "3585",
+    ),
+    ("FOR EACH tt:\n  CASE x:\n    WHEN 1 THEN x = 2.\n", "3585"),
+    ("PROCEDURE p:\n  CASE x:\n    WHEN 1 THEN x = 2.\n", "3585"),
+    (
+        "FUNCTION f RETURNS INTEGER ():\n  CASE x:\n    WHEN 1 THEN RETURN 1.\n",
+        "3585",
+    ),
+    (
+        "IF x = 1 THEN DO:\n  CASE y:\n    WHEN 1 THEN x = 2.\n",
+        "3585",
+    ),
+    (
+        "CASE x:\n  WHEN 1 THEN DO:\n    CASE y:\n      WHEN 1 THEN x = 2.\n",
+        "3585",
+    ),
+    (
+        "DO:\n  CASE x:\n    WHEN 1 THEN x = 2.\n  END CASE.\n  CASE y:\n    WHEN 1 THEN x = 3.\n",
+        "3585",
+    ),
+    (
+        "CASE x:\n  WHEN 1 THEN x = 2.\nEND CASE.\nDO:\n  CASE y:\n    WHEN 1 THEN x = 3.\n",
+        "3585",
+    ),
+    (
+        "DO:\n  x = 1.\nEND.\nDO:\n  CASE x:\n    WHEN 1 THEN x = 2.\n",
+        "3585",
+    ),
+    // An open block other than a `CASE` and another `END`: error 246.
+    (
+        "DO:\n  x = 1.\nEND.\nCASE x:\n  WHEN 1 THEN x = 2.\nEND CASE.\nDO:\n  x = 3.\n",
+        "246",
+    ),
+    (
+        "REPEAT:\n  x = 1.\nEND.\nCASE x:\n  WHEN 1 THEN x = 2.\n  WHEN 2 THEN DO:\n    x = 4.\n",
+        "246",
+    ),
+    (
+        "DO:\n  x = 1.\nEND.\nCASE x:\n  WHEN 1 THEN DO:\n    x = 2.\n  END.\n  WHEN 2 THEN DO:\n    x = 3.\n",
+        "246",
+    ),
+    (
+        "DO:\n  x = 1.\nEND.\nCASE x:\n  WHEN 1 THEN x = 2.\n  OTHERWISE DO:\n    x = 3.\n",
+        "246",
+    ),
+    // The `END` of a closed `CASE` does not count against a block of the text.
+    (
+        "CASE x:\n  WHEN 1 THEN x = 2.\nEND CASE.\nDO:\n  x = 1.\n",
+        OK,
+    ),
+];
+
+#[test]
+fn an_open_case_at_the_end_of_the_text_matches_the_compiler() {
+    for (source, compiler) in OPEN_CASE_ROWS {
+        if compiler.is_empty() {
+            parse_clean(source);
+        } else {
+            let program = parse(source);
+            assert!(
+                !program.errors.is_empty(),
+                "the compiler gives error {compiler} for {source:?}"
+            );
+        }
+    }
+}
+
 // ---- 7. WHILE after the PRESELECT clause -----------------------------------
 
 #[track_caller]
