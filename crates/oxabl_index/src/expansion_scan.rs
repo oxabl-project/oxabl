@@ -43,10 +43,18 @@ pub(crate) fn may_declare_a_type(tokens: &[Token]) -> bool {
 }
 
 /// Whether the text as written is a whole program. A block that the end of the
-/// text closes is no error for the parser, but an include can hold its `END`,
-/// so such a text may be mended by its expansion like one that does not parse.
-pub(crate) fn is_whole(program: &oxabl_parser::Program) -> bool {
-    program.is_ok() && program.unclosed_blocks.is_empty()
+/// text closes is no error for the parser, but an include or a reference can
+/// hold its `END`, so a text that holds a `{` is mended by its expansion like
+/// one that does not parse. With no `{` nothing can add the `END`: a legacy
+/// program that ends inside its block is whole.
+pub(crate) fn is_whole(program: &oxabl_parser::Program, source: &str) -> bool {
+    program.is_ok() && (program.unclosed_blocks.is_empty() || !source.contains('{'))
+}
+
+/// Whether an expanded text is a whole program: nothing is left to expand, so a
+/// block that the end of the text closes is the compiler's own reading.
+pub(crate) fn is_whole_expanded(program: &oxabl_parser::Program) -> bool {
+    program.is_ok()
 }
 
 /// The answer of the parse, as [`crate::index_file`] judges a file: it does
@@ -56,7 +64,7 @@ pub(crate) fn parsed(source: &str, tokens: &[Token]) -> bool {
     let program = Parser::new(tokens, source)
         .without_comments()
         .parse_program();
-    !is_whole(&program)
+    !is_whole(&program, source)
         || crate::only_includes(program.statements, &program.pools)
         || program.top_level().any(is_header)
 }

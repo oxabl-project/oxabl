@@ -1518,3 +1518,45 @@ fn strings_mixing_tilde_and_doubled_quotes_have_no_parse_error() {
         run.json()["diagnostics"]
     );
 }
+
+/// A legacy program that ends inside its block is a whole program, so its
+/// parameter list is read as that of a program that closes the block.
+#[test]
+fn a_callee_that_ends_inside_its_block_has_its_signature_read() {
+    let tmp = TempDir::new().unwrap();
+    write(
+        &tmp.path().join("oxabl.toml"),
+        "[workspace]\nname = \"p\"\n\n[workspace.sources]\ninclude_paths = [\".\"]\n\n\
+         [workspace.lint]\nenable = [\"strict.calls\"]\n",
+    );
+    write(
+        &tmp.path().join("open.p"),
+        "DEFINE INPUT PARAMETER a AS INTEGER NO-UNDO.\nDO:\n  MESSAGE a.\n",
+    );
+    write(
+        &tmp.path().join("closed.p"),
+        "DEFINE INPUT PARAMETER a AS INTEGER NO-UNDO.\nDO:\n  MESSAGE a.\nEND.\n",
+    );
+    write(
+        &tmp.path().join("caller.p"),
+        "RUN open.p (INPUT 1, INPUT 2).\nRUN closed.p (INPUT 1, INPUT 2).\n",
+    );
+
+    let run = check([
+        tmp.path().join("caller.p").as_os_str(),
+        "--no-format".as_ref(),
+    ]);
+
+    assert!(
+        run.stdout.contains("`RUN closed.p` passes 2 arguments"),
+        "{}{}",
+        run.stdout,
+        run.stderr
+    );
+    assert!(
+        run.stdout.contains("`RUN open.p` passes 2 arguments"),
+        "a callee that ends in its block is read like one that closes it: {}{}",
+        run.stdout,
+        run.stderr
+    );
+}
