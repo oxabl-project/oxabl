@@ -138,6 +138,21 @@ describe("MessageStore", () => {
     expect(store.forFile("a.p").map((m) => m.text)).toEqual(["three"]);
   });
 
+  it("reports no file for a set equal to the stored one", () => {
+    const store = new MessageStore();
+    store.set("a.p", [msg("a.p", "one")]);
+    expect(store.set("a.p", [msg("a.p", "one")])).toEqual([]);
+    expect(store.clear("b.p")).toEqual([]);
+    expect(store.set("a.p", [msg("a.p", "two")])).toEqual(["a.p"]);
+  });
+
+  it("answers forFile from the messages of that file only", () => {
+    const store = new MessageStore();
+    store.set("a.p", [msg("a.p", "one"), msg("x.i", "two"), msg("a.p", "three")]);
+    expect(store.forFile("a.p").map((m) => m.text)).toEqual(["one", "three"]);
+    expect(store.forFile("none.p")).toEqual([]);
+  });
+
   it("keeps the messages of two units about one include", () => {
     const store = new MessageStore();
     store.set("a.p", [msg("x.i", "from a")]);

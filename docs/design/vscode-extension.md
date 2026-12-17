@@ -1419,7 +1419,10 @@ collection `oxabl build`: each unit's set is replaced by the `message` events
 that come before its `unit-finished`, `unit-fetched` or `unit-up-to-date`. A
 fetched or up-to-date unit has the messages of the compile that made its
 outputs, so the warnings of a project come back at the first build after the
-editor starts, which finds every unit up to date. When `build-started` says
+editor starts, which finds every unit up to date. `MessageStore` skips a set
+equal to the stored one and keeps a second index by file, so a build in which
+no message changed makes no `diagnostics.set` call and a call costs the
+messages of its file. When `build-started` says
 `kept_messages` and the build ends with exit 0, every unit that the build gave
 no messages has none now, and its set is cleared; a failed or cancelled build
 keeps the sets of the units it did not reach. An older `oxabl` sends no

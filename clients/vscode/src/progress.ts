@@ -154,14 +154,42 @@ const FIRST_BUILD_MIN_UNITS = 500;
 
 const num = (v: unknown): number => (typeof v === "number" ? v : 0);
 
-/** Compiler messages per unit, and the files they are about. A message can be about an include file. */
+const sameMessage = (a: BuildMessage, b: BuildMessage): boolean =>
+  a.type === b.type && a.file === b.file && a.row === b.row && a.column === b.column && a.number === b.number && a.text === b.text;
+
+const sameMessages = (a: BuildMessage[], b: BuildMessage[]): boolean => a.length === b.length && a.every((m, i) => sameMessage(m, b[i]));
+
+/**
+ * Compiler messages per unit, and the files they are about. A message can be
+ * about an include file. A second index by file makes `forFile` cost the
+ * messages of that file, not of the workspace.
+ */
 export class MessageStore {
   private readonly byUnit = new Map<string, BuildMessage[]>();
+  private readonly byFile = new Map<string, Map<string, BuildMessage[]>>();
 
-  /** Replace the messages of `unit`; the files whose set changed. */
+  /** Replace the messages of `unit`; the files whose set changed, none when the set is equal. */
   set(unit: string, messages: BuildMessage[]): string[] {
-    const files = new Set((this.byUnit.get(unit) ?? []).map((m) => m.file));
+    const old = this.byUnit.get(unit) ?? [];
+    if (sameMessages(old, messages)) {
+      return [];
+    }
+    const files = new Set(old.map((m) => m.file));
     messages.forEach((m) => files.add(m.file));
+    for (const file of files) {
+      const mine = messages.filter((m) => m.file === file);
+      const units = this.byFile.get(file) ?? new Map<string, BuildMessage[]>();
+      if (mine.length === 0) {
+        units.delete(unit);
+      } else {
+        units.set(unit, mine);
+      }
+      if (units.size === 0) {
+        this.byFile.delete(file);
+      } else {
+        this.byFile.set(file, units);
+      }
+    }
     if (messages.length === 0) {
       this.byUnit.delete(unit);
     } else {
@@ -180,7 +208,7 @@ export class MessageStore {
   }
 
   forFile(file: string): BuildMessage[] {
-    return [...this.byUnit.values()].flat().filter((m) => m.file === file);
+    return [...(this.byFile.get(file)?.values() ?? [])].flat();
   }
 }
 

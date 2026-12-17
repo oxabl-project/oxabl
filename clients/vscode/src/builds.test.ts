@@ -19,6 +19,8 @@ const state = vi.hoisted(() => ({
   folder: "",
   /** The diagnostics of each file, by path, as the controller last set them. */
   diagnostics: new Map<string, { message: string; severity: number }[]>(),
+  /** How many times the controller called `diagnostics.set`. */
+  diagnosticSets: 0,
 }));
 
 vi.mock("node:child_process", async () => {
@@ -86,6 +88,7 @@ vi.mock("vscode", () => ({
   languages: {
     createDiagnosticCollection: () => ({
       set(uri: { fsPath: string }, list: { message: string; severity: number }[]) {
+        state.diagnosticSets += 1;
         state.diagnostics.set(uri.fsPath, list.map(({ message, severity }) => ({ message, severity })));
       },
       dispose() {},
@@ -169,6 +172,7 @@ beforeEach(() => {
   state.spawned = [];
   state.warnings = [];
   state.diagnostics.clear();
+  state.diagnosticSets = 0;
   state.config = config;
 });
 
@@ -380,6 +384,16 @@ describe("the compiler messages in the Problems panel", () => {
 
     await secondBuild([started, { event: "unit-started", path: "x.p" }, { event: "unit-finished", path: "x.p", status: "fail" }], 1);
 
+    expect(shown()).toEqual([{ message: "nested", severity: 1 }]);
+  });
+
+  it("sets no diagnostics for a unit whose messages did not change", async () => {
+    await firstBuild();
+    const before = state.diagnosticSets;
+
+    await secondBuild([{ ...started, rebuild: 0 }, warning, { event: "unit-up-to-date", path: "w.p" }], 0);
+
+    expect(state.diagnosticSets - before).toBe(0);
     expect(shown()).toEqual([{ message: "nested", severity: 1 }]);
   });
 
