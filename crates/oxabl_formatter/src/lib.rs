@@ -87,7 +87,9 @@ pub enum FormatBail {
     /// altered code, the formatter refuses.
     SemanticGuardTripped,
     /// The file only parses after preprocessor expansion, so raw-source spans
-    /// are not real byte offsets and cannot be re-emitted faithfully.
+    /// are not real byte offsets and cannot be re-emitted faithfully. This
+    /// includes a text that ends inside a block and holds an include or a
+    /// reference: that include may hold the `END`.
     ExpansionDependent,
 }
 
@@ -235,6 +237,12 @@ pub(crate) fn format_with_lines(
     }
     if !tokens_end_source(source, source_tokens) {
         return Err(FormatBail::SemanticGuardTripped);
+    }
+    if !program.unclosed_blocks.is_empty() && source.as_bytes().contains(&b'{') {
+        // The parser accepts a text that ends inside a block, but an include or
+        // a macro can hold the `END` that the compiler sees. The layout of the
+        // text as written would then indent code that follows that `END`.
+        return Err(FormatBail::ExpansionDependent);
     }
     let sm = SourceMap::new(source);
     let cmap = attach::attach(program, &sm);

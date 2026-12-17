@@ -658,3 +658,68 @@ fn preserve_follows_each_token_in_a_mixed_case_file() {
         "DEFINE VARIABLE i as integer.\nprocedure foo:\nend procedure.\nFUNCTION f RETURNS INTEGER ():\n    RETURN 1.\nEND FUNCTION.\n"
     );
 }
+
+/// Programs whose `END` lives in an include or a macro: the text as written
+/// ends inside a block, but the compiler sees the closed block. `format` must
+/// not indent what follows, and `check` must not report drift for them.
+const END_IN_INCLUDE: &[(&str, &str)] = &[
+    (
+        "do.p",
+        "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nDO:\n  x = 1.\n{endblk.i}\nx = 2.\nMESSAGE x.\n",
+    ),
+    (
+        "proc.p",
+        "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nPROCEDURE p:\n  x = 1.\n{procend.i}\n\nPROCEDURE q:\n  x = 2.\n{procend.i}\n",
+    ),
+    (
+        "macro.p",
+        "{defs.i}\nDEFINE VARIABLE x AS INTEGER NO-UNDO.\nDO:\n  x = 1.\n{&close-it}\nx = 2.\nMESSAGE x.\n",
+    ),
+];
+
+#[test]
+fn a_block_closed_by_an_include_or_a_macro_is_left_alone() {
+    let tmp = TempDir::new().unwrap();
+    write(&tmp.path().join("endblk.i"), "END.\n");
+    write(&tmp.path().join("procend.i"), "END PROCEDURE.\n");
+    write(&tmp.path().join("defs.i"), "&SCOPED-DEFINE close-it END.\n");
+    for (name, text) in END_IN_INCLUDE {
+        write(&tmp.path().join(name), text);
+    }
+
+    for (name, text) in END_IN_INCLUDE {
+        let file = tmp.path().join(name);
+        let out = oxabl()
+            .args(["format", "--stdout"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{name}: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), *text, "{name}");
+
+        let out = oxabl()
+            .args(["format", "--check"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{name}: format --check found drift: {out:?}"
+        );
+
+        let out = oxabl().arg("format").arg(&file).output().unwrap();
+        assert!(out.status.success(), "{name}: {out:?}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), *text, "{name}");
+
+        let out = oxabl()
+            .current_dir(tmp.path())
+            .args(["check", "-I", ".", name])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !stdout.contains("would be reformatted"),
+            "{name}: check reports drift:\n{stdout}"
+        );
+    }
+}

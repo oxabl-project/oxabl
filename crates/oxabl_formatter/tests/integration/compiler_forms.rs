@@ -85,3 +85,44 @@ fn sql_delete_from_is_stable() {
         "DELETE FROM customer.\nDELETE FROM customer\n    WHERE num = 1 AND region = \"\".\n",
     );
 }
+
+/// A text that ends inside a block and holds an include or a reference may be
+/// closed by it: the compiler sees the `END`. The formatter refuses it, whole
+/// and by range, and gives no edit.
+#[test]
+fn a_text_that_ends_in_a_block_and_holds_an_include_or_a_reference_is_refused() {
+    use oxabl_formatter::{FormatBail, RangeBail, format_ranges};
+
+    let texts = [
+        "DO:\n  x = 1.\n{end.i}\nx = 2.\nMESSAGE x.\n",
+        "PROCEDURE p:\n  x = 1.\n{procend.i}\n\nPROCEDURE q:\n  x = 2.\n{procend.i}\n",
+        "DO:\n  x = 1.\n{&close-it}\nx = 2.\n",
+    ];
+    for src in texts {
+        let tokens = tokenize(src);
+        let program = Parser::new(&tokens, src).parse_program();
+        assert!(program.is_ok(), "fixture must parse: {:?}", program.errors);
+        assert!(
+            !program.unclosed_blocks.is_empty(),
+            "fixture must end in a block"
+        );
+        let style = StyleGuide::default_base();
+        assert_eq!(
+            format(src, &program, &style),
+            Err(FormatBail::ExpansionDependent),
+            "{src}"
+        );
+        assert_eq!(
+            format_ranges(src, &program, &style, std::slice::from_ref(&(0..src.len()))),
+            Err(RangeBail::File(FormatBail::ExpansionDependent)),
+            "{src}"
+        );
+    }
+}
+
+/// With no include or reference nothing can close the block, so the layout is
+/// still applied.
+#[test]
+fn a_text_that_ends_in_a_block_with_no_reference_is_still_formatted() {
+    assert_formats("DO:\nx = 1.\n", "DO:\n    x = 1.\n");
+}
