@@ -2923,6 +2923,7 @@ dependencies = [
  "oxabl_style",
  "oxabl_sys",
  "oxabl_workspace",
+ "regex",
  "reqwest",
  "rusqlite",
  "rustix",

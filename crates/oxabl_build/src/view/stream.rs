@@ -203,11 +203,15 @@ mod tests {
 
     #[test]
     fn the_code_pages_of_the_workspace_sources_are_known() {
-        let cases: [(&str, &str, &[u8]); 4] = [
+        let cases: [(&str, &str, &[u8]); 8] = [
             ("IBM437", "\u{e7}\u{2591}", &[0x87, 0xb0]),
             ("IBM852", "\u{16f}\u{142}", &[0x85, 0x88]),
             ("IBM866", "\u{436}", &[0xa6]),
             ("ISO8859-9", "\u{11e}\u{131}", &[0xd0, 0xfd]),
+            ("IBM857", "\u{130}\u{11e}", &[0x98, 0xa6]),
+            ("ROMAN-8", "\u{dd}\u{c5}", &[0xb1, 0xd0]),
+            ("620-2533", "\u{e01}\u{e59}", &[0xa1, 0xf9]),
+            ("874", "\u{20ac}\u{e01}", &[0x80, 0xa1]),
         ];
         for (name, text, bytes) in cases {
             let stream = Stream::named(name);

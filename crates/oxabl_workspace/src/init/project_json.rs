@@ -1565,6 +1565,10 @@ mod tests {
             ("IBM866", Some(SourceEncoding::Ibm866)),
             ("KOI8-R", Some(SourceEncoding::Koi8R)),
             ("ISO8859-15", Some(SourceEncoding::Iso8859_15)),
+            ("ROMAN-8", Some(SourceEncoding::Roman8)),
+            ("620-2533", Some(SourceEncoding::Tis620)),
+            ("874", Some(SourceEncoding::Windows874)),
+            ("IBM857", Some(SourceEncoding::Ibm857)),
             ("UTF-8", None),
             ("", None),
         ] {
