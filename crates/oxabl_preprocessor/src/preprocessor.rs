@@ -12,7 +12,7 @@ use crate::PreprocVarTable;
 use crate::condition::{
     Environment, Gap, evaluate, find_var_ref, last_var_ref, skip_comment, visit_ref_names,
 };
-use crate::scan;
+use crate::scan::{self, WORD_BYTES};
 use crate::span_tree::{
     BranchDirective, BranchState, DefineDirective, DefineSite, ElidedKind, ElidedReference,
     IfBranch, IncludeArguments, PreprocessedFile, ResolvedInclude, SkippedBranch, SkippedInclude,
@@ -622,8 +622,11 @@ impl ProcessContext<'_> {
 
             match bytes[i] {
                 b'&' => {
-                    // Possible preprocessor directive
-                    if let Some(directive) = self.try_parse_directive(source, i) {
+                    // Possible preprocessor directive. A `&` that follows a word
+                    // byte is part of that name (`x&IF`), as the compiler reads it,
+                    // and the lexer does the same with the same table.
+                    let glued = i > 0 && WORD_BYTES[usize::from(bytes[i - 1])];
+                    if !glued && let Some(directive) = self.try_parse_directive(source, i) {
                         match directive.kind {
                             DirectiveKind::ScopedDefine { name, value } => {
                                 // Emit chunk up to directive
