@@ -315,6 +315,50 @@ fn a_cyrillic_dos_tree_checks_and_formats_in_its_own_code_page() {
     );
 }
 
+/// One byte of each code page, the letter the code page gives it, and no other
+/// code page gives the same letter. The parser names the first character of an
+/// unknown type in its message, so the JSON output of `check` shows the text
+/// that the decoder made, as UTF-8.
+const DECODED_LETTERS: &[(&str, u8, char)] = &[
+    ("cp866", 0x8f, '\u{41f}'),
+    ("ibm852", 0x8f, '\u{106}'),
+    ("ibm437", 0x8f, '\u{c5}'),
+    ("koi8-r", 0xd0, '\u{43f}'),
+];
+
+/// The bytes of a source are read with the code page that the configuration
+/// names: the decoded letter reaches the output of `check` as UTF-8.
+#[test]
+fn a_configured_code_page_decodes_its_own_letters() {
+    for &(name, byte, letter) in DECODED_LETTERS {
+        let tmp = TempDir::new().unwrap();
+        let mut source = b"DEFINE VARIABLE h AS ".to_vec();
+        source.push(byte);
+        source.extend_from_slice(b".\n");
+        fs::write(tmp.path().join("a.p"), source).unwrap();
+        config(tmp.path(), &format!("encoding = \"{name}\"\n"));
+
+        let out = oxabl()
+            .args(["check", "--no-format", "--json", "a.p"])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let messages: Vec<&str> = json["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|d| d["message"].as_str())
+            .collect();
+        assert_eq!(
+            messages,
+            [format!("Unknown data type: {letter}")],
+            "{name}: {}",
+            stderr(&out)
+        );
+    }
+}
+
 /// An OpenEdge spelling of a code page is refused with the name to write.
 #[test]
 fn an_openedge_code_page_name_is_refused_with_the_name_to_write() {
