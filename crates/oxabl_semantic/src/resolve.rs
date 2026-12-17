@@ -5187,11 +5187,12 @@ impl<'a> ResolveWalker<'a> {
         // both win over the schema table, matching ABL shadowing rules.
         // Function calls (Functions/Procedures) never reach this fallback —
         // a call named like a table stays `NotInScope`.
+        // The name may carry its database: `CAN-FIND(sports.customer ...)`.
         if self.ctx.schema_loaded
             && namespaces.contains(&NamespaceId::Buffers)
-            && let Some(tid) = self.ctx.schema.table_id(&atom)
+            && let Some((tid, table_atom)) = self.schema_table_of(&atom)
         {
-            let bsym = self.synth_table_buffer_symbol(tid, &atom, id);
+            let bsym = self.synth_table_buffer_symbol(tid, &table_atom, id);
             self.references.insert(expr_id, Resolution::Resolved(bsym));
             self.bump_count(bsym, mode);
             return;
@@ -8239,6 +8240,17 @@ impl<'a> ResolveWalker<'a> {
     /// minting one on first use. Same synthetic conventions as
     /// [`Self::synth_field_symbol`]; the symbol carries the `table_id` link
     /// so field accesses through it resolve against the schema.
+    /// The schema table that `atom` names, written plain or with its database
+    /// in front, and the atom of the plain name.
+    fn schema_table_of(&self, atom: &OxablAtom) -> Option<(TableId, OxablAtom)> {
+        let schema = self.ctx.schema;
+        if let Some(tid) = schema.table_id(atom) {
+            return Some((tid, atom.clone()));
+        }
+        let plain = fold_atom(strip_db_qualifier(atom)?);
+        Some((schema.table_id(&plain)?, plain))
+    }
+
     fn synth_table_buffer_symbol(
         &mut self,
         tid: TableId,

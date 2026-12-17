@@ -62,3 +62,8 @@ fn names_with_an_ampersand_or_percent_are_stable() {
     );
 }
 
+#[test]
+fn can_find_of_a_database_qualified_keyword_table_is_stable() {
+    assert_stable("IF CAN-FIND(sports.item WHERE sports.item.num EQ x) THEN\n    x = 2.\n");
+}
+

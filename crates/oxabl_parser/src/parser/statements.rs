@@ -9141,7 +9141,7 @@ impl Parser<'_> {
     /// A record (buffer) name, which may be qualified by its database:
     /// `customer`, `sports.customer`. The parts must touch, so the period
     /// that ends `RELEASE customer.` is not read as a qualifier.
-    fn parse_record_name(&mut self) -> ParseResult<Identifier> {
+    pub(crate) fn parse_record_name(&mut self) -> ParseResult<Identifier> {
         let mut name = self.parse_identifier()?;
         let mut combined: Option<String> = None;
         while self.check(Kind::Period)

@@ -996,8 +996,8 @@ impl Parser<'_> {
             _ => FindType::Unique,
         };
 
-        // Table/buffer name
-        let buffer = self.parse_identifier()?;
+        // Table/buffer name, which a database name may qualify: `sports.customer`
+        let buffer = self.parse_record_name()?;
 
         // Optional OF table — related-record syntax: CAN-FIND(child OF parent)
         if self.check(Kind::Of) {
@@ -1005,7 +1005,7 @@ impl Parser<'_> {
             self.advance();
             let lo = self.current;
             // consume parent table name
-            self.parse_identifier().ok();
+            self.parse_record_name().ok();
             self.note_dropped(lo);
         }
         let (lock_type, where_clause, no_error) = self.parse_can_find_options()?;

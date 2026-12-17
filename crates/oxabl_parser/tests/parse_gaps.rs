@@ -954,3 +954,53 @@ fn an_ampersand_or_percent_inside_a_name_is_part_of_it() {
     );
 }
 
+// ---- 9. CAN-FIND with a table qualified by its database --------------------
+
+#[track_caller]
+fn can_find_table(source: &str) -> String {
+    let program = parse_clean(source);
+    let top = stmts(&program, program.statements);
+    let StatementKind::If { condition, .. } = &top[0].kind else {
+        panic!("expected IF, got {:?}", top[0].kind);
+    };
+    let ExpressionKind::CanFind { buffer, .. } = &program.expr(*condition).kind else {
+        panic!("expected CAN-FIND");
+    };
+    program.ident(*buffer).to_string()
+}
+
+#[test]
+fn can_find_takes_a_table_qualified_by_its_database() {
+    for (source, table) in [
+        (
+            "IF CAN-FIND(sports.customer WHERE sports.customer.num = 1) THEN x = 1.",
+            "sports.customer",
+        ),
+        (
+            "IF CAN-FIND(FIRST sports.customer NO-LOCK WHERE sports.customer.num = 1) THEN x = 1.",
+            "sports.customer",
+        ),
+        // `item` is a keyword too.
+        (
+            "IF CAN-FIND( sports.item\n  WHERE sports.item.num EQ 1\n  AND sports.item.wh EQ 2\n  ) THEN x = 1.",
+            "sports.item",
+        ),
+        (
+            "IF CAN-FIND(sports.customer OF sports.region) THEN x = 1.",
+            "sports.customer",
+        ),
+        (
+            "IF CAN-FIND(customer WHERE customer.num = 1) THEN x = 1.",
+            "customer",
+        ),
+    ] {
+        assert_eq!(can_find_table(source), table, "{source}");
+    }
+}
+
+#[test]
+fn can_find_still_rejects_a_dangling_qualifier() {
+    assert_errors("IF CAN-FIND(sports.) THEN x = 1.");
+    assert_errors("IF CAN-FIND(sports. customer) THEN x = 1.");
+}
+

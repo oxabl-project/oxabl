@@ -378,6 +378,24 @@ DISPLAY gamma.
 }
 
 #[test]
+fn can_find_of_a_database_qualified_table_is_defined() {
+    let src = "DEFINE VARIABLE c AS CHARACTER NO-UNDO.
+IF CAN-FIND(sports.foo WHERE sports.foo.alpha = c) THEN DISPLAY c.
+IF CAN-FIND(FIRST sports.bar NO-LOCK) THEN DISPLAY c.
+FIND FIRST sports.foo WHERE sports.foo.alpha = c NO-LOCK NO-ERROR.
+";
+    let diags = lint(src);
+    assert_eq!(messages(&diags, LINT0001), Vec::<String>::new());
+    assert_eq!(messages(&diags, LINT0003), Vec::<String>::new());
+}
+
+#[test]
+fn can_find_of_an_unknown_database_qualified_table_is_undefined() {
+    let diags = lint("IF CAN-FIND(sports.nope) THEN MESSAGE 1.\n");
+    assert_eq!(messages(&diags, LINT0001).len(), 1, "{diags:#?}");
+}
+
+#[test]
 fn a_field_two_named_buffers_have_is_ambiguous() {
     let df = r#"
 ADD TABLE "foo"
