@@ -74,3 +74,8 @@ fn a_statement_keyword_as_a_variable_is_stable() {
     );
 }
 
+#[test]
+fn last_key_is_stable() {
+    assert_stable("IF ((last-key EQ ASC(\"X\")) OR (last-key EQ ASC(\"x\"))) THEN\n    x = 1.\n");
+}
+

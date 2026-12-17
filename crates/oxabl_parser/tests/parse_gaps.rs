@@ -1051,3 +1051,18 @@ fn a_statement_keyword_still_starts_its_statement() {
     }
 }
 
+// ---- 11. LAST-KEY, the hyphenated LASTKEY ----------------------------------
+
+#[test]
+fn last_key_is_a_function_with_no_arguments() {
+    for source in [
+        "x = last-key.",
+        "IF ((last-key EQ ASC(\"X\")) OR (last-key EQ ASC(\"x\"))) THEN x = 2.",
+        "x = last-key + 1.",
+        "IF KEYFUNCTION(last-key) = \"GO\" THEN x = 3.",
+    ] {
+        parse_clean(source);
+        parse_clean(&source.replace("last-key", "lastkey"));
+    }
+}
+

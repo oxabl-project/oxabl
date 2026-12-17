@@ -2873,6 +2873,7 @@ mod object_keyword_tests {
             "fix-codepage",
             "widget-h",
             "widget-handl",
+            "last-key",
         ] {
             assert!(is_builtin_function(name), "`{name}` should be a built-in");
         }
