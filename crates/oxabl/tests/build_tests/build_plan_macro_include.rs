@@ -55,3 +55,36 @@ fn a_macro_include_that_names_a_missing_file_keeps_no_key() {
 
     assert_eq!(plan.key("src/a.p"), None, "{}", plan.unit("src/a.p"));
 }
+
+#[test]
+fn an_include_that_a_define_reads_in_full_is_in_the_closure() {
+    // OpenEdge 12.8.9 reads `~{chk.i~}` where the name is defined, and the text
+    // after `{&X}` stays code.
+    let workspace = Keyed::simple();
+    workspace.write("src/chk.i", "MESSAGE \"chk\".\n");
+    workspace.write("src/other.i", "MESSAGE \"other\".\n");
+    workspace.write(
+        "src/a.p",
+        "&GLOBAL-DEFINE X ~{chk.i~}\n{&X} MESSAGE \"a\". /* } */\n{other.i}\n",
+    );
+
+    let first = workspace.plan().key_of("src/a.p");
+    workspace.write("src/chk.i", "MESSAGE \"changed\".\n");
+    let second = workspace.plan().key_of("src/a.p");
+    assert_ne!(second, first);
+    workspace.write("src/other.i", "MESSAGE \"changed\".\n");
+    assert_ne!(workspace.plan().key_of("src/a.p"), second);
+}
+
+#[test]
+fn a_define_that_reads_a_missing_include_in_full_keeps_no_key() {
+    let workspace = Keyed::simple();
+    workspace.write(
+        "src/a.p",
+        "&GLOBAL-DEFINE X ~{gone.i~}\n{&X} MESSAGE \"a\".\n",
+    );
+
+    let plan = workspace.plan();
+
+    assert_eq!(plan.key("src/a.p"), None, "{}", plan.unit("src/a.p"));
+}

@@ -144,3 +144,58 @@ fn a_scan_window_that_ends_inside_a_character_does_not_panic() {
         }
     }
 }
+
+#[test]
+fn a_complete_escaped_reference_in_a_value_is_read_at_the_define() {
+    // OpenEdge 12.8.9 reads `~{file~}` where the name is defined (error 293 on
+    // the line of the define for a missing file) and the text after `{&X}` stays
+    // code. The value is the text of the file.
+    let result = preprocess_with(
+        "&GLOBAL-DEFINE X ~{chk.i~}\nA {&X} B {other.i} C {&X} D",
+        &[("/inc/chk.i", "<c>"), ("/inc/other.i", "<o>")],
+    );
+    assert_eq!(&*result.to_text(), "A <c> B <o> C <c> D");
+    assert_clean(&result);
+    let names: Vec<&str> = result
+        .resolved_includes
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(names, ["chk.i", "other.i"]);
+}
+
+#[test]
+fn a_missing_file_of_a_complete_escaped_reference_is_unresolved_at_the_define() {
+    for define in ["~{zzm.i~}", "~{zzm.i ~}", "~{ zzm.i &a=\"1\" ~}"] {
+        let result = preprocess_with(
+            &format!("&GLOBAL-DEFINE X {define}\nA {{&X}} B {{other.i}} /* }} */"),
+            &[("/inc/other.i", "<o>")],
+        );
+        assert_eq!(result.unresolved_includes.len(), 1, "for {define:?}");
+        let unresolved = &result.unresolved_includes[0];
+        assert_eq!(unresolved.name, "zzm.i", "for {define:?}");
+        assert!(!unresolved.unterminated, "for {define:?}");
+        // The include after the name is read as an include, and the text of the
+        // line stays code.
+        assert!(
+            result.to_text().contains("A  B <o> /* } */"),
+            "{:?}",
+            result.to_text()
+        );
+        assert_eq!(result.resolved_includes.len(), 1, "for {define:?}");
+    }
+}
+
+#[test]
+fn an_escaped_reference_that_the_value_does_not_close_waits_for_the_text() {
+    // The `~}` of the first reference closes it; the second has no `~}` of its
+    // own and the text after the name closes it, as before.
+    let result = preprocess(&format!(
+        "&GLOBAL-DEFINE ONE ~{{chk.i ~}}\n{OPEN}A {{&ONE}} B {{&OPEN}} &fact=\"1\" }} C"
+    ));
+    assert_eq!(
+        &*result.to_text(),
+        "A CHECK <> <>\n B CHECK <main.p> <1>\n C"
+    );
+    assert_clean(&result);
+}

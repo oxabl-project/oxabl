@@ -508,6 +508,7 @@ impl ProcessContext<'_> {
         let value = self
             .baking(|run| run.expand_defined_preproc_vars(&value, source, at, site))
             .unwrap_or(value);
+        let value = read_escaped_references(value);
         let value = unescape_include_opens(value);
         if !value.contains(NESTED_OPEN) {
             return (value, None);
@@ -3790,6 +3791,88 @@ struct IncludeCall<'a> {
     inner: &'a str,
     depth: usize,
     site_unknown: bool,
+}
+
+/// `value` with each complete escaped include reference outside quotes
+/// (`~{file.i &a="1" ~}`) made a nested reference, as one in an include
+/// argument is: the compiler reads the file where the name is defined, so the
+/// value holds the file's text and the text after a later `{&name}` stays code.
+/// A `~{` that no `~}` of its own closes is left for [`unescape_include_opens`]:
+/// the text after the name may close it. Only a `~}` closes a `~{`, and a plain
+/// `}` that no plain `{` opened inside it ends the search for it.
+fn read_escaped_references(value: String) -> String {
+    if !value.contains("~{") {
+        return value;
+    }
+    let bytes = value.as_bytes();
+    // One entry for each `~{` that is not closed yet: where it is, and how
+    // many plain `{` inside it are not closed.
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    // The `~{` and the `~}` of each complete reference, as byte offsets.
+    let mut marks: Vec<usize> = Vec::new();
+    let mut quote = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'~' => {
+                match bytes.get(i + 1) {
+                    Some(b'{')
+                        if quote.is_none()
+                            && bytes.get(i + 2) != Some(&b'&')
+                            && include_ref_start(bytes, i + 1)
+                            && open.len() < MAX_NESTED_REFERENCE_DEPTH =>
+                    {
+                        open.push((i, 0));
+                    }
+                    Some(b'}') => {
+                        if let Some(&(start, 0)) = open.last() {
+                            open.pop();
+                            marks.extend([start, i]);
+                        }
+                    }
+                    _ => {}
+                }
+                i += 2;
+                continue;
+            }
+            b'{' => {
+                if let Some(top) = open.last_mut() {
+                    top.1 += 1;
+                }
+            }
+            b'}' => {
+                if let Some(top) = open.last_mut() {
+                    if top.1 > 0 {
+                        top.1 -= 1;
+                    } else {
+                        open.pop();
+                    }
+                }
+            }
+            q @ (b'"' | b'\'') if quote.is_none() => quote = Some(q),
+            q if quote == Some(q) => quote = None,
+            _ => {}
+        }
+        i += 1;
+    }
+    if marks.is_empty() {
+        return value;
+    }
+    marks.sort_unstable();
+    let mut out = String::with_capacity(value.len());
+    let mut copied = 0;
+    for mark in marks {
+        out.push_str(&value[copied..mark]);
+        // The kind of a mark is in the text: `~{` opens, `~}` closes.
+        out.push(if bytes[mark + 1] == b'{' {
+            NESTED_OPEN
+        } else {
+            '}'
+        });
+        copied = mark + 2;
+    }
+    out.push_str(&value[copied..]);
+    out
 }
 
 /// `value` with the `~` of each `~{` removed that escapes the `{` of an
