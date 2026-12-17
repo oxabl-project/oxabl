@@ -92,6 +92,21 @@ pub fn tail(path: &Path, lines: usize) -> String {
     all[all.len().saturating_sub(lines)..].join("\n")
 }
 
+/// Removes the files that an earlier build staged `latest.log` in and did not
+/// move, after a crash. The build holds the lock of the workspace, so no other
+/// build stages one now.
+fn remove_staged_latest(logs: &Path) {
+    let Ok(entries) = fs::read_dir(logs) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with(STAGED_PREFIX) && entry.path().is_file() {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,20 +139,5 @@ mod tests {
         assert_eq!(kept, KEPT_VIEWS);
         assert!(state.path().join("logs/view/0113").is_dir());
         assert!(!state.path().join("logs/view/0100").exists());
-    }
-}
-
-/// Removes the files that an earlier build staged `latest.log` in and did not
-/// move, after a crash. The build holds the lock of the workspace, so no other
-/// build stages one now.
-fn remove_staged_latest(logs: &Path) {
-    let Ok(entries) = fs::read_dir(logs) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        if name.to_string_lossy().starts_with(STAGED_PREFIX) && entry.path().is_file() {
-            let _ = fs::remove_file(entry.path());
-        }
     }
 }
