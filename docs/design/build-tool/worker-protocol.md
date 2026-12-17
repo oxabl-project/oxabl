@@ -94,7 +94,9 @@ well under a second.
   `0x20` to `0x7E`, are written as `%` and two upper-case hex digits. Everything else is
   literal.
 - The worker encodes the bytes of its strings in its `-cpinternal`. Oxabl decodes a field
-  with the code page that the worker reported. A path that oxabl sends must be ASCII unless
+  with the code page that the worker reported. The name is read as `SourceEncoding::from_code_page`
+  reads it (`UTF-8`, `1251`, `IBM850`, `ISO8859-1`, `ROMAN-8`), then as a WHATWG label, and a byte
+  that the code page leaves undefined is an error. A path that oxabl sends must be ASCII unless
   the worker's `cpinternal` is `UTF-8`; otherwise the unit fails at dispatch with
   `path-encoding: <name>` (the code page is known only after the handshake, after the plan).
 - A line is at most 30,000 bytes, below the 32,000-byte limit of an ABL `CHARACTER`.
