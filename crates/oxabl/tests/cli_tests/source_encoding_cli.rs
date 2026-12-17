@@ -367,6 +367,16 @@ const SPELLINGS: &[(&str, bool)] = &[
     ("620", false),
     ("2533", false),
     ("0", false),
+    // Only ASCII white space is ignored, at the ends and inside. The binary
+    // and the schema both leave out U+FEFF and U+0085, which a regular
+    // expression engine and `str::trim` each count as white space or not.
+    ("\tcp866\t", true),
+    ("cp\t866", true),
+    ("\u{feff}cp866", false),
+    ("cp866\u{feff}", false),
+    ("\u{85}cp866", false),
+    ("cp866\u{85}", false),
+    ("\u{a0}cp866", false),
     ("ibm", false),
     ("windows", false),
     ("874x", false),
@@ -382,6 +392,21 @@ fn the_schema_and_the_binary_agree_on_every_spelling() {
         for key in ["encoding", "fallback_encoding"] {
             assert_eq!(accepted(key, value), expected, "{key} = {value:?}");
         }
+    }
+}
+
+/// A long run of spaces is only separators: the schema pattern takes it in one
+/// pass, and the binary reads the name.
+#[test]
+fn a_long_run_of_spaces_around_a_name_is_accepted_by_both() {
+    let spaces = " ".repeat(20_000);
+    for value in [
+        format!("{spaces}cp866{spaces}"),
+        format!("{spaces}cp866{spaces}x"),
+    ] {
+        let expected = !value.ends_with('x');
+        assert_eq!(schema_accepts(&value), expected);
+        assert_eq!(accepted("encoding", &value), expected);
     }
 }
 
@@ -521,4 +546,109 @@ fn an_unknown_code_page_name_lists_the_names_to_write() {
     assert!(message.contains("`windows-1251`"), "{message}");
     assert!(message.contains("`roman8`"), "{message}");
     assert!(!message.contains("write it as"), "{message}");
+}
+
+/// `ibm857` leaves 0xD5 undefined, so the file reads as U+FFFD there and no
+/// code page can write it back.
+const IBM857_UNDEFINED: &[u8] = b"DO:\nMESSAGE \"a\xd5b\".\nEND.\n";
+
+/// `format` refuses a file with an undefined byte, says which byte, where and
+/// in which code page, and leaves the bytes as they were.
+#[test]
+fn format_names_the_undefined_byte_it_will_not_write() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("a.p");
+    fs::write(&file, IBM857_UNDEFINED).unwrap();
+    config(tmp.path(), "encoding = \"ibm857\"\n");
+
+    let out = oxabl()
+        .args(["format", "a.p"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let message = stderr(&out);
+    assert!(message.contains("cannot write a.p"), "{message}");
+    assert!(message.contains("byte 0xD5 at line 2"), "{message}");
+    assert!(message.contains("undefined in ibm857"), "{message}");
+    assert_eq!(fs::read(&file).unwrap(), IBM857_UNDEFINED);
+
+    let printed = oxabl()
+        .args(["format", "--stdout", "a.p"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(printed.status.code(), Some(1), "{}", stderr(&printed));
+    assert!(stderr(&printed).contains("byte 0xD5 at line 2"));
+}
+
+/// `check` does not send a person to `oxabl format` for a file that it cannot
+/// write: the file is a failure with the same reason, and not drift.
+#[test]
+fn check_does_not_call_an_unwritable_file_reformattable() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("a.p");
+    fs::write(&file, IBM857_UNDEFINED).unwrap();
+    config(tmp.path(), "encoding = \"ibm857\"\n");
+
+    let out = oxabl()
+        .args(["check", "a.p"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let message = stderr(&out);
+    assert!(message.contains("byte 0xD5 at line 2"), "{message}");
+    assert!(
+        !String::from_utf8_lossy(&out.stdout).contains("would be reformatted"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
+    let json = oxabl()
+        .args(["check", "--json", "a.p"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(report["format"]["drifted_count"], 0);
+    let failures = report["failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 1, "{report}");
+    assert!(
+        failures[0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("undefined in ibm857")
+    );
+
+    let formatted = oxabl()
+        .args(["format", "--check", "a.p"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(formatted.status.code(), Some(1), "{}", stderr(&formatted));
+    assert!(!stderr(&formatted).contains("would reformat"));
+    assert!(stderr(&formatted).contains("byte 0xD5 at line 2"));
+    assert_eq!(fs::read(&file).unwrap(), IBM857_UNDEFINED);
+}
+
+/// 0xA0 of `tis-620` is the no-break space, as in OpenEdge: a Thai file that
+/// holds it is read and written back unchanged.
+#[test]
+fn a_tis_620_file_keeps_its_no_break_space() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("a.p");
+    fs::write(&file, b"DO:\nMESSAGE \"\xa1\xa0\xa2\".\nEND.\n").unwrap();
+    config(tmp.path(), "encoding = \"620-2533\"\n");
+
+    let out = oxabl()
+        .args(["format", "a.p"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        b"DO:\n    MESSAGE \"\xa1\xa0\xa2\".\nEND.\n"
+    );
 }

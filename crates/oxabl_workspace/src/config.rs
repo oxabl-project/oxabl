@@ -552,7 +552,7 @@ pub struct SourcesConfig {
     /// single-byte code page such as `"windows-1252"`, `"iso-8859-1"` or
     /// `"ibm866"`. An alias (`"utf8"`, `"latin1"`, `"cp1252"`) and the spelling
     /// of OpenEdge (`"1252"`, `"ISO8859-1"`, `"IBM866"`, `"ROMAN-8"`) are
-    /// accepted too; case, `-` and `_` do not count.
+    /// accepted too; case, `-`, `_`, spaces, tabs and line breaks do not count.
     ///
     /// It applies to every file read from disk: roots, include files, classes and
     /// `.df` schema files, and `oxabl format` writes a file back in the same

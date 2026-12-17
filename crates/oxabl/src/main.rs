@@ -2000,15 +2000,17 @@ fn format_one<'a>(
 
     let outcome = pipeline.format(source);
     if let Some(formatted) = outcome.output() {
-        if check {
+        // A file that `oxabl format` cannot write is no drift in check mode: its
+        // refusal is reported as the write mode reports it.
+        if check && stored.encode(formatted).is_ok() {
             let _ = writeln!(messages, "{}: would reformat", file.display());
             result.would_change = true;
         } else if stdout {
             result.stdout = Some(encoded(formatted));
-        } else if let Err(e) = stored
-            .encode(formatted)
-            .and_then(|bytes| write_atomic(file, &bytes))
-        {
+        } else if let Err(e) = stored.encode(formatted).and_then(|bytes| match check {
+            true => Ok(()),
+            false => write_atomic(file, &bytes),
+        }) {
             let _ = writeln!(messages, "error: cannot write {}: {e}", file.display());
             result.io_error = true;
         }
@@ -3257,8 +3259,8 @@ impl CheckPass<'_> {
     ) -> Unit {
         let mut unit = Unit::default();
         let display = file.display().to_string();
-        let source = match read_source(file, self.decoding) {
-            Ok(s) => s,
+        let stored = match self.decoding.read_file(file) {
+            Ok(stored) => stored,
             Err(e) if oxabl_workspace::is_encrypted(&e) => {
                 self.report_encrypted(file, &mut unit, true);
                 return unit;
@@ -3276,12 +3278,14 @@ impl CheckPass<'_> {
             }
         };
 
+        let source = &stored.text;
+
         // The analysis makes the raw unit when the root expands to itself, and
         // the format check then reads it: the root is lexed and parsed once.
         // Any other root makes no unit; the analysis lexes and parses its
         // expansion and the format check its text, as ever. The unit lives to
         // the end of this root.
-        let raw = oxabl_pipeline::LazyRawUnit::new(&source);
+        let raw = oxabl_pipeline::LazyRawUnit::new(source);
 
         if self.diagnostics {
             self.diagnose(lint, texts, file, indexed_path, &raw, &mut unit);
@@ -3295,7 +3299,19 @@ impl CheckPass<'_> {
             // `format`, whose own guard reports a panic. A unit that the
             // analysis could not make reports its panic here too.
             let outcome = self.format.format_lazy(&raw);
-            if outcome.changed() {
+            let unwritable = outcome
+                .output()
+                .and_then(|formatted| stored.encode(formatted).err());
+            if let Some(e) = unwritable {
+                // `oxabl format` would refuse to write this file, so "run
+                // `oxabl format`" is no fix: report the file as a failure.
+                unit.output
+                    .err(format!("error: cannot write {display}: {e}\n"));
+                unit.failures.push(CheckJsonFailure {
+                    path: display,
+                    reason: format!("cannot write: {e}"),
+                });
+            } else if outcome.changed() {
                 unit.drifted = Some(display);
             } else if let Some(not_formatted) = outcome.not_formatted() {
                 if not_formatted.is_internal_panic() {
