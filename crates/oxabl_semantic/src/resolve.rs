@@ -8236,10 +8236,6 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
-    /// Return the synthesized default-buffer symbol for schema table `tid`,
-    /// minting one on first use. Same synthetic conventions as
-    /// [`Self::synth_field_symbol`]; the symbol carries the `table_id` link
-    /// so field accesses through it resolve against the schema.
     /// The schema table that `atom` names, written plain or with its database
     /// in front, and the atom of the plain name.
     fn schema_table_of(&self, atom: &OxablAtom) -> Option<(TableId, OxablAtom)> {
@@ -8251,6 +8247,10 @@ impl<'a> ResolveWalker<'a> {
         Some((schema.table_id(&plain)?, plain))
     }
 
+    /// Return the synthesized default-buffer symbol for schema table `tid`,
+    /// minting one on first use. Same synthetic conventions as
+    /// [`Self::synth_field_symbol`]; the symbol carries the `table_id` link
+    /// so field accesses through it resolve against the schema.
     fn synth_table_buffer_symbol(
         &mut self,
         tid: TableId,
