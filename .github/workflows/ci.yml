@@ -12,7 +12,8 @@ concurrency:
 
 # Two tiers. A pull request runs the fast tier: the jobs that `cargo xtask ci --changed --list`
 # selects for its changed paths. The merge queue (`merge_group`) runs every job, unless the
-# diff only bumps versions: then it runs the lint jobs only. A push to master
+# diff only bumps versions: then it runs the lint jobs only. A merge group or a `full-ci` run
+# leaves out `audit` when no lock file or manifest changed. A push to master
 # runs no job here: every master commit is a merge group that passed the full suite, and
 # `cache.yml` saves the caches of master. `workflow_dispatch` runs every job on request. The job
 # `CI` is the one required check.
@@ -535,8 +536,8 @@ jobs:
 
   # The one required check. It passes when `changes` succeeded, the selection is not empty,
   # every selected job succeeded and no other job failed or was cancelled. A job that `changes`
-  # did not select is skipped, and a skipped job passes only then. A merge group or a run on
-  # request selects every job, so every job must have run there.
+  # did not select is skipped, and a skipped job passes only then. A run on request selects every
+  # job, and a merge group every job but `audit` when no dependency changed; those must have run.
   ci:
     name: CI
     if: always() && github.event.action != 'closed'

@@ -163,6 +163,7 @@ const GIT: Need = Need::Tool {
     name: "git",
     hint: "Install git.",
 };
+/// The hint names the version that `ci.yml` and `audit.yml` install; a test holds the three in step.
 const CARGO_AUDIT: Need = Need::Tool {
     name: "cargo-audit",
     hint: "Install it (`cargo install --locked cargo-audit@0.23.0`) or put `cargo-audit` on PATH.",
@@ -1005,19 +1006,37 @@ fn fuzz_targets() -> Job {
 }
 
 /// The RustSec advisories of both lock files: the fuzz crate is outside the workspace and has
-/// its own. `.cargo/audit.toml` names each advisory that is ignored and why.
+/// its own. A vulnerability, an unsound crate and a yanked crate fail the job: cargo-audit
+/// reports the last two only as warnings, and an unsound advisory can be a use-after-free.
+/// `.cargo/audit.toml` names each advisory that is ignored and why.
 fn audit() -> Job {
     job(
         "audit",
         vec![
             step(
                 "cargo audit Cargo.lock",
-                Command::cargo(&["audit", "--file", "Cargo.lock", "--deny", "yanked"]),
+                Command::cargo(&[
+                    "audit",
+                    "--file",
+                    "Cargo.lock",
+                    "--deny",
+                    "yanked",
+                    "--deny",
+                    "unsound",
+                ]),
             )
             .needing(CARGO_AUDIT),
             step(
                 "cargo audit fuzz/Cargo.lock",
-                Command::cargo(&["audit", "--file", "fuzz/Cargo.lock", "--deny", "yanked"]),
+                Command::cargo(&[
+                    "audit",
+                    "--file",
+                    "fuzz/Cargo.lock",
+                    "--deny",
+                    "yanked",
+                    "--deny",
+                    "unsound",
+                ]),
             )
             .needing(CARGO_AUDIT),
         ],
@@ -1486,6 +1505,42 @@ mod tests {
             .count();
         // The jobs, the prep jobs, `changes` and `ci`.
         assert_eq!(ids, JOB_NAMES.len() + PREP_JOBS.len() + 2);
+    }
+
+    /// A full run (a merge group, `full-ci`) keeps `audit` only when the changed paths select it,
+    /// so a new advisory does not stop a merge that changes no dependency. A run on request keeps it.
+    #[test]
+    fn a_full_run_keeps_the_advisory_check_only_for_a_dependency_change() {
+        let workflow = workflow("ci.yml");
+        let changes = job_block(&workflow, "changes").join("\n");
+        let full = changes
+            .split("list=$(cargo xtask ci --list)")
+            .nth(1)
+            .expect("the full branch lists every job");
+        let guard = "if [ \"$EVENT\" != workflow_dispatch ]; then\n              changed=$(cargo xtask ci --changed --base \"$base\" --list)\n              if ! grep -qx audit <<<\"$changed\"; then list=$(grep -vx audit <<<\"$list\"); fi\n            fi";
+        let end = full.find("\n          fi").expect("the full branch ends");
+        assert!(full[..end].contains(guard), "{}", &full[..end]);
+    }
+
+    /// The version of cargo-audit that CI installs.
+    const CARGO_AUDIT_VERSION: &str = "0.23.0";
+
+    /// The three places that name the version of cargo-audit agree.
+    #[test]
+    fn the_cargo_audit_version_is_the_same_everywhere() {
+        let wanted = format!("cargo-audit@{CARGO_AUDIT_VERSION}");
+        let Need::Tool { hint, .. } = CARGO_AUDIT else {
+            panic!("cargo-audit is a tool");
+        };
+        assert!(hint.contains(&wanted), "{hint}");
+        for name in ["ci.yml", "audit.yml"] {
+            let text = workflow(name);
+            let pins: Vec<&str> = text
+                .match_indices("cargo-audit@")
+                .map(|(at, _)| text[at..].split_whitespace().next().unwrap_or(""))
+                .collect();
+            assert_eq!(pins, vec![wanted.as_str()], "{name}");
+        }
     }
 
     /// Only a newer push to a pull request may cancel a CI run; master and merge groups keep theirs.

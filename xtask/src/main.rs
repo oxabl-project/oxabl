@@ -224,8 +224,35 @@ fn jobs_to_run(request: &Request<'_>, selection: Option<&changed::Selection>) ->
 
 #[cfg(test)]
 mod tests {
-    use super::plain_path;
+    use super::{Request, jobs_to_run, plain_path};
+    use crate::changed::{self, Selection, Tests};
+    use crate::jobs::JOB_NAMES;
     use std::path::PathBuf;
+
+    /// A local run of a change that selects every job runs the lint jobs and, for a change of the
+    /// dependencies, the advisory check: both are quick, and CI runs the rest.
+    #[test]
+    fn a_full_selection_runs_the_lint_jobs_and_the_advisory_check_here() {
+        let request = Request {
+            list: false,
+            verbose: false,
+            changed: true,
+            lint_only: false,
+            version_only: false,
+            base: "origin/master".to_owned(),
+            wanted: Vec::new(),
+        };
+        let selection = Selection {
+            jobs: JOB_NAMES.iter().copied().collect(),
+            tests: Tests::Full,
+        };
+        let mut wanted: Vec<&str> = changed::LINT_JOBS.to_vec();
+        wanted.push(changed::ADVISORY_JOB);
+        let mut ran = jobs_to_run(&request, Some(&selection));
+        ran.sort_unstable();
+        wanted.sort_unstable();
+        assert_eq!(ran, wanted);
+    }
 
     #[test]
     fn the_verbatim_prefix_goes_only_before_a_drive_letter() {
