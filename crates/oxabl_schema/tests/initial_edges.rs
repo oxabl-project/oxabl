@@ -66,6 +66,21 @@ fn the_words_of_a_format_are_logical_values_beside_the_default_words() {
 }
 
 #[test]
+fn a_whole_false_word_wins_over_the_start_of_a_true_word() {
+    // `no` is a whole false word and the start of the true word `north`: the
+    // whole word is read first, and only then the start of a word.
+    let format = Some("north/nay");
+    assert_eq!(logical(format, "no"), Some(false));
+    assert_eq!(logical(format, "NO"), Some(false));
+    assert_eq!(logical(format, "nay"), Some(false));
+    assert_eq!(logical(format, "nort"), Some(true));
+    assert_eq!(logical(format, "north"), Some(true));
+    let format = Some("falsehood/nay");
+    assert_eq!(logical(format, "false"), Some(false));
+    assert_eq!(logical(format, "falseh"), Some(true));
+}
+
+#[test]
 fn a_date_exists_on_the_last_day_of_its_month_and_not_after() {
     let date = |text: &str| match value("date", Some("99/99/9999"), text) {
         Ok(Some(InitialValue::Date { year, month, day })) => Some((year, month, day)),

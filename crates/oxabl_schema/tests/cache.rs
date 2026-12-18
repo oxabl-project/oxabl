@@ -71,6 +71,8 @@ ADD INDEX "NumIdx" ON "Rich"
 ADD TABLE "Flags"
   HIDDEN
   FROZEN
+  TABLE-TRIGGER "DELETE" OVERRIDE
+  TABLE-TRIGGER "FIND" NO-OVERRIDE PROCEDURE "fnd.p"
 ADD FIELD "Poisoned" OF "Flags" AS integer
 ADD FIELD "Poisoned" OF "Flags" AS character
 ADD INDEX "FlagIdx" ON "Flags"
@@ -254,6 +256,10 @@ fn a_cached_load_gives_the_load_it_cached() {
             .iter()
             .any(|f| f.data_type == SchemaType::Error)
     );
+    assert_eq!(flags.triggers.len(), 2);
+    assert_eq!(flags.triggers[0].procedure, None);
+    assert!(flags.triggers[0].overridable);
+    assert_eq!(flags.triggers[1].crc, None);
     let index = &flags.indexes[0];
     assert!(index.description.is_some());
     assert!(index.fields[0].unsorted && index.fields[0].abbreviated);

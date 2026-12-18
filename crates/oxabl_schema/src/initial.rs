@@ -453,15 +453,9 @@ fn time_value(text: &str, index: &mut usize, pattern: &str) -> Result<(), Initia
         }
         if pattern[pattern_index..].starts_with(" AM") {
             meridiem = true;
-            meridiem_value(text, index, true)?;
-            pattern_index += 3;
-            continue;
-        }
-        if pattern[pattern_index..].starts_with('A') {
-            meridiem = true;
-            meridiem_value(text, index, false)?;
-            pattern_index += 1;
-            continue;
+            meridiem_value(text, index)?;
+            // The format reader accepts the meridiem only as the end of a time.
+            break;
         }
         let literal = pattern_bytes[pattern_index];
         literal_byte(text, index, literal)?;
@@ -512,10 +506,8 @@ fn timezone_value(text: &str, index: &mut usize) -> Result<(), InitialProblem> {
     Ok(())
 }
 
-fn meridiem_value(text: &str, index: &mut usize, with_space: bool) -> Result<(), InitialProblem> {
-    if with_space {
-        literal_byte(text, index, b' ')?;
-    }
+fn meridiem_value(text: &str, index: &mut usize) -> Result<(), InitialProblem> {
+    literal_byte(text, index, b' ')?;
     let rest = text.get(*index..).ok_or(InitialProblem::NotADate)?;
     let marker = rest.get(..2).ok_or(InitialProblem::NotADate)?;
     if !(marker.eq_ignore_ascii_case("am") || marker.eq_ignore_ascii_case("pm")) {

@@ -1025,6 +1025,39 @@ mod tests {
     }
 
     #[test]
+    fn a_table_flag_that_the_codec_does_not_know_is_refused() {
+        let encoded_with = |hidden: bool| {
+            let mut schema = Schema::empty();
+            let mut one = table("a", "A");
+            one.hidden = hidden;
+            schema.insert_table(one);
+            encode(&schema, &[]).expect("encodes")
+        };
+        let plain = encoded_with(false);
+        let hidden = encoded_with(true);
+        // The flags are a little endian u16: `hidden` is bit 1 of the first byte.
+        let at = plain.iter().zip(&hidden).position(|(a, b)| a != b).unwrap();
+        assert_eq!(hidden[at], plain[at] | 2);
+        assert!(decode(&plain).is_some());
+
+        let mut unknown = plain.clone();
+        unknown[at + 1] |= 0x80;
+        assert!(decode(&unknown).is_none(), "bit 15 is no flag");
+
+        let mut on_without_set = plain.clone();
+        on_without_set[at + 1] |= 0x20;
+        assert!(
+            decode(&on_without_set).is_none(),
+            "on with no encryption set"
+        );
+
+        let mut on_and_set = plain;
+        on_and_set[at + 1] |= 0x30;
+        let (schema, _) = decode(&on_and_set).expect("encryption on and set");
+        assert_eq!(schema.table("a").unwrap().encryption, Some(true));
+    }
+
+    #[test]
     fn a_diagnostic_of_a_foreign_code_is_not_encoded() {
         let span = FileSpan {
             file: FileId::UNKNOWN,
