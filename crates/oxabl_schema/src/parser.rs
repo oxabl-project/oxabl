@@ -433,14 +433,13 @@ impl<'a> Parser<'a> {
                 break;
             }
             let word = Upper::new(self.word_text(t));
-            let named = t.kind == TokKind::Word;
             self.idx += 1;
             match word.bytes() {
-                b"OVERRIDE" if named => trigger.overridable = true,
-                b"NO-OVERRIDE" if named => trigger.overridable = false,
-                b"DELETE" if named => delete = true,
-                b"PROCEDURE" if named => trigger.procedure = self.trigger_word(),
-                b"CRC" if named => {
+                b"OVERRIDE" => trigger.overridable = true,
+                b"NO-OVERRIDE" => trigger.overridable = false,
+                b"DELETE" => delete = true,
+                b"PROCEDURE" => trigger.procedure = self.trigger_word(),
+                b"CRC" => {
                     trigger.crc = self.trigger_word().filter(|crc| crc != "?");
                 }
                 _ => {}

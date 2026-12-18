@@ -173,3 +173,20 @@ fn a_view_reports_only_what_its_file_does_to_itself() {
         ["SCHEMA0010"]
     );
 }
+
+#[test]
+fn a_renamed_table_is_declared_by_the_file_only_when_the_file_declares_what_it_renames() {
+    // The file declares `x` and renames `t`, which an earlier file declares:
+    // `z` is an extended table, and `x` the only one that the file declares.
+    let view = after(&[A, "ADD TABLE \"x\"\nRENAME TABLE \"t\" TO \"z\"\n"]);
+    assert_eq!(extended(&view), ["z"]);
+    let names: Vec<_> = tables(&view).into_iter().map(|t| t.0).collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names.contains(&"x".to_string()) && names.contains(&"z".to_string()));
+
+    // The file declares what it renames: the new name is declared where the
+    // old one was.
+    let view = after(&[A, "ADD TABLE \"x\"\nRENAME TABLE \"x\" TO \"z\"\n"]);
+    assert_eq!(extended(&view), Vec::<String>::new());
+    assert_eq!(tables(&view), [table("z", &[], &[], 10)]);
+}

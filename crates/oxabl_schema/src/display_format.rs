@@ -215,9 +215,6 @@ fn numeric_suffix(text: &str, index: usize) -> Result<Option<&'static str>, Form
     let Some(second) = chars.next() else {
         return Ok(None);
     };
-    if !first.is_ascii_alphabetic() || !second.is_ascii_alphabetic() {
-        return Ok(None);
-    }
     if !chars.all(|character| character == ' ') {
         return Ok(None);
     }

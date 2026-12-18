@@ -229,3 +229,42 @@ fn a_change_with_text_the_parser_does_not_read_is_skipped_whole() {
     assert_eq!(outcome.changes.len(), 0);
     assert_eq!(outcome.skipped.len(), 1);
 }
+
+#[test]
+fn a_trigger_procedure_or_crc_that_spells_a_keyword_is_a_name() {
+    assert_eq!(
+        trigger("\"CREATE\" PROCEDURE OVERRIDE"),
+        ("CREATE".to_string(), some("OVERRIDE"), false, None)
+    );
+    assert_eq!(
+        trigger("\"CREATE\" PROCEDURE \"p.p\" CRC OVERRIDE"),
+        ("CREATE".to_string(), some("p.p"), false, some("OVERRIDE"))
+    );
+    assert_eq!(
+        trigger("\"CREATE\" PROCEDURE DELETE"),
+        ("CREATE".to_string(), some("DELETE"), false, None)
+    );
+}
+
+#[test]
+fn a_table_attribute_with_no_value_reports_it() {
+    for attribute in ["LABEL-SA", "VALMSG-SA"] {
+        let outcome = parse(&format!("ADD TABLE \"t\"\n  {attribute}\n  AREA \"A\"\n"));
+        assert_eq!(messages(&outcome).len(), 1, "{attribute}");
+        assert_eq!(outcome.tables[0].area.as_deref(), Some("A"));
+    }
+}
+
+#[test]
+fn a_stray_token_among_the_attributes_is_read_past() {
+    let outcome = parse("ADD FIELD \"f\" OF \"t\" AS integer \"stray\" LABEL \"L\"\n");
+    assert_eq!(outcome.fields[0].field.label.as_deref(), Some("L"));
+    assert_eq!(messages(&outcome), Vec::<&str>::new());
+    let outcome =
+        parse("ADD TABLE \"t\"\nADD INDEX \"i\" ON \"t\" \"stray\" UNIQUE INDEX-FIELD \"f\"\n");
+    assert!(outcome.indexes[0].index.unique);
+    assert_eq!(messages(&outcome), Vec::<&str>::new());
+    let outcome = parse("ADD SEQUENCE \"s\" \"stray\" MAX-VAL 5\n");
+    assert_eq!(outcome.sequences[0].max_val, Some(5));
+    assert_eq!(messages(&outcome), Vec::<&str>::new());
+}
