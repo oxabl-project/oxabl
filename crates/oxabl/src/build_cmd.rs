@@ -175,11 +175,9 @@ pub fn run(options: Options<'_>) -> ExitCode {
         stop_on_stdin_eof();
     }
     let overlay = overlay_file(config_overlay);
-    let workspace = match BuildWorkspace::open_with(
-        root,
-        overlay.as_ref(),
-        dlc_sources_from_environment().as_deref(),
-    ) {
+    let dlc_sources = dlc_sources_from_environment();
+    let workspace = match BuildWorkspace::open_with(root, overlay.as_ref(), dlc_sources.as_deref())
+    {
         Ok(workspace) => workspace,
         Err(error) => return fail(&error),
     };
@@ -188,7 +186,9 @@ pub fn run(options: Options<'_>) -> ExitCode {
             workers: workers.map(|n| n as u32),
             no_cache,
             no_remote_cache,
-            dlc_sources: non_empty_variable("OXABL_DLC_SOURCES"),
+            dlc_sources: dlc_sources
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned()),
             cache_dir: non_empty_variable("OXABL_BUILD_CACHE_DIR"),
         };
         let mut entries = effective(&workspace.config, &workspace.layers, &overrides);
