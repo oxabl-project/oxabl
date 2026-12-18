@@ -9,8 +9,6 @@ use oxabl_common::FileId;
 use oxabl_preprocessor::{PreprocessedFile, Preprocessor};
 use oxabl_workspace::InMemoryFileSystem;
 
-const LIMIT: usize = 32 * 1024 * 1024;
-
 fn preprocess(source: &str, files: &[(&str, String)]) -> PreprocessedFile {
     let mut fs = InMemoryFileSystem::new();
     for (path, text) in files {

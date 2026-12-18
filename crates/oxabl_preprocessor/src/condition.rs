@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use oxabl_workspace::PreprocessorConfig;
 
 use crate::PreprocVarTable;
+use crate::scan::{Progress, skip_while};
 use crate::var_table::Origin;
 
 /// What an `&IF` condition is evaluated against.
@@ -250,16 +251,7 @@ pub(crate) fn last_var_ref(text: &str) -> Option<usize> {
 
 /// The offset of the first `{&` in `text`.
 pub(crate) fn find_var_ref(text: &str) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut from = 0;
-    while let Some(brace) = bytes[from..].iter().position(|b| *b == b'{') {
-        let brace = from + brace;
-        if bytes.get(brace + 1) == Some(&b'&') {
-            return Some(brace);
-        }
-        from = brace + 1;
-    }
-    None
+    text.find("{&")
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -338,8 +330,10 @@ fn tokenize(input: &str) -> Vec<CondToken> {
     let mut tokens = Vec::new();
     let bytes = input.as_bytes();
     let mut i = 0;
+    let mut progress = Progress::new();
 
     while i < bytes.len() {
+        progress.at(i);
         match bytes[i] {
             b' ' | b'\t' | b'\r' | b'\n' => i += 1,
             // A period that ends a word ends the condition, as it ends a
@@ -375,10 +369,7 @@ fn tokenize(input: &str) -> Vec<CondToken> {
             }
             b'/' if bytes.get(i + 1) == Some(&b'*') => i = skip_comment(bytes, i),
             b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                i += bytes[i..]
-                    .iter()
-                    .position(|b| *b == b'\n')
-                    .unwrap_or(bytes.len() - i);
+                i = skip_while(bytes, i, |b| b != b'\n');
             }
             b'/' => {
                 tokens.push(CondToken::Slash);
@@ -413,9 +404,7 @@ fn tokenize(input: &str) -> Vec<CondToken> {
                 let quote = bytes[i];
                 i += 1;
                 let start = i;
-                while i < bytes.len() && bytes[i] != quote {
-                    i += 1;
-                }
+                i = skip_while(bytes, i, |b| b != quote);
                 let s = String::from_utf8_lossy(&bytes[start..i]).into_owned();
                 tokens.push(CondToken::StringLit(s));
                 if i < bytes.len() {
@@ -434,10 +423,7 @@ fn tokenize(input: &str) -> Vec<CondToken> {
                 // `{&x}:U = "hello"`) is not covered — ADM2 always writes the
                 // quoted form `"{N}":U` / `"{&name}":U`, which we handle.
                 if i < bytes.len() && bytes[i] == b':' {
-                    i += 1;
-                    while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
-                        i += 1;
-                    }
+                    i = skip_while(bytes, i + 1, |b| b.is_ascii_alphabetic());
                 }
             }
             b'0'..=b'9' => {
@@ -460,11 +446,9 @@ fn tokenize(input: &str) -> Vec<CondToken> {
             }
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                 let start = i;
-                while i < bytes.len()
-                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'-')
-                {
-                    i += 1;
-                }
+                i = skip_while(bytes, i, |b| {
+                    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+                });
                 let word = &input[start..i];
                 // The longest keyword is `DEFINED` or `MATCHES`.
                 let mut buf = [0u8; 8];
@@ -526,7 +510,9 @@ fn only_else_left(rest: &[u8]) -> bool {
 pub(crate) fn skip_comment(bytes: &[u8], start: usize) -> usize {
     let mut depth = 0;
     let mut i = start;
+    let mut progress = Progress::new();
     while i < bytes.len() {
+        progress.at(i);
         if bytes[i..].starts_with(b"/*") {
             depth += 1;
             i += 2;
@@ -564,15 +550,9 @@ fn defined(input: &str, at: usize) -> (CondToken, usize) {
 /// Read the number whose digits start at `start`.
 fn number(input: &str, start: usize, negative: bool) -> (CondToken, usize) {
     let bytes = input.as_bytes();
-    let mut end = start;
-    while end < bytes.len() && bytes[end].is_ascii_digit() {
-        end += 1;
-    }
+    let mut end = skip_while(bytes, start, |b| b.is_ascii_digit());
     if end + 1 < bytes.len() && bytes[end] == b'.' && bytes[end + 1].is_ascii_digit() {
-        end += 1;
-        while end < bytes.len() && bytes[end].is_ascii_digit() {
-            end += 1;
-        }
+        end = skip_while(bytes, end + 1, |b| b.is_ascii_digit());
         let sign = if negative { "-" } else { "" };
         return (
             CondToken::Decimal(format!("{sign}{}", &input[start..end])),
@@ -814,7 +794,9 @@ impl<'a> CondParser<'a> {
 
     fn parse_additive(&mut self) -> CondValue {
         let mut lhs = self.parse_term();
+        let mut progress = Progress::new();
         while let Some(op @ (CondToken::Plus | CondToken::Minus)) = self.tokens.get(self.pos) {
+            progress.at(self.pos);
             self.pos += 1;
             let rhs = self.parse_term();
             let result = match (&lhs, op, &rhs) {
@@ -840,9 +822,11 @@ impl<'a> CondParser<'a> {
 
     fn parse_term(&mut self) -> CondValue {
         let mut lhs = self.parse_primary();
+        let mut progress = Progress::new();
         while let Some(op @ (CondToken::Star | CondToken::Slash | CondToken::Modulo)) =
             self.tokens.get(self.pos)
         {
+            progress.at(self.pos);
             self.pos += 1;
             let rhs = self.parse_primary();
             let result = match (&lhs, op, &rhs) {
@@ -1218,8 +1202,14 @@ fn glob_matches(text: &str, pattern: &str) -> bool {
     let mut pi = 0;
     let mut star_pi = usize::MAX;
     let mut star_ti = 0;
+    // Each backtrack moves `star_ti` forward, and between two of them `pi`
+    // only moves forward, so a round for each pair of positions is enough.
+    let mut rounds = (tlen + 1) * (plen + 2);
 
     while ti < tlen {
+        rounds = rounds
+            .checked_sub(1)
+            .expect("the glob match took more rounds than its bound");
         if pi < plen && (p[pi] == b'.' || p[pi] == t[ti]) {
             ti += 1;
             pi += 1;
