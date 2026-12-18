@@ -70,6 +70,12 @@ jobs:
           else
             scoped=false
             list=$(cargo xtask ci --list)
+            # A full run keeps `audit` only when the changed paths select it (a lock file or a
+            # manifest), so a new advisory does not stop a merge that changes no dependency.
+            if [ "$EVENT" != workflow_dispatch ]; then
+              changed=$(cargo xtask ci --changed --base "$base" --list)
+              if ! grep -qx audit <<<"$changed"; then list=$(grep -vx audit <<<"$list"); fi
+            fi
           fi
           echo "$list"
           if [ "$scoped" = true ]; then
@@ -325,6 +331,23 @@ jobs:
       # cargo-fuzz (fuzz/README.md).
       - run: cargo xtask ci fuzz-targets
 
+  audit:
+    name: Audit
+    needs: changes
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'audit'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+          bins: cargo-audit@0.23.0
+      # The RustSec advisories of Cargo.lock and fuzz/Cargo.lock. Only a change of a lock file, a
+      # manifest or .cargo/audit.toml selects it, so a new advisory does not stop unrelated work;
+      # audit.yml runs it each night.
+      - run: cargo xtask ci audit
+
   wasm:
     name: WebAssembly client
     needs: changes
@@ -517,7 +540,7 @@ jobs:
   ci:
     name: CI
     if: always() && github.event.action != 'closed'
-    needs: [changes, check, test-archive, test, remote-cache, self-update, install-script, musl-binary, windows-binary, windows-lsp, windows-build, fmt, clippy, fuzz-targets, wasm, schema-drift, grammar-drift, vscode-client, vscode-e2e-build, vscode-e2e, vscode-e2e-windows]
+    needs: [changes, check, test-archive, test, remote-cache, self-update, install-script, musl-binary, windows-binary, windows-lsp, windows-build, fmt, clippy, fuzz-targets, audit, wasm, schema-drift, grammar-drift, vscode-client, vscode-e2e-build, vscode-e2e, vscode-e2e-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

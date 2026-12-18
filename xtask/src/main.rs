@@ -192,7 +192,8 @@ fn select(context: &Context, request: &Request<'_>) -> Result<changed::Selection
 
 /// Named jobs run as named. With `--changed` and no name, a local run takes the selected jobs
 /// and leaves the heavy ones to CI. A change that selects every job (a lock file, a workflow,
-/// `xtask`) runs the lint jobs here: the full suite runs in the merge queue.
+/// `xtask`) runs the lint jobs and the advisory check here: the full suite runs in the merge
+/// queue.
 fn jobs_to_run(request: &Request<'_>, selection: Option<&changed::Selection>) -> Vec<&'static str> {
     let all = jobs::JOB_NAMES;
     if !request.wanted.is_empty() {
@@ -211,7 +212,8 @@ fn jobs_to_run(request: &Request<'_>, selection: Option<&changed::Selection>) ->
         if !selection.jobs.contains(name) {
             continue;
         }
-        if HEAVY_JOBS.contains(&name) || (everything && !changed::LINT_JOBS.contains(&name)) {
+        let light = changed::LINT_JOBS.contains(&name) || name == changed::ADVISORY_JOB;
+        if HEAVY_JOBS.contains(&name) || (everything && !light) {
             eprintln!("Not run here, CI runs it: {name}");
             continue;
         }

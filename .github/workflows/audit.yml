@@ -1,0 +1,29 @@
+# Checks Cargo.lock and fuzz/Cargo.lock against the RustSec advisories each night. CI runs the same
+# job (`cargo xtask ci audit`) only for a pull request that changes a lock file or a manifest, so
+# that a new advisory does not stop unrelated work; this run is where a new advisory shows first.
+# The ignores and their reasons are in .cargo/audit.toml.
+name: Audit
+
+on:
+  schedule:
+    - cron: "11 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  audit:
+    name: Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+          bins: cargo-audit@0.23.0
+      - run: cargo xtask ci audit

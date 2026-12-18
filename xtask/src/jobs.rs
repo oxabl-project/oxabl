@@ -163,13 +163,17 @@ const GIT: Need = Need::Tool {
     name: "git",
     hint: "Install git.",
 };
+const CARGO_AUDIT: Need = Need::Tool {
+    name: "cargo-audit",
+    hint: "Install it (`cargo install --locked cargo-audit@0.23.0`) or put `cargo-audit` on PATH.",
+};
 const NEXTEST: Need = Need::Tool {
     name: "cargo-nextest",
     hint: "Install it (`cargo install --locked cargo-nextest`) or put `cargo-nextest` on PATH.",
 };
 
 /// The names of the jobs, in the order of `ci.yml`.
-pub const JOB_NAMES: [&str; 18] = [
+pub const JOB_NAMES: [&str; 19] = [
     "check",
     "test",
     "remote-cache",
@@ -182,6 +186,7 @@ pub const JOB_NAMES: [&str; 18] = [
     "fmt",
     "clippy",
     "fuzz-targets",
+    "audit",
     "wasm",
     "schema-drift",
     "grammar-drift",
@@ -231,6 +236,7 @@ pub fn all(context: &Context, tests: &Tests) -> Vec<Job> {
             ],
         ),
         fuzz_targets(),
+        audit(),
         wasm(),
         schema_drift(),
         grammar_drift(),
@@ -996,6 +1002,26 @@ fn fuzz_targets() -> Job {
         ],
     )
     .restoring(&["fuzz/Cargo.lock"])
+}
+
+/// The RustSec advisories of both lock files: the fuzz crate is outside the workspace and has
+/// its own. `.cargo/audit.toml` names each advisory that is ignored and why.
+fn audit() -> Job {
+    job(
+        "audit",
+        vec![
+            step(
+                "cargo audit Cargo.lock",
+                Command::cargo(&["audit", "--file", "Cargo.lock", "--deny", "yanked"]),
+            )
+            .needing(CARGO_AUDIT),
+            step(
+                "cargo audit fuzz/Cargo.lock",
+                Command::cargo(&["audit", "--file", "fuzz/Cargo.lock", "--deny", "yanked"]),
+            )
+            .needing(CARGO_AUDIT),
+        ],
+    )
 }
 
 fn wasm() -> Job {
