@@ -229,6 +229,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
+
+[[package]]
 name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -305,12 +311,6 @@ dependencies = [
 
 [[package]]
 name = "foldhash"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
-
-[[package]]
-name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
@@ -367,31 +367,13 @@ checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
 name = "hashbrown"
-version = "0.15.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
-dependencies = [
- "foldhash 0.1.5",
-]
-
-[[package]]
-name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 dependencies = [
  "allocator-api2",
  "equivalent",
- "foldhash 0.2.0",
-]
-
-[[package]]
-name = "hashlink"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7382cf6263419f2d8df38c55d7da83da5c18aef87fc7a7fc1fb1e344edfe14c1"
-dependencies = [
- "hashbrown 0.15.5",
+ "foldhash",
 ]
 
 [[package]]
@@ -400,7 +382,7 @@ version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a596f1b20ed2cc5ecac41a164aaebc7258057060f06c0cf7a2ba3991ee7990fb"
 dependencies = [
- "hashbrown 0.17.1",
+ "hashbrown",
 ]
 
 [[package]]
@@ -410,7 +392,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
- "hashbrown 0.17.1",
+ "hashbrown",
 ]
 
 [[package]]
@@ -462,9 +444,9 @@ dependencies = [
 
 [[package]]
 name = "libsqlite3-sys"
-version = "0.35.0"
+version = "0.39.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "133c182a6a2c87864fe97778797e46c7e999672690dc9fa3ee8e241aa4a9c13f"
+checksum = "14a5f01b87b92705d07b433c06f96cbc764637d81a0bffb5734ce17cf0f9a2b3"
 dependencies = [
  "cc",
  "pkg-config",
@@ -575,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_analyze"
-version = "6.0.0"
+version = "8.0.2"
 dependencies = [
  "oxabl_ast",
  "oxabl_common",
@@ -593,25 +575,25 @@ dependencies = [
 
 [[package]]
 name = "oxabl_ast"
-version = "8.0.0"
+version = "9.0.1"
 dependencies = [
- "hashbrown 0.17.1",
+ "hashbrown",
  "rust_decimal",
  "rustc-hash",
 ]
 
 [[package]]
 name = "oxabl_build"
-version = "0.10.0"
+version = "0.12.3"
 dependencies = [
  "blake3",
  "encoding_rs",
- "glob",
  "oxabl_common",
  "oxabl_effects",
  "oxabl_index",
  "oxabl_pipeline",
  "oxabl_semantic",
+ "oxabl_sys",
  "oxabl_workspace",
  "rusqlite",
  "rustc-hash",
@@ -624,8 +606,9 @@ dependencies = [
 
 [[package]]
 name = "oxabl_common"
-version = "2.0.0"
+version = "4.0.1"
 dependencies = [
+ "dunce",
  "glob",
  "memchr",
  "oxabl_ast",
@@ -633,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_daemon"
-version = "0.11.0"
+version = "0.13.2"
 dependencies = [
  "anyhow",
  "blake3",
@@ -643,9 +626,12 @@ dependencies = [
  "oxabl_ast",
  "oxabl_common",
  "oxabl_daemon_protocol",
+ "oxabl_dotnet",
  "oxabl_index",
  "oxabl_pipeline",
+ "oxabl_schema",
  "oxabl_semantic",
+ "oxabl_sys",
  "oxabl_workspace",
  "rustix",
  "salsa",
@@ -655,27 +641,39 @@ dependencies = [
 
 [[package]]
 name = "oxabl_daemon_protocol"
-version = "0.5.0"
+version = "0.7.0"
 dependencies = [
+ "dunce",
  "serde",
 ]
 
 [[package]]
 name = "oxabl_dap"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "oxabl_debug",
+ "oxabl_sys",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "oxabl_debug"
+version = "0.3.0"
+
+[[package]]
+name = "oxabl_dotnet"
+version = "0.2.0"
+dependencies = [
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "oxabl_debug"
-version = "0.1.0"
-
-[[package]]
 name = "oxabl_effects"
-version = "0.4.0"
+version = "0.5.3"
 dependencies = [
  "oxabl_ast",
  "oxabl_flow",
@@ -688,7 +686,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_flow"
-version = "0.6.0"
+version = "0.7.3"
 dependencies = [
  "oxabl_ast",
  "oxabl_lexer",
@@ -698,7 +696,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_formatter"
-version = "4.0.0"
+version = "5.0.3"
 dependencies = [
  "oxabl_ast",
  "oxabl_common",
@@ -709,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_handles"
-version = "0.4.0"
+version = "0.5.3"
 dependencies = [
  "oxabl_ast",
  "oxabl_flow",
@@ -720,10 +718,11 @@ dependencies = [
 
 [[package]]
 name = "oxabl_index"
-version = "8.0.0"
+version = "10.0.2"
 dependencies = [
  "oxabl_ast",
  "oxabl_common",
+ "oxabl_dotnet",
  "oxabl_lexer",
  "oxabl_parser",
  "oxabl_preprocessor",
@@ -735,7 +734,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_lexer"
-version = "4.0.0"
+version = "5.0.2"
 dependencies = [
  "memchr",
  "rust_decimal",
@@ -745,7 +744,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_lint"
-version = "8.0.0"
+version = "9.0.3"
 dependencies = [
  "oxabl_ast",
  "oxabl_common",
@@ -755,6 +754,7 @@ dependencies = [
  "oxabl_index",
  "oxabl_lexer",
  "oxabl_nulls",
+ "oxabl_schema",
  "oxabl_scope",
  "oxabl_semantic",
  "rustc-hash",
@@ -762,7 +762,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_lsp"
-version = "4.0.0"
+version = "6.0.3"
 dependencies = [
  "anyhow",
  "crossbeam-channel",
@@ -783,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_nulls"
-version = "0.4.0"
+version = "0.5.3"
 dependencies = [
  "oxabl_ast",
  "oxabl_flow",
@@ -796,7 +796,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_parser"
-version = "7.0.0"
+version = "8.0.3"
 dependencies = [
  "oxabl_ast",
  "oxabl_common",
@@ -807,12 +807,13 @@ dependencies = [
 
 [[package]]
 name = "oxabl_pipeline"
-version = "6.0.0"
+version = "8.0.2"
 dependencies = [
  "memchr",
  "oxabl_analyze",
  "oxabl_ast",
  "oxabl_common",
+ "oxabl_dotnet",
  "oxabl_effects",
  "oxabl_flow",
  "oxabl_formatter",
@@ -833,7 +834,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_preprocessor"
-version = "0.11.0"
+version = "0.12.3"
 dependencies = [
  "memchr",
  "oxabl_ast",
@@ -844,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_schema"
-version = "0.7.0"
+version = "0.8.3"
 dependencies = [
  "oxabl_ast",
  "oxabl_common",
@@ -855,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "oxabl_scope"
-version = "0.4.0"
+version = "0.5.3"
 dependencies = [
  "oxabl_ast",
  "oxabl_flow",
@@ -867,11 +868,12 @@ dependencies = [
 
 [[package]]
 name = "oxabl_semantic"
-version = "8.0.0"
+version = "10.0.2"
 dependencies = [
  "bitflags 2.13.2",
  "oxabl_ast",
  "oxabl_common",
+ "oxabl_dotnet",
  "oxabl_lexer",
  "oxabl_schema",
  "rustc-hash",
@@ -888,10 +890,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxabl_sys"
+version = "0.2.0"
+dependencies = [
+ "rustix",
+ "windows-sys",
+]
+
+[[package]]
 name = "oxabl_workspace"
-version = "4.0.0"
+version = "6.1.0"
 dependencies = [
  "encoding_rs",
+ "glob",
  "oxabl_ast",
  "oxabl_common",
  "oxabl_style",
@@ -947,9 +958,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.18"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -1116,17 +1127,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "rusqlite"
-version = "0.37.0"
+name = "rsqlite-vfs"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "165ca6e57b20e1351573e3729b958bc62f0e48025386970b6e4d29e7a7e71f3f"
+checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
+name = "rusqlite"
+version = "0.41.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da9bba6f3506135e120a6586df05be18b48d18896600646a4bec8f993d91a594"
 dependencies = [
  "bitflags 2.13.2",
  "fallible-iterator",
  "fallible-streaming-iterator",
- "hashlink 0.10.0",
+ "hashlink",
  "libsqlite3-sys",
  "smallvec",
+ "sqlite-wasm-rs",
 ]
 
 [[package]]
@@ -1173,15 +1194,15 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "salsa"
-version = "0.28.1"
+version = "0.28.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a14fdadbf856222e731756d7fdbdf193a7abf8fdab009bb45f48671a42719a84"
+checksum = "27d2e6e19e39591cd99c01ac4141544b4d012cfd0831348629b8187fa9fe6d34"
 dependencies = [
  "boxcar",
  "crossbeam-queue",
  "crossbeam-utils",
- "hashbrown 0.17.1",
- "hashlink 0.12.2",
+ "hashbrown",
+ "hashlink",
  "indexmap",
  "intrusive-collections",
  "inventory",
@@ -1199,19 +1220,19 @@ dependencies = [
 
 [[package]]
 name = "salsa-macro-rules"
-version = "0.28.1"
+version = "0.28.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50d7dc08ba69b9aedfa61dfc4d65548ae42c0d8b90bbd62cd121776920841bcf"
+checksum = "baf90a551c38f25ed8489111d3d5827aa18e1b85963f5e6a298505b1d1e2cb7e"
 
 [[package]]
 name = "salsa-macros"
-version = "0.28.1"
+version = "0.28.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec5c48c5a4a53a6e2be9762f56566f1325d4394c011c00b3ea86ba2d13411e71"
+checksum = "69dd77f86ec10e72e314f4ddf7c44c8d349e73cdff1aad524ba9668603fb0549"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1255,9 +1276,9 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -1265,18 +1286,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1296,9 +1317,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -1363,6 +1384,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
 
 [[package]]
+name = "sqlite-wasm-rs"
+version = "0.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6cd504cecbfe7eef649988840f9a6cb768d11085efec138f8e99f160632d867"
+dependencies = [
+ "cc",
+ "rsqlite-vfs",
+]
+
+[[package]]
 name = "str_indices"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1420,6 +1451,26 @@ name = "thin-vec"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6a4b9ba8738cb4a4f399d37e266becfd475e75eb73425b87a05a2f2039ba63e"
+
+[[package]]
+name = "thiserror"
+version = "2.0.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+dependencies = [
+ "thiserror-impl",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "2.0.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
 
 [[package]]
 name = "toml"

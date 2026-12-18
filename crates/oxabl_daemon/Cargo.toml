@@ -31,7 +31,7 @@ crossbeam-channel = "0.5"
 lsp-server = "0.7"
 # Pinned exact patch: the write-on-main / read-on-snapshot / `Cancelled` threading
 # discipline is verified against this salsa release.
-salsa = "=0.28.1"
+salsa = "=0.28.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
