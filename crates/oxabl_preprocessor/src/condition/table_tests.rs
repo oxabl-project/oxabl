@@ -41,7 +41,8 @@ fn guesses(condition: &str) -> bool {
 
 /// The six comparison operators, each in its symbol and its keyword spelling,
 /// and whether each one holds for an ordering of the left side to the right.
-const OPERATORS: [(&str, &str, fn(Ordering) -> bool); 6] = [
+type Operator = (&'static str, &'static str, fn(Ordering) -> bool);
+const OPERATORS: [Operator; 6] = [
     ("=", "EQ", |o| o == Ordering::Equal),
     ("<>", "NE", |o| o != Ordering::Equal),
     ("<", "LT", |o| o == Ordering::Less),

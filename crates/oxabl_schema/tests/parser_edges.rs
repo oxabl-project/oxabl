@@ -113,14 +113,8 @@ fn a_trigger_reads_its_words_and_not_quoted_strings_that_spell_them() {
 
 #[test]
 fn the_last_override_word_of_a_trigger_wins() {
-    assert_eq!(
-        trigger("\"CREATE\" OVERRIDE NO-OVERRIDE PROCEDURE \"p.p\"").2,
-        false
-    );
-    assert_eq!(
-        trigger("\"CREATE\" NO-OVERRIDE OVERRIDE PROCEDURE \"p.p\"").2,
-        true
-    );
+    assert!(!trigger("\"CREATE\" OVERRIDE NO-OVERRIDE PROCEDURE \"p.p\"").2);
+    assert!(trigger("\"CREATE\" NO-OVERRIDE OVERRIDE PROCEDURE \"p.p\"").2);
 }
 
 #[test]

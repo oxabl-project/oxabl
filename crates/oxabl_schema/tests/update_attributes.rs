@@ -95,14 +95,12 @@ fn sequence_of(schema: &Schema) -> Sequence {
     schema.sequence("s").expect("sequence s").clone()
 }
 
+type Cases<'a, T> = Vec<(&'a str, Box<dyn Fn(&mut T)>)>;
+
 /// Update texts with the change each one makes to the object of `BASE`. After
 /// the update the object equals the base object with the change applied: the
 /// attribute is set, and every other attribute is as it was.
-fn check<T: PartialEq + std::fmt::Debug>(
-    kind: &str,
-    take: fn(&Schema) -> T,
-    cases: Vec<(&str, Box<dyn Fn(&mut T)>)>,
-) {
+fn check<T: PartialEq + std::fmt::Debug>(kind: &str, take: fn(&Schema) -> T, cases: Cases<T>) {
     let base = take(&load(""));
     for (update, change) in cases {
         let text = format!("UPDATE {kind}\n  {update}\n");
