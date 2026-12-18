@@ -151,9 +151,11 @@ fn an_unresolved_include_gives_no_key_k2() {
 #[test]
 fn an_unresolved_conditional_include_gives_no_key_k2() {
     let workspace = Keyed::simple();
+    // The branch is a guess: `SEARCH` asks whether a file exists. A branch that
+    // oxabl decides keeps no such reason (`build_plan_preprocessor`).
     workspace.write(
         "src/a.p",
-        "&IF DEFINED(neverdefined) &THEN\n{missing.i}\n&ENDIF\nMESSAGE \"a\".\n",
+        "&IF SEARCH(\"flag.txt\") = ? &THEN\n{missing.i}\n&ENDIF\nMESSAGE \"a\".\n",
     );
 
     let plan = workspace.plan();
@@ -183,7 +185,7 @@ fn a_computed_name_in_a_conditional_include_gives_no_key_k4() {
     let workspace = Keyed::simple();
     workspace.write(
         "src/a.p",
-        "&IF DEFINED(neverdefined) &THEN\n{{&prefix}.i}\n&ENDIF\nMESSAGE \"a\".\n",
+        "&IF SEARCH(\"flag.txt\") = ? &THEN\n{{&prefix}.i}\n&ENDIF\nMESSAGE \"a\".\n",
     );
 
     let plan = workspace.plan();

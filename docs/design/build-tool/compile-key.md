@@ -209,6 +209,35 @@ target in `S`. `U` itself is never in `S`.
   no class name when the main block of the unit defines a variable or parameter `x` earlier
   in the same file and include, or in an include or at a place of the root file that comes
   earlier.
+
+  A conditional include whose name does not resolve is an unresolved include (K2) only
+  when its branch is a guess. A conditional include whose name is computed (K4) is always
+  an unresolved include, whatever the decision: the file that the compiler reads is never in
+  `S`, so a change of it would not change the key.
+
+  A branch is *decided for the key* when each condition around it, through the include
+  sites, has all of these facts. The condition has no gap (no `PREPROC010`), reads only
+  names with a known value, and the build stated the environment names it reads: the
+  analysis of a build counts `opsys`, `window-system`, `batch-mode` and
+  `process-architecture` as stated where a key keeps its default, because a worker that
+  reports other values stops the build before any key. It does not read `FILE-NAME`,
+  `LINE-NUMBER` or `SEQUENCE`, not even through a define or an include argument that
+  holds one: the analysis reads the host path where the compiler reads the compile name,
+  and the compiler counts `{&SEQUENCE}` also in a condition that it does not evaluate. It
+  compares no text that is not ASCII, and has no `~` escape or control character in a
+  compared text, and no ordering of text with a trailing blank. Text that is not ASCII
+  folds by the collation of the session, and the AVM ignores trailing blanks in an equality
+  (the evaluator does the same) but not by one rule in an ordering. These facts are gaps of
+  the evaluator, so the editor's `decided` has them too. It also orders no two strings: no
+  `<`, `>`, `<=`, `>=` (or `LT`, `GT`, `LE`, `GE`) between strings, and no `MAXIMUM` or
+  `MINIMUM` of strings, because the AVM orders text by the collation of the session, which
+  the evaluator does not read (it orders by ASCII, ignoring case). The evaluator keeps that
+  answer for the editor, so the editor's `decided` does not have this fact. An equality,
+  `BEGINS`, `MATCHES` and an ordering of numbers are not orderings of text. The facts about
+  `FILE-NAME`, `LINE-NUMBER` and `SEQUENCE` are for the key only. When every condition around a
+  conditional include with a plain name that does not resolve is decided for the key, the
+  compile in the same environment does not take the branch and never opens the file, so
+  the missing file is no unknown input. In any other branch it is.
 - Not in `S`: `RUN` targets, shared producers and schema tables. The compiler does not open
   a `RUN` target or a shared producer. Schema enters the key through the environment.
 
@@ -1383,9 +1412,9 @@ source.
 | Rule | Condition | Reason text |
 | --- | --- | --- |
 | K1 | The unit, or a class source in its closure, has a degraded edge set. For `unmodelled-statement`, the reason also lists the `file:line:column` of each place the analysis could not attribute, at most eight, sorted by file, line and column. | `degraded: <path>: <reason>` (`degraded: <path>: unmodelled-statement (<file>:<line>:<column>, ...)`) |
-| K2 | The unit, or a class source in its closure, has an unresolved include (any kind, any reason). | `unresolved-include: <name> in <path>` |
+| K2 | The unit, or a class source in its closure, has an unresolved include (any kind, any reason), except a conditional include with a plain name in a branch that is decided for the key ([The closure](#the-closure)). | `unresolved-include: <name> in <path>` |
 | K3 | ... has an unresolved class, unless its reason is *absent from workspace* or *external*, its name starts with a prefix of `[build.external_packages]` (compared ignoring ASCII case), and one of the library entries listed for that prefix is on the unit PROPATH (so the library's bytes are in the key). | `unresolved-class: <name> in <path>` |
-| K4 | ... has a reference with a computed name in an include or class position (`{{&x}.i}`, a conditional include with `{&...}` in its name). A class unit whose `CLASS` name is not written out is also K4 (`computed-name: class statement in <path>`, `conditional-name: class statement in <path>`), unless exactly one directory can be its package root, and, with `root_relative_include_paths` non-empty, that directory is the unit's own directory (the analysis searches from there). | `computed-name: <name> in <path>` |
+| K4 | ... has a reference with a computed name in an include or class position (`{{&x}.i}`, a conditional include with `{&...}` in its name, also in a branch that is decided). A class unit whose `CLASS` name is not written out is also K4 (`computed-name: class statement in <path>`, `conditional-name: class statement in <path>`), unless exactly one directory can be its package root, and, with `root_relative_include_paths` non-empty, that directory is the unit's own directory (the analysis searches from there). | `computed-name: <name> in <path>` |
 | K5 | A file in the closure, or the unit, is absent, cannot be read, or has no canonical path. | `outside-workspace: <path>`, `unreadable: <path>` |
 | K6 | The environment was not established in this build (no probe, a failed probe, or a schema imaging failure for any database), or the startup program is not a source file below the root, runs a program file, or changed after the worker read it, or a file it includes cannot be read ([The startup program](#the-startup-program)). | `environment-unknown`, `startup-untracked: <path>`, `startup-changed: <path>`, `unreadable-startup-read: <path>` |
 | K7 | The unit is skipped (`not-on-propath`, `shadowed-by`, `output-collision`, `package-mismatch`, `package-root-not-on-propath`). | the skip reason |
