@@ -13,7 +13,7 @@ use crate::condition::{
     Environment, Gap, ends_in_else, evaluate, find_var_ref, last_var_ref, skip_comment,
     visit_ref_names,
 };
-use crate::scan::{self, WORD_BYTES};
+use crate::scan::{self, Progress, WORD_BYTES};
 use crate::span_tree::{
     BranchDirective, BranchState, DefineDirective, DefineSite, ElidedKind, ElidedReference,
     IfBranch, IncludeArguments, PreprocessedFile, ResolvedInclude, SkippedBranch, SkippedInclude,
@@ -616,7 +616,9 @@ impl ProcessContext<'_> {
         // trigger byte.
         let mut next_quote: Option<usize> = None;
 
+        let mut progress = Progress::new();
         while i < len {
+            progress.at(i);
             // Inside a block comment: only track `/*` / `*/` to keep depth.
             if comment_depth > 0 {
                 (i, comment_depth) = scan::skip_comment_body(bytes, i, comment_depth);
@@ -1108,7 +1110,9 @@ impl ProcessContext<'_> {
                     // `{` must be written as `~{` in ABL strings.
                     let quote = bytes[i];
                     i += 1;
+                    let mut in_string = Progress::new();
                     while i < len {
+                        in_string.at(i);
                         // Every other byte is plain text inside the string.
                         i = scan::next_string_trigger(bytes, i, quote, emitting);
                         if i >= len {
@@ -1552,7 +1556,9 @@ impl ProcessContext<'_> {
         let mut rest = condition;
         let mut rest_at = 0;
         let mut nested = false;
+        let mut progress = Progress::new();
         while let Some(mut open) = find_var_ref(rest) {
+            progress.at(rest_at);
             let Some(mut close_rel) = rest[open..].find('}') else {
                 break;
             };
@@ -2113,8 +2119,9 @@ impl ProcessContext<'_> {
         let end = bytes.len().min(from.saturating_add(MAX_SPLIT_SCAN));
         let mut at = from;
         *scanned = 0;
+        let mut progress = Progress::new();
         while at < end {
-            *scanned = at - from;
+            progress.at(at);
             let Some(step) = memchr::memchr3(b'~', b'{', b'}', &bytes[at..end]) else {
                 *scanned = end - from;
                 return None;
@@ -2243,10 +2250,7 @@ impl ProcessContext<'_> {
         if i + 1 >= len || !bytes[i + 1].is_ascii_digit() {
             return None;
         }
-        let mut j = i + 1;
-        while j < len && bytes[j].is_ascii_digit() {
-            j += 1;
-        }
+        let j = scan::skip_while(bytes, i + 1, |b| b.is_ascii_digit());
         if j >= len || bytes[j] != b'}' {
             return None;
         }
@@ -2345,10 +2349,7 @@ impl ProcessContext<'_> {
         }
 
         // Read the directive keyword
-        let mut j = 1;
-        while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-') {
-            j += 1;
-        }
+        let j = scan::skip_while(bytes, 1, |b| b.is_ascii_alphanumeric() || b == b'-');
         let keyword = &rest[1..j];
         // The longest keyword is `SCOPED-DEFINE` or `GLOBAL-DEFINE`; a longer
         // word is no directive.
@@ -2464,7 +2465,9 @@ impl ProcessContext<'_> {
         let mut i = 0;
         let mut copied = 0;
         let mut changed = false;
+        let mut progress = Progress::new();
         while i < bytes.len() {
+            progress.at(i);
             if bytes[i] == b'~' {
                 // `~{&name~}` in an include argument is a nested reference that
                 // `nested_value_nodes` reads, not one to expand here.
@@ -2528,7 +2531,9 @@ impl ProcessContext<'_> {
         let mut i = 0;
         let mut copied = 0;
         let mut changed = false;
+        let mut progress = Progress::new();
         while i < bytes.len() {
+            progress.at(i);
             if i + 1 < bytes.len()
                 && bytes[i] == b'{'
                 && bytes[i + 1] == b'&'
@@ -2589,7 +2594,9 @@ impl ProcessContext<'_> {
         }
         let bytes = written.as_bytes();
         let mut i = 0usize;
+        let mut progress = Progress::new();
         while i < bytes.len() {
+            progress.at(i);
             if bytes[i] == b'~' {
                 i = i.saturating_add(2);
                 continue;
@@ -3344,34 +3351,23 @@ fn parse_define_body(source: &str, start: usize) -> (String, String, usize) {
     let rest = &source[start..];
 
     // Skip whitespace
-    let mut i = 0;
-    while i < rest.len() && rest.as_bytes()[i] == b' ' {
-        i += 1;
-    }
+    let name_start = scan::skip_while(rest.as_bytes(), 0, |b| b == b' ');
 
     // Read name (alphanumeric, hyphens, underscores, dots — #74)
-    let name_start = i;
-    while i < rest.len()
-        && (rest.as_bytes()[i].is_ascii_alphanumeric()
-            || rest.as_bytes()[i] == b'-'
-            || rest.as_bytes()[i] == b'_'
-            || rest.as_bytes()[i] == b'.')
-    {
-        i += 1;
-    }
+    let mut i = scan::skip_while(rest.as_bytes(), name_start, is_define_name_byte);
     let name = rest[name_start..i].to_string();
 
     // Skip whitespace between name and value
-    while i < rest.len() && rest.as_bytes()[i] == b' ' {
-        i += 1;
-    }
+    i = scan::skip_while(rest.as_bytes(), i, |b| b == b' ');
 
     // Value runs to EOL, but tilde (~) at EOL means continuation.
     // ABL uses ~ as the line continuation character in &DEFINE values.
     // A same-line if-chain boundary also ends the value (inline directive body).
     let value_start = i;
     let mut value = String::new();
+    let mut progress = Progress::new();
     loop {
+        progress.at(i);
         let line_start = i;
         // End of the line (newline / EOF), or a same-line &ELSE / &ELSEIF /
         // &ENDIF, past any comment that the line leaves open.
@@ -3428,7 +3424,9 @@ fn parse_define_body(source: &str, start: usize) -> (String, String, usize) {
 fn define_text_end(source: &str, from: usize) -> (usize, bool) {
     let bytes = source.as_bytes();
     let mut pos = from;
+    let mut progress = Progress::new();
     loop {
+        progress.at(pos);
         let boundary = find_same_line_if_boundary(source, pos);
         let eol = bytes[pos..]
             .iter()
@@ -3442,6 +3440,26 @@ fn define_text_end(source: &str, from: usize) -> (usize, bool) {
     }
 }
 
+/// The position after the string literal that opens at `open` (a `"` or a
+/// `'`): past its closing quote, or the end of `bytes` and one more when it has
+/// none. A `~` escapes the next byte.
+fn skip_string_literal(bytes: &[u8], open: usize) -> usize {
+    let quote = bytes[open];
+    let mut i = open + 1;
+    let mut progress = Progress::new();
+    while i < bytes.len() && bytes[i] != quote {
+        progress.at(i);
+        i += if bytes[i] == b'~' { 2 } else { 1 };
+    }
+    i + 1
+}
+
+/// Whether `b` may be part of the name of a define: a letter, a digit, `-`,
+/// `_` or `.` (#74).
+fn is_define_name_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')
+}
+
 /// The offset of the first block comment in `text`, if any. A `/*` inside a
 /// string literal or after a `//` starts none.
 fn block_comment_start(text: &str) -> Option<usize> {
@@ -3450,16 +3468,11 @@ fn block_comment_start(text: &str) -> Option<usize> {
     }
     let bytes = text.as_bytes();
     let mut i = 0;
+    let mut progress = Progress::new();
     while i < bytes.len() {
+        progress.at(i);
         match bytes[i] {
-            quote @ (b'"' | b'\'') => {
-                i += 1;
-                while i < bytes.len() && bytes[i] != quote {
-                    // `~` escapes the next character.
-                    i += if bytes[i] == b'~' { 2 } else { 1 };
-                }
-                i += 1;
-            }
+            b'"' | b'\'' => i = skip_string_literal(bytes, i),
             b'/' if bytes.get(i + 1) == Some(&b'*') => return Some(i),
             b'/' if bytes.get(i + 1) == Some(&b'/') => return None,
             _ => i += 1,
@@ -3483,16 +3496,11 @@ fn strip_comments(value: &str) -> Cow<'_, str> {
     let mut out = String::with_capacity(value.len());
     let mut kept_from = 0;
     let mut i = 0;
+    let mut progress = Progress::new();
     while i < bytes.len() {
+        progress.at(i);
         match bytes[i] {
-            quote @ (b'"' | b'\'') => {
-                i += 1;
-                while i < bytes.len() && bytes[i] != quote {
-                    // `~` escapes the next character.
-                    i += if bytes[i] == b'~' { 2 } else { 1 };
-                }
-                i += 1;
-            }
+            b'"' | b'\'' => i = skip_string_literal(bytes, i),
             b'/' if bytes.get(i + 1) == Some(&b'*') => {
                 out.push_str(&value[kept_from..i]);
                 i = skip_comment(bytes, i);
@@ -3526,23 +3534,12 @@ fn strip_comments_owned(value: String) -> String {
 /// `&IF … &THEN &UNDEFINE xp-reset-values &ENDIF` closes correctly (#65).
 fn parse_undefine_body(source: &str, start: usize) -> (String, usize) {
     let rest = &source[start..];
-    let mut i = 0;
 
     // Skip whitespace
-    while i < rest.len() && rest.as_bytes()[i] == b' ' {
-        i += 1;
-    }
+    let name_start = scan::skip_while(rest.as_bytes(), 0, |b| b == b' ');
 
     // Read name
-    let name_start = i;
-    while i < rest.len()
-        && (rest.as_bytes()[i].is_ascii_alphanumeric()
-            || rest.as_bytes()[i] == b'-'
-            || rest.as_bytes()[i] == b'_'
-            || rest.as_bytes()[i] == b'.')
-    {
-        i += 1;
-    }
+    let i = scan::skip_while(rest.as_bytes(), name_start, is_define_name_byte);
     let name = rest[name_start..i].to_string();
 
     let end = skip_to_eol_or_if_boundary(source, start + i);
@@ -3584,10 +3581,7 @@ fn parse_if_condition(source: &str, start: usize) -> (String, usize) {
 /// AVM, and the reason the corpus A/B gate is required before merge.
 fn skip_after_if_keyword(source: &str, from: usize) -> usize {
     let bytes = source.as_bytes();
-    let mut i = from;
-    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-        i += 1;
-    }
+    let mut i = scan::skip_while(bytes, from, |b| b == b' ' || b == b'\t');
     if i < bytes.len() && bytes[i] == b'\r' {
         i += 1;
     }
@@ -3610,12 +3604,11 @@ fn expand_positional_refs<'t>(text: &'t str, positional_args: &[String]) -> Cow<
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
+    let mut progress = Progress::new();
     while i < bytes.len() {
+        progress.at(i);
         if bytes[i] == b'{' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
-            let mut j = i + 1;
-            while j < bytes.len() && bytes[j].is_ascii_digit() {
-                j += 1;
-            }
+            let j = scan::skip_while(bytes, i + 1, |b| b.is_ascii_digit());
             if j < bytes.len() && bytes[j] == b'}' {
                 let index: usize = text[i + 1..j].parse().unwrap_or(usize::MAX);
                 if let Some(val) = positional_args.get(index) {
@@ -3641,12 +3634,11 @@ fn positional_expansion_len(text: &str, args: &[String]) -> usize {
     let bytes = text.as_bytes();
     let mut total = 0usize;
     let mut i = 0;
+    let mut progress = Progress::new();
     while i < bytes.len() {
+        progress.at(i);
         if bytes[i] == b'{' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
-            let mut j = i + 1;
-            while j < bytes.len() && bytes[j].is_ascii_digit() {
-                j += 1;
-            }
+            let j = scan::skip_while(bytes, i + 1, |b| b.is_ascii_digit());
             if j < bytes.len() && bytes[j] == b'}' {
                 let index: usize = text[i + 1..j].parse().unwrap_or(usize::MAX);
                 total = total.saturating_add(args.get(index).map_or(0, String::len));
@@ -3698,10 +3690,12 @@ fn find_keyword(text: &str, keyword: &str) -> Option<usize> {
     let keyword = keyword.as_bytes();
     let first = *keyword.first()?;
     let mut search_from = 0;
+    let mut progress = Progress::new();
     while let Some(pos) = bytes[search_from..]
         .iter()
         .position(|b| b.eq_ignore_ascii_case(&first))
     {
+        progress.at(search_from);
         let abs_pos = search_from + pos;
         let after = abs_pos + keyword.len();
         if bytes
@@ -3846,13 +3840,14 @@ fn read_escaped_references(value: String) -> String {
     let mut marks: Vec<usize> = Vec::new();
     let mut quote = None;
     let mut i = 0;
+    let mut progress = Progress::new();
     while i < bytes.len() {
+        progress.at(i);
         match bytes[i] {
             b'~' => {
                 match bytes.get(i + 1) {
                     Some(b'{')
                         if quote.is_none()
-                            && bytes.get(i + 2) != Some(&b'&')
                             && include_ref_start(bytes, i + 1)
                             && open.len() < MAX_NESTED_REFERENCE_DEPTH =>
                     {
@@ -3922,12 +3917,13 @@ fn unescape_include_opens(value: String) -> String {
     let mut quote = None;
     let mut copied = 0;
     let mut i = 0;
+    let mut progress = Progress::new();
     while i < bytes.len() {
+        progress.at(i);
         match bytes[i] {
             b'~' => {
                 if quote.is_none()
                     && bytes.get(i + 1) == Some(&b'{')
-                    && bytes.get(i + 2) != Some(&b'&')
                     && include_ref_start(bytes, i + 1)
                 {
                     out.push_str(&value[copied..i]);
@@ -3979,7 +3975,6 @@ fn unclosed_include_open(text: &str) -> Option<usize> {
     let mut braces = BraceMatches::default();
     (0..bytes.len().saturating_sub(1)).find(|&i| {
         bytes[i] == b'{'
-            && bytes[i + 1] != b'&'
             && (i == 0 || bytes[i - 1] != b'~')
             && include_ref_start(bytes, i)
             && braces.find(text, i).is_none()
@@ -4041,8 +4036,7 @@ fn count_markers(bytes: &[u8]) -> (usize, usize) {
 /// Whether `text` holds a `{` that starts a file include reference.
 fn holds_include_ref(text: &str) -> bool {
     let bytes = text.as_bytes();
-    (0..bytes.len().saturating_sub(1))
-        .any(|i| bytes[i] == b'{' && bytes[i + 1] != b'&' && include_ref_start(bytes, i))
+    (0..bytes.len().saturating_sub(1)).any(|i| bytes[i] == b'{' && include_ref_start(bytes, i))
 }
 
 /// The include nodes of `nodes`, at any depth, with every chunk removed: the
@@ -4098,7 +4092,9 @@ impl BraceMatches {
         let mut opens = vec![(open, false)];
         let mut counted = 1;
         let mut i = open + 1;
+        let mut progress = Progress::new();
         while i < bytes.len() && counted > 0 {
+            progress.at(i);
             let Some(offset) = memchr::memchr3(b'~', b'{', b'}', &bytes[i..]) else {
                 break;
             };
@@ -4239,11 +4235,11 @@ fn parse_include_args(inner: &str, include_name: &str) -> IncludeArgs {
     let mut i = 0;
     let bytes = args_str.as_bytes();
 
+    let mut progress = Progress::new();
     while i < bytes.len() {
+        progress.at(i);
         // Skip whitespace (spaces, tabs, newlines — include args can span multiple lines)
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
+        i = scan::skip_while(bytes, i, |b| b.is_ascii_whitespace());
         if i >= bytes.len() {
             break;
         }
@@ -4252,14 +4248,10 @@ fn parse_include_args(inner: &str, include_name: &str) -> IncludeArgs {
             // Named argument: &name = value (with optional whitespace around =)
             i += 1; // skip &
             let name_start = i;
-            while i < bytes.len() && bytes[i] != b'=' && !bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
+            i = scan::skip_while(bytes, i, |b| b != b'=' && !b.is_ascii_whitespace());
             let name = args_str[name_start..i].to_string();
             // Skip whitespace between name and =
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
+            i = scan::skip_while(bytes, i, |b| b.is_ascii_whitespace());
             if i < bytes.len() && bytes[i] == b'=' {
                 i += 1; // skip =
                 let value = read_arg_value(args_str, &mut i);
@@ -4344,7 +4336,9 @@ fn nested_ref_nesting(value: &str) -> Option<usize> {
 fn nested_close(bytes: &[u8], open: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut i = open;
+    let mut progress = Progress::new();
     while i < bytes.len() {
+        progress.at(i);
         if bytes[i..].starts_with(NESTED_OPEN_BYTES) {
             depth += 1;
             i += NESTED_OPEN_BYTES.len();
@@ -4377,13 +4371,13 @@ fn read_arg_value(s: &str, i: &mut usize) -> String {
     let bytes = s.as_bytes();
 
     // Skip leading whitespace (spaces, tabs, newlines)
-    while *i < bytes.len() && bytes[*i].is_ascii_whitespace() {
-        *i += 1;
-    }
+    *i = scan::skip_while(bytes, *i, |b| b.is_ascii_whitespace());
 
     let mut value = String::new();
     let mut start = *i;
+    let mut progress = Progress::new();
     while *i < bytes.len() && !bytes[*i].is_ascii_whitespace() && bytes[*i] != b'&' {
+        progress.at(*i);
         if bytes[*i..].starts_with(NESTED_OPEN_BYTES) {
             // A nested reference is one piece of text, its spaces included.
             *i = nested_close(bytes, *i).unwrap_or(bytes.len());
@@ -4404,7 +4398,9 @@ fn read_arg_value(s: &str, i: &mut usize) -> String {
         value.push_str(&s[start..*i]);
         *i += 1; // skip opening quote
         start = *i;
+        let mut in_group = Progress::new();
         while *i < bytes.len() {
+            in_group.at(*i);
             if bytes[*i..].starts_with(NESTED_OPEN_BYTES) {
                 *i = nested_close(bytes, *i).unwrap_or(bytes.len());
                 continue;
@@ -4436,26 +4432,17 @@ fn find_args_start(inner: &str) -> usize {
 
     if i < bytes.len() && bytes[i] == b'"' {
         // Quoted include name — skip to closing quote
-        i += 1;
-        while i < bytes.len() && bytes[i] != b'"' {
-            i += 1;
-        }
+        i = scan::skip_while(bytes, i + 1, |b| b != b'"');
         if i < bytes.len() {
             i += 1; // skip closing quote
         }
     } else {
         // Unquoted — skip to first whitespace or &
-        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'&' {
-            i += 1;
-        }
+        i = scan::skip_while(bytes, i, |b| !b.is_ascii_whitespace() && b != b'&');
     }
 
     // Skip whitespace between name and first arg
-    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-        i += 1;
-    }
-
-    i
+    scan::skip_while(bytes, i, |b| b.is_ascii_whitespace())
 }
 
 #[cfg(test)]
