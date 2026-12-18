@@ -42,6 +42,7 @@ fn config_error(error: ConfigError) -> RemoteError {
         ConfigError::UnknownKey(_)
         | ConfigError::Parse(_)
         | ConfigError::Invalid(_)
+        | ConfigError::NewerFormat { .. }
         | ConfigError::NotRegularFile(_) => {
             RemoteError::Refused(format!("cannot use .oxabl/cache.toml: {error}"))
         }

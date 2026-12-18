@@ -589,11 +589,27 @@ unification).
 
 The client owns its configuration. It is one file, **`.oxabl/cache.toml`**, committed in the
 customer's repository, with the keys `server`, `tenant` (the `t_...` id), `cache` (the
-`c_...` id), `owner_keys` and `min_roster_version`, and the optional `[login]` table that
-the oxabl-cache onboarding writes (where people sign in; a build does not sign in). The
-adapter loads it with `Config::from_repo(root)`. The client refuses every other key. Oxabl
-10.1.0 and older link a client that refuses `[login]` too; the release after 10.1.0 links
-`oxabl-cache-client` 0.5.0, which reads it.
+`c_...` id), `owner_keys` and `min_roster_version`, the optional `[login]` table that
+the oxabl-cache onboarding writes (where people sign in; a build does not sign in) and the
+optional `format` key. The adapter loads it with `Config::from_repo(root)`. The client refuses
+every other key. Oxabl 10.1.0 and older link a client that refuses `[login]` too; the release
+after 10.1.0 links `oxabl-cache-client` 0.6.0, which reads it.
+
+- **`format` is the version of the file.** A file with no `format` key is format 1, and so is
+  `format = 1`; every file that exists today is format 1, so no committed `cache.toml` changes.
+  A client refuses a `format` above the one it reads with the first release that reads it
+  (`ConfigError::NewerFormat`), and oxabl treats that as a refused file, exit code 2 (below).
+  Clients before 0.6.0 refuse a file that has a `format` key as an unknown key.
+- **A stored login session belongs to one server and one tenant.** The member command
+  `oxabl-cache login` writes it, and the client reads it when no environment
+  credential (`OXABL_CACHE_TOKEN`, a GitHub Actions or `OXABL_CACHE_ID_TOKEN` ID token) is
+  set. From 0.6.0 the file records its server and tenant, has a name that holds a hash of
+  the server, and is read only for that pair. A session that an
+  older client wrote is not read: a developer signs in again with `oxabl-cache login`, and
+  until then the build runs without the remote cache and reports it once. Device identities,
+  vaults and rosters that an older client wrote are read as before.
+- An empty `OXABL_CACHE_SERVER` is the same as an unset one. Before 0.6.0 it was an invalid
+  server, which stopped the build with exit code 2.
 
 - `tenant`, `owner_keys` and `min_roster_version` are the root of trust. Nothing in oxabl
   can set or override them: not `oxabl.toml`, not the overlay, not a flag, not an
