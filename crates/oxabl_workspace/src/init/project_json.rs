@@ -661,13 +661,14 @@ fn apply_charset(charset: &str, plan: &mut Plan) {
     match folded.as_str() {
         "" | "utf8" => {}
         "iso88591" | "latin1" => plan.encoding = Some(SourceEncoding::Iso8859_1),
+        "iso885915" | "latin9" => plan.encoding = Some(SourceEncoding::Iso8859_15),
         "windows1252" | "cp1252" | "1252" => plan.encoding = Some(SourceEncoding::Windows1252),
         _ => {
             plan.report.push(Line {
                 kind: LineKind::Warning,
                 text: format!(
                     "charset \"{charset}\" has no oxabl encoding \
-                     (utf-8, iso-8859-1, windows-1252); the file keeps utf-8"
+                     (utf-8, iso-8859-1, iso-8859-15, windows-1252); the file keeps utf-8"
                 ),
             });
         }
@@ -1377,6 +1378,22 @@ mod tests {
         for line in &plan.report {
             assert!(!line.text.contains("hunter2"));
             assert!(!line.text.contains("admin"));
+        }
+    }
+
+    #[test]
+    fn charset_iso8859_15_maps_to_iso_8859_15() {
+        for charset in ["iso8859-15", "ISO-8859-15", "latin9"] {
+            let mut plan = test_plan();
+            apply_charset(charset, &mut plan);
+            assert_eq!(plan.encoding, Some(SourceEncoding::Iso8859_15), "{charset}");
+            assert!(plan.report.is_empty(), "{charset}: {:?}", plan.report);
+            let rendered = render(&plan);
+            verify(&rendered, &plan).unwrap();
+            assert!(
+                rendered.contains("encoding = \"iso-8859-15\""),
+                "{charset}:\n{rendered}"
+            );
         }
     }
 

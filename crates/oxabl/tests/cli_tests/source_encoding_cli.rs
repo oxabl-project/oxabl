@@ -209,6 +209,33 @@ fn accepted(key: &str, value: &str) -> bool {
     out.status.code() != Some(2) && !stderr(&out).contains("oxabl.toml")
 }
 
+#[test]
+fn iso_8859_15_checks_and_formats_euro_sign() {
+    let tmp = TempDir::new().unwrap();
+    let file = tmp.path().join("euro.p");
+    // ISO 8859-15 bytes: 0xA4 is `€` and 0xE9 is `é`.
+    fs::write(&file, b"DO:\nMESSAGE \"\xa4 10 caf\xe9\".\nEND.\n").unwrap();
+    config(tmp.path(), "encoding = \"iso-8859-15\"\n");
+
+    let check = oxabl()
+        .args(["check", "--no-format", "euro.p"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert_eq!(check.status.code(), Some(0), "{}", stderr(&check));
+
+    let fmt = oxabl()
+        .args(["format", "euro.p"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert!(fmt.status.success(), "{}", stderr(&fmt));
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        b"DO:\n    MESSAGE \"\xa4 10 caf\xe9\".\nEND.\n"
+    );
+}
+
 /// The schema lists exactly the values the binary accepts: every listed value
 /// is accepted for both keys, and the values a user might guess are refused.
 #[test]
@@ -218,7 +245,9 @@ fn the_schema_lists_exactly_the_accepted_encodings() {
         [
             "cp1252",
             "iso-8859-1",
+            "iso-8859-15",
             "latin1",
+            "latin9",
             "utf-8",
             "utf8",
             "windows-1252"
@@ -229,7 +258,14 @@ fn the_schema_lists_exactly_the_accepted_encodings() {
             assert!(accepted(key, &value), "{key} = {value} is listed");
         }
     }
-    for value in ["UTF-8", "latin-1", "ascii", "ebcdic", "windows1252"] {
+    for value in [
+        "UTF-8",
+        "latin-1",
+        "latin-9",
+        "ascii",
+        "ebcdic",
+        "windows1252",
+    ] {
         assert!(!accepted("encoding", value), "{value} is not listed");
     }
 }

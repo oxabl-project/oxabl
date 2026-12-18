@@ -28,6 +28,10 @@ pub enum SourceEncoding {
     /// ISO 8859-1 (Latin-1): every byte is the code point of the same value.
     #[serde(rename = "iso-8859-1", alias = "latin1")]
     Iso8859_1,
+    /// ISO 8859-15 (Latin-9): ISO 8859-1 with eight positions replaced (including
+    /// the euro sign at 0xA4).
+    #[serde(rename = "iso-8859-15", alias = "latin9")]
+    Iso8859_15,
     /// Windows code page 1252. Every byte decodes; the five bytes the code page
     /// leaves undefined (0x81, 0x8D, 0x8F, 0x90, 0x9D) become the C1 control of
     /// the same value.
@@ -76,6 +80,11 @@ impl JsonSchema for SourceEncoding {
                         &["iso-8859-1", "latin1"],
                     ),
                     variant(
+                        "ISO 8859-15 (Latin-9): ISO 8859-1 with eight positions replaced \
+                         (including the euro sign at 0xA4).",
+                        &["iso-8859-15", "latin9"],
+                    ),
+                    variant(
                         "Windows code page 1252. Every byte decodes; the five bytes the code \
                          page leaves undefined (0x81, 0x8D, 0x8F, 0x90, 0x9D) become the C1 \
                          control of the same value.",
@@ -96,6 +105,7 @@ impl SourceEncoding {
         match self {
             SourceEncoding::Utf8 => "utf-8",
             SourceEncoding::Iso8859_1 => "iso-8859-1",
+            SourceEncoding::Iso8859_15 => "iso-8859-15",
             SourceEncoding::Windows1252 => "windows-1252",
         }
     }
@@ -114,6 +124,10 @@ impl SourceEncoding {
             }),
             _ if bytes.is_ascii() => Ok(ascii_to_string(bytes)),
             SourceEncoding::Iso8859_1 => Ok(bytes.iter().map(|&b| char::from(b)).collect()),
+            SourceEncoding::Iso8859_15 => Ok(encoding_rs::ISO_8859_15
+                .decode_without_bom_handling(&bytes)
+                .0
+                .into_owned()),
             SourceEncoding::Windows1252 => Ok(encoding_rs::WINDOWS_1252
                 .decode_without_bom_handling(&bytes)
                 .0
@@ -134,22 +148,33 @@ impl SourceEncoding {
                 .chars()
                 .map(|c| u8::try_from(u32::from(c)).map_err(|_| unmappable(c)))
                 .collect(),
+            SourceEncoding::Iso8859_15 => {
+                encode_with_rs(encoding_rs::ISO_8859_15, text, unmappable)
+            }
             SourceEncoding::Windows1252 => {
-                let (bytes, _, had_unmappable) = encoding_rs::WINDOWS_1252.encode(text);
-                if had_unmappable {
-                    let culprit = text
-                        .chars()
-                        .find(|c| {
-                            let mut buf = [0; 4];
-                            encoding_rs::WINDOWS_1252.encode(c.encode_utf8(&mut buf)).2
-                        })
-                        .unwrap_or(char::REPLACEMENT_CHARACTER);
-                    return Err(unmappable(culprit));
-                }
-                Ok(bytes.into_owned())
+                encode_with_rs(encoding_rs::WINDOWS_1252, text, unmappable)
             }
         }
     }
+}
+
+fn encode_with_rs(
+    encoding: &'static encoding_rs::Encoding,
+    text: &str,
+    unmappable: impl Fn(char) -> io::Error,
+) -> io::Result<Vec<u8>> {
+    let (bytes, _, had_unmappable) = encoding.encode(text);
+    if had_unmappable {
+        let culprit = text
+            .chars()
+            .find(|c| {
+                let mut buf = [0; 4];
+                encoding.encode(c.encode_utf8(&mut buf)).2
+            })
+            .unwrap_or(char::REPLACEMENT_CHARACTER);
+        return Err(unmappable(culprit));
+    }
+    Ok(bytes.into_owned())
 }
 
 fn ascii_to_string(bytes: Vec<u8>) -> String {
@@ -273,6 +298,7 @@ mod tests {
         for encoding in [
             SourceEncoding::Utf8,
             SourceEncoding::Iso8859_1,
+            SourceEncoding::Iso8859_15,
             SourceEncoding::Windows1252,
         ] {
             let decoded = decoding(encoding, None)
@@ -301,6 +327,17 @@ mod tests {
     }
 
     #[test]
+    fn iso_8859_15_maps_the_latin_9_replacements() {
+        let decoded = decoding(SourceEncoding::Iso8859_15, None)
+            .decode(b"\x80\xa4\xa6\xa8\xb4\xb8\xbc\xbd\xbe \xe9".to_vec())
+            .unwrap();
+        assert_eq!(
+            decoded.text,
+            "\u{80}\u{20ac}\u{160}\u{161}\u{17d}\u{17e}\u{152}\u{153}\u{178} \u{e9}"
+        );
+    }
+
+    #[test]
     fn the_fallback_takes_over_when_utf8_fails() {
         let d = decoding(SourceEncoding::Utf8, Some(SourceEncoding::Windows1252));
         let latin = d.decode(b"caf\xe9".to_vec()).unwrap();
@@ -316,6 +353,7 @@ mod tests {
         for (encoding, bytes) in [
             (SourceEncoding::Windows1252, b"\x93caf\xe9\x94".to_vec()),
             (SourceEncoding::Iso8859_1, b"caf\xe9\x80".to_vec()),
+            (SourceEncoding::Iso8859_15, b"\xa4 caf\xe9 \xbd".to_vec()),
             (SourceEncoding::Utf8, "caf\u{e9}".as_bytes().to_vec()),
         ] {
             let decoded = decoding(encoding, None).decode(bytes.clone()).unwrap();
@@ -338,5 +376,12 @@ mod tests {
             .decode(b"a".to_vec())
             .unwrap();
         assert!(latin.encode("\u{20ac}").is_err());
+        let latin9 = decoding(SourceEncoding::Iso8859_15, None)
+            .decode(b"a".to_vec())
+            .unwrap();
+        assert_eq!(latin9.encode("\u{20ac}").unwrap(), b"\xa4");
+        let err = latin9.encode("\u{a4}").unwrap_err();
+        assert!(err.to_string().contains('\u{a4}'), "{err}");
+        assert!(err.to_string().contains("iso-8859-15"), "{err}");
     }
 }
