@@ -539,31 +539,38 @@ pub(crate) fn print(
         };
         let shift = (col + size) as isize - (a.body_depth * size) as isize;
         if a.end_line > a.colon_line {
-            // Only a line whose indent came from the body's depth moves with
-            // the body. A line of stray tokens that no body statement covers is
-            // a continuation of the property, and moving it again on each pass
-            // would never settle.
-            let moves = |l: usize| {
-                starter[l].is_some()
-                    || by_comment[l]
-                    || cover[l].is_some_and(|(d, _)| d >= a.body_depth)
-            };
-            for (l, slot) in indent
-                .iter_mut()
-                .enumerate()
-                .take(a.end_line)
-                .skip(a.colon_line + 1)
-            {
-                if moves(l) {
-                    *slot = (*slot as isize + shift).max(0) as usize;
+            // A line moves with the body only when its indent came from the
+            // body's depth. A line of stray tokens that no body statement
+            // covers is a continuation of the property: moving it again on
+            // each pass would never settle. A continuation line of a statement
+            // that starts on the head or colon line keeps its offset from that
+            // line, which holds the head's column and not the body's depth.
+            let moved = |indent: &[usize], l: usize| -> usize {
+                if starter[l].is_none()
+                    && !by_comment[l]
+                    && let Some((d, fl)) = cover[l]
+                    && d >= a.body_depth
+                    && fl <= a.colon_line
+                {
+                    // `leadings[l] + indent[fl] - leadings[fl]`, kept at 0 or more.
+                    return if protected[fl] {
+                        leadings[l]
+                    } else {
+                        (leadings[l] + indent[fl]).saturating_sub(leadings[fl])
+                    };
                 }
+                if by_comment[l] || cover[l].is_some_and(|(d, _)| d >= a.body_depth) {
+                    return (indent[l] as isize + shift).max(0) as usize;
+                }
+                indent[l]
+            };
+            for l in a.colon_line + 1..a.end_line {
+                indent[l] = moved(&indent, l);
             }
             indent[a.end_line] = if a.end_leads {
                 col
-            } else if moves(a.end_line) {
-                (indent[a.end_line] as isize + shift).max(0) as usize
             } else {
-                indent[a.end_line]
+                moved(&indent, a.end_line)
             };
         }
         let first = program
