@@ -1213,9 +1213,8 @@ fn glob_matches(text: &str, pattern: &str) -> bool {
     let mut rounds = (tlen + 1) * (plen + 2);
 
     while ti < tlen {
-        rounds = rounds
-            .checked_sub(1)
-            .expect("the glob match took more rounds than its bound");
+        assert!(rounds > 0, "the glob match took more rounds than its bound");
+        rounds -= 1;
         if pi < plen && (p[pi] == b'.' || p[pi] == t[ti]) {
             ti += 1;
             pi += 1;
