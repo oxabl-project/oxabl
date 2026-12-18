@@ -1,0 +1,44 @@
+diff --git a/dist/snapshot.js b/dist/snapshot.js
+index b12462945e342877f847164e9cb9ccdd4e8fb1ee..b15c2b7aac9d2e0a6199e3cd7f0d7099bca067b0 100644
+--- a/dist/snapshot.js
++++ b/dist/snapshot.js
+@@ -31,7 +31,7 @@ const fs = __importStar(require("fs"));
+ const tty = __importStar(require("tty"));
+ const chalk_1 = __importDefault(require("chalk"));
+ const commander_1 = require("commander");
+-const glob_1 = __importDefault(require("glob"));
++const glob_1 = { default: require("glob") };
+ const index_1 = require("./common/index");
+ const os_1 = require("os");
+ const index_2 = require("./snapshot/index");
+@@ -71,7 +71,7 @@ if (isatty) {
+ const TestFailed = -1;
+ const TestSuccessful = 0;
+ const Padding = '  ';
+-const rawTestCases = commander_1.program.args.map((x) => glob_1.default.sync(x)).flat();
++const rawTestCases = commander_1.program.args.map((x) => glob_1.default.globSync(x)).flat();
+ const testCases = rawTestCases.filter((x) => !x.endsWith('.snap'));
+ if (testCases.length === 0) {
+     console.log(chalk_1.default.red('ERROR') + " No testcases found. Got: '" + chalk_1.default.gray(commander_1.program.args.join(',')) + "'");
+diff --git a/dist/unit.js b/dist/unit.js
+index 83b2aa110e793317192e4ec8dc79b6205a161b1f..20425f7bbd35856e7af06c13aafff8b597c7feb4 100644
+--- a/dist/unit.js
++++ b/dist/unit.js
+@@ -30,7 +30,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
+ const fs = __importStar(require("fs"));
+ const chalk_1 = __importDefault(require("chalk"));
+ const commander_1 = require("commander");
+-const glob_1 = __importDefault(require("glob"));
++const glob_1 = { default: require("glob") };
+ const bottleneck_1 = __importDefault(require("bottleneck"));
+ const index_1 = require("./unit/index");
+ const reporter_1 = require("./unit/reporter");
+@@ -70,7 +70,7 @@ const reporter = options.xunitReport
+         ? new reporter_1.XunitGitlabReporter(options.xunitReport)
+         : new reporter_1.XunitGenericReporter(options.xunitReport))
+     : consoleReporter;
+-const rawTestCases = commander_1.program.args.map((x) => glob_1.default.sync(x)).flat();
++const rawTestCases = commander_1.program.args.map((x) => glob_1.default.globSync(x)).flat();
+ if (rawTestCases.length === 0) {
+     console.log(chalk_1.default.red('ERROR') + ' no test cases found');
+     process.exit(-1);
