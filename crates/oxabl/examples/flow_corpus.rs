@@ -69,7 +69,7 @@ fn main() {
         eprintln!("no ABL files under {}", root.display());
         std::process::exit(2);
     }
-    let (config, warnings) = PipelineConfig::resolve(&root, &ConfigOverrides::default());
+    let (config, warnings) = PipelineConfig::resolve(&root, &ConfigOverrides::from_environment());
     for w in &warnings {
         eprintln!("warning: {w}");
     }

@@ -74,7 +74,7 @@ fn main() {
     let show_detail = std::env::var_os("OXABL_EFFECTS_XREF_DETAIL").is_some();
     let by_phrase = std::env::var("OXABL_EFFECTS_XREF_LINE").is_ok_and(|v| v == "phrase");
     let with_fields = std::env::var_os("OXABL_EFFECTS_XREF_FIELDS").is_some();
-    let (config, warnings) = PipelineConfig::resolve(&src, &ConfigOverrides::default());
+    let (config, warnings) = PipelineConfig::resolve(&src, &ConfigOverrides::from_environment());
     for w in &warnings {
         eprintln!("warning: {w}");
     }

@@ -246,7 +246,8 @@ fn own_dir_first(mode: &OwnDir, path: &Path) -> bool {
 
 fn config(args: &Args) -> PipelineConfig {
     let mut config = if args.schema {
-        let (resolved, _) = PipelineConfig::resolve(&args.root, &ConfigOverrides::default());
+        let (resolved, _) =
+            PipelineConfig::resolve(&args.root, &ConfigOverrides::from_environment());
         PipelineConfig {
             schema: resolved.schema,
             schema_loaded: resolved.schema_loaded,
