@@ -589,11 +589,32 @@ unification).
 
 The client owns its configuration. It is one file, **`.oxabl/cache.toml`**, committed in the
 customer's repository, with the keys `server`, `tenant` (the `t_...` id), `cache` (the
-`c_...` id), `owner_keys` and `min_roster_version`, and the optional `[login]` table that
-the oxabl-cache onboarding writes (where people sign in; a build does not sign in). The
-adapter loads it with `Config::from_repo(root)`. The client refuses every other key. Oxabl
-10.1.0 and older link a client that refuses `[login]` too; the release after 10.1.0 links
-`oxabl-cache-client` 0.5.0, which reads it.
+`c_...` id), `owner_keys` and `min_roster_version`, the optional `[login]` table that
+the oxabl-cache onboarding writes (where people sign in; a build does not sign in) and the
+optional `format` key. The adapter loads it with `Config::from_repo(root)`. The client refuses
+every other key. Oxabl 10.1.0 and older link a client that refuses `[login]` too; the release
+after 10.1.0 links `oxabl-cache-client` 0.6.0, which reads it.
+
+- **`format` is the version of the file.** A file with no `format` key is format 1, and so is
+  `format = 1`; every file that exists today is format 1, so no committed `cache.toml` changes.
+  A client refuses a `format` above the highest it reads (`ConfigError::NewerFormat`) and
+  names the first client release that reads it. Oxabl treats that as a refused file, exit
+  code 2, and writes its own message ("upgrade oxabl"), because the client's message names a
+  crate that an oxabl user does not install. It does the same for `UnknownKey`.
+  Clients before 0.6.0 refuse a file that has a `format` key as an unknown key.
+- **A stored login session belongs to one server and one tenant.** The member command
+  `oxabl-cache login` writes it, and the client reads it when no environment
+  credential (`OXABL_CACHE_TOKEN`, a GitHub Actions or `OXABL_CACHE_ID_TOKEN` ID token) is
+  set. From 0.6.0 the file records its server and tenant, has a name that holds a hash of
+  the server, and is read only for that pair. The server of the pair is the effective one:
+  `OXABL_CACHE_SERVER` wins over `server` of `cache.toml`, so a login and a build must use the
+  same value, and a build with another `OXABL_CACHE_SERVER` finds no session. A session that
+  an older client wrote is not read either. In both cases the build runs without the remote
+  cache and reports `no credentials: set OXABL_CACHE_TOKEN or log in` once, and a developer
+  signs in again with `oxabl-cache login`. Device identities, vaults and rosters that an
+  older client wrote are read as before.
+- An empty `OXABL_CACHE_SERVER` is the same as an unset one. Before 0.6.0 it was an invalid
+  server, which stopped the build with exit code 2.
 
 - `tenant`, `owner_keys` and `min_roster_version` are the root of trust. Nothing in oxabl
   can set or override them: not `oxabl.toml`, not the overlay, not a flag, not an
@@ -605,11 +626,14 @@ adapter loads it with `Config::from_repo(root)`. The client refuses every other 
   `OXABL_CACHE_CACHE` or `OXABL_CACHE_TENANT`), `oxabl build` stops with exit code 2 and
   names the variable. An attempt to replace the root of trust must be loud.
 - **A `cache.toml` that the client refuses is exit 2, not a miss.** When the file is there
-  and `Config::from_repo` fails with `UnknownKey`, `Parse`, `Invalid` or `NotRegularFile`,
+  and `Config::from_repo` fails with `UnknownKey`, `NewerFormat`, `Parse`, `Invalid` or
+  `NotRegularFile`,
   `oxabl build` stops with exit code 2, and the message names `.oxabl/cache.toml` and the
   key or the reason. A missing file with `[build.cache].remote = true` is exit code 2 for the
   same reason: as a warning, the mistake hides in CI, where every unit then compiles and the
   job passes. These two and `TrustOverride` are the only cache errors that are not misses.
+  A new refused-file variant of a client release needs its own arm in `config_error` (the
+  catch-all is a miss) and a case in `build_remote_trust.rs`.
   Every other error of the client (a server that cannot be reached, a credential it
   refuses, an unusable environment variable) is reported once, and the build runs without
   the remote cache.

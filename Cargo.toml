@@ -52,12 +52,12 @@ inherits = "dev"
 debug = true
 
 [workspace.dependencies]
-oxabl-cache-client = "0.5.0"
+oxabl-cache-client = "0.6.0"
 
 # The oxabl-cache server, admin and member binaries the remote-cache tests run
 # against: the revision the client above was published from.
 [workspace.metadata.oxabl-cache]
-binaries-rev = "5a5591dbe35d24f566b52930f239465e446eaf29"
+binaries-rev = "e7542692846db03b7d73c71cf9e9f6ba835c383b"
 
 # Target TigerStyle lint set (see docs/TIGER_STYLE.md). Crates opt in with
 # `[lints] workspace = true` once their findings reach zero under
