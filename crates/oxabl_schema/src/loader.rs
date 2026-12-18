@@ -770,7 +770,6 @@ fn path_within(root: &Path, candidate: &Path) -> bool {
         // Allow absolute paths that are rooted under the workspace.
         return candidate.starts_with(root);
     }
-    let normalized = root.join(candidate);
     // Walk components; any `..` that pops above root rejects.
     let mut depth: i32 = 0;
     for c in candidate.components() {
@@ -784,7 +783,7 @@ fn path_within(root: &Path, candidate: &Path) -> bool {
             return false;
         }
     }
-    normalized.starts_with(root) || depth >= 0
+    true
 }
 
 /// The `.df` files directly inside `dir` (non-recursive), in sorted path order so
