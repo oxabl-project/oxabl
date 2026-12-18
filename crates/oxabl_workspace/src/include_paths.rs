@@ -29,18 +29,31 @@ pub enum IncludeEntry {
     Library(String),
 }
 
-/// The host directory of the OpenEdge include sources: `OXABL_DLC_SOURCES`, else
-/// `configured`, a relative path anchored at `root`. `None` when neither is set.
-pub fn dlc_sources(configured: Option<&Path>, root: &Path) -> Option<PathBuf> {
-    let from_environment = std::env::var_os(DLC_SOURCES_VARIABLE).filter(|v| !v.is_empty());
-    let path = match from_environment {
-        Some(value) => PathBuf::from(value),
-        None => configured
-            .filter(|p| !p.as_os_str().is_empty())?
-            .to_path_buf(),
+/// The value of `OXABL_DLC_SOURCES`, `None` when it is unset or empty.
+///
+/// Only the edge of a program (a command, the daemon, the language server) calls
+/// this, and passes the result down as `from_environment` of [`dlc_sources`], so
+/// that no resolution reads the process environment.
+pub fn dlc_sources_from_environment() -> Option<PathBuf> {
+    std::env::var_os(DLC_SOURCES_VARIABLE)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The host directory of the OpenEdge include sources: `from_environment` (the
+/// value of `OXABL_DLC_SOURCES`), else `configured`, a relative path anchored at
+/// `root`. `None` when neither is set.
+pub fn dlc_sources(
+    from_environment: Option<&Path>,
+    configured: Option<&Path>,
+    root: &Path,
+) -> Option<PathBuf> {
+    let path = match from_environment.filter(|p| !p.as_os_str().is_empty()) {
+        Some(value) => value,
+        None => configured.filter(|p| !p.as_os_str().is_empty())?,
     };
     Some(if path.is_absolute() {
-        path
+        path.to_path_buf()
     } else {
         root.join(path)
     })
@@ -96,6 +109,30 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn dlc_sources_prefers_the_environment_value_and_anchors_a_relative_path() {
+        let root = Path::new("/ws");
+        let file = Path::new("from-file");
+        assert_eq!(dlc_sources(None, None, root), None);
+        assert_eq!(dlc_sources(None, Some(Path::new("")), root), None);
+        assert_eq!(
+            dlc_sources(None, Some(file), root),
+            Some(PathBuf::from("/ws/from-file"))
+        );
+        assert_eq!(
+            dlc_sources(Some(Path::new("/env")), Some(file), root),
+            Some(PathBuf::from("/env"))
+        );
+        assert_eq!(
+            dlc_sources(Some(Path::new("env")), Some(file), root),
+            Some(PathBuf::from("/ws/env"))
+        );
+        assert_eq!(
+            dlc_sources(Some(Path::new("")), Some(file), root),
+            Some(PathBuf::from("/ws/from-file"))
+        );
+    }
 
     #[test]
     fn find_workspace_root_walks_ancestors() {

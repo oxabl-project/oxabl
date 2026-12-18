@@ -252,8 +252,12 @@ fn compile_unguarded(
     (kind, cancel): (ViewKind, Cancel),
 ) -> Result<Answer, Failure> {
     oxabl_common::panic_if_injected("lsp.compile-view", text.unwrap_or_default());
-    let workspace = BuildWorkspace::open_with(Some(root), overlay().as_ref())
-        .map_err(|error| Failure::Failed(error.to_string()))?;
+    let workspace = BuildWorkspace::open_with(
+        Some(root),
+        overlay().as_ref(),
+        oxabl_workspace::dlc_sources_from_environment().as_deref(),
+    )
+    .map_err(|error| Failure::Failed(error.to_string()))?;
     let request = view::Request {
         file,
         text: text.map(Text::Editor),
@@ -331,7 +335,11 @@ impl Server<'_> {
     /// nothing.
     pub(crate) fn handle_compile_command(&mut self, req: Request) -> Result<()> {
         let root = self.session_root.clone();
-        let response = match BuildWorkspace::open_with(Some(&root), overlay().as_ref()) {
+        let response = match BuildWorkspace::open_with(
+            Some(&root),
+            overlay().as_ref(),
+            oxabl_workspace::dlc_sources_from_environment().as_deref(),
+        ) {
             Ok(workspace) => Response::new_ok(
                 req.id,
                 CommandAnswer {

@@ -44,7 +44,8 @@ pub use file_system::{
     DirEntry, EncodedFileSystem, FileSystem, InMemoryFileSystem, RealFileSystem,
 };
 pub use include_paths::{
-    DLC_SOURCES_VARIABLE, IncludeEntry, dlc_sources, find_workspace_root, include_entry,
+    DLC_SOURCES_VARIABLE, IncludeEntry, dlc_sources, dlc_sources_from_environment,
+    find_workspace_root, include_entry,
 };
 pub use observations::{Observations, Observed, unobserved};
 pub use observing::ObservingFileSystem;

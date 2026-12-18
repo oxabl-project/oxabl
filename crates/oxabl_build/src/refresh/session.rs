@@ -47,7 +47,12 @@ pub fn run(
         None => Loaded::empty(),
     };
     let generation = loaded.generation + 1;
-    let overrides = ConfigOverrides::default();
+    // The build already resolved `OXABL_DLC_SOURCES` into its settings; the
+    // analysis uses the same directory.
+    let overrides = ConfigOverrides {
+        dlc_sources: settings.dlc.clone(),
+        ..ConfigOverrides::default()
+    };
     let (mut pipeline, config_warnings) =
         resolve_from_config_deferred(config, &settings.root, &overrides);
     let (schema_files, schema_warnings) =

@@ -406,7 +406,7 @@ mod tests {
         for name in bin {
             fs::write(dir.path().join("dlc/bin").join(name), "").unwrap();
         }
-        let workspace = BuildWorkspace::open_with(Some(&root), None).unwrap();
+        let workspace = BuildWorkspace::open_with(Some(&root), None, None).unwrap();
         Fixture { dir, workspace }
     }
 

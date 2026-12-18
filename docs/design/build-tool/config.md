@@ -387,7 +387,7 @@ variable in the environment stops the build with exit code 2
 
 | Variable | Meaning |
 | --- | --- |
-| `OXABL_DLC_SOURCES` | Overrides `[workspace.sources].dlc`. |
+| `OXABL_DLC_SOURCES` | Overrides `[workspace.sources].dlc`. Each client reads it once and passes it to the configuration resolution; the resolution reads no environment. |
 | `OXABL_BUILD_CACHE_DIR` | Overrides `[build.cache].local`. Oxabl's own variables never use the client's `OXABL_CACHE_` prefix. |
 | `OXABL_BUILD_OVERLAY` | A path, as `--config-overlay`. |
 | `CI` | When set and `OXABL_CACHE_MODE` is not, the mode is `read-only` and the shared local cache is off ([cache.md](cache.md#trust)). |

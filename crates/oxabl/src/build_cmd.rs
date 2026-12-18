@@ -12,6 +12,7 @@ use oxabl_build::error::BuildError;
 use oxabl_build::plan::{PlanRequest, Probe, plan, render, render_json};
 use oxabl_build::run::Listing;
 use oxabl_build::verify::policy::Policy;
+use oxabl_workspace::dlc_sources_from_environment;
 
 use crate::{build_probe, build_run, build_view};
 
@@ -174,7 +175,11 @@ pub fn run(options: Options<'_>) -> ExitCode {
         stop_on_stdin_eof();
     }
     let overlay = overlay_file(config_overlay);
-    let workspace = match BuildWorkspace::open_with(root, overlay.as_ref()) {
+    let workspace = match BuildWorkspace::open_with(
+        root,
+        overlay.as_ref(),
+        dlc_sources_from_environment().as_deref(),
+    ) {
         Ok(workspace) => workspace,
         Err(error) => return fail(&error),
     };
