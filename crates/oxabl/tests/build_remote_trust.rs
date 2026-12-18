@@ -138,7 +138,7 @@ fn a_cache_file_that_the_client_refuses_is_exit_code_2_naming_the_file_and_the_k
             "client secret",
         ),
         ("[login]\nissuer = \"not a url\"\n", "login.issuer"),
-        ("format = 99\n", "format 99"),
+        ("format = 99\n", "upgrade oxabl"),
     ] {
         let (workspace, local) = workspace(&world, "");
         workspace.write(".oxabl/cache.toml", &world.cache_toml(extra));
@@ -149,6 +149,11 @@ fn a_cache_file_that_the_client_refuses_is_exit_code_2_naming_the_file_and_the_k
         assert_refused(&workspace, &run, &local, named);
         assert!(
             run.stderr.contains(".oxabl/cache.toml"),
+            "{extra}: {}",
+            run.stderr
+        );
+        assert!(
+            !run.stderr.contains("oxabl-cache-client"),
             "{extra}: {}",
             run.stderr
         );
