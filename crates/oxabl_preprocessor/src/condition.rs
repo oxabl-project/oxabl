@@ -155,7 +155,9 @@ pub(crate) fn expand_refs_with<'a>(
     let mut result = String::with_capacity(input.len());
     let mut rest = input;
     let mut nested = false;
+    let mut progress = Progress::new();
     while let Some(open) = find_var_ref(rest) {
+        progress.at(input.len() - rest.len());
         let Some(close) = rest[open..].find('}') else {
             break;
         };
@@ -182,7 +184,9 @@ pub(crate) fn expand_refs_with<'a>(
     let mut out = String::with_capacity(input.len());
     let mut names: Vec<String> = Vec::new();
     let mut rest = input;
+    let mut progress = Progress::new();
     while !rest.is_empty() {
+        progress.at(input.len() - rest.len());
         let marker = if names.is_empty() {
             find_var_ref(rest)
         } else {
@@ -223,7 +227,9 @@ pub(crate) fn visit_ref_names(input: &str, vars: &PreprocVarTable, mut visit: im
     let mut names: [&str; 8] = [""; 8];
     let mut count = 0;
     let mut rest = input;
+    let mut progress = Progress::new();
     while let Some(open) = find_var_ref(rest) {
+        progress.at(input.len() - rest.len());
         let Some(close) = rest[open..].find('}') else {
             break;
         };
