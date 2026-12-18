@@ -635,6 +635,8 @@ dependencies = [
  "oxabl_workspace",
  "rustix",
  "salsa",
+ "salsa-macro-rules",
+ "salsa-macros",
  "serde",
  "serde_json",
 ]
