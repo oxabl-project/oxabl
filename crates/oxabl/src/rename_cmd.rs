@@ -203,7 +203,7 @@ pub(crate) fn run(options: &Options<'_>) -> ExitCode {
         }
         Ok(Ok(edits)) => edits,
     };
-    let decoding = PipelineConfig::resolve_style_only(&root, &ConfigOverrides::default())
+    let decoding = PipelineConfig::resolve_style_only(&root, &ConfigOverrides::from_environment())
         .0
         .decoding;
     let planned = match plan(&edits, options.new_name, decoding) {

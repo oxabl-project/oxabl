@@ -32,7 +32,13 @@ pub struct BuildSettings {
 
 impl BuildSettings {
     /// Lower `config` for the workspace at the absolute path `root`.
-    pub fn lower(config: &WorkspaceConfig, root: &Path) -> Result<Self, BuildError> {
+    /// `dlc_from_environment` is the value of `OXABL_DLC_SOURCES`, which wins over
+    /// `[workspace.sources].dlc`; this function reads no environment.
+    pub fn lower(
+        config: &WorkspaceConfig,
+        root: &Path,
+        dlc_from_environment: Option<&Path>,
+    ) -> Result<Self, BuildError> {
         let build = &config.build;
         let state_dir = under_root(root, "[build].state", &build.state)?;
         let store_dir = match BuildConfig::directory(&build.store) {
@@ -78,7 +84,7 @@ impl BuildSettings {
             root: root.to_path_buf(),
             state_dir,
             store_dir,
-            dlc: dlc_sources(sources.dlc.as_deref(), root),
+            dlc: dlc_sources(dlc_from_environment, sources.dlc.as_deref(), root),
             unit_directories,
             excludes,
             source_excludes,

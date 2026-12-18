@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use oxabl_build::config::{BuildWorkspace, Overlay, OverlayOrigin};
 use oxabl_build::error::BuildError;
 use oxabl_build::launch::{Environment, Launch, Platform, Request, Target, Tool, resolve};
-use oxabl_workspace::RunMode;
+use oxabl_workspace::{RunMode, dlc_sources_from_environment};
 use serde_json::json;
 
 /// What the command line asked `oxabl run` to do.
@@ -248,7 +248,11 @@ pub fn run(options: Options<'_>) -> ExitCode {
         json,
         program,
     } = options;
-    let workspace = match BuildWorkspace::open_with(root, overlay(config_overlay).as_ref()) {
+    let workspace = match BuildWorkspace::open_with(
+        root,
+        overlay(config_overlay).as_ref(),
+        dlc_sources_from_environment().as_deref(),
+    ) {
         Ok(workspace) => workspace,
         Err(error) => return fail(&error),
     };

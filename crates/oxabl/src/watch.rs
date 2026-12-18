@@ -173,6 +173,7 @@ fn cycle(
         include_paths: opts.include_paths.to_vec(),
         schema_path: opts.schema_path.map(Path::to_path_buf),
         style: None,
+        ..ConfigOverrides::from_environment()
     };
     let (config, warnings) = PipelineConfig::resolve(opts.path, &overrides);
     if let Some(msg) = warnings.iter().find_map(|w| match w {

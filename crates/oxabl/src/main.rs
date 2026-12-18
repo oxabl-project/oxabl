@@ -1823,14 +1823,17 @@ fn style_run_inputs(
         Some(style) => (
             PipelineConfig {
                 style,
-                decoding: PipelineConfig::resolve_style_only(path, &ConfigOverrides::default())
-                    .0
-                    .decoding,
+                decoding: PipelineConfig::resolve_style_only(
+                    path,
+                    &ConfigOverrides::from_environment(),
+                )
+                .0
+                .decoding,
                 ..PipelineConfig::default()
             },
             Vec::new(),
         ),
-        None => PipelineConfig::resolve_style_only(path, &ConfigOverrides::default()),
+        None => PipelineConfig::resolve_style_only(path, &ConfigOverrides::from_environment()),
     };
     if let Some(msg) = config_error(&warnings) {
         eprintln!("error: {msg}");
@@ -2493,6 +2496,7 @@ fn run_check(
         include_paths: include_paths.to_vec(),
         schema_path: schema_path.map(Path::to_path_buf),
         style: None,
+        ..ConfigOverrides::from_environment()
     };
     let (config, warnings) = PipelineConfig::resolve(path, &overrides);
 
@@ -4487,6 +4491,7 @@ fn run_analyze(
         include_paths: include_paths.to_vec(),
         schema_path: schema_path.map(Path::to_path_buf),
         style: None,
+        ..ConfigOverrides::from_environment()
     };
     let (config, warnings) = PipelineConfig::resolve(path, &overrides);
     for warning in &warnings {
@@ -4664,7 +4669,7 @@ fn run_conformance(
             } else {
                 Vec::new()
             },
-            ..Default::default()
+            ..ConfigOverrides::from_environment()
         };
         let (config, warnings) = PipelineConfig::resolve_style_only(path, &overrides);
         for warning in &warnings {

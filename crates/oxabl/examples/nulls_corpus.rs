@@ -49,7 +49,8 @@ fn main() {
         std::process::exit(2);
     };
     let started = Instant::now();
-    let (mut config, warnings) = PipelineConfig::resolve(&root, &ConfigOverrides::default());
+    let (mut config, warnings) =
+        PipelineConfig::resolve(&root, &ConfigOverrides::from_environment());
     for w in &warnings {
         eprintln!("warning: {w}");
     }

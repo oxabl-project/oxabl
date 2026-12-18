@@ -230,7 +230,7 @@ fn prepare(host: &SessionHost, root: &Path) {
         // Outside the lock: it reads `oxabl.toml` and the schema files.
         let (config, warnings, inputs) = oxabl_pipeline::PipelineConfig::resolve_with_inputs(
             root,
-            &oxabl_pipeline::ConfigOverrides::default(),
+            &oxabl_pipeline::ConfigOverrides::from_environment(),
         );
         let warnings = warnings.iter().map(ToString::to_string).collect();
         let stamps = Arc::new(ConfigStamps::capture(inputs));

@@ -176,7 +176,7 @@ fn impact(
 fn cross_file_refusal(root: &Path) -> Option<String> {
     let (config, _warnings) = oxabl_pipeline::PipelineConfig::resolve_style_only(
         root,
-        &oxabl_pipeline::ConfigOverrides::default(),
+        &oxabl_pipeline::ConfigOverrides::from_environment(),
     );
     (!config.searches_any_path()).then(|| NO_INCLUDE_CONFIGURATION.to_string())
 }
@@ -1339,7 +1339,7 @@ fn resolve_pass_config(
     }
     let (config, _warnings, inputs) = oxabl_pipeline::PipelineConfig::resolve_with_inputs(
         root,
-        &oxabl_pipeline::ConfigOverrides::default(),
+        &oxabl_pipeline::ConfigOverrides::from_environment(),
     );
     (
         Arc::new(config),

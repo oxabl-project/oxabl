@@ -63,7 +63,7 @@ fn main() {
     let root = std::path::absolute(&root).unwrap_or(root);
     let explain = std::env::var("OXABL_EFFECTS_EXPLAIN").ok();
     let started = Instant::now();
-    let (config, warnings) = PipelineConfig::resolve(&root, &ConfigOverrides::default());
+    let (config, warnings) = PipelineConfig::resolve(&root, &ConfigOverrides::from_environment());
     for w in &warnings {
         eprintln!("warning: {w}");
     }

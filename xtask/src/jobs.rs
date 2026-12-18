@@ -446,7 +446,37 @@ fn test_job(tests: &Tests) -> Job {
     } else {
         test_job_cargo(tests)
     };
-    job("test", steps)
+    job(
+        "test",
+        steps.into_iter().map(without_dlc_environment).collect(),
+    )
+}
+
+/// A path that no machine has. A library reads no environment: only a client's `main` does, and
+/// passes the value in. With the variable set to this path, a library that reads it again gets a
+/// directory that does not exist, and a test of the include paths fails. It also replaces the
+/// value of a developer's own shell, which would fail the same tests for the same cause.
+const ABSENT_DLC_SOURCES: &str = "/nonexistent/oxabl-dlc-sources";
+
+fn runs_tests(command: &Command) -> bool {
+    match command.args.as_slice() {
+        [first, ..] if first == "test" => true,
+        [first, second, ..] => first == "nextest" && second == "run",
+        _ => false,
+    }
+}
+
+/// Set `OXABL_DLC_SOURCES` to `ABSENT_DLC_SOURCES` for each step that runs tests. A test that
+/// needs another value, or none, sets it or removes it on its own child process.
+fn without_dlc_environment(mut step: Step) -> Step {
+    if let Action::Run(command) = &mut step.action
+        && runs_tests(command)
+    {
+        command
+            .env
+            .push(("OXABL_DLC_SOURCES", ABSENT_DLC_SOURCES.to_owned()));
+    }
+    step
 }
 
 fn cargo_owned(args: Vec<String>) -> Command {
@@ -1221,6 +1251,40 @@ mod tests {
             .map(|j| j.name)
             .collect();
         assert_eq!(names, JOB_NAMES);
+    }
+
+    /// A test run holds `OXABL_DLC_SOURCES` at a path that does not exist, so that a library that
+    /// reads the variable inside a resolution fails a test (a client reads it once, in `main`).
+    #[test]
+    fn test_runs_set_the_dlc_variable_to_an_absent_path() {
+        let selections = [
+            Tests::Full,
+            Tests::Scoped {
+                packages: ["oxabl_pipeline".to_owned()].into(),
+                umbrella: Umbrella::All,
+            },
+        ];
+        for tests in &selections {
+            let job = test_job(tests);
+            let mut test_steps = 0;
+            for step in &job.steps {
+                let Action::Run(command) = &step.action else {
+                    continue;
+                };
+                if !runs_tests(command) {
+                    continue;
+                }
+                test_steps += 1;
+                assert!(
+                    command
+                        .env
+                        .contains(&("OXABL_DLC_SOURCES", ABSENT_DLC_SOURCES.to_owned())),
+                    "{} sets the variable",
+                    step.name
+                );
+            }
+            assert!(test_steps > 0, "the selection has a test step");
+        }
     }
 
     fn workflow(name: &str) -> String {
