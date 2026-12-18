@@ -21,6 +21,9 @@ crates/oxabl_preprocessor/src/condition.rs: replace < with <= in skip_comment
 crates/oxabl_preprocessor/src/condition.rs: replace == with != in visit_ref_names
 crates/oxabl_preprocessor/src/condition.rs: replace find_var_ref -> Option<usize> with Some(0)
 crates/oxabl_preprocessor/src/condition.rs: replace find_var_ref -> Option<usize> with Some(1)
+crates/oxabl_preprocessor/src/condition.rs: replace -= with += in CondParser<'a>::parse_primary
+crates/oxabl_preprocessor/src/condition.rs: replace -= with /= in CondParser<'a>::parse_primary
+crates/oxabl_preprocessor/src/condition.rs: delete match arm [CondValue::Num(_)] in CondParser<'a>::database_call
 
 # preprocessor.rs: equivalent: an optimisation; when every name is known, is_known answers true for each name
 crates/oxabl_preprocessor/src/preprocessor.rs: delete ! in Knowledge::knows_all

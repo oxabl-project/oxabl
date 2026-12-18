@@ -742,7 +742,9 @@ impl<'a> CondParser<'a> {
         }
         let mut result = self.tri(&first);
         let mut settled = result == Some(settling) && self.guesses == guesses_before;
+        let mut progress = Progress::new();
         while self.eat(&op) {
+            progress.at(self.pos);
             let guesses = self.guesses;
             let rhs = operand(self);
             let rhs = self.tri(&rhs);
@@ -937,7 +939,9 @@ impl<'a> CondParser<'a> {
         self.pos += 1; // `(`
         let mut args = Vec::new();
         if !self.eat(&CondToken::RParen) {
+            let mut progress = Progress::new();
             loop {
+                progress.at(self.pos);
                 args.push(self.parse_or());
                 if self.eat(&CondToken::Comma) {
                     continue;
