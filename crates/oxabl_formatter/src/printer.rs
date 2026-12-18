@@ -443,8 +443,11 @@ pub(crate) fn print(
                     == line_index(&line_starts, span_start)
             })
     };
+    // Lines whose indent an own-line comment set from an absolute depth.
+    let mut by_comment = vec![false; n];
     let set_comment = |indent: &mut [usize],
                        anchor: &mut [Option<usize>],
+                       by_comment: &mut [bool],
                        span_start: usize,
                        span_end: usize,
                        col: usize| {
@@ -460,6 +463,7 @@ pub(crate) fn print(
             }
             indent[l] = (leadings[l] as isize + delta).max(0) as usize;
             anchor[l] = (l != cfl).then_some(cfl);
+            by_comment[l] = true;
         }
     };
     for (id, nc) in cmap.iter_nodes() {
@@ -480,6 +484,7 @@ pub(crate) fn print(
             set_comment(
                 &mut indent,
                 &mut anchor,
+                &mut by_comment,
                 c.span.start as usize,
                 end,
                 depth * size,
@@ -489,6 +494,7 @@ pub(crate) fn print(
             set_comment(
                 &mut indent,
                 &mut anchor,
+                &mut by_comment,
                 c.span.start as usize,
                 c.span.end as usize,
                 (d + 1) * size,
@@ -499,6 +505,7 @@ pub(crate) fn print(
         set_comment(
             &mut indent,
             &mut anchor,
+            &mut by_comment,
             c.span.start as usize,
             c.span.end as usize,
             0,
@@ -532,13 +539,38 @@ pub(crate) fn print(
         };
         let shift = (col + size) as isize - (a.body_depth * size) as isize;
         if a.end_line > a.colon_line {
-            for slot in &mut indent[a.colon_line + 1..a.end_line] {
-                *slot = (*slot as isize + shift).max(0) as usize;
+            // A line moves with the body only when its indent came from the
+            // body's depth. A line of stray tokens that no body statement
+            // covers is a continuation of the property: moving it again on
+            // each pass would never settle. A continuation line of a statement
+            // that starts on the head or colon line keeps its offset from that
+            // line, which holds the head's column and not the body's depth.
+            let moved = |indent: &[usize], l: usize| -> usize {
+                if starter[l].is_none()
+                    && !by_comment[l]
+                    && let Some((d, fl)) = cover[l]
+                    && d >= a.body_depth
+                    && fl <= a.colon_line
+                {
+                    // `leadings[l] + indent[fl] - leadings[fl]`, kept at 0 or more.
+                    return if protected[fl] {
+                        leadings[l]
+                    } else {
+                        (leadings[l] + indent[fl]).saturating_sub(leadings[fl])
+                    };
+                }
+                if by_comment[l] || cover[l].is_some_and(|(d, _)| d >= a.body_depth) {
+                    return (indent[l] as isize + shift).max(0) as usize;
+                }
+                indent[l]
+            };
+            for l in a.colon_line + 1..a.end_line {
+                indent[l] = moved(&indent, l);
             }
             indent[a.end_line] = if a.end_leads {
                 col
             } else {
-                (indent[a.end_line] as isize + shift).max(0) as usize
+                moved(&indent, a.end_line)
             };
         }
         let first = program
@@ -551,7 +583,14 @@ pub(crate) fn print(
             if next_code.is_none_or(|t| t.start as usize != a.head) {
                 break;
             }
-            set_comment(&mut indent, &mut anchor, c.span.start as usize, end, col);
+            set_comment(
+                &mut indent,
+                &mut anchor,
+                &mut by_comment,
+                c.span.start as usize,
+                end,
+                col,
+            );
         }
     }
 

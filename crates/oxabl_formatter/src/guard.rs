@@ -10,10 +10,11 @@
 //!   same `Kind` and carry no value, so they never trip.
 //! - **literals** → compare `(Kind, TokenValue)`, with the text of a string or
 //!   date literal read from each source, so a changed literal value trips.
-//! - **identifiers and preprocessor/include refs** (no value to compare) →
-//!   compare **source text byte-for-byte**. Without this, identifier corruption
-//!   (`cust-num`→`custnum`, or one identifier swapped for another) would be
-//!   invisible because both sides are `(Identifier, None)` (Fable finding 1).
+//! - **identifiers, preprocessor/include refs and invalid tokens** (no value to
+//!   compare) → compare **source text byte-for-byte**. Without this,
+//!   identifier corruption (`cust-num`→`custnum`, or one identifier swapped for
+//!   another) would be invisible because both sides are `(Identifier, None)`
+//!   (Fable finding 1).
 //! - **`END` ⇔ `END <type>`** → a type keyword inserted immediately after
 //!   `Kind::End` (the legal `end_with_type` transform) is not a mismatch (Fable
 //!   finding 2), so a bare-`END` file under a strict preset does not bail.
@@ -25,7 +26,8 @@
 //!
 //! **Known blind spot (documented):** comment loss/corruption is invisible here
 //! because comments are trivia. U2's no-loss/no-duplication invariant carries
-//! that guarantee instead.
+//! that guarantee instead. An unterminated comment is the exception: the lexer
+//! makes it an invalid token to the end of the file, which is compared by text.
 
 use oxabl_lexer::{Kind, Token, tokenize};
 
@@ -47,11 +49,14 @@ fn is_literal(kind: Kind) -> bool {
 }
 
 /// Value-less kinds whose *spelling* is semantic and therefore compared by
-/// source text: identifiers and preprocessor/include references.
+/// source text: identifiers, preprocessor/include references and invalid
+/// tokens (an unterminated comment or string runs to the end of the file, and
+/// its bytes, line endings included, must stay as they are).
 fn is_text_compared(kind: Kind) -> bool {
     matches!(
         kind,
         Kind::Identifier
+            | Kind::Invalid
             | Kind::IncludeReference
             | Kind::IncludeArgReference
             | Kind::PreprocElse
