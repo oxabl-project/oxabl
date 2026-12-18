@@ -89,8 +89,10 @@ pub fn string_references(string: &str) -> impl Iterator<Item = usize> + '_ {
     let bytes = string.as_bytes();
     let quote = bytes.first().copied().unwrap_or(b'"');
     let mut from = 1;
+    let mut progress = Progress::new();
     std::iter::from_fn(move || {
         while from < bytes.len() {
+            progress.at(from);
             let at = next_string_trigger(bytes, from, quote, true);
             match bytes.get(at) {
                 Some(b'~') => from = at + 2,
@@ -126,7 +128,9 @@ pub(crate) fn skip_line(bytes: &[u8], from: usize) -> usize {
 /// level, or at the end of `bytes`. It gives the position and the depth.
 pub(crate) fn skip_comment_body(bytes: &[u8], from: usize, mut depth: u32) -> (usize, u32) {
     let mut i = from;
+    let mut progress = Progress::new();
     while depth > 0 {
+        progress.at(i);
         let Some(offset) = memchr::memchr2(b'*', b'/', &bytes[i..]) else {
             return (bytes.len(), depth);
         };

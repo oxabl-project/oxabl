@@ -233,6 +233,11 @@ impl PreprocVarTable {
     }
 
     /// The definitions of the folded name `key`, newest first.
+    /// How many definitions `key` has, the visible one and the ones it hides.
+    fn chain_len(&self, key: &[u8]) -> usize {
+        std::iter::successors(self.entry(key), |entry| entry.behind.as_deref()).count()
+    }
+
     fn chain(&self, key: &[u8]) -> Vec<Entry> {
         let mut chain = Vec::new();
         let mut next = self.entry(key);
@@ -317,7 +322,11 @@ impl PreprocVarTable {
             let Some(key) = self.frame.pop() else {
                 break;
             };
-            while self.entry(&key).is_some_and(|e| e.depth == depth) {
+            // Each round removes one entry, so the chain bounds the rounds.
+            for _ in 0..self.chain_len(&key) {
+                if !self.entry(&key).is_some_and(|e| e.depth == depth) {
+                    break;
+                }
                 self.pop(&key, Some(&key));
             }
         }
