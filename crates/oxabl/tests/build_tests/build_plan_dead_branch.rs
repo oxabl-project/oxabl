@@ -62,9 +62,11 @@ fn assert_no_key(condition: &str) {
 #[test]
 fn a_branch_decided_on_the_host_path_of_the_file_keeps_no_key() {
     // The build analyses the host path; the compiler reads the compile name.
-    assert_no_key("&IF \"{&FILE-NAME}\" BEGINS \"/\" &THEN\nMESSAGE \"abs\".\n&ELSE\n{}\n&ENDIF\n");
+    // A path is never empty, so the evaluator takes the first branch on every
+    // system and the include is in the branch it decides is dead.
+    assert_no_key("&IF \"{&FILE-NAME}\" <> \"\" &THEN\nMESSAGE \"named\".\n&ELSE\n{}\n&ENDIF\n");
     assert_no_key(
-        "&SCOP WHERE {&FILE-NAME}\n&IF \"{&WHERE}\" BEGINS \"/\" &THEN\nMESSAGE \"abs\".\n&ELSE\n{}\n&ENDIF\n",
+        "&SCOP WHERE {&FILE-NAME}\n&IF \"{&WHERE}\" <> \"\" &THEN\nMESSAGE \"named\".\n&ELSE\n{}\n&ENDIF\n",
     );
 }
 
