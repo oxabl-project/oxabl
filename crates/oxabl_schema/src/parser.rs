@@ -28,6 +28,7 @@ use crate::patch::{
     AttributeSet, Change, FieldPatch, IndexPatch, SequencePatch, TablePatch, field_bits,
     index_bits, sequence_bits, table_bits,
 };
+use crate::progress::Progress;
 use crate::schema::{Field, FieldDetails, Index, IndexField, SchemaType, Sequence, Table, Trigger};
 use crate::token::{TokKind, Token, Tokenizer, quoted_contents};
 
@@ -143,27 +144,6 @@ impl Upper {
 
     fn bytes(&self) -> &[u8] {
         &self.buf[..self.len]
-    }
-}
-
-/// Checks that a loop over the tokens moves forward in every round. Each such
-/// loop ends because it does, so a round that stands still is a defect that
-/// would otherwise hang and grow the diagnostics without end.
-struct Progress(Option<usize>);
-
-impl Progress {
-    fn new() -> Self {
-        Progress(None)
-    }
-
-    /// Call at the start of a round, with the token index of the parser.
-    #[track_caller]
-    fn at(&mut self, idx: usize) {
-        assert!(
-            self.0.is_none_or(|last| idx > last),
-            "the parser made no progress at token {idx}"
-        );
-        self.0 = Some(idx);
     }
 }
 
@@ -298,12 +278,12 @@ impl<'a> Parser<'a> {
 
     fn consume_table_options(&mut self, p: &mut TablePatch) {
         use table_bits as b;
-        let mut progress = Progress::new();
+        let mut progress = Progress::within(self.tokens.len());
         loop {
-            progress.at(self.idx);
             if self.is_at_next_directive() {
                 break;
             }
+            progress.at(self.idx);
             let Some(attr) = self.peek_word_upper() else {
                 // Non-word token at an attribute position — skip to recover.
                 self.idx += 1;
@@ -512,12 +492,12 @@ impl<'a> Parser<'a> {
 
     fn consume_sequence_options(&mut self, p: &mut SequencePatch) {
         use sequence_bits as b;
-        let mut progress = Progress::new();
+        let mut progress = Progress::within(self.tokens.len());
         loop {
-            progress.at(self.idx);
             if self.is_at_next_directive() {
                 break;
             }
+            progress.at(self.idx);
             let Some(attr) = self.peek_word_upper() else {
                 self.idx += 1;
                 continue;
@@ -609,12 +589,12 @@ impl<'a> Parser<'a> {
     }
 
     fn consume_field_options(&mut self, p: &mut FieldPatch) {
-        let mut progress = Progress::new();
+        let mut progress = Progress::within(self.tokens.len());
         loop {
-            progress.at(self.idx);
             if self.is_at_next_directive() {
                 break;
             }
+            progress.at(self.idx);
             let Some(attr) = self.peek_word_upper() else {
                 self.idx += 1;
                 continue;
@@ -836,12 +816,12 @@ impl<'a> Parser<'a> {
 
     fn consume_index_options(&mut self, p: &mut IndexPatch) {
         use index_bits as b;
-        let mut progress = Progress::new();
+        let mut progress = Progress::within(self.tokens.len());
         loop {
-            progress.at(self.idx);
             if self.is_at_next_directive() {
                 break;
             }
+            progress.at(self.idx);
             let Some(attr) = self.peek_word_upper() else {
                 self.idx += 1;
                 continue;

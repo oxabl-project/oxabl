@@ -110,11 +110,11 @@ impl SchemaLoader {
         cache: Option<&dyn SchemaCache>,
     ) -> (Schema, Vec<Diagnostic>) {
         // The texts, read ahead only to ask the cache about them. One that
-        // cannot be read, or a path that escapes the root, leaves the load to
-        // report it in its own order.
+        // cannot be read leaves the load to report it in its own order. Only
+        // `load_files_cached` passes a cache, and it passes no root.
         let texts = cache
             .filter(|_| with_metaschema)
-            .and_then(|_| read_all(paths, fs, workspace_root));
+            .and_then(|_| read_all(paths, fs));
         let inputs: Vec<SchemaSource<'_>> = texts
             .iter()
             .flatten()
@@ -204,17 +204,10 @@ impl SchemaLoader {
     }
 }
 
-/// The text of every path, or `None` when one escapes `root` or cannot be read.
-fn read_all(paths: &[PathBuf], fs: &dyn FileSystem, root: Option<&Path>) -> Option<Vec<Arc<str>>> {
-    paths
-        .iter()
-        .map(|path| {
-            if root.is_some_and(|root| !path_within(root, path)) {
-                return None;
-            }
-            fs.read(path).ok()
-        })
-        .collect()
+/// The text of every path, or `None` when one cannot be read. Only a load with
+/// no root asks: a load with a root never goes through a cache.
+fn read_all(paths: &[PathBuf], fs: &dyn FileSystem) -> Option<Vec<Arc<str>>> {
+    paths.iter().map(|path| fs.read(path).ok()).collect()
 }
 
 /// Build a `Schema` from `.df` text that has no file behind it.
