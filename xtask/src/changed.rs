@@ -10,11 +10,29 @@
 //!   (`AREAS`). A crate selects an area when the area's anchor crates depend on it.
 //! - `Cargo.lock`, the root `Cargo.toml`, `.github/`, `xtask/` and the toolchain files select
 //!   every job. Documents select the format check only.
+//! - The advisory check `audit` runs only for a change of a lock file, a manifest or
+//!   `.cargo/audit.toml`: a full selection for any other path leaves it out, so a new advisory
+//!   does not stop work that changes no dependency.
 
 use crate::jobs::JOB_NAMES;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
+
+/// The RustSec check of the lock files (`ADVISORY_INPUTS`).
+pub const ADVISORY_JOB: &str = "audit";
+/// The files that decide the dependencies of a build, and the advisory ignores. A path that
+/// ends in `/Cargo.toml` counts too.
+const ADVISORY_INPUTS: [&str; 4] = [
+    "Cargo.lock",
+    "Cargo.toml",
+    "fuzz/Cargo.lock",
+    ".cargo/audit.toml",
+];
+
+fn is_advisory_input(path: &str) -> bool {
+    ADVISORY_INPUTS.contains(&path) || path.ends_with("/Cargo.toml")
+}
 
 /// The jobs of the lint tier: what `--lint-only` keeps.
 pub const LINT_JOBS: [&str; 3] = ["check", "fmt", "clippy"];
@@ -673,6 +691,8 @@ impl Selection {
 struct Accumulator {
     any: bool,
     every_job: bool,
+    /// A lock file, a manifest or the advisory ignores changed.
+    advisories: bool,
     rust: bool,
     jobs: BTreeSet<&'static str>,
     crates: BTreeSet<String>,
@@ -893,6 +913,9 @@ impl Accumulator {
 
     fn apply(&mut self, workspace: &Workspace, tests: &UmbrellaTests, path: &str) {
         self.any = true;
+        if is_advisory_input(path) {
+            self.advisories = true;
+        }
         if EVERY_JOB_FILES.contains(&path)
             || EVERY_JOB_DIRECTORIES.iter().any(|d| path.starts_with(d))
         {
@@ -938,10 +961,18 @@ impl Accumulator {
 
     fn finish(mut self, workspace: &Workspace, tests: &UmbrellaTests) -> Selection {
         if self.every_job {
+            let advisories = self.advisories;
             return Selection {
-                jobs: JOB_NAMES.iter().copied().collect(),
+                jobs: JOB_NAMES
+                    .iter()
+                    .copied()
+                    .filter(|job| advisories || *job != ADVISORY_JOB)
+                    .collect(),
                 tests: Tests::Full,
             };
+        }
+        if self.advisories {
+            self.job(ADVISORY_JOB);
         }
         if self.any {
             self.job("fmt");
@@ -1244,16 +1275,39 @@ mod tests {
 
     #[test]
     fn a_lock_file_or_a_workflow_or_xtask_selects_every_job() {
-        for path in [
-            "Cargo.lock",
-            "Cargo.toml",
-            ".github/workflows/ci.yml",
-            "xtask/src/jobs.rs",
-        ] {
+        for path in ["Cargo.lock", "Cargo.toml", ".cargo/audit.toml"] {
             let selection = select_paths(&[path]);
             assert_eq!(selection.jobs.len(), jobs::JOB_NAMES.len(), "{path}");
             assert_eq!(selection.tests, Tests::Full, "{path}");
         }
+        for path in [".github/workflows/ci.yml", "xtask/src/jobs.rs", "weird.txt"] {
+            let selection = select_paths(&[path]);
+            assert_eq!(selection.jobs.len(), jobs::JOB_NAMES.len() - 1, "{path}");
+            assert!(!selection.jobs.contains(ADVISORY_JOB), "{path}");
+            assert_eq!(selection.tests, Tests::Full, "{path}");
+        }
+    }
+
+    /// A new advisory must not stop a change that touches no dependency.
+    #[test]
+    fn only_a_lock_file_or_a_manifest_selects_the_advisory_check() {
+        for path in [
+            "crates/oxabl_daemon/Cargo.toml",
+            "fuzz/Cargo.lock",
+            "fuzz/Cargo.toml",
+        ] {
+            assert!(select_paths(&[path]).jobs.contains(ADVISORY_JOB), "{path}");
+        }
+        for path in [
+            "crates/oxabl_daemon/src/lib.rs",
+            "fuzz/fuzz_targets/lex.rs",
+            "clients/vscode/pnpm-lock.yaml",
+            "docs/overview.md",
+        ] {
+            assert!(!select_paths(&[path]).jobs.contains(ADVISORY_JOB), "{path}");
+        }
+        let both = select_paths(&[".github/workflows/ci.yml", "fuzz/Cargo.lock"]);
+        assert!(both.jobs.contains(ADVISORY_JOB));
     }
 
     #[test]

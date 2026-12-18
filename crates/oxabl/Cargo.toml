@@ -173,7 +173,7 @@ sha2 = "0.10"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 crc32fast = "1"
 # Tests change the format number of the build store and read it back.
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 oxabl_daemon_protocol = { path = "../oxabl_daemon_protocol", version = "0.7.0" }
 # The test harness finds, ends and counts processes by pid on every system
 # (`tests/lsp/session.rs`, `tests/common/mod.rs`). A path with no version: `cargo
