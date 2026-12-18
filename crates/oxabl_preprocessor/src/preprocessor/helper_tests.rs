@@ -377,6 +377,10 @@ fn positional_expansion_len_counts_the_bytes_the_arguments_add() {
         ("{&1}", 0),
         ("{11}", 0),
         ("{01}", 3),
+        ("{1}{", 3),
+        ("{1}x{", 3),
+        ("{0}{1}{", 5),
+        ("{1}{1", 3),
     ] {
         assert_eq!(positional_expansion_len(text, &a), len, "{text:?}");
     }
@@ -401,6 +405,9 @@ fn expand_positional_refs_fills_each_reference_and_keeps_other_braces() {
         ("{0}}", "xx}"),
         ("é{0}é", "éxxé"),
         ("{12345678901234567890}", ""),
+        ("{0}{", "xx{"),
+        ("{0}x{", "xxx{"),
+        ("{0}{1", "xx{1"),
     ] {
         if has_positional_ref(text) {
             assert_eq!(expand_positional_refs(text, &a), out, "{text:?}");
