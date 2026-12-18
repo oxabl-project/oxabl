@@ -348,3 +348,96 @@ fn the_tilde_of_other_escapes_stays() {
     assert_eq!(unescaped("\"a'b\" ~{a.i}"), "\"a'b\" {a.i}");
     assert_eq!(unescaped("'a\"b' ~{a.i}"), "'a\"b' {a.i}");
 }
+
+fn args(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn positional_expansion_len_counts_the_bytes_the_arguments_add() {
+    let a = args(&["xx", "yyy", ""]);
+    for (text, len) in [
+        ("", 0),
+        ("plain", 0),
+        ("{1}", 3),
+        ("{0}", 2),
+        ("{0}{1}", 5),
+        ("a{0}b{1}c{0}", 7),
+        ("{2}", 0),
+        ("{3}", 0),
+        ("{99999999999999999999}", 0),
+        ("{", 0),
+        ("{1", 0),
+        ("{1a}", 0),
+        ("{}", 0),
+        ("{ 1}", 0),
+        ("x{", 0),
+        ("{{1}", 3),
+        ("{1}}", 3),
+        ("{&1}", 0),
+        ("{11}", 0),
+        ("{01}", 3),
+    ] {
+        assert_eq!(positional_expansion_len(text, &a), len, "{text:?}");
+    }
+    assert_eq!(positional_expansion_len("{0}", &[]), 0);
+    assert_eq!(positional_expansion_len("{0}", &args(&["abcd"])), 4);
+}
+
+#[test]
+fn expand_positional_refs_fills_each_reference_and_keeps_other_braces() {
+    let a = args(&["xx", "yyy"]);
+    for (text, out) in [
+        ("{0}", "xx"),
+        ("{0}{1}", "xxyyy"),
+        ("a{0}b{1}c", "axxbyyyc"),
+        ("{2}", ""),
+        ("{", "{"),
+        ("x{", "x{"),
+        ("{1", "{1"),
+        ("{1a}", "{1a}"),
+        ("{}", "{}"),
+        ("{{0}", "{xx"),
+        ("{0}}", "xx}"),
+        ("é{0}é", "éxxé"),
+        ("{12345678901234567890}", ""),
+    ] {
+        if has_positional_ref(text) {
+            assert_eq!(expand_positional_refs(text, &a), out, "{text:?}");
+        } else {
+            assert!(matches!(expand_positional_refs(text, &a), Cow::Borrowed(_)));
+            assert_eq!(expand_positional_refs(text, &a), text);
+        }
+    }
+}
+
+#[test]
+fn an_if_condition_ends_at_its_then_and_the_body_starts_after_the_line() {
+    // `start` is the offset after `&IF`.
+    for (source, condition, rest) in [
+        (" A = 1 &THEN\nbody", "A = 1", "body"),
+        (" A = 1 &THEN\r\nbody", "A = 1", "body"),
+        (" A = 1 &THEN   \t\nbody", "A = 1", "body"),
+        (" A = 1 &THEN body", "A = 1", "body"),
+        (" A = 1 &then\tbody", "A = 1", "body"),
+        (" A = 1 &THEN", "A = 1", ""),
+        (" A = 1 &THEN\n", "A = 1", ""),
+        (" A = 1 &THEN\r", "A = 1", ""),
+        (" A = 1 &THEN \r\n\nbody", "A = 1", "\nbody"),
+    ] {
+        let (found, end) = parse_if_condition(source, 0);
+        assert_eq!(found, condition, "{source:?}");
+        assert_eq!(&source[end..], rest, "{source:?}");
+    }
+    // No `&THEN`: the line is the condition.
+    let (found, end) = parse_if_condition(" A = 1\nbody", 0);
+    assert_eq!(found, "A = 1");
+    assert_eq!(&" A = 1\nbody"[end..], "body");
+    let (found, end) = parse_if_condition(" A = 1", 0);
+    assert_eq!((found.as_str(), end), ("A = 1", 6));
+    // A start that is not 0.
+    let source = "&IF A = 1 &THEN\nbody";
+    let (found, end) = parse_if_condition(source, 3);
+    assert_eq!(found, "A = 1");
+    assert_eq!(&source[end..], "body");
+}
