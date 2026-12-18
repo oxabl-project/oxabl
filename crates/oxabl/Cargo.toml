@@ -165,6 +165,8 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(oxabl_system_allocator)'] 
 
 [dev-dependencies]
 tempfile = "3"
+# `source_encoding_cli` matches the spellings against the pattern of the schema.
+regex = "1"
 blake3 = "1"
 sha2 = "0.10"
 # The tests pack the Windows asset of the fake release.

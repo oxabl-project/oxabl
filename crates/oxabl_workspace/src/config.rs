@@ -548,9 +548,11 @@ pub struct SourcesConfig {
     #[serde(default)]
     pub case_insensitive_lookup: bool,
 
-    /// The character encoding of source files: `"utf-8"` (the default),
-    /// `"iso-8859-1"` or `"windows-1252"`. `"utf8"`, `"latin1"` and `"cp1252"`
-    /// are accepted as aliases.
+    /// The character encoding of source files: `"utf-8"` (the default) or a
+    /// single-byte code page such as `"windows-1252"`, `"iso-8859-1"` or
+    /// `"ibm866"`. An alias (`"utf8"`, `"latin1"`, `"cp1252"`) and the spelling
+    /// of OpenEdge (`"1252"`, `"ISO8859-1"`, `"IBM866"`, `"ROMAN-8"`) are
+    /// accepted too; case, `-`, `_`, spaces, tabs and line breaks do not count.
     ///
     /// It applies to every file read from disk: roots, include files, classes and
     /// `.df` schema files, and `oxabl format` writes a file back in the same
@@ -981,7 +983,30 @@ proversion = "12.8"
         assert_eq!(sources.fallback_encoding, Some(SourceEncoding::Iso8859_1));
 
         let bad = "[workspace]\nname = \"p\"\n[workspace.sources]\nencoding = \"ebcdic\"\n";
-        assert!(WorkspaceConfig::from_toml(bad).is_err());
+        let error = WorkspaceConfig::from_toml(bad).unwrap_err();
+        assert!(error.contains("unknown encoding `ebcdic`"), "{error}");
+        assert!(error.contains("`ibm866`"), "{error}");
+
+        let cyrillic = "[workspace]\nname = \"p\"\n[workspace.sources]\nencoding = \"cp866\"\n";
+        let sources = WorkspaceConfig::from_toml(cyrillic)
+            .unwrap()
+            .workspace
+            .sources;
+        assert_eq!(sources.encoding, SourceEncoding::Ibm866);
+
+        for spelling in ["IBM866", "866", "Cp-866", " ibm_866 "] {
+            let toml = format!(
+                "[workspace]\nname = \"p\"\n[workspace.sources]\nencoding = \"{spelling}\"\n\
+                 fallback_encoding = \"1251\"\n"
+            );
+            let sources = WorkspaceConfig::from_toml(&toml).unwrap().workspace.sources;
+            assert_eq!(sources.encoding, SourceEncoding::Ibm866, "{spelling}");
+            assert_eq!(
+                sources.fallback_encoding,
+                Some(SourceEncoding::Windows1251),
+                "{spelling}"
+            );
+        }
     }
 
     #[test]
