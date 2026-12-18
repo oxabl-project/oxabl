@@ -47,11 +47,14 @@ fn is_literal(kind: Kind) -> bool {
 }
 
 /// Value-less kinds whose *spelling* is semantic and therefore compared by
-/// source text: identifiers and preprocessor/include references.
+/// source text: identifiers, preprocessor/include references and invalid
+/// tokens (an unterminated comment or string keeps its bytes, line endings
+/// included, as the printer leaves its lines alone).
 fn is_text_compared(kind: Kind) -> bool {
     matches!(
         kind,
         Kind::Identifier
+            | Kind::Invalid
             | Kind::IncludeReference
             | Kind::IncludeArgReference
             | Kind::PreprocElse

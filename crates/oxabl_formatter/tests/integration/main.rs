@@ -13,4 +13,5 @@ mod layout_indent;
 mod range;
 mod safe_default;
 mod signature_params;
+mod stable_findings;
 mod tab_literals;
