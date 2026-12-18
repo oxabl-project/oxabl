@@ -834,7 +834,7 @@ impl<'a> CondParser<'a> {
                 (CondValue::Num(a), CondToken::Star, CondValue::Num(b)) => {
                     a.checked_mul(*b).map(CondValue::Num)
                 }
-                (CondValue::Num(a), CondToken::Modulo, CondValue::Num(b)) if *b != 0 => {
+                (CondValue::Num(a), CondToken::Modulo, CondValue::Num(b)) => {
                     a.checked_rem(*b).map(CondValue::Num)
                 }
                 // `/` gives a decimal in ABL.
@@ -2399,3 +2399,6 @@ mod tests {
 
 #[cfg(test)]
 mod table_tests;
+
+#[cfg(test)]
+mod reader_tests;
