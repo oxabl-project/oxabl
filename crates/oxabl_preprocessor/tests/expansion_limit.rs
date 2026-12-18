@@ -1,0 +1,136 @@
+//! What counts against the expansion limit of a run (`PREPROC011`, 32 MiB):
+//! the bytes of the text that it builds, a fixed cost for each node, and the
+//! bytes that a search for the closing brace of a reference reads in vain. All
+//! inputs are synthetic.
+
+use std::path::PathBuf;
+
+use oxabl_common::FileId;
+use oxabl_preprocessor::{PreprocessedFile, Preprocessor};
+use oxabl_workspace::InMemoryFileSystem;
+
+const LIMIT: usize = 32 * 1024 * 1024;
+
+fn preprocess(source: &str, files: &[(&str, String)]) -> PreprocessedFile {
+    let mut fs = InMemoryFileSystem::new();
+    for (path, text) in files {
+        fs.insert(PathBuf::from(*path), text.clone());
+    }
+    let paths = vec![PathBuf::from("/inc")];
+    Preprocessor::new(&fs, &paths)
+        .process_named(FileId::new(1), "main.p", source)
+        .unwrap()
+}
+
+fn codes(result: &PreprocessedFile) -> Vec<&'static str> {
+    let mut codes: Vec<_> = result.diagnostics.iter().map(|d| d.code.0).collect();
+    codes.dedup();
+    codes
+}
+
+fn limit_diagnostics(result: &PreprocessedFile) -> usize {
+    result
+        .diagnostics
+        .iter()
+        .filter(|d| d.code.0 == "PREPROC011")
+        .count()
+}
+
+/// A text so long that charging each of its bytes the cost of a node (256)
+/// would pass the limit with one use.
+const LONG: usize = 140_000;
+
+#[test]
+fn an_include_costs_its_bytes_and_a_node_and_not_a_node_for_each_byte() {
+    let files = [("/inc/big.i", "x".repeat(LONG))];
+    let result = preprocess("{big.i}", &files);
+    assert_eq!(limit_diagnostics(&result), 0, "{:?}", codes(&result));
+    assert_eq!(result.to_text().len(), LONG);
+}
+
+#[test]
+fn a_name_costs_its_bytes_and_a_node_and_not_a_node_for_each_byte() {
+    let source = format!("&GLOBAL-DEFINE big {}\n{{&big}}", "x".repeat(LONG));
+    let result = preprocess(&source, &[]);
+    assert_eq!(limit_diagnostics(&result), 0, "{:?}", codes(&result));
+    assert_eq!(result.to_text().len(), LONG);
+}
+
+#[test]
+fn an_include_that_a_name_opens_costs_its_bytes_and_a_node() {
+    let files = [("/inc/chk.i", "C".to_string())];
+    let source = format!(
+        "&GLOBAL-DEFINE OPEN ~{{chk.i {} ~\n\n{{&OPEN}} }}Z",
+        "x".repeat(LONG)
+    );
+    let result = preprocess(&source, &files);
+    assert_eq!(limit_diagnostics(&result), 0, "{:?}", codes(&result));
+    assert_eq!(&*result.to_text(), "CZ");
+}
+
+/// The text of an include that holds one use of a name that opens an include
+/// reference that nothing closes, after `pad` bytes, and then `gap`: a text in
+/// which the search for a closing brace reads some bytes in vain.
+fn include_text(pad: usize, gap: &str) -> String {
+    format!("{}{{&OPEN}}{gap}\n", "p".repeat(pad))
+}
+
+/// The gaps with the part of the search that they make count against the limit.
+fn gaps() -> Vec<(&'static str, String)> {
+    let spaces = |n: usize| " ".repeat(n);
+    vec![
+        ("bytes with no brace", spaces(4100)),
+        (
+            "a name reference that never closes",
+            format!("{{&{}", spaces(4100)),
+        ),
+        (
+            "a name whose value moves the end of the reference",
+            format!("{}{{&MOVE}}{}", spaces(2000), spaces(2100)),
+        ),
+    ]
+}
+
+fn scan_run(pad: usize, gap: &str, includes: usize) -> PreprocessedFile {
+    let source = format!(
+        "&GLOBAL-DEFINE OPEN ~{{chk.i a\n&GLOBAL-DEFINE MOVE a}}b\n{}",
+        "{f.i}\n".repeat(includes)
+    );
+    let files = [
+        ("/inc/chk.i", "C".to_string()),
+        ("/inc/f.i", include_text(pad, gap)),
+    ];
+    preprocess(&source, &files)
+}
+
+#[test]
+fn the_scans_that_find_no_closer_count_what_they_read() {
+    // Each include costs its bytes and a node, 4,400 or more, and its search
+    // reads at least 2,000 bytes. Without the search the run would need over
+    // 7,000 includes to pass the limit, and with it fewer than 6,000.
+    for (what, gap) in gaps() {
+        let result = scan_run(0, &gap, 6000);
+        assert_eq!(
+            limit_diagnostics(&result),
+            1,
+            "{what}: {:?}",
+            codes(&result)
+        );
+        assert!(result.missed_expansion, "{what}");
+    }
+}
+
+#[test]
+fn a_search_is_charged_for_the_bytes_it_reads_and_not_for_where_it_starts() {
+    // The search of each include starts 150,000 bytes into its text. A cost
+    // that grew with the place would pass the limit within 100 includes.
+    for (what, gap) in gaps() {
+        let result = scan_run(150_000, &gap, 100);
+        assert_eq!(
+            limit_diagnostics(&result),
+            0,
+            "{what}: {:?}",
+            codes(&result)
+        );
+    }
+}

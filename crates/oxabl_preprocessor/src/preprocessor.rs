@@ -8022,3 +8022,6 @@ DEFINE VARIABLE ghProp AS HANDLE NO-UNDO.
         }
     }
 }
+
+#[cfg(test)]
+mod helper_tests;

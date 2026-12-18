@@ -2406,3 +2406,6 @@ mod tests {
         assert!(evaluate_exact(r#""{&v}" = "café""#, &vars));
     }
 }
+
+#[cfg(test)]
+mod table_tests;
