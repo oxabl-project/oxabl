@@ -147,7 +147,7 @@ Both `Statement` and `Expression` carry a stable `NodeId` as of Phase 1
 - Case-insensitive comparison is the job of downstream consumers (lexer keyword matching,
   future `oxabl_semantic` symbol lookup). Those consumers use ASCII-folded byte comparison
   (`eq_ignore_ascii_case`) or atom interning with case folding at intern time — see
-  `CLAUDE.md` § Lexer for the no-heap-allocation rule. A shared helper will live in
+  `docs/agents/architecture.md` § Lexer for the no-heap-allocation rule. A shared helper will live in
   `oxabl_common::atom` when semantic lands; it does not exist today.
 - Equivalently: name equality is **case-sensitive**. The interner gives two spellings that
   differ only in case two different `NameId`s. Test fixtures that compare a name must read
