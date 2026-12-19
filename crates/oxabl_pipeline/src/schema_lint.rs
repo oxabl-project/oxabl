@@ -224,6 +224,19 @@ pub fn lint_df_files(
     fs: &dyn FileSystem,
     select: &dyn Fn(&Path) -> bool,
 ) -> Vec<(PathBuf, DfFileOutcome)> {
+    lint_df_files_with(config, fs, select, None)
+}
+
+/// As [`lint_df_files`], with the `uses` of a workspace pass for the rules that
+/// say what a change would break (DF012, DF013). `None` gives the plain
+/// findings.
+#[must_use]
+pub fn lint_df_files_with(
+    config: &PipelineConfig,
+    fs: &dyn FileSystem,
+    select: &dyn Fn(&Path) -> bool,
+    uses: Option<&dyn SchemaUses>,
+) -> Vec<(PathBuf, DfFileOutcome)> {
     let Some(last) = config.schema_files.iter().rposition(|path| select(path)) else {
         return Vec::new();
     };
@@ -232,7 +245,7 @@ pub fn lint_df_files(
         config,
         fs,
         index: &index,
-        uses: None,
+        uses,
     };
     let mut earlier = Schema::empty();
     let mut out = Vec::new();

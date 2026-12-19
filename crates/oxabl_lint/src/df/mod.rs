@@ -19,6 +19,7 @@
 //! | DF010 | [`indexes::duplicate_dump_name`]    | `schema`  | two tables of one database with one dump name |
 //! | DF011 | [`values::invalid_valexp`]          | `default` | the `VALEXP` of a field that is not valid ABL or names an unknown field |
 //! | DF012 | [`names::name_shadows_abbreviation`] | `schema` | a field or table name that is a prefix of another name of its table or database |
+//! | DF013 | [`deltas::drops_used_object`]       | `schema`  | a `DROP` or `RENAME` of a table, field, index or sequence that the code uses |
 //!
 //! # The judged state
 //!
@@ -34,6 +35,7 @@
 //! The tree and the model link by span ([`DfTree::directive_at`]); the helpers
 //! below walk the directives once and look each name up in the schema.
 
+pub(crate) mod deltas;
 pub(crate) mod indexes;
 pub(crate) mod names;
 pub(crate) mod values;
@@ -50,6 +52,8 @@ use oxabl_semantic::WorkspaceIndex;
 
 use crate::registry::FnRule;
 
+pub use deltas::drops_used_object;
+pub use deltas::drops_used_object::DF013;
 pub use indexes::duplicate_dump_name;
 pub use indexes::duplicate_dump_name::DF010;
 pub use indexes::invalid_index_definition;
@@ -75,14 +79,15 @@ pub use values::missing_trigger_procedure::DF006;
 pub use values::sql_width_below_format;
 pub use values::sql_width_below_format::DF004;
 
-/// The `.df` rules in registration order: names, then values, then indexes.
-/// Each group of rules lives in its own list, so a task that adds a rule edits
-/// one list.
+/// The `.df` rules in registration order: names, then values, then indexes,
+/// then deltas. Each group of rules lives in its own list, so a task that adds
+/// a rule edits one list.
 pub(crate) fn rules() -> impl Iterator<Item = &'static FnRule> {
     names::RULES
         .iter()
         .chain(values::RULES)
         .chain(indexes::RULES)
+        .chain(deltas::RULES)
 }
 
 /// What a `.df` rule reads.
@@ -131,6 +136,29 @@ pub trait SchemaUses {
     /// Whether some search of the workspace chooses the index; `None` when it
     /// is not known.
     fn index_chosen(&self, table: &str, index: &str) -> Option<bool>;
+
+    /// The places (already formatted `path:line`) that use `object`, at most
+    /// `limit`, and their count; `None` when they are not known: no pass has
+    /// run, or the pass does not have the object. A use that a gap of the pass
+    /// may hide is not counted, so the count is a lower bound, and a count of 0
+    /// does not say that nothing uses the object.
+    ///
+    /// The provided body says "not known", so an implementation that predates
+    /// the method keeps compiling and the rules that need it stay silent.
+    fn object_uses(&self, object: &SchemaObject<'_>, limit: usize) -> Option<(Vec<String>, usize)> {
+        let _ = (object, limit);
+        None
+    }
+}
+
+/// An object of the schema that a rule asks [`SchemaUses`] about, by the names
+/// a directive gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaObject<'a> {
+    Table(&'a str),
+    Field { table: &'a str, name: &'a str },
+    Index { table: &'a str, name: &'a str },
+    Sequence(&'a str),
 }
 
 /// A problem in a validation expression, in the bytes of the `.df` text.

@@ -34,6 +34,7 @@ A rule reads a `DfInput`:
 | `index` | The programs of the include paths, for a rule that looks one up. `None` when no search is possible. |
 | `rcode` | Whether the r-code at a path relative to the include paths is in one of them. The index looks up source only. `None` when the paths cannot be asked. |
 | `valexp` | The problems of the `VALEXP` texts of the file. Empty when the pipeline did not compute them. |
+| `uses` | What a workspace pass knows about the use of the names of the schema (`SchemaUses`). `None` when there is no pass: a rule then gives its plain message, or stays silent (DF013). |
 
 `oxabl_pipeline::schema_lint` builds the input. `lint_df_text` lints one text. When the path is a configured file, it first folds the files before it, so a delta file reads the objects that it changes. `lint_df_files` lints several configured files with one fold. Each gives the loader diagnostics apart from the findings, and each places every span in the root text. A file costs one extra parse, and only when `check` selects a `.df` file. The rules read the directives in one pass: DF008 groups the `ADD INDEX` directives by table, DF010 keeps a map of the dump names and a set of the tables, and DF011 finds the last `VALEXP` of each field in one reverse pass. A full-schema file therefore costs linear work in its directives.
 
@@ -301,3 +302,28 @@ A table that the file renames or drops gives no finding. A table that only an `U
 DF010 reports two tables of one database with the same `DUMP-NAME`. It is a design rule in `schema`, at warning, in preview: the load does not fail. OpenEdge 12.8.9 loads the file and renames the later dump name. With `DUMP-NAME "same"` on two tables, the second one becomes `same-------1` (D01). A dump file therefore does not have the name that the `.df` gives.
 
 The tables of one database are the tables that an `ADD TABLE` of the file declares, plus every table of the schema when the file extends or changes the files before it (`reads_earlier`). Two independent `.df` files are two databases, as the schema browser says, and their dump names are never compared. The comparison is exact, because OpenEdge keeps `Same` and `same` as two names (D02). A table with no `DUMP-NAME` is skipped. The later table in fold order is reported when an `ADD TABLE` or `UPDATE TABLE ... DUMP-NAME` of the file sets its name, and the finding sits on that value. A delta that extends or changes an earlier file and adds a table with the dump name of a base table reports the delta table (D03). The message gives the name that OpenEdge makes for the second table; it does not guess a name after more than one collision.
+
+## Deltas
+
+### DF013 `delta-drops-used-object`
+
+DF013 reports a `DROP` or a `RENAME` of a table, field, index or sequence that the code of the workspace uses. A delta is the change that a database gets after the programs were written, so the directive that removes or renames an object is where the programs break. It is a design rule in `schema`, at warning, in preview: OpenEdge loads the delta. The rule is in `oxabl_lint::df::deltas::drops_used_object`.
+
+The rule reads the directives of the file, and asks `DfInput::uses` for the uses of the object that each `DROP` and `RENAME` names. The finding sits on the name of the object (the dropped name, or the old name of a rename). The message gives the count and the first three places: ``DROP FIELD "Region" OF "customer"` drops a field that 3 places of the code use, such as a.p:12, b.p:7, c.p:3`. A `DROP INDEX` counts the searches that choose the index. The forms are in the table of the module: `DROP` of a table, field, index and sequence, and `RENAME` of the same four. An `ADD`, an `UPDATE` and a `CHANGE` never fire.
+
+`SchemaUses::object_uses(object, limit)` has a provided body that answers `None`, so an implementation that predates it compiles and the rule stays silent. `None` is "not known": no pass has run, or the pass does not have the object. A `Some` with a count of 0 gives no finding either: a count of 0 with a gap in the pass is "not known", and a count of 0 without one is "not used", and the rule has nothing to say about either. The count is a lower bound, because a use that a gap can hide (a dynamic query, a skipped statement, an include that did not expand, a file that could not be analysed) is not counted. For a sequence the calls `DYNAMIC-NEXT-VALUE` and `DYNAMIC-CURRENT-VALUE` are such a gap and are not counted.
+
+What a use is has one source, `UsageIndex::object_uses` (`oxabl_pipeline::usage`), so `oxabl db check` (`docs/design/schema-check.md`) and the rule list the same places:
+
+| Object | A use |
+|---|---|
+| table | a statement on it, a field of it, a statement on a record of it, a table name that stands for it (`DEFINE BUFFER b FOR t`, `FIND t`) |
+| field | a reference to it, a statement that covers it as part of a record (`BUFFER-COPY`, `EXPORT`) |
+| index | a search that chooses it, `USE-INDEX` included |
+| sequence | a `NEXT-VALUE` or `CURRENT-VALUE` that names it: an edge of the dependency graph of the same pass |
+
+A place is one file and one span: a use in an include that two programs expand is one place. A use in text that no file wrote has no place and is not counted. The work for one object is one walk of the rows of its table.
+
+The uses are those of the last workspace pass, which ran on the schema as it was before the delta. A name that the pass does not have gives no finding: an object that the delta adds first and then drops, a table that an earlier directive of the delta renamed, and an object that the schema of the pass already lacks. The editor gives the uses after a pass has run; `oxabl check` has no workspace pass, so DF013 is silent there. `oxabl db check --against <base>` builds the pass on the base schema and runs the rule over the configured files with it.
+
+The rule does not say that the compiler refuses the places. What the compiler says for each change is in the table of step WI in `docs/design/schema-check.md`; those rows wait for an OpenEdge run.

@@ -11,6 +11,7 @@ mod cross_file_inherited_data_members;
 mod cross_file_inherited_records;
 mod cross_file_run_and_shared;
 mod cross_file_using;
+mod df_deltas;
 mod df_engine;
 mod df_indexes;
 mod df_names;
