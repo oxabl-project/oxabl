@@ -18,6 +18,7 @@
 //! the format, with no regard to case.
 
 use crate::display_format::{DateLayout, FormatProblem, date_layout_prefix, parse_display_format};
+use crate::progress::Progress;
 use crate::{Field, SchemaType};
 
 /// The typed initial value of a field.
@@ -406,7 +407,9 @@ fn time_value(text: &str, index: &mut usize, pattern: &str) -> Result<(), Initia
     let mut hour = None;
     let mut meridiem = false;
     let mut minutes_read = false;
+    let mut progress = Progress::new();
     while pattern_index < pattern_bytes.len() {
+        progress.at(pattern_index);
         // A time may stop at the end of a component once it has its minutes: the
         // seconds, the fraction or the zone may be left out (I26, I27).
         if minutes_read && *index == text.len() {
@@ -436,11 +439,11 @@ fn time_value(text: &str, index: &mut usize, pattern: &str) -> Result<(), Initia
         if pattern[pattern_index..].starts_with('.') {
             literal_byte(text, index, b'.')?;
             pattern_index += 1;
-            let fraction_start = pattern_index;
-            while pattern_bytes.get(pattern_index) == Some(&b'S') {
-                pattern_index += 1;
-            }
-            let fraction_count = pattern_index - fraction_start;
+            let fraction_count = pattern_bytes[pattern_index..]
+                .iter()
+                .take_while(|byte| **byte == b'S')
+                .count();
+            pattern_index += fraction_count;
             let fraction_count = u32::try_from(fraction_count).unwrap_or(u32::MAX);
             if fraction_count == 0 {
                 return Err(InitialProblem::NotADate);

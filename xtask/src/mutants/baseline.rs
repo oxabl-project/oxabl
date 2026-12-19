@@ -40,12 +40,15 @@ pub fn run(output: &Path, baseline: &Path) -> ExitCode {
 
 fn check(output: &Path, baseline: &Path) -> Result<(String, usize), String> {
     let mut counts = Vec::with_capacity(OUTCOMES.len());
+    // A timeout is judged like a survivor: a mutant that only slows a loop
+    // down, with no test that can tell it from the code, is listed in the
+    // baseline, or the check fails.
     let mut missed = Vec::new();
     for kind in OUTCOMES {
         let keys = keys(&read(&output.join(format!("{kind}.txt")))?)?;
         counts.push((kind, keys.len()));
-        if kind == "missed" {
-            missed = keys;
+        if kind == "missed" || kind == "timeout" {
+            missed.extend(keys);
         }
     }
     let known = keys(&read(baseline)?)?;

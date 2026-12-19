@@ -11,6 +11,8 @@ cap_lints = true
 # Skip doctests, benches, and examples; unit and integration tests carry the mutation signal.
 additional_cargo_test_args = ["--lib", "--bins", "--tests"]
 
+# The build limit of a mutant belongs to `xtask mutants` (`--build-timeout`):
+# a `build_timeout_multiplier` set here would be ignored.
 # Skip build scripts, tests, benches, examples, tooling harnesses, and generated tables.
 exclude_globs = [
     "xtask/**",
@@ -39,4 +41,8 @@ exclude_re = [
     '''replace (?:[A-Za-z0-9_<>':]+::)?log(?:_[a-z_]+)? with \(\)''',
     '''replace (?:[A-Za-z0-9_<>':]+::)?print(?:_[a-z_]+)? with \(\)''',
     '''^crates/oxabl/src/explain\.rs:''',
+    # The loop of the `WORD_BYTES` table runs in the compiler: `b *= 1` there never
+    # ends, and the compiler has no limit that a test could set. The build timeout
+    # of `xtask mutants` ends such a build, and each run would wait for it.
+    '''^crates/oxabl_preprocessor/src/scan\.rs:\d+:\d+: replace \+= with \*=$''',
 ]

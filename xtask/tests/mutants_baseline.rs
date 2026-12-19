@@ -127,3 +127,26 @@ fn a_missing_baseline_fails() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("baseline.txt"));
 }
+
+#[test]
+fn a_timeout_is_judged_like_a_survivor() {
+    let run = Run::new("mutants-timeout", "");
+    run.write(
+        "mutants.out/timeout.txt",
+        "crates/alpha/src/lib.rs:9:9: replace == with != in check\n",
+    );
+    let output = run.check();
+    assert!(output.status.success(), "{}", stdout(&output));
+
+    run.write(
+        "mutants.out/timeout.txt",
+        "crates/alpha/src/lib.rs:9:9: replace + with * in loop_over\n",
+    );
+    let output = run.check();
+    assert!(!output.status.success(), "{}", stdout(&output));
+    assert!(
+        stdout(&output).contains("crates/alpha/src/lib.rs: replace + with * in loop_over"),
+        "{}",
+        stdout(&output)
+    );
+}

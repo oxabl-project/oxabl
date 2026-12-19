@@ -28,6 +28,7 @@ use crate::patch::{
     AttributeSet, Change, FieldPatch, IndexPatch, SequencePatch, TablePatch, field_bits,
     index_bits, sequence_bits, table_bits,
 };
+use crate::progress::Progress;
 use crate::schema::{Field, FieldDetails, Index, IndexField, SchemaType, Sequence, Table, Trigger};
 use crate::token::{TokKind, Token, Tokenizer, quoted_contents};
 
@@ -148,7 +149,9 @@ impl Upper {
 
 impl<'a> Parser<'a> {
     fn parse_dump(&mut self) {
+        let mut progress = Progress::new();
         while self.idx < self.tokens.len() {
+            progress.at(self.idx);
             // Swallow trailing footer markers: `.` at line_start, optional
             // `PSC`, `cpstream=...`, trailing digits.
             if self.peek_kind() == Some(TokKind::Dot) && self.tokens[self.idx].line_start {
@@ -275,10 +278,12 @@ impl<'a> Parser<'a> {
 
     fn consume_table_options(&mut self, p: &mut TablePatch) {
         use table_bits as b;
+        let mut progress = Progress::within(self.tokens.len());
         loop {
             if self.is_at_next_directive() {
                 break;
             }
+            progress.at(self.idx);
             let Some(attr) = self.peek_word_upper() else {
                 // Non-word token at an attribute position — skip to recover.
                 self.idx += 1;
@@ -421,19 +426,20 @@ impl<'a> Parser<'a> {
             crc: None,
         };
         let mut delete = false;
+        let mut progress = Progress::new();
         while let Some(t) = self.tokens.get(self.idx) {
+            progress.at(self.idx);
             if t.line_start || self.is_at_next_directive() {
                 break;
             }
             let word = Upper::new(self.word_text(t));
-            let named = t.kind == TokKind::Word;
             self.idx += 1;
             match word.bytes() {
-                b"OVERRIDE" if named => trigger.overridable = true,
-                b"NO-OVERRIDE" if named => trigger.overridable = false,
-                b"DELETE" if named => delete = true,
-                b"PROCEDURE" if named => trigger.procedure = self.trigger_word(),
-                b"CRC" if named => {
+                b"OVERRIDE" => trigger.overridable = true,
+                b"NO-OVERRIDE" => trigger.overridable = false,
+                b"DELETE" => delete = true,
+                b"PROCEDURE" => trigger.procedure = self.trigger_word(),
+                b"CRC" => {
                     trigger.crc = self.trigger_word().filter(|crc| crc != "?");
                 }
                 _ => {}
@@ -485,10 +491,12 @@ impl<'a> Parser<'a> {
 
     fn consume_sequence_options(&mut self, p: &mut SequencePatch) {
         use sequence_bits as b;
+        let mut progress = Progress::within(self.tokens.len());
         loop {
             if self.is_at_next_directive() {
                 break;
             }
+            progress.at(self.idx);
             let Some(attr) = self.peek_word_upper() else {
                 self.idx += 1;
                 continue;
@@ -580,10 +588,12 @@ impl<'a> Parser<'a> {
     }
 
     fn consume_field_options(&mut self, p: &mut FieldPatch) {
+        let mut progress = Progress::within(self.tokens.len());
         loop {
             if self.is_at_next_directive() {
                 break;
             }
+            progress.at(self.idx);
             let Some(attr) = self.peek_word_upper() else {
                 self.idx += 1;
                 continue;
@@ -743,7 +753,9 @@ impl<'a> Parser<'a> {
     fn collect_attr_value(&mut self) -> String {
         let mut out = String::new();
         let mut first = true;
+        let mut progress = Progress::new();
         while self.idx < self.tokens.len() {
+            progress.at(self.idx);
             let t = &self.tokens[self.idx];
             if t.line_start {
                 break;
@@ -803,10 +815,12 @@ impl<'a> Parser<'a> {
 
     fn consume_index_options(&mut self, p: &mut IndexPatch) {
         use index_bits as b;
+        let mut progress = Progress::within(self.tokens.len());
         loop {
             if self.is_at_next_directive() {
                 break;
             }
+            progress.at(self.idx);
             let Some(attr) = self.peek_word_upper() else {
                 self.idx += 1;
                 continue;
@@ -869,7 +883,9 @@ impl<'a> Parser<'a> {
         let mut ascending = true;
         let mut abbreviated = false;
         let mut unsorted = false;
+        let mut progress = Progress::new();
         while let Some(w) = self.peek_word_upper() {
+            progress.at(self.idx);
             match w.bytes() {
                 b"ASCENDING" => {
                     ascending = true;
@@ -1087,7 +1103,9 @@ impl<'a> Parser<'a> {
     }
 
     fn skip_to_next_directive(&mut self) {
+        let mut progress = Progress::new();
         while self.idx < self.tokens.len() && !self.is_at_next_directive() {
+            progress.at(self.idx);
             self.idx += 1;
         }
     }
@@ -1102,7 +1120,9 @@ impl<'a> Parser<'a> {
 
     /// Skip the rest of an attribute: the tokens up to the next one.
     fn skip_unknown_attr_values(&mut self) {
+        let mut progress = Progress::new();
         while self.idx < self.tokens.len() {
+            progress.at(self.idx);
             let t = &self.tokens[self.idx];
             if t.line_start {
                 break;
@@ -1119,7 +1139,9 @@ impl<'a> Parser<'a> {
         self.idx += 1;
         if self.peek_kind() == Some(TokKind::LParen) {
             let mut depth = 0u32;
+            let mut progress = Progress::new();
             while self.idx < self.tokens.len() {
+                progress.at(self.idx);
                 match self.tokens[self.idx].kind {
                     TokKind::LParen => depth += 1,
                     TokKind::RParen => {

@@ -108,6 +108,7 @@ impl<'a, const TRIVIA: bool> Tokenizer<'a, TRIVIA> {
 
     fn run_loop(&mut self) {
         while self.pos < self.bytes.len() {
+            let before = self.pos;
             let b = self.bytes[self.pos];
             match b {
                 b' ' | b'\t' | b'\r' => self.skip_whitespace(),
@@ -123,7 +124,9 @@ impl<'a, const TRIVIA: bool> Tokenizer<'a, TRIVIA> {
                     // Line comment: skip to end of line (common in hand-edited .df).
                     let start = self.pos;
                     while self.pos < self.bytes.len() && self.bytes[self.pos] != b'\n' {
+                        let before = self.pos;
                         self.pos += 1;
+                        debug_assert!(self.pos > before);
                     }
                     if TRIVIA {
                         self.push_trivia(TokKind::LineComment, start);
@@ -141,6 +144,12 @@ impl<'a, const TRIVIA: bool> Tokenizer<'a, TRIVIA> {
                 b'@' => self.read_annotation(),
                 _ => self.read_word(),
             }
+            // Every arm takes at least one byte, so the loop ends within one
+            // round for each byte of the text.
+            assert!(
+                self.pos > before,
+                "the tokenizer made no progress at byte {before}"
+            );
         }
     }
 
@@ -165,7 +174,9 @@ impl<'a, const TRIVIA: bool> Tokenizer<'a, TRIVIA> {
         }
         let start = self.pos;
         while matches!(self.bytes.get(self.pos), Some(b' ' | b'\t' | b'\r')) {
+            let before = self.pos;
             self.pos += 1;
+            debug_assert!(self.pos > before);
         }
         self.push_trivia(TokKind::Whitespace, start);
     }
@@ -198,7 +209,9 @@ impl<'a, const TRIVIA: bool> Tokenizer<'a, TRIVIA> {
             if self.bytes[self.pos] == b'\n' {
                 self.at_line_start = true;
             }
+            let before = self.pos;
             self.pos += 1;
+            debug_assert!(self.pos > before);
         }
         // Unterminated — consume to EOF and flag.
         self.pos = self.bytes.len();
@@ -230,7 +243,9 @@ impl<'a, const TRIVIA: bool> Tokenizer<'a, TRIVIA> {
             if b == b'"' {
                 // `""` is an embedded quote; keep going.
                 if self.peek(1) == Some(b'"') {
+                    let before = self.pos;
                     self.pos += 2;
+                    debug_assert!(self.pos > before);
                     continue;
                 }
                 self.pos += 1;
@@ -244,7 +259,9 @@ impl<'a, const TRIVIA: bool> Tokenizer<'a, TRIVIA> {
             if b == b'\n' {
                 self.at_line_start = true;
             }
+            let before = self.pos;
             self.pos += 1;
+            debug_assert!(self.pos > before);
         }
         let end = self.pos as u32;
         self.tokens.push(Token {
@@ -261,7 +278,9 @@ impl<'a, const TRIVIA: bool> Tokenizer<'a, TRIVIA> {
         while self.pos < self.bytes.len() {
             let b = self.bytes[self.pos];
             if b.is_ascii_alphanumeric() || b == b'.' || b == b'_' {
+                let before = self.pos;
                 self.pos += 1;
+                debug_assert!(self.pos > before);
             } else {
                 break;
             }
@@ -286,7 +305,11 @@ impl<'a, const TRIVIA: bool> Tokenizer<'a, TRIVIA> {
             match b {
                 b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'(' | b')' | b'=' | b',' | b'.'
                 | b'#' => break,
-                _ => self.pos += 1,
+                _ => {
+                    let before = self.pos;
+                    self.pos += 1;
+                    debug_assert!(self.pos > before);
+                }
             }
         }
         let end = self.pos as u32;
@@ -337,12 +360,12 @@ pub(crate) fn quoted_contents(raw: &str) -> Cow<'_, str> {
         return Cow::Borrowed(inner);
     }
     let mut out = String::with_capacity(inner.len());
-    let mut rest = inner;
-    while let Some(at) = rest.find("\"\"") {
-        out.push_str(&rest[..at + 1]);
-        rest = &rest[at + 2..];
+    for (index, part) in inner.split("\"\"").enumerate() {
+        if index > 0 {
+            out.push('"');
+        }
+        out.push_str(part);
     }
-    out.push_str(rest);
     Cow::Owned(out)
 }
 
