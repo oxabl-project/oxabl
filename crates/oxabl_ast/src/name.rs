@@ -225,8 +225,12 @@ impl NameInterner {
             let stored = self.pool.bytes.as_bytes();
             let mask = self.slots.len() - 1;
             let mut at = slot_of(hash, mask);
-            // The table is at most half full, so the probe meets an empty slot.
+            // The table is at most half full, so the probe meets an empty slot
+            // within one pass over the table.
+            let mut left = self.slots.len();
             loop {
+                assert!(left > 0, "the name table has no empty slot");
+                left -= 1;
                 let slot = self.slots[at];
                 let Some(id) = slot.id else {
                     break;
@@ -309,10 +313,14 @@ fn slot_of(hash: u64, mask: usize) -> usize {
 fn place(slots: &mut [Slot], hash: u64, slot: Slot) {
     let mask = slots.len() - 1;
     let mut at = slot_of(hash, mask);
-    while slots[at].id.is_some() {
+    for _ in 0..slots.len() {
+        if slots[at].id.is_none() {
+            slots[at] = slot;
+            return;
+        }
         at = (at + 1) & mask;
     }
-    slots[at] = slot;
+    panic!("no empty slot in the name table");
 }
 
 /// The eight bytes of `bytes` at `at`, which the caller has checked exist.
@@ -399,6 +407,18 @@ fn same_prefix(stored: &[u8], wanted: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "no empty slot")]
+    fn placing_in_a_full_table_stops() {
+        let slot = Slot {
+            id: Some(NameId::from_index(0)),
+            start: 0,
+            len: 1,
+        };
+        let mut full = vec![slot; 16];
+        place(&mut full, 5, slot);
+    }
 
     #[test]
     fn interner_deduplicates_case_sensitively() {

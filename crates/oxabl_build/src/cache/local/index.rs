@@ -46,6 +46,14 @@ const GONE: u64 = u64::MAX;
 
 const READ_BUFFER: usize = 1 << 20;
 
+/// The most entries that the map of a load holds before it has read a row. A header can
+/// declare [`MAX_ROWS`], and the map grows as the rows read prove it needs the room.
+const FIRST_ENTRIES: usize = 1 << 16;
+
+fn first_capacity(rows: u64) -> usize {
+    usize::try_from(rows).map_or(FIRST_ENTRIES, |rows| rows.min(FIRST_ENTRIES))
+}
+
 /// What the index knows about one entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -164,9 +172,8 @@ pub fn load(_guard: &Guard, layout: &Layout) -> Option<Loaded> {
     let mut header = [0u8; HEADER];
     reader.read_exact(&mut header).ok()?;
     let header = decode_header(&header).filter(|header| header.rows == rows)?;
-    let capacity = usize::try_from(rows).ok()?;
     let mut latest: FxHashMap<[u8; 32], (u64, u64)> =
-        FxHashMap::with_capacity_and_hasher(capacity, Default::default());
+        FxHashMap::with_capacity_and_hasher(first_capacity(rows), Default::default());
     let mut bytes = [0u8; ROW];
     for _ in 0..rows {
         reader.read_exact(&mut bytes).ok()?;
@@ -336,5 +343,12 @@ mod tests {
         assert_eq!(rows_in((HEADER + 3 * ROW + 1) as u64), None);
         assert_eq!(rows_in(HEADER as u64 - 1), None);
         assert_eq!(rows_in(HEADER as u64 + (MAX_ROWS + 1) * ROW as u64), None);
+    }
+
+    #[test]
+    fn the_map_of_a_load_is_not_sized_by_the_declared_rows() {
+        assert_eq!(first_capacity(0), 0);
+        assert_eq!(first_capacity(10), 10);
+        assert_eq!(first_capacity(MAX_ROWS), FIRST_ENTRIES);
     }
 }
