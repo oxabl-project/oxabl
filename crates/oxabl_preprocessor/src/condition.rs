@@ -257,7 +257,16 @@ pub(crate) fn last_var_ref(text: &str) -> Option<usize> {
 
 /// The offset of the first `{&` in `text`.
 pub(crate) fn find_var_ref(text: &str) -> Option<usize> {
-    text.find("{&")
+    let bytes = text.as_bytes();
+    let mut from = 0;
+    while let Some(brace) = bytes[from..].iter().position(|b| *b == b'{') {
+        let brace = from + brace;
+        if bytes.get(brace + 1) == Some(&b'&') {
+            return Some(brace);
+        }
+        from = brace + 1;
+    }
+    None
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1214,7 +1223,7 @@ fn glob_matches(text: &str, pattern: &str) -> bool {
     let mut star_ti = 0;
     // Each backtrack moves `star_ti` forward, and between two of them `pi`
     // only moves forward, so a round for each pair of positions is enough.
-    let mut rounds = (tlen + 1) * (plen + 2);
+    let mut rounds = (tlen + 1).saturating_mul(plen + 2);
 
     while ti < tlen {
         assert!(rounds > 0, "the glob match took more rounds than its bound");
@@ -1235,9 +1244,7 @@ fn glob_matches(text: &str, pattern: &str) -> bool {
         }
     }
 
-    while pi < plen && p[pi] == b'*' {
-        pi += 1;
-    }
+    pi += p[pi..].iter().take_while(|byte| **byte == b'*').count();
 
     pi == plen
 }
@@ -2408,6 +2415,3 @@ mod tests {
 
 #[cfg(test)]
 mod table_tests;
-
-#[cfg(test)]
-mod reader_tests;

@@ -269,6 +269,37 @@ fn begins_and_matches_compare_text() {
 }
 
 #[test]
+fn a_number_and_a_text_of_digits_compare_as_numbers_in_the_loose_guess() {
+    // The AVM rejects the comparison. The guess reads both sides as numbers, so
+    // `01` and `1` are equal, though they are unequal as text.
+    for (condition, value) in [
+        ("\"01\" = 1", true),
+        ("\"01\" <> 1", false),
+        ("1 = \"01\"", true),
+        ("1 <> \"01\"", false),
+    ] {
+        let evaluation = eval(condition);
+        assert_eq!(evaluation.value, value, "{condition}");
+        assert!(!evaluation.gaps.is_empty(), "{condition} is a guess");
+    }
+}
+
+#[test]
+fn a_pattern_may_end_in_stars_and_a_match_may_backtrack_far() {
+    assert!(exact("\"\" MATCHES \"*\""));
+    assert!(exact("\"\" MATCHES \"***\""));
+    assert!(exact("\"a\" MATCHES \"a**\""));
+    assert!(!exact("\"a\" MATCHES \"a**b\""));
+    assert!(!exact("\"\" MATCHES \"a*\""));
+    // Each star backtracks over the whole text before the match fails.
+    let text = "a".repeat(200);
+    let pattern = format!("{}b", "*a".repeat(20));
+    assert!(!exact(&format!("\"{text}\" MATCHES \"{pattern}\"")));
+    let pattern = format!("{}a", "*a".repeat(20));
+    assert!(exact(&format!("\"{text}\" MATCHES \"{pattern}\"")));
+}
+
+#[test]
 fn a_comment_ends_a_condition_or_a_part_of_it() {
     assert!(exact("1 = 1 // the rest is a comment = 2"));
     assert!(exact("1 /* inside */ = 1"));

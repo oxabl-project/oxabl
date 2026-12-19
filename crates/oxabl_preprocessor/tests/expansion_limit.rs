@@ -132,3 +132,37 @@ fn a_search_is_charged_for_the_bytes_it_reads_and_not_for_where_it_starts() {
         );
     }
 }
+
+/// A positional reference that an argument fills costs the bytes of the
+/// argument, so a few uses of a long argument pass the limit.
+#[test]
+fn positional_arguments_count_against_the_limit() {
+    let argument = "x".repeat(1 << 20);
+    let uses = "{1}".repeat(40);
+
+    // In the value of a define of the include.
+    let files = [(
+        "/inc/define.i",
+        format!("&SCOPED-DEFINE v {uses}\n{{&v}}\n"),
+    )];
+    let result = preprocess(&format!("{{define.i {argument}}}"), &files);
+    assert_eq!(limit_diagnostics(&result), 1, "{:?}", codes(&result));
+
+    // In the condition of an `&IF` of the include.
+    let files = [(
+        "/inc/condition.i",
+        format!("&IF \"{uses}\" = \"x\" &THEN\nyes\n&ENDIF\n"),
+    )];
+    let result = preprocess(&format!("{{condition.i {argument}}}"), &files);
+    assert_eq!(limit_diagnostics(&result), 1, "{:?}", codes(&result));
+
+    // The same uses of a short argument stay far below the limit.
+    let result = preprocess(
+        "{define.i x}",
+        &[(
+            "/inc/define.i",
+            format!("&SCOPED-DEFINE v {uses}\n{{&v}}\n"),
+        )],
+    );
+    assert_eq!(limit_diagnostics(&result), 0, "{:?}", codes(&result));
+}

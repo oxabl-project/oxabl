@@ -232,12 +232,12 @@ impl PreprocVarTable {
         Some(entry)
     }
 
-    /// The definitions of the folded name `key`, newest first.
     /// How many definitions `key` has, the visible one and the ones it hides.
     fn chain_len(&self, key: &[u8]) -> usize {
         std::iter::successors(self.entry(key), |entry| entry.behind.as_deref()).count()
     }
 
+    /// The definitions of the folded name `key`, newest first.
     fn chain(&self, key: &[u8]) -> Vec<Entry> {
         let mut chain = Vec::new();
         let mut next = self.entry(key);
