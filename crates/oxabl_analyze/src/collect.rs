@@ -2187,6 +2187,10 @@ pub fn collect_from_parsed(
         sink.collect(&shared, program.statements, &ctx);
     }
     let registry = oxabl_lint::Registry::builtin_shared();
+    // The codes of the use-site rules, read from the registry on the first
+    // finding: a file with thousands of findings must not walk every rule for
+    // each one.
+    let mut use_site_codes: Option<Vec<&'static str>> = None;
     for mut d in linted {
         // Another compile of the file can take a branch that this one skipped.
         if d.unless_skipped_text_holds
@@ -2196,9 +2200,16 @@ pub fn collect_from_parsed(
             continue;
         }
         if everything
-            && registry
-                .rules()
-                .any(|rule| rule.meta().use_site_in_includer && rule.meta().code == d.code.0)
+            && use_site_codes
+                .get_or_insert_with(|| {
+                    registry
+                        .rules()
+                        .map(|rule| rule.meta())
+                        .filter(|meta| meta.use_site_in_includer)
+                        .map(|meta| meta.code)
+                        .collect()
+                })
+                .contains(&d.code.0)
             && let Some(found) = include_finding(&d, expanded)
         {
             out.include_findings.push(found);
