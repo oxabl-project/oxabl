@@ -34,8 +34,8 @@ use lsp_types::{PositionEncodingKind, Uri};
 use oxabl_analyze::{CollectedDiagnostic, CollectedDiagnostics, DiagnosticSource};
 use oxabl_pipeline::PipelineConfig;
 use oxabl_pipeline::schema_document::{
-    DfCompletionKind, DfSymbol, DfSymbolKind, DfTree, completion, folding, hover, outline, parse,
-    tokens,
+    DfCompletionKind, DfFormat, DfSymbol, DfSymbolKind, DfTree, completion, folding, format_df,
+    hover, outline, parse, tokens,
 };
 use oxabl_pipeline::schema_lint::{DfLint, FoldCache, LintAids, SchemaUses, lint_df_text_with};
 use oxabl_pipeline::usage::UsageUses;
@@ -484,6 +484,12 @@ pub(crate) enum Work {
     Symbols(Arc<Value>),
     /// The `foldingRange` result.
     Folds(Arc<Value>),
+    /// The `formatting` result: one edit of the whole text, none when the text
+    /// stays as it is.
+    Format {
+        rope: Rope,
+        encoding: PositionEncodingKind,
+    },
     /// The `semanticTokens` result: the encoded full `data`, or the tokens of
     /// `range`.
     Tokens {
@@ -498,6 +504,7 @@ impl Work {
     fn value(self) -> Value {
         match self {
             Work::Symbols(value) | Work::Folds(value) => value.as_ref().clone(),
+            Work::Format { rope, encoding } => format_value(&rope, &encoding),
             Work::Tokens {
                 model,
                 enabled,
@@ -615,6 +622,7 @@ impl Server<'_> {
                 | "textDocument/foldingRange"
                 | "textDocument/hover"
                 | "textDocument/completion"
+                | "textDocument/formatting"
                 | "textDocument/semanticTokens/full"
                 | "textDocument/semanticTokens/full/delta"
                 | "textDocument/semanticTokens/range"
@@ -636,6 +644,18 @@ impl Server<'_> {
                     &req.params,
                 ))),
                 None => self.null_or_wait(uri),
+            },
+            // The text that is formatted is the text of the version the editor
+            // holds, so a parse of an older version is no ground for an edit.
+            "textDocument/formatting" => match self.tree_for_request(uri) {
+                Ok(_) => Some(DfAnswer::Work(
+                    Work::Format {
+                        rope,
+                        encoding: self.encoding.clone(),
+                    },
+                    false,
+                )),
+                Err(reply) => reply,
             },
             _ => {
                 // The answers read the last parse, also when the text has moved on
@@ -1348,6 +1368,24 @@ fn note_built(counted: bool, part: &str) {
 
 fn uri_of(params: &Value) -> Option<Uri> {
     params.pointer("/textDocument/uri")?.as_str()?.parse().ok()
+}
+
+/// The `formatting` result of the text in `rope`: one edit that replaces the
+/// whole text, or no edit when `format_df` leaves the text as it is, refuses, or
+/// the text has a parse error.
+fn format_value(rope: &Rope, encoding: &PositionEncodingKind) -> Value {
+    let text = rope.to_string();
+    let DfFormat::Formatted(formatted) = format_df(&text) else {
+        return Value::Array(Vec::new());
+    };
+    let Ok(end) = u32::try_from(text.len()) else {
+        return Value::Array(Vec::new());
+    };
+    let edit = lsp_types::TextEdit {
+        range: range_of(rope, 0, end, encoding),
+        new_text: formatted,
+    };
+    serde_json::to_value(vec![edit]).unwrap_or(Value::Null)
 }
 
 /// The byte range of the `range` of the params of a request.

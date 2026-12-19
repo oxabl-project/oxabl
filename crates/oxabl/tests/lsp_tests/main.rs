@@ -46,6 +46,7 @@ mod daemon_exit_lsp;
 mod daemon_start_lsp;
 mod definition_lsp;
 mod df_document_lsp;
+mod df_format_lsp;
 mod df_outline_waits_lsp;
 mod df_references_lsp;
 mod dlc_sources_lsp;

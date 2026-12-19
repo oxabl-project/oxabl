@@ -21,7 +21,7 @@ use crate::schema_hover::{code, field_markdown, inline, table_markdown};
 use crate::usage::{GapKind, PlaceUsage, UsageIndex, Window};
 use crate::{MAX_INCLUDED_SYMBOLS, ROOT_FILE_ID};
 
-pub use oxabl_schema::DfTree;
+pub use oxabl_schema::{DfFormat, DfTree, format_df};
 
 /// Read the text of a `.df` document into the tree that the functions of this
 /// module take. Its spans are in [`ROOT_FILE_ID`].
