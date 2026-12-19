@@ -9,11 +9,14 @@ use super::place::{place_unit, worker_entries};
 use super::stream::{Decoded, Stream};
 use crate::config::BuildWorkspace;
 use crate::error::BuildError;
+use crate::key::Profile;
 use crate::output::{OutputLayout, Stage};
 use crate::paths::{PathMap, windows};
 use crate::run::compile_options;
 use crate::worker::compile::{CompiledUnit, Limits};
-use crate::worker::{Cancel, Definitions, Pool, PoolSpec, View as WorkerView, WorkerError, random};
+use crate::worker::{
+    Cancel, Definitions, Pool, PoolSpec, View as WorkerView, Worker, WorkerError, random,
+};
 
 /// The text of an unsaved buffer.
 #[derive(Clone, Copy, Debug)]
@@ -134,6 +137,23 @@ fn view_options(workspace: &BuildWorkspace) -> Result<Vec<(String, String)>, Bui
 /// messages of the compiler. The worker is the one `[build.workers]` starts;
 /// it makes no r-code and writes only below `<state>/view`.
 pub fn compile_view(workspace: &BuildWorkspace, request: &Request<'_>) -> Result<View, BuildError> {
+    let (unit, disk) = prepare(workspace, request)?;
+    let spec = PoolSpec::from_config(workspace, Some(1), random::build_id())?;
+    let (pool, profile, warnings) = Pool::start_one(&spec, &request.cancel)?;
+    let mut worker = ViewWorker::new(spec, pool, &profile);
+    let made = worker.run(workspace, request, &unit, disk.as_deref());
+    worker.finish(made.is_ok());
+    let (mut view, note) = made?;
+    view.notes.extend(warnings);
+    view.notes.extend(note);
+    Ok(view)
+}
+
+/// The root-relative unit of the request and the bytes of its file on disk.
+fn prepare(
+    workspace: &BuildWorkspace,
+    request: &Request<'_>,
+) -> Result<(String, Option<Vec<u8>>), BuildError> {
     let settings = &workspace.settings;
     let paths = PathMap::new(&settings.root, settings.dlc.as_deref());
     let unit = unit_of(&paths, request.file)?;
@@ -142,42 +162,100 @@ pub fn compile_view(workspace: &BuildWorkspace, request: &Request<'_>) -> Result
         (Err(error), None) => return Err(error),
         (Err(_), Some(_)) => None,
     };
-    let id = random::build_id();
-    let mut spec = PoolSpec::from_config(workspace, Some(1), id.clone())?;
-    spec.count = 1;
-    let (mut pool, profile, warnings) = Pool::start_one(&spec, &request.cancel)?;
-    let defaults = profile
-        .libraries
-        .iter()
-        .map(|library| library.entry.clone())
-        .collect();
-    let stream = Stream::named(profile.facts.get("cpstream"));
-    let windows = windows::is_windows_worker(&spec.worker_root, profile.facts.get("dlc"));
-    let (buffer, note) = buffer_bytes(request.text, disk.as_deref(), &stream);
-    let source = match (&buffer, &disk) {
-        (Some(bytes), _) | (None, Some(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
-        (None, None) => String::new(),
-    };
-    let job = Prepared {
-        unit: &unit,
-        id: &id,
-        text: &source,
-        buffer: buffer.as_deref(),
-        defaults,
-        stream,
-        windows,
-    };
-    let made = make((workspace, &paths, &spec), request, job, &mut pool);
-    // A failed or cancelled view may leave its worker in the middle of a
-    // compile, which `QUIT` would wait for.
-    match made {
-        Ok(_) => pool.shutdown(),
-        Err(_) => pool.kill(),
+    Ok((unit, disk))
+}
+
+/// A started worker that compiles views one after another. The caller starts
+/// the worker, so it can be one that connects other databases than the build's
+/// (the scratch worker of `--check-delta`), and stops it with
+/// [`ViewWorker::finish`].
+pub struct ViewWorker {
+    spec: PoolSpec,
+    pool: Pool,
+    /// The library entries of the worker's own PROPATH.
+    defaults: Vec<String>,
+    stream: Stream,
+    /// The worker runs on Windows.
+    windows: bool,
+}
+
+impl ViewWorker {
+    /// `spec` is the pool spec that gave the worker its root and timeouts;
+    /// `pool` holds the one started worker, and `profile` is what it reported.
+    pub fn new(spec: PoolSpec, pool: Pool, profile: &Profile) -> ViewWorker {
+        let defaults = profile
+            .libraries
+            .iter()
+            .map(|library| library.entry.clone())
+            .collect();
+        ViewWorker {
+            windows: windows::is_windows_worker(&spec.worker_root, profile.facts.get("dlc")),
+            stream: Stream::named(profile.facts.get("cpstream")),
+            defaults,
+            spec,
+            pool,
+        }
     }
-    let mut view = made?;
-    view.notes.extend(warnings);
-    view.notes.extend(note);
-    Ok(view)
+
+    /// Compiles the file of `request` on this worker. The messages name the
+    /// file as `compile_view` does.
+    pub fn view(
+        &mut self,
+        workspace: &BuildWorkspace,
+        request: &Request<'_>,
+    ) -> Result<View, BuildError> {
+        let (unit, disk) = prepare(workspace, request)?;
+        let (mut view, note) = self.run(workspace, request, &unit, disk.as_deref())?;
+        view.notes.extend(note);
+        Ok(view)
+    }
+
+    /// The worker itself, for a request that is not a view (the load of a
+    /// `.df` file into a scratch database).
+    pub fn worker_mut(&mut self) -> &mut Worker {
+        &mut self.pool.workers_mut()[0]
+    }
+
+    /// Stops the worker. A failed or cancelled view may leave it in the middle
+    /// of a compile, which `QUIT` would wait for, so `clean` false kills it.
+    pub fn finish(self, clean: bool) {
+        match clean {
+            true => self.pool.shutdown(),
+            false => self.pool.kill(),
+        }
+    }
+
+    fn run(
+        &mut self,
+        workspace: &BuildWorkspace,
+        request: &Request<'_>,
+        unit: &str,
+        disk: Option<&[u8]>,
+    ) -> Result<(View, Option<String>), BuildError> {
+        let settings = &workspace.settings;
+        let paths = PathMap::new(&settings.root, settings.dlc.as_deref());
+        let (buffer, note) = buffer_bytes(request.text, disk, &self.stream);
+        let source = match (buffer.as_deref(), disk) {
+            (Some(bytes), _) | (None, Some(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
+            (None, None) => String::new(),
+        };
+        let job = Prepared {
+            unit,
+            id: &self.spec.build_id,
+            text: &source,
+            buffer: buffer.as_deref(),
+            defaults: self.defaults.clone(),
+            stream: &self.stream,
+            windows: self.windows,
+        };
+        let view = make(
+            (workspace, &paths, &self.spec),
+            request,
+            job,
+            &mut self.pool,
+        )?;
+        Ok((view, note))
+    }
 }
 
 /// What `make` needs beyond the request.
@@ -191,7 +269,7 @@ struct Prepared<'a> {
     buffer: Option<&'a [u8]>,
     /// The library entries of the worker's own PROPATH.
     defaults: Vec<String>,
-    stream: Stream,
+    stream: &'a Stream,
     /// The worker runs on Windows.
     windows: bool,
 }
@@ -231,7 +309,7 @@ fn make(
         worker_root: &spec.worker_root,
         windows: prepared.windows,
     };
-    let read = read_output(&stage, request.kind, &placed.name, &prepared.stream);
+    let read = read_output(&stage, request.kind, &placed.name, prepared.stream);
     let decode_note = read.as_ref().and_then(|read| read.note.clone());
     let output = read.map(|read| match request.kind {
         ViewKind::Listing => naming.listing(&read.text),

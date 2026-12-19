@@ -66,7 +66,10 @@ pub fn run(workspace: &BuildWorkspace, options: Options) -> ExitCode {
 }
 
 fn compare(workspace: &BuildWorkspace, options: &Options) -> Result<ExitCode, BuildError> {
-    let configured_files = configured_files(workspace)?;
+    let configured_files = configured_files(
+        workspace,
+        "--schema-drift compares the databases with the .df files of [workspace.schema]",
+    )?;
     let configured = load(&configured_files).map_err(BuildError::Usage)?;
     let run = dump_databases(workspace)?;
     let (dumped, origins) = load_dumps(&run.dumps).map_err(BuildError::Infrastructure)?;
@@ -101,7 +104,12 @@ fn compare(workspace: &BuildWorkspace, options: &Options) -> Result<ExitCode, Bu
 }
 
 /// The files of `[workspace.schema]`, directories expanded, in load order.
-fn configured_files(workspace: &BuildWorkspace) -> Result<Vec<PathBuf>, BuildError> {
+/// `purpose` says what the command needs them for, for the error when none is
+/// configured.
+pub(crate) fn configured_files(
+    workspace: &BuildWorkspace,
+    purpose: &str,
+) -> Result<Vec<PathBuf>, BuildError> {
     let (files, warnings) = configured_schema_files(
         &workspace.config,
         &workspace.settings.root,
@@ -111,10 +119,9 @@ fn configured_files(workspace: &BuildWorkspace) -> Result<Vec<PathBuf>, BuildErr
         eprintln!("warning: {warning}");
     }
     if files.is_empty() {
-        return Err(BuildError::Usage(
-            "--schema-drift compares the databases with the .df files of [workspace.schema], and none is configured"
-                .to_string(),
-        ));
+        return Err(BuildError::Usage(format!(
+            "{purpose}, and none is configured"
+        )));
     }
     Ok(files)
 }
@@ -230,7 +237,7 @@ fn load_dumps(dumps: &[Dump]) -> Result<(Schema, Origins), String> {
 /// The configured files as one schema. A load error, and a directive that the
 /// loader read and did not apply, make a schema that is not what the files
 /// say, so no comparison of it is true.
-fn load(files: &[PathBuf]) -> Result<Schema, String> {
+pub(crate) fn load(files: &[PathBuf]) -> Result<Schema, String> {
     load_named(files, |index| {
         files
             .get(index)

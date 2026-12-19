@@ -27,7 +27,7 @@ const TIMEOUT: Duration = Duration::from_secs(600);
 /// attribute that depends on the release.
 const AB_DF: &str = "ADD TABLE \"customer\"\n  AREA \"Schema Area\"\n  DUMP-NAME \"customer\"\n\nADD FIELD \"CustName\" OF \"customer\" AS character\n  FORMAT \"x(30)\"\n  INITIAL \"\"\n  POSITION 2\n  ORDER 10\n\nADD FIELD \"Region\" OF \"customer\" AS character\n  FORMAT \"x(8)\"\n  INITIAL \"\"\n  POSITION 3\n  ORDER 20\n\nADD INDEX \"CustName\" ON \"customer\"\n  AREA \"Schema Area\"\n  PRIMARY\n  INDEX-FIELD \"CustName\" ASCENDING\n\n";
 
-fn json_list(name: &str) -> Vec<String> {
+pub(super) fn json_list(name: &str) -> Vec<String> {
     serde_json::from_str(&var(name))
         .unwrap_or_else(|error| panic!("{name} is a JSON array of strings: {error}"))
 }

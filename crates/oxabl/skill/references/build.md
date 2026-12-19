@@ -140,3 +140,32 @@ oxabl build --schema-drift --physical
 - A table of the same name in two databases is one table of the union, and the report names both databases.
 - Exit `0` the same, `1` a difference, `2` no `[workspace.schema]` file, a configured file that does not load whole, or a worker that connects no database, `3` a worker that could not start or could not dump a database (nothing is compared), `130` cancelled.
 - The worker start checks that the names of the configured files and the connected databases agree (set `[workspace.preprocessor].databases` when a file name differs from the database name); a disagreement is exit `2` before any dump.
+
+## Check a delta
+
+`oxabl build --check-delta <delta.df>` asks what a delta `.df` breaks, and the compiler answers. It makes a scratch database for the run, loads the `[workspace.schema]` files and then the delta into it, and compiles against it the programs that depend on what the delta changes, with the messages of the compiler and no r-code. It needs `[build.scratch].create` and `[build.scratch].command` (both required; Unix only), a worker command and at least one `[workspace.schema]` file.
+
+```toml
+[workspace]
+name = "acme"
+
+[workspace.schema]
+files = ["schema/base.df"]
+
+[build.scratch]
+create = ["prodb", "{db}", "empty"]
+command = ["_progres", "-b", "-q", "-db", "{db}", "-1", "-p", "{program}"]
+```
+
+```sh
+oxabl build --check-delta delta.df
+oxabl build --check-delta delta.df --json
+```
+
+- The programs are the dependents of each changed table and sequence, and every file that oxabl could not read in full (an unresolved include, a recovered parse): such a file can use any name. More than 2,000 is exit `2`; narrow the delta.
+- A delta that changes no object is exit `0` and compiles nothing.
+- A load that OpenEdge refuses is exit `1`, with the file and the text of the error file; nothing is compiled.
+- A compile error is exit `1`: `error <number> <file>:<line>:<column>: <text>`. `--json` has `ok` and a `roots` list with each unit's `messages`.
+- The scratch database, its directory and the `.df` copies are removed when the run ends, also after a failure. A scratch directory of an earlier run that no process holds is listed on stderr and removed.
+- `.df` files load only into this scratch database, never into a database of the project. The worker for it connects the scratch database alone, and its logical name is whatever `command` gives it (`-ld <name>` sets one).
+- Exit `2` for a missing key of `[build.scratch]`, no `[workspace.schema]` file, a delta or configured file that does not load whole, or Windows; `3` for a worker or the scratch database that could not be made; `130` cancelled.

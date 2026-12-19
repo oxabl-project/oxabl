@@ -67,6 +67,8 @@ mod build_store_identity;
 mod build_view_cli;
 mod build_wrapper;
 mod build_yield;
+#[cfg(unix)]
+mod check_delta;
 mod schema_drift;
 #[cfg(unix)]
 mod schema_workers;

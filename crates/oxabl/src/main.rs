@@ -17,6 +17,7 @@ mod build_cmd;
 mod build_probe;
 mod build_run;
 mod build_view;
+mod check_delta;
 mod check_fix;
 mod display_path;
 mod dotnet_cmd;
@@ -849,6 +850,13 @@ enum Cli {
     /// `oxabl db diff` shows it, with the database of each table). It compares
     /// the logical attributes; `--physical` adds areas, buffer pools and LOB
     /// storage. Exit `0` when they are the same and `1` when they differ.
+    /// `--check-delta DELTA` loads the delta `.df` into a scratch database
+    /// that this run makes (`[build.scratch]`, Unix only), after the
+    /// `[workspace.schema]` files, and compiles against it the programs that
+    /// depend on what the delta changes, and every program that oxabl could
+    /// not read in full. It prints the compiler's messages. Exit `0` when the
+    /// delta loads and everything compiles, `1` when OpenEdge refuses the load
+    /// or a program has an error.
     /// Exit codes: `0` when everything compiled or a plan or a probe was
     /// printed, `1` when a unit failed to compile, `2` on a usage or
     /// configuration error (including workers that disagree), `3` when the
@@ -988,6 +996,12 @@ enum Cli {
         #[arg(long, requires = "schema_drift")]
         physical: bool,
 
+        /// Load the delta `.df` FILE into a scratch database made for this
+        /// run, after the `[workspace.schema]` files, and compile the programs
+        /// it can affect against it. Needs `[build.scratch]`; Unix only.
+        #[arg(long, value_name = "DELTA", conflicts_with_all = CHECK_DELTA_CONFLICTS)]
+        check_delta: Option<PathBuf>,
+
         /// The file to compile for `--view` or `--check-syntax`, below the
         /// workspace root.
         #[arg(value_name = "FILE", requires = "view_choice")]
@@ -1033,6 +1047,29 @@ const SCHEMA_DRIFT_CONFLICTS: [&str; 17] = [
     "view",
     "check_syntax",
     "stdin",
+];
+
+/// The options of a build that `--check-delta` does not take.
+const CHECK_DELTA_CONFLICTS: [&str; 19] = [
+    "plan",
+    "probe",
+    "all",
+    "files",
+    "since",
+    "print_config",
+    "workers",
+    "events",
+    "report",
+    "fail_fast",
+    "no_cache",
+    "no_remote_cache",
+    "wait_lock",
+    "yield_to_newer",
+    "view",
+    "check_syntax",
+    "stdin",
+    "schema_drift",
+    "physical",
 ];
 
 enum FileResult {
@@ -1523,6 +1560,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             stop_on_stdin_eof,
             schema_drift,
             physical,
+            check_delta,
             file,
         } => {
             #[cfg(windows)]
@@ -1555,6 +1593,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                 stop_on_stdin_eof,
                 schema_drift,
                 physical,
+                check_delta: check_delta.as_deref(),
                 file: file.as_deref(),
             })
         }

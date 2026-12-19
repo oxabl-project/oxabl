@@ -451,6 +451,7 @@ Precedence for one key: CLI flag, then environment variable, then overlay, then
 | `--workers <n>` | Overrides `[build.workers].count`. |
 | `--schema-drift` | Compare the databases that a worker connects with the `.df` files of `[workspace.schema]` ([below](#schema-drift)). |
 | `--physical` | With `--schema-drift`, compare the physical attributes too. |
+| `--check-delta <delta.df>` | Load the delta into a scratch database and compile the programs it can affect ([below](#check-delta)). |
 | `--no-cache`, `--no-remote-cache` | Turn off caches. |
 | `--fail-fast` | Stop dispatch at the first failure. |
 | `--wait-lock <seconds>` | Wait for the workspace lock. |
@@ -485,6 +486,48 @@ no scratch database and needs no `[build.scratch]`. It runs in the umbrella crat
 - The dumps are written to `<state>/schema/<id>/` (private, removed when the command ends).
 
 It combines with `--json`, `--physical` and `--root`, `--config-overlay`; any other mode is exit 2.
+
+## Check delta
+
+`oxabl build --check-delta <delta.df> [--json]` asks what a delta `.df` breaks, with the compiler's
+own answer. It needs `[build.scratch]` (above), at least one `[workspace.schema]` file and a
+worker command. **Unix only:** elsewhere it is exit 2. It runs in the umbrella crate
+(`crates/oxabl/src/check_delta.rs`).
+
+1. **What changes.** The model loads the configured files, and then the configured files and the
+   delta. `oxabl_schema::diff` of the two, with no rename hints, gives the names that the delta
+   touches. A delta that changes none is exit 0 and starts no worker. A delta that the model
+   does not load whole (an error, or `SCHEMA0020`) is exit 2.
+2. **What can be affected.** `oxabl_pipeline::schema_impact::affected` over the dependency graph
+   of the workspace: the dependents of each changed table and sequence, and the dependents of
+   each table that starts with the first character of a new table name (an upper bound: with no
+   usage index an added name can make an abbreviated use ambiguous). Every file that the graph
+   could not read in full (an unresolved include, a recovered parse, an unreadable file) is a
+   root too, because it can use any name; the report says how many roots are there for that
+   reason. More than 2,000 roots is exit 2: narrow the delta.
+3. **The load.** One scratch database is made for the run, and one scratch worker connects it
+   alone. Each configured file, in order, and then the delta, are copied to
+   `<state>/schema/<id>/` and sent with `LOADDF`. A load that OpenEdge refuses is exit 1: the
+   report names the file and gives the text of the error file, and nothing is compiled.
+4. **The compile.** The worker runs the `syntax` view (`ViewKind::CheckSyntax`) for each root,
+   with the build's PROPATH and compile options. No r-code is written and no cache is read. A
+   program has the messages that the compiler gives it against the changed schema.
+5. **The end.** The worker is stopped, and the scratch directory and the schema directory are
+   removed, also after a failure or a cancel.
+
+- **Exit codes.** 0 the delta loads and every root compiles, 1 OpenEdge refused a load or a
+  root has an error, 2 no `[build.scratch]` keys, no `[workspace.schema]` file, a delta or a
+  configured file that the model does not load, more than 2,000 roots, or a system that is not
+  Unix, 3 a worker that did not start or ended, or a scratch database that could not be made,
+  130 cancelled.
+- **`--json`** has `ok` and `roots`, each with `unit`, `ok`, `unanalysed` (the reason, or
+  `null`) and `messages` (`severity`, `number`, `file`, `line`, `column`, `text`); a refused
+  load has `load` (`file`, `error`) and no roots.
+- **What it does not say.** A program that is not a root is not compiled, so a break that the
+  affected set misses is not found. The set fails closed for every unknown that the graph
+  names, and it is the same set that `oxabl/whatIf` uses.
+
+It combines with `--json`, `--root` and `--config-overlay`; any other mode is exit 2.
 
 ## The overlay
 

@@ -1,0 +1,423 @@
+//! `oxabl build --check-delta`: a delta `.df` loads into a scratch database
+//! and the programs it can affect compile against it, on the fake AVM.
+//!
+//! The fake keeps no schema model, so a compile error comes from a source that
+//! asks for one (`FAKE-FAIL`) and a load error from a `.df` that holds
+//! `FAKE-LOAD-ERROR`. What the tests show is which programs are compiled and
+//! which files are loaded, in what order, and that nothing stays behind.
+
+use std::fs;
+use std::process::Command;
+
+use serde_json::{Value, json};
+
+use crate::common::{Workspace, fake_avm, run, stderr, stdout};
+
+const BASE: &str = "ADD TABLE \"customer\"\n  AREA \"Schema Area\"\n\nADD FIELD \"Id\" OF \"customer\" AS integer\n  FORMAT \"9\"\n\nADD FIELD \"Name\" OF \"customer\" AS character\n  FORMAT \"x(8)\"\n\nADD TABLE \"item\"\n  AREA \"Schema Area\"\n\nADD FIELD \"Sku\" OF \"item\" AS character\n  FORMAT \"x(8)\"\n\nADD SEQUENCE \"NextCust\"\n  INITIAL 1\n  INCREMENT 1\n  CYCLE-ON-LIMIT no\n";
+
+/// Adds a field to `customer`, which every program that names `customer`
+/// depends on.
+const ADD_FIELD: &str = "ADD FIELD \"Region\" OF \"customer\" AS character\n  FORMAT \"x(8)\"\n";
+
+const DROP_FIELD: &str = "DROP FIELD \"Name\" OF \"customer\"\n";
+
+fn quoted(argv: &[String]) -> String {
+    argv.iter()
+        .map(|arg| format!("{arg:?}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A workspace with `schema/base.df`, a delta `delta.df` of `delta`, the
+/// programs `sources` (path and text), a scratch database made by the fake,
+/// and a worker command that is the fake too.
+fn workspace(delta: &str, sources: &[(&str, &str)]) -> Workspace {
+    let workspace = Workspace::new(
+        "count = 1\nenv = { FAKE_AVM_LOG = \"fake-avm.log\", FAKE_AVM_REQUEST_LOG = \"requests.log\" }\n",
+        &["--env", "{root}/env.json"],
+    );
+    workspace.declare_databases(&["db"]);
+    workspace.env_file(
+        "env.json",
+        &json!({ "databases": [{ "ldb": "db", "df": BASE }] }),
+    );
+    let fake = fake_avm().to_string_lossy().into_owned();
+    let create = quoted(&[fake.clone(), "--create-db".into(), "{db}".into()]);
+    let command = quoted(&[
+        fake,
+        "{program}".into(),
+        "--env".into(),
+        "{root}/env.json".into(),
+        "--db".into(),
+        "{db}".into(),
+    ]);
+    workspace.write("schema/base.df", BASE);
+    workspace.write("delta.df", delta);
+    for (path, text) in sources {
+        workspace.write(path, text);
+    }
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    workspace.write(
+        "oxabl.toml",
+        &format!(
+            "{config}\n[workspace.schema]\nfiles = [\"schema/base.df\"]\n\n[build.scratch]\ncreate = [{create}]\ncommand = [{command}]\n"
+        ),
+    );
+    workspace
+}
+
+struct Outcome {
+    code: Option<i32>,
+    out: String,
+    err: String,
+}
+
+fn check_delta(workspace: &Workspace, args: &[&str]) -> Outcome {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oxabl"));
+    command
+        .current_dir(workspace.root())
+        .args(["build", "--check-delta", "delta.df"])
+        .args(args);
+    let output = run(command);
+    Outcome {
+        code: output.status.code(),
+        out: stdout(&output),
+        err: stderr(&output),
+    }
+}
+
+/// The lines of the fake's log without the process id that starts each one:
+/// `view <kind> <unit>` and `load <ldb>`, besides `start` and `exit`.
+fn fake_log(workspace: &Workspace) -> Vec<String> {
+    fs::read_to_string(workspace.fake_log())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.split_once(' ').map(|(_, rest)| rest.to_string()))
+        .filter(|line| line.starts_with("view ") || line.starts_with("load "))
+        .collect()
+}
+
+/// The units that were compiled, sorted.
+fn compiled(workspace: &Workspace) -> Vec<String> {
+    let mut units: Vec<String> = fake_log(workspace)
+        .iter()
+        .filter_map(|line| line.strip_prefix("view "))
+        .filter_map(|rest| rest.split_whitespace().nth(1).map(str::to_string))
+        .collect();
+    units.sort();
+    units
+}
+
+fn requests(workspace: &Workspace) -> Vec<String> {
+    fs::read_to_string(workspace.path("requests.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.split_whitespace().nth(2).map(str::to_string))
+        .collect()
+}
+
+/// Nothing of a run is left below the state directory: no scratch database and
+/// no `.df` copy.
+fn nothing_left(workspace: &Workspace) {
+    for directory in ["scratch", "schema"] {
+        let path = workspace.path(&format!(".oxabl/build/{directory}"));
+        let left: Vec<String> = fs::read_dir(&path)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .filter(|name| !name.ends_with(".lock"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(left.is_empty(), "{directory} keeps {left:?}");
+    }
+}
+
+const READS_CUSTOMER: &str = "FIND FIRST customer NO-LOCK.\nDISPLAY customer.Name.\n";
+const READS_ITEM: &str = "FIND FIRST item NO-LOCK.\nDISPLAY item.Sku.\n";
+
+#[test]
+fn a_delta_that_loads_and_compiles_is_exit_0_and_the_database_is_removed() {
+    let workspace = workspace(
+        ADD_FIELD,
+        &[("src/a.p", READS_CUSTOMER), ("src/b.p", READS_ITEM)],
+    );
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome
+            .out
+            .contains("1 programs compiled against the delta"),
+        "{}",
+        outcome.out
+    );
+    let log = fake_log(&workspace);
+    assert_eq!(
+        log.iter().filter(|line| *line == "load db").count(),
+        2,
+        "the configured file, then the delta: {log:?}"
+    );
+    let starts = fs::read_to_string(workspace.fake_log())
+        .unwrap()
+        .lines()
+        .filter(|line| line.ends_with(" start"))
+        .count();
+    assert_eq!(
+        starts, 1,
+        "the scratch worker is the only worker of the run"
+    );
+    nothing_left(&workspace);
+}
+
+#[test]
+fn the_configured_files_load_before_the_delta_and_the_delta_is_the_last() {
+    let workspace = workspace(ADD_FIELD, &[("src/a.p", READS_CUSTOMER)]);
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+    let log = fake_log(&workspace);
+    let first_view = log
+        .iter()
+        .position(|line| line.starts_with("view "))
+        .unwrap();
+    assert_eq!(
+        log[..first_view],
+        ["load db", "load db"],
+        "both loads come before the first compile: {log:?}"
+    );
+    nothing_left(&workspace);
+}
+
+#[test]
+fn a_load_error_is_exit_1_with_the_error_text_and_nothing_compiles() {
+    let delta = format!("{ADD_FIELD}  DESCRIPTION \"FAKE-LOAD-ERROR no such area\"\n");
+    let workspace = workspace(&delta, &[("src/a.p", READS_CUSTOMER)]);
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome.out.contains("delta.df") && outcome.out.contains("no such area"),
+        "the report names the file and holds the .e text: {}",
+        outcome.out
+    );
+    assert!(
+        compiled(&workspace).is_empty(),
+        "no program compiles against a database that did not load"
+    );
+    assert_eq!(
+        fake_log(&workspace),
+        ["load db"],
+        "the configured file loaded before the delta was refused"
+    );
+    nothing_left(&workspace);
+}
+
+#[test]
+fn an_error_in_a_configured_file_stops_before_the_delta_is_loaded() {
+    let workspace = workspace(ADD_FIELD, &[("src/a.p", READS_CUSTOMER)]);
+    workspace.write(
+        "schema/base.df",
+        &BASE.replace(
+            "FORMAT \"9\"",
+            "FORMAT \"9\"\n  DESCRIPTION \"FAKE-LOAD-ERROR bad area\"",
+        ),
+    );
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome.out.contains("base.df") && outcome.out.contains("bad area"),
+        "{}",
+        outcome.out
+    );
+    assert!(fake_log(&workspace).is_empty(), "the delta was not loaded");
+    nothing_left(&workspace);
+}
+
+#[test]
+fn a_compile_error_after_the_load_is_exit_1_at_its_file_and_line() {
+    let broken = "FIND FIRST customer NO-LOCK.\n/* FAKE-FAIL the field is gone */\n";
+    let workspace = workspace(DROP_FIELD, &[("src/a.p", broken), ("src/b.p", READS_ITEM)]);
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome.out.contains("src/a.p:2:"),
+        "the message is at its file and line: {}",
+        outcome.out
+    );
+    assert!(outcome.out.contains("1 with errors"), "{}", outcome.out);
+    nothing_left(&workspace);
+}
+
+#[test]
+fn the_json_report_names_each_root_and_its_messages() {
+    let broken = "FIND FIRST customer NO-LOCK.\n/* FAKE-FAIL the field is gone */\n";
+    let workspace = workspace(DROP_FIELD, &[("src/a.p", broken)]);
+
+    let outcome = check_delta(&workspace, &["--json"]);
+
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    let report: Value = serde_json::from_str(&outcome.out).unwrap();
+    assert_eq!(report["ok"], false);
+    let roots = report["roots"].as_array().unwrap();
+    assert_eq!(roots.len(), 1, "{report}");
+    assert_eq!(roots[0]["unit"], "src/a.p");
+    assert_eq!(roots[0]["messages"][0]["line"], 2);
+    assert_eq!(roots[0]["messages"][0]["severity"], "error");
+}
+
+#[test]
+fn only_the_programs_that_depend_on_a_changed_name_are_compiled() {
+    let workspace = workspace(
+        ADD_FIELD,
+        &[
+            ("src/a.p", READS_CUSTOMER),
+            ("src/b.p", READS_ITEM),
+            ("src/c.p", "MESSAGE \"none\".\n"),
+        ],
+    );
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+    assert_eq!(compiled(&workspace), ["src/a.p"], "{}", outcome.out);
+}
+
+#[test]
+fn a_file_that_oxabl_cannot_read_in_full_is_compiled_too() {
+    // A statement that does not parse is recovered from: the file can hide a
+    // use of any table, so it is never "not affected". The fake compiler does
+    // not read ABL, so it compiles it.
+    let hidden = "MESSAGE \"x\".\nFOR EACH.\n";
+    let workspace = workspace(
+        ADD_FIELD,
+        &[
+            ("src/a.p", READS_CUSTOMER),
+            ("src/b.p", READS_ITEM),
+            ("src/hidden.p", hidden),
+        ],
+    );
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+    assert_eq!(
+        compiled(&workspace),
+        ["src/a.p", "src/hidden.p"],
+        "{}",
+        outcome.out
+    );
+    assert!(
+        outcome.out.contains(
+            "2 programs compiled against the delta (1 because oxabl could not read them in full)"
+        ),
+        "{}",
+        outcome.out
+    );
+}
+
+#[test]
+fn a_dropped_sequence_compiles_the_program_that_reads_it() {
+    let reads = "DISPLAY NEXT-VALUE(NextCust).\n";
+    let workspace = workspace(
+        "DROP SEQUENCE \"NextCust\"\n",
+        &[("src/s.p", reads), ("src/b.p", READS_ITEM)],
+    );
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+    assert_eq!(compiled(&workspace), ["src/s.p"], "{}", outcome.out);
+}
+
+#[test]
+fn a_delta_that_changes_nothing_compiles_nothing_and_starts_no_worker() {
+    let workspace = workspace(
+        "UPDATE FIELD \"Name\" OF \"customer\"\n  FORMAT \"x(8)\"\n",
+        &[("src/a.p", READS_CUSTOMER)],
+    );
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome.out.contains("nothing to compile"),
+        "{}",
+        outcome.out
+    );
+    assert!(requests(&workspace).is_empty(), "no worker was started");
+    assert!(!workspace.path(".oxabl/build/scratch").exists());
+}
+
+#[test]
+fn a_delta_the_model_cannot_apply_is_exit_2_and_makes_no_database() {
+    let workspace = workspace(
+        "DROP FIELD \"NoSuch\" OF \"customer\"\n",
+        &[("src/a.p", READS_CUSTOMER)],
+    );
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(2), "{}{}", outcome.out, outcome.err);
+    assert!(requests(&workspace).is_empty(), "no worker was started");
+    assert!(!workspace.path(".oxabl/build/scratch").exists());
+}
+
+#[test]
+fn a_workspace_with_no_scratch_command_is_exit_2_and_says_what_to_set() {
+    let workspace = workspace(ADD_FIELD, &[("src/a.p", READS_CUSTOMER)]);
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    let without = config.split("\n[build.scratch]").next().unwrap();
+    workspace.write("oxabl.toml", without);
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(2), "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome.err.contains("[build.scratch].create"),
+        "{}",
+        outcome.err
+    );
+    assert!(compiled(&workspace).is_empty());
+}
+
+#[test]
+fn the_directory_of_an_earlier_run_is_listed_and_removed_by_name() {
+    let workspace = workspace(ADD_FIELD, &[("src/a.p", READS_CUSTOMER)]);
+    let stale = workspace.path(".oxabl/build/scratch/0123456789abcdef");
+    fs::create_dir_all(&stale).unwrap();
+    fs::write(stale.join("db.db"), b"").unwrap();
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome.err.contains("0123456789abcdef"),
+        "the run says which directory it removed: {}",
+        outcome.err
+    );
+    assert!(!stale.exists());
+    nothing_left(&workspace);
+}
+
+#[test]
+fn a_delta_that_affects_more_programs_than_one_run_compiles_is_exit_2() {
+    let workspace = workspace(ADD_FIELD, &[("src/a.p", READS_CUSTOMER)]);
+    for number in 0..2_000 {
+        workspace.write(&format!("src/many/p{number}.p"), READS_CUSTOMER);
+    }
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(2), "{}", outcome.err);
+    assert!(outcome.err.contains("narrow the delta"), "{}", outcome.err);
+    assert!(requests(&workspace).is_empty(), "no worker was started");
+}
