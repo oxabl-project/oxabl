@@ -429,3 +429,18 @@ fn a_consumer_rule_can_be_a_stateful_trait_object() {
         [("ACME01", Severity::Warning)]
     );
 }
+
+#[test]
+fn a_group_is_found_by_its_name_in_any_case_with_blanks_around_it() {
+    let registry = Registry::builtin();
+    let exact = registry
+        .group(groups::STRICT_LOCKS)
+        .expect("a built-in group");
+    assert_eq!(exact.name, groups::STRICT_LOCKS);
+    for spelled in ["STRICT.LOCKS", "Strict.Locks", "  strict.locks\t"] {
+        let found = registry.group(spelled).expect(spelled);
+        assert_eq!(found.name, groups::STRICT_LOCKS, "{spelled}");
+    }
+    assert!(registry.group("strict.lock").is_none());
+    assert!(registry.group("").is_none());
+}
