@@ -127,7 +127,7 @@ fn an_unterminated_preprocessor_reference_keeps_its_carriage_returns() {
     // `\r` before a `\n` in a file whose lines mostly end in `\n`. The printer
     // took one `\r` of the run for the line ending it writes itself.
     assert_stable("{&d'//\0\0\0\x11\r\r\r\r\n\n\n\0c\0J", None);
-    assert_stable("{&d\r\r\n\n", None);
+    assert_stable("{&d\r\r\n\n", Some("{&d\r\r\n\n"));
 }
 
 /// The line endings and fillers of the cases below: `(eol, filler)`. The
@@ -193,5 +193,54 @@ fn text_that_spans_lines_but_is_trivia_or_a_directive_is_stable() {
             let src = format!("{filler}{}\n", text.replace("{eol}", eol));
             format_once_stable(&src);
         }
+    }
+}
+
+#[test]
+fn a_kept_line_ending_inside_a_token_does_not_choose_the_file_ending() {
+    // The `\r\n` inside the string is kept, so it must not vote for the line
+    // ending of the file: the first pass drops blank lines, and a vote of the
+    // kept endings would flip the second pass to `\r\n`.
+    let cases = [
+        "x = \"a\r\nb\".\n\n",
+        "x = \"a\r\nb\".\n\n\n",
+        "x = \"a\r\nb\r\nc\r\nd\".\n\n\n\n\ny = 1.\n",
+        "x = \"a\r\r\nb\r\r\nc\r\r\nd\".\n\n\n\n\ny = 1.\n",
+        "x = {&a\r\n}.\n\n\n\ny = 1.\n",
+        "{inc.i\r\n &a=1}\n\n\n\nx = 1.\n",
+        // A `\r\n` file with a kept ending still writes `\r\n`.
+        "x = \"a\r\nb\".\r\ny = 1.\r\n",
+    ];
+    for src in cases {
+        let once =
+            format_once_stable(src).unwrap_or_else(|| panic!("{src:?}: the formatter bailed"));
+        assert!(once.contains("\"a\r") || once.contains("{&a\r") || once.contains("{inc.i\r"));
+    }
+    // The ending of the lines the formatter writes is the file's ending.
+    assert_eq!(
+        format_once_stable("x = \"a\r\nb\".\n\n").as_deref(),
+        Some("x = \"a\r\nb\".\n")
+    );
+    assert_eq!(
+        format_once_stable("x = \"a\r\nb\".\r\ny = 1.\r\n").as_deref(),
+        Some("x = \"a\r\nb\".\r\ny = 1.\r\n")
+    );
+}
+
+/// The `format` fuzz inputs of the review of the carriage-return fix: the
+/// minimised one, and the two artifacts (the second gave output that the
+/// formatter refused on its next run). Lossy, as the fuzz target reads them.
+#[test]
+fn the_kept_ending_fuzz_findings_are_stable() {
+    for seed in [
+        "kept-crlf-in-string-flips-ending.abl",
+        "kept-crlf-in-string-246b.abl",
+        "kept-crlf-in-string-then-lf-token-966b.abl",
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fuzz/findings/format")
+            .join(seed);
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        format_once_stable(&String::from_utf8_lossy(&bytes));
     }
 }
