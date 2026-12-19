@@ -82,8 +82,19 @@ use oxabl_semantic::{AnalysisContext, PrimitiveTy, ResolvedType, Semantic};
 use super::LINT0008;
 use super::syntactic::{Visitor, file_span, walk_block};
 
+/// The test-build event of one walk of the tree.
+pub const WALK_EVENT: &str = "lint.lob-walk";
+
 /// Entry point.
 pub fn run(program: oxabl_ast::StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+    // Every context below needs an operand that the type pass typed as a BLOB
+    // or CLOB. A file with no such node (no schema, or no large object in it)
+    // has nothing to report, so it costs one scan of the type table and no
+    // walk of the tree.
+    if !sem.types.iter().any(|(_, ty)| is_lob(ty)) {
+        return Vec::new();
+    }
+    oxabl_common::test_tally::count(WALK_EVENT);
     let mut v = Misuse {
         sem,
         ctx,
@@ -235,7 +246,7 @@ impl Misuse<'_> {
     }
 
     fn node_is_lob(&self, node: NodeId) -> bool {
-        self.node_is(node, PrimitiveTy::Blob) || self.node_is(node, PrimitiveTy::Clob)
+        self.sem.types.get(node).is_some_and(is_lob)
     }
 
     fn report(&mut self, case: &Case, span: Span) {
@@ -272,6 +283,13 @@ impl Misuse<'_> {
             self.report(&LOB_IN_IO, item.span);
         }
     }
+}
+
+fn is_lob(ty: &ResolvedType) -> bool {
+    matches!(
+        ty,
+        ResolvedType::Primitive(PrimitiveTy::Blob | PrimitiveTy::Clob)
+    )
 }
 
 fn is_field_reference(kind: &ExpressionKind) -> bool {

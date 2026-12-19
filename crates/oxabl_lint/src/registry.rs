@@ -1156,6 +1156,16 @@ impl Registry {
 
     /// The group with this exact name, compared case-insensitively.
     pub fn group(&self, name: &str) -> Option<&RuleGroup> {
+        // A rule names its group with the group's own constant, so the exact
+        // match is the usual hit. It stands for the slow scan only for a name
+        // with no blanks at its ends: the scan trims the name and never the
+        // group's, so a group registered as `"acme "` is not found by the
+        // name `"acme "`.
+        if name == name.trim()
+            && let Some(group) = self.groups.iter().find(|g| g.name == name)
+        {
+            return Some(group);
+        }
         self.groups
             .iter()
             .find(|g| g.name.eq_ignore_ascii_case(name.trim()))
@@ -1220,24 +1230,30 @@ impl Registry {
         shared: &RunShared,
     ) -> Vec<Diagnostic> {
         let fragment = ctx.source_context.is_include_fragment();
-        let enabled = |rule: &dyn Rule| {
-            let meta = rule.meta();
-            if meta.target != RuleTarget::Abl
-                || !select(meta)
-                || (fragment && meta.requires_compilation_unit)
-            {
-                return None;
-            }
-            self.severity_for(rule, &ctx.lint_severities)
-        };
+        // Resolve each rule's severity once: the two look-aheads below and the
+        // run loop all read it, and a lookup walks the severity layers.
+        let severities: Vec<Option<Severity>> = self
+            .rules()
+            .map(|rule| {
+                let meta = rule.meta();
+                if meta.target != RuleTarget::Abl
+                    || !select(meta)
+                    || (fragment && meta.requires_compilation_unit)
+                {
+                    return None;
+                }
+                self.severity_for(rule, &ctx.lint_severities)
+            })
+            .collect();
         shared.fields_read(
             self.rules()
-                .any(|r| r.reads_fields() && enabled(r).is_some()),
+                .zip(&severities)
+                .any(|(r, sev)| sev.is_some() && r.reads_fields()),
         );
         let mut decided = false;
         let mut out = Vec::new();
-        for (i, rule) in self.rules().enumerate() {
-            let Some(severity) = enabled(rule) else {
+        for (i, (rule, severity)) in self.rules().zip(&severities).enumerate() {
+            let Some(severity) = *severity else {
                 continue;
             };
             ctx.index.checkpoint();
@@ -1247,8 +1263,9 @@ impl Registry {
                 decided = true;
                 let scopes = self
                     .rules()
+                    .zip(&severities)
                     .skip(i + 1)
-                    .any(|r| r.reads_scopes() && enabled(r).is_some());
+                    .any(|(r, sev)| sev.is_some() && r.reads_scopes());
                 shared.share_flow(scopes);
             }
             out.extend(

@@ -1428,8 +1428,15 @@ fn build_workspace_from(
         if reused_config && Arc::ptr_eq(&previous.config, &config) {
             // The configuration is the one the pass read, so only the usage
             // rows can differ: a pass that kept none cannot start a pass that
-            // does.
-            return previous.kept.same_config(&config, generations.usage);
+            // does. A full comparison would hash the whole schema, which a
+            // pass after each edit must not pay for. The assertion compares
+            // every other field of the key.
+            debug_assert!(
+                previous
+                    .kept
+                    .same_config_but_schema(&config, previous.kept.keeps_usage())
+            );
+            return previous.kept.keeps_usage() == generations.usage;
         }
         previous.generations.config == generations.config
             && previous.generations.schema == generations.schema

@@ -12,6 +12,7 @@ mod incremental_graph;
 mod ipc;
 mod methods;
 mod parity_daemon;
+mod pass_schema_hash;
 mod relations;
 mod rename_index;
 mod schema_tree;
