@@ -65,6 +65,26 @@ fn a_reference_in_quotes_is_text_and_the_other_quote_does_not_hide_one() {
     assert_eq!(text("'x' ~{a.i~}"), "['x' A]");
     assert_eq!(text("\"a'b\" ~{a.i~}"), "[\"a'b\" A]");
     assert_eq!(text("'a\"b' ~{a.i~}"), "['a\"b' A]");
+    // The other quote inside a quote does not end it.
+    for value in ["\"a'b ~{a.i~}\"", "'a\"b ~{a.i~}'"] {
+        assert_eq!(text(value), format!("[{value}]"), "{value:?}");
+    }
+    assert_eq!(text("\"a'b ~{a.i~}\" ~{b.i~}"), "[\"a'b ~{a.i~}\" B]");
+}
+
+#[test]
+fn an_open_that_nothing_closes_keeps_its_tilde_inside_quotes_only() {
+    for (value, want) in [
+        ("x \"~{a.i\" y ~{a.i", "[x \"~{a.i\" y {a.i]"),
+        ("x '~{a.i' y ~{a.i", "[x '~{a.i' y {a.i]"),
+        ("'a\"~{a.i' ~{a.i", "['a\"~{a.i' {a.i]"),
+        ("\"x\" ~{a.i", "[\"x\" {a.i]"),
+        ("'x' ~{a.i", "['x' {a.i]"),
+    ] {
+        assert_eq!(text(value), want, "{value:?}");
+    }
+    // A quote of the other kind inside a quote does not end it.
+    assert_eq!(text("\"~{a.i' ~{a.i"), "[\"~{a.i' ~{a.i]");
 }
 
 #[test]

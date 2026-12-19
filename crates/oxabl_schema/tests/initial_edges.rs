@@ -169,6 +169,16 @@ fn the_meridiem_of_a_time_follows_its_format() {
     same("99/99/9999 HH:MM:SS AM", "01/02/2024 10:30:00 PM");
     // The spaces that follow a marker are literals of the format.
     same("99/99/9999 HH:MM AM  ", "01/02/2024 10:30 AM  ");
+    // A part of the clock is all digits: a character before `0` or after `9`
+    // that would still give a small number is no digit.
+    for text in [
+        "01/02/2024 1:30",
+        "01/02/2024 /1:30",
+        "01/02/2024 10:3:",
+        "01/02/2024 1 :30",
+    ] {
+        refused("99/99/9999 HH:MM", text);
+    }
     // The marker needs hours of a 12-hour clock.
     refused("99/99/9999 HH:MM AM", "01/02/2024 13:30 PM");
 }

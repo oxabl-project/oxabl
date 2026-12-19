@@ -38,6 +38,9 @@ fn a_comment_is_no_part_of_a_define_value() {
         // A slash that starts no comment is text, also at the end.
         ("&SCOPED-DEFINE v a / b", "[a / b]"),
         ("&SCOPED-DEFINE v a /", "[a /]"),
+        ("&SCOPED-DEFINE v a / b /* c */ d", "[a / b  d]"),
+        ("&SCOPED-DEFINE v a / b // c", "[a / b]"),
+        ("&SCOPED-DEFINE v a / b / c /* d */", "[a / b / c]"),
         // A comment marker in a string is text.
         ("&SCOPED-DEFINE v \"/* x */\" b", "[\"/* x */\" b]"),
         ("&SCOPED-DEFINE v '//' b // c", "['//' b]"),
@@ -73,6 +76,10 @@ fn a_positional_reference_is_filled_where_it_is_whole() {
         ("{1}{", "Z{"),
         ("{1}{1", "Z{1"),
         ("{1}{12}", "Z"),
+        // A digit before a `}` is no reference without its own `{`.
+        ("a1}", "a1}"),
+        ("x1}y", "x1}y"),
+        ("a{1}b", "aZb"),
         ("&SCOPED-DEFINE v {1}{\n[{&v}]", "[Z{]"),
         ("&SCOPED-DEFINE v {1}{1\n[{&v}]", "[Z{1]"),
         ("&IF \"{1}{\" = \"Z{\" &THEN\nyes\n&ENDIF\n", "yes\n"),

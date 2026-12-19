@@ -115,7 +115,16 @@ fn a_block_comment_ends_at_the_first_star_slash() {
 
 #[test]
 fn a_block_comment_without_an_end_runs_to_the_end_of_the_text() {
-    for text in ["/*", "/*/", "/* x * / y", "a /* x\ny"] {
+    for text in [
+        "/*",
+        "/*/",
+        "/* x * / y",
+        "a /* x\ny",
+        "/*x",
+        "/* x *",
+        "/**",
+        "/*\n*",
+    ] {
         let found = tokens(text);
         let (kind, last) = *found.last().expect("tokens");
         assert_eq!(kind, BlockComment, "{text:?}");
@@ -269,4 +278,26 @@ fn a_keyword_in_the_middle_of_a_line_starts_no_directive() {
         verbs("ADD SEQUENCE \"a\" /* x */ ADD SEQUENCE \"c\"\n"),
         [Verb::Add]
     );
+}
+
+#[test]
+fn doubled_quotes_in_a_quoted_value_are_one_quote() {
+    let schema = |text: &str| {
+        let mut fs = oxabl_workspace::InMemoryFileSystem::new();
+        fs.insert(std::path::PathBuf::from("/a.df"), text.to_string());
+        oxabl_schema::SchemaLoader::load_files(&[std::path::PathBuf::from("/a.df")], &fs).0
+    };
+    for (written, decoded) in [
+        ("a\"\"b", "a\"b"),
+        ("\"\"a", "\"a"),
+        ("a\"\"", "a\""),
+        ("a\"\"b\"\"c", "a\"b\"c"),
+        ("plain", "plain"),
+    ] {
+        let schema = schema(&format!(
+            "ADD TABLE \"t\"\n  AREA \"Schema Area\"\n  DESCRIPTION \"{written}\"\n"
+        ));
+        let table = schema.get(&oxabl_schema::fold_atom("t")).expect("table");
+        assert_eq!(table.description.as_deref(), Some(decoded), "{written}");
+    }
 }
