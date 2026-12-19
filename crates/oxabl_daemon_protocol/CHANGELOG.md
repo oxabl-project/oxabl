@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.8.0](https://github.com/oxabl-project/oxabl/compare/oxabl_daemon_protocol-v0.7.0...oxabl_daemon_protocol-v0.8.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **schema:** the daemon contract goes from 9 to 10. Public enums of oxabl_effects, oxabl_scope and oxabl_pipeline get new variants.
+* **schema:** oxabl check lints the configured .df files under its path and a .df file named on the command line, so a project with such a file can get new findings and a new exit code. The daemon contract goes from 8 to 9.
+
+### Features
+
+* **schema:** .df files as a language, the .df rules and the schema tree from the daemon ([#908](https://github.com/oxabl-project/oxabl/issues/908)) ([40c7494](https://github.com/oxabl-project/oxabl/commit/40c7494f1e9c5b5cbe8070d343e96aac555ac2fd))
+* **schema:** field effects, usage index, relations and the integrity rules ([#915](https://github.com/oxabl-project/oxabl/issues/915)) ([d34447c](https://github.com/oxabl-project/oxabl/commit/d34447c7ff42064937cba0d27d159152bd5c0c71))
+
 ## [0.7.0](https://github.com/oxabl-project/oxabl/compare/oxabl_daemon_protocol-v0.6.0...oxabl_daemon_protocol-v0.7.0) (2026-12-03)
 
 

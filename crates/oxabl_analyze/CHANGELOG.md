@@ -1,5 +1,46 @@
 # Changelog
 
+## [9.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_analyze-v8.0.2...oxabl_analyze-v9.0.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **deps:** move to string_cache 0.11, which keeps pointer provenance ([#941](https://github.com/oxabl-project/oxabl/issues/941))
+* **schema:** the daemon contract goes from 9 to 10. Public enums of oxabl_effects, oxabl_scope and oxabl_pipeline get new variants.
+
+### Features
+
+* **schema:** field effects, usage index, relations and the integrity rules ([#915](https://github.com/oxabl-project/oxabl/issues/915)) ([d34447c](https://github.com/oxabl-project/oxabl/commit/d34447c7ff42064937cba0d27d159152bd5c0c71))
+
+
+### Bug Fixes
+
+* **deps:** move to string_cache 0.11, which keeps pointer provenance ([#941](https://github.com/oxabl-project/oxabl/issues/941)) ([421b180](https://github.com/oxabl-project/oxabl/commit/421b1802ec24f4f382383e1c612458c7370df945))
+* **lint:** the transaction, lock and access rules stay silent on a lost include and an unread base class ([#918](https://github.com/oxabl-project/oxabl/issues/918)) ([c45fe98](https://github.com/oxabl-project/oxabl/commit/c45fe98ff07510c4ec887dd33ef01dc7b749d790))
+* **parser:** accept seven legal ABL forms that the parser rejected ([#925](https://github.com/oxabl-project/oxabl/issues/925)) ([0ecb64a](https://github.com/oxabl-project/oxabl/commit/0ecb64a67fec131c8afea9cdea0ca62eaa518b4c))
+
+
+### Performance Improvements
+
+* undo the lint, schema-hash and check regressions since 10.1.0 ([#939](https://github.com/oxabl-project/oxabl/issues/939)) ([ebc6edc](https://github.com/oxabl-project/oxabl/commit/ebc6edc611a59a4e5449d040da11d82fa95ba4bb))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_common bumped from 4.0.1 to 5.0.0
+    * oxabl_lexer bumped from 5.0.2 to 6.0.0
+    * oxabl_lint bumped from 9.0.3 to 10.0.0
+    * oxabl_parser bumped from 8.0.3 to 9.0.0
+    * oxabl_preprocessor bumped from 0.12.3 to 0.12.4
+    * oxabl_schema bumped from 0.8.3 to 0.9.0
+    * oxabl_semantic bumped from 10.0.2 to 11.0.0
+    * oxabl_workspace bumped from 6.1.0 to 7.0.0
+  * dev-dependencies
+    * oxabl_index bumped from 10.0.2 to 11.0.0
+    * oxabl_schema bumped from 0.8.3 to 0.9.0
+
 ## [8.0.2](https://github.com/oxabl-project/oxabl/compare/oxabl_analyze-v8.0.1...oxabl_analyze-v8.0.2) (2026-12-07)
 
 

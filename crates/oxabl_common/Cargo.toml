@@ -1,6 +1,6 @@
 [package]
 name = "oxabl_common"
-version = "4.0.1"
+version = "5.0.0"
 edition = "2024"
 license = "MIT"
 description = "Shared utilities for the Oxabl ABL tooling suite"
