@@ -44,8 +44,8 @@ const FORMATS: &[Format] = &[
     },
     Format {
         format: 8,
-        tables: "TBD",
-        encodings: "TBD",
+        tables: "4aebabe5eb7610b7418abc99715aa2c1cb72fc6f7fa8b8e2e2c7bc392141e5b5",
+        encodings: "70b6388cc929a4bbf3946864edd6d34517390a7727932d9ddb5ef805c6819bec",
     },
 ];
 
