@@ -108,7 +108,6 @@ impl<'a, const TRIVIA: bool> Tokenizer<'a, TRIVIA> {
 
     fn run_loop(&mut self) {
         while self.pos < self.bytes.len() {
-            let before = self.pos;
             let b = self.bytes[self.pos];
             match b {
                 b' ' | b'\t' | b'\r' => self.skip_whitespace(),
@@ -123,7 +122,9 @@ impl<'a, const TRIVIA: bool> Tokenizer<'a, TRIVIA> {
                 b'#' => {
                     // Line comment: skip to end of line (common in hand-edited .df).
                     let start = self.pos;
-                    self.skip_while(|b| b != b'\n');
+                    while self.pos < self.bytes.len() && self.bytes[self.pos] != b'\n' {
+                        self.pos += 1;
+                    }
                     if TRIVIA {
                         self.push_trivia(TokKind::LineComment, start);
                     }
@@ -140,22 +141,7 @@ impl<'a, const TRIVIA: bool> Tokenizer<'a, TRIVIA> {
                 b'@' => self.read_annotation(),
                 _ => self.read_word(),
             }
-            // Every arm takes at least one byte, so the loop ends within one
-            // round for each byte of the text.
-            assert!(
-                self.pos > before,
-                "the tokenizer made no progress at byte {before}"
-            );
         }
-    }
-
-    /// Move past the bytes from the current position on that satisfy `keep`.
-    fn skip_while(&mut self, keep: impl Fn(u8) -> bool) {
-        let run = self.bytes[self.pos..]
-            .iter()
-            .take_while(|&&b| keep(b))
-            .count();
-        self.pos += run;
     }
 
     fn peek(&self, offset: usize) -> Option<u8> {
@@ -178,7 +164,9 @@ impl<'a, const TRIVIA: bool> Tokenizer<'a, TRIVIA> {
             return;
         }
         let start = self.pos;
-        self.skip_while(|b| matches!(b, b' ' | b'\t' | b'\r'));
+        while matches!(self.bytes.get(self.pos), Some(b' ' | b'\t' | b'\r')) {
+            self.pos += 1;
+        }
         self.push_trivia(TokKind::Whitespace, start);
     }
 
@@ -198,19 +186,19 @@ impl<'a, const TRIVIA: bool> Tokenizer<'a, TRIVIA> {
 
     fn skip_block_comment(&mut self) {
         let start = self.pos;
-        let body = start + 2; // after `/*`
-        let rest = &self.bytes[body..];
-        let end = rest.windows(2).position(|pair| pair == b"*/");
-        let inside = &rest[..end.unwrap_or(rest.len())];
-        if inside.contains(&b'\n') {
-            self.at_line_start = true;
-        }
-        if let Some(end) = end {
-            self.pos = body + end + 2;
-            if TRIVIA {
-                self.push_trivia(TokKind::BlockComment, start);
+        self.pos += 2; // consume `/*`
+        while self.pos + 1 < self.bytes.len() {
+            if self.bytes[self.pos] == b'*' && self.bytes[self.pos + 1] == b'/' {
+                self.pos += 2;
+                if TRIVIA {
+                    self.push_trivia(TokKind::BlockComment, start);
+                }
+                return;
             }
-            return;
+            if self.bytes[self.pos] == b'\n' {
+                self.at_line_start = true;
+            }
+            self.pos += 1;
         }
         // Unterminated — consume to EOF and flag.
         self.pos = self.bytes.len();
@@ -229,12 +217,34 @@ impl<'a, const TRIVIA: bool> Tokenizer<'a, TRIVIA> {
         let line_start = self.at_line_start;
         self.at_line_start = false;
         self.pos += 1; // consume opening "
-        if !self.skip_string_body() {
-            self.diagnostics.push(Diagnostic::error(
-                SCHEMA0001,
-                "unterminated quoted string".to_string(),
-                self.span(start, self.pos),
-            ));
+        loop {
+            if self.pos >= self.bytes.len() {
+                self.diagnostics.push(Diagnostic::error(
+                    SCHEMA0001,
+                    "unterminated quoted string".to_string(),
+                    self.span(start, self.pos),
+                ));
+                break;
+            }
+            let b = self.bytes[self.pos];
+            if b == b'"' {
+                // `""` is an embedded quote; keep going.
+                if self.peek(1) == Some(b'"') {
+                    self.pos += 2;
+                    continue;
+                }
+                self.pos += 1;
+                break;
+            }
+            // `.df` quoted strings may span multiple source lines (see
+            // Riverside `DumpFileGrammar.g4` — `QUOTED_STRING`'s `~'"'`
+            // matches any non-quote char, newlines included). Track
+            // `at_line_start` so tokens following the close-quote stay
+            // correctly classified.
+            if b == b'\n' {
+                self.at_line_start = true;
+            }
+            self.pos += 1;
         }
         let end = self.pos as u32;
         self.tokens.push(Token {
@@ -245,41 +255,17 @@ impl<'a, const TRIVIA: bool> Tokenizer<'a, TRIVIA> {
         });
     }
 
-    /// Move past the rest of a quoted string, closing quote included, and say
-    /// whether it had one. `""` is an embedded quote.
-    ///
-    /// `.df` quoted strings may span multiple source lines (see Riverside
-    /// `DumpFileGrammar.g4` — `QUOTED_STRING`'s `~'"'` matches any non-quote
-    /// char, newlines included). `at_line_start` is set when one does, so
-    /// tokens following the close-quote stay correctly classified.
-    fn skip_string_body(&mut self) -> bool {
-        // A round passes at least one byte, so a round for each byte of the
-        // text always reaches an end.
-        for _ in 0..=self.bytes.len() {
-            let rest = &self.bytes[self.pos..];
-            let quote = rest.iter().position(|&b| b == b'"');
-            if rest[..quote.unwrap_or(rest.len())].contains(&b'\n') {
-                self.at_line_start = true;
-            }
-            let Some(quote) = quote else {
-                self.pos = self.bytes.len();
-                return false;
-            };
-            let at = self.pos + quote;
-            if self.bytes.get(at + 1) == Some(&b'"') {
-                self.pos = at + 2;
-            } else {
-                self.pos = at + 1;
-                return true;
-            }
-        }
-        unreachable!("every round of a string scan passes a byte")
-    }
-
     fn read_annotation(&mut self) {
         let start = self.pos;
         self.pos += 1; // @
-        self.skip_while(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_');
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b.is_ascii_alphanumeric() || b == b'.' || b == b'_' {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
         let end = self.pos as u32;
         let line_start = self.at_line_start;
         self.at_line_start = false;
@@ -293,24 +279,16 @@ impl<'a, const TRIVIA: bool> Tokenizer<'a, TRIVIA> {
 
     fn read_word(&mut self) {
         let start = self.pos;
-        // UNQUOTED_STRING excludes: space tab newline " ' ( ) = , . #
-        // `.` is excluded so `.` is always a standalone terminator token.
-        self.skip_while(|b| {
-            !matches!(
-                b,
-                b' ' | b'\t'
-                    | b'\r'
-                    | b'\n'
-                    | b'"'
-                    | b'\''
-                    | b'('
-                    | b')'
-                    | b'='
-                    | b','
-                    | b'.'
-                    | b'#'
-            )
-        });
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            // UNQUOTED_STRING excludes: space tab newline " ' ( ) = , . #
+            // `.` is excluded so `.` is always a standalone terminator token.
+            match b {
+                b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b'(' | b')' | b'=' | b',' | b'.'
+                | b'#' => break,
+                _ => self.pos += 1,
+            }
+        }
         let end = self.pos as u32;
         if end == start as u32 {
             // Defensive: a char we don't know how to tokenize. Skip it with
@@ -358,7 +336,14 @@ pub(crate) fn quoted_contents(raw: &str) -> Cow<'_, str> {
     if !inner.contains("\"\"") {
         return Cow::Borrowed(inner);
     }
-    Cow::Owned(inner.replace("\"\"", "\""))
+    let mut out = String::with_capacity(inner.len());
+    let mut rest = inner;
+    while let Some(at) = rest.find("\"\"") {
+        out.push_str(&rest[..at + 1]);
+        rest = &rest[at + 2..];
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
 }
 
 /// The part of a quoted string token between its quotes, with its byte offset

@@ -39,4 +39,8 @@ exclude_re = [
     '''replace (?:[A-Za-z0-9_<>':]+::)?log(?:_[a-z_]+)? with \(\)''',
     '''replace (?:[A-Za-z0-9_<>':]+::)?print(?:_[a-z_]+)? with \(\)''',
     '''^crates/oxabl/src/explain\.rs:''',
+    # The loop of the `WORD_BYTES` table runs in the compiler: `b *= 1` there never
+    # ends, and the compiler has no limit that a test could set. The build timeout
+    # of `xtask mutants` ends such a build, and each run would wait for it.
+    '''^crates/oxabl_preprocessor/src/scan\.rs:\d+:\d+: replace \+= with \*=$''',
 ]
