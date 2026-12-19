@@ -109,6 +109,11 @@ impl SchemaLoader {
         with_metaschema: bool,
         cache: Option<&dyn SchemaCache>,
     ) -> (Schema, Vec<Diagnostic>) {
+        // A cached load reads its texts with no containment check against a root.
+        assert!(
+            cache.is_none() || workspace_root.is_none(),
+            "a load with a workspace root must not go through a cache"
+        );
         // The texts, read ahead only to ask the cache about them. One that
         // cannot be read leaves the load to report it in its own order. Only
         // `load_files_cached` passes a cache, and it passes no root.

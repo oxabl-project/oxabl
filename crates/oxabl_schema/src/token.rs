@@ -108,6 +108,7 @@ impl<'a, const TRIVIA: bool> Tokenizer<'a, TRIVIA> {
 
     fn run_loop(&mut self) {
         while self.pos < self.bytes.len() {
+            let before = self.pos;
             let b = self.bytes[self.pos];
             match b {
                 b' ' | b'\t' | b'\r' => self.skip_whitespace(),
@@ -141,6 +142,12 @@ impl<'a, const TRIVIA: bool> Tokenizer<'a, TRIVIA> {
                 b'@' => self.read_annotation(),
                 _ => self.read_word(),
             }
+            // Every arm takes at least one byte, so the loop ends within one
+            // round for each byte of the text.
+            assert!(
+                self.pos > before,
+                "the tokenizer made no progress at byte {before}"
+            );
         }
     }
 

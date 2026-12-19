@@ -143,3 +143,32 @@ fn a_datetime_with_a_zone_is_read_through_the_zone() {
         Err(InitialProblem::NotADate)
     );
 }
+
+#[test]
+fn the_meridiem_of_a_time_follows_its_format() {
+    let time = |format: &str, text: &str| value("datetime", Some(format), text);
+    let same = |format: &str, text: &str| {
+        assert_eq!(
+            time(format, text),
+            Ok(Some(InitialValue::DateTime(text.to_string()))),
+            "{format}: {text}"
+        );
+    };
+    let refused = |format: &str, text: &str| {
+        assert_eq!(
+            time(format, text),
+            Err(InitialProblem::NotADate),
+            "{format}: {text}"
+        );
+    };
+    // A lone `A` in the format is a marker of two letters with no space before.
+    same("99/99/9999 HH:MMA", "01/02/2024 10:30AM");
+    same("99/99/9999 HH:MM:SSA", "01/02/2024 10:30:00PM");
+    refused("99/99/9999 HH:MMA", "01/02/2024 10:30A");
+    // `PM` is a marker in `AM` format.
+    same("99/99/9999 HH:MM:SS AM", "01/02/2024 10:30:00 PM");
+    // The spaces that follow a marker are literals of the format.
+    same("99/99/9999 HH:MM AM  ", "01/02/2024 10:30 AM  ");
+    // The marker needs hours of a 12-hour clock.
+    refused("99/99/9999 HH:MM AM", "01/02/2024 13:30 PM");
+}

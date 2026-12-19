@@ -143,6 +143,16 @@ const MIN_TRIGGER: usize = 5;
 const MIN_SEQUENCE: usize = 17;
 const MIN_DIAGNOSTIC: usize = 26;
 
+// The breakdown of each bound, as `Writer` writes the fixed parts of a record.
+const _: () = {
+    assert!(MIN_TABLE == 4 + 2 + 12 + 4 + 4 + 4);
+    assert!(MIN_FIELD == 4 + 1 + 4 + 4 + 12);
+    assert!(MIN_INDEX == 4 + 1 + 4 + 12);
+    assert!(MIN_TRIGGER == 4 + 1);
+    assert!(MIN_SEQUENCE == 4 + 1 + 12);
+    assert!(MIN_DIAGNOSTIC == 1 + 4 + 4 + 12 + 4 + 1);
+};
+
 // Presence and truth bits of a table, a field, an index and a sequence.
 const T_FROZEN: u16 = 1;
 const T_HIDDEN: u16 = 1 << 1;
