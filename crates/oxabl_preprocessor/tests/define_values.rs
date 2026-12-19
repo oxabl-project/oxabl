@@ -49,6 +49,25 @@ fn a_comment_is_no_part_of_a_define_value() {
     }
 }
 
+/// A comment that is open at the end of a line runs on, over lines, to its end,
+/// and the value ends on the line of that end. A `//` or a string hides a `/*`.
+#[test]
+fn a_block_comment_that_spans_lines_belongs_to_the_value() {
+    for (define, want) in [
+        ("&SCOPED-DEFINE v a /* c\n d */ e", "[a  e]"),
+        ("&SCOPED-DEFINE v a / b /* c\n d */ e", "[a / b  e]"),
+        ("&SCOPED-DEFINE v a / /* c\n d */ e", "[a /  e]"),
+        (
+            "&SCOPED-DEFINE v a /* c\n d */ e /* f\n g */ h",
+            "[a  e  h]",
+        ),
+        ("&SCOPED-DEFINE v a // b /* c\n d */ e", " d */ e\n[a]"),
+        ("&SCOPED-DEFINE v \"/*\" x\n y", " y\n[\"/*\" x]"),
+    ] {
+        assert_eq!(value(define), want, "{define:?}");
+    }
+}
+
 #[test]
 fn a_tilde_at_the_end_of_a_line_continues_the_value() {
     assert_eq!(value("&SCOPED-DEFINE v a~\nb"), "[ab]");
@@ -80,6 +99,7 @@ fn a_positional_reference_is_filled_where_it_is_whole() {
         ("a1}", "a1}"),
         ("x1}y", "x1}y"),
         ("a{1}b", "aZb"),
+        ("x{1}a1}y", "xZa1}y"),
         ("&SCOPED-DEFINE v {1}{\n[{&v}]", "[Z{]"),
         ("&SCOPED-DEFINE v {1}{1\n[{&v}]", "[Z{1]"),
         ("&IF \"{1}{\" = \"Z{\" &THEN\nyes\n&ENDIF\n", "yes\n"),

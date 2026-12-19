@@ -360,12 +360,12 @@ pub(crate) fn quoted_contents(raw: &str) -> Cow<'_, str> {
         return Cow::Borrowed(inner);
     }
     let mut out = String::with_capacity(inner.len());
-    let mut rest = inner;
-    while let Some(at) = rest.find("\"\"") {
-        out.push_str(&rest[..at + 1]);
-        rest = &rest[at + 2..];
+    for (index, part) in inner.split("\"\"").enumerate() {
+        if index > 0 {
+            out.push('"');
+        }
+        out.push_str(part);
     }
-    out.push_str(rest);
     Cow::Owned(out)
 }
 
