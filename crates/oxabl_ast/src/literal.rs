@@ -22,8 +22,8 @@ pub enum Literal {
     Unknown(UnknownLiteral),
 }
 
-// Lock the size of a literal deliberately. Gated to 64-bit; bump the bound
-// deliberately.
+// The size of a literal is locked. The check runs on 64-bit targets only.
+// Raise the bound only on purpose.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Literal>() <= 28);
 

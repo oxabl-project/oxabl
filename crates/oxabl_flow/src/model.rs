@@ -509,9 +509,9 @@ pub struct Edge {
     pub kind: EdgeKind,
 }
 
-// Lock the sizes of the graph elements deliberately: a unit has a node for each
-// statement and an edge for each way control leaves one. Gated to 64-bit; bump
-// the bounds deliberately.
+// The sizes of the graph elements are locked: a unit has a node for each
+// statement and an edge for each way control leaves one. The check runs on
+// 64-bit targets only. Raise a bound only on purpose.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Node>() <= 40);
 #[cfg(target_pointer_width = "64")]

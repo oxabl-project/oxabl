@@ -133,8 +133,8 @@ pub struct CallSite {
     pub target: CallTarget,
 }
 
-// Lock the size of a call site: the index keeps one for each call of each file deliberately. Gated to 64-bit; bump the bound
-// deliberately.
+// The size of a call site is locked: the index keeps one for each call of each
+// file. The check runs on 64-bit targets only. Raise the bound only on purpose.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<CallSite>() <= 64);
 

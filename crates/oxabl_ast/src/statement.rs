@@ -25,23 +25,23 @@ pub struct PreprocIf<T> {
 // boxed, so `StatementKind` fits within 72 bytes. `Method` sets that size
 // (68 bytes of fields); `Class`, `DefineBuffer` and `DefineParameter` come next
 // at 67, 66 and 65, and `Display`, `Message` and `On` at 64. A variant of 64
-// bytes or less gives 64 for the whole enum. Gated to 64-bit; bump the bound
-// deliberately if a variant legitimately grows.
+// bytes or less gives 64 for the whole enum. The check runs on 64-bit targets
+// only. Raise the bound only when a variant must grow.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<StatementKind>() <= 72);
 
-// Lock the `Statement` wrapper size deliberately (KTD4). The wrapper adds a
+// The size of the `Statement` wrapper is locked (KTD4). The wrapper adds a
 // `NodeId` (4 bytes), a `Span` (8 bytes) and the one-pointer `skipped_tail` on
-// top of `StatementKind`, padded to alignment. Bump the bound deliberately if
-// the wrapper legitimately grows.
+// top of `StatementKind`, padded to alignment. Raise the bound only when the
+// wrapper must grow.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Statement>() <= 96);
 
-// Lock the payloads that set the size of `StatementKind`, and the elements of
-// the flat pools, deliberately. A `CREATE` of a plain buffer holds only an
-// `Identifier` (12 bytes) and `On` holds an `OnKind`, so each of these is the
-// size of the widest form that a statement keeps inline. Gated to 64-bit; bump
-// the bounds deliberately.
+// The sizes of the payloads that set the size of `StatementKind`, and of the
+// elements of the flat pools, are locked. A `CREATE` of a plain buffer holds
+// only an `Identifier` (12 bytes) and `On` holds an `OnKind`, so each of these
+// is the size of the widest form that a statement keeps inline. The check runs
+// on 64-bit targets only. Raise a bound only on purpose.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<CreateTarget>() <= 16);
 #[cfg(target_pointer_width = "64")]

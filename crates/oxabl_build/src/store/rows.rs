@@ -39,7 +39,7 @@ pub struct FileRow {
     pub ino_high: u64,
     pub dev: u64,
     pub hash: Option<[u8; 32]>,
-    /// The token hash of the text (`refresh/tokens.rs`); `None` for an absent
+    /// The token hash of the text (`oxabl_pipeline::tokens`); `None` for an absent
     /// file and for a text whose analysis may depend on more than its tokens.
     pub tokens: Option<[u8; 32]>,
     pub observed_ns: i64,

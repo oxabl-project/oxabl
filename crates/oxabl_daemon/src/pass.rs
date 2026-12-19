@@ -325,9 +325,11 @@ pub(crate) struct KeptFile {
     usage: Option<Arc<FileUsage>>,
 }
 
-// Lock the size of the row of a kept file: a pass keeps one for each file of the workspace deliberately. Gated to 64-bit; bump the bound
-// deliberately. Unix only: a Windows `PathBuf` is wider (it also keeps whether its text is known to be
-// UTF-8), so the row is larger there, and the Unix bound catches a growth of the row on both.
+// The size of the row of a kept file is locked: a pass keeps one for each file of
+// the workspace. Raise the bound only on purpose. The check runs on 64-bit Unix
+// targets only: a Windows `PathBuf` is wider (it also keeps whether its text is
+// known to be UTF-8), so the row is larger there, and the Unix bound catches a
+// growth of the row on both.
 #[cfg(all(unix, target_pointer_width = "64"))]
 const _: () = assert!(std::mem::size_of::<KeptFile>() <= 320);
 

@@ -205,7 +205,7 @@ wherever the header is).
 
 ### Stage 1: no re-analysis when the tokens of a file are equal (done)
 
-Done in `refresh/tokens.rs` (now `oxabl_pipeline::tokens`, shared with the daemon's workspace pass) and `refresh/cutoff.rs`, with `STORE_FORMAT` 7 (`files.tokens`); [store.md](store.md) has the rules. One change to the plan below: the line ends after the last token count only as empty or not, so a comment line added at the end of an include keeps its token hash. The plan after a comment line in `inc/hot/h0.i` on `erp` went from 4.2 to 4.8 s to 0.254 s (196.8 G to 3.07 G instructions, peak heap 143 MB to 62 MB). A plan with no change costs 0.8% more instructions. A plan with no store costs 8.7% more instructions and 2.9% more wall time, because it lexes each file once more. The first edit of a file after a new binary is not cut off, because the token hash is keyed by the analysis identity. The gate is `scripts/bench/build-plan.sh` (`hot-comment`), and the tests are in `crates/oxabl/tests/build_tests/build_plan_cutoff.rs`.
+Done in `oxabl_pipeline::tokens` (shared with the daemon's workspace pass) and `refresh/cutoff.rs`, with `STORE_FORMAT` 8 (`files.tokens`); [store.md](store.md) has the rules. One change to the plan below: the line ends after the last token count only as empty or not, so a comment line added at the end of an include keeps its token hash. The plan after a comment line in `inc/hot/h0.i` on `erp` went from 4.2 to 4.8 s to 0.254 s (196.8 G to 3.07 G instructions, peak heap 143 MB to 62 MB). A plan with no change costs 0.8% more instructions. A plan with no store costs 8.7% more instructions and 2.9% more wall time, because it lexes each file once more. The first edit of a file after a new binary is not cut off, because the token hash is keyed by the analysis identity. The gate is `scripts/bench/build-plan.sh` (`hot-comment`), and the tests are in `crates/oxabl/tests/build_tests/build_plan_cutoff.rs`.
 
 The plan as written before the work:
 
@@ -217,7 +217,7 @@ observed it (step 6 in [store.md](store.md#steps)). The file still gets its new 
 hash and `changed_gen`, so every compile key that holds it changes and the units rebuild
 as now.
 
-- It needs `STORE_FORMAT` 7 (a column of `files`) and a new row in `store_format.rs`.
+- It needs `STORE_FORMAT` 8 (a column of `files`) and a new row in `store_format.rs`.
 - The token hash is computed only for a file whose content hash changed: one lex of the
   edited file.
 - A file whose text uses `{&LINE-NUMBER}` gets no token hash, because its expansion depends

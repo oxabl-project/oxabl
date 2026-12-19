@@ -385,8 +385,8 @@ pub struct Symbol {
     pub table_id: Option<oxabl_schema::TableId>,
 }
 
-// Lock the size of a symbol deliberately: a file has one for each declaration.
-// Gated to 64-bit; bump the bound deliberately.
+// The size of a symbol is locked: a file has one for each declaration. The check
+// runs on 64-bit targets only. Raise the bound only on purpose.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Symbol>() <= 64);
 
@@ -664,8 +664,8 @@ pub struct Site {
     pub write: bool,
 }
 
-// Lock the size of a site: the file has one for each name it writes deliberately. Gated to 64-bit; bump the bound
-// deliberately.
+// The size of a site is locked: the file has one for each name it writes. The
+// check runs on 64-bit targets only. Raise the bound only on purpose.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Site>() <= 32);
 

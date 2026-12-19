@@ -8,7 +8,7 @@ use super::snapshot::{Known, SnapshotFs};
 use crate::store::FileRow;
 
 /// What a tracked path is now. `tokens` is the token hash of a present file
-/// whose text has one (`refresh/tokens.rs`).
+/// whose text has one (`oxabl_pipeline::tokens`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Current {
     Absent,

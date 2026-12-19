@@ -195,8 +195,9 @@ pub struct DependencyEdge {
     pub include_site: Option<Span>,
 }
 
-// Lock the size of an edge: the graph keeps one for each include, run and class reference of each file deliberately. Gated to 64-bit; bump the bound
-// deliberately.
+// The size of an edge is locked: the graph keeps one for each include, run and
+// class reference of each file. The check runs on 64-bit targets only. Raise
+// the bound only on purpose.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<DependencyEdge>() <= 64);
 
