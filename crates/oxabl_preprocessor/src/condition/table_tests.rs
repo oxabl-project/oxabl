@@ -291,6 +291,10 @@ fn a_pattern_may_end_in_stars_and_a_match_may_backtrack_far() {
     assert!(exact("\"a\" MATCHES \"a**\""));
     assert!(!exact("\"a\" MATCHES \"a**b\""));
     assert!(!exact("\"\" MATCHES \"a*\""));
+    // An empty pattern matches only an empty text, and its first round is
+    // within the bound.
+    assert!(!exact("\"a\" MATCHES \"\""));
+    assert!(exact("\"\" MATCHES \"\""));
     // Each star backtracks over the whole text before the match fails.
     let text = "a".repeat(200);
     let pattern = format!("{}b", "*a".repeat(20));

@@ -47,10 +47,7 @@ fn a_name_that_only_the_include_defined_is_gone_after_it() {
         "&SCOPED-DEFINE y inner\n&SCOPED-DEFINE y again\n",
     )];
     let result = text(&files, "{a.i &y=arg}\n[{&y}]");
-    assert!(
-        result.ends_with("[{&y}]") || result.ends_with("[]"),
-        "{result}"
-    );
+    assert!(result.ends_with("[]"), "{result}");
     assert!(!result.contains("again"), "{result}");
     assert!(!result.contains("arg"), "{result}");
 }

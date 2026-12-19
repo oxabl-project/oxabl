@@ -22,8 +22,7 @@ crates/oxabl_preprocessor/src/condition.rs: replace + with * in visit_ref_names
 crates/oxabl_preprocessor/src/condition.rs: replace + with - in visit_ref_names
 crates/oxabl_preprocessor/src/condition.rs: replace == with != in visit_ref_names
 
-# condition.rs: equivalent: the round bound of a match only fires on a defect, so a larger bound, a counter that never reaches zero, and the restart at the star itself (which reads the star again) give the same result on every input
-crates/oxabl_preprocessor/src/condition.rs: replace + with * in glob_matches
+# condition.rs: equivalent: the round bound of a match only fires on a defect; a smaller first factor still covers the worst case, a restart at the star reads it again within the bound, and a counter that never reaches zero gives the same result on every input
 crates/oxabl_preprocessor/src/condition.rs: replace + with * in glob_matches
 crates/oxabl_preprocessor/src/condition.rs: replace + with * in glob_matches
 crates/oxabl_preprocessor/src/condition.rs: replace -= with += in glob_matches

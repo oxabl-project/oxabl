@@ -11,6 +11,8 @@ cap_lints = true
 # Skip doctests, benches, and examples; unit and integration tests carry the mutation signal.
 additional_cargo_test_args = ["--lib", "--bins", "--tests"]
 
+# The build limit of a mutant belongs to `xtask mutants` (`--build-timeout`):
+# a `build_timeout_multiplier` set here would be ignored.
 # Skip build scripts, tests, benches, examples, tooling harnesses, and generated tables.
 exclude_globs = [
     "xtask/**",
