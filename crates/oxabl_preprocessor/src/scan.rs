@@ -21,6 +21,35 @@ pub(crate) const WORD_BYTES: [bool; 256] = {
     table
 };
 
+/// The position of the first byte at or after `from` that fails `keep`, or
+/// `bytes.len()`. A scan with no counter to get wrong.
+pub(crate) fn skip_while(bytes: &[u8], from: usize, keep: impl Fn(u8) -> bool) -> usize {
+    from + bytes
+        .get(from..)
+        .map_or(0, |rest| rest.iter().take_while(|&&b| keep(b)).count())
+}
+
+/// Checks that a scan loop moves forward in every round. Each such loop ends
+/// because it does, so a round that stands still is a defect that would
+/// otherwise hang, and hold more memory with every round.
+pub(crate) struct Progress(Option<usize>);
+
+impl Progress {
+    pub(crate) fn new() -> Self {
+        Progress(None)
+    }
+
+    /// Call at the start of each round, with the position of the scan.
+    #[track_caller]
+    pub(crate) fn at(&mut self, position: usize) {
+        assert!(
+            self.0.is_none_or(|last| position > last),
+            "the scan made no progress at byte {position}"
+        );
+        self.0 = Some(position);
+    }
+}
+
 /// The position of the first byte at or after `from` that the body scan of
 /// `process_source` acts on outside a comment (`&`, `{`, `/`, `'` or `"`), or
 /// `bytes.len()`. Every byte before it is plain text.
@@ -60,8 +89,10 @@ pub fn string_references(string: &str) -> impl Iterator<Item = usize> + '_ {
     let bytes = string.as_bytes();
     let quote = bytes.first().copied().unwrap_or(b'"');
     let mut from = 1;
+    let mut progress = Progress::new();
     std::iter::from_fn(move || {
         while from < bytes.len() {
+            progress.at(from);
             let at = next_string_trigger(bytes, from, quote, true);
             match bytes.get(at) {
                 Some(b'~') => from = at + 2,
@@ -97,7 +128,9 @@ pub(crate) fn skip_line(bytes: &[u8], from: usize) -> usize {
 /// level, or at the end of `bytes`. It gives the position and the depth.
 pub(crate) fn skip_comment_body(bytes: &[u8], from: usize, mut depth: u32) -> (usize, u32) {
     let mut i = from;
+    let mut progress = Progress::new();
     while depth > 0 {
+        progress.at(i);
         let Some(offset) = memchr::memchr2(b'*', b'/', &bytes[i..]) else {
             return (bytes.len(), depth);
         };

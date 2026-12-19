@@ -353,27 +353,8 @@ impl FieldPatch {
         use field_bits as b;
         let empty = FieldDetails::default();
         let new = self.field.details.as_deref().unwrap_or(&empty);
-        let touches_details = !self.deleted_triggers.is_empty()
-            || !new.triggers.is_empty()
-            || self.set.0
-                & (b::LOB_AREA
-                    | b::LOB_BYTES
-                    | b::LOB_SIZE
-                    | b::CLOB_CODEPAGE
-                    | b::CLOB_COLLATION
-                    | b::CLOB_TYPE
-                    | b::LABEL_SA
-                    | b::COLUMN_LABEL_SA
-                    | b::FORMAT_SA
-                    | b::INITIAL_SA
-                    | b::HELP_SA
-                    | b::VALMSG_SA)
-                != 0;
-        if !touches_details {
-            return;
-        }
         let set = self.set;
-        let details = field.details.get_or_insert_with(Box::default);
+        let mut details = field.details.take().unwrap_or_default();
         apply_triggers(&mut details.triggers, &new.triggers, &self.deleted_triggers);
         take_text(set, b::LOB_AREA, &mut details.lob_area, &new.lob_area);
         take(set, b::LOB_BYTES, &mut details.lob_bytes, &new.lob_bytes);
@@ -402,9 +383,8 @@ impl FieldPatch {
         take_text(set, b::INITIAL_SA, &mut details.initial_sa, &new.initial_sa);
         take_text(set, b::HELP_SA, &mut details.help_sa, &new.help_sa);
         take_text(set, b::VALMSG_SA, &mut details.valmsg_sa, &new.valmsg_sa);
-        if **details == FieldDetails::default() {
-            field.details = None;
-        }
+        // A field with no detail keeps no box.
+        field.details = (*details != FieldDetails::default()).then_some(details);
     }
 
     /// An attribute that the model keeps as text (`VIEW-AS`, `LENGTH`): the

@@ -109,12 +109,17 @@ impl SchemaLoader {
         with_metaschema: bool,
         cache: Option<&dyn SchemaCache>,
     ) -> (Schema, Vec<Diagnostic>) {
+        // A cached load reads its texts with no containment check against a root.
+        assert!(
+            cache.is_none() || workspace_root.is_none(),
+            "a load with a workspace root must not go through a cache"
+        );
         // The texts, read ahead only to ask the cache about them. One that
-        // cannot be read, or a path that escapes the root, leaves the load to
-        // report it in its own order.
+        // cannot be read leaves the load to report it in its own order. Only
+        // `load_files_cached` passes a cache, and it passes no root.
         let texts = cache
             .filter(|_| with_metaschema)
-            .and_then(|_| read_all(paths, fs, workspace_root));
+            .and_then(|_| read_all(paths, fs));
         let inputs: Vec<SchemaSource<'_>> = texts
             .iter()
             .flatten()
@@ -204,17 +209,10 @@ impl SchemaLoader {
     }
 }
 
-/// The text of every path, or `None` when one escapes `root` or cannot be read.
-fn read_all(paths: &[PathBuf], fs: &dyn FileSystem, root: Option<&Path>) -> Option<Vec<Arc<str>>> {
-    paths
-        .iter()
-        .map(|path| {
-            if root.is_some_and(|root| !path_within(root, path)) {
-                return None;
-            }
-            fs.read(path).ok()
-        })
-        .collect()
+/// The text of every path, or `None` when one cannot be read. Only a load with
+/// no root asks: a load with a root never goes through a cache.
+fn read_all(paths: &[PathBuf], fs: &dyn FileSystem) -> Option<Vec<Arc<str>>> {
+    paths.iter().map(|path| fs.read(path).ok()).collect()
 }
 
 /// Build a `Schema` from `.df` text that has no file behind it.
@@ -770,7 +768,6 @@ fn path_within(root: &Path, candidate: &Path) -> bool {
         // Allow absolute paths that are rooted under the workspace.
         return candidate.starts_with(root);
     }
-    let normalized = root.join(candidate);
     // Walk components; any `..` that pops above root rejects.
     let mut depth: i32 = 0;
     for c in candidate.components() {
@@ -784,7 +781,7 @@ fn path_within(root: &Path, candidate: &Path) -> bool {
             return false;
         }
     }
-    normalized.starts_with(root) || depth >= 0
+    true
 }
 
 /// The `.df` files directly inside `dir` (non-recursive), in sorted path order so

@@ -330,7 +330,9 @@ impl Attribute {
         let (open, inner) = if quoted { quoted_inner(raw) } else { (0, raw) };
         let bytes = inner.as_bytes();
         let (mut raw_at, mut decoded_at) = (0usize, 0u32);
-        loop {
+        // A round takes at least one byte, so a round for each byte and one
+        // more reaches the offset or the end.
+        for _ in 0..=bytes.len() {
             if decoded_at == decoded_offset {
                 return Some(token.span.start + to_u32(open + raw_at));
             }
@@ -341,6 +343,7 @@ impl Attribute {
             raw_at += if doubled { 2 } else { 1 };
             decoded_at += 1;
         }
+        unreachable!("every round of the walk takes a byte")
     }
 }
 
