@@ -191,5 +191,12 @@ fn positional_arguments_cross_the_limit_where_their_bytes_pass_it() {
     };
     // A define value is charged once for the references and once for its use.
     assert_eq!((in_define(15), in_define(16)), (0, 1));
+    // A digit before a brace is no reference, so it is charged nothing.
+    let files = [(
+        "/inc/define.i",
+        format!("&SCOPED-DEFINE v {}a1}}\n{{&v}}\n", "{1}".repeat(15)),
+    )];
+    let result = preprocess(&format!("{{define.i {argument}}}"), &files);
+    assert_eq!(limit_diagnostics(&result), 0, "{:?}", codes(&result));
     assert_eq!((in_condition(31), in_condition(32)), (0, 1));
 }
