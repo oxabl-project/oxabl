@@ -377,6 +377,37 @@ const ROWS: &[Row] = &[
         true,
         &[true],
     ),
+    // More references than one condition reads in its fixed list: the name
+    // after the eighth decides.
+    (
+        "&SCOPED-DEFINE k 1\n&IF \"{&k}{&k}{&k}{&k}{&k}{&k}{&k}{&k}{&x}\" = \"a\" &THEN\n{gone.i}\n&ENDIF\n",
+        "",
+        "",
+        true,
+        &[false],
+    ),
+    (
+        "&SCOPED-DEFINE k 1\n&SCOPED-DEFINE x 2\n&IF \"{&k}{&k}{&k}{&k}{&k}{&k}{&k}{&k}{&x}\" = \"a\" &THEN\n{gone.i}\n&ENDIF\n",
+        "",
+        "",
+        true,
+        &[true],
+    ),
+    // A name that holds a reference of its own is read in the end: `a1`.
+    (
+        "&SCOPED-DEFINE b 1\n&SCOPED-DEFINE a1 v\n&IF \"{&a{&b}}\" = \"w\" &THEN\n{gone.i}\n&ENDIF\n",
+        "",
+        "",
+        true,
+        &[true],
+    ),
+    (
+        "&SCOPED-DEFINE b 1\n&IF \"{&a{&b}}\" = \"w\" &THEN\n{gone.i}\n&ENDIF\n",
+        "",
+        "",
+        true,
+        &[false],
+    ),
 ];
 
 #[test]
