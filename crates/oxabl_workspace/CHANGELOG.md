@@ -1,5 +1,20 @@
 # Changelog
 
+## [7.1.0](https://github.com/oxabl-project/oxabl/compare/oxabl_workspace-v7.0.0...oxabl_workspace-v7.1.0) (2026-12-19)
+
+
+### Features
+
+* **style:** a preset key in [workspace.style] ([#856](https://github.com/oxabl-project/oxabl/issues/856)) ([8bcda6e](https://github.com/oxabl-project/oxabl/commit/8bcda6e73c8b5c624ca9e8429b1d2c82d670f221))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_common bumped from 5.0.0 to 6.0.0
+    * oxabl_ast bumped from 9.0.1 to 10.0.0
+
 ## [7.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_workspace-v6.1.0...oxabl_workspace-v7.0.0) (2026-12-19)
 
 

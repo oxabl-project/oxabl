@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.6.1](https://github.com/oxabl-project/oxabl/compare/oxabl_effects-v0.6.0...oxabl_effects-v0.6.1) (2026-12-19)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_ast bumped from 9.0.1 to 10.0.0
+    * oxabl_flow bumped from 0.7.4 to 0.8.0
+    * oxabl_index bumped from 11.0.0 to 12.0.0
+    * oxabl_lexer bumped from 6.0.0 to 7.0.0
+    * oxabl_schema bumped from 0.9.0 to 0.10.0
+    * oxabl_scope bumped from 0.6.0 to 0.7.0
+  * dev-dependencies
+    * oxabl_parser bumped from 9.0.0 to 10.0.0
+    * oxabl_schema bumped from 0.9.0 to 0.10.0
+
 ## [0.6.0](https://github.com/oxabl-project/oxabl/compare/oxabl_effects-v0.5.3...oxabl_effects-v0.6.0) (2026-12-19)
 
 

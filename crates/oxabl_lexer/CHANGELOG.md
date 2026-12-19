@@ -1,5 +1,23 @@
 # Changelog
 
+## [7.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_lexer-v6.0.0...oxabl_lexer-v7.0.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* faster lexer, parser and names, token-equal edits in the daemon, local cache index, JSON proxy ([#943](https://github.com/oxabl-project/oxabl/issues/943))
+
+### Performance Improvements
+
+* faster lexer, parser and names, token-equal edits in the daemon, local cache index, JSON proxy ([#943](https://github.com/oxabl-project/oxabl/issues/943)) ([b86c846](https://github.com/oxabl-project/oxabl/commit/b86c84650a66f43de360af6b8d94ea9bd6da4053))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dev-dependencies
+    * oxabl_common bumped from 5.0.0 to 6.0.0
+
 ## [6.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_lexer-v5.0.2...oxabl_lexer-v6.0.0) (2026-12-19)
 
 

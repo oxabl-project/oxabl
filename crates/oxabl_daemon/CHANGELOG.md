@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.15.0](https://github.com/oxabl-project/oxabl/compare/oxabl_daemon-v0.14.0...oxabl_daemon-v0.15.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* faster lexer, parser and names, token-equal edits in the daemon, local cache index, JSON proxy ([#943](https://github.com/oxabl-project/oxabl/issues/943))
+
+### Performance Improvements
+
+* faster lexer, parser and names, token-equal edits in the daemon, local cache index, JSON proxy ([#943](https://github.com/oxabl-project/oxabl/issues/943)) ([b86c846](https://github.com/oxabl-project/oxabl/commit/b86c84650a66f43de360af6b8d94ea9bd6da4053))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_analyze bumped from 9.0.0 to 9.0.1
+    * oxabl_ast bumped from 9.0.1 to 10.0.0
+    * oxabl_common bumped from 5.0.0 to 6.0.0
+    * oxabl_index bumped from 11.0.0 to 12.0.0
+    * oxabl_pipeline bumped from 9.0.0 to 10.0.0
+    * oxabl_schema bumped from 0.9.0 to 0.10.0
+    * oxabl_semantic bumped from 11.0.0 to 12.0.0
+    * oxabl_workspace bumped from 7.0.0 to 7.1.0
+  * dev-dependencies
+    * oxabl_schema bumped from 0.9.0 to 0.10.0
+    * oxabl_common bumped from 5.0.0 to 6.0.0
+    * oxabl_pipeline bumped from 9.0.0 to 10.0.0
+
 ## [0.14.0](https://github.com/oxabl-project/oxabl/compare/oxabl_daemon-v0.13.2...oxabl_daemon-v0.14.0) (2026-12-19)
 
 

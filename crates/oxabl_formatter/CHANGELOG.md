@@ -1,5 +1,19 @@
 # Changelog
 
+## [5.0.5](https://github.com/oxabl-project/oxabl/compare/oxabl_formatter-v5.0.4...oxabl_formatter-v5.0.5) (2026-12-19)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_ast bumped from 9.0.1 to 10.0.0
+    * oxabl_common bumped from 5.0.0 to 6.0.0
+    * oxabl_lexer bumped from 6.0.0 to 7.0.0
+    * oxabl_parser bumped from 9.0.0 to 10.0.0
+  * dev-dependencies
+    * oxabl_lexer bumped from 6.0.0 to 7.0.0
+
 ## [5.0.4](https://github.com/oxabl-project/oxabl/compare/oxabl_formatter-v5.0.3...oxabl_formatter-v5.0.4) (2026-12-19)
 
 

@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.12.5](https://github.com/oxabl-project/oxabl/compare/oxabl_preprocessor-v0.12.4...oxabl_preprocessor-v0.12.5) (2026-12-19)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_common bumped from 5.0.0 to 6.0.0
+    * oxabl_ast bumped from 9.0.1 to 10.0.0
+    * oxabl_workspace bumped from 7.0.0 to 7.1.0
+
 ## [0.12.4](https://github.com/oxabl-project/oxabl/compare/oxabl_preprocessor-v0.12.3...oxabl_preprocessor-v0.12.4) (2026-12-19)
 
 
