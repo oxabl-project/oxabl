@@ -29,7 +29,7 @@ Three threads serve the connection, so a call that waits never blocks the protoc
 - The protocol thread reads the queue. It answers `initialize` and `ping` at once, reads a cancellation, and passes `tools/list` and `tools/call` to the worker.
 - The worker runs the calls one at a time, because the server has one connection to the daemon. It looks at the cancellation of the running call every 100 ms while it waits.
 
-When the input ends (the agent exited, or closes stdin to stop the server), the server cancels every call and exits at once: it sends no answer to a call that was not answered by then. A cancelled call drops the connection to the daemon, and the next call connects again (a handshake, which is cheap). The daemon may go on with the work of the cancelled call, which is bounded: a `check` of the workspace stops after 25 s, and a workspace pass ends when it is done. The daemon has no method to cancel a tool call. The language server does: it gives each `oxabl/tool` call a cancel flag that `$/cancelRequest` and the end of the client set, and a call of the workspace (`check` with no path, `effects`, `references`) reads it before each file (`vscode-extension.md`, "Language model tools").
+When the input ends (the agent exited, or closes stdin to stop the server), the server cancels every call and exits at once: it sends no answer to a call that was not answered by then. A cancelled call drops the connection to the daemon, and the next call connects again (a handshake, which is cheap). The daemon may go on with the work of the cancelled call, which is bounded: a `check` of the workspace stops after 25 s, and a workspace pass ends when it is done. The daemon has no method to cancel a tool call. The language server does: it gives each `oxabl/tool` call a cancel flag that `$/cancelRequest` and the end of the client set, and a call that walks the workspace (`check` with no path, `references`) reads it before each file, and a usage call (`effects`, `table_usage`, `field_usage`, `index_usage`) reads it while it waits for the pass (`vscode-extension.md`, "Language model tools").
 
 ## Reaching the daemon
 
@@ -46,7 +46,7 @@ A call is sent again only when it never reached a live daemon. Before it sends, 
 
 ## The daemon methods
 
-`oxabl_daemon_protocol` defines the wire (contract 10):
+`oxabl_daemon_protocol` defines the wire (contract 11):
 
 - `oxabl/tools` takes no arguments and answers a list of `{name, description, inputSchema}`, in the shape of MCP. One list for every client, so none keeps its own copy of a description or a schema. A test of the daemon fails when the list and `ToolCall` name different tools.
 - `oxabl/tool` takes a `ToolCall`: the tool name in `tool`, and its arguments beside it. It answers a `ToolResult`: `text`, `truncated` and `is_error`.
@@ -67,11 +67,29 @@ A `path` is absolute, or relative to the workspace root, and the file it names (
 | `workspace_symbols` | `query`, `limit?`, `exact?` | The programs, classes, procedures, functions and tables whose name contains the query, or with `exact`, is the query (case is ignored; the limit then applies to the rows of that name only). `limit` is 50 by default and at most 200. |
 | `explain` | `path`, `line?` | The text of `oxabl explain`. |
 | `expand` | `path` | The compilation unit after preprocessing, as the parser reads it, with a `note:` line for each include that it could not read. |
-| `effects` | `table`, `limit?` | The routines of the workspace that read, write or lock the table: `file:line  routine: operations`, from each routine's own statements. `limit` is 50 by default and at most 200. The walk stops after 25 s, like `check`, and says how many files it analysed. |
+| `effects` | `table`, `limit?` | The routines of the workspace that read, write or lock the table: `file:line  routine: operations`, from each routine's own statements, at the line where the routine starts. `limit` is 50 by default and at most 200. It reads the usage index (see "The usage tools") and walks no file. |
+| `table_usage` | `table`, `limit?` | Each statement that touches the table, one line each: `file:line  unit: operation lock, index (reason), whole index, reads fields, writes fields`. A statement in an include names the root: `lib.i:3 (include of main.p)`. At most 20 statements for each unit. `limit` counts units: 50 by default, at most 200. |
+| `field_usage` | `table`, `field`, `limit?` | Each reference to the field: `file:line  unit: read|write name`, an abbreviation as such, and a statement that covers the field as part of a record. `limit` is 50 by default and at most 200. |
+| `index_usage` | `table` | Each index with its flags and what the known searches do to it (`N searches, M read the whole index`; `no search uses it, and every search of the workspace is known`; or `no known search uses it, but a search that is not known can have`), the searches of the table whose index is not known, and the places that can hold a search of any index. |
+| `schema_diff` | `a`, `b`, `renames?` | The text of `oxabl db diff`: one line for each change (`+ table t`, `- field t.f`, `~ field t.f: FORMAT "x(8)" -> "x(10)"`, `> field t.a -> t.b`), the hints of the rename file that were not applied (`warning: rename hint, ...`), or `The schemas are the same.` |
 
-Each tool runs the analysis that the language server already runs for the same question: `compute_expansion_inspection` for `check`, `compute_navigation` for `definition` and `hover`, `answer_references` for `references`, the outline of the pipeline, the workspace pass for `workspace_symbols`, the memoized effect summaries for `explain`, the expansion of the analysis for `expand`, and the effect summaries of each program for `effects`. The tools add no second resolver, so an agent and an editor never disagree about a name.
+Each tool runs the analysis that the language server already runs for the same question: `compute_expansion_inspection` for `check`, `compute_navigation` for `definition` and `hover`, `answer_references` for `references`, the outline of the pipeline, the workspace pass for `workspace_symbols`, the memoized effect summaries for `explain`, the expansion of the analysis for `expand`, and the usage index of the workspace pass for `effects`, `table_usage`, `field_usage` and `index_usage`, and the loader and the diff of `oxabl_schema` for `schema_diff`. The tools add no second resolver, so an agent and an editor never disagree about a name.
 
-`effects` reads each program's summaries one after the other, with no index of the programs that touch a table, so it costs about as much as a `check` of the workspace.
+### The usage tools
+
+`effects`, `table_usage`, `field_usage` and `index_usage` answer from the usage index of the workspace pass (`schema-usage.md`): the same rows, units and gaps that `oxabl/tableUsage`, `oxabl/fieldUsage` and `oxabl/indexUsage` return to an editor, so an agent and an editor never disagree. They walk no file. A test compares the routines of `effects` with the units of `oxabl/tableUsage`.
+
+The first call of a session asks for the rows (`Session::want_usage`): the stored pass has none, so the pass runs again with usage on, and every later pass is incremental. The call waits for that pass for at most the workspace budget (25 s, moved in test builds by `OXABL-TEST-LIMIT:daemon.workspace-budget@<ms>` in the root path). A thread of the call watches the clock and the cancel flag and sets the flag that the wait reads, so the wait ends at the budget or at the cancel, and the pass goes on in the background for the next call. Past the budget the answer says `The usage pass has not ended after N s`, lists nothing, and sets `truncated`: an unfinished pass is never an answer of "no use". A call that is cancelled returns the error `the call was cancelled`.
+
+A workspace with no loaded schema has no table ids, so these four tools give a tool error (`no schema is loaded`). A table or field that the schema lacks is an answer that says the usage index knows nothing about it. It is not a "no use".
+
+The text keeps three states apart (`R-three`). *Used*: the statements. *Not used*: no statement and no gap, and the text says `No gap hides a use`. *Not known*: a `Not known:` list of the gaps, each with its reason (`dynamic`, `skipped-statement`, `unexpanded-include`, `recovered-parse`, `unplaced-name`, `not analysed: ...`) and its place, at most 20 lines, then `and N more`. A gap is a place that can touch any table, so the list above it can miss a use; the answer is not marked `truncated` for a gap, only when lines were left out. The fields of `field_usage` and the indexes of `index_usage` read the same gaps through their own rows (`gaps` of the field answer, the searches that name no index).
+
+A routine that an include declares is listed once by `effects`, at its place in the include file, however many roots run it. The line of a routine is the line where it starts (the span of its unit in the usage rows), and the line of a statement in `table_usage` is the statement. `effects` reads at most 5,000 units of the index; when a table has more, the text says so and sets `truncated`.
+
+### `schema_diff`
+
+`schema_diff` loads each side without the built-in OpenEdge tables, as `oxabl db diff` does, and prints `SchemaDiff::to_text`. It reads the files from disk. A `.df` document is never a buffer of the session, and the answer does not depend on the editor. A side is a file or a folder (not searched below the folder), at most 1,000 `.df` files and 64 MiB. A path that leaves the workspace, a link in a folder that leaves it, and a rename file that leaves it are refused as the other tools refuse a path (`is outside the workspace`). A side that has a load error, or a directive that the loader reads and does not apply, is a tool error with the diagnostics, because no diff of it is true. A hint of the rename file that names nothing is a `warning: rename hint` line.
 
 ## Tools that start a worker
 

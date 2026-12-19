@@ -145,8 +145,10 @@ impl<'h> Unit<'h> {
         })
     }
 
-    /// The file `path` names: absolute, or relative to the workspace root.
-    pub(super) fn file(&self, path: &str) -> Result<PathBuf, String> {
+    /// The place `path` names, with its links resolved: absolute, or relative to
+    /// the workspace root, and below the root or an include path. It need not
+    /// exist.
+    pub(super) fn inside(&self, path: &str) -> Result<PathBuf, String> {
         if path.is_empty() {
             return Err("the path is empty".to_string());
         }
@@ -156,14 +158,20 @@ impl<'h> Unit<'h> {
         } else {
             self.root.join(given)
         };
-        let file = canonical_path(&joined);
-        if !self.inside_workspace(&file) {
+        let place = canonical_path(&joined);
+        if !self.inside_workspace(&place) {
             return Err(format!(
                 "{path} is outside the workspace: a file is below {} or below one of its include \
                  paths",
                 self.root.display()
             ));
         }
+        Ok(place)
+    }
+
+    /// The file `path` names: absolute, or relative to the workspace root.
+    pub(super) fn file(&self, path: &str) -> Result<PathBuf, String> {
+        let file = self.inside(path)?;
         if self.overlay.contains_key(&file) || file.is_file() {
             Ok(file)
         } else {

@@ -750,7 +750,7 @@ pub fn answer_field_usage(
 
 /// The position in the table of the field a request names: the exact name, else
 /// the one field it is a prefix of.
-fn field_position(schema: &Schema, table: TableId, name: &str) -> Option<usize> {
+pub(crate) fn field_position(schema: &Schema, table: TableId, name: &str) -> Option<usize> {
     let def = schema.get_by_id(table)?;
     match def.resolve_field_by_name(name) {
         FieldResolution::Unique(field) => def

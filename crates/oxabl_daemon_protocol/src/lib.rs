@@ -1031,6 +1031,27 @@ pub enum ToolCall {
     Expand { path: String },
     /// The routines of the workspace that read, write or lock a database table.
     Effects { table: String, limit: Option<u32> },
+    /// The statements that touch a database table, unit by unit, and what the
+    /// workspace pass cannot see (`oxabl/tableUsage`).
+    TableUsage { table: String, limit: Option<u32> },
+    /// The statements that name one field of a table, with their places
+    /// (`oxabl/fieldUsage`).
+    FieldUsage {
+        table: String,
+        field: String,
+        limit: Option<u32>,
+    },
+    /// What the searches of the workspace do to each index of a table
+    /// (`oxabl/indexUsage`).
+    IndexUsage { table: String },
+    /// The structural difference of two schemas: each side is a `.df` file or a
+    /// folder of `.df` files below the workspace root. `renames` is a rename
+    /// file in the form of `prodict/dump_inc.p`.
+    SchemaDiff {
+        a: String,
+        b: String,
+        renames: Option<String>,
+    },
 }
 
 /// The answer to an `oxabl/tool` request.

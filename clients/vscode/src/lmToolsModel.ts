@@ -43,6 +43,10 @@ export const TOOLS = [
   "oxabl_check",
   "oxabl_explain",
   "oxabl_effects",
+  "oxabl_table_usage",
+  "oxabl_field_usage",
+  "oxabl_index_usage",
+  "oxabl_schema_diff",
   "oxabl_expand",
   "oxabl_references",
   "oxabl_definition",
@@ -184,6 +188,14 @@ export function plan(tool: ToolName, input: Input): { request: Request } | { err
       return daemon("explain", { path: text(input, "path"), line: count(input, "line") });
     case "oxabl_effects":
       return daemon("effects", { table: text(input, "table"), limit: count(input, "limit") });
+    case "oxabl_table_usage":
+      return daemon("table_usage", { table: text(input, "table"), limit: count(input, "limit") });
+    case "oxabl_field_usage":
+      return daemon("field_usage", { table: text(input, "table"), field: text(input, "field"), limit: count(input, "limit") });
+    case "oxabl_index_usage":
+      return daemon("index_usage", { table: text(input, "table") });
+    case "oxabl_schema_diff":
+      return daemon("schema_diff", { a: text(input, "a"), b: text(input, "b"), renames: text(input, "renames") });
     case "oxabl_expand":
       return daemon("expand", { path: text(input, "path") });
     case "oxabl_references":
