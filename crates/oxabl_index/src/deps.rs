@@ -1143,7 +1143,7 @@ fn symbol_linked_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
                 kind: EdgeKind::ProgramReference,
                 target: EdgeTarget::IndexedFile {
                     file,
-                    name: IndexName::new(symbol.name.as_ref()),
+                    name: IndexName::new(symbol.name.as_str()),
                 },
                 span,
                 include_site,
@@ -1154,7 +1154,7 @@ fn symbol_linked_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
                 kind: EdgeKind::SharedProducer,
                 target: EdgeTarget::IndexedFile {
                     file,
-                    name: IndexName::new(symbol.name.as_ref()),
+                    name: IndexName::new(symbol.name.as_str()),
                 },
                 span,
                 include_site,
@@ -1222,7 +1222,7 @@ fn schema_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
             kind: EdgeKind::SchemaTable,
             // Already folded by the schema, so two spellings of one table name
             // arrive here as one key and dedup to one edge.
-            target: EdgeTarget::SchemaTable(IndexName::new(table.name.as_ref())),
+            target: EdgeTarget::SchemaTable(IndexName::new(table.name.as_str())),
             span,
             include_site,
         });

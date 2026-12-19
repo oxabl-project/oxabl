@@ -527,7 +527,7 @@ impl<'a> ReservedCheck<'a> {
                     continue;
                 }
                 let kind = format!("{:?}", sym.kind);
-                self.check(preset, &file.path, &kind, sym.name.as_ref());
+                self.check(preset, &file.path, &kind, sym.name.as_str());
             }
         }
         assert!(

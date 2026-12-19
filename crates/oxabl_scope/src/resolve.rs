@@ -145,7 +145,7 @@ impl<'a> ExactFields<'a> {
         let id = *self.ids.entry(table as *const _).or_insert(next);
         if id == next {
             for f in &table.fields {
-                let ids = self.fields.entry(f.name.as_ref()).or_default();
+                let ids = self.fields.entry(f.name.as_str()).or_default();
                 if !ids.contains(&id) {
                     ids.push(id);
                 }
