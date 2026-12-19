@@ -1157,13 +1157,18 @@ impl Registry {
     /// The group with this exact name, compared case-insensitively.
     pub fn group(&self, name: &str) -> Option<&RuleGroup> {
         // A rule names its group with the group's own constant, so the exact
-        // match is the usual hit. Group names are unique ignoring case, so
-        // the exact match is also the one the slow scan would find.
-        self.groups.iter().find(|g| g.name == name).or_else(|| {
-            self.groups
-                .iter()
-                .find(|g| g.name.eq_ignore_ascii_case(name.trim()))
-        })
+        // match is the usual hit. It stands for the slow scan only for a name
+        // with no blanks at its ends: the scan trims the name and never the
+        // group's, so a group registered as `"acme "` is not found by the
+        // name `"acme "`.
+        if name == name.trim()
+            && let Some(group) = self.groups.iter().find(|g| g.name == name)
+        {
+            return Some(group);
+        }
+        self.groups
+            .iter()
+            .find(|g| g.name.eq_ignore_ascii_case(name.trim()))
     }
 
     /// The groups a configuration selector names: the group itself, or every

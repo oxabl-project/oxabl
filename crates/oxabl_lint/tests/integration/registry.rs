@@ -444,3 +444,24 @@ fn a_group_is_found_by_its_name_in_any_case_with_blanks_around_it() {
     assert!(registry.group("strict.lock").is_none());
     assert!(registry.group("").is_none());
 }
+
+#[test]
+fn a_group_registered_with_blanks_at_its_ends_is_not_found_by_that_spelling() {
+    // The lookup trims the name it is given and never the name of a group, so
+    // a padded group cannot be reached by its own spelling. The fast path for
+    // an exact name must not change that.
+    let mut registry = Registry::builtin();
+    registry
+        .register_group(oxabl_lint::RuleGroup::opt_in("acme ", "Padded."))
+        .unwrap();
+    assert!(registry.group("acme ").is_none());
+    assert!(registry.group("acme").is_none());
+    let orphan = FnRule::new(
+        RuleMeta::new("X004", "padded", "acme ", "Padded."),
+        flag_file,
+    );
+    assert!(matches!(
+        registry.register(orphan),
+        Err(RegistryError::UnknownGroup { .. })
+    ));
+}
