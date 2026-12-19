@@ -1,5 +1,5 @@
 # Mutation testing configuration for cargo-mutants.
-# See https://mutants.rs/config.html and AGENTS.md.
+# See https://mutants.rs/config.html and docs/agents/testing.md.
 
 # Bound hung mutants cleanly without false timeouts on loaded machines.
 timeout_multiplier = 3.0
