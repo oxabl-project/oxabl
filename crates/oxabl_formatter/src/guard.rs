@@ -11,10 +11,14 @@
 //! - **literals** → compare `(Kind, TokenValue)`, with the text of a string or
 //!   date literal read from each source, so a changed literal value trips.
 //! - **identifiers, preprocessor/include refs and invalid tokens** (no value to
-//!   compare) → compare **source text byte-for-byte**. Without this,
+//!   compare), and any token that holds a line break →
+//!   compare **source text byte-for-byte**. Without this,
 //!   identifier corruption (`cust-num`→`custnum`, or one identifier swapped for
 //!   another) would be invisible because both sides are `(Identifier, None)`
 //!   (Fable finding 1).
+//! - **`{&name}` references** (`Kind::Preprop`, no value) → compare the text
+//!   ignoring ASCII case, because the keyword case style recases them and a
+//!   preprocessor name has no case. Another name trips.
 //! - **`END` ⇔ `END <type>`** → a type keyword inserted immediately after
 //!   `Kind::End` (the legal `end_with_type` transform) is not a mismatch (Fable
 //!   finding 2), so a bare-`END` file under a strict preset does not bail.
@@ -71,6 +75,13 @@ fn is_text_compared(kind: Kind) -> bool {
             | Kind::PreprocWebstream
             | Kind::Preprocess
     )
+}
+
+/// Whether a token holds a line break. Such a token owns the bytes of its line
+/// endings, so they may not change whatever its kind. A keyword is one line, so
+/// recasing never reaches it, and the rule needs no list of kinds.
+fn spans_lines(text: &str) -> bool {
+    text.bytes().any(|b| b == b'\n' || b == b'\r')
 }
 
 /// The block-type keywords `end_with_type` may insert after `END`.
@@ -157,8 +168,13 @@ fn tokens_equal(src_a: &str, a: Token, src_b: &str, b: Token) -> bool {
             }
             _ => true,
         }
-    } else if is_text_compared(a.kind) {
+    } else if is_text_compared(a.kind) || spans_lines(a.slice(src_a)) {
         a.slice(src_a) == b.slice(src_b)
+    } else if a.kind == Kind::Preprop && a.slice(src_a).starts_with('{') {
+        // `{&name}`: the name is the same name in any case, and the keyword
+        // case style recases it as it does a keyword, but another name is
+        // another reference.
+        a.slice(src_a).eq_ignore_ascii_case(b.slice(src_b))
     } else {
         // Keyword / operator / punctuation: same kind is enough.
         true
@@ -277,6 +293,24 @@ mod tests {
     fn identifier_corruption_trips() {
         // Same kinds/values on both sides, only the identifier text differs.
         assert!(!preserves("MESSAGE cust-num.", "MESSAGE custnum."));
+    }
+
+    #[test]
+    fn a_changed_reference_trips() {
+        // `{&name}` has the kind `Preprop` and no value: only its text tells
+        // one reference from another.
+        assert!(!preserves("x = {&a}.", "x = {&b}."));
+        assert!(preserves("x = {&a}.", "x   =   {&a}."));
+        // The keyword case style recases a reference.
+        assert!(preserves("x = {&a}.", "x = {&A}."));
+    }
+
+    #[test]
+    fn a_lost_carriage_return_inside_a_token_trips() {
+        // A reference that runs to the end of the file, and one that does not.
+        assert!(!preserves("{&a\r\r\n\n", "{&a\r\n\n"));
+        assert!(!preserves("x = {&a\r\r\n}.", "x = {&a\r\n}."));
+        assert!(preserves("x = {&a\r\r\n}.", "x   = {&a\r\r\n}."));
     }
 
     #[test]

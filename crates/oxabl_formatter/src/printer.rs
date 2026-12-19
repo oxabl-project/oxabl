@@ -597,11 +597,21 @@ pub(crate) fn print(
     let content_starts: Vec<usize> = lines.iter().map(|l| l.content_start).collect();
     let mut content: Vec<String> = lines.into_iter().map(|l| l.content).collect();
     // A line ending inside a token is part of its value: `split_lines` took
-    // every `\r` before the `\n` as the terminator, but the emitted line ending
-    // supplies only the `\n` and at most one `\r`. Keep the others.
+    // every `\r` before the `\n` as the terminator, but the flush writes its
+    // own ending after the content. Keep the `\r` bytes that ending does not
+    // write again: all of them for `\n`, all but one for `\r\n`. Dropping one
+    // for `\n` too would cost the token a `\r` on each pass.
+    // The flush writes the file's dominant ending, so that is the one to ask,
+    // and only when a line needs the answer.
+    let mut ending_has_cr: Option<bool> = None;
     for l in (0..n).filter(|&l| ends_inside[l]) {
         let nl = line_starts[l + 1] - 1;
-        let end = if nl > content_starts[l] && src_bytes[nl - 1] == b'\r' {
+        let ends_in_cr = nl > content_starts[l] && src_bytes[nl - 1] == b'\r';
+        let end = if ends_in_cr
+            && *ending_has_cr.get_or_insert_with(|| {
+                crate::ir::dominant_line_ending(source, &oxabl_common::SourceMap::new(source))
+                    .starts_with('\r')
+            }) {
             nl - 1
         } else {
             nl

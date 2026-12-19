@@ -599,6 +599,10 @@ fn the_fuzz_findings_hold_too() {
             let edits = match format_ranges(&text, &program, &style, &ranges) {
                 Ok(edits) => edits,
                 Err(RangeBail::NoStatement) => continue,
+                // A range edit cuts the carriage returns before a line feed
+                // from the line, so it cannot keep the run inside a token that
+                // spans lines. The guard refuses it and the source stands.
+                Err(RangeBail::SemanticGuardTripped) => continue,
                 Err(other) => panic!("{} {ranges:?}: {other}", path.display()),
             };
             let applied = apply(&text, &edits);
