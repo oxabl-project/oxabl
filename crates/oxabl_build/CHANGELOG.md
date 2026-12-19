@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.13.0](https://github.com/oxabl-project/oxabl/compare/oxabl_build-v0.12.3...oxabl_build-v0.13.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **workspace:** read OXABL_DLC_SOURCES at the edge, not inside resolve ([#926](https://github.com/oxabl-project/oxabl/issues/926))
+* **build:** read a cache.toml with the [login] table, and refuse one the client cannot read ([#909](https://github.com/oxabl-project/oxabl/issues/909))
+
+### Features
+
+* **build:** keep compiler warnings across builds and print a build log ([#924](https://github.com/oxabl-project/oxabl/issues/924)) ([4ecefa1](https://github.com/oxabl-project/oxabl/commit/4ecefa1e2852c077b0d68db689fe3b77dfe9397c))
+* **workspace:** read sources in the single-byte code pages of OpenEdge ([#922](https://github.com/oxabl-project/oxabl/issues/922)) ([5e48a53](https://github.com/oxabl-project/oxabl/commit/5e48a53fc544f4b986b50091beabb72c1774780c))
+
+
+### Bug Fixes
+
+* **build:** give a compile key to units with macro-made includes, dead-branch includes and odd &IF conditions ([#923](https://github.com/oxabl-project/oxabl/issues/923)) ([fb6b210](https://github.com/oxabl-project/oxabl/commit/fb6b2102420bd9c377bb8b460a04f98fb0018911))
+* **build:** read a cache.toml with the [login] table, and refuse one the client cannot read ([#909](https://github.com/oxabl-project/oxabl/issues/909)) ([1173f0a](https://github.com/oxabl-project/oxabl/commit/1173f0a1aff985873c681726db924f21967b6b5f)), closes [#814](https://github.com/oxabl-project/oxabl/issues/814)
+* **deps:** patch security advisories (salsa, rusqlite, serde_json, rustls, vite, vitest and others) ([#935](https://github.com/oxabl-project/oxabl/issues/935)) ([ff5690c](https://github.com/oxabl-project/oxabl/commit/ff5690cf33425c9782f6184e9e09e7f0127161c9))
+* **workspace:** read OXABL_DLC_SOURCES at the edge, not inside resolve ([#926](https://github.com/oxabl-project/oxabl/issues/926)) ([c5d8833](https://github.com/oxabl-project/oxabl/commit/c5d8833e012c1d705653db998345f659a3e54354))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_common bumped from 4.0.1 to 5.0.0
+    * oxabl_effects bumped from 0.5.3 to 0.6.0
+    * oxabl_index bumped from 10.0.2 to 11.0.0
+    * oxabl_pipeline bumped from 8.0.2 to 9.0.0
+    * oxabl_semantic bumped from 10.0.2 to 11.0.0
+    * oxabl_workspace bumped from 6.1.0 to 7.0.0
+  * dev-dependencies
+    * oxabl_lexer bumped from 5.0.2 to 6.0.0
+
 ## [0.12.3](https://github.com/oxabl-project/oxabl/compare/oxabl_build-v0.12.2...oxabl_build-v0.12.3) (2026-12-07)
 
 

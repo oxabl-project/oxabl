@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.6.0](https://github.com/oxabl-project/oxabl/compare/oxabl_scope-v0.5.3...oxabl_scope-v0.6.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **deps:** move to string_cache 0.11, which keeps pointer provenance ([#941](https://github.com/oxabl-project/oxabl/issues/941))
+* **schema:** the daemon contract goes from 9 to 10. Public enums of oxabl_effects, oxabl_scope and oxabl_pipeline get new variants.
+
+### Features
+
+* **schema:** field effects, usage index, relations and the integrity rules ([#915](https://github.com/oxabl-project/oxabl/issues/915)) ([d34447c](https://github.com/oxabl-project/oxabl/commit/d34447c7ff42064937cba0d27d159152bd5c0c71))
+
+
+### Bug Fixes
+
+* **deps:** move to string_cache 0.11, which keeps pointer provenance ([#941](https://github.com/oxabl-project/oxabl/issues/941)) ([421b180](https://github.com/oxabl-project/oxabl/commit/421b1802ec24f4f382383e1c612458c7370df945))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_flow bumped from 0.7.3 to 0.7.4
+    * oxabl_lexer bumped from 5.0.2 to 6.0.0
+    * oxabl_schema bumped from 0.8.3 to 0.9.0
+  * dev-dependencies
+    * oxabl_parser bumped from 8.0.3 to 9.0.0
+    * oxabl_schema bumped from 0.8.3 to 0.9.0
+
 ## [0.5.3](https://github.com/oxabl-project/oxabl/compare/oxabl_scope-v0.5.2...oxabl_scope-v0.5.3) (2026-12-07)
 
 

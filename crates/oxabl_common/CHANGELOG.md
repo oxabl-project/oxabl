@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_common-v4.0.1...oxabl_common-v5.0.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **schema:** the daemon contract goes from 9 to 10. Public enums of oxabl_effects, oxabl_scope and oxabl_pipeline get new variants.
+
+### Features
+
+* **schema:** field effects, usage index, relations and the integrity rules ([#915](https://github.com/oxabl-project/oxabl/issues/915)) ([d34447c](https://github.com/oxabl-project/oxabl/commit/d34447c7ff42064937cba0d27d159152bd5c0c71))
+
 ## [4.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl_common-v4.0.0...oxabl_common-v4.0.1) (2026-12-06)
 
 

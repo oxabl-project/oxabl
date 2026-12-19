@@ -1,5 +1,26 @@
 # Changelog
 
+## [4.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_wasm-v3.0.4...oxabl_wasm-v4.0.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **schema:** the daemon contract goes from 9 to 10. Public enums of oxabl_effects, oxabl_scope and oxabl_pipeline get new variants.
+
+### Features
+
+* **schema:** field effects, usage index, relations and the integrity rules ([#915](https://github.com/oxabl-project/oxabl/issues/915)) ([d34447c](https://github.com/oxabl-project/oxabl/commit/d34447c7ff42064937cba0d27d159152bd5c0c71))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl bumped from 10.1.0 to 11.0.0
+    * oxabl_pipeline bumped from 8.0.2 to 9.0.0
+  * dev-dependencies
+    * oxabl_pipeline bumped from 8.0.2 to 9.0.0
+
 ## [3.0.4](https://github.com/oxabl-project/oxabl/compare/oxabl_wasm-v3.0.3...oxabl_wasm-v3.0.4) (2026-12-07)
 
 
