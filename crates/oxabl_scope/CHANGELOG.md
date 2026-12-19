@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.7.0](https://github.com/oxabl-project/oxabl/compare/oxabl_scope-v0.6.0...oxabl_scope-v0.7.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* faster lexer, parser and names, token-equal edits in the daemon, local cache index, JSON proxy ([#943](https://github.com/oxabl-project/oxabl/issues/943))
+
+### Performance Improvements
+
+* faster lexer, parser and names, token-equal edits in the daemon, local cache index, JSON proxy ([#943](https://github.com/oxabl-project/oxabl/issues/943)) ([b86c846](https://github.com/oxabl-project/oxabl/commit/b86c84650a66f43de360af6b8d94ea9bd6da4053))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_ast bumped from 9.0.1 to 10.0.0
+    * oxabl_flow bumped from 0.7.4 to 0.8.0
+    * oxabl_lexer bumped from 6.0.0 to 7.0.0
+    * oxabl_schema bumped from 0.9.0 to 0.10.0
+  * dev-dependencies
+    * oxabl_parser bumped from 9.0.0 to 10.0.0
+    * oxabl_schema bumped from 0.9.0 to 0.10.0
+
 ## [0.6.0](https://github.com/oxabl-project/oxabl/compare/oxabl_scope-v0.5.3...oxabl_scope-v0.6.0) (2026-12-19)
 
 

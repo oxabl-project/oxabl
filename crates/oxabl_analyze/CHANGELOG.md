@@ -1,5 +1,25 @@
 # Changelog
 
+## [9.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl_analyze-v9.0.0...oxabl_analyze-v9.0.1) (2026-12-19)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_ast bumped from 9.0.1 to 10.0.0
+    * oxabl_common bumped from 5.0.0 to 6.0.0
+    * oxabl_lexer bumped from 6.0.0 to 7.0.0
+    * oxabl_lint bumped from 10.0.0 to 11.0.0
+    * oxabl_parser bumped from 9.0.0 to 10.0.0
+    * oxabl_preprocessor bumped from 0.12.4 to 0.12.5
+    * oxabl_schema bumped from 0.9.0 to 0.10.0
+    * oxabl_semantic bumped from 11.0.0 to 12.0.0
+    * oxabl_workspace bumped from 7.0.0 to 7.1.0
+  * dev-dependencies
+    * oxabl_index bumped from 11.0.0 to 12.0.0
+    * oxabl_schema bumped from 0.9.0 to 0.10.0
+
 ## [9.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_analyze-v8.0.2...oxabl_analyze-v9.0.0) (2026-12-19)
 
 

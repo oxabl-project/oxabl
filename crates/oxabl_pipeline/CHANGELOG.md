@@ -1,5 +1,46 @@
 # Changelog
 
+## [10.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_pipeline-v9.0.0...oxabl_pipeline-v10.0.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* faster lexer, parser and names, token-equal edits in the daemon, local cache index, JSON proxy ([#943](https://github.com/oxabl-project/oxabl/issues/943))
+
+### Features
+
+* **style:** a preset key in [workspace.style] ([#856](https://github.com/oxabl-project/oxabl/issues/856)) ([8bcda6e](https://github.com/oxabl-project/oxabl/commit/8bcda6e73c8b5c624ca9e8429b1d2c82d670f221))
+
+
+### Performance Improvements
+
+* faster lexer, parser and names, token-equal edits in the daemon, local cache index, JSON proxy ([#943](https://github.com/oxabl-project/oxabl/issues/943)) ([b86c846](https://github.com/oxabl-project/oxabl/commit/b86c84650a66f43de360af6b8d94ea9bd6da4053))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_effects bumped from 0.6.0 to 0.6.1
+    * oxabl_lexer bumped from 6.0.0 to 7.0.0
+    * oxabl_parser bumped from 9.0.0 to 10.0.0
+    * oxabl_handles bumped from 0.5.4 to 0.6.0
+    * oxabl_flow bumped from 0.7.4 to 0.8.0
+    * oxabl_scope bumped from 0.6.0 to 0.7.0
+    * oxabl_ast bumped from 9.0.1 to 10.0.0
+    * oxabl_analyze bumped from 9.0.0 to 9.0.1
+    * oxabl_common bumped from 5.0.0 to 6.0.0
+    * oxabl_formatter bumped from 5.0.4 to 5.0.5
+    * oxabl_index bumped from 11.0.0 to 12.0.0
+    * oxabl_lint bumped from 10.0.0 to 11.0.0
+    * oxabl_schema bumped from 0.9.0 to 0.10.0
+    * oxabl_semantic bumped from 11.0.0 to 12.0.0
+    * oxabl_workspace bumped from 7.0.0 to 7.1.0
+  * dev-dependencies
+    * oxabl_lexer bumped from 6.0.0 to 7.0.0
+    * oxabl_common bumped from 5.0.0 to 6.0.0
+    * oxabl_schema bumped from 0.9.0 to 0.10.0
+
 ## [9.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_pipeline-v8.0.2...oxabl_pipeline-v9.0.0) (2026-12-19)
 
 

@@ -1,15 +1,15 @@
 [package]
 name = "oxabl_parser"
-version = "9.0.0"
+version = "10.0.0"
 edition = "2024"
 license = "MIT"
 description = "Parser for Progress ABL source code"
 repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_parser"
 
 [dependencies]
-oxabl_ast = { path = "../oxabl_ast", version = "9.0.1" }
-oxabl_common = { path = "../oxabl_common", version = "5.0.0" }
-oxabl_lexer = { path = "../oxabl_lexer", version = "6.0.0" }
+oxabl_ast = { path = "../oxabl_ast", version = "10.0.0" }
+oxabl_common = { path = "../oxabl_common", version = "6.0.0" }
+oxabl_lexer = { path = "../oxabl_lexer", version = "7.0.0" }
 memchr = "2"
 rust_decimal = "1.40.0"
 smallvec = { version = "1", features = ["union"] }
@@ -25,8 +25,8 @@ test-counters = []
 
 [dev-dependencies]
 criterion = { version = "4.3.0", package = "codspeed-criterion-compat" }
-oxabl_preprocessor = { path = "../oxabl_preprocessor", version = "0.12.4" }
-oxabl_workspace = { path = "../oxabl_workspace", version = "7.0.0" }
+oxabl_preprocessor = { path = "../oxabl_preprocessor", version = "0.12.5" }
+oxabl_workspace = { path = "../oxabl_workspace", version = "7.1.0" }
 serde_json = "1"
 
 [[bench]]

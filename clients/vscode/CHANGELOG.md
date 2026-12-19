@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.0](https://github.com/oxabl-project/oxabl/compare/oxabl_vscode-v0.19.0...oxabl_vscode-v0.20.0) (2026-12-19)
+
+
+### Features
+
+* **style:** a preset key in [workspace.style] ([#856](https://github.com/oxabl-project/oxabl/issues/856)) ([8bcda6e](https://github.com/oxabl-project/oxabl/commit/8bcda6e73c8b5c624ca9e8429b1d2c82d670f221))
+
 ## [0.19.0](https://github.com/oxabl-project/oxabl/compare/oxabl_vscode-v0.18.0...oxabl_vscode-v0.19.0) (2026-12-19)
 
 

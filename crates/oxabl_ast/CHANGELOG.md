@@ -1,5 +1,16 @@
 # Changelog
 
+## [10.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_ast-v9.0.1...oxabl_ast-v10.0.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* faster lexer, parser and names, token-equal edits in the daemon, local cache index, JSON proxy ([#943](https://github.com/oxabl-project/oxabl/issues/943))
+
+### Performance Improvements
+
+* faster lexer, parser and names, token-equal edits in the daemon, local cache index, JSON proxy ([#943](https://github.com/oxabl-project/oxabl/issues/943)) ([b86c846](https://github.com/oxabl-project/oxabl/commit/b86c84650a66f43de360af6b8d94ea9bd6da4053))
+
 ## [9.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl_ast-v9.0.0...oxabl_ast-v9.0.1) (2026-12-06)
 
 
