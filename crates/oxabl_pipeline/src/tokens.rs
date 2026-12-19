@@ -96,6 +96,20 @@ fn token_is_clean(text: &str, token: Token) -> bool {
     }
 }
 
+/// Whether `text` holds a `{` that can open a reference to an include file: one
+/// that is not followed by `&` (a preprocessor name or `{&*}`), a digit or `*`
+/// (an argument of the include that holds the text). A define value that holds
+/// one expands the include where the define is used, perhaps inside a string,
+/// and the comments and the white space of the file land in the text there.
+fn holds_file_include(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    memchr::memchr_iter(b'{', bytes).any(|at| {
+        !bytes
+            .get(at + 1)
+            .is_some_and(|b| *b == b'&' || *b == b'*' || b.is_ascii_digit())
+    })
+}
+
 /// Whether the preprocessor ends the string that starts `slice` where the lexer
 /// ends it. The preprocessor knows only the tilde escape; the lexer also reads
 /// some backslash escapes. A string followed by its translation suffix
@@ -400,12 +414,17 @@ fn line_end_in(bytes: &[u8], from: usize, to: usize) -> Option<usize> {
 }
 
 /// Whether the text of a directive line, which the hash keeps whole, also says
-/// what the preprocessor reads of it: it lexes alone, its quotes are of one
-/// kind (a value with both could close a string where it lands), no string in
+/// what the preprocessor reads of it: it lexes alone, it names no include file
+/// (a define value that holds one expands it where the define is used), its
+/// quotes are of one kind (a value with both could close a string where it
+/// lands), no string in
 /// it runs over a line end (the preprocessor ends a define at the line), and no
 /// `~` or `\` outside a string escapes anything but a line end.
 fn directive_is_neutral(line: &str) -> bool {
     if line.contains('"') && line.contains('\'') {
+        return false;
+    }
+    if holds_file_include(line) {
         return false;
     }
     let tokens = tokenize(line);
@@ -610,6 +629,22 @@ mod tests {
         assert!(hash("x = \"{&a}\" + {&b} + \"q\":U. {a.i &n=\"v\"}\n").is_some());
         assert!(hash("x = \"a\"\"b\" + 'c~'d'.\n").is_some());
         assert!(hash("{inc\\a.i}\n").is_some());
+    }
+
+    #[test]
+    fn a_define_that_holds_an_include_has_no_hash() {
+        let none = [
+            "&SCOPED-DEFINE v {inc/q.i}\nx = \"{&v}\".\n",
+            "&GLOBAL-DEFINE v a {inc/q.i &n=1} b\nx = \"{&v}\".\n",
+            "&SCOPED-DEFINE v {{&w}.i}\n",
+        ];
+        for text in none {
+            assert_eq!(hash(text), None, "{text:?}");
+        }
+        // A name, an argument of the include that holds the text, and an
+        // include outside a define stay hashed.
+        assert!(hash("&SCOPED-DEFINE v {&w}\nx = \"{&v} {1} {*} {&*}\".\n").is_some());
+        assert!(hash("{inc/q.i}\nx = 1.\n").is_some());
     }
 
     #[test]

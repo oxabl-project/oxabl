@@ -231,7 +231,7 @@ each token, the number of line ends between two tokens and whether two tokens
 touch, with no comment that a reader of the text can see. A text that the
 preprocessor could read in another way than its tokens has no token hash
 (`{&LINE-NUMBER}`, an open string or comment, a directive line with both
-kinds of quote, a control byte, and the other rules of that section).
+kinds of quote or with an include file reference, a control byte, and the other rules of that section).
 
 When the text at a path changed and both the old and the new text have one
 token hash, the path is token-equal. Its record takes the new text and stamp,

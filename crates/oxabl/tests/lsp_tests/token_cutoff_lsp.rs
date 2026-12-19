@@ -424,6 +424,39 @@ fn an_includer_that_reads_a_file_with_no_token_hash_is_analysed_again() {
     assert_eq!(count, 1, "only the includer with no token hash is analysed");
 }
 
+/// A program that reads `inc/q.i` through `root`, which `edit` of the include
+/// changes in text that the program holds; the program is analysed again and
+/// every answer is that of a new daemon.
+#[track_caller]
+fn assert_reader_analysed_again(root: &str, before: &str, after: &str) {
+    let mut ws = Workspace::with(CONFIG, &[("str.p", root), ("inc/q.i", before)]);
+    let mut session = open_all(&ws);
+    let _ = answers(&mut session, &ws, &ws.open_names());
+
+    let count = edit_and_count(
+        &mut session,
+        &mut ws,
+        "inc/q.i",
+        after.to_string(),
+        2,
+        "an edit of the include",
+    );
+    assert_eq!(count, 1, "only the program that reads it is analysed");
+}
+
+const STRING_OF_DEFINE: &str = "DEFINE VARIABLE x AS CHARACTER NO-UNDO.\n\
+    &SCOPED-DEFINE v {inc/q.i}\nx = \"{&v}\".\nRUN lib/util.p.\nMESSAGE x.\n";
+
+#[test]
+fn a_comment_in_an_include_that_a_define_puts_in_a_string_analyses_the_reader() {
+    assert_reader_analysed_again(STRING_OF_DEFINE, "a /* x */ b\n", "a /* \" */ b\n");
+}
+
+#[test]
+fn white_space_in_an_include_that_a_define_puts_in_a_string_analyses_the_reader() {
+    assert_reader_analysed_again(STRING_OF_DEFINE, "a b\n", "a  b\n");
+}
+
 #[test]
 fn an_include_with_no_token_hash_analyses_every_includer() {
     let mut ws = Workspace::new();

@@ -446,6 +446,9 @@ A file has no token hash, and each edit of it analyses again what read it, when 
 - holds a reference (a token that starts with `{`) that touches a `/`, `*`, quote, `~`,
   `\` or another reference: its value could join that token into a comment, a string or an
   escape (`{&a}/* c */`);
+- holds a directive line with an include file reference (a `{` that no `&`, digit or `*`
+  follows): a define value that holds one expands the include where the define is used,
+  perhaps inside a string, where the comments and the white space of the include are text;
 - holds a directive line or an include reference whose text could expand to an open quote
   or comment where it lands: both kinds of quote, a string over a line end, a `~` or `\`
   that escapes anything but a line end, a comment marker or a `~` in an include reference,

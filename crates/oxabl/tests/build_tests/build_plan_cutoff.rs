@@ -265,3 +265,35 @@ fn a_place_held_in_the_edited_include_is_found_again() {
     let (_, analysed) = plan_counting(&workspace);
     assert_eq!(analysed, Vec::<String>::new());
 }
+
+/// `root` reads `src/inc/a.i`, which holds `before`; the plan settles, `after`
+/// replaces it, and the plan must analyse `src/one.p` again: the comment or the
+/// white space that the token hash drops lands in text that the root reads.
+#[track_caller]
+fn assert_root_analysed_again(root: &str, before: &str, after: &str) {
+    let workspace = Keyed::simple();
+    workspace.write("src/inc/a.i", before);
+    workspace.write("src/one.p", root);
+    workspace.write("src/two.p", "MESSAGE \"two\".\n");
+    plan_counting(&workspace);
+    let (_, settled) = plan_counting(&workspace);
+    assert_eq!(settled, Vec::<String>::new());
+
+    workspace.write("src/inc/a.i", after);
+    let (_, analysed) = plan_counting(&workspace);
+
+    assert_eq!(analysed, ["src/one.p"]);
+}
+
+const STRING_OF_DEFINE: &str = "DEFINE VARIABLE x AS CHARACTER NO-UNDO.\n\
+    &SCOPED-DEFINE v {inc/a.i}\nx = \"{&v}\".\nRUN two.p.\nMESSAGE x.\n";
+
+#[test]
+fn a_comment_in_an_include_that_a_define_puts_in_a_string_analyses_the_reader() {
+    assert_root_analysed_again(STRING_OF_DEFINE, "a /* x */ b\n", "a /* \" */ b\n");
+}
+
+#[test]
+fn white_space_in_an_include_that_a_define_puts_in_a_string_analyses_the_reader() {
+    assert_root_analysed_again(STRING_OF_DEFINE, "a b\n", "a  b\n");
+}
