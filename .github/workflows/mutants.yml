@@ -1,7 +1,7 @@
 # Runs mutation testing over core crates each night. A survivor that is not in
 # .cargo/mutants-baseline.txt fails the job; the job summary lists it in the
 # form of a baseline line, and `mutants.out` is uploaded as an artifact. See
-# the "Mutation testing" section of AGENTS.md.
+# the "Mutation testing" section of docs/agents/testing.md.
 name: Mutants
 
 on:
