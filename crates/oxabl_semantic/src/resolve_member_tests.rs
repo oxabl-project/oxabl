@@ -22,7 +22,7 @@ fn analyze(source: &str) -> Semantic {
 fn methods(sem: &Semantic, name: &str) -> Vec<SymbolId> {
     sem.symbols
         .iter()
-        .filter(|(_, s)| s.kind == SymbolKind::Function && s.name.as_ref() == name)
+        .filter(|(_, s)| s.kind == SymbolKind::Function && s.name.as_str() == name)
         .map(|(id, _)| id)
         .collect()
 }
@@ -30,7 +30,7 @@ fn methods(sem: &Semantic, name: &str) -> Vec<SymbolId> {
 fn class(sem: &Semantic, name: &str) -> SymbolId {
     sem.symbols
         .iter()
-        .find(|(_, s)| s.kind == SymbolKind::Class && s.name.as_ref() == name)
+        .find(|(_, s)| s.kind == SymbolKind::Class && s.name.as_str() == name)
         .map(|(id, _)| id)
         .expect("the class is declared")
 }

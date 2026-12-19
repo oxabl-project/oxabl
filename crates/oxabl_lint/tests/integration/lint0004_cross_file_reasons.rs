@@ -833,7 +833,7 @@ fn shipped_prefix_does_not_hide_a_local_buffer_field_error() {
     let sem = analyze_file(stmts, &ctx);
     assert!(sem.references.iter().any(|(_, resolution)| {
         matches!(resolution, Resolution::Resolved(symbol)
-            if sem.symbols.get(*symbol).name.as_ref() == "lang")
+            if sem.symbols.get(*symbol).name.as_str() == "lang")
     }));
     let found = unknown_table_or_field::run(stmts, &sem, &ctx);
     assert_eq!(found.len(), 1, "{found:?}");

@@ -54,7 +54,7 @@ fn every_case_of_a_name_is_one_symbol() {
     assert_eq!(found.len(), 4);
     let first = resolved(&found[0]).expect("the lower case spelling resolves");
     assert!(found.iter().all(|r| resolved(r) == Some(first)));
-    assert_eq!(semantic.symbols.get(first).name.as_ref(), "order-total");
+    assert_eq!(semantic.symbols.get(first).name.as_str(), "order-total");
 }
 
 #[test]
@@ -120,8 +120,8 @@ fn a_non_ascii_letter_does_not_fold() {
     assert_eq!(find("Ärger"), Some(upper));
     let lower = find("ärger").expect("ärger is a stream of its own");
     assert_ne!(upper, lower, "ä is not the lower case of Ä here");
-    assert_eq!(semantic.symbols.get(upper).name.as_ref(), "Ärger");
-    assert_eq!(semantic.symbols.get(lower).name.as_ref(), "ärger");
+    assert_eq!(semantic.symbols.get(upper).name.as_str(), "Ärger");
+    assert_eq!(semantic.symbols.get(lower).name.as_str(), "ärger");
     assert!(
         semantic.diagnostics.is_empty(),
         "{:?}",
@@ -156,7 +156,7 @@ fn a_name_of_the_scope_tree_is_found_by_any_spelling() {
     let sym = tree
         .resolve_name(root, NamespaceId::Values, "ORDER-TOTAL")
         .expect("any case finds the variable");
-    assert_eq!(semantic.symbols.get(sym).name.as_ref(), "order-total");
+    assert_eq!(semantic.symbols.get(sym).name.as_str(), "order-total");
     assert!(
         tree.resolve_name(root, NamespaceId::Values, "local-rate")
             .is_none(),

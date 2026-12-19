@@ -89,7 +89,7 @@ impl Engine<'_, '_, '_, '_> {
         let word = &self.request.text[self.found.word_start as usize..self.request.offset as usize];
         let mut items: Vec<Candidate> = schema
             .tables()
-            .filter(|(_, table)| !table.name.as_ref().starts_with('_') || word.starts_with('_'))
+            .filter(|(_, table)| !table.name.as_str().starts_with('_') || word.starts_with('_'))
             .map(|(id, table)| {
                 let database = several
                     .then(|| schema.table_source(id))

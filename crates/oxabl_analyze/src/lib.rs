@@ -429,7 +429,7 @@ fn write_scopes_and_symbols(out: &mut String, sem: &Semantic) {
             "  [{:>3}] {:<10} {:<14} scope={:<3} reads={} writes={} ty={}{} origin={}",
             id.raw(),
             format!("{:?}", sym.kind),
-            sym.name.as_ref(),
+            sym.name.as_str(),
             sym.declared_in.raw(),
             sym.read_count,
             sym.write_count,
@@ -545,7 +545,7 @@ fn symbols_json(sem: &Semantic) -> Value {
             let (data_type, data_type_source) = symbol_display_type(sem, id, sym);
             SymbolRow {
                 id: id.raw(),
-                name: sym.name.as_ref().to_string(),
+                name: sym.name.as_str().to_string(),
                 namespace: namespace_str(sym.namespace),
                 kind: symbol_kind_str(sym.kind),
                 declared_in: sym.declared_in.raw(),
@@ -706,7 +706,7 @@ fn references_json(sem: &Semantic) -> Value {
                 node: nid.as_u32(),
                 resolution: ResolutionKind::Unresolved,
                 symbol: None,
-                name: Some(name.as_ref().to_string()),
+                name: Some(name.as_str().to_string()),
                 reason: Some(unresolved_reason_str(*reason)),
                 origin: None,
             },

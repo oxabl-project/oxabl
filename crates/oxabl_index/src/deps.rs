@@ -1116,7 +1116,7 @@ fn class_edges(
         };
         unresolved.push(UnresolvedReference {
             kind: EdgeKind::ClassReference,
-            name: name.as_ref().to_string(),
+            name: name.as_str().to_string(),
             reason,
             span,
             include_site,
@@ -1175,10 +1175,10 @@ fn unlinked_run_rows(
 ) {
     for run in inputs.semantic.symbols.unlinked_runs() {
         let (span, include_site) = sites_of(inputs, run.span);
-        let name = if run.name.as_ref().is_empty() {
+        let name = if run.name.as_str().is_empty() {
             COMPUTED_RUN_TARGET.to_string()
         } else {
-            run.name.as_ref().to_string()
+            run.name.as_str().to_string()
         };
         if let Some(file) = run.located {
             edges.push(DependencyEdge {

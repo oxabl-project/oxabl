@@ -158,7 +158,7 @@ fn display_name(sym: &Symbol, source: &str) -> String {
     source
         .get(start..end)
         .map(str::to_string)
-        .unwrap_or_else(|| sym.name.as_ref().to_string())
+        .unwrap_or_else(|| sym.name.as_str().to_string())
 }
 
 mod paths {

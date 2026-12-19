@@ -162,6 +162,6 @@ pub fn display_name(sym: &Symbol, source: &str) -> String {
     if end > start && end <= source.len() {
         source[start..end].to_string()
     } else {
-        sym.name.as_ref().to_string()
+        sym.name.as_str().to_string()
     }
 }

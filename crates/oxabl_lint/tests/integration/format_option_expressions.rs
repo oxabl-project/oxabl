@@ -69,7 +69,7 @@ fn resolved_to(sem: &Semantic, name: &str, kind: SymbolKind) -> usize {
         .filter(|(_, r)| match r {
             Resolution::Resolved(sym) => {
                 let s = sem.symbols.get(*sym);
-                s.name.as_ref() == name && s.kind == kind
+                s.name.as_str() == name && s.kind == kind
             }
             Resolution::Unresolved { .. } => false,
         })
@@ -88,7 +88,7 @@ fn a_table_and_field_in_an_option_expression_resolve() {
         assert!(
             sem.symbols
                 .iter()
-                .any(|(_, s)| s.table_id.is_some() && s.name.as_ref() == "account"),
+                .any(|(_, s)| s.table_id.is_some() && s.name.as_str() == "account"),
             "{source}: no schema-bound symbol for the table"
         );
         assert!(messages(&diags, LINT0003).is_empty(), "{source}: {diags:?}");

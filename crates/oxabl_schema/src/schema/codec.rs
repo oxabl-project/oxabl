@@ -108,8 +108,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(Schema, Vec<Diagnostic>)> {
     schema.by_name.sort_unstable_by(|a, b| {
         arena[a.index()]
             .name
-            .as_ref()
-            .cmp(arena[b.index()].name.as_ref())
+            .as_str()
+            .cmp(arena[b.index()].name.as_str())
     });
     let sequences = r.count(MIN_SEQUENCE)?;
     for _ in 0..sequences {

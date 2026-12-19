@@ -57,7 +57,7 @@ fn variables(r: &Run, name: &str) -> Vec<Option<ResolvedType>> {
         .filter(|s| {
             s.kind == SymbolKind::Variable
                 && s.namespace == NamespaceId::Values
-                && s.name.as_ref() == name
+                && s.name.as_str() == name
         })
         .map(|s| s.data_type.clone())
         .collect()

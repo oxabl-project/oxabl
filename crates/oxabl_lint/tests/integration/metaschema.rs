@@ -428,7 +428,7 @@ IF AVAILABLE _file THEN
         sem.references.iter().any(|(_, r)| matches!(
             r,
             Resolution::Unresolved { name, reason: UnresolvedReason::NoSchema }
-                if name.as_ref() == "_file"
+                if name.as_str() == "_file"
         )),
         "`AVAILABLE _file` must be unresolved for want of a schema"
     );
@@ -457,7 +457,7 @@ fn unqualified_metaschema_fields_in_record_phrase() {
             assert!(
                 sem.references.iter().any(|(_, r)| {
                     matches!(r, oxabl_semantic::Resolution::Resolved(sym)
-                    if sem.symbols.get(*sym).name.as_ref() == name)
+                    if sem.symbols.get(*sym).name.as_str() == name)
                 }),
                 "{name} must resolve with loaded={}",
                 ctx.schema_loaded
