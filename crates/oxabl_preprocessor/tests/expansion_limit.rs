@@ -194,7 +194,11 @@ fn positional_arguments_cross_the_limit_where_their_bytes_pass_it() {
     // A digit before a brace is no reference, so it is charged nothing.
     let files = [(
         "/inc/define.i",
-        format!("&SCOPED-DEFINE v {}a1}}\n{{&v}}\n", "{1}".repeat(15)),
+        format!(
+            "&SCOPED-DEFINE v {}{}\n{{&v}}\n",
+            "{1}".repeat(15),
+            "a1}".repeat(4)
+        ),
     )];
     let result = preprocess(&format!("{{define.i {argument}}}"), &files);
     assert_eq!(limit_diagnostics(&result), 0, "{:?}", codes(&result));
