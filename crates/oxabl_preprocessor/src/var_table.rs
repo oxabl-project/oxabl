@@ -774,6 +774,21 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
+    fn merge_globals_replaces_a_changed_value_and_keeps_an_unchanged_one() {
+        let mut from = PreprocVarTable::new();
+        from.define_global("A", "new");
+        from.define_global("B", "same");
+        let mut table = PreprocVarTable::new();
+        table.define_global("A", "old");
+        table.define_global("B", "same");
+        table.merge_globals(&from);
+        assert_eq!(table.get("A").map(|v| &**v), Some("new"));
+        assert_eq!(table.get("B").map(|v| &**v), Some("same"));
+        assert_eq!(table.origin("A"), Some(Origin::Global));
+    }
+
+    #[test]
     fn an_argument_is_visible_only_in_the_scope_that_made_it() {
         let mut table = PreprocVarTable::new();
         table.define("X", "main");

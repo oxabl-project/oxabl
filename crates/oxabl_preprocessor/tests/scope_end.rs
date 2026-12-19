@@ -69,3 +69,15 @@ fn a_later_include_does_not_read_what_an_earlier_one_left() {
         "{result:?}"
     );
 }
+
+#[test]
+fn a_global_define_below_a_hidden_argument_does_not_replace_a_scoped_name() {
+    // The AVM rejects a global define over a scoped name. In `b.i` the argument
+    // of `a.i` is hidden, and the scoped name of the main file is what is below.
+    let files = [
+        ("/inc/a.i", "{b.i}\n"),
+        ("/inc/b.i", "&GLOBAL-DEFINE x g\n"),
+    ];
+    let result = text(&files, "&SCOPED-DEFINE x s\n{a.i &x=arg}\n[{&x}]");
+    assert!(result.ends_with("[s]"), "{result:?}");
+}
