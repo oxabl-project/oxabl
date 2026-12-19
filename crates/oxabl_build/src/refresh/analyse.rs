@@ -37,6 +37,10 @@ impl Analyser<'_> {
             run: &run,
         };
         parallel::map(nodes, |node| {
+            let label = || self.interner.name_of(node.id).unwrap_or_default();
+            oxabl_common::test_tally::within(label, || {
+                oxabl_common::test_tally::count(oxabl_common::test_tally::BUILD_ANALYSIS);
+            });
             let (text, hash) = self.fs.inner().read_hashed(&node.path);
             let analysis = match text {
                 Ok(text) => {

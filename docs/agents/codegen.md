@@ -7,7 +7,7 @@ The lexer uses generated code for ABL keywords, operators, and the keyword match
 cargo run -p oxabl_codegen
 
 # Write specific file(s)
-cargo run -p oxabl_codegen -- kind     # Writes kind.rs (enum + match function)
+cargo run -p oxabl_codegen -- kind     # Writes kind.rs (enum, `Kind::ALL` + keyword spelling table)
 cargo run -p oxabl_codegen -- atoms    # Writes build.rs (complete file)
 cargo run -p oxabl_codegen -- callable # Writes callable.rs (is_callable_kind)
 cargo run -p oxabl_codegen -- builtins # Writes builtins.rs (built-in function registry)

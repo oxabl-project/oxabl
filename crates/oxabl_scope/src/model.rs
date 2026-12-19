@@ -267,6 +267,12 @@ impl Buffer {
     }
 }
 
+// The size of a reference is locked: the unit has one for each record or field
+// it names. The check runs on 64-bit targets only. Raise the bound only on
+// purpose.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Reference>() <= 32);
+
 /// One reference to a buffer, resolved: a buffer position (`FIND b`,
 /// `CREATE b`), a buffer name in an expression (`AVAILABLE b`), or a field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

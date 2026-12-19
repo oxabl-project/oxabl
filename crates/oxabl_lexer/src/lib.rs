@@ -16,9 +16,13 @@ use rust_decimal::Decimal;
 
 mod builtins;
 mod callable;
+mod fold;
+#[cfg(test)]
+mod keyword_table_tests;
+mod keywords;
 mod kind;
 mod reserved;
-use crate::kind::match_keyword;
+use crate::keywords::match_keyword;
 pub use builtins::{BUILTIN_FUNCTIONS, is_builtin_function};
 pub use callable::{CALLABLE_FUNCTION_KINDS, is_callable_kind};
 pub use kind::Kind;
@@ -191,7 +195,10 @@ impl Token {
 /// `raw` unchanged in the common case where no backslash is present.
 #[inline]
 pub fn normalize_identifier(raw: &str) -> Cow<'_, str> {
-    if memchr::memchr(b'\\', raw.as_bytes()).is_some() {
+    // The parser calls this for each name it interns, and names are short:
+    // `<[u8]>::contains` scans them inline, where `memchr::memchr` pays its
+    // dispatch on every call (about 45 instructions for a 10-byte name).
+    if raw.as_bytes().contains(&b'\\') {
         Cow::Owned(raw.replace('\\', ""))
     } else {
         Cow::Borrowed(raw)
@@ -467,6 +474,7 @@ impl<'a> Lexer<'a> {
         debug_assert!(self.source.is_char_boundary(self.pos));
     }
 
+    #[inline(always)]
     fn skip_whitespace(&mut self) {
         let bytes = self.bytes;
         loop {
@@ -517,6 +525,7 @@ impl<'a> Lexer<'a> {
         false
     }
 
+    #[inline(never)]
     fn read_next_kind(&mut self, start: usize) -> Kind {
         while let Some(&b) = self.bytes.get(self.pos) {
             self.pos += 1;
@@ -682,12 +691,22 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    // Read and return the next token in the source.
+    // Read and return the next token in the source. A word, about half of
+    // the tokens, is read here; every other token in `read_next_kind`, which
+    // stays out of line so that this function, inlined in the loop of
+    // `tokenize`, keeps few registers.
+    #[inline(always)]
     fn read_next_token(&mut self) -> Token {
         debug_assert!(self.source.is_char_boundary(self.pos));
         self.skip_whitespace();
         let start = self.pos;
-        let mut kind = self.read_next_kind(start);
+        let mut kind = match self.bytes.get(start) {
+            Some(b'a'..=b'z' | b'A'..=b'Z' | b'_') => {
+                self.pos = start + 1;
+                self.read_identifier_or_keyword(start)
+            }
+            _ => self.read_next_kind(start),
+        };
 
         // If EOF reached while inside a &DEFINE directive, emit PreprocEnd first.
         // The next call will produce Eof.
@@ -708,12 +727,12 @@ impl<'a> Lexer<'a> {
 
     /// Try to read a space-separated lock type (e.g., "NO LOCK", "SHARE LOCK", "EXCLUSIVE LOCK").
     /// Called only when the scanned word already matched `No`, `ShareLock`, or `ExclusiveLock`.
-    fn try_read_space_separated_lock(&mut self, first_word: &str) -> Option<Kind> {
-        let lock_kind = if first_word.eq_ignore_ascii_case("no") {
+    fn try_read_space_separated_lock(&mut self, first_word: &[u8]) -> Option<Kind> {
+        let lock_kind = if first_word.eq_ignore_ascii_case(b"no") {
             Kind::NoLock
-        } else if first_word.eq_ignore_ascii_case("share") {
+        } else if first_word.eq_ignore_ascii_case(b"share") {
             Kind::ShareLock
-        } else if first_word.eq_ignore_ascii_case("exclusive") {
+        } else if first_word.eq_ignore_ascii_case(b"exclusive") {
             Kind::ExclusiveLock
         } else {
             return None;
@@ -750,13 +769,14 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// Classify a normalized word as a keyword, space-separated lock type, or
-    /// identifier.
-    #[inline]
-    fn classify_word(&mut self, text: &str) -> Kind {
-        let kind = match_keyword(text).unwrap_or(Kind::Identifier);
+    /// Classify the normalized word `window[..len]` as a keyword,
+    /// space-separated lock type, or identifier. The bytes after the word in
+    /// `window` let the keyword matcher load the word as two `u64`s.
+    #[inline(always)]
+    fn classify_word(&mut self, window: &[u8], len: usize) -> Kind {
+        let kind = match_keyword(window, len).unwrap_or(Kind::Identifier);
         if matches!(kind, Kind::No | Kind::ShareLock | Kind::ExclusiveLock)
-            && let Some(lock_kind) = self.try_read_space_separated_lock(text)
+            && let Some(lock_kind) = self.try_read_space_separated_lock(&window[..len])
         {
             return lock_kind;
         }
@@ -764,6 +784,7 @@ impl<'a> Lexer<'a> {
     }
 
     /// Reads the word that will resolve to either a keyword or identifier.
+    #[inline(always)]
     fn read_identifier_or_keyword(&mut self, start: usize) -> Kind {
         // Keep consuming alphanumeric chars, underscores, hyphens, '#', '$', '%' and '&'.
         // ABL allows them in identifiers (e.g. pPrintDoc#, v-tot-sum$, r&d).
@@ -790,11 +811,10 @@ impl<'a> Lexer<'a> {
         }
         self.pos = pos;
 
-        let raw = &self.source[start..pos];
         if !escaped {
-            return self.classify_word(raw);
+            return self.classify_word(&bytes[start..], pos - start);
         }
-        self.classify_escaped_word(raw)
+        self.classify_escaped_word(&self.source[start..pos])
     }
 
     /// Whether the bytes at `pos` spell the directive `&THEN`, a whole word.
@@ -824,10 +844,7 @@ impl<'a> Lexer<'a> {
             buf[len] = b;
             len += 1;
         }
-        match std::str::from_utf8(&buf[..len]) {
-            Ok(text) => self.classify_word(text),
-            Err(_) => Kind::Identifier,
-        }
+        self.classify_word(&buf, len)
     }
 
     /// Peek past the quote at `self.pos` and decide whether it should be
@@ -1032,8 +1049,7 @@ impl<'a> Lexer<'a> {
             Some(offset) => self.pos += offset + 1,
             None => self.pos = self.bytes.len(),
         }
-        let text = &self.source[start..self.pos];
-        match_keyword(text).unwrap_or(Kind::Preprop)
+        match_keyword(&self.bytes[start..], self.pos - start).unwrap_or(Kind::Preprop)
     }
 
     /// Reads an include file reference like `{file.i}` or `{file.i arg1 arg2}`.
@@ -1097,8 +1113,7 @@ impl<'a> Lexer<'a> {
             }
         }
 
-        let text = &self.source[start..self.pos];
-        let kind = match_keyword(text).unwrap_or(Kind::Invalid);
+        let kind = match_keyword(&self.bytes[start..], self.pos - start).unwrap_or(Kind::Invalid);
 
         if matches!(kind, Kind::PreprocScopedDefine | Kind::PreprocGlobalDefine) {
             self.in_directive = true;

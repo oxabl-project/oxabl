@@ -38,6 +38,10 @@ rustc-hash = "2"
 oxabl_schema = { path = "../oxabl_schema", version = "0.9.0", features = [
     "test-support",
 ] }
+# Tests only: `declared_head` counts the bytes `declared_name` lexes.
+oxabl_lexer = { path = "../oxabl_lexer", version = "6.0.0", features = [
+    "test-counters",
+] }
 
 # Not on the workspace lints yet: its counts are in tigerstyle-ratchet.txt
 # (docs/TIGER_STYLE.md). The empty table tells cargo that this is on purpose.

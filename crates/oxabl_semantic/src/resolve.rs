@@ -27,11 +27,11 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use oxabl_ast::{
-    AccessModifier, AstPools, BufferTarget, CreateTarget, DataType, DisplayItem, ExprId, ExprList,
-    Expression, ExpressionKind, FoldedNameId, FoldedNames, FrameField, HandleParamKind, Identifier,
-    NodeId, OnAction, OnKind, ParameterDirection, ParameterExtent, ParameterType,
-    PersistentRunTarget, RunTarget, Span, Statement, StatementKind, StmtId, StmtList,
-    StreamOperation, SubscribeTarget, TypeArguments, TypeSource, UsingSource,
+    AccessModifier, AstPools, BufferTarget, CreateHandle, CreateTarget, DataType, DisplayItem,
+    ExprId, ExprList, Expression, ExpressionKind, FoldedNameId, FoldedNames, FrameField,
+    HandleParamKind, Identifier, NodeId, OnAction, OnKind, ParameterDirection, ParameterExtent,
+    ParameterType, PersistentRunTarget, RunTarget, Span, Statement, StatementKind, StmtId,
+    StmtList, StreamOperation, SubscribeTarget, TypeArguments, TypeSource, UsingSource,
 };
 use oxabl_common::{Diagnostic, VirtualSpan};
 use oxabl_lexer::is_builtin_function;
@@ -1052,13 +1052,13 @@ impl<'a> Walker<'a> {
             }
             // A widget create's TRIGGERS phrase: one scope for all its trigger bodies.
             StatementKind::Create {
-                target: CreateTarget::Handle { triggers, .. },
+                target: CreateTarget::Handle(create),
                 ..
-            } if !triggers.is_empty() => {
+            } if !create.triggers.is_empty() => {
                 let ts = self
                     .tree
                     .push(ScopeKind::Trigger, scope, stmt.id, self.scope_span(stmt));
-                for trigger in triggers {
+                for trigger in &create.triggers {
                     if let oxabl_ast::OnAction::Block(body) = &trigger.action {
                         self.walk_statement(self.ctx.pools.stmt(*body), ts);
                     }
@@ -4123,7 +4123,7 @@ impl<'a> ResolveWalker<'a> {
                         self.walk_expression(w, scope, AccessMode::Read);
                     }
                 }
-                self.walk_except_fields(items, except, scope);
+                self.walk_except_fields(items, self.ctx.pools.exprs(*except), scope);
                 if let Some(fr) = frame {
                     self.resolve_statement_ident(
                         fr,
@@ -4527,16 +4527,17 @@ impl<'a> ResolveWalker<'a> {
                         AccessMode::Write,
                     );
                 }
-                CreateTarget::Handle {
-                    handle,
-                    widget_pool,
-                    class,
-                    assignments,
-                    triggers,
-                    connect,
-                    for_table,
-                    ..
-                } => {
+                CreateTarget::Handle(create) => {
+                    let CreateHandle {
+                        handle,
+                        widget_pool,
+                        class,
+                        assignments,
+                        triggers,
+                        connect,
+                        for_table,
+                        ..
+                    } = &**create;
                     // Under a FRAME or PARENT the widget tree owns the widget, so
                     // the handle needs no later read.
                     let owned = assignments.iter().any(|a| {
@@ -12317,7 +12318,7 @@ mod tests {
                     expression: use_x,
                     when_condition: None,
                 }],
-                except: vec![],
+                except: oxabl_ast::ExprList::EMPTY,
                 frame: None,
             }),
         ];

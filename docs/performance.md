@@ -37,6 +37,8 @@ reads the disk, but outside the measured part.
 | `semantic/large/nested_blocks/{declare,resolve,check}` | 400 procedures with blocks 8 deep | the scope lookup of the resolve pass |
 | `parser/temp_tables_v2` | `resources/bench_parser_temp_tables_v2.abl` | the parse of temp-table definitions |
 | `parser/pipeline_with_includes_in_memory` | `bench_preprocessor_pipeline.abl` and its includes in memory | preprocess, lex, parse |
+| `throughput/lex/{lsp_bench_expanded,1mb}`, `throughput/lex_parse/{lsp_bench_expanded,1mb}` | `lsp_bench.p` with its includes expanded; the input of `lexer/large_mixed/1mb` | `tokenize`, and `tokenize` then `parse_program` with the drop of the tree. Criterion prints MiB/s (`Throughput::Bytes` of the lexed text) |
+| `throughput/front_end/lsp_bench` | `lsp_bench.p` and its two includes in memory | the preprocessor, then the lex and the parse of the expanded text, in MiB/s of that text |
 
 `parser/temp_tables` measures the error recovery: its fixture names a field
 `status`, which is a reserved keyword. Its input does not change, so its
@@ -137,12 +139,12 @@ compares the bytes that the returned `Program` keeps:
 | Stage | Allocations | Bytes | Kept |
 | --- | --- | --- | --- |
 | lex | 1 | 310,284 | |
-| parse | 26 | 798,849 | 769,213 |
+| parse | 26 | 687,145 | 655,477 |
 
 The kept bytes include the capacity that the pools of the program do not use:
 the parser sizes the pools from the number of tokens and does not shrink them,
 and a shrink of the expression pool alone costs 4% of the instructions of this
-parse. The statement pool holds 1,771 statements of 112 bytes in 2,031 slots.
+parse. The statement pool holds 1,771 statements of 96 bytes in 2,031 slots.
 The ASSIGN pairs and the RUN arguments are ranges of flat vectors of the same
 pool, so a statement with a list of them costs no allocation of its own. The
 lists of statement ids are ranges of one vector, so a block body costs no
@@ -191,10 +193,15 @@ length of the source asks for 34,174 bytes for the slice.
 ### Type sizes
 
 A `const` assertion holds the size of each type that a file has many of:
-`Token` (12 bytes), `NameId` (4), `ExprId` (4), `ExprList`
-(8), `StmtId` (4), `StmtList` (8), `AssignList` (8), `RunArgList` (8), `Identifier` (12), `Literal` (32), `Expression` (48), `StatementKind` (88), `Statement` (112),
-`Scope` (48), `BindingMap` (80) and `Symbol` (64), and `FoldedNameId` is 4. A type that grows does not
-compile. `Expression` is also `Copy` and has no drop glue. To see the sizes of the
+`Token` (12 bytes), `Span` (8), `NodeId` (4), `NameId` (4), `ExprId` (4), `ExprList`
+(8), `StmtId` (4), `StmtList` (8), `AssignList` (8), `RunArgList` (8), `AssignPair`,
+`RunArgument` and `DisplayItem` (8 each), `Identifier` (12), `Literal` (28),
+`Expression` (40), `StatementKind` (72), `Statement` (96), `DataType` and `TypeSource`
+(24), `ParameterType` (56), `OnKind` (56), `CreateTarget` (16), `Scope` (48),
+`BindingMap` (80), `Symbol` (64), `Site` (32), the scope model's `Reference` (32), the
+flow graph's `Node` (40) and `Edge` (16), the index's `CallSite` and `DependencyEdge`
+(64 each) and the daemon's `KeptFile` (320). `FoldedNameId` is 4. A type that grows does
+not compile. `Expression` is also `Copy` and has no drop glue. To see the sizes of the
 variants:
 
 ```sh
@@ -202,6 +209,30 @@ touch crates/oxabl_ast/src/lib.rs
 CARGO_INCREMENTAL=0 cargo +nightly rustc -q -p oxabl_ast --lib --target-dir target/nightly-sizes -- -Zprint-type-sizes \
   | grep -A4 'type: .statement::StatementKind'
 ```
+
+#### Where the bytes are
+
+The parse of `lsp_bench.p` keeps 655,477 bytes. The expression pool is the
+largest part (10,155 slots of 40 bytes, 8,259 in use), then the statement pool
+(2,031 slots of 96 bytes). The next steps, with the bytes each would save on
+this input:
+
+- `Expression` from 40 to 32 bytes (-81 KB). Put the four payloads wider than
+  16 bytes in side pools of `ExprPool`, as `PreprocIfId` and `TypeArgsId`
+  already are: `FunctionCall` and `MethodCall` (a `CallId`), `CanFind`, and
+  the value of a decimal literal. Then `ExpressionKind` is 20 bytes. About 150
+  match sites change (`FunctionCall` 65, `MethodCall` 26, `CanFind` 14, decimal
+  literals 46), and a call node reads one more cache line.
+- `Statement` from 96 to 88 bytes (-16 KB) needs `Method` (68 bytes of fields),
+  `Class` (67), `DefineBuffer` (66) and `DefineParameter` (65) at 64 or less: a
+  flags byte for the `STATIC`, `ABSTRACT` and `OVERRIDE` of a method and a
+  boxed `EXTENT` fit the first. To 80 bytes, move `skipped_tail` (8 bytes in
+  every statement, set in 4% of the statements of the mixed fixtures) to a pool
+  of its own, with the names of all tails in one flat vector.
+- `DataType` and `TypeSource` from 24 to 16 bytes: `DataType::Class(String)`
+  makes both 24. A class name as a `NameId` in the name pool also saves one
+  allocation for each class-typed declaration, and needs the pools at 38 sites.
+  A `Box<str>` does not help: the enum still needs a tag.
 
 ## The generated workspace
 
@@ -407,6 +438,176 @@ python3 -I scripts/bench/callgrind_summary.py target/check.out      # the summar
 
 To count only one stage, use `--toggle-collect='*parse_program*'`.
 
+### MiB/s of each stage on a workspace
+
+The example `front_end_throughput` of `oxabl_bench` reads a workspace into
+memory, then preprocesses, lexes and parses each root (`.p`, `.w`, `.cls`) on
+one thread with the include paths `<dir>` and `<dir>/src` of a generated
+workspace. It prints the time and the MiB/s of the expanded text of each stage,
+and a hash of every token's kind and span, so two builds can be shown to lex a
+workspace to the same tokens. The third argument stops each root after
+`preprocess` or `lex`; the difference of the instructions of two runs is the
+cost of one stage, which the load of the machine does not change. With `tree`
+it also prints a hash of the `Debug` text of every tree, so two builds can be
+shown to parse the same trees.
+
+```sh
+cargo build --release -p oxabl_bench --example front_end_throughput --bin gen-workspace
+target/release/gen-workspace --preset erp /tmp/erp
+target/release/examples/front_end_throughput /tmp/erp 1          # every stage
+perf stat -e instructions:u target/release/examples/front_end_throughput /tmp/erp 1 lex
+```
+
+## The lexer
+
+The lexer reads each word once with a byte loop and asks the keyword matcher
+(`crates/oxabl_lexer/src/keywords.rs`) for its kind. On the `medium`
+workspace, 8.6 M of the 18.2 M tokens of the expanded text are words, so the
+matcher runs for about half of the tokens.
+
+The matcher is a hash table that a `const fn` builds at compile time from the
+generated `SPELLINGS`. Instructions of the lex (`perf stat -e instructions:u`,
+`front_end_throughput` with `lex` minus the same with `preprocess`, release
+build, the `erp` workspace of 1,320 MiB of expanded text and 239.7 M tokens):
+50.15 G with the old `(length, first byte)` jump and a `memcmp` for each
+spelling, 42.92 G with the table (−14.4%). Under callgrind on the `medium`
+workspace, `tokenize` went from 3,757 M to 3,222 M instructions, and the
+matcher with its caller from 1,049 M (121 for each word, a third of them in
+`memcmp`) to about 600 M.
+
+`tokenize` inlines `read_next_token`, and with it the whitespace skip and the
+read of a word; every other token goes to `read_next_kind`, which stays out of
+line. On the `erp` workspace this cut the cycles of the run that stops after
+the lex by 9.7% (15.98 G to 14.43 G, `perf stat -e cycles:u`, under load) and
+its instructions by 3.5%: a call and a return for each word, with the six
+registers that the large function saved, cost more cycles than instructions.
+
+Tries that did not help: integer compares in the old buckets (`match` on the
+folded words) cost as much as the `memcmp`, because the fold of each byte and
+the masks cost as much as the calls; and `#[inline(always)]` on the whole of
+`read_next_token` with `read_next_kind` inlined in it, which added 5% to the
+instructions of `tokenize`.
+
+## The parser's expressions
+
+The expression grammar has a function for each level: `parse_or`,
+`parse_and`, `parse_comparison`, `parse_additive`, `parse_multiplicative`,
+`parse_unary`. Each level parsed its first operand through the level below,
+so every operand went down and back up through all of them, with a call and a
+check of the next token at each one, also when no operator followed, which is
+the case for most operands. Each entry level now parses its first operand with
+`parse_unary` and returns it at once when the next token cannot go on with a
+binary expression at any level (`binary_operator_follows`); otherwise it goes
+on with the first operand through `parse_<level>_from`, the old body.
+`every_binary_form_goes_on_after_its_first_operand` in
+`crates/oxabl_parser/src/parser/tests.rs` fails when a level reads a token as
+an operator that the check misses.
+
+On the `erp` workspace the parse took 9.1% fewer instructions (84.20 G to
+76.51 G, `perf stat -e instructions:u`, the run that parses minus the run that
+stops after the lex) and 28% fewer branch misses; the parse went from 151 to
+175 MiB/s under load. The trees are the same: `front_end_throughput <dir> 1
+tree` gives the same hash of the `Debug` text of every tree before and after,
+on the `medium` and the `erp` workspaces.
+
+## The parser's cursor, names and tables
+
+A second round on the parser, measured the same way (`perf stat -e
+instructions:u` on `front_end_throughput <erp> 1 parse` minus the same run
+with `lex`, one thread, the trees and the tokens checked with the `tree` stop
+on `medium` and `erp`). The parse went from 72.22 G to 55.10 G instructions
+(−23.7%), and its branch misses from 77 M to 56 M:
+
+| Change | Parse instructions (erp) |
+| --- | ---: |
+| `Parser::cur`, a copy of the token at the cursor that `advance` and `seek` keep, in place of a clamped, bounds-checked read of the slice for each check | −9.0% |
+| the name interner: a hash of at most two words for a name of up to 16 bytes, and an open-addressing table of `(id, start, length)` slots, with no hashbrown, no FxHash and no `memcmp` for a short name | −4.0% |
+| `advance` gives the token from `cur` and walks the comments from the token it loaded | −2.2% |
+| `can_be_identifier` and `binary_operator_follows` read a `[bool; Kind::COUNT]` table built at compile time from `Kind::ALL` | −3.2% and −2.4% |
+| the rare forms of `parse_unary`, `parse_primary_inner` and `parse_ternary` out of line, so the common path is a jump with no saved registers | −2.9%, −1.9% and −0.8% |
+
+Every rewind goes through `Parser::seek`, which keeps `cur`; a debug assertion
+in `peek` checks the copy against the slice. A release build with
+`debug-assertions` on parses the `medium` and `erp` workspaces with no failure.
+
+Tries that did not help, with the numbers:
+
+- A statement pool sized from the count of periods that end a statement, in
+  place of one slot for 10 tokens. The vector then never grew on `erp`, but the
+  count cost more than it saved: +1.7 G instructions with a scan of the bytes
+  and +2.5 G with a scan of the tokens, and no difference in cycles. The copy
+  of a growth is `rep movsb` in glibc, a few instructions, so callgrind (where
+  `memcpy` is a loop) shows a gain that a native run does not.
+- `ParseResult` with a boxed `ParseError`, so a result fits in two registers:
+  −0.3% instructions and no difference in cycles.
+- `prev_end` kept by `advance` in place of a scan back over comments: −0.7%.
+  The parser keeps the scan, which needs no state that a rewind must restore.
+- `parse_postfix` split at its first token (−0.1%), the `CASE` branches
+  gathered on the stack (−0.1%), `NameInterner::intern` inlined in the parser
+  (−0.2%), and a digit loop in front of `str::parse` for an integer literal
+  (no gain).
+- Reuse of the token vector and the pools across the files of a worker. Under
+  jemalloc, the allocator of the release binary, the allocator takes 3.3% of
+  the samples of the whole front end (`perf record`), and the parse adds 21 k
+  page faults on `erp` (128 k under glibc); the change to every batch driver
+  was not made for that.
+
+## Profile-guided build
+
+`cargo xtask build-pgo` builds `target/pgo/oxabl-pgo`: an instrumented `dist` build (`-Cprofile-generate`), a training run, `llvm-profdata merge`, and a second `dist` build with `-Cprofile-use`. It takes about 18 minutes on a 24-core host (two fat-LTO builds). Nothing in `.github/` calls it. `--out <dir>` must name a new directory, an empty one or one that an earlier run made (it holds a `.build-pgo` file), because a run removes `raw` and `work` below it. A profile-guided build is not bit-for-bit reproducible, so publish numbers from the binary that you measured and keep that binary.
+
+Requirements: `llvm-profdata` of the LLVM major version of `rustc` (`rustc -vV`), from `rustup component add llvm-tools` or the `LLVM_PROFDATA` variable. The command refuses another major version, because the compiler refuses its profile after the whole training run. `python3` runs the language server session. The command passes `--target <host>` to both builds. Without it, cargo gives the flags to the build scripts and procedural macros too, and they write a profile of their own into the same directory.
+
+### The training list
+
+Training must cover each code path that is shipped: a path with no profile loses its inlining and layout, and a build can then be slower than a build with no profile. The commands run in a workspace that `scripts/bench/gen-workspace` generates (preset `ci` by default, `--preset` changes it), except the two `check-file` and `format-check-file` commands, which run on `resources/lsp_bench.p` in the checkout. `TRAINING` in `xtask/src/pgo.rs` is the list. Change both together.
+
+| Command | Path it covers |
+| --- | --- |
+| `check -j 1 src` | the walk on one thread, no findings |
+| `check src` | the walk on all cores, no findings |
+| `check -j 1 --include-findings src` | findings, include rows and sorting, one thread |
+| `check --include-findings src` | the same on all cores |
+| `check resources/lsp_bench.p -I resources` | one file |
+| `format --check -j 1 src`, `format --check src`, `format --check resources/lsp_bench.p` | the formatter on one thread, all cores and one file |
+| `build --plan --probe --json --all` | the build planner with the fake AVM |
+| `scripts/bench/pgo-train-lsp.py` | one language server session: open, 11 requests, edit and `documentSymbol` for each of 8 files, `workspace/symbol` |
+
+The daemon of the language server writes its profile only when it exits normally, so the script sets `OXABL_DAEMON_IDLE_TIMEOUT=1s`, sends `shutdown` and `exit`, and waits for the daemon to end. The command fails when fewer than one profile file for each training command and two for the session exist. Paths that no command covers: `conformance`, `explain`, `fix`, `rename`, the debugger, the compile views, and the remote cache.
+
+### The result
+
+`scripts/bench/pgo-compare.py <base> <pgo> target/pgo/work` runs both binaries in turns on each surface and prints the ratio of user-space instructions (`perf stat`, mean of 15 runs) and of the median wall time (`hyperfine`, 15 runs). Host: 24 cores, quiet, THP `always`, `perf_event_paranoid` 2 (user-space counts only). The commit is `d34447c7f` with the `remote-cache,self-update` features. The `dist` binary is 43,157,584 bytes and the profile-guided one 43,719,096 bytes (+1.3%).
+
+| Surface | Trained | Instructions | Wall time |
+| --- | --- | --- | --- |
+| `check -j 1 src` | yes | 0.820 | 0.825 |
+| `check src` | yes | 0.823 | 0.938 |
+| `check -j 1 --include-findings src` | yes | 0.841 | 0.808 |
+| `check --include-findings src` | yes | 0.842 | 0.993 |
+| `check resources/lsp_bench.p -I resources` | yes | 0.843 | 0.871 |
+| `format --check -j 1 src` | yes | 0.834 | 0.871 |
+| `format --check src` | yes | 0.837 | 0.956 |
+| `format --check resources/lsp_bench.p` | yes | 0.864 | 0.986 |
+| `build --plan --probe --json --all` | yes | 0.892 | 0.886 |
+| `explain resources/lsp_bench.p -I resources` | no | 0.926 | 0.974 |
+| `conformance -j 1 big.p` | no | 0.816 | 0.888 |
+| `check big.p` (1 MB file) | no | 0.923 | 0.992 |
+
+A ratio below 1 is a gain. The instruction gain is 16 to 18% on the trained walks and 7 to 18% on the paths that no command trained. The wall gain is large on one thread and small on all cores, where the run is limited by memory and by the start of the threads. The profile moves the inlining: `tokenize` takes `match_keyword`, `read_next_token` and `read_identifier_or_keyword` (together 12.3% of the user-space cycles of `check -j 1`) into one frame of 12.6%.
+
+### Allocator: jemalloc and mimalloc
+
+Tried with a local patch (`mimalloc` 0.1.52 as the global allocator under `--cfg oxabl_mimalloc`), `dist` builds, with and without THP. THP is switched off for a whole process with `prctl(PR_SET_THP_DISABLE)` before `exec`, the same for both allocators. Median wall time and peak RSS:
+
+| Input | jemalloc | jemalloc, THP off | mimalloc | mimalloc, THP off |
+| --- | --- | --- | --- | --- |
+| `check resources/lsp_bench.p -I resources` | 10.0 ms, 18 MiB | 9.9 ms, 11 MiB | 9.9 ms, 17 MiB | 9.5 ms, 11 MiB |
+| `check big.p` | 103.8 ms, 72 MiB | 123.8 ms, 57 MiB | 102.7 ms, 101 MiB | 134.7 ms, 67 MiB |
+| `check src` in the `erp` workspace | 1819 ms, 658 MiB | 1778 ms, 453 MiB | 1760 ms, 1113 MiB | 1852 ms, 732 MiB |
+
+mimalloc does not win: its wall time is the same within the noise (3% on `erp`, where the minimum differs by 2%), and its peak RSS is up to 69% higher. THP off saves 30 to 40% of RSS but costs 19% of wall time on a 1 MB file, where page faults of 4 KiB pages show as system time. jemalloc with the default THP stays.
+
 ## Other parsers
 
 `scripts/bench/compare/compare.sh` parses one tree with oxabl and with the two maintained Proparse lines (Riverside's, which its VS Code extension bundles, and Consultingwerk's), and prints the wall time, the peak RSS and the failed files of each. `scripts/bench/compare/README.md` says what each harness calls and how to read the numbers: compare warm JVM passes, give the failed files of each tool, and run on a tree that compiles.
@@ -456,6 +657,68 @@ decode of an entry: 134 µs, against 353 µs for `load_files:sp2k`, which parses
 The test `crates/oxabl/tests/cli_tests/schema_cache.rs` is the guard: a test build counts
 the schema files that a run parses, and the second run of a command must parse
 none.
+
+## File discovery and file reads
+
+Discovery is the walk of `oxabl_workspace::discovery`: `walkdir`, one thread,
+the output sorted. A read is `EncodedFileSystem::read`: `std::fs::read`, then
+the decode. They are a small part of a run, so they stay as they are.
+
+The share of a run, on the generated `medium` and `erp` workspaces
+(`oxabl check src`, release binary, warm page cache, Linux, btrfs):
+
+| Part | Input | Cost |
+| --- | --- | --- |
+| The walk | `erp/src`, 10,386 roots | 31 M user and 12 M kernel instructions for each walk, about 5 ms; `check` of `erp` is 308 G instructions, so 0.014% |
+| The walk, syscalls | the same | 282 `getdents64`, 145 `openat`, 145 `fstat`, no `statx` for a file (`walkdir` reads the file type from the directory entry) |
+| The reads and path lookups | `check src` of `medium` | 2.9% of the cycles: the kernel side of `read` 1.0%, `statx` 1.0%, `openat` 0.7%, `close` 0.2% (`perf record -g`, kernel frames) |
+| All of the kernel | `check src` of `medium` | 8.8% of the cycles; the rest is page faults, `futex` and `madvise` |
+| The same reads in the daemon | first `workspace_symbols` call through `oxabl mcp` on `medium` | 17,829 `openat`, 50,711 `statx`, 35,634 `read`, as `check` has (16,681, 49,701, 33,284) |
+
+Both discovery and reads are under 5% of a run, so a parallel walk and an
+asynchronous reader have nothing to win. A cold page cache (the pages of the
+files dropped with `posix_fadvise`) makes the serial read of the 150 MB of
+`erp/src` take 0.92 s instead of 0.08 to 0.10 s. `check` reads on all of its
+threads, so it overlaps this wait.
+
+The syscall count is higher than the file count, and it is not the walk. A
+root expands its includes, and each root that uses an include reads it again:
+`erp` has 14,380 files and `check src` makes 287,114 `openat` calls (20 for
+each file). On `medium`, 13,722 of the 16,675 `openat` calls of `check -j 1
+src` open an include, and `inc/lib/l0.i` is opened 785 times. Each include lookup also asks `statx` for
+each include path in order, and about half of the answers are `ENOENT`.
+
+Tossed, with the numbers (`read_probe`, a throwaway program that read the 14,380
+files of `erp` three times, perf stat, three runs of each):
+
+- Reading into a reusable 64 KiB buffer with no `statx` on the descriptor, then
+  copying the bytes into a `Vec` of the right size. Kernel instructions fall
+  5.5% (950 M to 900 M), because the `statx` is gone. User cycles rise from 71 M
+  to 122 M, because of the extra copy, so the cycles of the two together are
+  941 M and 957 M. No gain.
+- `Vec::with_capacity(16 KiB)`, `read_to_end` and `shrink_to_fit`. User
+  instructions rise from 73 M to 86 M, the total cycles do not change.
+- Skipping the second `read` (the probe that returns 0 at the end of the file),
+  which would make a short read the end of the file. That holds for a local
+  file system and not for every network file system, and the failure is a
+  silent cut of a source file. Not measured, because the risk is not worth one
+  cheap `read` call.
+
+What is left is the second path lookup of an include: `resolve_include` calls
+`exists` (one `statx` of the path), and the read opens the same path. A single
+"open, or not found" call would save one lookup for each include read, about
+14,500 of the 29,000 path `statx` calls of `check src` on `medium`. The
+most it can save is below 0.5% of the cycles, and it changes the
+`FileSystem` trait and the observations that `ObservingFileSystem` records, so
+it stays undone until a measurement says otherwise.
+
+Before a timing of anything that opens files, compare `openat` and `openat2`.
+On the machine of this measurement, `openat` took 4.6 to 6.9 µs and `openat2`
+2.5 to 4.0 µs in a loop of 200,000 calls, and `perf record -g` of that loop
+showed `perf_syscall_enter`, `trace_call_bpf_faultable` and `bpf_trace_printk`
+under `openat`: a BPF program was hooked to the syscall. Time from such a
+machine is not comparable with a clean one. The counts and the instructions
+above do not depend on the hook.
 
 ## The scan for SHARED producers
 
@@ -570,6 +833,87 @@ The parts it keeps for the next pass take about 55 MB (`oxabl-test: workspace
 pass ... kept`, in a test build), as many after an edit as after the cold
 pass. While a pass that analysed files joins its parts, the daemon holds two
 sets of parts, so the peak after the edit of `p1.p` is higher than before.
+
+## `oxabl build` and the local cache
+
+`docs/design/build-tool/hot-path.md` measures `oxabl build --plan` and a build
+with the fake AVM on the `erp` workspace (no change, an edit of a leaf include,
+an edit of an include that 5,037 units read) and splits a plan into its
+phases. The local cache has a harness of its own: it stores, fetches and evicts
+N sets in a new directory and prints the time of each step.
+
+```sh
+cargo run --release -p oxabl_build --example local_cache_harness -- target/cache-10k 10000
+```
+
+## JSON in the language server answers
+
+`scripts/bench/lsp-json.py` asks `oxabl lsp` (or `oxabl mcp`) for one kind of large answer many times and prints the p50 wall time and the size of the answer. Kinds: `tokens` (semantic tokens of `src/app/m17/p1792.p`, 18,000 lines of the `erp` workspace, 281 KB), `symbols` (document symbols of the same file, 136 KB), `diagnostics` (open and close of a file with 5,000 `LINT0002` findings, 837 KB), `completion` (2 KB), `mcp` (`workspace_symbols`, 7 KB). Give it a short runtime directory of its own, like `lsp-edit-pass.py`. The `JSON_WAIT` variable pauses after the first answer, so a profiler can attach to the printed pids (the proxy and the daemon).
+
+```sh
+python3 -I scripts/bench/lsp-json.py target/release/oxabl target/ws-erp ~/rt-json tokens 100
+```
+
+Measured with `perf record --call-graph fp` on a release build with `-C force-frame-pointers=yes`, over both processes. The share is the self time of the `serde_json`, `serde` content buffer, `itoa` and `lsp_types` symbols:
+
+| Answer | JSON share of the CPU, before | After |
+| --- | --- | --- |
+| tokens (281 KB) | 44% | 27% |
+| symbols (136 KB) | 44% | not measured again |
+| diagnostics (837 KB) | 40% | 22% |
+| completion (2 KB) | 5.5% | 5.5% |
+| `oxabl mcp` `workspace_symbols` (7 KB) | 0% | 0% |
+
+Before, a large answer went through four JSON steps: the daemon built a `Value` and wrote it, the proxy of `oxabl lsp` read it into a `Value` again (the untagged `Message` of `lsp_server` buffers it a second time) and wrote it again for the editor. The proxy only forwards the frames of the daemon, so it now reads them as text (`transport::Inbound::Frames`, `forwarding_connection_over`) and writes them as they are. The two steps of the proxy were 28 to 33% of the CPU of a large answer.
+
+Instructions and cycles of both processes for 100 requests (`perf stat -p`), and the p50 wall time (three alternating runs; a load average of 3 to 8 from other work, so read the instructions first):
+
+| Answer | Instructions before / after | Cycles before / after | p50 before / after |
+| --- | --- | --- | --- |
+| tokens | 16.10 G / 10.92 G (-32%) | 10.89 G / 4.47 G | 25.4 / 18.4-20.1 ms |
+| symbols | 4.65 G / 2.80 G (-40%) | 4.21 G / 1.35 G | 7.1 / 5.1 ms |
+| diagnostics | 42.91 G / 27.86 G (-35%) | 36.95 G / 12.94 G | 27.1-28.5 / 21.5-23.4 ms |
+| completion | 0.51 G / 0.49 G | 0.39 G / 0.39 G | 0.9 / 0.9 ms |
+
+The cycles fall more than the instructions because the answer no longer waits on a chain of four threads that each touch every byte.
+
+Measured, not worth it:
+
+- `oxabl mcp` answers are text that the daemon bounds (`oxabl_daemon::tools::text`). The call took no JSON time in the profile. The analysis is the whole cost.
+- A completion list is small. JSON is 5% of a 1 ms request.
+- Building the `data` array of the semantic tokens by hand, with no `to_value` of the typed struct, saved nothing that a repeat of the run could tell from noise (11.1 G / 10.9 G / 11.2 G instructions against 10.8 G to 11.2 G). It was not kept.
+
+Open: the daemon still builds a `serde_json::Value` for each answer and writes it (`Message` of `lsp_server` holds a `Value`): 27% of the CPU of the tokens answer and 22% of the diagnostics answer. A write straight from the typed struct needs a frame that is not a `Message` in the daemon's send path, and the in-memory connections of the tests would have to take it too.
+
+## The build plan after an edit
+
+`scripts/bench/build-plan.sh` measures `oxabl build --plan` on a generated
+workspace with a settled store: a plan with no change (`noop`), a plan after a
+comment line is added to `inc/hot/h0.i` (`hot-comment`, which the token hash
+of the file keeps from analysing any includer, `docs/design/build-tool/store.md`,
+"Token hashes"), and a plan after a statement is added to it (`hot-token`,
+which analyses every includer). The workers are the fake AVM, and each binary
+has its own copy of the workspace, because the hash of the executable is in
+the analysis identity.
+
+```sh
+scripts/bench/build-plan.sh --preset erp --oxabl target/release/oxabl --runs 10
+```
+
+On `erp` (`inc/hot/h0.i` has 5,037 includers), 12 threads, a release build
+with frame pointers, before and after the token hash:
+
+| Plan | Before | After |
+| --- | --- | --- |
+| No change | 223.5 ms, 2.87 G instructions | 228.8 ms, 2.89 G instructions |
+| A comment line in `h0.i` | 4.2 to 5.1 s, 196.8 G instructions | 254 ms, 3.07 G instructions |
+| A statement in `h0.i` | 5.2 s, 196.9 G instructions | 5.2 s, 197.1 G instructions |
+| No store (every file analysed) | 6.03 s, 255.2 G instructions | 6.21 s, 277.4 G instructions |
+
+The plan with no store lexes each file once more for its token hash. The first
+edit of a file after a change of the analysis identity (a new binary) still
+analyses its includers, because its stored token hash was made under the old
+identity.
 
 ## CodSpeed
 

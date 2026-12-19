@@ -8,11 +8,11 @@
 
 use oxabl_ast::{
     AccessModifier, Annotation, AnnotationAttribute, AnnotationValue, AssignList, AssignPair,
-    BufferTarget, CloseKind, CreateAssignment, CreateConnect, CreateTarget, CreateTargetKind,
-    DataRelation, DataSourceBuffer, DataSourceKeys, DatasetDef, DbTriggerEvent, DeleteObjectKind,
-    DisplayItem, ExprId, ExprList, ExpressionKind, FileName, FindType, FrameField, HandleParamKind,
-    HandlePassingOptions, Identifier, IndexField, Literal, LockType, NameId, OnAction,
-    OnEventClause, OnKind, ParameterDirection, ParameterType, ParentIdRelation,
+    BufferTarget, CloseKind, CreateAssignment, CreateConnect, CreateHandle, CreateTarget,
+    CreateTargetKind, DataRelation, DataSourceBuffer, DataSourceKeys, DatasetDef, DbTriggerEvent,
+    DeleteObjectKind, DisplayItem, ExprId, ExprList, ExpressionKind, FileName, FindType,
+    FrameField, HandleParamKind, HandlePassingOptions, Identifier, IndexField, Literal, LockType,
+    NameId, OnAction, OnEventClause, OnKind, ParameterDirection, ParameterType, ParentIdRelation,
     PersistentRunTarget, PreprocIf, PropertyDef, RunArgList, RunArgument, RunTarget, SkippedTail,
     SortDirection, Span, StatementKind, StmtId, StmtList, StreamDirection, StreamOperation,
     StreamTarget, StringLiteral, SubscribeTarget, TempTableDef, TempTableField, TempTableIndex,
@@ -350,7 +350,7 @@ impl Parser<'_> {
             && Self::can_be_identifier(self.peek().kind)
             && self.block_keyword_follows_label_colon()
         {
-            let token = *self.advance();
+            let token = self.advance();
             let name = token.slice(self.source).to_string();
             self.advance(); // consume ':'
             let body = self.nested(Self::parse_statement)?;
@@ -367,8 +367,8 @@ impl Parser<'_> {
                 Kind::Do | Kind::Repeat | Kind::KwFor
             )
         {
-            let num_tok = *self.advance();
-            let ident_tok = *self.advance();
+            let num_tok = self.advance();
+            let ident_tok = self.advance();
             let name = format!(
                 "{}{}",
                 num_tok.slice(self.source),
@@ -670,7 +670,7 @@ impl Parser<'_> {
     fn parse_leave_or_next_statement(&mut self, is_leave: bool) -> ParseResult<StmtId> {
         self.advance();
         let label = if Self::can_be_identifier(self.peek().kind) {
-            let token = *self.advance();
+            let token = self.advance();
             Some(token.slice(self.source).to_string())
         } else {
             None
@@ -825,7 +825,7 @@ impl Parser<'_> {
         // Consume the table name
         let mut names = Vec::new();
         if Self::can_be_identifier(self.peek().kind) {
-            let tok = *self.advance();
+            let tok = self.advance();
             names.push(Identifier {
                 name: self.names.intern(tok.slice(self.source)),
                 span: tok_span(&tok),
@@ -952,7 +952,7 @@ impl Parser<'_> {
         }
         self.advance(); // consume [
         let extent = if self.check(Kind::IntegerLiteral) {
-            let tok = *self.advance();
+            let tok = self.advance();
             tok.slice(self.source).parse::<u32>().unwrap_or(0)
         } else {
             if !self.check(Kind::RightBracket) {
@@ -1469,7 +1469,7 @@ impl Parser<'_> {
                     self.advance();
                     // Extent can be followed by number, preprocessor reference, or nothing (dynamic)
                     if self.check(Kind::IntegerLiteral) {
-                        let ext_token = *self.advance();
+                        let ext_token = self.advance();
                         *extent = Some(ext_token.slice(self.source).parse::<u32>().unwrap_or(0));
                     } else if self.check(Kind::Preprop) || self.check(Kind::IncludeArgReference) {
                         // e.g. EXTENT {&DEPTH_MAX} — treat as dynamic extent
@@ -1581,7 +1581,7 @@ impl Parser<'_> {
                 span: self.current_span(),
             });
         }
-        let name_token = *self.advance();
+        let name_token = self.advance();
         let name = Identifier {
             span: tok_span(&name_token),
             name: self.names.intern(name_token.slice(self.source)),
@@ -1842,7 +1842,7 @@ impl Parser<'_> {
     /// Parse a string literal as an Identifier (for XML/serialize option values).
     fn parse_string_as_identifier(&mut self) -> ParseResult<Identifier> {
         if self.check(Kind::StringLiteral) {
-            let token = *self.advance();
+            let token = self.advance();
             let raw = token.slice(self.source);
             // Strip quotes from string literal
             let text = if raw.len() >= 2 {
@@ -1971,7 +1971,7 @@ impl Parser<'_> {
         if self.check(Kind::Extent) {
             self.advance();
             if self.check(Kind::IntegerLiteral) {
-                let ext_token = *self.advance();
+                let ext_token = self.advance();
                 pre_extent = ext_token.slice(self.source).parse::<u32>().ok().or(Some(0));
             }
         }
@@ -2039,7 +2039,7 @@ impl Parser<'_> {
                 Kind::Extent => {
                     self.advance();
                     if self.check(Kind::IntegerLiteral) {
-                        let ext_token = *self.advance();
+                        let ext_token = self.advance();
                         extent = Some(ext_token.slice(self.source).parse::<u32>().unwrap_or(0));
                     }
                 }
@@ -2142,7 +2142,7 @@ impl Parser<'_> {
         // Handle compound names like b-{&preproc} where identifier prefix ends with hyphen
         // and a preprocessor reference follows adjacently (e.g. b-{&line-buffer}).
         if self.check(Kind::Preprop) && self.peek().start == name.span.end {
-            let pp = *self.advance();
+            let pp = self.advance();
             name.span.end = pp.end;
             let combined = format!("{}{}", self.names.get(name.name), pp.slice(self.source));
             name.name = self.names.intern(&combined);
@@ -2154,7 +2154,7 @@ impl Parser<'_> {
             self.advance();
             self.parse_identifier().map(BufferTarget::TempTable)?
         } else if self.check(Kind::Preprop) {
-            let pp = *self.advance();
+            let pp = self.advance();
             BufferTarget::Table(Identifier {
                 span: tok_span(&pp),
                 name: self.names.intern(pp.slice(self.source)),
@@ -2179,7 +2179,7 @@ impl Parser<'_> {
                 Kind::Label => {
                     self.advance();
                     if self.check(Kind::StringLiteral) {
-                        let token = *self.advance();
+                        let token = self.advance();
                         // Strip quotes from string literal
                         let raw = token.slice(self.source);
                         label = Some(raw[1..raw.len() - 1].to_string());
@@ -2201,7 +2201,7 @@ impl Parser<'_> {
             name,
             target,
             preselect,
-            label,
+            label: label.map(String::into_boxed_str),
             access: modifiers.access,
             is_static: modifiers.is_static,
             xml_options,
@@ -2755,7 +2755,7 @@ impl Parser<'_> {
         }
         // peek ahead to see if this is 'var = start to end'
         let saved_pos = self.current;
-        let potential_var = *self.advance();
+        let potential_var = self.advance();
         let var_start = potential_var.start;
         let mut var_end = potential_var.end;
 
@@ -2776,7 +2776,7 @@ impl Parser<'_> {
 
         if !self.check(Kind::Equals) {
             // not a counting loop
-            self.current = saved_pos;
+            self.seek(saved_pos);
             return Ok(None);
         }
 
@@ -2875,7 +2875,7 @@ impl Parser<'_> {
                 return true;
             }
         }
-        self.current = saved_pos; // not a counting loop; backtrack
+        self.seek(saved_pos); // not a counting loop; backtrack
         false
     }
 
@@ -2948,7 +2948,7 @@ impl Parser<'_> {
             if !self.check(Kind::KwElse) {
                 // Not an IF placeholder — restore position and let the outer
                 // parser handle the Preprop as its own statement.
-                self.current = saved;
+                self.seek(saved);
             }
         }
 
@@ -3234,7 +3234,7 @@ impl Parser<'_> {
                     self.advance();
                     return Ok(self.stmt(StatementKind::Throw(value)));
                 }
-                self.current = after_modifier;
+                self.seek(after_modifier);
             }
             let tail = self.skip_tail_to_statement_end();
             return Ok(self.stmt_with_tail(StatementKind::Return(None), tail));
@@ -3577,7 +3577,7 @@ impl Parser<'_> {
         // Use parse_qualified_identifier to handle db.table dotted forms on the same line.
         let mut buffer = self.parse_qualified_identifier()?;
         if self.check(Kind::Preprop) && self.peek().start == buffer.span.end {
-            let pp = *self.advance();
+            let pp = self.advance();
             buffer.span.end = pp.end;
             let combined = format!("{}{}", self.names.get(buffer.name), pp.slice(self.source));
             buffer.name = self.names.intern(&combined);
@@ -3879,7 +3879,7 @@ impl Parser<'_> {
     fn parse_procedure_declared_name(&mut self) -> ParseResult<Identifier> {
         // Procedure names can be quoted strings: PROCEDURE "checkout":
         let mut name = if self.check(Kind::StringLiteral) {
-            let tok = *self.advance();
+            let tok = self.advance();
             Identifier {
                 span: tok_span(&tok),
                 name: self.names.intern(tok.slice(self.source).trim_matches('"')),
@@ -3921,7 +3921,7 @@ impl Parser<'_> {
                     && !self.slice(period_end, next_tok.start).contains('\n')
                 {
                     self.advance(); // consume '.'
-                    let seg = *self.advance();
+                    let seg = self.advance();
                     let suffix = seg.slice(self.source);
                     let combined = format!("{}.{}", self.names.get(name.name), suffix);
                     name.name = self.names.intern(&combined);
@@ -4054,7 +4054,7 @@ impl Parser<'_> {
         }
         if self.check(Kind::StringLiteral) {
             // String literal target: RUN "my-proc.p".
-            let token = *self.advance();
+            let token = self.advance();
             // Take the name from the lexer's parsed payload rather than
             // re-slicing between the quotes: an ABL literal may carry a
             // translation/width suffix (`RUN "my-proc.p":U.`), whose bytes fall
@@ -4307,7 +4307,7 @@ impl Parser<'_> {
         match self.parse_stream_name() {
             Ok(name) => Ok(Some(name)),
             Err(_) => {
-                self.current = mark;
+                self.seek(mark);
                 Err(())
             }
         }
@@ -4324,7 +4324,7 @@ impl Parser<'_> {
         match self.parse_expression() {
             Ok(e) if self.current > mark => Some(e),
             _ => {
-                self.current = mark;
+                self.seek(mark);
                 None
             }
         }
@@ -4347,7 +4347,7 @@ impl Parser<'_> {
                 let mark = self.current;
                 match self.parse_expression() {
                     Ok(e) => delimiter = Some(e),
-                    Err(_) => self.current = mark,
+                    Err(_) => self.seek(mark),
                 }
             } else if import && self.check(Kind::Unformatted) {
                 self.advance();
@@ -4370,7 +4370,7 @@ impl Parser<'_> {
                                 | ExpressionKind::FieldAccess { .. }
                                 | ExpressionKind::ArrayAccess { .. }
                         ) {
-                            self.current = mark;
+                            self.seek(mark);
                             break;
                         }
                         items.push(target);
@@ -4445,7 +4445,7 @@ impl Parser<'_> {
             let events = self.current;
             while !self.check(Kind::Of) {
                 if self.at_end() || self.check(Kind::Period) || self.check(Kind::LeftParen) {
-                    self.current = events;
+                    self.seek(events);
                     break 'lists;
                 }
                 self.advance();
@@ -4459,7 +4459,7 @@ impl Parser<'_> {
                 match self.parse_comparison() {
                     Ok(e) if self.current > mark => widgets.push(e),
                     _ => {
-                        self.current = mark;
+                        self.seek(mark);
                         break 'lists;
                     }
                 }
@@ -4489,7 +4489,7 @@ impl Parser<'_> {
             self.advance();
             target = self.parse_head_item(|k| matches!(k, Kind::Frame | Kind::Browse));
             if target.is_none() {
-                self.current = to;
+                self.seek(to);
             }
         }
         let tail = self.skip_tail_to_statement_end();
@@ -4578,7 +4578,7 @@ impl Parser<'_> {
                         self.advance(); // =
                         self.advance(); // PROC-STATUS
                     }
-                    _ => self.current = mark,
+                    _ => self.seek(mark),
                 }
             }
             if self.check(Kind::KwWhere)
@@ -4591,7 +4591,7 @@ impl Parser<'_> {
                 self.advance();
                 handle = self.parse_head_item(|_| false);
                 if handle.is_none() {
-                    self.current = mark;
+                    self.seek(mark);
                 }
             }
         }
@@ -4671,7 +4671,7 @@ impl Parser<'_> {
             self.advance();
             match self.parse_identifier() {
                 Ok(name) => frame = Some(name),
-                Err(_) => self.current = mark,
+                Err(_) => self.seek(mark),
             }
         }
         let tail = self.skip_tail_to_statement_end();
@@ -4749,7 +4749,7 @@ impl Parser<'_> {
             match self.parse_expression() {
                 Ok(e) if self.current == open => Some(e),
                 _ => {
-                    self.current = start;
+                    self.seek(start);
                     None
                 }
             }
@@ -4839,7 +4839,7 @@ impl Parser<'_> {
                     items.push(e)
                 }
                 _ => {
-                    self.current = mark;
+                    self.seek(mark);
                     break;
                 }
             }
@@ -5153,7 +5153,7 @@ impl Parser<'_> {
                 Some(e) if matches!(self.exprs.get(e).kind, ExpressionKind::Literal(_)) => {}
                 Some(e) => dest.push(e),
                 None => {
-                    self.current = mark;
+                    self.seek(mark);
                     return false;
                 }
             }
@@ -5183,12 +5183,12 @@ impl Parser<'_> {
             let (Some(fields), ExpressionKind::Identifier(name)) =
                 (fields, &self.exprs.get(item).kind)
             else {
-                self.current = mark;
+                self.seek(mark);
                 return false;
             };
             let name = *name;
             let Ok(type_source) = self.parse_type_source() else {
-                self.current = mark;
+                self.seek(mark);
                 return false;
             };
             fields.push(FrameField { name, type_source });
@@ -5203,7 +5203,7 @@ impl Parser<'_> {
                 true
             }
             _ if targets => {
-                self.current = mark;
+                self.seek(mark);
                 false
             }
             _ => {
@@ -5228,7 +5228,7 @@ impl Parser<'_> {
                         // (`LABEL v-name`); keep it as an option.
                         dest.push(e);
                     } else {
-                        self.current = option;
+                        self.seek(option);
                         return false;
                     }
                 }
@@ -5238,7 +5238,7 @@ impl Parser<'_> {
                     let option = self.current;
                     self.advance();
                     if !Self::is_widget_type_kind(self.peek().kind) {
-                        self.current = option;
+                        self.seek(option);
                         return false;
                     }
                     self.advance();
@@ -5256,7 +5256,7 @@ impl Parser<'_> {
                 Kind::Validate | Kind::When => {
                     let option = self.current;
                     if !self.parse_condition_option(dest) {
-                        self.current = option;
+                        self.seek(option);
                         return false;
                     }
                 }
@@ -5273,7 +5273,7 @@ impl Parser<'_> {
                     let option = self.current;
                     self.advance();
                     if !self.consume_number() {
-                        self.current = option;
+                        self.seek(option);
                         return false;
                     }
                 }
@@ -5295,12 +5295,12 @@ impl Parser<'_> {
         let option = self.current;
         self.advance();
         if !self.consume_number() || !self.check(Kind::By) {
-            self.current = option;
+            self.seek(option);
             return false;
         }
         self.advance(); // BY
         if !self.consume_number() {
-            self.current = option;
+            self.seek(option);
             return false;
         }
         true
@@ -5314,7 +5314,7 @@ impl Parser<'_> {
             let option = self.current;
             self.advance();
             if !self.consume_at_offset() {
-                self.current = option;
+                self.seek(option);
                 return false;
             }
             return true;
@@ -5334,7 +5334,7 @@ impl Parser<'_> {
                 true
             }
             None => {
-                self.current = at;
+                self.seek(at);
                 false
             }
         }
@@ -5487,7 +5487,7 @@ impl Parser<'_> {
             match self.parse_stream_name() {
                 Ok(name) => Some(name),
                 Err(_) => {
-                    self.current = stream_mark;
+                    self.seek(stream_mark);
                     let tail = self.skip_tail_to_statement_end();
                     let kind = StatementKind::Put {
                         stream_name: None,
@@ -5512,7 +5512,7 @@ impl Parser<'_> {
                     match self.parse_expression() {
                         Ok(e) => items.push(e),
                         Err(_) => {
-                            self.current = mark;
+                            self.seek(mark);
                             break;
                         }
                     }
@@ -5541,7 +5541,7 @@ impl Parser<'_> {
             match self.parse_expression() {
                 Ok(e) if self.current > mark => items.push(e),
                 _ => {
-                    self.current = mark;
+                    self.seek(mark);
                     break;
                 }
             }
@@ -5583,6 +5583,8 @@ impl Parser<'_> {
                 except.push(self.parse_except_field()?);
             }
         }
+
+        let except = self.push_expr_list(&except);
 
         let mut frame = None;
         // Parse optional FRAME clause (may appear without WITH), the window
@@ -5893,7 +5895,7 @@ impl Parser<'_> {
                 match self.parse_type_source() {
                     Ok(type_source) => fields.push(FrameField { name, type_source }),
                     Err(_) => {
-                        self.current = after_name;
+                        self.seek(after_name);
                         set_targets.push(name);
                     }
                 }
@@ -6590,7 +6592,7 @@ impl Parser<'_> {
 
     /// Parse an include file reference as a statement: {file.i} or {file.i args}
     fn parse_include_reference_statement(&mut self) -> ParseResult<StmtId> {
-        let token = *self.advance();
+        let token = self.advance();
         let text = match token.text(self.source) {
             Some(text) => text,
             None => self.slice(token.start + 1, token.end - 1).trim(),
@@ -6613,9 +6615,9 @@ impl Parser<'_> {
 
     /// Parse an include positional argument reference as a statement: {0}, {1}, {2}
     fn parse_include_arg_reference_statement(&mut self) -> ParseResult<StmtId> {
-        let token = *self.advance();
+        let token = self.advance();
         let span = tok_span(&token);
-        let Some(index) = token.include_arg_index(self.source).map(i64::from) else {
+        let Some(index) = token.include_arg_index(self.source) else {
             return Err(ParseError {
                 message: "Expected integer index in include argument reference".to_string(),
                 span,
@@ -7245,7 +7247,7 @@ impl Parser<'_> {
             });
         }
 
-        let first_token = *self.advance();
+        let first_token = self.advance();
         let mut type_name = first_token.slice(self.source).to_string();
         // Tracks the end of the name itself, so the recorded span stops before
         // any `FROM PROPATH` clause and the statement terminator.
@@ -7272,14 +7274,14 @@ impl Parser<'_> {
                 );
             if is_name_segment {
                 self.advance(); // consume .
-                let seg = *self.advance();
+                let seg = self.advance();
                 type_name.push('.');
                 type_name.push_str(seg.slice(self.source));
                 name_end = seg.end;
                 short_start = seg.start;
             } else if next_kind == Kind::Star {
                 self.advance(); // consume .
-                let star = *self.advance(); // consume *
+                let star = self.advance(); // consume *
                 type_name.push_str(".*");
                 name_end = star.end;
                 break; // wildcard is always last
@@ -7317,7 +7319,7 @@ impl Parser<'_> {
     /// Optional `FROM PROPATH | ASSEMBLY` clause on a `USING` statement.
     fn parse_using_source(&mut self) -> ParseResult<UsingSource> {
         self.advance(); // consume FROM
-        let source_token = *self.advance();
+        let source_token = self.advance();
         let spelling = source_token.slice(self.source);
         if source_token.kind == Kind::Propath {
             Ok(UsingSource::Propath)
@@ -7401,7 +7403,7 @@ impl Parser<'_> {
             && !self.check(Kind::NoError)
             && !self.check(Kind::Period)
         {
-            self.current = resume.0;
+            self.seek(resume.0);
             let (_, hi) = self.skip_to_statement_end_triggers_aware();
             return Ok(self.skipped_stmt(hi));
         }
@@ -7438,7 +7440,7 @@ impl Parser<'_> {
         self.failed_creates.insert(resume, error.clone());
         self.record_error(error);
         self.stmt_start_token = anchor;
-        self.current = resume;
+        self.seek(resume);
         let (_, hi) = self.skip_to_statement_end_triggers_aware();
         self.skipped_stmt(hi)
     }
@@ -7522,7 +7524,7 @@ impl Parser<'_> {
                 self.advance(); // consume ASSIGN
                 self.parse_create_assignments(&mut assignments)?;
             } else if self.check(Kind::BufferName) {
-                let token = *self.advance();
+                let token = self.advance();
                 let attribute = Identifier {
                     span: tok_span(&token),
                     name: self.names.intern(token.slice(self.source)),
@@ -7550,7 +7552,7 @@ impl Parser<'_> {
 
         self.expect_period("Expected '.' after CREATE statement")?;
         Ok(self.stmt(StatementKind::Create {
-            target: CreateTarget::Handle {
+            target: CreateTarget::Handle(Box::new(CreateHandle {
                 kind,
                 handle,
                 widget_pool,
@@ -7559,7 +7561,7 @@ impl Parser<'_> {
                 triggers,
                 connect,
                 for_table,
-            },
+            })),
             no_error,
         }))
     }
@@ -7572,7 +7574,7 @@ impl Parser<'_> {
             || self.check(Kind::KwIn)
             || self.at_end())
         {
-            let token = *self.advance();
+            let token = self.advance();
             let attribute = Identifier {
                 span: tok_span(&token),
                 name: self.names.intern(token.slice(self.source)),
@@ -7791,7 +7793,7 @@ impl Parser<'_> {
 
     fn recover_release_as_skipped(&mut self, (resume, error_count): (usize, usize)) -> StmtId {
         self.errors.truncate(error_count);
-        self.current = resume;
+        self.seek(resume);
         let (_, hi) = self.skip_to_statement_end();
         self.skipped_stmt(hi)
     }
@@ -8239,7 +8241,7 @@ impl Parser<'_> {
                     Kind::Period | Kind::Colon | Kind::DoubleColon
                 );
             if declares && !after_access && Self::can_be_identifier(kind) {
-                self.current = i;
+                self.seek(i);
                 if let Ok(name) = self.parse_identifier()
                     && let Ok(type_source) = self.parse_type_source()
                     && self.current <= to
@@ -8251,7 +8253,7 @@ impl Parser<'_> {
             }
             i += 1;
         }
-        self.current = resume;
+        self.seek(resume);
         fields
     }
 
@@ -8271,7 +8273,7 @@ impl Parser<'_> {
             Some(self.parse_stream_name()?)
         } else if self.check(Kind::Preprop) || self.check(Kind::IncludeReference) {
             // {&stream} used directly as stream name — consume and treat like a named stream
-            let tok = *self.advance();
+            let tok = self.advance();
             Some(Identifier {
                 span: tok_span(&tok),
                 name: self.names.intern(tok.slice(self.source)),
@@ -8598,7 +8600,7 @@ impl Parser<'_> {
                 span: self.current_span(),
             });
         }
-        let name_tok = *self.advance();
+        let name_tok = self.advance();
         let name = Identifier {
             span: tok_span(&name_tok),
             name: self.names.intern(name_tok.slice(self.source)),
@@ -8784,7 +8786,7 @@ impl Parser<'_> {
             kind: OnKind::DbEvent {
                 event,
                 target,
-                referencing,
+                referencing: Box::new(referencing),
                 is_override,
                 action,
             },
@@ -9128,7 +9130,7 @@ impl Parser<'_> {
                 span: self.current_span(),
             });
         }
-        let first = *self.advance();
+        let first = self.advance();
         let start = first.start;
         let mut end = first.end;
         while let (Some(dot), Some(next)) = (
@@ -9182,7 +9184,7 @@ impl Parser<'_> {
             && Self::can_be_identifier(self.peek_at(1).kind)
         {
             self.advance(); // consume '.'
-            let next = *self.advance();
+            let next = self.advance();
             let buf = combined.get_or_insert_with(|| self.names.get(name.name).to_string());
             buf.push('.');
             buf.push_str(next.slice(self.source));

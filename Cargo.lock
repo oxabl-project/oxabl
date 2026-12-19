@@ -2853,9 +2853,7 @@ dependencies = [
 name = "oxabl_ast"
 version = "9.0.1"
 dependencies = [
- "hashbrown 0.17.1",
  "rust_decimal",
- "rustc-hash",
  "serde",
 ]
 
@@ -2870,6 +2868,7 @@ dependencies = [
  "oxabl_lexer",
  "oxabl_parser",
  "oxabl_pipeline",
+ "oxabl_preprocessor",
  "oxabl_schema",
  "oxabl_semantic",
  "oxabl_workspace",
@@ -3151,6 +3150,7 @@ name = "oxabl_parser"
 version = "9.0.0"
 dependencies = [
  "codspeed-criterion-compat",
+ "memchr",
  "oxabl_ast",
  "oxabl_common",
  "oxabl_lexer",
@@ -3166,6 +3166,7 @@ dependencies = [
 name = "oxabl_pipeline"
 version = "9.0.0"
 dependencies = [
+ "blake3",
  "codspeed-criterion-compat",
  "memchr",
  "oxabl_analyze",

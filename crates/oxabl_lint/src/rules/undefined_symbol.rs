@@ -432,17 +432,17 @@ impl Visitor<'_> {
                 StreamOperation::Close => {}
             },
             StatementKind::Create { target, .. } => {
-                if let oxabl_ast::CreateTarget::Handle {
-                    handle,
-                    widget_pool,
-                    class,
-                    assignments,
-                    triggers,
-                    connect,
-                    for_table,
-                    ..
-                } = target
-                {
+                if let oxabl_ast::CreateTarget::Handle(create) = target {
+                    let oxabl_ast::CreateHandle {
+                        handle,
+                        widget_pool,
+                        class,
+                        assignments,
+                        triggers,
+                        connect,
+                        for_table,
+                        ..
+                    } = &**create;
                     self.walk_expression(*handle);
                     // A bare name may be a table, which is not a symbol.
                     if let Some(t) = for_table

@@ -2,6 +2,8 @@
 //! it compiles at all.
 
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{self, Read};
 
 use oxabl_workspace::RcodePlace;
 
@@ -45,11 +47,33 @@ pub struct Layout {
     pub units: Vec<Placed>,
 }
 
-fn read_declared(paths: &PathMap, unit: &str) -> Declared {
-    match std::fs::read(paths.absolute(unit)) {
-        Ok(bytes) => declared_name(&String::from_utf8_lossy(&bytes)),
-        Err(_) => Declared::Absent,
+/// How much of a class unit `declared_of` reads first.
+const HEAD_BYTES: u64 = 4096;
+
+/// What the text of `source` says about its class name. The statement is
+/// almost always in the head, so the head is read, decoded and lexed first,
+/// cut at its last line end so that no name or character is cut in two; a
+/// head that shows no statement gives the answer for the whole text. A plan
+/// asks this of every class unit.
+fn declared_of(mut source: impl Read) -> io::Result<Declared> {
+    let mut bytes = Vec::new();
+    (&mut source).take(HEAD_BYTES).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 == HEAD_BYTES
+        && let Some(cut) = bytes.iter().rposition(|byte| *byte == b'\n')
+    {
+        let declared = declared_name(&String::from_utf8_lossy(&bytes[..cut]));
+        if declared != Declared::Absent {
+            return Ok(declared);
+        }
     }
+    source.read_to_end(&mut bytes)?;
+    Ok(declared_name(&String::from_utf8_lossy(&bytes)))
+}
+
+fn read_declared(paths: &PathMap, unit: &str) -> Declared {
+    File::open(paths.absolute(unit))
+        .and_then(declared_of)
+        .unwrap_or(Declared::Absent)
 }
 
 /// The stem r-code of `name` lands at, lower-cased: r-code is often deployed
@@ -216,4 +240,61 @@ pub fn skips(workspace: &BuildWorkspace, outcome: &Outcome) -> Option<Vec<Option
         })
         .collect();
     Some(skips)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A source that counts the bytes read from it.
+    struct Counted<'a> {
+        bytes: &'a [u8],
+        read: usize,
+    }
+
+    impl Read for Counted<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let n = (&self.bytes[self.read..]).read(buffer)?;
+            self.read += n;
+            Ok(n)
+        }
+    }
+
+    fn declared(text: &str) -> (Declared, usize) {
+        let mut source = Counted {
+            bytes: text.as_bytes(),
+            read: 0,
+        };
+        let declared = declared_of(&mut source).expect("a read from memory");
+        (declared, source.read)
+    }
+
+    #[test]
+    fn a_class_named_in_its_head_is_read_no_further() {
+        let body = "  METHOD PUBLIC VOID Run():\n    MESSAGE \"é\".\n  END METHOD.\n".repeat(2_000);
+        let text = format!("CLASS app.Foo:\n{body}END CLASS.\n");
+        let (name, read) = declared(&text);
+        assert_eq!(name, Declared::Name("app.Foo".to_string()));
+        assert_eq!(read as u64, HEAD_BYTES);
+    }
+
+    #[test]
+    fn the_answer_is_the_one_of_the_whole_text_wherever_the_header_is() {
+        let headers = [
+            "CLASS app.sub.Foo:\n",
+            "&IF DEFINED(X) &THEN\nCLASS app.sub.Foo:\n&ENDIF\n",
+            "CLASS app.sub.&IF TRUE &THEN Foo &ENDIF:\n",
+            "MESSAGE \"no class\".\n",
+        ];
+        for header in headers {
+            for padding in [0, 100, 4070, 4085, 4090, 4094, 4095, 4096, 4097, 9000] {
+                let text = format!("/*{}*/\n{header}END CLASS.\n", "é".repeat(padding / 2));
+                let whole = declared_name(&text);
+                assert_eq!(declared(&text).0, whole, "{header:?} after {padding}");
+            }
+            // A block comment open at the cut.
+            let text = format!("/*\n{}*/\n{header}", "x\n".repeat(3_000));
+            assert_eq!(declared(&text).0, declared_name(&text), "{header:?}");
+        }
+    }
 }

@@ -5,9 +5,9 @@
 //! references stay references: their expanded text never enters these ranges.
 
 use oxabl_ast::{
-    AstPools, CreateTarget, DataType, ExprId, ExprList, Expression, ExpressionKind, OnAction,
-    OnKind, ParameterType, PreprocIf, Span, Statement, StatementKind, StmtList, StreamOperation,
-    SubscribeTarget, TypeSource,
+    AstPools, CreateHandle, CreateTarget, DataType, ExprId, ExprList, Expression, ExpressionKind,
+    OnAction, OnKind, ParameterType, PreprocIf, Span, Statement, StatementKind, StmtList,
+    StreamOperation, SubscribeTarget, TypeSource,
 };
 use oxabl_common::{InternalPanic, catch_panic, panic_if_injected, panic_sites};
 use oxabl_lexer::{Kind, Token};
@@ -946,17 +946,17 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
             StreamOperation::Close => {}
         },
         StatementKind::Create { target, .. } => {
-            if let CreateTarget::Handle {
-                handle,
-                widget_pool,
-                class,
-                assignments,
-                triggers,
-                connect,
-                for_table,
-                ..
-            } = target
-            {
+            if let CreateTarget::Handle(create) = target {
+                let CreateHandle {
+                    handle,
+                    widget_pool,
+                    class,
+                    assignments,
+                    triggers,
+                    connect,
+                    for_table,
+                    ..
+                } = &**create;
                 walk_expression(v, p, *handle);
                 walk_opt(v, p, *for_table);
                 walk_opt(v, p, *widget_pool);

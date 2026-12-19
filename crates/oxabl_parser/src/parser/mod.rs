@@ -263,10 +263,17 @@ impl Program {
 pub struct Parser<'a> {
     tokens: &'a [Token],
     source: &'a str,
+    /// Index of the token at the cursor. Write it only through
+    /// [`seek`](Self::seek) and [`advance`](Self::advance), which keep `cur`
+    /// equal to the token it names.
     current: usize,
+    /// A copy of [`token_at(current)`](Self::token_at). Every check reads the
+    /// token at the cursor, so it is kept beside the parser's other fields and
+    /// not looked up, clamped and bounds-checked again for each read.
+    cur: Token,
     /// True iff the remaining token stream (after the initial skip) contains at
-    /// least one Comment token.  When false, `advance()` skips the
-    /// `skip_comments()` call entirely, eliminating the per-advance overhead in
+    /// least one Comment token.  When false, `advance()` skips its comment
+    /// loop entirely, eliminating the per-advance overhead in
     /// files that only have leading comments (e.g. the expression benchmark).
     has_comments: bool,
     /// Index of the first `Kind::Comment` token in `tokens`, or `None` when the
@@ -277,6 +284,11 @@ pub struct Parser<'a> {
     /// When `has_comments` is `false`, no comments exist at or after this
     /// index, so `collect_comments` stops here instead of scanning the file.
     leading_comments_end: usize,
+    /// Whether the text the tokens cover holds a backslash. When it does not,
+    /// no name has a UNIX backslash escape, and
+    /// [`intern_ident`](Self::intern_ident) interns the source text as it is
+    /// without scanning each name for one.
+    has_backslash: bool,
     /// Whether [`parse_program_between`](Self::parse_program_between) builds
     /// [`Program::comments`]. Defaults to `true`; non-formatter callers disable
     /// it via [`Parser::without_comments`].
@@ -365,6 +377,32 @@ pub struct Parser<'a> {
     end_tokens: Option<u32>,
 }
 
+/// Whether each kind can stand as an identifier, by `kind as usize`: one load
+/// in place of the chain of `matches!` of [`Parser::identifier_kind`], which
+/// the parser asks about for most tokens.
+static IDENTIFIER_KINDS: [bool; Kind::COUNT] = {
+    let mut table = [false; Kind::COUNT];
+    let mut index = 0;
+    while index < Kind::COUNT {
+        table[index] = Parser::identifier_kind(Kind::ALL[index]);
+        index += 1;
+    }
+    table
+};
+
+/// Whether the text that `tokens` cover may hold a backslash. One scan of the
+/// covered text, not of the whole source, so the parse of a slice of the tokens
+/// of a file reads only its own text. A range outside the source answers yes.
+fn covers_backslash(tokens: &[Token], source: &str) -> bool {
+    match (tokens.first(), tokens.last()) {
+        (Some(first), Some(last)) => source
+            .as_bytes()
+            .get(first.start as usize..last.end as usize)
+            .is_none_or(|text| memchr::memchr(b'\\', text).is_some()),
+        _ => true,
+    }
+}
+
 impl<'a> Parser<'a> {
     pub fn new(tokens: &'a [Token], source: &'a str) -> Self {
         debug_assert!(!tokens.is_empty(), "Token slice must contain at least EOF");
@@ -380,7 +418,7 @@ impl<'a> Parser<'a> {
         }
         let leading_comments_end = current;
         // Record the first comment after the leading block so `advance()` can
-        // skip `skip_comments()` when none remain and `collect_comments()` can
+        // skip its comment loop when none remain and `collect_comments()` can
         // return in O(1) for comment-free files.
         let first_body_comment = tokens[current..]
             .iter()
@@ -421,13 +459,16 @@ impl<'a> Parser<'a> {
             _ => 0,
         };
         let byte_cap = if tok_count >= 64 { covered / 12 } else { 0 };
+        let has_backslash = covers_backslash(tokens, source);
         Parser {
             tokens,
             source,
             current,
+            cur: tokens[current.min(tokens.len() - 1)],
             has_comments,
             first_comment,
             leading_comments_end,
+            has_backslash,
             collect_comments: true,
             node_ids: NodeIdAllocator::new(),
             names: NameInterner::with_capacity(name_cap, byte_cap),
@@ -688,6 +729,9 @@ impl<'a> Parser<'a> {
     #[inline]
     pub(crate) fn intern_ident(&mut self, start: u32, end: u32) -> NameId {
         let authored = self.slice(start, end);
+        if !self.has_backslash {
+            return self.names.intern(authored);
+        }
         match oxabl_lexer::normalize_identifier(authored) {
             std::borrow::Cow::Borrowed(s) => self.names.intern(s),
             std::borrow::Cow::Owned(s) => self.names.intern(&s),
@@ -1669,27 +1713,36 @@ impl<'a> Parser<'a> {
 
     #[inline(always)]
     pub fn peek(&self) -> &Token {
-        self.token_at(self.current)
+        debug_assert_eq!(self.cur, *self.token_at(self.current));
+        &self.cur
     }
 
-    pub fn advance(&mut self) -> &Token {
-        let tokens = self.tokens;
-        let token = &tokens[self.current.min(tokens.len() - 1)];
-        self.current += 1;
+    /// Put the cursor at token `index`, as a rewind does.
+    #[inline]
+    fn seek(&mut self, index: usize) {
+        self.current = index;
+        self.cur = *self.token_at(index);
+    }
+
+    /// Step past the token at the cursor and the comments after it, and give
+    /// that token.
+    pub fn advance(&mut self) -> Token {
+        let token = self.cur;
+        let last = self.tokens.len() - 1;
+        let mut index = self.current + 1;
+        let mut next = self.tokens[index.min(last)];
+        // The EOF token that ends the tokens is never a comment, so the loop
+        // stops there; the bound keeps a slice that ends in a comment from
+        // reading past it.
         if self.has_comments {
-            self.skip_comments();
+            while next.kind == Kind::Comment && index <= last {
+                index += 1;
+                next = self.tokens[index.min(last)];
+            }
         }
+        self.current = index;
+        self.cur = next;
         token
-    }
-
-    fn skip_comments(&mut self) {
-        // Direct bounds check + indexing is faster than `.get().is_some_and()`.
-        // The EOF sentinel at the end of the stream is never Comment, so we
-        // always stop before going out of bounds.
-        let len = self.tokens.len();
-        while self.current < len && self.token_at(self.current).kind == Kind::Comment {
-            self.current += 1;
-        }
     }
 
     #[inline(always)]
@@ -1755,12 +1808,10 @@ impl<'a> Parser<'a> {
     /// Checks for a specific kind
     /// If not found, throws a ParseError with a message and span
     /// If available, advances the cursor
+    #[inline]
     fn expect_kind(&mut self, kind: Kind, msg: &str) -> ParseResult<()> {
         if !self.check(kind) {
-            return Err(ParseError {
-                message: msg.to_string(),
-                span: self.current_span(),
-            });
+            return Err(self.error_here(msg));
         }
         self.advance();
         Ok(())
@@ -1768,6 +1819,7 @@ impl<'a> Parser<'a> {
 
     /// Consume a period statement terminator, or silently accept EoF.
     /// ABL allows the final statement in a file to omit the trailing `.`.
+    #[inline]
     fn expect_period(&mut self, msg: &str) -> ParseResult<()> {
         if self.check(Kind::Period) {
             self.advance();
@@ -1776,10 +1828,19 @@ impl<'a> Parser<'a> {
         if self.at_end() {
             return Ok(());
         }
-        Err(ParseError {
+        Err(self.error_here(msg))
+    }
+
+    /// The error `msg` at the current token. Out of line, so that the checks
+    /// that call it stay small enough to inline: they pass far more often
+    /// than they fail.
+    #[cold]
+    #[inline(never)]
+    fn error_here(&self, msg: &str) -> ParseError {
+        ParseError {
             message: msg.to_string(),
             span: self.current_span(),
-        })
+        }
     }
 
     /// Consumes a string literal that may carry an ABL translation suffix (`:U`, `:T`, etc.).
@@ -1823,7 +1884,13 @@ impl<'a> Parser<'a> {
     /// ABL is very permissive about using keywords as identifiers. This includes
     /// all callable kinds (functions) plus many statement/option keywords like
     /// BUFFER, TEMP-TABLE, PRIMARY, INITIAL, EXTENT, etc.
+    #[inline(always)]
     fn can_be_identifier(kind: Kind) -> bool {
+        IDENTIFIER_KINDS[kind as usize]
+    }
+
+    /// The rule that [`IDENTIFIER_KINDS`] holds for each kind.
+    const fn identifier_kind(kind: Kind) -> bool {
         is_callable_kind(kind)
             || Self::is_general_ident_keyword(kind)
             || Self::is_oo_or_type_ident_keyword(kind)
@@ -1833,7 +1900,7 @@ impl<'a> Parser<'a> {
             || Self::is_widget_or_ui_ident_keyword(kind)
     }
 
-    fn is_general_ident_keyword(kind: Kind) -> bool {
+    const fn is_general_ident_keyword(kind: Kind) -> bool {
         matches!(
             kind,
             Kind::Buffer
@@ -1901,7 +1968,7 @@ impl<'a> Parser<'a> {
         )
     }
 
-    fn is_oo_or_type_ident_keyword(kind: Kind) -> bool {
+    const fn is_oo_or_type_ident_keyword(kind: Kind) -> bool {
         matches!(
             kind,
             // OO-ABL keywords (all unreserved except SET which is already handled)
@@ -1949,7 +2016,7 @@ impl<'a> Parser<'a> {
         )
     }
 
-    fn is_dataset_or_event_ident_keyword(kind: Kind) -> bool {
+    const fn is_dataset_or_event_ident_keyword(kind: Kind) -> bool {
         matches!(
             kind,
             // Dataset / data-source keywords (unreserved)
@@ -2006,7 +2073,7 @@ impl<'a> Parser<'a> {
         )
     }
 
-    fn is_system_handle_ident_keyword(kind: Kind) -> bool {
+    const fn is_system_handle_ident_keyword(kind: Kind) -> bool {
         matches!(
             kind,
             // System handles and built-in functions used in expression position
@@ -2059,7 +2126,7 @@ impl<'a> Parser<'a> {
         )
     }
 
-    fn is_method_ident_keyword(kind: Kind) -> bool {
+    const fn is_method_ident_keyword(kind: Kind) -> bool {
         matches!(
             kind,
             // Handle attribute/method names (used after ':' in postfix access)
@@ -2120,7 +2187,7 @@ impl<'a> Parser<'a> {
         )
     }
 
-    fn is_widget_or_ui_ident_keyword(kind: Kind) -> bool {
+    const fn is_widget_or_ui_ident_keyword(kind: Kind) -> bool {
         matches!(
             kind,
             // Frame/widget attribute names (e.g. frame hdr:page-top = false.)
@@ -2394,7 +2461,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             self.advance(); // consume '.'
-            let next = *self.advance();
+            let next = self.advance();
             let buf = joined.get_or_insert_with(|| self.names.get(first.name).to_owned());
             buf.push('.');
             buf.push_str(&self.identifier_source(next.start, next.end));
@@ -2425,7 +2492,7 @@ impl<'a> Parser<'a> {
                 span: self.current_span(),
             });
         }
-        let start_tok = *self.advance();
+        let start_tok = self.advance();
         let start = start_tok.start;
         let mut end = start_tok.end;
         let first_name = self.intern_ident(start_tok.start, start_tok.end);
@@ -2443,7 +2510,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             self.advance(); // consume '.'
-            let next = *self.advance();
+            let next = self.advance();
             let buf = joined.get_or_insert_with(|| self.names.get(first_name).to_owned());
             buf.push('.');
             buf.push_str(&self.identifier_source(next.start, next.end));
@@ -2506,7 +2573,7 @@ impl<'a> Parser<'a> {
                 span: self.current_span(),
             });
         }
-        let token = *self.advance();
+        let token = self.advance();
         let start = token.start;
         let mut end = token.end;
 

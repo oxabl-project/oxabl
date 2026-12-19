@@ -11,7 +11,7 @@ This is the product requirements document (PRD) for `oxabl build`. It covers Git
 decisions. Implementation agents build it in the slices in [Slices](#slices). A reviewer can
 attack each decision, because each one gives its reason and the alternatives it rejects.
 
-The design has seven parts. This file holds the overview, the crate layout, the build flow,
+The design has eight parts. This file holds the overview, the crate layout, the build flow,
 the planner, the scheduler and the slices. The detail is in these files:
 
 | File | Contents |
@@ -22,6 +22,7 @@ the planner, the scheduler and the slices. The detail is in these files:
 | [build-tool/cache.md](build-tool/cache.md) | The cache seam, the local cache, the remote cache and verification |
 | [build-tool/config.md](build-tool/config.md) | `oxabl.toml` sections, environment variables, CLI flags, the handover |
 | [build-tool/testing.md](build-tool/testing.md) | Black-box tests, the fake AVM, the OpenEdge end-to-end suite, parity |
+| [build-tool/hot-path.md](build-tool/hot-path.md) | Where the time of a plan and of the local cache goes, and the staged plan to cut it |
 
 ## Purpose
 

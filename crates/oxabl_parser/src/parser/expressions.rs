@@ -14,6 +14,18 @@ use smallvec::SmallVec;
 use super::{ParseError, ParseResult, Parser, tok_span};
 use crate::literal::token_to_literal;
 
+/// Whether a binary expression can go on at a token of each kind, by `kind as
+/// usize`; see [`Parser::binary_operator_follows`].
+static BINARY_FOLLOWS: [bool; Kind::COUNT] = {
+    let mut table = [false; Kind::COUNT];
+    let mut index = 0;
+    while index < Kind::COUNT {
+        table[index] = Parser::binary_operator_kind(Kind::ALL[index]);
+        index += 1;
+    }
+    table
+};
+
 impl Parser<'_> {
     /// Every expression the grammar nests goes through here or through one of
     /// the few `nested` calls that bypass it, so each is one nesting level.
@@ -25,7 +37,12 @@ impl Parser<'_> {
         if !self.check(Kind::KwIf) {
             return self.parse_or();
         }
+        self.parse_if_then_else()
+    }
 
+    /// `IF condition THEN value ELSE value`, at its `IF`.
+    #[inline(never)]
+    fn parse_if_then_else(&mut self) -> ParseResult<ExprId> {
         // Prefix form: capture `lo` from the IF token before advancing so the
         // span covers the leading IF (R1.1 full-extent rule).
         let lo = self.peek().start;
@@ -54,9 +71,46 @@ impl Parser<'_> {
         ))
     }
 
+    /// Whether the token after an operand can go on with a binary expression
+    /// at any level from `OR` down to the multiplicative one: an operator, a
+    /// string literal (an implicit concatenation) or `IN` (an `IN FRAME`
+    /// qualifier). When it cannot, each level would return the operand as it
+    /// is, so `parse_or` and the levels below it return it at once instead of
+    /// passing it back up through each level. Most operands are not followed
+    /// by an operator.
+    #[inline(always)]
+    fn binary_operator_follows(&self) -> bool {
+        BINARY_FOLLOWS[self.peek().kind as usize]
+    }
+
+    /// The rule that [`BINARY_FOLLOWS`] holds for each kind.
+    const fn binary_operator_kind(kind: Kind) -> bool {
+        matches!(
+            kind,
+            Kind::Or
+                | Kind::And
+                | Kind::Add
+                | Kind::Minus
+                | Kind::Star
+                | Kind::Slash
+                | Kind::Modulo
+                | Kind::StringLiteral
+                | Kind::KwIn
+        ) || Self::comparison_kind(kind)
+    }
+
     pub fn parse_or(&mut self) -> ParseResult<ExprId> {
+        let first = self.parse_unary()?;
+        if !self.binary_operator_follows() {
+            return Ok(first);
+        }
+        self.parse_or_from(first)
+    }
+
+    /// [`parse_or`](Self::parse_or) with its first operand parsed.
+    fn parse_or_from(&mut self, first: ExprId) -> ParseResult<ExprId> {
         let mut links = 0;
-        let mut expr = self.parse_and()?;
+        let mut expr = self.parse_and_from(first)?;
         while self.check(Kind::Or) {
             self.link(&mut links)?;
             let lo = self.exprs.get(expr).span.start;
@@ -70,8 +124,17 @@ impl Parser<'_> {
     }
 
     pub fn parse_and(&mut self) -> ParseResult<ExprId> {
+        let first = self.parse_unary()?;
+        if !self.binary_operator_follows() {
+            return Ok(first);
+        }
+        self.parse_and_from(first)
+    }
+
+    /// [`parse_and`](Self::parse_and) with its first operand parsed.
+    fn parse_and_from(&mut self, first: ExprId) -> ParseResult<ExprId> {
         let mut links = 0;
-        let mut expr = self.parse_comparison()?;
+        let mut expr = self.parse_comparison_from(first)?;
         while self.check(Kind::And) {
             self.link(&mut links)?;
             let lo = self.exprs.get(expr).span.start;
@@ -85,8 +148,12 @@ impl Parser<'_> {
     }
 
     pub(super) fn is_comparison_operator(&self) -> bool {
+        Self::comparison_kind(self.peek().kind)
+    }
+
+    const fn comparison_kind(kind: Kind) -> bool {
         matches!(
-            self.peek().kind,
+            kind,
             Kind::Equals
                 | Kind::NotEqual
                 | Kind::LessThan
@@ -106,7 +173,17 @@ impl Parser<'_> {
     }
 
     pub fn parse_comparison(&mut self) -> ParseResult<ExprId> {
-        let left = self.parse_additive()?;
+        let first = self.parse_unary()?;
+        if !self.binary_operator_follows() {
+            return Ok(first);
+        }
+        self.parse_comparison_from(first)
+    }
+
+    /// [`parse_comparison`](Self::parse_comparison) with its first operand
+    /// parsed.
+    fn parse_comparison_from(&mut self, first: ExprId) -> ParseResult<ExprId> {
+        let left = self.parse_additive_from(first)?;
 
         // Consume optional "IN FRAME/BROWSE name" widget qualifier that scopes a widget attribute
         // before the comparison operator (e.g. widget:attr IN FRAME fname EQ value).
@@ -149,8 +226,17 @@ impl Parser<'_> {
     }
 
     pub fn parse_additive(&mut self) -> ParseResult<ExprId> {
+        let first = self.parse_unary()?;
+        if !self.binary_operator_follows() {
+            return Ok(first);
+        }
+        self.parse_additive_from(first)
+    }
+
+    /// [`parse_additive`](Self::parse_additive) with its first operand parsed.
+    fn parse_additive_from(&mut self, first: ExprId) -> ParseResult<ExprId> {
         let mut links = 0;
-        let mut expr = self.parse_multiplicative()?;
+        let mut expr = self.parse_multiplicative_from(first)?;
         loop {
             if self.check(Kind::Add) || self.check(Kind::Minus) {
                 self.link(&mut links)?;
@@ -185,8 +271,18 @@ impl Parser<'_> {
     }
 
     pub fn parse_multiplicative(&mut self) -> ParseResult<ExprId> {
+        let first = self.parse_unary()?;
+        if !self.binary_operator_follows() {
+            return Ok(first);
+        }
+        self.parse_multiplicative_from(first)
+    }
+
+    /// [`parse_multiplicative`](Self::parse_multiplicative) with its first
+    /// operand parsed.
+    fn parse_multiplicative_from(&mut self, first: ExprId) -> ParseResult<ExprId> {
         let mut links = 0;
-        let mut expr = self.parse_unary()?;
+        let mut expr = first;
         while self.check(Kind::Star) || self.check(Kind::Slash) || self.check(Kind::Modulo) {
             self.link(&mut links)?;
             let lo = self.exprs.get(expr).span.start;
@@ -207,6 +303,17 @@ impl Parser<'_> {
     }
 
     pub fn parse_unary(&mut self) -> ParseResult<ExprId> {
+        // Most operands have no prefix: this path is a jump to
+        // `parse_postfix`, with none of the registers the prefix forms save.
+        if matches!(self.peek().kind, Kind::Minus | Kind::Add | Kind::Not) {
+            return self.parse_prefixed();
+        }
+        self.parse_postfix()
+    }
+
+    /// An operand after a prefix `-`, `+` or `NOT`.
+    #[inline(never)]
+    fn parse_prefixed(&mut self) -> ParseResult<ExprId> {
         if self.check(Kind::Minus) {
             // Prefix form: `lo` is the `-` token, captured before advancing.
             let lo = self.peek().start;
@@ -308,7 +415,7 @@ impl Parser<'_> {
             });
         }
 
-        let token = *self.advance();
+        let token = self.advance();
         let member = Identifier {
             span: tok_span(&token),
             name: self.intern_ident(token.start, token.end),
@@ -503,7 +610,7 @@ impl Parser<'_> {
             });
         }
 
-        let token = *self.advance();
+        let token = self.advance();
         let field = Identifier {
             span: tok_span(&token),
             name: self.intern_ident(token.start, token.end),
@@ -529,6 +636,20 @@ impl Parser<'_> {
     }
 
     fn parse_primary_inner(&mut self) -> ParseResult<ExprId> {
+        // Most operands are a plain name or a literal. Those go straight to
+        // their parser, a jump, and skip the frame of the whole dispatch
+        // below; it takes the same arms for them.
+        match self.peek().kind {
+            Kind::Identifier => return self.parse_identifier_or_call_primary(),
+            Kind::IntegerLiteral | Kind::StringLiteral => return self.parse_literal_primary(),
+            _ => {}
+        }
+        self.parse_primary_dispatch()
+    }
+
+    /// [`parse_primary_inner`](Self::parse_primary_inner) for every kind.
+    #[inline(never)]
+    fn parse_primary_dispatch(&mut self) -> ParseResult<ExprId> {
         match self.peek().kind {
             // Inline ternary: IF expr THEN expr ELSE expr — valid in any expression position
             Kind::KwIf => self.nested(Self::parse_ternary),
@@ -637,9 +758,9 @@ impl Parser<'_> {
 
     fn parse_implicit_widget_member(&mut self) -> ExprId {
         // consume ':'
-        let colon_token = *self.advance();
+        let colon_token = self.advance();
         if Self::can_be_identifier(self.peek().kind) {
-            let attr_token = *self.advance();
+            let attr_token = self.advance();
             let prefixed = format!(":{}", attr_token.slice(self.source));
             let ident = Identifier {
                 span: Span {
@@ -658,8 +779,8 @@ impl Parser<'_> {
 
     fn parse_implicit_buffer_field(&mut self) -> ExprId {
         // consume '.'
-        let period_token = *self.advance();
-        let field_token = *self.advance();
+        let period_token = self.advance();
+        let field_token = self.advance();
         let prefixed = format!(".{}", field_token.slice(self.source));
         let ident = Identifier {
             span: Span {
@@ -673,7 +794,20 @@ impl Parser<'_> {
 
     /// Extend a compound identifier end offset across directly-adjacent
     /// preprocessor/identifier/hyphen-word segments.
-    fn extend_adjacent_compound_end(&mut self, mut end: u32, allow_include_arg: bool) -> u32 {
+    ///
+    /// Inlined for its first check: after most names the next token does not
+    /// touch them, and a call for each name cost more than the check.
+    #[inline(always)]
+    fn extend_adjacent_compound_end(&mut self, end: u32, allow_include_arg: bool) -> u32 {
+        if self.peek().start != end {
+            return end;
+        }
+        self.extend_adjacent_parts(end, allow_include_arg)
+    }
+
+    /// [`extend_adjacent_compound_end`](Self::extend_adjacent_compound_end)
+    /// when the next token touches the name.
+    fn extend_adjacent_parts(&mut self, mut end: u32, allow_include_arg: bool) -> u32 {
         // Extend with directly-adjacent parts (identifiers, preprops, or
         // hyphen-separated word suffixes like `{&preproc}-control`).
         loop {
@@ -709,7 +843,7 @@ impl Parser<'_> {
     }
 
     fn parse_preprop_primary(&mut self) -> ParseResult<ExprId> {
-        let first = *self.advance();
+        let first = self.advance();
         let compound_end = self.extend_adjacent_compound_end(first.end, false);
         // Bare {&name} with no adjacent parts → PreprocReference
         if compound_end == first.end {
@@ -748,9 +882,10 @@ impl Parser<'_> {
         Ok(self.expr(ExpressionKind::PreprocIf(id)))
     }
 
+    #[inline(never)]
     fn parse_literal_primary(&mut self) -> ParseResult<ExprId> {
         let source = self.source;
-        let token = *self.advance();
+        let token = self.advance();
         let literal =
             token_to_literal(&token, source, &mut self.names).ok_or_else(|| ParseError {
                 message: "Failed to convert token to literal".to_string(),
@@ -760,7 +895,7 @@ impl Parser<'_> {
     }
 
     fn parse_include_ref_primary(&mut self) -> ExprId {
-        let token = *self.advance();
+        let token = self.advance();
         let text = match token.text(self.source) {
             Some(text) => text,
             None => self.slice(token.start + 1, token.end - 1).trim(),
@@ -773,8 +908,8 @@ impl Parser<'_> {
     }
 
     fn parse_include_arg_primary(&mut self) -> ExprId {
-        let token = *self.advance();
-        let index = i64::from(token.include_arg_index(self.source).unwrap_or(0));
+        let token = self.advance();
+        let index = token.include_arg_index(self.source).unwrap_or(0);
         self.expr(ExpressionKind::IncludeArgReference {
             index,
             span: tok_span(&token),
@@ -783,7 +918,7 @@ impl Parser<'_> {
 
     fn parse_new_primary(&mut self) -> ParseResult<ExprId> {
         // consume NEW
-        let new_token = *self.advance();
+        let new_token = self.advance();
         // `NEW(buffer)` is the record-buffer test; a class name never starts with '('.
         if self.check(Kind::LeftParen) {
             let name = Identifier {
@@ -912,7 +1047,7 @@ impl Parser<'_> {
     }
 
     fn parse_dynamic_new_primary(&mut self) -> ParseResult<ExprId> {
-        let token = *self.advance();
+        let token = self.advance();
         let name = Identifier {
             span: tok_span(&token),
             name: self.intern(token.slice(self.source)),
@@ -949,7 +1084,7 @@ impl Parser<'_> {
     }
 
     fn parse_dynamic_function_primary(&mut self) -> ParseResult<ExprId> {
-        let token = *self.advance();
+        let token = self.advance();
         let name = Identifier {
             span: tok_span(&token),
             name: self.intern(token.slice(self.source)),
@@ -1076,7 +1211,7 @@ impl Parser<'_> {
     }
 
     fn parse_locked_primary(&mut self) -> ParseResult<ExprId> {
-        let token = *self.advance();
+        let token = self.advance();
         let name = Identifier {
             span: tok_span(&token),
             name: self.intern(token.slice(self.source)),
@@ -1085,7 +1220,7 @@ impl Parser<'_> {
             return self.parse_function_call(name);
         }
         // Bare form: LOCKED table — parse the table name as the sole argument
-        let arg_token = *self.advance();
+        let arg_token = self.advance();
         let arg_span = tok_span(&arg_token);
         let arg_name = Identifier {
             span: arg_span,
@@ -1101,7 +1236,7 @@ impl Parser<'_> {
     }
 
     fn parse_record_predicate_primary(&mut self) -> ParseResult<ExprId> {
-        let token = *self.advance();
+        let token = self.advance();
         let name = Identifier {
             span: tok_span(&token),
             name: self.intern(token.slice(self.source)),
@@ -1130,7 +1265,7 @@ impl Parser<'_> {
         // consume TEMP-TABLE or BUFFER
         let _kw_token = self.advance();
         // consume the table/buffer name
-        let name_token = *self.advance();
+        let name_token = self.advance();
 
         // Extend with directly-adjacent Preprop or identifier parts so that
         // compound names like `dataset ds{&mainTable}` or `buffer b-{&tbl}`
@@ -1152,7 +1287,7 @@ impl Parser<'_> {
     }
 
     fn parse_accum_primary(&mut self) -> ParseResult<ExprId> {
-        let token = *self.advance();
+        let token = self.advance();
         let name = Identifier {
             span: tok_span(&token),
             name: self.intern(token.slice(self.source)),
@@ -1224,8 +1359,9 @@ impl Parser<'_> {
         }
     }
 
+    #[inline(never)]
     fn parse_identifier_or_call_primary(&mut self) -> ParseResult<ExprId> {
-        let token = *self.advance();
+        let token = self.advance();
 
         // identifier{&suffix} compound: e.g. b-{&line-buffer} (direct adjacency only).
         // Also handles adjacent hyphen-word: e.g. b-{&preproc}-suffix.

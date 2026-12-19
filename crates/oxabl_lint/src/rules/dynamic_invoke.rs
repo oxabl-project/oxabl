@@ -163,15 +163,10 @@ impl Visitor for DynamicCalls<'_> {
     fn statement(&mut self, stmt: &Statement) -> bool {
         match &stmt.kind {
             StatementKind::Create {
-                target:
-                    CreateTarget::Handle {
-                        kind: CreateTargetKind::Call,
-                        handle,
-                        ..
-                    },
+                target: CreateTarget::Handle(create),
                 ..
-            } => {
-                let handle_span = self.ctx.pools.expr(*handle).span;
+            } if create.kind == CreateTargetKind::Call => {
+                let handle_span = self.ctx.pools.expr(create.handle).span;
                 let start = stmt.span.start.min(handle_span.start);
                 self.report(
                     Span {

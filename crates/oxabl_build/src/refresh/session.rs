@@ -7,6 +7,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::RefreshError;
 use super::assemble::{Parts, assemble};
 use super::binary::executable_hash;
+use super::cutoff::Cutoff;
 use super::files::{Current, Files, Job};
 use super::identity::analysis_identity;
 use super::intern::Interner;
@@ -19,6 +20,7 @@ use super::walk::walk_units;
 use crate::config::BuildWorkspace;
 use crate::paths::PathMap;
 use crate::store::{Analysis, FileRow, Loaded, Reading, tracked};
+use oxabl_pipeline::tokens::TokenKey;
 
 /// What a caller needs from a refresh besides the store changes.
 #[derive(Debug, Clone, Copy, Default)]
@@ -124,7 +126,7 @@ pub fn run(
         .filter(|id| !unit_set.contains(id) && !old_rows.contains_key(id))
         .collect();
 
-    let snapshot = SnapshotFs::new(pipeline.decoding);
+    let snapshot = SnapshotFs::new(pipeline.decoding, TokenKey::new(&identity));
     let others: Vec<(u32, PathBuf)> = old_rows
         .keys()
         .chain(&untracked)
@@ -177,11 +179,13 @@ pub fn run(
                 old.insert(id, stored.decode()?);
             }
         }
+        let cutoff = Cutoff::new(&files, &interner, &pipeline.preprocessor);
         let affected: FxHashSet<u32> = files
             .changed
             .iter()
             .chain(&listings.changed)
             .copied()
+            .filter(|id| !cutoff.token_equal.contains(id))
             .collect();
         let stale: Vec<u32> = old
             .iter()
@@ -195,6 +199,11 @@ pub fn run(
                         .observations
                         .iter()
                         .any(|o| affected.contains(&o.path))
+                    || (analysis
+                        .observations
+                        .iter()
+                        .any(|o| cutoff.token_equal.contains(&o.path))
+                        && !cutoff.holds(**id, analysis, &files))
             })
             .map(|(id, _)| *id)
             .collect();

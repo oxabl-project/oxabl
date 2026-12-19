@@ -9,6 +9,10 @@
 //! - `edit_pass/leaf`: the edited program is run by two other programs.
 //! - `edit_pass/shared_include`: the edited file is a hot include that
 //!   hundreds of the roots read.
+//! - `edit_pass/shared_include_comment`: as `shared_include`, but the edit
+//!   adds a comment line and no token, so the pass keeps the parts of the
+//!   roots that read the include (`docs/design/workspace-pass.md`,
+//!   "Token-equal edits").
 //! - `edit_pass/no_edit`: no edit between two calls. The stored pass is current.
 //! - `edit_pass/leaf_large_schema`: as `leaf`, on a workspace whose schema has
 //!   1,230 tables. What a pass does for a schema, whatever the edit, is the
@@ -82,6 +86,11 @@ fn edited(text: &str, n: u64) -> String {
     format!("{text}\nMESSAGE \"edit {n}\".\n")
 }
 
+/// The text of a file with one more comment line at the end: the same tokens.
+fn commented(text: &str, n: u64) -> String {
+    format!("{text}\n/* edit {n} */\n")
+}
+
 /// A program that exactly two other roots run, by the `RUN <path>` text of the
 /// generated files.
 fn leaf(workspace: &Workspace) -> &GenFile {
@@ -108,12 +117,14 @@ struct Fixture {
     key: String,
     path: PathBuf,
     original: String,
+    /// The edit of the `n`th call: [`edited`] or [`commented`].
+    edit_of: fn(&str, u64) -> String,
     // Removes the directory when the fixture drops.
     _dir: tempfile::TempDir,
 }
 
 impl Fixture {
-    fn new(workspace: &Workspace, edited_path: &str) -> Fixture {
+    fn new(workspace: &Workspace, edited_path: &str, edit_of: fn(&str, u64) -> String) -> Fixture {
         let dir = tempfile::tempdir().expect("a temporary directory");
         workspace
             .write(dir.path())
@@ -136,6 +147,7 @@ impl Fixture {
             key,
             path,
             original: file.text.clone(),
+            edit_of,
             _dir: dir,
         };
         // The first pass is the full one, outside the timed part.
@@ -145,7 +157,7 @@ impl Fixture {
 
     /// The text of the `n`th edit. It differs from the text of every other edit.
     fn changed(&self, n: u64) -> String {
-        edited(&self.original, n)
+        (self.edit_of)(&self.original, n)
     }
 
     fn edit(&self, text: String) {
@@ -197,12 +209,19 @@ fn edit_pass_benchmarks(c: &mut Criterion) {
 
     let large = generate(&knobs(Some(LARGE_SCHEMA_TABLES)));
     let large_leaf_path = leaf(&large).path.clone();
-    for (name, edited_workspace, edited_path) in [
-        ("leaf", &workspace, leaf_path.as_str()),
-        ("shared_include", &workspace, SHARED_INCLUDE),
-        ("leaf_large_schema", &large, large_leaf_path.as_str()),
+    let token: fn(&str, u64) -> String = edited;
+    for (name, edited_workspace, edited_path, edit_of) in [
+        ("leaf", &workspace, leaf_path.as_str(), token),
+        ("shared_include", &workspace, SHARED_INCLUDE, token),
+        (
+            "shared_include_comment",
+            &workspace,
+            SHARED_INCLUDE,
+            commented,
+        ),
+        ("leaf_large_schema", &large, large_leaf_path.as_str(), token),
     ] {
-        let fixture = Fixture::new(edited_workspace, edited_path);
+        let fixture = Fixture::new(edited_workspace, edited_path, edit_of);
         let tracked = fixture.pass();
         assert!(tracked >= 1_200, "{name}: the pass tracks {tracked} files");
         let mut edits = 0_u64;
@@ -227,7 +246,7 @@ fn edit_pass_benchmarks(c: &mut Criterion) {
     }
 
     {
-        let fixture = Fixture::new(&workspace, &leaf_path);
+        let fixture = Fixture::new(&workspace, &leaf_path, edited);
         group.bench_function("no_edit", |bencher| {
             bencher.iter(|| black_box(fixture.pass()));
         });

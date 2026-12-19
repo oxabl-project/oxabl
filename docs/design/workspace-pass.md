@@ -116,10 +116,11 @@ names and the inputs of each scan.
 ### The table of paths
 
 Each input is a path with a record of what the pass read there: the hash of
-the text and the disk stamp, that the path was looked for and not found, or the
-stamp of the directory when it was listed. The records are kept for the paths
-that a kept part reads and for no others. The pass cuts the table to those
-paths before it checks the inputs and when it ends, so:
+the text, its token hash (below, "Token-equal edits") and the disk stamp,
+that the path was looked for and not found, or the stamp of the directory when
+it was listed. The records are kept for the paths that a kept part reads and
+for no others. The pass cuts the table to those paths before it checks the
+inputs and when it ends, so:
 
 - a record of a path that no kept file reads cannot go stale. Such a record was
   not checked, and a later file that read the path again would have taken the
@@ -202,12 +203,16 @@ not look up each kept entry in the new list.
    - a path on disk with the same stamp: not changed;
    - a path on disk with a new stamp: read it and compare the hash. A save of
      the text that the pass read changes no part;
+   - a path whose text changed and whose token hash did not: token-equal, not
+     changed. Its record takes the new text (below);
    - a path that the pass looked for and did not find: changed when it is
      there now;
    - a directory that the pass listed: changed when its stamp changed;
    - a file that could not be read: always changed.
-3. Analyse again each new file and each file with a changed input. Drop the
-   parts of removed files, and the paths that no kept part reads.
+3. Analyse again each new file and each file with a changed input, and each
+   file with a token-equal input when that input is the file itself or the
+   part cannot be kept (below). Drop the parts of removed files, and the paths
+   that no kept part reads.
 4. When the earlier pass built the map of `SHARED` producers, scan the files of
    step 3 for the `SHARED` names they produce. When the map is not the same,
    run a full pass: each file can read that map, and no part records which
@@ -215,6 +220,80 @@ not look up each kept entry in the new list.
 5. Join the parts. When no file was analysed and the file list is the same,
    the daemon keeps the graph and the symbol rows that it has. A reference lens
    that holds the pass (`references::Pass`) then stays current.
+
+## Token-equal edits
+
+An editor save that touches only the comments or the white space of an include
+does not analyse its includers again. Each record of a read keeps the token
+hash of the text (`oxabl_pipeline::tokens`, the hash that `oxabl build` stores,
+`docs/design/build-tool/store.md`, "Token hashes"): the kind and the bytes of
+each token, the number of line ends between two tokens and whether two tokens
+touch, with no comment that a reader of the text can see. A text that the
+preprocessor could read in another way than its tokens has no token hash
+(`{&LINE-NUMBER}`, an open string or comment, a directive line with both
+kinds of quote or with an include file reference, a control byte, and the other rules of that section).
+
+When the text at a path changed and both the old and the new text have one
+token hash, the path is token-equal. Its record takes the new text and stamp,
+so the next pass compares with what is there now, and a return to the old text
+is a change. A kept part that read a token-equal path stays when all of these
+are true:
+
+- the part is not the part of that path. The edited file is always analysed
+  again, because its own symbol rows and edges hold places in its bytes;
+- every path that the part read has a token hash. A file without one could
+  expand text that makes a dropped comment read in another way (a define with
+  an open quote);
+- no path that the part read has a quote or a `~` in its name, which
+  `{&FILE-NAME}` would expand;
+- the predefined names of `[workspace.preprocessor]` hold only letters,
+  digits, spaces, `.`, `-` and `_`;
+- none of its rows holds a place in a token-equal path. The edges and the
+  unresolved references hold spans in the bytes of the file itself, and the
+  symbol rows only places in the file itself (`resolve_root_span`), so an
+  edit of an include cannot move them. The usage rows hold places in includes,
+  and name each include in `FileUsage::files`, so a part whose usage rows name
+  the edited include is analysed again.
+
+The token hash keeps the number of line ends between two tokens, so no token
+line moves; only a column can. The line ends after the last token count only
+as present or not, so a comment line added at the end of an include keeps its
+hash. The map of `SHARED` producers is not affected: a token-equal file scans
+to the same names, and the edited file, which is analysed again, is scanned
+again as before.
+
+A kept part is the part of a text with the same tokens. One limit is not
+about tokens: `MAX_EXPANSION_BYTES` counts the bytes of the includes, so a
+longer comment could push an expansion over it, and a new analysis would be
+degraded. The kept part is then the complete analysis of what the compiler
+reads.
+
+The key of the token hashes is fixed in the daemon. The kept parts live in
+the memory of one process, so one binary makes every hash. A token hash
+depends only on the decoded text, so a pass also takes the token hash of a
+text from the pass before when that pass read the same text there, also after
+a change of the configuration.
+
+The cost is one lex of each text that a pass reads and that the pass before
+did not read (the record of the pass before gives the token hash of a text
+with the same content hash), on the analysis threads, and one lex of a
+changed text when the next pass checks it. A full pass lexes every text once
+more.
+
+On the workspace of `edit_pass_bench` (1,200 roots, 1,450 texts, the hot
+include `inc/hot/h0.i`), the instructions of one pass (`perf stat -e
+instructions:u`, the difference of 0 and 20 passes) and its wall time:
+
+| Pass | Before | After |
+| --- | --- | --- |
+| After a comment line in `h0.i` | 2,569 M, 433 ms on one thread, 96 ms on 12 | 36 M, 7.1 ms on one thread, 7.7 ms on 12 |
+| After a statement in `h0.i` | 2,571 M | 2,574 M |
+| After an edit of a program that two files run | 90.9 M | 91.5 M |
+| Full | 2,921 M, 89 to 96 ms on 12 threads | 3,374 M (+15.5%), 98 to 103 ms on 12 threads |
+
+The bench `edit_pass/shared_include_comment` gives 438 ms before and 9.1 ms
+after. The pass after a comment line allocates 7.5 thousand times instead of
+959 thousand times. A record is 33 bytes larger.
 
 ## The facts of the pass
 
@@ -334,6 +413,15 @@ build of the daemon writes one line to stderr for each pass when
 - an edit of a `SHARED` producer gives the answers of a new daemon;
 - a save of the edited text, and a rewrite of a file with the same text,
   analyse no file;
+- `crates/oxabl/tests/lsp_tests/token_cutoff_lsp.rs`: an edit of a comment,
+  of white space and a comment line at the end of an include, in a buffer and
+  on disk, analyses no includer; an edit of one token or of a line end
+  analyses each includer; a comment edit of a program analyses the program
+  and not its callers, also when its text goes back; and an includer is
+  analysed again when it reads a file with no token hash, a path with a quote,
+  with a predefined name that holds a quote, when the include has no token
+  hash, and when its usage rows hold a place in the include. Each answer is
+  the answer of a new daemon;
 - a file changed on disk, and an include that could not be read and then
   reads, give the answers of a new daemon;
 - a pass after a change of `oxabl.toml` that no client reported is full;
@@ -385,11 +473,18 @@ daemon on the same text. It tests:
   nowhere, and its removal, the bytes of the kept parts are those of the first
   rounds;
 - a schema from the schema cache and a parsed one: the passes after the cache
-  is removed and filled again are not full.
+  is removed and filled again are not full;
+- edits of the comments and the white space of an include, in a buffer and on
+  disk, analyse no includer, and a token edit and its return analyse both.
 
 Each step also compares the workspace symbols and the incoming calls of each
 open file with the new daemon: the pass keeps their rows, and a search over
 files does not read them, so a row of a file that is gone shows only there.
+
+The simulation in `crates/oxabl_daemon/tests/integration/dst/` writes each of
+its texts also with another comment and white space (`FileSlot::render`), and
+compares the daemon with a new one, so it reaches token-equal edits in random
+orders with the other edits.
 
 `crates/oxabl_daemon/tests/integration/incremental_graph.rs` asks the daemon in the process
 for `oxabl/impact`, because no language server request reads the edges that it

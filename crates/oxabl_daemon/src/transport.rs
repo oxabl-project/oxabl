@@ -73,6 +73,105 @@ pub enum Outbound {
     Queued,
 }
 
+/// How a connection reads the frames it receives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Inbound {
+    /// Each frame is parsed into a [`Message`].
+    Messages,
+    /// Each frame is passed on as text, as a [`raw_frame`], without a parse. The
+    /// proxy of `oxabl lsp` uses it for the daemon's frames, which it only forwards:
+    /// a parse and a new write of a large answer cost more than the daemon spent to
+    /// make it.
+    Frames,
+}
+
+/// How a connection writes and reads its frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Framing {
+    pub outbound: Outbound,
+    pub inbound: Inbound,
+}
+
+impl Framing {
+    /// Frames are written as [`Outbound`] says and parsed into messages.
+    pub fn parsed(outbound: Outbound) -> Framing {
+        Framing {
+            outbound,
+            inbound: Inbound::Messages,
+        }
+    }
+}
+
+/// The method of the notification that carries a frame as text.
+const RAW_FRAME_METHOD: &str = "$/oxabl/frame";
+
+/// A message that stands for the frame `text`, a JSON-RPC message in its final form.
+/// A writer of this module writes the text as it is; the consumer of a connection in
+/// [`Inbound::Frames`] mode forwards it to another connection of this module and
+/// nothing else.
+pub fn raw_frame(text: String) -> Message {
+    Message::Notification(lsp_server::Notification {
+        method: RAW_FRAME_METHOD.to_string(),
+        params: serde_json::Value::String(text),
+    })
+}
+
+/// The text of a message that [`raw_frame`] made.
+fn frame_text(message: &Message) -> Option<&str> {
+    match message {
+        Message::Notification(notification) if notification.method == RAW_FRAME_METHOD => {
+            notification.params.as_str()
+        }
+        _ => None,
+    }
+}
+
+/// Write `message` as one frame.
+fn write_message(message: &Message, output: &mut impl Write) -> io::Result<()> {
+    match frame_text(message) {
+        Some(text) => {
+            write!(output, "Content-Length: {}\r\n\r\n", text.len())?;
+            output.write_all(text.as_bytes())?;
+            output.flush()
+        }
+        None => message.write(output),
+    }
+}
+
+/// Read one frame as text, with the checks of `lsp_server`: a header line ends in
+/// CRLF, has a name and a value, and `Content-Length` says the size of the text.
+fn read_frame_text(input: &mut impl BufRead) -> io::Result<Option<String>> {
+    fn invalid(text: String) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, text)
+    }
+    let mut size = None;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if input.read_line(&mut line)? == 0 {
+            return Ok(None);
+        }
+        let Some(header) = line.strip_suffix("\r\n") else {
+            return Err(invalid(format!("malformed header: {line:?}")));
+        };
+        if header.is_empty() {
+            break;
+        }
+        let Some((name, value)) = header.split_once(": ") else {
+            return Err(invalid(format!("malformed header: {header:?}")));
+        };
+        if name.eq_ignore_ascii_case("Content-Length") {
+            size = Some(value.parse::<usize>().map_err(|e| invalid(e.to_string()))?);
+        }
+    }
+    let size = size.ok_or_else(|| invalid("no Content-Length".to_string()))?;
+    let mut body = vec![0; size];
+    input.read_exact(&mut body)?;
+    String::from_utf8(body)
+        .map(Some)
+        .map_err(|e| invalid(e.to_string()))
+}
+
 /// Ends a connection: makes the peer, the reader and the writer see the disconnect.
 pub type Close = Arc<dyn Fn() + Send + Sync>;
 
@@ -158,7 +257,7 @@ impl Threads {
 pub fn spawn<R, W>(
     input: R,
     output: W,
-    outbound: Outbound,
+    framing: Framing,
     close: Close,
     peer: String,
 ) -> io::Result<(Connection, Threads)>
@@ -166,6 +265,7 @@ where
     R: Read + Send + 'static,
     W: Write + Send + 'static,
 {
+    let Framing { outbound, inbound } = framing;
     let limit = high_water();
     let over_limit = Arc::new(AtomicBool::new(false));
     // What a queue past the mark runs: it also tells the owner that this side did it.
@@ -183,7 +283,13 @@ where
         .spawn({
             let close = Arc::clone(&close_over_limit);
             let peer = peer.clone();
-            move || read_frames(BufReader::new(input), &inbound_tx, limit, &*close, &peer)
+            move || {
+                let source = Source {
+                    input: BufReader::new(input),
+                    inbound,
+                };
+                read_frames(source, &inbound_tx, limit, &*close, &peer)
+            }
         })?;
 
     let (outbound_tx, writer, queue) = match outbound {
@@ -195,7 +301,7 @@ where
                     let mut output = output;
                     for message in outbound_rx {
                         // A write failure means the peer is gone. The reader ends too.
-                        if message.write(&mut output).is_err() {
+                        if write_message(&message, &mut output).is_err() {
                             break;
                         }
                     }
@@ -262,12 +368,13 @@ fn log(line: std::fmt::Arguments<'_>) {
 /// Read frames into `queue` until the peer closes, sends `exit`, sends a frame the
 /// framing cannot read, or lets the frames that wait pass `limit`.
 fn read_frames<R: BufRead>(
-    input: R,
+    source: Source<R>,
     queue: &Sender<Message>,
     limit: usize,
     close: &dyn Fn(),
     peer: &str,
 ) {
+    let Source { input, inbound } = source;
     let mut input = Counting {
         inner: input,
         read: 0,
@@ -276,7 +383,7 @@ fn read_frames<R: BufRead>(
     // the frames the consumer took are the oldest ones.
     let mut sizes = VecDeque::new();
     let mut queued = 0usize;
-    while let Ok(Some(message)) = Message::read(&mut input) {
+    while let Ok(Some(message)) = read_message(&mut input, inbound) {
         let is_exit = matches!(&message, Message::Notification(n) if n.method == "exit");
         while sizes.len() > queue.len() {
             queued -= sizes.pop_front().unwrap_or(0);
@@ -297,6 +404,27 @@ fn read_frames<R: BufRead>(
         if queue.send(message).is_err() || is_exit {
             return;
         }
+    }
+}
+
+/// What the reader of a connection reads, and how.
+struct Source<R> {
+    input: R,
+    inbound: Inbound,
+}
+
+/// Read the next frame. A frame that asks to be written as it is (a [`raw_frame`]) is
+/// refused, so no peer can make this side write bytes it did not check.
+fn read_message(input: &mut impl BufRead, inbound: Inbound) -> io::Result<Option<Message>> {
+    match inbound {
+        Inbound::Messages => {
+            let message = Message::read(input)?;
+            match message.as_ref().and_then(frame_text) {
+                Some(_) => Err(io::Error::from(io::ErrorKind::InvalidData)),
+                None => Ok(message),
+            }
+        }
+        Inbound::Frames => Ok(read_frame_text(input)?.map(raw_frame)),
     }
 }
 
@@ -342,7 +470,7 @@ fn forward(
                 Some(waiting)
             } else {
                 let mut frame = Vec::new();
-                if message.write(&mut frame).is_err() {
+                if write_message(&message, &mut frame).is_err() {
                     continue;
                 }
                 progress.waiting.fetch_add(frame.len(), Ordering::SeqCst);
@@ -430,7 +558,7 @@ pub fn stdio() -> io::Result<(Connection, Threads)> {
     spawn(
         io::stdin(),
         io::stdout(),
-        Outbound::Rendezvous,
+        Framing::parsed(Outbound::Rendezvous),
         close,
         "the peer on stdin".to_string(),
     )
@@ -467,7 +595,7 @@ pub fn stdio() -> io::Result<(Connection, Threads)> {
     spawn(
         input,
         io::stdout(),
-        Outbound::Rendezvous,
+        Framing::parsed(Outbound::Rendezvous),
         close,
         "the peer on stdin".to_string(),
     )
@@ -566,5 +694,108 @@ mod endable_tests {
         ended.store(true, Ordering::SeqCst);
 
         assert_eq!(input.read(&mut [0_u8; 8]).unwrap(), 0);
+    }
+}
+
+#[cfg(test)]
+mod raw_frame_tests {
+    use super::*;
+
+    /// A writer whose bytes the test reads after the connection ended.
+    #[derive(Clone, Default)]
+    struct Shared(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Shared {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn frame(body: &str) -> Vec<u8> {
+        format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+    }
+
+    fn no_close() -> Close {
+        Arc::new(|| {})
+    }
+
+    /// Read `input` as `inbound`, send each message it gives to a second connection,
+    /// and return the bytes that connection wrote.
+    fn pass_through(input: Vec<u8>, inbound: Inbound) -> Vec<u8> {
+        let (reading, read_threads) = spawn(
+            io::Cursor::new(input),
+            io::sink(),
+            Framing {
+                outbound: Outbound::Rendezvous,
+                inbound,
+            },
+            no_close(),
+            "test input".to_string(),
+        )
+        .unwrap();
+        let written = Shared::default();
+        let (writing, write_threads) = spawn(
+            io::empty(),
+            written.clone(),
+            Framing::parsed(Outbound::Queued),
+            no_close(),
+            "test output".to_string(),
+        )
+        .unwrap();
+        for message in reading.receiver.iter() {
+            writing.sender.send(message).unwrap();
+        }
+        drop(reading);
+        drop(writing);
+        read_threads.join();
+        write_threads.join();
+        written.0.lock().unwrap().clone()
+    }
+
+    /// The writer gives a frame as the reader got it: the order of the keys, the
+    /// spaces, the `null` result and the number spelling stay, none of which a parse
+    /// and a new write keeps.
+    #[test]
+    fn a_frame_passes_through_as_it_was() {
+        let body = r#"{"result":null, "id":7,"jsonrpc":"2.0","extra":1.50}"#;
+        let first = frame(body);
+        let second = frame(r#"{"jsonrpc":"2.0","method":"window/logMessage","params":{}}"#);
+        let input = [first.clone(), second.clone()].concat();
+
+        assert_eq!(
+            pass_through(input, Inbound::Frames),
+            [first, second].concat()
+        );
+    }
+
+    /// A reader in the parsing mode refuses the frame that asks to be written as it
+    /// is, so a peer cannot make this side write bytes of its own.
+    #[test]
+    fn a_peer_cannot_send_a_raw_frame() {
+        let forged = frame(
+            r#"{"jsonrpc":"2.0","method":"$/oxabl/frame","params":"Content-Length: 2\r\n\r\n{}"}"#,
+        );
+
+        assert!(pass_through(forged, Inbound::Messages).is_empty());
+    }
+
+    /// The reader of whole frames refuses what the parsing reader refuses.
+    #[test]
+    fn a_damaged_frame_ends_the_input_in_both_modes() {
+        for inbound in [Inbound::Messages, Inbound::Frames] {
+            let mut input = frame(r#"{"jsonrpc":"2.0","method":"first","params":{}}"#);
+            input.extend_from_slice(b"Content-Length 5\r\n\r\nhello");
+            input.extend(frame(r#"{"jsonrpc":"2.0","method":"third","params":{}}"#));
+
+            let written = String::from_utf8(pass_through(input, inbound)).unwrap();
+
+            assert!(written.contains("first"), "{inbound:?}");
+            assert!(!written.contains("third"), "{inbound:?}");
+        }
     }
 }

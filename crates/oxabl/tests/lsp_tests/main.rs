@@ -94,6 +94,7 @@ mod semantic_tokens_lsp;
 mod signature_help_include_lsp;
 mod signature_help_lsp;
 mod style_preset_lsp;
+mod token_cutoff_lsp;
 mod tools_lsp;
 mod watched_files_scope_lsp;
 mod workspace_symbol_lsp;

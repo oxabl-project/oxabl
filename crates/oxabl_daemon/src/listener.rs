@@ -672,6 +672,20 @@ impl ClientThreads {
 /// framing is reused rather than reimplemented — only the socket type differs.
 /// Neither a read nor a send waits on the other side; see [`transport`].
 pub fn connection_over(stream: ipc::Stream) -> (Connection, ClientThreads) {
+    connection_with(stream, transport::Inbound::Messages)
+}
+
+/// [`connection_over`] for a peer whose frames are only forwarded: each frame it sends
+/// comes as [`transport::raw_frame`], with no parse. Send the frames to a connection
+/// of the [`transport`] module; they mean nothing to other code.
+pub fn forwarding_connection_over(stream: ipc::Stream) -> (Connection, ClientThreads) {
+    connection_with(stream, transport::Inbound::Frames)
+}
+
+fn connection_with(
+    stream: ipc::Stream,
+    inbound: transport::Inbound,
+) -> (Connection, ClientThreads) {
     let (write_half, control, overflow) =
         match (stream.try_clone(), stream.try_clone(), stream.try_clone()) {
             (Ok(write_half), Ok(control), Ok(overflow)) => (write_half, control, overflow),
@@ -684,7 +698,16 @@ pub fn connection_over(stream: ipc::Stream) -> (Connection, ClientThreads) {
     let close: transport::Close = Arc::new(move || {
         let _ = overflow.shutdown_both();
     });
-    match transport::spawn(stream, write_half, transport::Outbound::Queued, close, peer) {
+    match transport::spawn(
+        stream,
+        write_half,
+        transport::Framing {
+            outbound: transport::Outbound::Queued,
+            inbound,
+        },
+        close,
+        peer,
+    ) {
         Ok((connection, threads)) => (
             connection,
             ClientThreads {

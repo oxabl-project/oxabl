@@ -22,6 +22,7 @@ oxabl_parser = { path = "../oxabl_parser" }
 oxabl_semantic = { path = "../oxabl_semantic" }
 oxabl_analyze = { path = "../oxabl_analyze" }
 oxabl_index = { path = "../oxabl_index" }
+oxabl_preprocessor = { path = "../oxabl_preprocessor" }
 
 # Only the `[[bench]]` targets run under `cargo bench`, so Criterion options
 # after `--` reach them and no libtest harness refuses them.
@@ -39,6 +40,10 @@ harness = false
 
 [[bench]]
 name = "large_bench"
+harness = false
+
+[[bench]]
+name = "throughput_bench"
 harness = false
 
 # Not on the workspace lints yet: its counts are in tigerstyle-ratchet.txt

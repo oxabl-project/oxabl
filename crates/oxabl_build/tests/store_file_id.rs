@@ -20,6 +20,7 @@ fn file_row() -> FileRow {
         ino_high: HIGH,
         dev: 0xAAAA_BBBB_CCCC_DDDD,
         hash: Some([7; 32]),
+        tokens: Some([8; 32]),
         observed_ns: 5,
         changed_gen: 1,
         tracked_by: 1,

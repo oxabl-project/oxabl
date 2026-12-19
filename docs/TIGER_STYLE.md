@@ -52,7 +52,7 @@ An assertion finds a programmer error. An operating error, such as a file that i
 
 TigerStyle allocates all memory at startup. oxabl cannot: it reads source trees of unknown size. These rules apply instead.
 
-- Do not allocate on a hot path. Borrow, or reuse a buffer. The lexer matches keywords in a stack buffer for this reason.
+- Do not allocate on a hot path. Borrow, or reuse a buffer. The lexer matches keywords on two words loaded from the source for this reason.
 - Give a buffer or a collection its capacity when you know the size.
 - *Held by:* benchmarks, review.
 

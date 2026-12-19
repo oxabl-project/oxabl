@@ -500,6 +500,7 @@ otherwise `developer`.
 <dir>/v1/quarantine/
 <dir>/v1/lock
 <dir>/v1/size
+<dir>/v1/index
 ```
 
 The manifest is text:
@@ -522,7 +523,9 @@ end <BLAKE3 hex of all the lines above, each with its LF>
 2. Call `syncfs` on the cache filesystem once per batch of entries, then `rename` each
    directory to `entries/<hh>/<hex>`. When the target exists, another process won; delete
    the temporary directory. An entry is complete or absent; never partial.
-3. Add the entry size to `size` under the lock.
+3. Under the lock, add the size of each entry that this process renamed to `size`, and
+   append a row for it to the [index](#index). The row comes after the rename, so that an
+   eviction in another process never drops the row of an entry that is not there yet.
 
 A hard-linked file shares its inode with the output. A later in-place edit of the output
 would change the entry; the verified read below turns that into a miss, never a wrong
@@ -540,14 +543,81 @@ miss and the quarantine on Windows and the hit on Unix.
 3. On any mismatch or read error, rename the entry to `quarantine/` and report a miss.
    Quarantined entries are deleted at the next eviction.
 4. Set the mtime of `last-used` to now (best effort).
+5. When a `fetch` call has answered all its keys, append one batch of rows to the
+   [index](#index) under the lock: a row with the last use of each entry it installed, and a
+   `gone` row for each entry it set aside and that is still absent. A call that installed
+   nothing and set nothing aside takes no lock.
+
+### Index
+
+The index is one file, `index`, that holds the key, the bytes and the last use of each entry.
+Eviction reads it and does not walk `entries/`, which reads every manifest: that cost grows
+with the number of entries, not with the number that eviction removes. The index is a hint
+about `entries/`. The entries, their manifests and `last-used` are the truth, and the index
+can always be built from them again.
+
+The file is a header and rows, all integers little endian:
+
+```text
+header (40 bytes): "OXLIDX01", rows at the last whole write, evictions since the last
+                   rebuild, rows in the file, check
+row (56 bytes):    key (32 bytes), bytes, last use (ns since the epoch), check
+```
+
+A row with `bytes` of 2^64 - 1 says that its entry is gone. The check of a header or a row is
+a 64-bit hash of the bytes before it. It tells a torn or zeroed block from a written one; it
+authenticates nothing, because every process of the user may write the cache
+([Trust](#trust)).
+
+- **Under the lock.** Every read, append and rewrite of the index takes the exclusive `flock`
+  on `lock`, as `size` does. A store and a fetch take it once for a batch, never for an entry.
+- **Appends.** A store and a fetch append rows ([Write](#write), [Read](#read)); the last row
+  of a key wins. An append writes the rows, then writes the header again with the new count.
+  The cost of an append is the rows of its batch.
+- **Whole writes.** Eviction writes the file whole, with one row for each entry that is left,
+  to a file in `tmp/` and renames it over `index` (`files::rename_replacing`, which retries on
+  Windows). An append that brings the file to more than twice the rows of its last whole write
+  plus 4,096 writes it whole in the same way, so the file never holds more than about twice
+  its entries.
+- **Untrusted on read.** A reader refuses the file, and the cache builds it again, when the
+  header or any row does not check, the length is not a header and whole rows, the file holds
+  more than 2^24 rows or a count other than the header's, or the file is missing. A reader
+  never allocates from a number in the file before it has bounded it by the file length.
+- **Crash safety.** A crash during an append leaves a file whose header does not count its
+  rows; a crash during a whole write leaves the old file or the new one, as the rename is the
+  last step. In both cases the result is a file that checks, or a rebuild. A crash between the
+  rename of an entry and its row leaves an entry that the index does not know. The next
+  rebuild finds it, and the entry takes up room until then.
+- **A missing index.** A store does not make an index: one with only its row would read as
+  complete. The cache makes an empty index when it is opened and `entries/` holds no entry.
+  A cache that holds entries and no index, such as one that an older oxabl wrote, gets its
+  index from its first eviction.
+- **Built from the manifests.** The rebuild is the walk that eviction made before the index
+  existed: each directory of `entries/` named by a key gives its bytes (from its manifest,
+  0 when it does not parse) and its last use (the mtime of `last-used`, else of the
+  directory). A directory with another name is not an entry and is left alone.
+- **Hits keep `last-used`.** A hit still sets the mtime of `last-used`, so that a rebuilt
+  index orders the entries as the index did.
 
 ### Eviction
 
-`[build.cache].local_max_size`, default 20 GiB. At the end of a build, when `size` is over
-the limit, oxabl takes an exclusive `flock` on `lock`, removes entries with the oldest
-`last-used` until the total is under 90 % of the limit (rename to `tmp/` first, then delete),
-and recomputes `size` from the remaining manifests every hundredth eviction. A reader that
-loses an entry during eviction gets a read error, which is a miss.
+`[build.cache].local_max_size`, default 20 GiB. At the end of a build, and after a fill from
+the remote cache, when `size` is over the limit, oxabl takes an exclusive `flock` on `lock`
+and:
+
+1. deletes the quarantine;
+2. reads the [index](#index), or builds it from the manifests when it is missing, does not
+   check, or has been used for 100 evictions since it was built from them (the rebuild also
+   finds entries that the index lost and drops rows of entries that are gone);
+3. sorts its rows by last use (the key breaks a tie) and takes the oldest until the total
+   of the rest is under 90 % of the limit;
+4. renames each of those entries to `tmp/` and deletes it there, one after the other. An entry
+   that is already absent counts as removed; an entry that cannot be renamed stays, with its row;
+5. writes the index with the rows that are left, and `size` with their total.
+
+Eviction costs one read of the index and one write of it, and a constant number of file system
+calls for each entry it removes. A reader that loses an entry during eviction gets a read
+error, which is a miss.
 
 ## Remote cache
 

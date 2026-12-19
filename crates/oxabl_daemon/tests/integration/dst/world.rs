@@ -121,9 +121,26 @@ impl FileSlot {
         }
     }
 
+    /// How many variants [`render`](Self::render) tells apart: five texts, and
+    /// each of them again with other comments and white space.
+    pub const VARIANTS: usize = 10;
+
     /// Synthesize a valid (or deliberately broken, for error recovery) ABL text
-    /// for `self` given a small variant index.
+    /// for `self` given a small variant index. A variant from 5 is the text of
+    /// the variant 5 below it with a comment at the end of its first line and
+    /// a second space at its first space: the same tokens, so the pass keeps
+    /// the parts of the files that read it (`docs/design/workspace-pass.md`,
+    /// "Token-equal edits").
     pub fn render(self, variant: u8) -> String {
+        let text = self.render_base(variant % 5);
+        if variant < 5 {
+            return text;
+        }
+        text.replacen(' ', "  ", 1)
+            .replacen('\n', " /* edited */\n", 1)
+    }
+
+    fn render_base(self, variant: u8) -> String {
         match self {
             FileSlot::AlphaP => match variant % 4 {
                 0 => "DEFINE VARIABLE lvAlpha AS INTEGER NO-UNDO.\n\

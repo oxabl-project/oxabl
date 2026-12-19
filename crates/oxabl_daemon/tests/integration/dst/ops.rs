@@ -170,7 +170,7 @@ fn gen_open_buffer(rng: &mut SimRng, world: &SimWorld) -> SimOp {
     }
     let slot = *rng.choose(&closed);
     let unsaved_variant = if !world.disk.contains_key(&slot) || rng.gen_bool(1, 3) {
-        Some(rng.gen_range(5) as u8)
+        Some(rng.gen_range(FileSlot::VARIANTS) as u8)
     } else {
         None
     };
@@ -188,7 +188,7 @@ fn gen_edit_buffer(rng: &mut SimRng, world: &SimWorld) -> SimOp {
     let slot = *rng.choose(&open);
     SimOp::EditBuffer {
         slot,
-        variant: rng.gen_range(5) as u8,
+        variant: rng.gen_range(FileSlot::VARIANTS) as u8,
     }
 }
 
@@ -216,7 +216,7 @@ fn gen_write_disk(rng: &mut SimRng, _world: &SimWorld) -> SimOp {
     let slot = *rng.choose(&FileSlot::ALL);
     SimOp::WriteDisk {
         slot,
-        variant: rng.gen_range(5) as u8,
+        variant: rng.gen_range(FileSlot::VARIANTS) as u8,
     }
 }
 

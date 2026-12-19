@@ -1,13 +1,13 @@
 use super::*;
 use oxabl_ast::{
     AccessModifier, AssignList, AssignPair, BooleanLiteral, BufferTarget, CloseKind, CommentKind,
-    CreateTarget, CreateTargetKind, DataSourceKeys, DataType, DatasetDef, DbTriggerEvent,
-    DecimalLiteral, DeleteObjectKind, ExpressionKind, FindType, FrameField, HandleParamKind,
-    Identifier, IntegerLiteral, Literal, LockType, NodeId, OnAction, OnKind, ParameterDirection,
-    ParameterType, PersistentRunTarget, PropertyDef, RunArgList, RunArgument, RunTarget,
-    SortDirection, Span, StatementKind, StmtId, StmtList, StreamDirection, StreamOperation,
-    StreamTarget, SubscribeTarget, TempTableDef, TriggerProcedureDef, TypeSource, UnknownLiteral,
-    UsingSource, WidgetQualifier, XmlSerializeOptions,
+    CreateHandle, CreateTarget, CreateTargetKind, DataSourceKeys, DataType, DatasetDef,
+    DbTriggerEvent, DecimalLiteral, DeleteObjectKind, ExpressionKind, FindType, FrameField,
+    HandleParamKind, Identifier, IntegerLiteral, Literal, LockType, NodeId, OnAction, OnKind,
+    ParameterDirection, ParameterType, PersistentRunTarget, PropertyDef, RunArgList, RunArgument,
+    RunTarget, SortDirection, Span, StatementKind, StmtId, StmtList, StreamDirection,
+    StreamOperation, StreamTarget, SubscribeTarget, TempTableDef, TriggerProcedureDef, TypeSource,
+    UnknownLiteral, UsingSource, WidgetQualifier, XmlSerializeOptions,
 };
 use oxabl_lexer::tokenize;
 
@@ -5167,7 +5167,9 @@ fn parse_display_except_with_frame() {
         } => {
             assert_eq!(items.len(), 1);
             assert_eq!(except.len(), 1);
-            let ExpressionKind::Identifier(field) = parser.expr_node(except[0]).kind else {
+            let ExpressionKind::Identifier(field) =
+                parser.expr_node(parser.expr_list(except)[0]).kind
+            else {
                 panic!("Expected an identifier");
             };
             assert_eq!(parser.name(field.name), "CustNum");
@@ -5197,7 +5199,9 @@ fn parse_display_except_qualified_and_subscripted_fields() {
     };
     assert_eq!(items.len(), 1);
     assert_eq!(except.len(), 3);
-    let ExpressionKind::FieldAccess { qualifier, field } = parser.expr_node(except[0]).kind else {
+    let ExpressionKind::FieldAccess { qualifier, field } =
+        parser.expr_node(parser.expr_list(except)[0]).kind
+    else {
         panic!("Expected table.field");
     };
     let ExpressionKind::Identifier(table) = parser.expr_node(qualifier).kind else {
@@ -5206,10 +5210,12 @@ fn parse_display_except_qualified_and_subscripted_fields() {
     assert_eq!(parser.name(table.name), "lobt");
     assert_eq!(parser.name(field.name), "cl");
     assert!(matches!(
-        parser.expr_node(except[1]).kind,
+        parser.expr_node(parser.expr_list(except)[1]).kind,
         ExpressionKind::Identifier(_)
     ));
-    let ExpressionKind::ArrayAccess { array, .. } = parser.expr_node(except[2]).kind else {
+    let ExpressionKind::ArrayAccess { array, .. } =
+        parser.expr_node(parser.expr_list(except)[2]).kind
+    else {
         panic!("Expected a subscripted field");
     };
     assert!(matches!(
@@ -6162,7 +6168,7 @@ fn parse_define_buffer_label() {
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::DefineBuffer { label, .. } => {
-            assert_eq!(label, Some("Customer Buffer".to_string()));
+            assert_eq!(label, Some("Customer Buffer".into()));
         }
         _ => panic!("Expected DefineBuffer statement"),
     }
@@ -10424,18 +10430,12 @@ fn parse_create_dataset() {
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Create {
-            target:
-                CreateTarget::Handle {
-                    kind,
-                    handle,
-                    widget_pool,
-                    ..
-                },
+            target: CreateTarget::Handle(create),
             ..
         } => {
-            assert_eq!(kind, CreateTargetKind::Dataset);
-            assert_eq!(expr_name(&parser, handle), "hDs");
-            assert!(widget_pool.is_none());
+            assert_eq!(create.kind, CreateTargetKind::Dataset);
+            assert_eq!(expr_name(&parser, create.handle), "hDs");
+            assert!(create.widget_pool.is_none());
         }
         _ => panic!("Expected Create Dataset"),
     }
@@ -10447,13 +10447,11 @@ fn parse_create_dataset() {
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Create {
-            target: CreateTarget::Handle {
-                kind, widget_pool, ..
-            },
+            target: CreateTarget::Handle(create),
             ..
         } => {
-            assert_eq!(kind, CreateTargetKind::Dataset);
-            assert!(widget_pool.is_some());
+            assert_eq!(create.kind, CreateTargetKind::Dataset);
+            assert!(create.widget_pool.is_some());
         }
         _ => panic!("Expected Create Dataset with widget pool"),
     }
@@ -10467,11 +10465,11 @@ fn parse_create_data_source() {
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Create {
-            target: CreateTarget::Handle { kind, handle, .. },
+            target: CreateTarget::Handle(create),
             ..
         } => {
-            assert_eq!(kind, CreateTargetKind::DataSource);
-            assert_eq!(expr_name(&parser, handle), "hDs");
+            assert_eq!(create.kind, CreateTargetKind::DataSource);
+            assert_eq!(expr_name(&parser, create.handle), "hDs");
         }
         _ => panic!("Expected Create DataSource"),
     }
@@ -10485,11 +10483,11 @@ fn parse_create_temp_table() {
     let stmt = parse_stmt(&mut parser).expect("Expected a statement");
     match stmt.kind {
         StatementKind::Create {
-            target: CreateTarget::Handle { kind, handle, .. },
+            target: CreateTarget::Handle(create),
             ..
         } => {
-            assert_eq!(kind, CreateTargetKind::TempTable);
-            assert_eq!(expr_name(&parser, handle), "hTt");
+            assert_eq!(create.kind, CreateTargetKind::TempTable);
+            assert_eq!(expr_name(&parser, create.handle), "hTt");
         }
         _ => panic!("Expected Create TempTable"),
     }
@@ -13457,18 +13455,12 @@ fn create_call_is_a_handle_create() {
     assert_eq!(stmts.len(), 1);
     match &stmts[0].kind {
         StatementKind::Create {
-            target:
-                CreateTarget::Handle {
-                    kind,
-                    handle,
-                    widget_pool,
-                    ..
-                },
+            target: CreateTarget::Handle(create),
             no_error,
         } => {
-            assert_eq!(*kind, CreateTargetKind::Call);
-            assert_eq!(expr_name(&stmts, *handle), "hCall");
-            assert!(widget_pool.is_some());
+            assert_eq!(create.kind, CreateTargetKind::Call);
+            assert_eq!(expr_name(&stmts, create.handle), "hCall");
+            assert!(create.widget_pool.is_some());
             assert!(*no_error);
         }
         other => panic!("expected CREATE CALL, got {other:?}"),
@@ -15362,9 +15354,9 @@ fn assert_next_stmt_survives(stmts: &[Statement], source: &str) {
 fn handle_create(stmt: &Statement) -> (&CreateTargetKind, ExprId, bool) {
     match &stmt.kind {
         StatementKind::Create {
-            target: CreateTarget::Handle { kind, handle, .. },
+            target: CreateTarget::Handle(create),
             no_error,
-        } => (kind, *handle, *no_error),
+        } => (&create.kind, create.handle, *no_error),
         other => panic!("expected a handle create, got {other:?}"),
     }
 }
@@ -15405,10 +15397,10 @@ fn create_handle_types_keep_their_kind_and_handle() {
             assert_eq!(no_error, tail.ends_with("NO-ERROR"), "{source}");
             match &stmts[0].kind {
                 StatementKind::Create {
-                    target: CreateTarget::Handle { widget_pool, .. },
+                    target: CreateTarget::Handle(create),
                     ..
                 } => assert_eq!(
-                    widget_pool.is_some(),
+                    create.widget_pool.is_some(),
                     tail.contains("WIDGET-POOL"),
                     "{source}"
                 ),
@@ -15460,9 +15452,10 @@ fn create_widget_keeps_its_assign_expressions() {
     assert_next_stmt_survives(&stmts, &source);
     match &stmts[0].kind {
         StatementKind::Create {
-            target: CreateTarget::Handle { assignments, .. },
+            target: CreateTarget::Handle(create),
             ..
         } => {
+            let assignments = &create.assignments;
             let names: Vec<_> = assignments
                 .iter()
                 .map(|a| stmts.ident(a.attribute))
@@ -15486,15 +15479,15 @@ fn create_widget_keeps_its_triggers_phrase_as_statements() {
     assert_next_stmt_survives(&stmts, &source);
     match &stmts[0].kind {
         StatementKind::Create {
-            target:
-                CreateTarget::Handle {
-                    widget_pool,
-                    assignments,
-                    triggers,
-                    ..
-                },
+            target: CreateTarget::Handle(create),
             no_error,
         } => {
+            let CreateHandle {
+                widget_pool,
+                assignments,
+                triggers,
+                ..
+            } = &**create;
             assert!(widget_pool.is_some());
             assert!(no_error);
             assert_eq!(assignments.len(), 1);
@@ -15542,12 +15535,11 @@ fn create_value_is_a_dynamic_create_with_its_class_expression() {
         assert_eq!(no_error, !tail.is_empty());
         match &stmts[0].kind {
             StatementKind::Create {
-                target:
-                    CreateTarget::Handle {
-                        class: Some(class), ..
-                    },
+                target: CreateTarget::Handle(create),
                 ..
-            } => assert_eq!(expr_name(&stmts, *class), "cClass"),
+            } if create.class.is_some() => {
+                assert_eq!(expr_name(&stmts, create.class.unwrap()), "cClass")
+            }
             other => panic!("got {other:?}"),
         }
     }
@@ -15570,14 +15562,11 @@ fn create_com_class_literal_is_an_automation_create() {
         assert_eq!(expr_name(&stmts, handle), "chExcel", "{source}");
         match &stmts[0].kind {
             StatementKind::Create {
-                target:
-                    CreateTarget::Handle {
-                        class: Some(class),
-                        connect: conn,
-                        ..
-                    },
+                target: CreateTarget::Handle(create),
                 ..
-            } => {
+            } if create.class.is_some() => {
+                let class = &create.class.unwrap();
+                let conn = &create.connect;
                 assert!(matches!(
                     stmts.expr(*class).kind,
                     ExpressionKind::Literal(Literal::String(_))
@@ -15799,14 +15788,11 @@ fn create_buffer_keeps_its_for_table_operand() {
         assert_next_stmt_survives(&stmts, &source);
         match &stmts[0].kind {
             StatementKind::Create {
-                target:
-                    CreateTarget::Handle {
-                        kind: CreateTargetKind::Buffer,
-                        for_table,
-                        ..
-                    },
+                target: CreateTarget::Handle(create),
                 ..
-            } => assert!(for_table.is_some(), "{source}"),
+            } if create.kind == CreateTargetKind::Buffer => {
+                assert!(create.for_table.is_some(), "{source}")
+            }
             other => panic!("{source}: got {other:?}"),
         }
     }
@@ -15912,15 +15898,14 @@ fn create_buffer_accepts_buffer_name() {
         assert_next_stmt_survives(&stmts, &source);
         match &stmts[0].kind {
             StatementKind::Create {
-                target:
-                    CreateTarget::Handle {
-                        kind: CreateTargetKind::Buffer,
-                        for_table,
-                        assignments,
-                        ..
-                    },
+                target: CreateTarget::Handle(create),
                 ..
-            } => {
+            } if create.kind == CreateTargetKind::Buffer => {
+                let CreateHandle {
+                    for_table,
+                    assignments,
+                    ..
+                } = &**create;
                 assert!(for_table.is_some(), "{source}");
                 assert_eq!(assignments.len(), 1, "{source}");
                 assert!(
@@ -15965,9 +15950,9 @@ fn on_persistent_run_takes_a_value_target() {
                     kind: OnKind::UiEvent { action, .. },
                 } => action,
                 StatementKind::Create {
-                    target: CreateTarget::Handle { triggers, .. },
+                    target: CreateTarget::Handle(create),
                     ..
-                } => &triggers[0].action,
+                } => &create.triggers[0].action,
                 other => panic!("{on}: got {other:?}"),
             };
             match action {
@@ -16032,9 +16017,9 @@ fn on_persistent_run_takes_in_handle_and_path_names() {
         assert_next_stmt_survives(&stmts, &trig);
         match &stmts[0].kind {
             StatementKind::Create {
-                target: CreateTarget::Handle { triggers, .. },
+                target: CreateTarget::Handle(create),
                 ..
-            } => assert_eq!(triggers.len(), 1, "{trig}"),
+            } => assert_eq!(create.triggers.len(), 1, "{trig}"),
             other => panic!("{trig}: got {other:?}"),
         }
     }
@@ -17205,4 +17190,65 @@ fn finish_stmts_checks_only_the_statements_above_its_base() {
     let list = parser.finish_stmts(base);
     assert_eq!(parser.stmt_list(list), &[inner]);
     assert_eq!(parser.scratch.len(), 1);
+}
+
+/// Each binary operator, the implicit concatenation of strings and the
+/// `IN FRAME` qualifier join their operands from every entry level of the
+/// expression grammar at or above their own. The entry levels return an
+/// operand that no operator follows at once (`binary_operator_follows`), so a
+/// token that a level reads as an operator but that check misses would end
+/// the expression after its first operand.
+#[test]
+fn every_binary_form_goes_on_after_its_first_operand() {
+    type Entry = fn(&mut Parser<'_>) -> ParseResult<ExprId>;
+    // Each entry with its level: 0 for OR, down to 4 for the multiplicative.
+    let entries: [(&str, usize, Entry); 6] = [
+        ("expression", 0, |p| p.parse_expression()),
+        ("or", 0, |p| p.parse_or()),
+        ("and", 1, |p| p.parse_and()),
+        ("comparison", 2, |p| p.parse_comparison()),
+        ("additive", 3, |p| p.parse_additive()),
+        ("multiplicative", 4, |p| p.parse_multiplicative()),
+    ];
+    let forms = [
+        ("a OR b", 0),
+        ("a AND b", 1),
+        ("a = b", 2),
+        ("a <> b", 2),
+        ("a < b", 2),
+        ("a <= b", 2),
+        ("a > b", 2),
+        ("a >= b", 2),
+        ("a EQ b", 2),
+        ("a NE b", 2),
+        ("a LT b", 2),
+        ("a LE b", 2),
+        ("a GT b", 2),
+        ("a GE b", 2),
+        ("a BEGINS b", 2),
+        ("a MATCHES b", 2),
+        ("a CONTAINS b", 2),
+        ("a:x IN FRAME f = b", 2),
+        ("a + b", 3),
+        ("a - b", 3),
+        ("\"a\" \"b\"", 3),
+        ("\"a\" + \"b\" \"c\"", 3),
+        ("a * b", 4),
+        ("a / b", 4),
+        ("a MODULO b", 4),
+    ];
+    for (source, level) in forms {
+        let tokens = tokenize(source);
+        for (name, entry_level, entry) in entries {
+            if entry_level > level {
+                continue;
+            }
+            let mut parser = Parser::new(&tokens, source);
+            entry(&mut parser).expect(source);
+            assert!(
+                parser.at_end(),
+                "{source:?} from {name} stops before its end"
+            );
+        }
+    }
 }

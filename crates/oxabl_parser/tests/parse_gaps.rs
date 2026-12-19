@@ -674,7 +674,9 @@ fn display_except_names(source: &str) -> Vec<String> {
     let StatementKind::Display { except, .. } = &stmt.kind else {
         panic!("expected Display, got {:?}", stmt.kind);
     };
-    except
+    program
+        .pools
+        .exprs(*except)
         .iter()
         .map(|&entry| {
             let span = program.expr(entry).span;

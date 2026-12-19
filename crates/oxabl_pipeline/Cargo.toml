@@ -23,6 +23,8 @@ repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_pipeline"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 memchr = "2"
+# The token hash of a text (`src/tokens.rs`).
+blake3 = "1"
 rustc-hash = "2"
 oxabl_effects = { path = "../oxabl_effects", version = "0.6.0" }
 oxabl_lexer = { path = "../oxabl_lexer", version = "6.0.0" }
