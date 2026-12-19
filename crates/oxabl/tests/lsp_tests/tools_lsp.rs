@@ -78,6 +78,7 @@ fn the_list_is_the_list_of_the_mcp_server() {
             "references",
             "schema_diff",
             "table_usage",
+            "what_if",
             "workspace_symbols"
         ]
     );

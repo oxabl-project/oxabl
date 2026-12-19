@@ -364,6 +364,7 @@ fn initialize_names_the_server_and_lists_the_tools() {
             "references",
             "schema_diff",
             "table_usage",
+            "what_if",
             "workspace_symbols"
         ]
     );
@@ -689,6 +690,82 @@ fn schema_diff_diffs_two_schema_files_and_refuses_a_path_outside_the_root() {
         json!({"name": "schema_diff", "arguments": {"a": "x"}}),
     );
     assert_eq!(bad["error"]["code"], -32602, "got {bad}");
+}
+
+#[test]
+fn what_if_says_which_findings_a_proposed_schema_adds_and_what_it_cannot_see() {
+    let workspace = Workspace::new();
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+
+    // A delta that drops the field that `greet` displays.
+    let dropped = mcp.text(
+        "what_if",
+        json!({"delta": "DROP FIELD \"Name\" OF \"Customer\"\n\n.\n"}),
+    );
+    assert!(
+        dropped.contains("field Customer.Name: removed"),
+        "got {dropped}"
+    );
+    assert!(
+        dropped.contains("main.p:\n  new  main.p:8:"),
+        "the reader gets a new finding at its place: {dropped}"
+    );
+    assert!(dropped.contains("unknown field `Name`"), "got {dropped}");
+    assert!(
+        dropped.contains("new finding"),
+        "the summary counts the new findings: {dropped}"
+    );
+    // The new text of the configured file says the same.
+    let proposed = SCHEMA.replace(
+        "ADD FIELD \"Name\" OF \"Customer\" AS character\n  FORMAT \"x(30)\"\n\n",
+        "",
+    );
+    let replaced = mcp.text(
+        "what_if",
+        json!({"files": [{"path": "db/shop.df", "text": format!("{proposed}.\n")}]}),
+    );
+    assert!(
+        replaced.contains("field Customer.Name: removed"),
+        "got {replaced}"
+    );
+    assert!(replaced.contains("unknown field `Name`"), "got {replaced}");
+    // A change that no program reads says that no finding is new, and does not
+    // call that a proof while the pass cannot read a file in full.
+    let quiet = mcp.text(
+        "what_if",
+        json!({"delta": "UPDATE FIELD \"Name\" OF \"Customer\"\n  LABEL \"Who\"\n\n.\n"}),
+    );
+    assert!(
+        quiet.contains("No new finding in the files compared. This is not a proof"),
+        "got {quiet}"
+    );
+}
+
+#[test]
+fn what_if_refuses_what_it_cannot_load_and_an_empty_question() {
+    let workspace = Workspace::new();
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    let empty = mcp.call("what_if", json!({}));
+    assert_eq!(empty["isError"], true, "got {empty}");
+    assert!(
+        empty["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("give a `delta`"),
+        "got {empty}"
+    );
+    let stranger = mcp.call(
+        "what_if",
+        json!({"files": [{"path": "db/other.df", "text": ".\n"}]}),
+    );
+    assert_eq!(stranger["isError"], true, "got {stranger}");
+    let text = stranger["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("not a configured schema file"), "got {text}");
+    // A delta that the loader refuses is no schema to judge the code by.
+    let broken = mcp.call("what_if", json!({"delta": "DROP TABLE \"NoSuch\"\n\n.\n"}));
+    assert!(broken["content"][0]["text"].is_string(), "got {broken}");
 }
 
 /// The same question asked through `oxabl mcp` and through the language server

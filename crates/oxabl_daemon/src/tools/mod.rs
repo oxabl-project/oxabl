@@ -37,6 +37,7 @@ mod schema_diff;
 mod text;
 mod unit;
 mod usage;
+mod what_if;
 
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -169,6 +170,11 @@ fn run(
         ToolCall::SchemaDiff { a, b, renames } => {
             schema_diff::schema_diff(&unit, &a, &b, renames.as_deref())
         }
+        ToolCall::WhatIf { delta, files } => what_if::what_if(
+            &unit,
+            delta.as_deref(),
+            files.as_deref().unwrap_or_default(),
+        ),
     }
 }
 
@@ -212,6 +218,7 @@ pub fn descriptors() -> Value {
         field_usage_tool(),
         index_usage_tool(),
         schema_diff_tool(),
+        what_if_tool(),
     ])
 }
 
@@ -514,6 +521,51 @@ fn schema_diff_tool() -> Value {
     })
 }
 
+fn what_if_tool() -> Value {
+    json!({
+        "name": "what_if",
+        "description": "What changes in the findings of the code if the database schema \
+            changes this way: the differences of the two schemas, and for each program that the \
+            change can affect, the findings that only the new schema gives and the ones that \
+            only the current schema gives. Give a delta (the text of a `.df` of ADD, UPDATE, \
+            RENAME and DROP directives) and, or, the new text of a configured schema file. \
+            Says what it cannot see: a file it could not read, a dynamic query, an affected \
+            file past the limit. The first call waits for the workspace pass.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "delta": {
+                    "type": "string",
+                    "description": "The text of a `.df` of changes, read after every configured \
+                        schema file."
+                },
+                "files": {
+                    "type": "array",
+                    "description": "The new text of configured schema files. A file that \
+                        `[workspace.schema]` does not name is refused.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {
+                                "type": "string",
+                                "description": "A configured schema file, absolute or relative \
+                                    to the workspace root."
+                            },
+                            "text": {
+                                "type": "string",
+                                "description": "The whole new text of the file."
+                            }
+                        },
+                        "required": ["path", "text"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "additionalProperties": false
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -543,6 +595,7 @@ mod tests {
             json!({"tool": "field_usage", "table": "Customer", "field": "Name"}),
             json!({"tool": "index_usage", "table": "Customer"}),
             json!({"tool": "schema_diff", "a": "a.df", "b": "b.df"}),
+            json!({"tool": "what_if", "delta": "DROP TABLE \"t\"\n.\n"}),
         ];
         assert_eq!(names.len(), calls.len());
         for call in calls {

@@ -1052,6 +1052,13 @@ pub enum ToolCall {
         b: String,
         renames: Option<String>,
     },
+    /// What changes in the findings of the code if the schema changes this way
+    /// (`oxabl/whatIf`): the text of a delta `.df`, and the new texts of
+    /// configured schema files.
+    WhatIf {
+        delta: Option<String>,
+        files: Option<Vec<ProposedFile>>,
+    },
 }
 
 /// The answer to an `oxabl/tool` request.
