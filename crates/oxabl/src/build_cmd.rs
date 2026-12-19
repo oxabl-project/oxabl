@@ -14,7 +14,7 @@ use oxabl_build::run::Listing;
 use oxabl_build::verify::policy::Policy;
 use oxabl_workspace::dlc_sources_from_environment;
 
-use crate::{build_probe, build_run, build_view, schema_drift};
+use crate::{build_probe, build_run, build_view, check_delta, schema_drift};
 
 /// How many reads the watch of standard input makes before it gives up. A
 /// parent that holds the pipe writes nothing, so a stream that sends data is
@@ -136,6 +136,9 @@ pub struct Options<'a> {
     pub schema_drift: bool,
     /// With `schema_drift`, compare the physical attributes too.
     pub physical: bool,
+    /// Load this delta `.df` into a scratch database and compile what it can
+    /// affect.
+    pub check_delta: Option<&'a Path>,
     pub file: Option<&'a Path>,
 }
 
@@ -164,6 +167,7 @@ pub fn run(options: Options<'_>) -> ExitCode {
         stop_on_stdin_eof: stop_on_stdin_eof_requested,
         schema_drift,
         physical,
+        check_delta,
         file,
     } = options;
     if probe && !plan_only && !files.is_empty() {
@@ -229,6 +233,9 @@ pub fn run(options: Options<'_>) -> ExitCode {
                 json,
             },
         );
+    }
+    if let Some(delta) = check_delta {
+        return check_delta::run(&workspace, &check_delta::Options { delta, json });
     }
     if schema_drift {
         return schema_drift::run(&workspace, schema_drift::Options { json, physical });

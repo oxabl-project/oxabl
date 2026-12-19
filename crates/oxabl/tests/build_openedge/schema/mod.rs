@@ -18,4 +18,4 @@ mod drift;
 #[path = "print.rs"]
 mod print;
 #[path = "workers.rs"]
-mod workers;
+pub(crate) mod workers;

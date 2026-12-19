@@ -30,7 +30,7 @@ fn fail(error: &BuildError) -> ExitCode {
 
 /// `<severity> <number> <file>[:<line>:<column>]: <text>`, as the text report
 /// of a build writes a message.
-fn render(message: &Message) -> String {
+pub(crate) fn render(message: &Message) -> String {
     let place = match message.line {
         0 => String::new(),
         line => format!(":{line}:{}", message.column),
