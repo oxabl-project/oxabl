@@ -454,12 +454,13 @@ A file has no token hash, and each edit of it analyses again what read it, when 
 
 A stored analysis that read a file whose token hash is equal is kept only when, also:
 
-- every file it read has a token hash. A file without one could expand text that changes
-  how the edited file reads (a define with an open quote before a comment);
+- the file of the node and every file it read have a token hash. A file without one could
+  expand text that changes how the edited file reads (a define with an open quote before a
+  comment), and the node's own file is one of them when the edit is in an include it reads;
 - no `unmodelled` place it holds is in a file whose token hash is equal. The line ends
   between tokens are in the hash, so a line cannot move, but a column can (a longer comment
   before a statement on its line);
-- no file it read has a quote or a `~` in its canonical path (`{&FILE-NAME}` expands to the
+- neither the file of the node nor a file it read has a quote or a `~` in its canonical path (`{&FILE-NAME}` expands to the
   name that an include reference or a `RUN` wrote for it), and the `[workspace.preprocessor]`
   values are plain words.
 

@@ -54,13 +54,24 @@ impl Cutoff {
         }
     }
 
-    /// Whether `analysis`, which read a file of `token_equal`, still holds for
-    /// the new text of that file. Every file it read must have a token hash,
-    /// since one without could make the text around a dropped comment read
-    /// differently (a define with an open quote), and no place it holds may be
-    /// in a file whose lines moved.
-    pub fn holds(&self, analysis: &Analysis, files: &Files) -> bool {
-        if !self.environment_neutral {
+    /// Whether `analysis` of the file `node`, which read a file of
+    /// `token_equal`, still holds for the new text of that file. The file
+    /// `node` and every file it read must have a token hash, since one without
+    /// could make the text around a dropped comment read differently (a define
+    /// with an open quote), and no place it holds may be in a file whose lines
+    /// moved.
+    pub fn holds(&self, node: u32, analysis: &Analysis, files: &Files) -> bool {
+        if !self.environment_neutral || self.awkward_paths.contains(&node) {
+            return false;
+        }
+        let own = files.get(node).map(|tracked| tracked.current);
+        if !matches!(
+            own,
+            Some(Current::Present {
+                tokens: Some(_),
+                ..
+            })
+        ) {
             return false;
         }
         for observation in &analysis.observations {

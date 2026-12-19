@@ -185,6 +185,44 @@ fn an_includer_that_reads_a_file_with_no_token_hash_is_analysed_again() {
 }
 
 #[test]
+fn a_program_with_no_token_hash_is_analysed_again_when_an_include_changes() {
+    let workspace = Keyed::simple();
+    // The open quote of the define gives `one.p` no token hash: the comment of
+    // `a.i` after `{&q}` can close it or not, so the quote in it matters.
+    workspace.write("src/one.p", "&SCOPED-DEFINE q '\n{inc/a.i}\n");
+    workspace.write("src/inc/a.i", "x = {&q} /* d */ RUN two.p. 'z'.\n");
+    workspace.write("src/two.p", "MESSAGE \"two\".\n");
+    plan_counting(&workspace);
+    let (_, settled) = plan_counting(&workspace);
+    assert_eq!(settled, Vec::<String>::new());
+
+    workspace.write("src/inc/a.i", "x = {&q} /* ' */ RUN two.p. 'z'.\n");
+    let (_, analysed) = plan_counting(&workspace);
+
+    assert_eq!(analysed, ["src/one.p"]);
+}
+
+#[test]
+fn a_program_with_a_quote_in_its_path_is_analysed_again_when_an_include_changes() {
+    // `{&FILE-NAME}` of the program could open a string where it lands.
+    let workspace = Keyed::simple();
+    workspace.write("src/inc/a.i", INCLUDE);
+    workspace.write("src/it's.p", "{inc/a.i}\nMESSAGE \"one\".\n");
+    workspace.write("src/two.p", "{inc/a.i}\nMESSAGE \"two\".\n");
+    plan_counting(&workspace);
+    let (_, settled) = plan_counting(&workspace);
+    assert_eq!(settled, Vec::<String>::new());
+
+    workspace.write(
+        "src/inc/a.i",
+        "/* Another word. */\nDEFINE VARIABLE n AS INTEGER NO-UNDO.\nn = 1.\n",
+    );
+    let (_, analysed) = plan_counting(&workspace);
+
+    assert_eq!(analysed, ["src/it's.p"]);
+}
+
+#[test]
 fn a_place_held_in_the_edited_include_is_found_again() {
     let workspace = Keyed::simple();
     // A line end moves the lines below it and changes the token hash; a

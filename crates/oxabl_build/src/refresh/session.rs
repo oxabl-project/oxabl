@@ -203,7 +203,7 @@ pub fn run(
                         .observations
                         .iter()
                         .any(|o| cutoff.token_equal.contains(&o.path))
-                        && !cutoff.holds(analysis, &files))
+                        && !cutoff.holds(**id, analysis, &files))
             })
             .map(|(id, _)| *id)
             .collect();
