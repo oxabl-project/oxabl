@@ -582,3 +582,12 @@ fn a_brace_that_starts_no_reference_does_not_hide_the_next_one() {
         assert!(evaluation.gaps.is_empty(), "{condition}");
     }
 }
+
+#[test]
+fn a_division_is_an_operator_the_evaluator_does_not_model() {
+    assert_eq!(
+        eval("6 / 3 = 2").gaps,
+        [Gap::Unmodelled("the operator '/'".to_string())]
+    );
+    assert!(invalid_messages("6 / 3 = 2").is_empty());
+}

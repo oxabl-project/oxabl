@@ -258,15 +258,7 @@ pub(crate) fn last_var_ref(text: &str) -> Option<usize> {
 /// The offset of the first `{&` in `text`.
 pub(crate) fn find_var_ref(text: &str) -> Option<usize> {
     let bytes = text.as_bytes();
-    let mut from = 0;
-    while let Some(brace) = bytes[from..].iter().position(|b| *b == b'{') {
-        let brace = from + brace;
-        if bytes.get(brace + 1) == Some(&b'&') {
-            return Some(brace);
-        }
-        from = brace + 1;
-    }
-    None
+    memchr::memchr_iter(b'{', bytes).find(|&brace| bytes.get(brace + 1) == Some(&b'&'))
 }
 
 #[derive(Debug, Clone, PartialEq)]

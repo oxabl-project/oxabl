@@ -166,3 +166,30 @@ fn positional_arguments_count_against_the_limit() {
     );
     assert_eq!(limit_diagnostics(&result), 0, "{:?}", codes(&result));
 }
+
+/// What one use of a 1 MiB argument costs: the limit is crossed at the use that
+/// takes the sum past 32 MiB, and not before.
+#[test]
+fn positional_arguments_cross_the_limit_where_their_bytes_pass_it() {
+    let argument = "x".repeat(1 << 20);
+    let in_define = |uses: usize| {
+        let files = [(
+            "/inc/define.i",
+            format!("&SCOPED-DEFINE v {}\n{{&v}}\n", "{1}".repeat(uses)),
+        )];
+        limit_diagnostics(&preprocess(&format!("{{define.i {argument}}}"), &files))
+    };
+    let in_condition = |uses: usize| {
+        let files = [(
+            "/inc/condition.i",
+            format!(
+                "&IF \"{}\" = \"x\" &THEN\nyes\n&ENDIF\n",
+                "{1}".repeat(uses)
+            ),
+        )];
+        limit_diagnostics(&preprocess(&format!("{{condition.i {argument}}}"), &files))
+    };
+    // A define value is charged once for the references and once for its use.
+    assert_eq!((in_define(15), in_define(16)), (0, 1));
+    assert_eq!((in_condition(31), in_condition(32)), (0, 1));
+}
