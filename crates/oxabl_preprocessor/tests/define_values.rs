@@ -102,6 +102,11 @@ fn a_positional_reference_is_filled_where_it_is_whole() {
         ("x{1}a1}y", "xZa1}y"),
         ("&SCOPED-DEFINE v {1}{\n[{&v}]", "[Z{]"),
         ("&SCOPED-DEFINE v {1}{1\n[{&v}]", "[Z{1]"),
+        ("&SCOPED-DEFINE v x{1}a1}y\n[{&v}]", "[xZa1}y]"),
+        (
+            "&IF \"x{1}a1}y\" = \"xZa1}y\" &THEN\nyes\n&ENDIF\n",
+            "yes\n",
+        ),
         ("&IF \"{1}{\" = \"Z{\" &THEN\nyes\n&ENDIF\n", "yes\n"),
         ("&IF \"{1}{1\" = \"Z{1\" &THEN\nyes\n&ENDIF\n", "yes\n"),
     ] {
