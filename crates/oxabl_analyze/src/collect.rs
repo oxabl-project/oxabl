@@ -34,7 +34,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use oxabl_ast::{AstPools, Span, StmtList};
 use oxabl_common::{
@@ -2187,10 +2187,10 @@ pub fn collect_from_parsed(
         sink.collect(&shared, program.statements, &ctx);
     }
     let registry = oxabl_lint::Registry::builtin_shared();
-    // The codes of the use-site rules, read from the registry on the first
-    // finding: a file with thousands of findings must not walk every rule for
-    // each one.
-    let mut use_site_codes: Option<Vec<&'static str>> = None;
+    // The registry is shared by the process, so the codes of its use-site
+    // rules are read once: a file with thousands of findings must not walk
+    // every rule for each one.
+    static USE_SITE_CODES: OnceLock<Vec<&'static str>> = OnceLock::new();
     for mut d in linted {
         // Another compile of the file can take a branch that this one skipped.
         if d.unless_skipped_text_holds
@@ -2200,8 +2200,8 @@ pub fn collect_from_parsed(
             continue;
         }
         if everything
-            && use_site_codes
-                .get_or_insert_with(|| {
+            && USE_SITE_CODES
+                .get_or_init(|| {
                     registry
                         .rules()
                         .map(|rule| rule.meta())
