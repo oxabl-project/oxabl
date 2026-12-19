@@ -17,7 +17,8 @@ pub const USAGE: &str = "\
 usage: cargo xtask build-pgo [--out <dir>] [--features <list>] [--preset ci|medium|erp]
 
 Builds target/pgo/oxabl-pgo: an instrumented dist build, a training run, llvm-profdata merge
-and a dist build that uses the profile. --out changes the work directory (default target/pgo),
+and a dist build that uses the profile. --out changes the work directory (default target/pgo; it must be new, empty or made by an
+earlier run, which leaves a .build-pgo file in it, because a run removes raw/ and work/ in it),
 --features the features of the `oxabl` crate (default remote-cache,self-update, as the
 release binary), --preset the generated workspace that trains the binary (default ci).
 LLVM_PROFDATA names the llvm-profdata to use; its LLVM major version must be the one of rustc.";
@@ -175,6 +176,7 @@ fn build(root: &Path, options: &Options) -> Result<PathBuf, String> {
     let profdata = find_profdata()?;
     println!("build-pgo: llvm-profdata {}", profdata.display());
     let out = &options.out;
+    claim_out(out)?;
     let raw = out.join("raw");
     // A profile left by an earlier run would train the binary on another commit.
     remove_dir(&raw)?;
@@ -209,6 +211,30 @@ fn build(root: &Path, options: &Options) -> Result<PathBuf, String> {
     let binary = out.join("oxabl-pgo");
     fs::copy(&used, &binary).map_err(|error| format!("cannot copy {}: {error}", used.display()))?;
     Ok(binary)
+}
+
+/// The file that `build-pgo` writes in its work directory. A run removes `raw` and `work` below
+/// the directory, so it works only in a directory that it made, or in an empty one.
+const MARKER: &str = ".build-pgo";
+
+fn claim_out(out: &Path) -> Result<(), String> {
+    if !out.join(MARKER).exists() {
+        let empty = match fs::read_dir(out) {
+            Ok(mut entries) => entries.next().is_none(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(error) => return Err(format!("cannot read {}: {error}", out.display())),
+        };
+        if !empty {
+            return Err(format!(
+                "{} exists and has no {MARKER} file, so build-pgo did not make it and will not \
+                 remove anything in it; name a new or an empty directory with --out",
+                out.display()
+            ));
+        }
+    }
+    fs::create_dir_all(out).map_err(|error| format!("cannot create {}: {error}", out.display()))?;
+    fs::write(out.join(MARKER), "written by cargo xtask build-pgo\n")
+        .map_err(|error| format!("cannot write {MARKER} in {}: {error}", out.display()))
 }
 
 fn remove_dir(path: &Path) -> Result<(), String> {
@@ -571,6 +597,37 @@ mod tests {
         assert!(parse(&arguments(&["--preset", "huge"]), Path::new("/r")).is_err());
         assert!(parse(&arguments(&["--bogus"]), Path::new("/r")).is_err());
         assert!(parse(&arguments(&["--out"]), Path::new("/r")).is_err());
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("xtask-pgo-{name}-{}", std::process::id()));
+        remove_dir(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_directory_that_build_pgo_did_not_make_is_refused() {
+        let out = scratch("foreign");
+        fs::create_dir_all(out.join("work")).unwrap();
+        fs::write(out.join("work/keep.txt"), "mine").unwrap();
+        let message = claim_out(&out).unwrap_err();
+        assert!(message.contains(MARKER), "{message}");
+        assert!(out.join("work/keep.txt").exists());
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn a_new_an_empty_or_a_marked_directory_is_taken() {
+        let out = scratch("claimed");
+        claim_out(&out).unwrap();
+        // The marker makes the second run take the directory with its old work.
+        fs::create_dir_all(out.join("work")).unwrap();
+        claim_out(&out).unwrap();
+        fs::remove_dir_all(&out).unwrap();
+        fs::create_dir_all(&out).unwrap();
+        claim_out(&out).unwrap();
+        assert!(out.join(MARKER).exists());
+        fs::remove_dir_all(&out).unwrap();
     }
 
     #[test]

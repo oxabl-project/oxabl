@@ -554,7 +554,7 @@ Tries that did not help, with the numbers:
 
 ## Profile-guided build
 
-`cargo xtask build-pgo` builds `target/pgo/oxabl-pgo`: an instrumented `dist` build (`-Cprofile-generate`), a training run, `llvm-profdata merge`, and a second `dist` build with `-Cprofile-use`. It takes about 18 minutes on a 24-core host (two fat-LTO builds). Nothing in `.github/` calls it. A profile-guided build is not bit-for-bit reproducible, so publish numbers from the binary that you measured and keep that binary.
+`cargo xtask build-pgo` builds `target/pgo/oxabl-pgo`: an instrumented `dist` build (`-Cprofile-generate`), a training run, `llvm-profdata merge`, and a second `dist` build with `-Cprofile-use`. It takes about 18 minutes on a 24-core host (two fat-LTO builds). Nothing in `.github/` calls it. `--out <dir>` must name a new directory, an empty one or one that an earlier run made (it holds a `.build-pgo` file), because a run removes `raw` and `work` below it. A profile-guided build is not bit-for-bit reproducible, so publish numbers from the binary that you measured and keep that binary.
 
 Requirements: `llvm-profdata` of the LLVM major version of `rustc` (`rustc -vV`), from `rustup component add llvm-tools` or the `LLVM_PROFDATA` variable. The command refuses another major version, because the compiler refuses its profile after the whole training run. `python3` runs the language server session. The command passes `--target <host>` to both builds. Without it, cargo gives the flags to the build scripts and procedural macros too, and they write a profile of their own into the same directory.
 
