@@ -249,9 +249,8 @@ pub(crate) fn format_with_lines(
     // The caller lexed `source` once. The printer shares the tokens for the
     // protected-line scan and the keyword transform, and the guard for the input
     // side of its comparison. Only the candidate is lexed again.
-    let (mut buf, anchors) = printer::print(source, program, &cmap, style, source_tokens);
+    let (mut buf, anchors, ending) = printer::print(source, program, &cmap, style, source_tokens);
     blanks::normalize(&mut buf, style);
-    let ending = ir::dominant_line_ending(source, &sm);
     let (out, lines) = buf.flush_mapped(
         style.indent_style,
         style.indent_size.max(1),

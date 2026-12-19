@@ -9,7 +9,6 @@
 //! structurally replaceable by a v2 doc-IR — but it builds **none** of Wadler's
 //! `group`/`break`/`nest` algebra. There is no width measurement here.
 
-use oxabl_common::SourceMap;
 use oxabl_style::IndentStyle;
 
 /// One emitted line: an absolute indent width in columns plus its content.
@@ -165,25 +164,41 @@ pub(crate) fn render_indent(cols: usize, style: IndentStyle, size: usize) -> Str
     s
 }
 
-/// Detect the source's dominant line ending (KTD7 / Fable finding 7).
+/// Detect the line ending the formatter writes (KTD7 / Fable finding 7).
 ///
 /// Returns `"\r\n"` if the file has any CRLF endings and CRLF is at least as
 /// common as bare LF; otherwise `"\n"`. This keeps a CRLF codebase from being
 /// silently rewritten to LF (a surprise byte-level churn), while defaulting to
 /// LF for LF-only or newline-free files.
 ///
-/// `sm` is the line table of `source`: each line start after the first follows
-/// one `\n`, so the table has the line endings and no other scan is needed.
-pub(crate) fn dominant_line_ending(source: &str, sm: &SourceMap) -> &'static str {
+/// `line_starts` are the starts of the printer's lines (a final line feed does
+/// not start one). `inside[l]` says that the line ending of line `l` is part of
+/// a token, which the formatter keeps as it is and does not write. Only the
+/// endings that the formatter writes vote: a kept `\r\n` of a string would
+/// otherwise outvote the `\n` of the lines around it once a pass removes some
+/// of them, and the second pass would choose another ending than the first.
+pub(crate) fn dominant_line_ending(
+    source: &str,
+    line_starts: &[usize],
+    inside: &[bool],
+) -> &'static str {
     let bytes = source.as_bytes();
-    let total_lf = sm.line_count() - 1;
-    let crlf = (2..=sm.line_count())
-        .filter(|&line| {
-            let start = sm.line_start(line).unwrap_or(0);
-            start >= 2 && bytes[start - 2] == b'\r'
-        })
-        .count();
-    let lf_only = total_lf - crlf;
+    let (mut crlf, mut lf_only) = (0usize, 0usize);
+    for line in 0..line_starts.len() {
+        let end = match line_starts.get(line + 1) {
+            Some(&next) => next - 1,
+            None if bytes.last() == Some(&b'\n') => bytes.len() - 1,
+            None => continue,
+        };
+        if inside.get(line).copied().unwrap_or(false) {
+            continue;
+        }
+        if end >= 1 && bytes[end - 1] == b'\r' {
+            crlf += 1;
+        } else {
+            lf_only += 1;
+        }
+    }
     if crlf > 0 && crlf >= lf_only {
         "\r\n"
     } else {
@@ -196,7 +211,25 @@ mod tests {
     use super::*;
 
     fn ending(source: &str) -> &'static str {
-        dominant_line_ending(source, &SourceMap::new(source))
+        ending_inside(source, &[])
+    }
+
+    /// The ending when the lines at the indexes of `inside` end inside a token.
+    fn ending_inside(source: &str, inside: &[usize]) -> &'static str {
+        let mut starts = Vec::new();
+        if !source.is_empty() {
+            starts.push(0);
+            starts.extend(
+                source
+                    .bytes()
+                    .enumerate()
+                    .filter(|(_, b)| *b == b'\n')
+                    .map(|(i, _)| i + 1)
+                    .filter(|&i| i < source.len()),
+            );
+        }
+        let flags: Vec<bool> = (0..starts.len()).map(|l| inside.contains(&l)).collect();
+        dominant_line_ending(source, &starts, &flags)
     }
 
     #[test]
@@ -253,5 +286,15 @@ mod tests {
         assert_eq!(ending("\r\n\n"), "\r\n");
         assert_eq!(ending("a\rb\n"), "\n");
         assert_eq!(ending(""), "\n");
+    }
+
+    #[test]
+    fn a_line_ending_inside_a_token_does_not_vote() {
+        // Two kept `\r\n` against one written `\n`: only the written one counts.
+        let source = "x = \"a\r\nb\r\nc\".\n";
+        assert_eq!(ending(source), "\r\n");
+        assert_eq!(ending_inside(source, &[0, 1]), "\n");
+        // No written ending at all: the default.
+        assert_eq!(ending_inside("\"a\r\nb\"", &[0]), "\n");
     }
 }

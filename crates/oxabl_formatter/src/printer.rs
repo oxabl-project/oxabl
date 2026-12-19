@@ -273,19 +273,20 @@ fn apply_end_type(content: &str, ty: &str, style: &StyleGuide) -> Option<String>
 /// Also returns, per source line, its *anchor*: the earlier line whose leading
 /// indent its own indent is measured against (the first line of the statement
 /// a continuation line belongs to, say), or `None` when its indent does not
-/// depend on the leading indent of another line.
+/// depend on the leading indent of another line, and the line ending that the
+/// flush writes after each line.
 pub(crate) fn print(
     source: &str,
     program: &oxabl_parser::Program,
     cmap: &CommentMap,
     style: &StyleGuide,
     toks: &[Token],
-) -> (LineBuf, Vec<Option<usize>>) {
+) -> (LineBuf, Vec<Option<usize>>, &'static str) {
     let size = style.indent_size.max(1);
     let lines = split_lines(source, size);
     let mut buf = LineBuf::new();
     if lines.is_empty() {
-        return (buf, Vec::new());
+        return (buf, Vec::new(), "\n");
     }
 
     let line_starts: Vec<usize> = lines.iter().map(|l| l.start).collect();
@@ -349,10 +350,14 @@ pub(crate) fn print(
     // token's first line and no later than its last. Comments are trivia (the
     // guard ignores them), so they keep their existing delta-preserving reindent.
     //
-    // Line endings are still normalized to the file's dominant ending at flush, so
-    // a multi-line token whose interior newline differs from that dominant ending
-    // (e.g. an interior `\r\n` in a mostly-`\n` file) trips the guard and bails —
-    // fails safe (file returned unchanged), not corrupted.
+    // The line endings of the lines that begin and end outside a token are
+    // normalized to the file's dominant ending at flush. The endings inside a
+    // token stay as written, and the guard compares them: an interior `\r\n`
+    // in a file that writes `\n` is kept (with its whole `\r` run), and a bare
+    // `\n` inside a token in a file that writes `\r\n` bails — fails safe (file
+    // returned unchanged), not corrupted. Only the endings that the flush
+    // writes choose the dominant ending: the kept ones would otherwise change
+    // the choice on the next pass.
     //
     // Fast path: only a token that actually spans a newline can protect a line,
     // and single-line tokens are the overwhelming majority — so gate the two
@@ -381,6 +386,8 @@ pub(crate) fn print(
             *slot = true;
         }
     }
+
+    let ending = crate::ir::dominant_line_ending(source, &line_starts, &ends_inside);
 
     // Absolute indent per line from the structural walk. Start-lines snap to
     // their depth; continuation lines delta-preserve the innermost covering
@@ -597,11 +604,14 @@ pub(crate) fn print(
     let content_starts: Vec<usize> = lines.iter().map(|l| l.content_start).collect();
     let mut content: Vec<String> = lines.into_iter().map(|l| l.content).collect();
     // A line ending inside a token is part of its value: `split_lines` took
-    // every `\r` before the `\n` as the terminator, but the emitted line ending
-    // supplies only the `\n` and at most one `\r`. Keep the others.
+    // every `\r` before the `\n` as the terminator, but the flush writes its
+    // own ending after the content. Keep the `\r` bytes that ending does not
+    // write again: all of them for `\n`, all but one for `\r\n`. Dropping one
+    // for `\n` too would cost the token a `\r` on each pass.
+    let drop_cr = ending.starts_with('\r');
     for l in (0..n).filter(|&l| ends_inside[l]) {
         let nl = line_starts[l + 1] - 1;
-        let end = if nl > content_starts[l] && src_bytes[nl - 1] == b'\r' {
+        let end = if drop_cr && nl > content_starts[l] && src_bytes[nl - 1] == b'\r' {
             nl - 1
         } else {
             nl
@@ -691,5 +701,5 @@ pub(crate) fn print(
             *slot = None;
         }
     }
-    (buf, anchor)
+    (buf, anchor, ending)
 }

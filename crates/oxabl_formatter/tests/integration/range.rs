@@ -612,3 +612,54 @@ fn the_fuzz_findings_hold_too() {
     }
     assert!(found > 0, "no fuzz findings read");
 }
+
+#[test]
+fn a_range_over_a_token_that_keeps_its_carriage_returns_is_the_whole_file() {
+    // The line that ends inside the token keeps its `\r` bytes in the whole-file
+    // format. A range edit must keep them too, or it puts them in front of the
+    // ones that stay and the guard refuses it.
+    let sources = [
+        "x = \"a\r\nb\".\ny = 1.\nz = 2.\n",
+        "x = \"a\r\r\nb\".\ny = 1.\nz = 2.\n",
+        "DO:\nx = \"a\r\n   b\".\nEND.\n",
+        "{inc.i\r\n &a=1}\nx = 1.\n",
+        "x = {&a\r\n}.\ny = 1.\n",
+        "x = \"a~\r\nb\".\ny = 1.\n",
+        "x = \"a\r\r\nb\r\r\nc\".\n\n\n\ny = 1.\n",
+        // A file of `\r\n` lines drops one `\r` of the run, the flush writes it.
+        "x = \"a\r\r\nb\".\r\ny = 1.\r\n",
+        // A line of only carriage returns inside a string.
+        "x = \"a\r\n\r\r\nb\".\ny = 1.\n",
+    ];
+    for (style_name, style) in [
+        ("default_base", StyleGuide::default_base()),
+        ("oestandards", StyleGuide::oestandards()),
+    ] {
+        for src in sources {
+            let program = parse(src);
+            let expected = whole(src, &style)
+                .unwrap_or_else(|| panic!("{style_name}: {src:?} does not format whole"));
+            for ranges in [
+                one(0..src.len()),
+                one(0..0),
+                one(src.len() / 2..src.len() / 2),
+            ] {
+                let Ok(edits) = format_ranges(src, &program, &style, &ranges) else {
+                    // A point range that touches no statement.
+                    assert!(ranges[0].start == ranges[0].end, "{style_name}: {src:?}");
+                    continue;
+                };
+                let applied = apply(src, &edits);
+                if ranges[0].start == 0 && ranges[0].end == src.len() {
+                    assert_eq!(applied, expected, "{style_name}: {src:?}");
+                } else {
+                    assert_eq!(
+                        whole(&applied, &style).as_deref(),
+                        Some(expected.as_str()),
+                        "{style_name}: {src:?} {ranges:?}"
+                    );
+                }
+            }
+        }
+    }
+}
