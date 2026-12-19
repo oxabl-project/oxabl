@@ -372,6 +372,12 @@ pub(crate) struct ConfigKey {
 
 impl ConfigKey {
     pub(crate) fn of(config: &PipelineConfig, usage: bool) -> Self {
+        Self::with_schema_hash(config, usage, schema_hash(config))
+    }
+
+    /// The key of `config` with a schema hash the caller already has, so no
+    /// hash of the schema is computed.
+    fn with_schema_hash(config: &PipelineConfig, usage: bool, schema: blake3::Hash) -> Self {
         ConfigKey {
             include_paths: config.include_paths.clone(),
             root_relative_include_paths: config.root_relative_include_paths.clone(),
@@ -383,7 +389,7 @@ impl ConfigKey {
             root_extensions: config.root_extensions.clone(),
             features: config.features,
             schema_loaded: config.schema_loaded,
-            schema: schema_hash(config),
+            schema,
             usage,
         }
     }
@@ -669,6 +675,14 @@ impl KeptPass {
     /// Whether a pass over `config` can start from this one.
     pub fn same_config(&self, config: &PipelineConfig, usage: bool) -> bool {
         self.config == ConfigKey::of(config, usage)
+    }
+
+    /// [`same_config`](Self::same_config) for a configuration whose schema is
+    /// known to be the one of this pass: every other field is compared and the
+    /// schema is not hashed. For an assertion on the pass that reuses its
+    /// configuration.
+    pub fn same_config_but_schema(&self, config: &PipelineConfig, usage: bool) -> bool {
+        self.config == ConfigKey::with_schema_hash(config, usage, self.config.schema)
     }
 
     /// Whether the pass kept the usage rows of its files.
