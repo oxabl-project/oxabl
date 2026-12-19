@@ -473,6 +473,18 @@ fn style_flag_beats_the_preset_of_the_table() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), BARE_END);
 }
 
+/// A style file is a plain style guide: `preset` belongs to the table of
+/// `oxabl.toml`, so the file is refused and the error names the key.
+#[test]
+fn style_file_takes_no_preset_key() {
+    let tmp = TempDir::new().unwrap();
+    let style = tmp.path().join("s.toml");
+    write(&style, "preset = \"oestandards\"\n");
+    let out = format_with_style_table("", &["--style", style.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("preset"));
+}
+
 /// `format` reads no schema and reports no schema problem (D2).
 ///
 /// The formatter takes a style and nothing else, so a `.df` it cannot use is a
