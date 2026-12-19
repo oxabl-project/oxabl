@@ -87,3 +87,19 @@ oxabl db diff db/old db/new --renames renames.txt --format df --codepage utf-8
 - The writer checks its own result. It applies the delta to A with the loader and compares with B. A delta that does not give B is refused.
 - The delta has no comments. With `--codepage NAME` it ends with the trailer of a dump (`cpstream=NAME`); the default writes no trailer.
 - OpenEdge has not confirmed every order and form yet. The rows that are open are in `docs/design/schema-diff.md`, "Delta". Load a delta into a scratch database before you trust it.
+
+## Check
+
+```sh
+oxabl db check --against HEAD~1
+oxabl db check --against db/old.df --renames renames.txt
+oxabl db check . --against v1.4 --json
+```
+
+`oxabl db check` says what the code of the workspace has to say about a schema change. `--against` names the schema before the change: a `.df` file, a folder of `.df` files, or a git revision (the configured schema files as they were at it). The schema after the change is the `.df` files of `[workspace.schema]` on disk. The usage of the code is built against the base schema, because the code uses what the change drops.
+
+- Four reports, in this order: the findings of the `schema` rules on the changed objects (DF012 and DF013 name the places of the uses); for each dropped or renamed table, field, index and sequence, the places of the code that use it; the uses that an added table or field name makes `ambiguous` (the compiler refuses it), `rebinds` (it silently means the new name) or `unsure`; and the diagnostics that the code gets under the new schema and did not have.
+- An object with no use found is `not used` only when the pass has no gap. With a gap (a dynamic query, a skipped statement, an include that did not expand, a file that could not be analysed, a `DYNAMIC-NEXT-VALUE` for a sequence) it is `not known`. A count of uses is a lower bound.
+- Exit codes: `0` nothing is reported; `1` a finding, a use of a dropped or renamed object, an `ambiguous` or `rebinds` name, a new diagnostic, or a root that could not be compared; `2` a usage or configuration error, a base that cannot be read or did not load whole, a root that is not in a git work tree, or a revision that git does not know. An `unsure` conflict and a gap are printed and do not fail.
+- `--json` prints one document with the lists `findings`, `uses`, `conflicts` and `diagnostics`.
+- `--renames` is a rename file as for `oxabl db diff`: without a hint a renamed table is a dropped table and an added one.

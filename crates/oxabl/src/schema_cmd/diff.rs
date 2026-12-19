@@ -186,7 +186,7 @@ fn describe(diagnostic: &Diagnostic, files: &[PathBuf]) -> String {
     )
 }
 
-fn read_renames(path: &Path) -> Result<String, String> {
+pub(super) fn read_renames(path: &Path) -> Result<String, String> {
     let meta = fs::metadata(path)
         .map_err(|e| format!("cannot read the rename file {}: {e}", path.display()))?;
     if meta.len() > RENAMES_BYTES_MAX {
