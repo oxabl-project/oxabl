@@ -18,7 +18,7 @@ use oxabl_schema::{
 use crate::navigate::{SemanticKind, SemanticModifiers, SemanticToken};
 use crate::outline_marker::LIMIT_REACHED;
 use crate::schema_hover::{code, field_markdown, inline, table_markdown};
-use crate::usage::{GapKind, UsageIndex};
+use crate::usage::{GapKind, PlaceUsage, UsageIndex, Window};
 use crate::{MAX_INCLUDED_SYMBOLS, ROOT_FILE_ID};
 
 pub use oxabl_schema::DfTree;
@@ -557,6 +557,46 @@ pub fn use_index_name(text: &str, from: u32, index: &str) -> Option<Span> {
     None
 }
 
+/// The most lens sites a document gives: the lenses of the first directives
+/// in file order. A client resolves only the lenses in view.
+pub const MAX_LENS_SITES: usize = 20_000;
+
+/// A declaration that gets a reference lens: an `ADD TABLE`, `ADD FIELD` or
+/// `ADD INDEX`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LensSite {
+    /// The start of the directive.
+    pub start: u32,
+    /// The start of the name the directive declares.
+    pub name: u32,
+    pub object: SchemaObject,
+}
+
+/// The declarations of `tree` that get a lens, in file order, at most
+/// [`MAX_LENS_SITES`].
+#[must_use]
+pub fn lens_sites(tree: &DfTree) -> Vec<LensSite> {
+    tree.directives()
+        .iter()
+        .filter(|directive| directive.verb == Verb::Add)
+        .filter_map(|directive| {
+            let first = named_places(tree, directive).into_iter().next()?;
+            let lensed = matches!(
+                first.object,
+                SchemaObject::Table { .. }
+                    | SchemaObject::Field { .. }
+                    | SchemaObject::Index { .. }
+            );
+            (first.declares && lensed).then_some(LensSite {
+                start: directive.span.start,
+                name: first.span.start,
+                object: first.object,
+            })
+        })
+        .take(MAX_LENS_SITES)
+        .collect()
+}
+
 /// What the gaps of a workspace pass say about a count of uses. A gap can touch
 /// any table, so one of any kind makes a count of a table or a field a lower
 /// bound; the index of a table is judged apart (`UsageIndex::index_choice`).
@@ -627,6 +667,153 @@ fn gap_kind_words(kind: GapKind) -> &'static str {
         GapKind::UnplacedName => "a name comes from text no file writes",
         GapKind::Truncated => "a file has more uses than the index keeps",
     }
+}
+
+/// The most places a lens carries for its click.
+pub const MAX_LENS_PLACES: usize = 1_000;
+
+/// What the last workspace pass says of one object, for its lens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectUse {
+    pub kind: ObjectUseKind,
+    /// A table: the units that use it. A field: the places that name it and the
+    /// statements that cover it as part of a record (`BUFFER-COPY`, `EXPORT`),
+    /// the rows of `field_usage`. An index: the searches that chose it.
+    pub count: u32,
+    /// A table or a field: the units that write it. An index: none.
+    pub writers: u32,
+    /// Why `count` can be short. Empty when the pass shows no way for a use to
+    /// be missing.
+    pub incomplete: Vec<String>,
+    /// The places the click shows, at most [`MAX_LENS_PLACES`]: the names of a
+    /// field, the statements of a table, the searches of an index.
+    pub places: Vec<PlaceUsage>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectUseKind {
+    Table,
+    Field,
+    Index,
+}
+
+/// What the pass `index`, made under `schema`, says of `object`. `None` for a
+/// sequence, and for a name the schema of the pass does not have. `gaps` is
+/// [`GapSummary::of`] of `index`, which the caller keeps for the pass.
+#[must_use]
+pub fn object_use(
+    index: &UsageIndex,
+    schema: &Schema,
+    gaps: &GapSummary,
+    object: &SchemaObject,
+) -> Option<ObjectUse> {
+    let id = schema.table_id(&fold_atom(object.table()?))?;
+    let def = schema.get_by_id(id)?;
+    match object {
+        SchemaObject::Table { .. } => table_use(index, schema, id, gaps),
+        SchemaObject::Field { field, .. } => {
+            let found = def.field(field)?;
+            let position = def.fields.iter().position(|f| std::ptr::eq(f, found))?;
+            field_use(index, schema, (id, position), gaps)
+        }
+        SchemaObject::Index { index: name, .. } => index_use(
+            index,
+            schema,
+            id,
+            &def.get_index(&fold_atom(name))?.display_name,
+        ),
+        SchemaObject::Sequence { .. } => None,
+    }
+}
+
+/// The units that use a table, and the statements of the first of them.
+fn table_use(
+    index: &UsageIndex,
+    schema: &Schema,
+    id: oxabl_schema::TableId,
+    gaps: &GapSummary,
+) -> Option<ObjectUse> {
+    let window = Window {
+        offset: 0,
+        limit: MAX_LENS_PLACES,
+    };
+    let usage = index.table_usage(schema, id, window)?;
+    let places = usage
+        .units
+        .rows
+        .iter()
+        .flat_map(|unit| unit.effects.iter().map(|effect| effect.place.clone()))
+        .take(MAX_LENS_PLACES)
+        .collect();
+    Some(ObjectUse {
+        kind: ObjectUseKind::Table,
+        count: u32::try_from(usage.units.total).unwrap_or(u32::MAX),
+        writers: index.table_counts(id).write,
+        incomplete: gaps.reasons(),
+        places,
+    })
+}
+
+/// The rows of a field, which find references gives as places, and the units
+/// that write it.
+fn field_use(
+    index: &UsageIndex,
+    schema: &Schema,
+    (id, position): (oxabl_schema::TableId, usize),
+    gaps: &GapSummary,
+) -> Option<ObjectUse> {
+    let window = Window {
+        offset: 0,
+        limit: MAX_LENS_PLACES,
+    };
+    let usage = index.field_usage(schema, (id, position), window)?;
+    Some(ObjectUse {
+        kind: ObjectUseKind::Field,
+        count: u32::try_from(usage.rows.total).unwrap_or(u32::MAX),
+        writers: index.field_counts(id, position).write,
+        incomplete: gaps.reasons(),
+        places: usage.rows.rows.into_iter().map(|row| row.place).collect(),
+    })
+}
+
+/// The searches that chose an index, and what can hide more of them.
+fn index_use(
+    index: &UsageIndex,
+    schema: &Schema,
+    id: oxabl_schema::TableId,
+    name: &str,
+) -> Option<ObjectUse> {
+    let choice = index.index_choice(schema, id, name)?;
+    let places = index
+        .index_usage(schema, id)
+        .map(|usage| {
+            usage
+                .searches
+                .into_iter()
+                .filter(|search| {
+                    let chosen = search.access.index.as_deref();
+                    chosen.is_some_and(|chosen| chosen.eq_ignore_ascii_case(name))
+                })
+                .map(|search| search.place)
+                .take(MAX_LENS_PLACES)
+                .collect()
+        })
+        .unwrap_or_default();
+    let incomplete = if choice.undecided {
+        vec![
+            "a search whose index oxabl cannot name, or code it cannot analyse, can have chosen it"
+                .to_string(),
+        ]
+    } else {
+        Vec::new()
+    };
+    Some(ObjectUse {
+        kind: ObjectUseKind::Index,
+        count: choice.searches,
+        writers: 0,
+        incomplete,
+        places,
+    })
 }
 
 #[derive(Clone, Copy)]

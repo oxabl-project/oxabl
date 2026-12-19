@@ -3,8 +3,9 @@
 
 use oxabl_common::FileId;
 use oxabl_pipeline::schema_document::{
-    ANOTHER_FILE, DfCompletionKind, DfSymbol, DfSymbolKind, MAX_OUTLINE_SYMBOLS, SchemaObject,
-    completion, folding, hover, object_at, object_places, outline, tokens, use_index_name,
+    ANOTHER_FILE, DfCompletionKind, DfSymbol, DfSymbolKind, MAX_LENS_SITES, MAX_OUTLINE_SYMBOLS,
+    SchemaObject, completion, folding, hover, lens_sites, object_at, object_places, outline,
+    tokens, use_index_name,
 };
 use oxabl_pipeline::{SemanticKind, SemanticModifiers};
 use oxabl_schema::{DfTree, Schema, SchemaLoader, parse_df_tree};
@@ -859,6 +860,53 @@ fn the_places_of_an_object_say_which_of_them_declare_it() {
         .map(|place| place.declares)
         .collect();
     assert_eq!(renamed, [true], "the new name of the RENAME");
+}
+
+#[test]
+fn only_an_add_of_a_table_a_field_or_an_index_gets_a_lens() {
+    let sites = lens_sites(&tree(BASE));
+    let objects: Vec<&SchemaObject> = sites.iter().map(|site| &site.object).collect();
+    assert_eq!(
+        objects,
+        [
+            &table("cust"),
+            &field("cust", "cust-num"),
+            &field("cust", "name"),
+            &index("cust", "by-num"),
+        ],
+        "no ADD SEQUENCE"
+    );
+    // A lens is at the start of its directive, and its name is in it.
+    for site in &sites {
+        assert!(site.start < site.name || site.object == table("cust"));
+        assert_eq!(&BASE[site.start as usize..][..3], "ADD");
+    }
+    // A delta: only its `ADD` directives. An `UPDATE`, a `RENAME`, a `DROP` and
+    // an `ADD SEQUENCE` have none.
+    let delta = lens_sites(&tree(DELTA));
+    let objects: Vec<&SchemaObject> = delta.iter().map(|site| &site.object).collect();
+    assert_eq!(
+        objects,
+        [
+            &field("cust", "late"),
+            &index("cust", "by-late"),
+            &table("ledger")
+        ]
+    );
+}
+
+#[test]
+fn a_document_gets_at_most_the_limit_of_lenses() {
+    let text: String = (0..MAX_LENS_SITES + 50)
+        .map(|n| format!("ADD TABLE \"t{n}\"\n  AREA \"Data\"\n\n"))
+        .collect();
+    let sites = lens_sites(&tree(&text));
+    assert_eq!(sites.len(), MAX_LENS_SITES);
+    assert_eq!(sites[0].object, table("t0"));
+    assert_eq!(
+        sites[MAX_LENS_SITES - 1].object,
+        table(&format!("t{}", MAX_LENS_SITES - 1))
+    );
 }
 
 /// The text `use_index_name` finds in `phrase`, searching from the start of

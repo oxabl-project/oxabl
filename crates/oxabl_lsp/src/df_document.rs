@@ -8,8 +8,9 @@
 //! `oxabl_pipeline::schema_lint::lint_df_text_cached` over that text, computed on a
 //! worker thread after the same debounce as a buffer. Its outline, folds,
 //! hover, completions, semantic tokens and references come from
-//! `oxabl_pipeline::schema_document` and `df_references.rs`. Every other
-//! `textDocument/*` request about it gets `null`, so a `.df` is never read as ABL.
+//! `oxabl_pipeline::schema_document`; its references and its reference lenses
+//! are in `df_references.rs` and `df_lens.rs`. Every other `textDocument/*`
+//! request about it gets `null`, so a `.df` is never read as ABL.
 //!
 //! Nothing here runs a parse or a lint on the main loop. The lint and the parse of
 //! a document are jobs on worker threads (`df_jobs.rs`: one job of a kind for each
@@ -216,6 +217,9 @@ impl Drop for Delivery {
 pub(crate) enum DfEvent {
     Lint(DfResult),
     Parsed(DfParsed),
+    /// The index of a newer workspace pass is built: the lenses of the `.df`
+    /// documents are asked again.
+    RefreshLenses,
 }
 
 /// The `.df` documents of one client.
@@ -253,6 +257,8 @@ pub(crate) struct DfDocuments {
     answers: Option<Sender<AnswerJob>>,
     events_tx: Sender<DfEvent>,
     events_rx: Receiver<DfEvent>,
+    /// The thread that gives the lenses of these documents their titles.
+    pub(crate) lens: crate::df_lens::Lens,
 }
 
 impl DfDocuments {
@@ -276,7 +282,13 @@ impl DfDocuments {
             answers: None,
             events_tx,
             events_rx,
+            lens: crate::df_lens::Lens::default(),
         }
+    }
+
+    /// Where the workers send their results: the queue of [`DfDocuments::events`].
+    pub(crate) fn events_sender(&self) -> Sender<DfEvent> {
+        self.events_tx.clone()
     }
 
     /// Where the workers' results arrive.
@@ -559,6 +571,7 @@ impl Server<'_> {
         }
         let answer = match req.method.as_str() {
             "textDocument/references" => self.df_references(req, &uri),
+            "textDocument/codeLens" => self.df_code_lens(req, &uri),
             _ => self.df_value(req, &uri),
         };
         match answer {
@@ -796,6 +809,7 @@ impl Server<'_> {
                     self.df.close(&uri);
                     self.answer_parked_null(&uri);
                     self.publish(uri, Vec::new(), None);
+                    self.update_lens_registration();
                 }
             }
             _ => {}
@@ -824,6 +838,7 @@ impl Server<'_> {
         }
         self.df.debouncer.schedule_now(doc.uri.clone(), now);
         self.request_parse(doc.uri);
+        self.update_lens_registration();
     }
 
     fn df_changed(
@@ -1088,6 +1103,7 @@ impl Server<'_> {
         match event {
             DfEvent::Lint(result) => self.handle_df_result(result),
             DfEvent::Parsed(parsed) => self.handle_df_parsed(parsed),
+            DfEvent::RefreshLenses => self.refresh_df_lenses(),
         }
     }
 }
