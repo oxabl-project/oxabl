@@ -5,6 +5,7 @@
 //! for a character, a number, a logical or a date.
 
 use crate::SchemaType;
+use crate::progress::Progress;
 
 const FORMAT_BYTES_MAX: usize = 1_024;
 const FORMAT_WIDTH_MAX: u32 = 32_000;
@@ -103,7 +104,9 @@ fn character_format(text: &str) -> Result<DisplayFormat, FormatError> {
     let bytes = text.as_bytes();
     let mut index = 0_usize;
     let mut width = 0_u32;
+    let mut progress = Progress::new();
     while index < bytes.len() {
+        progress.at(index);
         let character = next_character(text, &mut index);
         if is_character_code(character) && bytes.get(index) == Some(&b'(') {
             let count = repeat_count(text, &mut index)?;
@@ -137,15 +140,15 @@ fn repeat_count(text: &str, index: &mut usize) -> Result<u32, FormatError> {
     let start = *index;
     *index += 1;
     let mut count = 0_u32;
-    let mut digits = 0_u32;
-    while let Some(byte) = bytes.get(*index)
-        && byte.is_ascii_digit()
-    {
+    let digits = bytes[*index..]
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    for byte in &bytes[*index..*index + digits] {
         count = count
             .checked_mul(10)
             .and_then(|value| value.checked_add(u32::from(byte - b'0')))
             .ok_or_else(|| error(*index, FormatProblem::RepeatOverflow))?;
-        digits += 1;
         *index += 1;
     }
     if digits == 0 || bytes.get(*index) != Some(&b')') || count == 0 {
@@ -212,9 +215,6 @@ fn numeric_suffix(text: &str, index: usize) -> Result<Option<&'static str>, Form
     let Some(second) = chars.next() else {
         return Ok(None);
     };
-    if !first.is_ascii_alphabetic() || !second.is_ascii_alphabetic() {
-        return Ok(None);
-    }
     if !chars.all(|character| character == ' ') {
         return Ok(None);
     }
@@ -472,7 +472,9 @@ pub(crate) fn date_layout_prefix(text: &str, start: usize) -> Result<DateLayout,
 fn nine_group(text: &str, mut index: usize) -> Result<(u32, usize), FormatError> {
     let bytes = text.as_bytes();
     let mut width = 0_u32;
-    while bytes.get(index) == Some(&b'9') {
+    let mut progress = Progress::new();
+    while index < bytes.len() && bytes[index] == b'9' {
+        progress.at(index);
         index += 1;
         let mut count = 1_u32;
         if bytes.get(index) == Some(&b'(') {

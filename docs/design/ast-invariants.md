@@ -147,7 +147,7 @@ Both `Statement` and `Expression` carry a stable `NodeId` as of Phase 1
 - Case-insensitive comparison is the job of downstream consumers (lexer keyword matching,
   future `oxabl_semantic` symbol lookup). Those consumers use ASCII-folded byte comparison
   (`eq_ignore_ascii_case`) or atom interning with case folding at intern time — see
-  `CLAUDE.md` § Lexer for the no-heap-allocation rule. A shared helper will live in
+  `docs/agents/architecture.md` § Lexer for the no-heap-allocation rule. A shared helper will live in
   `oxabl_common::atom` when semantic lands; it does not exist today.
 - Equivalently: name equality is **case-sensitive**. The interner gives two spellings that
   differ only in case two different `NameId`s. Test fixtures that compare a name must read
@@ -510,8 +510,9 @@ statement node of one parse. The tree holds only handles into it.
 - **`NameId`** (4 bytes) is a handle into `NamePool`. `Identifier.name`, the value of a
   `StringLiteral` and the other names of the tree are `NameId`s. Read the text with
   `pools.name(id)` or `pools.ident(identifier)`. While it parses, the parser interns each
-  text once (`NameInterner`, case-sensitive; a `hashbrown::HashTable` of ids that compares
-  against the pool); `finish` drops the table, so a kept tree has no map.
+  text once (`NameInterner`, case-sensitive; an open-addressing table of the id, start and
+  length of each text, which compares against the pool's bytes); `finish` drops the table,
+  so a kept tree has no map.
   The pool also holds each `RUN` path and each statement include text, and `FoldedNames::from_pool`
   folds them too: a long include text turns off the length filter of `may_contain` for that file.
   Results do not change.
@@ -559,9 +560,15 @@ statement node of one parse. The tree holds only handles into it.
   statement. `xml_options` of these two definitions and of `DefineBuffer` is an
   `Option<Box<XmlSerializeOptions>>`: `None` means that no option took effect. The default
   value is never stored, so there is one representation of "no options".
-- **Size guards.** `StatementKind` is at most 88 bytes (`On` sets it, then `Create` 81,
-  `Display` 80 and `Method` 76) and `Statement` at most 112; a `const` assertion fails when
-  a variant makes either larger.
+- **Size guards.** `StatementKind` is at most 72 bytes (`Method` sets it at 68, then
+  `Class` 67, `DefineBuffer` 66, `DefineParameter` 65, and `Display`, `Message` and `On` at 64) and
+  `Statement` at most 96; `Expression` is at most 40 bytes. A `const` assertion fails when a
+  variant makes any of them larger. The handle form of `CREATE` (`CreateHandle`) and the
+  `REFERENCING` phrase of an `ON` database trigger are boxed, the `EXCEPT` list of `DISPLAY`
+  is an `ExprList`, and the label of `DEFINE BUFFER` is a `Box<str>`. `IntegerLiteral` is
+  `repr(Rust, packed(4))` and the index of an include argument is an `i32`: an 8-byte aligned field
+  in any expression variant gives every pool slot four bytes of padding. Read the fields of
+  a packed struct by value.
 - **Pool order is not source order.** The parser stores a statement when it is done, so a
   child comes before its parent. A pass must follow the lists to read statements in source
   order, never walk `StmtPool` by index. A rewind of the parser can leave a node that no list

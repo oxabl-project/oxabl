@@ -865,9 +865,18 @@ enum Cli {
         #[arg(long)]
         probe: bool,
 
-        /// With `--plan`, also list the units that do not need to rebuild.
-        #[arg(long, requires = "plan")]
+        /// Also list the units that do not need to rebuild: with `--plan`,
+        /// in the plan; in a build, as `up to date` lines, and each skipped
+        /// unit. Not with `--json` in a build: its report has every unit the
+        /// build touched.
+        #[arg(long)]
         all: bool,
+
+        /// In a build, list only the units that failed or did not run and the
+        /// units with compiler messages, then the counts. The log file of
+        /// the build still lists every unit the build touched.
+        #[arg(long, conflicts_with_all = ["plan", "probe", "json", "all"])]
+        quiet: bool,
 
         /// Treat these files as changed, as if each one had been edited: with
         /// `--plan`, list the units that reach them; in a build, compile
@@ -903,7 +912,7 @@ enum Cli {
         /// and stop. With `--json`, print it as a JSON document.
         #[arg(
             long,
-            conflicts_with_all = ["plan", "probe", "all", "files", "since", "events", "report", "fail_fast", "wait_lock", "yield_to_newer"]
+            conflicts_with_all = ["plan", "probe", "all", "quiet", "files", "since", "events", "report", "fail_fast", "wait_lock", "yield_to_newer"]
         )]
         print_config: bool,
 
@@ -987,10 +996,11 @@ enum Cli {
 }
 
 /// The options of a build that a view does not take.
-const VIEW_CONFLICTS: [&str; 14] = [
+const VIEW_CONFLICTS: [&str; 15] = [
     "plan",
     "probe",
     "all",
+    "quiet",
     "files",
     "since",
     "print_config",
@@ -1492,6 +1502,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             plan,
             probe,
             all,
+            quiet,
             files,
             since,
             json,
@@ -1520,6 +1531,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                 plan,
                 probe,
                 all,
+                quiet,
                 files: &files,
                 since,
                 json,
@@ -1861,14 +1873,17 @@ fn style_run_inputs(
         Some(style) => (
             PipelineConfig {
                 style,
-                decoding: PipelineConfig::resolve_style_only(path, &ConfigOverrides::default())
-                    .0
-                    .decoding,
+                decoding: PipelineConfig::resolve_style_only(
+                    path,
+                    &ConfigOverrides::from_environment(),
+                )
+                .0
+                .decoding,
                 ..PipelineConfig::default()
             },
             Vec::new(),
         ),
-        None => PipelineConfig::resolve_style_only(path, &ConfigOverrides::default()),
+        None => PipelineConfig::resolve_style_only(path, &ConfigOverrides::from_environment()),
     };
     if let Some(msg) = config_error(&warnings) {
         eprintln!("error: {msg}");
@@ -2097,15 +2112,17 @@ fn write_formatted(
 ) {
     use std::fmt::Write as _;
     let file = result.file;
-    if check {
+    // A file that `oxabl format` cannot write is no drift in check mode: its
+    // refusal is reported as the write mode reports it.
+    if check && stored.encode(formatted).is_ok() {
         let _ = writeln!(result.messages, "{}: would reformat", file.display());
         result.would_change = true;
     } else if stdout {
         result.stdout = Some(encode_stored(stored, formatted));
-    } else if let Err(e) = stored
-        .encode(formatted)
-        .and_then(|bytes| write_atomic(file, &bytes))
-    {
+    } else if let Err(e) = stored.encode(formatted).and_then(|bytes| match check {
+        true => Ok(()),
+        false => write_atomic(file, &bytes),
+    }) {
         let _ = writeln!(
             result.messages,
             "error: cannot write {}: {e}",
@@ -2576,6 +2593,7 @@ fn run_check(
         include_paths: include_paths.to_vec(),
         schema_path: schema_path.map(Path::to_path_buf),
         style: None,
+        ..ConfigOverrides::from_environment()
     };
     let (config, warnings) = PipelineConfig::resolve(path, &overrides);
 
@@ -3354,8 +3372,8 @@ impl CheckPass<'_> {
     ) -> Unit {
         let mut unit = Unit::default();
         let display = file.display().to_string();
-        let source = match read_source(file, self.decoding) {
-            Ok(s) => s,
+        let stored = match self.decoding.read_file(file) {
+            Ok(stored) => stored,
             Err(e) if oxabl_workspace::is_encrypted(&e) => {
                 self.report_encrypted(file, &mut unit, true);
                 return unit;
@@ -3373,12 +3391,14 @@ impl CheckPass<'_> {
             }
         };
 
+        let source = &stored.text;
+
         // The analysis makes the raw unit when the root expands to itself, and
         // the format check then reads it: the root is lexed and parsed once.
         // Any other root makes no unit; the analysis lexes and parses its
         // expansion and the format check its text, as ever. The unit lives to
         // the end of this root.
-        let raw = oxabl_pipeline::LazyRawUnit::new(&source);
+        let raw = oxabl_pipeline::LazyRawUnit::new(source);
 
         if self.diagnostics {
             self.diagnose(lint, texts, file, indexed_path, &raw, &mut unit);
@@ -3392,7 +3412,19 @@ impl CheckPass<'_> {
             // `format`, whose own guard reports a panic. A unit that the
             // analysis could not make reports its panic here too.
             let outcome = self.format.format_lazy(&raw);
-            if outcome.changed() {
+            let unwritable = outcome
+                .output()
+                .and_then(|formatted| stored.encode(formatted).err());
+            if let Some(e) = unwritable {
+                // `oxabl format` would refuse to write this file, so "run
+                // `oxabl format`" is no fix: report the file as a failure.
+                unit.output
+                    .err(format!("error: cannot write {display}: {e}\n"));
+                unit.failures.push(CheckJsonFailure {
+                    path: display,
+                    reason: format!("cannot write: {e}"),
+                });
+            } else if outcome.changed() {
                 unit.drifted = Some(display);
             } else if let Some(not_formatted) = outcome.not_formatted() {
                 if not_formatted.is_internal_panic() {
@@ -4556,6 +4588,7 @@ fn run_analyze(
         include_paths: include_paths.to_vec(),
         schema_path: schema_path.map(Path::to_path_buf),
         style: None,
+        ..ConfigOverrides::from_environment()
     };
     let (config, warnings) = PipelineConfig::resolve(path, &overrides);
     for warning in &warnings {
@@ -4733,7 +4766,7 @@ fn run_conformance(
             } else {
                 Vec::new()
             },
-            ..Default::default()
+            ..ConfigOverrides::from_environment()
         };
         let (config, warnings) = PipelineConfig::resolve_style_only(path, &overrides);
         for warning in &warnings {

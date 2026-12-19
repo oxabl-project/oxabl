@@ -1645,6 +1645,7 @@ impl<'a> LintPipeline<'a> {
                 include_site: chain_site(&skipped.via),
                 branches: conditional_branches(&skipped.branches),
                 computed_name: skipped.computed_name,
+                decided: skipped.decided,
             })
             .collect();
         let references = self.conditional_references(expanded, semantic);
@@ -1654,6 +1655,7 @@ impl<'a> LintPipeline<'a> {
                 .map(|c| ConditionalIncludeName {
                     name: c.name.as_str(),
                     computed_name: c.computed_name,
+                    decided: c.decided,
                 })
                 .collect();
             let includes = self.index_includes();
@@ -2345,7 +2347,7 @@ fn declared_values(expanded: &ExpandedFile, semantic: &Semantic) -> Vec<Declared
                 None => return None,
             };
             Some(DeclaredValue {
-                name: symbol.name.as_ref().to_ascii_lowercase(),
+                name: symbol.name.as_str().to_ascii_lowercase(),
                 file,
                 offset,
                 root_site,

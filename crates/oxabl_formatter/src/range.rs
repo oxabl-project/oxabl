@@ -285,13 +285,25 @@ fn format_ranges_with_tokens(
                     line = upto + 1;
                 }
                 Some((from, to)) => {
-                    let old = &source[lines.starts[line]..lines.content_end(source, line)];
-                    let mut new = formatted.text[from..to].to_string();
+                    // A line that ends inside a token keeps the `\r` bytes of
+                    // its line ending as the token's own: the formatted line
+                    // ends with them, and the old line must too, or the edit
+                    // would put them in front of the ones that stay.
+                    let text = &formatted.text[from..to];
+                    let body = text.trim_end_matches('\r');
+                    let kept = &text[body.len()..];
+                    let body_end = lines.content_end(source, line);
+                    let old_body = &source[lines.starts[line]..body_end];
+                    let old = &source
+                        [lines.starts[line]..body_end + kept.len().min(lines.cr_run(source, line))];
+                    let mut new = body.to_string();
                     let content = new.trim_start_matches([' ', '\t']);
                     if !settled[line] && !content.is_empty() {
-                        let leading = old.len() - old.trim_start_matches([' ', '\t', '\r']).len();
-                        new = format!("{}{content}", &old[..leading]);
+                        let leading =
+                            old_body.len() - old_body.trim_start_matches([' ', '\t', '\r']).len();
+                        new = format!("{}{content}", &old_body[..leading]);
                     }
+                    new.push_str(kept);
                     if let Some(edit) = line_edit(lines.starts[line], old, &new) {
                         edits.push(edit);
                     }
@@ -396,6 +408,15 @@ impl Lines {
             end -= 1;
         }
         end
+    }
+
+    /// The number of `\r` bytes between the line's content and its line feed.
+    fn cr_run(&self, source: &str, line: usize) -> usize {
+        let mut end = self.starts[line + 1];
+        if end > self.starts[line] && source.as_bytes()[end - 1] == b'\n' {
+            end -= 1;
+        }
+        end - self.content_end(source, line)
     }
 
     /// Does the span `start..end` have only white space before it on its first

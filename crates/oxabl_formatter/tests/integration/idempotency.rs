@@ -102,8 +102,9 @@ fn keyword_case_opt_in_is_idempotent() {
 
 #[test]
 fn bail_is_idempotent_on_parse_error() {
-    // An unterminated block bails both passes with the same reason.
-    let src = "DO:\n    MESSAGE \"x\".\n";
+    // An unterminated block bails both passes with the same reason. The compiler
+    // accepts a missing END only in a text with no other END.
+    let src = "DO:\n    MESSAGE \"x\".\nEND.\nDO:\n    MESSAGE \"x\".\n";
     let program = parse(src);
     assert!(!program.is_ok());
     let r1 = format(src, &program, &StyleGuide::default_base());

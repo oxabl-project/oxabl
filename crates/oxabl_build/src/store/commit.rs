@@ -62,13 +62,13 @@ impl Store {
         {
             let mut upsert = tx.prepare_cached(
                 "INSERT INTO files (path_id, present, size, mtime_ns, ctime_ns, ino, ino_high, dev,
-                                    hash, observed_ns, changed_gen, tracked_by)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                                    hash, tokens, observed_ns, changed_gen, tracked_by)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT(path_id) DO UPDATE SET
                     present = excluded.present, size = excluded.size,
                     mtime_ns = excluded.mtime_ns, ctime_ns = excluded.ctime_ns,
                     ino = excluded.ino, ino_high = excluded.ino_high, dev = excluded.dev,
-                    hash = excluded.hash,
+                    hash = excluded.hash, tokens = excluded.tokens,
                     observed_ns = excluded.observed_ns, changed_gen = excluded.changed_gen,
                     tracked_by = excluded.tracked_by",
             )?;
@@ -83,6 +83,7 @@ impl Store {
                     row.ino_high.cast_signed(),
                     row.dev as i64,
                     row.hash.as_ref().map(|h| h.as_slice()),
+                    row.tokens.as_ref().map(|h| h.as_slice()),
                     row.observed_ns,
                     row.changed_gen as i64,
                     row.tracked_by,

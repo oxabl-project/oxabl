@@ -65,6 +65,7 @@ pub fn run(options: &EffectsArgs) -> ExitCode {
         include_paths: options.include_paths.clone(),
         schema_path: options.schema.clone(),
         style: None,
+        ..ConfigOverrides::from_environment()
     };
     let (config, warnings) = PipelineConfig::resolve(&options.path, &overrides);
     if let Some(message) = crate::config_error(&warnings) {

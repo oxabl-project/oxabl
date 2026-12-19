@@ -5,16 +5,20 @@ mod accounting;
 mod directory;
 mod fetch;
 mod hashing;
+mod index;
 mod layout;
+mod lock;
 mod manifest;
 mod place;
+mod replace;
 mod store;
 
 use std::path::Path;
 
 use self::layout::Layout;
 use super::seam::{
-    ArtifactCache, ArtifactSetRef, ArtifactUploader, FetchOutcome, FetchRequest, RemoteOrigin,
+    ArtifactCache, ArtifactSetRef, ArtifactUploader, CompileKey, FetchOutcome, FetchRequest,
+    RemoteOrigin,
 };
 
 /// A local cache in one directory.
@@ -30,6 +34,7 @@ impl LocalCache {
     pub fn open(directory: &Path, limit: u64) -> Result<LocalCache, String> {
         let layout = Layout::new(directory);
         directory::prepare(directory, &layout)?;
+        accounting::start_index(&layout);
         Ok(LocalCache { layout, limit })
     }
 }
@@ -46,6 +51,10 @@ impl ArtifactCache for LocalCache {
         on_outcome: &mut dyn FnMut(FetchOutcome),
     ) {
         fetch::fetch(&self.layout, requests, stage, on_outcome);
+    }
+
+    fn reject(&self, keys: &[CompileKey]) {
+        fetch::reject(&self.layout, keys);
     }
 
     fn uploader(&self) -> Box<dyn ArtifactUploader> {

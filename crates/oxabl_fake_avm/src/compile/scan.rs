@@ -8,6 +8,9 @@ pub enum Fault {
     FailOnce,
     FailTwice,
     Warn,
+    /// A warning that names a file below the DLC by its absolute path, as the
+    /// compiler names an include of the installation.
+    WarnDlc,
     WarnNoPosition,
     Crash,
     CrashOnce,
@@ -39,7 +42,7 @@ pub struct Scan {
     pub xref_raw: Vec<Vec<u8>>,
 }
 
-const FAULTS: [(&str, Fault); 12] = [
+const FAULTS: [(&str, Fault); 13] = [
     ("FAKE-CRASH-ONCE", Fault::CrashOnce),
     ("FAKE-FAIL-SILENT", Fault::FailSilent),
     ("FAKE-FAIL-NAMED", Fault::FailNamed),
@@ -47,6 +50,7 @@ const FAULTS: [(&str, Fault); 12] = [
     ("FAKE-FAIL-TWICE", Fault::FailTwice),
     ("FAKE-CRASH", Fault::Crash),
     ("FAKE-FAIL", Fault::Fail),
+    ("FAKE-WARN-DLC", Fault::WarnDlc),
     ("FAKE-WARN-NOPOS", Fault::WarnNoPosition),
     ("FAKE-WARN", Fault::Warn),
     ("FAKE-HANG", Fault::Hang),

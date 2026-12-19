@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Run one scripted language server session, to train a profile-guided build.
+
+Usage: scripts/bench/pgo-train-lsp.py <oxabl binary> <workspace> <runtime dir>
+                                      [<files>]
+
+The workspace is one that `scripts/bench/gen-workspace` wrote. The runtime
+directory must be short (the daemon socket is in it) and is used only by this
+run. The script opens `<files>` programs and classes of `src` (8 by default),
+asks each of them the common requests (outline, semantic tokens, hover,
+definition, completion, references, formatting, code actions, document links),
+edits one of them, and then ends the session.
+
+The daemon exits by itself one second after the client has gone, so that it
+writes its profile (a daemon that a signal kills writes none). The script waits
+for that exit and fails when the daemon is still there after 60 s.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REQUESTS = [
+    ("textDocument/documentSymbol", lambda uri, pos: {"textDocument": {"uri": uri}}),
+    ("textDocument/semanticTokens/full", lambda uri, pos: {"textDocument": {"uri": uri}}),
+    ("textDocument/foldingRange", lambda uri, pos: {"textDocument": {"uri": uri}}),
+    ("textDocument/documentLink", lambda uri, pos: {"textDocument": {"uri": uri}}),
+    ("textDocument/inlayHint", lambda uri, pos: {
+        "textDocument": {"uri": uri},
+        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 200, "character": 0}}}),
+    ("textDocument/hover", lambda uri, pos: {"textDocument": {"uri": uri}, "position": pos}),
+    ("textDocument/definition", lambda uri, pos: {"textDocument": {"uri": uri}, "position": pos}),
+    ("textDocument/completion", lambda uri, pos: {
+        "textDocument": {"uri": uri}, "position": pos, "context": {"triggerKind": 1}}),
+    ("textDocument/references", lambda uri, pos: {
+        "textDocument": {"uri": uri}, "position": pos, "context": {"includeDeclaration": True}}),
+    ("textDocument/formatting", lambda uri, pos: {
+        "textDocument": {"uri": uri}, "options": {"tabSize": 4, "insertSpaces": True}}),
+    ("textDocument/codeAction", lambda uri, pos: {
+        "textDocument": {"uri": uri}, "range": {"start": pos, "end": pos},
+        "context": {"diagnostics": []}}),
+]
+
+
+class Client:
+    def __init__(self, binary, root, runtime):
+        env = dict(os.environ, XDG_RUNTIME_DIR=runtime, XDG_CACHE_HOME=runtime, HOME=runtime,
+                   OXABL_DAEMON_IDLE_TIMEOUT="1s")
+        self.proc = subprocess.Popen(
+            [binary, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, env=env)
+        self.next_id = 1
+        self.runtime = runtime
+        self.request("initialize", {
+            "processId": None, "rootUri": Path(root).as_uri(),
+            "capabilities": {"textDocument": {"completion": {"completionItem": {
+                "snippetSupport": True}}}},
+        })
+        self.notify("initialized", {})
+
+    def send(self, message):
+        body = json.dumps(message).encode()
+        self.proc.stdin.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        self.proc.stdin.flush()
+
+    def read(self):
+        length = None
+        while True:
+            line = self.proc.stdout.readline()
+            if line in (b"\r\n", b""):
+                break
+            if line.lower().startswith(b"content-length:"):
+                length = int(line.split(b":")[1])
+        if length is None:
+            sys.exit("pgo-train-lsp: the server closed its output")
+        return json.loads(self.proc.stdout.read(length))
+
+    def notify(self, method, params):
+        self.send({"jsonrpc": "2.0", "method": method, "params": params})
+
+    def request(self, method, params):
+        ident = self.next_id
+        self.next_id += 1
+        self.send({"jsonrpc": "2.0", "id": ident, "method": method, "params": params})
+        while True:
+            message = self.read()
+            if message.get("id") == ident and "method" not in message:
+                return message
+            if "method" in message and "id" in message:
+                self.send({"jsonrpc": "2.0", "id": message["id"], "result": None})
+
+    def daemon_pids(self):
+        pids = []
+        for path in Path(self.runtime).rglob("*.json"):
+            try:
+                pids.append(json.loads(path.read_text())["pid"])
+            except (ValueError, KeyError, OSError):
+                continue
+        return pids
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+
+
+def main():
+    binary, root, runtime = sys.argv[1:4]
+    count = int(sys.argv[4]) if len(sys.argv) > 4 else 8
+    root = Path(root).resolve()
+    files = sorted(p for p in (root / "src").rglob("*") if p.suffix in (".p", ".cls"))
+    step = max(1, len(files) // count)
+    files = files[::step][:count]
+    if not files:
+        sys.exit(f"pgo-train-lsp: no program in {root}/src")
+    client = Client(binary, str(root), runtime)
+    answered = failed = 0
+    for version, path in enumerate(files, start=1):
+        text = path.read_text(errors="replace")
+        uri = path.as_uri()
+        client.notify("textDocument/didOpen", {"textDocument": {
+            "uri": uri, "languageId": "abl", "version": version, "text": text}})
+        lines = text.count("\n")
+        pos = {"line": min(lines, 12), "character": 8}
+        for method, params in REQUESTS:
+            if "error" in client.request(method, params(uri, pos)):
+                failed += 1
+            else:
+                answered += 1
+        client.notify("textDocument/didChange", {
+            "textDocument": {"uri": uri, "version": version + 100},
+            "contentChanges": [{"range": {"start": {"line": 0, "character": 0},
+                                          "end": {"line": 0, "character": 0}}, "text": " "}]})
+        client.request("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+    if answered == 0 or failed > answered:
+        sys.exit(f"pgo-train-lsp: {failed} requests failed, {answered} answered")
+    client.request("workspace/symbol", {"query": "p1"})
+    client.request("shutdown", None)
+    client.notify("exit", None)
+    client.proc.stdin.close()
+    client.proc.wait(timeout=60)
+    pids = client.daemon_pids()
+    deadline = time.monotonic() + 60
+    while any(alive(pid) for pid in pids):
+        if time.monotonic() > deadline:
+            sys.exit("pgo-train-lsp: the daemon did not exit")
+        time.sleep(0.2)
+    print(f"pgo-train-lsp: {len(files)} files, {answered} answers, {failed} errors, daemon pids {pids} ended")
+
+
+if __name__ == "__main__":
+    main()

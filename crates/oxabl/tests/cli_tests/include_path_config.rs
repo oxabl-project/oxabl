@@ -81,6 +81,47 @@ fn check_clean_when_oxabl_toml_provides_include_path() {
     assert!(output.status.success(), "expected exit 0");
 }
 
+/// `OXABL_DLC_SOURCES` outranks `[workspace.sources].dlc` for include
+/// resolution in `oxabl check`: the same workspace resolves the include or
+/// not, by the variable alone.
+#[test]
+fn check_lets_the_dlc_variable_win_over_the_dlc_key() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    write(
+        &root.join("oxabl.toml"),
+        "[workspace]\nname = \"t\"\n[workspace.sources]\n\
+         include_paths = [\"$DLC/inc\"]\ndlc = \"from_file\"\n",
+    );
+    write(
+        &root.join("from_file").join("inc").join("globals.i"),
+        "DEFINE VARIABLE gcCompany AS CHARACTER NO-UNDO.\n",
+    );
+    write(
+        &root.join("from_variable").join("inc").join("other.i"),
+        "DEFINE VARIABLE gcOther AS CHARACTER NO-UNDO.\n",
+    );
+    write(&root.join("main.p"), "{globals.i}\nMESSAGE gcCompany.\n");
+    let check = |variable: Option<&Path>| {
+        let mut command = oxabl();
+        command.arg("check").arg("--preprocess").arg(root);
+        command.env_remove("OXABL_DLC_SOURCES");
+        if let Some(variable) = variable {
+            command.env("OXABL_DLC_SOURCES", variable);
+        }
+        let output = command.output().unwrap();
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+
+    let from_key = check(None);
+    assert!(!from_key.contains("PREPROC007"), "stderr:\n{from_key}");
+    let from_variable = check(Some(&root.join("from_variable")));
+    assert!(
+        from_variable.contains("PREPROC007") && from_variable.contains("globals.i"),
+        "the variable must replace the key, stderr:\n{from_variable}"
+    );
+}
+
 /// The unresolvable include reaches the envelope's `preproc` section — a real
 /// versioned section now, not a key the CLI splices in after the library returns
 /// the document.

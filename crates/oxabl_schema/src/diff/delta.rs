@@ -749,10 +749,10 @@ impl<'a> Writer<'a> {
             let uses_recreated = old
                 .fields
                 .iter()
-                .any(|f| plan.recreated.contains(f.name.as_ref()));
-            let Some(d) = by_a.get(old.name.as_ref()) else {
+                .any(|f| plan.recreated.contains(f.name.as_str()));
+            let Some(d) = by_a.get(old.name.as_str()) else {
                 // Unchanged, unless a field it uses is dropped and added again.
-                if let (true, Some(new)) = (uses_recreated, in_b.get(old.name.as_ref())) {
+                if let (true, Some(new)) = (uses_recreated, in_b.get(old.name.as_str())) {
                     plan.drop_early.push(old);
                     self.add_index(new, plan);
                 }
@@ -847,9 +847,9 @@ impl<'a> Writer<'a> {
             .a
             .indexes
             .iter()
-            .filter(|i| !dropped.contains(i.name.as_ref()))
+            .filter(|i| !dropped.contains(i.name.as_str()))
         {
-            if let Some(part) = index.fields.iter().find(|f| gone.contains(f.name.as_ref())) {
+            if let Some(part) = index.fields.iter().find(|f| gone.contains(f.name.as_str())) {
                 self.refuse(format!(
                     "field {}.{}: dropped, and the index {} still uses it",
                     plan.name, part.display_name, index.display_name
@@ -997,7 +997,7 @@ impl<'a> Writer<'a> {
 
     fn add_fields(&mut self, plan: &TablePlan<'_>) {
         for field in &plan.b.fields {
-            if plan.add_fields.contains(field.name.as_ref()) {
+            if plan.add_fields.contains(field.name.as_str()) {
                 self.emit(&PrintDirective::Add(AddObject::Field {
                     table: plan.b,
                     field,
@@ -1063,7 +1063,7 @@ impl<'a> Writer<'a> {
     /// after this one set them.
     fn add_indexes(&mut self, plan: &TablePlan<'_>) {
         for index in &plan.b.indexes {
-            if !plan.add_indexes.contains(index.name.as_ref()) {
+            if !plan.add_indexes.contains(index.name.as_str()) {
                 continue;
             }
             let mut plain = index.clone();

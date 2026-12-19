@@ -11,6 +11,7 @@ use oxabl_build::store::{
     self, Analysis, BinaryRow, Edge, Observation, ObservedClosure, STORE_FORMAT, Store,
     UnmodelledPlace, Unresolved,
 };
+use oxabl_build::worker::compile::CompilerMessage;
 use rusqlite::Connection;
 use tempfile::TempDir;
 
@@ -35,6 +36,16 @@ const FORMATS: &[Format] = &[
         format: 6,
         tables: "85810db72fc5c5db85632f0b1a7d53714cffaccbe4d513c8187b8426a776eb4a",
         encodings: "d948b4ba4030784af77b000a2d1d592d75c500c4c08248aec72bdcf1b6e33005",
+    },
+    Format {
+        format: 7,
+        tables: "fa961bebb1b3daf169b0faca6ccd69b07589dc1a74161eb5be95afdd40098aa5",
+        encodings: "70b6388cc929a4bbf3946864edd6d34517390a7727932d9ddb5ef805c6819bec",
+    },
+    Format {
+        format: 8,
+        tables: "4aebabe5eb7610b7418abc99715aa2c1cb72fc6f7fa8b8e2e2c7bc392141e5b5",
+        encodings: "70b6388cc929a4bbf3946864edd6d34517390a7727932d9ddb5ef805c6819bec",
     },
 ];
 
@@ -152,6 +163,14 @@ fn current_encodings() -> String {
         hash: [8; 32],
     }
     .encode();
+    let messages = store::encode_messages(&[CompilerMessage {
+        kind: "warning".to_string(),
+        number: "214".to_string(),
+        file: "src/a.p".to_string(),
+        row: "3".to_string(),
+        column: "1".to_string(),
+        text: "a text".to_string(),
+    }]);
     let codes = [
         store::SUCCESS,
         store::FAILED,
@@ -168,6 +187,7 @@ fn current_encodings() -> String {
         &analysis.observations,
         &closure,
         &binary,
+        &messages,
         &codes,
         &(store::SECTIONS as u64).to_le_bytes(),
     ] {

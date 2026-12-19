@@ -253,7 +253,7 @@ fn initialize_daemon(
             registration.pid, registration.socket_path
         ))
     })?;
-    let (daemon, daemon_threads) = oxabl_daemon::connection_over(stream);
+    let (daemon, daemon_threads) = oxabl_daemon::forwarding_connection_over(stream);
     let answer = match daemon.sender.send(initialize.clone()) {
         Ok(()) => daemon.receiver.recv_timeout(limit),
         Err(_) => Err(RecvTimeoutError::Disconnected),
@@ -1350,7 +1350,7 @@ fn finish_handshake(
         && (options.reference_lenses
             || workspace_root.as_ref().is_some_and(|root| {
                 let (config, _) =
-                    PipelineConfig::resolve_for_editor(root, &ConfigOverrides::default());
+                    PipelineConfig::resolve_for_editor(root, &ConfigOverrides::from_environment());
                 let fs = oxabl_workspace::RealFileSystem;
                 oxabl_pipeline::LintPipeline::new(&config, &fs)
                     .with_file(root)
@@ -2467,8 +2467,10 @@ impl<'c> Server<'c> {
     /// editor's diagnostics *silently* while the CLI printed a `warning:` line
     /// for the same file.
     fn resolve_config_from(&mut self, path: &Path) {
-        let (resolved, warnings, inputs) =
-            PipelineConfig::resolve_for_editor_with_inputs(path, &ConfigOverrides::default());
+        let (resolved, warnings, inputs) = PipelineConfig::resolve_for_editor_with_inputs(
+            path,
+            &ConfigOverrides::from_environment(),
+        );
         self.report_config_warnings(&warnings);
         self.watch_scope = watch_scope::WatchScope::new(
             self.workspace_root.as_deref(),

@@ -816,8 +816,7 @@
       "type": "string"
     },
     "SourceEncoding": {
-      "description": "The character encoding of ABL source files on disk (`[workspace.sources].encoding`).\n\nEvery encoding decodes to the same Unicode text in memory; spans and offsets the tools report are byte offsets into that text.",
-      "oneOf": [
+      "anyOf": [
         {
           "description": "UTF-8. A file with invalid UTF-8 cannot be read.",
           "enum": [
@@ -835,14 +834,302 @@
           "type": "string"
         },
         {
+          "description": "ISO 8859-2 (Latin-2, Central European).",
+          "enum": [
+            "iso-8859-2",
+            "latin2"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "ISO 8859-3 (Latin-3, South European).",
+          "enum": [
+            "iso-8859-3",
+            "latin3"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "ISO 8859-4 (Latin-4, North European).",
+          "enum": [
+            "iso-8859-4",
+            "latin4"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "ISO 8859-5 (Cyrillic).",
+          "enum": [
+            "iso-8859-5"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "ISO 8859-6 (Arabic).",
+          "enum": [
+            "iso-8859-6"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "ISO 8859-7 (Greek).",
+          "enum": [
+            "iso-8859-7"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "ISO 8859-8 (Hebrew).",
+          "enum": [
+            "iso-8859-8"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "ISO 8859-9 (Latin-5, Turkish).",
+          "enum": [
+            "iso-8859-9",
+            "latin5"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "ISO 8859-10 (Latin-6, Nordic).",
+          "enum": [
+            "iso-8859-10",
+            "latin6"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "ISO 8859-15 (Latin-9, Latin-1 with the euro sign).",
+          "enum": [
+            "iso-8859-15",
+            "latin9"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Windows code page 1250 (Central European).",
+          "enum": [
+            "windows-1250",
+            "cp1250"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Windows code page 1251 (Cyrillic).",
+          "enum": [
+            "windows-1251",
+            "cp1251"
+          ],
+          "type": "string"
+        },
+        {
           "description": "Windows code page 1252. Every byte decodes; the five bytes the code page leaves undefined (0x81, 0x8D, 0x8F, 0x90, 0x9D) become the C1 control of the same value.",
           "enum": [
             "windows-1252",
             "cp1252"
           ],
           "type": "string"
+        },
+        {
+          "description": "Windows code page 1253 (Greek).",
+          "enum": [
+            "windows-1253",
+            "cp1253"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Windows code page 1254 (Turkish).",
+          "enum": [
+            "windows-1254",
+            "cp1254"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Windows code page 1255 (Hebrew).",
+          "enum": [
+            "windows-1255",
+            "cp1255"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Windows code page 1256 (Arabic).",
+          "enum": [
+            "windows-1256",
+            "cp1256"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Windows code page 1257 (Baltic).",
+          "enum": [
+            "windows-1257",
+            "cp1257"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Windows code page 1258 (Vietnamese).",
+          "enum": [
+            "windows-1258",
+            "cp1258"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Windows code page 874 (Thai). The bytes 0x80 to 0x9F that the code page leaves undefined are the C1 controls; 0xDB to 0xDE and 0xFC to 0xFF are undefined.",
+          "enum": [
+            "windows-874",
+            "cp874"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "IBM code page 437 (DOS, United States).",
+          "enum": [
+            "ibm437",
+            "cp437"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "IBM code page 775 (DOS, Baltic).",
+          "enum": [
+            "ibm775",
+            "cp775"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "IBM code page 850 (DOS, Western European).",
+          "enum": [
+            "ibm850",
+            "cp850"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "IBM code page 852 (DOS, Central European).",
+          "enum": [
+            "ibm852",
+            "cp852"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "IBM code page 855 (DOS, Cyrillic).",
+          "enum": [
+            "ibm855",
+            "cp855"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "IBM code page 857 (DOS, Turkish). The bytes 0xD5, 0xE7 and 0xF2 are undefined.",
+          "enum": [
+            "ibm857",
+            "cp857"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "IBM code page 858 (DOS, Western European with the euro sign).",
+          "enum": [
+            "ibm858",
+            "cp858"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "IBM code page 860 (DOS, Portuguese).",
+          "enum": [
+            "ibm860",
+            "cp860"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "IBM code page 861 (DOS, Icelandic).",
+          "enum": [
+            "ibm861",
+            "cp861"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "IBM code page 862 (DOS, Hebrew).",
+          "enum": [
+            "ibm862",
+            "cp862"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "IBM code page 863 (DOS, Canadian French).",
+          "enum": [
+            "ibm863",
+            "cp863"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "IBM code page 865 (DOS, Nordic).",
+          "enum": [
+            "ibm865",
+            "cp865"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "IBM code page 866 (DOS, Cyrillic).",
+          "enum": [
+            "ibm866",
+            "cp866"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "KOI8-R (Russian).",
+          "enum": [
+            "koi8-r"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "KOI8-U (Ukrainian).",
+          "enum": [
+            "koi8-u"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "HP Roman-8 (HP-UX, Western European). The byte 0xFF is undefined.",
+          "enum": [
+            "roman8",
+            "hp-roman8"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "TIS-620 (Thai), with 0xA0 as the no-break space. The bytes 0xDB to 0xDE and 0xFC to 0xFF are undefined.",
+          "enum": [
+            "tis-620",
+            "620-2533"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Any other spelling of these names that oxabl reads: case, `-`, `_`, spaces, tabs and line breaks do not count, and a bare number is the Windows or the IBM code page of that number. This is how OpenEdge (`IBM866`, `ISO8859-5`, `ROMAN-8`, `620-2533`, `1251`) and editors write them.",
+          "pattern": "^[\\-_ \\t\\n\\r]*(?:[uU][\\-_ \\t\\n\\r]*[tT][\\-_ \\t\\n\\r]*[fF][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*9[\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*|[lL][\\-_ \\t\\n\\r]*[aA][\\-_ \\t\\n\\r]*[tT][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*[nN][\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*9[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*|[lL][\\-_ \\t\\n\\r]*[aA][\\-_ \\t\\n\\r]*[tT][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*[nN][\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*9[\\-_ \\t\\n\\r]*3[\\-_ \\t\\n\\r]*|[lL][\\-_ \\t\\n\\r]*[aA][\\-_ \\t\\n\\r]*[tT][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*[nN][\\-_ \\t\\n\\r]*3[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*9[\\-_ \\t\\n\\r]*4[\\-_ \\t\\n\\r]*|[lL][\\-_ \\t\\n\\r]*[aA][\\-_ \\t\\n\\r]*[tT][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*[nN][\\-_ \\t\\n\\r]*4[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*9[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*9[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*9[\\-_ \\t\\n\\r]*7[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*9[\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*9[\\-_ \\t\\n\\r]*9[\\-_ \\t\\n\\r]*|[lL][\\-_ \\t\\n\\r]*[aA][\\-_ \\t\\n\\r]*[tT][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*[nN][\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*9[\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*0[\\-_ \\t\\n\\r]*|[lL][\\-_ \\t\\n\\r]*[aA][\\-_ \\t\\n\\r]*[tT][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*[nN][\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*9[\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*|[lL][\\-_ \\t\\n\\r]*[aA][\\-_ \\t\\n\\r]*[tT][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*[nN][\\-_ \\t\\n\\r]*9[\\-_ \\t\\n\\r]*|1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*0[\\-_ \\t\\n\\r]*|[wW][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*[nN][\\-_ \\t\\n\\r]*[dD][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*[wW][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*0[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*0[\\-_ \\t\\n\\r]*|1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*|[wW][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*[nN][\\-_ \\t\\n\\r]*[dD][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*[wW][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*|1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*|[wW][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*[nN][\\-_ \\t\\n\\r]*[dD][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*[wW][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*|1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*3[\\-_ \\t\\n\\r]*|[wW][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*[nN][\\-_ \\t\\n\\r]*[dD][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*[wW][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*3[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*3[\\-_ \\t\\n\\r]*|1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*4[\\-_ \\t\\n\\r]*|[wW][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*[nN][\\-_ \\t\\n\\r]*[dD][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*[wW][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*4[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*4[\\-_ \\t\\n\\r]*|1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*|[wW][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*[nN][\\-_ \\t\\n\\r]*[dD][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*[wW][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*|1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*|[wW][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*[nN][\\-_ \\t\\n\\r]*[dD][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*[wW][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*|1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*7[\\-_ \\t\\n\\r]*|[wW][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*[nN][\\-_ \\t\\n\\r]*[dD][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*[wW][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*7[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*7[\\-_ \\t\\n\\r]*|1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*|[wW][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*[nN][\\-_ \\t\\n\\r]*[dD][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*[wW][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*|8[\\-_ \\t\\n\\r]*7[\\-_ \\t\\n\\r]*4[\\-_ \\t\\n\\r]*|[wW][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*[nN][\\-_ \\t\\n\\r]*[dD][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*[wW][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*7[\\-_ \\t\\n\\r]*4[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*7[\\-_ \\t\\n\\r]*4[\\-_ \\t\\n\\r]*|4[\\-_ \\t\\n\\r]*3[\\-_ \\t\\n\\r]*7[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[bB][\\-_ \\t\\n\\r]*[mM][\\-_ \\t\\n\\r]*4[\\-_ \\t\\n\\r]*3[\\-_ \\t\\n\\r]*7[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*4[\\-_ \\t\\n\\r]*3[\\-_ \\t\\n\\r]*7[\\-_ \\t\\n\\r]*|7[\\-_ \\t\\n\\r]*7[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[bB][\\-_ \\t\\n\\r]*[mM][\\-_ \\t\\n\\r]*7[\\-_ \\t\\n\\r]*7[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*7[\\-_ \\t\\n\\r]*7[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*|8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*0[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[bB][\\-_ \\t\\n\\r]*[mM][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*0[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*0[\\-_ \\t\\n\\r]*|8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[bB][\\-_ \\t\\n\\r]*[mM][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*|8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[bB][\\-_ \\t\\n\\r]*[mM][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*|8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*7[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[bB][\\-_ \\t\\n\\r]*[mM][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*7[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*7[\\-_ \\t\\n\\r]*|8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[bB][\\-_ \\t\\n\\r]*[mM][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*|8[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*0[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[bB][\\-_ \\t\\n\\r]*[mM][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*0[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*0[\\-_ \\t\\n\\r]*|8[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[bB][\\-_ \\t\\n\\r]*[mM][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*1[\\-_ \\t\\n\\r]*|8[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[bB][\\-_ \\t\\n\\r]*[mM][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*|8[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*3[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[bB][\\-_ \\t\\n\\r]*[mM][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*3[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*3[\\-_ \\t\\n\\r]*|8[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[bB][\\-_ \\t\\n\\r]*[mM][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*|8[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*|[iI][\\-_ \\t\\n\\r]*[bB][\\-_ \\t\\n\\r]*[mM][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*|[cC][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*|[kK][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*[rR][\\-_ \\t\\n\\r]*|[kK][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*[uU][\\-_ \\t\\n\\r]*|[rR][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*[mM][\\-_ \\t\\n\\r]*[aA][\\-_ \\t\\n\\r]*[nN][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*|[hH][\\-_ \\t\\n\\r]*[pP][\\-_ \\t\\n\\r]*[rR][\\-_ \\t\\n\\r]*[oO][\\-_ \\t\\n\\r]*[mM][\\-_ \\t\\n\\r]*[aA][\\-_ \\t\\n\\r]*[nN][\\-_ \\t\\n\\r]*8[\\-_ \\t\\n\\r]*|[tT][\\-_ \\t\\n\\r]*[iI][\\-_ \\t\\n\\r]*[sS][\\-_ \\t\\n\\r]*6[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*0[\\-_ \\t\\n\\r]*|6[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*0[\\-_ \\t\\n\\r]*2[\\-_ \\t\\n\\r]*5[\\-_ \\t\\n\\r]*3[\\-_ \\t\\n\\r]*3[\\-_ \\t\\n\\r]*)$",
+          "type": "string"
         }
-      ]
+      ],
+      "description": "The character encoding of ABL source files on disk (`[workspace.sources].encoding`).\n\nEvery encoding decodes to the same Unicode text in memory; spans and offsets the tools report are byte offsets into that text."
     },
     "SourcesConfig": {
       "additionalProperties": false,
@@ -876,7 +1163,7 @@
             }
           ],
           "default": "utf-8",
-          "description": "The character encoding of source files: `\"utf-8\"` (the default), `\"iso-8859-1\"` or `\"windows-1252\"`. `\"utf8\"`, `\"latin1\"` and `\"cp1252\"` are accepted as aliases.\n\nIt applies to every file read from disk: roots, include files, classes and `.df` schema files, and `oxabl format` writes a file back in the same encoding. A UTF-8 byte order mark always means UTF-8 and is removed, whatever this says. `\"utf-8\"` rejects a file with invalid UTF-8; see `fallback_encoding`."
+          "description": "The character encoding of source files: `\"utf-8\"` (the default) or a single-byte code page such as `\"windows-1252\"`, `\"iso-8859-1\"` or `\"ibm866\"`. An alias (`\"utf8\"`, `\"latin1\"`, `\"cp1252\"`) and the spelling of OpenEdge (`\"1252\"`, `\"ISO8859-1\"`, `\"IBM866\"`, `\"ROMAN-8\"`) are accepted too; case, `-`, `_`, spaces, tabs and line breaks do not count.\n\nIt applies to every file read from disk: roots, include files, classes and `.df` schema files, and `oxabl format` writes a file back in the same encoding. A UTF-8 byte order mark always means UTF-8 and is removed, whatever this says. `\"utf-8\"` rejects a file with invalid UTF-8; see `fallback_encoding`."
         },
         "exclude": {
           "default": [],
@@ -1134,6 +1421,14 @@
             }
           ],
           "default": "ThreeOrMore"
+        },
+        "preset": {
+          "description": "Start from a named preset; the other keys of the table override it.",
+          "enum": [
+            "oestandards",
+            "consultingwerk"
+          ],
+          "type": "string"
         },
         "procedure_structure_order": {
           "default": [],
@@ -1419,7 +1714,7 @@
             "where_placement": "NewLine",
             "wrap_long_lines": true
           },
-          "description": "Formatter style rules (`[workspace.style]`).\n\nEmbeds [`StyleGuide`] directly (no wrapper type): it already derives `Deserialize` with `#[serde(default, deny_unknown_fields)]`, so a partial table fills unspecified fields from [`StyleGuide::default_base`], an absent section yields `default_base()`, and an unknown key is a hard parse error."
+          "description": "Formatter style rules (`[workspace.style]`).\n\nAn optional `preset` key (`oestandards` or `consultingwerk`) seeds the guide, and every other key of the table overrides it. Without `preset`, a partial table fills unspecified fields from [`StyleGuide::default_base`], and an absent section yields `default_base()`. An unknown key or preset name is a hard parse error."
         }
       },
       "required": [

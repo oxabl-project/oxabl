@@ -18,8 +18,8 @@ pub struct Identifier {
     pub name: NameId,
 }
 
-// Lock the size of a name deliberately: the tree holds one for each name in the
-// source. Gated to 64-bit; bump the bound deliberately.
+// The size of a name is locked: the tree holds one for each name in the source.
+// The check runs on 64-bit targets only. Raise the bound only on purpose.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Identifier>() <= 12);
 
@@ -88,7 +88,7 @@ pub enum ExpressionKind {
     },
     /// Include positional argument reference in expression position: {0}, {1}, {2}
     IncludeArgReference {
-        index: i64,
+        index: i32,
         span: Span,
     },
     /// Preprocessor variable reference: `{&variable}`.
@@ -114,13 +114,16 @@ pub enum ExpressionKind {
     },
 }
 
-// Lock the wrapper sizes deliberately (KTD4). With `ExprId`/`ExprList`/`NameId`,
-// `ExpressionKind` shrinks from 64 B to <= 32 B and `Expression` from 80 B to
-// <= 48 B. Gated to 64-bit; bump the bounds deliberately if a variant grows.
+// The sizes of the expression wrappers are locked (KTD4). With `ExprId`,
+// `ExprList` and `NameId`, `ExpressionKind` shrinks from 64 B to 28 B and
+// `Expression` from 80 B to 40 B. Nothing in a node needs 8-byte alignment
+// (`IntegerLiteral` is packed to 4, the include argument index is an `i32`), so
+// the pool slot has no padding. A rise of the alignment gives 48 B again. The
+// check runs on 64-bit targets only. Raise a bound only when a variant must grow.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<ExpressionKind>() <= 32);
+const _: () = assert!(std::mem::size_of::<ExpressionKind>() <= 28);
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<Expression>() <= 48);
+const _: () = assert!(std::mem::size_of::<Expression>() <= 40);
 
 // A node without drop glue makes the pool's drop a free of one buffer, with no
 // walk over the nodes.

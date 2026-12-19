@@ -65,7 +65,9 @@ A literal `{` is written `{{`. Any other placeholder is a configuration error.
 
 Oxabl starts the command with its working directory at the host workspace root, in a new
 process group, with stdin and stdout as pipes and stderr to the worker log
-(`<state>/logs/<build-id>/worker-<n>.log`; oxabl keeps the logs of the last five builds).
+(`<state>/logs/<build-id>/worker-<n>.log`; oxabl keeps the logs of the last five builds,
+and removes a worker log that stayed empty when the build ends: the log holds only what a
+worker prints outside the protocol).
 The environment is oxabl's own environment plus `[build.workers].env`. The working
 directory of the AVM must be the worker root. For a local `_progres` it is, because the
 host root and the worker root are equal. A container command must set it (`-w {root}`).
@@ -94,7 +96,9 @@ well under a second.
   `0x20` to `0x7E`, are written as `%` and two upper-case hex digits. Everything else is
   literal.
 - The worker encodes the bytes of its strings in its `-cpinternal`. Oxabl decodes a field
-  with the code page that the worker reported. A path that oxabl sends must be ASCII unless
+  with the code page that the worker reported. The name is read as `SourceEncoding::from_code_page`
+  reads it (`UTF-8`, `1251`, `IBM850`, `ISO8859-1`, `ROMAN-8`), then as a WHATWG label, and a byte
+  that the code page leaves undefined is an error. A path that oxabl sends must be ASCII unless
   the worker's `cpinternal` is `UTF-8`; otherwise the unit fails at dispatch with
   `path-encoding: <name>` (the code page is known only after the handshake, after the plan).
 - A line is at most 30,000 bytes, below the 32,000-byte limit of an ABL `CHARACTER`.

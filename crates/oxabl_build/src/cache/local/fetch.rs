@@ -8,11 +8,14 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::SystemTime;
 
+use super::accounting;
 use super::hashing::{CopyError, copy_and_hash};
 use super::layout::{FILES, LAST_USED, Layout, MANIFEST};
 use super::manifest::Manifest;
 use super::place::open_no_follow;
-use crate::cache::seam::{ArtifactPath, FetchOutcome, FetchRequest, MissReason, Origin};
+use crate::cache::seam::{
+    ArtifactPath, CompileKey, FetchOutcome, FetchRequest, MissReason, Origin,
+};
 use crate::files::rename_replacing;
 use crate::worker::random;
 
@@ -27,6 +30,15 @@ enum Failure {
     Stage,
 }
 
+/// What a read did to its entry, for the index.
+enum Effect {
+    None,
+    /// The entry was installed; its bytes.
+    Used(u64),
+    /// The entry was moved to the quarantine.
+    SetAside,
+}
+
 /// Looks up every request, on up to [`READERS`] threads, and reports each
 /// outcome on the calling thread as it completes.
 pub fn fetch(
@@ -37,6 +49,8 @@ pub fn fetch(
 ) {
     let next = AtomicUsize::new(0);
     let (tx, rx) = mpsc::channel();
+    let mut used = Vec::new();
+    let mut gone = Vec::new();
     thread::scope(|scope| {
         for _ in 0..READERS.min(requests.len()) {
             let (tx, next, requests) = (tx.clone(), &next, &requests);
@@ -46,20 +60,35 @@ pub fn fetch(
                     let Some(request) = requests.get(at) else {
                         break;
                     };
-                    if tx.send(read(layout, request, stage)).is_err() {
+                    let mut effect = Effect::None;
+                    let outcome = read(layout, request, stage, &mut effect);
+                    if tx.send((outcome, effect)).is_err() {
                         break;
                     }
                 }
             });
         }
         drop(tx);
-        for outcome in rx {
+        for (outcome, effect) in rx {
+            match (&outcome, effect) {
+                (FetchOutcome::Installed { key, .. }, Effect::Used(bytes)) => {
+                    used.push((*key, bytes));
+                }
+                (FetchOutcome::Miss { key, .. }, Effect::SetAside) => gone.push(*key),
+                _ => {}
+            }
             on_outcome(outcome);
         }
     });
+    accounting::record_used(layout, &used, &gone);
 }
 
-fn read(layout: &Layout, request: &FetchRequest, stage: &Path) -> FetchOutcome {
+fn read(
+    layout: &Layout,
+    request: &FetchRequest,
+    stage: &Path,
+    effect: &mut Effect,
+) -> FetchOutcome {
     let key = request.key;
     let miss = |reason| FetchOutcome::Miss { key, reason };
     let entry = layout.entry(&key);
@@ -69,12 +98,12 @@ fn read(layout: &Layout, request: &FetchRequest, stage: &Path) -> FetchOutcome {
             return miss(MissReason::NotFound);
         }
         Err(_) => {
-            quarantine(layout, &entry);
+            set_aside(layout, &entry, effect);
             return miss(MissReason::Corrupt);
         }
     };
     let Some(manifest) = Manifest::parse(&text).filter(|manifest| manifest.key == key) else {
-        quarantine(layout, &entry);
+        set_aside(layout, &entry, effect);
         return miss(MissReason::Corrupt);
     };
     let held: BTreeSet<&ArtifactPath> = manifest.files.iter().map(|file| &file.path).collect();
@@ -83,7 +112,7 @@ fn read(layout: &Layout, request: &FetchRequest, stage: &Path) -> FetchOutcome {
         return miss(MissReason::PathMismatch);
     }
     if manifest.files.iter().any(|file| !file.path.is_valid()) {
-        quarantine(layout, &entry);
+        set_aside(layout, &entry, effect);
         return miss(MissReason::Corrupt);
     }
     let mut installed: Vec<PathBuf> = Vec::new();
@@ -102,7 +131,7 @@ fn read(layout: &Layout, request: &FetchRequest, stage: &Path) -> FetchOutcome {
                 }
                 return match failure {
                     Failure::Entry => {
-                        quarantine(layout, &entry);
+                        set_aside(layout, &entry, effect);
                         miss(MissReason::Corrupt)
                     }
                     Failure::Stage => miss(MissReason::Unreadable),
@@ -111,6 +140,7 @@ fn read(layout: &Layout, request: &FetchRequest, stage: &Path) -> FetchOutcome {
         }
     }
     touch(&entry);
+    *effect = Effect::Used(manifest.bytes());
     FetchOutcome::Installed {
         key,
         files: manifest.files.into_iter().map(|file| file.path).collect(),
@@ -152,6 +182,20 @@ fn install(source: &Path, target: &Path, size: u64, blake3: [u8; 32]) -> Result<
             })
         }
     }
+}
+
+/// Sets aside the entries of `keys`, which a build could not use although
+/// their bytes are as recorded.
+pub fn reject(layout: &Layout, keys: &[CompileKey]) {
+    for key in keys {
+        quarantine(layout, &layout.entry(key));
+    }
+    accounting::record_used(layout, &[], keys);
+}
+
+fn set_aside(layout: &Layout, entry: &Path, effect: &mut Effect) {
+    quarantine(layout, entry);
+    *effect = Effect::SetAside;
 }
 
 /// Moves a bad entry out of `entries/`, for the next eviction to delete.

@@ -214,7 +214,7 @@ for required in \
     missing=1
   fi
 done
-if grep -E '^extension/(src|test|node_modules|scripts|\.vscode-test|dist)/' <<<"$entries" >&2; then
+if grep -E '^extension/(src|test|node_modules|scripts|patches|\.vscode-test|dist)/' <<<"$entries" >&2; then
   echo "!! $vsix ships development files (listed above)" >&2
   missing=1
 fi

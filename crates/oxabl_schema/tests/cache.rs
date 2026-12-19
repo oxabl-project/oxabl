@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use oxabl_common::Diagnostic;
-use oxabl_schema::{Schema, SchemaCache, SchemaLoader, SchemaSource, fold_atom};
+use oxabl_schema::{Schema, SchemaCache, SchemaLoader, SchemaSource, SchemaType, fold_atom};
 use oxabl_workspace::InMemoryFileSystem;
 
 const SP2K: &str = include_str!("../fixtures/sp2k.df");
@@ -68,6 +68,16 @@ ADD FIELD "Num" OF "Rich" AS integer
 ADD INDEX "NumIdx" ON "Rich"
   IS-LOCAL
   INDEX-FIELD "Num" ASCENDING
+ADD TABLE "Flags"
+  HIDDEN
+  FROZEN
+  TABLE-TRIGGER "DELETE" OVERRIDE
+  TABLE-TRIGGER "FIND" NO-OVERRIDE PROCEDURE "fnd.p"
+ADD FIELD "Poisoned" OF "Flags" AS integer
+ADD FIELD "Poisoned" OF "Flags" AS character
+ADD INDEX "FlagIdx" ON "Flags"
+  DESCRIPTION "an index with a text"
+  INDEX-FIELD "Poisoned" ASCENDING ABBREVIATED UNSORTED
 "#;
 
 /// Changes of earlier files and of itself, one that cannot apply, and a
@@ -236,6 +246,23 @@ fn a_cached_load_gives_the_load_it_cached() {
         "the second load must come from the entry, and store nothing"
     );
     assert_same(&plain, &warm);
+
+    // The bits that only these inputs set came back from the entry.
+    let flags = warm.0.table("Flags").expect("table Flags");
+    assert!(flags.hidden && flags.frozen);
+    assert!(
+        flags
+            .fields
+            .iter()
+            .any(|f| f.data_type == SchemaType::Error)
+    );
+    assert_eq!(flags.triggers.len(), 2);
+    assert_eq!(flags.triggers[0].procedure, None);
+    assert!(flags.triggers[0].overridable);
+    assert_eq!(flags.triggers[1].crc, None);
+    let index = &flags.indexes[0];
+    assert!(index.description.is_some());
+    assert!(index.fields[0].unsorted && index.fields[0].abbreviated);
 }
 
 #[test]

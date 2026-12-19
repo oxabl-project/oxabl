@@ -1315,6 +1315,10 @@ pub fn generate(knobs: &Knobs) -> Workspace {
     }
 
     // Classes: runs of classes in a package inherit from the one before.
+    // `inherited` is the number of `Step<m>` methods that the ancestors of the
+    // next class define; a class that defines one of them again must say
+    // OVERRIDE, or the AVM rejects it (13000).
+    let mut inherited = 0;
     for (n, name) in classes.iter().enumerate() {
         let per = knobs.classes_per_package.max(1);
         let base = n % per == 0 || n % 4 == 0;
@@ -1325,7 +1329,9 @@ pub fn generate(knobs: &Knobs) -> Workspace {
             writeln!(out, "&SCOPED-DEFINE cv{n} {n}").unwrap();
         }
         write!(out, "CLASS {name}").unwrap();
-        if !base {
+        if base {
+            inherited = 0;
+        } else {
             write!(out, " INHERITS {}", classes[n - 1]).unwrap();
         }
         out.push_str(":\n");
@@ -1362,9 +1368,10 @@ pub fn generate(knobs: &Knobs) -> Workspace {
         let mut m = 0;
         while written < lines {
             let start = out.len();
+            let over = if m < inherited { "OVERRIDE " } else { "" };
             writeln!(
                 out,
-                "    METHOD PUBLIC CHARACTER Step{m}(INPUT pi-value AS INTEGER):"
+                "    METHOD PUBLIC {over}CHARACTER Step{m}(INPUT pi-value AS INTEGER):"
             )
             .unwrap();
             Writer::variables(&mut out, "m", "        ");
@@ -1383,6 +1390,7 @@ pub fn generate(knobs: &Knobs) -> Workspace {
             written += out[start..].bytes().filter(|&b| b == b'\n').count();
             m += 1;
         }
+        inherited = inherited.max(m);
         out.push_str("END CLASS.\n");
         let path = format!("src/{}.cls", name.replace('.', "/"));
         add(&mut files, path, out, Vec::new(), true);

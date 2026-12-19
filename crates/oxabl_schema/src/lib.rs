@@ -32,6 +32,7 @@ mod loader;
 mod metaschema;
 mod parser;
 mod patch;
+mod progress;
 mod schema;
 #[cfg(feature = "test-support")]
 pub mod test_support;

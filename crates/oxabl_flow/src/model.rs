@@ -509,6 +509,14 @@ pub struct Edge {
     pub kind: EdgeKind,
 }
 
+// The sizes of the graph elements are locked: a unit has a node for each
+// statement and an edge for each way control leaves one. The check runs on
+// 64-bit targets only. Raise a bound only on purpose.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Node>() <= 40);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Edge>() <= 16);
+
 /// The control-flow graph of one unit.
 ///
 /// Nodes are statement-level. A `FINALLY` body appears once per distinct

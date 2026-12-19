@@ -57,7 +57,8 @@ const POLL: Duration = Duration::from_millis(50);
 /// How often a running call tells the client that it still runs.
 const HEARTBEAT: Duration = Duration::from_secs(5);
 
-/// The most failed units, and the most messages of one unit, that a build answer lists.
+/// The most failed units, the most other units with messages, and the most messages of one
+/// unit, that a build answer lists.
 const MAX_FAILED_UNITS: usize = 20;
 const MAX_UNIT_MESSAGES: usize = 20;
 const MAX_NOTES: usize = 10;
@@ -528,7 +529,8 @@ fn json_of(finished: &Finished) -> Option<Value> {
     serde_json::from_slice(&finished.stdout).ok()
 }
 
-/// The answer of `build`: the counts, and the messages of each failed unit.
+/// The answer of `build`: the counts, the messages of each failed unit, then
+/// the messages of the other units, up-to-date units included.
 fn build_answer(root: &Path, finished: &Finished, named: usize) -> (String, bool, bool) {
     let report = match finished.code {
         Some(0 | 1) => json_of(finished),
@@ -572,6 +574,7 @@ fn build_answer(root: &Path, finished: &Finished, named: usize) -> (String, bool
     }
     push_notes(&mut lines, &report["notes"]);
     push_failed(&mut lines, &report["units"]);
+    push_warnings(&mut lines, &report["units"]);
     let result = lines.finish("Fix the first failed units and build again.");
     (result.text, result.truncated, false)
 }
@@ -617,6 +620,49 @@ fn push_failed(lines: &mut Report, units: &Value) {
         lines.push(&format!(
             "{} more failed units not shown",
             failed.len() - MAX_FAILED_UNITS
+        ));
+    }
+}
+
+/// The units that did not fail and have compiler messages, with them,
+/// bounded. An up-to-date unit keeps the messages of its last compile.
+fn push_warnings(lines: &mut Report, units: &Value) {
+    let warned: Vec<&Value> = units
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|unit| unit["status"] != "fail")
+        .filter(|unit| unit["messages"].as_array().is_some_and(|m| !m.is_empty()))
+        .collect();
+    for unit in warned.iter().take(MAX_FAILED_UNITS) {
+        let state = match unit["status"].as_str() {
+            Some("up-to-date") => "up to date",
+            Some("ok") if unit["source"] != "compiled" => "fetched",
+            Some("ok") => "compiled",
+            Some(other) => other,
+            None => "?",
+        };
+        lines.push(&format!(
+            "messages: {} ({state})",
+            unit["path"].as_str().unwrap_or("?")
+        ));
+        let messages = unit["messages"].as_array().map_or(&[][..], Vec::as_slice);
+        for message in messages.iter().take(MAX_UNIT_MESSAGES) {
+            lines.push(&format!("  {}", build_message(message)));
+        }
+        if messages.len() > MAX_UNIT_MESSAGES {
+            lines.mark_limited();
+            lines.push(&format!(
+                "  {} more messages not shown",
+                messages.len() - MAX_UNIT_MESSAGES
+            ));
+        }
+    }
+    if warned.len() > MAX_FAILED_UNITS {
+        lines.mark_limited();
+        lines.push(&format!(
+            "{} more units with messages not shown",
+            warned.len() - MAX_FAILED_UNITS
         ));
     }
 }

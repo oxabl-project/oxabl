@@ -335,3 +335,50 @@ fn a_temp_table_snippet_that_compiled_is_clean() {
         assert!(diags.is_empty(), "{body}: {diags:?}");
     }
 }
+
+/// How many times the rule walked the tree of `source` under `df`.
+fn walks(label: &str, source: &str, df: Option<&str>) -> usize {
+    oxabl_common::test_tally::within(
+        || label.to_string(),
+        || rule_findings(lob_field_misuse::run, source, df),
+    );
+    oxabl_common::test_tally::counts()
+        .expect("the test build counts events")
+        .into_iter()
+        .filter(|(name, event, _)| name == label && *event == lob_field_misuse::WALK_EVENT)
+        .map(|(.., count)| count)
+        .sum()
+}
+
+/// A file that names no BLOB or CLOB field has nothing to report, so the rule
+/// must not walk its tree: with no schema, with a schema of other fields, with
+/// a schema whose large objects the file never names, and with a temp-table of
+/// other fields.
+#[test]
+fn a_file_that_names_no_large_object_is_not_walked() {
+    let plain = "DEFINE VARIABLE n AS INTEGER NO-UNDO.\nDO n = 1 TO 3:\n  MESSAGE n.\nEND.\n";
+    assert_eq!(walks("no-schema", plain, None), 0);
+    let other = "DEFINE TEMP-TABLE tt NO-UNDO FIELD c AS CHARACTER.\nFIND FIRST tt NO-ERROR.\nMESSAGE tt.c.\n";
+    assert_eq!(walks("other-fields", other, None), 0);
+    let no_lob = "ADD TABLE \"t\"\n  AREA \"Schema Area\"\n\nADD FIELD \"k\" OF \"t\" AS integer\n  FORMAT \"->,>>>,>>9\"\n  INITIAL \"0\"\n  POSITION 2\n  ORDER 10\n";
+    assert_eq!(
+        walks(
+            "schema-no-lob",
+            "FIND FIRST t NO-ERROR.\nMESSAGE t.k.\n",
+            Some(no_lob)
+        ),
+        0
+    );
+    let unnamed = "FIND FIRST lobt NO-ERROR.\nMESSAGE lobt.k.\n";
+    assert_eq!(walks("lob-not-named", unnamed, Some(LOB_DF)), 0);
+}
+
+/// The control of the test above: a file that names a CLOB of the schema, or
+/// of a temp-table, makes the rule walk.
+#[test]
+fn a_file_that_names_a_large_object_is_walked() {
+    let body = "FIND FIRST lobt NO-ERROR.\nMESSAGE lobt.cl.\n";
+    assert_eq!(walks("schema-lob", body, Some(LOB_DF)), 1);
+    let tt = format!("{TT_PREFIX}FOR EACH tt:\nMESSAGE cl.\nEND.\n");
+    assert_eq!(walks("tt-lob", &tt, None), 1);
+}

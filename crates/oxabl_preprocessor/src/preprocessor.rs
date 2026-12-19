@@ -10,9 +10,10 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::PreprocVarTable;
 use crate::condition::{
-    Environment, Gap, evaluate, find_var_ref, last_var_ref, skip_comment, visit_ref_names,
+    Environment, Gap, ends_in_else, evaluate, find_var_ref, last_var_ref, skip_comment,
+    visit_ref_names,
 };
-use crate::scan;
+use crate::scan::{self, Progress, WORD_BYTES};
 use crate::span_tree::{
     BranchDirective, BranchState, DefineDirective, DefineSite, ElidedKind, ElidedReference,
     IfBranch, IncludeArguments, PreprocessedFile, ResolvedInclude, SkippedBranch, SkippedInclude,
@@ -230,6 +231,9 @@ impl<'fs> Preprocessor<'fs> {
                 Knowledge::default()
             },
             region_decided: true,
+            region_key_safe: true,
+            volatile_reads: 0,
+            volatile_taint: false,
             missed_expansion: false,
             args_uncertain: self.includer_unknown,
             text_losses: Vec::new(),
@@ -358,6 +362,16 @@ struct ProcessContext<'a> {
     knowledge: Knowledge,
     /// Whether every enclosing branch, through the include sites, is decided.
     region_decided: bool,
+    /// Whether every enclosing condition, through the include sites, is safe to
+    /// decide a cache key on: none reads a value that the compiler computes
+    /// differently from this run (`FILE-NAME`, `SEQUENCE`, `LINE-NUMBER`).
+    region_key_safe: bool,
+    /// How many times a computed name was read. A define or an include
+    /// reference that reads one bakes the value in.
+    volatile_reads: u32,
+    /// A computed name was baked into a define value or an include reference,
+    /// so a later condition may read it through a name. Never cleared in a run.
+    volatile_taint: bool,
     /// See [`PreprocessedFile::missed_expansion`].
     missed_expansion: bool,
     /// Whether the arguments of the include being expanded read a name that is
@@ -492,8 +506,10 @@ impl ProcessContext<'_> {
             expand_positional_refs(&value, &[]).into_owned()
         };
         let value = self
-            .expand_defined_preproc_vars(&value, source, at, site)
+            .baking(|run| run.expand_defined_preproc_vars(&value, source, at, site))
             .unwrap_or(value);
+        let value = read_escaped_references(value);
+        let value = unescape_include_opens(value);
         if !value.contains(NESTED_OPEN) {
             return (value, None);
         }
@@ -593,13 +609,16 @@ impl ProcessContext<'_> {
         // Whether the include site, or the substitution, that brought this
         // source in sits in a decided region.
         let base_decided = self.region_decided;
+        let base_key_safe = self.region_key_safe;
 
         // The next quote at or after the scan position, kept between plain
         // stretches so a file with few quotes is not searched again from each
         // trigger byte.
         let mut next_quote: Option<usize> = None;
 
+        let mut progress = Progress::new();
         while i < len {
+            progress.at(i);
             // Inside a block comment: only track `/*` / `*/` to keep depth.
             if comment_depth > 0 {
                 (i, comment_depth) = scan::skip_comment_body(bytes, i, comment_depth);
@@ -622,8 +641,11 @@ impl ProcessContext<'_> {
 
             match bytes[i] {
                 b'&' => {
-                    // Possible preprocessor directive
-                    if let Some(directive) = self.try_parse_directive(source, i) {
+                    // Possible preprocessor directive. A `&` that follows a word
+                    // byte is part of that name (`x&IF`), as the compiler reads it,
+                    // and the lexer does the same with the same table.
+                    let glued = i > 0 && WORD_BYTES[usize::from(bytes[i - 1])];
+                    if !glued && let Some(directive) = self.try_parse_directive(source, i) {
                         match directive.kind {
                             DirectiveKind::ScopedDefine { name, value } => {
                                 // Emit chunk up to directive
@@ -736,7 +758,7 @@ impl ProcessContext<'_> {
                                         end: i as u32,
                                     });
                                 }
-                                let (cond_result, cond_decided) = if emitting {
+                                let verdict = if emitting {
                                     let site = FileSpan {
                                         file,
                                         span: Span {
@@ -752,8 +774,10 @@ impl ProcessContext<'_> {
                                         site,
                                     )
                                 } else {
-                                    (false, true)
+                                    Verdict::not_read()
                                 };
+                                let (cond_result, cond_decided) = (verdict.value, verdict.decided);
+                                let ignored_else = ends_in_else(&condition);
                                 let parent_decided = self.region_decided;
                                 let chain_decided = parent_decided && cond_decided;
                                 if_stack.push(IfState {
@@ -763,6 +787,8 @@ impl ProcessContext<'_> {
                                     directive: BranchDirective::If,
                                     condition,
                                     chain_decided,
+                                    chain_key_safe: verdict.key_safe,
+                                    ignored_else,
                                     state: match (chain_decided, cond_result) {
                                         (false, _) => BranchState::Undecided,
                                         (true, true) => BranchState::Taken,
@@ -774,6 +800,8 @@ impl ProcessContext<'_> {
                                 emitting = emitting && cond_result;
                                 if self.tracking {
                                     self.region_decided = region_decided(base_decided, &if_stack);
+                                    self.region_key_safe =
+                                        region_key_safe(base_key_safe, &if_stack);
                                 }
                                 i = directive.end;
                                 skipped_from = i;
@@ -799,8 +827,11 @@ impl ProcessContext<'_> {
                                 }
                                 if let Some(state) = if_stack.last_mut() {
                                     self.close_branch(file, state, i);
+                                    self.note_ignored_else(state, file, (i, directive.end));
+                                    state.ignored_else |= ends_in_else(&condition);
                                     let was_taken = state.any_branch_taken;
                                     let mut cond_decided = true;
+                                    let mut cond_key_safe = true;
                                     if state.parent_emitting && !state.any_branch_taken {
                                         let site = FileSpan {
                                             file,
@@ -809,14 +840,16 @@ impl ProcessContext<'_> {
                                                 end: directive.end as u32,
                                             },
                                         };
-                                        let (cond_result, decided) = self.evaluate_condition(
+                                        let verdict = self.evaluate_condition(
                                             &condition,
                                             positional_args,
                                             source,
                                             i,
                                             site,
                                         );
-                                        cond_decided = decided;
+                                        cond_decided = verdict.decided;
+                                        cond_key_safe = verdict.key_safe;
+                                        let cond_result = verdict.value;
                                         state.emitting = cond_result;
                                         if cond_result {
                                             state.any_branch_taken = true;
@@ -836,6 +869,7 @@ impl ProcessContext<'_> {
                                         BranchState::NotTaken
                                     };
                                     state.chain_decided &= cond_decided;
+                                    state.chain_key_safe &= cond_key_safe;
                                     state.body_start = directive.end;
                                     state.directive = BranchDirective::ElseIf;
                                     state.condition = condition;
@@ -843,6 +877,8 @@ impl ProcessContext<'_> {
                                 emitting = if_stack.iter().all(|s| s.emitting);
                                 if self.tracking {
                                     self.region_decided = region_decided(base_decided, &if_stack);
+                                    self.region_key_safe =
+                                        region_key_safe(base_key_safe, &if_stack);
                                 }
                                 i = directive.end;
                                 skipped_from = i;
@@ -868,6 +904,7 @@ impl ProcessContext<'_> {
                                 }
                                 if let Some(state) = if_stack.last_mut() {
                                     self.close_branch(file, state, i);
+                                    self.note_ignored_else(state, file, (i, directive.end));
                                     state.emitting =
                                         state.parent_emitting && !state.any_branch_taken;
                                     state.state = match (state.chain_decided, state.emitting) {
@@ -881,6 +918,8 @@ impl ProcessContext<'_> {
                                 emitting = if_stack.iter().all(|s| s.emitting);
                                 if self.tracking {
                                     self.region_decided = region_decided(base_decided, &if_stack);
+                                    self.region_key_safe =
+                                        region_key_safe(base_key_safe, &if_stack);
                                 }
                                 i = directive.end;
                                 skipped_from = i;
@@ -914,6 +953,8 @@ impl ProcessContext<'_> {
                                 emitting = if_stack.iter().all(|s| s.emitting);
                                 if self.tracking {
                                     self.region_decided = region_decided(base_decided, &if_stack);
+                                    self.region_key_safe =
+                                        region_key_safe(base_key_safe, &if_stack);
                                 }
                                 i = directive.end;
                                 skipped_from = i;
@@ -961,15 +1002,18 @@ impl ProcessContext<'_> {
                             // ABL expands undefined {&name} to empty; do not
                             // preserve the literal reference text (#64).
                             if let Some(next) = self.expand_var_ref_at(
-                                file,
-                                source,
-                                i,
+                                Place {
+                                    file,
+                                    source,
+                                    at: i,
+                                },
                                 Expansion {
                                     depth,
                                     args: positional_args,
                                 },
                                 &mut chunk_start,
                                 &mut nodes,
+                                true,
                             ) {
                                 i = next;
                                 continue;
@@ -995,34 +1039,6 @@ impl ProcessContext<'_> {
                                     },
                                 };
 
-                                // The arguments of this include (none at the top
-                                // level of a unit) fill any `{N}` in the reference,
-                                // as the compiler reads it: a missing one is empty.
-                                let args = if self.admit(
-                                    positional_expansion_len(raw_inner, positional_args),
-                                    include_site,
-                                ) {
-                                    positional_args
-                                } else {
-                                    &[]
-                                };
-                                let filled_inner = expand_positional_refs(raw_inner, args);
-
-                                // Pre-expand any `{&var}` references inside the
-                                // inner content to support dynamic include names.
-                                let expanded_inner = self.expand_preproc_vars(
-                                    &filled_inner,
-                                    source,
-                                    i,
-                                    include_site,
-                                );
-                                let inner_ref: &str =
-                                    expanded_inner.as_deref().unwrap_or(&filled_inner);
-
-                                // Parse the include name (first token before space or &)
-                                let include_name = parse_include_name(inner_ref);
-                                let inner = inner_ref;
-
                                 if i as u32 > chunk_start {
                                     nodes.push(SpanNode::Chunk {
                                         file,
@@ -1030,97 +1046,27 @@ impl ProcessContext<'_> {
                                         end: i as u32,
                                     });
                                 }
-
-                                // The compiler reads the end of the reference in the
-                                // filled text. A value with an unbalanced `}` ends
-                                // it early (the text after it is code), and a value
-                                // that ends in `~` or holds an unclosed `{` takes
-                                // the closing `}` (error 374). oxabl does not model
-                                // either.
-                                if matches!(filled_inner, Cow::Owned(_))
-                                    && fill_moves_reference_end(&filled_inner)
-                                {
-                                    self.report_escaped_reference_end(include_site);
-                                    self.knowledge.all_uncertain = true;
-                                    self.missed_expansion = true;
-                                    self.elide(ElidedKind::Include, include_site);
-                                    i = ref_end;
-                                    chunk_start = i as u32;
-                                    continue;
-                                }
-
-                                if depth >= MAX_INCLUDE_DEPTH {
-                                    self.diagnostics.push(Diagnostic::error(
-                                        "PREPROC003",
-                                        format!(
-                                            "include depth limit ({MAX_INCLUDE_DEPTH}) exceeded for '{include_name}'"
-                                        ),
-                                        include_site,
-                                    ));
-                                    self.text_losses.push(TextLoss {
-                                        kind: TextLossKind::IncludeDepthLimit,
-                                        site: include_site,
-                                    });
-                                    self.knowledge.all_uncertain = true;
-                                    self.missed_expansion = true;
-                                    self.elide(ElidedKind::Include, include_site);
-                                    i = ref_end;
-                                    chunk_start = i as u32;
-                                    continue;
-                                }
-
-                                // Resolve include. A resolved include yields a
-                                // node even when its content is empty: the edge
-                                // "this file includes that one" is a fact about
-                                // the source, not about how much text arrived.
-                                let unresolved_before = self.unresolved_includes.len();
-                                let site_unknown = self.reads_unknown(raw_inner);
-                                if site_unknown {
-                                    // Another value of the name or the arguments
-                                    // names another include, or passes it other text.
-                                    self.missed_expansion = true;
-                                }
-                                let written_name = written_include_name(raw_inner);
-                                let written_computed = self
-                                    .include_name_is_computed(&written_name, args)
-                                    .then_some(written_name.as_str());
-                                let expanded = self.expand_include(IncludeCall {
-                                    name: &include_name,
-                                    written_computed,
-                                    site: include_site,
-                                    inner,
-                                    depth,
-                                    site_unknown,
-                                });
-                                if expanded.is_none() {
-                                    // Text the run never read may define any name.
-                                    self.knowledge.all_uncertain = true;
-                                    // A file that did not arrive (not found here, which
-                                    // the compiler's PROPATH may find, unreadable, a
-                                    // cycle, the expansion limit) may include any other.
-                                    self.missed_expansion = true;
-                                }
-                                if let Some((path, children)) = expanded {
-                                    nodes.push(SpanNode::Include {
-                                        site: include_site,
-                                        path: Some(path),
-                                        children,
-                                    });
-                                } else if self.unresolved_includes.len() > unresolved_before
-                                    && in_list_position(bytes, i, ref_end)
-                                {
-                                    // Keep the reference as text so the parser sees
-                                    // an opaque include node, as it does on a raw
-                                    // parse, rather than a hole in a list.
-                                    nodes.push(SpanNode::Chunk {
+                                let keep_as_text = in_list_position(bytes, i, ref_end).then_some(
+                                    SpanNode::Chunk {
                                         file,
                                         start: i as u32,
                                         end: ref_end as u32,
-                                    });
-                                } else {
-                                    self.elide(ElidedKind::Include, include_site);
-                                }
-
+                                    },
+                                );
+                                let reference = IncludeReference {
+                                    site: include_site,
+                                    raw_inner,
+                                    place: (source, i),
+                                    keep_as_text,
+                                };
+                                self.expand_include_reference(
+                                    reference,
+                                    Expansion {
+                                        depth,
+                                        args: positional_args,
+                                    },
+                                    &mut nodes,
+                                );
                                 i = ref_end;
                                 chunk_start = i as u32;
                                 continue;
@@ -1164,7 +1110,9 @@ impl ProcessContext<'_> {
                     // `{` must be written as `~{` in ABL strings.
                     let quote = bytes[i];
                     i += 1;
+                    let mut in_string = Progress::new();
                     while i < len {
+                        in_string.at(i);
                         // Every other byte is plain text inside the string.
                         i = scan::next_string_trigger(bytes, i, quote, emitting);
                         if i >= len {
@@ -1180,15 +1128,18 @@ impl ProcessContext<'_> {
                             && bytes[i] == b'{'
                             && bytes[i + 1] == b'&'
                             && let Some(next) = self.expand_var_ref_at(
-                                file,
-                                source,
-                                i,
+                                Place {
+                                    file,
+                                    source,
+                                    at: i,
+                                },
                                 Expansion {
                                     depth,
                                     args: positional_args,
                                 },
                                 &mut chunk_start,
                                 &mut nodes,
+                                false,
                             )
                         {
                             // `{&name}` inside strings — AVM substitutes these.
@@ -1266,8 +1217,37 @@ impl ProcessContext<'_> {
             });
         }
         self.region_decided = base_decided;
+        self.region_key_safe = base_key_safe;
 
         nodes
+    }
+
+    /// A chain whose condition ended in an `&ELSE` before `&THEN` meets another
+    /// `&ELSE` or `&ELSEIF` at `(start, end)` of `file`: the compiler rejects it,
+    /// so no branch of the chain is known.
+    fn note_ignored_else(
+        &mut self,
+        state: &mut IfState,
+        file: FileId,
+        (start, end): (usize, usize),
+    ) {
+        if !state.ignored_else {
+            return;
+        }
+        // Once for the chain; its later branches are undecided from here on.
+        state.ignored_else = false;
+        state.chain_decided = false;
+        let site = FileSpan {
+            file,
+            span: Span {
+                start: u32::try_from(start).unwrap_or(u32::MAX),
+                end: u32::try_from(end).unwrap_or(u32::MAX),
+            },
+        };
+        self.report_unmodelled_condition(
+            "an `&ELSE` before `&THEN` in a chain that goes on with `&ELSE` or `&ELSEIF`",
+            site,
+        );
     }
 
     /// Record the branch `state` opened, which ends at byte `end` of `file`.
@@ -1418,6 +1398,9 @@ impl ProcessContext<'_> {
             via: self.site_stack.clone(),
             branches: skipped_branches(if_stack),
             computed_name,
+            // A computed name stands for a file that this run never names, so
+            // no decision about the branch makes the include no input.
+            decided: self.tracking && self.region_decided && self.region_key_safe && !computed_name,
         });
         Some(close)
     }
@@ -1434,9 +1417,22 @@ impl ProcessContext<'_> {
         self.computed_value(computed, source, at)
     }
 
+    /// Run `read`, which expands the references of a define value or an include
+    /// reference. A computed name that it reads is baked into text that a later
+    /// condition may read by another name, so the run is tainted for keys.
+    fn baking<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        let before = self.volatile_reads;
+        let out = read(self);
+        if self.volatile_reads != before {
+            self.volatile_taint = true;
+        }
+        out
+    }
+
     /// Compute a predefined name for a reference at byte offset `at` of
     /// `source`. `None` for `{&FILE-NAME}` when the root file has no name.
     fn computed_value(&mut self, name: ComputedName, source: &str, at: usize) -> Option<Arc<str>> {
+        self.volatile_reads = self.volatile_reads.saturating_add(1);
         match name {
             ComputedName::FileName => self.file_names.last().map(Arc::from),
             ComputedName::LineNumber => {
@@ -1478,8 +1474,15 @@ impl ProcessContext<'_> {
     /// PREPROC009. A part of the condition the evaluator does not model raises
     /// PREPROC010.
     ///
-    /// Returns the branch taken and whether it is decided: no gap, and every
-    /// name the condition reads is known.
+    /// Returns the branch taken, whether it is decided (no gap, and every name
+    /// the condition reads is known) and whether it is safe to decide a cache
+    /// key on. The editor's `decided` trusts this run's values of `FILE-NAME`,
+    /// `LINE-NUMBER` and `SEQUENCE`: a build analyses the host path where the
+    /// compiler reads the compile name, and the compiler counts `SEQUENCE` in
+    /// conditions that it does not evaluate. A condition that reads one of them,
+    /// or a define or include reference that baked one in earlier, is not key
+    /// safe. Neither is one that orders two strings: the AVM uses the collation
+    /// of the session, which the evaluator does not read.
     fn evaluate_condition(
         &mut self,
         condition: &str,
@@ -1487,7 +1490,7 @@ impl ProcessContext<'_> {
         source: &str,
         at: usize,
         site: FileSpan,
-    ) -> (bool, bool) {
+    ) -> Verdict {
         let losses = self.text_losses.len();
         let reads_unknown = self.reads_unknown(condition);
         let args = if self.admit(positional_expansion_len(condition, positional_args), site) {
@@ -1497,6 +1500,7 @@ impl ProcessContext<'_> {
         };
         let raw = condition;
         let condition = expand_positional_refs(condition, args);
+        let key_safe_text = !self.volatile_taint && !reads_computed_name(&condition);
         if condition.contains(NESTED_OPEN) {
             self.report_unmodelled_condition("a nested reference from an include argument", site);
         }
@@ -1531,7 +1535,11 @@ impl ProcessContext<'_> {
             && self.text_losses.len() == losses
             && !evaluation.reads_unknown_name
             && !(self.tracking && evaluation.reads_default);
-        (evaluation.value, decided)
+        Verdict {
+            value: evaluation.value,
+            decided,
+            key_safe: key_safe_text && !evaluation.orders_text,
+        }
     }
 
     fn substitute_computed_names<'t>(
@@ -1548,7 +1556,9 @@ impl ProcessContext<'_> {
         let mut rest = condition;
         let mut rest_at = 0;
         let mut nested = false;
+        let mut progress = Progress::new();
         while let Some(mut open) = find_var_ref(rest) {
+            progress.at(rest_at);
             let Some(mut close_rel) = rest[open..].find('}') else {
                 break;
             };
@@ -1872,18 +1882,23 @@ impl ProcessContext<'_> {
     /// reference is what removes the `{&name}` bytes from the output.
     ///
     /// Returns the offset just past the closing `}`, or `None` when the
-    /// reference has no closing brace (caller advances normally).
+    /// reference has no closing brace (caller advances normally). `code` is
+    /// false inside a string, where an include reference that the value opens
+    /// is not closed by the text that follows.
     fn expand_var_ref_at(
         &mut self,
-        file: FileId,
-        source: &str,
-        i: usize,
+        Place {
+            file,
+            source,
+            at: i,
+        }: Place<'_>,
         Expansion {
             depth,
             args: positional_args,
         }: Expansion<'_>,
         chunk_start: &mut u32,
         nodes: &mut Vec<SpanNode>,
+        code: bool,
     ) -> Option<usize> {
         let close = source[i..].find('}')?;
         let ref_end = i + close + 1;
@@ -1933,6 +1948,32 @@ impl ProcessContext<'_> {
                 *chunk_start = ref_end as u32;
                 return Some(ref_end);
             }
+            if code
+                && depth < MAX_INCLUDE_DEPTH
+                && !self
+                    .expanding_vars
+                    .iter()
+                    .any(|open| open.eq_ignore_ascii_case(var_name))
+                && let Some(open) = unclosed_include_open(&val)
+                && let Some(next) = self.splice_open_include(
+                    SplitValue {
+                        file,
+                        source,
+                        site,
+                        name: var_name,
+                        value: &val,
+                        open,
+                    },
+                    Expansion {
+                        depth,
+                        args: positional_args,
+                    },
+                    nodes,
+                )
+            {
+                *chunk_start = next as u32;
+                return Some(next);
+            }
             // Create a synthetic chunk for the expanded value.
             // We store it as a new source entry.
             let expanded_id = self.next_file_id();
@@ -1980,6 +2021,159 @@ impl ProcessContext<'_> {
 
         *chunk_start = ref_end as u32;
         Some(ref_end)
+    }
+
+    /// Expand a `{&name}` whose value opens an include reference that the text
+    /// after the name closes: `{&open} &fact="x" {&close}`. The compiler reads a
+    /// value where the name is used and goes on with the text after it, so the
+    /// reference is the value from its `{`, the text between and the closing
+    /// `}`. Returns the offset past the closing `}`, or `None` (nothing is
+    /// pushed) when the reference closes in no way that this function reads: the
+    /// caller then keeps the reference as unterminated.
+    fn splice_open_include(
+        &mut self,
+        split: SplitValue<'_>,
+        outer: Expansion<'_>,
+        nodes: &mut Vec<SpanNode>,
+    ) -> Option<usize> {
+        let SplitValue {
+            file,
+            source,
+            site,
+            name,
+            value,
+            open,
+        } = split;
+        let tail = &value[open + 1..];
+        let ref_end = site.span.end as usize;
+        if self.over_limit {
+            return None;
+        }
+        let mut scanned = 0;
+        let Some(closer) = self.find_closer(source, ref_end, open_depth(tail), &mut scanned) else {
+            // The scan read its bytes for no text. Charging them keeps the sum
+            // of such scans inside the expansion limit.
+            self.admit(scanned, site);
+            return None;
+        };
+        let mut inner = String::with_capacity(tail.len() + closer.start - ref_end);
+        inner.push_str(tail);
+        inner.push_str(&source[ref_end..closer.start]);
+        let whole = FileSpan {
+            file,
+            span: Span {
+                start: site.span.start,
+                end: closer.end as u32,
+            },
+        };
+        if !self.admit(inner.len() + NODE_COST, whole) {
+            return None;
+        }
+        if closer.by_name && self.reads_unknown_name(&source[closer.start..closer.end]) {
+            // Another value of the closing name may not close the reference.
+            self.missed_expansion = true;
+        }
+        let prefix_id = self.next_file_id();
+        self.sources.push((prefix_id, Arc::from(&value[..open])));
+        self.expanding_vars.push(name.to_string());
+        self.site_stack.push(whole);
+        let mut children = Vec::new();
+        if open > 0 {
+            children.extend(self.process_source(prefix_id, &value[..open], outer.depth + 1, &[]));
+        }
+        let reference = IncludeReference {
+            site: whole,
+            raw_inner: inner.trim_start(),
+            place: (source, site.span.start as usize),
+            keep_as_text: None,
+        };
+        self.expand_include_reference(reference, outer, &mut children);
+        if let Some(rest) = closer.rest.filter(|rest| !rest.is_empty()) {
+            let rest_id = self.next_file_id();
+            self.sources.push((rest_id, Arc::clone(&rest)));
+            children.extend(self.process_source(rest_id, &rest, outer.depth + 1, &[]));
+        }
+        self.site_stack.pop();
+        self.expanding_vars.pop();
+        nodes.push(SpanNode::Include {
+            site: whole,
+            path: None,
+            children,
+        });
+        Some(closer.end)
+    }
+
+    /// The `}` that closes an include reference with `depth` open braces, read
+    /// from `from` in `source`: a `}` in the text, or a `{&name}` whose value
+    /// starts with the `}` when one brace is open. A `{&name}` with another
+    /// value must be balanced. `None` when the text holds neither within
+    /// [`MAX_SPLIT_SCAN`] bytes. `scanned` is how many bytes the search read.
+    fn find_closer(
+        &self,
+        source: &str,
+        from: usize,
+        mut depth: usize,
+        scanned: &mut usize,
+    ) -> Option<Closer> {
+        let bytes = source.as_bytes();
+        let end = bytes.len().min(from.saturating_add(MAX_SPLIT_SCAN));
+        let mut at = from;
+        *scanned = 0;
+        let mut progress = Progress::new();
+        while at < end {
+            progress.at(at);
+            let Some(step) = memchr::memchr3(b'~', b'{', b'}', &bytes[at..end]) else {
+                *scanned = end - from;
+                return None;
+            };
+            at += step;
+            match bytes[at] {
+                b'~' => at += 2,
+                b'{' if bytes.get(at + 1) == Some(&b'&') => {
+                    let Some(close) = memchr::memchr(b'}', &bytes[at..end]) else {
+                        *scanned = end - from;
+                        return None;
+                    };
+                    let close = at + close;
+                    let name = source[at + 2..close].trim_ascii_end();
+                    let value = self.vars.get(name);
+                    match value {
+                        Some(value) if depth == 1 && value.starts_with('}') => {
+                            return Some(Closer {
+                                start: at,
+                                end: close + 1,
+                                by_name: true,
+                                rest: Some(Arc::from(&value[1..])),
+                            });
+                        }
+                        Some(value) if fill_moves_reference_end(value) => {
+                            *scanned = at - from;
+                            return None;
+                        }
+                        _ => {}
+                    }
+                    at = close + 1;
+                }
+                b'{' => {
+                    depth += 1;
+                    at += 1;
+                }
+                _ => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some(Closer {
+                            start: at,
+                            end: at + 1,
+                            by_name: false,
+                            rest: None,
+                        });
+                    }
+                    at += 1;
+                }
+            }
+        }
+        *scanned = end.saturating_sub(from);
+        None
     }
 
     /// Keep a define or undefine that the run carried out at `[start, end)`
@@ -2056,10 +2250,7 @@ impl ProcessContext<'_> {
         if i + 1 >= len || !bytes[i + 1].is_ascii_digit() {
             return None;
         }
-        let mut j = i + 1;
-        while j < len && bytes[j].is_ascii_digit() {
-            j += 1;
-        }
+        let j = scan::skip_while(bytes, i + 1, |b| b.is_ascii_digit());
         if j >= len || bytes[j] != b'}' {
             return None;
         }
@@ -2158,10 +2349,7 @@ impl ProcessContext<'_> {
         }
 
         // Read the directive keyword
-        let mut j = 1;
-        while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-') {
-            j += 1;
-        }
+        let j = scan::skip_while(bytes, 1, |b| b.is_ascii_alphanumeric() || b == b'-');
         let keyword = &rest[1..j];
         // The longest keyword is `SCOPED-DEFINE` or `GLOBAL-DEFINE`; a longer
         // word is no directive.
@@ -2277,7 +2465,9 @@ impl ProcessContext<'_> {
         let mut i = 0;
         let mut copied = 0;
         let mut changed = false;
+        let mut progress = Progress::new();
         while i < bytes.len() {
+            progress.at(i);
             if bytes[i] == b'~' {
                 // `~{&name~}` in an include argument is a nested reference that
                 // `nested_value_nodes` reads, not one to expand here.
@@ -2341,7 +2531,9 @@ impl ProcessContext<'_> {
         let mut i = 0;
         let mut copied = 0;
         let mut changed = false;
+        let mut progress = Progress::new();
         while i < bytes.len() {
+            progress.at(i);
             if i + 1 < bytes.len()
                 && bytes[i] == b'{'
                 && bytes[i + 1] == b'&'
@@ -2402,7 +2594,9 @@ impl ProcessContext<'_> {
         }
         let bytes = written.as_bytes();
         let mut i = 0usize;
+        let mut progress = Progress::new();
         while i < bytes.len() {
+            progress.at(i);
             if bytes[i] == b'~' {
                 i = i.saturating_add(2);
                 continue;
@@ -2431,6 +2625,142 @@ impl ProcessContext<'_> {
             i = end + 1;
         }
         false
+    }
+
+    /// Expand the include reference `reference` and push its node.
+    fn expand_include_reference(
+        &mut self,
+        reference: IncludeReference<'_>,
+        Expansion {
+            depth,
+            args: outer_args,
+        }: Expansion<'_>,
+        nodes: &mut Vec<SpanNode>,
+    ) {
+        let IncludeReference {
+            site,
+            raw_inner,
+            place: (source, at),
+            keep_as_text,
+        } = reference;
+        // The arguments of this include (none at the top
+        // level of a unit) fill any `{N}` in the reference,
+        // as the compiler reads it: a missing one is empty.
+        let args = if self.admit(positional_expansion_len(raw_inner, outer_args), site) {
+            outer_args
+        } else {
+            &[]
+        };
+        let filled_inner = expand_positional_refs(raw_inner, args);
+
+        // Pre-expand any `{&var}` references inside the
+        // inner content to support dynamic include names.
+        let expanded_inner =
+            self.baking(|run| run.expand_preproc_vars(&filled_inner, source, at, site));
+        let inner: &str = expanded_inner.as_deref().unwrap_or(&filled_inner);
+
+        // Parse the include name (first token before space or &)
+        let include_name = parse_include_name(inner);
+
+        // The compiler reads the end of the reference in the
+        // filled text. A value with an unbalanced `}` ends
+        // it early (the text after it is code), and a value
+        // that ends in `~` or holds an unclosed `{` takes
+        // the closing `}` (error 374). oxabl does not model
+        // either.
+        if matches!(filled_inner, Cow::Owned(_)) && fill_moves_reference_end(&filled_inner) {
+            self.report_escaped_reference_end(site);
+            self.knowledge.all_uncertain = true;
+            self.missed_expansion = true;
+            self.elide(ElidedKind::Include, site);
+            return;
+        }
+
+        if depth >= MAX_INCLUDE_DEPTH {
+            self.diagnostics.push(Diagnostic::error(
+                "PREPROC003",
+                format!("include depth limit ({MAX_INCLUDE_DEPTH}) exceeded for '{include_name}'"),
+                site,
+            ));
+            self.text_losses.push(TextLoss {
+                kind: TextLossKind::IncludeDepthLimit,
+                site,
+            });
+            self.knowledge.all_uncertain = true;
+            self.missed_expansion = true;
+            self.elide(ElidedKind::Include, site);
+            return;
+        }
+
+        let call = IncludeCall {
+            name: &include_name,
+            written_computed: None,
+            site,
+            inner,
+            depth,
+            site_unknown: false,
+        };
+        let spliced = SplicedInclude {
+            call,
+            raw_inner,
+            args,
+            keep_as_text,
+        };
+        self.splice_include(spliced, nodes);
+    }
+
+    /// Resolve the include of `spliced` and push its node. A resolved include
+    /// yields a node even when its content is empty: the edge "this file
+    /// includes that one" is a fact about the source, not about how much text
+    /// arrived.
+    fn splice_include(&mut self, spliced: SplicedInclude<'_>, nodes: &mut Vec<SpanNode>) {
+        let SplicedInclude {
+            call,
+            raw_inner,
+            args,
+            keep_as_text,
+        } = spliced;
+        let site = call.site;
+        let unresolved_before = self.unresolved_includes.len();
+        let site_unknown = self.reads_unknown(raw_inner);
+        if site_unknown {
+            // Another value of the name or the arguments
+            // names another include, or passes it other text.
+            self.missed_expansion = true;
+        }
+        let written_name = written_include_name(raw_inner);
+        let written_computed = self
+            .include_name_is_computed(&written_name, args)
+            .then_some(written_name.as_str());
+        let expanded = self.expand_include(IncludeCall {
+            written_computed,
+            site_unknown,
+            ..call
+        });
+        if expanded.is_none() {
+            // Text the run never read may define any name.
+            self.knowledge.all_uncertain = true;
+            // A file that did not arrive (not found here, which
+            // the compiler's PROPATH may find, unreadable, a
+            // cycle, the expansion limit) may include any other.
+            self.missed_expansion = true;
+        }
+        if let Some((path, children)) = expanded {
+            nodes.push(SpanNode::Include {
+                site,
+                path: Some(path),
+                children,
+            });
+        } else if self.unresolved_includes.len() > unresolved_before
+            && let Some(written) = keep_as_text
+        {
+            // Keep the reference as text so the parser sees
+            // an opaque include node, as it does on a raw
+            // parse, rather than a hole in a list.
+            nodes.push(written);
+        } else {
+            self.elide(ElidedKind::Include, site);
+        }
     }
 
     /// Expand one `{file.i}` include site.
@@ -2616,6 +2946,12 @@ struct IfState {
     /// Whether the region is decided and every condition of the chain
     /// evaluated so far was decided.
     chain_decided: bool,
+    /// Whether every condition of the chain evaluated so far is safe to decide
+    /// a cache key on.
+    chain_key_safe: bool,
+    /// A condition of the chain ended in an `&ELSE` that stands before `&THEN`.
+    /// The compiler stops at a later `&ELSE` or `&ELSEIF` of the chain.
+    ignored_else: bool,
     /// What is known of the current branch.
     state: BranchState,
     /// Where the text of the current branch starts.
@@ -2628,6 +2964,34 @@ struct IfState {
 /// decided or not (`base`).
 fn region_decided(base: bool, if_stack: &[IfState]) -> bool {
     base && if_stack.iter().all(|s| s.state != BranchState::Undecided)
+}
+
+/// Whether the region inside `if_stack` rests only on conditions that are safe
+/// to decide a cache key on, in a source whose site does (`base`).
+fn region_key_safe(base: bool, if_stack: &[IfState]) -> bool {
+    base && if_stack.iter().all(|s| s.chain_key_safe)
+}
+
+/// What one `&IF` or `&ELSEIF` condition came to.
+struct Verdict {
+    /// The branch taken.
+    value: bool,
+    /// No gap, and every name the condition reads is known.
+    decided: bool,
+    /// The compiler reads the same value for everything the condition reads,
+    /// and orders no text.
+    key_safe: bool,
+}
+
+impl Verdict {
+    /// A condition the run did not read, in a branch that is not taken.
+    fn not_read() -> Self {
+        Verdict {
+            value: false,
+            decided: true,
+            key_safe: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2944,6 +3308,14 @@ fn with_folded<T>(name: &str, f: impl FnOnce(&str) -> T) -> T {
     }
 }
 
+/// Whether `condition` names a value that the compiler computes where this run
+/// does not: the name of the file, the line, or the count of `{&SEQUENCE}`.
+fn reads_computed_name(condition: &str) -> bool {
+    ["file-name", "line-number", "sequence"]
+        .iter()
+        .any(|name| contains_ignore_case(condition, name))
+}
+
 fn contains_ignore_case(text: &str, lower_needle: &str) -> bool {
     text.as_bytes()
         .windows(lower_needle.len())
@@ -2979,34 +3351,23 @@ fn parse_define_body(source: &str, start: usize) -> (String, String, usize) {
     let rest = &source[start..];
 
     // Skip whitespace
-    let mut i = 0;
-    while i < rest.len() && rest.as_bytes()[i] == b' ' {
-        i += 1;
-    }
+    let name_start = scan::skip_while(rest.as_bytes(), 0, |b| b == b' ');
 
     // Read name (alphanumeric, hyphens, underscores, dots — #74)
-    let name_start = i;
-    while i < rest.len()
-        && (rest.as_bytes()[i].is_ascii_alphanumeric()
-            || rest.as_bytes()[i] == b'-'
-            || rest.as_bytes()[i] == b'_'
-            || rest.as_bytes()[i] == b'.')
-    {
-        i += 1;
-    }
+    let mut i = scan::skip_while(rest.as_bytes(), name_start, is_define_name_byte);
     let name = rest[name_start..i].to_string();
 
     // Skip whitespace between name and value
-    while i < rest.len() && rest.as_bytes()[i] == b' ' {
-        i += 1;
-    }
+    i = scan::skip_while(rest.as_bytes(), i, |b| b == b' ');
 
     // Value runs to EOL, but tilde (~) at EOL means continuation.
     // ABL uses ~ as the line continuation character in &DEFINE values.
     // A same-line if-chain boundary also ends the value (inline directive body).
     let value_start = i;
     let mut value = String::new();
+    let mut progress = Progress::new();
     loop {
+        progress.at(i);
         let line_start = i;
         // End of the line (newline / EOF), or a same-line &ELSE / &ELSEIF /
         // &ENDIF, past any comment that the line leaves open.
@@ -3063,7 +3424,9 @@ fn parse_define_body(source: &str, start: usize) -> (String, String, usize) {
 fn define_text_end(source: &str, from: usize) -> (usize, bool) {
     let bytes = source.as_bytes();
     let mut pos = from;
+    let mut progress = Progress::new();
     loop {
+        progress.at(pos);
         let boundary = find_same_line_if_boundary(source, pos);
         let eol = bytes[pos..]
             .iter()
@@ -3077,6 +3440,26 @@ fn define_text_end(source: &str, from: usize) -> (usize, bool) {
     }
 }
 
+/// The position after the string literal that opens at `open` (a `"` or a
+/// `'`): past its closing quote, or the end of `bytes` and one more when it has
+/// none. A `~` escapes the next byte.
+fn skip_string_literal(bytes: &[u8], open: usize) -> usize {
+    let quote = bytes[open];
+    let mut i = open + 1;
+    let mut progress = Progress::new();
+    while i < bytes.len() && bytes[i] != quote {
+        progress.at(i);
+        i += if bytes[i] == b'~' { 2 } else { 1 };
+    }
+    i + 1
+}
+
+/// Whether `b` may be part of the name of a define: a letter, a digit, `-`,
+/// `_` or `.` (#74).
+fn is_define_name_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')
+}
+
 /// The offset of the first block comment in `text`, if any. A `/*` inside a
 /// string literal or after a `//` starts none.
 fn block_comment_start(text: &str) -> Option<usize> {
@@ -3085,16 +3468,11 @@ fn block_comment_start(text: &str) -> Option<usize> {
     }
     let bytes = text.as_bytes();
     let mut i = 0;
+    let mut progress = Progress::new();
     while i < bytes.len() {
+        progress.at(i);
         match bytes[i] {
-            quote @ (b'"' | b'\'') => {
-                i += 1;
-                while i < bytes.len() && bytes[i] != quote {
-                    // `~` escapes the next character.
-                    i += if bytes[i] == b'~' { 2 } else { 1 };
-                }
-                i += 1;
-            }
+            b'"' | b'\'' => i = skip_string_literal(bytes, i),
             b'/' if bytes.get(i + 1) == Some(&b'*') => return Some(i),
             b'/' if bytes.get(i + 1) == Some(&b'/') => return None,
             _ => i += 1,
@@ -3118,16 +3496,11 @@ fn strip_comments(value: &str) -> Cow<'_, str> {
     let mut out = String::with_capacity(value.len());
     let mut kept_from = 0;
     let mut i = 0;
+    let mut progress = Progress::new();
     while i < bytes.len() {
+        progress.at(i);
         match bytes[i] {
-            quote @ (b'"' | b'\'') => {
-                i += 1;
-                while i < bytes.len() && bytes[i] != quote {
-                    // `~` escapes the next character.
-                    i += if bytes[i] == b'~' { 2 } else { 1 };
-                }
-                i += 1;
-            }
+            b'"' | b'\'' => i = skip_string_literal(bytes, i),
             b'/' if bytes.get(i + 1) == Some(&b'*') => {
                 out.push_str(&value[kept_from..i]);
                 i = skip_comment(bytes, i);
@@ -3161,23 +3534,12 @@ fn strip_comments_owned(value: String) -> String {
 /// `&IF … &THEN &UNDEFINE xp-reset-values &ENDIF` closes correctly (#65).
 fn parse_undefine_body(source: &str, start: usize) -> (String, usize) {
     let rest = &source[start..];
-    let mut i = 0;
 
     // Skip whitespace
-    while i < rest.len() && rest.as_bytes()[i] == b' ' {
-        i += 1;
-    }
+    let name_start = scan::skip_while(rest.as_bytes(), 0, |b| b == b' ');
 
     // Read name
-    let name_start = i;
-    while i < rest.len()
-        && (rest.as_bytes()[i].is_ascii_alphanumeric()
-            || rest.as_bytes()[i] == b'-'
-            || rest.as_bytes()[i] == b'_'
-            || rest.as_bytes()[i] == b'.')
-    {
-        i += 1;
-    }
+    let i = scan::skip_while(rest.as_bytes(), name_start, is_define_name_byte);
     let name = rest[name_start..i].to_string();
 
     let end = skip_to_eol_or_if_boundary(source, start + i);
@@ -3219,10 +3581,7 @@ fn parse_if_condition(source: &str, start: usize) -> (String, usize) {
 /// AVM, and the reason the corpus A/B gate is required before merge.
 fn skip_after_if_keyword(source: &str, from: usize) -> usize {
     let bytes = source.as_bytes();
-    let mut i = from;
-    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-        i += 1;
-    }
+    let mut i = scan::skip_while(bytes, from, |b| b == b' ' || b == b'\t');
     if i < bytes.len() && bytes[i] == b'\r' {
         i += 1;
     }
@@ -3245,12 +3604,11 @@ fn expand_positional_refs<'t>(text: &'t str, positional_args: &[String]) -> Cow<
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
+    let mut progress = Progress::new();
     while i < bytes.len() {
+        progress.at(i);
         if bytes[i] == b'{' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
-            let mut j = i + 1;
-            while j < bytes.len() && bytes[j].is_ascii_digit() {
-                j += 1;
-            }
+            let j = scan::skip_while(bytes, i + 1, |b| b.is_ascii_digit());
             if j < bytes.len() && bytes[j] == b'}' {
                 let index: usize = text[i + 1..j].parse().unwrap_or(usize::MAX);
                 if let Some(val) = positional_args.get(index) {
@@ -3276,12 +3634,11 @@ fn positional_expansion_len(text: &str, args: &[String]) -> usize {
     let bytes = text.as_bytes();
     let mut total = 0usize;
     let mut i = 0;
+    let mut progress = Progress::new();
     while i < bytes.len() {
+        progress.at(i);
         if bytes[i] == b'{' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
-            let mut j = i + 1;
-            while j < bytes.len() && bytes[j].is_ascii_digit() {
-                j += 1;
-            }
+            let j = scan::skip_while(bytes, i + 1, |b| b.is_ascii_digit());
             if j < bytes.len() && bytes[j] == b'}' {
                 let index: usize = text[i + 1..j].parse().unwrap_or(usize::MAX);
                 total = total.saturating_add(args.get(index).map_or(0, String::len));
@@ -3333,10 +3690,12 @@ fn find_keyword(text: &str, keyword: &str) -> Option<usize> {
     let keyword = keyword.as_bytes();
     let first = *keyword.first()?;
     let mut search_from = 0;
+    let mut progress = Progress::new();
     while let Some(pos) = bytes[search_from..]
         .iter()
         .position(|b| b.eq_ignore_ascii_case(&first))
     {
+        progress.at(search_from);
         let abs_pos = search_from + pos;
         let after = abs_pos + keyword.len();
         if bytes
@@ -3422,6 +3781,34 @@ struct Expansion<'a> {
     args: &'a [String],
 }
 
+/// An include reference to expand: its text without the braces and leading
+/// space, where it starts, and the node that keeps it as text when it is
+/// unresolved in a list position.
+struct IncludeReference<'a> {
+    site: FileSpan,
+    raw_inner: &'a str,
+    /// The source and the offset where the reference starts.
+    place: (&'a str, usize),
+    keep_as_text: Option<SpanNode>,
+}
+
+/// An include to resolve, with the reference as written (`raw_inner`) and the
+/// arguments that filled it.
+struct SplicedInclude<'a> {
+    call: IncludeCall<'a>,
+    raw_inner: &'a str,
+    args: &'a [String],
+    keep_as_text: Option<SpanNode>,
+}
+
+/// A byte of a source: the file, its text and the offset.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    file: FileId,
+    source: &'a str,
+    at: usize,
+}
+
 /// Inputs to [`PreprocessorCtx::expand_include`].
 struct IncludeCall<'a> {
     name: &'a str,
@@ -3432,6 +3819,184 @@ struct IncludeCall<'a> {
     inner: &'a str,
     depth: usize,
     site_unknown: bool,
+}
+
+/// `value` with each complete escaped include reference outside quotes
+/// (`~{file.i &a="1" ~}`) made a nested reference, as one in an include
+/// argument is: the compiler reads the file where the name is defined, so the
+/// value holds the file's text and the text after a later `{&name}` stays code.
+/// A `~{` that no `~}` of its own closes is left for [`unescape_include_opens`]:
+/// the text after the name may close it. Only a `~}` closes a `~{`, and a plain
+/// `}` that no plain `{` opened inside it ends the search for it.
+fn read_escaped_references(value: String) -> String {
+    if !value.contains("~{") {
+        return value;
+    }
+    let bytes = value.as_bytes();
+    // One entry for each `~{` that is not closed yet: where it is, and how
+    // many plain `{` inside it are not closed.
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    // The `~{` and the `~}` of each complete reference, as byte offsets.
+    let mut marks: Vec<usize> = Vec::new();
+    let mut quote = None;
+    let mut i = 0;
+    let mut progress = Progress::new();
+    while i < bytes.len() {
+        progress.at(i);
+        match bytes[i] {
+            b'~' => {
+                match bytes.get(i + 1) {
+                    Some(b'{')
+                        if quote.is_none()
+                            && include_ref_start(bytes, i + 1)
+                            && open.len() < MAX_NESTED_REFERENCE_DEPTH =>
+                    {
+                        open.push((i, 0));
+                    }
+                    Some(b'}') => {
+                        if let Some(&(start, 0)) = open.last() {
+                            open.pop();
+                            marks.extend([start, i]);
+                        }
+                    }
+                    _ => {}
+                }
+                i += 2;
+                continue;
+            }
+            b'{' => {
+                if let Some(top) = open.last_mut() {
+                    top.1 += 1;
+                }
+            }
+            b'}' => {
+                if let Some(top) = open.last_mut() {
+                    if top.1 > 0 {
+                        top.1 -= 1;
+                    } else {
+                        open.pop();
+                    }
+                }
+            }
+            q @ (b'"' | b'\'') if quote.is_none() => quote = Some(q),
+            q if quote == Some(q) => quote = None,
+            _ => {}
+        }
+        i += 1;
+    }
+    if marks.is_empty() {
+        return value;
+    }
+    marks.sort_unstable();
+    let mut out = String::with_capacity(value.len());
+    let mut copied = 0;
+    for mark in marks {
+        out.push_str(&value[copied..mark]);
+        // The kind of a mark is in the text: `~{` opens, `~}` closes.
+        out.push(if bytes[mark + 1] == b'{' {
+            NESTED_OPEN
+        } else {
+            '}'
+        });
+        copied = mark + 2;
+    }
+    out.push_str(&value[copied..]);
+    out
+}
+
+/// `value` with the `~` of each `~{` removed that escapes the `{` of an
+/// include reference outside quotes. The compiler reads the escape when it
+/// reads the definition, so the value holds `{file.i ...}`, which it includes
+/// where the name is used.
+fn unescape_include_opens(value: String) -> String {
+    if !value.contains("~{") {
+        return value;
+    }
+    let bytes = value.as_bytes();
+    let mut out = String::with_capacity(value.len());
+    let mut quote = None;
+    let mut copied = 0;
+    let mut i = 0;
+    let mut progress = Progress::new();
+    while i < bytes.len() {
+        progress.at(i);
+        match bytes[i] {
+            b'~' => {
+                if quote.is_none()
+                    && bytes.get(i + 1) == Some(&b'{')
+                    && include_ref_start(bytes, i + 1)
+                {
+                    out.push_str(&value[copied..i]);
+                    copied = i + 1;
+                }
+                i += 2;
+                continue;
+            }
+            q @ (b'"' | b'\'') if quote.is_none() => quote = Some(q),
+            q if quote == Some(q) => quote = None,
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push_str(&value[copied.min(value.len())..]);
+    out
+}
+
+/// A value that opens an include reference, and where.
+struct SplitValue<'a> {
+    file: FileId,
+    source: &'a str,
+    /// The `{&name}` reference that the value replaces.
+    site: FileSpan,
+    name: &'a str,
+    value: &'a str,
+    /// The byte of the value where the reference opens.
+    open: usize,
+}
+
+/// The end of an include reference that a value opens: see
+/// [`PreprocessorCtx::find_closer`].
+struct Closer {
+    start: usize,
+    end: usize,
+    /// Set when a `{&name}` reference closes it.
+    by_name: bool,
+    /// The text of that name's value after its `}`.
+    rest: Option<Arc<str>>,
+}
+
+/// How far past a value the text is read for the `}` of an include reference
+/// that the value opens.
+const MAX_SPLIT_SCAN: usize = 4096;
+
+/// The byte where an include reference in `text` opens and never closes.
+fn unclosed_include_open(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut braces = BraceMatches::default();
+    (0..bytes.len().saturating_sub(1)).find(|&i| {
+        bytes[i] == b'{'
+            && (i == 0 || bytes[i - 1] != b'~')
+            && include_ref_start(bytes, i)
+            && braces.find(text, i).is_none()
+    })
+}
+
+/// How many `{` the text after the `{` of an include reference leaves open,
+/// counting that `{`. A `~` escapes the next byte.
+fn open_depth(tail: &str) -> usize {
+    let mut depth = 1usize;
+    let mut chars = tail.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '~' => {
+                chars.next();
+            }
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    depth
 }
 
 /// Whether the `{` at `open` starts a file include reference: optional
@@ -3471,8 +4036,7 @@ fn count_markers(bytes: &[u8]) -> (usize, usize) {
 /// Whether `text` holds a `{` that starts a file include reference.
 fn holds_include_ref(text: &str) -> bool {
     let bytes = text.as_bytes();
-    (0..bytes.len().saturating_sub(1))
-        .any(|i| bytes[i] == b'{' && bytes[i + 1] != b'&' && include_ref_start(bytes, i))
+    (0..bytes.len().saturating_sub(1)).any(|i| bytes[i] == b'{' && include_ref_start(bytes, i))
 }
 
 /// The include nodes of `nodes`, at any depth, with every chunk removed: the
@@ -3528,7 +4092,9 @@ impl BraceMatches {
         let mut opens = vec![(open, false)];
         let mut counted = 1;
         let mut i = open + 1;
+        let mut progress = Progress::new();
         while i < bytes.len() && counted > 0 {
+            progress.at(i);
             let Some(offset) = memchr::memchr3(b'~', b'{', b'}', &bytes[i..]) else {
                 break;
             };
@@ -3669,11 +4235,11 @@ fn parse_include_args(inner: &str, include_name: &str) -> IncludeArgs {
     let mut i = 0;
     let bytes = args_str.as_bytes();
 
+    let mut progress = Progress::new();
     while i < bytes.len() {
+        progress.at(i);
         // Skip whitespace (spaces, tabs, newlines — include args can span multiple lines)
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
+        i = scan::skip_while(bytes, i, |b| b.is_ascii_whitespace());
         if i >= bytes.len() {
             break;
         }
@@ -3682,14 +4248,10 @@ fn parse_include_args(inner: &str, include_name: &str) -> IncludeArgs {
             // Named argument: &name = value (with optional whitespace around =)
             i += 1; // skip &
             let name_start = i;
-            while i < bytes.len() && bytes[i] != b'=' && !bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
+            i = scan::skip_while(bytes, i, |b| b != b'=' && !b.is_ascii_whitespace());
             let name = args_str[name_start..i].to_string();
             // Skip whitespace between name and =
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
+            i = scan::skip_while(bytes, i, |b| b.is_ascii_whitespace());
             if i < bytes.len() && bytes[i] == b'=' {
                 i += 1; // skip =
                 let value = read_arg_value(args_str, &mut i);
@@ -3719,7 +4281,7 @@ fn parse_include_args(inner: &str, include_name: &str) -> IncludeArgs {
 
 /// Stands for the `{` of a `~{` in include argument text, which opens a
 /// nested reference. A private-use character, so no ABL text holds it.
-const NESTED_OPEN: char = '\u{E000}';
+pub(crate) const NESTED_OPEN: char = '\u{E000}';
 const NESTED_OPEN_BYTES: &[u8] = "\u{E000}".as_bytes();
 
 /// How deep nested references in one include argument may nest.
@@ -3774,7 +4336,9 @@ fn nested_ref_nesting(value: &str) -> Option<usize> {
 fn nested_close(bytes: &[u8], open: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut i = open;
+    let mut progress = Progress::new();
     while i < bytes.len() {
+        progress.at(i);
         if bytes[i..].starts_with(NESTED_OPEN_BYTES) {
             depth += 1;
             i += NESTED_OPEN_BYTES.len();
@@ -3807,13 +4371,13 @@ fn read_arg_value(s: &str, i: &mut usize) -> String {
     let bytes = s.as_bytes();
 
     // Skip leading whitespace (spaces, tabs, newlines)
-    while *i < bytes.len() && bytes[*i].is_ascii_whitespace() {
-        *i += 1;
-    }
+    *i = scan::skip_while(bytes, *i, |b| b.is_ascii_whitespace());
 
     let mut value = String::new();
     let mut start = *i;
+    let mut progress = Progress::new();
     while *i < bytes.len() && !bytes[*i].is_ascii_whitespace() && bytes[*i] != b'&' {
+        progress.at(*i);
         if bytes[*i..].starts_with(NESTED_OPEN_BYTES) {
             // A nested reference is one piece of text, its spaces included.
             *i = nested_close(bytes, *i).unwrap_or(bytes.len());
@@ -3834,7 +4398,9 @@ fn read_arg_value(s: &str, i: &mut usize) -> String {
         value.push_str(&s[start..*i]);
         *i += 1; // skip opening quote
         start = *i;
+        let mut in_group = Progress::new();
         while *i < bytes.len() {
+            in_group.at(*i);
             if bytes[*i..].starts_with(NESTED_OPEN_BYTES) {
                 *i = nested_close(bytes, *i).unwrap_or(bytes.len());
                 continue;
@@ -3866,26 +4432,17 @@ fn find_args_start(inner: &str) -> usize {
 
     if i < bytes.len() && bytes[i] == b'"' {
         // Quoted include name — skip to closing quote
-        i += 1;
-        while i < bytes.len() && bytes[i] != b'"' {
-            i += 1;
-        }
+        i = scan::skip_while(bytes, i + 1, |b| b != b'"');
         if i < bytes.len() {
             i += 1; // skip closing quote
         }
     } else {
         // Unquoted — skip to first whitespace or &
-        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'&' {
-            i += 1;
-        }
+        i = scan::skip_while(bytes, i, |b| !b.is_ascii_whitespace() && b != b'&');
     }
 
     // Skip whitespace between name and first arg
-    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-        i += 1;
-    }
-
-    i
+    scan::skip_while(bytes, i, |b| b.is_ascii_whitespace())
 }
 
 #[cfg(test)]

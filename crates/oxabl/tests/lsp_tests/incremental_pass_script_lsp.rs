@@ -732,3 +732,61 @@ fn a_schema_from_the_cache_and_a_parsed_one_do_not_make_a_pass_full() {
         "a changed schema made no full pass: {runs:?}"
     );
 }
+
+/// How many files the passes of `session` analysed since the pass `seen`.
+fn analysed_since(session: &Session, seen: usize) -> usize {
+    passes(session)[seen..]
+        .iter()
+        .map(|&(analysed, _)| analysed)
+        .sum()
+}
+
+#[test]
+fn edits_of_the_comments_and_the_white_space_of_an_include_keep_its_includers() {
+    let mut run = Run::new(&script(
+        &[
+            ("a.p", "{x.i}\nMESSAGE 1.\n"),
+            ("d.p", "{x.i}\nRUN c.p.\n"),
+            ("x.i", "RUN b.p. /* first */\n"),
+        ],
+        &["a.p", "x.i", "q.p"],
+    ));
+    let first = run.step("the start", Step::Edit("q.p", BASE[2].1));
+    assert!(has(&first, "q.p:b.p", "x.i@0:4"), "{first:?}");
+
+    // Each step keeps the tokens of x.i, so no includer is analysed again,
+    // and the place of the RUN in x.i is where the new text has it.
+    let seen = passes(&run.session).len();
+    run.step(
+        "a comment of x.i changes",
+        Step::Edit("x.i", "RUN b.p. /* second, longer */\n"),
+    );
+    let moved = run.step(
+        "the white space of x.i changes",
+        Step::Edit("x.i", "RUN   b.p. /* second, longer */\n"),
+    );
+    assert!(has(&moved, "q.p:b.p", "x.i@0:6"), "{moved:?}");
+    run.step("x.i is closed", Step::Close("x.i"));
+    run.step(
+        "x.i changes on disk in a comment",
+        Step::Write("x.i", "RUN b.p. // third\n"),
+    );
+    assert_eq!(
+        analysed_since(&run.session, seen),
+        0,
+        "no includer is analysed again: {:?}",
+        passes(&run.session)
+    );
+
+    // A token edit and its return analyse both includers.
+    let seen = passes(&run.session).len();
+    run.step("x.i runs c.p", Step::Write("x.i", "RUN c.p. // third\n"));
+    let back = run.step("x.i runs b.p again", Step::Write("x.i", "RUN b.p.\n"));
+    assert!(has(&back, "q.p:b.p", "x.i@0:4"), "{back:?}");
+    assert_eq!(
+        analysed_since(&run.session, seen),
+        4,
+        "{:?}",
+        passes(&run.session)
+    );
+}

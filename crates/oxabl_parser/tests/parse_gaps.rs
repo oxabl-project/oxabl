@@ -674,7 +674,9 @@ fn display_except_names(source: &str) -> Vec<String> {
     let StatementKind::Display { except, .. } = &stmt.kind else {
         panic!("expected Display, got {:?}", stmt.kind);
     };
-    except
+    program
+        .pools
+        .exprs(*except)
         .iter()
         .map(|&entry| {
             let span = program.expr(entry).span;
@@ -833,5 +835,445 @@ fn display_except_still_rejects_a_broken_list() {
         "DISPLAY lobt EXCEPT cl[ IN WINDOW CURRENT-WINDOW.",
     ] {
         assert_errors(bad);
+    }
+}
+
+// ---- 6. a text that ends inside a block ------------------------------------
+
+/// The compiler takes a text that ends inside a `DO`, `FOR`, `REPEAT`,
+/// `PROCEDURE` or `FUNCTION` block with no error when no `END` other than the
+/// one of a `CASE` appears in it. The end of the text closes each open block.
+#[test]
+fn a_text_with_no_end_may_end_inside_its_blocks() {
+    for (source, unclosed) in [
+        ("FOR EACH tt WHERE tt.k = 1:\n  DISPLAY tt.k.\n", 1),
+        (
+            "REPEAT:\n  UPDATE x.\n  IF AVAILABLE tt THEN UPDATE tt.\n",
+            1,
+        ),
+        ("DO:\n  DO:\n    DISPLAY x.\n", 2),
+        ("PROCEDURE p:\n  DO:\n    DISPLAY x.\n", 2),
+        ("FUNCTION f RETURNS INTEGER ():\n  RETURN 1.\n", 1),
+        ("CASE x:\n  WHEN 1 THEN DISPLAY x.\n", 1),
+        // The `END` of a `CASE` closes no other block.
+        (
+            "DO:\n  CASE x:\n    WHEN 1 THEN DISPLAY x.\n  END CASE.\n",
+            1,
+        ),
+        ("DO:\n  CASE x:\n    WHEN 1 THEN DISPLAY x.\n  END.\n", 1),
+    ] {
+        let program = parse_clean(source);
+        assert_eq!(program.unclosed_blocks.len(), unclosed, "{source}");
+    }
+}
+
+/// Any other `END` in the text makes the compiler report error 246, and the
+/// parser the missing `END`.
+#[test]
+fn a_block_may_not_lack_its_end_in_a_text_that_has_another() {
+    for source in [
+        "DO:\n  DISPLAY x.\nEND.\nREPEAT:\n  DISPLAY x.\n",
+        "DO:\n  DO:\n    DISPLAY x.\n  END.\n",
+        "REPEAT:\n  IF x THEN DO:\n    DISPLAY x.\n  END.\n",
+        "PROCEDURE p:\n  DISPLAY x.\nEND PROCEDURE.\nREPEAT:\n  DISPLAY x.\n",
+        "FUNCTION f RETURNS INTEGER ():\n  RETURN 1.\nEND FUNCTION.\nDO:\n  DISPLAY x.\n",
+        "DO:\n  CASE x:\n    WHEN 1 THEN DO:\n      DISPLAY x.\n    END.\n  END CASE.\n",
+    ] {
+        assert_errors(source);
+    }
+}
+
+/// No error from the compiler.
+const OK: &str = "";
+
+/// Texts that end in an open `CASE` or in a block around one, with the
+/// compiler's answer: `OK`, or the number of its error. An open `CASE` follows
+/// its own rule: the `END` count of the text does not matter, but a block other
+/// than a `CASE` that encloses it is error 3585.
+const OPEN_CASE_ROWS: &[(&str, &str)] = &[
+    // A `CASE` that no other block encloses is no error.
+    ("CASE x:\n  WHEN 1 THEN DO:\n    x = 2.\n  END.\n", OK),
+    (
+        "CASE x:\n  WHEN 1 THEN DO:\n    x = 2.\n  END.\n  WHEN 2 THEN x = 3.\n",
+        OK,
+    ),
+    ("DO:\n  x = 1.\nEND.\nCASE x:\n  WHEN 1 THEN x = 2.\n", OK),
+    (
+        "PROCEDURE p:\n  x = 1.\nEND PROCEDURE.\nCASE x:\n  WHEN 1 THEN x = 2.\n",
+        OK,
+    ),
+    (
+        "CASE x:\n  WHEN 1 THEN x = 2.\nEND CASE.\nCASE y:\n  WHEN 1 THEN x = 2.\n",
+        OK,
+    ),
+    (
+        "CASE x:\n  WHEN 1 THEN x = 2.\nEND.\nCASE y:\n  WHEN 1 THEN x = 3.\n",
+        OK,
+    ),
+    (
+        "IF x = 1 THEN DO:\n  x = 2.\nEND.\nCASE x:\n  WHEN 1 THEN x = 2.\n",
+        OK,
+    ),
+    (
+        "DO:\n  x = 1.\nEND.\nCASE x:\n  WHEN 1 THEN DO:\n    x = 2.\n  END.\n  OTHERWISE x = 3.\n",
+        OK,
+    ),
+    // The `WHEN` branch is no block: a `CASE` in it, or after an `IF`, is not enclosed.
+    (
+        "CASE x:\n  WHEN 1 THEN CASE y:\n    WHEN 1 THEN x = 3.\n",
+        OK,
+    ),
+    ("IF x = 1 THEN CASE y:\n  WHEN 1 THEN x = 2.\n", OK),
+    // An open `DO` inside an open `CASE`, and no `END` elsewhere.
+    ("CASE x:\n  WHEN 1 THEN DO:\n    x = 2.\n", OK),
+    // A block that encloses the open `CASE` is error 3585.
+    ("DO:\n  CASE x:\n    WHEN 1 THEN x = 2.\n", "3585"),
+    (
+        "DO:\n  CASE x:\n    WHEN 1 THEN DO:\n      x = 2.\n    END.\n",
+        "3585",
+    ),
+    ("FOR EACH tt:\n  CASE x:\n    WHEN 1 THEN x = 2.\n", "3585"),
+    ("PROCEDURE p:\n  CASE x:\n    WHEN 1 THEN x = 2.\n", "3585"),
+    (
+        "FUNCTION f RETURNS INTEGER ():\n  CASE x:\n    WHEN 1 THEN RETURN 1.\n",
+        "3585",
+    ),
+    (
+        "IF x = 1 THEN DO:\n  CASE y:\n    WHEN 1 THEN x = 2.\n",
+        "3585",
+    ),
+    (
+        "CASE x:\n  WHEN 1 THEN DO:\n    CASE y:\n      WHEN 1 THEN x = 2.\n",
+        "3585",
+    ),
+    (
+        "DO:\n  CASE x:\n    WHEN 1 THEN x = 2.\n  END CASE.\n  CASE y:\n    WHEN 1 THEN x = 3.\n",
+        "3585",
+    ),
+    (
+        "CASE x:\n  WHEN 1 THEN x = 2.\nEND CASE.\nDO:\n  CASE y:\n    WHEN 1 THEN x = 3.\n",
+        "3585",
+    ),
+    (
+        "DO:\n  x = 1.\nEND.\nDO:\n  CASE x:\n    WHEN 1 THEN x = 2.\n",
+        "3585",
+    ),
+    // An open block other than a `CASE` and another `END`: error 246.
+    (
+        "DO:\n  x = 1.\nEND.\nCASE x:\n  WHEN 1 THEN x = 2.\nEND CASE.\nDO:\n  x = 3.\n",
+        "246",
+    ),
+    (
+        "REPEAT:\n  x = 1.\nEND.\nCASE x:\n  WHEN 1 THEN x = 2.\n  WHEN 2 THEN DO:\n    x = 4.\n",
+        "246",
+    ),
+    (
+        "DO:\n  x = 1.\nEND.\nCASE x:\n  WHEN 1 THEN DO:\n    x = 2.\n  END.\n  WHEN 2 THEN DO:\n    x = 3.\n",
+        "246",
+    ),
+    (
+        "DO:\n  x = 1.\nEND.\nCASE x:\n  WHEN 1 THEN x = 2.\n  OTHERWISE DO:\n    x = 3.\n",
+        "246",
+    ),
+    // The `END` of a closed `CASE` does not count against a block of the text.
+    (
+        "CASE x:\n  WHEN 1 THEN x = 2.\nEND CASE.\nDO:\n  x = 1.\n",
+        OK,
+    ),
+];
+
+#[test]
+fn an_open_case_at_the_end_of_the_text_matches_the_compiler() {
+    for (source, compiler) in OPEN_CASE_ROWS {
+        if compiler.is_empty() {
+            parse_clean(source);
+        } else {
+            let program = parse(source);
+            assert!(
+                !program.errors.is_empty(),
+                "the compiler gives error {compiler} for {source:?}"
+            );
+        }
+    }
+}
+
+// ---- 7. WHILE after the PRESELECT clause -----------------------------------
+
+#[track_caller]
+fn do_while(source: &str) -> (bool, bool) {
+    let program = parse_clean(source);
+    let top = stmts(&program, program.statements);
+    let [stmt] = top.as_slice() else {
+        panic!("expected one statement: {source}");
+    };
+    match &stmt.kind {
+        StatementKind::Do {
+            while_condition,
+            transaction,
+            ..
+        } => (while_condition.is_some(), *transaction),
+        StatementKind::Repeat {
+            while_condition, ..
+        } => (while_condition.is_some(), false),
+        other => panic!("expected a block, got {other:?}"),
+    }
+}
+
+#[test]
+fn preselect_takes_the_while_phrase_after_the_record_phrase() {
+    for source in [
+        "DO PRESELECT EACH t WHERE t.k = 1 EXCLUSIVE-LOCK WHILE TRUE:\n  FIND NEXT t.\nEND.",
+        "DO PRESELECT EACH t WHERE t.k = 1 EXCLUSIVE-LOCK WHILE TRUE\n  :\n  FIND NEXT t.\nEND.",
+        "DO PRESELECT EACH t WHILE x = 1 BY t.k:\n  FIND NEXT t.\nEND.",
+        "DO PRESELECT EACH t BY t.k DESCENDING WHILE x = 1:\n  FIND NEXT t.\nEND.",
+        "DO PRESELECT EACH t WHILE x = 1 BY t.k DESCENDING:\n  FIND NEXT t.\nEND.",
+        "REPEAT PRESELECT EACH t WHILE x = 1:\n  FIND NEXT t.\nEND.",
+    ] {
+        assert_eq!(do_while(source), (true, false), "{source}");
+    }
+    let (has_while, transaction) = do_while(
+        "DO PRESELECT EACH t WHILE x = 1 TRANSACTION ON ERROR UNDO, LEAVE:\n  x = 2.\nEND.",
+    );
+    assert!(has_while && transaction);
+}
+
+#[test]
+fn preselect_without_while_and_other_header_errors_stay() {
+    assert_eq!(
+        do_while("DO PRESELECT EACH t BY t.k DESCENDING:\n  x = 2.\nEND."),
+        (false, false)
+    );
+    // The compiler takes no second `WHILE` and no `TO` after the clause.
+    assert_errors("DO PRESELECT EACH t WHILE x = 1 WHILE y = 2:\n  x = 2.\nEND.");
+    assert_errors("DO PRESELECT EACH t TO 3:\n  x = 2.\nEND.");
+}
+
+/// The sort group of a `PRESELECT` clause, `[BREAK] BY ...`, comes once, before
+/// or after the `WHILE`. The compiler gives error 277 for a second group. Each
+/// text is with the compiler's answer.
+#[test]
+fn a_preselect_clause_takes_one_sort_group() {
+    let accepted = [
+        // `DO` and `REPEAT` are each checked with the same tails.
+        "PRESELECT EACH t WHILE x = 1 BREAK BY t.a:",
+        "PRESELECT EACH t WHILE x = 1 BY t.a:",
+        "PRESELECT EACH t BREAK BY t.a WHILE x = 1:",
+        "PRESELECT EACH t WHILE x = 1 BY t.a BY t.b:",
+        "PRESELECT EACH t WHILE x = 1 BREAK BY t.a BY t.b:",
+        "PRESELECT EACH t WHILE x = 1 BY t.a DESCENDING BY t.b:",
+    ];
+    let refused = [
+        "PRESELECT EACH t BY t.a WHILE x = 1 BY t.b:",
+        "PRESELECT EACH t BREAK BY t.a WHILE x = 1 BREAK BY t.b:",
+        "PRESELECT EACH t BREAK BY t.a WHILE x = 1 BY t.b:",
+        "PRESELECT EACH t BY t.a BREAK BY t.b:",
+        "PRESELECT EACH t BREAK BY t.a BREAK BY t.b:",
+        "PRESELECT EACH t WHILE x = 1 BREAK BY t.a WHILE x = 1:",
+    ];
+    for head in ["DO", "REPEAT"] {
+        for tail in accepted {
+            parse_clean(&format!("{head} {tail}\n  x = 2.\nEND."));
+        }
+        for tail in refused {
+            assert_errors(&format!("{head} {tail}\n  x = 2.\nEND."));
+        }
+    }
+}
+
+// ---- 8. `&` and `%` inside a name ------------------------------------------
+
+#[test]
+fn an_ampersand_or_percent_inside_a_name_is_part_of_it() {
+    let program = parse_clean(
+        "DEFINE TEMP-TABLE tt NO-UNDO FIELD r&d AS DECIMAL FIELD r%k AS INTEGER.\n\
+         DEFINE INPUT PARAMETER r&d AS DECIMAL NO-UNDO.\n\
+         x = tt.r&d + r&d + tt.r%k.\n",
+    );
+    let top = stmts(&program, program.statements);
+    let StatementKind::DefineTempTable(def) = &top[0].kind else {
+        panic!("expected a temp-table, got {:?}", top[0].kind);
+    };
+    let fields: Vec<&str> = def.fields.iter().map(|f| program.ident(f.name)).collect();
+    assert_eq!(fields, ["r&d", "r%k"]);
+    assert!(
+        matches!(&top[1].kind, StatementKind::DefineParameter { .. }),
+        "expected a parameter, got {:?}",
+        top[1].kind
+    );
+}
+
+// ---- 9. CAN-FIND with a table qualified by its database --------------------
+
+#[track_caller]
+fn can_find_table(source: &str) -> String {
+    let program = parse_clean(source);
+    let top = stmts(&program, program.statements);
+    let StatementKind::If { condition, .. } = &top[0].kind else {
+        panic!("expected IF, got {:?}", top[0].kind);
+    };
+    let ExpressionKind::CanFind { buffer, .. } = &program.expr(*condition).kind else {
+        panic!("expected CAN-FIND");
+    };
+    program.ident(*buffer).to_string()
+}
+
+#[test]
+fn can_find_takes_a_table_qualified_by_its_database() {
+    for (source, table) in [
+        (
+            "IF CAN-FIND(sports.customer WHERE sports.customer.num = 1) THEN x = 1.",
+            "sports.customer",
+        ),
+        (
+            "IF CAN-FIND(FIRST sports.customer NO-LOCK WHERE sports.customer.num = 1) THEN x = 1.",
+            "sports.customer",
+        ),
+        // `item` is a keyword too.
+        (
+            "IF CAN-FIND( sports.item\n  WHERE sports.item.num EQ 1\n  AND sports.item.wh EQ 2\n  ) THEN x = 1.",
+            "sports.item",
+        ),
+        (
+            "IF CAN-FIND(sports.customer OF sports.region) THEN x = 1.",
+            "sports.customer",
+        ),
+        (
+            "IF CAN-FIND(customer WHERE customer.num = 1) THEN x = 1.",
+            "customer",
+        ),
+    ] {
+        assert_eq!(can_find_table(source), table, "{source}");
+    }
+}
+
+#[test]
+fn can_find_still_rejects_a_dangling_qualifier() {
+    assert_errors("IF CAN-FIND(sports.) THEN x = 1.");
+    assert_errors("IF CAN-FIND(sports. customer) THEN x = 1.");
+}
+
+// ---- 10. an unreserved statement keyword as a variable name ----------------
+
+#[test]
+fn a_statement_keyword_may_name_a_variable() {
+    for source in [
+        "empty = TRUE.",
+        "empty = LOGICAL(GetValue(h, \"x\")).",
+        "IF y THEN empty = FALSE. ELSE empty = TRUE.",
+        "empty[2] = TRUE.",
+        "catch = 1.",
+        "finally = 1.",
+        "class = 1.",
+        "interface = 1.",
+        "constructor = 1.",
+        "destructor = 1.",
+        "method = 1.",
+        "procedure = 1.",
+        "validate = 1.",
+    ] {
+        let program = parse_clean(source);
+        let top = stmts(&program, program.statements);
+        assert!(
+            top.iter().any(|s| matches!(
+                s.kind,
+                StatementKind::Assignment { .. } | StatementKind::If { .. }
+            )),
+            "{source}: {:?}",
+            top.iter().map(|s| &s.kind).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn a_statement_keyword_still_starts_its_statement() {
+    let program = parse_clean("EMPTY TEMP-TABLE tt NO-ERROR.\nEMPTY TEMP-TABLE tt.");
+    for stmt in stmts(&program, program.statements) {
+        let StatementKind::Skipped {
+            names,
+            may_reference_tables: true,
+        } = &stmt.kind
+        else {
+            panic!("expected EMPTY TEMP-TABLE, got {:?}", stmt.kind);
+        };
+        assert_eq!(names.len(), 1);
+    }
+}
+
+/// A reserved word is no variable name: the compiler gives error 329 for each
+/// of these, so the parser keeps its error.
+#[test]
+fn a_reserved_statement_keyword_is_no_assignment_target() {
+    for source in [
+        "display = 1.",
+        "run = 1.",
+        "message[1] = 1.",
+        "find = 1.",
+        "assign = 1.",
+        "delete = 1.",
+    ] {
+        assert_errors(source);
+    }
+}
+
+// ---- 11. LAST-KEY, the hyphenated LASTKEY ----------------------------------
+
+#[test]
+fn last_key_is_a_function_with_no_arguments() {
+    for source in [
+        "x = last-key.",
+        "IF ((last-key EQ ASC(\"X\")) OR (last-key EQ ASC(\"x\"))) THEN x = 2.",
+        "x = last-key + 1.",
+        "IF KEYFUNCTION(last-key) = \"GO\" THEN x = 3.",
+    ] {
+        parse_clean(source);
+        parse_clean(&source.replace("last-key", "lastkey"));
+    }
+}
+
+// ---- 12. SQL DELETE FROM ---------------------------------------------------
+
+#[test]
+fn delete_from_is_a_skipped_sql_statement_that_names_its_table() {
+    for source in [
+        "DELETE FROM customer .",
+        "DELETE FROM customer WHERE customer.num = 1.",
+        "DELETE FROM customer\n  WHERE num = 1 AND region = \"\".",
+    ] {
+        let program = parse_clean(source);
+        let top = stmts(&program, program.statements);
+        assert_eq!(top.len(), 1, "{source}");
+        let StatementKind::Skipped {
+            names,
+            may_reference_tables: true,
+        } = &top[0].kind
+        else {
+            panic!("expected a skipped statement, got {:?}", top[0].kind);
+        };
+        let names: Vec<&str> = names.iter().map(|n| program.ident(*n)).collect();
+        assert!(
+            names.iter().any(|n| n.ends_with("customer")),
+            "{source}: {names:?}"
+        );
+    }
+}
+
+#[test]
+fn delete_from_takes_a_table_qualified_by_its_database() {
+    let program = parse_clean("DELETE FROM sports.customer WHERE sports.customer.num = 1.");
+    let top = stmts(&program, program.statements);
+    assert!(matches!(
+        top[0].kind,
+        StatementKind::Skipped {
+            may_reference_tables: true,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn delete_of_a_record_stays_a_delete() {
+    let program = parse_clean("DELETE customer NO-ERROR.\nDELETE sports.customer.");
+    for stmt in stmts(&program, program.statements) {
+        assert!(matches!(stmt.kind, StatementKind::Delete { .. }));
     }
 }

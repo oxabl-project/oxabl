@@ -512,7 +512,9 @@ END.
 
     #[test]
     fn a_recovered_parse_is_silent() {
-        let src = "CREATE t.\nDO:\n";
+        // A block that the end of the text closes is no recovery, unless the text
+        // has another END.
+        let src = "CREATE t.\nDO:\nEND.\nDO:\n";
         let setup = Setup {
             recovered: true,
             ..Setup::with(SCHEMA)
@@ -1085,7 +1087,14 @@ v.f = -1.
             recovered: true,
             ..Setup::with(VALEXPS)
         };
-        assert!(run("IG003", &setup, "FIND FIRST v.\nv.f = -1.\nDO:\n",).is_empty());
+        assert!(
+            run(
+                "IG003",
+                &setup,
+                "FIND FIRST v.\nv.f = -1.\nDO:\nEND.\nDO:\n"
+            )
+            .is_empty()
+        );
     }
 }
 

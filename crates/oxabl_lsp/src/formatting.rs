@@ -159,8 +159,9 @@ mod tests {
 
     #[test]
     fn parse_error_buffer_yields_no_edits() {
-        // Unterminated DO block → a bail → no edits, bytes untouched.
-        let src = "DO:\n  MESSAGE \"hi\".\n";
+        // Unterminated DO block in a text with another END → a bail → no edits,
+        // bytes untouched.
+        let src = "DO:\n  MESSAGE \"hi\".\nEND.\nDO:\n  MESSAGE \"hi\".\n";
         let pipeline = base();
         assert!(
             pipeline.format(src).not_formatted().is_some(),

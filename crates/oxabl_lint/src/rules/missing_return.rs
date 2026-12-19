@@ -126,6 +126,10 @@ pub fn check(program: StmtList, ctx: &AnalysisContext, shared: &RunShared) -> Ve
     let tokens = shared.tokens(ctx);
     let mut diags = Vec::new();
     for c in &found.list {
+        // The end of the text closed this routine, so its shape is not known.
+        if ctx.unclosed_blocks.contains(&c.stmt) {
+            continue;
+        }
         diags.extend(bare_returns(ctx, tokens, c));
         for cfg in flow
             .units_defined_by(c.stmt)

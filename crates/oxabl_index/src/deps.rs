@@ -216,6 +216,12 @@ pub struct DependencyEdge {
     pub include_site: Option<Span>,
 }
 
+// The size of an edge is locked: the graph keeps one for each include, run and
+// class reference of each file. The check runs on 64-bit targets only. Raise
+// the bound only on purpose.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<DependencyEdge>() <= 64);
+
 /// One reference that named something oxabl could not resolve.
 ///
 /// A first-class member of the edge set rather than a dropped row or a bump to a
@@ -349,6 +355,10 @@ pub struct ConditionalInclude {
     /// The name holds a `{&name}` or `{N}` reference, so the file it names depends
     /// on values that were not substituted.
     pub computed_name: bool,
+    /// Every enclosing condition was decided, so a compile in the environment of
+    /// the analysis does not take the branch. `false` when the analysis did not
+    /// track branches.
+    pub decided: bool,
 }
 
 /// A class or program name written in a branch the preprocessor did not take.
@@ -395,6 +405,12 @@ pub struct ConditionalIncludeClosure {
     /// not-taken branch. `None` for a name the dependent file's own expansion
     /// skipped.
     pub via: Option<String>,
+    /// Every reference of the name in the dependent file's own expansion is in a
+    /// branch whose conditions were all decided
+    /// ([`ConditionalInclude::decided`]), so a compile in the environment of the
+    /// analysis never reads the target. Always `false` for an entry with a
+    /// [`via`](Self::via).
+    pub decided: bool,
     /// The file the name resolves to, lexically normalised. `None` when the name is
     /// computed or resolves to no file.
     pub path: Option<PathBuf>,
@@ -411,6 +427,28 @@ pub struct ConditionalIncludeClosure {
     /// once. Empty unless the caller supplied an analysis
     /// ([`conditional_include_closure_with`](crate::conditional_include_closure_with)).
     pub references: Vec<ClosureReference>,
+}
+
+impl ConditionalIncludeClosure {
+    /// An entry whose target was not read: `path` is the file the name resolved
+    /// to, if any.
+    pub(crate) fn unread(
+        name: String,
+        via: Option<String>,
+        decided: bool,
+        path: Option<PathBuf>,
+    ) -> Self {
+        ConditionalIncludeClosure {
+            name,
+            via,
+            decided,
+            path,
+            reaches: Vec::new(),
+            unresolved: Vec::new(),
+            complete: false,
+            references: Vec::new(),
+        }
+    }
 }
 
 /// A class or program name a [`ConditionalIncludeClosure`]'s target writes.
@@ -1106,7 +1144,7 @@ fn class_edges(
         };
         unresolved.push(UnresolvedReference {
             kind: EdgeKind::ClassReference,
-            name: name.as_ref().to_string(),
+            name: name.as_str().to_string(),
             reason,
             span,
             include_site,
@@ -1182,7 +1220,7 @@ fn symbol_linked_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
                 kind: EdgeKind::ProgramReference,
                 target: EdgeTarget::IndexedFile {
                     file,
-                    name: IndexName::new(symbol.name.as_ref()),
+                    name: IndexName::new(symbol.name.as_str()),
                 },
                 span,
                 include_site,
@@ -1193,7 +1231,7 @@ fn symbol_linked_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
                 kind: EdgeKind::SharedProducer,
                 target: EdgeTarget::IndexedFile {
                     file,
-                    name: IndexName::new(symbol.name.as_ref()),
+                    name: IndexName::new(symbol.name.as_str()),
                 },
                 span,
                 include_site,
@@ -1214,10 +1252,10 @@ fn unlinked_run_rows(
 ) {
     for run in inputs.semantic.symbols.unlinked_runs() {
         let (span, include_site) = sites_of(inputs, run.span);
-        let name = if run.name.as_ref().is_empty() {
+        let name = if run.name.as_str().is_empty() {
             COMPUTED_RUN_TARGET.to_string()
         } else {
-            run.name.as_ref().to_string()
+            run.name.as_str().to_string()
         };
         if let Some(file) = run.located {
             edges.push(DependencyEdge {
@@ -1261,7 +1299,7 @@ fn schema_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
             kind: EdgeKind::SchemaTable,
             // Already folded by the schema, so two spellings of one table name
             // arrive here as one key and dedup to one edge.
-            target: EdgeTarget::SchemaTable(IndexName::new(table.name.as_ref())),
+            target: EdgeTarget::SchemaTable(IndexName::new(table.name.as_str())),
             span,
             include_site,
         });

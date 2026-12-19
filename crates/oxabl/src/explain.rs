@@ -50,6 +50,7 @@ pub fn run(file: &str, json: bool, include_paths: &[PathBuf], schema: Option<&Pa
             include_paths: include_paths.to_vec(),
             schema_path: schema.map(Path::to_path_buf),
             style: None,
+            ..ConfigOverrides::from_environment()
         },
     );
     for warning in warnings {

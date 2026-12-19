@@ -24,8 +24,8 @@
 //! `docs/design/class-members.md`.
 
 use oxabl_ast::{
-    AssignPair, AstPools, CreateTarget, ExprId, ExprList, Expression, ExpressionKind, Literal,
-    OnAction, OnKind, RunTarget, Statement, StatementKind, StmtList, StreamOperation,
+    AssignPair, AstPools, CreateHandle, CreateTarget, ExprId, ExprList, Expression, ExpressionKind,
+    Literal, OnAction, OnKind, RunTarget, Statement, StatementKind, StmtList, StreamOperation,
     SubscribeTarget,
 };
 use oxabl_common::Diagnostic;
@@ -515,17 +515,17 @@ impl<'a> CheckWalker<'a> {
             }
             StatementKind::BufferCompare { .. } => {}
             StatementKind::Create { target, .. } => {
-                if let CreateTarget::Handle {
-                    handle,
-                    widget_pool,
-                    class,
-                    assignments,
-                    triggers,
-                    connect,
-                    for_table,
-                    ..
-                } = target
-                {
+                if let CreateTarget::Handle(create) = target {
+                    let CreateHandle {
+                        handle,
+                        widget_pool,
+                        class,
+                        assignments,
+                        triggers,
+                        connect,
+                        for_table,
+                        ..
+                    } = &**create;
                     self.check_expression(*handle, scope);
                     if let Some(t) = *for_table {
                         self.check_expression(t, scope);

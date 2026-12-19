@@ -333,7 +333,7 @@ fn is_initial_marker(key: &str) -> bool {
 fn extras_named<'a>(f: &'a Field, keyword: &str) -> Vec<AttrValue<'a>> {
     f.extras
         .iter()
-        .filter(|(key, _)| key.as_ref().eq_ignore_ascii_case(keyword))
+        .filter(|(key, _)| key.as_str().eq_ignore_ascii_case(keyword))
         .map(|(_, value)| AttrValue::Text(value))
         .collect()
 }

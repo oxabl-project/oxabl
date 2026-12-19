@@ -217,7 +217,7 @@ impl Visitor<'_> {
                         self.walk_expression(*w);
                     }
                 }
-                for &entry in except {
+                for &entry in self.ctx.pools.exprs(*except) {
                     self.walk_except_entry(entry);
                 }
             }

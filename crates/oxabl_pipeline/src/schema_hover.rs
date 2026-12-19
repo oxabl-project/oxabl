@@ -232,7 +232,7 @@ pub(crate) fn type_name(data_type: &SchemaType) -> Option<String> {
         SchemaType::Rowid => "ROWID",
         SchemaType::Blob => "BLOB",
         SchemaType::Clob => "CLOB",
-        SchemaType::Unknown(written) => return Some(written.as_ref().to_ascii_uppercase()),
+        SchemaType::Unknown(written) => return Some(written.as_str().to_ascii_uppercase()),
         SchemaType::Error => return None,
     };
     Some(name.to_string())

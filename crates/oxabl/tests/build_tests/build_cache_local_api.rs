@@ -12,17 +12,17 @@ use oxabl::build::cache::{
 };
 use tempfile::TempDir;
 
-fn key(n: u8) -> CompileKey {
+pub(super) fn key(n: u8) -> CompileKey {
     CompileKey([n; 32])
 }
 
-fn file(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+pub(super) fn file(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, bytes).unwrap();
     path
 }
 
-fn reference(artifact: &str, disk: &Path, bytes: &[u8]) -> ArtifactFileRef {
+pub(super) fn reference(artifact: &str, disk: &Path, bytes: &[u8]) -> ArtifactFileRef {
     ArtifactFileRef {
         path: ArtifactPath(artifact.to_string()),
         disk_path: disk.to_path_buf(),
@@ -31,7 +31,7 @@ fn reference(artifact: &str, disk: &Path, bytes: &[u8]) -> ArtifactFileRef {
     }
 }
 
-fn store(cache: &LocalCache, set: ArtifactSetRef) -> StoreOutcome {
+pub(super) fn store(cache: &LocalCache, set: ArtifactSetRef) -> StoreOutcome {
     let mut uploader = cache.uploader();
     let key = set.key;
     uploader.push(set);
@@ -41,14 +41,14 @@ fn store(cache: &LocalCache, set: ArtifactSetRef) -> StoreOutcome {
     outcomes[0].1
 }
 
-fn fetch(cache: &LocalCache, request: FetchRequest, stage: &Path) -> FetchOutcome {
+pub(super) fn fetch(cache: &LocalCache, request: FetchRequest, stage: &Path) -> FetchOutcome {
     let mut seen = Vec::new();
     cache.fetch(vec![request], stage, &mut |outcome| seen.push(outcome));
     assert_eq!(seen.len(), 1, "one outcome per key: {seen:?}");
     seen.remove(0)
 }
 
-fn expect(paths: &[&str]) -> Vec<ArtifactPath> {
+pub(super) fn expect(paths: &[&str]) -> Vec<ArtifactPath> {
     paths.iter().map(|p| ArtifactPath(p.to_string())).collect()
 }
 

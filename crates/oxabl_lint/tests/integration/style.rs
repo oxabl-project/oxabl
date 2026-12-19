@@ -196,7 +196,7 @@ fn no_schema_a_missing_table_and_a_recovered_parse_are_silent() {
         recovered: true,
         ..Setup::with(SCHEMA)
     };
-    assert!(run("ST001", &recovered, &format!("{src}DO:\n")).is_empty());
+    assert!(run("ST001", &recovered, &format!("{src}DO:\nEND.\nDO:\n")).is_empty());
 }
 
 #[test]

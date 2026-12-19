@@ -423,7 +423,7 @@ variable in the environment stops the build with exit code 2
 
 | Variable | Meaning |
 | --- | --- |
-| `OXABL_DLC_SOURCES` | Overrides `[workspace.sources].dlc`. |
+| `OXABL_DLC_SOURCES` | Overrides `[workspace.sources].dlc`. Each client reads it once and passes it to the configuration resolution; the resolution reads no environment. |
 | `OXABL_BUILD_CACHE_DIR` | Overrides `[build.cache].local`. Oxabl's own variables never use the client's `OXABL_CACHE_` prefix. |
 | `OXABL_BUILD_OVERLAY` | A path, as `--config-overlay`. |
 | `CI` | When set and `OXABL_CACHE_MODE` is not, the mode is `read-only` and the shared local cache is off ([cache.md](cache.md#trust)). |
@@ -438,7 +438,7 @@ Precedence for one key: CLI flag, then environment variable, then overlay, then
 | Flag | Meaning |
 | --- | --- |
 | `--plan` | Print the plan; compile nothing; start no worker. |
-| `--all` | With `--plan`, also list up-to-date units. |
+| `--all` | With `--plan`, also list up-to-date units. In a build, also name every up-to-date unit and each skipped unit in the text; not with `--json`. |
 | `--probe` | With `--plan`, start the pool to probe the environment. |
 | `--files <path>...` | Treat these files as changed: with `--plan`, list the units that reach them; in a build, compile them as well. |
 | `--since <rev>` | Treat the files changed since `<rev>` as changed. |
@@ -532,7 +532,9 @@ combined with `--plan`, `--probe`, `--all`, `--files`, `--since`, `--events`, `-
 With `--events`, each line on stdout is one JSON object. Paths are canonical.
 
 ```json
-{"event":"build-started","build":"01JC0Z3R6P0B4M6X3V8H1N2K5Q","units":20614,"rebuild":42,"workers":8}
+{"event":"build-started","build":"01JC0Z3R6P0B4M6X3V8H1N2K5Q","format":1,"kept_messages":true,"units":20614,"rebuild":42,"workers":8}
+{"event":"message","path":"gl/trial.p","type":"warning","number":214,"file":"gl/trial.p","row":40,"column":3,"text":"..."}
+{"event":"unit-up-to-date","path":"gl/trial.p"}
 {"event":"unit-fetched","path":"ar/post.p","cache":"local"}
 {"event":"unit-started","path":"ar/close.p","worker":3}
 {"event":"message","path":"ar/close.p","type":"warning","number":214,"file":"ar/close.p","row":12,"column":5,"text":"..."}
@@ -541,8 +543,17 @@ With `--events`, each line on stdout is one JSON object. Paths are canonical.
 {"event":"summary","compiled":30,"fetched":11,"failed":1,"skipped":0,"exit":1}
 ```
 
-The object shape has a `format` field in `build-started` (`1`). New fields can appear in a
-format; a change to a field is a new format.
+The events are `build-started`, `unit-started`, `message`, `unit-finished`, `unit-fetched`,
+`unit-up-to-date`, `worker-lost` and `summary`. `unit-up-to-date` and the `message` events
+before it come for an up-to-date unit whose last compile gave messages, with no
+`unit-started`; `build-started` says `kept_messages` when the stream does this.
+
+The object shape has a `format` field in `build-started` (`1`). The format does not change
+for an addition: new fields, new event kinds and new `status` values of a report unit can
+appear in a format, and a reader skips what it does not know. A change to the meaning of an
+existing field is a new format. A reader must not count `units` of the report as the rebuild
+set, nor `message` events as the messages of a build that compiled: a unit that is up to date
+or fetched gives the messages of the compile that made it.
 
 ## The handover from the downstream build tool
 

@@ -95,7 +95,7 @@ fn except_names_resolve_as_fields_of_the_displayed_record() {
         panic!("a DISPLAY statement");
     };
     let node_of = |i: usize| {
-        let mut e = program.pools.expr(except[i]);
+        let mut e = program.pools.expr(program.pools.exprs(*except)[i]);
         while let oxabl_ast::ExpressionKind::ArrayAccess { array, .. } = e.kind {
             e = program.pools.expr(array);
         }
@@ -110,7 +110,7 @@ fn except_names_resolve_as_fields_of_the_displayed_record() {
             sem.symbols
                 .get(sym)
                 .name
-                .as_ref()
+                .as_str()
                 .eq_ignore_ascii_case(name),
             "{name}"
         );

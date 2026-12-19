@@ -317,7 +317,9 @@ impl PreprocVarTable {
             let Some(key) = self.frame.pop() else {
                 break;
             };
-            while self.entry(&key).is_some_and(|e| e.depth == depth) {
+            // Each definition of the scope recorded the name once, so a round
+            // for each record removes each of them.
+            if self.entry(&key).is_some_and(|e| e.depth == depth) {
                 self.pop(&key, Some(&key));
             }
         }
@@ -769,6 +771,21 @@ mod tests {
         let mut table = PreprocVarTable::new();
         table.merge_globals(&from);
         assert_eq!(table.get("A").map(|v| &**v), Some("1"));
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn merge_globals_replaces_a_changed_value_and_keeps_an_unchanged_one() {
+        let mut from = PreprocVarTable::new();
+        from.define_global("A", "new");
+        from.define_global("B", "same");
+        let mut table = PreprocVarTable::new();
+        table.define_global("A", "old");
+        table.define_global("B", "same");
+        table.merge_globals(&from);
+        assert_eq!(table.get("A").map(|v| &**v), Some("new"));
+        assert_eq!(table.get("B").map(|v| &**v), Some("same"));
+        assert_eq!(table.origin("A"), Some(Origin::Global));
     }
 
     #[test]

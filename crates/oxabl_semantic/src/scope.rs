@@ -109,8 +109,9 @@ pub enum BindingMap {
     Large(FxHashMap<FoldedNameId, SymbolId>),
 }
 
-// Lock the size of a binding map deliberately: a scope holds one for each
-// namespace it binds a name in. Gated to 64-bit; bump the bound deliberately.
+// The size of a binding map is locked: a scope holds one for each namespace it
+// binds a name in. The check runs on 64-bit targets only. Raise the bound only
+// on purpose.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<BindingMap>() <= 80);
 
@@ -270,8 +271,8 @@ pub struct Scope {
     pub span: VirtualSpan,
 }
 
-// Lock the size of a scope deliberately: a file has one for each block and
-// routine. Gated to 64-bit; bump the bound deliberately.
+// The size of a scope is locked: a file has one for each block and routine. The
+// check runs on 64-bit targets only. Raise the bound only on purpose.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Scope>() <= 48);
 

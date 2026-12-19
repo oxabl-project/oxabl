@@ -108,8 +108,8 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(Schema, Vec<Diagnostic>)> {
     schema.by_name.sort_unstable_by(|a, b| {
         arena[a.index()]
             .name
-            .as_ref()
-            .cmp(arena[b.index()].name.as_ref())
+            .as_str()
+            .cmp(arena[b.index()].name.as_str())
     });
     let sequences = r.count(MIN_SEQUENCE)?;
     for _ in 0..sequences {
@@ -132,13 +132,26 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(Schema, Vec<Diagnostic>)> {
 }
 
 // The fewest bytes of one element of each list, so a count that the bytes
-// cannot hold is refused before anything is reserved for it.
-const MIN_TABLE: usize = 4 + 2 + 12 + 4 + 4 + 4;
-const MIN_FIELD: usize = 4 + 1 + 4 + 4 + 12;
-const MIN_INDEX: usize = 4 + 1 + 4 + 12;
-const MIN_TRIGGER: usize = 4 + 1;
-const MIN_SEQUENCE: usize = 4 + 1 + 12;
-const MIN_DIAGNOSTIC: usize = 1 + 4 + 4 + 12 + 4 + 1;
+// cannot hold is refused before anything is reserved for it. Each is the sum
+// of the sizes of the fixed parts of its record, as `Writer` writes them: a
+// bound that is too small only refuses later, and one that is too large
+// refuses a good entry.
+const MIN_TABLE: usize = 30;
+const MIN_FIELD: usize = 25;
+const MIN_INDEX: usize = 21;
+const MIN_TRIGGER: usize = 5;
+const MIN_SEQUENCE: usize = 17;
+const MIN_DIAGNOSTIC: usize = 26;
+
+// The breakdown of each bound, as `Writer` writes the fixed parts of a record.
+const _: () = {
+    assert!(MIN_TABLE == 4 + 2 + 12 + 4 + 4 + 4);
+    assert!(MIN_FIELD == 4 + 1 + 4 + 4 + 12);
+    assert!(MIN_INDEX == 4 + 1 + 4 + 12);
+    assert!(MIN_TRIGGER == 4 + 1);
+    assert!(MIN_SEQUENCE == 4 + 1 + 12);
+    assert!(MIN_DIAGNOSTIC == 1 + 4 + 4 + 12 + 4 + 1);
+};
 
 // Presence and truth bits of a table, a field, an index and a sequence.
 const T_FROZEN: u16 = 1;
@@ -957,6 +970,101 @@ mod tests {
         schema.insert_table(table("a", "A"));
         let bytes = encode(&schema, &[]).expect("encodes");
         assert!(decode(&bytes).is_none());
+    }
+
+    fn span_at(start: u32) -> FileSpan {
+        FileSpan {
+            file: FileId::UNKNOWN,
+            span: Span {
+                start,
+                end: start + 1,
+            },
+        }
+    }
+
+    #[test]
+    fn a_diagnostic_of_each_severity_with_labels_and_help_comes_back() {
+        let base = Diagnostic::error(SCHEMA0001, "m".to_string(), span_at(3))
+            .with_label(span_at(9), "here".to_string())
+            .with_label(span_at(11), "and here".to_string())
+            .with_help("try this".to_string());
+        let with = |severity| Diagnostic {
+            severity,
+            ..base.clone()
+        };
+        let diagnostics = vec![
+            with(Severity::Error),
+            with(Severity::Warning),
+            with(Severity::Info),
+            with(Severity::Hint),
+            Diagnostic::error(SCHEMA0001, "plain".to_string(), span_at(0)),
+        ];
+        let bytes = encode(&Schema::empty(), &diagnostics).expect("encodes");
+        let (_, back) = decode(&bytes).expect("decodes");
+        assert_eq!(back, diagnostics);
+    }
+
+    #[test]
+    fn a_schema_without_the_metaschema_comes_back_without_it() {
+        let mut schema = Schema::empty();
+        let bytes = encode(&schema, &[]).expect("encodes");
+        assert!(!decode(&bytes).expect("decodes").0.metaschema_enabled());
+        schema.enable_metaschema();
+        let bytes = encode(&schema, &[]).expect("encodes");
+        assert!(decode(&bytes).expect("decodes").0.metaschema_enabled());
+    }
+
+    #[test]
+    fn bytes_left_over_after_the_records_or_the_pool_are_refused() {
+        let mut schema = Schema::empty();
+        schema.insert_table(table("a", "A"));
+        let bytes = encode(&schema, &[]).expect("encodes");
+        assert!(decode(&bytes).is_some());
+
+        let mut records = bytes.clone();
+        records.push(0);
+        assert!(decode(&records).is_none());
+
+        // One more byte in the pool, which no record names.
+        let at = MAGIC.len() + 4;
+        let pool = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        let mut grown = bytes;
+        grown[at..at + 4].copy_from_slice(&(pool + 1).to_le_bytes());
+        grown.insert(at + 4 + pool as usize, b'x');
+        assert!(decode(&grown).is_none());
+    }
+
+    #[test]
+    fn a_table_flag_that_the_codec_does_not_know_is_refused() {
+        let encoded_with = |hidden: bool| {
+            let mut schema = Schema::empty();
+            let mut one = table("a", "A");
+            one.hidden = hidden;
+            schema.insert_table(one);
+            encode(&schema, &[]).expect("encodes")
+        };
+        let plain = encoded_with(false);
+        let hidden = encoded_with(true);
+        // The flags are a little endian u16: `hidden` is bit 1 of the first byte.
+        let at = plain.iter().zip(&hidden).position(|(a, b)| a != b).unwrap();
+        assert_eq!(hidden[at], plain[at] | 2);
+        assert!(decode(&plain).is_some());
+
+        let mut unknown = plain.clone();
+        unknown[at + 1] |= 0x80;
+        assert!(decode(&unknown).is_none(), "bit 15 is no flag");
+
+        let mut on_without_set = plain.clone();
+        on_without_set[at + 1] |= 0x20;
+        assert!(
+            decode(&on_without_set).is_none(),
+            "on with no encryption set"
+        );
+
+        let mut on_and_set = plain;
+        on_and_set[at + 1] |= 0x30;
+        let (schema, _) = decode(&on_and_set).expect("encryption on and set");
+        assert_eq!(schema.table("a").unwrap().encryption, Some(true));
     }
 
     #[test]

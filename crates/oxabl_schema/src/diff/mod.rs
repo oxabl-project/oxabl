@@ -309,7 +309,7 @@ fn table_diff(pair: &Pair<'_, Table>, resolved: &Resolved) -> Option<TableDiff> 
 fn field_diffs(a: &Table, b: &Table, resolved: &Resolved) -> Vec<FieldDiff> {
     let renames = resolved
         .fields
-        .get(a.name.as_ref())
+        .get(a.name.as_str())
         .map_or(&[][..], Vec::as_slice);
     let (fa, fb): (Vec<&Field>, Vec<&Field>) =
         (a.fields.iter().collect(), b.fields.iter().collect());
@@ -329,7 +329,7 @@ fn field_diffs(a: &Table, b: &Table, resolved: &Resolved) -> Vec<FieldDiff> {
 fn index_diffs(a: &Table, b: &Table, resolved: &Resolved) -> Vec<IndexDiff> {
     let renames = resolved
         .indexes
-        .get(a.name.as_ref())
+        .get(a.name.as_str())
         .map_or(&[][..], Vec::as_slice);
     let (ia, ib): (Vec<&Index>, Vec<&Index>) =
         (a.indexes.iter().collect(), b.indexes.iter().collect());

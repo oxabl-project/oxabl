@@ -39,10 +39,15 @@ fn config_error(error: ConfigError) -> RemoteError {
         ConfigError::TrustOverride(variable) => refusal(variable),
         // A file that is there and refused is a mistake in the repository. As a
         // note it hides in CI, where every unit then compiles.
-        ConfigError::UnknownKey(_)
-        | ConfigError::Parse(_)
-        | ConfigError::Invalid(_)
-        | ConfigError::NotRegularFile(_) => {
+        // The client's texts for these two name the client crate, which an
+        // oxabl user does not install: say what to do with oxabl.
+        ConfigError::NewerFormat { found, reads, .. } => RemoteError::Refused(format!(
+            "cannot use .oxabl/cache.toml: it has format {found}, and this oxabl reads format {reads} or lower; upgrade oxabl"
+        )),
+        ConfigError::UnknownKey(key) => RemoteError::Refused(format!(
+            "cannot use .oxabl/cache.toml: unknown key `{key}`; the file may need a newer oxabl"
+        )),
+        ConfigError::Parse(_) | ConfigError::Invalid(_) | ConfigError::NotRegularFile(_) => {
             RemoteError::Refused(format!("cannot use .oxabl/cache.toml: {error}"))
         }
         other => RemoteError::Unavailable(other.to_string()),

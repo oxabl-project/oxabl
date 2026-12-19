@@ -84,7 +84,7 @@ pub mod what_if;
 pub use dispatch::{ClientContext, Dispatch, MethodError, MethodResult};
 pub use handshake::{default_dispatch, register_handshake};
 pub use idle::{Activity, Busy, DEFAULT_IDLE_TIMEOUT, IDLE_TIMEOUT_VARIABLE, parse_idle_timeout};
-pub use listener::{Listener, Stopper, connection_over};
+pub use listener::{Listener, Stopper, connection_over, forwarding_connection_over};
 pub use methods::register_methods;
 pub use registry::{
     DaemonState, Discovery, daemon_state, discover, process_is_alive, register,

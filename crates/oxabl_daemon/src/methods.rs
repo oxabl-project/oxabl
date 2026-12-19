@@ -188,7 +188,7 @@ fn impact(
 fn cross_file_refusal(root: &Path) -> Option<String> {
     let (config, _warnings) = oxabl_pipeline::PipelineConfig::resolve_style_only(
         root,
-        &oxabl_pipeline::ConfigOverrides::default(),
+        &oxabl_pipeline::ConfigOverrides::from_environment(),
     );
     (!config.searches_any_path()).then(|| NO_INCLUDE_CONFIGURATION.to_string())
 }
@@ -1351,7 +1351,7 @@ fn resolve_pass_config(
     }
     let (config, _warnings, inputs) = oxabl_pipeline::PipelineConfig::resolve_with_inputs(
         root,
-        &oxabl_pipeline::ConfigOverrides::default(),
+        &oxabl_pipeline::ConfigOverrides::from_environment(),
     );
     (
         Arc::new(config),
@@ -1421,7 +1421,11 @@ fn build_workspace_from(
     let (config, config_stamps, reused_config) = resolve_pass_config(root, generations, previous);
     let pass_list = resolve_pass_files(root, &config, start, reused_config)?;
     let disk = config.file_system();
-    let fs = pass::pass_file_system(overlay.clone(), config.file_system());
+    let fs = pass::pass_file_system(
+        overlay.clone(),
+        config.file_system(),
+        previous.map(|previous| Arc::clone(&previous.kept)),
+    );
     let collect = |path: &Path, expansion: &Expansion, result: &LintResult, fs: &dyn FileSystem| {
         pass::Inspected {
             symbols: collect_symbols(path, expansion, result, fs),
@@ -1440,8 +1444,15 @@ fn build_workspace_from(
         if reused_config && Arc::ptr_eq(&previous.config, &config) {
             // The configuration is the one the pass read, so only the usage
             // rows can differ: a pass that kept none cannot start a pass that
-            // does.
-            return previous.kept.same_config(&config, generations.usage);
+            // does. A full comparison would hash the whole schema, which a
+            // pass after each edit must not pay for. The assertion compares
+            // every other field of the key.
+            debug_assert!(
+                previous
+                    .kept
+                    .same_config_but_schema(&config, previous.kept.keeps_usage())
+            );
+            return previous.kept.keeps_usage() == generations.usage;
         }
         previous.generations.config == generations.config
             && previous.generations.schema == generations.schema
@@ -1530,7 +1541,7 @@ fn collect_symbols(
         };
         let name = source
             .get(root_span.start as usize..root_span.end as usize)
-            .unwrap_or(symbol.name.as_ref())
+            .unwrap_or(symbol.name.as_str())
             .to_string();
         rows.push(SymbolRow {
             id: format!("{}:{}:{}", path.display(), root_span.start, id.raw()),

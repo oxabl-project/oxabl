@@ -55,13 +55,23 @@ fn control_clean_complete_block_no_fp() {
 }
 
 /// The issue's exact shape: a DO WHILE header with no body and no END. The
-/// missing-END parse error is recovered, the DO survives with its
-/// while_condition, and the `lCheck` header read is counted.
+/// compiler accepts the text, so the parser records no error. The DO survives
+/// with its while_condition, and the `lCheck` header read is counted. With
+/// another END in the text the missing-END parse error is recovered and the
+/// DO survives the same way.
 #[test]
 fn issue_snippet_incomplete_block_no_fp() {
-    let src = "def var lCheck as log no-undo.\n\
-               do while not lCheck on error undo, retry on endkey undo, retry:\n";
-    let (msgs, nerr) = unused(src);
+    let header = "def var lCheck as log no-undo.\n\
+                  do while not lCheck on error undo, retry on endkey undo, retry:\n";
+    let (msgs, nerr) = unused(header);
+    assert_eq!(nerr, 0, "the compiler accepts the unterminated block");
+    assert!(
+        !msgs.iter().any(|m| m.contains("lCheck")),
+        "FP on `lCheck`: {msgs:?}"
+    );
+
+    let src = format!("do:\nend.\n{header}");
+    let (msgs, nerr) = unused(&src);
     assert!(
         nerr >= 1,
         "the unterminated block must still report an error"

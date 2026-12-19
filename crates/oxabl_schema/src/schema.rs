@@ -408,7 +408,7 @@ impl Table {
         if let Some(f) = self.get_field(name) {
             return FieldResolution::Unique(f);
         }
-        let prefix = name.as_ref();
+        let prefix = name.as_str();
         let mut it = self.fields.iter().filter(|f| f.name.starts_with(prefix));
         match (it.next(), it.next()) {
             (Some(f), None) => FieldResolution::Unique(f),
@@ -708,7 +708,7 @@ impl Schema {
     fn prefix_matches(&self, prefix: &str) -> PrefixMatch {
         let start = self
             .by_name
-            .partition_point(|id| self.arena[id.index()].name.as_ref() < prefix);
+            .partition_point(|id| self.arena[id.index()].name.as_str() < prefix);
         let mut it = self.by_name[start..]
             .iter()
             .take_while(|id| self.arena[id.index()].name.starts_with(prefix));
@@ -734,7 +734,7 @@ impl Schema {
         let id = TableId::new(self.arena.len() as u32);
         let at = self
             .by_name
-            .partition_point(|i| self.arena[i.index()].name.as_ref() < table.name.as_ref());
+            .partition_point(|i| self.arena[i.index()].name.as_str() < table.name.as_str());
         self.by_name.insert(at, id);
         self.tables.insert(table.name.clone(), id);
         self.arena.push(table);
@@ -771,10 +771,10 @@ impl Schema {
     /// The position of `id` among `by_name`. The table must still carry the
     /// name that `by_name` was sorted by.
     fn by_name_position(&self, id: TableId) -> Option<usize> {
-        let name = self.arena.get(id.index())?.name.as_ref();
+        let name = self.arena.get(id.index())?.name.as_str();
         let start = self
             .by_name
-            .partition_point(|i| self.arena[i.index()].name.as_ref() < name);
+            .partition_point(|i| self.arena[i.index()].name.as_str() < name);
         self.by_name[start..]
             .iter()
             .position(|i| *i == id)
@@ -795,7 +795,7 @@ impl Schema {
         table.display_name = to.to_string();
         self.tables.insert(table.name.clone(), id);
         let at = self.by_name.partition_point(|i| {
-            self.arena[i.index()].name.as_ref() < self.arena[id.index()].name.as_ref()
+            self.arena[i.index()].name.as_str() < self.arena[id.index()].name.as_str()
         });
         self.by_name.insert(at, id);
     }

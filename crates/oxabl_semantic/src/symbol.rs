@@ -385,8 +385,8 @@ pub struct Symbol {
     pub table_id: Option<oxabl_schema::TableId>,
 }
 
-// Lock the size of a symbol deliberately: a file has one for each declaration.
-// Gated to 64-bit; bump the bound deliberately.
+// The size of a symbol is locked: a file has one for each declaration. The check
+// runs on 64-bit targets only. Raise the bound only on purpose.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Symbol>() <= 64);
 
@@ -663,6 +663,11 @@ pub struct Site {
     /// the statement creates, changes or deletes.
     pub write: bool,
 }
+
+// The size of a site is locked: the file has one for each name it writes. The
+// check runs on 64-bit targets only. Raise the bound only on purpose.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Site>() <= 32);
 
 /// What a [`Site`] names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1426,7 +1431,7 @@ mod tests {
             }
             let mut rows: Vec<(String, ClassLookup)> = table
                 .class_lookups()
-                .map(|(n, l)| (n.as_ref().to_string(), l))
+                .map(|(n, l)| (n.as_str().to_string(), l))
                 .collect();
             rows.sort_by_key(|(_, l)| format!("{l:?}"));
             results.push(rows);

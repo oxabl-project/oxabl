@@ -565,7 +565,7 @@ v-total = v-base:calc-total().
     let (_stmts, sem, _diags) = lint_with_index(source, &workspace);
     let resolved = sem.references.iter().any(|(_, r)| {
         matches!(r, oxabl_semantic::Resolution::Resolved(sym)
-            if sem.symbols.get(*sym).name.as_ref() == "calc-total")
+            if sem.symbols.get(*sym).name.as_str() == "calc-total")
     });
     assert!(
         resolved,

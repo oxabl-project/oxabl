@@ -20,6 +20,9 @@ pub enum UnitStatus {
     Skipped(String),
     /// The build stopped before the unit compiled.
     NotRun,
+    /// The unit needed no work. The report holds such a unit only when the
+    /// compile that made its outputs gave messages.
+    UpToDate,
 }
 
 impl UnitStatus {
@@ -29,8 +32,35 @@ impl UnitStatus {
             UnitStatus::Failed => "fail",
             UnitStatus::Skipped(_) => "skipped",
             UnitStatus::NotRun => "not-run",
+            UnitStatus::UpToDate => "up-to-date",
         }
     }
+
+    /// The word of the unit's line in the text of a build.
+    fn label(&self) -> &'static str {
+        match self {
+            UnitStatus::Compiled => "compiled",
+            UnitStatus::Fetched(_) => "fetched",
+            UnitStatus::Failed => "failed",
+            UnitStatus::Skipped(_) => "skipped",
+            UnitStatus::NotRun => "not run",
+            UnitStatus::UpToDate => "up to date",
+        }
+    }
+}
+
+/// Which units the text of a build names. The counts are always last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listing {
+    /// The failed and not-run units and every unit with messages
+    /// (`--quiet`).
+    Problems,
+    /// Every unit the build compiled, fetched, failed or did not run, and
+    /// every up-to-date unit with messages, and one line that counts the
+    /// skipped units (the default).
+    Touched,
+    /// `Touched` and every up-to-date unit (`--all`).
+    All,
 }
 
 /// One unit of the rebuild set, and the skipped units.
@@ -57,6 +87,9 @@ pub struct Summary {
     pub not_run: usize,
     pub tainted: usize,
     pub up_to_date: usize,
+    /// The warnings of the units of the report, those of up-to-date units
+    /// included.
+    pub warnings: usize,
 }
 
 /// What the caches did in one build.
@@ -128,6 +161,11 @@ pub struct BuildReport {
     /// The databases whose schema image the build reused, and the ones it
     /// imaged.
     pub schema_images: SchemaImages,
+    /// Every up-to-date unit, sorted by path, for [`Listing::All`].
+    pub up_to_date: Vec<String>,
+    /// The log file of the build, `<state>/logs/<build id>/build.log`, when
+    /// it was written.
+    pub log: Option<std::path::PathBuf>,
 }
 
 impl CacheReport {
@@ -157,6 +195,33 @@ impl CacheReport {
         }
         Some(format!("{}: {}", self.label, parts.join(", ")))
     }
+}
+
+/// Whether the text of a build with `listing` names `unit`.
+fn listed(unit: &UnitReport, listing: Listing) -> bool {
+    match listing {
+        Listing::Problems => {
+            matches!(unit.status, UnitStatus::Failed | UnitStatus::NotRun)
+                || !unit.messages.is_empty()
+        }
+        // A skipped unit stays skipped build after build: the default text
+        // counts them in one line.
+        Listing::Touched => !matches!(unit.status, UnitStatus::Skipped(_)),
+        Listing::All => true,
+    }
+}
+
+/// `<type> <number> <file>:<row>:<column>: <text>`; a message with row 0 and
+/// column 0 has no position.
+fn message_line(message: &CompilerMessage) -> String {
+    let at = match (message.row.as_str(), message.column.as_str()) {
+        ("0", "0") => String::new(),
+        (row, column) => format!(":{row}:{column}"),
+    };
+    format!(
+        "{} {} {}{at}: {}",
+        message.kind, message.number, message.file, message.text
+    )
 }
 
 /// A message with row 0 and column 0 has no position.
@@ -220,6 +285,7 @@ impl BuildReport {
                 "not_run": summary.not_run,
                 "tainted": summary.tainted,
                 "up_to_date": summary.up_to_date,
+                "warnings": summary.warnings,
             },
             "cache": {
                 "label": self.cache.label,
@@ -262,38 +328,55 @@ impl BuildReport {
                 "imaged": self.schema_images.imaged,
             },
             "notes": self.notes,
+            "log": self.log.as_ref().map(|log| log.to_string_lossy()),
             "units": units,
         })
     }
 
-    /// The report as text: each failed unit and each compiled unit with
-    /// messages, with its messages, then the counts.
-    pub fn to_text(&self) -> String {
+    /// The report as text: one line for each unit that `listing` names,
+    /// sorted by path, each with its note and its messages below it, then
+    /// the counts.
+    pub fn to_text(&self, listing: Listing) -> String {
         let mut out = String::new();
-        for unit in &self.units {
-            match &unit.status {
-                UnitStatus::Failed => out.push_str(&format!("failed    {}\n", unit.path)),
-                UnitStatus::NotRun => out.push_str(&format!("not run   {}\n", unit.path)),
-                UnitStatus::Compiled if !unit.messages.is_empty() => {
-                    out.push_str(&format!("compiled  {}\n", unit.path))
-                }
-                _ => continue,
+        let mut lines: Vec<(&str, Option<&UnitReport>)> = self
+            .units
+            .iter()
+            .filter(|unit| listed(unit, listing))
+            .map(|unit| (unit.path.as_str(), Some(unit)))
+            .collect();
+        if listing == Listing::All {
+            let reported: std::collections::HashSet<&str> =
+                self.units.iter().map(|unit| unit.path.as_str()).collect();
+            lines.extend(
+                self.up_to_date
+                    .iter()
+                    .filter(|path| !reported.contains(path.as_str()))
+                    .map(|path| (path.as_str(), None)),
+            );
+            lines.sort_by(|a, b| a.0.cmp(b.0));
+        }
+        for (path, unit) in lines {
+            let Some(unit) = unit else {
+                out.push_str(&format!("{:<10} {path}\n", UnitStatus::UpToDate.label()));
+                continue;
+            };
+            out.push_str(&format!("{:<10} {path}\n", unit.status.label()));
+            if let UnitStatus::Skipped(why) = &unit.status
+                && !why.is_empty()
+            {
+                out.push_str(&format!("  {why}\n"));
             }
             if let Some(note) = &unit.note {
                 out.push_str(&format!("  {note}\n"));
             }
             for message in &unit.messages {
-                let at = match (message.row.as_str(), message.column.as_str()) {
-                    ("0", "0") => String::new(),
-                    (row, column) => format!(":{row}:{column}"),
-                };
-                out.push_str(&format!(
-                    "  {} {} {}{at}: {}\n",
-                    message.kind, message.number, message.file, message.text
-                ));
+                out.push_str(&format!("  {}\n", message_line(message)));
             }
         }
         let s = &self.summary;
+        if listing == Listing::Touched && s.skipped > 0 {
+            out.push_str(&format!("skipped {}, see --all\n", s.skipped));
+        }
         out.push_str(&format!("compiled {}", s.compiled));
         if s.fetched > 0 {
             out.push_str(&format!(", fetched {}", s.fetched));
@@ -310,11 +393,13 @@ impl BuildReport {
         if s.skipped > 0 {
             out.push_str(&format!(", skipped {}", s.skipped));
         }
-        out.push_str(&format!(
-            ", {} up to date in {:.1}s\n",
-            s.up_to_date,
-            self.elapsed_ms as f64 / 1000.0
-        ));
+        out.push_str(&format!(", {} up to date", s.up_to_date));
+        match s.warnings {
+            0 => {}
+            1 => out.push_str(", 1 warning"),
+            warnings => out.push_str(&format!(", {warnings} warnings")),
+        }
+        out.push_str(&format!(" in {:.1}s\n", self.elapsed_ms as f64 / 1000.0));
         if let Some(line) = self.cache.line() {
             out.push_str(&line);
             out.push('\n');

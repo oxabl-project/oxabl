@@ -92,11 +92,7 @@ fn deliver(
 
 fn expected(ctx: &Ctx<'_>, unit: u32, files: &[ArtifactPath]) -> bool {
     let mut got: Vec<&str> = files.iter().map(|file| file.0.as_str()).collect();
-    let mut want: Vec<&str> = ctx.infos[&unit]
-        .expected
-        .iter()
-        .map(|e| e.artifact.as_str())
-        .collect();
+    let mut want: Vec<&str> = ctx.infos[&unit].artifacts().collect();
     got.sort_unstable();
     want.sort_unstable();
     got == want

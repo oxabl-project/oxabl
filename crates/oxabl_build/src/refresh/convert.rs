@@ -166,7 +166,10 @@ impl Converter<'_> {
                     name: None,
                 });
             }
-            if closure.path.is_none() {
+            // A name that the analysis did not take, in a branch it decided, is
+            // not read by a compile in the same environment, so a file that is
+            // missing there is no unknown input.
+            if closure.path.is_none() && !closure.decided {
                 let computed = closure.name.contains(['{', '&']);
                 analysis.unresolved.push(Unresolved {
                     kind: EdgeKind::ConditionalInclude,

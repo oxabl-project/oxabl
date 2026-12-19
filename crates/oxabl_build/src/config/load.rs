@@ -16,14 +16,19 @@ pub struct BuildWorkspace {
 
 impl BuildWorkspace {
     /// Open the workspace at `root`, or at the nearest ancestor of the current
-    /// directory that holds an `oxabl.toml`.
+    /// directory that holds an `oxabl.toml`. It reads no environment variable.
     pub fn open(root: Option<&Path>) -> Result<Self, BuildError> {
-        Self::open_with(root, None)
+        Self::open_with(root, None, None)
     }
 
-    /// Like [`BuildWorkspace::open`], with `overlay` merged over `oxabl.toml`.
-    /// With an overlay, `oxabl.toml` may be absent.
-    pub fn open_with(root: Option<&Path>, overlay: Option<&Overlay>) -> Result<Self, BuildError> {
+    /// Like [`BuildWorkspace::open`], with `overlay` merged over `oxabl.toml`
+    /// and `dlc_from_environment`, the value of `OXABL_DLC_SOURCES`, over
+    /// `[workspace.sources].dlc`. With an overlay, `oxabl.toml` may be absent.
+    pub fn open_with(
+        root: Option<&Path>,
+        overlay: Option<&Overlay>,
+        dlc_from_environment: Option<&Path>,
+    ) -> Result<Self, BuildError> {
         let root = match root {
             Some(root) => absolute(root)?,
             None => {
@@ -38,7 +43,7 @@ impl BuildWorkspace {
         };
         let layers = Layers::read(&root, overlay)?;
         let config = layers.parse()?;
-        let settings = BuildSettings::lower(&config, &root)?;
+        let settings = BuildSettings::lower(&config, &root, dlc_from_environment)?;
         Ok(BuildWorkspace {
             config,
             settings,

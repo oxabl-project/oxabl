@@ -86,7 +86,9 @@ pub fn answer_what_if(
     };
     let config = &ready.workspace.config;
     let overlay = host.with(|sessions| sessions.for_root(root).buffer_overlay());
-    let fs = pass_file_system(overlay, config.file_system());
+    // A what-if reads every file fresh: no stamp of an earlier pass applies to a
+    // proposed schema.
+    let fs = pass_file_system(overlay, config.file_system(), None);
     let files: Vec<_> = request
         .files
         .iter()

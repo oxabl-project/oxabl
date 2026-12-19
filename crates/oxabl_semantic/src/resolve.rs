@@ -27,11 +27,11 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use oxabl_ast::{
-    AccessModifier, AstPools, BufferTarget, CreateTarget, DataType, DisplayItem, ExprId, ExprList,
-    Expression, ExpressionKind, FoldedNameId, FoldedNames, FrameField, HandleParamKind, Identifier,
-    NodeId, OnAction, OnKind, ParameterDirection, ParameterExtent, ParameterType,
-    PersistentRunTarget, RunTarget, Span, Statement, StatementKind, StmtId, StmtList,
-    StreamOperation, SubscribeTarget, TypeArguments, TypeSource, UsingSource,
+    AccessModifier, AstPools, BufferTarget, CreateHandle, CreateTarget, DataType, DisplayItem,
+    ExprId, ExprList, Expression, ExpressionKind, FoldedNameId, FoldedNames, FrameField,
+    HandleParamKind, Identifier, NodeId, OnAction, OnKind, ParameterDirection, ParameterExtent,
+    ParameterType, PersistentRunTarget, RunTarget, Span, Statement, StatementKind, StmtId,
+    StmtList, StreamOperation, SubscribeTarget, TypeArguments, TypeSource, UsingSource,
 };
 use oxabl_common::{Diagnostic, VirtualSpan};
 use oxabl_lexer::is_builtin_function;
@@ -1052,13 +1052,13 @@ impl<'a> Walker<'a> {
             }
             // A widget create's TRIGGERS phrase: one scope for all its trigger bodies.
             StatementKind::Create {
-                target: CreateTarget::Handle { triggers, .. },
+                target: CreateTarget::Handle(create),
                 ..
-            } if !triggers.is_empty() => {
+            } if !create.triggers.is_empty() => {
                 let ts = self
                     .tree
                     .push(ScopeKind::Trigger, scope, stmt.id, self.scope_span(stmt));
-                for trigger in triggers {
+                for trigger in &create.triggers {
                     if let oxabl_ast::OnAction::Block(body) = &trigger.action {
                         self.walk_statement(self.ctx.pools.stmt(*body), ts);
                     }
@@ -4123,7 +4123,7 @@ impl<'a> ResolveWalker<'a> {
                         self.walk_expression(w, scope, AccessMode::Read);
                     }
                 }
-                self.walk_except_fields(items, except, scope);
+                self.walk_except_fields(items, self.ctx.pools.exprs(*except), scope);
                 if let Some(fr) = frame {
                     self.resolve_statement_ident(
                         fr,
@@ -4527,16 +4527,17 @@ impl<'a> ResolveWalker<'a> {
                         AccessMode::Write,
                     );
                 }
-                CreateTarget::Handle {
-                    handle,
-                    widget_pool,
-                    class,
-                    assignments,
-                    triggers,
-                    connect,
-                    for_table,
-                    ..
-                } => {
+                CreateTarget::Handle(create) => {
+                    let CreateHandle {
+                        handle,
+                        widget_pool,
+                        class,
+                        assignments,
+                        triggers,
+                        connect,
+                        for_table,
+                        ..
+                    } = &**create;
                     // Under a FRAME or PARENT the widget tree owns the widget, so
                     // the handle needs no later read.
                     let owned = assignments.iter().any(|a| {
@@ -5187,11 +5188,12 @@ impl<'a> ResolveWalker<'a> {
         // both win over the schema table, matching ABL shadowing rules.
         // Function calls (Functions/Procedures) never reach this fallback —
         // a call named like a table stays `NotInScope`.
+        // The name may carry its database: `CAN-FIND(sports.customer ...)`.
         if self.ctx.schema_loaded
             && namespaces.contains(&NamespaceId::Buffers)
-            && let Some(tid) = self.ctx.schema.table_id(&atom)
+            && let Some((tid, table_atom)) = self.schema_table_of(&atom)
         {
-            let bsym = self.synth_table_buffer_symbol(tid, &atom, id);
+            let bsym = self.synth_table_buffer_symbol(tid, &table_atom, id);
             self.references.insert(expr_id, Resolution::Resolved(bsym));
             self.bump_count(bsym, mode);
             return;
@@ -8235,6 +8237,17 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
+    /// The schema table that `atom` names, written plain or with its database
+    /// in front, and the atom of the plain name.
+    fn schema_table_of(&self, atom: &OxablAtom) -> Option<(TableId, OxablAtom)> {
+        let schema = self.ctx.schema;
+        if let Some(tid) = schema.table_id(atom) {
+            return Some((tid, atom.clone()));
+        }
+        let plain = fold_atom(strip_db_qualifier(atom)?);
+        Some((schema.table_id(&plain)?, plain))
+    }
+
     /// Return the synthesized default-buffer symbol for schema table `tid`,
     /// minting one on first use. Same synthetic conventions as
     /// [`Self::synth_field_symbol`]; the symbol carries the `table_id` link
@@ -8919,7 +8932,7 @@ fn is_system_namespace(name: &OxablAtom) -> bool {
         "infragistics.",
         "telerik.",
     ];
-    let folded = name.as_ref();
+    let folded = name.as_str();
     SHIPPED.iter().any(|prefix| folded.starts_with(prefix))
 }
 
@@ -9029,10 +9042,10 @@ pub(crate) fn lookup_supertype_in(
 /// `Progress.Lang.Object`.
 fn names_root_object(imports: &ImportContext, raw: &str) -> bool {
     match imports.explicit(raw) {
-        Some(qualified) => qualified.as_atom().as_ref() == "progress.lang.object",
+        Some(qualified) => qualified.as_atom().as_str() == "progress.lang.object",
         None => {
             let folded = fold_atom(raw);
-            folded.as_ref() == "progress.lang.object" || folded.as_ref() == "object"
+            folded.as_str() == "progress.lang.object" || folded.as_str() == "object"
         }
     }
 }
@@ -12305,7 +12318,7 @@ mod tests {
                     expression: use_x,
                     when_condition: None,
                 }],
-                except: vec![],
+                except: oxabl_ast::ExprList::EMPTY,
                 frame: None,
             }),
         ];
@@ -13764,7 +13777,7 @@ mod class_site_guard_tests {
         resolve_pass(stmts, &ctx, &tree, &mut symbols, rev);
         let mut names: Vec<String> = symbols
             .class_lookups()
-            .map(|(name, _)| name.as_ref().to_string())
+            .map(|(name, _)| name.as_str().to_string())
             .collect();
         names.sort();
         names
@@ -13836,7 +13849,7 @@ mod class_site_guard_tests {
                 sem.references.iter().any(|(_, resolution)| matches!(
                     resolution,
                     Resolution::Unresolved { reason: UnresolvedReason::External, name }
-                        if name.as_ref() == "application"
+                        if name.as_str() == "application"
                 )),
                 "{:?}",
                 sem.references

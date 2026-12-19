@@ -355,6 +355,7 @@ fn every_pipeline_re_export_is_pinned_item_by_item() {
         include_paths: Vec::new(),
         schema_path: None,
         style: None,
+        dlc_sources: None,
     };
     let _resolve: fn(
         &WorkspaceConfig,

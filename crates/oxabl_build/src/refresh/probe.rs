@@ -214,6 +214,7 @@ mod tests {
             ino_high: stat.ino_high,
             dev: stat.dev,
             hash: Some([1; 32]),
+            tokens: None,
             observed_ns: stat.mtime_ns + 10 * RACY_NS,
             changed_gen: 1,
             tracked_by: 1,

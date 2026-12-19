@@ -24,6 +24,10 @@ examples:
   cargo xtask mutants --check-baseline mutants.out";
 
 const DEFAULT_BASE: &str = "origin/master";
+/// The longest that one `cargo build` of a mutant may run, in seconds. A mutant
+/// can make the compiler loop for ever (a loop in a `const` block whose counter
+/// no longer counts), and cargo-mutants applies its test timeout to tests only.
+const BUILD_TIMEOUT_SECONDS: &str = "600";
 const DIFF_OUTPUT_RELATIVE: &str = "target/xtask-mutants/branch.diff";
 const CARGO_MUTANTS: Need = Need::Tool {
     name: "cargo-mutants",
@@ -165,8 +169,21 @@ fn build_cargo_args(diff_path: Option<&Path>, forwarded: &[String]) -> Vec<Strin
         args.push("--in-diff".to_owned());
         args.push(path.to_string_lossy().into_owned());
     }
+    if !has_build_timeout(forwarded) {
+        args.push("--build-timeout".to_owned());
+        args.push(BUILD_TIMEOUT_SECONDS.to_owned());
+    }
     args.extend(forwarded.iter().cloned());
     args
+}
+
+fn has_build_timeout(arguments: &[String]) -> bool {
+    arguments.iter().any(|arg| {
+        arg == "--build-timeout"
+            || arg.starts_with("--build-timeout=")
+            || arg == "--build-timeout-multiplier"
+            || arg.starts_with("--build-timeout-multiplier=")
+    })
 }
 
 fn workspace_root() -> PathBuf {
@@ -306,11 +323,39 @@ mod tests {
     fn builds_cargo_args_with_and_without_diff() {
         assert_eq!(
             build_cargo_args(None, &strings(&["-p", "oxabl_schema"])),
-            strings(&["mutants", "-p", "oxabl_schema"])
+            strings(&[
+                "mutants",
+                "--build-timeout",
+                BUILD_TIMEOUT_SECONDS,
+                "-p",
+                "oxabl_schema"
+            ])
         );
         assert_eq!(
             build_cargo_args(Some(Path::new("/tmp/branch.diff")), &strings(&["--list"])),
-            strings(&["mutants", "--in-diff", "/tmp/branch.diff", "--list"])
+            strings(&[
+                "mutants",
+                "--in-diff",
+                "/tmp/branch.diff",
+                "--build-timeout",
+                BUILD_TIMEOUT_SECONDS,
+                "--list"
+            ])
         );
+    }
+
+    #[test]
+    fn a_hung_build_ends_unless_the_caller_names_its_own_limit() {
+        let args = build_cargo_args(None, &strings(&["-p", "oxabl_schema"]));
+        assert!(args.contains(&"--build-timeout".to_owned()));
+        for own in [
+            &["--build-timeout", "30"][..],
+            &["--build-timeout=30"],
+            &["--build-timeout-multiplier", "4"],
+            &["--build-timeout-multiplier=4"],
+        ] {
+            let args = build_cargo_args(None, &strings(own));
+            assert_eq!(args.len(), own.len() + 1, "{own:?}");
+        }
     }
 }

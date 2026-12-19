@@ -376,7 +376,7 @@ fn a_proposal_loads_the_given_texts_then_the_delta() {
         customer
             .fields
             .iter()
-            .all(|f| !f.name.as_ref().eq_ignore_ascii_case("custname"))
+            .all(|f| !f.name.as_str().eq_ignore_ascii_case("custname"))
     );
 
     // A path that is no configured schema file.

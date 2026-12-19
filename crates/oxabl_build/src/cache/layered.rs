@@ -128,6 +128,11 @@ impl ArtifactCache for Layered {
         })
     }
 
+    fn reject(&self, keys: &[CompileKey]) {
+        self.near.reject(keys);
+        self.far.reject(keys);
+    }
+
     fn keep_local(&self, keys: &[CompileKey]) {
         if let Ok(mut local) = self.local.lock() {
             local.extend(keys.iter().copied());

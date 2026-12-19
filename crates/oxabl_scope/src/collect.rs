@@ -646,6 +646,7 @@ impl<'a> Collector<'a> {
             // not displayed, so it is not a reference.
             SK::Display { except, .. } if !except.is_empty() => {
                 let context = self.context(enclosing);
+                let except = self.pools.exprs(*except);
                 let first = self.pools.expr(except[0]).span;
                 let last = self.pools.expr(except[except.len() - 1]).span;
                 let spans = Spans {

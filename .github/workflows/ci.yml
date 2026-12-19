@@ -12,7 +12,8 @@ concurrency:
 
 # Two tiers. A pull request runs the fast tier: the jobs that `cargo xtask ci --changed --list`
 # selects for its changed paths. The merge queue (`merge_group`) runs every job, unless the
-# diff only bumps versions: then it runs the lint jobs only. A push to master
+# diff only bumps versions: then it runs the lint jobs only. A merge group or a `full-ci` run
+# leaves out `audit` when no lock file or manifest changed. A push to master
 # runs no job here: every master commit is a merge group that passed the full suite, and
 # `cache.yml` saves the caches of master. `workflow_dispatch` runs every job on request. The job
 # `CI` is the one required check.
@@ -70,6 +71,12 @@ jobs:
           else
             scoped=false
             list=$(cargo xtask ci --list)
+            # A full run keeps `audit` only when the changed paths select it (a lock file or a
+            # manifest), so a new advisory does not stop a merge that changes no dependency.
+            if [ "$EVENT" != workflow_dispatch ]; then
+              changed=$(cargo xtask ci --changed --base "$base" --list)
+              if ! grep -qx audit <<<"$changed"; then list=$(grep -vx audit <<<"$list"); fi
+            fi
           fi
           echo "$list"
           if [ "$scoped" = true ]; then
@@ -325,6 +332,23 @@ jobs:
       # cargo-fuzz (fuzz/README.md).
       - run: cargo xtask ci fuzz-targets
 
+  audit:
+    name: Audit
+    needs: changes
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'audit'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+          bins: cargo-audit@0.23.0
+      # The RustSec advisories of Cargo.lock and fuzz/Cargo.lock. Only a change of a lock file, a
+      # manifest or .cargo/audit.toml selects it, so a new advisory does not stop unrelated work;
+      # audit.yml runs it each night.
+      - run: cargo xtask ci audit
+
   wasm:
     name: WebAssembly client
     needs: changes
@@ -512,12 +536,12 @@ jobs:
 
   # The one required check. It passes when `changes` succeeded, the selection is not empty,
   # every selected job succeeded and no other job failed or was cancelled. A job that `changes`
-  # did not select is skipped, and a skipped job passes only then. A merge group or a run on
-  # request selects every job, so every job must have run there.
+  # did not select is skipped, and a skipped job passes only then. A run on request selects every
+  # job, and a merge group every job but `audit` when no dependency changed; those must have run.
   ci:
     name: CI
     if: always() && github.event.action != 'closed'
-    needs: [changes, check, test-archive, test, remote-cache, self-update, install-script, musl-binary, windows-binary, windows-lsp, windows-build, fmt, clippy, fuzz-targets, wasm, schema-drift, grammar-drift, vscode-client, vscode-e2e-build, vscode-e2e, vscode-e2e-windows]
+    needs: [changes, check, test-archive, test, remote-cache, self-update, install-script, musl-binary, windows-binary, windows-lsp, windows-build, fmt, clippy, fuzz-targets, audit, wasm, schema-drift, grammar-drift, vscode-client, vscode-e2e-build, vscode-e2e, vscode-e2e-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
