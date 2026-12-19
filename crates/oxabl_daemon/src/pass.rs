@@ -392,6 +392,7 @@ impl ConfigKey {
 /// A hash of the schema (`Schema::hash_content`). A schema
 /// that was parsed and one that was read from the cache give the same hash.
 fn schema_hash(config: &PipelineConfig) -> blake3::Hash {
+    oxabl_common::test_tally::count("daemon.schema-hash");
     let mut hashing = BufferedBlake3::new();
     config.schema.hash_content(&mut hashing);
     hashing.digest()
