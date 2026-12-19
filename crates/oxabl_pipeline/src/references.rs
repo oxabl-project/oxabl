@@ -28,6 +28,7 @@ use oxabl_semantic::{SiteTarget, SymbolFlags};
 use oxabl_workspace::is_include_fragment;
 
 use crate::navigate::{Key, is_member_kind};
+use crate::schema_document::SchemaObject;
 use crate::{
     BlockingFile, GraphFileId, Navigation, OutlineKind, OutlineSymbol, ReverseGraph, Subject,
     Target, format_blocking_files,
@@ -311,6 +312,20 @@ pub(crate) fn is_abbreviation(text: &str, name: &str) -> bool {
             .is_some_and(|head| head.eq_ignore_ascii_case(written.as_bytes()))
 }
 
+/// Where the last segment of the qualified name `text` (`table.field`) starts,
+/// and its length, when that segment is a proper prefix of `name`, ASCII case
+/// ignored: the field or table that a written abbreviation stands for. `None`
+/// for any other text, a call or a member access among them.
+fn abbreviated_segment(text: &str, name: &str) -> Option<(u32, u32)> {
+    if text.contains([':', '(', '[', ' ']) {
+        return None;
+    }
+    let at = text.rfind('.')? + 1;
+    let written = &text[at..];
+    (is_abbreviation(text, name) && !written.is_empty())
+        .then(|| Some((u32::try_from(at).ok()?, u32::try_from(written.len()).ok()?)))?
+}
+
 /// The references one unit holds.
 #[derive(Debug, Clone, Default)]
 pub struct UnitReferences {
@@ -449,6 +464,40 @@ pub struct Search {
 }
 
 impl Referent {
+    /// The referent of a table or a field of `schema`, for a search that
+    /// starts in a `.df` document and not in a unit. It is the key that go to
+    /// definition gives a use of the object in code, so a unit that binds a use
+    /// to the declaration is a place of it. `None` for an index and a sequence
+    /// (no use in code resolves to a key of theirs), for a name the schema does
+    /// not have, and for a table of the built-in metaschema.
+    #[must_use]
+    pub fn of_schema(schema: &oxabl_schema::Schema, object: &SchemaObject) -> Option<Referent> {
+        let (table, field) = match object {
+            SchemaObject::Table { table } => (table, None),
+            SchemaObject::Field { table, field } => (table, Some(field)),
+            SchemaObject::Index { .. } | SchemaObject::Sequence { .. } => return None,
+        };
+        let id = schema.table_id(&oxabl_schema::fold_atom(table))?;
+        let (path, def) = schema.table_source(id)?;
+        let (name, span) = match field {
+            None => (def.name.to_string(), def.source.span),
+            Some(field) => {
+                let found = def.field(field)?;
+                (found.name.to_string(), found.source.span)
+            }
+        };
+        Some(Referent {
+            keys: vec![Key::At(Target {
+                path: path.to_path_buf(),
+                span: Some(span),
+            })],
+            name,
+            reach: vec![Reach::Table(def.name.to_string())],
+            gaps: Vec::new(),
+            whole_name: false,
+        })
+    }
+
     /// Whether the referent is a member of a class (or of an interface): a
     /// method or a property that a class can override or implement.
     pub fn is_member(&self) -> bool {
@@ -1610,7 +1659,10 @@ impl Navigation<'_, '_> {
                 start: span.start + at as u32,
                 end: span.start + (at + name.len()) as u32,
             },
-            None => span,
+            None => abbreviated_segment(text, name).map_or(span, |(at, len)| VirtualSpan {
+                start: span.start.saturating_add(at),
+                end: span.start.saturating_add(at).saturating_add(len),
+            }),
         }
     }
 

@@ -43,6 +43,8 @@ mod completion;
 pub mod debounce;
 mod df_document;
 mod df_jobs;
+mod df_lens;
+mod df_references;
 pub mod diagnostics;
 mod doc_entry;
 pub mod document;
@@ -1809,7 +1811,11 @@ impl<'c> Server<'c> {
                             } else if req.method == "textDocument/codeLens" {
                                 self.handle_code_lens(req, &lens_tx)?;
                             } else if req.method == "codeLens/resolve" {
-                                self.handle_code_lens_resolve(req)?;
+                                if df_lens::is_df_lens(&req) {
+                                    self.handle_df_lens_resolve(req)?;
+                                } else {
+                                    self.handle_code_lens_resolve(req)?;
+                                }
                             } else if req.method == InlayHintRequest::METHOD {
                                 self.handle_inlay_hint(req)?;
                             } else if req.method == SemanticTokensFullRequest::METHOD {

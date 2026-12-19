@@ -21,15 +21,16 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use oxabl_index::calls::MAX_SITES;
+use oxabl_pipeline::schema_document::{GapSummary, SchemaObject, object_places, use_index_name};
 use oxabl_pipeline::{
     CallItem, Gap, IncomingCall, ItemKey, Occurrence, OutgoingCall, Reach, ReferenceMemo, Referent,
     RenameSubject, ReverseGraph, Target, UnitIncoming, UnitReferences, dedupe_spans, fold_gaps,
     includers_of,
 };
 
-use crate::SessionHost;
 use crate::db::{NavigationUnit, with_navigation};
 use crate::methods::{ReferenceGraph, reference_graph};
+use crate::{SessionHost, canonical_path};
 
 /// The most other units one request analyses.
 pub const MAX_UNITS: usize = 2_000;
@@ -60,6 +61,17 @@ pub enum ReferenceQuery {
         file: PathBuf,
         offset: u32,
         new_name: Option<String>,
+    },
+    /// The places that name a table, a field or an index of the schema, asked
+    /// from a `.df` document: the uses in code, and the places of the
+    /// configured `.df` files that name it. No unit asks, so `root` of
+    /// [`answer_references`] is only the file the request is about.
+    Schema {
+        object: SchemaObject,
+        include_declaration: bool,
+        /// The path and the text of the `.df` document the cursor is in. The
+        /// editor holds the text, and the disk may hold another.
+        document: Option<(PathBuf, Arc<str>)>,
     },
     /// The callers of an item.
     Incoming(CallItem),
@@ -248,22 +260,55 @@ pub fn answer_batch(
         answers: queries.iter().map(|_| Err(error.clone())).collect(),
         analysed: Vec::new(),
     };
-    let locals = match analyse(host, session_root, root, |unit| {
-        let (mut read, mut memo) = (HashMap::new(), ReferenceMemo::default());
-        let label = || format!("references {}", root.display());
-        let locals = oxabl_common::test_tally::within(label, || {
-            queries
-                .iter()
-                .map(|query| local_answer(unit, query, &mut read, &mut memo))
-                .collect::<Vec<_>>()
-        });
-        report_tally(&label());
-        locals
-    }) {
-        None => return every(ReferenceError::Modified),
-        Some(Err(reason)) => return every(ReferenceError::Failed(reason)),
-        Some(Ok(locals)) => locals,
+    // A query from a `.df` document has no unit to analyse.
+    let from_unit = queries
+        .iter()
+        .any(|query| !matches!(query, ReferenceQuery::Schema { .. }));
+    let mut locals = if from_unit {
+        match analyse(host, session_root, root, |unit| {
+            let (mut read, mut memo) = (HashMap::new(), ReferenceMemo::default());
+            let label = || format!("references {}", root.display());
+            let locals = oxabl_common::test_tally::within(label, || {
+                queries
+                    .iter()
+                    .map(|query| local_answer(unit, query, &mut read, &mut memo))
+                    .collect::<Vec<_>>()
+            });
+            report_tally(&label());
+            locals
+        }) {
+            None => return every(ReferenceError::Modified),
+            Some(Err(reason)) => return every(ReferenceError::Failed(reason)),
+            Some(Ok(locals)) => locals,
+        }
+    } else {
+        queries
+            .iter()
+            .map(|_| Local::Done(ReferenceAnswer::default()))
+            .collect()
     };
+    let mut extras: HashMap<usize, Vec<Target>> = HashMap::new();
+    for (at, query) in queries.iter().enumerate() {
+        if let ReferenceQuery::Schema {
+            object,
+            include_declaration,
+            document,
+        } = query
+        {
+            match schema_local(
+                host,
+                session_root,
+                (object, *include_declaration, document.as_ref()),
+                stop,
+            ) {
+                Ok((local, extra)) => {
+                    locals[at] = local;
+                    extras.insert(at, extra);
+                }
+                Err(error) => return every(error),
+            }
+        }
+    }
     let mut answers: Vec<Option<Result<ReferenceAnswer, ReferenceError>>> =
         (0..queries.len()).map(|_| None).collect();
     let mut searches: Vec<Pending> = Vec::new();
@@ -296,6 +341,7 @@ pub fn answer_batch(
                     count_reasons: Vec::new(),
                     blocking_files: Vec::new(),
                     skipped_files: Vec::new(),
+                    extra: extras.remove(&at).unwrap_or_default(),
                 });
             }
         }
@@ -574,6 +620,8 @@ struct Pending {
     count_reasons: Vec<String>,
     blocking_files: Vec<String>,
     skipped_files: Vec<String>,
+    /// Places that no unit gives: the names in the `.df` files.
+    extra: Vec<Target>,
 }
 
 impl Pending {
@@ -621,6 +669,7 @@ impl Pending {
                 }
             }
         }
+        answer.locations.append(&mut self.extra);
         if include_declaration && !incoming {
             answer.locations.extend(
                 referent
@@ -794,6 +843,7 @@ fn local_answer(
                 None => Local::Done(answer),
             }
         }
+        ReferenceQuery::Schema { .. } => Local::Done(answer),
         ReferenceQuery::Rename {
             file,
             offset,
@@ -814,6 +864,210 @@ fn local_answer(
             None => Local::Done(answer),
         },
     }
+}
+
+/// The text a search reads of a `.df` file: the document when it is that file.
+fn df_text(
+    fs: &dyn oxabl_workspace::FileSystem,
+    file: &Path,
+    document: Option<&(PathBuf, Arc<str>)>,
+) -> Option<Arc<str>> {
+    match document {
+        Some((path, text)) if *path == canonical_path(file) => Some(Arc::clone(text)),
+        _ => fs.read(file).ok(),
+    }
+}
+
+/// What a search from a `.df` document starts from, in place of the unit that
+/// asks: the referent of a table or a field, searched over the files that read
+/// the table, and the places of the configured `.df` files that name the
+/// object. An index has no key in code, so its places are the `USE-INDEX` names
+/// of the searches that the last workspace pass chose it for.
+fn schema_local(
+    host: &SessionHost,
+    session_root: &Path,
+    (object, include_declaration, document): (&SchemaObject, bool, Option<&(PathBuf, Arc<str>)>),
+    stop: &dyn Fn() -> bool,
+) -> Result<(Local, Vec<Target>), ReferenceError> {
+    let taken = host.with(|sessions| {
+        let session = sessions.get(session_root)?;
+        let config = session.database().config();
+        Some((
+            Arc::clone(&config.pipeline),
+            Arc::clone(&config.fs),
+            session.buffer_overlay(),
+        ))
+    });
+    let Some((pipeline, fs, overlay)) = taken else {
+        return Err(ReferenceError::Failed("no session".to_string()));
+    };
+    let mut texts: HashMap<PathBuf, Arc<str>> = HashMap::new();
+    let mut places = Vec::new();
+    for file in &pipeline.schema_files {
+        let Some(text) = df_text(fs.as_ref(), file, document) else {
+            continue;
+        };
+        let tree = oxabl_pipeline::schema_document::parse(&text);
+        for place in object_places(&tree, object) {
+            if place.declares && !include_declaration {
+                continue;
+            }
+            places.push(Target {
+                path: file.clone(),
+                span: Some(place.span),
+            });
+        }
+        texts.insert(file.clone(), text);
+    }
+    let schema = &pipeline.schema;
+    if let SchemaObject::Index { table, index } = object {
+        let found = schema
+            .table(table)
+            .and_then(|def| def.get_index(&oxabl_schema::fold_atom(index)))
+            .map(|found| (table.clone(), found.display_name.clone()));
+        let Some((table, index)) = found else {
+            return Ok((Local::Done(ReferenceAnswer::default()), Vec::new()));
+        };
+        let overlaid = crate::db::OverlayFs {
+            overlay,
+            inner: Arc::clone(&fs),
+        };
+        let mut answer = index_answer(host, session_root, (&table, &index), &overlaid, stop)?;
+        answer.locations.extend(places);
+        for (path, text) in texts {
+            answer.texts.entry(path).or_insert(text);
+        }
+        answer.locations.sort_by(|a, b| {
+            (&a.path, a.span.map(|s| s.start)).cmp(&(&b.path, b.span.map(|s| s.start)))
+        });
+        answer.locations.dedup();
+        return Ok((Local::Done(answer), Vec::new()));
+    }
+    let Some(mut referent) = Referent::of_schema(schema, object) else {
+        return Ok((Local::Done(ReferenceAnswer::default()), Vec::new()));
+    };
+    // A dynamic query, a field named at run time and the other gaps of the usage
+    // rows can name any table and any field, and the dependency graph does not
+    // see them. They are the same for every request of the workspace.
+    match crate::usage::prepare_until(host, session_root, stop, &AtomicBool::new(false)) {
+        Err(error) => return Err(ReferenceError::Failed(format!("{error:?}"))),
+        Ok(crate::usage::Prepared::Stopped) => return Err(ReferenceError::Cancelled),
+        Ok(crate::usage::Prepared::Unavailable(_)) => {}
+        Ok(crate::usage::Prepared::Ready(ready)) => {
+            let found = GapSummary::of(&ready.index).code_reasons();
+            referent.gaps.extend(found.into_iter().map(Gap::standing));
+        }
+    }
+    let part = Part::References(UnitReferences::default());
+    Ok((Local::Search(referent, part, texts, None), places))
+}
+
+/// The place of the `USE-INDEX` name of each of `searches` that chose `index`
+/// by it, with the text of its file, and how many such searches had no place.
+fn use_index_places(
+    searches: &[oxabl_pipeline::usage::SearchUsage],
+    index: &str,
+    fs: &dyn oxabl_workspace::FileSystem,
+) -> (Vec<(Target, Arc<str>)>, usize) {
+    let mut places = Vec::new();
+    let mut unplaced = 0usize;
+    for search in searches {
+        let access = &search.access;
+        let names_it = access.kind == "index"
+            && access.reason == Some("use-index")
+            && access
+                .index
+                .as_deref()
+                .is_some_and(|chosen| chosen.eq_ignore_ascii_case(index));
+        if !names_it {
+            continue;
+        }
+        let path = &search.place.path;
+        let placed = fs.read(path).ok().and_then(|text| {
+            let span = use_index_name(&text, search.place.start, index)?;
+            Some((span, text))
+        });
+        match placed {
+            Some((span, text)) => {
+                let target = Target {
+                    path: path.clone(),
+                    span: Some(span),
+                };
+                places.push((target, text));
+            }
+            None => unplaced += 1,
+        }
+    }
+    (places, unplaced)
+}
+
+/// The places of an index: the `USE-INDEX` names of the searches that the last
+/// workspace pass says chose it that way, and the gaps that can hide more.
+/// [`oxabl_pipeline::usage::MAX_SEARCHES`] bounds the searches that are read,
+/// and the phrase of each is read for at most a window of text.
+fn index_answer(
+    host: &SessionHost,
+    session_root: &Path,
+    (table, index): (&str, &str),
+    fs: &dyn oxabl_workspace::FileSystem,
+    stop: &dyn Fn() -> bool,
+) -> Result<ReferenceAnswer, ReferenceError> {
+    let mut answer = ReferenceAnswer {
+        resolved: true,
+        name: index.to_string(),
+        ..ReferenceAnswer::default()
+    };
+    let prepared = crate::usage::prepare_until(host, session_root, stop, &AtomicBool::new(false));
+    let ready = match prepared {
+        Err(error) => return Err(ReferenceError::Failed(format!("{error:?}"))),
+        Ok(crate::usage::Prepared::Stopped) => return Err(ReferenceError::Cancelled),
+        Ok(crate::usage::Prepared::Unavailable(reason)) => {
+            answer.volatile = true;
+            answer.gaps.push(Gap::of_referent(format!(
+                "the uses of `{index}` are not known: {reason}"
+            )));
+            return Ok(answer);
+        }
+        Ok(crate::usage::Prepared::Ready(ready)) => ready,
+    };
+    let schema = &ready.workspace.config.schema;
+    let id = schema.table_id(&oxabl_schema::fold_atom(table));
+    let Some((id, usage)) = id.and_then(|id| Some((id, ready.index.index_usage(schema, id)?)))
+    else {
+        answer.gaps.push(Gap::of_referent(format!(
+            "the last workspace pass read a schema without `{table}`: the uses of `{index}` \
+             are not known"
+        )));
+        return Ok(answer);
+    };
+    let (places, unplaced) = use_index_places(&usage.searches, index, fs);
+    for (target, text) in places {
+        answer.texts.entry(target.path.clone()).or_insert(text);
+        answer.locations.push(target);
+    }
+    if unplaced > 0 {
+        answer.gaps.push(Gap::of_referent(format!(
+            "{unplaced} search(es) choose `{index}` by `USE-INDEX`, and oxabl cannot place the \
+             name in the text"
+        )));
+    }
+    if usage.truncated {
+        answer.gaps.push(Gap::of_referent(format!(
+            "the list of the searches of `{table}` stops at {}",
+            oxabl_pipeline::usage::MAX_SEARCHES
+        )));
+    }
+    let undecided = ready
+        .index
+        .index_choice(schema, id, index)
+        .is_none_or(|choice| choice.undecided);
+    if undecided {
+        answer.gaps.push(Gap::of_referent(format!(
+            "a search of `{table}` whose index oxabl cannot name, or code it cannot analyse, can \
+             name `{index}` with `USE-INDEX`"
+        )));
+    }
+    Ok(answer)
 }
 
 /// The answer within the unit for a rename: the references of the name with

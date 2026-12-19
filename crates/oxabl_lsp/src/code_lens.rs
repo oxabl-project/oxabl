@@ -143,10 +143,18 @@ impl Server<'_> {
         if !self.lenses.options.dynamic {
             return;
         }
+        // The open `.df` files that a configuration names get reference lenses too.
+        let schema_files = self
+            .df
+            .open_uris()
+            .into_iter()
+            .filter(|uri| self.reference_lenses_on() && self.is_schema_file(uri))
+            .collect::<Vec<_>>();
         let mut files: Vec<String> = self
             .documents
             .uris()
             .filter(|uri| self.lens_enabled(uri) || self.reference_lenses_apply(uri))
+            .chain(schema_files.iter())
             .filter_map(crate::uri_to_path)
             .map(|p| p.to_string_lossy().into_owned())
             .collect();

@@ -570,20 +570,10 @@ fn a_request_that_a_df_document_does_not_serve_gets_null() {
     let mut session = Session::start(&ws.root);
     let shop = open_and_wait(&mut session, &ws.path("db/shop.df"), SHOP);
     let position = position(SHOP, "\"cust\"", 0, 2);
-    let options = json!({"tabSize": 2, "insertSpaces": true});
     for (method, params) in [
-        (
-            "textDocument/formatting",
-            json!({"textDocument": at(&shop), "options": options}),
-        ),
         (
             "textDocument/definition",
             json!({"textDocument": at(&shop), "position": position}),
-        ),
-        (
-            "textDocument/references",
-            json!({"textDocument": at(&shop), "position": position,
-                   "context": {"includeDeclaration": true}}),
         ),
         (
             "textDocument/codeAction",
@@ -1387,7 +1377,7 @@ fn a_document_that_the_bound_drops_is_no_longer_a_df_document() {
     session.send(json!({
         "jsonrpc": "2.0", "method": "textDocument/didOpen",
         "params": {"textDocument": {"uri": first, "languageId": "df", "version": 1,
-                                    "text": "ADD TABLE \"t\"\n"}}
+                                    "text": "add table \"t\"\n"}}
     }));
     let options = json!({"tabSize": 2, "insertSpaces": true});
     let before = answer(
@@ -1396,9 +1386,9 @@ fn a_document_that_the_bound_drops_is_no_longer_a_df_document() {
         json!({"textDocument": at(first), "options": options}),
     );
     assert_eq!(
-        before,
-        Value::Null,
-        "an open df document is never formatted"
+        before[0]["newText"],
+        json!("ADD TABLE \"t\"\n\n"),
+        "an open df document is formatted as a df"
     );
 
     for n in 0..256 {

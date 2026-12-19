@@ -7,6 +7,8 @@ mod cancellation;
 mod context_canonical;
 #[cfg(windows)]
 mod daemon_stop;
+mod df_lens_counts;
+mod df_references;
 mod dst;
 mod incremental_graph;
 mod ipc;

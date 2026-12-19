@@ -11,8 +11,9 @@ import { installVsix, launch, makeProfile } from "../lib/vscode.mjs";
 // language `df` and the colours of its grammar, the names have the colours of their semantic token
 // types (a table, a field, an index, a sequence), the Outline view lists the tables with their
 // fields and indexes, the Problems panel shows the finding DF001 for a reserved table name, hover
-// on a field shows its type and its validation expression, and Format Document leaves the text as
-// it is: a `.df` is never formatted as ABL. Typing a new directive adds it to the Outline view.
+// on a field shows its type and its validation expression, and Format Document formats a `.df` as a
+// schema, never as ABL (a directive typed in lower case comes back in upper case). Typing a new
+// directive adds it to the Outline view.
 // OXABL_E2E_RUNTIME names a short directory: VS Code's own socket must fit in 107 characters.
 
 const DF = [
@@ -188,21 +189,28 @@ export async function dfDocument(ctx) {
     await page.keyboard.press("Escape");
     await screenshot(page, `${name}-hover`);
 
-    // 6. Format Document leaves the text as it is.
-    const before = (await settledLines(page)).map((l) => l.text).join("\n");
-    await focusEditor(page);
-    await runCommand(page, "Format Document");
-    await sleep(1500);
-    const after = (await settledLines(page)).map((l) => l.text).join("\n");
-    check(`${name}: Format Document leaves a .df as it is`, before === after, "the text of the editor changed");
-
-    // 7. A new directive shows in the Outline view without reopening the file.
+    // 6. A new directive shows in the Outline view without reopening the file.
     await focusEditor(page);
     await page.keyboard.press("Control+End");
     await page.keyboard.type('\nADD TABLE "Fresh"\n  AREA "Data"\n');
     const edited = await waitOutline(page, ["Fresh"], 30_000);
     check(`${name}: an edit adds the new table to the Outline view`, !!find(edited, "Fresh"), `rows: ${edited.map((r) => r.text).join(" | ")}`);
     await screenshot(page, `${name}-outline`);
+
+    // 7. Format Document formats the text as a schema: the directive that was typed in lower case
+    // comes back in upper case, and the Outline view keeps its tables.
+    await focusEditor(page);
+    await page.keyboard.press("Control+End");
+    await page.keyboard.type('\nadd table "Messy"\n  area "Data"\n');
+    await waitOutline(page, ["Messy"], 30_000);
+    const before = (await settledLines(page)).map((l) => l.text).join("\n");
+    await focusEditor(page);
+    await runCommand(page, "Format Document");
+    await sleep(1500);
+    const after = (await settledLines(page)).map((l) => l.text).join("\n");
+    check(`${name}: Format Document formats a .df as a schema`, before !== after && after.includes('ADD TABLE "Messy"') && !after.includes('add table "Messy"'), after);
+    const formatted = await waitOutline(page, ["Messy"], 30_000);
+    check(`${name}: the Outline view keeps the tables after Format Document`, !!find(formatted, "Messy") && !!find(formatted, "Fresh"), `rows: ${formatted.map((r) => r.text).join(" | ")}`);
   } finally {
     await vs.close();
     await sleep(1500);

@@ -257,6 +257,47 @@ impl Latest {
     pub fn config_dir(&self) -> std::path::PathBuf {
         crate::relations::overrides_dir(&self.workspace)
     }
+
+    /// The identity of the pass: it changes when a newer pass takes its place.
+    pub fn pass_id(&self) -> u64 {
+        self.workspace.usage.id
+    }
+}
+
+/// Wait until the stored workspace pass of `root` is current and keeps usage
+/// rows, and its index is built. The session is asked to keep usage. For a
+/// thread of its own, never a request thread: a pass can run. Gives the id of
+/// the pass ([`Latest::pass_id`]), or `None` when `stop` says so or the pass has
+/// no usage (no schema is loaded).
+pub fn wait_for_index(host: &SessionHost, root: &Path, stop: &dyn Fn() -> bool) -> Option<u64> {
+    match prepare_until(host, root, stop, &AtomicBool::new(false)) {
+        Ok(Prepared::Ready(ready)) => Some(ready.pass),
+        _ => None,
+    }
+}
+
+/// The text of each of `paths` as the session reads it: the open buffers over
+/// the disk. A file that cannot be read is left out.
+pub fn read_texts(
+    host: &SessionHost,
+    root: &Path,
+    paths: &[std::path::PathBuf],
+) -> std::collections::HashMap<std::path::PathBuf, Arc<str>> {
+    use oxabl_workspace::FileSystem;
+    let taken = host.with(|sessions| {
+        let session = sessions.get(root)?;
+        Some(crate::db::OverlayFs {
+            overlay: session.buffer_overlay(),
+            inner: Arc::clone(&session.database().config().fs),
+        })
+    });
+    let Some(fs) = taken else {
+        return std::collections::HashMap::new();
+    };
+    paths
+        .iter()
+        .filter_map(|path| Some((path.clone(), fs.read(path).ok()?)))
+        .collect()
 }
 
 /// The usage of the last workspace pass of the session of `root`, for a client
@@ -583,10 +624,22 @@ pub(crate) fn prepare(
     root: &Path,
     cancel: &AtomicBool,
 ) -> Result<Prepared, MethodError> {
+    prepare_until(host, root, &|| cancel.load(Ordering::Relaxed), cancel)
+}
+
+/// [`prepare`] for a caller that stops by a function and not a flag. The wait
+/// for the pass looks at `stop`; the wait for the index that another thread
+/// builds looks at `cancel`, which such a caller keeps clear (the build is
+/// bounded).
+pub(crate) fn prepare_until(
+    host: &SessionHost,
+    root: &Path,
+    stop: &dyn Fn() -> bool,
+    cancel: &AtomicBool,
+) -> Result<Prepared, MethodError> {
     host.with(|sessions| sessions.for_root(root).want_usage());
     let waiting = || {};
-    let stop = || cancel.load(Ordering::Relaxed);
-    let graph = match pass_or_stop(host, root, &stop, &waiting, usage_graph) {
+    let graph = match pass_or_stop(host, root, stop, &waiting, usage_graph) {
         Ok(answer) => answer,
         Err(ReferenceError::Cancelled) => return Ok(Prepared::Stopped),
         Err(other) => return Err(MethodError::internal(format!("{other:?}"))),
