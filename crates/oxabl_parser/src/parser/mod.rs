@@ -390,6 +390,19 @@ static IDENTIFIER_KINDS: [bool; Kind::COUNT] = {
     table
 };
 
+/// Whether the text that `tokens` cover may hold a backslash. One scan of the
+/// covered text, not of the whole source, so the parse of a slice of the tokens
+/// of a file reads only its own text. A range outside the source answers yes.
+fn covers_backslash(tokens: &[Token], source: &str) -> bool {
+    match (tokens.first(), tokens.last()) {
+        (Some(first), Some(last)) => source
+            .as_bytes()
+            .get(first.start as usize..last.end as usize)
+            .is_none_or(|text| memchr::memchr(b'\\', text).is_some()),
+        _ => true,
+    }
+}
+
 impl<'a> Parser<'a> {
     pub fn new(tokens: &'a [Token], source: &'a str) -> Self {
         debug_assert!(!tokens.is_empty(), "Token slice must contain at least EOF");
@@ -446,15 +459,7 @@ impl<'a> Parser<'a> {
             _ => 0,
         };
         let byte_cap = if tok_count >= 64 { covered / 12 } else { 0 };
-        // One scan of the covered text, not of the whole source, so the parse
-        // of a slice of the tokens of a file reads only its own text.
-        let has_backslash = match (tokens.first(), tokens.last()) {
-            (Some(first), Some(last)) => source
-                .as_bytes()
-                .get(first.start as usize..last.end as usize)
-                .is_none_or(|text| memchr::memchr(b'\\', text).is_some()),
-            _ => true,
-        };
+        let has_backslash = covers_backslash(tokens, source);
         Parser {
             tokens,
             source,
