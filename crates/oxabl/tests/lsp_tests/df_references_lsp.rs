@@ -667,3 +667,125 @@ fn a_client_that_registers_its_lenses_is_given_the_open_schema_file() {
     assert!(pattern.ends_with("db/shop.df"), "{pattern}");
     assert_eq!(options["resolveProvider"], json!(true));
 }
+
+/// A schema with two sequences and a table.
+const SEQUENCES: &str = "ADD SEQUENCE \"OrderNum\"\n  INITIAL 1\n  INCREMENT 1\n  CYCLE-ON-LIMIT no\n\n\
+    ADD SEQUENCE \"Spare\"\n  INITIAL 1\n  INCREMENT 1\n  CYCLE-ON-LIMIT no\n\n\
+    ADD TABLE \"customer\"\n  AREA \"Data\"\n\n\
+    ADD FIELD \"CustNum\" OF \"customer\" AS integer\n  ORDER 10\n\n.\n\
+    PSC\ncpstream=UTF-8\n.\n0000000100\n";
+/// Two reads by name, in two cases, and a `CURRENT-VALUE`.
+const SEQ_STATIC: &str = "DEFINE VARIABLE n AS INT64 NO-UNDO.\n\
+    n = NEXT-VALUE(OrderNum).\n\
+    n = NEXT-VALUE(ordernum).\n\
+    n = CURRENT-VALUE(OrderNum).\n";
+/// A dynamic call whose name is a literal.
+const SEQ_LITERAL: &str =
+    "DEFINE VARIABLE n AS INT64 NO-UNDO.\nn = DYNAMIC-NEXT-VALUE(\"OrderNum\", \"shop\").\n";
+/// A sequence that is not `OrderNum`, and a name that is no sequence.
+const SEQ_OTHER: &str = "DEFINE VARIABLE n AS INT64 NO-UNDO.\nn = NEXT-VALUE(Spare).\n\
+    n = NEXT-VALUE(NoSuchSeq).\n";
+/// A call whose sequence name is computed.
+const SEQ_COMPUTED: &str = "DEFINE VARIABLE n AS INT64 NO-UNDO.\n\
+    DEFINE VARIABLE c AS CHARACTER NO-UNDO.\nc = \"x\".\n\
+    n = DYNAMIC-NEXT-VALUE(c, \"shop\").\n";
+
+fn sequence_workspace(extra: &[(&str, &str)]) -> Workspace {
+    let mut files = vec![
+        ("db/shop.df", SEQUENCES),
+        ("seq-static.p", SEQ_STATIC),
+        ("seq-literal.p", SEQ_LITERAL),
+        ("seq-other.p", SEQ_OTHER),
+    ];
+    files.extend_from_slice(extra);
+    Workspace::new(&files)
+}
+
+#[test]
+fn the_uses_in_code_of_a_sequence_are_its_references() {
+    let ws = sequence_workspace(&[]);
+    let mut session = Session::start(&ws.root);
+    let df = open_df(&mut session, &ws.path("db/shop.df"), SEQUENCES);
+    let at = position(SEQUENCES, "\"OrderNum\"", 0, 1);
+    let (found, logged) = references(&mut session, &ws.root, &df, at.clone(), false);
+    let code = only_code(&found);
+    assert_eq!(
+        code,
+        [
+            pair("seq-literal.p", 1),
+            pair("seq-static.p", 1),
+            pair("seq-static.p", 2),
+            pair("seq-static.p", 3),
+        ],
+        "each use by name, and the literal of a dynamic call; `Spare` is another sequence"
+    );
+    assert_eq!(logged, Vec::<String>::new(), "no gap: {logged:?}");
+
+    // The declaration is a place of the `.df` and comes with the flag.
+    let (with, _) = references(&mut session, &ws.root, &df, at, true);
+    assert!(
+        with.contains(&pair("db/shop.df", 0)),
+        "the declaration: {with:?}"
+    );
+
+    // The other sequence has its own use only.
+    let at = position(SEQUENCES, "\"Spare\"", 0, 1);
+    let (found, _) = references(&mut session, &ws.root, &df, at, false);
+    assert_eq!(only_code(&found), [pair("seq-other.p", 1)]);
+}
+
+#[test]
+fn a_computed_sequence_name_is_a_gap_and_a_name_that_is_no_sequence_is_not() {
+    let at = position(SEQUENCES, "\"OrderNum\"", 0, 1);
+    // The gap must appear.
+    let ws = sequence_workspace(&[("seq-computed.p", SEQ_COMPUTED)]);
+    let mut session = Session::start(&ws.root);
+    let df = open_df(&mut session, &ws.path("db/shop.df"), SEQUENCES);
+    let (_, logged) = references(&mut session, &ws.root, &df, at.clone(), false);
+    assert!(
+        logged
+            .iter()
+            .any(|line| line.contains("DYNAMIC-NEXT-VALUE")),
+        "{logged:?}"
+    );
+    // The control: the workspace of the other test has a name that is no
+    // sequence (`NoSuchSeq`) and no gap.
+    let ws = sequence_workspace(&[]);
+    let mut session = Session::start(&ws.root);
+    let df = open_df(&mut session, &ws.path("db/shop.df"), SEQUENCES);
+    let (_, logged) = references(&mut session, &ws.root, &df, at, false);
+    assert_eq!(logged, Vec::<String>::new());
+}
+
+#[test]
+fn a_sequence_lens_counts_its_places_and_a_computed_name_makes_it_a_lower_bound() {
+    let line = "ADD SEQUENCE \"OrderNum\"";
+    let ws = sequence_workspace(&[]);
+    let mut session = start(&ws);
+    let uri = open_df(&mut session, &ws.path("db/shop.df"), SEQUENCES);
+    let titles = settled_titles(&mut session, &uri, SEQUENCES);
+    assert_eq!(title_of(&titles, line), "4 references");
+    assert_eq!(title_of(&titles, "ADD SEQUENCE \"Spare\""), "1 reference");
+
+    // The count is the number of places of the references search.
+    let (found, _) = references(
+        &mut session,
+        &ws.root,
+        &uri,
+        position(SEQUENCES, "\"OrderNum\"", 0, 1),
+        false,
+    );
+    assert_eq!(only_code(&found).len(), 4);
+
+    // A call with a computed name can read any sequence: the count is a lower
+    // bound, for both sequences.
+    let ws = sequence_workspace(&[("seq-computed.p", SEQ_COMPUTED)]);
+    let mut session = start(&ws);
+    let uri = open_df(&mut session, &ws.path("db/shop.df"), SEQUENCES);
+    let titles = settled_titles(&mut session, &uri, SEQUENCES);
+    let title = title_of(&titles, line);
+    assert!(
+        title.starts_with("4+ references") && title.contains("incomplete: "),
+        "{title}"
+    );
+}

@@ -1394,6 +1394,12 @@ impl Navigation<'_, '_> {
         if let Some(table) = symbols.field_table(sym) {
             return self.field_target(table, symbol.name.as_ref());
         }
+        if symbol.kind == SymbolKind::Sequence {
+            return self
+                .sequence_target(symbol.name.as_ref())
+                .into_iter()
+                .collect();
+        }
         if let Some(table) = self.table_of(symbol) {
             return self.table_target(table).into_iter().collect();
         }
@@ -1458,6 +1464,19 @@ impl Navigation<'_, '_> {
         Some(Target {
             path: path.to_path_buf(),
             span: Some(table.source.span),
+        })
+    }
+
+    /// The declaration of the database sequence `name` in its `.df`.
+    fn sequence_target(&self, name: &str) -> Option<Target> {
+        let (path, sequence) = self
+            .run
+            .config()
+            .schema
+            .sequence_source(&oxabl_schema::fold_atom(name))?;
+        Some(Target {
+            path: path.to_path_buf(),
+            span: Some(sequence.source.span),
         })
     }
 

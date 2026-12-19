@@ -863,7 +863,7 @@ fn the_places_of_an_object_say_which_of_them_declare_it() {
 }
 
 #[test]
-fn only_an_add_of_a_table_a_field_or_an_index_gets_a_lens() {
+fn only_an_add_of_a_table_a_field_an_index_or_a_sequence_gets_a_lens() {
     let sites = lens_sites(&tree(BASE));
     let objects: Vec<&SchemaObject> = sites.iter().map(|site| &site.object).collect();
     assert_eq!(
@@ -873,16 +873,16 @@ fn only_an_add_of_a_table_a_field_or_an_index_gets_a_lens() {
             &field("cust", "cust-num"),
             &field("cust", "name"),
             &index("cust", "by-num"),
-        ],
-        "no ADD SEQUENCE"
+            &sequence("next-cust"),
+        ]
     );
     // A lens is at the start of its directive, and its name is in it.
     for site in &sites {
         assert!(site.start < site.name || site.object == table("cust"));
         assert_eq!(&BASE[site.start as usize..][..3], "ADD");
     }
-    // A delta: only its `ADD` directives. An `UPDATE`, a `RENAME`, a `DROP` and
-    // an `ADD SEQUENCE` have none.
+    // A delta: only its `ADD` directives. An `UPDATE`, a `RENAME` and a `DROP`
+    // have none.
     let delta = lens_sites(&tree(DELTA));
     let objects: Vec<&SchemaObject> = delta.iter().map(|site| &site.object).collect();
     assert_eq!(
@@ -1016,10 +1016,16 @@ fn a_referent_of_the_schema_is_the_declaration_that_go_to_definition_gives() {
     assert!(!referent.is_member());
     let table_referent = oxabl_pipeline::Referent::of_schema(&schema, &table("cust")).unwrap();
     assert_eq!(table_referent.name, "cust");
-    // No key in code resolves to an index, a sequence or a name the schema lacks.
+    // A sequence is a referent too: the files that read it are searched.
+    let sequence_referent =
+        oxabl_pipeline::Referent::of_schema(&schema, &sequence("NEXT-CUST")).unwrap();
+    assert_eq!(sequence_referent.name, "next-cust");
+    assert_eq!(sequence_referent.declarations().len(), 1);
+    assert!(!sequence_referent.is_local());
+    // No key in code resolves to an index or a name the schema lacks.
     for object in [
         index("cust", "by-num"),
-        sequence("next-cust"),
+        sequence("nothing"),
         field("cust", "nothing"),
         table("nothing"),
     ] {

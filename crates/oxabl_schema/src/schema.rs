@@ -530,6 +530,19 @@ impl Schema {
         Some((path, table))
     }
 
+    /// The `.df` file that declares the sequence `name`, and the sequence.
+    /// `None` for a name the schema does not have and for a schema built in
+    /// memory.
+    pub fn sequence_source(&self, name: &OxablAtom) -> Option<(&Path, &Sequence)> {
+        let sequence = self.get_sequence(name)?;
+        let path = self
+            .source_files
+            .iter()
+            .find(|(known, _)| *known == sequence.source.file)
+            .map(|(_, path)| path.as_path())?;
+        Some((path, sequence))
+    }
+
     /// Make the built-in OpenEdge metaschema visible to this schema's lookups.
     ///
     /// The catalog is *borrowed*, not copied: the tables stay in one shared

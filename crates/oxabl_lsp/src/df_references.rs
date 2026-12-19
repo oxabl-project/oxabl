@@ -1,19 +1,18 @@
 //! `textDocument/references` of a `.df` document: the uses in code of the table,
-//! field or index whose name is at the cursor, and the names of the configured
+//! field, index or sequence whose name is at the cursor, and the names of the configured
 //! `.df` files that name it (`docs/design/references.md`, "From a `.df`
 //! document").
 //!
 //! The name at the cursor is `oxabl_pipeline::schema_document::object_at` over
 //! the tree of the document. The search is `ReferenceQuery::Schema`, on a worker
-//! thread as every references search. A sequence has no search yet and gets
-//! `null`.
+//! thread as every references search.
 
 use std::sync::Arc;
 
 use lsp_types::{ReferenceParams, Uri};
 use oxabl_daemon::canonical_path;
 use oxabl_daemon::references::{ReferenceQuery, answer_references};
-use oxabl_pipeline::schema_document::{SchemaObject, object_at};
+use oxabl_pipeline::schema_document::object_at;
 use serde_json::Value;
 
 use crate::df_document::{DfAnswer, offset_of};
@@ -49,9 +48,6 @@ impl Server<'_> {
         let Some(path) = uri_to_path(uri).map(|path| canonical_path(&path)) else {
             return null();
         };
-        if matches!(object, SchemaObject::Sequence { .. }) {
-            return null();
-        }
         let include_declaration = params.context.include_declaration;
         let spawned = self.spawn_answer(
             req.id.clone(),

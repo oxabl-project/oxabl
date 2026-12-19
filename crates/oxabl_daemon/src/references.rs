@@ -539,6 +539,58 @@ pub fn answer_batch(
     }
 }
 
+/// The places that name the sequence `sequence`, and what can hide more of
+/// them, for a lens: the answer of a references search, the same one. Waits at
+/// most `wait` for a workspace pass, so a thread that serves a lens is never
+/// held by a pass that is not ready. `None` when the answer is not known yet
+/// (no pass in time, a pass that an edit dated, an error).
+pub fn sequence_uses(
+    host: &SessionHost,
+    session_root: &Path,
+    sequence: &str,
+    wait: Duration,
+) -> Option<SequenceUses> {
+    let started = std::time::Instant::now();
+    let stop = || started.elapsed() >= wait;
+    let query = ReferenceQuery::Schema {
+        object: SchemaObject::Sequence {
+            sequence: sequence.to_string(),
+        },
+        include_declaration: false,
+        document: None,
+    };
+    let answer = answer_batch(host, session_root, session_root, &[query], &stop)
+        .answers
+        .pop()?
+        .ok()?;
+    if !answer.resolved || answer.volatile {
+        return None;
+    }
+    let places = answer
+        .locations
+        .iter()
+        .filter_map(|target| {
+            let span = target.span?;
+            Some(oxabl_pipeline::usage::PlaceUsage {
+                path: target.path.clone(),
+                start: span.start,
+                end: span.end,
+                include: oxabl_workspace::is_include_fragment(&target.path),
+            })
+        })
+        .collect();
+    let incomplete = answer.gaps.iter().map(|gap| gap.reason.clone()).collect();
+    Some(SequenceUses { places, incomplete })
+}
+
+/// What [`sequence_uses`] found.
+#[derive(Debug, Clone, Default)]
+pub struct SequenceUses {
+    pub places: Vec<oxabl_pipeline::usage::PlaceUsage>,
+    /// Why the places can be short; empty when nothing can hide a use.
+    pub incomplete: Vec<String>,
+}
+
 /// A rename edits a place in an include for each unit that expands it, so
 /// each unit that includes a file that holds a place of the referent can
 /// bind that place to another declaration. Make those units part of the
@@ -948,14 +1000,18 @@ fn schema_local(
     };
     // A dynamic query, a field named at run time and the other gaps of the usage
     // rows can name any table and any field, and the dependency graph does not
-    // see them. They are the same for every request of the workspace.
-    match crate::usage::prepare_until(host, session_root, stop, &AtomicBool::new(false)) {
-        Err(error) => return Err(ReferenceError::Failed(format!("{error:?}"))),
-        Ok(crate::usage::Prepared::Stopped) => return Err(ReferenceError::Cancelled),
-        Ok(crate::usage::Prepared::Unavailable(_)) => {}
-        Ok(crate::usage::Prepared::Ready(ready)) => {
-            let found = GapSummary::of(&ready.index).code_reasons();
-            referent.gaps.extend(found.into_iter().map(Gap::standing));
+    // see them. They are the same for every request of the workspace. A
+    // sequence has no usage rows: its own gap is the computed name of
+    // `DYNAMIC-NEXT-VALUE`, which the search of its referent reports.
+    if !matches!(object, SchemaObject::Sequence { .. }) {
+        match crate::usage::prepare_until(host, session_root, stop, &AtomicBool::new(false)) {
+            Err(error) => return Err(ReferenceError::Failed(format!("{error:?}"))),
+            Ok(crate::usage::Prepared::Stopped) => return Err(ReferenceError::Cancelled),
+            Ok(crate::usage::Prepared::Unavailable(_)) => {}
+            Ok(crate::usage::Prepared::Ready(ready)) => {
+                let found = GapSummary::of(&ready.index).code_reasons();
+                referent.gaps.extend(found.into_iter().map(Gap::standing));
+            }
         }
     }
     let part = Part::References(UnitReferences::default());

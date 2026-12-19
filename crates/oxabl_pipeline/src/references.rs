@@ -24,6 +24,7 @@ use oxabl_common::VirtualSpan;
 use oxabl_index::EdgeKind;
 use oxabl_index::calls::{CallKind, CallSite, CallTarget, UnknownCall};
 use oxabl_index::search;
+use oxabl_lexer::Kind;
 use oxabl_semantic::{SiteTarget, SymbolFlags};
 use oxabl_workspace::is_include_fragment;
 
@@ -279,6 +280,10 @@ pub enum Reach {
     Included { include: PathBuf, kind: OutlineKind },
     /// A database table or one of its fields: the files that read the table.
     Table(String),
+    /// A database sequence: the files that read it by name, and the files that
+    /// call `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` with a computed
+    /// name.
+    Sequence(String),
 }
 
 /// One place that names a referent.
@@ -467,15 +472,28 @@ impl Referent {
     /// The referent of a table or a field of `schema`, for a search that
     /// starts in a `.df` document and not in a unit. It is the key that go to
     /// definition gives a use of the object in code, so a unit that binds a use
-    /// to the declaration is a place of it. `None` for an index and a sequence
-    /// (no use in code resolves to a key of theirs), for a name the schema does
-    /// not have, and for a table of the built-in metaschema.
+    /// to the declaration is a place of it. `None` for an index (no use in code
+    /// resolves to a key of its own), for a name the schema does not have, and
+    /// for a table of the built-in metaschema.
     #[must_use]
     pub fn of_schema(schema: &oxabl_schema::Schema, object: &SchemaObject) -> Option<Referent> {
         let (table, field) = match object {
             SchemaObject::Table { table } => (table, None),
             SchemaObject::Field { table, field } => (table, Some(field)),
-            SchemaObject::Index { .. } | SchemaObject::Sequence { .. } => return None,
+            SchemaObject::Sequence { sequence } => {
+                let (path, found) = schema.sequence_source(&oxabl_schema::fold_atom(sequence))?;
+                return Some(Referent {
+                    keys: vec![Key::At(Target {
+                        path: path.to_path_buf(),
+                        span: Some(found.source.span),
+                    })],
+                    name: found.display_name.clone(),
+                    reach: vec![Reach::Sequence(found.display_name.clone())],
+                    gaps: Vec::new(),
+                    whole_name: true,
+                });
+            }
+            SchemaObject::Index { .. } => return None,
         };
         let id = schema.table_id(&oxabl_schema::fold_atom(table))?;
         let (path, def) = schema.table_source(id)?;
@@ -750,6 +768,21 @@ impl Referent {
                     add(
                         &Subject::table(&table),
                         &[EdgeKind::SchemaTable],
+                        &mut units,
+                    );
+                }
+                Reach::Sequence(sequence) => {
+                    add(
+                        &Subject::sequence(&sequence),
+                        &[EdgeKind::SchemaSequence],
+                        &mut units,
+                    );
+                    // A file that calls `DYNAMIC-NEXT-VALUE` is searched: a
+                    // literal name there is a use, and a computed one is a gap
+                    // that the unit reports (`computed_sequence_call`).
+                    add(
+                        &Subject::any_sequence(),
+                        &[EdgeKind::SchemaSequence],
                         &mut units,
                     );
                 }
@@ -1237,9 +1270,26 @@ impl Navigation<'_, '_> {
         None
     }
 
+    /// The database sequence that a `.df` declares at `span` of `path`.
+    fn sequence_declared_at(&self, path: &Path, span: Span) -> Option<String> {
+        let schema = &self.run.config().schema;
+        schema
+            .sequences()
+            .find(|sequence| {
+                sequence.source.span == span
+                    && schema
+                        .sequence_source(&oxabl_schema::fold_atom(&sequence.display_name))
+                        .is_some_and(|(source, _)| search::normalize_lexically(source) == path)
+            })
+            .map(|sequence| sequence.display_name.clone())
+    }
+
     /// The name declared at `span` of `path`, and which other files can name
     /// it.
     fn classify(&self, path: &Path, span: Span) -> (String, Option<Reach>) {
+        if let Some(name) = self.sequence_declared_at(path, span) {
+            return (name.clone(), Some(Reach::Sequence(name)));
+        }
         if let Some((table, name)) = self.schema_declared_at(path, span) {
             return (name, Some(Reach::Table(table)));
         }
@@ -1359,6 +1409,21 @@ impl Navigation<'_, '_> {
                 1,
             ));
         }
+        if referent
+            .reach
+            .iter()
+            .any(|reach| matches!(reach, Reach::Sequence(_)))
+            && self.computed_sequence_call()
+        {
+            gaps.push(Gap::in_unit(
+                format!(
+                    "a call of DYNAMIC-NEXT-VALUE or DYNAMIC-CURRENT-VALUE has a computed \
+                     sequence name, which can read `{}`",
+                    referent.name
+                ),
+                root.clone(),
+            ));
+        }
         let unresolved_calls =
             mark_lost_text(self.expanded, &mut gaps, unresolved_calls, referent, &root);
         if referent.reach.iter().any(through_handles) && self.calls().truncated {
@@ -1392,6 +1457,35 @@ impl Navigation<'_, '_> {
             elsewhere,
             bound_here,
         }
+    }
+
+    /// Whether the unit calls `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE`
+    /// with an operand that is not one string literal: the name is computed, so
+    /// the call can read any sequence. A literal operand is a use of the
+    /// sequence it names, which the sites hold.
+    fn computed_sequence_call(&self) -> bool {
+        let tokens = self.parsed().tokens;
+        let text = &self.expanded.text;
+        let word = |at: usize| {
+            tokens
+                .get(at)
+                .and_then(|token| text.get(token.start as usize..token.end as usize))
+        };
+        (0..tokens.len()).any(|at| {
+            let dynamic = word(at).is_some_and(|name| {
+                name.eq_ignore_ascii_case("dynamic-next-value")
+                    || name.eq_ignore_ascii_case("dynamic-current-value")
+            });
+            if !dynamic {
+                return false;
+            }
+            let literal = tokens.get(at + 2).map(|token| token.kind) == Some(Kind::StringLiteral)
+                && matches!(
+                    tokens.get(at + 3).map(|token| token.kind),
+                    Some(Kind::Comma | Kind::RightParen)
+                );
+            !(tokens.get(at + 1).map(|token| token.kind) == Some(Kind::LeftParen) && literal)
+        })
     }
 
     /// The gap of a unit whose parse had errors: the sites of a damaged

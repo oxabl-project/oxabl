@@ -69,6 +69,9 @@ fn refused_reach(reach: &Reach, name: &str) -> Option<String> {
         Reach::Table(_) => Some(format!(
             "`{name}` is a database table or field: its name comes from the schema"
         )),
+        Reach::Sequence(_) => Some(format!(
+            "`{name}` is a database sequence: renaming it is not supported"
+        )),
         Reach::Program(_) => Some(format!(
             "`{name}` is a program: renaming it means renaming its file, which a rename does not do"
         )),

@@ -1,6 +1,7 @@
 //! Reference lenses of a `.df` document (`docs/design/reference-lenses.md`, "On
-//! a `.df` document"): above each `ADD TABLE`, `ADD FIELD` and `ADD INDEX` of a
-//! configured schema file, how the last workspace pass uses it.
+//! a `.df` document"): above each `ADD TABLE`, `ADD FIELD`, `ADD INDEX` and
+//! `ADD SEQUENCE` of a configured schema file, how the last workspace pass uses
+//! it.
 //!
 //! The counts come from the usage index of that pass, one lookup for each lens
 //! (`oxabl_pipeline::schema_document::object_use`), never from a search. The
@@ -20,7 +21,7 @@ use lsp_types::{CodeLens, Command, Position, PositionEncodingKind, Range, Uri};
 use oxabl_daemon::{SessionHost, canonical_path};
 use oxabl_pipeline::Span;
 use oxabl_pipeline::schema_document::{
-    GapSummary, ObjectUse, ObjectUseKind, SchemaObject, lens_sites, object_use,
+    GapSummary, ObjectUse, ObjectUseKind, SchemaObject, lens_sites, object_use, sequence_use,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,6 +37,9 @@ use crate::{Server, uri_to_path};
 /// never read as one of these.
 const DATA_TAG: &str = "df-references";
 
+/// How long the lens of a sequence waits for the search of its places.
+const SEQUENCE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// The longest gap text a title shows, in characters.
 const REASON_LIMIT: usize = 60;
 
@@ -43,8 +47,9 @@ const REASON_LIMIT: usize = 60;
 #[derive(Serialize, Deserialize)]
 struct LensData {
     oxabl: String,
-    /// `table`, `field` or `index`.
+    /// `table`, `field`, `index` or `sequence`.
     kind: String,
+    /// The table; the name of the sequence for a sequence.
     table: String,
     /// The field or the index; absent for a table.
     name: Option<String>,
@@ -62,6 +67,7 @@ impl LensData {
             ("table", _) => Some(SchemaObject::Table { table }),
             ("field", Some(field)) => Some(SchemaObject::Field { table, field }),
             ("index", Some(index)) => Some(SchemaObject::Index { table, index }),
+            ("sequence", _) => Some(SchemaObject::Sequence { sequence: table }),
             _ => None,
         }
     }
@@ -72,7 +78,7 @@ fn data_of(object: &SchemaObject, uri: &Uri, version: i32, position: Position) -
         SchemaObject::Table { table } => ("table", table, None),
         SchemaObject::Field { table, field } => ("field", table, Some(field)),
         SchemaObject::Index { table, index } => ("index", table, Some(index)),
-        SchemaObject::Sequence { .. } => return None,
+        SchemaObject::Sequence { sequence } => ("sequence", sequence, None),
     };
     serde_json::to_value(LensData {
         oxabl: DATA_TAG.to_string(),
@@ -330,6 +336,17 @@ fn title_for(
     };
     let pass = latest.pass_id();
     shared.answered.store(pass, Ordering::Relaxed);
+    if let SchemaObject::Sequence { sequence } = object {
+        // The index has no rows for a sequence: its count is the places of
+        // its references search, for the pass that is built.
+        let found = oxabl_daemon::references::sequence_uses(
+            &context.host,
+            &context.root,
+            sequence,
+            SEQUENCE_WAIT,
+        )?;
+        return Some(sequence_use(found.places, found.incomplete));
+    }
     let mut kept = gaps.lock().unwrap_or_else(PoisonError::into_inner);
     let summary = match kept.as_ref() {
         Some((made_for, summary)) if *made_for == pass => summary.clone(),
@@ -424,6 +441,9 @@ fn title_text(found: &ObjectUse) -> String {
         ),
         ObjectUseKind::Index => {
             format!("used by {n}{plus} {}", plural(n, "search", "searches"))
+        }
+        ObjectUseKind::Sequence => {
+            format!("{n}{plus} {}", plural(n, "reference", "references"))
         }
     };
     if let Some(first) = found.incomplete.first() {

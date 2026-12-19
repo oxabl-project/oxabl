@@ -561,8 +561,8 @@ pub fn use_index_name(text: &str, from: u32, index: &str) -> Option<Span> {
 /// in file order. A client resolves only the lenses in view.
 pub const MAX_LENS_SITES: usize = 20_000;
 
-/// A declaration that gets a reference lens: an `ADD TABLE`, `ADD FIELD` or
-/// `ADD INDEX`.
+/// A declaration that gets a reference lens: an `ADD TABLE`, `ADD FIELD`,
+/// `ADD INDEX` or `ADD SEQUENCE`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LensSite {
     /// The start of the directive.
@@ -581,13 +581,7 @@ pub fn lens_sites(tree: &DfTree) -> Vec<LensSite> {
         .filter(|directive| directive.verb == Verb::Add)
         .filter_map(|directive| {
             let first = named_places(tree, directive).into_iter().next()?;
-            let lensed = matches!(
-                first.object,
-                SchemaObject::Table { .. }
-                    | SchemaObject::Field { .. }
-                    | SchemaObject::Index { .. }
-            );
-            (first.declares && lensed).then_some(LensSite {
+            first.declares.then_some(LensSite {
                 start: directive.span.start,
                 name: first.span.start,
                 object: first.object,
@@ -695,6 +689,8 @@ pub enum ObjectUseKind {
     Table,
     Field,
     Index,
+    /// A sequence: the places of its references search.
+    Sequence,
 }
 
 /// What the pass `index`, made under `schema`, says of `object`. `None` for a
@@ -723,6 +719,21 @@ pub fn object_use(
             &def.get_index(&fold_atom(name))?.display_name,
         ),
         SchemaObject::Sequence { .. } => None,
+    }
+}
+
+/// What the references search of a sequence found, for its lens. The usage
+/// index has no rows for a sequence, so its count is the places of the search
+/// and not a lookup: `places` are those of the references answer, and
+/// `incomplete` its gaps.
+#[must_use]
+pub fn sequence_use(places: Vec<PlaceUsage>, incomplete: Vec<String>) -> ObjectUse {
+    ObjectUse {
+        kind: ObjectUseKind::Sequence,
+        count: u32::try_from(places.len()).unwrap_or(u32::MAX),
+        writers: 0,
+        incomplete,
+        places: places.into_iter().take(MAX_LENS_PLACES).collect(),
     }
 }
 
