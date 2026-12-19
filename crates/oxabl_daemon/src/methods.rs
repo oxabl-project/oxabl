@@ -1525,7 +1525,7 @@ fn collect_symbols(
         };
         let name = source
             .get(root_span.start as usize..root_span.end as usize)
-            .unwrap_or(symbol.name.as_ref())
+            .unwrap_or(symbol.name.as_str())
             .to_string();
         rows.push(SymbolRow {
             id: format!("{}:{}:{}", path.display(), root_span.start, id.raw()),

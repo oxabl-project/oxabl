@@ -8931,7 +8931,7 @@ fn is_system_namespace(name: &OxablAtom) -> bool {
         "infragistics.",
         "telerik.",
     ];
-    let folded = name.as_ref();
+    let folded = name.as_str();
     SHIPPED.iter().any(|prefix| folded.starts_with(prefix))
 }
 
@@ -9041,10 +9041,10 @@ pub(crate) fn lookup_supertype_in(
 /// `Progress.Lang.Object`.
 fn names_root_object(imports: &ImportContext, raw: &str) -> bool {
     match imports.explicit(raw) {
-        Some(qualified) => qualified.as_atom().as_ref() == "progress.lang.object",
+        Some(qualified) => qualified.as_atom().as_str() == "progress.lang.object",
         None => {
             let folded = fold_atom(raw);
-            folded.as_ref() == "progress.lang.object" || folded.as_ref() == "object"
+            folded.as_str() == "progress.lang.object" || folded.as_str() == "object"
         }
     }
 }
@@ -13776,7 +13776,7 @@ mod class_site_guard_tests {
         resolve_pass(stmts, &ctx, &tree, &mut symbols, rev);
         let mut names: Vec<String> = symbols
             .class_lookups()
-            .map(|(name, _)| name.as_ref().to_string())
+            .map(|(name, _)| name.as_str().to_string())
             .collect();
         names.sort();
         names
@@ -13848,7 +13848,7 @@ mod class_site_guard_tests {
                 sem.references.iter().any(|(_, resolution)| matches!(
                     resolution,
                     Resolution::Unresolved { reason: UnresolvedReason::External, name }
-                        if name.as_ref() == "application"
+                        if name.as_str() == "application"
                 )),
                 "{:?}",
                 sem.references

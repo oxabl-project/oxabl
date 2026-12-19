@@ -304,7 +304,7 @@ fn with_a_catalog_new_and_define_variable_resolve_through_a_using() {
         .sem
         .symbols
         .iter()
-        .find(|(_, symbol)| symbol.name.as_ref() == "oform")
+        .find(|(_, symbol)| symbol.name.as_str() == "oform")
         .map(|(id, _)| id)
         .expect("oForm is declared");
     assert_eq!(analysis.sem.symbols.dotnet_type(variable), Some(form));

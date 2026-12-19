@@ -70,8 +70,8 @@ fn resolutions<'s>(sem: &'s Semantic, name: &str) -> Vec<&'s Resolution> {
         .iter()
         .map(|(_, r)| r)
         .filter(|r| match r {
-            Resolution::Resolved(sym) => sem.symbols.get(*sym).name.as_ref() == name,
-            Resolution::Unresolved { name: n, .. } => n.as_ref() == name,
+            Resolution::Resolved(sym) => sem.symbols.get(*sym).name.as_str() == name,
+            Resolution::Unresolved { name: n, .. } => n.as_str() == name,
         })
         .collect()
 }
@@ -168,7 +168,7 @@ END.
     let tt = sem
         .symbols
         .iter()
-        .filter(|(_, s)| s.name.as_ref() == "tt")
+        .filter(|(_, s)| s.name.as_str() == "tt")
         .map(|(_, s)| s)
         .collect::<Vec<_>>();
     assert_eq!(tt.len(), 1, "FOR EACH must not mint a second `tt`");

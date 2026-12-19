@@ -145,7 +145,7 @@ impl<'a> ExactFields<'a> {
         let id = *self.ids.entry(table as *const _).or_insert(next);
         if id == next {
             for f in &table.fields {
-                let ids = self.fields.entry(f.name.as_ref()).or_default();
+                let ids = self.fields.entry(f.name.as_str()).or_default();
                 if !ids.contains(&id) {
                     ids.push(id);
                 }
@@ -1003,7 +1003,7 @@ impl<'a> Resolver<'a> {
         let has = match self.schema_table(&fold(table)) {
             None => Has::Maybe,
             Some(t) => match t.resolve_field_by_name(word) {
-                FieldResolution::Unique(f) if f.name.as_ref() == word => Has::Exact,
+                FieldResolution::Unique(f) if f.name.as_str() == word => Has::Exact,
                 FieldResolution::Unique(_) => Has::Prefix,
                 FieldResolution::Ambiguous | FieldResolution::NotFound => Has::No,
             },

@@ -1116,7 +1116,7 @@ fn class_edges(
         };
         unresolved.push(UnresolvedReference {
             kind: EdgeKind::ClassReference,
-            name: name.as_ref().to_string(),
+            name: name.as_str().to_string(),
             reason,
             span,
             include_site,
@@ -1143,7 +1143,7 @@ fn symbol_linked_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
                 kind: EdgeKind::ProgramReference,
                 target: EdgeTarget::IndexedFile {
                     file,
-                    name: IndexName::new(symbol.name.as_ref()),
+                    name: IndexName::new(symbol.name.as_str()),
                 },
                 span,
                 include_site,
@@ -1154,7 +1154,7 @@ fn symbol_linked_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
                 kind: EdgeKind::SharedProducer,
                 target: EdgeTarget::IndexedFile {
                     file,
-                    name: IndexName::new(symbol.name.as_ref()),
+                    name: IndexName::new(symbol.name.as_str()),
                 },
                 span,
                 include_site,
@@ -1175,10 +1175,10 @@ fn unlinked_run_rows(
 ) {
     for run in inputs.semantic.symbols.unlinked_runs() {
         let (span, include_site) = sites_of(inputs, run.span);
-        let name = if run.name.as_ref().is_empty() {
+        let name = if run.name.as_str().is_empty() {
             COMPUTED_RUN_TARGET.to_string()
         } else {
-            run.name.as_ref().to_string()
+            run.name.as_str().to_string()
         };
         if let Some(file) = run.located {
             edges.push(DependencyEdge {
@@ -1222,7 +1222,7 @@ fn schema_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
             kind: EdgeKind::SchemaTable,
             // Already folded by the schema, so two spellings of one table name
             // arrive here as one key and dedup to one edge.
-            target: EdgeTarget::SchemaTable(IndexName::new(table.name.as_ref())),
+            target: EdgeTarget::SchemaTable(IndexName::new(table.name.as_str())),
             span,
             include_site,
         });

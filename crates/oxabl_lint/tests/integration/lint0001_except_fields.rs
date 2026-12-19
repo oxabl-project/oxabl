@@ -110,7 +110,7 @@ fn except_names_resolve_as_fields_of_the_displayed_record() {
             sem.symbols
                 .get(sym)
                 .name
-                .as_ref()
+                .as_str()
                 .eq_ignore_ascii_case(name),
             "{name}"
         );

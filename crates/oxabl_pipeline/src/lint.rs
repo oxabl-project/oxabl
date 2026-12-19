@@ -2347,7 +2347,7 @@ fn declared_values(expanded: &ExpandedFile, semantic: &Semantic) -> Vec<Declared
                 None => return None,
             };
             Some(DeclaredValue {
-                name: symbol.name.as_ref().to_ascii_lowercase(),
+                name: symbol.name.as_str().to_ascii_lowercase(),
                 file,
                 offset,
                 root_site,

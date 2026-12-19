@@ -1426,7 +1426,7 @@ mod tests {
             }
             let mut rows: Vec<(String, ClassLookup)> = table
                 .class_lookups()
-                .map(|(n, l)| (n.as_ref().to_string(), l))
+                .map(|(n, l)| (n.as_str().to_string(), l))
                 .collect();
             rows.sort_by_key(|(_, l)| format!("{l:?}"));
             results.push(rows);
