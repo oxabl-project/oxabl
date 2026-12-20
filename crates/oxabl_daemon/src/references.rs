@@ -565,51 +565,56 @@ pub fn answer_batch(
     }
 }
 
-/// The places that name the sequence `sequence`, and what can hide more of
-/// them, for a lens: the answer of a references search, the same one. Waits at
-/// most `wait` for a workspace pass, so a thread that serves a lens is never
-/// held by a pass that is not ready. `None` when the answer is not known yet
-/// (no pass in time, a pass that an edit dated, an error).
-pub fn sequence_uses(
+/// The places that name each of the sequences `sequences`, and what can hide
+/// more of them, for a lens: the answer of a references search, the same one,
+/// made for all in one search. One entry for each name, in order; `None` when
+/// the answer is not known yet (the search was stopped, a pass that an edit
+/// dated, an error). It waits for a workspace pass and for the analysis of each
+/// unit, so a thread that serves a request never calls it.
+pub fn sequences_uses(
     host: &SessionHost,
     session_root: &Path,
-    sequence: &str,
-    wait: Duration,
-) -> Option<SequenceUses> {
-    let started = std::time::Instant::now();
-    let stop = || started.elapsed() >= wait;
-    let query = ReferenceQuery::Schema {
-        object: SchemaObject::Sequence {
-            sequence: sequence.to_string(),
-        },
-        include_declaration: false,
-        document: None,
-    };
-    let answer = answer_batch(host, session_root, session_root, &[query], &stop)
-        .answers
-        .pop()?
-        .ok()?;
-    if !answer.resolved || answer.volatile {
-        return None;
-    }
-    let places = answer
-        .locations
+    sequences: &[String],
+    stop: &dyn Fn() -> bool,
+) -> Vec<Option<SequenceUses>> {
+    let queries: Vec<ReferenceQuery> = sequences
         .iter()
-        .filter_map(|target| {
-            let span = target.span?;
-            Some(oxabl_pipeline::usage::PlaceUsage {
-                path: target.path.clone(),
-                start: span.start,
-                end: span.end,
-                include: oxabl_workspace::is_include_fragment(&target.path),
-            })
+        .map(|sequence| ReferenceQuery::Schema {
+            object: SchemaObject::Sequence {
+                sequence: sequence.clone(),
+            },
+            include_declaration: false,
+            document: None,
         })
         .collect();
-    let incomplete = answer.gaps.iter().map(|gap| gap.reason.clone()).collect();
-    Some(SequenceUses { places, incomplete })
+    answer_batch(host, session_root, session_root, &queries, stop)
+        .answers
+        .into_iter()
+        .map(|answer| {
+            let answer = answer.ok()?;
+            if !answer.resolved || answer.volatile {
+                return None;
+            }
+            let places = answer
+                .locations
+                .iter()
+                .filter_map(|target| {
+                    let span = target.span?;
+                    Some(oxabl_pipeline::usage::PlaceUsage {
+                        path: target.path.clone(),
+                        start: span.start,
+                        end: span.end,
+                        include: oxabl_workspace::is_include_fragment(&target.path),
+                    })
+                })
+                .collect();
+            let incomplete = answer.gaps.iter().map(|gap| gap.reason.clone()).collect();
+            Some(SequenceUses { places, incomplete })
+        })
+        .collect()
 }
 
-/// What [`sequence_uses`] found.
+/// What [`sequences_uses`] found for one sequence.
 #[derive(Debug, Clone, Default)]
 pub struct SequenceUses {
     pub places: Vec<oxabl_pipeline::usage::PlaceUsage>,
