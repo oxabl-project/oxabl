@@ -467,21 +467,36 @@ impl UsageIndex {
 
     /// The gaps of the workspace, `limit` of them: each can touch any table.
     pub(super) fn gaps(&self, limit: usize) -> Page<UsageGap> {
-        self.gap_page(limit, false)
+        self.gap_page(limit, |_| true, true)
+    }
+
+    /// The dynamic accesses of the workspace, `limit` of them, and how many
+    /// there are: a dynamic query or buffer, and a field named at run time.
+    pub fn dynamic_gaps(&self, limit: usize) -> Page<UsageGap> {
+        let dynamic = |kind| matches!(kind, GapKind::Dynamic | GapKind::DynamicField);
+        self.gap_page(limit, dynamic, false)
     }
 
     /// The gaps that can hold a search of any index, `limit` of them: a field
     /// named at run time and a name with no place are left out.
     pub(super) fn search_gaps(&self, limit: usize) -> Page<UsageGap> {
-        self.gap_page(limit, true)
+        self.gap_page(limit, GapKind::can_hold_search, true)
     }
 
-    fn gap_page(&self, limit: usize, searches_only: bool) -> Page<UsageGap> {
+    /// The gaps of the kinds that `keep` takes, and the files that were not
+    /// analysed when `unanalysed` is set. The total is whole; the rows are cut
+    /// at `limit`.
+    fn gap_page(
+        &self,
+        limit: usize,
+        keep: impl Fn(GapKind) -> bool,
+        unanalysed: bool,
+    ) -> Page<UsageGap> {
         let mut rows: Vec<UsageGap> = Vec::new();
         let mut total = 0;
         for at in &self.unknowns {
             let row = &self.part(*at).unknowns[at.row as usize];
-            if searches_only && !row.kind.can_hold_search() {
+            if !keep(row.kind) {
                 continue;
             }
             total += 1;
@@ -496,11 +511,12 @@ impl UsageIndex {
                 place: (!row.place.is_none()).then(|| self.place(at.part, row.place)),
             });
         }
-        for (path, reason) in self
-            .unanalysed
-            .iter()
-            .take(limit.saturating_sub(rows.len()))
-        {
+        let unanalysed = if unanalysed {
+            &self.unanalysed[..]
+        } else {
+            &[]
+        };
+        for (path, reason) in unanalysed.iter().take(limit.saturating_sub(rows.len())) {
             rows.push(UsageGap {
                 root: path.clone(),
                 unit: None,
@@ -511,7 +527,7 @@ impl UsageIndex {
         rows.sort_by(|a, b| (&a.root, &a.reason).cmp(&(&b.root, &b.reason)));
         Page {
             rows,
-            total: total + self.unanalysed.len(),
+            total: total + unanalysed.len(),
         }
     }
 

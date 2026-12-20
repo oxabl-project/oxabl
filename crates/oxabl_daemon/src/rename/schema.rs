@@ -32,7 +32,8 @@ use crate::SessionHost;
 use crate::references::{ReferenceAnswer, ReferenceError, ReferenceQuery, answer_references};
 use crate::usage::{Prepared, Ready, prepare_until};
 
-/// The most places of dynamic use that a rename keeps. The count is kept whole.
+/// The most places of dynamic use that a rename lists. The count is whole: the
+/// places of the usage rows past the limit are counted and not listed.
 const MAX_DYNAMIC: usize = 1_000;
 
 /// The most places of one kind of reason that a refusal names.
@@ -201,10 +202,12 @@ fn assemble(
             )
         })
         .collect();
+    let unlisted = usage.dynamic_total.saturating_sub(usage.dynamic.len());
     places.extend(usage.dynamic);
     let mut texts = code.answer.texts.clone();
     texts.extend(usage.texts);
     let (dynamic, dynamic_total) = describe_dynamic(places, &texts);
+    let dynamic_total = dynamic_total + unlisted;
     let mut edited = code.texts;
     for (path, text) in &df.plan.texts {
         edited
@@ -644,6 +647,8 @@ struct Usage {
     /// Each file that has a gap that refuses the rename, as `path: reason`.
     blocking: Vec<String>,
     dynamic: Vec<(PathBuf, Option<Span>, String)>,
+    /// How many places the pass has in all; `dynamic` holds the first.
+    dynamic_total: usize,
     texts: HashMap<PathBuf, Arc<str>>,
 }
 
@@ -690,7 +695,7 @@ fn usage_judgement(
                 .map(|file| format!("{}: {}", file.display(), gap.words)),
         );
     }
-    usage.dynamic = dynamic_rows(&ready, id);
+    (usage.dynamic, usage.dynamic_total) = dynamic_rows(&ready);
     if names.old != names.new {
         usage
             .reasons
@@ -734,22 +739,15 @@ fn gap_reason(gap: &oxabl_pipeline::schema_document::RefusingGap) -> String {
 }
 
 /// The dynamic accesses of the pass: a dynamic query or buffer, and a field
-/// named at run time. Each can name any table.
-fn dynamic_rows(ready: &Ready, id: TableId) -> Vec<(PathBuf, Option<Span>, String)> {
-    let schema = &ready.workspace.config.schema;
-    let window = Window {
-        offset: 0,
-        limit: 1,
-    };
-    let Some(page) = ready.index.table_usage(schema, id, window) else {
-        return Vec::new();
-    };
+/// named at run time. Each can name any table. At most [`MAX_DYNAMIC`] places,
+/// and how many the pass has in all.
+fn dynamic_rows(ready: &Ready) -> (Vec<(PathBuf, Option<Span>, String)>, usize) {
+    let page = ready.index.dynamic_gaps(MAX_DYNAMIC);
     let mut rows = Vec::new();
-    for gap in page.gaps.rows {
+    for gap in page.rows {
         let words = match gap.reason.as_str() {
-            "dynamic" => "a dynamic query or buffer can name any table",
             "dynamic-field" => "a field is named at run time",
-            _ => continue,
+            _ => "a dynamic query or buffer can name any table",
         };
         let (path, span) = match gap.place {
             Some(place) => (
@@ -763,7 +761,7 @@ fn dynamic_rows(ready: &Ready, id: TableId) -> Vec<(PathBuf, Option<Span>, Strin
         };
         rows.push((path, span, words.to_string()));
     }
-    rows
+    (rows, page.total)
 }
 
 /// The uses that the new name makes ambiguous or changes

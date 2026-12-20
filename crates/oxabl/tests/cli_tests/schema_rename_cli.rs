@@ -74,6 +74,27 @@ fn place(file: &str, text: &str, needle: &str, n: usize) -> String {
 }
 
 #[test]
+fn the_count_of_dynamic_places_is_whole_past_a_thousand() {
+    const DYNAMIC_BUFFER: &str = "DEFINE VARIABLE hb AS HANDLE NO-UNDO.\n\
+        DEFINE VARIABLE cname AS CHARACTER NO-UNDO.\nCREATE BUFFER hb FOR TABLE cname.\n";
+    let names: Vec<String> = (0..1_100).map(|n| format!("d{n:04}.p")).collect();
+    let mut files: Vec<(&str, &str)> = vec![("db/shop.df", SHOP)];
+    files.extend(names.iter().map(|name| (name.as_str(), DYNAMIC_BUFFER)));
+    let (_dir, root) = project(CONFIG, &files);
+    let at = place("db/shop.df", SHOP, "\"CustName\"", 0);
+    let out = rename(&root, &at, "ClientName", &["--check"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(
+        err.contains("1100 place(s) can name it at run time"),
+        "{}",
+        err.lines().take(4).collect::<Vec<_>>().join("\n")
+    );
+    // The list is cut at a thousand, and the count is not.
+    assert_eq!(err.matches("a dynamic query or buffer").count(), 1_000);
+}
+
+#[test]
 fn a_rename_from_a_df_file_that_no_configuration_names_is_refused() {
     let (_dir, root) = project(
         CONFIG,
@@ -270,7 +291,7 @@ fn what_the_rename_writes_loads_to_the_schema_with_the_object_renamed_in_both_mo
                 ("reads.p", READS),
             ],
         );
-        // A field that an index uses: the index names the new name (RN03). The
+        // A field that an index uses: the index names the new name. The
         // diff does not know that rule, so the model is read directly.
         let at = place("db/shop.df", SHOP, "\"CustNum\"", 0);
         let out = rename(&root, &at, "ClientNum", &[]);
@@ -284,8 +305,9 @@ fn what_the_rename_writes_loads_to_the_schema_with_the_object_renamed_in_both_mo
         assert_eq!(index.fields[0].display_name, "ClientNum", "delta: {delta}");
         assert_eq!(table.fields.len(), 2);
 
-        // The table, and its dump name stays the old name (RN02): the rename
-        // writes no `DUMP-NAME`.
+        // The table: a rename writes no `DUMP-NAME`, so the dump name stays the
+        // old name with a `RENAME` directive and follows the new name in an
+        // `ADD` that sets none.
         let before = load(&root, &files);
         let at = place("db/shop.df", &read(&root, "db/shop.df"), "\"customer\"", 0);
         let out = rename(&root, &at, "client", &[]);
