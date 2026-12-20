@@ -853,10 +853,10 @@ fn modules_of(tests: &UmbrellaTests, target: &str) -> Vec<String> {
 }
 
 /// The modules of the `cli_tests` target that the `windows-build` job runs: the debug adapter
-/// on the fake AVM (`debug_*`).
-pub(crate) fn windows_debug_tests(tests: &UmbrellaTests) -> Vec<String> {
+/// on the fake AVM (`debug_*`) and the `.df` commands.
+pub(crate) fn windows_cli_tests(tests: &UmbrellaTests) -> Vec<String> {
     let mut names = modules_of(tests, CLI_TARGET);
-    names.retain(|name| tests.is_windows_debug_module(name));
+    names.retain(|name| tests.is_windows_cli_module(name));
     names
 }
 
@@ -875,11 +875,11 @@ fn no_build_tests(_: &Context) -> Outcome {
     Err("crates/oxabl/tests lists no test of the build tool, so none would run".into())
 }
 
-fn no_debug_tests(_: &Context) -> Outcome {
-    Err("crates/oxabl/tests lists no test of the debug adapter, so none would run".into())
+fn no_cli_tests(_: &Context) -> Outcome {
+    Err("crates/oxabl/tests lists no test of the debug adapter or the .df commands, so none would run".into())
 }
 
-/// The tests of `oxabl build`, `oxabl run`, the compile views and the debug adapter on
+/// The tests of `oxabl build`, `oxabl run`, the compile views, the debug adapter and the `.df` commands on
 /// Windows, with the fake AVM as the runtime. A real OpenEdge install runs the opt-in suite.
 fn windows_build(context: &Context) -> Job {
     let tests = UmbrellaTests::load(&context.root).unwrap_or_default();
@@ -895,12 +895,12 @@ fn windows_build(context: &Context) -> Job {
             build.push(format!("{name}::"));
         }
     }
-    // The debug adapter modules of `cli_tests`, each by its module path.
-    let debug_names = windows_debug_tests(&tests);
-    let mut debug: Vec<String> = ["-p", "oxabl", "--test", CLI_TARGET, "--"]
+    // The debug adapter and `.df` command modules of `cli_tests`, each by its module path.
+    let cli_names = windows_cli_tests(&tests);
+    let mut cli: Vec<String> = ["-p", "oxabl", "--test", CLI_TARGET, "--"]
         .map(str::to_owned)
         .into();
-    debug.extend(debug_names.iter().map(|name| format!("{name}::")));
+    cli.extend(cli_names.iter().map(|name| format!("{name}::")));
     let test = |what: &[&str]| {
         let mut args = vec!["test", "--locked", "--no-fail-fast"];
         args.extend_from_slice(what);
@@ -933,10 +933,13 @@ fn windows_build(context: &Context) -> Job {
             } else {
                 step("test the build and run commands", test_owned(&build))
             },
-            if debug_names.is_empty() {
-                check("list the debug adapter tests", no_debug_tests)
+            if cli_names.is_empty() {
+                check("list the debug adapter and .df command tests", no_cli_tests)
             } else {
-                step("test the debug adapter command", test_owned(&debug))
+                step(
+                    "test the debug adapter and the .df commands",
+                    test_owned(&cli),
+                )
             },
         ],
     )
@@ -1751,13 +1754,17 @@ mod tests {
     fn the_windows_build_job_runs_the_fake_avm_tests_only() {
         let tests = UmbrellaTests::load(&context().root).expect("the tests directory is read");
         let mut names = windows_build_tests(&tests);
-        names.extend(windows_debug_tests(&tests));
+        names.extend(windows_cli_tests(&tests));
         for wanted in [
             "build_view_cli",
             "build_run_cli",
             "build_compile_basic",
             "debug_adapter_cli",
             "debug_paths_cli",
+            "format_df_cli",
+            "schema_check_cli",
+            "schema_diff_cli",
+            "schema_rename_cli",
         ] {
             assert!(names.iter().any(|n| n == wanted), "{wanted} is run");
         }
@@ -1796,6 +1803,10 @@ mod tests {
             " debug_adapter_cli::",
             " debug_paths_cli::",
             " debug_variables_cli::",
+            " format_df_cli::",
+            " schema_check_cli::",
+            " schema_diff_cli::",
+            " schema_rename_cli::",
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }
@@ -1805,7 +1816,7 @@ mod tests {
         assert!(!text.contains("format_cli::"), "{text}");
         // The modules of the adapter run on Windows only when `main.rs` compiles them there.
         let portable = portable_modules("cli_tests");
-        for module in windows_debug_tests(&tests) {
+        for module in windows_cli_tests(&tests) {
             assert!(portable.contains(&module), "{module} runs on Windows");
         }
         let portable = portable_modules("build_tests");
