@@ -344,14 +344,50 @@ fn a_table_is_renamed_from_its_df_name_in_the_df_and_in_code() {
         text_of(&ws, &files, "inc/name.i"),
         "FIND FIRST client NO-LOCK.\nDISPLAY client.CustName.\n"
     );
-    // The dump name stays and the label says so.
+    // The `ADD TABLE` sets no dump name, so the loader takes the table name for
+    // it: the dump name follows the rename, and the label says so.
     let label = answered.answer["result"]["changeAnnotations"]["oxabl.schema-rename"]["label"]
         .as_str()
         .unwrap();
     assert!(
-        label.contains("dump name") && label.contains("stays"),
+        label.contains("dump name")
+            && label.contains("becomes `client`")
+            && !label.contains("stays"),
         "{label}"
     );
+}
+
+#[test]
+fn the_label_says_that_the_dump_name_stays_when_the_add_sets_one_and_in_the_delta_file() {
+    // An `ADD TABLE` with its own `DUMP-NAME` keeps it.
+    let df = SHOP.replace(
+        "ADD TABLE \"customer\"\n  AREA \"Data\"\n",
+        "ADD TABLE \"customer\"\n  AREA \"Data\"\n  DUMP-NAME \"customer\"\n",
+    );
+    let ws = Workspace::new(&[("db/shop.df", &df)]);
+    let mut session = start(&ws);
+    let uri = open_df(&mut session, &ws.path("db/shop.df"), &df);
+    let at = position(&df, "\"customer\"", 0, 1);
+    let answered = rename(&mut session, &uri, at, "client");
+    let label = answered.answer["result"]["changeAnnotations"]["oxabl.schema-rename"]["label"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    apply(&answered.answer);
+    assert!(label.contains("stays `customer`"), "{label}");
+
+    // A `RENAME` directive in the delta file keeps it, whatever the `ADD` says.
+    let ws = Workspace::configured(DELTA_CONFIG, &[("db/delta.df", DELTA)]);
+    let mut session = start(&ws);
+    let uri = open_df(&mut session, &ws.path("db/shop.df"), SHOP);
+    let at = position(SHOP, "\"customer\"", 0, 1);
+    let answered = rename(&mut session, &uri, at, "client");
+    let label = answered.answer["result"]["changeAnnotations"]["oxabl.schema-rename"]["label"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    apply(&answered.answer);
+    assert!(label.contains("stays `customer`"), "{label}");
 }
 
 #[test]

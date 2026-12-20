@@ -19,14 +19,14 @@ use oxabl_pipeline::schema_document::{GapSummary, SchemaObject, object_places, p
 use oxabl_pipeline::usage::{ConflictKind, NewName, PlaceUsage, Window};
 use oxabl_pipeline::{Span, Target};
 use oxabl_schema::{
-    DfEdit, EditError, NameProblem, ObjectName, ObjectRef, PrintDirective, Schema, SchemaNameKind,
-    TableId, check_schema_name, df_parse_problem, fold_atom, plan_edits, print_directive,
-    untouched_names,
+    DfEdit, EditError, NameProblem, ObjectKind, ObjectName, ObjectRef, PrintDirective, Schema,
+    SchemaNameKind, TableId, Verb, check_schema_name, df_parse_problem, fold_atom, plan_edits,
+    print_directive, untouched_names,
 };
 
 use super::{
-    Ask, DfMode, DynamicUse, Outcome, RenameEdits, RenameRefusal, SchemaChange, judge_schema,
-    refusal_of_reasons,
+    Ask, DfMode, DumpName, DynamicUse, Outcome, RenameEdits, RenameRefusal, SchemaChange,
+    judge_schema, refusal_of_reasons,
 };
 use crate::SessionHost;
 use crate::references::{ReferenceAnswer, ReferenceError, ReferenceQuery, answer_references};
@@ -211,6 +211,7 @@ fn assemble(
             .entry(path.clone())
             .or_insert_with(|| Arc::clone(text));
     }
+    let dump_name = dump_name_of(names, &df);
     let change = SchemaChange {
         df: df.plan.edits,
         mode: df.mode,
@@ -218,7 +219,7 @@ fn assemble(
         dynamic_total,
         untouched: df.plan.untouched,
         new_name: names.new.to_string(),
-        dump_name_stays: matches!(names.object, SchemaObject::Table { .. }),
+        dump_name,
         label_changes: label_changes(schema, names.object),
     };
     RenameEdits {
@@ -228,6 +229,43 @@ fn assemble(
         skipped: code.skipped,
         schema: Some(change),
     }
+}
+
+/// What becomes of the dump name of a renamed table. A `RENAME` directive keeps
+/// it. In place, an `ADD TABLE` that sets no `DUMP-NAME` has the table name for
+/// it, so the dump name follows the rename.
+fn dump_name_of(names: &Names<'_>, df: &DfSide) -> Option<DumpName> {
+    if !matches!(names.object, SchemaObject::Table { .. }) {
+        return None;
+    }
+    if matches!(df.mode, DfMode::Delta(_)) || names.old == names.new {
+        return Some(DumpName::Stays);
+    }
+    let sets_none = df.plan.texts.iter().any(|(_, text)| {
+        let tree = parse(text);
+        object_places(&tree, names.object)
+            .iter()
+            .filter(|place| place.declares)
+            .filter_map(|place| {
+                tree.directives().iter().find(|directive| {
+                    directive.verb == Verb::Add
+                        && directive.object == ObjectKind::Table
+                        && directive.span.start <= place.span.start
+                        && place.span.end <= directive.span.end
+                })
+            })
+            .any(|directive| {
+                !directive
+                    .attributes
+                    .iter()
+                    .any(|attribute| attribute.name(&tree).eq_ignore_ascii_case("DUMP-NAME"))
+            })
+    });
+    Some(if sets_none {
+        DumpName::BecomesNewName
+    } else {
+        DumpName::Stays
+    })
 }
 
 fn describe(object: &SchemaObject) -> String {
