@@ -420,6 +420,49 @@ fn prepare_rename_gives_the_name_without_its_quotes_for_a_table_or_a_field_only(
 }
 
 #[test]
+fn prepare_rename_of_a_table_or_field_in_code_waits_for_no_workspace_pass() {
+    // The build of the usage index is held for 5 s: only the rename itself
+    // needs it, and the editor shows its rename box before that.
+    let ws = Workspace::new(&[(
+        "oxabl-relations.toml",
+        "# OXABL-TEST-HOLD:daemon.usage-index@5000\n",
+    )]);
+    let mut session = start(&ws);
+    let uri = file_uri(&ws.path("reads.p"));
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "textDocument/didOpen",
+        "params": {"textDocument": {"uri": uri, "languageId": "abl", "version": 1, "text": READS}}
+    }));
+    for (needle, shift, placeholder) in [
+        ("customer NO-LOCK", 2, "customer"),
+        ("customer.CustName", 11, "CustName"),
+        ("customer.CustNa.", 11, "CustNa"),
+    ] {
+        let asked = std::time::Instant::now();
+        let answer = session.request(
+            "textDocument/prepareRename",
+            json!({"textDocument": {"uri": uri}, "position": position(READS, needle, 0, shift)}),
+        );
+        assert_eq!(
+            answer["result"]["placeholder"],
+            json!(placeholder),
+            "{answer}"
+        );
+        assert!(
+            asked.elapsed() < std::time::Duration::from_millis(2500),
+            "prepareRename of {needle} waited {:?}",
+            asked.elapsed()
+        );
+    }
+    // A name that is no table or field of the schema is no rename of one.
+    let answer = session.request(
+        "textDocument/prepareRename",
+        json!({"textDocument": {"uri": uri}, "position": position(READS, "NO-LOCK", 0, 2)}),
+    );
+    assert_eq!(answer["result"], Value::Null, "{answer}");
+}
+
+#[test]
 fn a_df_file_that_no_configuration_names_is_not_renamed_from() {
     // A copy of the schema that `oxabl.toml` does not name: renaming from it
     // would change the configured file and leave the one the person pointed at.

@@ -76,11 +76,10 @@ fn context(host: &SessionHost, session_root: &Path) -> Option<Context> {
 }
 
 /// The edits that rename `object` to the new name of `ask`, or every reason it
-/// cannot be. With no new name it asks only where the name is and whether it
-/// can be renamed, as `prepareRename` does: a rename to the name it has.
+/// cannot be. With no new name it is a rename to the name it has.
 ///
 /// Blocks until a workspace pass is current, so callers keep it off the LSP
-/// thread.
+/// thread. `prepareRename` does not call it (`rename_at`).
 pub fn rename_schema_object(
     host: &SessionHost,
     session_root: &Path,

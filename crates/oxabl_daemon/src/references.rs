@@ -1222,13 +1222,37 @@ fn rename_answer(
     memo: &mut ReferenceMemo,
 ) -> Local {
     match unit.navigation.rename_subject(&unit.spelled(file), offset) {
-        Ok(RenameSubject {
-            schema: Some(object),
-            ..
-        }) => Local::Done(ReferenceAnswer {
-            schema: Some(object),
-            ..ReferenceAnswer::default()
-        }),
+        Ok(subject) if subject.schema.is_some() => {
+            let mut answer = ReferenceAnswer {
+                schema: subject.schema.clone(),
+                ..ReferenceAnswer::default()
+            };
+            if new_name.is_none() {
+                // `prepareRename` asks for the name at the cursor only: the
+                // place in this unit, with no other file and no workspace pass.
+                let rename = Rename {
+                    new_name: subject.referent.name.clone(),
+                    subject,
+                };
+                let referent = rename.subject.referent.clone();
+                let (part, texts) = unit_part(unit, (&referent, Some(&rename)), false, read, memo);
+                if let Part::References(found) = part {
+                    answer.locations = found
+                        .occurrences
+                        .into_iter()
+                        .map(|occurrence| occurrence.place)
+                        .filter(|place| {
+                            place.path == file
+                                && place
+                                    .span
+                                    .is_some_and(|span| span.start <= offset && offset <= span.end)
+                        })
+                        .collect();
+                    answer.texts = texts;
+                }
+            }
+            Local::Done(answer)
+        }
         Ok(subject) => {
             let rename = Rename {
                 new_name: new_name.map_or_else(|| subject.referent.name.clone(), str::to_string),

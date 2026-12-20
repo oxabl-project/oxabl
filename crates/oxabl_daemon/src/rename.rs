@@ -230,6 +230,10 @@ pub fn rename_at(
     };
     let mut answer = answer_references(host, session_root, root, &query, cancel)?;
     if let Some(object) = answer.schema.take() {
+        if new_name.is_none() {
+            // The refusals come with the rename: they need the whole workspace.
+            return Ok(Ok(schema_name_at(&object, answer)));
+        }
         return rename_schema_object(host, session_root, &object, ask, cancel);
     }
     let member = answer.refusal.is_none()
@@ -252,6 +256,33 @@ pub fn rename_at(
         }
     }
     Ok(judge(&answer))
+}
+
+/// What `prepareRename` of a database table or field needs: the name at the
+/// cursor, as the unit wrote it.
+fn schema_name_at(
+    object: &oxabl_pipeline::schema_document::SchemaObject,
+    answer: ReferenceAnswer,
+) -> RenameEdits {
+    use oxabl_pipeline::schema_document::SchemaObject;
+    let old_name = match object {
+        SchemaObject::Table { table } => table.clone(),
+        SchemaObject::Field { field, .. } => field.clone(),
+        SchemaObject::Index { index, .. } => index.clone(),
+        SchemaObject::Sequence { sequence } => sequence.clone(),
+    };
+    let mut files: BTreeMap<PathBuf, Vec<Span>> = BTreeMap::new();
+    for place in answer.locations {
+        if let Some(span) = place.span {
+            files.entry(place.path).or_default().push(span);
+        }
+    }
+    RenameEdits {
+        files,
+        texts: answer.texts,
+        old_name,
+        ..RenameEdits::default()
+    }
 }
 
 /// The answers of the other declarations of the member that `first` is about.
