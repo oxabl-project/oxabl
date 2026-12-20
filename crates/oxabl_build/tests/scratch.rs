@@ -76,7 +76,6 @@ fn a_misspelt_scratch_key_is_refused() {
     assert!(error.to_string().contains("creat"), "{error}");
 }
 
-// A scratch database is Unix only: on Windows  refuses before it
 // A scratch database is Unix only: on Windows `ScratchDb::create` refuses
 // before it reads the keys.
 #[cfg(unix)]
