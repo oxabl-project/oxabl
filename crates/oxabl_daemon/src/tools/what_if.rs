@@ -27,6 +27,9 @@ use super::usage::{Wait, plural, ready};
 /// The most unknowns of each kind that the text lists.
 const MAX_UNKNOWN_LINES: usize = 20;
 
+/// The most differences of the schemas that the text lists.
+const MAX_CHANGE_LINES: usize = 50;
+
 /// The most lines of one root that the text lists.
 const MAX_ROWS_PER_ROOT: usize = 20;
 
@@ -81,44 +84,35 @@ fn rooted(unit: &Unit<'_>, file: &ProposedFile) -> ProposedFile {
 
 fn describe(unit: &Unit<'_>, answer: &WhatIfResponse) -> ToolResult {
     let mut report = Report::new();
+    // What a reader needs comes first, so that the limit of the text cuts the
+    // long lists and never the answer.
+    let cut = if answer.changes_truncated {
+        " (the list is cut)"
+    } else {
+        ""
+    };
+    let at_least = if answer.changes_truncated {
+        "at least "
+    } else {
+        ""
+    };
     report.push(&format!(
-        "The proposed schema has {} table{} and {} sequence{}, and {} difference{} from the \
-         current one{}.",
+        "The proposed schema has {} table{} and {} sequence{}, and {at_least}{} difference{} from \
+         the current one{cut}.",
         answer.proposed.tables,
         plural(answer.proposed.tables as usize),
         answer.proposed.sequences,
         plural(answer.proposed.sequences as usize),
         answer.changes.len(),
         plural(answer.changes.len()),
-        if answer.changes_truncated {
-            " (the list is cut)"
-        } else {
-            ""
-        },
     ));
-    for change in &answer.changes {
-        let attributes = if change.attributes.is_empty() {
-            String::new()
-        } else {
-            format!(": {}", change.attributes.join("; "))
-        };
-        report.push(&format!(
-            "  {} {}: {}{attributes}",
-            change.object, change.name, change.change
-        ));
-    }
     report.push(&format!(
         "{} file{} can be affected; {} compared.",
         answer.affected,
         plural(answer.affected as usize),
         answer.analysed
     ));
-    let mut texts = Texts::new(unit);
-    for file in &answer.files {
-        file_lines(&mut report, &mut texts, file);
-    }
     let (added, removed, failed) = totals(&answer.files);
-    unknowns(&mut report, unit, answer);
     let caveat = caveats(answer, failed);
     match (added, caveat) {
         (0, None) => report.push("No new finding in the files compared, and nothing hides one."),
@@ -130,10 +124,40 @@ fn describe(unit: &Unit<'_>, answer: &WhatIfResponse) -> ToolResult {
             plural(n)
         )),
     };
+    change_lines(&mut report, answer);
+    let mut texts = Texts::new(unit);
+    for file in &answer.files {
+        file_lines(&mut report, &mut texts, file);
+    }
+    unknowns(&mut report, unit, answer);
     if !answer.not_analysed.is_empty() || answer.changes_truncated {
         report.mark_limited();
     }
     report.finish("Propose a smaller change, or ask about one table.")
+}
+
+/// The differences of the schemas, the removed and renamed objects first (the
+/// answer lists them in that order), at most [`MAX_CHANGE_LINES`].
+fn change_lines(report: &mut Report, answer: &WhatIfResponse) {
+    for change in answer.changes.iter().take(MAX_CHANGE_LINES) {
+        let attributes = if change.attributes.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", change.attributes.join("; "))
+        };
+        report.push(&format!(
+            "  {} {}: {}{attributes}",
+            change.object, change.name, change.change
+        ));
+    }
+    if answer.changes.len() > MAX_CHANGE_LINES {
+        report.mark_limited();
+        report.push(&format!(
+            "  and {} more difference{}, not listed",
+            answer.changes.len() - MAX_CHANGE_LINES,
+            plural(answer.changes.len() - MAX_CHANGE_LINES)
+        ));
+    }
 }
 
 /// The new and the gone findings of one root, and why it could not be compared.

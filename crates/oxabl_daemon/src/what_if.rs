@@ -307,24 +307,25 @@ fn attribute_texts(attributes: &[AttrChange]) -> Vec<String> {
 }
 
 /// The differences of the diff as rows, at most [`MAX_CHANGES`], and whether
-/// there were more.
+/// there were more. Removed objects come first, then renamed, changed and added
+/// ones, so that the cut of a long list drops the least important rows: an
+/// object that the change adds breaks no code.
 fn change_rows(schema_diff: &SchemaDiff) -> (Vec<SchemaChangeRow>, bool) {
-    let mut rows: Vec<SchemaChangeRow> = Vec::new();
-    let mut total = 0usize;
+    let mut rows: Vec<(u8, SchemaChangeRow)> = Vec::new();
     let mut push =
         |object: &str, name: String, change: &ObjectChange, attributes: &[AttrChange]| {
-            let Some(change) = change_text(change) else {
+            let Some(text) = change_text(change) else {
                 return;
             };
-            total += 1;
-            if rows.len() < MAX_CHANGES {
-                rows.push(SchemaChangeRow {
+            rows.push((
+                change_rank(change),
+                SchemaChangeRow {
                     object: object.to_string(),
                     name,
-                    change,
+                    change: text,
                     attributes: attribute_texts(attributes),
-                });
-            }
+                },
+            ));
         };
     for table in &schema_diff.tables {
         push(
@@ -350,5 +351,20 @@ fn change_rows(schema_diff: &SchemaDiff) -> (Vec<SchemaChangeRow>, bool) {
             &sequence.attributes,
         );
     }
-    (rows, total > MAX_CHANGES)
+    // The sort is stable: the order of the diff holds inside a rank.
+    rows.sort_by_key(|(rank, _)| *rank);
+    let truncated = rows.len() > MAX_CHANGES;
+    rows.truncate(MAX_CHANGES);
+    (rows.into_iter().map(|(_, row)| row).collect(), truncated)
+}
+
+/// How early a change is listed: what removes a name breaks code, what adds one
+/// rarely does.
+fn change_rank(change: &ObjectChange) -> u8 {
+    match change {
+        ObjectChange::Removed => 0,
+        ObjectChange::Renamed { .. } => 1,
+        ObjectChange::Changed => 2,
+        ObjectChange::Added | ObjectChange::Same => 3,
+    }
 }

@@ -743,6 +743,39 @@ fn what_if_says_which_findings_a_proposed_schema_adds_and_what_it_cannot_see() {
 }
 
 #[test]
+fn what_if_gives_the_verdict_and_the_removals_before_a_long_list_of_additions() {
+    let workspace = Workspace::new();
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    // Many added tables sort before the removal, and fill the old list.
+    let mut delta = String::new();
+    for number in 0..1100 {
+        delta.push_str(&format!(
+            "ADD TABLE \"Aaa{number:04}\"\n  AREA \"Data\"\n\n"
+        ));
+    }
+    delta.push_str("DROP FIELD \"Name\" OF \"Customer\"\n\n.\n");
+    let text = mcp.text("what_if", json!({"delta": delta}));
+    assert!(
+        !text.contains("[output truncated"),
+        "the answer is not cut: {}",
+        &text[..text.len().min(600)]
+    );
+    // The removal, the new finding and the verdict are in the text.
+    assert!(text.contains("field Customer.Name: removed"), "got {text}");
+    assert!(text.contains("unknown field `Name`"), "got {text}");
+    assert!(text.contains("new finding"), "got {text}");
+    // The verdict comes before the lists.
+    let verdict = text.find("new finding").unwrap();
+    let first_change = text.find("  table Aaa").unwrap();
+    assert!(verdict < first_change, "verdict after the changes: {text}");
+    assert!(
+        text.contains("more difference"),
+        "the long list says it is cut: {text}"
+    );
+}
+
+#[test]
 fn what_if_refuses_what_it_cannot_load_and_an_empty_question() {
     let workspace = Workspace::new();
     let mut mcp = Mcp::start(&workspace.root);
