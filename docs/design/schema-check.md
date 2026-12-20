@@ -19,7 +19,7 @@ These are exit 2, each with its reason on stderr: a root that is not in a git wo
 1. The new schema: the files of `[workspace.schema]`, as `oxabl check` reads them.
 2. The base schema, loaded as the workspace loads its own (with the built-in tables), so that the code resolves against it.
 3. `diff(base, new, hints)` (`docs/design/schema-diff.md`), with `--renames FILE` as for `oxabl db diff`. A diff with no change ends the run: exit 0.
-4. The usage index and the dependency graph of the workspace, **built against the base schema** (`usage_walk::build_walk`, the walk that `oxabl effects` makes with `build_index`). The code uses what the change drops. Against the new schema those uses no longer resolve, so a dropped field would have no use. The code is read as it is on disk.
+4. The usage index and the dependency graph of the workspace, **built against the base schema** (`usage_walk::build_walk`, the walk that `oxabl effects` makes with `build_index`). The code uses what the change drops. Against the new schema those uses no longer resolve, so a dropped field would have no use. The code is read as it is on disk. The whole workspace is read, whatever `PATH` is: a file or a subfolder only finds the workspace root, because a part of the code cannot say that an object is unused.
 
 ## The four reports
 

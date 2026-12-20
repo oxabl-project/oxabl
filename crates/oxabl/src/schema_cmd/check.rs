@@ -37,7 +37,8 @@ const PLACES_SHOWN: usize = 20;
 pub struct CheckArgs {
     /// The workspace to check: a folder or a file of it (default: the current
     /// folder). Its `oxabl.toml` names the schema files, which are the new
-    /// schema.
+    /// schema. The whole workspace is read, so a file or a subfolder only
+    /// finds the workspace.
     #[arg(default_value = ".")]
     path: PathBuf,
     /// The schema before the change: a `.df` file, a folder of `.df` files, or
@@ -149,16 +150,6 @@ fn open_workspace(args: &CheckArgs) -> Result<Workspace, String> {
                 .to_string(),
         );
     }
-    let files = discover_path_in_excluding(
-        &args.path,
-        &config.root_extensions,
-        config.exclude_root(&args.path),
-        &config.source_excludes,
-    )
-    .map_err(|e| e.to_string())?;
-    if files.is_empty() {
-        return Err(format!("no ABL files found in {}", args.path.display()));
-    }
     let root = ConfigInputs::discover_root(&args.path).unwrap_or_else(|| {
         if args.path.is_dir() {
             args.path.clone()
@@ -169,6 +160,18 @@ fn open_workspace(args: &CheckArgs) -> Result<Workspace, String> {
                 .unwrap_or_default()
         }
     });
+    // The whole workspace is read, whatever `PATH` is: a use in a file outside
+    // it is a use, and a part of the code cannot say that an object is unused.
+    let files = discover_path_in_excluding(
+        &root,
+        &config.root_extensions,
+        config.exclude_root(&root),
+        &config.source_excludes,
+    )
+    .map_err(|e| e.to_string())?;
+    if files.is_empty() {
+        return Err(format!("no ABL files found in {}", root.display()));
+    }
     Ok(Workspace {
         config,
         root,

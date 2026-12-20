@@ -107,9 +107,13 @@ impl Workspace {
     }
 
     fn check(&self, args: &[&str]) -> Output {
+        self.check_at(&self.root, args)
+    }
+
+    fn check_at(&self, path: &std::path::Path, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_oxabl"))
             .args(["db", "check"])
-            .arg(&self.root)
+            .arg(path)
             .args(args)
             .env("GIT_CEILING_DIRECTORIES", self.tmp.path())
             .output()
@@ -264,6 +268,34 @@ fn a_renamed_sequence_with_a_hint_is_one_renamed_object_and_not_a_drop_and_an_ad
     // Without the hint the same files are a dropped sequence and an added one.
     let (_, unhinted) = ws.json(&["--against", "HEAD~1"]);
     assert_eq!(row(&unhinted, "sequence NextCust")["change"], "dropped");
+}
+
+#[test]
+fn a_file_or_folder_as_the_path_still_reads_the_whole_workspace() {
+    // `b.p` and `sub/c.p` are the only readers of the dropped sequence.
+    let reader = "DEFINE VARIABLE i AS INT64 NO-UNDO.\ni = NEXT-VALUE(NextCust).\n";
+    let ws = Workspace::new(
+        &schema(REGION, NEXT_CUST, "c"),
+        &[("a.p", A), ("b.p", reader)],
+    );
+    std::fs::create_dir_all(ws.root.join("sub")).unwrap();
+    ws.write("sub/c.p", reader);
+    ws.commit("base");
+    ws.write("db/shop.df", &schema(REGION, "", "c"));
+    ws.commit("change");
+    for path in [ws.root.clone(), ws.root.join("a.p"), ws.root.join("sub")] {
+        let output = ws.check_at(&path, &["--against", "HEAD~1", "--json"]);
+        let json: Value = serde_json::from_str(&out(&output)).unwrap();
+        // Used in the three files, wherever the path points: never "not used".
+        let sequence = row(&json, "sequence NextCust");
+        assert_eq!(
+            (sequence["count"].as_u64(), sequence["state"].as_str()),
+            (Some(3), Some("used")),
+            "path {}: {json:#}",
+            path.display()
+        );
+        assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    }
 }
 
 #[test]
