@@ -31,11 +31,11 @@ use oxabl_pipeline::schema_impact::{ChangedNames, affected, changed_names};
 use oxabl_pipeline::{
     ConfigOverrides, LintPipeline, ReverseGraph, SharedFacts, resolve_from_config,
 };
-use oxabl_schema::{RenameHints, diff};
+use oxabl_schema::{RenameHints, Schema, diff};
 use oxabl_workspace::discover_path_in_excluding;
 
 use crate::build_view::render;
-use crate::schema_drift::{configured_files, load};
+use crate::schema_drift::{configured_files, load_whole};
 use crate::{build_probe, job_count};
 
 /// The most roots one run compiles. A delta that affects more is too wide for
@@ -101,23 +101,31 @@ fn check(workspace: &BuildWorkspace, options: &Options<'_>) -> Result<ExitCode, 
             options.delta.display()
         )));
     }
-    let current = load(&files).map_err(BuildError::Usage)?;
-    let mut proposed_files = files;
-    proposed_files.push(delta);
-    let proposed = load(&proposed_files).map_err(BuildError::Usage)?;
-    let changes = diff(&current, &proposed, &RenameHints::default());
-    if changes.is_empty() {
-        let text = "the delta changes no table, field, index or sequence: nothing to compile";
-        match options.json {
-            true => println!(
-                "{}",
-                serde_json::json!({ "ok": true, "roots": [], "note": text })
-            ),
-            false => println!("{text}"),
+    // A delta that is one of the configured files is not applied a second
+    // time: the base is the files before it, and the files are loaded as they
+    // are listed.
+    let (base_files, proposed_files) = match position_of(&files, &delta) {
+        Some(at) => (files[..at].to_vec(), files),
+        None => {
+            let mut proposed = files.clone();
+            proposed.push(delta);
+            (files, proposed)
         }
-        return Ok(ExitCode::SUCCESS);
-    }
-    let roots = select_roots(workspace, &changed_names(&changes))?;
+    };
+    let current = if base_files.is_empty() {
+        Schema::default()
+    } else {
+        load_whole(&base_files).map_err(BuildError::Usage)?
+    };
+    let proposed = load_whole(&proposed_files).map_err(BuildError::Usage)?;
+    let changes = diff(&current, &proposed, &RenameHints::default());
+    // A delta that the model sees as no change still goes to OpenEdge: the
+    // model is not the loader, so only the load can say it loads.
+    let roots = if changes.is_empty() {
+        Vec::new()
+    } else {
+        select_roots(workspace, &changed_names(&changes))?
+    };
     if roots.len() > ROOTS_MAX {
         return Err(BuildError::Usage(format!(
             "the delta can affect {} programs, more than the {ROOTS_MAX} that one run compiles: narrow the delta",
@@ -128,6 +136,15 @@ fn check(workspace: &BuildWorkspace, options: &Options<'_>) -> Result<ExitCode, 
     build_probe::install_signal_handler(&cancel);
     let outcome = compile_on_scratch(workspace, &proposed_files, &roots, &cancel)?;
     Ok(report(&roots, &outcome, options.json))
+}
+
+/// The index of `delta` in `files`, by the file it names.
+fn position_of(files: &[PathBuf], delta: &Path) -> Option<usize> {
+    let same = |file: &Path| match (file.canonicalize(), delta.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => file == delta,
+    };
+    files.iter().position(|file| same(file))
 }
 
 /// The programs to compile: the dependents of each changed name, and every
@@ -325,6 +342,10 @@ fn report_text(roots: &[Root], outcome: &Outcome) -> String {
         }
         Outcome::Compiled(views) => views,
     };
+    if views.is_empty() {
+        return "the delta loads into the scratch database; no program is affected, so nothing was compiled"
+            .to_string();
+    }
     let mut out = String::new();
     for (root, view) in roots.iter().zip(views) {
         if let Some(reason) = &root.unanalysed

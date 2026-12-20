@@ -339,7 +339,7 @@ fn a_dropped_sequence_compiles_the_program_that_reads_it() {
 }
 
 #[test]
-fn a_delta_that_changes_nothing_compiles_nothing_and_starts_no_worker() {
+fn a_delta_that_changes_nothing_is_still_loaded_and_compiles_nothing() {
     let workspace = workspace(
         "UPDATE FIELD \"Name\" OF \"customer\"\n  FORMAT \"x(8)\"\n",
         &[("src/a.p", READS_CUSTOMER)],
@@ -349,10 +349,69 @@ fn a_delta_that_changes_nothing_compiles_nothing_and_starts_no_worker() {
 
     assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
     assert!(
-        outcome.out.contains("nothing to compile"),
+        outcome.out.contains("no program is affected"),
         "{}",
         outcome.out
     );
+    let log = fake_log(&workspace);
+    assert_eq!(
+        log,
+        ["load db", "load db"],
+        "OpenEdge loads the files and the delta; nothing is compiled"
+    );
+    nothing_left(&workspace);
+}
+
+/// Makes `delta.df` one of the configured files, as `[workspace.schema].delta`
+/// names it.
+fn configure_the_delta(workspace: &Workspace) {
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    let config = config.replace(
+        "files = [\"schema/base.df\"]",
+        "files = [\"schema/base.df\", \"delta.df\"]\ndelta = \"delta.df\"",
+    );
+    workspace.write("oxabl.toml", &config);
+}
+
+#[test]
+fn the_configured_delta_is_loaded_once_after_the_files_before_it() {
+    let workspace = workspace(ADD_FIELD, &[("src/a.p", READS_CUSTOMER)]);
+    configure_the_delta(&workspace);
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+    assert!(
+        !outcome.err.contains("SCHEMA0011"),
+        "the delta is not applied twice in the model: {}",
+        outcome.err
+    );
+    assert_eq!(
+        compiled(&workspace),
+        ["src/a.p"],
+        "the delta adds a field, so the dependents compile: {}",
+        outcome.out
+    );
+    let log = fake_log(&workspace);
+    assert_eq!(
+        log.iter().filter(|line| *line == "load db").count(),
+        2,
+        "the file before the delta, then the delta once: {log:?}"
+    );
+    nothing_left(&workspace);
+}
+
+#[test]
+fn a_delta_that_repeats_a_definition_of_the_files_is_exit_2_and_starts_no_worker() {
+    let workspace = workspace(
+        "ADD FIELD \"Name\" OF \"customer\" AS character\n  FORMAT \"x(8)\"\n",
+        &[("src/a.p", READS_CUSTOMER)],
+    );
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(2), "{}{}", outcome.out, outcome.err);
+    assert!(outcome.err.contains("SCHEMA0011"), "{}", outcome.err);
     assert!(requests(&workspace).is_empty(), "no worker was started");
     assert!(!workspace.path(".oxabl/build/scratch").exists());
 }

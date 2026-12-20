@@ -502,9 +502,13 @@ worker command. **Unix only:** elsewhere it is exit 2. It runs in the umbrella c
 (`crates/oxabl/src/check_delta.rs`).
 
 1. **What changes.** The model loads the configured files, and then the configured files and the
-   delta. `oxabl_schema::diff` of the two, with no rename hints, gives the names that the delta
-   touches. A delta that changes none is exit 0 and starts no worker. A delta that the model
-   does not load whole (an error, or `SCHEMA0020`) is exit 2.
+   delta. When the delta is one of the configured files (`[workspace.schema].delta` is usually
+   one), the first load holds the files before it, the second holds the files as they are
+   listed, and each file is loaded once. `oxabl_schema::diff` of the two, with no rename hints,
+   gives the names that the delta touches. A delta that the model does not load whole is exit 2:
+   an error, `SCHEMA0020`, or a duplicate definition (`SCHEMA0010`, `SCHEMA0011`: the model keeps
+   the last one, and a real load refuses it). A delta that changes nothing in the model is still
+   loaded by OpenEdge, and no program is compiled: only the load says that it loads.
 2. **What can be affected.** `oxabl_pipeline::schema_impact::affected` over the dependency graph
    of the workspace: the dependents of each changed table and sequence, and the dependents of
    each table that starts with the first character of a new table name (an upper bound: with no
@@ -524,7 +528,7 @@ worker command. **Unix only:** elsewhere it is exit 2. It runs in the umbrella c
 
 - **Exit codes.** 0 the delta loads and every root compiles, 1 OpenEdge refused a load or a
   root has an error, 2 no `[build.scratch]` keys, no `[workspace.schema]` file, a delta or a
-  configured file that the model does not load, more than 2,000 roots, or a system that is not
+  configured file that the model does not load whole, more than 2,000 roots, or a system that is not
   Unix, 3 a worker that did not start or ended, or a scratch database that could not be made,
   130 cancelled.
 - **`--json`** has `ok` and `roots`, each with `unit`, `ok`, `unanalysed` (the reason, or

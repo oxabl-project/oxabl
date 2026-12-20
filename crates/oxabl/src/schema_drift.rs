@@ -29,7 +29,10 @@ use oxabl_build::key::DatabaseInfo;
 use oxabl_build::worker::{Cancel, DfError, Pool, PoolSpec, SchemaDir, WorkerError, random};
 use oxabl_common::Severity;
 use oxabl_pipeline::{ConfigOverrides, configured_schema_files};
-use oxabl_schema::{ObjectChange, RenameHints, SCHEMA0020, Schema, SchemaDiff, SchemaLoader, diff};
+use oxabl_schema::{
+    ObjectChange, RenameHints, SCHEMA0010, SCHEMA0011, SCHEMA0020, Schema, SchemaDiff,
+    SchemaLoader, diff,
+};
 use oxabl_workspace::RealFileSystem;
 
 use crate::build_probe;
@@ -250,16 +253,18 @@ fn dump_failure(ldb: &str, error: &DfError) -> BuildError {
 /// keeps the last), so the report lists both databases for it.
 fn load_dumps(dumps: &[Dump]) -> Result<(Schema, Origins), String> {
     let files: Vec<PathBuf> = dumps.iter().map(|dump| dump.file.clone()).collect();
-    let schema = load_named(&files, |index| {
+    let schema = load_named(&files, Duplicates::Allowed, |index| {
         dumps
             .get(index)
             .map_or_else(String::new, |dump| format!("database {}", dump.ldb))
     })?;
     let mut origins = Origins::default();
     for dump in dumps {
-        let own = load_named(std::slice::from_ref(&dump.file), |_| {
-            format!("database {}", dump.ldb)
-        })?;
+        let own = load_named(
+            std::slice::from_ref(&dump.file),
+            Duplicates::Allowed,
+            |_| format!("database {}", dump.ldb),
+        )?;
         for (_, table) in own.tables() {
             origins
                 .tables
@@ -282,20 +287,47 @@ fn load_dumps(dumps: &[Dump]) -> Result<(Schema, Origins), String> {
 /// loader read and did not apply, make a schema that is not what the files
 /// say, so no comparison of it is true.
 pub(crate) fn load(files: &[PathBuf]) -> Result<Schema, String> {
-    load_named(files, |index| {
+    load_named(files, Duplicates::Allowed, |index| {
         files
             .get(index)
             .map_or_else(String::new, |file| file.display().to_string())
     })
 }
 
+/// Like [`load`], and a file that defines a table, sequence or field a second
+/// time is a failure too: the loader keeps the last definition, but a real
+/// load refuses it, so the model is not what OpenEdge will see.
+pub(crate) fn load_whole(files: &[PathBuf]) -> Result<Schema, String> {
+    load_named(files, Duplicates::Fail, |index| {
+        files
+            .get(index)
+            .map_or_else(String::new, |file| file.display().to_string())
+    })
+}
+
+/// What a load does with a duplicate definition across its files.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Duplicates {
+    /// A warning; the last definition wins.
+    Allowed,
+    /// A failure, like an error.
+    Fail,
+}
+
 /// Loads `files` as one schema; `name` gives the text of the file at an index
-/// for a message. Fails on an error, and on `SCHEMA0020`.
-fn load_named(files: &[PathBuf], name: impl Fn(usize) -> String) -> Result<Schema, String> {
+/// for a message. Fails on an error, on `SCHEMA0020`, and on a duplicate
+/// definition when `duplicates` says so.
+fn load_named(
+    files: &[PathBuf],
+    duplicates: Duplicates,
+    name: impl Fn(usize) -> String,
+) -> Result<Schema, String> {
     let (schema, diagnostics) = SchemaLoader::load_files_without_metaschema(files, &RealFileSystem);
     let mut failed = false;
     for diagnostic in &diagnostics {
         failed |= diagnostic.severity == Severity::Error || diagnostic.code.0 == SCHEMA0020;
+        failed |=
+            duplicates == Duplicates::Fail && matches!(diagnostic.code.0, SCHEMA0010 | SCHEMA0011);
         let level = match diagnostic.severity {
             Severity::Error => "error",
             _ => "warning",
