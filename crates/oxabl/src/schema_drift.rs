@@ -270,10 +270,12 @@ fn dump_databases(workspace: &BuildWorkspace) -> Result<DumpDir, BuildError> {
     for warning in &warnings {
         eprintln!("warning: {warning}");
     }
-    let databases = &profile.facts.databases;
-    let result = dump_all(&mut pool, &spec, databases);
+    // The directory outlives the worker on every path: on Windows a file that
+    // the AVM still holds open cannot be removed.
+    let dir = SchemaDir::new(&spec.state_dir, &spec.host_root, &spec.build_id);
+    let result = dump_all(&mut pool, &spec, &dir, &profile.facts.databases);
     pool.shutdown();
-    result
+    result.map(|dumps| DumpDir { _dir: dir, dumps })
 }
 
 /// The directory of one run and the dumps in it. The directory is removed when
@@ -286,8 +288,9 @@ struct DumpDir {
 fn dump_all(
     pool: &mut Pool,
     spec: &PoolSpec,
+    dir: &SchemaDir,
     databases: &[DatabaseInfo],
-) -> Result<DumpDir, BuildError> {
+) -> Result<Vec<Dump>, BuildError> {
     if databases.is_empty() {
         return Err(BuildError::Usage(
             "the worker connects no database, so there is nothing to compare with the .df files"
@@ -300,7 +303,6 @@ fn dump_all(
             databases.len()
         )));
     }
-    let dir = SchemaDir::new(&spec.state_dir, &spec.host_root, &spec.build_id);
     dir.create().map_err(|error| {
         BuildError::Infrastructure(format!("cannot create the schema directory: {error}"))
     })?;
@@ -317,7 +319,7 @@ fn dump_all(
             file: dir.host_file(&name),
         });
     }
-    Ok(DumpDir { _dir: dir, dumps })
+    Ok(dumps)
 }
 
 fn dump_failure(ldb: &str, error: &DfError) -> BuildError {
