@@ -71,18 +71,24 @@ the current schema that the change touches:
 - an added or renamed table, and an added or renamed field, are **new names**.
 
 `schema_impact::affected` takes the roots from the dependency graph of the
-stored pass (`ReverseGraph::dependents`):
+stored pass. Each subject below gives its dependents and the files that depend
+on those, through an include, a `RUN` or a class (`ReverseGraph::rebuild_set_of`,
+the set that `oxabl/impact` answers as `rebuildSet`), all in one walk:
 
-- the dependents of each changed table;
-- the dependents of each changed sequence: the files that read it by name
-  (`SchemaSequence` edges), and the files that call `DYNAMIC-NEXT-VALUE` or
-  `DYNAMIC-CURRENT-VALUE`, whose operand can be computed (`Subject::any_sequence`;
-  only these two functions make that edge: a plain `NEXT-VALUE` of another
-  sequence does not);
-- for the new names, the uses that they make ambiguous or rebind: the
-  `abbreviation_conflicts` of the usage index (the daemon always has it), and,
-  with no index, every dependent of a table whose name starts with the first
-  character of a new table name.
+- each changed table;
+- each changed sequence: the files that read it by name (`SchemaSequence`
+  edges), and the files that call `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE`
+  with a computed name, whose operand can be read at run time
+  (`Subject::any_sequence`; only these two functions make that edge, and a call
+  with a literal name does not: a plain `NEXT-VALUE` of another sequence does
+  not either);
+- for the new names, the uses that they make ambiguous or rebind: the files of
+  the `abbreviation_conflicts` of the usage index (the daemon always has it),
+  and, with no index, each table whose name starts with the first character of
+  a new table name.
+
+`by_name` counts the direct dependents of each changed name, not the transitive
+set.
 
 The set of roots is an **upper bound** of the roots whose findings change: it
 holds roots whose findings stay the same. It can be **short** (a lower bound
@@ -119,6 +125,16 @@ Both sides run without the map of `SHARED` producers of the whole workspace: a
 cannot make a difference.
 
 ## Cost
+
+The affected set is the transitive one: one walk for all subjects, so the cost
+does not grow with the number of changed names times the files. On the
+generated `medium` workspace of the spike below (1,040 roots, 200 tables, a
+release build), the table with the most dependents, `tbl0049`, has 781 direct
+dependents and 821 roots in the transitive set; the walk takes about 0.5 ms
+against 0.25 ms for the direct dependents alone, and a change of all 200 tables
+at once takes 14 ms and gives 1,033 roots. The 5% more roots (40) are the
+files that reach the table through another file; each is analysed twice, so the
+comparison costs about 5% more for that change.
 
 | Step | Where | Cost |
 |---|---|---|

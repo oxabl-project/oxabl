@@ -2,8 +2,9 @@
 //!
 //! [`changed_names`] reads a [`SchemaDiff`] and lists the names of the current
 //! schema that the change touches. [`affected`] turns those names into the root
-//! files to analyse again: the dependents of each changed table and sequence,
-//! and the roots that a new name can make ambiguous. A file that the pass could
+//! files to analyse again: the files that depend on a changed table or sequence,
+//! directly or through other files, and the roots that a new name can make
+//! ambiguous. A file that the pass could
 //! not read in full is listed apart, and is never counted as safe.
 //!
 //! What counts as a change of a table: any difference inside it. A new field
@@ -134,7 +135,9 @@ pub struct Affected {
     pub by_name: Vec<(String, u32)>,
 }
 
-/// The root files that `changed` can affect.
+/// The root files that `changed` can affect: the files that depend on a changed
+/// name, directly or through other files (`ReverseGraph::rebuild_set_of`, as
+/// `oxabl/impact` takes them).
 ///
 /// `conflicts` are the uses that the new names make ambiguous
 /// ([`UsageIndex::abbreviation_conflicts`](crate::usage::UsageIndex::abbreviation_conflicts)).
@@ -146,7 +149,7 @@ pub fn affected(
     changed: &ChangedNames,
     conflicts: Option<&[Conflict]>,
 ) -> Affected {
-    let mut roots: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut subjects: Vec<Subject> = Vec::new();
     let mut by_name: BTreeMap<(u8, String), u32> = BTreeMap::new();
     for table in &changed.tables {
         let found = graph.dependents(&Subject::table(table));
@@ -158,20 +161,28 @@ pub fn affected(
             .chain(found.unresolved().iter().map(|row| row.file.clone()))
             .collect();
         by_name.insert((0, table.clone()), count(files.len()));
-        roots.extend(files);
+        subjects.push(Subject::table(table));
     }
     for sequence in &changed.sequences {
         let found = graph.sequence_dependents(sequence);
         let files: BTreeSet<PathBuf> = found.files().into_iter().map(PathBuf::from).collect();
         by_name.insert((1, sequence.clone()), count(files.len()));
-        roots.extend(files);
+        subjects.push(Subject::sequence(sequence));
+    }
+    if !changed.sequences.is_empty() {
+        // A computed name can read any sequence.
+        subjects.push(Subject::any_sequence());
     }
     match conflicts {
-        Some(conflicts) => roots.extend(conflicts.iter().map(|conflict| conflict.root.clone())),
-        None => add_first_character_roots(graph, changed, &mut roots),
+        Some(conflicts) => subjects.extend(
+            conflicts
+                .iter()
+                .map(|conflict| Subject::File(conflict.root.clone())),
+        ),
+        None => add_first_character_subjects(graph, changed, &mut subjects),
     }
     Affected {
-        roots: roots.into_iter().collect(),
+        roots: graph.rebuild_set_of(&subjects),
         unanalysed: unanalysed(graph),
         by_name: by_name
             .into_iter()
@@ -184,13 +195,13 @@ fn count(files: usize) -> u32 {
     u32::try_from(files).unwrap_or(u32::MAX)
 }
 
-/// Without an index: the dependents of each table that starts with the first
-/// character of a new table name. A new field is covered by its table, which
-/// [`changed_names`] already lists.
-fn add_first_character_roots(
+/// Without an index: each table that starts with the first character of a new
+/// table name. A new field is covered by its table, which [`changed_names`]
+/// already lists.
+fn add_first_character_subjects(
     graph: &ReverseGraph,
     changed: &ChangedNames,
-    roots: &mut BTreeSet<PathBuf>,
+    subjects: &mut Vec<Subject>,
 ) {
     let firsts: BTreeSet<u8> = changed
         .new_tables
@@ -201,19 +212,16 @@ fn add_first_character_roots(
     if firsts.is_empty() {
         return;
     }
-    let tables: Vec<String> = graph
-        .table_names()
-        .filter(|name| {
-            name.bytes()
-                .next()
-                .is_some_and(|byte| firsts.contains(&byte))
-        })
-        .map(str::to_string)
-        .collect();
-    for table in tables {
-        let found = graph.dependents(&Subject::table(&table));
-        roots.extend(found.files().into_iter().map(PathBuf::from));
-    }
+    subjects.extend(
+        graph
+            .table_names()
+            .filter(|name| {
+                name.bytes()
+                    .next()
+                    .is_some_and(|byte| firsts.contains(&byte))
+            })
+            .map(Subject::table),
+    );
 }
 
 /// The files the graph could not read in full.
