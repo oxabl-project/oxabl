@@ -4,16 +4,16 @@
 use super::LineEnd;
 
 /// The count of a trailer for a dump whose text before the trailer is
-/// `text_before_trailer`: its length in bytes, which is the offset of the first
-/// `.` of the trailer.
+/// `text_before_trailer`: the bytes of the file through the first `.` of the
+/// trailer and its line feed, which is the length of that text plus 2.
 ///
-/// What the OpenEdge dump counts is not confirmed: the count of the fixture
-/// `sp2k.df` is not the length of its text. Until the dump says otherwise this
-/// is the only count that the printer writes. The reader of this crate ignores
-/// the count.
-// pending OpenEdge confirmation (step TR01)
+/// `dump_df.p` of OpenEdge 12.8.9 writes this count, in bytes of the file as
+/// written (a multi-byte character counts each of its bytes), and `load_df.p`
+/// does not read it. A CR of a CRLF line end counts as one byte; a dump made
+/// on Windows has not been measured. The reader of this crate ignores the
+/// count.
 pub fn trailer_count(text_before_trailer: &str) -> u64 {
-    u64::try_from(text_before_trailer.len()).unwrap_or(u64::MAX)
+    u64::try_from(text_before_trailer.len()).map_or(u64::MAX, |len| len.saturating_add(2))
 }
 
 /// The trailer lines for code page `codepage` and `count`, each ended with

@@ -35,6 +35,21 @@ const PRINTED: &[(&str, &str)] = &[
     ),
 ];
 
+/// Dumps that OpenEdge 12.8.9 wrote: each is already formatted, trailer count
+/// included.
+const DUMPS: &[(&str, &str)] = &[
+    ("dump-pr01", include_str!("../fixtures/print/dump-pr01.df")),
+    (
+        "dump-hidden",
+        include_str!("../fixtures/print/dump-hidden.df"),
+    ),
+    (
+        "dump-table-order",
+        include_str!("../fixtures/print/dump-table-order.df"),
+    ),
+    ("dump-utf8", include_str!("../fixtures/print/dump-utf8.df")),
+];
+
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -117,8 +132,6 @@ fn a_messy_file_formats_to_the_golden() {
 
 #[test]
 fn the_output_of_the_printer_is_already_formatted() {
-    // pending OpenEdge confirmation (step PR01): the layout of the printer is
-    // the layout of the formatter.
     for (name, text) in PRINTED {
         assert_eq!(
             format_df(text),
@@ -139,25 +152,56 @@ fn the_output_of_the_printer_is_already_formatted() {
 }
 
 #[test]
-fn the_sports2000_dump_changes_in_its_trailer_and_two_trailing_spaces_only() {
+fn an_openedge_dump_is_already_formatted() {
+    for (name, text) in DUMPS {
+        assert_eq!(
+            format_df(text),
+            DfFormat::Unchanged,
+            "fixtures/print/{name}.df"
+        );
+    }
+}
+
+#[test]
+fn the_trailer_count_of_a_formatted_dump_is_the_count_that_openedge_writes() {
+    // A dump with an extra blank line before each directive and a count that
+    // is wrong formats back to the dump itself: the layout, and the count of
+    // the dump (the bytes through the first `.` of the trailer and its line
+    // feed). The UTF-8 dump has multi-byte characters, so the count is in
+    // bytes.
+    for (name, dump) in DUMPS {
+        let (body, trailer) = dump.split_once("\n.\nPSC\n").expect("a trailer");
+        let loose = format!(
+            "{}\n.\nPSC\n{}",
+            body.replace("\n\nADD ", "\n\n\nADD "),
+            trailer.replace(trailer.lines().last().expect("count"), "0000000001")
+        );
+        assert_ne!(&loose, dump, "{name}: control, the input is not the dump");
+        assert_eq!(formatted(&loose), *dump, "{name}");
+    }
+}
+
+#[test]
+fn the_sports2000_dump_changes_in_its_trailer_and_three_trailing_spaces_only() {
     let out = formatted(SP2K);
     let differing: Vec<(&str, &str)> = SP2K
         .lines()
         .zip(out.lines())
         .filter(|(a, b)| a != b)
         .collect();
-    assert_eq!(differing.len(), 3, "{differing:?}");
-    assert!(
-        differing[0].0.starts_with("  INDEX-FIELD")
-            && differing[0].1 == format!("{} ", differing[0].0)
-    );
-    assert!(
-        differing[1].0.starts_with("  INDEX-FIELD")
-            && differing[1].1 == format!("{} ", differing[1].0)
-    );
+    assert_eq!(differing.len(), 4, "{differing:?}");
+    // The dump of this fixture is older than OpenEdge 12.8.9, which ends a
+    // field trigger and an index field with a space.
+    for (old, new) in &differing[..3] {
+        assert!(
+            old.starts_with("  INDEX-FIELD") || old.starts_with("  FIELD-TRIGGER"),
+            "{old}"
+        );
+        assert_eq!(*new, format!("{old} "));
+    }
     let tree = parse_df_tree(&out, FileId::new(1));
     let trailer_start = tree.trailer().expect("a trailer").span.start as usize;
-    assert!(out.ends_with(&format!("{:010}\n", trailer_count(&out[..trailer_start]))));
+    assert!(out.ends_with(&format!("{:010}\n", trailer_start + 2)));
 }
 
 #[test]

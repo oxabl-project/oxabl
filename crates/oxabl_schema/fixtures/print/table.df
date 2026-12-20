@@ -16,9 +16,9 @@ ADD TABLE "Everything"
   TABLE-TRIGGER "CREATE" NO-OVERRIDE PROCEDURE "trg/create.p" CRC "1234" 
   TABLE-TRIGGER "DELETE" OVERRIDE PROCEDURE "trg/delete.p" CRC "?" 
 
-ADD TABLE "Plain"
-
 ADD TABLE "Open"
   AREA "Schema Area"
   ENCRYPTION no
+
+ADD TABLE "Plain"
 

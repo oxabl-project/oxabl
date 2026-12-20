@@ -33,6 +33,38 @@ const GOLDEN: &[(&str, &str)] = &[
     ("sequence", include_str!("../fixtures/print/sequence.df")),
 ];
 
+/// Dumps that OpenEdge 12.8.9 wrote (`prodict/dump_df.p ("ALL", ...)`) for
+/// synthetic schemas. The printer writes each back byte for byte, trailer
+/// included.
+const DUMPS: &[(&str, &str)] = &[
+    ("dump-pr01", include_str!("../fixtures/print/dump-pr01.df")),
+    (
+        "dump-hidden",
+        include_str!("../fixtures/print/dump-hidden.df"),
+    ),
+    (
+        "dump-table-order",
+        include_str!("../fixtures/print/dump-table-order.df"),
+    ),
+    (
+        "dump-field-position",
+        include_str!("../fixtures/print/dump-field-position.df"),
+    ),
+    (
+        "dump-sequence-order",
+        include_str!("../fixtures/print/dump-sequence-order.df"),
+    ),
+    (
+        "dump-index-flags",
+        include_str!("../fixtures/print/dump-index-flags.df"),
+    ),
+    (
+        "dump-extent",
+        include_str!("../fixtures/print/dump-extent.df"),
+    ),
+    ("dump-utf8", include_str!("../fixtures/print/dump-utf8.df")),
+];
+
 fn load_all(texts: &[&str]) -> (Schema, Vec<Diagnostic>) {
     let mut fs = InMemoryFileSystem::new();
     let mut paths = Vec::new();
@@ -70,11 +102,81 @@ fn repository() -> PathBuf {
 // The golden fixtures and the layout table
 // ---------------------------------------------------------------------------
 
+/// The code page of the trailer of a dump.
+fn codepage_of(dump: &str) -> &str {
+    dump.lines()
+        .find_map(|line| line.strip_prefix("cpstream="))
+        .expect("the dump has a trailer")
+}
+
+#[test]
+fn an_openedge_dump_prints_back_as_it_is() {
+    for (name, text) in DUMPS {
+        let schema = load_clean(&[text]);
+        let options = PrintOptions {
+            codepage: Some(codepage_of(text).to_string()),
+            line_end: LineEnd::Lf,
+        };
+        assert_eq!(print_schema(&schema, &options), *text, "{name}");
+    }
+}
+
+#[test]
+fn a_dump_that_is_loaded_and_printed_again_is_the_same_text() {
+    // The dump of a dump is a fixed point: the second print is the first.
+    for (name, text) in DUMPS {
+        let options = PrintOptions {
+            codepage: Some(codepage_of(text).to_string()),
+            line_end: LineEnd::Lf,
+        };
+        let once = print_schema(&load_clean(&[text]), &options);
+        let twice = print_schema(&load_clean(&[&once]), &options);
+        assert_eq!(twice, once, "{name}");
+    }
+}
+
+#[test]
+fn objects_are_printed_in_the_order_of_the_dump_whatever_the_order_they_were_added_in() {
+    // The dump lists the tables by name, the fields by `POSITION` and the
+    // primary index before the others by name, and the sequences as they were
+    // added. The inputs add them in other orders.
+    let scrambled = "\
+ADD SEQUENCE \"Zseq\"\n\nADD SEQUENCE \"Aseq\"\n\n\
+ADD TABLE \"tz\"\n\n\
+ADD TABLE \"Ta\"\n\n\
+ADD FIELD \"fb\" OF \"Ta\" AS integer\n  POSITION 3\n\n\
+ADD FIELD \"fa\" OF \"Ta\" AS integer\n  POSITION 4\n\n\
+ADD FIELD \"fc\" OF \"Ta\" AS integer\n  POSITION 2\n\n\
+ADD INDEX \"izz\" ON \"Ta\"\n  INDEX-FIELD \"fa\" ASCENDING\n\n\
+ADD INDEX \"ibb\" ON \"Ta\"\n  INDEX-FIELD \"fb\" ASCENDING\n\n\
+ADD INDEX \"Imm\" ON \"Ta\"\n  PRIMARY\n  INDEX-FIELD \"fc\" ASCENDING\n\n\
+ADD INDEX \"iaa\" ON \"Ta\"\n  INDEX-FIELD \"fc\" ASCENDING\n\n";
+    let printed = print(&load_clean(&[scrambled]));
+    let headers: Vec<&str> = printed
+        .lines()
+        .filter(|line| line.starts_with("ADD "))
+        .map(str::trim_end)
+        .collect();
+    assert_eq!(
+        headers,
+        [
+            "ADD SEQUENCE \"Zseq\"",
+            "ADD SEQUENCE \"Aseq\"",
+            "ADD TABLE \"Ta\"",
+            "ADD FIELD \"fc\" OF \"Ta\" AS integer",
+            "ADD FIELD \"fb\" OF \"Ta\" AS integer",
+            "ADD FIELD \"fa\" OF \"Ta\" AS integer",
+            "ADD INDEX \"Imm\" ON \"Ta\"",
+            "ADD INDEX \"iaa\" ON \"Ta\"",
+            "ADD INDEX \"ibb\" ON \"Ta\"",
+            "ADD INDEX \"izz\" ON \"Ta\"",
+            "ADD TABLE \"tz\"",
+        ]
+    );
+}
+
 #[test]
 fn each_golden_fixture_prints_back_as_it_is() {
-    // pending OpenEdge confirmation (step PR01): the place of each attribute
-    // that `fixtures/sp2k.df` does not show, and the other details of the
-    // layout, are the ones of `print/layout.rs`.
     for (name, text) in GOLDEN {
         let schema = load_clean(&[text]);
         assert_eq!(print(&schema), *text, "fixtures/print/{name}.df");
@@ -233,19 +335,55 @@ fn a_table_of_the_metaschema_is_never_printed() {
 // The trailer
 // ---------------------------------------------------------------------------
 
+/// The count of the trailer that a dump ends with.
+fn count_of(dump: &str) -> u64 {
+    dump.trim_end()
+        .rsplit('\n')
+        .next()
+        .and_then(|line| line.parse().ok())
+        .expect("the dump ends with a count")
+}
+
+/// The text of a dump before the first `.` of its trailer.
+fn before_trailer(dump: &str) -> &str {
+    let at = dump.rfind("\n.\nPSC\n").expect("the dump has a trailer") + 1;
+    &dump[..at]
+}
+
 #[test]
-fn the_count_of_a_trailer_is_the_length_of_the_text_in_bytes() {
-    // pending OpenEdge confirmation (step PR04): what the count counts for a
-    // text that has a multi-byte character.
-    assert_eq!(trailer_count(""), 0);
-    assert_eq!(trailer_count("abc"), 3);
-    assert_eq!(trailer_count("é日"), 5);
+fn the_count_of_a_trailer_is_the_bytes_of_the_text_through_the_first_dot_and_its_line_feed() {
+    // Each dump of OpenEdge 12.8.9 counts so: the offset of the first `.` of
+    // the trailer plus 2. The UTF-8 dump has multi-byte characters, so its
+    // count is in bytes, not in characters.
+    for (name, text) in DUMPS {
+        let before = before_trailer(text);
+        assert_eq!(count_of(text), trailer_count(before), "{name}");
+        assert_eq!(
+            count_of(text),
+            u64::try_from(before.len() + 2).expect("fits"),
+            "{name}"
+        );
+    }
+    let utf8 = DUMPS
+        .iter()
+        .find(|(name, _)| *name == "dump-utf8")
+        .expect("dump")
+        .1;
+    let before = before_trailer(utf8);
+    assert_ne!(
+        before.chars().count(),
+        before.len(),
+        "control: the text has a multi-byte character"
+    );
+    assert_eq!(trailer_count("é日"), 7);
+    assert_eq!(trailer_count(""), 2);
 }
 
 #[test]
 fn the_trailer_has_five_lines_and_a_ten_digit_count() {
-    // pending OpenEdge confirmation (step PR03): the `cpstream` line is the
-    // code page that the caller names, and the bytes of the file do not change.
+    // OpenEdge writes the code page argument as typed (`UTF-8`, `utf-8` and
+    // `ISO8859-1` each stay as they are), and the bytes before the trailer do
+    // not depend on it.
     assert_eq!(
         trailer("UTF-8", 42, LineEnd::Lf),
         ".\nPSC\ncpstream=UTF-8\n.\n0000000042\n"
@@ -283,15 +421,16 @@ fn a_schema_is_printed_with_a_trailer_that_counts_the_text_before_it() {
             trailer("ISO8859-15", trailer_count(&plain), line_end)
         );
         assert_eq!(printed, expected);
-        // pending OpenEdge confirmation (step TR01): the count is the offset
-        // of the first `.` of the trailer.
         let nl = line_end_text(line_end);
         assert_eq!(printed.find(&format!(".{nl}PSC")), Some(plain.len()));
         let tree = parse_df_tree(&printed, FileId::new(1));
         assert!(tree.trailer().is_some(), "the loader sees the trailer");
         assert_eq!(tree.directives().len(), 3);
     }
-    assert_eq!(trailer_count(&body), u64::try_from(body.len()).unwrap_or(0));
+    assert_eq!(
+        trailer_count(&body),
+        u64::try_from(body.len() + 2).unwrap_or(0)
+    );
     assert!(!body.contains("PSC"), "no code page, no trailer");
 }
 
@@ -319,6 +458,13 @@ const SP2K_DIFFERENCES: &[(&str, &str, usize)] = &[
     (
         "  DUMP-NAME \"warehous\"\n",
         "  ENCRYPTION yes\n  CIPHER-NAME \"AES_CBC_128\"\n  DUMP-NAME \"warehous\"\n",
+        1,
+    ),
+    // OpenEdge 12.8.9 ends a field trigger with a space, as it does a table
+    // trigger. The older dump of the fixture has none.
+    (
+        "  FIELD-TRIGGER \"Assign\" NO-OVERRIDE PROCEDURE \"benefits-dependant-care-assign.p\" CRC \"?\"\n",
+        "  FIELD-TRIGGER \"Assign\" NO-OVERRIDE PROCEDURE \"benefits-dependant-care-assign.p\" CRC \"?\" \n",
         1,
     ),
     // `LOB-SIZE ?` is no `LOB-SIZE`.
@@ -364,8 +510,8 @@ fn the_sports2000_dump_prints_back_with_the_listed_differences_only() {
         .split_once("\n.\nPSC\n")
         .expect("the printed text has a trailer");
     assert_eq!(format!("{printed_body}\n"), expected);
-    // The count of the fixture is not the length of its text (steps TR01 to
-    // TR05), so only the lines before the count are compared.
+    // The fixture was edited after the dump, so its count is not the count of
+    // its text: only the lines before the count are compared.
     assert_eq!(
         printed_trailer.lines().take(2).collect::<Vec<_>>(),
         original_trailer.lines().take(2).collect::<Vec<_>>()
@@ -780,6 +926,14 @@ const REPOSITORY_DF: &[&[&str]] = &[
     ],
     &["crates/oxabl_schema/fixtures/delta/rename-then-add/b.df"],
     &["crates/oxabl_schema/fixtures/print/directives.df"],
+    &["crates/oxabl_schema/fixtures/print/dump-extent.df"],
+    &["crates/oxabl_schema/fixtures/print/dump-field-position.df"],
+    &["crates/oxabl_schema/fixtures/print/dump-hidden.df"],
+    &["crates/oxabl_schema/fixtures/print/dump-index-flags.df"],
+    &["crates/oxabl_schema/fixtures/print/dump-pr01.df"],
+    &["crates/oxabl_schema/fixtures/print/dump-sequence-order.df"],
+    &["crates/oxabl_schema/fixtures/print/dump-table-order.df"],
+    &["crates/oxabl_schema/fixtures/print/dump-utf8.df"],
     &["crates/oxabl_schema/fixtures/print/field-types.df"],
     &["crates/oxabl_schema/fixtures/print/field.df"],
     &["crates/oxabl_schema/fixtures/print/index.df"],

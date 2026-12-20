@@ -33,7 +33,8 @@ use crate::grammar::ObjectKind;
 use crate::loader::SchemaLoader;
 use crate::print::{
     AddObject, AttrText, AttrValue, LineEnd, ObjectName, PrintDirective, PrintOptions, Subject,
-    attribute_text, layout_position, print_directive_ended, trailer, trailer_count, update_lines,
+    attribute_text, fields_in_dump_order, indexes_in_dump_order, layout_position,
+    print_directive_ended, trailer, trailer_count, update_lines,
 };
 use crate::schema::{Field, Index, Schema, Table, Trigger};
 
@@ -410,10 +411,10 @@ impl<'a> Writer<'a> {
                 continue;
             };
             self.emit(&PrintDirective::Add(AddObject::Table(table)));
-            for field in &table.fields {
+            for field in fields_in_dump_order(table) {
                 self.emit(&PrintDirective::Add(AddObject::Field { table, field }));
             }
-            for index in &table.indexes {
+            for index in indexes_in_dump_order(table) {
                 self.emit(&PrintDirective::Add(AddObject::Index { table, index }));
             }
         }
@@ -996,7 +997,7 @@ impl<'a> Writer<'a> {
     }
 
     fn add_fields(&mut self, plan: &TablePlan<'_>) {
-        for field in &plan.b.fields {
+        for field in fields_in_dump_order(plan.b) {
             if plan.add_fields.contains(field.name.as_str()) {
                 self.emit(&PrintDirective::Add(AddObject::Field {
                     table: plan.b,
@@ -1062,7 +1063,7 @@ impl<'a> Writer<'a> {
     /// The indexes to add have neither `PRIMARY` nor `INACTIVE`: the stages
     /// after this one set them.
     fn add_indexes(&mut self, plan: &TablePlan<'_>) {
-        for index in &plan.b.indexes {
+        for index in indexes_in_dump_order(plan.b) {
             if !plan.add_indexes.contains(index.name.as_str()) {
                 continue;
             }

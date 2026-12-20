@@ -68,9 +68,7 @@ A rename to a name that is not a schema name (`check_schema_name`) is `InvalidNa
 
 ## The trailer
 
-When the text has a trailer whose count was right for the text before it, the plan adds one edit of the count: the length in bytes of the text before the trailer, after the edits, in the width the count had. The rule is the one of the printer (`trailer_count`). A count that was not right before the edits stays as it is, and the plan lists it in `untouched`.
-
-What the OpenEdge dump counts is not confirmed, and neither is whether a load refuses a stale count: the rule of the printer and this leave-alone rule wait for steps TR01 to TR04 of the OpenEdge confirmation list. A text with no trailer gets none. The formatter (see "Format" below) makes the count again, because a format is a request for the canonical file.
+When the text has a trailer whose count was right for the text before it, the plan adds one edit of the count: the count of the text before the trailer, after the edits, in the width the count had. The rule is the one of the printer (`trailer_count`): the bytes of the file through the first `.` of the trailer and its line feed (step TR01). A count that was not right before the edits stays as it is, and the plan lists it in `untouched`. OpenEdge loads a file with a wrong count (steps TR02 and TR04: `load_df.p` never reads it), so leaving it loses nothing and hides nothing. A text with no trailer gets none, and OpenEdge loads such a text too (step TR03). The formatter (see "Format" below) makes the count again, because a format is a request for the canonical file.
 
 ## The model side
 
@@ -124,7 +122,7 @@ A text that mixes `\r\n` and `\n` line ends is left as it is: a directive that i
 
 ### The trailer
 
-The count is made again: the length in bytes of the text before the trailer, in the width it had. The rest of the trailer is copied. A trailer with no count that is a number is copied as it is. The rule of the count is the printer's (`trailer_count`) and waits for the same steps TR01 to TR03.
+The count is made again by the rule of the printer (`trailer_count`, step TR01): the bytes through the first `.` of the trailer and its line feed, in the width it had. The rest of the trailer is copied. A trailer with no count that is a number is copied as it is. A CR of a CRLF line end counts as one byte; OpenEdge never reads the count (step TR05), and a dump made on Windows has not been measured.
 
 ### The guard
 

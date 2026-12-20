@@ -730,13 +730,18 @@ fn the_trailer_count_is_made_again_after_an_edit() {
     let trailer = tree.trailer().expect("a trailer");
     let before = &after[..trailer.span.start as usize];
     assert!(after.ends_with(&format!("{:010}\n", trailer_count(before))));
+    // The rule of OpenEdge, spelled out: the bytes through the first `.` of
+    // the trailer and its line feed.
+    let dot = after.rfind("\n.\nPSC\n").expect("a trailer") + 1;
+    assert!(after.ends_with(&format!("{:010}\n", dot + 2)));
     assert_ne!(after, text.replace("Order", "PurchaseOrder"));
 }
 
 #[test]
 fn a_count_that_was_already_wrong_stays_and_is_listed() {
-    // pending OpenEdge confirmation (step TR04): whether a load refuses a stale
-    // count. The engine leaves a count that was not right before the edit.
+    // OpenEdge loads a file with a stale count (it never reads the count), so
+    // a wrong count does no harm. The engine leaves a count that was not right
+    // before the edit, and says so, rather than hide that it was wrong.
     let text = format!("{BODY}.\nPSC\ncpstream=utf-8\n.\n0000000007\n");
     let plan = plan(&text, &[rename(ObjectRef::table("Order"), "PurchaseOrder")]).expect("plans");
     let after = apply_text(&text, &plan);

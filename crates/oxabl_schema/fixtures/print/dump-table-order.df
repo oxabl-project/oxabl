@@ -1,0 +1,287 @@
+ADD SEQUENCE "Zseqs"
+  INITIAL 0
+  INCREMENT 1
+  CYCLE-ON-LIMIT no
+  MIN-VAL 0
+
+ADD SEQUENCE "alphas"
+  INITIAL 0
+  INCREMENT 1
+  CYCLE-ON-LIMIT no
+  MIN-VAL 0
+
+ADD SEQUENCE "Betas"
+  INITIAL 0
+  INCREMENT 1
+  CYCLE-ON-LIMIT no
+  MIN-VAL 0
+
+ADD SEQUENCE "m_s"
+  INITIAL 0
+  INCREMENT 1
+  CYCLE-ON-LIMIT no
+  MIN-VAL 0
+
+ADD SEQUENCE "m-1s"
+  INITIAL 0
+  INCREMENT 1
+  CYCLE-ON-LIMIT no
+  MIN-VAL 0
+
+ADD TABLE "alpha"
+  AREA "Schema Area"
+  DUMP-NAME "alpha"
+
+ADD FIELD "F" OF "alpha" AS integer 
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 2
+  MAX-WIDTH 4
+  ORDER 10
+
+ADD INDEX "Zi" ON "alpha" 
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "a2i" ON "alpha" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "ai" ON "alpha" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "Bi" ON "alpha" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD TABLE "ALPHA1"
+  AREA "Schema Area"
+  DUMP-NAME "ALPHA1"
+
+ADD FIELD "F" OF "ALPHA1" AS integer 
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 2
+  MAX-WIDTH 4
+  ORDER 10
+
+ADD INDEX "Zi" ON "ALPHA1" 
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "a2i" ON "ALPHA1" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "ai" ON "ALPHA1" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "Bi" ON "ALPHA1" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD TABLE "alpha2"
+  AREA "Schema Area"
+  DUMP-NAME "alpha2"
+
+ADD FIELD "F" OF "alpha2" AS integer 
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 2
+  MAX-WIDTH 4
+  ORDER 10
+
+ADD INDEX "Zi" ON "alpha2" 
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "a2i" ON "alpha2" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "ai" ON "alpha2" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "Bi" ON "alpha2" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD TABLE "Beta"
+  AREA "Schema Area"
+  DUMP-NAME "Beta"
+
+ADD FIELD "F" OF "Beta" AS integer 
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 2
+  MAX-WIDTH 4
+  ORDER 10
+
+ADD INDEX "Zi" ON "Beta" 
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "a2i" ON "Beta" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "ai" ON "Beta" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "Bi" ON "Beta" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD TABLE "t-a"
+  AREA "Schema Area"
+  DUMP-NAME "t-a"
+
+ADD FIELD "F" OF "t-a" AS integer 
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 2
+  MAX-WIDTH 4
+  ORDER 10
+
+ADD INDEX "Zi" ON "t-a" 
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "a2i" ON "t-a" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "ai" ON "t-a" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "Bi" ON "t-a" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD TABLE "t10"
+  AREA "Schema Area"
+  DUMP-NAME "t10"
+
+ADD FIELD "F" OF "t10" AS integer 
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 2
+  MAX-WIDTH 4
+  ORDER 10
+
+ADD INDEX "Zi" ON "t10" 
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "a2i" ON "t10" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "ai" ON "t10" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "Bi" ON "t10" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD TABLE "T9"
+  AREA "Schema Area"
+  DUMP-NAME "T9"
+
+ADD FIELD "F" OF "T9" AS integer 
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 2
+  MAX-WIDTH 4
+  ORDER 10
+
+ADD INDEX "Zi" ON "T9" 
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "a2i" ON "T9" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "ai" ON "T9" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "Bi" ON "T9" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD TABLE "t_b"
+  AREA "Schema Area"
+  DUMP-NAME "t_b"
+
+ADD FIELD "F" OF "t_b" AS integer 
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 2
+  MAX-WIDTH 4
+  ORDER 10
+
+ADD INDEX "Zi" ON "t_b" 
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "a2i" ON "t_b" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "ai" ON "t_b" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "Bi" ON "t_b" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD TABLE "Zeta"
+  AREA "Schema Area"
+  DUMP-NAME "Zeta"
+
+ADD FIELD "F" OF "Zeta" AS integer 
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 2
+  MAX-WIDTH 4
+  ORDER 10
+
+ADD INDEX "Zi" ON "Zeta" 
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "a2i" ON "Zeta" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "ai" ON "Zeta" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+ADD INDEX "Bi" ON "Zeta" 
+  AREA "Schema Area"
+  INDEX-FIELD "F" ASCENDING 
+
+.
+PSC
+cpstream=ibm850
+.
+0000004792

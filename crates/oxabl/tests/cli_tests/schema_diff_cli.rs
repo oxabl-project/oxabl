@@ -517,7 +517,9 @@ fn the_codepage_option_ends_the_delta_with_the_trailer() {
     let text = out(&with);
     let body = out(&plain);
     assert!(text.starts_with(&body), "{text}");
-    let trailer = format!(".\nPSC\ncpstream=utf-8\n.\n{:010}\n", body.len());
+    // The count is the bytes through the first `.` of the trailer and its line
+    // feed.
+    let trailer = format!(".\nPSC\ncpstream=utf-8\n.\n{:010}\n", body.len() + 2);
     assert!(text.ends_with(&trailer), "{text:?}");
     assert_delta_gives(&a, &text, &b);
 }

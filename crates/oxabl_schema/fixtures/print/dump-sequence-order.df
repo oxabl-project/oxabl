@@ -1,0 +1,72 @@
+ADD SEQUENCE "Zseq"
+  INITIAL 0
+  INCREMENT 1
+  CYCLE-ON-LIMIT no
+  MIN-VAL 0
+
+ADD SEQUENCE "Aseq"
+  INITIAL 0
+  INCREMENT 1
+  CYCLE-ON-LIMIT no
+  MIN-VAL 0
+
+ADD TABLE "ta"
+  AREA "Schema Area"
+  DUMP-NAME "ta"
+
+ADD FIELD "f1" OF "ta" AS integer 
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 2
+  MAX-WIDTH 4
+  ORDER 10
+
+ADD FIELD "f2" OF "ta" AS integer 
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 3
+  MAX-WIDTH 4
+  ORDER 30
+
+ADD FIELD "f3" OF "ta" AS integer 
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 4
+  MAX-WIDTH 4
+  ORDER 20
+
+ADD INDEX "imm" ON "ta" 
+  AREA "Schema Area"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "f1" ASCENDING 
+
+ADD INDEX "iaa" ON "ta" 
+  AREA "Schema Area"
+  INDEX-FIELD "f2" ASCENDING 
+
+ADD INDEX "ibb" ON "ta" 
+  AREA "Schema Area"
+  INDEX-FIELD "f1" ASCENDING 
+  INDEX-FIELD "f2" ASCENDING 
+
+ADD INDEX "izz" ON "ta" 
+  AREA "Schema Area"
+  INDEX-FIELD "f3" ASCENDING 
+
+ADD TABLE "tz"
+  AREA "Schema Area"
+  DUMP-NAME "tz"
+
+ADD FIELD "z1" OF "tz" AS integer 
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 2
+  MAX-WIDTH 4
+  ORDER 10
+
+.
+PSC
+cpstream=ibm850
+.
+0000001065

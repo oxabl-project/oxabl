@@ -10,17 +10,17 @@ ADD FIELD "b" OF "t" AS character
 ADD INDEX "full" ON "t" 
   AREA "Schema Area"
   UNIQUE
-  INACTIVE
   PRIMARY
+  INACTIVE
   IS-LOCAL
   DESCRIPTION "An index that sets each attribute but WORD."
   INDEX-FIELD "a" ASCENDING 
   INDEX-FIELD "b" DESCENDING ABBREVIATED UNSORTED 
 
+ADD INDEX "bare" ON "t" 
+
 ADD INDEX "words" ON "t" 
   AREA "Index Area"
   WORD
   INDEX-FIELD "b" ASCENDING 
-
-ADD INDEX "bare" ON "t" 
 
