@@ -443,6 +443,11 @@ program ([Five parts](#five-parts)), the one part that creates an alias or runs 
   file and with `ERROR-STATUS:ERROR` set is `LOADERR` with the first message.
 - **Order.** Loads run one after the other, in the order oxabl sends them; a `LOADERR` ends the
   run, and oxabl sends no more files.
+- **Loads are serialised across runs.** The error file is one file for each working directory
+  and logical name, so two runs in one workspace that loaded at once could read each other's
+  error file, and one could report a refused load as `LOADED`. `oxabl build --check-delta` holds
+  the lock `<state>/scratch/load-<ldb>.lock` for each `LOADDF` and waits for it up to the
+  caller's deadline; a lock that stays held is exit 3.
 - **Timeouts.** A dump or a load takes the caller's deadline (`[build.workers].unit_timeout` is the
   default of a caller that has no better one).
 

@@ -461,6 +461,45 @@ fn a_scratch_database_under_another_logical_name_is_exit_2_and_says_to_add_ld() 
 }
 
 #[test]
+fn a_load_waits_while_another_run_loads_under_the_same_name() {
+    use oxabl_common::lock::{LockOutcome, try_acquire_file};
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    let workspace = workspace(ADD_FIELD, &[("src/a.p", READS_CUSTOMER)]);
+    // Another run is in the middle of a load: `<ldb>.e` is its to read.
+    let LockOutcome::Held(other_run) =
+        try_acquire_file(&workspace.path(".oxabl/build/scratch"), "load-db.lock")
+    else {
+        panic!("the lock of the other run");
+    };
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oxabl"));
+    command
+        .current_dir(workspace.root())
+        .args(["build", "--check-delta", "delta.df"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = command.spawn().expect("oxabl starts");
+
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        fake_log(&workspace).is_empty(),
+        "no load while the other run holds the lock: {:?}",
+        fake_log(&workspace)
+    );
+    drop(other_run);
+    let output = child.wait_with_output().expect("oxabl ends");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let loads = fake_log(&workspace)
+        .iter()
+        .filter(|line| *line == "load db")
+        .count();
+    assert_eq!(loads, 2, "the loads go ahead once the lock is free");
+    nothing_left(&workspace);
+}
+
+#[test]
 fn a_delta_the_model_cannot_apply_is_exit_2_and_makes_no_database() {
     let workspace = workspace(
         "DROP FIELD \"NoSuch\" OF \"customer\"\n",

@@ -263,7 +263,7 @@ fn compile_on_scratch(
     let made = load_and_compile(
         workspace,
         &mut worker,
-        (&dir, schema_files, timeout),
+        (&scratch, &dir, schema_files, timeout),
         roots,
         cancel,
     );
@@ -274,7 +274,7 @@ fn compile_on_scratch(
 fn load_and_compile(
     workspace: &BuildWorkspace,
     worker: &mut ViewWorker,
-    (dir, schema_files, timeout): (&SchemaDir, &[PathBuf], Duration),
+    (scratch, dir, schema_files, timeout): (&ScratchDb, &SchemaDir, &[PathBuf], Duration),
     roots: &[Root],
     cancel: &Cancel,
 ) -> Result<Outcome, BuildError> {
@@ -300,9 +300,12 @@ fn load_and_compile(
         std::fs::copy(file, dir.host_file(&name)).map_err(|error| {
             BuildError::Infrastructure(format!("cannot copy {}: {error}", file.display()))
         })?;
+        // The load reads its error from a file that other runs share.
+        let guard = scratch.lock_load(&ldb, timeout, cancel)?;
         let loaded = worker
             .worker_mut()
             .load_df(&ldb, &dir.worker_file(&name), timeout);
+        drop(guard);
         match loaded {
             Ok(Load::Loaded) => {}
             Ok(Load::Rejected(text)) => {
