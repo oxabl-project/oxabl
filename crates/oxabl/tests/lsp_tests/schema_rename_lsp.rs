@@ -723,6 +723,24 @@ fn a_name_that_the_schema_has_is_refused_and_a_change_of_case_is_a_rename() {
 }
 
 #[test]
+fn a_change_of_case_alone_is_not_appended_to_the_delta_file() {
+    // pending OpenEdge confirmation (step DL12): whether OpenEdge loads a
+    // `RENAME` to a name that differs only in case. Until a run says so, the
+    // rename does not write that directive.
+    let ws = Workspace::configured(DELTA_CONFIG, &[("db/delta.df", DELTA)]);
+    let message = refusal(&rename_field(&ws, SHOP, "custname"));
+    assert!(
+        message.contains("only the case") && message.contains("[workspace.schema].delta"),
+        "{message}"
+    );
+    let message = refusal(&rename_table(&ws, "Customer"));
+    assert!(message.contains("only the case"), "{message}");
+    // The control: another name is appended as before.
+    let (files, _) = apply(&rename_field(&ws, SHOP, "ClientName").answer);
+    assert!(text_of(&ws, &files, "db/delta.df").contains("RENAME FIELD"));
+}
+
+#[test]
 fn a_new_name_that_makes_a_short_use_ambiguous_is_refused() {
     // `Reg` is a start of `Region` only. `Regional` would make it a start of two
     // fields, and a use that is written in full would not mind.

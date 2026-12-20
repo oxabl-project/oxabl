@@ -595,6 +595,18 @@ fn plan_delta(
     if names.old == names.new {
         return;
     }
+    // pending OpenEdge confirmation (step DL12): whether a load takes a `RENAME`
+    // to a name that differs only in case. A form that no run confirmed is not
+    // written; in place the rename edits the `ADD` and needs no such directive.
+    if names.old.eq_ignore_ascii_case(names.new) {
+        reasons.push(format!(
+            "`{}` to `{}` changes only the case of the name, and the delta file has no \
+             confirmed directive for that: remove [workspace.schema].delta to edit the `ADD` \
+             directives in place, or rename to another name",
+            names.old, names.new
+        ));
+        return;
+    }
     let Some(position) = texts.iter().position(|(path, _)| path == delta) else {
         return;
     };
