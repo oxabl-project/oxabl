@@ -403,6 +403,30 @@ fn a_proposal_that_does_not_load_is_unavailable() {
 }
 
 #[test]
+fn a_directive_that_the_loader_does_not_apply_is_unavailable_and_not_no_change() {
+    let dir = workspace();
+    let mut daemon = Daemon::start(dir.path());
+    // `CustNum` is in an index: the loader does not apply the drop (a warning),
+    // so the proposed schema would be the current one and hide the change.
+    let request = WhatIfRequest {
+        delta: Some("DROP FIELD \"CustNum\" OF \"customer\"\n\n.\n".to_string()),
+        ..WhatIfRequest::default()
+    };
+    match daemon.ask(&request).expect("served") {
+        Sourced::Unavailable { reason } => {
+            assert!(reason.contains("does not load"), "{reason}")
+        }
+        Sourced::Available { value } => panic!("answered: {value:?}"),
+    }
+    // Control: a drop that applies is answered.
+    let request = WhatIfRequest {
+        delta: Some("DROP FIELD \"CustName\" OF \"customer\"\n\n.\n".to_string()),
+        ..WhatIfRequest::default()
+    };
+    assert!(!daemon.answer(&request).changes.is_empty());
+}
+
+#[test]
 fn a_path_that_is_no_schema_file_is_invalid_params() {
     let dir = workspace();
     let mut daemon = Daemon::start(dir.path());

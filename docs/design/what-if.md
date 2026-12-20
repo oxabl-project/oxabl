@@ -44,7 +44,9 @@ the `Freshness` and the `Provenance` of the stored workspace pass.
 | `notAnalysed` | roots over `limit`: no analysis covers them |
 | `affected`, `analysed` | the roots the change affects, and the ones in `files` |
 
-A proposed schema that does not load (a load diagnostic of severity error) is
+A proposed schema that does not load (a load diagnostic of severity error, or a
+directive that the loader does not apply, such as the drop of a field that an
+index uses, which would leave the schema as it was) is
 `Unavailable("the proposed schema does not load: …")`. A schema that does not
 load cannot say what breaks. With no schema configured the answer is
 `Unavailable("no schema is loaded")`.
