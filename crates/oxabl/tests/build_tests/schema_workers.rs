@@ -254,7 +254,7 @@ fn a_load_error_comes_back_with_its_text_and_loads_nothing() {
     let loaded = worker.load_df(&ldb, &dir.worker_file("bad.df"), TIMEOUT);
 
     // The real load writes `<ldb>.e` in the working directory and raises no
-    // `ERROR` (step WK02); the fake answers `LOADERR` with that text. A load with
+    // `ERROR`; the fake answers `LOADERR` with that text. A load with
     // an error is never `Loaded` and leaves nothing in the database.
     let Ok(Load::Rejected(text)) = loaded else {
         panic!("{loaded:?}");

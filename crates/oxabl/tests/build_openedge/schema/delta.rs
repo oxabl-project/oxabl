@@ -12,7 +12,7 @@
 //!
 //! The delta of `dump_inc.p` and ours make the same schema only for a pair
 //! that adds no unique index to an existing table: `dump_inc.p` writes such an
-//! index `INACTIVE` (step DL07), ours is active, as the new schema has it. So
+//! index `INACTIVE`, ours is active, as the new schema has it. So
 //! each is also compared with the new schema on its own.
 
 use std::fs;
@@ -35,7 +35,7 @@ use crate::{setup, var};
 const TIMEOUT: Duration = Duration::from_secs(600);
 
 /// The trailer of the deltas that the test writes: a file with no trailer may
-/// not load (step TR03).
+/// not load.
 const CODEPAGE: &str = "iso8859-1";
 
 fn json_list(name: &str) -> Vec<String> {
@@ -226,7 +226,7 @@ fn our_delta_loads_onto_a_with_the_result_b() {
 }
 
 /// The delta of `prodict/dump_inc.p` and ours, each loaded onto the old schema,
-/// dump to schemas with no difference from each other (step DL07).
+/// dump to schemas with no difference from each other.
 #[test]
 #[ignore = "needs a real AVM and a scratch database; see the module docs"]
 fn our_delta_and_the_delta_of_dump_inc_make_the_same_schema() {

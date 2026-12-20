@@ -6,7 +6,7 @@
 //! database with `DUMPDF`, and compares the new dump with `print_schema` of the
 //! loaded fixture, byte for byte. The count of the trailer is compared too:
 //! it is the count that `trailer_count` gives for the text before the trailer
-//! (step TR01). The `cpstream` line is the code page of the session, so it is
+//! (see `docs/design/schema-print.md`). The `cpstream` line is the code page of the session, so it is
 //! not compared. A line end of `\r\n` (a Windows AVM) is read as `\n`.
 //!
 //! A dump that this comparison cannot use is named in `LEFT_OUT` with its
@@ -157,7 +157,7 @@ fn the_printer_writes_what_dump_df_writes() {
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
         let text = std::fs::read_to_string(&path).unwrap();
         if let Some((_, why)) = LEFT_OUT.iter().find(|(left_out, _)| *left_out == name) {
-            eprintln!("EVIDENCE PR01 {name}: left out: {why}");
+            eprintln!("EVIDENCE {name}: left out: {why}");
             continue;
         }
         let (schema, diagnostics) = SchemaLoader::load_files_without_metaschema(

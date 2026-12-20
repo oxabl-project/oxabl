@@ -4,10 +4,9 @@
 //!
 //! The scratch tests need `OXABL_OPENEDGE_SCRATCH_CREATE` and
 //! `OXABL_OPENEDGE_SCRATCH_COMMAND` (see `schema/mod.rs`). They print what the
-//! AVM did (`EVIDENCE ...`) for the rows that the tests show again:
-//! WK01 (the dump is of the alias's database), WK02 (where `load_df.p` writes
-//! its error file), WK03 (the time of a dump) and SD02 (`NUM-DBS` and
-//! `PDBNAME(1)` of the scratch worker).
+//! AVM did (`EVIDENCE ...`): that the dump is of the alias's database, where
+//! `load_df.p` writes its error file, the time of a dump, and `NUM-DBS` and
+//! `PDBNAME(1)` of the scratch worker.
 
 use std::time::Duration;
 
@@ -74,7 +73,7 @@ fn schema_dir(config: &BuildWorkspace) -> SchemaDir {
 }
 
 /// The schema of each connected database dumps to a file whose size the
-/// worker reports, and the dump takes the time that WK03 asks about.
+/// worker reports, and the dump takes a fraction of a second.
 #[test]
 #[ignore = "needs a real AVM; see the module docs"]
 fn dump_a_connected_database() {
@@ -87,15 +86,15 @@ fn dump_a_connected_database() {
 
     for ldb in &target.databases {
         let file = format!("{ldb}.df");
-        // Steps WK01 and WK03: the dump is of the alias's database, and a dump of
-        // 500 tables takes a fraction of a second.
+        // The dump is of the alias's database, and a dump of 500 tables takes a
+        // fraction of a second.
         let began = std::time::Instant::now();
         let bytes = worker
             .dump_df(ldb, &dir.worker_file(&file), TIMEOUT)
             .unwrap_or_else(|error| panic!("the dump of {ldb} failed: {error}"));
         let text = std::fs::read_to_string(dir.host_file(&file)).expect("the dump is a file");
         eprintln!(
-            "EVIDENCE WK03 dump of {ldb}: {bytes} bytes in {} ms; WK01 the file starts: {:?}",
+            "EVIDENCE dump of {ldb}: {bytes} bytes in {} ms; the file starts: {:?}",
             began.elapsed().as_millis(),
             &text[..text.len().min(120)]
         );
@@ -124,10 +123,10 @@ fn load_into_a_scratch_database_and_dump_it_back() {
         .expect("a scratch worker connects the one database");
     let worker = &mut pool.workers_mut()[0];
     let ldb = worker.scratch_ldb().expect("a scratch worker").to_string();
-    // Step SD02: the worker connects one database and `PDBNAME(1)` is the path
-    // that the command line gave.
+    // The worker connects one database and `PDBNAME(1)` is the path that the
+    // command line gave.
     eprintln!(
-        "EVIDENCE SD02 scratch worker connects {ldb} at {}",
+        "EVIDENCE scratch worker connects {ldb} at {}",
         scratch.target().db
     );
 
@@ -148,8 +147,8 @@ fn load_into_a_scratch_database_and_dump_it_back() {
     )
     .unwrap();
     let rejected = worker.load_df(&ldb, &dir.worker_file("bad.df"), TIMEOUT);
-    // Step WK02: the error text is the file `<ldb>.e` in the working directory.
-    eprintln!("EVIDENCE WK02 a load error: {rejected:?}");
+    // The error text is the file `<ldb>.e` in the working directory.
+    eprintln!("EVIDENCE a load error: {rejected:?}");
     let Ok(Load::Rejected(text)) = rejected else {
         panic!("a file with an error must not load: {rejected:?}");
     };

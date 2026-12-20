@@ -7,9 +7,8 @@
 //! (no scratch database): it dumps the databases that the worker command
 //! connects and never loads anything.
 //!
-//! What it leaves open: the dump of two connected databases (WK01) and the
-//! time of a dump (WK03) stay pending rows in `worker/schema_dump.rs`; the test
-//! prints what it saw as `EVIDENCE` lines.
+//! The test prints what it saw (the dump of each connected database and its
+//! time) as `EVIDENCE` lines.
 
 use std::time::Duration;
 
@@ -48,14 +47,13 @@ fn the_databases_match_their_own_dump_and_a_changed_file_is_drift() {
     let (mut pool, _, _) = Pool::start_one(&spec, &Cancel::new()).expect("a worker");
     for ldb in &target.databases {
         let file = format!("{ldb}.df");
-        // Steps WK01 and WK03: a dump of the database that the alias names, and
-        // the time of the dump.
+        // A dump of the database that the alias names, and the time of the dump.
         let began = std::time::Instant::now();
         let bytes = pool.workers_mut()[0]
             .dump_df(ldb, &dir.worker_file(&file), TIMEOUT)
             .unwrap_or_else(|error| panic!("the dump of {ldb} failed: {error}"));
         eprintln!(
-            "EVIDENCE WK03 dump of {ldb}: {bytes} bytes in {} ms",
+            "EVIDENCE dump of {ldb}: {bytes} bytes in {} ms",
             began.elapsed().as_millis()
         );
         let text = std::fs::read_to_string(dir.host_file(&file)).expect("the dump is a file");
