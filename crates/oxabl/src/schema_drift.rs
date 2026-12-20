@@ -35,7 +35,7 @@ use oxabl_schema::{
     ObjectChange, RenameHints, SCHEMA0010, SCHEMA0011, SCHEMA0020, Schema, SchemaDiff,
     SchemaLoader, SchemaType, diff,
 };
-use oxabl_workspace::RealFileSystem;
+use oxabl_workspace::{EncodedFileSystem, FileSystem, RealFileSystem};
 
 use crate::build_probe;
 
@@ -106,7 +106,7 @@ fn compare(workspace: &BuildWorkspace, options: &Options) -> Result<ExitCode, Bu
         workspace,
         "--schema-drift compares the databases with the .df files of [workspace.schema]",
     )?;
-    let configured = load_whole(&configured_files).map_err(BuildError::Usage)?;
+    let configured = load_whole(workspace, &configured_files).map_err(BuildError::Usage)?;
     let run = dump_databases(workspace)?;
     let (dumped, origins) = load_dumps(&run.dumps).map_err(BuildError::Infrastructure)?;
     if let Some(error) = origins.ambiguous() {
@@ -335,12 +335,12 @@ fn dump_failure(ldb: &str, error: &DfError) -> BuildError {
     }
 }
 
-/// The dumps as one schema, and the databases that hold each object. A table
+/// The dumps as one schema (the worker writes each as UTF-8), and the databases that hold each object. A table
 /// of the same name in two databases is one table of the union (the loader
 /// keeps the last): `Origins::ambiguous` finds it, and the comparison stops.
 fn load_dumps(dumps: &[Dump]) -> Result<(Schema, Origins), String> {
     let files: Vec<PathBuf> = dumps.iter().map(|dump| dump.file.clone()).collect();
-    let schema = load_named(&files, Duplicates::Allowed, |index| {
+    let schema = load_named(&files, Duplicates::Allowed, &RealFileSystem, |index| {
         dumps
             .get(index)
             .map_or_else(String::new, |dump| format!("database {}", dump.ldb))
@@ -350,6 +350,7 @@ fn load_dumps(dumps: &[Dump]) -> Result<(Schema, Origins), String> {
         let own = load_named(
             std::slice::from_ref(&dump.file),
             Duplicates::Allowed,
+            &RealFileSystem,
             |_| format!("database {}", dump.ldb),
         )?;
         for (_, table) in own.tables() {
@@ -376,8 +377,10 @@ fn load_dumps(dumps: &[Dump]) -> Result<(Schema, Origins), String> {
 /// or field a second time is a failure too: the loader keeps the last
 /// definition, but a real load refuses it, so the model is not what OpenEdge
 /// will see.
-pub(crate) fn load_whole(files: &[PathBuf]) -> Result<Schema, String> {
-    load_named(files, Duplicates::Fail, |index| {
+pub(crate) fn load_whole(workspace: &BuildWorkspace, files: &[PathBuf]) -> Result<Schema, String> {
+    // The files are read as `[workspace.sources].encoding` says.
+    let fs = EncodedFileSystem::new(workspace.config.workspace.sources.decoding());
+    load_named(files, Duplicates::Fail, &fs, |index| {
         files
             .get(index)
             .map_or_else(String::new, |file| file.display().to_string())
@@ -399,9 +402,10 @@ enum Duplicates {
 fn load_named(
     files: &[PathBuf],
     duplicates: Duplicates,
+    fs: &dyn FileSystem,
     name: impl Fn(usize) -> String,
 ) -> Result<Schema, String> {
-    let (schema, diagnostics) = SchemaLoader::load_files_without_metaschema(files, &RealFileSystem);
+    let (schema, diagnostics) = SchemaLoader::load_files_without_metaschema(files, fs);
     let mut failed = false;
     for diagnostic in &diagnostics {
         failed |= diagnostic.severity == Severity::Error || diagnostic.code.0 == SCHEMA0020;

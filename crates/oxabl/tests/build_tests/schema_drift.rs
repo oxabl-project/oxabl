@@ -531,6 +531,37 @@ fn a_value_that_the_files_state_or_that_is_not_the_default_is_still_drift() {
 }
 
 #[test]
+fn a_configured_file_is_read_in_the_encoding_of_the_sources_and_the_dump_as_utf8() {
+    // The files are Latin-1 and the dump is UTF-8: the same text.
+    let with_text = |text: &str| {
+        format!(
+            "ADD TABLE \"config\"\n  AREA \"Schema Area\"\n  DESCRIPTION \"{text}\"\n\nADD FIELD \"Code\" OF \"config\" AS character\n  FORMAT \"x(8)\"\n"
+        )
+    };
+    let workspace = workspace(
+        [&with_text("caf\u{e9}"), STOCK],
+        &[("config.df", ""), ("stock.df", STOCK)],
+    );
+    fs::write(
+        workspace.path("schema/config.df"),
+        with_text("caf\u{e9}")
+            .chars()
+            .map(|c| c as u8)
+            .collect::<Vec<u8>>(),
+    )
+    .unwrap();
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    workspace.write(
+        "oxabl.toml",
+        &format!("{config}\n[workspace.sources]\nencoding = \"iso-8859-1\"\n"),
+    );
+
+    let outcome = drift(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+}
+
+#[test]
 fn json_has_the_diff_the_mode_and_the_databases_of_each_object() {
     let configured = LEDGER.replace("FORMAT \"9\"", "FORMAT \"99\"");
     let workspace = workspace(

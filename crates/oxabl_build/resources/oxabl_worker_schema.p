@@ -83,7 +83,7 @@ PROCEDURE dumpDf:
     CREATE ALIAS DICTDB FOR DATABASE VALUE(pcLdb) NO-ERROR.
     lFailed = ERROR-STATUS:ERROR.
     IF NOT lFailed THEN DO:
-        RUN prodict/dump_df.p ("ALL", pcFile, "") NO-ERROR.
+        RUN prodict/dump_df.p ("ALL", pcFile, "UTF-8") NO-ERROR.
         lFailed = ERROR-STATUS:ERROR.
         IF lFailed THEN
             pcText = IF ERROR-STATUS:NUM-MESSAGES > 0 THEN ERROR-STATUS:GET-MESSAGE(1)

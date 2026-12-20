@@ -123,9 +123,9 @@ fn check(workspace: &BuildWorkspace, options: &Options<'_>) -> Result<ExitCode, 
     let current = if base_files.is_empty() {
         Schema::default()
     } else {
-        load_whole(&base_files).map_err(BuildError::Usage)?
+        load_whole(workspace, &base_files).map_err(BuildError::Usage)?
     };
-    let proposed = load_whole(&proposed_files).map_err(BuildError::Usage)?;
+    let proposed = load_whole(workspace, &proposed_files).map_err(BuildError::Usage)?;
     let changes = diff(&current, &proposed, &RenameHints::default());
     // A delta that the model sees as no change still goes to OpenEdge: the
     // model is not the loader, so only the load can say it loads.

@@ -411,11 +411,12 @@ program ([Five parts](#five-parts)), the one part that creates an alias or runs 
   to the current user, made by `SchemaDir` and removed when it drops). A path that starts below
   the root starts with `./`, as a stage path does. Oxabl reads and writes the host copy.
 - **`DUMPDF <req> <ldb> <file>`.** The worker checks `CONNECTED(<ldb>)`, makes `DICTDB` for
-  `<ldb>`, runs `prodict/dump_df.p ("ALL", <file>, "")`, puts `DICTDB` back as it found it (made
+  `<ldb>`, runs `prodict/dump_df.p ("ALL", <file>, "UTF-8")`, puts `DICTDB` back as it found it (made
   again for the database it named, or deleted when it was not set), and answers
   `DUMPED <req> <ldb> <bytes>` with the size of the file, or `FAILED <req> <text>`. A
   connected database that is not the one the dump names is not dumped: the worker never guesses
-  a database.
+  a database. The code page argument is `UTF-8`, so the dump is UTF-8 whatever the `CPSTREAM`
+  of the session is; oxabl reads the configured files as `[workspace.sources].encoding` says.
 - **`LOADDF` never reaches a database of the project.** A load runs only in a **scratch
   worker**: a worker that `oxabl build` started with `[build.scratch].command` for a database
   that it made in this run ([`[build.scratch]`](config.md#buildscratch)). Two checks hold it, and each
