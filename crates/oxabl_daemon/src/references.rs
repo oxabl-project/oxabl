@@ -73,6 +73,15 @@ pub enum ReferenceQuery {
         /// editor holds the text, and the disk may hold another.
         document: Option<(PathBuf, Arc<str>)>,
     },
+    /// What a rename of a database table or field to `new_name` edits in code:
+    /// the places of the uses of the object, and the reasons the new name is
+    /// unsafe in the units that read its table. No unit asks, so `root` of
+    /// [`answer_references`] is only the file the request is about. The edit of
+    /// the `.df` files is made by [`crate::rename`].
+    RenameSchema {
+        object: SchemaObject,
+        new_name: String,
+    },
     /// The callers of an item.
     Incoming(CallItem),
     /// The callees of an item.
@@ -129,6 +138,13 @@ pub struct ReferenceAnswer {
     /// dependency edge of this search, in full, formatted as `<path>:
     /// <reason>`. A rename skips them and names them.
     pub skipped_files: Vec<String>,
+    /// For a rename: the database table or field that the name at the cursor
+    /// is. The rename of it is made by [`crate::rename::rename_schema_object`];
+    /// the answer holds nothing else.
+    pub schema: Option<SchemaObject>,
+    /// For the rename of a database table or field: the places that can name it
+    /// at run time, which the rename does not change.
+    pub dynamic: Vec<oxabl_pipeline::DynamicUse>,
 }
 
 /// The identity of a workspace pass: it holds no part of the pass, and tells
@@ -261,9 +277,12 @@ pub fn answer_batch(
         analysed: Vec::new(),
     };
     // A query from a `.df` document has no unit to analyse.
-    let from_unit = queries
-        .iter()
-        .any(|query| !matches!(query, ReferenceQuery::Schema { .. }));
+    let from_unit = queries.iter().any(|query| {
+        !matches!(
+            query,
+            ReferenceQuery::Schema { .. } | ReferenceQuery::RenameSchema { .. }
+        )
+    });
     let mut locals = if from_unit {
         match analyse(host, session_root, root, |unit| {
             let (mut read, mut memo) = (HashMap::new(), ReferenceMemo::default());
@@ -289,6 +308,13 @@ pub fn answer_batch(
     };
     let mut extras: HashMap<usize, Vec<Target>> = HashMap::new();
     for (at, query) in queries.iter().enumerate() {
+        if let ReferenceQuery::RenameSchema { object, new_name } = query {
+            match schema_rename_local(host, session_root, object, new_name) {
+                Ok(local) => locals[at] = local,
+                Err(error) => return every(error),
+            }
+            continue;
+        }
         if let ReferenceQuery::Schema {
             object,
             include_declaration,
@@ -539,6 +565,58 @@ pub fn answer_batch(
     }
 }
 
+/// The places that name the sequence `sequence`, and what can hide more of
+/// them, for a lens: the answer of a references search, the same one. Waits at
+/// most `wait` for a workspace pass, so a thread that serves a lens is never
+/// held by a pass that is not ready. `None` when the answer is not known yet
+/// (no pass in time, a pass that an edit dated, an error).
+pub fn sequence_uses(
+    host: &SessionHost,
+    session_root: &Path,
+    sequence: &str,
+    wait: Duration,
+) -> Option<SequenceUses> {
+    let started = std::time::Instant::now();
+    let stop = || started.elapsed() >= wait;
+    let query = ReferenceQuery::Schema {
+        object: SchemaObject::Sequence {
+            sequence: sequence.to_string(),
+        },
+        include_declaration: false,
+        document: None,
+    };
+    let answer = answer_batch(host, session_root, session_root, &[query], &stop)
+        .answers
+        .pop()?
+        .ok()?;
+    if !answer.resolved || answer.volatile {
+        return None;
+    }
+    let places = answer
+        .locations
+        .iter()
+        .filter_map(|target| {
+            let span = target.span?;
+            Some(oxabl_pipeline::usage::PlaceUsage {
+                path: target.path.clone(),
+                start: span.start,
+                end: span.end,
+                include: oxabl_workspace::is_include_fragment(&target.path),
+            })
+        })
+        .collect();
+    let incomplete = answer.gaps.iter().map(|gap| gap.reason.clone()).collect();
+    Some(SequenceUses { places, incomplete })
+}
+
+/// What [`sequence_uses`] found.
+#[derive(Debug, Clone, Default)]
+pub struct SequenceUses {
+    pub places: Vec<oxabl_pipeline::usage::PlaceUsage>,
+    /// Why the places can be short; empty when nothing can hide a use.
+    pub incomplete: Vec<String>,
+}
+
 /// A rename edits a place in an include for each unit that expands it, so
 /// each unit that includes a file that holds a place of the referent can
 /// bind that place to another declaration. Make those units part of the
@@ -658,6 +736,7 @@ impl Pending {
                     gaps.extend(found.gaps);
                     answer.elsewhere.extend(found.elsewhere);
                     answer.bound_here.extend(found.bound_here);
+                    answer.dynamic.extend(found.dynamic);
                     answer
                         .locations
                         .extend(kept_locations(found.occurrences, include_declaration));
@@ -763,6 +842,21 @@ fn unit_part(
         Part::Incoming(found)
     } else {
         let found = match rename {
+            Some(rename) if rename.subject.schema.is_some() => {
+                let navigation = unit.navigation;
+                let mut found =
+                    navigation.schema_rename_references(&rename.subject, &rename.new_name, memo);
+                let old = &rename.subject.referent.name;
+                found.gaps.extend(
+                    navigation.rename_definition_gaps(old, &unit.source, &|path| unit.read(path)),
+                );
+                found.gaps.extend(navigation.rename_inactive_gaps(
+                    &[old, &rename.new_name],
+                    &unit.source,
+                    &|path| unit.read(path),
+                ));
+                found
+            }
             Some(rename) => {
                 let navigation = unit.navigation;
                 let mut found =
@@ -789,6 +883,9 @@ fn unit_part(
         };
         for occurrence in &found.occurrences {
             read_into(unit, read, &mut texts, &occurrence.place.path);
+        }
+        for dynamic in &found.dynamic {
+            read_into(unit, read, &mut texts, &dynamic.place.path);
         }
         for declaration in referent.declarations() {
             read_into(unit, read, &mut texts, &declaration.path);
@@ -843,7 +940,7 @@ fn local_answer(
                 None => Local::Done(answer),
             }
         }
-        ReferenceQuery::Schema { .. } => Local::Done(answer),
+        ReferenceQuery::Schema { .. } | ReferenceQuery::RenameSchema { .. } => Local::Done(answer),
         ReferenceQuery::Rename {
             file,
             offset,
@@ -948,18 +1045,59 @@ fn schema_local(
     };
     // A dynamic query, a field named at run time and the other gaps of the usage
     // rows can name any table and any field, and the dependency graph does not
-    // see them. They are the same for every request of the workspace.
-    match crate::usage::prepare_until(host, session_root, stop, &AtomicBool::new(false)) {
-        Err(error) => return Err(ReferenceError::Failed(format!("{error:?}"))),
-        Ok(crate::usage::Prepared::Stopped) => return Err(ReferenceError::Cancelled),
-        Ok(crate::usage::Prepared::Unavailable(_)) => {}
-        Ok(crate::usage::Prepared::Ready(ready)) => {
-            let found = GapSummary::of(&ready.index).code_reasons();
-            referent.gaps.extend(found.into_iter().map(Gap::standing));
+    // see them. They are the same for every request of the workspace. A
+    // sequence has no usage rows: its own gap is the computed name of
+    // `DYNAMIC-NEXT-VALUE`, which the search of its referent reports.
+    if !matches!(object, SchemaObject::Sequence { .. }) {
+        match crate::usage::prepare_until(host, session_root, stop, &AtomicBool::new(false)) {
+            Err(error) => return Err(ReferenceError::Failed(format!("{error:?}"))),
+            Ok(crate::usage::Prepared::Stopped) => return Err(ReferenceError::Cancelled),
+            Ok(crate::usage::Prepared::Unavailable(_)) => {}
+            Ok(crate::usage::Prepared::Ready(ready)) => {
+                let found = GapSummary::of(&ready.index).code_reasons();
+                referent.gaps.extend(found.into_iter().map(Gap::standing));
+            }
         }
     }
     let part = Part::References(UnitReferences::default());
     Ok((Local::Search(referent, part, texts, None), places))
+}
+
+/// What the rename of a database table or field starts from, in place of the
+/// unit that asks: the referent of the object, searched over the files that
+/// read its table, with the new name that each unit checks. The places in the
+/// `.df` files and the gaps of the usage rows are judged by
+/// [`crate::rename::rename_schema_object`].
+fn schema_rename_local(
+    host: &SessionHost,
+    session_root: &Path,
+    object: &SchemaObject,
+    new_name: &str,
+) -> Result<Local, ReferenceError> {
+    let schema = host.with(|sessions| {
+        let session = sessions.get(session_root)?;
+        Some(Arc::clone(&session.database().config().pipeline))
+    });
+    let Some(pipeline) = schema else {
+        return Err(ReferenceError::Failed("no session".to_string()));
+    };
+    let Some(referent) = Referent::of_schema(&pipeline.schema, object) else {
+        return Ok(Local::Done(ReferenceAnswer::default()));
+    };
+    let kind = match object {
+        SchemaObject::Table { .. } => oxabl_pipeline::OutlineKind::TempTable,
+        _ => oxabl_pipeline::OutlineKind::Field,
+    };
+    let rename = Rename {
+        subject: RenameSubject {
+            referent: referent.clone(),
+            kind,
+            schema: Some(object.clone()),
+        },
+        new_name: new_name.to_string(),
+    };
+    let part = Part::References(UnitReferences::default());
+    Ok(Local::Search(referent, part, HashMap::new(), Some(rename)))
 }
 
 /// The place of the `USE-INDEX` name of each of `searches` that chose `index`
@@ -1079,6 +1217,13 @@ fn rename_answer(
     memo: &mut ReferenceMemo,
 ) -> Local {
     match unit.navigation.rename_subject(&unit.spelled(file), offset) {
+        Ok(RenameSubject {
+            schema: Some(object),
+            ..
+        }) => Local::Done(ReferenceAnswer {
+            schema: Some(object),
+            ..ReferenceAnswer::default()
+        }),
         Ok(subject) => {
             let rename = Rename {
                 new_name: new_name.map_or_else(|| subject.referent.name.clone(), str::to_string),

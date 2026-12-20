@@ -166,9 +166,9 @@ pub use oxabl_workspace::Excludes;
 // byte spans their answers carry.
 pub use oxabl_ast::Span;
 pub use references::{
-    CallItem, CallItemKind, Gap, HANDLE_GAP, IncomingCall, ItemKey, Occurrence, OtherBinding,
-    Outgoing, OutgoingCall, Reach, ReferenceMemo, Referent, Search, UnitIncoming, UnitReferences,
-    dedupe_spans, fold_gaps, includers_of,
+    CallItem, CallItemKind, DynamicUse, Gap, HANDLE_GAP, IncomingCall, ItemKey, Occurrence,
+    OtherBinding, Outgoing, OutgoingCall, Reach, ReferenceMemo, Referent, Search, UnitIncoming,
+    UnitReferences, dedupe_spans, fold_gaps, includers_of,
 };
 pub use rename::{RenameSubject, check_new_name};
 pub use schema_view::{

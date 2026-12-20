@@ -1394,6 +1394,12 @@ impl Navigation<'_, '_> {
         if let Some(table) = symbols.field_table(sym) {
             return self.field_target(table, symbol.name.as_ref());
         }
+        if symbol.kind == SymbolKind::Sequence {
+            return self
+                .sequence_target(symbol.name.as_ref())
+                .into_iter()
+                .collect();
+        }
         if let Some(table) = self.table_of(symbol) {
             return self.table_target(table).into_iter().collect();
         }
@@ -1432,6 +1438,32 @@ impl Navigation<'_, '_> {
         let written = self.text(symbol.name_span).unwrap_or_default();
         let unqualified = written.rsplit('.').next().unwrap_or(written);
         unqualified.eq_ignore_ascii_case(table.name.as_ref())
+            || self.implicit_abbreviation(symbol, unqualified, table.name.as_ref())
+    }
+
+    /// Whether the buffer is the one that a record phrase makes for a table
+    /// that it names by an abbreviation (`FOR EACH cust`): the name written
+    /// there is a proper start of the table's name, and no `DEFINE BUFFER` or
+    /// `BUFFER` parameter gave the buffer a name of its own.
+    fn implicit_abbreviation(
+        &self,
+        symbol: &oxabl_semantic::Symbol,
+        written: &str,
+        table: &str,
+    ) -> bool {
+        let proper_start = !written.is_empty()
+            && written.len() < table.len()
+            && table.as_bytes()[..written.len()].eq_ignore_ascii_case(written.as_bytes());
+        if symbol.kind != SymbolKind::Buffer || !proper_start {
+            return false;
+        }
+        let tokens = self.parsed().tokens;
+        let at = tokens.partition_point(|token| token.start < symbol.name_span.start);
+        at > 0
+            && tokens
+                .get(at)
+                .is_some_and(|token| token.start == symbol.name_span.start)
+            && tokens[at - 1].kind != oxabl_lexer::Kind::Buffer
     }
 
     fn file_target(
@@ -1458,6 +1490,19 @@ impl Navigation<'_, '_> {
         Some(Target {
             path: path.to_path_buf(),
             span: Some(table.source.span),
+        })
+    }
+
+    /// The declaration of the database sequence `name` in its `.df`.
+    fn sequence_target(&self, name: &str) -> Option<Target> {
+        let (path, sequence) = self
+            .run
+            .config()
+            .schema
+            .sequence_source(&oxabl_schema::fold_atom(name))?;
+        Some(Target {
+            path: path.to_path_buf(),
+            span: Some(sequence.source.span),
         })
     }
 

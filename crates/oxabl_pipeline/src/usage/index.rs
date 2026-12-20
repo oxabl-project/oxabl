@@ -39,6 +39,9 @@ pub const MAX_SEARCHES: usize = 2000;
 /// Gaps a table answer lists at most.
 pub const MAX_GAPS: usize = 1000;
 
+/// The most places that [`UsageIndex::table_name_places`] gives.
+pub const MAX_NAME_PLACES: usize = 1_000_000;
+
 /// A span in a file, as a client shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaceUsage {
@@ -616,6 +619,20 @@ impl UsageIndex {
             rows: Page { rows, total },
             gaps: self.gap_lines(),
         })
+    }
+
+    /// The places that write the name of `table`, as the rows of the pass keep
+    /// them: the buffer of a read, and the `FOR` of a `DEFINE BUFFER`. At most
+    /// [`MAX_NAME_PLACES`] of them, in the order of the files.
+    pub fn table_name_places(&self, table: TableId) -> Vec<PlaceUsage> {
+        let Some(slot) = self.slots.get(&table) else {
+            return Vec::new();
+        };
+        slot.tables
+            .iter()
+            .take(MAX_NAME_PLACES)
+            .map(|at| self.place(at.part, self.part(*at).tables[at.row as usize].place))
+            .collect()
     }
 
     /// The gaps of the workspace in words, one line for each kind of gap: the

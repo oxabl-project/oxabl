@@ -476,6 +476,17 @@ pub fn object_at(tree: &DfTree, offset: u32) -> Option<SchemaObject> {
         .map(|place| place.object)
 }
 
+/// The object whose name is at `offset`, as [`object_at`] finds it, and the
+/// bytes of the name without its quotes.
+#[must_use]
+pub fn name_at(tree: &DfTree, offset: u32) -> Option<(SchemaObject, Span)> {
+    let directive = tree.directive_at(offset)?;
+    named_places(tree, directive)
+        .into_iter()
+        .find(|place| place.span.start <= offset && offset <= place.span.end)
+        .map(|place| (place.object, place.span))
+}
+
 /// A place of a `.df` text that names an object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectPlace {
@@ -561,8 +572,8 @@ pub fn use_index_name(text: &str, from: u32, index: &str) -> Option<Span> {
 /// in file order. A client resolves only the lenses in view.
 pub const MAX_LENS_SITES: usize = 20_000;
 
-/// A declaration that gets a reference lens: an `ADD TABLE`, `ADD FIELD` or
-/// `ADD INDEX`.
+/// A declaration that gets a reference lens: an `ADD TABLE`, `ADD FIELD`,
+/// `ADD INDEX` or `ADD SEQUENCE`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LensSite {
     /// The start of the directive.
@@ -581,13 +592,7 @@ pub fn lens_sites(tree: &DfTree) -> Vec<LensSite> {
         .filter(|directive| directive.verb == Verb::Add)
         .filter_map(|directive| {
             let first = named_places(tree, directive).into_iter().next()?;
-            let lensed = matches!(
-                first.object,
-                SchemaObject::Table { .. }
-                    | SchemaObject::Field { .. }
-                    | SchemaObject::Index { .. }
-            );
-            (first.declares && lensed).then_some(LensSite {
+            first.declares.then_some(LensSite {
                 start: directive.span.start,
                 name: first.span.start,
                 object: first.object,
@@ -636,6 +641,27 @@ impl GapSummary {
             .iter()
             .map(|(_, words)| (*words).to_string())
             .collect()
+    }
+
+    /// What the pass cannot see and that a rename of a table or a field must
+    /// not pass: every kind of gap but a dynamic query and a field named at run
+    /// time, which a rename lists and leaves, and the files that the pass could
+    /// not analyse.
+    #[must_use]
+    pub fn refusing_reasons(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .kinds
+            .iter()
+            .filter(|(kind, _)| !matches!(kind, GapKind::Dynamic | GapKind::DynamicField))
+            .map(|(_, words)| (*words).to_string())
+            .collect();
+        if self.unanalysed > 0 {
+            out.push(format!(
+                "{} file(s) of the pass could not be analysed",
+                self.unanalysed
+            ));
+        }
+        out
     }
 
     /// Why a count of the uses of a table or a field can be short, the first
@@ -695,6 +721,8 @@ pub enum ObjectUseKind {
     Table,
     Field,
     Index,
+    /// A sequence: the places of its references search.
+    Sequence,
 }
 
 /// What the pass `index`, made under `schema`, says of `object`. `None` for a
@@ -723,6 +751,21 @@ pub fn object_use(
             &def.get_index(&fold_atom(name))?.display_name,
         ),
         SchemaObject::Sequence { .. } => None,
+    }
+}
+
+/// What the references search of a sequence found, for its lens. The usage
+/// index has no rows for a sequence, so its count is the places of the search
+/// and not a lookup: `places` are those of the references answer, and
+/// `incomplete` its gaps.
+#[must_use]
+pub fn sequence_use(places: Vec<PlaceUsage>, incomplete: Vec<String>) -> ObjectUse {
+    ObjectUse {
+        kind: ObjectUseKind::Sequence,
+        count: u32::try_from(places.len()).unwrap_or(u32::MAX),
+        writers: 0,
+        incomplete,
+        places: places.into_iter().take(MAX_LENS_PLACES).collect(),
     }
 }
 

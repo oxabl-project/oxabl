@@ -37,8 +37,8 @@ use std::path::PathBuf;
 pub use conflicts::{Conflict, ConflictKind, NewName};
 pub use index::{
     AccessUsage, EffectUsage, FieldSetUsage, FieldUsage, FieldUseRow, GAP_STEP, IndexChoice,
-    IndexRow, IndexUsage, MAX_GAPS, MAX_SEARCHES, Page, PlaceUsage, ROW_STEP, SEARCH_STEP,
-    SearchUsage, TableUsage, UnitUsage, UsageCounts, UsageGap, UsageIndex, Window,
+    IndexRow, IndexUsage, MAX_GAPS, MAX_NAME_PLACES, MAX_SEARCHES, Page, PlaceUsage, ROW_STEP,
+    SEARCH_STEP, SearchUsage, TableUsage, UnitUsage, UsageCounts, UsageGap, UsageIndex, Window,
 };
 pub use places::PlaceLines;
 pub use report::{IndexReport, TableIndexReport, WholeSearch, index_report};

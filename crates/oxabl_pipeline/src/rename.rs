@@ -15,9 +15,11 @@ use oxabl_semantic::{IndexAnswer, IndexName};
 mod include;
 mod label;
 mod scan;
+mod schema;
 
 use crate::navigate::Key;
 use crate::references::{file_name as file_name_of, find_selected};
+use crate::schema_document::SchemaObject;
 use crate::{
     Gap, Navigation, Occurrence, OutlineKind, Reach, ReferenceMemo, Referent, UnitReferences,
 };
@@ -26,7 +28,12 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct RenameSubject {
     pub referent: Referent,
+    /// For a database table or field, the closest kind of the unit's model
+    /// (`TempTable`, `Field`); `schema` says what it really is.
     pub kind: OutlineKind,
+    /// The table or field of the schema, for a rename that changes the `.df`
+    /// too (`docs/design/rename.md`, "Database tables and fields").
+    pub schema: Option<SchemaObject>,
 }
 
 /// Why `name` cannot be a new name, or `Ok` when it can.
@@ -66,8 +73,9 @@ pub fn check_new_name(name: &str) -> Result<(), String> {
 /// Why a name that other files reach this way cannot be renamed, if it cannot.
 fn refused_reach(reach: &Reach, name: &str) -> Option<String> {
     match reach {
-        Reach::Table(_) => Some(format!(
-            "`{name}` is a database table or field: its name comes from the schema"
+        Reach::Table(_) => None,
+        Reach::Sequence(_) => Some(format!(
+            "`{name}` is a database sequence: renaming it is not supported"
         )),
         Reach::Program(_) => Some(format!(
             "`{name}` is a program: renaming it means renaming its file, which a rename does not do"
@@ -115,8 +123,23 @@ impl Navigation<'_, '_> {
                     .to_string(),
             );
         };
+        if let Some(object) = referent.schema_object(&self.run.config().schema) {
+            let kind = match object {
+                SchemaObject::Table { .. } => OutlineKind::TempTable,
+                _ => OutlineKind::Field,
+            };
+            return Ok(RenameSubject {
+                referent,
+                kind,
+                schema: Some(object),
+            });
+        }
         let kind = self.rename_kind(&referent)?;
-        Ok(RenameSubject { referent, kind })
+        Ok(RenameSubject {
+            referent,
+            kind,
+            schema: None,
+        })
     }
 
     /// The kind of the declaration of `referent`, when a rename supports it.

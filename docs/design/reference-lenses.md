@@ -29,7 +29,7 @@ references.
 
 ## On a `.df` document
 
-A configured schema file (a file that `[workspace.schema].files` names) has a lens above each `ADD TABLE`, `ADD FIELD` and `ADD INDEX`. A `.df` file that no `oxabl.toml` names has none: it may not be the schema of the code. The setting is the same `referenceLenses` setting, and a client that asks for the lenses of an ABL file gets these for a `.df` file in the same way (`textDocument/codeLens`, then `codeLens/resolve`). A sequence has no lens yet. At most 20,000 lenses are listed for a document (the first in file order); a client resolves only the lenses in view.
+A configured schema file (a file that `[workspace.schema].files` names) has a lens above each `ADD TABLE`, `ADD FIELD`, `ADD INDEX` and `ADD SEQUENCE`. A `.df` file that no `oxabl.toml` names has none: it may not be the schema of the code. The setting is the same `referenceLenses` setting, and a client that asks for the lenses of an ABL file gets these for a `.df` file in the same way (`textDocument/codeLens`, then `codeLens/resolve`). At most 20,000 lenses are listed for a document (the first in file order); a client resolves only the lenses in view.
 
 The counts are not made by a references search. They come from the usage index of the last workspace pass, one lookup for each lens (`oxabl_pipeline::schema_document::object_use`), so a lens is a hash lookup and a short walk over the rows of one table and not a search over the workspace. The count and the places of a field are the rows of `UsageIndex::field_usage`, which `docs/design/schema-usage.md` cross-checks with the places of find references.
 
@@ -38,6 +38,9 @@ The counts are not made by a references search. They come from the usage index o
 | A table | `used in 14 units, 3 writing` | The units that use the table, as `oxabl/tableUsage` lists them; the units that write it |
 | A field | `14 references, 3 writers` | The rows of the field: each place that names it, and each statement that covers it as part of a record (`BUFFER-COPY`, `EXPORT`); the units that write it |
 | An index | `used by 22 searches` | The searches that chose the index, named by `USE-INDEX` or not (`UsageIndex::index_choice`) |
+| A sequence | `5 references` | The places of the references search of the sequence (`oxabl_daemon::references::sequence_uses`) |
+
+The usage index has no rows for a sequence, so the lens of a sequence is the one that is not a lookup: its resolve runs the references search of the sequence on the lens thread, for the pass that is built, and counts the places. The wait for a workspace pass is bounded (5 s); a resolve that cannot answer in that time gives `usage not known yet`, and the client is asked again as for any lens. A call of `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` with a computed name marks the count `5+`, as a gap does for a table. Because the lens and the references list are one search, their counts are equal (`df_references_lsp::a_sequence_lens_counts_its_places_and_a_computed_name_makes_it_a_lower_bound`).
 
 A table is counted in units and not in places: the usage rows keep a statement for each use of a table and the name of a table that a field qualifier writes has no row of its own, so a count of places is not in the index. The title says units, so that the number is not read as the length of find references. For a field the rows are the places that find references gives from the `.df` (`crates/oxabl_daemon/tests/integration/usage.rs` compares them) and the number of places is the count.
 
