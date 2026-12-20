@@ -2,15 +2,18 @@
 //! (`docs/design/schema-diff.md`).
 
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_schema::{
     DeltaError, DeltaOptions, LineEnd, PrintOptions, RenameHints, SCHEMA0020, Schema, SchemaDiff,
-    SchemaLoader, df_files_in_dir, diff, read_rename_hints, write_delta_with,
+    SchemaLoader, df_files_in_dir, diff, read_rename_hints, trailer, trailer_count_of_len,
+    write_delta_with,
 };
-use oxabl_workspace::RealFileSystem;
+use oxabl_workspace::{FileSystem, SourceDecoding, SourceEncoding};
 
 /// A rename file is a few lines for each renamed object. Beyond this size it
 /// is not a rename file.
@@ -40,8 +43,10 @@ pub struct DiffArgs {
     /// hint reversed.
     #[arg(long)]
     reverse: bool,
-    /// With `--format df`, end the delta with the trailer of a dump for this
-    /// code page (`cpstream=NAME`). The default writes no trailer.
+    /// With `--format df`, write the delta in this code page and end it with
+    /// the trailer of a dump (`cpstream=NAME`), with the count of the bytes
+    /// written. A name that oxabl does not know, and a character that the code
+    /// page cannot hold, are an error. The default writes UTF-8 and no trailer.
     #[arg(long, value_name = "NAME")]
     codepage: Option<String>,
     /// With `--format df`, write the changes of physical attributes (areas,
@@ -62,6 +67,14 @@ pub fn run(args: &DiffArgs) -> ExitCode {
 }
 
 fn make(args: &DiffArgs) -> Result<ExitCode, String> {
+    let codepage = match &args.codepage {
+        Some(name) => Some((
+            name.as_str(),
+            SourceEncoding::from_code_page(name)
+                .ok_or_else(|| format!("unknown code page `{name}` for --codepage"))?,
+        )),
+        None => None,
+    };
     let (mut a_paths, mut a) = load_side(&args.a)?;
     let (mut b_paths, mut b) = load_side(&args.b)?;
     let (mut hints, mut problems) = match &args.renames {
@@ -79,8 +92,9 @@ fn make(args: &DiffArgs) -> Result<ExitCode, String> {
     for problem in &result.hint_problems {
         eprintln!("warning: rename hint, {problem}");
     }
+    // The trailer is written here, with the count of the bytes that are written.
     let options = PrintOptions {
-        codepage: args.codepage.clone(),
+        codepage: None,
         line_end: LineEnd::Lf,
     };
     match args.format {
@@ -97,7 +111,7 @@ fn make(args: &DiffArgs) -> Result<ExitCode, String> {
             )
         ),
         Format::Df => {
-            if let Err(error) = write_df(&result, &a, &b, &options, args.physical) {
+            if let Err(error) = write_df(&result, &a, &b, &options, args.physical, codepage) {
                 eprintln!("error: {error}");
                 return Ok(ExitCode::from(2));
             }
@@ -125,13 +139,30 @@ fn write_df(
     b: &Schema,
     options: &PrintOptions,
     physical: bool,
-) -> Result<(), DeltaError> {
-    let delta = write_delta_with(result, a, b, options, DeltaOptions { physical })?;
+    codepage: Option<(&str, SourceEncoding)>,
+) -> Result<(), String> {
+    let delta = write_delta_with(result, a, b, options, DeltaOptions { physical })
+        .map_err(|e| e.to_string())?;
+    let mut bytes = delta.text.clone().into_bytes();
+    if let Some((name, encoding)) = codepage {
+        // The delta is in the code page of its trailer, and the count is of the
+        // bytes written.
+        let (encoded, lost) = encoding.encode_lossy(&delta.text);
+        if lost {
+            return Err(format!(
+                "the delta has a character that the code page {name} cannot hold"
+            ));
+        }
+        bytes = encoded;
+        let count = trailer_count_of_len(bytes.len());
+        bytes.extend_from_slice(trailer(name, count, LineEnd::Lf).as_bytes());
+    }
     for line in &delta.data_loss {
         eprintln!("warning: data loss, {line}");
     }
-    print!("{}", delta.text);
-    Ok(())
+    io::stdout()
+        .write_all(&bytes)
+        .map_err(|e| format!("cannot write the delta: {e}"))
 }
 
 /// The JSON of the diff with what the delta would lose (`dataLoss`) and what
@@ -161,6 +192,59 @@ fn json(
     text
 }
 
+/// Reads a `.df` file as text. A file that is not UTF-8 is read in the code
+/// page that its trailer names (`cpstream=NAME`), as a dump of a database
+/// writes it: the bytes of a dump are in that code page.
+struct DfFiles;
+
+impl FileSystem for DfFiles {
+    fn read(&self, path: &Path) -> io::Result<Arc<str>> {
+        let bytes = fs::read(path)?;
+        let decoding = match trailer_code_page(&bytes) {
+            Some(encoding) => SourceDecoding::new(SourceEncoding::Utf8, Some(encoding)),
+            None => SourceDecoding::default(),
+        };
+        let source = decoding.decode(bytes).map_err(|e| {
+            if e.kind() == io::ErrorKind::InvalidData && !oxabl_workspace::is_encrypted(&e) {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "not valid UTF-8, and its trailer (`cpstream=NAME`) names no code page that oxabl knows",
+                )
+            } else {
+                e
+            }
+        })?;
+        if source.text.contains(char::REPLACEMENT_CHARACTER) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "a byte is undefined in the code page {}",
+                    source.encoding.name()
+                ),
+            ));
+        }
+        Ok(Arc::from(source.text))
+    }
+
+    fn exists(&self, path: &Path) -> bool {
+        path.exists()
+    }
+}
+
+/// The code page that the trailer of a dump names, when the end of `bytes` has
+/// one that oxabl knows.
+fn trailer_code_page(bytes: &[u8]) -> Option<SourceEncoding> {
+    const TAIL_BYTES: usize = 512;
+    const KEY: &[u8] = b"cpstream=";
+    let tail = &bytes[bytes.len().saturating_sub(TAIL_BYTES)..];
+    let at = tail.windows(KEY.len()).rposition(|w| w == KEY)? + KEY.len();
+    let line = tail[at..]
+        .split(|&b| b == b'\n' || b == b'\r')
+        .next()
+        .unwrap_or_default();
+    SourceEncoding::from_code_page(std::str::from_utf8(line).ok()?)
+}
+
 /// The files of one side as strings, and the schema they make. A load error,
 /// and a directive that the loader read and did not apply, make a schema that
 /// is not what the files say: no diff of it is true, so the side is refused.
@@ -177,8 +261,7 @@ fn load_side(path: &Path) -> Result<(Vec<String>, Schema), String> {
     } else {
         return Err(format!("{} is not a file or a folder", path.display()));
     };
-    let (schema, diagnostics) =
-        SchemaLoader::load_files_without_metaschema(&files, &RealFileSystem);
+    let (schema, diagnostics) = SchemaLoader::load_files_without_metaschema(&files, &DfFiles);
     let mut failed = false;
     for diagnostic in &diagnostics {
         failed |= diagnostic.severity == Severity::Error || diagnostic.code.0 == SCHEMA0020;

@@ -24,7 +24,7 @@ use self::value::{Rendered, Style, is_keyword_text, quote, render};
 
 pub(crate) use self::layout::Subject;
 
-pub use self::trailer::{trailer, trailer_count};
+pub use self::trailer::{trailer, trailer_count, trailer_count_of_len};
 pub use self::value::AttrValue;
 
 /// The line end of a printed file.

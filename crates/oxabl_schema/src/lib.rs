@@ -91,7 +91,7 @@ mod print;
 pub use print::{
     AddObject, AttrText, AttrValue, LineEnd, ObjectName, PrintDirective, PrintOptions,
     attribute_text, print_directive, print_directive_ended, print_field, print_index, print_schema,
-    print_sequence, print_table, trailer, trailer_count,
+    print_sequence, print_table, trailer, trailer_count, trailer_count_of_len,
 };
 
 pub use patch::{

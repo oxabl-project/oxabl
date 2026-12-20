@@ -87,7 +87,8 @@ oxabl db diff db/old.df db/new.df --format df --physical
 - An index whose field list changes is dropped and added again. So is an index that gets `UNIQUE`, `WORD` or `IS-LOCAL`, or an inactive index that becomes active.
 - A change that no directive can make is an error that names it, with exit 2 and no delta. Examples: a flag cleared that has no negative keyword (`FROZEN`, `HIDDEN`), a number or an unknown attribute removed from a field, and two tables that swap names. `--format json` lists them in `notWritable`.
 - The writer checks its own result. It applies the delta to A with the loader and compares with B. A delta that does not give B is refused.
-- The delta has no comments. With `--codepage NAME` it ends with the trailer of a dump (`cpstream=NAME`); the default writes no trailer.
+- The delta has no comments. With `--codepage NAME` it is written in that code page and ends with the trailer of a dump (`cpstream=NAME`, with the count of the bytes written); a name that oxabl does not know, or a character that the code page cannot hold, is an error with exit 2. The default writes UTF-8 and no trailer.
+- `db diff` reads a side as UTF-8, or, when the file is not UTF-8, in the code page that its trailer names (`cpstream=NAME`), as a dump of a database writes it. It reads no `oxabl.toml`. A single-byte file with no such trailer is an error.
 - OpenEdge has not confirmed every order and form yet. The rows that are open are in `docs/design/schema-diff.md`, "Delta". Load a delta into a scratch database before you trust it.
 
 ## Check

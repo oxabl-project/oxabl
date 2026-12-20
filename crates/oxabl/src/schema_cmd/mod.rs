@@ -17,7 +17,9 @@ pub enum Command {
     /// Show what changed between two schemas, object by object.
     ///
     /// Each side is a `.df` file or a folder of `.df` files (loaded in the
-    /// order of their names, as the loader merges them). The built-in
+    /// order of their names, as the loader merges them). A file is UTF-8, or
+    /// the code page that its trailer names (`cpstream=NAME`), as a dump of a
+    /// database writes it. The built-in
     /// OpenEdge tables are not part of either side. A table, field, index or
     /// sequence is matched by its name, ignoring case; a case-only change of a
     /// name is a change of the attribute `NAME`. Two objects of different
