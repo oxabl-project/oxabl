@@ -21,8 +21,9 @@ use crate::names::NameProblem;
 use crate::print::AttrText;
 use crate::tree::ObjectKind;
 
+pub use self::index::{VALEXP_REASON, VALMSG_REASON};
 pub use self::model::apply_model;
-pub use self::plan::{apply_text, plan_edits};
+pub use self::plan::{apply_text, plan_edits, untouched_names};
 pub(crate) use self::text::file_line_end;
 
 /// The most edits that one plan holds, before and after the expansion of a

@@ -53,7 +53,7 @@ A rename edits every token of the table that names the object. So a rename of a 
 
 Two kinds of text can hold a name and are never edited. They are listed in `EditPlan::untouched` with the reason, and a caller shows them:
 
-- The value of a `VALEXP`, a `VALMSG` or a `VALMSG-SA`, and the procedure name of a trigger. They are ABL text or file names. The engine does not read them, so it reports each one that has the name as a word, in any case.
+- The value of a `VALEXP`, a `VALMSG` or a `VALMSG-SA`, and the procedure name of a trigger. They are ABL text or file names. The engine does not read them, so it reports each one that has the name as a word, in any case. A `VALEXP` is also reported when it holds a proper start of the name, because ABL takes an abbreviated name. Each place has a reason that tells a `VALEXP` from a `VALMSG` (`VALEXP_REASON`, `VALMSG_REASON`), and `untouched_names` reads the places of a tree that has no directive of the object.
 - An annotation (`@name(...)`), and the header names of a directive that no row of the table lists (`CHANGE`, `ADD DATABASE`).
 
 A removal lists the other places that still name the removed object: the `INDEX-FIELD` lines of other indexes, a `RENAME` of it, and the same words in text. They are not edited, because the right change depends on what the caller wants.

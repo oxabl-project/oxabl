@@ -72,6 +72,21 @@ pub fn plan_edits(tree: &DfTree, edits: &[DfEdit]) -> Result<EditPlan, EditError
     collector.finish()
 }
 
+/// The places of the tree's text that the engine never edits and that can
+/// name the object: a `VALEXP`, a `VALMSG`, a trigger procedure name or an
+/// annotation. It reads any tree, also one that has no directive of the object,
+/// so a file that only holds an expression that names it is found.
+#[must_use]
+pub fn untouched_names(tree: &DfTree, object: &ObjectRef) -> Vec<Untouched> {
+    let Some(key) = Key::of(object) else {
+        return Vec::new();
+    };
+    let mut places = ObjectIndex::build(tree).names(&key.name);
+    places.sort_by_key(|u| (u.span.start, u.span.end));
+    places.dedup();
+    places
+}
+
 /// The new text: `text` with each edit of `plan` made. `plan` must be the plan
 /// of the tree that `text` was read from; an edit that does not fit `text`
 /// (out of range, or inside a character, or out of order) is not made.
@@ -246,8 +261,7 @@ impl<'t> Collector<'t> {
                 });
             }
         }
-        self.untouched
-            .extend_from_slice(self.index.words(&key.name));
+        self.untouched.extend(self.index.names(&key.name));
         Ok(())
     }
 
@@ -272,8 +286,7 @@ impl<'t> Collector<'t> {
                 self.push(EDIT, span.start, span.end, new_text.clone());
             }
         }
-        self.untouched
-            .extend_from_slice(self.index.words(&key.name));
+        self.untouched.extend(self.index.names(&key.name));
         Ok(())
     }
 

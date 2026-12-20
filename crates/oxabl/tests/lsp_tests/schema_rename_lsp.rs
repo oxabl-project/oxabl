@@ -753,6 +753,77 @@ fn a_validation_expression_that_names_the_field_refuses_and_a_message_is_listed(
     );
 }
 
+/// The schema of two files: `db/inv.df` holds a table of its own, whose field
+/// has the validation expression `valexp`.
+fn two_files(valexp_line: &str) -> Workspace {
+    let config = CONFIG.replace(
+        "files = [\"db/shop.df\"]",
+        "files = [\"db/shop.df\", \"db/inv.df\"]",
+    );
+    let invoice = format!(
+        "ADD TABLE \"invoice\"\n  AREA \"Data\"\n\n\
+         ADD FIELD \"InvNum\" OF \"invoice\" AS integer\n{valexp_line}  ORDER 10\n\n.\n\
+         PSC\ncpstream=UTF-8\n.\n0000000050\n"
+    );
+    Workspace::configured(&config, &[("db/inv.df", &invoice)])
+}
+
+#[test]
+fn a_validation_expression_in_another_file_that_names_the_field_refuses() {
+    let named = "  VALEXP \"CAN-FIND(FIRST customer WHERE customer.CustName = 'x')\"\n";
+    let message = refusal(&rename_field(&two_files(named), SHOP, "ClientName"));
+    assert!(
+        message.contains("validation expression") && message.contains("db/inv.df"),
+        "{message}"
+    );
+
+    // The control: the same expression without the name of the field.
+    let away = "  VALEXP \"CAN-FIND(FIRST customer WHERE customer.Region = 'x')\"\n";
+    apply(&rename_field(&two_files(away), SHOP, "ClientName").answer);
+
+    // A table rename reads the same text.
+    let named = "  VALEXP \"CAN-FIND(FIRST customer)\"\n";
+    let message = refusal(&rename_table(&two_files(named), "client"));
+    assert!(message.contains("validation expression"), "{message}");
+    apply(&rename_table(&two_files(""), "client").answer);
+}
+
+#[test]
+fn a_validation_expression_that_abbreviates_the_name_refuses() {
+    let abbreviated = "  VALEXP \"CAN-FIND(FIRST customer WHERE customer.CustNa = 'x')\"\n";
+    let message = refusal(&rename_field(&two_files(abbreviated), SHOP, "ClientName"));
+    assert!(message.contains("validation expression"), "{message}");
+
+    // The same file, with the expression in the file of the field.
+    let df = shop_with_validation("customer.CustNa = 'x'", "ok");
+    let ws = Workspace::new(&[("db/shop.df", &df)]);
+    let message = refusal(&rename_field(&ws, &df, "ClientName"));
+    assert!(message.contains("validation expression"), "{message}");
+
+    // The control: a word that is not the start of the name.
+    let other = "  VALEXP \"CAN-FIND(FIRST customer WHERE customer.Cx = 'x')\"\n";
+    apply(&rename_field(&two_files(other), SHOP, "ClientName").answer);
+}
+
+#[test]
+fn a_validation_expression_that_starts_on_the_next_line_refuses() {
+    let df = SHOP.replace(
+        "ADD FIELD \"Region\" OF \"customer\" AS character\n",
+        "ADD FIELD \"Region\" OF \"customer\" AS character\n  VALEXP\n    \"CustName <> 'x'\"\n",
+    );
+    let ws = Workspace::new(&[("db/shop.df", &df)]);
+    let message = refusal(&rename_field(&ws, &df, "ClientName"));
+    assert!(message.contains("validation expression"), "{message}");
+
+    // The control: a message on the next line is listed, not a refusal.
+    let df = SHOP.replace(
+        "ADD FIELD \"Region\" OF \"customer\" AS character\n",
+        "ADD FIELD \"Region\" OF \"customer\" AS character\n  VALMSG\n    \"CustName is required\"\n",
+    );
+    let ws = Workspace::new(&[("db/shop.df", &df)]);
+    apply(&rename_field(&ws, &df, "ClientName").answer);
+}
+
 #[test]
 fn the_delta_file_must_be_a_schema_file_and_load_after_the_files_that_name_the_object() {
     // Not one of `files`.

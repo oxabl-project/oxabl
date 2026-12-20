@@ -52,7 +52,7 @@ Run on OpenEdge 12.8.9. Each row is a result that a rule of the rename takes as 
 
 A place that can name the object at run time is not changed and does not refuse the rename: a string that holds the old name as a word (`BUFFER-FIELD("CustName")`, a query string), a dynamic query or buffer, and a field named at run time (the dynamic rows of the gaps of the usage index of the last workspace pass). The language server puts them in a change annotation with `needsConfirmation: true` on the edit of the `.df`: the label says how the `.df` changed, the description names the first three and the count and lists each place (at most 1,000). The full list is in `window/logMessage`, and a client with no annotation support gets a `window/showMessage` too. `oxabl rename` prints them on stderr. This is the one exception to "fails closed on every doubt": every other gap (an unanalysed file, a lost include, a recovered parse, a statement that oxabl does not model, a name that no file wrote) refuses as before.
 
-A validation message (`VALMSG`), a trigger procedure name and an annotation of the schema that hold the old name as a word are not changed either. They are listed in the same annotation as `not changed`. A `VALEXP` that holds the old name as a word refuses the rename: it is an expression that the schema evaluates.
+A validation message (`VALMSG`), a trigger procedure name and an annotation of the schema that hold the old name as a word are not changed either. They are listed in the same annotation as `not changed`. A `VALEXP` that holds the old name as a word, or as a proper start of it (ABL takes an abbreviated name), refuses the rename: it is an expression that the schema evaluates. This holds in every configured file, also in one that has no directive of the object, and when the value starts on the line after the keyword. An expression that holds a short word (`or`, `no`) that starts the old name refuses too: the refusal fails closed, and the message names the place to change by hand.
 
 A field that has no `LABEL` and no `COLUMN-LABEL` shows its name as its label, so the label changes with the rename. The summary says so.
 
@@ -76,7 +76,6 @@ A rename that is refused makes no edit, and the message lists every reason.
 - A table name that a preprocessor value builds in any file of the workspace (`FIND FIRST {&tbl}`) is a gap of the usage rows (`UnplacedName`) that does not say which table it is, so it refuses every rename of a table or field until the row can name its table.
 - An unqualified abbreviation of a field (`WHERE CustNa = 1`) is never renamed; it refuses.
 - A rename that starts at an abbreviated buffer name of a record phrase starts the rename of the table. A rename that starts at a `DEFINE BUFFER` name is the rename of that buffer.
-- A file that names the object by an `UPDATE` only is not checked for a `VALEXP` when a delta file is used.
 
 ## Files that a rename skips
 

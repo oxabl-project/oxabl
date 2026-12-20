@@ -20,7 +20,7 @@ use oxabl_pipeline::usage::{ConflictKind, NewName, PlaceUsage, Window};
 use oxabl_pipeline::{Span, Target};
 use oxabl_schema::{
     DfEdit, EditError, NameProblem, ObjectName, ObjectRef, PrintDirective, Schema, SchemaNameKind,
-    TableId, check_schema_name, df_parse_problem, fold_atom, plan_edits, print_directive,
+    TableId, check_schema_name, df_parse_problem, fold_atom, plan_edits, print_directive, untouched_names,
 };
 
 use super::{
@@ -397,10 +397,8 @@ fn line_of(text: &str, at: u32) -> usize {
 /// Whether the span of an `untouched` place is the value of a `VALEXP`: an
 /// expression that the schema evaluates, so a name in it that is not changed
 /// breaks it. A message or a trigger name is text that the rename leaves.
-fn in_expression(text: &str, span: Span) -> bool {
-    let before = text.get(..span.start as usize).unwrap_or_default();
-    let line = before.rsplit('\n').next().unwrap_or_default();
-    line.trim().eq_ignore_ascii_case("VALEXP")
+fn in_expression(place: &oxabl_schema::Untouched) -> bool {
+    place.reason == oxabl_schema::VALEXP_REASON
 }
 
 /// The edits of the `.df` for the rename.
@@ -414,6 +412,12 @@ fn plan_df(
     let mut named_at: Vec<usize> = Vec::new();
     for (at, (path, text)) in texts.iter().enumerate() {
         if object_places(&parse(text), names.object).is_empty() {
+            // The file does not name the object, but an expression in it can.
+            if let Some(old_ref) = object_ref(names.object, names.old) {
+                for place in untouched_names(&parse(text), &old_ref) {
+                    left_alone(path, text, &place, names.old, (&mut plan, reasons));
+                }
+            }
             continue;
         }
         named_at.push(at);
@@ -497,7 +501,7 @@ fn left_alone(
         .get(place.span.start as usize..place.span.end as usize)
         .unwrap_or_default()
         .trim();
-    if in_expression(text, place.span) {
+    if in_expression(place) {
         reasons.push(format!(
             "{}:{line} holds `{old}` in a validation expression that the rename does not \
              change ({held}): change it by hand first",
