@@ -435,26 +435,28 @@ program ([Five parts](#five-parts)), the one part that creates an alias or runs 
 - **`LOADDF <req> <ldb> <file>`.** Past both checks, the worker makes `DICTDB` for `<ldb>`, runs
   `prodict/load_df.p (<file>)`, puts `DICTDB` back, and answers `LOADED <req>`, or
   `LOADERR <req> <text>` with the text of the error file. The worker looks for the error file as
-  `<ldb>.e` in the working directory and as `<file without its extension>.e`. It refuses the load
-  (`FAILED`) when either file is there before the load, because an old file could not be told from
-  a new one; it reads a file that the load made, and removes it. A load with no error file and
-  with `ERROR-STATUS:ERROR` set is `LOADERR` with the first message.
+  `<ldb>.e` in the working directory, named by the logical name of the database (step WK02). It
+  refuses the load (`FAILED`) when that file is there before the load, because an old file could
+  not be told from a new one; it reads a file that the load made, and removes it. `load_df.p`
+  raises no `ERROR` to its caller in batch mode (an `ERROR-STATUS` of a failed load is clear, and
+  `NUM-MESSAGES` is 0), so the error file is the only sign of a failed load. A load with no error
+  file and with `ERROR-STATUS:ERROR` set is `LOADERR` with the first message.
 - **Order.** Loads run one after the other, in the order oxabl sends them; a `LOADERR` ends the
   run, and oxabl sends no more files.
 - **Timeouts.** A dump or a load takes the caller's deadline (`[build.workers].unit_timeout` is the
   default of a caller that has no better one).
 
-The rows that wait for the OpenEdge runs of the plan (step WK and SD). Each stays on the
-conservative path until the director's results turn it on, and `build_openedge/schema/workers.rs`
-prints the evidence:
+The results of the OpenEdge 12.8.9 runs of step WK and SD, and what the code does with each:
 
-| Id | What is not known | What the code does until then |
+| Id | Result | What the code does |
 | --- | --- | --- |
-| WK01 | That `prodict/dump_df.p` dumps the database of the alias `DICTDB` when two databases are connected. | The worker makes `DICTDB` for the named database before each dump. A dump that came from another database cannot be seen from the worker. |
-| WK02 | Where `prodict/load_df.p` writes its error file, and whether it raises `ERROR` to the caller in batch mode. | Both candidate files are read; either one, or `ERROR-STATUS:ERROR`, makes the load a failure; a file that is there before the load stops the load. |
-| WK03 | How long a dump of a database of 500 tables takes. | The caller's deadline; no default of its own. |
-| SD01 | Whether `prodb <db> empty` or `procopy $DLC/empty <db>` makes a scratch database, and its time. | `[build.scratch].create` has no default (Q7); the person writes the command. |
-| SD02 | `NUM-DBS` and `PDBNAME(1)` of a worker started with `-db <dir>/db -1`: whether the path has `.db`, its case, its separators. | The worker compares after it removes a trailing `.db` and, on Windows, turns backslashes into slashes; any other difference is a refusal, so a form that this does not cover blocks the load and never allows one. |
+| WK01 | `prodict/dump_df.p` dumps the database of the alias `DICTDB`; a second `CREATE ALIAS` re-points the alias, and with no alias it dumps the first connected database. | The worker makes `DICTDB` for the named database before each dump and puts the old alias back. |
+| WK02 | `prodict/load_df.p` writes its error file as `<logical database name>.e` in the working directory, not beside the database and not beside the `.df` file, and raises no `ERROR` to its caller in batch mode (the text of the file is "Error during ADD FIELD ..." and "Load of ... into database ... was unsuccessful. All the changes were backed out"). | The worker reads `<ldb>.e` in its working directory, removes it, and refuses a load when one is there before it. |
+| WK03 | A dump of a database of 500 tables takes 0.25 s (2,000 tables, 0.9 s), the session start included; a load takes about 10 ms for each table. | The caller's deadline; no default of its own. A deadline of 30 s has a hundred-fold margin for a dump; a load of a large schema is the slow side. |
+| SD01 | `prodb <dir>/db empty` and `procopy $DLC/empty <dir>/db` both make a scratch database in 0.04 s; `prodb` is quieter. The directory must exist (`prodb` into a missing directory fails with 609 and 12611, exit 12). | `[build.scratch].create` has no default (Q7); the person writes the command, and oxabl makes the directory (mode 0700) first. |
+| SD02 | A worker started with `-db <dir>/db -1` has `NUM-DBS` 1, `LDBNAME(1)` `db` and `PDBNAME(1)` as it was given on the command line, with no `.db` and no normalisation (an absolute path stays absolute, a relative one stays relative); `-ld` changes only `LDBNAME(1)`. | The worker compares after it removes a trailing `.db` and, on Windows, turns backslashes into slashes; any other difference is a refusal. The token that oxabl passes is an absolute path, as the command line gives it. |
+
+`build_openedge/schema/workers.rs` prints the evidence of each row.
 
 ## Hashing worker-side files
 

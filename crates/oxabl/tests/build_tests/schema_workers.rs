@@ -253,10 +253,9 @@ fn a_load_error_comes_back_with_its_text_and_loads_nothing() {
 
     let loaded = worker.load_df(&ldb, &dir.worker_file("bad.df"), TIMEOUT);
 
-    // pending OpenEdge confirmation (step WK02): where the real load writes
-    // its error file is not known; the fake answers `LOADERR` and the test
-    // asserts the conservative reading, that a load with an error is never
-    // `Loaded` and leaves nothing in the database.
+    // The real load writes `<ldb>.e` in the working directory and raises no
+    // `ERROR` (step WK02); the fake answers `LOADERR` with that text. A load with
+    // an error is never `Loaded` and leaves nothing in the database.
     let Ok(Load::Rejected(text)) = loaded else {
         panic!("{loaded:?}");
     };

@@ -117,29 +117,24 @@ PROCEDURE scratchRefusal:
         pcText = pcLdb + " is not the scratch database".
 END PROCEDURE.
 
-/* Where prodict/load_df.p may write its error file: <ldb>.e in the working
-   directory, and <file>.e beside the .df file. Which one it writes is not
-   settled, so both are looked at. A file that is there before the load cannot
-   be told from one that the load writes, so loadDf refuses to run then, and it
-   removes only a file that the load made. */
-PROCEDURE errorFiles:
-    DEFINE INPUT  PARAMETER pcLdb    AS CHARACTER NO-UNDO.
-    DEFINE INPUT  PARAMETER pcFile   AS CHARACTER NO-UNDO.
-    DEFINE OUTPUT PARAMETER pcHere   AS CHARACTER NO-UNDO.
-    DEFINE OUTPUT PARAMETER pcBeside AS CHARACTER NO-UNDO.
-
-    DEFINE VARIABLE iDot AS INTEGER NO-UNDO.
+/* Where prodict/load_df.p writes its error file: <ldb>.e in the working
+   directory, named by the logical name of the database (OpenEdge 12.8.9
+   writes it nowhere else, and it raises no ERROR to its caller, so this file
+   is the only sign of a failed load). A file that is there before the load
+   cannot be told from one that the load writes, so loadDf refuses to run then,
+   and it removes only a file that the load made. */
+PROCEDURE errorFile:
+    DEFINE INPUT  PARAMETER pcLdb  AS CHARACTER NO-UNDO.
+    DEFINE OUTPUT PARAMETER pcHere AS CHARACTER NO-UNDO.
 
     pcHere = slashed(gcCwd) + "/" + pcLdb + ".e".
-    iDot = R-INDEX(pcFile, ".").
-    pcBeside = (IF iDot > 0 THEN SUBSTRING(pcFile, 1, iDot - 1) ELSE pcFile) + ".e".
 END PROCEDURE.
 
 /* Loads the .df file pcFile into the scratch database pcLdb with
    prodict/load_df.p, after scratchRefusal says it may. pcRefused is the reason
    when it may not, or when an error file is there already. pcText is empty
-   when the load worked, else the text of the error file that the load wrote,
-   or the message of the error. */
+   when the load worked, else the text of the error file that the load wrote
+   (or the message of an error, which the load does not raise in batch mode). */
 PROCEDURE loadDf:
     DEFINE INPUT  PARAMETER pcLdb     AS CHARACTER NO-UNDO.
     DEFINE INPUT  PARAMETER pcFile    AS CHARACTER NO-UNDO.
@@ -149,19 +144,16 @@ PROCEDURE loadDf:
 
     DEFINE VARIABLE cOld    AS CHARACTER NO-UNDO.
     DEFINE VARIABLE cHere   AS CHARACTER NO-UNDO.
-    DEFINE VARIABLE cBeside AS CHARACTER NO-UNDO.
     DEFINE VARIABLE cSeen   AS CHARACTER NO-UNDO.
     DEFINE VARIABLE lFailed AS LOGICAL   NO-UNDO.
 
     ASSIGN pcRefused = "" pcText = "".
     RUN scratchRefusal(pcLdb, pcScratch, OUTPUT pcRefused).
     IF pcRefused <> "" THEN RETURN.
-    RUN errorFiles(pcLdb, pcFile, OUTPUT cHere, OUTPUT cBeside).
+    RUN errorFile(pcLdb, OUTPUT cHere).
     RUN readErrorFile(cHere, OUTPUT cSeen).
-    IF cSeen = "" THEN RUN readErrorFile(cBeside, OUTPUT cSeen).
     IF cSeen <> "" THEN DO:
-        pcRefused = "an error file of an earlier load is there; remove " + cHere + " and "
-                    + cBeside + " first".
+        pcRefused = "an error file of an earlier load is there; remove " + cHere + " first".
         RETURN.
     END.
     cOld = LDBNAME("DICTDB") NO-ERROR.
@@ -181,11 +173,6 @@ PROCEDURE loadDf:
     IF cSeen <> "" THEN DO:
         pcText = cSeen.
         OS-DELETE VALUE(cHere).
-    END.
-    RUN readErrorFile(cBeside, OUTPUT cSeen).
-    IF cSeen <> "" THEN DO:
-        pcText = pcText + (IF pcText = "" THEN "" ELSE CHR(10)) + cSeen.
-        OS-DELETE VALUE(cBeside).
     END.
     IF pcText = "" AND lFailed THEN pcText = "prodict/load_df.p failed".
     IF LENGTH(pcText) > giErrorLimit THEN pcText = SUBSTRING(pcText, 1, giErrorLimit).
