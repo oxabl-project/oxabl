@@ -546,3 +546,108 @@ fn random_edits_give_the_model_that_the_text_loads_to_with_a_right_trailer() {
         "a kind of edit is rare in the planned seeds: {tally:?}"
     );
 }
+
+/// Each pair of `fixtures/delta/`: the first schema and the delta in one text,
+/// so that a file holds `ADD` directives with the `RENAME`, `UPDATE` and `DROP`
+/// that follow them.
+fn delta_texts() -> Vec<String> {
+    let pairs: [(&str, &str); 4] = [
+        (
+            include_str!("../fixtures/delta/dump-inc/a.df"),
+            include_str!("../fixtures/delta/dump-inc/delta.df"),
+        ),
+        (
+            include_str!("../fixtures/delta/rename-then-add/a.df"),
+            include_str!("../fixtures/delta/rename-then-add/delta.df"),
+        ),
+        (
+            include_str!("../fixtures/delta/drop-and-update/a.df"),
+            include_str!("../fixtures/delta/drop-and-update/delta.df"),
+        ),
+        (
+            include_str!("../fixtures/delta/primary-index/a.df"),
+            include_str!("../fixtures/delta/primary-index/delta.df"),
+        ),
+    ];
+    pairs
+        .iter()
+        .map(|(first, delta)| {
+            let body = first.rfind("\n.\n").map_or(*first, |at| &first[..=at]);
+            format!("{body}\n{delta}")
+        })
+        .collect()
+}
+
+/// The objects that the `ADD` directives of a text name, and every name of the
+/// text, which a rename may take.
+fn added_objects(tree: &DfTree) -> (Vec<ObjectRef>, Vec<String>) {
+    let mut objects = Vec::new();
+    let mut names = Vec::new();
+    for directive in tree.directives() {
+        let quoted: Vec<String> = directive
+            .names
+            .iter()
+            .map(|&at| tree.token_text(at).trim_matches('"').to_string())
+            .collect();
+        names.extend(quoted.iter().cloned());
+        if directive.verb != Verb::Add {
+            continue;
+        }
+        let object = match (directive.object, quoted.as_slice()) {
+            (ObjectKind::Table, [name, ..]) => ObjectRef::table(name),
+            (ObjectKind::Sequence, [name, ..]) => ObjectRef::sequence(name),
+            (ObjectKind::Field, [name, table, ..]) => ObjectRef::field(table, name),
+            (ObjectKind::Index, [name, table, ..]) => ObjectRef::index(table, name),
+            _ => continue,
+        };
+        objects.push(object);
+    }
+    (objects, names)
+}
+
+/// A rename of a file that holds `RENAME`, `UPDATE` and `DROP` directives never
+/// makes the loader say more about it than before. Without the guard of the
+/// plan, a rename onto the new name of a `RENAME`, or of an object that a later
+/// directive names through another name, loads with `SCHEMA0020`.
+#[test]
+fn a_planned_rename_of_a_delta_never_adds_a_diagnostic_to_the_load() {
+    let (mut planned, mut refused) = (0u32, 0u32);
+    for (at, text) in delta_texts().iter().enumerate() {
+        let tree = parse_df_tree(text, FileId::new(1));
+        let (objects, names) = added_objects(&tree);
+        assert!(!objects.is_empty(), "text {at} has no object");
+        let before = load(text).1;
+        for seed in 0..120u64 {
+            let mut rng = Rng(seed * 31 + at as u64);
+            let object = rng.pick(&objects).clone();
+            // Half of the new names are taken by an object of the text.
+            let new_name = if rng.flag() {
+                rng.pick(&names).clone()
+            } else {
+                format!("fresh{}", rng.below(5))
+            };
+            let edit = DfEdit::Rename { object, new_name };
+            match plan_edits(&tree, std::slice::from_ref(&edit)) {
+                Ok(plan) => {
+                    planned += 1;
+                    let after = apply_text(text, &plan);
+                    let diagnostics = load(&after).1;
+                    for code in ["SCHEMA0001", "SCHEMA0020"] {
+                        let count = |list: &[oxabl_common::Diagnostic]| {
+                            list.iter().filter(|d| d.code.0 == code).count()
+                        };
+                        assert!(
+                            count(&diagnostics) <= count(&before),
+                            "text {at}, seed {seed}, {edit:?}: {code} was added\n{after}"
+                        );
+                    }
+                }
+                Err(_) => refused += 1,
+            }
+        }
+    }
+    assert!(
+        planned > 40 && refused > 40,
+        "{planned} planned, {refused} refused"
+    );
+}

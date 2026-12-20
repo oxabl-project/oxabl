@@ -60,6 +60,8 @@ A removal lists the other places that still name the removed object: the `INDEX-
 
 A rename to a name that is not a schema name (`check_schema_name`) is `InvalidName`. A rename to the name of another object of the same table (or of the same kind, for a table and a sequence) is `NameTaken`. A change of case only is allowed.
 
+`NameTaken` reads the `ADD`, `UPDATE` and `DROP` directives. A file with `RENAME` or `UPDATE` directives names an object through the names that the file gives it in turn (`RENAME TABLE "t" TO "u"`, then `UPDATE FIELD "f" OF "u"`), and the index of objects links a name to the object that its `ADD` makes, not to these. So a plan that holds a rename is checked by the loader: the text before and the text after are loaded, and when the new text gives a diagnostic that the old one did not (counted by code), the plan is `ChangesTheLoad` with the message of the diagnostic. The check costs two loads of the text of the file. A plan with no rename is not loaded, because the other edits are made on the `ADD` of the object and change nothing that a later directive names.
+
 ## The plan
 
 - `plan_edits` sorts the edits by their start. Two edits that share a byte are `Overlap`, and the engine never merges them. Insertions at one place do not overlap: they keep the order of the edits that made them, except that a line added to a directive goes before a directive added after it. A plan of more than 10,000 edits, in the list or after the expansion of a rename, is `TooMany`.

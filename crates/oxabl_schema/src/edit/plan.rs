@@ -14,6 +14,7 @@ use super::text::{
 };
 use super::{DfEdit, EDITS_MAX, EditError, EditPlan, ObjectRef, TextEdit, Untouched};
 use crate::diagnostics::SCHEMA0001;
+use crate::loader::schema_from_source;
 use crate::names::{SchemaNameKind, check_schema_name};
 use crate::print::{AttrText, trailer_count};
 use crate::token::to_u32;
@@ -69,7 +70,34 @@ pub fn plan_edits(tree: &DfTree, edits: &[DfEdit]) -> Result<EditPlan, EditError
             return Err(EditError::TooMany);
         }
     }
-    collector.finish()
+    let plan = collector.finish()?;
+    if edits.iter().any(|e| matches!(e, DfEdit::Rename { .. })) {
+        loads_as_before(tree.text(), &apply_text(tree.text(), &plan))?;
+    }
+    Ok(plan)
+}
+
+/// The loader must say nothing about `after` that it did not say about
+/// `before`, counted by code. A rename edits the names of the directives that
+/// the index of the objects links to the object; a `RENAME` or an `UPDATE`
+/// that names the object through another name is not one of them, and the
+/// loader is what knows the names in turn.
+fn loads_as_before(before: &str, after: &str) -> Result<(), EditError> {
+    let file = FileId::new(1);
+    let (_, old) = schema_from_source(before, file);
+    let (_, new) = schema_from_source(after, file);
+    let count = |list: &[oxabl_common::Diagnostic], code: &str| {
+        list.iter().filter(|d| d.code.0 == code).count()
+    };
+    for diagnostic in &new {
+        if count(&new, diagnostic.code.0) > count(&old, diagnostic.code.0) {
+            return Err(EditError::ChangesTheLoad(format!(
+                "{} ({})",
+                diagnostic.message, diagnostic.code.0
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The places of the tree's text that the engine never edits and that can
