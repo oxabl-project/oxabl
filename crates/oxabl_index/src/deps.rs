@@ -74,7 +74,7 @@ use oxabl_common::VirtualSpan;
 use oxabl_lexer::oxabl_atom::OxablAtom;
 use oxabl_schema::Schema;
 use oxabl_semantic::{
-    ClassLookup, IndexName, IndexedFileId, Resolution, Semantic, SymbolKind, UnresolvedReason,
+    ClassLookup, IndexName, IndexedFileId, Semantic, SymbolKind, UnresolvedReason,
 };
 
 /// Why one file depends on another.
@@ -1159,10 +1159,11 @@ fn class_edges(
 /// the schema lacks has no edge. The edge holds the name and no id, so it does
 /// not depend on the schema revision.
 ///
-/// A call of `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` also gets the edge
-/// of [`EdgeTarget::any_sequence`]: its operand can be computed, so the call can
-/// read any sequence. Only these two functions make it; `NEXT-VALUE` and
-/// `CURRENT-VALUE` always name their sequence.
+/// A call of `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` whose operand is
+/// not one string literal also gets the edge of
+/// [`EdgeTarget::any_sequence`]: its operand can be computed, so the call can
+/// read any sequence. A literal names its sequence and has the named edge only.
+/// `NEXT-VALUE` and `CURRENT-VALUE` always name their sequence.
 fn sequence_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
     for (_id, symbol) in inputs.semantic.symbols.iter() {
         if symbol.kind != SymbolKind::Sequence {
@@ -1176,7 +1177,7 @@ fn sequence_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
             include_site,
         });
     }
-    if calls_dynamic_sequence_function(inputs.semantic) {
+    if inputs.semantic.symbols.has_computed_sequence_call() {
         out.push(DependencyEdge {
             kind: EdgeKind::SchemaSequence,
             target: EdgeTarget::any_sequence(),
@@ -1184,21 +1185,6 @@ fn sequence_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
             include_site: None,
         });
     }
-}
-
-/// Whether the file calls `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE`.
-///
-/// The resolve pass records the callee of a built-in function as an unresolved
-/// reference of reason `External`, under the folded name of the function.
-fn calls_dynamic_sequence_function(semantic: &Semantic) -> bool {
-    semantic.references.iter().any(|(_id, resolution)| {
-        matches!(
-            resolution,
-            Resolution::Unresolved { name, reason: UnresolvedReason::External }
-                if str::eq_ignore_ascii_case(name, "dynamic-next-value")
-                    || str::eq_ignore_ascii_case(name, "dynamic-current-value")
-        )
-    })
 }
 
 /// The two edges the model records per symbol: a `RUN` target and the producer of

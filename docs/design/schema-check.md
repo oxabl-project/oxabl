@@ -36,7 +36,7 @@ The work of step 4 is two analyses for each affected root, and none for any othe
 
 ## Three states
 
-An object with no use found is `not used` only when the pass has no gap that can hide a use. With a gap it is `not known`. A gap is a dynamic query or buffer, a field named at run time, a statement that the parser skipped, an include that did not expand, a parse that recovered, a file past the analysis limit, a table name that the analysis could not place, and a file that could not be analysed (an encrypted file, for example). For a sequence, a `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` anywhere in the workspace is a gap, and a plain `NEXT-VALUE` of another sequence is not. An object that the pass does not have is `not known` too.
+An object with no use found is `not used` only when the pass has no gap that can hide a use. With a gap it is `not known`. A gap is a dynamic query or buffer, a field named at run time, a statement that the parser skipped, an include that did not expand, a parse that recovered, a file past the analysis limit, a table name that the analysis could not place, and a file that could not be analysed (an encrypted file, for example). For a sequence, a `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` with a computed name anywhere in the workspace is a gap; a plain `NEXT-VALUE` of another sequence is not, and neither is a dynamic call with the literal name of another sequence. An object that the pass does not have is `not known` too.
 
 A count of uses is a lower bound: a use that a gap hides is not counted. A count above 0 is a use that exists.
 

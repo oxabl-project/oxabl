@@ -319,15 +319,21 @@ fn a_dynamic_sequence_call_makes_a_dropped_sequence_not_known_and_a_plain_one_do
         (sequence["count"].as_u64(), sequence["state"].as_str()),
         (Some(0), Some("not known"))
     );
-    // Control: a plain read of another sequence is no gap for `NextCust`.
-    let ws = Workspace::two_commits(&before, &after, &[("p.p", plain_other)]);
-    let (code, json) = ws.json(&["--against", "HEAD~1"]);
-    assert_eq!(code, Some(0), "{json:#}");
-    let sequence = row(&json, "sequence NextCust");
-    assert_eq!(
-        (sequence["count"].as_u64(), sequence["state"].as_str()),
-        (Some(0), Some("not used"))
-    );
+    // Control: a plain read of another sequence is no gap for `NextCust`, and a
+    // dynamic call with the literal name of another sequence is none either.
+    let literal_other =
+        "DEFINE VARIABLE i AS INT64 NO-UNDO.\ni = DYNAMIC-NEXT-VALUE(\"OtherSeq\").\n";
+    for program in [plain_other, literal_other] {
+        let ws = Workspace::two_commits(&before, &after, &[("p.p", program)]);
+        let (code, json) = ws.json(&["--against", "HEAD~1"]);
+        assert_eq!(code, Some(0), "{program}: {json:#}");
+        let sequence = row(&json, "sequence NextCust");
+        assert_eq!(
+            (sequence["count"].as_u64(), sequence["state"].as_str()),
+            (Some(0), Some("not used")),
+            "{program}"
+        );
+    }
 }
 
 #[test]
