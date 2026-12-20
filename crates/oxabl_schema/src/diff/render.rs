@@ -29,7 +29,7 @@ impl SchemaDiff {
             let object = Object {
                 kind: "sequence",
                 path: sequence.name.clone(),
-                was: None,
+                was: renamed_from(&sequence.change, ""),
                 change: &sequence.change,
                 attributes: &sequence.attributes,
             };

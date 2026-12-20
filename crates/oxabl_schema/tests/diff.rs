@@ -573,7 +573,7 @@ fn a_renamed_table_still_shows_its_other_changes() {
 #[test]
 fn a_rename_of_a_field_and_an_index_with_hints() {
     let a = "ADD TABLE \"t\"\nADD FIELD \"old\" OF \"t\" AS integer\nADD INDEX \"iold\" ON \"t\"\n  INDEX-FIELD \"old\" ASCENDING\n";
-    let b = "ADD TABLE \"t\"\nADD FIELD \"new\" OF \"t\" AS integer\nADD INDEX \"inew\" ON \"t\"\n  INDEX-FIELD \"old\" ASCENDING\n";
+    let b = "ADD TABLE \"t\"\nADD FIELD \"new\" OF \"t\" AS integer\nADD INDEX \"inew\" ON \"t\"\n  INDEX-FIELD \"new\" ASCENDING\n";
     let d = hinted(a, b, "F,t,old,new\nI,t,iold,inew\n");
     assert_eq!(
         lines(&d),
@@ -734,31 +734,58 @@ fn plain_with_hints(a: &str, b: &str, hints: &str) -> SchemaDiff {
 }
 
 #[test]
-fn a_sequence_rename_hint_is_not_applied() {
-    // pending OpenEdge confirmation (step RN01): the `S` line form of the rename file
-    let d = plain_with_hints(
-        "ADD SEQUENCE \"old\"\n",
-        "ADD SEQUENCE \"new\"\n",
-        "S,old,new\n",
+fn a_sequence_rename_hint_pairs_the_two_sequences() {
+    // The `S,old,new` line is the form of the rename file of `dump_inc.p`
+    // (step RN01): the two sequences are one, with the changes of the new one.
+    let a = "ADD SEQUENCE \"old\"\n  INCREMENT 1\n";
+    let b = "ADD SEQUENCE \"new\"\n  INCREMENT 3\n";
+    let d = hinted(a, b, "S,old,new\n");
+    assert_eq!(
+        lines(&d),
+        ["> sequence old -> new", "~ sequence new: INCREMENT 1 -> 3"]
     );
-    assert_eq!(lines(&d), ["+ sequence new", "- sequence old"]);
-    assert_eq!(d.hint_problems.len(), 1);
-    assert!(d.hint_problems[0].starts_with("line 1: the sequence rename"));
+    assert!(d.hint_problems.is_empty());
+    assert_eq!(
+        d.sequences[0].change,
+        ObjectChange::Renamed { from: "old".into() }
+    );
+    // Control: with no hint the pair is a removal and an addition.
+    assert_eq!(lines(&plain(a, b)), ["+ sequence new", "- sequence old"]);
 }
 
 #[test]
-fn an_index_that_names_a_renamed_field_shows_its_field_list_change() {
-    // pending OpenEdge confirmation (step RN03): what `INDEX-FIELD` says after a field rename
-    let a = "ADD TABLE \"t\"\nADD FIELD \"old\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"old\" ASCENDING\n";
-    let b = "ADD TABLE \"t\"\nADD FIELD \"new\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"new\" ASCENDING\n";
-    let d = hinted(a, b, "F,t,old,new\n");
+fn a_sequence_rename_hint_that_names_a_missing_sequence_is_a_problem() {
+    let a = "ADD SEQUENCE \"old\"\n";
+    let b = "ADD SEQUENCE \"new\"\n";
+    let d = plain_with_hints(a, b, "S,ghost,new\nS,old,ghost\n");
+    assert_eq!(lines(&d), ["+ sequence new", "- sequence old"]);
     assert_eq!(
-        lines(&d),
+        d.hint_problems,
         [
-            "> field t.old -> t.new",
-            "~ index t.i: INDEX-FIELD \"old\" ASCENDING -> \"new\" ASCENDING",
+            "line 1: the sequence `ghost` is not in the first schema",
+            "line 2: the sequence `ghost` is not in the second schema",
         ]
     );
+}
+
+#[test]
+fn an_index_that_names_a_renamed_field_has_not_changed() {
+    // `RENAME FIELD` renames the field in each index that uses it (step RN03),
+    // so the index shows no change of its field list. An index that names
+    // another field still does.
+    let a = "ADD TABLE \"t\"\nADD FIELD \"old\" OF \"t\" AS integer\nADD FIELD \"other\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"old\" ASCENDING\n  INDEX-FIELD \"other\" ASCENDING\n";
+    let b = "ADD TABLE \"t\"\nADD FIELD \"new\" OF \"t\" AS integer\nADD FIELD \"other\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"new\" ASCENDING\n  INDEX-FIELD \"other\" ASCENDING\n";
+    let d = hinted(a, b, "F,t,old,new\n");
+    assert_eq!(lines(&d), ["> field t.old -> t.new"]);
+    let c = b.replace(
+        "INDEX-FIELD \"new\" ASCENDING",
+        "INDEX-FIELD \"new\" DESCENDING",
+    );
+    let d = hinted(a, &c, "F,t,old,new\n");
+    assert_eq!(d.tables[0].indexes.len(), 1, "{}", d.to_text());
+    // Without the hint the field is gone and the index names a field that is new.
+    let d = plain(a, b);
+    assert_eq!(d.tables[0].indexes.len(), 1, "{}", d.to_text());
 }
 
 #[test]

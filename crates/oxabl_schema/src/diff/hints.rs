@@ -22,11 +22,6 @@ use crate::schema::{Sequence, Table};
 /// At most this many lines of a hint file are read.
 pub const MAX_HINT_LINES: usize = 100_000;
 
-/// Whether an `S` line (a sequence rename) is applied. The `S` form is not
-/// confirmed on OpenEdge yet, so the line is read and reported and
-/// a sequence that a hint renames shows as a removal and an addition.
-pub(crate) const SEQUENCE_HINTS_CONFIRMED: bool = false;
-
 /// One hint line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameHint {
@@ -182,26 +177,13 @@ type Found = Vec<(u32, String)>;
 pub(crate) fn resolve(hints: &RenameHints, a: &Scope<'_>, b: &Scope<'_>) -> Resolved {
     let mut found = Found::new();
     let tables = accept("table", &hints.tables, &a.tables, &b.tables, &mut found);
-    let sequences = if SEQUENCE_HINTS_CONFIRMED {
-        accept(
-            "sequence",
-            &hints.sequences,
-            &a.sequences,
-            &b.sequences,
-            &mut found,
-        )
-    } else {
-        for hint in &hints.sequences {
-            found.push((
-                hint.line,
-                format!(
-                    "the sequence rename `{}` to `{}` is not applied: the form of a sequence rename is not confirmed",
-                    hint.old, hint.new
-                ),
-            ));
-        }
-        Vec::new()
-    };
+    let sequences = accept(
+        "sequence",
+        &hints.sequences,
+        &a.sequences,
+        &b.sequences,
+        &mut found,
+    );
     let members = MemberHints {
         a,
         b,

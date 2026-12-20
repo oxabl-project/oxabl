@@ -326,13 +326,44 @@ fn field_diffs(a: &Table, b: &Table, resolved: &Resolved) -> Vec<FieldDiff> {
         .collect()
 }
 
+/// The indexes of `a` with each field that a rename hint renames given the
+/// name that `b` has for it: a `RENAME FIELD` renames the field in every index
+/// that uses it (step RN03), so such an index has not changed.
+fn indexes_after_field_renames(
+    a: &Table,
+    b: &Table,
+    field_renames: &[(String, String)],
+) -> Vec<Index> {
+    let mut indexes = a.indexes.clone();
+    if field_renames.is_empty() {
+        return indexes;
+    }
+    for part in indexes.iter_mut().flat_map(|index| index.fields.iter_mut()) {
+        let renamed = field_renames
+            .iter()
+            .find(|(old, _)| old.as_str() == part.name.as_str());
+        if let Some((_, new)) = renamed
+            && let Some(field) = b.fields.iter().find(|f| f.name.as_str() == new.as_str())
+        {
+            part.name = field.name.clone();
+            part.display_name.clone_from(&field.display_name);
+        }
+    }
+    indexes
+}
+
 fn index_diffs(a: &Table, b: &Table, resolved: &Resolved) -> Vec<IndexDiff> {
     let renames = resolved
         .indexes
         .get(a.name.as_str())
         .map_or(&[][..], Vec::as_slice);
+    let field_renames = resolved
+        .fields
+        .get(a.name.as_str())
+        .map_or(&[][..], Vec::as_slice);
+    let renamed_indexes = indexes_after_field_renames(a, b, field_renames);
     let (ia, ib): (Vec<&Index>, Vec<&Index>) =
-        (a.indexes.iter().collect(), b.indexes.iter().collect());
+        (renamed_indexes.iter().collect(), b.indexes.iter().collect());
     pair(&ia, &ib, renames)
         .iter()
         .filter_map(|p| {

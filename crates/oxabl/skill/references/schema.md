@@ -50,7 +50,7 @@ S,old_sequence,new_sequence
 
 - The table of an `F` or `I` line is the name that the table has in the first schema.
 - A hint that names an object that is not in the schema, or an object that another hint names too, is not applied. The diff lists it on stderr and in `hintProblems`, and the exit code does not change. The diff never guesses a rename.
-- A sequence hint (`S`) is read and reported and is not applied yet: the sequence shows as a removal and an addition.
+- A sequence hint (`S`) renames the sequence, and the delta writes `RENAME SEQUENCE "old" TO "new"`.
 
 ## Format
 

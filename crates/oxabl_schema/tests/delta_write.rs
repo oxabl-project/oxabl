@@ -260,9 +260,10 @@ fn an_index_whose_fields_change_is_dropped_and_added_again() {
     assert_applies(a, &text, b);
 }
 
-// pending OpenEdge confirmation (step RN03)
 #[test]
-fn an_index_on_a_renamed_field_is_dropped_and_added_again() {
+fn an_index_on_a_renamed_field_follows_the_rename() {
+    // `RENAME FIELD` renames the field in each index that uses it (step RN03),
+    // so the index is only renamed, never dropped and added.
     let a = include_str!("../fixtures/delta-write/rename-add/a.df");
     let b = include_str!("../fixtures/delta-write/rename-add/b.df");
     let text = delta_text(
@@ -275,13 +276,21 @@ fn an_index_on_a_renamed_field_is_dropped_and_added_again() {
         "{text}"
     );
     assert!(
-        at(&text, "DROP INDEX \"byname\"") < at(&text, "ADD INDEX \"bylabel\""),
+        text.contains("RENAME INDEX \"byname\" TO \"bylabel\" ON \"client\""),
         "{text}"
     );
-    // An index whose fields did not change is only renamed.
+    assert!(!text.contains("DROP INDEX \"byname\""), "{text}");
+    assert!(!text.contains("ADD INDEX \"bylabel\""), "{text}");
     assert!(
         text.contains("RENAME INDEX \"byid\" TO \"byident\" ON \"client\""),
         "{text}"
+    );
+    // Control: the same field rename with no hint for the index is a drop and an
+    // add of the index, because the index changes name and fields.
+    let no_index_hint = delta_text(a, b, "T,cust,client\nF,cust,name,label2\n");
+    assert!(
+        no_index_hint.contains("DROP INDEX \"byname\""),
+        "{no_index_hint}"
     );
 }
 
@@ -450,17 +459,29 @@ fn a_name_that_differs_only_in_case_is_a_rename() {
     );
 }
 
-// pending OpenEdge confirmation (step RN01): a sequence hint is not applied, so
-// the delta drops and adds the sequence.
 #[test]
-fn a_sequence_that_a_hint_names_is_dropped_and_added() {
+fn a_sequence_that_a_hint_names_is_renamed_and_updated_by_its_new_name() {
+    // `dump_inc.p` writes `RENAME SEQUENCE "old" TO "new"` and then
+    // `UPDATE SEQUENCE "new"` (step RN01).
     let a = "ADD SEQUENCE \"s1\"\n  INITIAL 1\n  INCREMENT 1\n  CYCLE-ON-LIMIT no\n";
-    let b = "ADD SEQUENCE \"s2\"\n  INITIAL 1\n  INCREMENT 1\n  CYCLE-ON-LIMIT no\n";
+    let b = "ADD SEQUENCE \"s2\"\n  INITIAL 1\n  INCREMENT 3\n  CYCLE-ON-LIMIT no\n";
     let text = delta_text(a, b, "S,s1,s2\n");
-    assert!(text.contains("ADD SEQUENCE \"s2\""), "{text}");
-    assert!(text.contains("DROP SEQUENCE \"s1\""), "{text}");
-    assert!(!text.contains("RENAME SEQUENCE"), "{text}");
+    assert!(
+        at(&text, "RENAME SEQUENCE \"s1\" TO \"s2\"")
+            < at(&text, "UPDATE SEQUENCE \"s2\"\n  INCREMENT 3\n"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("ADD SEQUENCE") && !text.contains("DROP SEQUENCE"),
+        "{text}"
+    );
     assert_applies(a, &text, b);
+    assert_round_trip(a, b, "S,s1,s2\n", None);
+    // Control: without the hint the sequence is dropped and added.
+    let plain = delta_text(a, b, "");
+    assert!(plain.contains("ADD SEQUENCE \"s2\""), "{plain}");
+    assert!(plain.contains("DROP SEQUENCE \"s1\""), "{plain}");
+    assert!(!plain.contains("RENAME SEQUENCE"), "{plain}");
 }
 
 fn refused(a: &str, b: &str, hints: &str) -> Vec<String> {

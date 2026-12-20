@@ -244,6 +244,26 @@ fn a_dropped_sequence_is_used_where_the_graph_has_an_edge_of_its_name() {
 }
 
 #[test]
+fn a_renamed_sequence_with_a_hint_is_one_renamed_object_and_not_a_drop_and_an_add() {
+    // The `S,old,new` line of the rename file of `dump_inc.p` (step RN01).
+    let before = schema(REGION, NEXT_CUST, "c");
+    let after = schema(REGION, &NEXT_CUST.replace("NextCust", "NextClient"), "c");
+    let ws = Workspace::two_commits(&before, &after, &[("a.p", A)]);
+    ws.write("renames.txt", "S,NextCust,NextClient\n");
+    let hints = ws.root.join("renames.txt");
+    let (code, json) = ws.json(&["--against", "HEAD~1", "--renames", hints.to_str().unwrap()]);
+    assert_eq!(code, Some(1), "{json:#}");
+    let sequence = row(&json, "sequence NextCust");
+    assert_eq!(sequence["change"], "renamed to NextClient", "{json:#}");
+    assert_eq!(sequence["count"], 1);
+    assert_eq!(sequence["places"], serde_json::json!(["a.p:5"]));
+    assert_eq!(json["hintProblems"], serde_json::json!([]), "{json:#}");
+    // Without the hint the same files are a dropped sequence and an added one.
+    let (_, unhinted) = ws.json(&["--against", "HEAD~1"]);
+    assert_eq!(row(&unhinted, "sequence NextCust")["change"], "dropped");
+}
+
+#[test]
 fn a_dynamic_sequence_call_makes_a_dropped_sequence_not_known_and_a_plain_one_does_not() {
     let dynamic = "DEFINE VARIABLE n AS CHARACTER NO-UNDO.\nDEFINE VARIABLE i AS INT64 NO-UNDO.\n\
                    i = DYNAMIC-NEXT-VALUE(n, \"db\").\n";

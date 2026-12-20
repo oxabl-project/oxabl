@@ -58,7 +58,7 @@ A rename comes only from a hint. `read_rename_hints` reads the rename file of `p
 | `T,old,new` | a table |
 | `F,table,old,new` | a field; the table is the name that it has in the first schema |
 | `I,table,old,new` | an index, with the table as for `F` |
-| `S,old,new` | a sequence, see the table of pending rows below |
+| `S,old,new` | a sequence; the delta line is `RENAME SEQUENCE "old" TO "new"` (step RN01) |
 
 At most 100,000 lines are read (`MAX_HINT_LINES`). A blank line is skipped. Any other line that is not a hint is a problem with its line number, and the other lines still count; there is no comment form.
 
@@ -68,12 +68,12 @@ A hint is applied only when all of these hold. Otherwise it is a problem, listed
 - The two names differ in more than case.
 - No other hint names the same old name or the same new name in the same scope. All the hints that share a name are refused, because the file does not say which one is right.
 
-## OpenEdge confirmation
+## OpenEdge results
 
-| Row | What the code does while it is pending | Test |
-|---|---|---|
-| RN01: the `S` line of the rename file | a sequence hint is read and reported, and not applied: the sequence is a removal and an addition (`SEQUENCE_HINTS_CONFIRMED`) | `a_sequence_rename_hint_is_not_applied` |
-| RN03: the `INDEX-FIELD` name after a `RENAME FIELD` | the field list of an index is compared as written, so an index that names a renamed field also shows a change of its field list | `an_index_that_names_a_renamed_field_shows_its_field_list_change` |
+| Row | Result | What the code does | Test |
+|---|---|---|---|
+| RN01: the `S` line of the rename file | `S,old,new` works: `dump_inc.p` writes `RENAME SEQUENCE "old" TO "new"` and then `UPDATE SEQUENCE "new"` | a sequence hint pairs the two sequences like any other hint | `a_sequence_rename_hint_pairs_the_two_sequences` |
+| RN03: the `INDEX-FIELD` name after a `RENAME FIELD` | the index takes the new name of the field; only the field, the index name and the `INDEX-FIELD` line change | an index whose only change is a renamed field is not changed: the field list of the first schema is compared with the renamed fields in place | `an_index_that_names_a_renamed_field_has_not_changed` |
 
 ## The command
 
@@ -138,7 +138,7 @@ The writer takes the changes from the diff, so the attribute table of `attribute
 | Stage | Step | Why it is here |
 |---|---|---|
 | `RenameTables` | DL03 | a later directive names the table by its new name |
-| `RenameSequences` | RN01 | a sequence hint is not applied yet, so this stage is empty |
+| `RenameSequences` | RN01 | the sequence has its new name when `UPDATE SEQUENCE` names it |
 | `AddTables` | | a new table needs nothing from another change |
 | for each table that is in both schemas, `TABLE_ORDER` | | |
 | `AddSequences`, `UpdateSequences` | | |
@@ -164,7 +164,7 @@ A rename is ordered so that its new name is free when it runs: a chain (`x` to `
 - An added table is `ADD TABLE`, then each of its fields and then each of its indexes, with `PRIMARY` and `INACTIVE` in `ADD INDEX` (the table has no other index). An added field, index and sequence is an `ADD`.
 - A changed attribute is an `UPDATE` line. A text that the new object does not set is cleared with `?` (`""` for `VALMSG`, as `dump_inc.p` writes it); a `yes`/`no` attribute with `no`; a flag with its negative keyword (`NULL-ALLOWED`, `NOT-CASE-SENSITIVE`); the limit of a sequence with `?`. A trigger is `"event" ...` when it is new or changed and `"event" DELETE` when it is gone.
 - A field whose `AS` or `EXTENT` changes is dropped and added again, and each is a line of `data_loss`. The indexes that use it go with it (dropped first, added after). A renamed field that also changes type is a drop and an add, not a rename.
-- An index whose `INDEX-FIELD`, `UNIQUE`, `WORD` or `IS-LOCAL` changes, an inactive index that becomes active, and an index that names a renamed field (RN03) are dropped and added again.
+- An index whose `INDEX-FIELD`, `UNIQUE`, `WORD` or `IS-LOCAL` changes, and an inactive index that becomes active, are dropped and added again. An index that names a renamed field is not: `RENAME FIELD` renames the field in the index (RN03).
 - A new primary index is `UPDATE PRIMARY INDEX`; a new inactive index and an index that becomes inactive are `UPDATE INACTIVE INDEX`.
 - A name that differs only in case is a `RENAME` to the new spelling (DL12).
 - A change that no line can write is named in `DeltaError::NotWritable` and nothing is written: a flag that is cleared and has no negative keyword, a number that is cleared, an attribute of a field that the grammar does not know and that goes away, a primary index that loses its flag with no index to take it, a field that is dropped while a kept index uses it.
@@ -186,9 +186,7 @@ Each row is pending until the director's OpenEdge run decides it. A pending row 
 | DL05 a field whose data type changes | `DROP FIELD` and `ADD FIELD` |
 | DL06 drops at the end | `DROP TABLE` and `DROP SEQUENCE` last |
 | DL08 a `#` comment in a delta | the writer writes no comment |
-| RN01 the `S` line | a sequence is dropped and added |
 | RN02 `DUMP-NAME` after a table rename | the delta writes the `UPDATE TABLE` for the `DUMP-NAME` change that the diff shows |
-| RN03 the `INDEX-FIELD` name after `RENAME FIELD` | an index that names a renamed field is dropped and added again, though the loader renames its field |
 | TR01, TR03 the trailer | no trailer unless `--codepage` is given |
 
 Rows that the code needs and the plan does not have yet (proposed ids, to add to section 4 of the plan):
