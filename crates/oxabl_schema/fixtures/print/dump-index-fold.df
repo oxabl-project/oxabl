@@ -1,0 +1,56 @@
+ADD TABLE "t"
+  AREA "Schema Area"
+  DUMP-NAME "t"
+
+ADD FIELD "f1" OF "t" AS character 
+  FORMAT "x(8)"
+  INITIAL ""
+  POSITION 2
+  MAX-WIDTH 16
+  ORDER 10
+
+ADD FIELD "f2" OF "t" AS character 
+  FORMAT "x(8)"
+  INITIAL ""
+  POSITION 3
+  MAX-WIDTH 16
+  ORDER 20
+
+ADD INDEX "zz" ON "t" 
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "f1" ASCENDING 
+
+ADD INDEX "a" ON "t" 
+  AREA "Schema Area"
+  INDEX-FIELD "f1" ASCENDING 
+
+ADD INDEX "x-y" ON "t" 
+  AREA "Schema Area"
+  INDEX-FIELD "f1" ASCENDING 
+
+ADD INDEX "x1" ON "t" 
+  AREA "Schema Area"
+  INDEX-FIELD "f1" ASCENDING 
+
+ADD INDEX "xA" ON "t" 
+  AREA "Schema Area"
+  INDEX-FIELD "f1" ASCENDING 
+
+ADD INDEX "x_y" ON "t" 
+  AREA "Schema Area"
+  INDEX-FIELD "f1" ASCENDING 
+
+ADD INDEX "Z" ON "t" 
+  AREA "Schema Area"
+  INDEX-FIELD "f1" ASCENDING 
+
+ADD INDEX "_x" ON "t" 
+  AREA "Schema Area"
+  INDEX-FIELD "f1" ASCENDING 
+
+.
+PSC
+cpstream=ISO8859-1
+.
+0000000874

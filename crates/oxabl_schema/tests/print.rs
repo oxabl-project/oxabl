@@ -51,6 +51,14 @@ const DUMPS: &[(&str, &str)] = &[
         include_str!("../fixtures/print/dump-field-position.df"),
     ),
     (
+        "dump-table-fold",
+        include_str!("../fixtures/print/dump-table-fold.df"),
+    ),
+    (
+        "dump-index-fold",
+        include_str!("../fixtures/print/dump-index-fold.df"),
+    ),
+    (
         "dump-sequence-order",
         include_str!("../fixtures/print/dump-sequence-order.df"),
     ),
@@ -933,8 +941,10 @@ const REPOSITORY_DF: &[&[&str]] = &[
     &["crates/oxabl_schema/fixtures/print/dump-field-position.df"],
     &["crates/oxabl_schema/fixtures/print/dump-hidden.df"],
     &["crates/oxabl_schema/fixtures/print/dump-index-flags.df"],
+    &["crates/oxabl_schema/fixtures/print/dump-index-fold.df"],
     &["crates/oxabl_schema/fixtures/print/dump-pr01.df"],
     &["crates/oxabl_schema/fixtures/print/dump-sequence-order.df"],
+    &["crates/oxabl_schema/fixtures/print/dump-table-fold.df"],
     &["crates/oxabl_schema/fixtures/print/dump-table-order.df"],
     &["crates/oxabl_schema/fixtures/print/dump-utf8.df"],
     &["crates/oxabl_schema/fixtures/print/field-types.df"],

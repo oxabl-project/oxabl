@@ -17,7 +17,7 @@ mod trailer;
 mod value;
 
 use crate::grammar::ObjectKind;
-use crate::schema::{Field, Index, Schema, SchemaType, Sequence, Table};
+use crate::schema::{Field, Index, Schema, SchemaType, Sequence, Table, dump_name_order};
 
 use self::layout::{Line, attribute_lines, row_for, rows, update_values};
 use self::value::{Rendered, Style, is_keyword_text, quote, render};
@@ -231,9 +231,10 @@ fn cleared_text(kind: ObjectKind, keyword: &str) -> Option<AttrText> {
 }
 
 /// The tables of `schema` in the order of the dump: by name, in either case.
+/// The names fold to upper case, so `tb` comes before `t_b` (step PR01).
 pub(crate) fn tables_in_dump_order(schema: &Schema) -> Vec<&Table> {
     let mut tables: Vec<&Table> = schema.tables().map(|(_, table)| table).collect();
-    tables.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
+    tables.sort_by(|a, b| dump_name_order(a.name.as_str(), b.name.as_str()));
     tables
 }
 
@@ -250,7 +251,11 @@ pub(crate) fn fields_in_dump_order(table: &Table) -> Vec<&Field> {
 /// then the others by name, in either case.
 pub(crate) fn indexes_in_dump_order(table: &Table) -> Vec<&Index> {
     let mut indexes: Vec<&Index> = table.indexes.iter().collect();
-    indexes.sort_by(|a, b| (!a.primary, a.name.as_str()).cmp(&(!b.primary, b.name.as_str())));
+    indexes.sort_by(|a, b| {
+        (!a.primary)
+            .cmp(&!b.primary)
+            .then_with(|| dump_name_order(a.name.as_str(), b.name.as_str()))
+    });
     indexes
 }
 
