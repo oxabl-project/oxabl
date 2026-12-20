@@ -40,7 +40,7 @@ the `Freshness` and the `Provenance` of the stored workspace pass.
 | `changes` | the differences, at most 1000 (`changesTruncated`) |
 | `files` | one entry for each analysed root: `added`, `removed`, `failed` |
 | `unanalysed` | files the pass could not read in full: they can use a changed name |
-| `dynamic` | the gaps of the usage rows that can hide a use of a changed table |
+| `dynamic` | the gaps of the usage rows that can hide a use of a changed table, and the files that call `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` when a sequence changes |
 | `notAnalysed` | roots over `limit`: no analysis covers them |
 | `affected`, `analysed` | the roots the change affects, and the ones in `files` |
 
@@ -90,7 +90,9 @@ for the findings that it shows) in these cases, and the answer says so:
   that recovered, an include that did not resolve, text that the preprocessor
   dropped) is in `unanalysed`, never counted as safe;
 - a dynamic query, a field named at run time or a skipped statement can use a
-  changed table with no edge: the gaps are in `dynamic`;
+  changed table with no edge: the gaps are in `dynamic`. A call of
+  `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` with a computed name reads a
+  sequence at run time, so its file is in `dynamic` when a sequence changes;
 - roots over `limit` are in `notAnalysed`;
 - an added table or sequence can only remove findings (a name that was unknown
   is known now). Those removals are shown only for roots that the change

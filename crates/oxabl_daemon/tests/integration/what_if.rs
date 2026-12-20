@@ -145,6 +145,11 @@ fn df(parts: &[&str]) -> String {
 }
 
 fn workspace() -> tempfile::TempDir {
+    workspace_with(&[])
+}
+
+/// The workspace of the cases, with `extra` programs written too.
+fn workspace_with(extra: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::Builder::new().prefix("wi-").tempdir().unwrap();
     let write = |name: &str, text: &str| {
         let path = dir.path().join(name);
@@ -153,7 +158,7 @@ fn workspace() -> tempfile::TempDir {
     };
     write("oxabl.toml", TOML);
     write("schema.df", &df(&[CUSTOMER, ORDHEAD, SEQUENCES]));
-    for (name, text) in PROGRAMS {
+    for (name, text) in PROGRAMS.iter().chain(extra) {
         write(name, text);
     }
     dir
@@ -310,6 +315,32 @@ fn a_dropped_sequence_adds_a_finding_to_its_readers_and_not_to_the_others() {
     assert!(answer.changes.iter().any(|row| row.object == "sequence"
         && row.name.eq_ignore_ascii_case("cust-seq")
         && row.change == "removed"));
+}
+
+#[test]
+fn a_dynamic_sequence_call_is_a_gap_of_a_dropped_sequence_and_a_plain_one_is_not() {
+    let only_order = "ADD SEQUENCE \"Order-Seq\"\n  INITIAL 1\n  INCREMENT 1\n\n";
+    // The sequence that a computed name reads is known only when the program runs.
+    let dynamic = "DEFINE VARIABLE n AS CHARACTER NO-UNDO.\nDEFINE VARIABLE i AS INT64 NO-UNDO.\n\
+        n = \"Cust-Seq\".\ni = DYNAMIC-NEXT-VALUE(n, \"db\").\nMESSAGE i.\n";
+    let dir = workspace_with(&[("src/dynamic.p", dynamic)]);
+    let mut daemon = Daemon::start(dir.path());
+    let request = daemon.replacing(&df(&[CUSTOMER, ORDHEAD, only_order]));
+    let answer = daemon.answer(&request);
+    let gaps: Vec<String> = answer.dynamic.iter().map(|u| file_name(&u.root)).collect();
+    assert_eq!(gaps, ["dynamic.p"], "{:?}", answer.dynamic);
+    assert!(
+        answer.dynamic[0].reason.contains("DYNAMIC"),
+        "{:?}",
+        answer.dynamic
+    );
+
+    // The control: the plain reads of the workspace make no gap.
+    let dir = workspace();
+    let mut daemon = Daemon::start(dir.path());
+    let request = daemon.replacing(&df(&[CUSTOMER, ORDHEAD, only_order]));
+    let answer = daemon.answer(&request);
+    assert!(answer.dynamic.is_empty(), "{:?}", answer.dynamic);
 }
 
 #[test]

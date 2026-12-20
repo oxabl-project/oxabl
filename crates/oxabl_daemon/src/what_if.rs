@@ -16,6 +16,7 @@ use oxabl_daemon_protocol::{
     ByteSpan, DiagnosticRow, ProposedSchema, SchemaChangeRow, Sourced, UsageUnknown, WhatIfFile,
     WhatIfRequest, WhatIfResponse, method,
 };
+use oxabl_pipeline::Subject;
 use oxabl_pipeline::schema_impact::{Affected, ChangedNames, affected, changed_names};
 use oxabl_pipeline::usage::{MAX_GAPS, Window};
 use oxabl_pipeline::what_if::{
@@ -206,9 +207,39 @@ fn jobs() -> usize {
         .max(1)
 }
 
+/// What can use a changed name and that no finding shows: the gaps of the usage
+/// rows for the changed tables, and the callers of `DYNAMIC-NEXT-VALUE` and
+/// `DYNAMIC-CURRENT-VALUE` for the changed sequences.
+fn dynamic_gaps(ready: &Ready, changed: &ChangedNames) -> Vec<UsageUnknown> {
+    let mut gaps = table_gaps(ready, changed);
+    if !changed.sequences.is_empty() {
+        gaps.extend(dynamic_sequence_callers(ready));
+    }
+    gaps
+}
+
+/// The files whose computed sequence name can read any sequence. A runtime read
+/// is no compile-time finding, so these files are a gap for each changed
+/// sequence, never a "safe".
+fn dynamic_sequence_callers(ready: &Ready) -> impl Iterator<Item = UsageUnknown> {
+    let callers = ready.workspace.graph.dependents(&Subject::any_sequence());
+    let files: Vec<PathBuf> = callers
+        .files()
+        .into_iter()
+        .take(MAX_GAPS)
+        .map(Path::to_path_buf)
+        .collect();
+    files.into_iter().map(|file| UsageUnknown {
+        root: file,
+        unit: None,
+        reason: "DYNAMIC-NEXT-VALUE or DYNAMIC-CURRENT-VALUE can read any sequence".to_string(),
+        place: None,
+    })
+}
+
 /// The gaps of the usage rows, for the changed tables: each can hide a use of
 /// any table. They are the same for every table, so one table gives them all.
-fn dynamic_gaps(ready: &Ready, changed: &ChangedNames) -> Vec<UsageUnknown> {
+fn table_gaps(ready: &Ready, changed: &ChangedNames) -> Vec<UsageUnknown> {
     let schema = &ready.workspace.config.schema;
     let Some(table) = changed
         .tables
