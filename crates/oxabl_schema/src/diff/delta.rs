@@ -984,8 +984,8 @@ impl<'a> Writer<'a> {
                     });
                 }
             }
-            // pending OpenEdge confirmation (step DL14): the form is
-            // `UPDATE INACTIVE INDEX "i" ON "t"`; the dump of `dump_inc.p` writes `OF`.
+            // Step DL14: the form of `dump_inc.p`, `UPDATE INACTIVE INDEX "i" OF
+            // "t"`.
             TableStage::SetInactiveIndexes => {
                 for index in &plan.inactive {
                     self.emit(&PrintDirective::UpdateInactiveIndex {

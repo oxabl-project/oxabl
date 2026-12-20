@@ -333,7 +333,7 @@ pub fn print_directive_ended(directive: &PrintDirective<'_>, line_end: LineEnd) 
             &[],
         ),
         PrintDirective::UpdateInactiveIndex { table, index } => sink.directive(
-            &format!("UPDATE INACTIVE INDEX {} ON {}", quote(index), quote(table)),
+            &format!("UPDATE INACTIVE INDEX {} OF {}", quote(index), quote(table)),
             &[],
         ),
     }

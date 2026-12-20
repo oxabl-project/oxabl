@@ -155,7 +155,7 @@ The writer takes the changes from the diff, so the attribute table of `attribute
 | `AddFields`, `UpdateFields`, `RenameIndexes` | | |
 | `AddIndexes` | | the new index has no `PRIMARY` and no `INACTIVE`, as in the `dump_inc.p` delta. A table whose indexes are all dropped and added again is refused: OpenEdge cannot drop its last index that is not a word index (PI05) |
 | `SetPrimaryIndex` | DL01 | the new primary index comes before the old one is dropped |
-| `SetInactiveIndexes`, `UpdateIndexes` | DL14 | the form `UPDATE INACTIVE INDEX "i" ON "t"` |
+| `SetInactiveIndexes`, `UpdateIndexes` | DL14 | the form `UPDATE INACTIVE INDEX "i" OF "t"`, as `dump_inc.p` writes it |
 | `DropIndexes` | DL02 | an index goes before the field that it uses |
 | `DropFields` | DL02 | no index uses the field any more |
 | `UpdateTable` | | after the objects of the table |
@@ -194,6 +194,7 @@ OpenEdge 12.8.9 loaded each delta that this writer makes for the pairs of step D
 | RN02 `DUMP-NAME` after a table rename | it stays the old name | the delta writes `UPDATE TABLE` for the dump name |
 | RN03 the `INDEX-FIELD` name after `RENAME FIELD` | the index follows the new name | an index that names a renamed field is renamed, not dropped and added |
 | DL11 `UPDATE` of an area | `UPDATE TABLE "t"` and `UPDATE INDEX "i" ON "t"` with `AREA "Other"` (an area of the database) load, and a dump after the load still has the old area: OpenEdge keeps the area. `AREA ?` is refused for a table and for an index ("Error during MODIFY") and the load is backed out | the delta leaves physical attributes out unless `--physical`; with it an area is written as an `UPDATE`, which OpenEdge ignores; a cleared one is never written |
+| DL14 the form of `UPDATE INACTIVE INDEX` | `OF "t"` (the output of `dump_inc.p`, `fixtures/delta/dump-inc/delta.df`) and `ON "t"` both load, and the dump has the index `INACTIVE` | `OF` |
 | TR01 to TR05 the trailer | a delta with no trailer loads; the count is never read | no trailer unless `--codepage` is given; with it, the count of the printer (TR01) |
 
 Rows that no run has decided yet. Each keeps the conservative path, and its test says so with the marker `pending OpenEdge confirmation`. The ids are ones that the code needed and that section 4 of the plan does not have:
@@ -204,7 +205,6 @@ Rows that no run has decided yet. Each keeps the conservative path, and its test
 | DL10 the text that clears a validation message | `""` for `VALMSG` (as `dump_inc.p` writes it) and `?` for every other text |
 | DL12 `RENAME` to a name that differs only in case | written |
 | DL13 `UNIQUE`, `WORD` or `IS-LOCAL` changes, and an inactive index that becomes active | `DROP INDEX` and `ADD INDEX` |
-| DL14 the form of `UPDATE INACTIVE INDEX` | `ON`, as the printer writes it (the real `dump_inc.p` output in `fixtures/delta/dump-inc/delta.df` has `OF`) |
 
 ### Bounds
 

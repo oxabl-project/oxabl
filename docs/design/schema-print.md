@@ -231,7 +231,7 @@ The comparison with a real `dump_df.p` needs an OpenEdge scratch database. It is
 - `Drop` writes `DROP TABLE "t"`, `DROP FIELD "f" OF "t"`, `DROP INDEX "i" ON "t"` or `DROP SEQUENCE "s"`.
 - `Rename` writes `RENAME TABLE "a" TO "b"`, `RENAME FIELD "a" OF "t" TO "b"`, `RENAME INDEX "a" TO "b" ON "t"` or `RENAME SEQUENCE "a" TO "b"`.
 - `Update` writes the object and the attributes that `attribute_text` made.
-- `UpdatePrimaryIndex` and `UpdateInactiveIndex` write `UPDATE PRIMARY INDEX "i" ON "t"` and `UPDATE INACTIVE INDEX "i" ON "t"`.
+- `UpdatePrimaryIndex` and `UpdateInactiveIndex` write `UPDATE PRIMARY INDEX "i" ON "t"` and `UPDATE INACTIVE INDEX "i" OF "t"`, the second as `dump_inc.p` writes it (step DL14).
 
 `attribute_text(kind, keyword, value)` writes one attribute with the style of its layout row, so a delta and a dump write one attribute in one way. `AttrValue::Unknown` writes `?`, which clears the attribute in an `UPDATE`. It gives `None` for what it cannot write: a keyword of another kind, an attribute that the model drops, a value of the wrong type, and a flag that is `false` where the grammar has no keyword for it (`FROZEN`, `HIDDEN`, `PRIMARY`, `UNIQUE`, `WORD`, `INACTIVE`, `IS-LOCAL`). `MANDATORY` and `CASE-SENSITIVE` write `NULL-ALLOWED` and `NOT-CASE-SENSITIVE` for `false`. The caller of such an attribute decides what to do; the delta writer refuses the change.
 

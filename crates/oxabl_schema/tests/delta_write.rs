@@ -434,7 +434,7 @@ fn an_index_is_made_inactive_with_an_update_and_made_active_with_a_new_index() {
     let b = include_str!("../fixtures/delta-write/inactive/b.df");
     let text = delta_text(a, b, "");
     assert!(
-        text.contains("UPDATE INACTIVE INDEX \"ib\" ON \"t\""),
+        text.contains("UPDATE INACTIVE INDEX \"ib\" OF \"t\""),
         "{text}"
     );
     // pending OpenEdge confirmation (step DL13): no `UPDATE` makes an index active.
