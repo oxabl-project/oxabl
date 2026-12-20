@@ -186,13 +186,6 @@ fn each_table_attribute_is_compared() {
             Some("\"CREATE\" NO-OVERRIDE PROCEDURE \"a.p\" CRC \"1234\""),
         ),
         case(
-            "CATEGORY",
-            "CATEGORY \"x\"",
-            "CATEGORY \"y\"",
-            Some("\"x\""),
-            Some("\"y\""),
-        ),
-        case(
             "MULTITENANT",
             "",
             "MULTITENANT yes",
@@ -511,6 +504,36 @@ fn logical_only_keeps_a_table_that_holds_a_logical_change() {
     let d = plain(&a, &b).logical_only();
     assert_eq!(lines(&d), ["~ field t.f: LABEL (none) -> \"l\""]);
     assert_eq!(d.tables[0].change, ObjectChange::Same);
+}
+
+#[test]
+fn an_attribute_that_the_database_does_not_store_is_no_difference() {
+    // `load_df.p` accepts `CATEGORY` and the `CAN-*` permissions and stores
+    // none of them, so a dump never has them (step PR).
+    let a = format!("{T}ADD FIELD \"f\" OF \"t\" AS integer\n");
+    let b = "ADD TABLE \"t\"\n  CATEGORY \"x\"\nADD FIELD \"f\" OF \"t\" AS integer\n  CAN-READ \"*\"\n  CAN-WRITE \"mgr\"\n";
+    assert!(plain(&a, b).is_empty(), "{}", plain(&a, b).to_text());
+    assert!(plain(b, &a).is_empty());
+    // Control: a stored attribute in the same place is a difference.
+    let c = "ADD TABLE \"t\"\n  LABEL \"x\"\nADD FIELD \"f\" OF \"t\" AS integer\n  LABEL \"y\"\n";
+    assert_eq!(plain(&a, c).tables.len(), 1);
+}
+
+#[test]
+fn a_loaded_sql_width_is_the_max_width() {
+    // A loaded `SQL-WIDTH` replaces `MAX-WIDTH` and is not stored (step PR).
+    let field =
+        |extra: &str| format!("{T}ADD FIELD \"f\" OF \"t\" AS character\n  MAX-WIDTH 16\n{extra}");
+    let dumped = format!("{T}ADD FIELD \"f\" OF \"t\" AS character\n  MAX-WIDTH 99\n");
+    assert!(plain(&field("  SQL-WIDTH 99\n"), &dumped).is_empty());
+    assert_eq!(
+        lines(&plain(&field(""), &dumped)),
+        ["~ field t.f: MAX-WIDTH 16 -> 99"]
+    );
+    assert_eq!(
+        lines(&plain(&field(""), &field("  SQL-WIDTH 99\n"))),
+        ["~ field t.f: MAX-WIDTH 16 -> 99"]
+    );
 }
 
 #[test]

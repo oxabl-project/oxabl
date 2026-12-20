@@ -10,6 +10,11 @@
 //! logical attributes unless `--physical` is given: a dump holds storage
 //! (areas, buffer pools) that a project's `.df` may leave out.
 //!
+//! `prodict/dump_df.p ("ALL", ...)` leaves a `HIDDEN` table out of its dump, and
+//! writes no sequence for a database whose tables it all leaves out, so a
+//! hidden table is not compared, and neither are the configured sequences
+//! when the dump holds no table at all ([`leave_out`]).
+//!
 //! The diff is made here and not in `oxabl_build`, which does not depend on
 //! `oxabl_schema`.
 
@@ -24,7 +29,7 @@ use oxabl_build::key::DatabaseInfo;
 use oxabl_build::worker::{Cancel, DfError, Pool, PoolSpec, SchemaDir, WorkerError, random};
 use oxabl_common::Severity;
 use oxabl_pipeline::{ConfigOverrides, configured_schema_files};
-use oxabl_schema::{RenameHints, SCHEMA0020, Schema, SchemaDiff, SchemaLoader, diff};
+use oxabl_schema::{ObjectChange, RenameHints, SCHEMA0020, Schema, SchemaDiff, SchemaLoader, diff};
 use oxabl_workspace::RealFileSystem;
 
 use crate::build_probe;
@@ -76,6 +81,9 @@ fn compare(workspace: &BuildWorkspace, options: &Options) -> Result<ExitCode, Bu
 
     let hints = RenameHints::default();
     let mut result = diff(&configured, &dumped, &hints);
+    for note in leave_out(&configured, &dumped, &mut result) {
+        eprintln!("note: {note}");
+    }
     if !options.physical {
         result = result.logical_only();
     }
@@ -101,6 +109,42 @@ fn compare(workspace: &BuildWorkspace, options: &Options) -> Result<ExitCode, Bu
     };
     println!("{text}");
     Ok(ExitCode::from(u8::from(!result.is_empty())))
+}
+
+/// Takes out of `result` what `dump_df.p` could not have written (step PR): a
+/// `HIDDEN` table of the configured files, which the dump leaves out, and the
+/// configured sequences when the dump holds no table at all and the files hold
+/// a hidden one (a database whose only tables are hidden dumps no sequence
+/// either). Returns a line for each object left out.
+fn leave_out(configured: &Schema, dumped: &Schema, result: &mut SchemaDiff) -> Vec<String> {
+    let mut notes = Vec::new();
+    result.tables.retain(|table| {
+        let hidden = table.change == ObjectChange::Removed
+            && configured
+                .table(&table.name)
+                .is_some_and(|configured| configured.hidden);
+        if hidden {
+            notes.push(format!(
+                "the hidden table `{}` is not compared: a dump of all tables leaves it out",
+                table.name
+            ));
+        }
+        !hidden
+    });
+    let all_hidden_in_dump = dumped.tables().next().is_none();
+    if all_hidden_in_dump && configured.tables().any(|(_, table)| table.hidden) {
+        result.sequences.retain(|sequence| {
+            let left_out = sequence.change == ObjectChange::Removed;
+            if left_out {
+                notes.push(format!(
+                    "the sequence `{}` is not compared: the dump holds no table, and a dump of a database with only hidden tables has no sequence either",
+                    sequence.name
+                ));
+            }
+            !left_out
+        });
+    }
+    notes
 }
 
 /// The files of `[workspace.schema]`, directories expanded, in load order.

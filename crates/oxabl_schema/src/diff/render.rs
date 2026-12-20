@@ -142,7 +142,7 @@ fn object_text(out: &mut String, object: &Object<'_>) {
     for attribute in object.attributes {
         let shown = |value: &Option<String>| value.clone().unwrap_or_else(|| "(none)".into());
         let class = match attribute.class {
-            AttrClass::Logical => "",
+            AttrClass::Logical | AttrClass::NotStored => "",
             AttrClass::Physical => " (physical)",
         };
         out.push_str(&format!(

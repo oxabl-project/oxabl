@@ -35,16 +35,19 @@ The members of a table (fields, indexes) are paired inside the pair of tables th
 
 | Object | Rows |
 |---|---|
-| table | `NAME`, `AREA`\*, `DESCRIPTION`, `DUMP-NAME`, `FROZEN`, `HIDDEN`, `LABEL`, `VALEXP`, `VALMSG`, `TABLE-TRIGGER`, `CATEGORY`, `MULTITENANT`, `KEEP-DEFAULT-AREA`\*, `BUFFER-POOL`\*, `ENCRYPTION`\*, `CIPHER-NAME`\* |
+| table | `NAME`, `AREA`\*, `DESCRIPTION`, `DUMP-NAME`, `FROZEN`, `HIDDEN`, `LABEL`, `VALEXP`, `VALMSG`, `TABLE-TRIGGER`, `CATEGORY`\*\*, `MULTITENANT`, `KEEP-DEFAULT-AREA`\*, `BUFFER-POOL`\*, `ENCRYPTION`\*, `CIPHER-NAME`\* |
 | field | `NAME`, `AS`, `EXTENT`, `MANDATORY`, `CASE-SENSITIVE`, `FORMAT`, `LABEL`, `INITIAL`, `DESCRIPTION`, `DECIMALS`, `POSITION`, `ORDER`, `MAX-WIDTH`, `HELP`, `VALEXP`, `VALMSG`, `COLUMN-LABEL`, `FIELD-TRIGGER`, `LOB-AREA`\*, `LOB-BYTES`\*, `LOB-SIZE`\*, `CLOB-CODEPAGE`, `CLOB-COLLATION`, `CLOB-TYPE`, and the five `-SA` texts of the field |
 | index | `NAME`, `AREA`\*, `DESCRIPTION`, `UNIQUE`, `PRIMARY`, `WORD`, `INACTIVE`, `IS-LOCAL`, `INDEX-FIELD` |
 | sequence | `NAME`, `INITIAL`, `INCREMENT`, `MIN-VAL`, `MAX-VAL`, `CYCLE-ON-LIMIT` |
 
 \* the physical class: where the database keeps the data, not what the data is. A dump of a database holds storage that a project's `.df` may not, so a comparison of the two ignores these by default.
 
+\*\* the `not stored` class, below.
+
 - `TABLE-TRIGGER` and `FIELD-TRIGGER` are one attribute each: the triggers of the object as one text, ordered by event, because a trigger belongs to its event and the order of a `.df` is not a difference.
 - `INDEX-FIELD` is the whole field list in order, with the direction, `ABBREVIATED` and `UNSORTED` of each field. A new order is a change.
 - `INITIAL ?` (the unknown value) and `INITIAL "?"` (a text) are different values.
+- `CATEGORY` of a table and the `CAN-READ` and `CAN-WRITE` of a field are class `not stored`: `load_df.p` accepts them and the database keeps none, so a dump never has them. A row of that class is in the table (the model keeps the value) and is never a difference. `SQL-WIDTH` is not stored either: a loaded one replaces `MAX-WIDTH`, so the `MAX-WIDTH` row reads the `SQL-WIDTH` when a field has one, and `SQL-WIDTH` is no difference of its own. `AttrClass::NotStored` is a third class beside logical and physical; `logical_only` drops it like the others and it never reaches the JSON.
 - `DUMP-NAME` compares the dump name that the database holds: the attribute, else the name of the table as written. OpenEdge fills a missing dump name with the table's name when it loads the table, and `dump_df.p` always writes it, so a `.df` with none and a dump of the same table are one value. A rename keeps the dump name (step RN02), and the loader of this crate does the same: a `RENAME TABLE` gives a table that has no `DUMP-NAME` the name it had. So a renamed table whose two `.df` files set no dump name differs in `DUMP-NAME` (`~ table u: DUMP-NAME "t" -> "u"`), and the delta writes `UPDATE TABLE "u"` with `DUMP-NAME "u"` after the `RENAME TABLE`. The dump name is always written, never cleared with `?`: a table that goes back to its own name gets that name.
 - The attributes that the model keeps as opaque extras of a field are compared by key, with the key in upper case as the keyword, after the rows of the table. A key that only one side has is a change.
 - A test destructures every model struct (`Table`, `Field`, `FieldDetails`, `Index`, `Sequence`) and changes each value in turn, so a new public field fails the build until it has a row, and a row that reads the wrong value fails its own check.

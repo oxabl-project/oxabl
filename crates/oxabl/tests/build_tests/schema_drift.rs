@@ -185,6 +185,61 @@ fn a_table_that_only_one_side_has_is_added_or_removed() {
 }
 
 #[test]
+fn a_hidden_table_is_not_drift_because_a_dump_of_all_tables_leaves_it_out() {
+    // `dump_df.p ("ALL", ...)` writes no hidden table (step PR), so a hidden
+    // table of the configured files is not a table that the database lost.
+    let hidden = "ADD TABLE \"secret\"\n  AREA \"Schema Area\"\n  HIDDEN\n";
+    let configured = format!("{LEDGER}{hidden}");
+    let first = workspace([LEDGER, STOCK], &[("a.df", &configured), ("b.df", STOCK)]);
+
+    let outcome = drift(&first, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome
+            .err
+            .contains("the hidden table `secret` is not compared"),
+        "{}",
+        outcome.err
+    );
+    // Control: the same table with no `HIDDEN` is a table the database lacks.
+    let plain = format!("{LEDGER}{}", hidden.replace("  HIDDEN\n", ""));
+    let control = workspace([LEDGER, STOCK], &[("a.df", &plain), ("b.df", STOCK)]);
+    let outcome = drift(&control, &[]);
+    assert_eq!(outcome.code, Some(1), "{}", outcome.err);
+    assert!(outcome.out.contains("- table secret\n"), "{}", outcome.out);
+}
+
+#[test]
+fn the_sequences_of_a_dump_with_no_table_are_not_compared_when_a_table_is_hidden() {
+    // A database whose only tables are hidden dumps no table and no sequence.
+    let configured = "ADD SEQUENCE \"NextId\"\n  INITIAL 0\n\nADD TABLE \"secret\"\n  HIDDEN\n";
+    let first = workspace(["", ""], &[("a.df", configured)]);
+
+    let outcome = drift(&first, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome
+            .err
+            .contains("the sequence `NextId` is not compared"),
+        "{}",
+        outcome.err
+    );
+    // Control: a dump that holds a table says what it has, so the sequence that
+    // it lacks is a difference.
+    let configured = format!("{LEDGER}{configured}");
+    let control = workspace([LEDGER, ""], &[("a.df", &configured)]);
+    let outcome = drift(&control, &[]);
+    assert_eq!(outcome.code, Some(1), "{}", outcome.err);
+    assert!(
+        outcome.out.contains("- sequence NextId\n"),
+        "{}",
+        outcome.out
+    );
+}
+
+#[test]
 fn a_difference_in_area_alone_is_drift_only_with_physical() {
     let configured = LEDGER.replace("Schema Area", "Customer Area");
     let workspace = workspace(

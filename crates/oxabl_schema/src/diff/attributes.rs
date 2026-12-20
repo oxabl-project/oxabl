@@ -18,10 +18,17 @@ use crate::schema::{SchemaType, Sequence};
 /// A dump of a database holds storage that a project's `.df` may not (areas,
 /// buffer pools), so a comparison of the two ignores the physical class by
 /// default.
+///
+/// A third class is an attribute that `load_df.p` accepts and the database
+/// does not store (`CATEGORY`, `CAN-READ`, `CAN-WRITE`: the dump never has
+/// them). Such an attribute is never a difference, so a change of it never
+/// appears in a [`SchemaDiff`](super::SchemaDiff).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttrClass {
     Logical,
     Physical,
+    /// Read by the model and never stored by the database.
+    NotStored,
 }
 
 impl AttrClass {
@@ -30,6 +37,7 @@ impl AttrClass {
         match self {
             AttrClass::Logical => "logical",
             AttrClass::Physical => "physical",
+            AttrClass::NotStored => "not stored",
         }
     }
 }
@@ -60,6 +68,14 @@ const fn logical<T>(keyword: &'static str, get: fn(&T) -> Option<String>) -> Row
     }
 }
 
+const fn not_stored<T>(keyword: &'static str, get: fn(&T) -> Option<String>) -> Row<T> {
+    Row {
+        keyword,
+        class: AttrClass::NotStored,
+        get,
+    }
+}
+
 const fn physical<T>(keyword: &'static str, get: fn(&T) -> Option<String>) -> Row<T> {
     Row {
         keyword,
@@ -81,7 +97,7 @@ pub(crate) static TABLE_ROWS: &[Row<Table>] = &[
     logical("VALEXP", |t| text(&t.valexp)),
     logical("VALMSG", |t| text(&t.valmsg)),
     logical("TABLE-TRIGGER", |t| triggers(&t.triggers)),
-    logical("CATEGORY", |t| text(&t.category)),
+    not_stored("CATEGORY", |t| text(&t.category)),
     logical("MULTITENANT", |t| flag(t.multitenant)),
     physical("KEEP-DEFAULT-AREA", |t| flag(t.keep_default_area)),
     physical("BUFFER-POOL", |t| text(&t.buffer_pool)),
@@ -104,7 +120,7 @@ pub(crate) static FIELD_ROWS: &[Row<Field>] = &[
     logical("DECIMALS", |f| number(f.decimals)),
     logical("POSITION", |f| number(f.position)),
     logical("ORDER", |f| number(f.order)),
-    logical("MAX-WIDTH", |f| number(f.max_width)),
+    logical("MAX-WIDTH", max_width),
     logical("HELP", |f| text(&f.help)),
     logical("VALEXP", |f| text(&f.valexp)),
     logical("VALMSG", |f| text(&f.valmsg)),
@@ -155,7 +171,7 @@ pub(crate) static SEQUENCE_ROWS: &[Row<Sequence>] = &[
 pub(crate) fn changes<T>(rows: &[Row<T>], a: &T, b: &T, renamed: bool) -> Vec<AttrChange> {
     let mut out = Vec::new();
     for row in rows {
-        if renamed && row.keyword == "NAME" {
+        if (renamed && row.keyword == "NAME") || row.class == AttrClass::NotStored {
             continue;
         }
         let (old, new) = ((row.get)(a), (row.get)(b));
@@ -179,6 +195,7 @@ pub(crate) fn field_extras(a: &Field, b: &Field) -> Vec<AttrChange> {
     for key in ea
         .keys()
         .chain(eb.keys())
+        .filter(|key| !NOT_STORED_EXTRAS.contains(key))
         .collect::<std::collections::BTreeSet<_>>()
     {
         let (old, new) = (ea.get(key), eb.get(key));
@@ -192,6 +209,24 @@ pub(crate) fn field_extras(a: &Field, b: &Field) -> Vec<AttrChange> {
         }
     }
     out
+}
+
+/// The keys of `Field::extras` that `load_df.p` accepts and the database does
+/// not store (the model keeps them as extras; the dump never has them), and
+/// `SQL-WIDTH`, which sets `MAX-WIDTH` instead of being stored (`max_width`).
+/// Folded keys.
+const NOT_STORED_EXTRAS: &[&str] = &["can-read", "can-write", "sql-width"];
+
+/// The `MAX-WIDTH` that the database holds: a loaded `SQL-WIDTH` replaces it.
+fn max_width(field: &Field) -> Option<String> {
+    let sql = field
+        .extras
+        .iter()
+        .rev()
+        .find(|(key, _)| key.as_str() == "sql-width")
+        .and_then(|(_, value)| value.trim().parse::<u64>().ok());
+    sql.map(|n| n.to_string())
+        .or_else(|| number(field.max_width))
 }
 
 /// A key with more than one text (a `.df` may repeat one) keeps them in file
@@ -378,10 +413,14 @@ mod tests {
         for (keyword, mutate) in mutations {
             let mut changed = base.clone();
             mutate(&mut changed);
-            let hit = changes(rows, base, &changed, false);
-            assert!(
-                hit.iter().any(|c| c.keyword == *keyword),
-                "no row {keyword} reads the model field that the test changes: {hit:?}"
+            let row = rows
+                .iter()
+                .find(|row| row.keyword == *keyword)
+                .unwrap_or_else(|| panic!("no row {keyword}"));
+            assert_ne!(
+                (row.get)(base),
+                (row.get)(&changed),
+                "the row {keyword} does not read the model field that the test changes"
             );
             seen.push(keyword);
         }
