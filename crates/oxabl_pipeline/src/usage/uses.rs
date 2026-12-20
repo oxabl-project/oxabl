@@ -100,7 +100,9 @@ pub struct ObjectUses {
     /// `limit` that was asked.
     pub places: Vec<PlaceUsage>,
     /// How many distinct places use the object. A place that a gap of the pass
-    /// can hide is not counted, so this is a lower bound.
+    /// can hide is not counted, so this can be too low; a `USE-INDEX` operand
+    /// with the name of a field is counted as a use of that field, so it can be
+    /// too high.
     pub total: usize,
 }
 

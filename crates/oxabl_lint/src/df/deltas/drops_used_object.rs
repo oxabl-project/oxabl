@@ -38,11 +38,13 @@
 //! delta that is saved and configured is loaded by the next pass and the rule
 //! goes silent: `oxabl db check --against` gives its uses.
 //!
-//! The count is a lower bound: a dynamic query, a statement that the parser
-//! skipped, an include that did not expand and a file that could not be
-//! analysed can use the object and are not counted, and the dynamic calls
-//! `DYNAMIC-NEXT-VALUE` and `DYNAMIC-CURRENT-VALUE` are not counted for a
-//! sequence. An object with a count of 0 gives no finding, whatever the gaps
+//! The count leaves out what a gap hides, so it can be too low: a dynamic query,
+//! a statement that the parser skipped, an include that did not expand and a
+//! file that could not be analysed can use the object and are not counted, and
+//! the dynamic calls `DYNAMIC-NEXT-VALUE` and `DYNAMIC-CURRENT-VALUE` with a
+//! computed name are not counted for a sequence. It can be too high too: a
+//! `USE-INDEX` operand that has the name of a field counts as a use of that
+//! field. An object with a count of 0 gives no finding, whatever the gaps
 //! are: the rule cannot say "used". An `ADD` and an `UPDATE` never fire.
 //!
 //! # OpenEdge results
