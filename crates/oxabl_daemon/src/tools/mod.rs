@@ -33,8 +33,11 @@ mod check;
 mod effects;
 mod expand;
 mod navigate;
+mod schema_diff;
 mod text;
 mod unit;
+mod usage;
+mod what_if;
 
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -157,6 +160,21 @@ fn run(
         ToolCall::Explain { path, line } => browse::explain(&unit, &path, line),
         ToolCall::Expand { path } => expand::expand(&unit, &path),
         ToolCall::Effects { table, limit } => effects::effects(&unit, &table, limit),
+        ToolCall::TableUsage { table, limit } => usage::table_usage(&unit, &table, limit),
+        ToolCall::FieldUsage {
+            table,
+            field,
+            limit,
+        } => usage::field_usage(&unit, &table, &field, limit),
+        ToolCall::IndexUsage { table } => usage::index_usage(&unit, &table),
+        ToolCall::SchemaDiff { a, b, renames } => {
+            schema_diff::schema_diff(&unit, &a, &b, renames.as_deref())
+        }
+        ToolCall::WhatIf { delta, files } => what_if::what_if(
+            &unit,
+            delta.as_deref(),
+            files.as_deref().unwrap_or_default(),
+        ),
     }
 }
 
@@ -196,6 +214,11 @@ pub fn descriptors() -> Value {
         explain_tool(),
         expand_tool(),
         effects_tool(),
+        table_usage_tool(),
+        field_usage_tool(),
+        index_usage_tool(),
+        schema_diff_tool(),
+        what_if_tool(),
     ])
 }
 
@@ -219,19 +242,36 @@ pub fn rename_place(
     let unit = Unit::open(host, root, &cancel)?;
     let file = unit.file(path)?;
     let text = unit.read(&file)?;
-    let offset = text::Lines::new(text).offset(line, column)?;
+    let offset = text::Lines::new(text.clone()).offset(line, column)?;
+    // A name in a `.df` file is a table or a field of the schema.
+    let schema_object = if file
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("df"))
+    {
+        let tree = oxabl_pipeline::schema_document::parse(&text);
+        match oxabl_pipeline::schema_document::object_at(&tree, offset) {
+            Some(object) => Some(object),
+            None => {
+                return Err(format!(
+                    "{path}:{line}:{column} is not on the name of a table or a field"
+                ));
+            }
+        }
+    } else {
+        None
+    };
     unit.attempts(|| {
-        match crate::rename::rename_at(
-            host,
-            root,
-            &file,
-            &crate::rename::Ask {
-                file: &file,
-                offset,
-                new_name: Some(new_name),
-            },
-            &cancel,
-        ) {
+        let ask = crate::rename::Ask {
+            file: &file,
+            offset,
+            new_name: Some(new_name),
+            documents: &[],
+        };
+        let outcome = match &schema_object {
+            Some(object) => crate::rename::rename_schema_object(host, root, object, &ask, &cancel),
+            None => crate::rename::rename_at(host, root, &file, &ask, &cancel),
+        };
+        match outcome {
             Ok(outcome) => Some(Ok(outcome)),
             Err(crate::references::ReferenceError::Modified) => None,
             Err(crate::references::ReferenceError::Failed(reason)) => Some(Err(reason)),
@@ -371,7 +411,9 @@ fn effects_tool() -> Value {
     json!({
         "name": "effects",
         "description": "The routines of the workspace that read, write or lock a database \
-            table, with the operations and locks of each.",
+            table, with the operations and locks of each, from the usage index of the \
+            workspace pass. Needs a loaded schema. Lists what is not known. The first call \
+            waits for the pass.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -384,6 +426,158 @@ fn effects_tool() -> Value {
                 }
             },
             "required": ["table"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn table_property() -> Value {
+    json!({
+        "type": "string",
+        "description": "Table name, as the schema spells it or a unique prefix of it. Case is \
+            ignored."
+    })
+}
+
+fn table_usage_tool() -> Value {
+    json!({
+        "name": "table_usage",
+        "description": "Every statement of the workspace that reads, writes or locks a database \
+            table, unit by unit, with its operation, lock, index and fields, from the usage \
+            index of the workspace pass. Lists what is not known (dynamic queries, statements \
+            oxabl does not read, files not analysed): a table is not used only when none of \
+            these can hide a use. The first call waits for the pass.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "table": table_property(),
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "description": "Most units to list. Default 50."
+                }
+            },
+            "required": ["table"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn field_usage_tool() -> Value {
+    json!({
+        "name": "field_usage",
+        "description": "Every reference to one field of a database table, with its file and \
+            line, and whether it reads or writes the field, from the usage index of the \
+            workspace pass. Lists what is not known: a field is not used only when no gap can \
+            hide a use. The first call waits for the pass.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "table": table_property(),
+                "field": {
+                    "type": "string",
+                    "description": "Field name, or a unique prefix of it. Case is ignored."
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200,
+                    "description": "Most references to list. Default 50."
+                }
+            },
+            "required": ["table", "field"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn index_usage_tool() -> Value {
+    json!({
+        "name": "index_usage",
+        "description": "What the searches of the workspace do to each index of a database \
+            table: how many choose it, how many read the whole index, and which indexes no \
+            search uses or are redundant. Says when a dynamic search makes the use of an index \
+            not known. The first call waits for the pass.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"table": table_property()},
+            "required": ["table"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn schema_diff_tool() -> Value {
+    json!({
+        "name": "schema_diff",
+        "description": "The structural difference of two database schemas, as `oxabl db diff` \
+            prints it: one line for each added, removed, changed or renamed table, field, \
+            index and sequence. Each side is a `.df` file or a folder of `.df` files below the \
+            workspace root.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "a": {
+                    "type": "string",
+                    "description": "The first schema: a `.df` file or a folder of `.df` files."
+                },
+                "b": {
+                    "type": "string",
+                    "description": "The second schema: a `.df` file or a folder of `.df` files."
+                },
+                "renames": {
+                    "type": "string",
+                    "description": "A rename file in the form of `prodict/dump_inc.p`: \
+                        `T,old,new`, `F,table,old,new`, `I,table,old,new`, one for each line."
+                }
+            },
+            "required": ["a", "b"],
+            "additionalProperties": false
+        }
+    })
+}
+
+fn what_if_tool() -> Value {
+    json!({
+        "name": "what_if",
+        "description": "What changes in the findings of the code if the database schema \
+            changes this way: the differences of the two schemas, and for each program that the \
+            change can affect, the findings that only the new schema gives and the ones that \
+            only the current schema gives. Give a delta (the text of a `.df` of ADD, UPDATE, \
+            RENAME and DROP directives) and, or, the new text of a configured schema file. \
+            Says what it cannot see: a file it could not read, a dynamic query, an affected \
+            file past the limit. The first call waits for the workspace pass.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "delta": {
+                    "type": "string",
+                    "description": "The text of a `.df` of changes, read after every configured \
+                        schema file."
+                },
+                "files": {
+                    "type": "array",
+                    "description": "The new text of configured schema files. A file that \
+                        `[workspace.schema]` does not name is refused.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {
+                                "type": "string",
+                                "description": "A configured schema file, absolute or relative \
+                                    to the workspace root."
+                            },
+                            "text": {
+                                "type": "string",
+                                "description": "The whole new text of the file."
+                            }
+                        },
+                        "required": ["path", "text"],
+                        "additionalProperties": false
+                    }
+                }
+            },
             "additionalProperties": false
         }
     })
@@ -414,6 +608,11 @@ mod tests {
             json!({"tool": "explain", "path": "a.p"}),
             json!({"tool": "expand", "path": "a.p"}),
             json!({"tool": "effects", "table": "Customer"}),
+            json!({"tool": "table_usage", "table": "Customer"}),
+            json!({"tool": "field_usage", "table": "Customer", "field": "Name"}),
+            json!({"tool": "index_usage", "table": "Customer"}),
+            json!({"tool": "schema_diff", "a": "a.df", "b": "b.df"}),
+            json!({"tool": "what_if", "delta": "DROP TABLE \"t\"\n.\n"}),
         ];
         assert_eq!(names.len(), calls.len());
         for call in calls {

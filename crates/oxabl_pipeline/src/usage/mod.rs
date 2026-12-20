@@ -37,12 +37,12 @@ use std::path::PathBuf;
 pub use conflicts::{Conflict, ConflictKind, NewName};
 pub use index::{
     AccessUsage, EffectUsage, FieldSetUsage, FieldUsage, FieldUseRow, GAP_STEP, IndexChoice,
-    IndexRow, IndexUsage, MAX_GAPS, MAX_SEARCHES, Page, PlaceUsage, ROW_STEP, SEARCH_STEP,
-    SearchUsage, TableUsage, UnitUsage, UsageCounts, UsageGap, UsageIndex, Window,
+    IndexRow, IndexUsage, MAX_GAPS, MAX_NAME_PLACES, MAX_SEARCHES, Page, PlaceUsage, ROW_STEP,
+    SEARCH_STEP, SearchUsage, TableUsage, UnitUsage, UsageCounts, UsageGap, UsageIndex, Window,
 };
 pub use places::PlaceLines;
 pub use report::{IndexReport, TableIndexReport, WholeSearch, index_report};
-pub use uses::{ReadFile, UsageUses, add_usage_line, usage_line};
+pub use uses::{ObjectUses, ReadFile, UsageUses, add_usage_line, usage_line};
 
 /// Rows a file keeps at most. Past it the file keeps no more rows and says so
 /// with [`GapKind::Truncated`].

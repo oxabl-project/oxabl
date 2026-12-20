@@ -145,7 +145,7 @@ fn check_edge_input(
                 ));
             }
         }
-        EdgeKind::SchemaTable => {}
+        EdgeKind::SchemaTable | EdgeKind::SchemaSequence => {}
     }
     Ok(())
 }

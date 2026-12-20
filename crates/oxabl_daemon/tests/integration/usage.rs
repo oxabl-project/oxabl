@@ -155,8 +155,8 @@ fn workspace() -> tempfile::TempDir {
 }
 
 #[test]
-fn the_contract_is_ten_at_the_handshake() {
-    assert_eq!(CONTRACT_VERSION, 10);
+fn the_contract_is_eleven_at_the_handshake() {
+    assert_eq!(CONTRACT_VERSION, 11);
     let dir = workspace();
     // `start` checks the version the daemon answers with.
     Daemon::start(dir.path());
@@ -566,6 +566,65 @@ fn the_rows_of_a_field_are_the_places_that_find_references_gives() {
             .iter()
             .any(|(path, _, _)| path.ends_with("inc/rd.i"))
     );
+}
+
+#[test]
+fn the_lens_count_of_a_field_is_the_places_of_its_references_search_from_the_df() {
+    use oxabl_pipeline::schema_document::{GapSummary, SchemaObject, object_use};
+    let dir = workspace();
+    let mut daemon = Daemon::start(dir.path());
+    // A tool call installs the configuration that the search reads, as the
+    // initialization of an editor does.
+    daemon
+        .dispatch
+        .call(
+            &daemon.host,
+            &mut daemon.client,
+            method::TOOL,
+            json!({"tool": "check", "path": "src/a.p"}),
+        )
+        .unwrap();
+    let object = SchemaObject::Field {
+        table: "customer".into(),
+        field: "CustNum".into(),
+    };
+    let found = answer_references(
+        &daemon.host,
+        &daemon.root,
+        &daemon.path("schema.df"),
+        &ReferenceQuery::Schema {
+            object: object.clone(),
+            include_declaration: false,
+            document: None,
+        },
+        &AtomicBool::new(false),
+    )
+    .expect("the search answers");
+    let mut from_references: Vec<(PathBuf, u32, u32)> = found
+        .locations
+        .iter()
+        .filter(|target| target.path.extension().is_none_or(|ext| ext != "df"))
+        .map(|target| {
+            let span = target.span.expect("a use has a span");
+            (target.path.clone(), span.start, span.end)
+        })
+        .collect();
+    from_references.sort();
+
+    oxabl_daemon::usage::wait_for_index(&daemon.host, &daemon.root, &|| false).expect("usage");
+    let latest = oxabl_daemon::usage::latest(&daemon.host, &daemon.root).expect("a pass");
+    let gaps = GapSummary::of(latest.index());
+    let lens = object_use(latest.index(), latest.schema(), &gaps, &object).expect("the field");
+    assert_eq!(usize::try_from(lens.count).unwrap(), from_references.len());
+    let mut from_lens: Vec<(PathBuf, u32, u32)> = lens
+        .places
+        .iter()
+        .map(|place| (place.path.clone(), place.start, place.end))
+        .collect();
+    from_lens.sort();
+    assert_eq!(from_lens, from_references);
+    // `c.p` runs a query that is made at run time: the count is a lower bound.
+    assert!(!lens.incomplete.is_empty());
 }
 
 #[test]

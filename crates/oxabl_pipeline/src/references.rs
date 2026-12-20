@@ -24,10 +24,12 @@ use oxabl_common::VirtualSpan;
 use oxabl_index::EdgeKind;
 use oxabl_index::calls::{CallKind, CallSite, CallTarget, UnknownCall};
 use oxabl_index::search;
+use oxabl_lexer::Kind;
 use oxabl_semantic::{SiteTarget, SymbolFlags};
 use oxabl_workspace::is_include_fragment;
 
 use crate::navigate::{Key, is_member_kind};
+use crate::schema_document::SchemaObject;
 use crate::{
     BlockingFile, GraphFileId, Navigation, OutlineKind, OutlineSymbol, ReverseGraph, Subject,
     Target, format_blocking_files,
@@ -229,6 +231,33 @@ pub fn fold_gaps(gaps: Vec<Gap>) -> Vec<Gap> {
     out
 }
 
+/// The places of a unit that spell the referent's name and that the unit binds
+/// to another declaration, and those that it binds to the referent (both only
+/// when a rename asked for them).
+fn bindings_of(
+    memo: &mut ReferenceMemo,
+    occurrences: &[Occurrence],
+    root: &Path,
+) -> (Vec<OtherBinding>, Vec<OtherBinding>) {
+    let in_unit = |place: Target| OtherBinding {
+        place,
+        unit: root.to_path_buf(),
+    };
+    let elsewhere = std::mem::take(&mut memo.elsewhere)
+        .into_iter()
+        .map(in_unit)
+        .collect();
+    let bound_here = if memo.track_elsewhere {
+        occurrences
+            .iter()
+            .map(|occurrence| in_unit(occurrence.place.clone()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    (elsewhere, bound_here)
+}
+
 /// What a count shows when a call that no search follows can reach the
 /// referent. Any procedure or function can be run by a call that no search
 /// follows (through a handle or a super procedure, `PUBLISH`, a trigger or a
@@ -278,6 +307,10 @@ pub enum Reach {
     Included { include: PathBuf, kind: OutlineKind },
     /// A database table or one of its fields: the files that read the table.
     Table(String),
+    /// A database sequence: the files that read it by name, and the files that
+    /// call `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` with a computed
+    /// name.
+    Sequence(String),
 }
 
 /// One place that names a referent.
@@ -311,6 +344,20 @@ pub(crate) fn is_abbreviation(text: &str, name: &str) -> bool {
             .is_some_and(|head| head.eq_ignore_ascii_case(written.as_bytes()))
 }
 
+/// Where the last segment of the qualified name `text` (`table.field`) starts,
+/// and its length, when that segment is a proper prefix of `name`, ASCII case
+/// ignored: the field or table that a written abbreviation stands for. `None`
+/// for any other text, a call or a member access among them.
+fn abbreviated_segment(text: &str, name: &str) -> Option<(u32, u32)> {
+    if text.contains([':', '(', '[', ' ']) {
+        return None;
+    }
+    let at = text.rfind('.')? + 1;
+    let written = &text[at..];
+    (is_abbreviation(text, name) && !written.is_empty())
+        .then(|| Some((u32::try_from(at).ok()?, u32::try_from(written.len()).ok()?)))?
+}
+
 /// The references one unit holds.
 #[derive(Debug, Clone, Default)]
 pub struct UnitReferences {
@@ -327,6 +374,16 @@ pub struct UnitReferences {
     pub elsewhere: Vec<OtherBinding>,
     /// For a rename: the places of this unit that it binds to the referent.
     pub bound_here: Vec<OtherBinding>,
+    /// For the rename of a database table or field: the places that can name
+    /// it at run time. The rename does not change them.
+    pub dynamic: Vec<DynamicUse>,
+}
+
+/// A place that can name a database table or field at run time, and why it can.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DynamicUse {
+    pub place: Target,
+    pub what: String,
 }
 
 /// A place that is written like the referent and that its unit binds to
@@ -449,6 +506,82 @@ pub struct Search {
 }
 
 impl Referent {
+    /// The referent of a table or a field of `schema`, for a search that
+    /// starts in a `.df` document and not in a unit. It is the key that go to
+    /// definition gives a use of the object in code, so a unit that binds a use
+    /// to the declaration is a place of it. `None` for an index (no use in code
+    /// resolves to a key of its own), for a name the schema does not have, and
+    /// for a table of the built-in metaschema.
+    #[must_use]
+    pub fn of_schema(schema: &oxabl_schema::Schema, object: &SchemaObject) -> Option<Referent> {
+        let (table, field) = match object {
+            SchemaObject::Table { table } => (table, None),
+            SchemaObject::Field { table, field } => (table, Some(field)),
+            SchemaObject::Sequence { sequence } => {
+                let (path, found) = schema.sequence_source(&oxabl_schema::fold_atom(sequence))?;
+                return Some(Referent {
+                    keys: vec![Key::At(Target {
+                        path: path.to_path_buf(),
+                        span: Some(found.source.span),
+                    })],
+                    name: found.display_name.clone(),
+                    reach: vec![Reach::Sequence(found.display_name.clone())],
+                    gaps: Vec::new(),
+                    whole_name: true,
+                });
+            }
+            SchemaObject::Index { .. } => return None,
+        };
+        let id = schema.table_id(&oxabl_schema::fold_atom(table))?;
+        let (path, def) = schema.table_source(id)?;
+        let (name, span) = match field {
+            None => (def.name.to_string(), def.source.span),
+            Some(field) => {
+                let found = def.field(field)?;
+                (found.name.to_string(), found.source.span)
+            }
+        };
+        Some(Referent {
+            keys: vec![Key::At(Target {
+                path: path.to_path_buf(),
+                span: Some(span),
+            })],
+            name,
+            reach: vec![Reach::Table(def.name.to_string())],
+            gaps: Vec::new(),
+            whole_name: false,
+        })
+    }
+
+    /// The table or field of `schema` that the referent stands for: the
+    /// inverse of [`of_schema`](Self::of_schema). `None` for any other referent.
+    #[must_use]
+    pub fn schema_object(&self, schema: &oxabl_schema::Schema) -> Option<SchemaObject> {
+        let table = self.reach.iter().find_map(|reach| match reach {
+            Reach::Table(table) => Some(table),
+            _ => None,
+        })?;
+        let id = schema.table_id(&oxabl_schema::fold_atom(table))?;
+        let (path, def) = schema.table_source(id)?;
+        let declared = self.keys.iter().find_map(|key| match key {
+            Key::At(target) if target.path == path => target.span,
+            _ => None,
+        })?;
+        if def.source.span == declared {
+            return Some(SchemaObject::Table {
+                table: def.display_name.clone(),
+            });
+        }
+        let field = def
+            .fields
+            .iter()
+            .find(|field| field.source.span == declared)?;
+        Some(SchemaObject::Field {
+            table: def.display_name.clone(),
+            field: field.display_name.clone(),
+        })
+    }
+
     /// Whether the referent is a member of a class (or of an interface): a
     /// method or a property that a class can override or implement.
     pub fn is_member(&self) -> bool {
@@ -704,6 +837,21 @@ impl Referent {
                         &mut units,
                     );
                 }
+                Reach::Sequence(sequence) => {
+                    add(
+                        &Subject::sequence(&sequence),
+                        &[EdgeKind::SchemaSequence],
+                        &mut units,
+                    );
+                    // A file that calls `DYNAMIC-NEXT-VALUE` is searched: a
+                    // literal name there is a use, and a computed one is a gap
+                    // that the unit reports (`computed_sequence_call`).
+                    add(
+                        &Subject::any_sequence(),
+                        &[EdgeKind::SchemaSequence],
+                        &mut units,
+                    );
+                }
             }
         }
         let mut ordered: Vec<PathBuf> = own
@@ -928,7 +1076,7 @@ pub fn includers_of(graph: &ReverseGraph, include: &Path) -> Vec<PathBuf> {
 #[derive(Debug, Default)]
 pub struct ReferenceMemo {
     /// By site, once resolved.
-    site_keys: Vec<Option<Option<Vec<Key>>>>,
+    pub(crate) site_keys: Vec<Option<Option<Vec<Key>>>>,
     /// The place of each declared symbol that has one, with its name.
     declared: Option<Vec<(Target, VirtualSpan)>>,
     /// Set by a rename: [`Navigation::occurrences`] keeps the places that it
@@ -1188,9 +1336,26 @@ impl Navigation<'_, '_> {
         None
     }
 
+    /// The database sequence that a `.df` declares at `span` of `path`.
+    fn sequence_declared_at(&self, path: &Path, span: Span) -> Option<String> {
+        let schema = &self.run.config().schema;
+        schema
+            .sequences()
+            .find(|sequence| {
+                sequence.source.span == span
+                    && schema
+                        .sequence_source(&oxabl_schema::fold_atom(&sequence.display_name))
+                        .is_some_and(|(source, _)| search::normalize_lexically(source) == path)
+            })
+            .map(|sequence| sequence.display_name.clone())
+    }
+
     /// The name declared at `span` of `path`, and which other files can name
     /// it.
     fn classify(&self, path: &Path, span: Span) -> (String, Option<Reach>) {
+        if let Some(name) = self.sequence_declared_at(path, span) {
+            return (name.clone(), Some(Reach::Sequence(name)));
+        }
         if let Some((table, name)) = self.schema_declared_at(path, span) {
             return (name, Some(Reach::Table(table)));
         }
@@ -1310,6 +1475,7 @@ impl Navigation<'_, '_> {
                 1,
             ));
         }
+        gaps.extend(self.sequence_gap(referent, &root));
         let unresolved_calls =
             mark_lost_text(self.expanded, &mut gaps, unresolved_calls, referent, &root);
         if referent.reach.iter().any(through_handles) && self.calls().truncated {
@@ -1320,29 +1486,63 @@ impl Navigation<'_, '_> {
                 oxabl_index::calls::MAX_SITES
             )));
         }
-        let in_unit = |place: Target| OtherBinding {
-            place,
-            unit: root.clone(),
-        };
-        let elsewhere = std::mem::take(&mut memo.elsewhere)
-            .into_iter()
-            .map(in_unit)
-            .collect();
-        let bound_here = if memo.track_elsewhere {
-            occurrences
-                .iter()
-                .map(|occurrence| in_unit(occurrence.place.clone()))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let (elsewhere, bound_here) = bindings_of(memo, &occurrences, &root);
         UnitReferences {
             occurrences,
             gaps,
             unresolved_calls,
             elsewhere,
             bound_here,
+            dynamic: Vec::new(),
         }
+    }
+
+    /// The gap of a sequence referent in a unit that calls `DYNAMIC-NEXT-VALUE`
+    /// or `DYNAMIC-CURRENT-VALUE` with a computed name.
+    fn sequence_gap(&self, referent: &Referent, root: &Path) -> Option<Gap> {
+        let sequence = referent
+            .reach
+            .iter()
+            .any(|reach| matches!(reach, Reach::Sequence(_)));
+        (sequence && self.computed_sequence_call()).then(|| {
+            Gap::in_unit(
+                format!(
+                    "a call of DYNAMIC-NEXT-VALUE or DYNAMIC-CURRENT-VALUE has a computed \
+                     sequence name, which can read `{}`",
+                    referent.name
+                ),
+                root.to_path_buf(),
+            )
+        })
+    }
+
+    /// Whether the unit calls `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE`
+    /// with an operand that is not one string literal: the name is computed, so
+    /// the call can read any sequence. A literal operand is a use of the
+    /// sequence it names, which the sites hold.
+    fn computed_sequence_call(&self) -> bool {
+        let tokens = self.parsed().tokens;
+        let text = &self.expanded.text;
+        let word = |at: usize| {
+            tokens
+                .get(at)
+                .and_then(|token| text.get(token.start as usize..token.end as usize))
+        };
+        (0..tokens.len()).any(|at| {
+            let dynamic = word(at).is_some_and(|name| {
+                name.eq_ignore_ascii_case("dynamic-next-value")
+                    || name.eq_ignore_ascii_case("dynamic-current-value")
+            });
+            if !dynamic {
+                return false;
+            }
+            let literal = tokens.get(at + 2).map(|token| token.kind) == Some(Kind::StringLiteral)
+                && matches!(
+                    tokens.get(at + 3).map(|token| token.kind),
+                    Some(Kind::Comma | Kind::RightParen)
+                );
+            !(tokens.get(at + 1).map(|token| token.kind) == Some(Kind::LeftParen) && literal)
+        })
     }
 
     /// The gap of a unit whose parse had errors: the sites of a damaged
@@ -1610,7 +1810,10 @@ impl Navigation<'_, '_> {
                 start: span.start + at as u32,
                 end: span.start + (at + name.len()) as u32,
             },
-            None => span,
+            None => abbreviated_segment(text, name).map_or(span, |(at, len)| VirtualSpan {
+                start: span.start.saturating_add(at),
+                end: span.start.saturating_add(at).saturating_add(len),
+            }),
         }
     }
 

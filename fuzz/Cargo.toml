@@ -18,7 +18,9 @@ oxabl_parser = { path = "../crates/oxabl_parser" }
 oxabl_preprocessor = { path = "../crates/oxabl_preprocessor" }
 oxabl_workspace = { path = "../crates/oxabl_workspace" }
 oxabl_pipeline = { path = "../crates/oxabl_pipeline" }
-oxabl_schema = { path = "../crates/oxabl_schema" }
+# `test-support` for `model_text`, which reads every value of the model and is
+# independent of the printer and of the guard of the formatter.
+oxabl_schema = { path = "../crates/oxabl_schema", features = ["test-support"] }
 oxabl_debug = { path = "../crates/oxabl_debug" }
 oxabl_dap = { path = "../crates/oxabl_dap" }
 oxabl_formatter = { path = "../crates/oxabl_formatter" }
@@ -56,6 +58,13 @@ bench = false
 [[bin]]
 name = "format"
 path = "fuzz_targets/format.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "df_format"
+path = "fuzz_targets/df_format.rs"
 test = false
 doc = false
 bench = false

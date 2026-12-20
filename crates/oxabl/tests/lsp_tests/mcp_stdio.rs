@@ -357,9 +357,14 @@ fn initialize_names_the_server_and_lists_the_tools() {
             "effects",
             "expand",
             "explain",
+            "field_usage",
             "hover",
+            "index_usage",
             "outline",
             "references",
+            "schema_diff",
+            "table_usage",
+            "what_if",
             "workspace_symbols"
         ]
     );
@@ -563,8 +568,260 @@ fn expand_and_effects_answer_from_the_same_analysis() {
         qualified.contains("main.p:4  procedure greet: read NO-LOCK"),
         "a database prefix is ignored: {qualified}"
     );
+    // A table that the schema lacks is neither used nor unused: nothing is known.
     let none = mcp.text("effects", json!({"table": "Order"}));
-    assert!(none.starts_with("No routine of the"), "got {none}");
+    assert!(
+        none.contains("the usage index knows nothing about it"),
+        "got {none}"
+    );
+}
+
+#[test]
+fn the_usage_tools_answer_the_first_call_of_a_session_and_list_what_they_found() {
+    let workspace = Workspace::new();
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+
+    // The first call of the session asks for the usage rows and waits for the pass.
+    let table = mcp.text("table_usage", json!({"table": "customer"}));
+    assert!(
+        table.contains("main.p:7  procedure greet: read NO-LOCK"),
+        "got {table}"
+    );
+    assert!(
+        table.starts_with("1 unit touches `Customer`"),
+        "got {table}"
+    );
+    let field = mcp.text(
+        "field_usage",
+        json!({"table": "Customer", "field": "Name", "limit": 5}),
+    );
+    assert!(
+        field.contains("main.p:8  procedure greet: read `Name`"),
+        "got {field}"
+    );
+    // Nothing names `CustNum`, but two files of the fixture cannot be read whole (an
+    // include that does not expand, a parse that recovered): the use is not known,
+    // and the answer does not say that the field is unused.
+    let unused = mcp.text(
+        "field_usage",
+        json!({"table": "Customer", "field": "CustNum"}),
+    );
+    assert!(
+        unused.contains("No statement is known to name `Customer.CustNum`")
+            && unused.contains("an include did not expand")
+            && unused.contains("the parse recovered from an error")
+            && !unused.contains("No gap hides a use"),
+        "got {unused}"
+    );
+    let index = mcp.text("index_usage", json!({"table": "customer"}));
+    assert!(index.starts_with("Indexes of `Customer`"), "got {index}");
+    let effects = mcp.text("effects", json!({"table": "customer"}));
+    assert!(
+        effects.contains("main.p:4  procedure greet: read NO-LOCK"),
+        "the effects tool reads the same index: {effects}"
+    );
+
+    // The answers follow an edit on disk, with no file event.
+    workspace.write(
+        "main.p",
+        &format!("{MAIN}PROCEDURE extra:\n    FIND FIRST Customer EXCLUSIVE-LOCK NO-ERROR.\nEND PROCEDURE.\n"),
+    );
+    let after = mcp.text("table_usage", json!({"table": "customer"}));
+    assert!(
+        after.contains("procedure extra: read EXCLUSIVE-LOCK"),
+        "got {after}"
+    );
+}
+
+#[test]
+fn a_usage_call_past_the_budget_says_the_pass_has_not_ended() {
+    let workspace = Workspace::marked("OXABL-TEST-LIMIT=daemon.workspace-budget@0");
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    for (tool, arguments) in [
+        ("table_usage", json!({"table": "customer"})),
+        ("field_usage", json!({"table": "customer", "field": "name"})),
+        ("index_usage", json!({"table": "customer"})),
+        ("effects", json!({"table": "customer"})),
+    ] {
+        let text = mcp.text(tool, arguments);
+        assert!(
+            text.contains("usage pass has not ended after 0 s"),
+            "{tool}: got {text}"
+        );
+        assert!(
+            !text.contains("No statement") && !text.contains("No routine"),
+            "{tool}: a pass that has not ended is not an answer of no use: {text}"
+        );
+    }
+}
+
+#[test]
+fn schema_diff_diffs_two_schema_files_and_refuses_a_path_outside_the_root() {
+    let workspace = Workspace::new();
+    workspace.write(
+        "db/next.df",
+        &format!(
+            "{SCHEMA}ADD FIELD \"Region\" OF \"Customer\" AS character\n  FORMAT \"x(8)\"\n\n"
+        ),
+    );
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    let diff = mcp.text("schema_diff", json!({"a": "db/shop.df", "b": "db/next.df"}));
+    assert!(diff.contains("+ field Customer.Region"), "got {diff}");
+    let same = mcp.text("schema_diff", json!({"a": "db/shop.df", "b": "db/shop.df"}));
+    assert_eq!(same, "The schemas are the same.\n");
+
+    let outside = tempfile::tempdir().unwrap();
+    let elsewhere = outside.path().join("other.df");
+    std::fs::write(&elsewhere, SCHEMA).unwrap();
+    for b in [
+        elsewhere.to_string_lossy().to_string(),
+        "../other.df".to_string(),
+    ] {
+        let result = mcp.call("schema_diff", json!({"a": "db/shop.df", "b": b}));
+        assert_eq!(result["isError"], true, "{b} gave {result}");
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("outside the workspace"), "{b}: {text}");
+    }
+    let bad = mcp.request(
+        "tools/call",
+        json!({"name": "schema_diff", "arguments": {"a": "x"}}),
+    );
+    assert_eq!(bad["error"]["code"], -32602, "got {bad}");
+}
+
+#[test]
+fn what_if_says_which_findings_a_proposed_schema_adds_and_what_it_cannot_see() {
+    let workspace = Workspace::new();
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+
+    // A delta that drops the field that `greet` displays.
+    let dropped = mcp.text(
+        "what_if",
+        json!({"delta": "DROP FIELD \"Name\" OF \"Customer\"\n\n.\n"}),
+    );
+    assert!(
+        dropped.contains("field Customer.Name: removed"),
+        "got {dropped}"
+    );
+    assert!(
+        dropped.contains("main.p:\n  new  main.p:8:"),
+        "the reader gets a new finding at its place: {dropped}"
+    );
+    assert!(dropped.contains("unknown field `Name`"), "got {dropped}");
+    assert!(
+        dropped.contains("new finding"),
+        "the summary counts the new findings: {dropped}"
+    );
+    // The new text of the configured file says the same.
+    let proposed = SCHEMA.replace(
+        "ADD FIELD \"Name\" OF \"Customer\" AS character\n  FORMAT \"x(30)\"\n\n",
+        "",
+    );
+    let replaced = mcp.text(
+        "what_if",
+        json!({"files": [{"path": "db/shop.df", "text": format!("{proposed}.\n")}]}),
+    );
+    assert!(
+        replaced.contains("field Customer.Name: removed"),
+        "got {replaced}"
+    );
+    assert!(replaced.contains("unknown field `Name`"), "got {replaced}");
+    // A change that no program reads says that no finding is new, and does not
+    // call that a proof while the pass cannot read a file in full.
+    let quiet = mcp.text(
+        "what_if",
+        json!({"delta": "UPDATE FIELD \"Name\" OF \"Customer\"\n  LABEL \"Who\"\n\n.\n"}),
+    );
+    assert!(
+        quiet.contains("No new finding in the files compared. This is not a proof"),
+        "got {quiet}"
+    );
+}
+
+#[test]
+fn what_if_gives_the_verdict_and_the_removals_before_a_long_list_of_additions() {
+    let workspace = Workspace::new();
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    // Many added tables sort before the removal, and fill the old list.
+    let mut delta = String::new();
+    for number in 0..1100 {
+        delta.push_str(&format!(
+            "ADD TABLE \"Aaa{number:04}\"\n  AREA \"Data\"\n\n"
+        ));
+    }
+    delta.push_str("DROP FIELD \"Name\" OF \"Customer\"\n\n.\n");
+    let text = mcp.text("what_if", json!({"delta": delta}));
+    assert!(
+        !text.contains("[output truncated"),
+        "the answer is not cut: {}",
+        &text[..text.len().min(600)]
+    );
+    // The removal, the new finding and the verdict are in the text.
+    assert!(text.contains("field Customer.Name: removed"), "got {text}");
+    assert!(text.contains("unknown field `Name`"), "got {text}");
+    assert!(text.contains("new finding"), "got {text}");
+    // The verdict comes before the lists.
+    let verdict = text.find("new finding").unwrap();
+    let first_change = text.find("  table Aaa").unwrap();
+    assert!(verdict < first_change, "verdict after the changes: {text}");
+    assert!(
+        text.contains("more difference"),
+        "the long list says it is cut: {text}"
+    );
+}
+
+#[test]
+fn what_if_does_not_call_a_changed_data_type_safe() {
+    let workspace = Workspace::new();
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    // `main.p` displays `Customer.Name`: after the change to integer, oxabl does
+    // not type every expression, so it is not known whether the program compiles.
+    let proposed = SCHEMA.replace(
+        "\"Name\" OF \"Customer\" AS character",
+        "\"Name\" OF \"Customer\" AS integer",
+    );
+    let text = mcp.text(
+        "what_if",
+        json!({"files": [{"path": "db/shop.df", "text": format!("{proposed}.\n")}]}),
+    );
+    assert!(
+        text.contains("Customer.Name: the data type changes; oxabl does not type every expression"),
+        "got {text}"
+    );
+    assert!(text.contains("main.p"), "got {text}");
+    assert!(!text.contains("nothing hides one"), "got {text}");
+}
+
+#[test]
+fn what_if_refuses_what_it_cannot_load_and_an_empty_question() {
+    let workspace = Workspace::new();
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    let empty = mcp.call("what_if", json!({}));
+    assert_eq!(empty["isError"], true, "got {empty}");
+    assert!(
+        empty["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("give a `delta`"),
+        "got {empty}"
+    );
+    let stranger = mcp.call(
+        "what_if",
+        json!({"files": [{"path": "db/other.df", "text": ".\n"}]}),
+    );
+    assert_eq!(stranger["isError"], true, "got {stranger}");
+    let text = stranger["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("not a configured schema file"), "got {text}");
+    // A delta that the loader refuses is no schema to judge the code by.
+    let broken = mcp.call("what_if", json!({"delta": "DROP TABLE \"NoSuch\"\n\n.\n"}));
+    assert!(broken["content"][0]["text"].is_string(), "got {broken}");
 }
 
 /// The same question asked through `oxabl mcp` and through the language server
@@ -583,6 +840,10 @@ fn mcp_and_the_language_server_give_the_same_answers() {
         json!({"tool": "expand", "path": "main.p"}),
         json!({"tool": "expand", "path": "needs_inc.p"}),
         json!({"tool": "effects", "table": "customer"}),
+        json!({"tool": "table_usage", "table": "customer"}),
+        json!({"tool": "field_usage", "table": "customer", "field": "name"}),
+        json!({"tool": "index_usage", "table": "customer"}),
+        json!({"tool": "schema_diff", "a": "db/shop.df", "b": "db/shop.df"}),
         json!({"tool": "explain", "path": "main.p"}),
         json!({"tool": "outline", "path": "main.p"}),
         json!({"tool": "workspace_symbols", "query": "greet"}),

@@ -10,6 +10,7 @@ use super::frame::{CompileRequest, ViewRequest};
 use super::logs::Logs;
 use super::pool::PoolSpec;
 use super::program::Program;
+use super::schema_dump::{self, DfError, Load};
 use super::session::Session;
 use super::start::{SlotFailure, start_slot};
 use super::{raw_fetch, schema_fetch};
@@ -162,6 +163,33 @@ impl Worker {
     /// Hashes one worker-side file with `HASH`.
     pub fn hash_file(&mut self, path: &str, timeout: Duration) -> Result<FileDigest, WorkerError> {
         self.session.hash(path, Instant::now() + timeout)
+    }
+
+    /// Whether oxabl named a scratch database to this worker: only then does
+    /// [`Worker::load_df`] send a request.
+    pub fn is_scratch(&self) -> bool {
+        self.session.scratch.is_some()
+    }
+
+    /// The logical name of the scratch database of a scratch worker: what its
+    /// command named the one database it connects.
+    pub fn scratch_ldb(&self) -> Option<&str> {
+        self.session
+            .scratch
+            .as_ref()
+            .map(|named| named.ldb.as_str())
+    }
+
+    /// Dumps the schema of the connected database `ldb` to the worker-side
+    /// `.df` file `file` and returns its size.
+    pub fn dump_df(&mut self, ldb: &str, file: &str, timeout: Duration) -> Result<u64, DfError> {
+        schema_dump::dump(&mut self.session, ldb, file, Instant::now() + timeout)
+    }
+
+    /// Loads the worker-side `.df` file `file` into the scratch database `ldb`.
+    /// A worker that is not a scratch worker gets no request.
+    pub fn load_df(&mut self, ldb: &str, file: &str, timeout: Duration) -> Result<Load, DfError> {
+        schema_dump::load(&mut self.session, ldb, file, Instant::now() + timeout)
     }
 
     /// Images share `part` of `parts` of every database in `databases`, one

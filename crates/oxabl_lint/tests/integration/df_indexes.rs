@@ -302,14 +302,17 @@ fn an_index_that_the_file_renames_gives_no_finding() {
 // ---------------------------------------------------------------------------
 // DF008
 
+/// Two indexes after a primary index on a field of its own: the first index of
+/// a table is primary, and a primary index is never redundant.
 fn two_indexes(first: &str, second: &str) -> String {
     table(
         &format!(
-            "{}{}",
+            "{}{}{}",
             field("a", "character", ""),
-            field("b", "character", "")
+            field("b", "character", ""),
+            field("pk", "character", "")
         ),
-        &format!("{first}{second}"),
+        &format!("{}{first}{second}", index("ix-pk", &index_field("pk", ""))),
     )
 }
 

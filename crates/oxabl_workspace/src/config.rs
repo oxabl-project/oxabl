@@ -845,6 +845,11 @@ pub struct SchemaConfig {
     /// Paths to `.df` schema dump files.
     #[serde(default)]
     pub files: Vec<PathBuf>,
+    /// The delta file that a rename of a table or a field appends its `RENAME`
+    /// directive to. It must be one of `files`. Without it, a rename changes the
+    /// `ADD` directives in place.
+    #[serde(default)]
+    pub delta: Option<PathBuf>,
 }
 
 impl WorkspaceConfig {
@@ -1084,6 +1089,28 @@ files = ["schema/sports2000.df"]
             config.workspace.schema.files[0],
             PathBuf::from("schema/sports2000.df")
         );
+    }
+
+    #[test]
+    fn the_delta_of_the_schema_is_a_path_and_is_absent_by_default() {
+        let toml = r#"
+[workspace]
+name = "p"
+
+[workspace.schema]
+files = ["schema/base.df", "schema/delta.df"]
+delta = "schema/delta.df"
+"#;
+        let config = WorkspaceConfig::from_toml(toml).unwrap();
+        assert_eq!(
+            config.workspace.schema.delta,
+            Some(PathBuf::from("schema/delta.df"))
+        );
+        let config = WorkspaceConfig::from_toml("[workspace]\nname = \"p\"\n").unwrap();
+        assert_eq!(config.workspace.schema.delta, None);
+        // The key is spelled `delta`: another spelling is an unknown key.
+        let wrong = "[workspace]\nname = \"p\"\n[workspace.schema]\ndeltas = \"x.df\"\n";
+        assert!(WorkspaceConfig::from_toml(wrong).is_err());
     }
 
     #[test]

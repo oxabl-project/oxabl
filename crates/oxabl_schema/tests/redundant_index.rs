@@ -8,13 +8,18 @@ use oxabl_workspace::InMemoryFileSystem;
 
 /// A table `t` with the indexes of `specs`: a name, the flag keywords that
 /// the index carries and its fields (`a` ascending, `a-` descending, `a~`
-/// ascending and abbreviated).
+/// ascending and abbreviated). The first index of a table is primary, and a
+/// primary index is never redundant, so a table that names no primary index
+/// gets one on a field of its own that no spec uses.
 fn table(specs: &[(&str, &str, &str)]) -> Table {
     let mut text = String::from("ADD TABLE \"t\"\n");
-    for field in ["a", "b", "c"] {
+    for field in ["a", "b", "c", "d"] {
         text.push_str(&format!("ADD FIELD \"{field}\" OF \"t\" AS integer\n"));
     }
-    for (name, flags, fields) in specs {
+    let primary = ("primary-d", "PRIMARY", "d");
+    let has_primary = specs.iter().any(|(_, flags, _)| flags.contains("PRIMARY"));
+    let leading = (!has_primary).then_some(primary);
+    for (name, flags, fields) in leading.iter().chain(specs) {
         text.push_str(&format!("ADD INDEX \"{name}\" ON \"t\"\n"));
         for flag in flags.split_whitespace() {
             text.push_str(&format!("  {flag}\n"));

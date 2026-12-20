@@ -570,20 +570,10 @@ fn a_request_that_a_df_document_does_not_serve_gets_null() {
     let mut session = Session::start(&ws.root);
     let shop = open_and_wait(&mut session, &ws.path("db/shop.df"), SHOP);
     let position = position(SHOP, "\"cust\"", 0, 2);
-    let options = json!({"tabSize": 2, "insertSpaces": true});
     for (method, params) in [
-        (
-            "textDocument/formatting",
-            json!({"textDocument": at(&shop), "options": options}),
-        ),
         (
             "textDocument/definition",
             json!({"textDocument": at(&shop), "position": position}),
-        ),
-        (
-            "textDocument/references",
-            json!({"textDocument": at(&shop), "position": position,
-                   "context": {"includeDeclaration": true}}),
         ),
         (
             "textDocument/codeAction",
@@ -1387,7 +1377,7 @@ fn a_document_that_the_bound_drops_is_no_longer_a_df_document() {
     session.send(json!({
         "jsonrpc": "2.0", "method": "textDocument/didOpen",
         "params": {"textDocument": {"uri": first, "languageId": "df", "version": 1,
-                                    "text": "ADD TABLE \"t\"\n"}}
+                                    "text": "add table \"t\"\n"}}
     }));
     let options = json!({"tabSize": 2, "insertSpaces": true});
     let before = answer(
@@ -1396,9 +1386,9 @@ fn a_document_that_the_bound_drops_is_no_longer_a_df_document() {
         json!({"textDocument": at(first), "options": options}),
     );
     assert_eq!(
-        before,
-        Value::Null,
-        "an open df document is never formatted"
+        before[0]["newText"],
+        json!("ADD TABLE \"t\"\n\n"),
+        "an open df document is formatted as a df"
     );
 
     for n in 0..256 {
@@ -1643,5 +1633,111 @@ fn a_dynamic_query_hides_the_claim_that_no_search_chooses_an_index() {
     assert!(
         found[0].ends_with("so `Region` adds no access path"),
         "{found:?}"
+    );
+}
+
+#[test]
+fn a_drop_of_an_object_that_the_code_uses_names_the_place_once_a_pass_has_run() {
+    // The pass reads the schema on disk; the document holds the delta that
+    // drops what the pass saw.
+    let base = format!("{CUSTOMERS}ADD SEQUENCE \"NextCust\"\n  INITIAL 0\n\n.\n");
+    let program = "DEFINE VARIABLE i AS INT64 NO-UNDO.\n\
+                   FIND FIRST customer NO-LOCK.\n\
+                   DISPLAY customer.Region.\n\
+                   i = NEXT-VALUE(NextCust).\n";
+    let ws = usage_workspace(&base, &[("a.p", program)]);
+    let edited = format!(
+        "{CUSTOMERS}ADD SEQUENCE \"NextCust\"\n  INITIAL 0\n\n\
+         DROP FIELD \"Region\" OF \"customer\"\n\n\
+         DROP FIELD \"CustName\" OF \"customer\"\n\n\
+         DROP SEQUENCE \"NextCust\"\n\n.\n"
+    );
+    let mut session = Session::start(&ws.root);
+    // Before any pass the rule has no uses to read and is silent.
+    let silent = messages(&mut session, &ws.path("db/shop.df"), &edited, "DF013");
+    assert!(silent.is_empty(), "{silent:?}");
+
+    ask_usage(&mut session);
+    let uri = file_uri(&ws.path("db/shop.df"));
+    change(&mut session, &uri, 2, &edited);
+    let found = published(&session, &uri, Some(2));
+    let messages: Vec<String> = found
+        .iter()
+        .filter(|d| d["code"] == json!("DF013"))
+        .map(|d| d["message"].as_str().unwrap().to_string())
+        .collect();
+    // The field and the sequence are used; `CustName` is not, so it gives no
+    // finding.
+    assert_eq!(messages.len(), 2, "{found:#?}");
+    assert!(
+        messages[0].starts_with(
+            "`DROP FIELD \"Region\" OF \"customer\"` drops a field that 1 place of the code uses, \
+             such as a.p:3"
+        ),
+        "{messages:?}"
+    );
+    assert!(
+        messages[1].starts_with(
+            "`DROP SEQUENCE \"NextCust\"` drops a sequence that 1 file of the code uses, such as \
+             a.p:4"
+        ),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn a_saved_delta_that_is_configured_no_longer_names_its_uses() {
+    // The documented limit: the uses are those of the last pass, and once the
+    // pass has loaded the saved delta, the dropped object is no longer in its
+    // schema, so the rule is silent. `oxabl db check --against` gives the uses.
+    let program = "FIND FIRST customer NO-LOCK.\nDISPLAY customer.Region.\n";
+    let base = format!("{CUSTOMERS}.\n");
+    let ws = usage_workspace(&base, &[("a.p", program)]);
+    let config = USAGE_CONFIG.replace("\"db/shop.df\"", "\"db/shop.df\", \"db/delta.df\"");
+    std::fs::write(ws.path("oxabl.toml"), config).unwrap();
+    std::fs::write(ws.path("db/delta.df"), ".\n").unwrap();
+    let delta = "DROP FIELD \"Region\" OF \"customer\"\n\n.\n";
+    let mut session = Session::start(&ws.root);
+    let path = ws.path("db/delta.df");
+    let uri = open_df(&mut session, &path, 1, delta);
+    published(&session, &uri, Some(1));
+    ask_usage(&mut session);
+    change(&mut session, &uri, 2, delta);
+    let unsaved = published(&session, &uri, Some(2));
+    assert_eq!(
+        codes(&unsaved).iter().filter(|c| *c == "DF013").count(),
+        1,
+        "{unsaved:#?}"
+    );
+
+    // The user saves the delta.
+    std::fs::write(&path, delta).unwrap();
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+        "params": {"changes": [{"uri": uri, "type": 2}]}
+    }));
+    // The pass has loaded the delta when the field is no longer in its schema.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let usage = answer(
+            &mut session,
+            "oxabl/fieldUsage",
+            json!({"table": "customer", "field": "Region"}),
+        );
+        if usage["field"].is_null() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the pass did not load the delta: {usage}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    change(&mut session, &uri, 3, delta);
+    let saved = published(&session, &uri, Some(3));
+    assert_eq!(
+        codes(&saved).iter().filter(|c| *c == "DF013").count(),
+        0,
+        "{saved:#?}"
     );
 }

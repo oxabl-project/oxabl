@@ -1,0 +1,185 @@
+//! `DUMPDF`, `SCRATCH` and `LOADDF`: the `.df` text of a database, and the
+//! scratch database that a load may reach.
+//!
+//! The fake keeps no schema model behind a `.df` file. A database that the
+//! environment file describes has the text it dumps (`df`); a scratch database
+//! is the file `<path>.db`, which a load appends to, so the text outlives the
+//! worker and a second worker of the same database dumps it.
+
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use crate::frame::{Line, emit};
+use crate::log;
+use crate::model::{Database, Model};
+use crate::session::Session;
+
+/// The marker in a `.df` file that makes a load fail, with the text after it.
+const LOAD_ERROR: &str = "FAKE-LOAD-ERROR";
+
+/// A database path as two spellings of it share: slashes, no `.db` at the end.
+fn plain(path: &str) -> &str {
+    path.strip_suffix(".db").unwrap_or(path)
+}
+
+fn database_file(physical: &str) -> PathBuf {
+    PathBuf::from(format!("{}.db", plain(physical)))
+}
+
+/// `oxabl_fake_avm --create-db <path>`: the empty file `<path>.db`.
+pub fn create_database(path: &str) -> Result<(), String> {
+    if std::env::var_os("FAKE_AVM_CREATE_FAIL").is_some_and(|value| value == "1") {
+        return Err(format!(
+            "** Unable to create database {path} (create failed)"
+        ));
+    }
+    let file = database_file(path);
+    if file.exists() {
+        return Err(format!("** Database {path} already exists"));
+    }
+    std::fs::write(&file, b"").map_err(|error| format!("cannot write {}: {error}", file.display()))
+}
+
+/// `--db <path>`: connects the database whose file `<path>.db` exists, alone,
+/// as a single-user session does.
+pub fn connect_scratch(model: &mut Model, path: &str, name: Option<&str>) -> Result<(), String> {
+    let file = database_file(path);
+    if !file.is_file() {
+        return Err(format!(
+            "** Database {path} does not exist ({})",
+            file.display()
+        ));
+    }
+    let ldb = name
+        .unwrap_or_else(|| plain(path).rsplit('/').next().unwrap_or(path))
+        .to_string();
+    model.databases = vec![Database {
+        ldb,
+        dbtype: "PROGRESS".to_string(),
+        aliases: Vec::new(),
+        schema: Vec::new(),
+        guid: None,
+        stamp: None,
+        physical: Some(path.to_string()),
+        df: None,
+        dump_error: None,
+    }];
+    Ok(())
+}
+
+impl Session {
+    /// Whether the database is a scratch database: its text is in a file.
+    fn kept_in_file(database: &Database) -> Option<PathBuf> {
+        let physical = database.physical.as_deref()?;
+        let file = database_file(physical);
+        file.is_file().then_some(file)
+    }
+
+    fn failed(out: &mut impl Write, req: &str, text: &str) -> io::Result<()> {
+        emit(out, "FAILED", &[req.as_bytes(), text.as_bytes()])
+    }
+
+    /// `SCRATCH <id> <path>`.
+    pub fn name_scratch(&mut self, out: &mut impl Write, line: &Line) -> io::Result<()> {
+        self.scratch = Some(Self::text(line, 1));
+        emit(out, "OK", &[Self::text(line, 0).as_bytes()])
+    }
+
+    /// `DUMPDF <req> <ldb> <file>`.
+    pub fn dump_df(&mut self, out: &mut impl Write, line: &Line) -> io::Result<()> {
+        if self.faults.exit_on_df {
+            std::process::exit(1);
+        }
+        let (req, ldb, file) = (
+            Self::text(line, 0),
+            Self::text(line, 1),
+            Self::text(line, 2),
+        );
+        self.dump_dir = std::path::Path::new(&file).parent().map(Into::into);
+        let Some(database) = self.database(&ldb) else {
+            return Self::failed(out, &req, &format!("database {ldb} is not connected"));
+        };
+        if let Some(error) = &database.dump_error {
+            return Self::failed(out, &req, error);
+        }
+        let text = match Self::kept_in_file(database) {
+            Some(kept) => std::fs::read_to_string(kept).unwrap_or_default(),
+            None => database.df.clone().unwrap_or_default(),
+        };
+        if let Err(error) = std::fs::write(&file, text.as_bytes()) {
+            return Self::failed(out, &req, &format!("cannot write {file}: {error}"));
+        }
+        log::append(self.faults.log.as_deref(), &format!("dump {ldb}"));
+        emit(
+            out,
+            "DUMPED",
+            &[
+                req.as_bytes(),
+                ldb.as_bytes(),
+                text.len().to_string().as_bytes(),
+            ],
+        )
+    }
+
+    /// Why this worker may not load into `ldb`, or `None`.
+    fn load_refusal(&self, ldb: &str) -> Option<String> {
+        if self.faults.no_scratch_check {
+            return None;
+        }
+        let Some(token) = &self.scratch else {
+            return Some("this worker is not a scratch worker".to_string());
+        };
+        match self.model.databases.as_slice() {
+            [only] if only.ldb != ldb => Some(format!("{ldb} is not the connected database")),
+            [only] if only.physical.as_deref().map(plain) != Some(plain(token)) => {
+                Some(format!("{ldb} is not the scratch database"))
+            }
+            [_] => None,
+            _ => Some("a scratch worker connects exactly one database".to_string()),
+        }
+    }
+
+    /// `LOADDF <req> <ldb> <file>`.
+    pub fn load_df(&mut self, out: &mut impl Write, line: &Line) -> io::Result<()> {
+        if self.faults.exit_on_df {
+            std::process::exit(1);
+        }
+        let (req, ldb, file) = (
+            Self::text(line, 0),
+            Self::text(line, 1),
+            Self::text(line, 2),
+        );
+        if let Some(why) = self.load_refusal(&ldb) {
+            return Self::failed(out, &req, &why);
+        }
+        let Ok(text) = std::fs::read_to_string(Path::new(&file)) else {
+            return Self::failed(out, &req, &format!("cannot read {file}"));
+        };
+        if let Some(at) = text.find(LOAD_ERROR) {
+            let reason = text[at + LOAD_ERROR.len()..]
+                .lines()
+                .next()
+                .unwrap_or_default();
+            let number = text[..at].matches('\n').count() + 1;
+            let message = format!("** load error at line {number}:{reason}");
+            return emit(out, "LOADERR", &[req.as_bytes(), message.as_bytes()]);
+        }
+        let Some(database) = self.model.databases.iter_mut().find(|d| d.ldb == ldb) else {
+            return Self::failed(out, &req, &format!("database {ldb} is not connected"));
+        };
+        match Self::kept_in_file(database) {
+            Some(kept) => {
+                let appended = std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(kept)
+                    .and_then(|mut handle| handle.write_all(text.as_bytes()));
+                if let Err(error) = appended {
+                    return Self::failed(out, &req, &format!("cannot write the database: {error}"));
+                }
+            }
+            None => database.df.get_or_insert_with(String::new).push_str(&text),
+        }
+        log::append(self.faults.log.as_deref(), &format!("load {ldb}"));
+        emit(out, "LOADED", &[req.as_bytes()])
+    }
+}

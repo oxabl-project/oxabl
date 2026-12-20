@@ -822,7 +822,7 @@ fn a_table_shows_its_category_tenancy_pool_encryption_and_triggers() {
             + "\n\nCategory: `Archive` · Fields: 2 · Multi-tenant · Buffer pool: `Alternate` \
                · Encryption: `AES_CBC_256`\n\n\
                Triggers:\n- `CREATE` → `crvault.p`\n- `DELETE` → `delvault.p`\n\n\
-               Indexes:\n- `KeyIdx` (local): Key"
+               Indexes:\n- `KeyIdx` (primary, local): Key"
     );
     let found = markdown(&mut session, &main, RICH_MAIN, "Plain NO-LOCK", 0);
     assert_eq!(found, code("TABLE Plain") + "\n\nFields: 1");
@@ -846,6 +846,6 @@ fn an_index_flagged_local_says_so_on_the_field_it_covers() {
     let found = markdown(&mut session, &main, RICH_MAIN, "Key.", 0);
     assert_eq!(
         found,
-        code("FIELD Vault.Key AS INTEGER") + "\n\nIndexes:\n- `KeyIdx` (local): Key"
+        code("FIELD Vault.Key AS INTEGER") + "\n\nIndexes:\n- `KeyIdx` (primary, local): Key"
     );
 }

@@ -102,6 +102,29 @@ then `{&DOIT}.`) has no bytes of its own in a file. It is placed at the
 `{&name}` reference in the root that brought it in, for references and for
 calls.
 
+## From a `.df` document
+
+`textDocument/references` on a name in a `.df` document answers with the uses of the table, field or index in code and the names in the configured `.df` files (`docs/design/df-documents.md`). The object is the name at the cursor (`oxabl_pipeline::schema_document::object_at`); the query is `ReferenceQuery::Schema` of `oxabl_daemon::references`. No unit asks, so no unit is analysed first: the search starts from the object.
+
+| Object | Places in code | Places in the `.df` files |
+| --- | --- | --- |
+| A table | Every name that resolves to the declaration of the table (go to definition's key), in each file with a schema edge to the table | The `ADD`, `UPDATE`, `DROP` and `RENAME` of the table (declarations), and each `OF` and `ON` that names it |
+| A field | The same, for the field: a qualified or bare name, an abbreviation, a use in an include | The directives of the field (declarations), and each `INDEX-FIELD` that names it |
+| An index | The name that a `USE-INDEX` gives it | The directives of the index (declarations) |
+| A sequence | Every name that resolves to the declaration of the sequence: a name of `NEXT-VALUE` and `CURRENT-VALUE`, and the string of a `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` that is one literal, in each file with a schema edge to the sequence | The directives of the sequence (declarations) |
+
+The code places come from the references search of this document, with the declaration of the table or field as the key, so a use found from a `.df` is the use found from the code. The search runs over the files with a schema edge to the table, as the search from a use does (the table above). An abbreviated name (`customer.CustNa` for `CustName`) is one place, the written name: the qualifier is not part of it.
+
+An index has no key that a use in code resolves to. Its places are the `USE-INDEX` names of the searches that the last workspace pass says chose it with `USE-INDEX` (`oxabl_pipeline::usage`, `AccessUsage::reason`). The name is read in the text from the place of the search to the end of its phrase (`schema_document::use_index_name`): a comma, a period or a colon that ends a statement or a block header, or a bracket that closes, outside brackets, ends the phrase, so a `USE-INDEX` of the next phrase of a `FOR` or of a `CAN-FIND` is never the name. The phrase is read for at most 8,192 bytes. A search that names the index and that this does not place is a gap.
+
+For a table or a field the answer also reads the gaps of the usage rows of the last workspace pass (a dynamic query, a field named at run time). When those rows are not available (no pass kept them yet, no schema is loaded), the answer has a gap that says so and is `volatile`: "not used" is never said while a dynamic use can be there, and a caller keeps no such answer.
+
+`includeDeclaration` adds the declarations of the `.df` files (the first column of the last table); the other names of those files are references and are always listed. The text of the open `.df` document is the text that the editor holds, so its places match what the editor shows. The other configured files are read from disk.
+
+A sequence has no usage rows. Its places are the sites of the units that depend on it (`Reach::Sequence`): the files that read it by name and the files that call `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE`. A call of those whose operand is not one string literal has a computed name and can read any sequence: it is a gap of the unit (`computed_sequence_call`), reported once with the number of units. A call with a literal name is a use and no gap. The lens of a sequence counts these places (`docs/design/reference-lenses.md`).
+
+**The gaps** are those of the search in code (a file that cannot be analysed, references that did not resolve, a statement that oxabl does not model) and, for a table and a field, the gaps of the usage rows of the last workspace pass: a dynamic query or buffer, a field named at run time, a skipped statement, an include that did not expand, a recovered parse, a name from text that no file wrote. Each can name any table and any field, and the dependency graph does not see them. They are the same for every request of the workspace, so they are standing gaps: logged once for a session. For an index, a search whose index oxabl cannot name, a gap that can hold a search (`GapKind::can_hold_search`), a cut list of searches and a `USE-INDEX` that cannot be placed are gaps of the answer. A name the schema does not have gives `null`. The request asks the session for usage rows, as every usage request does, so the first one makes the workspace pass run again with them.
+
 ## The call hierarchy
 
 **Prepare.** The item is the routine or program that the name at the cursor

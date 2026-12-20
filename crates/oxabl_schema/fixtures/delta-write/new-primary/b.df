@@ -1,0 +1,23 @@
+ADD TABLE "t"
+  AREA "Data"
+
+ADD FIELD "f1" OF "t" AS integer
+  FORMAT ">>9"
+
+ADD FIELD "f2" OF "t" AS integer
+  FORMAT ">>9"
+
+ADD FIELD "f3" OF "t" AS integer
+  FORMAT ">>9"
+
+ADD INDEX "mid" ON "t"
+  AREA "Data"
+  PRIMARY
+  INDEX-FIELD "f2" ASCENDING
+
+ADD INDEX "fresh" ON "t"
+  AREA "Data"
+  UNIQUE
+  INDEX-FIELD "f3" ASCENDING
+
+.

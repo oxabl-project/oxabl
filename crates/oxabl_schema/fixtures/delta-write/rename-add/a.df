@@ -1,0 +1,26 @@
+ADD TABLE "cust"
+  AREA "Data"
+  LABEL "Customer"
+  DUMP-NAME "cust"
+
+ADD FIELD "id" OF "cust" AS integer
+  FORMAT ">>9"
+  POSITION 2
+  ORDER 10
+
+ADD FIELD "name" OF "cust" AS character
+  FORMAT "x(20)"
+  POSITION 3
+  ORDER 20
+
+ADD INDEX "byid" ON "cust"
+  AREA "Data"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "id" ASCENDING
+
+ADD INDEX "byname" ON "cust"
+  AREA "Data"
+  INDEX-FIELD "name" ASCENDING
+
+.

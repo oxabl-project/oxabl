@@ -7,9 +7,10 @@
 //! the file is saved. The text lives here. Its diagnostics are the findings of
 //! `oxabl_pipeline::schema_lint::lint_df_text_cached` over that text, computed on a
 //! worker thread after the same debounce as a buffer. Its outline, folds,
-//! hover, completions and semantic tokens come from
-//! `oxabl_pipeline::schema_document`. Every other `textDocument/*` request
-//! about it gets `null`, so a `.df` is never formatted as ABL.
+//! hover, completions, semantic tokens and references come from
+//! `oxabl_pipeline::schema_document`; its references and its reference lenses
+//! are in `df_references.rs` and `df_lens.rs`. Every other `textDocument/*`
+//! request about it gets `null`, so a `.df` is never read as ABL.
 //!
 //! Nothing here runs a parse or a lint on the main loop. The lint and the parse of
 //! a document are jobs on worker threads (`df_jobs.rs`: one job of a kind for each
@@ -33,8 +34,8 @@ use lsp_types::{PositionEncodingKind, Uri};
 use oxabl_analyze::{CollectedDiagnostic, CollectedDiagnostics, DiagnosticSource};
 use oxabl_pipeline::PipelineConfig;
 use oxabl_pipeline::schema_document::{
-    DfCompletionKind, DfSymbol, DfSymbolKind, DfTree, completion, folding, hover, outline, parse,
-    tokens,
+    DfCompletionKind, DfFormat, DfSymbol, DfSymbolKind, DfTree, completion, folding, format_df,
+    hover, outline, parse, tokens,
 };
 use oxabl_pipeline::schema_lint::{DfLint, FoldCache, LintAids, SchemaUses, lint_df_text_with};
 use oxabl_pipeline::usage::UsageUses;
@@ -145,7 +146,7 @@ pub(crate) struct DfModel {
 
 /// The tree of a document at its current version: its own parse, or the tree of
 /// an analysis of the same version.
-enum CurrentTree {
+pub(crate) enum CurrentTree {
     Model(Arc<DfModel>),
     Lint(Arc<DfLint>),
 }
@@ -216,6 +217,9 @@ impl Drop for Delivery {
 pub(crate) enum DfEvent {
     Lint(DfResult),
     Parsed(DfParsed),
+    /// The index of a newer workspace pass is built: the lenses of the `.df`
+    /// documents are asked again.
+    RefreshLenses,
 }
 
 /// The `.df` documents of one client.
@@ -253,6 +257,8 @@ pub(crate) struct DfDocuments {
     answers: Option<Sender<AnswerJob>>,
     events_tx: Sender<DfEvent>,
     events_rx: Receiver<DfEvent>,
+    /// The thread that gives the lenses of these documents their titles.
+    pub(crate) lens: crate::df_lens::Lens,
 }
 
 impl DfDocuments {
@@ -276,7 +282,13 @@ impl DfDocuments {
             answers: None,
             events_tx,
             events_rx,
+            lens: crate::df_lens::Lens::default(),
         }
+    }
+
+    /// Where the workers send their results: the queue of [`DfDocuments::events`].
+    pub(crate) fn events_sender(&self) -> Sender<DfEvent> {
+        self.events_tx.clone()
     }
 
     /// Where the workers' results arrive.
@@ -374,13 +386,13 @@ impl DfDocuments {
     }
 
     /// The last parse of the document, of any version.
-    fn model(&self, uri: &Uri) -> Option<Arc<DfModel>> {
+    pub(crate) fn model(&self, uri: &Uri) -> Option<Arc<DfModel>> {
         self.models.get(uri).map(Arc::clone)
     }
 
     /// The tree of the document at its current version, if a parse or an
     /// analysis of that version is done.
-    fn current_tree(&self, uri: &Uri) -> Option<CurrentTree> {
+    pub(crate) fn current_tree(&self, uri: &Uri) -> Option<CurrentTree> {
         let version = self.texts.get(uri)?.version;
         if let Some(model) = self.models.get(uri)
             && model.version == version
@@ -467,11 +479,17 @@ struct LintInputs {
 /// An answer from a model that the answer thread makes: it copies a large
 /// value or encodes the tokens, which the loop that serves every request of the
 /// session must not do.
-enum Work {
+pub(crate) enum Work {
     /// The `documentSymbol` result.
     Symbols(Arc<Value>),
     /// The `foldingRange` result.
     Folds(Arc<Value>),
+    /// The `formatting` result: one edit of the whole text, none when the text
+    /// stays as it is.
+    Format {
+        rope: Rope,
+        encoding: PositionEncodingKind,
+    },
     /// The `semanticTokens` result: the encoded full `data`, or the tokens of
     /// `range`.
     Tokens {
@@ -486,6 +504,7 @@ impl Work {
     fn value(self) -> Value {
         match self {
             Work::Symbols(value) | Work::Folds(value) => value.as_ref().clone(),
+            Work::Format { rope, encoding } => format_value(&rope, &encoding),
             Work::Tokens {
                 model,
                 enabled,
@@ -523,10 +542,12 @@ impl AnswerJob {
 }
 
 /// What the loop got for a request: the answer, or the work that makes it.
-enum DfAnswer {
+pub(crate) enum DfAnswer {
     Value(Value),
     /// The work, and whether a test build logs the thread that does it.
     Work(Work, bool),
+    /// A worker thread answers the request.
+    Deferred,
 }
 
 /// What the server does with a request.
@@ -555,9 +576,17 @@ impl Server<'_> {
         if !self.df.knows(&uri) || self.read_only.contains(&uri) {
             return DfReply::Other;
         }
-        match self.df_value(req, &uri) {
+        let answer = match req.method.as_str() {
+            "textDocument/references" => self.df_references(req, &uri),
+            "textDocument/codeLens" => self.df_code_lens(req, &uri),
+            "textDocument/prepareRename" => self.df_prepare_rename(req, &uri),
+            "textDocument/rename" => self.df_rename(req, &uri),
+            _ => self.df_value(req, &uri),
+        };
+        match answer {
             Some(DfAnswer::Value(value)) => DfReply::Answer(ok_response(req.id.clone(), value)),
             Some(DfAnswer::Work(work, counted)) => self.defer(req.id.clone(), work, counted),
+            Some(DfAnswer::Deferred) => DfReply::Deferred,
             None if self.df.parked.len() < MAX_PARKED => {
                 self.df.parked.push((uri, req.clone()));
                 DfReply::Parked
@@ -595,6 +624,7 @@ impl Server<'_> {
                 | "textDocument/foldingRange"
                 | "textDocument/hover"
                 | "textDocument/completion"
+                | "textDocument/formatting"
                 | "textDocument/semanticTokens/full"
                 | "textDocument/semanticTokens/full/delta"
                 | "textDocument/semanticTokens/range"
@@ -617,6 +647,18 @@ impl Server<'_> {
                 ))),
                 None => self.null_or_wait(uri),
             },
+            // The text that is formatted is the text of the version the editor
+            // holds, so a parse of an older version is no ground for an edit.
+            "textDocument/formatting" => match self.tree_for_request(uri) {
+                Ok(_) => Some(DfAnswer::Work(
+                    Work::Format {
+                        rope,
+                        encoding: self.encoding.clone(),
+                    },
+                    false,
+                )),
+                Err(reply) => reply,
+            },
             _ => {
                 // The answers read the last parse, also when the text has moved on
                 // since: the parse of the new text is on its way.
@@ -630,6 +672,19 @@ impl Server<'_> {
                 Some(DfAnswer::Work(self.df_model_work(req, model), counted))
             }
         }
+    }
+
+    /// The tree of the document at its current version, or the reply that stands
+    /// in for it: `None` to wait for the parse that is on its way (the request is
+    /// answered again when it arrives), `null` when none can come.
+    pub(crate) fn tree_for_request(&mut self, uri: &Uri) -> Result<CurrentTree, Option<DfAnswer>> {
+        if let Some(tree) = self.df.current_tree(uri) {
+            return Ok(tree);
+        }
+        if self.df.parses.pending(uri) {
+            return Err(None);
+        }
+        Err(self.null_or_wait(uri))
     }
 
     /// `None` to wait for a parse of a document that has no model: the first
@@ -776,6 +831,7 @@ impl Server<'_> {
                     self.df.close(&uri);
                     self.answer_parked_null(&uri);
                     self.publish(uri, Vec::new(), None);
+                    self.update_lens_registration();
                 }
             }
             _ => {}
@@ -804,6 +860,7 @@ impl Server<'_> {
         }
         self.df.debouncer.schedule_now(doc.uri.clone(), now);
         self.request_parse(doc.uri);
+        self.update_lens_registration();
     }
 
     fn df_changed(
@@ -1068,6 +1125,7 @@ impl Server<'_> {
         match event {
             DfEvent::Lint(result) => self.handle_df_result(result),
             DfEvent::Parsed(parsed) => self.handle_df_parsed(parsed),
+            DfEvent::RefreshLenses => self.refresh_df_lenses(),
         }
     }
 }
@@ -1109,6 +1167,7 @@ fn spawn_lint(
                 let read = |path: &std::path::Path| inputs.fs.read(path).ok();
                 let uses = latest.as_ref().map(|latest| {
                     UsageUses::new(latest.index(), latest.schema(), &inputs.usage.root, &read)
+                        .with_graph(latest.graph())
                 });
                 lint_df_text_with(
                     &inputs.pipeline,
@@ -1314,6 +1373,24 @@ fn uri_of(params: &Value) -> Option<Uri> {
     params.pointer("/textDocument/uri")?.as_str()?.parse().ok()
 }
 
+/// The `formatting` result of the text in `rope`: one edit that replaces the
+/// whole text, or no edit when `format_df` leaves the text as it is, refuses, or
+/// the text has a parse error.
+fn format_value(rope: &Rope, encoding: &PositionEncodingKind) -> Value {
+    let text = rope.to_string();
+    let DfFormat::Formatted(formatted) = format_df(&text) else {
+        return Value::Array(Vec::new());
+    };
+    let Ok(end) = u32::try_from(text.len()) else {
+        return Value::Array(Vec::new());
+    };
+    let edit = lsp_types::TextEdit {
+        range: range_of(rope, 0, end, encoding),
+        new_text: formatted,
+    };
+    serde_json::to_value(vec![edit]).unwrap_or(Value::Null)
+}
+
 /// The byte range of the `range` of the params of a request.
 fn byte_range(params: &Value, rope: &Rope, encoding: &PositionEncodingKind) -> Option<(u32, u32)> {
     let range: lsp_types::Range = serde_json::from_value(params.get("range")?.clone()).ok()?;
@@ -1323,13 +1400,17 @@ fn byte_range(params: &Value, rope: &Rope, encoding: &PositionEncodingKind) -> O
 }
 
 /// The byte offset of the `position` of the params of a request.
-fn offset_of(params: &Value, rope: &Rope, encoding: &PositionEncodingKind) -> Option<u32> {
+pub(crate) fn offset_of(
+    params: &Value,
+    rope: &Rope,
+    encoding: &PositionEncodingKind,
+) -> Option<u32> {
     let position: lsp_types::Position =
         serde_json::from_value(params.get("position")?.clone()).ok()?;
     u32::try_from(position_to_byte(rope, position, encoding)).ok()
 }
 
-fn range_of(
+pub(crate) fn range_of(
     rope: &Rope,
     start: u32,
     end: u32,

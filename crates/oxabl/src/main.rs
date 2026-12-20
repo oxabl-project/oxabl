@@ -17,6 +17,7 @@ mod build_cmd;
 mod build_probe;
 mod build_run;
 mod build_view;
+mod check_delta;
 mod check_fix;
 mod display_path;
 mod dotnet_cmd;
@@ -29,8 +30,11 @@ mod paths;
 mod rename_cmd;
 mod run_cmd;
 mod schema_cache;
+mod schema_cmd;
+mod schema_drift;
 mod self_update;
 mod skill;
+mod usage_walk;
 mod watch;
 
 use clap::Parser as ClapParser;
@@ -698,6 +702,12 @@ enum Cli {
     /// no hand-maintained mirror. Editors (e.g. Even Better TOML) consume it for
     /// autocomplete/validation inside `oxabl.toml`.
     Schema,
+    /// Commands about the database that the `.df` schema files describe.
+    #[command(name = "db", visible_alias = "database")]
+    Db {
+        #[command(subcommand)]
+        command: schema_cmd::Command,
+    },
     /// Write a first `oxabl.toml` for a project.
     ///
     /// It imports the configuration that the project already has: an
@@ -835,6 +845,19 @@ enum Cli {
     /// an include file name the include file. `--stdin` compiles the text on
     /// standard input in place of the file, as an editor compiles an unsaved
     /// buffer.
+    /// `--schema-drift` dumps each database that a worker connects, loads the
+    /// dumps in connection order as one schema, and shows how that schema
+    /// differs from the union of the `[workspace.schema]` files (as
+    /// `oxabl db diff` shows it, with the database of each table). It compares
+    /// the logical attributes; `--physical` adds areas, buffer pools and LOB
+    /// storage. Exit `0` when they are the same and `1` when they differ.
+    /// `--check-delta DELTA` loads the delta `.df` into a scratch database
+    /// that this run makes (`[build.scratch]`, Unix only), after the
+    /// `[workspace.schema]` files, and compiles against it the programs that
+    /// depend on what the delta changes, and every program that oxabl could
+    /// not read in full. It prints the compiler's messages. Exit `0` when the
+    /// delta loads and everything compiles, `1` when OpenEdge refuses the load
+    /// or a program has an error.
     /// Exit codes: `0` when everything compiled or a plan or a probe was
     /// printed, `1` when a unit failed to compile, `2` on a usage or
     /// configuration error (including workers that disagree), `3` when the
@@ -876,7 +899,7 @@ enum Cli {
         #[arg(long, value_name = "REV", requires = "plan", conflicts_with = "files")]
         since: Option<String>,
 
-        /// Print the plan or the probe as one JSON document.
+        /// Print the plan, the probe or the schema drift as one JSON document.
         #[arg(long)]
         json: bool,
 
@@ -964,6 +987,22 @@ enum Cli {
         #[arg(long, hide = true, conflicts_with_all = ["stdin", "print_config"])]
         stop_on_stdin_eof: bool,
 
+        /// Compare the databases that a worker connects with the configured
+        /// `.df` files, and print the difference.
+        #[arg(long, conflicts_with_all = SCHEMA_DRIFT_CONFLICTS)]
+        schema_drift: bool,
+
+        /// With `--schema-drift`, compare the physical attributes (areas,
+        /// buffer pools, LOB storage) too.
+        #[arg(long, requires = "schema_drift")]
+        physical: bool,
+
+        /// Load the delta `.df` FILE into a scratch database made for this
+        /// run, after the `[workspace.schema]` files, and compile the programs
+        /// it can affect against it. Needs `[build.scratch]`; Unix only.
+        #[arg(long, value_name = "DELTA", conflicts_with_all = CHECK_DELTA_CONFLICTS)]
+        check_delta: Option<PathBuf>,
+
         /// The file to compile for `--view` or `--check-syntax`, below the
         /// workspace root.
         #[arg(value_name = "FILE", requires = "view_choice")]
@@ -988,6 +1027,50 @@ const VIEW_CONFLICTS: [&str; 15] = [
     "no_remote_cache",
     "wait_lock",
     "yield_to_newer",
+];
+
+/// The options of a build that `--schema-drift` does not take.
+const SCHEMA_DRIFT_CONFLICTS: [&str; 17] = [
+    "plan",
+    "probe",
+    "all",
+    "files",
+    "since",
+    "print_config",
+    "workers",
+    "events",
+    "report",
+    "fail_fast",
+    "no_cache",
+    "no_remote_cache",
+    "wait_lock",
+    "yield_to_newer",
+    "view",
+    "check_syntax",
+    "stdin",
+];
+
+/// The options of a build that `--check-delta` does not take.
+const CHECK_DELTA_CONFLICTS: [&str; 19] = [
+    "plan",
+    "probe",
+    "all",
+    "files",
+    "since",
+    "print_config",
+    "workers",
+    "events",
+    "report",
+    "fail_fast",
+    "no_cache",
+    "no_remote_cache",
+    "wait_lock",
+    "yield_to_newer",
+    "view",
+    "check_syntax",
+    "stdin",
+    "schema_drift",
+    "physical",
 ];
 
 enum FileResult {
@@ -1415,6 +1498,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             root: root.as_deref(),
         }),
         Cli::Schema => run_schema(),
+        Cli::Db { command } => schema_cmd::run(command),
         Cli::Init {
             dir,
             force,
@@ -1475,6 +1559,9 @@ fn dispatch(cli: Cli) -> ExitCode {
             check_syntax,
             stdin,
             stop_on_stdin_eof,
+            schema_drift,
+            physical,
+            check_delta,
             file,
         } => {
             #[cfg(windows)]
@@ -1505,6 +1592,9 @@ fn dispatch(cli: Cli) -> ExitCode {
                 },
                 stdin,
                 stop_on_stdin_eof,
+                schema_drift,
+                physical,
+                check_delta: check_delta.as_deref(),
                 file: file.as_deref(),
             })
         }
@@ -2008,50 +2098,106 @@ fn format_one<'a>(
         }
     };
     let source = &stored.text;
-    let encoded = |text: &str| {
-        let mut bytes = Vec::new();
-        write_stored(&stored, text, &mut bytes).map(|()| bytes)
-    };
-
-    let outcome = pipeline.format(source);
-    if let Some(formatted) = outcome.output() {
-        // A file that `oxabl format` cannot write is no drift in check mode: its
-        // refusal is reported as the write mode reports it.
-        if check && stored.encode(formatted).is_ok() {
-            let _ = writeln!(messages, "{}: would reformat", file.display());
-            result.would_change = true;
-        } else if stdout {
-            result.stdout = Some(encoded(formatted));
-        } else if let Err(e) = stored.encode(formatted).and_then(|bytes| match check {
-            true => Ok(()),
-            false => write_atomic(file, &bytes),
-        }) {
-            let _ = writeln!(messages, "error: cannot write {}: {e}", file.display());
-            result.io_error = true;
-        }
+    // A `.df` file named on the command line takes the formatter of the schema
+    // crate; a walk of a directory never finds one (`root_extensions`).
+    let df = is_df_file(file);
+    let outcome = (!df).then(|| pipeline.format(source));
+    let (df_text, df_note) = if df {
+        format_df_text(source, &stored)
     } else {
-        // Unchanged or a refusal: nothing to write in any mode, and --stdout
-        // still emits the original bytes so a pipeline never loses the file.
-        if let Some(not_formatted) = outcome.not_formatted() {
-            // A contained panic keeps its own wording — the reason alone
-            // reads as an ordinary refusal, and an oxabl bug should not
-            // (R5).
+        (None, None)
+    };
+    let output = match &outcome {
+        Some(outcome) => outcome.output(),
+        None => df_text.as_deref(),
+    };
+    if let Some(formatted) = output {
+        write_formatted(&mut result, &stored, formatted, check, stdout);
+        return result;
+    }
+    let note = match &outcome {
+        // A contained panic keeps its own wording — the reason alone reads as
+        // an ordinary refusal, and an oxabl bug should not (R5).
+        Some(outcome) => outcome.not_formatted().map(|not_formatted| {
             if not_formatted.is_internal_panic() {
-                let _ = writeln!(
-                    messages,
-                    "{}: internal panic while formatting; left unchanged ({})",
-                    file.display(),
+                format!(
+                    "internal panic while formatting; left unchanged ({})",
                     not_formatted.reason()
-                );
+                )
             } else {
-                let _ = writeln!(messages, "{}: {}", file.display(), not_formatted.reason());
+                not_formatted.reason().to_string()
             }
-        }
-        if stdout {
-            result.stdout = Some(encoded(source));
-        }
+        }),
+        None => df_note,
+    };
+    // Unchanged or a refusal: nothing to write in any mode, and --stdout still
+    // emits the original bytes so a pipeline never loses the file.
+    if let Some(note) = note {
+        let _ = writeln!(result.messages, "{}: {note}", file.display());
+    }
+    if stdout {
+        result.stdout = Some(encode_stored(&stored, source));
     }
     result
+}
+
+/// What `format` does with the text of a file that changed: says it would
+/// (`--check`), hands it back (`--stdout`) or writes it in place.
+fn write_formatted(
+    result: &mut FormattedFile<'_>,
+    stored: &oxabl_workspace::DecodedSource,
+    formatted: &str,
+    check: bool,
+    stdout: bool,
+) {
+    use std::fmt::Write as _;
+    let file = result.file;
+    // A file that `oxabl format` cannot write is no drift in check mode: its
+    // refusal is reported as the write mode reports it.
+    if check && stored.encode(formatted).is_ok() {
+        let _ = writeln!(result.messages, "{}: would reformat", file.display());
+        result.would_change = true;
+    } else if stdout {
+        result.stdout = Some(encode_stored(stored, formatted));
+    } else if let Err(e) = stored.encode(formatted).and_then(|bytes| match check {
+        true => Ok(()),
+        false => write_atomic(file, &bytes),
+    }) {
+        let _ = writeln!(
+            result.messages,
+            "error: cannot write {}: {e}",
+            file.display()
+        );
+        result.io_error = true;
+    }
+}
+
+/// `text` in the encoding that `stored` was read in.
+fn encode_stored(stored: &oxabl_workspace::DecodedSource, text: &str) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    write_stored(stored, text, &mut bytes).map(|()| bytes)
+}
+
+/// The formatted text of a `.df` file and, when there is none, why: a text with
+/// a parse error is left as it is, and a refusal says what it would change.
+fn format_df_text(
+    source: &str,
+    stored: &oxabl_workspace::DecodedSource,
+) -> (Option<String>, Option<String>) {
+    match oxabl_schema::format_df(source) {
+        oxabl_schema::DfFormat::Formatted(text) => {
+            // The count of the trailer is of the bytes of the file as stored.
+            let bytes = |part: &str| stored.encode(part).map_or(part.len(), |bytes| bytes.len());
+            let text = oxabl_schema::recount_trailer(&text, bytes);
+            // A file in another encoding can have the count already: no change.
+            ((text != source).then_some(text), None)
+        }
+        oxabl_schema::DfFormat::Unchanged => (
+            None,
+            oxabl_schema::df_parse_problem(source).map(|why| format!("not formatted: {why}")),
+        ),
+        oxabl_schema::DfFormat::Refused(why) => (None, Some(format!("not formatted: {why}"))),
+    }
 }
 
 /// `oxabl check`'s machine-readable report — **two findings keys**, not one

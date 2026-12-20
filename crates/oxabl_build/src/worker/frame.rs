@@ -121,6 +121,25 @@ pub enum Request<'a> {
     },
     Compile(&'a CompileRequest<'a>),
     View(&'a ViewRequest<'a>),
+    /// Names the one scratch database this worker may load a `.df` file into.
+    /// Only a worker that `oxabl build` started with the scratch command gets
+    /// it.
+    Scratch {
+        id: u64,
+        path: &'a str,
+    },
+    /// Dumps the schema of one connected database to a worker-side `.df` file.
+    DumpDf {
+        req: u64,
+        ldb: &'a str,
+        file: &'a str,
+    },
+    /// Loads a worker-side `.df` file into the scratch database.
+    LoadDf {
+        req: u64,
+        ldb: &'a str,
+        file: &'a str,
+    },
     Quit,
 }
 
@@ -166,6 +185,30 @@ fn line(kind: &str, fields: &[Vec<u8>]) -> Result<Vec<u8>, String> {
     }
     out.push(b'\n');
     Ok(out)
+}
+
+/// `COMPILE` and its `UNIT` lines.
+fn compile_lines(request: &CompileRequest<'_>, codec: &Codec) -> Result<Vec<Vec<u8>>, String> {
+    let text = |value: &str| codec.encode(value);
+    let number = |value: u64| value.to_string().into_bytes();
+    let flag = |value: bool| number(u64::from(value));
+    let mut lines = vec![line(
+        "COMPILE",
+        &[
+            number(request.req),
+            number(request.propath),
+            number(request.options),
+            text(request.stage)?,
+            text(request.xref)?,
+            flag(request.debug_list),
+            flag(request.listing),
+            number(request.units.len() as u64),
+        ],
+    )?];
+    for unit in request.units {
+        lines.push(line("UNIT", &[number(request.req), text(unit)?])?);
+    }
+    Ok(lines)
 }
 
 /// The line of a `VIEW` request.
@@ -269,27 +312,19 @@ impl Request<'_> {
                 }
                 Ok(vec![line("OPTIONS", &fields)?])
             }
-            Request::Compile(request) => {
-                let flag = |value: bool| number(u64::from(value));
-                let mut lines = vec![line(
-                    "COMPILE",
-                    &[
-                        number(request.req),
-                        number(request.propath),
-                        number(request.options),
-                        text(request.stage)?,
-                        text(request.xref)?,
-                        flag(request.debug_list),
-                        flag(request.listing),
-                        number(request.units.len() as u64),
-                    ],
-                )?];
-                for unit in request.units {
-                    lines.push(line("UNIT", &[number(request.req), text(unit)?])?);
-                }
-                Ok(lines)
-            }
+            Request::Compile(request) => compile_lines(request, codec),
             Request::View(request) => view_lines(request, codec),
+            Request::Scratch { id, path } => {
+                Ok(vec![line("SCRATCH", &[number(*id), text(path)?])?])
+            }
+            Request::DumpDf { req, ldb, file } => Ok(vec![line(
+                "DUMPDF",
+                &[number(*req), text(ldb)?, text(file)?],
+            )?]),
+            Request::LoadDf { req, ldb, file } => Ok(vec![line(
+                "LOADDF",
+                &[number(*req), text(ldb)?, text(file)?],
+            )?]),
             Request::Quit => Ok(vec![line("QUIT", &[])?]),
         }
     }
@@ -408,6 +443,26 @@ pub enum Reply {
     },
     End {
         req: String,
+    },
+    /// A `DUMPDF` worked: the size of the file it wrote.
+    Dumped {
+        req: String,
+        ldb: Vec<u8>,
+        bytes: String,
+    },
+    /// A `DUMPDF` or `LOADDF` that did not run: the reason.
+    Failed {
+        req: String,
+        text: Vec<u8>,
+    },
+    /// A `LOADDF` worked.
+    Loaded {
+        req: String,
+    },
+    /// A `LOADDF` ran and the load reported errors: the text of the error file.
+    LoadErr {
+        req: String,
+        text: Vec<u8>,
     },
     Bye,
     Error {
@@ -622,6 +677,34 @@ impl Reply {
                 expect(1, &fields)?;
                 Ok(Reply::End {
                     req: ascii(&take(&mut fields))?,
+                })
+            }
+            "DUMPED" => {
+                expect(3, &fields)?;
+                Ok(Reply::Dumped {
+                    req: ascii(&take(&mut fields))?,
+                    ldb: take(&mut fields),
+                    bytes: ascii(&take(&mut fields))?,
+                })
+            }
+            "FAILED" => {
+                expect(2, &fields)?;
+                Ok(Reply::Failed {
+                    req: ascii(&take(&mut fields))?,
+                    text: take(&mut fields),
+                })
+            }
+            "LOADED" => {
+                expect(1, &fields)?;
+                Ok(Reply::Loaded {
+                    req: ascii(&take(&mut fields))?,
+                })
+            }
+            "LOADERR" => {
+                expect(2, &fields)?;
+                Ok(Reply::LoadErr {
+                    req: ascii(&take(&mut fields))?,
+                    text: take(&mut fields),
                 })
             }
             "BYE" => {

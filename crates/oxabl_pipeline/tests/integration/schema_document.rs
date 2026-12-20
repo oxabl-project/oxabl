@@ -3,8 +3,9 @@
 
 use oxabl_common::FileId;
 use oxabl_pipeline::schema_document::{
-    ANOTHER_FILE, DfCompletionKind, DfSymbol, DfSymbolKind, MAX_OUTLINE_SYMBOLS, completion,
-    folding, hover, outline, tokens,
+    ANOTHER_FILE, DfCompletionKind, DfSymbol, DfSymbolKind, MAX_LENS_SITES, MAX_OUTLINE_SYMBOLS,
+    SchemaObject, completion, folding, hover, lens_sites, object_at, object_places, outline,
+    tokens, use_index_name,
 };
 use oxabl_pipeline::{SemanticKind, SemanticModifiers};
 use oxabl_schema::{DfTree, Schema, SchemaLoader, parse_df_tree};
@@ -665,4 +666,372 @@ fn the_tokens_are_sorted_and_do_not_overlap() {
 fn a_line_in_the_footer_has_no_attributes() {
     let (items, _) = at_bar("ADD TABLE \"t\"\n  AREA \"a\"\n.\nPSC\n|");
     assert!(items.is_empty(), "{items:?}");
+}
+
+fn table(name: &str) -> SchemaObject {
+    SchemaObject::Table {
+        table: name.to_string(),
+    }
+}
+
+fn field(table: &str, name: &str) -> SchemaObject {
+    SchemaObject::Field {
+        table: table.to_string(),
+        field: name.to_string(),
+    }
+}
+
+fn index(table: &str, name: &str) -> SchemaObject {
+    SchemaObject::Index {
+        table: table.to_string(),
+        index: name.to_string(),
+    }
+}
+
+fn sequence(name: &str) -> SchemaObject {
+    SchemaObject::Sequence {
+        sequence: name.to_string(),
+    }
+}
+
+/// The object at the first byte of the `n`th occurrence of `name` (with its
+/// quotes) in `text`.
+fn object_named(text: &str, quoted: &str, n: usize) -> Option<SchemaObject> {
+    object_at(&tree(text), at(text, quoted, n) + 1)
+}
+
+// The forms of the names of a header, one row for each: the object
+// that each name stands for.
+#[test]
+fn each_form_of_a_header_names_the_objects_it_places() {
+    /// The names of a header: the quoted name, which one, and its object.
+    type Names<'a> = &'a [(&'a str, usize, SchemaObject)];
+    let rows: &[(&str, Names)] = &[
+        ("ADD TABLE \"t\"\n", &[("\"t\"", 0, table("t"))]),
+        ("UPDATE TABLE \"t\"\n", &[("\"t\"", 0, table("t"))]),
+        ("DROP TABLE \"t\"\n", &[("\"t\"", 0, table("t"))]),
+        (
+            "RENAME TABLE \"a\" TO \"b\"\n",
+            &[("\"a\"", 0, table("a")), ("\"b\"", 0, table("b"))],
+        ),
+        (
+            "ADD FIELD \"f\" OF \"t\" AS integer\n",
+            &[("\"f\"", 0, field("t", "f")), ("\"t\"", 0, table("t"))],
+        ),
+        (
+            "UPDATE FIELD \"f\" OF \"t\"\n  FORMAT \"x\"\n",
+            &[("\"f\"", 0, field("t", "f")), ("\"t\"", 0, table("t"))],
+        ),
+        (
+            "DROP FIELD \"f\" OF \"t\"\n",
+            &[("\"f\"", 0, field("t", "f")), ("\"t\"", 0, table("t"))],
+        ),
+        (
+            "RENAME FIELD \"a\" OF \"t\" TO \"b\"\n",
+            &[
+                ("\"a\"", 0, field("t", "a")),
+                ("\"t\"", 0, table("t")),
+                ("\"b\"", 0, field("t", "b")),
+            ],
+        ),
+        (
+            "ADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"f\" ASCENDING\n",
+            &[
+                ("\"i\"", 0, index("t", "i")),
+                ("\"t\"", 0, table("t")),
+                ("\"f\"", 0, field("t", "f")),
+            ],
+        ),
+        (
+            "UPDATE PRIMARY INDEX \"i\" ON \"t\"\n",
+            &[("\"i\"", 0, index("t", "i")), ("\"t\"", 0, table("t"))],
+        ),
+        (
+            "DROP INDEX \"i\" ON \"t\"\n",
+            &[("\"i\"", 0, index("t", "i")), ("\"t\"", 0, table("t"))],
+        ),
+        (
+            "RENAME INDEX \"a\" TO \"b\" ON \"t\"\n",
+            &[
+                ("\"a\"", 0, index("t", "a")),
+                ("\"b\"", 0, index("t", "b")),
+                ("\"t\"", 0, table("t")),
+            ],
+        ),
+        ("ADD SEQUENCE \"s\"\n", &[("\"s\"", 0, sequence("s"))]),
+        ("DROP SEQUENCE \"s\"\n", &[("\"s\"", 0, sequence("s"))]),
+        (
+            "RENAME SEQUENCE \"a\" TO \"b\"\n",
+            &[("\"a\"", 0, sequence("a")), ("\"b\"", 0, sequence("b"))],
+        ),
+    ];
+    for (text, names) in rows {
+        for (quoted, n, expected) in names.iter() {
+            assert_eq!(
+                object_named(text, quoted, *n).as_ref(),
+                Some(expected),
+                "{quoted} in {text:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_place_that_is_no_name_of_an_object_has_none() {
+    let text = "# \"t\" in a comment\nADD TABLE \"t\"\n  AREA \"Data\"\n  VALEXP \"t > 1\"\n\n\
+        ADD FIELD \"f\" OF \"t\" AS integer\n  VALMSG \"t\"\n";
+    let tree = tree(text);
+    for (needle, n) in [
+        ("# ", 0),
+        ("AREA", 0),
+        ("\"Data\"", 0),
+        ("VALEXP \"t > 1\"", 0),
+        ("VALMSG \"t\"", 0),
+        ("AS integer", 0),
+    ] {
+        assert_eq!(object_at(&tree, at(text, needle, n) + 1), None, "{needle}");
+    }
+    // The end of the file, and a text with no directive.
+    assert_eq!(object_at(&tree, u32::try_from(text.len()).unwrap()), None);
+    assert_eq!(object_at(&self::tree(""), 0), None);
+}
+
+#[test]
+fn the_cursor_may_sit_on_either_end_of_a_name() {
+    let text = "ADD TABLE \"cust\"\n";
+    let start = at(text, "cust", 0);
+    for offset in [start, start + 2, start + 4] {
+        assert_eq!(object_at(&tree(text), offset), Some(table("cust")));
+    }
+    // On a quote, outside the name itself.
+    assert_eq!(object_at(&tree(text), start - 1), None);
+}
+
+#[test]
+fn the_places_of_an_object_say_which_of_them_declare_it() {
+    let tree = tree(BASE);
+    let places = |object: &SchemaObject| -> Vec<(u32, bool)> {
+        object_places(&tree, object)
+            .into_iter()
+            .map(|place| (place.span.start, place.declares))
+            .collect()
+    };
+    // The field `cust-num`: declared, and named by the `INDEX-FIELD` of the index.
+    assert_eq!(
+        places(&field("CUST", "Cust-Num")),
+        [
+            (at(BASE, "\"cust-num\" OF", 0) + 1, true),
+            (at(BASE, "INDEX-FIELD \"cust-num\"", 0) + 13, false),
+        ],
+        "the case of a name does not matter"
+    );
+    // The table: declared once, named by each `OF` and `ON` after it.
+    let found = places(&table("cust"));
+    assert_eq!(found.iter().filter(|(_, declares)| *declares).count(), 1);
+    assert_eq!(found.len(), 1 + 3, "{found:?}");
+    assert!(found[0].1 && found[1..].iter().all(|(_, declares)| !declares));
+    // An object of another table with the same name is another object.
+    assert_eq!(places(&field("other", "cust-num")), []);
+    // A sequence.
+    assert_eq!(
+        places(&sequence("next-cust")),
+        [(at(BASE, "\"next-cust\"", 0) + 1, true)]
+    );
+
+    // The directives of a delta that change an object declare it too: they give
+    // it its own name.
+    let delta = self::tree(DELTA);
+    let found: Vec<bool> = object_places(&delta, &index("cust", "by-num"))
+        .into_iter()
+        .map(|place| place.declares)
+        .collect();
+    assert_eq!(found, [true]);
+    let found: Vec<bool> = object_places(&delta, &field("cust", "name"))
+        .into_iter()
+        .map(|place| place.declares)
+        .collect();
+    assert_eq!(
+        found,
+        [true, true],
+        "an UPDATE and a RENAME of the old name"
+    );
+    let renamed: Vec<bool> = object_places(&delta, &field("cust", "title"))
+        .into_iter()
+        .map(|place| place.declares)
+        .collect();
+    assert_eq!(renamed, [true], "the new name of the RENAME");
+}
+
+#[test]
+fn only_an_add_of_a_table_a_field_an_index_or_a_sequence_gets_a_lens() {
+    let sites = lens_sites(&tree(BASE));
+    let objects: Vec<&SchemaObject> = sites.iter().map(|site| &site.object).collect();
+    assert_eq!(
+        objects,
+        [
+            &table("cust"),
+            &field("cust", "cust-num"),
+            &field("cust", "name"),
+            &index("cust", "by-num"),
+            &sequence("next-cust"),
+        ]
+    );
+    // A lens is at the start of its directive, and its name is in it.
+    for site in &sites {
+        assert!(site.start < site.name || site.object == table("cust"));
+        assert_eq!(&BASE[site.start as usize..][..3], "ADD");
+    }
+    // A delta: only its `ADD` directives. An `UPDATE`, a `RENAME` and a `DROP`
+    // have none.
+    let delta = lens_sites(&tree(DELTA));
+    let objects: Vec<&SchemaObject> = delta.iter().map(|site| &site.object).collect();
+    assert_eq!(
+        objects,
+        [
+            &field("cust", "late"),
+            &index("cust", "by-late"),
+            &table("ledger")
+        ]
+    );
+}
+
+#[test]
+fn a_document_gets_at_most_the_limit_of_lenses() {
+    let text: String = (0..MAX_LENS_SITES + 50)
+        .map(|n| format!("ADD TABLE \"t{n}\"\n  AREA \"Data\"\n\n"))
+        .collect();
+    let sites = lens_sites(&tree(&text));
+    assert_eq!(sites.len(), MAX_LENS_SITES);
+    assert_eq!(sites[0].object, table("t0"));
+    assert_eq!(
+        sites[MAX_LENS_SITES - 1].object,
+        table(&format!("t{}", MAX_LENS_SITES - 1))
+    );
+}
+
+/// The text `use_index_name` finds in `phrase`, searching from the start of
+/// the first word, for the index `index`.
+fn use_index_of(phrase: &str, index: &str) -> Option<String> {
+    use_index_name(phrase, 0, index)
+        .map(|span| phrase[span.start as usize..span.end as usize].to_string())
+}
+
+#[test]
+fn the_use_index_of_a_phrase_is_read_to_the_end_of_that_phrase_and_no_further() {
+    // The name, as written.
+    assert_eq!(
+        use_index_of("customer NO-LOCK USE-INDEX Region.\n", "Region").as_deref(),
+        Some("Region")
+    );
+    // Case does not matter, and an abbreviation of the index is the index.
+    assert_eq!(
+        use_index_of("customer USE-INDEX region.", "Region").as_deref(),
+        Some("region")
+    );
+    assert_eq!(
+        use_index_of("customer USE-INDEX Reg.", "Region").as_deref(),
+        Some("Reg")
+    );
+    // Another index, and a name that is longer than the index.
+    assert_eq!(use_index_of("customer USE-INDEX Other.", "Region"), None);
+    assert_eq!(use_index_of("customer USE-INDEX RegionX.", "Region"), None);
+    // The phrase of the next table in a `FOR`: a comma ends the phrase.
+    let two = "customer NO-LOCK, EACH order USE-INDEX Region:\n";
+    assert_eq!(use_index_of(two, "Region"), None);
+    // A period of a qualified name does not end the phrase; the one that ends
+    // the statement does.
+    assert_eq!(
+        use_index_of(
+            "customer WHERE customer.Region = 1 USE-INDEX Region.",
+            "Region"
+        )
+        .as_deref(),
+        Some("Region")
+    );
+    assert_eq!(
+        use_index_of(
+            "customer WHERE customer.Region = 1.\nFIND x USE-INDEX Region.",
+            "Region"
+        ),
+        None
+    );
+    // A colon that ends a block header does; a colon of a method call does not.
+    assert_eq!(
+        use_index_of("customer:\nDISPLAY x USE-INDEX Region.", "Region"),
+        None
+    );
+    assert_eq!(
+        use_index_of("customer WHERE h:Name = 1 USE-INDEX Region:", "Region").as_deref(),
+        Some("Region")
+    );
+    // The `USE-INDEX` of a `CAN-FIND` inside the phrase is another phrase.
+    let inner = "customer WHERE CAN-FIND(order USE-INDEX Region) USE-INDEX Other.";
+    assert_eq!(use_index_of(inner, "Region"), None);
+    assert_eq!(use_index_of(inner, "Other").as_deref(), Some("Other"));
+    // A comment between the words.
+    assert_eq!(
+        use_index_of("customer /* USE-INDEX Other */ USE-INDEX Region.", "Region").as_deref(),
+        Some("Region")
+    );
+    // No `USE-INDEX` at all.
+    assert_eq!(use_index_of("customer NO-LOCK.", "Region"), None);
+}
+
+#[test]
+fn a_use_index_past_the_window_is_not_placed() {
+    let filler = "x = 1 AND ".repeat(1_000);
+    let phrase = format!("customer WHERE {filler}y = 2 USE-INDEX Region.");
+    assert!(phrase.len() > 8192);
+    assert_eq!(use_index_of(&phrase, "Region"), None);
+    let near = format!(
+        "customer WHERE {}y = 2 USE-INDEX Region.",
+        "x = 1 AND ".repeat(10)
+    );
+    assert_eq!(use_index_of(&near, "Region").as_deref(), Some("Region"));
+}
+
+#[test]
+fn the_search_starts_where_it_is_told() {
+    let text = "FIND a USE-INDEX One.\nFIND b USE-INDEX Two.\n";
+    let second = u32::try_from(text.find("b USE").unwrap()).unwrap();
+    assert!(use_index_name(text, second, "One").is_none());
+    let found = use_index_name(text, second, "Two").unwrap();
+    assert_eq!(&text[found.start as usize..found.end as usize], "Two");
+    // An offset past the text, or inside a character, gives nothing and never panics.
+    assert!(use_index_name(text, 10_000, "Two").is_none());
+    assert!(use_index_name("é USE-INDEX Two.", 1, "Two").is_none());
+}
+
+#[test]
+fn a_referent_of_the_schema_is_the_declaration_that_go_to_definition_gives() {
+    let mut fs = oxabl_workspace::InMemoryFileSystem::new();
+    let path = std::path::PathBuf::from("/ws/shop.df");
+    fs.insert(path.clone(), BASE);
+    let (schema, _) = SchemaLoader::load_files(std::slice::from_ref(&path), &fs);
+    let referent = oxabl_pipeline::Referent::of_schema(&schema, &field("CUST", "NAME")).unwrap();
+    assert_eq!(referent.name, "name");
+    assert_eq!(referent.declarations().len(), 1);
+    assert_eq!(referent.declarations()[0].path, path);
+    assert!(!referent.is_local());
+    assert!(!referent.is_member());
+    let table_referent = oxabl_pipeline::Referent::of_schema(&schema, &table("cust")).unwrap();
+    assert_eq!(table_referent.name, "cust");
+    // A sequence is a referent too: the files that read it are searched.
+    let sequence_referent =
+        oxabl_pipeline::Referent::of_schema(&schema, &sequence("NEXT-CUST")).unwrap();
+    assert_eq!(sequence_referent.name, "next-cust");
+    assert_eq!(sequence_referent.declarations().len(), 1);
+    assert!(!sequence_referent.is_local());
+    // No key in code resolves to an index or a name the schema lacks.
+    for object in [
+        index("cust", "by-num"),
+        sequence("nothing"),
+        field("cust", "nothing"),
+        table("nothing"),
+    ] {
+        assert!(
+            oxabl_pipeline::Referent::of_schema(&schema, &object).is_none(),
+            "{object:?}"
+        );
+    }
 }

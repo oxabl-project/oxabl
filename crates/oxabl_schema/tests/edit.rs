@@ -1,0 +1,853 @@
+//! Black-box tests of the `.df` edit engine (`docs/design/schema-edit.md`):
+//! a golden for each kind of edit, the errors, the places a rename edits and
+//! the places it only reports, and the trailer count. All inputs are synthetic.
+
+use oxabl_common::FileId;
+use oxabl_schema::{
+    AttrText, DfEdit, EDITS_MAX, EditError, EditPlan, LineEnd, NameProblem, ObjectRef, apply_text,
+    parse_df_tree, plan_edits, trailer, trailer_count,
+};
+
+/// The schema that most tests edit. Its text before the trailer is `BODY`.
+const BODY: &str = "ADD SEQUENCE \"NextOrder\"
+  INITIAL 1
+  INCREMENT 1
+  CYCLE-ON-LIMIT no
+
+ADD TABLE \"Customer\"
+  AREA \"Schema Area\"
+  VALEXP \"CAN-FIND(FIRST Order WHERE Order.Id = Id)\"
+  VALMSG \"Needs an order.\"
+
+ADD FIELD \"Id\" OF \"Customer\" AS integer 
+  FORMAT \"->>>9\"
+  ORDER 10
+
+ADD FIELD \"Name\" OF \"Customer\" AS character 
+  FORMAT \"x(20)\" # the name
+  ORDER 20
+
+ADD TABLE \"Order\"
+  AREA \"Schema Area\"
+
+ADD FIELD \"Id\" OF \"Order\" AS integer 
+  ORDER 10
+
+ADD INDEX \"ById\" ON \"Customer\" 
+  AREA \"Schema Area\"
+  PRIMARY
+  INDEX-FIELD \"Id\" ASCENDING 
+
+ADD INDEX \"ById\" ON \"Order\" 
+  INDEX-FIELD \"Id\" ASCENDING 
+
+";
+
+/// `body` and the trailer that is right for it.
+fn df(body: &str) -> String {
+    format!(
+        "{body}{}",
+        trailer("utf-8", trailer_count(body), LineEnd::Lf)
+    )
+}
+
+fn plan(text: &str, edits: &[DfEdit]) -> Result<EditPlan, EditError> {
+    plan_edits(&parse_df_tree(text, FileId::new(1)), edits)
+}
+
+/// The text after `edits`; the plan must be made.
+fn edited(text: &str, edits: &[DfEdit]) -> String {
+    let plan = plan(text, edits).expect("the edits plan");
+    apply_text(text, &plan)
+}
+
+/// The edits of `body` as the body that they make, with the trailer made again.
+fn edited_body(body: &str, edits: &[DfEdit]) -> String {
+    edited(&df(body), edits)
+}
+
+fn set(object: ObjectRef, keyword: &str, value: Option<&str>) -> DfEdit {
+    DfEdit::SetAttribute {
+        object,
+        attribute: AttrText {
+            keyword: keyword.to_string(),
+            value: value.map(str::to_string),
+        },
+    }
+}
+
+fn remove_attribute(object: ObjectRef, keyword: &str) -> DfEdit {
+    DfEdit::RemoveAttribute {
+        object,
+        keyword: keyword.to_string(),
+    }
+}
+
+fn rename(object: ObjectRef, new_name: &str) -> DfEdit {
+    DfEdit::Rename {
+        object,
+        new_name: new_name.to_string(),
+    }
+}
+
+fn customer_id() -> ObjectRef {
+    ObjectRef::field("Customer", "Id")
+}
+
+// ---------------------------------------------------------------------------
+// Set and remove an attribute
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_set_replaces_the_attribute_and_keeps_the_comment_on_its_line() {
+    let after = edited_body(
+        BODY,
+        &[set(
+            ObjectRef::field("Customer", "Name"),
+            "FORMAT",
+            Some("\"x(30)\""),
+        )],
+    );
+    let expected = BODY.replace("FORMAT \"x(20)\" # the name", "FORMAT \"x(30)\" # the name");
+    assert_eq!(after, df(&expected));
+}
+
+#[test]
+fn a_set_of_a_missing_attribute_adds_a_line_after_the_last_one() {
+    let after = edited_body(
+        BODY,
+        &[set(ObjectRef::table("Order"), "LABEL", Some("\"Orders\""))],
+    );
+    let expected = BODY.replace(
+        "ADD TABLE \"Order\"\n  AREA \"Schema Area\"\n",
+        "ADD TABLE \"Order\"\n  AREA \"Schema Area\"\n  LABEL \"Orders\"\n",
+    );
+    assert_eq!(after, df(&expected));
+}
+
+#[test]
+fn a_set_of_an_attribute_on_a_directive_with_none_adds_the_first_line() {
+    let text = df("ADD TABLE \"t\"\n\nADD FIELD \"f\" OF \"t\" AS integer \n\n");
+    let after = edited(
+        &text,
+        &[set(ObjectRef::field("t", "f"), "ORDER", Some("10"))],
+    );
+    assert_eq!(
+        after,
+        df("ADD TABLE \"t\"\n\nADD FIELD \"f\" OF \"t\" AS integer \n  ORDER 10\n\n")
+    );
+}
+
+#[test]
+fn an_added_line_goes_after_a_comment_that_ends_the_last_line() {
+    let text = "ADD TABLE \"t\"\n  AREA \"a\" # the area\n\n";
+    let after = edited(text, &[set(ObjectRef::table("t"), "LABEL", Some("\"l\""))]);
+    assert_eq!(
+        after,
+        "ADD TABLE \"t\"\n  AREA \"a\" # the area\n  LABEL \"l\"\n\n"
+    );
+}
+
+#[test]
+fn a_set_of_the_same_text_makes_no_edit() {
+    let plan = plan(
+        &df(BODY),
+        &[set(customer_id(), "FORMAT", Some("\"->>>9\""))],
+    )
+    .expect("plans");
+    assert_eq!(plan.edits, []);
+}
+
+#[test]
+fn a_set_of_a_flag_replaces_the_keyword_that_clears_it() {
+    let text =
+        "ADD FIELD \"f\" OF \"t\" AS integer \n  NULL-ALLOWED\n  ORDER 1\n\nADD TABLE \"t\"\n";
+    let after = edited(text, &[set(ObjectRef::field("t", "f"), "MANDATORY", None)]);
+    assert_eq!(
+        after,
+        "ADD FIELD \"f\" OF \"t\" AS integer \n  MANDATORY\n  ORDER 1\n\nADD TABLE \"t\"\n"
+    );
+}
+
+#[test]
+fn removing_an_attribute_that_is_alone_on_its_line_removes_the_line() {
+    let after = edited_body(
+        BODY,
+        &[remove_attribute(ObjectRef::field("Order", "Id"), "ORDER")],
+    );
+    let expected = BODY.replace(
+        "ADD FIELD \"Id\" OF \"Order\" AS integer \n  ORDER 10\n",
+        "ADD FIELD \"Id\" OF \"Order\" AS integer \n",
+    );
+    assert_eq!(after, df(&expected));
+}
+
+#[test]
+fn removing_an_attribute_keeps_the_comment_that_follows_it() {
+    let after = edited_body(
+        BODY,
+        &[remove_attribute(
+            ObjectRef::field("Customer", "Name"),
+            "FORMAT",
+        )],
+    );
+    let expected = BODY.replace("  FORMAT \"x(20)\" # the name\n", "  # the name\n");
+    assert_eq!(after, df(&expected));
+}
+
+#[test]
+fn removing_one_of_two_attributes_on_a_line_keeps_the_other() {
+    let text = "ADD TABLE \"t\"\n  AREA \"a\" LABEL \"b\"\n  HIDDEN\n";
+    let after = edited(text, &[remove_attribute(ObjectRef::table("t"), "LABEL")]);
+    assert_eq!(after, "ADD TABLE \"t\"\n  AREA \"a\"\n  HIDDEN\n");
+    let after = edited(text, &[remove_attribute(ObjectRef::table("t"), "AREA")]);
+    assert_eq!(after, "ADD TABLE \"t\"\n  LABEL \"b\"\n  HIDDEN\n");
+}
+
+#[test]
+fn removing_a_keyword_that_repeats_removes_each_of_its_lines() {
+    let text = "ADD INDEX \"i\" ON \"t\" \n  UNIQUE\n  INDEX-FIELD \"a\" ASCENDING \n  INDEX-FIELD \"b\" ASCENDING \n\nADD TABLE \"t\"\n";
+    let after = edited(
+        text,
+        &[remove_attribute(ObjectRef::index("t", "i"), "INDEX-FIELD")],
+    );
+    assert_eq!(
+        after,
+        "ADD INDEX \"i\" ON \"t\" \n  UNIQUE\n\nADD TABLE \"t\"\n"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Add and remove a directive
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_directive_is_added_after_the_add_of_an_object() {
+    let new = "ADD FIELD \"Email\" OF \"Customer\" AS character \n  ORDER 30\n\n";
+    let after = edited_body(
+        BODY,
+        &[DfEdit::AddDirective {
+            after: Some(ObjectRef::field("Customer", "Name")),
+            directive: new.to_string(),
+        }],
+    );
+    let expected = BODY.replace(
+        "  ORDER 20\n\nADD TABLE \"Order\"",
+        &format!("  ORDER 20\n\n{}\n\nADD TABLE \"Order\"", new.trim_end()),
+    );
+    assert_eq!(after, df(&expected));
+}
+
+#[test]
+fn a_directive_with_no_object_goes_before_the_trailer() {
+    let new = "ADD SEQUENCE \"Last\"\n  INITIAL 5\n\n";
+    let after = edited_body(
+        BODY,
+        &[DfEdit::AddDirective {
+            after: None,
+            directive: new.to_string(),
+        }],
+    );
+    assert_eq!(after, df(&format!("{BODY}{new}")));
+}
+
+#[test]
+fn a_directive_is_added_at_the_end_of_a_text_with_no_trailer() {
+    let text = "ADD TABLE \"t\"\n  AREA \"a\"\n";
+    let after = edited(
+        text,
+        &[DfEdit::AddDirective {
+            after: None,
+            directive: "ADD TABLE \"u\"\n\n".to_string(),
+        }],
+    );
+    assert_eq!(
+        after,
+        "ADD TABLE \"t\"\n  AREA \"a\"\n\nADD TABLE \"u\"\n\n"
+    );
+}
+
+#[test]
+fn a_removed_table_takes_its_fields_and_indexes_and_lists_the_names_it_leaves() {
+    let text = df(BODY);
+    let tree = parse_df_tree(&text, FileId::new(1));
+    let plan = plan_edits(
+        &tree,
+        &[DfEdit::RemoveDirective {
+            object: ObjectRef::table("Order"),
+        }],
+    )
+    .expect("plans");
+    let expected = BODY
+        .replace("ADD TABLE \"Order\"\n  AREA \"Schema Area\"\n\n", "")
+        .replace(
+            "ADD FIELD \"Id\" OF \"Order\" AS integer \n  ORDER 10\n\n",
+            "",
+        )
+        .replace(
+            "ADD INDEX \"ById\" ON \"Order\" \n  INDEX-FIELD \"Id\" ASCENDING \n\n",
+            "",
+        );
+    assert_eq!(apply_text(&text, &plan), df(&expected));
+    // The expression and the message of `Customer` hold the word `Order`: they
+    // are shown, not edited.
+    let listed: Vec<&str> = plan
+        .untouched
+        .iter()
+        .map(|u| &text[u.span.start as usize..u.span.end as usize])
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "\"CAN-FIND(FIRST Order WHERE Order.Id = Id)\"",
+            "\"Needs an order.\"",
+        ]
+    );
+}
+
+#[test]
+fn a_removed_field_leaves_the_index_field_that_names_it_and_lists_it() {
+    let text = df(BODY);
+    let plan = plan(
+        &text,
+        &[DfEdit::RemoveDirective {
+            object: customer_id(),
+        }],
+    )
+    .expect("plans");
+    let expected = BODY.replace(
+        "ADD FIELD \"Id\" OF \"Customer\" AS integer \n  FORMAT \"->>>9\"\n  ORDER 10\n\n",
+        "",
+    );
+    assert_eq!(apply_text(&text, &plan), df(&expected));
+    let listed: Vec<&str> = plan
+        .untouched
+        .iter()
+        .map(|u| &text[u.span.start as usize..u.span.end as usize])
+        .filter(|text| text.starts_with("\"Id\""))
+        .collect();
+    assert_eq!(listed, ["\"Id\""], "the INDEX-FIELD of Customer");
+}
+
+#[test]
+fn a_removed_sequence_takes_only_its_directive() {
+    let after = edited_body(
+        BODY,
+        &[DfEdit::RemoveDirective {
+            object: ObjectRef::sequence("nextorder"),
+        }],
+    );
+    let expected = BODY.replace(
+        "ADD SEQUENCE \"NextOrder\"\n  INITIAL 1\n  INCREMENT 1\n  CYCLE-ON-LIMIT no\n\n",
+        "",
+    );
+    assert_eq!(after, df(&expected));
+}
+
+#[test]
+fn a_comment_between_directives_stays_when_the_directive_after_it_goes() {
+    let text = "ADD TABLE \"a\"\n\n# about b\nADD TABLE \"b\"\n  AREA \"x\"\n\nADD TABLE \"c\"\n";
+    let after = edited(
+        text,
+        &[DfEdit::RemoveDirective {
+            object: ObjectRef::table("b"),
+        }],
+    );
+    assert_eq!(after, "ADD TABLE \"a\"\n\n# about b\nADD TABLE \"c\"\n");
+}
+
+// ---------------------------------------------------------------------------
+// Rename
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_renamed_table_changes_every_header_that_names_it() {
+    let after = edited_body(BODY, &[rename(ObjectRef::table("Customer"), "Client")]);
+    let expected = BODY
+        .replace("ADD TABLE \"Customer\"", "ADD TABLE \"Client\"")
+        .replace("OF \"Customer\"", "OF \"Client\"")
+        .replace("ON \"Customer\"", "ON \"Client\"");
+    assert_eq!(after, df(&expected));
+}
+
+#[test]
+fn a_renamed_field_changes_the_index_fields_of_its_own_table_only() {
+    let after = edited_body(BODY, &[rename(customer_id(), "CustId")]);
+    let expected = BODY
+        .replace(
+            "ADD FIELD \"Id\" OF \"Customer\"",
+            "ADD FIELD \"CustId\" OF \"Customer\"",
+        )
+        .replace(
+            "  PRIMARY\n  INDEX-FIELD \"Id\" ASCENDING ",
+            "  PRIMARY\n  INDEX-FIELD \"CustId\" ASCENDING ",
+        );
+    assert_eq!(after, df(&expected));
+    assert!(
+        after.contains("ADD INDEX \"ById\" ON \"Order\" \n  INDEX-FIELD \"Id\" ASCENDING "),
+        "the index of Order names its own Id"
+    );
+}
+
+#[test]
+fn a_renamed_index_and_a_renamed_sequence_change_their_headers() {
+    let after = edited_body(
+        BODY,
+        &[
+            rename(ObjectRef::index("Order", "ById"), "ByKey"),
+            rename(ObjectRef::sequence("NextOrder"), "NextOrderNo"),
+        ],
+    );
+    let expected = BODY
+        .replace(
+            "ADD INDEX \"ById\" ON \"Order\"",
+            "ADD INDEX \"ByKey\" ON \"Order\"",
+        )
+        .replace("ADD SEQUENCE \"NextOrder\"", "ADD SEQUENCE \"NextOrderNo\"");
+    assert_eq!(after, df(&expected));
+}
+
+#[test]
+fn a_rename_edits_the_names_of_the_delta_directives_that_name_the_object() {
+    let text = "ADD TABLE \"t\"\n\nADD FIELD \"a\" OF \"t\" AS integer \n\nRENAME FIELD \"a\" OF \"t\" TO \"b\"\n\nUPDATE FIELD \"b\" OF \"t\"\n  ORDER 1\n\nDROP FIELD \"a\" OF \"t\"\n";
+    let after = edited(text, &[rename(ObjectRef::field("t", "a"), "c")]);
+    // `b` is the name that the file gives after the rename: it is another name.
+    assert_eq!(
+        after,
+        "ADD TABLE \"t\"\n\nADD FIELD \"c\" OF \"t\" AS integer \n\nRENAME FIELD \"c\" OF \"t\" TO \"b\"\n\nUPDATE FIELD \"b\" OF \"t\"\n  ORDER 1\n\nDROP FIELD \"c\" OF \"t\"\n"
+    );
+    let after = edited(text, &[rename(ObjectRef::table("t"), "u")]);
+    assert_eq!(
+        after,
+        "ADD TABLE \"u\"\n\nADD FIELD \"a\" OF \"u\" AS integer \n\nRENAME FIELD \"a\" OF \"u\" TO \"b\"\n\nUPDATE FIELD \"b\" OF \"u\"\n  ORDER 1\n\nDROP FIELD \"a\" OF \"u\"\n"
+    );
+}
+
+#[test]
+fn the_to_name_of_a_rename_is_edited_when_it_is_the_name_of_the_object() {
+    let text = "ADD TABLE \"t\"\n\nADD FIELD \"b\" OF \"t\" AS integer \n\nRENAME FIELD \"a\" OF \"t\" TO \"b\"\n";
+    let after = edited(text, &[rename(ObjectRef::field("t", "b"), "d")]);
+    assert_eq!(
+        after,
+        "ADD TABLE \"t\"\n\nADD FIELD \"d\" OF \"t\" AS integer \n\nRENAME FIELD \"a\" OF \"t\" TO \"d\"\n"
+    );
+}
+
+#[test]
+fn a_name_in_an_expression_a_trigger_or_an_annotation_is_listed_and_not_edited() {
+    let text = "@Marker(Customer)\nADD TABLE \"Customer\"\n  VALEXP \"Customer.Id > 0\"\n  VALMSG \"Customer needs an id.\"\n  TABLE-TRIGGER \"CREATE\" NO-OVERRIDE PROCEDURE \"trg/Customer.p\" CRC \"1\" \n\nADD FIELD \"Id\" OF \"Customer\" AS integer \n  VALEXP \"Id > 0\"\n";
+    let tree = parse_df_tree(text, FileId::new(1));
+    let plan = plan_edits(&tree, &[rename(ObjectRef::table("Customer"), "Client")]).expect("plans");
+    let after = apply_text(text, &plan);
+    assert!(after.contains("ADD TABLE \"Client\""));
+    assert!(after.contains("OF \"Client\""));
+    let listed: Vec<&str> = plan
+        .untouched
+        .iter()
+        .map(|u| &text[u.span.start as usize..u.span.end as usize])
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "@Marker(Customer)",
+            "\"Customer.Id > 0\"",
+            "\"Customer needs an id.\"",
+            "\"trg/Customer.p\"",
+        ]
+    );
+    for u in &plan.untouched {
+        assert!(
+            after.contains(&text[u.span.start as usize..u.span.end as usize]),
+            "a listed place is in the new text as it was"
+        );
+    }
+}
+
+#[test]
+fn a_rename_that_changes_only_the_case_is_allowed_and_a_taken_name_is_not() {
+    let after = edited_body(BODY, &[rename(ObjectRef::table("Order"), "ORDER")]);
+    assert!(after.contains("ADD TABLE \"ORDER\""));
+    let taken = plan(&df(BODY), &[rename(ObjectRef::table("Order"), "customer")]);
+    assert_eq!(
+        taken,
+        Err(EditError::NameTaken(ObjectRef::table("customer")))
+    );
+    // A field name is taken in its own table only: `Name` is free in `Order`.
+    assert!(
+        plan(
+            &df(BODY),
+            &[rename(ObjectRef::field("Order", "Id"), "Name")]
+        )
+        .is_ok()
+    );
+    let taken = plan(&df(BODY), &[rename(customer_id(), "name")]);
+    assert!(matches!(taken, Err(EditError::NameTaken(_))));
+}
+
+/// A rename that would make a file with `RENAME` directives load with a
+/// warning that it did not give before is refused: the directives name objects
+/// by the names that the file gives them in order, which the edit engine does
+/// not follow.
+fn assert_breaks_the_load(body: &str, edit: DfEdit) {
+    let text = df(body);
+    match plan(&text, &[edit]) {
+        Err(EditError::ChangesTheLoad(message)) => {
+            assert!(message.contains("SCHEMA0020"), "{message}");
+        }
+        other => panic!("the plan was not refused: {other:?}"),
+    }
+}
+
+#[test]
+fn a_rename_onto_the_new_name_of_a_rename_directive_is_refused() {
+    let body = "ADD TABLE \"a\"\n\nADD TABLE \"x\"\n\nRENAME TABLE \"x\" TO \"b\"\n\n";
+    assert_breaks_the_load(body, rename(ObjectRef::table("a"), "b"));
+    let body = "ADD TABLE \"t\"\n\nADD FIELD \"f\" OF \"t\" AS integer\n\n\
+                ADD FIELD \"h\" OF \"t\" AS integer\n\nRENAME FIELD \"h\" OF \"t\" TO \"k\"\n\n";
+    assert_breaks_the_load(body, rename(ObjectRef::field("t", "f"), "k"));
+}
+
+#[test]
+fn a_rename_of_a_field_of_a_table_that_a_rename_directive_renames_is_refused() {
+    // `UPDATE FIELD "f" OF "u"` names the field through the new name of the table.
+    let body = "ADD TABLE \"t\"\n\nADD FIELD \"f\" OF \"t\" AS integer\n\n\
+                RENAME TABLE \"t\" TO \"u\"\n\nUPDATE FIELD \"f\" OF \"u\"\n  LABEL \"x\"\n\n";
+    assert_breaks_the_load(body, rename(ObjectRef::field("t", "f"), "g"));
+    // Control: the same rename of a file with no `RENAME` is planned.
+    let plain = "ADD TABLE \"t\"\n\nADD FIELD \"f\" OF \"t\" AS integer\n\n";
+    assert!(plan(&df(plain), &[rename(ObjectRef::field("t", "f"), "g")]).is_ok());
+}
+
+#[test]
+fn a_rename_that_a_rename_directive_follows_is_planned() {
+    // Control for the guard: a file with a `RENAME` that the edit keeps whole.
+    let body = "ADD TABLE \"a\"\n\nADD TABLE \"x\"\n\nRENAME TABLE \"x\" TO \"y\"\n\n";
+    let after = edited_body(body, &[rename(ObjectRef::table("a"), "c")]);
+    assert!(after.contains("ADD TABLE \"c\""), "{after}");
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_object_the_file_does_not_have_is_not_found() {
+    let text = df(BODY);
+    for object in [
+        ObjectRef::table("Nope"),
+        ObjectRef::field("Customer", "Nope"),
+        ObjectRef::field("Nope", "Id"),
+        ObjectRef::index("Customer", "Nope"),
+        ObjectRef::sequence("Nope"),
+    ] {
+        let result = plan(&text, &[rename(object.clone(), "Other")]);
+        assert_eq!(result, Err(EditError::NotFound(object)));
+    }
+    // A field with no table, and a kind that no edit names.
+    let bare = ObjectRef {
+        table: None,
+        ..customer_id()
+    };
+    assert!(matches!(
+        plan(&text, &[rename(bare, "Other")]),
+        Err(EditError::NotFound(_))
+    ));
+}
+
+#[test]
+fn an_object_in_two_adds_is_ambiguous() {
+    let text = "ADD TABLE \"t\"\n  AREA \"a\"\n\nADD TABLE \"T\"\n  AREA \"b\"\n";
+    for edit in [
+        set(ObjectRef::table("t"), "LABEL", Some("\"x\"")),
+        rename(ObjectRef::table("t"), "u"),
+    ] {
+        assert_eq!(
+            plan(text, &[edit]),
+            Err(EditError::Ambiguous(ObjectRef::table("t"), 2))
+        );
+    }
+}
+
+#[test]
+fn two_edits_of_one_byte_overlap() {
+    let text = df(BODY);
+    let both = [
+        set(customer_id(), "FORMAT", Some("\"9\"")),
+        set(customer_id(), "FORMAT", Some("\"99\"")),
+    ];
+    assert!(matches!(plan(&text, &both), Err(EditError::Overlap(_))));
+    // A rename and the removal of a directive that holds the renamed name.
+    let both = [
+        rename(ObjectRef::table("Order"), "Purchase"),
+        DfEdit::RemoveDirective {
+            object: ObjectRef::field("Order", "Id"),
+        },
+    ];
+    assert!(matches!(plan(&text, &both), Err(EditError::Overlap(_))));
+    // Edits of different bytes, and insertions at one place, do not.
+    let two = [
+        set(customer_id(), "FORMAT", Some("\"9\"")),
+        set(ObjectRef::field("Order", "Id"), "FORMAT", Some("\"9\"")),
+    ];
+    assert!(plan(&text, &two).is_ok());
+}
+
+#[test]
+fn insertions_at_one_place_keep_the_order_of_their_edits() {
+    let text = "ADD TABLE \"t\"\n  AREA \"a\"\n";
+    let after = edited(
+        text,
+        &[
+            set(ObjectRef::table("t"), "LABEL", Some("\"1\"")),
+            set(ObjectRef::table("t"), "HIDDEN", None),
+        ],
+    );
+    assert_eq!(
+        after,
+        "ADD TABLE \"t\"\n  AREA \"a\"\n  LABEL \"1\"\n  HIDDEN\n"
+    );
+}
+
+#[test]
+fn a_line_added_to_a_directive_comes_before_a_directive_added_after_it() {
+    let text = "ADD TABLE \"t\"\n  AREA \"a\"\n\nADD TABLE \"u\"\n";
+    // The directive comes first in the list, so only the rule of the plan puts
+    // the attribute in `t`.
+    let after = edited(
+        text,
+        &[
+            DfEdit::AddDirective {
+                after: Some(ObjectRef::table("t")),
+                directive: "ADD TABLE \"n\"\n\n".to_string(),
+            },
+            set(ObjectRef::table("t"), "LABEL", Some("\"l\"")),
+        ],
+    );
+    assert_eq!(
+        after,
+        "ADD TABLE \"t\"\n  AREA \"a\"\n  LABEL \"l\"\n\nADD TABLE \"n\"\n\nADD TABLE \"u\"\n"
+    );
+}
+
+#[test]
+fn a_new_name_that_is_not_a_schema_name_is_refused() {
+    let text = df(BODY);
+    let object = ObjectRef::table("Order");
+    for (name, problem) in [
+        ("", NameProblem::Empty),
+        ("1abc", NameProblem::FirstCharacter { character: '1' }),
+        (
+            "a b",
+            NameProblem::Character {
+                offset: 1,
+                character: ' ',
+            },
+        ),
+        ("DEFINE", NameProblem::Reserved),
+    ] {
+        assert_eq!(
+            plan(&text, &[rename(object.clone(), name)]),
+            Err(EditError::InvalidName(problem)),
+            "{name:?}"
+        );
+    }
+    let long = "a".repeat(33);
+    assert!(matches!(
+        plan(&text, &[rename(object, &long)]),
+        Err(EditError::InvalidName(NameProblem::TooLong { .. }))
+    ));
+}
+
+#[test]
+fn an_attribute_that_is_not_one_attribute_of_the_kind_is_refused() {
+    let text = df(BODY);
+    let table = ObjectRef::table("Order");
+    for (keyword, value) in [
+        ("NO-SUCH", Some("\"x\"")),
+        // An attribute of a field is not one of a table.
+        ("FORMAT", Some("\"x\"")),
+        // A value that holds a directive.
+        ("LABEL", Some("\"x\"\nADD TABLE \"z\"")),
+        // A keyword with a value that does not read.
+        ("LABEL", None),
+    ] {
+        let result = plan(&text, &[set(table.clone(), keyword, value)]);
+        assert!(
+            matches!(result, Err(EditError::InvalidAttribute(_))),
+            "{keyword} {value:?}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_keyword_that_repeats_cannot_be_set() {
+    let text = df(BODY);
+    let result = plan(
+        &text,
+        &[set(
+            ObjectRef::index("Customer", "ById"),
+            "INDEX-FIELD",
+            Some("\"Name\" ASCENDING"),
+        )],
+    );
+    assert_eq!(
+        result,
+        Err(EditError::RepeatedKeyword("INDEX-FIELD".into()))
+    );
+}
+
+#[test]
+fn removing_an_attribute_that_is_not_there_is_an_error() {
+    let object = ObjectRef::table("Order");
+    assert_eq!(
+        plan(&df(BODY), &[remove_attribute(object.clone(), "LABEL")]),
+        Err(EditError::NoSuchAttribute {
+            object,
+            keyword: "LABEL".into()
+        })
+    );
+}
+
+#[test]
+fn a_directive_to_add_must_be_whole_directives() {
+    let text = df(BODY);
+    for directive in [
+        "",
+        "just words",
+        "ADD TABLE \"x\"\n.\nPSC\ncpstream=utf-8\n.\n0000000001\n",
+        "ADD FIELD \"f\" OF\n",
+        "ADD TABLE \"x\"\n  LABEL\nADD TABLE \"y\"\n",
+        "\"stray\" ADD TABLE \"x\"\n",
+    ] {
+        let result = plan(
+            &text,
+            &[DfEdit::AddDirective {
+                after: None,
+                directive: directive.to_string(),
+            }],
+        );
+        assert!(
+            matches!(result, Err(EditError::InvalidDirective(_))),
+            "{directive:?}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_text_with_a_parse_error_is_not_planned() {
+    let text = "ADD TABLE \"t\"\n  LABEL\nADD TABLE \"u\"\n";
+    assert_eq!(
+        plan(text, &[rename(ObjectRef::table("u"), "v")]),
+        Err(EditError::Unparsed)
+    );
+}
+
+#[test]
+fn a_plan_has_at_most_the_bound_of_edits() {
+    let text = df(BODY);
+    let many: Vec<DfEdit> = (0..=EDITS_MAX)
+        .map(|_| set(customer_id(), "FORMAT", Some("\"9\"")))
+        .collect();
+    assert_eq!(plan(&text, &many), Err(EditError::TooMany));
+    // A rename expands to more edits than the list holds.
+    let mut big = String::from("ADD TABLE \"t\"\n\n");
+    for n in 0..=EDITS_MAX {
+        big.push_str(&format!("ADD FIELD \"f{n}\" OF \"t\" AS integer \n\n"));
+    }
+    assert_eq!(
+        plan(&big, &[rename(ObjectRef::table("t"), "u")]),
+        Err(EditError::TooMany)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The trailer, the line end and the plan itself
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_trailer_count_is_made_again_after_an_edit() {
+    let text = df(BODY);
+    let after = edited(&text, &[rename(ObjectRef::table("Order"), "PurchaseOrder")]);
+    let tree = parse_df_tree(&after, FileId::new(1));
+    let trailer = tree.trailer().expect("a trailer");
+    let before = &after[..trailer.span.start as usize];
+    assert!(after.ends_with(&format!("{:010}\n", trailer_count(before))));
+    // The rule of OpenEdge, spelled out: the bytes through the first `.` of
+    // the trailer and its line feed.
+    let dot = after.rfind("\n.\nPSC\n").expect("a trailer") + 1;
+    assert!(after.ends_with(&format!("{:010}\n", dot + 2)));
+    assert_ne!(after, text.replace("Order", "PurchaseOrder"));
+}
+
+#[test]
+fn a_count_that_was_already_wrong_stays_and_is_listed() {
+    // OpenEdge loads a file with a stale count (it never reads the count), so
+    // a wrong count does no harm. The engine leaves a count that was not right
+    // before the edit, and says so, rather than hide that it was wrong.
+    let text = format!("{BODY}.\nPSC\ncpstream=utf-8\n.\n0000000007\n");
+    let plan = plan(&text, &[rename(ObjectRef::table("Order"), "PurchaseOrder")]).expect("plans");
+    let after = apply_text(&text, &plan);
+    assert!(after.ends_with("\n.\n0000000007\n"));
+    let listed: Vec<_> = plan
+        .untouched
+        .iter()
+        .filter(|u| u.reason.contains("trailer count"))
+        .collect();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        &text[listed[0].span.start as usize..listed[0].span.end as usize],
+        "0000000007"
+    );
+}
+
+#[test]
+fn an_edit_of_no_net_length_keeps_the_trailer_and_a_plan_of_no_edit_lists_nothing() {
+    let text = df(BODY);
+    let after = edited(&text, &[rename(ObjectRef::table("Order"), "Ordem")]);
+    assert_eq!(after.len(), text.len());
+    assert!(after.ends_with(&text[text.len() - 12..]));
+    let empty = plan(&text, &[]).expect("plans");
+    assert_eq!(empty, EditPlan::default());
+}
+
+#[test]
+fn a_file_with_crlf_line_ends_gets_crlf_in_what_the_engine_writes() {
+    let body = BODY.replace('\n', "\r\n");
+    let text = format!(
+        "{body}{}",
+        trailer("utf-8", trailer_count(&body), LineEnd::CrLf)
+    );
+    let after = edited(
+        &text,
+        &[
+            set(ObjectRef::table("Order"), "LABEL", Some("\"Orders\"")),
+            DfEdit::AddDirective {
+                after: Some(ObjectRef::table("Order")),
+                directive: "ADD SEQUENCE \"S\"\n  INITIAL 1\n\n".to_string(),
+            },
+            remove_attribute(ObjectRef::field("Order", "Id"), "ORDER"),
+        ],
+    );
+    assert!(
+        !after.replace("\r\n", "").contains('\n'),
+        "a bare line feed"
+    );
+    assert!(after.contains("  LABEL \"Orders\"\r\n\r\nADD SEQUENCE \"S\"\r\n  INITIAL 1\r\n\r\n"));
+    assert!(!after.contains("ORDER 10\r\n\r\nADD INDEX"));
+    let tree = parse_df_tree(&after, FileId::new(1));
+    let trailer = tree.trailer().expect("a trailer");
+    assert!(after.ends_with(&format!(
+        "{:010}\r\n",
+        trailer_count(&after[..trailer.span.start as usize])
+    )));
+}
+
+#[test]
+fn a_plan_of_another_text_makes_no_edit_that_does_not_fit_and_never_panics() {
+    let text = df(BODY);
+    let plan = plan(&text, &[rename(ObjectRef::table("Order"), "Purchase")]).expect("plans");
+    assert_eq!(apply_text("", &plan), "");
+    assert_eq!(apply_text("ADD", &plan), "ADD");
+    let multibyte = "é".repeat(400);
+    let _ = apply_text(&multibyte, &plan);
+}

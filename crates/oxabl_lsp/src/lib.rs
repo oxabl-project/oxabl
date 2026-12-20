@@ -43,6 +43,8 @@ mod completion;
 pub mod debounce;
 mod df_document;
 mod df_jobs;
+mod df_lens;
+mod df_references;
 pub mod diagnostics;
 mod doc_entry;
 pub mod document;
@@ -71,6 +73,7 @@ mod tools;
 pub mod uri;
 mod usage;
 mod watch_scope;
+mod what_if;
 mod work_progress;
 mod workspace_symbol;
 
@@ -1200,6 +1203,27 @@ fn anchor_or_current_dir(declared: Option<PathBuf>) -> PathBuf {
     declared.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
+/// What the client takes in a workspace edit.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct EditSupport {
+    /// `documentChanges`, with the version of each document.
+    pub(crate) document_changes: bool,
+    /// Change annotations (`changeAnnotationSupport`).
+    pub(crate) change_annotations: bool,
+}
+
+/// What the client takes in a workspace edit, from its capabilities.
+fn workspace_edit_support(capabilities: &lsp_types::ClientCapabilities) -> EditSupport {
+    let edit = capabilities
+        .workspace
+        .as_ref()
+        .and_then(|c| c.workspace_edit.as_ref());
+    EditSupport {
+        document_changes: edit.and_then(|c| c.document_changes).unwrap_or(false),
+        change_annotations: edit.is_some_and(|c| c.change_annotation_support.is_some()),
+    }
+}
+
 /// What the handshake learned from the client's capabilities.
 struct Negotiated {
     options: code_lens::Options,
@@ -1218,8 +1242,8 @@ struct Negotiated {
     /// Whether the client takes a `CodeAction` literal (`codeActionLiteralSupport`)
     /// and not only a `Command`.
     code_action_literals: bool,
-    /// Whether the client takes `documentChanges` in a workspace edit.
-    document_changes: bool,
+    /// What the client takes in a workspace edit.
+    edit_support: EditSupport,
     /// The most folding ranges the client takes (`rangeLimit`), if it says.
     folding_range_limit: Option<usize>,
     /// Whether the client takes `window/workDoneProgress/create`.
@@ -1316,13 +1340,7 @@ fn finish_handshake(
         .as_ref()
         .and_then(|c| c.code_action.as_ref())
         .is_some_and(|c| c.code_action_literal_support.is_some());
-    let document_changes = init
-        .capabilities
-        .workspace
-        .as_ref()
-        .and_then(|c| c.workspace_edit.as_ref())
-        .and_then(|c| c.document_changes)
-        .unwrap_or(false);
+    let edit_support = workspace_edit_support(&init.capabilities);
     let folding_range_limit = init
         .capabilities
         .text_document
@@ -1400,7 +1418,7 @@ fn finish_handshake(
             inactive_regions,
             related_information,
             code_action_literals,
-            document_changes,
+            edit_support,
             folding_range_limit,
             work_done_progress,
             watches_files,
@@ -1524,8 +1542,8 @@ struct Server<'c> {
     related_information: bool,
     /// Whether the client takes a `CodeAction` literal, as at `initialize`.
     code_action_literals: bool,
-    /// Whether the client takes `documentChanges` in a workspace edit.
-    document_changes: bool,
+    /// What the client takes in a workspace edit.
+    edit_support: EditSupport,
     /// Whether this client was shown that a rename skips the files that
     /// oxabl cannot read. It is shown once for each connection.
     rename_skips_shown: rename::SkipsShown,
@@ -1682,7 +1700,7 @@ impl<'c> Server<'c> {
             inactive_regions,
             related_information,
             code_action_literals,
-            document_changes,
+            edit_support,
             folding_range_limit,
             work_done_progress,
             watches_files,
@@ -1697,7 +1715,7 @@ impl<'c> Server<'c> {
             inactive_regions,
             related_information,
             code_action_literals,
-            document_changes,
+            edit_support,
             rename_skips_shown: rename::SkipsShown::default(),
             quick_fixes: quick_fix::Store::default(),
             folding_range_limit,
@@ -1808,7 +1826,11 @@ impl<'c> Server<'c> {
                             } else if req.method == "textDocument/codeLens" {
                                 self.handle_code_lens(req, &lens_tx)?;
                             } else if req.method == "codeLens/resolve" {
-                                self.handle_code_lens_resolve(req)?;
+                                if df_lens::is_df_lens(&req) {
+                                    self.handle_df_lens_resolve(req)?;
+                                } else {
+                                    self.handle_code_lens_resolve(req)?;
+                                }
                             } else if req.method == InlayHintRequest::METHOD {
                                 self.handle_inlay_hint(req)?;
                             } else if req.method == SemanticTokensFullRequest::METHOD {
@@ -1889,6 +1911,8 @@ impl<'c> Server<'c> {
                                 self.handle_schema_table(req)?;
                             } else if usage::is_usage_method(&req.method) {
                                 self.handle_usage(req);
+                            } else if req.method == what_if::METHOD {
+                                self.handle_what_if(req);
                             } else if req.method == tools::LIST_METHOD {
                                 self.respond(tools::list(req.id))?;
                             } else if req.method == tools::CALL_METHOD {
@@ -3358,7 +3382,7 @@ mod tests {
                 inactive_regions: false,
                 related_information: false,
                 code_action_literals: false,
-                document_changes: false,
+                edit_support: EditSupport::default(),
                 folding_range_limit: None,
                 work_done_progress: false,
                 watches_files: false,

@@ -18,6 +18,11 @@ pub struct Session {
     pub compiler: Compiler,
     /// The `RAWDIGEST` requests this process answered.
     pub raw_requests: usize,
+    /// The path that `SCRATCH` named: the one database a load may reach.
+    pub scratch: Option<String>,
+    /// The directory of the last `DUMPDF` file. A worker that quits logs
+    /// whether the directory is still there (`FAKE_AVM_LOG`).
+    pub dump_dir: Option<PathBuf>,
 }
 
 const ENV_FIELDS: &[&str] = &[
@@ -44,7 +49,7 @@ const ENV_FIELDS: &[&str] = &[
 ];
 
 impl Session {
-    fn database(&self, ldb: &str) -> Option<&crate::model::Database> {
+    pub(crate) fn database(&self, ldb: &str) -> Option<&crate::model::Database> {
         self.model
             .databases
             .iter()
@@ -235,7 +240,7 @@ impl Session {
         Ok(true)
     }
 
-    fn text(line: &Line, index: usize) -> String {
+    pub(crate) fn text(line: &Line, index: usize) -> String {
         line.fields
             .get(index)
             .map(|field| String::from_utf8_lossy(field).into_owned())
@@ -468,7 +473,17 @@ impl Session {
                 "PING" if handshook => {
                     emit(out, "PONG", &[Self::text(&line, 0).as_bytes()])?;
                 }
+                "SCRATCH" if handshook => self.name_scratch(out, &line)?,
+                "DUMPDF" if handshook => self.dump_df(out, &line)?,
+                "LOADDF" if handshook => self.load_df(out, &line)?,
                 "QUIT" => {
+                    if let Some(dir) = &self.dump_dir {
+                        let state = if dir.is_dir() { "present" } else { "gone" };
+                        log::append(
+                            self.faults.log.as_deref(),
+                            &format!("quit schema-dir {state}"),
+                        );
+                    }
                     emit(out, "BYE", &[])?;
                     return Ok(());
                 }

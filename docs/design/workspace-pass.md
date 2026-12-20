@@ -329,6 +329,25 @@ feature does not wait for it. An edit does not start a pass by itself. The next
 request that needs a pass runs it, and the pass then starts a build for the new
 graph.
 
+## Sequence edges
+
+A file that reads a schema sequence (`NEXT-VALUE(s)`, `CURRENT-VALUE(s)`, or a
+dynamic form with a string literal) has an edge of kind `schema_sequence` to
+the subject `Subject::Sequence(<folded name>)`. The edge holds the name and no
+id, so it does not depend on the schema revision. A sequence that the loaded
+schema lacks makes no edge: the resolve pass does not bind it.
+
+A call of `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` whose operand is not
+one string literal also has an edge to `Subject::any_sequence()`, whose name is
+`*`: the operand can be computed, so the call can read any sequence. A caller
+that asks for the dependents of a sequence adds the dependents of that subject.
+Only these two functions make the edge; a plain `NEXT-VALUE` of another sequence
+does not, and a call with a literal name has the edge of that name only.
+
+The edges are in the graph and in the `dependencies` section of `oxabl analyze`
+(version 5). The build store keeps none of them, as it keeps no table edge:
+its key covers each database as a whole.
+
 ## Fail closed
 
 A pass is full when:

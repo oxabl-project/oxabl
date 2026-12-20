@@ -333,15 +333,19 @@ const READS: &str = "DEFINE VARIABLE iNum AS INTEGER NO-UNDO.\n\
     iNum = Item.ItemNum.\n";
 
 #[test]
-fn a_database_table_or_field_is_not_renamed_and_a_clashing_name_is_refused() {
+fn a_database_table_or_field_is_renamed_with_its_schema_and_a_clashing_name_is_refused() {
     let ws = Workspace::configured(SHOP_CONFIG, &[("db/shop.df", SHOP), ("r.p", READS)]);
     let file = ws.path("r.p");
     let mut session = Session::start(&ws.root);
     session.open(&file, READS);
-    let message = refused(&mut session, &file, READS, "Item NO-LOCK", 0, "Thing");
-    assert!(message.contains("database table"), "{message}");
-    let message = refused(&mut session, &file, READS, "ItemNum", 0, "Number");
-    assert!(message.contains("database table or field"), "{message}");
+    // A table or a field of the schema is renamed with its `.df`: the edit is
+    // the one of `schema_rename_lsp`.
+    let files = renamed(&mut session, &file, READS, "Item NO-LOCK", 0, "Thing");
+    assert!(files[&ws.path("db/shop.df")].contains("ADD TABLE \"Thing\""));
+    assert!(files[&file].contains("FIND FIRST Thing NO-LOCK"));
+    let files = renamed(&mut session, &file, READS, "ItemNum", 0, "Number");
+    assert!(files[&ws.path("db/shop.df")].contains("ADD FIELD \"Number\" OF \"Item\""));
+    assert!(files[&file].contains("Item.Number"));
     // A variable may not take the name of a table or of a field.
     let message = refused(&mut session, &file, READS, "iNum =", 0, "Item");
     assert!(message.contains("name of a database table"), "{message}");

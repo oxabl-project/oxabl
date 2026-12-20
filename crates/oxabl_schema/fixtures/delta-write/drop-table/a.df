@@ -1,0 +1,23 @@
+ADD SEQUENCE "s"
+  INITIAL 0
+  INCREMENT 1
+  CYCLE-ON-LIMIT no
+
+ADD TABLE "keep"
+  AREA "Data"
+
+ADD FIELD "k" OF "keep" AS integer
+  FORMAT ">>9"
+
+ADD TABLE "scrap"
+  AREA "Data"
+
+ADD FIELD "x" OF "scrap" AS integer
+  FORMAT ">>9"
+
+ADD INDEX "pk" ON "scrap"
+  AREA "Data"
+  PRIMARY
+  INDEX-FIELD "x" ASCENDING
+
+.

@@ -1,0 +1,18 @@
+ADD TABLE "renamed"
+  AREA "Archive"
+  LABEL "Renamed"
+  HIDDEN
+  DUMP-NAME "renamed"
+
+ADD FIELD "amount" OF "renamed" AS decimal
+  FORMAT ">>>9.99"
+  DECIMALS 4
+  MANDATORY
+
+ADD INDEX "pk" ON "renamed"
+  AREA "Archive"
+  PRIMARY
+  DESCRIPTION "the key"
+  INDEX-FIELD "amount" ASCENDING
+
+.

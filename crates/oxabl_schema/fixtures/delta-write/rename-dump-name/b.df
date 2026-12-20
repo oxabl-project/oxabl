@@ -1,0 +1,20 @@
+ADD TABLE "tbnew"
+  AREA "Schema Area"
+
+ADD FIELD "f1" OF "tbnew" AS integer
+  FORMAT "->,>>>,>>9"
+  POSITION 2
+  ORDER 10
+
+ADD FIELD "f2" OF "tbnew" AS character
+  FORMAT "x(30)"
+  POSITION 3
+  ORDER 20
+
+ADD INDEX "i1" ON "tbnew"
+  AREA "Schema Area"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "f1" ASCENDING
+
+.

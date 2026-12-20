@@ -163,6 +163,8 @@ mod table_field_flags {
             .collect()
     }
 
+    // The place of an abbreviated use is the name as written (`CustNa`), as the place of
+    // a full use is.
     // The flag is about the written text: a prefix is abbreviated, the name in
     // full is not, and an include's place carries it too.
     #[test]
@@ -197,16 +199,12 @@ mod table_field_flags {
         let uses = references();
         let target = uses
             .iter()
-            .find(|(written, found)| {
-                written == "customer.CustNa" && found.place.path.ends_with("main.p")
-            })
+            .find(|(written, found)| written == "CustNa" && found.place.path.ends_with("main.p"))
             .unwrap();
         assert!(target.1.write, "{uses:?}");
         let read_in_include = uses
             .iter()
-            .find(|(written, found)| {
-                written == "customer.CustNa" && found.place.path.ends_with("rd.i")
-            })
+            .find(|(written, found)| written == "CustNa" && found.place.path.ends_with("rd.i"))
             .unwrap();
         assert!(!read_in_include.1.write, "{uses:?}");
         let full = uses

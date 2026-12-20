@@ -99,13 +99,24 @@ const WINDOWS_LSP_CRATES: [&str; 6] = [
 
 /// Crates whose code the `windows-build` job tests: the build tool, the debug adapter and the
 /// fake AVM that stands in for the runtime.
-const WINDOWS_BUILD_CRATES: [&str; 6] = [
+const WINDOWS_BUILD_CRATES: [&str; 7] = [
     "oxabl_sys",
     "oxabl_common",
     "oxabl_build",
     "oxabl_dap",
     "oxabl_debug",
     "oxabl_fake_avm",
+    "oxabl_schema",
+];
+
+/// Modules of `cli_tests` besides the debug adapter ones (`debug_*`) that the `windows-build`
+/// job runs: the `.df` commands, which read a CRLF file, run `git` for `--against` and write
+/// delta text. The crate `oxabl_schema` is in [`WINDOWS_BUILD_CRATES`] for them.
+const WINDOWS_CLI_MODULES: [&str; 4] = [
+    "format_df_cli",
+    "schema_check_cli",
+    "schema_diff_cli",
+    "schema_rename_cli",
 ];
 
 /// The consolidated test target of the command line tests.
@@ -604,9 +615,11 @@ fn load_target_modules(
 
 impl UmbrellaTests {
     /// A module of `cli_tests` that the `windows-build` job runs: the debug adapter on the fake
-    /// AVM (`debug_*`). The job and the selection both use this rule, so they cannot drift.
-    pub fn is_windows_debug_module(&self, name: &str) -> bool {
-        name.starts_with("debug_") && self.modules.get(name).map(String::as_str) == Some(CLI_TARGET)
+    /// AVM (`debug_*`) and the `.df` commands ([`WINDOWS_CLI_MODULES`]). The job and the
+    /// selection both use this rule, so they cannot drift.
+    pub fn is_windows_cli_module(&self, name: &str) -> bool {
+        (name.starts_with("debug_") || WINDOWS_CLI_MODULES.contains(&name))
+            && self.modules.get(name).map(String::as_str) == Some(CLI_TARGET)
     }
 
     pub fn load(root: &Path) -> Result<UmbrellaTests, String> {
@@ -784,7 +797,7 @@ impl Accumulator {
         if WINDOWS_TESTS.contains(&entry) {
             self.job("windows-binary");
         }
-        if tests.is_windows_debug_module(entry) {
+        if tests.is_windows_cli_module(entry) {
             self.job("windows-build");
         }
         let target = tests.modules.get(entry).map_or(entry, String::as_str);
@@ -825,13 +838,13 @@ impl Accumulator {
             let first = parts.next().unwrap_or(entry);
             let stem = first.strip_suffix(".rs").unwrap_or(first);
             // A module of a consolidated target goes by its own name, so that a job that names
-            // modules (`UmbrellaTests::is_windows_debug_module`) sees it. `umbrella_test` finds its target.
+            // modules (`UmbrellaTests::is_windows_cli_module`) sees it. `umbrella_test` finds its target.
             let file = parts.next();
             let module = file
                 .and_then(|file| file.strip_suffix(".rs"))
                 .filter(|module| tests.modules.get(*module).map(String::as_str) == Some(stem));
             self.umbrella_test(tests, module.unwrap_or(stem));
-            // The `mod` lines of `cli_tests/main.rs` say which `debug_*` modules build on Windows.
+            // The `mod` lines of `cli_tests/main.rs` say which of those modules build on Windows.
             if stem == CLI_TARGET && file == Some("main.rs") {
                 self.job("windows-build");
             }
@@ -1525,6 +1538,11 @@ mod tests {
             "crates/oxabl/tests/build_tests/build_compile_basic.rs",
             "crates/oxabl/tests/cli_tests/debug_adapter_cli.rs",
             "crates/oxabl/tests/cli_tests/debug_variables_cli.rs",
+            "crates/oxabl/tests/cli_tests/format_df_cli.rs",
+            "crates/oxabl/tests/cli_tests/schema_check_cli.rs",
+            "crates/oxabl/tests/cli_tests/schema_diff_cli.rs",
+            "crates/oxabl/tests/cli_tests/schema_rename_cli.rs",
+            "crates/oxabl_schema/src/format.rs",
             "crates/oxabl/tests/common/built.rs",
         ] {
             assert!(
@@ -1537,6 +1555,7 @@ mod tests {
             "crates/oxabl_daemon/src/lib.rs",
             "crates/oxabl/tests/lsp_tests/definition_lsp.rs",
             "crates/oxabl/tests/cli_tests/format_cli.rs",
+            "crates/oxabl/tests/cli_tests/schema_rules_cli.rs",
             "docs/overview.md",
         ] {
             assert!(
@@ -1549,7 +1568,7 @@ mod tests {
     #[test]
     fn a_change_of_any_module_that_the_windows_build_job_runs_selects_it() {
         let (_, tests) = setup();
-        let mut modules = jobs::windows_debug_tests(&tests);
+        let mut modules = jobs::windows_cli_tests(&tests);
         modules.extend(jobs::windows_build_tests(&tests));
         assert!(
             modules.len() >= 6,

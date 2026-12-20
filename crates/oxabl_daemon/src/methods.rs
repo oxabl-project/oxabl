@@ -108,7 +108,10 @@ fn impact(
     }
     let workspace = ensure_workspace(host, &root, Refresh::IfMoved)?;
     let subject = pipeline_subject(&request.subject);
-    let dependents = workspace.graph.dependents(&subject);
+    let dependents = match &request.subject {
+        Subject::Sequence { name } => workspace.graph.sequence_dependents(name),
+        _ => workspace.graph.dependents(&subject),
+    };
 
     let groups = dependents
         .kinds()
@@ -135,9 +138,18 @@ fn impact(
             span: row.reference.span.map(span),
         })
         .collect();
-    let rebuild_set = workspace
-        .graph
-        .rebuild_set(&subject)
+    let mut rebuild_paths = workspace.graph.rebuild_set(&subject);
+    if matches!(subject, oxabl_pipeline::Subject::Sequence(_)) {
+        // A dynamic call can read this sequence too.
+        rebuild_paths.extend(
+            workspace
+                .graph
+                .rebuild_set(&oxabl_pipeline::Subject::any_sequence()),
+        );
+        rebuild_paths.sort();
+        rebuild_paths.dedup();
+    }
+    let rebuild_set = rebuild_paths
         .into_iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
@@ -1715,6 +1727,7 @@ fn pipeline_subject(subject: &Subject) -> oxabl_pipeline::Subject {
     match subject {
         Subject::File { path } => oxabl_pipeline::Subject::file(path),
         Subject::Table { name } => oxabl_pipeline::Subject::table(name),
+        Subject::Sequence { name } => oxabl_pipeline::Subject::sequence(name),
     }
 }
 
@@ -1726,6 +1739,7 @@ fn cause(kind: EdgeKind) -> Cause {
         EdgeKind::ClassReference => Cause::Class,
         EdgeKind::ProgramReference => Cause::Program,
         EdgeKind::SharedProducer => Cause::SharedProducer,
+        EdgeKind::SchemaSequence => Cause::SchemaSequence,
     }
 }
 

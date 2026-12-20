@@ -149,27 +149,26 @@ impl UsageSlot {
     /// `None` when the pass kept no rows. For a thread that no request
     /// cancels: a hover and the background job.
     fn index_of(&self, workspace: &WorkspaceSnapshot) -> Option<Arc<UsageIndex>> {
-        self.build_or_wait(workspace, &AtomicBool::new(false), false)
-            .flatten()
+        self.build_or_wait(workspace, &|| false, false).flatten()
     }
 
     /// [`index_of`](Self::index_of) for a request. A thread that waits for the
-    /// build of another one looks at `cancel` while it waits and gives `None`
-    /// when it is set; `Some(None)` is a pass that kept no rows. The thread that
+    /// build of another one looks at `stop` while it waits and gives `None`
+    /// when it says so; `Some(None)` is a pass that kept no rows. The thread that
     /// builds does not stop: the build is bounded.
     fn index_of_unless(
         &self,
         workspace: &WorkspaceSnapshot,
-        cancel: &AtomicBool,
+        stop: &dyn Fn() -> bool,
     ) -> Option<Option<Arc<UsageIndex>>> {
-        self.build_or_wait(workspace, cancel, true)
+        self.build_or_wait(workspace, stop, true)
     }
 
     /// `counted` says that a wait is a request's wait, which a test counts.
     fn build_or_wait(
         &self,
         workspace: &WorkspaceSnapshot,
-        cancel: &AtomicBool,
+        stop: &dyn Fn() -> bool,
         counted: bool,
     ) -> Option<Option<Arc<UsageIndex>>> {
         if let Some(built) = self.index.get() {
@@ -177,7 +176,7 @@ impl UsageSlot {
         }
         let mut waited = false;
         let _building = loop {
-            if cancel.load(Ordering::Relaxed) {
+            if stop() {
                 return None;
             }
             match self.building.try_lock() {
@@ -253,10 +252,57 @@ impl Latest {
         &self.workspace.config.schema
     }
 
+    /// The dependency graph of the same pass: the uses of a sequence are its
+    /// edges, and the usage rows hold none.
+    pub fn graph(&self) -> &oxabl_pipeline::ReverseGraph {
+        &self.workspace.graph
+    }
+
     /// The directory of the `oxabl.toml` of the pass.
     pub fn config_dir(&self) -> std::path::PathBuf {
         crate::relations::overrides_dir(&self.workspace)
     }
+
+    /// The identity of the pass: it changes when a newer pass takes its place.
+    pub fn pass_id(&self) -> u64 {
+        self.workspace.usage.id
+    }
+}
+
+/// Wait until the stored workspace pass of `root` is current and keeps usage
+/// rows, and its index is built. The session is asked to keep usage. For a
+/// thread of its own, never a request thread: a pass can run. Gives the id of
+/// the pass ([`Latest::pass_id`]), or `None` when `stop` says so or the pass has
+/// no usage (no schema is loaded).
+pub fn wait_for_index(host: &SessionHost, root: &Path, stop: &dyn Fn() -> bool) -> Option<u64> {
+    match prepare_until(host, root, stop) {
+        Ok(Prepared::Ready(ready)) => Some(ready.pass),
+        _ => None,
+    }
+}
+
+/// The text of each of `paths` as the session reads it: the open buffers over
+/// the disk. A file that cannot be read is left out.
+pub fn read_texts(
+    host: &SessionHost,
+    root: &Path,
+    paths: &[std::path::PathBuf],
+) -> std::collections::HashMap<std::path::PathBuf, Arc<str>> {
+    use oxabl_workspace::FileSystem;
+    let taken = host.with(|sessions| {
+        let session = sessions.get(root)?;
+        Some(crate::db::OverlayFs {
+            overlay: session.buffer_overlay(),
+            inner: Arc::clone(&session.database().config().fs),
+        })
+    });
+    let Some(fs) = taken else {
+        return std::collections::HashMap::new();
+    };
+    paths
+        .iter()
+        .filter_map(|path| Some((path.clone(), fs.read(path).ok()?)))
+        .collect()
 }
 
 /// The usage of the last workspace pass of the session of `root`, for a client
@@ -583,10 +629,21 @@ pub(crate) fn prepare(
     root: &Path,
     cancel: &AtomicBool,
 ) -> Result<Prepared, MethodError> {
+    prepare_until(host, root, &|| cancel.load(Ordering::Relaxed))
+}
+
+/// [`prepare`] for a caller that stops by a function and not a flag. The wait
+/// for the pass and the wait for the index that another thread builds both look
+/// at `stop`.
+pub(crate) fn prepare_until(
+    host: &SessionHost,
+    root: &Path,
+    stop: &dyn Fn() -> bool,
+) -> Result<Prepared, MethodError> {
+    oxabl_common::test_tally::count("daemon.usage-prepare");
     host.with(|sessions| sessions.for_root(root).want_usage());
     let waiting = || {};
-    let stop = || cancel.load(Ordering::Relaxed);
-    let graph = match pass_or_stop(host, root, &stop, &waiting, usage_graph) {
+    let graph = match pass_or_stop(host, root, stop, &waiting, usage_graph) {
         Ok(answer) => answer,
         Err(ReferenceError::Cancelled) => return Ok(Prepared::Stopped),
         Err(other) => return Err(MethodError::internal(format!("{other:?}"))),
@@ -603,7 +660,7 @@ pub(crate) fn prepare(
     if !workspace.config.schema_loaded {
         return Ok(Prepared::Unavailable("no schema is loaded".to_string()));
     }
-    let index = match workspace.usage.index_of_unless(&workspace, cancel) {
+    let index = match workspace.usage.index_of_unless(&workspace, stop) {
         None => return Ok(Prepared::Stopped),
         Some(index) => index,
     };
@@ -750,7 +807,7 @@ pub fn answer_field_usage(
 
 /// The position in the table of the field a request names: the exact name, else
 /// the one field it is a prefix of.
-fn field_position(schema: &Schema, table: TableId, name: &str) -> Option<usize> {
+pub(crate) fn field_position(schema: &Schema, table: TableId, name: &str) -> Option<usize> {
     let def = schema.get_by_id(table)?;
     match def.resolve_field_by_name(name) {
         FieldResolution::Unique(field) => def
@@ -860,7 +917,7 @@ fn field_set(set: pipeline::FieldSetUsage) -> FieldSetUsage {
     }
 }
 
-fn unknown(gap: pipeline::UsageGap) -> UsageUnknown {
+pub(crate) fn unknown(gap: pipeline::UsageGap) -> UsageUnknown {
     UsageUnknown {
         root: gap.root,
         unit: gap.unit,

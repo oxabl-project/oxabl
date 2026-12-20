@@ -1,0 +1,49 @@
+ADD TABLE "t6"
+  AREA "Schema Area"
+  DUMP-NAME "t6"
+
+ADD FIELD "fc" OF "t6" AS character 
+  FORMAT "x(8)"
+  INITIAL ""
+  POSITION 2
+  MAX-WIDTH 40
+  EXTENT 2
+  ORDER 10
+  MANDATORY
+  CASE-SENSITIVE
+
+ADD FIELD "fd" OF "t6" AS decimal 
+  FORMAT "->>,>>9.999"
+  INITIAL "0"
+  POSITION 3
+  MAX-WIDTH 40
+  EXTENT 2
+  DECIMALS 3
+  ORDER 20
+  MANDATORY
+
+ADD FIELD "fn" OF "t6" AS character 
+  FORMAT "x(8)"
+  INITIAL ""
+  POSITION 4
+  MAX-WIDTH 16
+  ORDER 30
+
+ADD FIELD "fx" OF "t6" AS character 
+  FORMAT "x(8)"
+  INITIAL ?
+  POSITION 5
+  MAX-WIDTH 16
+  ORDER 40
+
+ADD INDEX "i6" ON "t6" 
+  AREA "Schema Area"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "fn" ASCENDING 
+
+.
+PSC
+cpstream=ISO8859-1
+.
+0000000656

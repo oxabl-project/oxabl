@@ -219,7 +219,7 @@ impl Navigation<'_, '_> {
 
     /// Whether `word` is a declared name that is visible at `offset` of the
     /// expanded text, in any namespace.
-    fn declared_at(&self, offset: u32, word: &str) -> bool {
+    pub(super) fn declared_at(&self, offset: u32, word: &str) -> bool {
         let tree = &self.model.semantic.scope_tree;
         let scope = tree.innermost_at(offset);
         NamespaceId::ALL

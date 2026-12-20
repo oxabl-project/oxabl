@@ -1,0 +1,4 @@
+T,cust,client
+F,cust,name,label2
+I,cust,byid,byident
+I,cust,byname,bylabel

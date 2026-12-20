@@ -231,6 +231,42 @@ CREATE ALIAS dictdb FOR DATABASE ledger.
   Make the program deterministic: what it reads that is not an include is not in the key.
 - The `--config-overlay` file may set `startup`, as it may set `command`.
 
+### `[build.scratch]`
+
+```toml
+[build.scratch]
+create = ["prodb", "{db}", "empty"]
+command = ["_progres", "-b", "-q", "-db", "{db}", "-1", "-p", "{program}"]
+```
+
+A scratch database is a throwaway database that one run of `oxabl build` makes, loads `.df`
+files into, and removes. `oxabl build --check-delta` is the command that uses it. Both keys are
+required to use it, and oxabl guesses neither from `[build.workers].command`. Without them a
+command that needs a scratch database stops with exit code 2 and names both keys. **Unix
+only:** on another system such a command stops with exit code 2 and says so.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `create` | none | The argument list that makes an empty database at `{db}`. It runs on the host, in the workspace root, with the environment of oxabl plus `[build.workers].env`, and has `[build.workers].start_timeout` to end. A failure (a non-zero exit) stops the command with exit code 3 and shows the end of its output. |
+| `command` | none | The argument list that starts one worker that connects `{db}` and no other database, single-user (`-1`). Placeholders: `{db}`, `{root}` and `{program}`, as for `[build.workers].command` ([worker-protocol.md](worker-protocol.md#the-worker-command)). A literal `{` is `{{`. |
+
+`{db}` is `<state>/scratch/<id>/db`, with no `.db`, and the worker must see that path as it is
+(a container command mounts the state directory at the same path). `<state>/scratch/<id>/` is
+made with mode 0700 for each run. The run removes it by its name when it ends, also after a failure. A run
+that finds directories of earlier runs that no process holds lists them and removes them by name.
+A directory that another run still uses has a lock file, and stays.
+
+The scratch worker is not a worker of the build. It runs no `[build.workers].startup` program,
+because that program is the project's and may name databases that this worker does not connect.
+Its handshake does not compare the databases that `[workspace.preprocessor]` names with the ones
+it reports, because it connects the scratch database; every other predefined name is compared.
+The worker's logical name for the database is the one its command gives it: the default is
+`db`, the last part of `{db}`, and `-ld <name>` sets another. The worker is the only place where a
+`.df` file loads, and it refuses unless it is the scratch worker that oxabl started
+([worker-protocol.md](worker-protocol.md#dump-and-load)).
+
+An overlay may set `[build.scratch]`, as it may set the rest of `[build]`.
+
 ### `[run]`
 
 ```toml
@@ -413,9 +449,107 @@ Precedence for one key: CLI flag, then environment variable, then overlay, then
 | `--config-overlay <file>` | Overlay file. |
 | `--print-config` | Print the effective configuration, with the source of each value, and stop ([below](#the-effective-configuration)). |
 | `--workers <n>` | Overrides `[build.workers].count`. |
+| `--schema-drift` | Compare the databases that a worker connects with the `.df` files of `[workspace.schema]` ([below](#schema-drift)). |
+| `--physical` | With `--schema-drift`, compare the physical attributes too. |
+| `--check-delta <delta.df>` | Load the delta into a scratch database and compile the programs it can affect ([below](#check-delta)). |
 | `--no-cache`, `--no-remote-cache` | Turn off caches. |
 | `--fail-fast` | Stop dispatch at the first failure. |
 | `--wait-lock <seconds>` | Wait for the workspace lock. |
+
+## Schema drift
+
+`oxabl build --schema-drift [--json] [--physical]` starts one worker of the normal pool, sends
+`DUMPDF` for each database that its handshake names (`worker-protocol.md`, "Dump and load"),
+and compares the dumps with the configured `[workspace.schema]` files. It loads nothing, makes
+no scratch database and needs no `[build.scratch]`. It runs in the umbrella crate
+(`crates/oxabl/src/schema_drift.rs`), because `oxabl_build` does not depend on `oxabl_schema`.
+
+- **Two unions.** The dumps, in connection order, are one schema; the configured files, in
+  their order, are another. `[workspace.schema]` lists files and does not say which database
+  each one describes, so the databases are not compared one by one. A table or sequence of the
+  same name in two databases cannot be compared through a union, which keeps one definition of it
+  (a drift in the other database would be hidden, or the order of the files would make a false
+  one). That is exit 2: the message names the object and its databases, and nothing is compared.
+  A definition that two configured files both hold is the same refusal.
+- **The comparison** is `oxabl_schema::diff` with no rename hints, configured files first, and
+  its output is that of `oxabl db diff` (`docs/design/schema-diff.md`) followed by a block that
+  names the database of each reported table and sequence (`configured files only` for an object
+  that no database has). `--json` adds `mode`, `databases` and `origin`.
+- **Logical by default.** A dump holds storage (areas, buffer pools, encryption, LOB areas)
+  that a project's `.df` may leave out, so the default drops the attributes of the physical
+  class (`SchemaDiff::logical_only`; the class of each attribute is a row of
+  `diff/attributes.rs`). `--physical` keeps them.
+- **What a dump leaves out.** `dump_df.p ("ALL", ...)` writes no `HIDDEN` table, and a database
+  whose tables it all leaves out dumps no sequence either (step PR). So a configured `HIDDEN`
+  table is not compared, and the configured sequences are not compared when the dump holds no
+  table at all and the files hold a hidden one. Each is a `note:` line on standard error. An
+  attribute that the database does not store (`CATEGORY`, `CAN-READ`, `CAN-WRITE`) is never a
+  difference, and a configured `SQL-WIDTH` is the `MAX-WIDTH` that the dump shows. A table with
+  no `DUMP-NAME` in the files has its own name as the dump name, as the dump has. A field whose files leave out `POSITION`, `ORDER` or `MAX-WIDTH` has the value that the
+  database gave it, and one with no `INITIAL` has the default of its type (`""`, `0`, `no`, `?`): neither is a
+  difference. A value that the files state is compared as it is.
+- **Fail closed.** A schema that did not load whole (an error, a directive that the loader
+  does not apply, `SCHEMA0020`, or a duplicate definition in the configured files) makes no comparison: exit 2 for a configured file and exit 3
+  for a dump. A dump that fails or a worker that ends is exit 3, and nothing is printed.
+- **Exit codes.** 0 the same, 1 a difference, 2 no `[workspace.schema]` file, a configured file
+  that did not load whole, an object that two databases both have, or no connected database, 3 a worker that did not start or a dump
+  that failed, 130 cancelled.
+- The dumps are written to `<state>/schema/<id>/` (private, removed when the command ends).
+
+It combines with `--json`, `--physical` and `--root`, `--config-overlay`; any other mode is exit 2.
+
+## Check delta
+
+`oxabl build --check-delta <delta.df> [--json]` asks what a delta `.df` breaks, with the compiler's
+own answer. It needs `[build.scratch]` (above), at least one `[workspace.schema]` file and a
+worker command. **Unix only:** elsewhere it is exit 2. It runs in the umbrella crate
+(`crates/oxabl/src/check_delta.rs`).
+
+1. **What changes.** The model loads the configured files, and then the configured files and the
+   delta. When the delta is one of the configured files (`[workspace.schema].delta` is usually
+   one), the first load holds the files before it, the second holds the files as they are
+   listed, and each file is loaded once. `oxabl_schema::diff` of the two, with no rename hints,
+   gives the names that the delta touches. A delta that the model does not load whole is exit 2:
+   an error, `SCHEMA0020`, or a duplicate definition (`SCHEMA0010`, `SCHEMA0011`: the model keeps
+   the last one, and a real load refuses it). A delta that changes nothing in the model is still
+   loaded by OpenEdge, and no program is compiled: only the load says that it loads.
+2. **What can be affected.** `oxabl_pipeline::schema_impact::affected` over the dependency graph
+   of the workspace: the dependents of each changed table and sequence, and the dependents of
+   each table that starts with the first character of a new table name (an upper bound: with no
+   usage index an added name can make an abbreviated use ambiguous). Every file that the graph
+   could not read in full (an unresolved include, a recovered parse, an unreadable file) is a
+   root too, because it can use any name; the report says how many roots are there for that
+   reason. More than 2,000 roots is exit 2: narrow the delta.
+3. **The load.** One scratch database is made for the run, and one scratch worker connects it
+   alone. Each configured file, in order, and then the delta, are copied to
+   `<state>/schema/<id>/` and sent with `LOADDF`. A load that OpenEdge refuses is exit 1: the
+   report names the file and gives the text of the error file, and nothing is compiled.
+4. **The compile.** The worker runs the `syntax` view (`ViewKind::CheckSyntax`) for each root,
+   with the build's PROPATH and compile options. No r-code is written and no cache is read. A
+   program has the messages that the compiler gives it against the changed schema.
+5. **The end.** The worker is stopped, and the scratch directory and the schema directory are
+   removed, also after a failure or a cancel.
+
+- **Exit codes.** 0 the delta loads and every root compiles, 1 OpenEdge refused a load or a
+  root has an error, 2 no `[build.scratch]` keys, no `[workspace.schema]` file, a delta or a
+  configured file that the model does not load whole, more than one database or a scratch
+  database under another logical name than the configured one, more than 2,000 roots, or a system that is not
+  Unix, 3 a worker that did not start or ended, or a scratch database that could not be made,
+  130 cancelled.
+- **`--json`** has `ok` and `roots`, each with `unit`, `ok`, `unanalysed` (the reason, or
+  `null`) and `messages` (`severity`, `number`, `file`, `line`, `column`, `text`); a refused
+  load has `load` (`file`, `error`) and no roots.
+- **One database.** Every file loads into one scratch database under one logical name, so the
+  command checks a project of one database. When `[workspace.preprocessor].databases` names more
+  than one, it is exit 2 before a scratch database is made. When it names one, the scratch worker
+  must connect its database under that name (add `-ld <name>` to `[build.scratch].command`), or
+  it is exit 2 before any load: a program that names `<name>.<table>` would otherwise fail to
+  compile, and the report would blame the delta.
+- **What it does not say.** A program that is not a root is not compiled, so a break that the
+  affected set misses is not found. The set fails closed for every unknown that the graph
+  names, and it is the same set that `oxabl/whatIf` uses.
+
+It combines with `--json`, `--root` and `--config-overlay`; any other mode is exit 2.
 
 ## The overlay
 

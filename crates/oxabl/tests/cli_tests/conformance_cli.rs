@@ -213,6 +213,7 @@ fn the_visible_surface_is_exactly_the_user_facing_commands() {
             "debug-adapter",
             "dotnet-catalog",
             "schema",
+            "db",
             "init",
             "skill",
             "run",

@@ -18,7 +18,7 @@
 //! other, and the refusal names both numbers so the mismatch is diagnosable from
 //! one message. Bump it whenever a type here changes shape.
 //!
-//! The current contract is 10. It is not compatible with 9: there is no
+//! The current contract is 11. It is not compatible with 10: there is no
 //! negotiation step and no window in which the two interoperate, so a client and
 //! a daemon have to be built from the same contract and deployed together. A
 //! client that finds a daemon speaking another contract is refused at the
@@ -55,7 +55,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// Bump on any shape change to a type in this crate. There is no negotiation and
 /// no compatibility window: both products are pre-1.0 and are built together, so a
 /// mismatch means one side is stale and should be told so rather than accommodated.
-pub const CONTRACT_VERSION: u32 = 10;
+pub const CONTRACT_VERSION: u32 = 11;
 
 /// The `oxabl/*` method names, as they travel.
 pub mod method {
@@ -71,6 +71,7 @@ pub mod method {
     pub const FIELD_USAGE: &str = "oxabl/fieldUsage";
     pub const INDEX_USAGE: &str = "oxabl/indexUsage";
     pub const RELATIONS: &str = "oxabl/relations";
+    pub const WHAT_IF: &str = "oxabl/whatIf";
 }
 
 /// A method this crate knows, or one it does not.
@@ -92,6 +93,7 @@ pub enum Method {
     FieldUsage,
     IndexUsage,
     Relations,
+    WhatIf,
     Unknown(String),
 }
 
@@ -111,6 +113,7 @@ impl Method {
             method::FIELD_USAGE => Method::FieldUsage,
             method::INDEX_USAGE => Method::IndexUsage,
             method::RELATIONS => Method::Relations,
+            method::WHAT_IF => Method::WhatIf,
             other => Method::Unknown(other.to_string()),
         }
     }
@@ -130,6 +133,7 @@ impl Method {
             Method::FieldUsage => method::FIELD_USAGE,
             Method::IndexUsage => method::INDEX_USAGE,
             Method::Relations => method::RELATIONS,
+            Method::WhatIf => method::WHAT_IF,
             Method::Unknown(name) => name,
         }
     }
@@ -203,6 +207,10 @@ pub enum Subject {
     /// A schema table, by folded name. It carries no CRC: a CRC needs a compiler,
     /// and a table id means nothing outside the schema that minted it.
     Table { name: String },
+    /// A schema sequence, by folded name. The answer also lists the files that
+    /// call `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE`, which can read any
+    /// sequence.
+    Sequence { name: String },
 }
 
 /// Why one file depends on another — the cause an impact answer groups by.
@@ -219,17 +227,19 @@ pub enum Cause {
     Class,
     Program,
     SharedProducer,
+    SchemaSequence,
 }
 
 impl Cause {
     /// Every cause, in the order an answer renders its groups.
-    pub const ALL: [Cause; 6] = [
+    pub const ALL: [Cause; 7] = [
         Cause::DirectInclude,
         Cause::TransitiveInclude,
         Cause::SchemaTable,
         Cause::Class,
         Cause::Program,
         Cause::SharedProducer,
+        Cause::SchemaSequence,
     ];
 
     /// A short label for a group header.
@@ -241,6 +251,7 @@ impl Cause {
             Cause::Class => "Class reference",
             Cause::Program => "Program reference",
             Cause::SharedProducer => "Shared producer",
+            Cause::SchemaSequence => "Schema sequence",
         }
     }
 }
@@ -1020,6 +1031,34 @@ pub enum ToolCall {
     Expand { path: String },
     /// The routines of the workspace that read, write or lock a database table.
     Effects { table: String, limit: Option<u32> },
+    /// The statements that touch a database table, unit by unit, and what the
+    /// workspace pass cannot see (`oxabl/tableUsage`).
+    TableUsage { table: String, limit: Option<u32> },
+    /// The statements that name one field of a table, with their places
+    /// (`oxabl/fieldUsage`).
+    FieldUsage {
+        table: String,
+        field: String,
+        limit: Option<u32>,
+    },
+    /// What the searches of the workspace do to each index of a table
+    /// (`oxabl/indexUsage`).
+    IndexUsage { table: String },
+    /// The structural difference of two schemas: each side is a `.df` file or a
+    /// folder of `.df` files below the workspace root. `renames` is a rename
+    /// file in the form of `prodict/dump_inc.p`.
+    SchemaDiff {
+        a: String,
+        b: String,
+        renames: Option<String>,
+    },
+    /// What changes in the findings of the code if the schema changes this way
+    /// (`oxabl/whatIf`): the text of a delta `.df`, and the new texts of
+    /// configured schema files.
+    WhatIf {
+        delta: Option<String>,
+        files: Option<Vec<ProposedFile>>,
+    },
 }
 
 /// The answer to an `oxabl/tool` request.
@@ -1336,6 +1375,118 @@ pub struct RelationsResponse {
     pub truncated: bool,
     /// What the overrides file says that cannot be used.
     pub warnings: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------
+// oxabl/whatIf
+// ---------------------------------------------------------------------------
+
+/// The new text of a configured schema file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposedFile {
+    /// A file that `[workspace.schema]` names. Any other path is refused.
+    #[serde(serialize_with = "path_text")]
+    pub path: PathBuf,
+    pub text: String,
+}
+
+/// What `oxabl/whatIf` asks for: the findings of the code under a schema that
+/// the request proposes. The texts of `files` replace the configured files of
+/// the same paths, and `delta` (the text of a `.df` of changes) is loaded after
+/// all of them. The texts are at most 64 MiB together.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhatIfRequest {
+    #[serde(default)]
+    pub files: Vec<ProposedFile>,
+    #[serde(default)]
+    pub delta: Option<String>,
+    /// Roots analysed: 500 when absent, at most 5000. A root over the limit is
+    /// listed in `notAnalysed`.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// The schema that the proposal gives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposedSchema {
+    pub tables: u32,
+    pub sequences: u32,
+}
+
+/// One difference between the current schema and the proposed one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaChangeRow {
+    /// `table`, `field`, `index` or `sequence`.
+    pub object: String,
+    /// The name; a field or an index is `table.name`.
+    pub name: String,
+    /// `added`, `removed`, `renamed from <name>`, `changed`.
+    pub change: String,
+    /// The attributes that changed, as `KEYWORD old -> new`.
+    pub attributes: Vec<String>,
+}
+
+/// A finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticRow {
+    pub code: String,
+    /// `error`, `warning`, `info` or `hint`.
+    pub severity: String,
+    pub message: String,
+    /// In the file of the row, or in `path` when that is set.
+    pub span: ByteSpan,
+    /// The include file that holds the finding; absent for the root itself.
+    #[serde(default, serialize_with = "path_opt_text")]
+    pub path: Option<PathBuf>,
+}
+
+/// What one root gives under the two schemas.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhatIfFile {
+    #[serde(serialize_with = "path_text")]
+    pub path: PathBuf,
+    /// Findings under the proposed schema that the current one lacks.
+    pub added: Vec<DiagnosticRow>,
+    /// Findings under the current schema that the proposed one lacks.
+    pub removed: Vec<DiagnosticRow>,
+    /// Why the root could not be compared. `added` and `removed` are then
+    /// empty and mean nothing.
+    pub failed: Option<String>,
+}
+
+/// The answer to `oxabl/whatIf`. Travels as [`Sourced`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhatIfResponse {
+    /// The current schema.
+    pub schema: SchemaIdentity,
+    pub proposed: ProposedSchema,
+    pub freshness: Freshness,
+    pub provenance: Provenance,
+    /// The differences of the two schemas, at most 1000.
+    pub changes: Vec<SchemaChangeRow>,
+    pub changes_truncated: bool,
+    /// The roots that were analysed, in path order.
+    pub files: Vec<WhatIfFile>,
+    /// Files that the pass could not read in full: they can use a changed name
+    /// and no analysis shows it.
+    pub unanalysed: Vec<UsageUnknown>,
+    /// Gaps of the usage rows that can hide a use of a changed table: a
+    /// dynamic query, a field named at run time, a statement that was skipped.
+    pub dynamic: Vec<UsageUnknown>,
+    /// Roots over the request's limit, which no analysis covers.
+    #[serde(default, serialize_with = "paths_text")]
+    pub not_analysed: Vec<PathBuf>,
+    /// The roots that the change affects, with the ones in `notAnalysed`.
+    pub affected: u32,
+    /// The roots in `files`.
+    pub analysed: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -2261,6 +2412,7 @@ mod tests {
             method::FIELD_USAGE,
             method::INDEX_USAGE,
             method::RELATIONS,
+            method::WHAT_IF,
         ] {
             assert!(Method::from_name(name).is_known(), "{name}");
             assert_eq!(Method::from_name(name).name(), name);

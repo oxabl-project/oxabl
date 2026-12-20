@@ -1,9 +1,9 @@
-//! The two parts of the worker program: what the compile key hashes, and what
-//! it leaves out.
+//! The parts of the worker program: what the compile key hashes, and what it
+//! leaves out.
 
 use oxabl_build::worker::program::{
-    COMPILE_PART, DRIVER_PART, STARTUP_PART, VIEW_PART, compile_digest, hash, key_digest,
-    key_digest_of, source,
+    COMPILE_PART, DRIVER_PART, SCHEMA_PART, STARTUP_PART, VIEW_PART, compile_digest, hash,
+    key_digest, key_digest_of, source,
 };
 use oxabl_lexer::{Kind, tokenize};
 
@@ -58,13 +58,13 @@ fn any_other_compile_part_stands_for_itself_in_the_key() {
 }
 
 #[test]
-fn the_program_is_the_header_and_the_four_parts_in_order() {
+fn the_program_is_the_header_and_the_five_parts_in_order() {
     let text = source();
     assert!(text.starts_with("/* oxabl-worker protocol 1 */\n"));
     assert_eq!(
         text,
         format!(
-            "/* oxabl-worker protocol 1 */\n{COMPILE_PART}{VIEW_PART}{STARTUP_PART}{DRIVER_PART}"
+            "/* oxabl-worker protocol 1 */\n{COMPILE_PART}{VIEW_PART}{STARTUP_PART}{SCHEMA_PART}{DRIVER_PART}"
         )
     );
     assert_eq!(hash(), blake3::hash(text.as_bytes()));
@@ -161,16 +161,20 @@ const DENY: &[Rule] = &[
     },
 ];
 
-/// The names of the rules that the text trips.
-fn violations(text: &str) -> Vec<&'static str> {
-    let tokens: Vec<Token> = tokenize(text)
+fn code_tokens(text: &str) -> Vec<Token> {
+    tokenize(text)
         .into_iter()
         .filter(|token| token.kind != Kind::Comment)
         .map(|token| Token {
             kind: token.kind,
             text: token.slice(text).to_ascii_lowercase(),
         })
-        .collect();
+        .collect()
+}
+
+/// The names of the rules that the text trips.
+fn violations(text: &str) -> Vec<&'static str> {
+    let tokens = code_tokens(text);
     let mut found = Vec::new();
     for at in 0..tokens.len() {
         for rule in DENY {
@@ -387,6 +391,233 @@ fn each_rule_trips_on_a_statement_added_to_the_startup_part() {
             );
         }
     }
+}
+
+const ALIAS_RULE: &str = "CREATE ALIAS or DELETE ALIAS";
+
+/// The alias statements that the schema part may hold: it makes `DICTDB` for
+/// the database that a variable names, and removes `DICTDB`. `CREATE` may end
+/// in `NO-ERROR`; `DELETE ALIAS` has no such option, and OpenEdge does not
+/// compile it. Any other alias statement is a violation.
+fn alias_statement_is_allowed(window: &[Token]) -> bool {
+    let words = |from: usize, expected: &[&str]| {
+        expected
+            .iter()
+            .enumerate()
+            .all(|(at, word)| named(window, from + at, word))
+    };
+    let ends = |at: usize| {
+        is(window, at, Kind::Period)
+            || (is(window, at, Kind::NoError) && is(window, at + 1, Kind::Period))
+    };
+    match window.first().map(|token| token.kind) {
+        Some(Kind::Create) => {
+            words(2, &["dictdb", "for", "database", "value", "("])
+                && is(window, 7, Kind::Identifier)
+                && is(window, 8, Kind::RightParen)
+                && ends(9)
+        }
+        Some(Kind::Delete) => words(2, &["dictdb"]) && is(window, 3, Kind::Period),
+        _ => false,
+    }
+}
+
+/// The programs that the schema part may run by name: the two of the
+/// Dictionary. Every other `RUN` names a procedure of the program, which has
+/// no `/` or `.` in its name.
+const ALLOWED_PROGRAMS: [&str; 2] = ["prodict/dump_df.p", "prodict/load_df.p"];
+
+/// The names that the schema part's `RUN` statements run, as written: the text
+/// after `RUN` up to its `(`, `NO-ERROR` or the end of the line.
+fn run_targets(text: &str) -> Vec<String> {
+    tokenize(text)
+        .into_iter()
+        .filter(|token| token.kind == Kind::Run)
+        .map(|run| {
+            let rest = &text[run.end as usize..];
+            let line = rest.lines().next().unwrap_or_default();
+            let line = line.split('(').next().unwrap_or_default();
+            let upper = line.to_ascii_uppercase();
+            let line = &line[..upper.find("NO-ERROR").unwrap_or(line.len())];
+            line.trim()
+                .trim_end_matches('.')
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .collect()
+}
+
+/// The names of the rules that the schema part trips: every rule of the
+/// driver's list, except the two alias statements it is for, and a `RUN` of
+/// any program but the two of the Dictionary.
+fn schema_violations(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = violations(text)
+        .into_iter()
+        .filter(|name| *name != ALIAS_RULE)
+        .map(String::from)
+        .collect();
+    let tokens = code_tokens(text);
+    let refused_alias = (0..tokens.len()).any(|at| {
+        matches!(tokens[at].kind, Kind::Create | Kind::Delete)
+            && is(&tokens[at..], 1, Kind::Alias)
+            && !alias_statement_is_allowed(&tokens[at..])
+    });
+    if refused_alias {
+        found.push(format!("{ALIAS_RULE} outside its allowed form"));
+    }
+    let targets = run_targets(text);
+    if targets
+        .iter()
+        .any(|target| target.contains(['/', '.']) && !ALLOWED_PROGRAMS.contains(&target.as_str()))
+    {
+        found.push("RUN of a program other than the two of the Dictionary".to_string());
+    }
+    // A `RUN name` of a name that no procedure of the program has would run
+    // the file `name.r` or `name.p` of the PROPATH.
+    let procedures = procedure_names(&code_tokens(source()));
+    if targets.iter().any(|target| {
+        !target.contains(['/', '.'])
+            && target != "value"
+            && !target.is_empty()
+            && !procedures.contains(target)
+    }) {
+        found.push("RUN of a name that is no procedure of the program".to_string());
+    }
+    if tokens.iter().any(|token| token.text == "through") {
+        found.push("INPUT THROUGH or OUTPUT THROUGH".to_string());
+    }
+    let refused_delete = (0..tokens.len())
+        .any(|at| is(&tokens[at..], 0, Kind::OsDelete) && !os_delete_is_allowed(&tokens[at..]));
+    if refused_delete {
+        found.push("OS-DELETE of anything but VALUE(variable)".to_string());
+    }
+    found
+}
+
+/// The names of the procedures that the tokens define, lower case.
+fn procedure_names(tokens: &[Token]) -> Vec<String> {
+    (0..tokens.len().saturating_sub(1))
+        .filter(|&at| is(tokens, at, Kind::Procedure))
+        .map(|at| tokens[at + 1].text.clone())
+        .collect()
+}
+
+/// `OS-DELETE VALUE(variable).`: the one deletion of the schema part, of the
+/// error file that its own load wrote.
+fn os_delete_is_allowed(window: &[Token]) -> bool {
+    is(window, 1, Kind::Value)
+        && is(window, 2, Kind::LeftParen)
+        && is(window, 3, Kind::Identifier)
+        && is(window, 4, Kind::RightParen)
+        && is(window, 5, Kind::Period)
+}
+
+#[test]
+fn the_schema_part_holds_only_its_four_statements() {
+    assert_eq!(schema_violations(SCHEMA_PART), Vec::<String>::new());
+    assert_eq!(top_level_statements(SCHEMA_PART), Vec::<String>::new());
+    let targets = run_targets(SCHEMA_PART);
+    for program in ALLOWED_PROGRAMS {
+        assert!(
+            targets.iter().any(|target| target == program),
+            "the schema part runs {program}: {targets:?}"
+        );
+    }
+    assert!(
+        SCHEMA_PART.contains("CREATE ALIAS DICTDB FOR DATABASE VALUE(")
+            && SCHEMA_PART.contains("DELETE ALIAS DICTDB"),
+        "the schema part makes and removes the alias the lint allows"
+    );
+}
+
+#[test]
+fn the_schema_part_lint_refuses_everything_else() {
+    let cases: [(&str, &str); 14] = [
+        ("RUN VALUE(\"x.p\").", "RUN VALUE"),
+        ("OS-COMMAND SILENT \"x\".", "OS-COMMAND"),
+        ("CONNECT -db x.", "CONNECT or DISCONNECT"),
+        ("DISCONNECT x.", "CONNECT or DISCONNECT"),
+        (
+            "CREATE ALIAS other FOR DATABASE VALUE(pcLdb).",
+            "CREATE ALIAS or DELETE ALIAS outside its allowed form",
+        ),
+        (
+            "CREATE ALIAS DICTDB FOR DATABASE \"ledger\".",
+            "CREATE ALIAS or DELETE ALIAS outside its allowed form",
+        ),
+        (
+            "DELETE ALIAS other.",
+            "CREATE ALIAS or DELETE ALIAS outside its allowed form",
+        ),
+        (
+            "DELETE ALIAS DICTDB NO-ERROR.",
+            "CREATE ALIAS or DELETE ALIAS outside its allowed form",
+        ),
+        (
+            "RUN other/program.p.",
+            "RUN of a program other than the two of the Dictionary",
+        ),
+        ("COMPILE x.p SAVE.", "COMPILE"),
+        (
+            "OS-DELETE VALUE(\"/home/x\") RECURSIVE.",
+            "OS-DELETE of anything but VALUE(variable)",
+        ),
+        (
+            "INPUT THROUGH VALUE(cCommand).",
+            "INPUT THROUGH or OUTPUT THROUGH",
+        ),
+        (
+            "OUTPUT THROUGH VALUE(cCommand).",
+            "INPUT THROUGH or OUTPUT THROUGH",
+        ),
+        (
+            "RUN nosuchprocedure.",
+            "RUN of a name that is no procedure of the program",
+        ),
+    ];
+    for (snippet, rule) in cases {
+        let part = format!("{SCHEMA_PART}\nPROCEDURE other:\n    {snippet}\nEND PROCEDURE.\n");
+        assert_eq!(
+            schema_violations(&part),
+            [rule],
+            "`{snippet}` in a procedure of the schema part"
+        );
+    }
+    for allowed in [
+        "CREATE ALIAS DICTDB FOR DATABASE VALUE(cOther) NO-ERROR.",
+        "DELETE ALIAS DICTDB.",
+        "RUN prodict/load_df.p (pcFile) NO-ERROR.",
+        "RUN dumpDf(a, b, OUTPUT c, OUTPUT d).",
+        "OS-DELETE VALUE(cHere).",
+    ] {
+        let part = format!("{SCHEMA_PART}\nPROCEDURE other:\n    {allowed}\nEND PROCEDURE.\n");
+        assert_eq!(
+            schema_violations(&part),
+            Vec::<String>::new(),
+            "`{allowed}` is one of the allowed statements"
+        );
+    }
+}
+
+#[test]
+fn a_statement_outside_a_procedure_of_the_schema_part_is_found() {
+    for snippet in ["PROPATH = \"x\".", "RUN \"other.p\".", "DISPLAY \"x\"."] {
+        let part = format!("{SCHEMA_PART}\n{snippet}\n");
+        assert_eq!(
+            top_level_statements(&part).len(),
+            1,
+            "`{snippet}` at the top level of the schema part"
+        );
+    }
+}
+
+#[test]
+fn the_schema_part_changes_the_program_hash_and_not_the_key_digest() {
+    assert_ne!(
+        hash(),
+        blake3::hash(format!("{COMPILE_PART}{VIEW_PART}{STARTUP_PART}{DRIVER_PART}").as_bytes())
+    );
+    assert_eq!(key_digest().to_hex().as_str(), RELEASED_PROGRAM_DIGEST);
 }
 
 #[test]

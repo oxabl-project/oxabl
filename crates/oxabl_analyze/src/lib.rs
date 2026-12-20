@@ -41,7 +41,7 @@
 //!     "diagnostics": 1,
 //!     "preproc": 1,
 //!     "coverage": 2,
-//!     "dependencies": 4
+//!     "dependencies": 5
 //!   },
 //!   "schema_revision": 0,
 //!   "scopes": [ ... ],
@@ -148,6 +148,10 @@ pub const ENVELOPE_VERSION: u32 = 1;
 ///   consumer can tell "named in this file" from "named in an include it pulls
 ///   in". Class rows also arrive for every class-naming site, not only the
 ///   supertype walk.
+/// * `dependencies` 5 — `via` has a seventh value, `schema_sequence`: a file
+///   that reads a sequence has a row whose `target` is the folded sequence
+///   name, and a file that calls `DYNAMIC-NEXT-VALUE` or
+///   `DYNAMIC-CURRENT-VALUE` has one whose `target` is `*`, for any sequence.
 fn section_versions() -> Value {
     let mut sections = Map::new();
     sections.insert("scopes".into(), json!(1));
@@ -157,7 +161,7 @@ fn section_versions() -> Value {
     sections.insert("diagnostics".into(), json!(1));
     sections.insert("preproc".into(), json!(1));
     sections.insert("coverage".into(), json!(2));
-    sections.insert("dependencies".into(), json!(4));
+    sections.insert("dependencies".into(), json!(5));
     Value::Object(sections)
 }
 
@@ -822,7 +826,7 @@ fn coverage_json(sem: &Semantic) -> Value {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DependencyEdgeRow {
     /// The edge kind: `direct_include`, `transitive_include`, `schema_table`,
-    /// `class`, `program`, or `shared_producer`.
+    /// `class`, `program`, `shared_producer` or `schema_sequence`.
     pub via: String,
     /// The target's identity — a resolved path for an include, a folded name for
     /// everything else.
@@ -1556,8 +1560,8 @@ mod tests {
             "bumped for the resolved row's origin"
         );
         assert_eq!(
-            sections["dependencies"], 4,
-            "bumped for the row's include site"
+            sections["dependencies"], 5,
+            "bumped for the schema_sequence row kind"
         );
         // The untouched five keep their numbers: a bump is a claim about a
         // section's shape, and claiming one falsely is as bad as missing one.

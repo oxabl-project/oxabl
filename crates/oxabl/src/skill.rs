@@ -41,6 +41,10 @@ const FILES: &[(&str, &str)] = &[
         "references/rules.md",
         include_str!("../skill/references/rules.md"),
     ),
+    (
+        "references/schema.md",
+        include_str!("../skill/references/schema.md"),
+    ),
 ];
 
 const ENTRY: &str = "SKILL.md";

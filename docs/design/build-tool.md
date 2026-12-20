@@ -150,13 +150,16 @@ Each file holds one responsibility. Target: no file over about 400 lines.
 | `cache` | `seam.rs`, `local.rs`, `layered.rs` | The `ArtifactCache` trait, the local cache, the local-then-remote chain. |
 | `lock.rs`, `events.rs`, `run.rs` | | The workspace lock, the event stream, the build orchestration. |
 
-The worker program is four files, `crates/oxabl_build/resources/oxabl_worker_compile.p`,
-`oxabl_worker_view.p`, `oxabl_worker_startup.p` and `oxabl_worker_driver.p`, embedded with
-`include_str!` and joined (see [worker-protocol.md](build-tool/worker-protocol.md#four-parts)).
+The worker program is five files, `crates/oxabl_build/resources/oxabl_worker_compile.p`,
+`oxabl_worker_view.p`, `oxabl_worker_startup.p`, `oxabl_worker_schema.p` and
+`oxabl_worker_driver.p`, embedded with
+`include_str!` and joined (see [worker-protocol.md](build-tool/worker-protocol.md#five-parts)).
 The compile key hashes only the compile part. The view part serves the compile views of
 [compile-views.md](compile-views.md). The startup part runs the project's optional startup
 program, `[build.workers].startup`, which the environment identity holds
-([compile-key.md](build-tool/compile-key.md#the-startup-program)).
+([compile-key.md](build-tool/compile-key.md#the-startup-program)). The schema part dumps a
+database to a `.df` file and loads one into a scratch database
+([worker-protocol.md](build-tool/worker-protocol.md#dump-and-load)).
 
 ### Why not the daemon
 

@@ -39,6 +39,9 @@ pub const MAX_SEARCHES: usize = 2000;
 /// Gaps a table answer lists at most.
 pub const MAX_GAPS: usize = 1000;
 
+/// The most places that [`UsageIndex::table_name_places`] gives.
+pub const MAX_NAME_PLACES: usize = 1_000_000;
+
 /// A span in a file, as a client shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaceUsage {
@@ -148,6 +151,9 @@ pub struct FieldUsage {
     pub table: String,
     pub field: String,
     pub rows: Page<FieldUseRow>,
+    /// How many of the rows name the field. The others are statements that
+    /// cover it as part of a record (`BUFFER-COPY`, `EXPORT`).
+    pub named: usize,
     /// What the rows cannot show, one line for each kind.
     pub gaps: Vec<String>,
 }
@@ -423,6 +429,11 @@ impl UsageIndex {
         self.unanalysed.len()
     }
 
+    /// The files that gave no rows.
+    pub fn unanalysed_files(&self) -> impl Iterator<Item = &Path> {
+        self.unanalysed.iter().map(|(path, _)| path.as_path())
+    }
+
     /// Whether a file was not analysed.
     pub fn has_unanalysed(&self) -> bool {
         !self.unanalysed.is_empty()
@@ -456,21 +467,36 @@ impl UsageIndex {
 
     /// The gaps of the workspace, `limit` of them: each can touch any table.
     pub(super) fn gaps(&self, limit: usize) -> Page<UsageGap> {
-        self.gap_page(limit, false)
+        self.gap_page(limit, |_| true, true)
+    }
+
+    /// The dynamic accesses of the workspace, `limit` of them, and how many
+    /// there are: a dynamic query or buffer, and a field named at run time.
+    pub fn dynamic_gaps(&self, limit: usize) -> Page<UsageGap> {
+        let dynamic = |kind| matches!(kind, GapKind::Dynamic | GapKind::DynamicField);
+        self.gap_page(limit, dynamic, false)
     }
 
     /// The gaps that can hold a search of any index, `limit` of them: a field
     /// named at run time and a name with no place are left out.
     pub(super) fn search_gaps(&self, limit: usize) -> Page<UsageGap> {
-        self.gap_page(limit, true)
+        self.gap_page(limit, GapKind::can_hold_search, true)
     }
 
-    fn gap_page(&self, limit: usize, searches_only: bool) -> Page<UsageGap> {
+    /// The gaps of the kinds that `keep` takes, and the files that were not
+    /// analysed when `unanalysed` is set. The total is whole; the rows are cut
+    /// at `limit`.
+    fn gap_page(
+        &self,
+        limit: usize,
+        keep: impl Fn(GapKind) -> bool,
+        unanalysed: bool,
+    ) -> Page<UsageGap> {
         let mut rows: Vec<UsageGap> = Vec::new();
         let mut total = 0;
         for at in &self.unknowns {
             let row = &self.part(*at).unknowns[at.row as usize];
-            if searches_only && !row.kind.can_hold_search() {
+            if !keep(row.kind) {
                 continue;
             }
             total += 1;
@@ -485,11 +511,12 @@ impl UsageIndex {
                 place: (!row.place.is_none()).then(|| self.place(at.part, row.place)),
             });
         }
-        for (path, reason) in self
-            .unanalysed
-            .iter()
-            .take(limit.saturating_sub(rows.len()))
-        {
+        let unanalysed = if unanalysed {
+            &self.unanalysed[..]
+        } else {
+            &[]
+        };
+        for (path, reason) in unanalysed.iter().take(limit.saturating_sub(rows.len())) {
             rows.push(UsageGap {
                 root: path.clone(),
                 unit: None,
@@ -500,7 +527,7 @@ impl UsageIndex {
         rows.sort_by(|a, b| (&a.root, &a.reason).cmp(&(&b.root, &b.reason)));
         Page {
             rows,
-            total: total + self.unanalysed.len(),
+            total: total + unanalysed.len(),
         }
     }
 
@@ -604,6 +631,7 @@ impl UsageIndex {
         }
         hits.sort_by(|a, b| self.compare_hits(*a, *b));
         let total = hits.len();
+        let named = hits.iter().filter(|(_, record)| !record).count();
         let rows = hits
             .iter()
             .skip(window.offset)
@@ -614,8 +642,23 @@ impl UsageIndex {
             table: def.display_name.clone(),
             field: field_def.display_name.clone(),
             rows: Page { rows, total },
+            named,
             gaps: self.gap_lines(),
         })
+    }
+
+    /// The places that write the name of `table`, as the rows of the pass keep
+    /// them: the buffer of a read, and the `FOR` of a `DEFINE BUFFER`. At most
+    /// [`MAX_NAME_PLACES`] of them, in the order of the files.
+    pub fn table_name_places(&self, table: TableId) -> Vec<PlaceUsage> {
+        let Some(slot) = self.slots.get(&table) else {
+            return Vec::new();
+        };
+        slot.tables
+            .iter()
+            .take(MAX_NAME_PLACES)
+            .map(|at| self.place(at.part, self.part(*at).tables[at.row as usize].place))
+            .collect()
     }
 
     /// The gaps of the workspace in words, one line for each kind of gap: the

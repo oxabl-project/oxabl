@@ -11,10 +11,15 @@ use serde_json::Value;
 /// The language model tool of each daemon tool that has one. The daemon's `hover`,
 /// `outline` and `workspace_symbols` are for `oxabl mcp` only: `workspace_symbols`
 /// serves the `name` of `oxabl_references` and `oxabl_definition` inside the extension.
-const PAIRS: [(&str, &str); 6] = [
+const PAIRS: [(&str, &str); 11] = [
     ("oxabl_check", "check"),
     ("oxabl_explain", "explain"),
     ("oxabl_effects", "effects"),
+    ("oxabl_table_usage", "table_usage"),
+    ("oxabl_field_usage", "field_usage"),
+    ("oxabl_index_usage", "index_usage"),
+    ("oxabl_schema_diff", "schema_diff"),
+    ("oxabl_what_if", "what_if"),
     ("oxabl_expand", "expand"),
     ("oxabl_references", "references"),
     ("oxabl_definition", "definition"),

@@ -125,6 +125,9 @@ Oxabl to the worker:
 | `COMPILE` | `req` `propath-id` `options-id` `stage` `xref` `debug-list` `listing` `count` | Start a request. `xref` is `none`, `xref` or `xref-xml` (slice 7 adds `private`, a private text `XREF` for verification). `debug-list` and `listing` are `0` or `1`. `count` `UNIT` lines follow. `stage` is relative to the worker root and starts with `./` (see [Compiling](#compiling)). |
 | `UNIT` | `req` `compile-name` | One unit of the request, in compile order. |
 | `VIEW` | `req` `propath-id` `options-id` `stage` `kind` `unit` | Compile one unit to make a view of it and no r-code ([compile-views.md](../compile-views.md)). `kind` is `listing`, `debug-list`, `xref`, `xref-xml`, `preprocess` or `syntax` (the messages only; the worker compiles it with `LISTING`, because a bare compile aborts with error 468 when the r-code of the source exists). The answer is `MSG` lines, one `DONE` and `END`, as for `COMPILE`. The output file is `<stage>/out/<kind>/<unit>.out`. `stage` starts with `./`, as for `COMPILE`. |
+| `SCRATCH` | `id` `path` | Names the scratch database of a scratch worker ([Dump and load](#dump-and-load)). Only a worker that `oxabl build` started with `[build.scratch].command` gets it. The worker keeps `path` and answers `OK <id>`. |
+| `DUMPDF` | `req` `ldb` `file` | Dump the schema of the connected database `ldb` to the worker-side `.df` file `file`. |
+| `LOADDF` | `req` `ldb` `file` | Load the worker-side `.df` file `file` into the scratch database `ldb`. Refused unless the worker is a scratch worker. |
 | `PING` | `n` | Liveness. |
 | `QUIT` | | End the session. |
 
@@ -144,7 +147,11 @@ The worker to oxabl:
 | `FPRINT` | `ldb` `guid` `stamp` | `_Db._Db-guid` and `_DbStatus._DbStatus-CacheStamp`, each `?` when unavailable. |
 | `HASHED` | `id` `kind` `size` `sha256` | `kind` is `file`, `dir`, `none` or `unreadable` (a file that exists and that the worker cannot read); `size` and `sha256` (lower-case hex) are `-` unless `kind` is `file`. |
 | `HASHSET-DONE` | `id` `sha256` | The digest of a `HASHSET` list. |
-| `OK` | `id` | A `PROPATH` or `OPTIONS` is defined. |
+| `OK` | `id` | A `PROPATH`, `OPTIONS` or `SCRATCH` is defined. |
+| `DUMPED` | `req` `ldb` `bytes` | A `DUMPDF` worked: `bytes` is the size of the file the worker wrote. |
+| `FAILED` | `req` `text` | A `DUMPDF` or `LOADDF` did not run: the database is not connected, `prodict/dump_df.p` failed, the worker is not a scratch worker, or an error file of an earlier load is there. The request left nothing behind. |
+| `LOADED` | `req` | A `LOADDF` worked. |
+| `LOADERR` | `req` `text` | A `LOADDF` ran and the load reported errors: `text` is the text of the error file (at most 6,000 characters; a line break is `LF`), or the message of the error. The load is not done. |
 | `MSG` | `req` `compile-name` `type` `number` `file` `row` `column` `text` | One compiler message. `type` is `error` or `warning`. `number`, `row` and `column` are `0` when the compiler gives none (warning 214, for example, has no position). `file` is empty when the compiler names no file; oxabl then uses the unit's path. A Windows worker writes `\` in `file`, and oxabl turns it into `/` (`paths::windows::worker_name`), so the build report, the events and the views name a file with the `/` of a unit path. |
 | `DONE` | `req` `compile-name` `status` `ms` `messages` | One unit is complete. `status` is `ok` or `fail`. `messages` is the number of `MSG` lines sent for the unit. |
 | `END` | `req` | The request is complete. |
@@ -393,6 +400,70 @@ hashes and how oxabl uses it are in [compile-key.md](compile-key.md#the-raw-dige
   with 1 worker, 245 ms with 2, 152 ms with 8 and 188 ms with 16, against 3.6 s for the
   imaging with 16 workers. 16 pieces cost less than 32 or 64.
 
+## Dump and load
+
+`DUMPDF` and `LOADDF` carry `.df` files between a database and the file system
+(`oxabl build --schema-drift` dumps, `oxabl build --check-delta` loads). `prodict/dump_df.p`
+and `prodict/load_df.p` need the alias `DICTDB`, so they live in the **schema part** of the
+program ([Five parts](#five-parts)), the one part that creates an alias or runs another program.
+
+- **The files.** `file` is a worker-side path under `<state>/schema/<id>/` (a directory private
+  to the current user, made by `SchemaDir` and removed when it drops). A path that starts below
+  the root starts with `./`, as a stage path does. Oxabl reads and writes the host copy.
+- **`DUMPDF <req> <ldb> <file>`.** The worker checks `CONNECTED(<ldb>)`, makes `DICTDB` for
+  `<ldb>`, runs `prodict/dump_df.p ("ALL", <file>, "UTF-8")`, puts `DICTDB` back as it found it (made
+  again for the database it named, or deleted when it was not set), and answers
+  `DUMPED <req> <ldb> <bytes>` with the size of the file, or `FAILED <req> <text>`. A
+  connected database that is not the one the dump names is not dumped: the worker never guesses
+  a database. The code page argument is `UTF-8`, so the dump is UTF-8 whatever the `CPSTREAM`
+  of the session is; oxabl reads the configured files as `[workspace.sources].encoding` says.
+- **`LOADDF` never reaches a database of the project.** A load runs only in a **scratch
+  worker**: a worker that `oxabl build` started with `[build.scratch].command` for a database
+  that it made in this run ([`[build.scratch]`](config.md#buildscratch)). Two checks hold it, and each
+  one fails closed:
+  1. *Oxabl's.* After the handshake, oxabl reads the `DB` lines. A scratch worker must connect
+     exactly one database; otherwise the start fails with exit code 2 (`[build.scratch].command
+     is not a scratch worker`) and oxabl sends no `SCRATCH` and no `LOADDF`. Only then does it send
+     `SCRATCH <id> <path>`, with the path of the database it made. The client sends `LOADDF` only
+     on a session that got `SCRATCH`, and only for the one database that the handshake named
+     (`DfError::NotScratch` otherwise). A worker of a build's own pool never gets `SCRATCH`.
+  2. *The worker's.* On `LOADDF` the worker refuses, with `FAILED`, unless `SCRATCH` named a path
+     (the worker is a scratch worker), `NUM-DBS` is 1, `LDBNAME(1)` is `<ldb>` and `PDBNAME(1)`
+     is the path of `SCRATCH`, compared with slashes and without a trailing `.db`. The `DB`
+     lines carry no physical path, so this check is the one that tells a project database from
+     the scratch database: a scratch command that connects one database of the project passes
+     the first check and stops at the second.
+- **`LOADDF <req> <ldb> <file>`.** Past both checks, the worker makes `DICTDB` for `<ldb>`, runs
+  `prodict/load_df.p (<file>)`, puts `DICTDB` back, and answers `LOADED <req>`, or
+  `LOADERR <req> <text>` with the text of the error file. The worker looks for the error file as
+  `<ldb>.e` in the working directory, named by the logical name of the database (step WK02). It
+  refuses the load (`FAILED`) when that file is there before the load, because an old file could
+  not be told from a new one; it reads a file that the load made, and removes it. `load_df.p`
+  raises no `ERROR` to its caller in batch mode (an `ERROR-STATUS` of a failed load is clear, and
+  `NUM-MESSAGES` is 0), so the error file is the only sign of a failed load. A load with no error
+  file and with `ERROR-STATUS:ERROR` set is `LOADERR` with the first message.
+- **Order.** Loads run one after the other, in the order oxabl sends them; a `LOADERR` ends the
+  run, and oxabl sends no more files.
+- **Loads are serialised across runs.** The error file is one file for each working directory
+  and logical name, so two runs in one workspace that loaded at once could read each other's
+  error file, and one could report a refused load as `LOADED`. `oxabl build --check-delta` holds
+  the lock `<state>/scratch/load-<ldb>.lock` for each `LOADDF` and waits for it up to the
+  caller's deadline; a lock that stays held is exit 3.
+- **Timeouts.** A dump or a load takes the caller's deadline (`[build.workers].unit_timeout` is the
+  default of a caller that has no better one).
+
+The results of the OpenEdge 12.8.9 runs of step WK and SD, and what the code does with each:
+
+| Id | Result | What the code does |
+| --- | --- | --- |
+| WK01 | `prodict/dump_df.p` dumps the database of the alias `DICTDB`; a second `CREATE ALIAS` re-points the alias, and with no alias it dumps the first connected database. | The worker makes `DICTDB` for the named database before each dump and puts the old alias back. |
+| WK02 | `prodict/load_df.p` writes its error file as `<logical database name>.e` in the working directory, not beside the database and not beside the `.df` file, and raises no `ERROR` to its caller in batch mode (the text of the file is "Error during ADD FIELD ..." and "Load of ... into database ... was unsuccessful. All the changes were backed out"). | The worker reads `<ldb>.e` in its working directory, removes it, and refuses a load when one is there before it. |
+| WK03 | A dump of a database of 500 tables takes 0.25 s (2,000 tables, 0.9 s), the session start included; a load takes about 10 ms for each table. | The caller's deadline; no default of its own. A deadline of 30 s has a hundred-fold margin for a dump; a load of a large schema is the slow side. |
+| SD01 | `prodb <dir>/db empty` and `procopy $DLC/empty <dir>/db` both make a scratch database in 0.04 s; `prodb` is quieter. The directory must exist (`prodb` into a missing directory fails with 609 and 12611, exit 12). | `[build.scratch].create` has no default; the user writes the command, and oxabl makes the directory (mode 0700) first. |
+| SD02 | A worker started with `-db <dir>/db -1` has `NUM-DBS` 1, `LDBNAME(1)` `db` and `PDBNAME(1)` as it was given on the command line, with no `.db` and no normalisation (an absolute path stays absolute, a relative one stays relative); `-ld` changes only `LDBNAME(1)`. | The worker compares after it removes a trailing `.db` and, on Windows, turns backslashes into slashes; any other difference is a refusal. The token that oxabl passes is an absolute path, as the command line gives it. |
+
+`build_openedge/schema/workers.rs` prints the evidence of each row.
+
 ## Hashing worker-side files
 
 Some inputs are files whose compile-time copy only the worker can see: procedure libraries
@@ -569,13 +640,14 @@ The program has these parts. Each is one internal procedure.
 | `hashFile` | Answer one `HASH`, or one `HASHSET`. |
 | `compileRequest` | Read the `UNIT` lines, compile each unit, emit `MSG` and `DONE`, then `END`. |
 
-### Four parts
+### Five parts
 
-The program is four files that oxabl joins into one text: a header line
+The program is five files that oxabl joins into one text: a header line
 (`/* oxabl-worker protocol 1 */`), the **compile part**
 (`resources/oxabl_worker_compile.p`), the **view part**
 (`resources/oxabl_worker_view.p`), the **startup part**
-(`resources/oxabl_worker_startup.p`) and the **driver part**
+(`resources/oxabl_worker_startup.p`), the **schema part**
+(`resources/oxabl_worker_schema.p`) and the **driver part**
 (`resources/oxabl_worker_driver.p`). The AVM gets the joined text.
 
 | Part | Holds |
@@ -583,7 +655,8 @@ The program is four files that oxabl joins into one text: a header line
 | Compile part | What decides how a unit compiles: the session setup (`COMPILER:MULTI-COMPILE`), the PROPATH and the compile options by id, the generator of the compile procedure and the `COMPILE` itself, and the creation of the output directories. It reads no protocol line. |
 | View part | The compile of a view (`VIEW`): the procedure that holds the `COMPILE` statement with a `LISTING`, `DEBUG-LIST`, `XREF`, `XREF-XML` or `PREPROCESS` phrase, and no `SAVE`. The `syntax` shape uses `LISTING` too, so it is never a bare compile. The compile key leaves it out, because a view is never cached. A test refuses `SAVE`, `GENERATE-MD5` and `MIN-SIZE` in it. |
 | Startup part | The run of `[build.workers].startup`: it finds the program, copies and hashes it, and runs the copy on its own PROPATH and with its own output, in a block that handles `STOP`. It holds the one `RUN VALUE` of the program that is the user's own code. The compile key leaves it out, because it holds no compile logic: the environment identity holds the startup program and what it reads. A test allows it exactly one `RUN VALUE(pcPrivate) NO-ERROR` and no statement outside a procedure. |
-| Driver part | The protocol, the handshake, the schema image, the hashing and the messages. It decodes a request and calls the compile part. |
+| Schema part | `dumpDf` and `loadDf` ([Dump and load](#dump-and-load)): they make the alias `DICTDB` for a database, run `prodict/dump_df.p` or `prodict/load_df.p`, and put the alias back. The compile key leaves it out, because it holds no compile logic and runs in no compile. A test lexes it and allows exactly `CREATE ALIAS DICTDB FOR DATABASE VALUE(<variable>)`, `OS-DELETE VALUE(<variable>)`, `DELETE ALIAS DICTDB` (only `CREATE` may end in `NO-ERROR`: `DELETE ALIAS` has no such option and OpenEdge does not compile it), `RUN prodict/dump_df.p` and `RUN prodict/load_df.p` (no `VALUE`), plain `RUN` of its own procedures, and no statement outside a procedure; it refuses everything else of the driver's list. |
+| Driver part | The protocol, the handshake, the schema image, the hashing and the messages. It decodes a request and calls the compile part, and `DUMPDF`, `SCRATCH` and `LOADDF` call the schema part. |
 
 The compile key hashes the compile part and not the driver part
 ([compile-key.md](compile-key.md#worker-program)), so a fix to the driver moves no key. Two
@@ -592,8 +665,16 @@ digest changes in the same diff. A lint of the driver part, which lexes it with
 `oxabl_lexer`, fails on `COMPILE`, an assignment to `PROPATH`, `SESSION:` or `COMPILER:`
 attributes, `CREATE ALIAS`, `DELETE ALIAS`, `CONNECT`, `DISCONNECT`, `RUN VALUE`,
 `OS-COMMAND`, `&GLOBAL-DEFINE`, `&SCOPED-DEFINE`, and the registration of a super or a
-persistent procedure. A driver that needs one of these moves it into the compile part.
+persistent procedure. A driver that needs one of these moves it into the compile part. The schema part is the one
+exception, for the alias and the two Dictionary programs listed above: adding the part moves
+no key, because the golden digest of the compile part does not change.
 
-The program reads no file except the files that `HASH` names, and writes no file except the
-compile outputs in the stage and its generated compile procedures under `<stage>/gen/`. It
-connects no database. It runs no other program.
+The program reads no file except the files that `HASH` names, the error file of a load
+(`<ldb>.e` in the working directory, which the worker reads and then deletes with
+`OS-DELETE VALUE(<variable>)`) and the `.df` files of a load, and writes no file except the
+compile outputs in the stage, its generated compile procedures under `<stage>/gen/`, the dump
+of a `DUMPDF`, and the `<ldb>.e` that `prodict/load_df.p` writes itself. It connects no
+database. It runs no other program than the two Dictionary programs of a dump and a load. The
+lint of the schema part also refuses `INPUT THROUGH`, `OUTPUT THROUGH`, any `OS-DELETE` but
+that one, and a `RUN` of a name that no procedure of the program has (OpenEdge would run the
+file of that name).

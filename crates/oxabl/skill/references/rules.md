@@ -111,6 +111,12 @@ A rule in group `default` is always on and reports what OpenEdge refuses when it
 | DF009 | `table-without-unique-index` | `schema` | warning | A table that an `ADD TABLE` of the file declares and that has no active unique index in the schema after the file. An inactive unique index does not count. The finding sits on the table name. |
 | DF010 | `duplicate-dump-name` | `schema` | warning | Two tables of one database with the same `DUMP-NAME`, compared exactly: the later one, when an `ADD TABLE` or `UPDATE TABLE` of the file sets its dump name. OpenEdge loads the file and renames the later dump name (`same` becomes `same-------1`), so a dump does not use the name that the `.df` gives. Two independent `.df` files are two databases, and a table with no `DUMP-NAME` is not reported. |
 
+### Deltas
+
+| Code | Name | Group | Default | Reports |
+|---|---|---|---|---|
+| DF013 | `delta-drops-used-object` | `schema` | warning | A `DROP` or `RENAME` of a table, field, index or sequence that the code of the workspace uses (a table by a statement, a field or a table name, a field by a reference or a record statement that covers it, an index by a search that chooses it, a sequence by `NEXT-VALUE` or `CURRENT-VALUE`, counted by file). The finding sits on the name of the object, gives the count of the places and the first three. It needs a workspace pass: it is silent in `oxabl check`, which has none, and in the editor until a pass has run. The editor reports only while the dropped object is still in the schema of the last pass (an unsaved delta, or a delta that is not configured): once a configured delta is saved the next pass loads it and the rule is silent, so use `oxabl db check --against HEAD` for that case. `oxabl db check --against <base>` runs it with the uses of the base schema. The count leaves out what a gap hides (a dynamic query, a skipped statement, an include that did not expand or a file that could not be analysed can use the object), so it can be too low; a `USE-INDEX` that names an index with a field's name counts as a use of that field, so it can be too high. An object with a count of 0 gives no finding. An `ADD` and an `UPDATE` never fire. |
+
 ## Other codes
 
 These are not lint rules: `[workspace.lint]` does not configure them.
@@ -137,7 +143,7 @@ These are not lint rules: `[workspace.lint]` does not configure them.
 | SCHEMA0010 | Duplicate table across merged `.df` files (last one wins). |
 | SCHEMA0011 | Duplicate field within a table. |
 | SCHEMA0012 | A field type that conflicts across merged `.df` files. |
-| SCHEMA0020 | An `UPDATE`, `CHANGE`, `DROP` or `RENAME` directive in a `.df` that cannot apply: an object that is not there, a rename onto a name that is taken, a drop of a field that an index uses, a `CHANGE`, or a form the loader does not read. The directive changes nothing. |
+| SCHEMA0020 | An `UPDATE`, `CHANGE`, `DROP` or `RENAME` directive in a `.df` that cannot apply: an object that is not there, a rename onto a name that is taken, a drop of a field that the primary index uses or of the last index that is not a word index, a `CHANGE`, or a form the loader does not read. The directive changes nothing. |
 | SCHEMA0021 | A `.df` path that is not UTF-8 (schema browser). |
 | SCHEMA0030 | A schema path outside the workspace root. |
 | SCHEMA0031 | Too many tables or fields (resource cap). |

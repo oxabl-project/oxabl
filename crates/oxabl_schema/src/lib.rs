@@ -63,13 +63,36 @@ pub use tree::{
 mod names;
 pub use names::{NameProblem, SCHEMA_NAME_LENGTH_MAX, SchemaNameKind, check_schema_name};
 
+mod diff;
+pub use diff::{
+    AttrChange, AttrClass, Delta, DeltaError, DeltaOptions, FieldDiff, IndexDiff, MAX_HINT_LINES,
+    NameHint, ObjectChange, RenameHints, SchemaDiff, SequenceDiff, TableDiff, diff,
+    read_rename_hints, write_delta, write_delta_with,
+};
+
 mod display_format;
 pub use display_format::{
     DisplayFormat, FormatError, FormatKind, FormatProblem, parse_display_format,
 };
 
+mod edit;
+pub use edit::{
+    DfEdit, EDITS_MAX, EditError, EditPlan, ObjectRef, TextEdit, Untouched, VALEXP_REASON,
+    VALMSG_REASON, apply_model, apply_text, plan_edits, untouched_names,
+};
+
+mod format;
+pub use format::{DfFormat, df_parse_problem, format_df, recount_trailer};
+
 mod initial;
 pub use initial::{InitialProblem, InitialValue, parse_initial};
+
+mod print;
+pub use print::{
+    AddObject, AttrText, AttrValue, LineEnd, ObjectName, PrintDirective, PrintOptions,
+    attribute_text, print_directive, print_directive_ended, print_field, print_index, print_schema,
+    print_sequence, print_table, trailer, trailer_count, trailer_count_of_len,
+};
 
 pub use patch::{
     AttributeSet, Change, ChangeAction, ChangeTarget, FieldPatch, IndexPatch, Patch, SequencePatch,

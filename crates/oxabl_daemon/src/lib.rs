@@ -79,6 +79,7 @@ mod subtypes;
 pub mod tools;
 pub mod transport;
 pub mod usage;
+pub mod what_if;
 
 pub use dispatch::{ClientContext, Dispatch, MethodError, MethodResult};
 pub use handshake::{default_dispatch, register_handshake};

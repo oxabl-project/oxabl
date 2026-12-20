@@ -1,0 +1,20 @@
+ADD TABLE "tbold"
+  AREA "Schema Area"
+
+ADD FIELD "f1" OF "tbold" AS integer
+  FORMAT "->,>>>,>>9"
+  POSITION 2
+  ORDER 10
+
+ADD FIELD "f2" OF "tbold" AS character
+  FORMAT "x(8)"
+  POSITION 3
+  ORDER 20
+
+ADD INDEX "i1" ON "tbold"
+  AREA "Schema Area"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "f1" ASCENDING
+
+.

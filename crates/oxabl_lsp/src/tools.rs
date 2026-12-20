@@ -87,8 +87,18 @@ impl Running {
         id: &RequestId,
         calls: &Calls,
     ) -> Option<Running> {
-        let most =
-            oxabl_common::injected_bound(site, &root.to_string_lossy()).unwrap_or(MAX_RUNNING);
+        Self::start_most((pool, site, MAX_RUNNING), root, id, calls)
+    }
+
+    /// [`start`](Self::start) for a pool whose bound is `default` and not
+    /// [`MAX_RUNNING`].
+    pub(crate) fn start_most(
+        (pool, site, default): (&'static Pool, &str, usize),
+        root: &Path,
+        id: &RequestId,
+        calls: &Calls,
+    ) -> Option<Running> {
+        let most = oxabl_common::injected_bound(site, &root.to_string_lossy()).unwrap_or(default);
         let mut running = pool.lock().unwrap_or_else(PoisonError::into_inner);
         let count = running.entry(root.to_path_buf()).or_insert(0);
         if *count >= most {

@@ -1,0 +1,19 @@
+ADD TABLE "t"
+  AREA "Data"
+  LABEL "Label"
+  DESCRIPTION "text"
+  VALEXP "TRUE"
+  VALMSG "message"
+
+ADD FIELD "f" OF "t" AS character
+  FORMAT "x(8)"
+  LABEL "F"
+  DESCRIPTION "field text"
+  HELP "help"
+  VALEXP "f <> ?"
+  VALMSG "bad f"
+  COLUMN-LABEL "F."
+  CASE-SENSITIVE
+  MANDATORY
+
+.

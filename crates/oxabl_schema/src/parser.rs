@@ -222,9 +222,14 @@ impl<'a> Parser<'a> {
                 self.idx += 1;
                 self.parse_add_sequence();
             }
+            b"DATABASE" | b"CONSTRAINT" => {
+                // The model keeps neither: skip to the next directive.
+                self.skip_to_next_directive();
+            }
             _ => {
-                // ADD DATABASE / CONSTRAINT / anything else:
-                // silently skip to the next directive.
+                // A form that is no `ADD` of OpenEdge. Reading the file as
+                // whole would hide the object that it was meant to add.
+                self.emit_unexpected();
                 self.skip_to_next_directive();
             }
         }
@@ -971,7 +976,10 @@ impl<'a> Parser<'a> {
     }
 
     fn expect_quoted_cow(&mut self) -> Option<(Cow<'a, str>, FileSpan)> {
-        let t = self.tokens.get(self.idx)?;
+        let Some(t) = self.tokens.get(self.idx) else {
+            self.emit_end_of_file();
+            return None;
+        };
         if t.kind != TokKind::QuotedString {
             self.emit_at(
                 self.idx,
@@ -992,7 +1000,10 @@ impl<'a> Parser<'a> {
     }
 
     fn expect_word(&mut self) -> Option<&'a str> {
-        let t = self.tokens.get(self.idx)?;
+        let Some(t) = self.tokens.get(self.idx) else {
+            self.emit_end_of_file();
+            return None;
+        };
         if t.kind != TokKind::Word || self.is_at_next_directive() {
             self.emit_at(
                 self.idx,
@@ -1029,7 +1040,10 @@ impl<'a> Parser<'a> {
     /// `('?' | UNQUOTED_STRING | QUOTED_STRING)` alternatives in the grammar
     /// for many field attributes.
     fn expect_string_or_word(&mut self) -> Option<String> {
-        let t = self.tokens.get(self.idx)?;
+        let Some(t) = self.tokens.get(self.idx) else {
+            self.emit_end_of_file();
+            return None;
+        };
         match t.kind {
             TokKind::QuotedString => {
                 let v = self.quoted_string_contents(t).into_owned();
@@ -1200,6 +1214,12 @@ impl<'a> Parser<'a> {
         };
         let at = self.idx.saturating_sub(1);
         self.emit_at(at, format!("attribute `{attr}` has no value"));
+    }
+
+    /// A directive or an attribute that the text ends inside: a file that was
+    /// cut is no whole file (OpenEdge backs out the load of such a file).
+    fn emit_end_of_file(&mut self) {
+        self.emit_at(self.idx, "the text ends inside a directive".to_string());
     }
 
     fn emit_unexpected(&mut self) {

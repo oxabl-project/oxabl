@@ -35,6 +35,15 @@ fn workspace_root(file: &Path) -> PathBuf {
         .to_path_buf()
 }
 
+/// The workspace root: the one asked for, or the one above `file`.
+fn root_of(asked: Option<&Path>, file: &Path) -> Result<PathBuf, String> {
+    match asked.map(oxabl_common::canonical_path) {
+        Some(Ok(root)) => Ok(root),
+        Some(Err(error)) => Err(format!("cannot read the workspace root: {error}")),
+        None => Ok(workspace_root(file)),
+    }
+}
+
 /// `FILE:LINE:COLUMN` as its three parts.
 fn parse_place(place: &str) -> Result<(&str, u32, u32), String> {
     let mut parts = place.rsplitn(3, ':');
@@ -61,7 +70,7 @@ fn plan(
     decoding: SourceDecoding,
 ) -> Result<Vec<Planned>, String> {
     let mut planned = Vec::new();
-    for (path, spans) in &edits.files {
+    for (path, changes) in &edits.changes(new_name) {
         let analysed = edits
             .texts
             .get(path)
@@ -78,8 +87,8 @@ fn plan(
         let original = std::fs::read(path)
             .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
         let mut text = stored.text.clone();
-        for span in spans.iter().rev() {
-            text.replace_range(span.start as usize..span.end as usize, new_name);
+        for (span, new_text) in changes.iter().rev() {
+            text.replace_range(span.start as usize..span.end as usize, new_text);
         }
         let renamed = stored
             .encode(&text)
@@ -150,6 +159,31 @@ fn print_refusal(new_name: &str, refused: oxabl_daemon::rename::RenameRefusal) {
     }
 }
 
+/// Print what a rename of a database table or field did to the `.df`, the places
+/// that can name the object at run time and that it did not change, and the text
+/// of the schema that it left.
+fn print_schema(edits: &oxabl_daemon::rename::RenameEdits) {
+    let Some(change) = &edits.schema else {
+        return;
+    };
+    eprintln!("schema: {}", change.summary(&edits.old_name));
+    if let Some(summary) = change.dynamic_summary() {
+        eprintln!("not changed: {summary}:");
+        for place in &change.dynamic {
+            match place.line {
+                Some(line) => eprintln!("  {}:{line}: {}", place.path.display(), place.what),
+                None => eprintln!("  {}: {}", place.path.display(), place.what),
+            }
+        }
+        if change.dynamic_total > change.dynamic.len() {
+            eprintln!("  and {} more", change.dynamic_total - change.dynamic.len());
+        }
+    }
+    for line in &change.untouched {
+        eprintln!("not changed: {line}");
+    }
+}
+
 /// Print the files that a rename skipped because oxabl cannot read them.
 fn print_skipped(skipped: &[String]) {
     if skipped.is_empty() {
@@ -176,13 +210,12 @@ pub(crate) fn run(options: &Options<'_>) -> ExitCode {
         }
     };
     let file_path = oxabl_common::canonical_path(file).unwrap_or_else(|_| PathBuf::from(file));
-    let root = match options.root.map(std::fs::canonicalize) {
-        Some(Ok(root)) => root,
-        Some(Err(error)) => {
-            eprintln!("error: cannot read the workspace root: {error}");
+    let root = match root_of(options.root, &file_path) {
+        Ok(root) => root,
+        Err(message) => {
+            eprintln!("error: {message}");
             return ExitCode::from(2);
         }
-        None => workspace_root(&file_path),
     };
     let host = oxabl_daemon::SessionHost::new();
     let place = (file_path.to_string_lossy().into_owned(), line, column);
@@ -213,7 +246,7 @@ pub(crate) fn run(options: &Options<'_>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let places: usize = edits.files.values().map(Vec::len).sum();
+    let places: usize = edits.changes(options.new_name).values().map(Vec::len).sum();
     if !options.check
         && let Err(message) = write_all(&planned)
     {
@@ -234,6 +267,7 @@ pub(crate) fn run(options: &Options<'_>) -> ExitCode {
         options.new_name,
         planned.len()
     );
+    print_schema(&edits);
     print_skipped(&edits.skipped);
     ExitCode::SUCCESS
 }

@@ -453,7 +453,7 @@ impl Server<'_> {
             explicit,
             features: self.features,
             kept,
-            document_changes: self.document_changes,
+            document_changes: self.edit_support.document_changes,
             fill: (waits && inputs.is_some()).then_some(&fill),
             using: inputs.as_ref(),
             range: start.min(end)..start.max(end),
