@@ -797,25 +797,46 @@ fn table_use(
     })
 }
 
-/// The rows of a field, which find references gives as places, and the units
-/// that write it.
+/// The places that name a field, which find references gives, and the units
+/// that write it. A statement that covers the field as part of a record
+/// (`BUFFER-COPY`, `EXPORT`) names no field, so it is no place of the lens: the
+/// count and the click are what find references lists.
 fn field_use(
     index: &UsageIndex,
     schema: &Schema,
     (id, position): (oxabl_schema::TableId, usize),
     gaps: &GapSummary,
 ) -> Option<ObjectUse> {
-    let window = Window {
+    let mut window = Window {
         offset: 0,
         limit: MAX_LENS_PLACES,
     };
-    let usage = index.field_usage(schema, (id, position), window)?;
+    let mut usage = index.field_usage(schema, (id, position), window)?;
+    let records = usage.rows.total - usage.named;
+    let listed = usage
+        .rows
+        .rows
+        .iter()
+        .filter(|row| !row.whole_record)
+        .count();
+    if listed < usage.named.min(MAX_LENS_PLACES) {
+        // Statements of records took room in the window.
+        window.limit = MAX_LENS_PLACES + records;
+        usage = index.field_usage(schema, (id, position), window)?;
+    }
     Some(ObjectUse {
         kind: ObjectUseKind::Field,
-        count: u32::try_from(usage.rows.total).unwrap_or(u32::MAX),
+        count: u32::try_from(usage.named).unwrap_or(u32::MAX),
         writers: index.field_counts(id, position).write,
         incomplete: gaps.reasons(),
-        places: usage.rows.rows.into_iter().map(|row| row.place).collect(),
+        places: usage
+            .rows
+            .rows
+            .into_iter()
+            .filter(|row| !row.whole_record)
+            .map(|row| row.place)
+            .take(MAX_LENS_PLACES)
+            .collect(),
     })
 }
 

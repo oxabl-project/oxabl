@@ -151,6 +151,9 @@ pub struct FieldUsage {
     pub table: String,
     pub field: String,
     pub rows: Page<FieldUseRow>,
+    /// How many of the rows name the field. The others are statements that
+    /// cover it as part of a record (`BUFFER-COPY`, `EXPORT`).
+    pub named: usize,
     /// What the rows cannot show, one line for each kind.
     pub gaps: Vec<String>,
 }
@@ -607,6 +610,7 @@ impl UsageIndex {
         }
         hits.sort_by(|a, b| self.compare_hits(*a, *b));
         let total = hits.len();
+        let named = hits.iter().filter(|(_, record)| !record).count();
         let rows = hits
             .iter()
             .skip(window.offset)
@@ -617,6 +621,7 @@ impl UsageIndex {
             table: def.display_name.clone(),
             field: field_def.display_name.clone(),
             rows: Page { rows, total },
+            named,
             gaps: self.gap_lines(),
         })
     }
