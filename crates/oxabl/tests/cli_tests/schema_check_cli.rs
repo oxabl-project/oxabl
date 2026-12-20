@@ -658,3 +658,44 @@ fn the_json_has_the_four_lists_and_the_text_has_the_same_facts() {
         assert!(text.contains(object), "{text}");
     }
 }
+
+/// A `git` that says far more on its error stream than is kept must still be
+/// read to its end: when the pipe closes early, git dies of the closed pipe
+/// and a call that succeeded counts as a failure.
+#[cfg(unix)]
+#[test]
+fn a_git_that_writes_a_lot_to_its_error_stream_still_gives_its_answer() {
+    use std::os::unix::fs::PermissionsExt;
+    let ws = Workspace::new(&schema(REGION, "", "c"), &[("a.p", A)]);
+    let bin = ws.tmp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("git");
+    // The shell builtin dies of the closed pipe, as git does.
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\ni=0\nwhile [ $i -lt 400 ]; do printf '%01000d' 0 >&2; i=$((i+1)); done\n\
+         echo true\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+        .args(["db", "check"])
+        .arg(&ws.root)
+        .args(["--against", "HEAD"])
+        .env("PATH", path)
+        .env("GIT_CEILING_DIRECTORIES", ws.tmp.path())
+        .output()
+        .unwrap();
+    // The first call of git answered `true`: the failure is a later one.
+    assert_eq!(output.status.code(), Some(2), "{}", err(&output));
+    assert!(
+        !err(&output).contains("is not in a git work tree"),
+        "{}",
+        err(&output)
+    );
+}

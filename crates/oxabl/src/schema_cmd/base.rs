@@ -286,7 +286,13 @@ fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         // The error stream is read on a thread of its own, so that a git that
         // fills it cannot wait on us while we wait on its output.
         std::thread::scope(|scope| {
-            let said = scope.spawn(|| stderr.take(SAID_BYTES_MAX).read_to_end(&mut err));
+            let said = scope.spawn(|| {
+                let mut stderr = stderr;
+                stderr.by_ref().take(SAID_BYTES_MAX).read_to_end(&mut err)?;
+                // The rest is read and dropped: a git that fills the pipe would
+                // wait for us while we wait for the end of its output.
+                std::io::copy(&mut stderr, &mut std::io::sink())
+            });
             let read = stdout.take(BLOB_BYTES_MAX + 1).read_to_end(&mut out);
             // A failed read of what git said leaves the message empty.
             said.join().ok();
