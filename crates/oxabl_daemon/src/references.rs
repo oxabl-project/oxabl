@@ -307,6 +307,8 @@ pub fn answer_batch(
             .collect()
     };
     let mut extras: HashMap<usize, Vec<Target>> = HashMap::new();
+    // The queries whose answer a later request can change with no edit between.
+    let mut unsettled: std::collections::HashSet<usize> = std::collections::HashSet::new();
     for (at, query) in queries.iter().enumerate() {
         if let ReferenceQuery::RenameSchema { object, new_name } = query {
             match schema_rename_local(host, session_root, object, new_name) {
@@ -327,9 +329,12 @@ pub fn answer_batch(
                 (object, *include_declaration, document.as_ref()),
                 stop,
             ) {
-                Ok((local, extra)) => {
+                Ok((local, extra, volatile)) => {
                     locals[at] = local;
                     extras.insert(at, extra);
+                    if volatile {
+                        unsettled.insert(at);
+                    }
                 }
                 Err(error) => return every(error),
             }
@@ -362,7 +367,7 @@ pub fn answer_batch(
                     local: Some(part),
                     texts,
                     units: Vec::new(),
-                    volatile: false,
+                    volatile: unsettled.contains(&at),
                     pass: None,
                     count_reasons: Vec::new(),
                     blocking_files: Vec::new(),
@@ -399,7 +404,7 @@ pub fn answer_batch(
         {
             match &graph {
                 Ok(Ok(graph)) => {
-                    search.volatile = !graph.gaps.is_empty();
+                    search.volatile |= !graph.gaps.is_empty();
                     search.pass = Some(Pass(Arc::downgrade(&graph.graph)));
                     pass_graph = Some(Arc::clone(&graph.graph));
                     search
@@ -990,7 +995,7 @@ fn schema_local(
     session_root: &Path,
     (object, include_declaration, document): (&SchemaObject, bool, Option<&(PathBuf, Arc<str>)>),
     stop: &dyn Fn() -> bool,
-) -> Result<(Local, Vec<Target>), ReferenceError> {
+) -> Result<(Local, Vec<Target>, bool), ReferenceError> {
     let taken = host.with(|sessions| {
         let session = sessions.get(session_root)?;
         let config = session.database().config();
@@ -1028,7 +1033,7 @@ fn schema_local(
             .and_then(|def| def.get_index(&oxabl_schema::fold_atom(index)))
             .map(|found| (table.clone(), found.display_name.clone()));
         let Some((table, index)) = found else {
-            return Ok((Local::Done(ReferenceAnswer::default()), Vec::new()));
+            return Ok((Local::Done(ReferenceAnswer::default()), Vec::new(), false));
         };
         let overlaid = crate::db::OverlayFs {
             overlay,
@@ -1043,29 +1048,55 @@ fn schema_local(
             (&a.path, a.span.map(|s| s.start)).cmp(&(&b.path, b.span.map(|s| s.start)))
         });
         answer.locations.dedup();
-        return Ok((Local::Done(answer), Vec::new()));
+        return Ok((Local::Done(answer), Vec::new(), false));
     }
     let Some(mut referent) = Referent::of_schema(schema, object) else {
-        return Ok((Local::Done(ReferenceAnswer::default()), Vec::new()));
+        return Ok((Local::Done(ReferenceAnswer::default()), Vec::new(), false));
     };
-    // A dynamic query, a field named at run time and the other gaps of the usage
-    // rows can name any table and any field, and the dependency graph does not
-    // see them. They are the same for every request of the workspace. A
-    // sequence has no usage rows: its own gap is the computed name of
-    // `DYNAMIC-NEXT-VALUE`, which the search of its referent reports.
-    if !matches!(object, SchemaObject::Sequence { .. }) {
-        match crate::usage::prepare_until(host, session_root, stop, &AtomicBool::new(false)) {
-            Err(error) => return Err(ReferenceError::Failed(format!("{error:?}"))),
-            Ok(crate::usage::Prepared::Stopped) => return Err(ReferenceError::Cancelled),
-            Ok(crate::usage::Prepared::Unavailable(_)) => {}
-            Ok(crate::usage::Prepared::Ready(ready)) => {
-                let found = GapSummary::of(&ready.index).code_reasons();
-                referent.gaps.extend(found.into_iter().map(Gap::standing));
-            }
+    let volatile = add_usage_gaps(host, session_root, object, &mut referent, stop)?;
+    let part = Part::References(UnitReferences::default());
+    Ok((Local::Search(referent, part, texts, None), places, volatile))
+}
+
+/// A dynamic query, a field named at run time and the other gaps of the usage
+/// rows can name any table and any field, and the dependency graph does not see
+/// them. They are the same for every request of the workspace. A sequence has no
+/// usage rows: its own gap is the computed name of `DYNAMIC-NEXT-VALUE`, which
+/// the search of its referent reports. Gives `true` when the rows are not
+/// available: a later request can then answer otherwise with no edit between.
+fn add_usage_gaps(
+    host: &SessionHost,
+    session_root: &Path,
+    object: &SchemaObject,
+    referent: &mut Referent,
+    stop: &dyn Fn() -> bool,
+) -> Result<bool, ReferenceError> {
+    if matches!(object, SchemaObject::Sequence { .. }) {
+        return Ok(false);
+    }
+    match crate::usage::prepare_until(host, session_root, stop, &AtomicBool::new(false)) {
+        Err(error) => Err(ReferenceError::Failed(format!("{error:?}"))),
+        Ok(crate::usage::Prepared::Stopped) => Err(ReferenceError::Cancelled),
+        Ok(crate::usage::Prepared::Unavailable(reason)) => {
+            // Not used needs no unknown that can reach the object: with no
+            // rows, a dynamic use can be there.
+            referent.gaps.push(usage_unknown(&reason));
+            Ok(true)
+        }
+        Ok(crate::usage::Prepared::Ready(ready)) => {
+            let found = GapSummary::of(&ready.index).code_reasons();
+            referent.gaps.extend(found.into_iter().map(Gap::standing));
+            Ok(false)
         }
     }
-    let part = Part::References(UnitReferences::default());
-    Ok((Local::Search(referent, part, texts, None), places))
+}
+
+/// The gap of an answer that could not read the usage rows of the workspace.
+fn usage_unknown(reason: &str) -> Gap {
+    Gap::of_referent(format!(
+        "the uses that the usage rows hold (a dynamic query, a field named at run time) are not \
+         known: {reason}"
+    ))
 }
 
 /// What the rename of a database table or field starts from, in place of the
