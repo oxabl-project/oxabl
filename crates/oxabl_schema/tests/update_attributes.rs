@@ -55,6 +55,9 @@ ADD FIELD "f" OF "t" AS character
 
 ADD FIELD "g" OF "t" AS integer
 
+ADD INDEX "j" ON "t"
+  INDEX-FIELD "g" ASCENDING
+
 ADD INDEX "i" ON "t"
   AREA "Index area"
   DESCRIPTION "index description"
@@ -86,7 +89,7 @@ fn field_of(schema: &Schema) -> Field {
 fn index_of(schema: &Schema) -> Index {
     schema
         .table("t")
-        .and_then(|t| t.indexes.first())
+        .and_then(|t| t.indexes.iter().find(|i| i.display_name == "i"))
         .expect("index i")
         .clone()
 }

@@ -17,15 +17,16 @@ mod trailer;
 mod value;
 
 use crate::grammar::ObjectKind;
-use crate::schema::{Field, Index, Schema, SchemaType, Sequence, Table};
+use crate::schema::{Field, Index, Schema, SchemaType, Sequence, Table, dump_name_order};
 
-use self::layout::{Line, attribute_lines, row_for, rows, values};
+use self::layout::{Line, attribute_lines, row_for, rows, update_values};
 use self::value::{Rendered, Style, is_keyword_text, quote, render};
 
 pub(crate) use self::layout::Subject;
 
-pub use self::trailer::{trailer, trailer_count};
+pub use self::trailer::{trailer, trailer_count, trailer_count_of_len};
 pub use self::value::AttrValue;
+pub(crate) use self::value::quote as quote_text;
 
 /// The line end of a printed file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -161,7 +162,7 @@ pub fn attribute_text(
 /// trigger needs the old object.
 pub(crate) fn update_lines(subject: Subject<'_>, keyword: &str) -> Option<Vec<AttrText>> {
     let kind = subject.kind();
-    let held = values(subject, keyword);
+    let held = update_values(subject, keyword);
     if held.is_empty() {
         return cleared_text(kind, keyword).map(|text| vec![text]);
     }
@@ -230,9 +231,10 @@ fn cleared_text(kind: ObjectKind, keyword: &str) -> Option<AttrText> {
 }
 
 /// The tables of `schema` in the order of the dump: by name, in either case.
+/// The names fold to upper case, so `tb` comes before `t_b` (step PR01).
 pub(crate) fn tables_in_dump_order(schema: &Schema) -> Vec<&Table> {
     let mut tables: Vec<&Table> = schema.tables().map(|(_, table)| table).collect();
-    tables.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
+    tables.sort_by(|a, b| dump_name_order(a.name.as_str(), b.name.as_str()));
     tables
 }
 
@@ -249,7 +251,11 @@ pub(crate) fn fields_in_dump_order(table: &Table) -> Vec<&Field> {
 /// then the others by name, in either case.
 pub(crate) fn indexes_in_dump_order(table: &Table) -> Vec<&Index> {
     let mut indexes: Vec<&Index> = table.indexes.iter().collect();
-    indexes.sort_by(|a, b| (!a.primary, a.name.as_str()).cmp(&(!b.primary, b.name.as_str())));
+    indexes.sort_by(|a, b| {
+        (!a.primary)
+            .cmp(&!b.primary)
+            .then_with(|| dump_name_order(a.name.as_str(), b.name.as_str()))
+    });
     indexes
 }
 
@@ -333,7 +339,7 @@ pub fn print_directive_ended(directive: &PrintDirective<'_>, line_end: LineEnd) 
             &[],
         ),
         PrintDirective::UpdateInactiveIndex { table, index } => sink.directive(
-            &format!("UPDATE INACTIVE INDEX {} ON {}", quote(index), quote(table)),
+            &format!("UPDATE INACTIVE INDEX {} OF {}", quote(index), quote(table)),
             &[],
         ),
     }
@@ -366,7 +372,7 @@ fn rename_header(from: &ObjectName<'_>, to: &str) -> String {
 }
 
 /// The type word of an `AS` clause.
-fn type_text(data_type: &SchemaType) -> &str {
+pub(crate) fn type_text(data_type: &SchemaType) -> &str {
     match data_type {
         SchemaType::Integer => "integer",
         SchemaType::Int64 => "int64",

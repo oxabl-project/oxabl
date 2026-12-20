@@ -26,7 +26,7 @@ use rustc_hash::FxHashMap;
 use crate::schema::{Field, Index, Schema, Sequence, Table};
 
 pub use attributes::{AttrChange, AttrClass};
-pub use delta::{Delta, DeltaError, write_delta};
+pub use delta::{Delta, DeltaError, DeltaOptions, write_delta, write_delta_with};
 pub use hints::{MAX_HINT_LINES, NameHint, RenameHints, read_rename_hints};
 
 use attributes::{FIELD_ROWS, INDEX_ROWS, Row, SEQUENCE_ROWS, TABLE_ROWS, changes, field_extras};

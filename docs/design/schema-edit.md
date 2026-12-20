@@ -60,6 +60,8 @@ A removal lists the other places that still name the removed object: the `INDEX-
 
 A rename to a name that is not a schema name (`check_schema_name`) is `InvalidName`. A rename to the name of another object of the same table (or of the same kind, for a table and a sequence) is `NameTaken`. A change of case only is allowed.
 
+`NameTaken` reads the `ADD`, `UPDATE` and `DROP` directives. A file with `RENAME` or `UPDATE` directives names an object through the names that the file gives it in turn (`RENAME TABLE "t" TO "u"`, then `UPDATE FIELD "f" OF "u"`), and the index of objects links a name to the object that its `ADD` makes, not to these. So a plan that holds a rename is checked by the loader: the text before and the text after are loaded, and when the new text gives a diagnostic that the old one did not (counted by code), the plan is `ChangesTheLoad` with the message of the diagnostic. The check costs two loads of the text of the file. A plan with no rename is not loaded, because the other edits are made on the `ADD` of the object and change nothing that a later directive names.
+
 ## The plan
 
 - `plan_edits` sorts the edits by their start. Two edits that share a byte are `Overlap`, and the engine never merges them. Insertions at one place do not overlap: they keep the order of the edits that made them, except that a line added to a directive goes before a directive added after it. A plan of more than 10,000 edits, in the list or after the expansion of a rename, is `TooMany`.
@@ -122,7 +124,7 @@ A text that mixes `\r\n` and `\n` line ends is left as it is: a directive that i
 
 ### The trailer
 
-The count is made again by the rule of the printer (`trailer_count`, step TR01): the bytes through the first `.` of the trailer and its line feed, in the width it had. The rest of the trailer is copied. A trailer with no count that is a number is copied as it is. A CR of a CRLF line end counts as one byte; OpenEdge never reads the count (step TR05), and a dump made on Windows has not been measured.
+The count is made again by the rule of the printer (`trailer_count`, step TR01): the bytes through the first `.` of the trailer and its line feed, in the width it had. The rest of the trailer is copied. A trailer with no count that is a number is copied as it is. With CRLF line ends the count is still the length of the text plus 2; OpenEdge never reads the count (step TR05), and a dump made on Windows has not been measured. The plan counts the bytes of the UTF-8 text; a file in another encoding is counted again by `oxabl format` with `recount_trailer`.
 
 ### The guard
 

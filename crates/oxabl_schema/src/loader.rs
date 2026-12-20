@@ -743,8 +743,10 @@ fn merge_index(fold: &mut Fold<'_>, schema: &mut Schema, pending: PendingIndex) 
             );
         }
         t.indexes[existing_idx] = index;
+        t.settle_added_index(existing_idx);
     } else {
         t.indexes.push(index);
+        t.settle_added_index(t.indexes.len() - 1);
     }
 }
 

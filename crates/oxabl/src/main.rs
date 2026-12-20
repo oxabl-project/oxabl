@@ -2103,7 +2103,7 @@ fn format_one<'a>(
     let df = is_df_file(file);
     let outcome = (!df).then(|| pipeline.format(source));
     let (df_text, df_note) = if df {
-        format_df_text(source)
+        format_df_text(source, &stored)
     } else {
         (None, None)
     };
@@ -2180,9 +2180,18 @@ fn encode_stored(stored: &oxabl_workspace::DecodedSource, text: &str) -> std::io
 
 /// The formatted text of a `.df` file and, when there is none, why: a text with
 /// a parse error is left as it is, and a refusal says what it would change.
-fn format_df_text(source: &str) -> (Option<String>, Option<String>) {
+fn format_df_text(
+    source: &str,
+    stored: &oxabl_workspace::DecodedSource,
+) -> (Option<String>, Option<String>) {
     match oxabl_schema::format_df(source) {
-        oxabl_schema::DfFormat::Formatted(text) => (Some(text), None),
+        oxabl_schema::DfFormat::Formatted(text) => {
+            // The count of the trailer is of the bytes of the file as stored.
+            let bytes = |part: &str| stored.encode(part).map_or(part.len(), |bytes| bytes.len());
+            let text = oxabl_schema::recount_trailer(&text, bytes);
+            // A file in another encoding can have the count already: no change.
+            ((text != source).then_some(text), None)
+        }
         oxabl_schema::DfFormat::Unchanged => (
             None,
             oxabl_schema::df_parse_problem(source).map(|why| format!("not formatted: {why}")),

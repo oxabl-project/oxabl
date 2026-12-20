@@ -16,6 +16,15 @@ for target in lex preprocess_parse lint format outline navigate; do
     done
 done
 
+# `df_format`: every `.df` file of the repository that fits the input limit.
+dest="$here/corpus/df_format"
+mkdir -p "$dest"
+find "$root/crates" "$root/clients" "$root/docs" "$root/resources" -type f -name '*.df' \
+  -not -path '*/target/*' -not -path '*/node_modules/*' -size -"${max}"c -print0 2>/dev/null |
+  while IFS= read -r -d '' f; do
+    cp -n "$f" "$dest/$(sha1sum "$f" | cut -c1-16)"
+  done
+
 # Deep and exponential shapes a coverage-guided run does not reach by itself.
 python3 - "$here/corpus" <<'PY'
 import sys
@@ -104,6 +113,12 @@ tree_df = (
     "ADD WIDGET \"w\"\r\n  '\r\n"
     ".\r\nPSC\r\ncpstream=UTF-8\r\n.\r\n0000000012\r\n")
 (nav / "shape-tree-df").write_text("FIND FIRST company.\n\0" + tree_df + "\0")
+# df_format: the same two `.df` texts, and a dump with a trailer cut inside a directive.
+dff = Path(sys.argv[1]) / "df_format"
+dff.mkdir(parents=True, exist_ok=True)
+(dff / "shape-delta").write_text(delta_df)
+(dff / "shape-tree-df").write_text(tree_df)
+(dff / "shape-cut").write_text(delta_df[: len(delta_df) // 2])
 (nav / "shape-broken-df").write_text(
     "FIND FIRST company.\nDISPLAY company.company.\n\0ADD TABLE \"company\nADD FIELD \"company\" OF\n\0")
 

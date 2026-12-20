@@ -46,7 +46,7 @@ did before: the last load of a file replaces what its earlier loads declared.
   directives before it made. A table, field, index or sequence that a file
   drops is not in its tree, and a rename shows the new name. A directive that
   cannot apply (an object that is not there, a rename onto a name that is
-  taken, a drop of a field that an index still uses), a `CHANGE` directive and
+  taken, a drop of a field that the primary index still uses), a `CHANGE` directive and
   a form of the others that the parser does not read give the warning
   `SCHEMA0020` at the directive, and change nothing. A delta file whose
   directives all apply is complete. `UPDATE DATABASE` and `ADD DATABASE`

@@ -9,11 +9,18 @@ use super::LineEnd;
 ///
 /// `dump_df.p` of OpenEdge 12.8.9 writes this count, in bytes of the file as
 /// written (a multi-byte character counts each of its bytes), and `load_df.p`
-/// does not read it. A CR of a CRLF line end counts as one byte; a dump made
-/// on Windows has not been measured. The reader of this crate ignores the
+/// does not read it. With CRLF line ends the count is still the length of the
+/// text plus 2, one byte for the `.` and one for the line end, so it is one less
+/// than the bytes through the CRLF; a dump made on Windows has not been measured. The reader of this crate ignores the
 /// count.
 pub fn trailer_count(text_before_trailer: &str) -> u64 {
-    u64::try_from(text_before_trailer.len()).map_or(u64::MAX, |len| len.saturating_add(2))
+    trailer_count_of_len(text_before_trailer.len())
+}
+
+/// [`trailer_count`] for text before the trailer of `len` bytes as written, for
+/// a file that is not UTF-8.
+pub fn trailer_count_of_len(len: usize) -> u64 {
+    u64::try_from(len).map_or(u64::MAX, |len| len.saturating_add(2))
 }
 
 /// The trailer lines for code page `codepage` and `count`, each ended with

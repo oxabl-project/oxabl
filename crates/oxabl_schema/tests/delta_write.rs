@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 use oxabl_common::Severity;
 use oxabl_schema::{
-    DeltaError, LineEnd, PrintOptions, RenameHints, Schema, SchemaDiff, SchemaLoader, diff,
-    print_schema, read_rename_hints, write_delta,
+    DeltaError, DeltaOptions, LineEnd, PrintOptions, RenameHints, Schema, SchemaDiff, SchemaLoader,
+    diff, print_schema, read_rename_hints, write_delta, write_delta_with,
 };
 use oxabl_workspace::InMemoryFileSystem;
 
@@ -54,11 +54,12 @@ fn delta_text(a_text: &str, b_text: &str, hints: &str) -> String {
 }
 
 /// `a_text` and then `delta` loaded as two files give a schema with no
-/// difference from `b_text`, and the loader says nothing.
+/// logical difference from `b_text`, and the loader says nothing. A delta
+/// leaves the physical attributes of the objects that stay as they were.
 fn assert_applies(a_text: &str, delta: &str, b_text: &str) {
     let (applied, diagnostics) = load_all(&[a_text, delta]);
     assert_eq!(diagnostics, [], "the loader on the delta:\n{delta}");
-    let rest = diff(&applied, &load(b_text), &RenameHints::default());
+    let rest = diff(&applied, &load(b_text), &RenameHints::default()).logical_only();
     assert!(rest.is_empty(), "left over:\n{}\n{delta}", rest.to_text());
 }
 
@@ -266,6 +267,24 @@ fn an_index_whose_fields_change_is_dropped_and_added_again() {
 }
 
 #[test]
+fn a_table_whose_every_index_changes_is_refused_because_openedge_cannot_drop_its_last_index() {
+    // The pair of the test above without its fourth index `id`, which stays:
+    // the drops come before the adds, and OpenEdge refuses the drop of the last
+    // index that is not a word index ("Cannot remove last non-word index").
+    let cut =
+        |text: &'static str| format!("{}.\n", &text[..text.find("ADD INDEX \"id\"").expect("id")]);
+    let a = cut(include_str!("../fixtures/delta-write/index-fields/a.df"));
+    let b = cut(include_str!("../fixtures/delta-write/index-fields/b.df"));
+    let lines = refused(&a, &b, "");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("last index that is not a word index")),
+        "{lines:?}"
+    );
+}
+
+#[test]
 fn an_index_on_a_renamed_field_follows_the_rename() {
     // `RENAME FIELD` renames the field in each index that uses it (step RN03),
     // so the index is only renamed, never dropped and added.
@@ -343,9 +362,9 @@ fn dropped_tables_and_sequences_come_last() {
         "nothing else changes"
     );
     let body = |text: &str| text.trim_end().trim_end_matches('.').to_string();
-    let mixed = format!("{}\nADD TABLE \"keep2\"\n  AREA \"Data\"\n", body(a));
+    let mixed = format!("{}\nADD TABLE \"keep2\"\n  LABEL \"Old\"\n", body(a));
     let mixed_b = format!(
-        "{}\nADD TABLE \"keep2\"\n  AREA \"Archive\"\nADD SEQUENCE \"new\"\n  INITIAL 1\n  INCREMENT 1\n  CYCLE-ON-LIMIT no\n",
+        "{}\nADD TABLE \"keep2\"\n  LABEL \"New\"\nADD SEQUENCE \"new\"\n  INITIAL 1\n  INCREMENT 1\n  CYCLE-ON-LIMIT no\n",
         body(b)
     );
     let text = delta_text(&mixed, &mixed_b, "");
@@ -415,7 +434,7 @@ fn an_index_is_made_inactive_with_an_update_and_made_active_with_a_new_index() {
     let b = include_str!("../fixtures/delta-write/inactive/b.df");
     let text = delta_text(a, b, "");
     assert!(
-        text.contains("UPDATE INACTIVE INDEX \"ib\" ON \"t\""),
+        text.contains("UPDATE INACTIVE INDEX \"ib\" OF \"t\""),
         "{text}"
     );
     // pending OpenEdge confirmation (step DL13): no `UPDATE` makes an index active.
@@ -448,22 +467,47 @@ fn triggers_are_set_and_deleted_by_event() {
 }
 
 #[test]
-fn a_name_that_differs_only_in_case_is_a_rename() {
+fn a_name_that_differs_only_in_case_is_renamed_in_two_steps_but_for_a_field() {
+    // OpenEdge refuses `RENAME TABLE "t" TO "T"`, and the same for an index and
+    // a sequence, and loads the two steps through a free name (step DL12). A
+    // field is renamed in one step.
     let a = include_str!("../fixtures/delta-write/case-rename/a.df");
     let b = include_str!("../fixtures/delta-write/case-rename/b.df");
     let text = delta_text(a, b, "");
-    assert!(
-        text.contains("RENAME TABLE \"Customer\" TO \"Customer\""),
-        "{text}"
+    // The name between the two steps: the `TO` name of the first directive.
+    let two_steps = |first: &str, header: fn(&str, &str) -> String, last: &str| {
+        let start = text
+            .find(first)
+            .unwrap_or_else(|| panic!("{first} in:\n{text}"));
+        let rest = &text[start + first.len()..];
+        let temp = rest[..rest.find('"').expect("a closing quote")].to_string();
+        let second = header(&temp, last);
+        assert!(text[start..].contains(&second), "{second} in:\n{text}");
+        assert_ne!(temp.to_lowercase(), last.to_lowercase(), "{text}");
+    };
+    two_steps(
+        "RENAME TABLE \"customer\" TO \"",
+        |from, to| format!("RENAME TABLE \"{from}\" TO \"{to}\""),
+        "Customer",
+    );
+    two_steps(
+        "RENAME SEQUENCE \"seq\" TO \"",
+        |from, to| format!("RENAME SEQUENCE \"{from}\" TO \"{to}\""),
+        "Seq",
+    );
+    two_steps(
+        "RENAME INDEX \"custidx\" TO \"",
+        |from, to| format!("RENAME INDEX \"{from}\" TO \"{to}\" ON \"Customer\""),
+        "CustIdx",
     );
     assert!(
-        text.contains("RENAME SEQUENCE \"Seq\" TO \"Seq\""),
+        text.contains("RENAME FIELD \"custnum\" OF \"Customer\" TO \"CustNum\""),
         "{text}"
     );
-    assert!(
-        text.contains("RENAME FIELD \"CustNum\" OF \"Customer\" TO \"CustNum\""),
-        "{text}"
-    );
+    // The index follows the renamed field (step RN03): it is renamed, not
+    // dropped and added again.
+    assert!(!text.contains("DROP INDEX"), "{text}");
+    assert_applies(a, &text, b);
 }
 
 #[test]
@@ -573,8 +617,10 @@ fn a_number_that_no_directive_clears_is_named() {
 
 #[test]
 fn a_primary_index_that_loses_the_flag_with_no_successor_is_named() {
+    // The first index of a table is primary whatever the text says, so only a
+    // table with no index that is not a word index has none.
     let a = "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  PRIMARY\n  INDEX-FIELD \"f\" ASCENDING\n";
-    let b = "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"f\" ASCENDING\n";
+    let b = "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  WORD\n  INDEX-FIELD \"f\" ASCENDING\n";
     let lines = refused(a, b, "");
     assert!(
         lines.iter().any(|l| l.contains("primary index")),
@@ -807,22 +853,70 @@ fn a_long_chain_of_renames_is_ordered_from_its_end() {
     assert_applies(&a, &text, &b);
 }
 
-/// A physical attribute is an `UPDATE` like any other: the delta says what
-/// differs, and OpenEdge decides whether it can move an area.
-// pending OpenEdge confirmation (step DL11)
+/// The delta leaves physical attributes out unless it is asked for them: a
+/// database has its own areas, and OpenEdge keeps the area of an object that an
+/// `UPDATE` names (step DL11).
 #[test]
-fn a_physical_attribute_is_updated_like_a_logical_one() {
+fn a_changed_area_is_not_written_unless_the_delta_is_physical() {
     let a = include_str!("../fixtures/delta-write/rename-change/a.df");
     let b = include_str!("../fixtures/delta-write/rename-change/b.df");
     let text = delta_text(a, b, "T,old,renamed\n");
-    assert!(
-        text.contains("UPDATE TABLE \"renamed\"\n  AREA \"Archive\"\n"),
-        "{text}"
-    );
+    assert!(!text.contains("AREA"), "{text}");
+    assert!(text.contains("UPDATE FIELD \"amount\""), "{text}");
+    assert_applies(a, &text, b);
+}
+
+#[test]
+fn with_the_physical_option_a_changed_area_is_updated() {
+    let a = include_str!("../fixtures/delta-write/rename-change/a.df");
+    let b = include_str!("../fixtures/delta-write/rename-change/b.df");
+    let (hints, _) = read_rename_hints("T,old,renamed\n");
+    let (schema_a, schema_b) = (load(a), load(b));
+    let text = write_delta_with(
+        &diff(&schema_a, &schema_b, &hints),
+        &schema_a,
+        &schema_b,
+        &options(),
+        DeltaOptions { physical: true },
+    )
+    .unwrap_or_else(|e| panic!("{e}"))
+    .text;
     assert!(
         text.contains(
             "UPDATE INDEX \"pk\" ON \"renamed\"\n  AREA \"Archive\"\n  DESCRIPTION \"the key\"\n"
         ),
         "{text}"
+    );
+    let (applied, diagnostics) = load_all(&[a, &text]);
+    assert_eq!(diagnostics, [], "{text}");
+    let rest = diff(&applied, &schema_b, &RenameHints::default());
+    assert!(rest.is_empty(), "left over:\n{}", rest.to_text());
+}
+
+/// No directive makes an object leave its area: OpenEdge refuses `AREA ?`
+/// (step DL11), so a cleared area is named and never written.
+#[test]
+fn an_area_that_goes_away_is_never_written_as_a_cleared_area() {
+    let a = "ADD TABLE \"t\"\n  AREA \"Data\"\n  LABEL \"x\"\nADD FIELD \"f\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  AREA \"Data\"\n  INDEX-FIELD \"f\" ASCENDING\n";
+    let b = "ADD TABLE \"t\"\n  LABEL \"y\"\nADD FIELD \"f\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"f\" ASCENDING\n";
+    let text = delta_text(a, b, "");
+    assert!(!text.contains("AREA"), "{text}");
+    assert_applies(a, &text, b);
+    let (schema_a, schema_b) = (load(a), load(b));
+    let physical = write_delta_with(
+        &diff(&schema_a, &schema_b, &RenameHints::default()),
+        &schema_a,
+        &schema_b,
+        &options(),
+        DeltaOptions { physical: true },
+    );
+    let Err(DeltaError::NotWritable(lines)) = physical else {
+        panic!("a delta was written: {physical:?}");
+    };
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("clears a physical attribute")),
+        "{lines:?}"
     );
 }

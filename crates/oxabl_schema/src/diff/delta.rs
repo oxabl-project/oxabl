@@ -27,7 +27,9 @@ use oxabl_common::FileId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::hints::NameHint;
-use super::{AttrChange, FieldDiff, IndexDiff, ObjectChange, RenameHints, SchemaDiff, TableDiff};
+use super::{
+    AttrChange, AttrClass, FieldDiff, IndexDiff, ObjectChange, RenameHints, SchemaDiff, TableDiff,
+};
 use crate::atom::fold_atom;
 use crate::grammar::ObjectKind;
 use crate::loader::SchemaLoader;
@@ -204,21 +206,56 @@ fn folded(name: &str) -> String {
     text.to_string()
 }
 
-/// The delta that turns `a` into `b`. `diff` must be `diff(a, b, hints)`.
-///
-/// `options.codepage` writes the trailer of a dump after the directives; with
-/// none the text ends after the last directive.
+/// What a delta changes besides the logical attributes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DeltaOptions {
+    /// Write the changes of physical attributes (`AREA`, `BUFFER-POOL`, LOB
+    /// storage) too. The default leaves them out, as `--schema-drift`
+    /// compares only logical attributes: a database has its own areas, and
+    /// OpenEdge keeps the area of an object that an `UPDATE` names (step DL11).
+    pub physical: bool,
+}
+
+/// The delta that turns `a` into `b`, with the logical changes only.
+/// `diff` must be `diff(a, b, hints)`. See [`write_delta_with`].
 ///
 /// # Errors
 ///
-/// [`DeltaError::NotWritable`] when a change has no directive, or when the
-/// check of the result finds that the delta does not give `b`.
+/// As [`write_delta_with`].
 pub fn write_delta(
     diff: &SchemaDiff,
     a: &Schema,
     b: &Schema,
     options: &PrintOptions,
 ) -> Result<Delta, DeltaError> {
+    write_delta_with(diff, a, b, options, DeltaOptions::default())
+}
+
+/// The delta that turns `a` into `b`. `diff` must be `diff(a, b, hints)`.
+///
+/// `options.codepage` writes the trailer of a dump after the directives; with
+/// none the text ends after the last directive. A new object keeps its `AREA`
+/// in its `ADD`; the changes of physical attributes of objects that stay are
+/// written only with `delta.physical`.
+///
+/// # Errors
+///
+/// [`DeltaError::NotWritable`] when a change has no directive, or when the
+/// check of the result finds that the delta does not give `b`.
+pub fn write_delta_with(
+    diff: &SchemaDiff,
+    a: &Schema,
+    b: &Schema,
+    options: &PrintOptions,
+    delta: DeltaOptions,
+) -> Result<Delta, DeltaError> {
+    let logical;
+    let diff = if delta.physical {
+        diff
+    } else {
+        logical = diff.logical_only();
+        &logical
+    };
     let mut writer = Writer {
         a,
         b,
@@ -234,7 +271,7 @@ pub fn write_delta(
         return Err(DeltaError::NotWritable(writer.refused));
     }
     if !diff.is_empty() {
-        check(a, b, &writer.out)?;
+        check(a, b, &writer.out, delta)?;
     }
     let mut text = writer.out;
     if let Some(codepage) = &options.codepage {
@@ -248,7 +285,7 @@ pub fn write_delta(
 }
 
 /// Apply `body` to `a` with the loader and compare with `b`.
-fn check(a: &Schema, b: &Schema, body: &str) -> Result<(), DeltaError> {
+fn check(a: &Schema, b: &Schema, body: &str, delta: DeltaOptions) -> Result<(), DeltaError> {
     let after = SchemaLoader::load_file_after(body, FileId::new(CHECK_FILE), a.clone());
     let mut problems: Vec<String> = after
         .diagnostics
@@ -260,7 +297,10 @@ fn check(a: &Schema, b: &Schema, body: &str) -> Result<(), DeltaError> {
             )
         })
         .collect();
-    let rest = super::diff(&after.folded, b, &RenameHints::default());
+    let mut rest = super::diff(&after.folded, b, &RenameHints::default());
+    if !delta.physical {
+        rest = rest.logical_only();
+    }
     problems.extend(
         rest.to_text()
             .lines()
@@ -323,12 +363,13 @@ impl<'a> Writer<'a> {
 
     fn rename_tables(&mut self, diff: &SchemaDiff) {
         let mut renames: Vec<(&str, &str)> = Vec::new();
-        let mut case_only: Vec<&str> = Vec::new();
+        let mut case_only: Vec<(&str, &str)> = Vec::new();
         for t in &diff.tables {
             match &t.change {
                 ObjectChange::Renamed { from } => renames.push((from, &t.name)),
                 ObjectChange::Changed if has_name_change(&t.attributes) => {
-                    case_only.push(&t.name);
+                    let old = self.a.table(&t.name).map_or(&*t.name, |a| &*a.display_name);
+                    case_only.push((old, &t.name));
                 }
                 _ => {}
             }
@@ -340,23 +381,48 @@ impl<'a> Writer<'a> {
                 to,
             });
         }
-        // pending OpenEdge confirmation (step DL12): a rename that changes only
-        // the case of a name. The same holds for fields, indexes and sequences.
-        for to in case_only {
-            self.emit(&PrintDirective::Rename {
-                from: ObjectName::Table(to),
-                to,
-            });
+        if !case_only.is_empty() {
+            let taken: FxHashSet<String> = self
+                .a
+                .tables()
+                .chain(self.b.tables())
+                .map(|(_, t)| folded(&t.name))
+                .collect();
+            for (from, to) in case_only {
+                self.case_rename(CaseKind::Table, from, to, &taken);
+            }
         }
+    }
+
+    /// A rename that changes only the case of a name. OpenEdge refuses
+    /// `RENAME TABLE "t" TO "T"` and the same for an index and a sequence ("the
+    /// name exists") and loads the two steps through a name that is free (step
+    /// DL12). A field has no such refusal and is renamed in one step.
+    fn case_rename(&mut self, kind: CaseKind<'_>, from: &str, to: &str, taken: &FxHashSet<String>) {
+        let temp = unused_name(taken);
+        self.emit(&PrintDirective::Rename {
+            from: kind.object(from),
+            to: &temp,
+        });
+        self.emit(&PrintDirective::Rename {
+            from: kind.object(&temp),
+            to,
+        });
     }
 
     fn rename_sequences(&mut self, diff: &SchemaDiff) {
         let mut renames: Vec<(&str, &str)> = Vec::new();
-        let mut case_only: Vec<&str> = Vec::new();
+        let mut case_only: Vec<(&str, &str)> = Vec::new();
         for s in &diff.sequences {
             match &s.change {
                 ObjectChange::Renamed { from } => renames.push((from, &s.name)),
-                ObjectChange::Changed if has_name_change(&s.attributes) => case_only.push(&s.name),
+                ObjectChange::Changed if has_name_change(&s.attributes) => {
+                    let old = self
+                        .a
+                        .sequence(&s.name)
+                        .map_or(&*s.name, |a| &*a.display_name);
+                    case_only.push((old, &s.name));
+                }
                 _ => {}
             }
         }
@@ -367,11 +433,16 @@ impl<'a> Writer<'a> {
                 to,
             });
         }
-        for name in case_only {
-            self.emit(&PrintDirective::Rename {
-                from: ObjectName::Sequence(name),
-                to: name,
-            });
+        if !case_only.is_empty() {
+            let taken: FxHashSet<String> = self
+                .a
+                .sequences()
+                .chain(self.b.sequences())
+                .map(|s| folded(&s.name))
+                .collect();
+            for (from, to) in case_only {
+                self.case_rename(CaseKind::Sequence, from, to, &taken);
+            }
         }
     }
 
@@ -509,6 +580,14 @@ impl<'a> Writer<'a> {
         changes.sort_by_key(|c| layout_position(kind, &c.keyword));
         for change in changes {
             let keyword = change.keyword.as_str();
+            if change.class == AttrClass::Physical && change.new.is_none() {
+                // No directive makes an object leave its area (step DL11).
+                self.refuse(format!(
+                    "{label}: {keyword} {} -> (none): no directive clears a physical attribute",
+                    change.old.as_deref().unwrap_or("(none)"),
+                ));
+                continue;
+            }
             let written = match triggers {
                 Some((old, new)) if keyword.ends_with("-TRIGGER") => {
                     Some(trigger_lines(kind, keyword, old, new))
@@ -563,6 +642,33 @@ fn trigger_lines(
         }
     }
     out
+}
+
+/// The kind of object that a case-only rename names, with the table of an
+/// index.
+#[derive(Clone, Copy)]
+enum CaseKind<'t> {
+    Table,
+    Sequence,
+    Index(&'t str),
+}
+
+impl CaseKind<'_> {
+    fn object<'x>(&'x self, name: &'x str) -> ObjectName<'x> {
+        match *self {
+            CaseKind::Table => ObjectName::Table(name),
+            CaseKind::Sequence => ObjectName::Sequence(name),
+            CaseKind::Index(table) => ObjectName::Index { table, name },
+        }
+    }
+}
+
+/// A name that no object of `taken` (folded names) has.
+fn unused_name(taken: &FxHashSet<String>) -> String {
+    (1..=taken.len() + 1)
+        .map(|n| format!("temp-{n}"))
+        .find(|name| !taken.contains(name))
+        .unwrap_or_else(|| format!("temp-{}", taken.len() + 1))
 }
 
 fn has_name_change(attributes: &[AttrChange]) -> bool {
@@ -626,7 +732,7 @@ struct TablePlan<'a> {
     a: &'a Table,
     b: &'a Table,
     renames: Vec<(&'a Field, &'a Field)>,
-    case_renames: Vec<&'a Field>,
+    case_renames: Vec<(&'a Field, &'a Field)>,
     /// Indexes that are dropped before the fields change: one that is added
     /// again, and one that uses a field that is dropped and added again.
     drop_early: Vec<&'a Index>,
@@ -637,7 +743,7 @@ struct TablePlan<'a> {
     add_fields: FxHashSet<&'a str>,
     update_fields: Vec<FieldUpdate<'a>>,
     index_renames: Vec<(&'a Index, &'a Index)>,
-    index_case_renames: Vec<&'a Index>,
+    index_case_renames: Vec<(&'a Index, &'a Index)>,
     add_indexes: FxHashSet<&'a str>,
     primary: Vec<&'a Index>,
     inactive: Vec<&'a Index>,
@@ -727,7 +833,7 @@ impl<'a> Writer<'a> {
         if matches!(fd.change, ObjectChange::Renamed { .. }) {
             plan.renames.push((old, new));
         } else if has_name_change(&fd.attributes) {
-            plan.case_renames.push(new);
+            plan.case_renames.push((old, new));
         }
         let changes: Vec<&AttrChange> = fd
             .attributes
@@ -825,7 +931,7 @@ impl<'a> Writer<'a> {
         if matches!(d.change, ObjectChange::Renamed { .. }) {
             plan.index_renames.push((old, new));
         } else if has_name_change(&d.attributes) {
-            plan.index_case_renames.push(new);
+            plan.index_case_renames.push((old, new));
         }
         let mut changes = Vec::new();
         for change in &d.attributes {
@@ -936,8 +1042,8 @@ impl<'a> Writer<'a> {
                     });
                 }
             }
-            // pending OpenEdge confirmation (step DL14): the form is
-            // `UPDATE INACTIVE INDEX "i" ON "t"`; the dump of `dump_inc.p` writes `OF`.
+            // Step DL14: the form of `dump_inc.p`, `UPDATE INACTIVE INDEX "i" OF
+            // "t"`.
             TableStage::SetInactiveIndexes => {
                 for index in &plan.inactive {
                     self.emit(&PrintDirective::UpdateInactiveIndex {
@@ -995,13 +1101,13 @@ impl<'a> Writer<'a> {
                 to,
             });
         }
-        for field in &plan.case_renames {
+        for (old, new) in &plan.case_renames {
             self.emit(&PrintDirective::Rename {
                 from: ObjectName::Field {
                     table: plan.name,
-                    name: &field.display_name,
+                    name: &old.display_name,
                 },
-                to: &field.display_name,
+                to: &new.display_name,
             });
         }
     }
@@ -1059,14 +1165,18 @@ impl<'a> Writer<'a> {
                 to,
             });
         }
-        for index in &plan.index_case_renames {
-            self.emit(&PrintDirective::Rename {
-                from: ObjectName::Index {
-                    table: plan.name,
-                    name: &index.display_name,
-                },
-                to: &index.display_name,
-            });
+        if !plan.index_case_renames.is_empty() {
+            let taken: FxHashSet<String> = plan
+                .a
+                .indexes
+                .iter()
+                .chain(&plan.b.indexes)
+                .map(|i| folded(&i.name))
+                .collect();
+            for (old, new) in &plan.index_case_renames {
+                let kind = CaseKind::Index(plan.name);
+                self.case_rename(kind, &old.display_name, &new.display_name, &taken);
+            }
         }
     }
 

@@ -13,7 +13,7 @@ The printer is in `crates/oxabl_schema/src/print/`:
 
 ## What the printer writes
 
-- The sequences first, in the order of the model (the dump lists them in the order they were added). Then the tables by name, in either case; for each table `ADD TABLE`, each `ADD FIELD` by `POSITION` (a field with no position last), each `ADD INDEX` with the primary index first and the others by name, in either case (step PR01). The model keeps the order of the file, which is not a value of the model, so `test_support::model_text` lists the tables, fields and indexes in this order too.
+- The sequences first, in the order of the model (the dump lists them in the order they were added). Then the tables by name, in either case (the names fold to upper case, so `tb` comes before `t_b`, and `Z` before `_x`; two dumps in `fixtures/print/dump-table-fold.df` and `dump-index-fold.df` show it); for each table `ADD TABLE`, each `ADD FIELD` by `POSITION` (a field with no position last), each `ADD INDEX` with the primary index first and the others by name, in either case (step PR01). The model keeps the order of the file, which is not a value of the model, so `test_support::model_text` lists the tables, fields and indexes in this order too.
 - Each directive ends with a blank line. The text of several objects is the concatenation of their texts.
 - One header line, then one line for each attribute, indented by two spaces. The dump ends the header of a field and of an index, each `INDEX-FIELD` line, each `TABLE-TRIGGER` line and each `FIELD-TRIGGER` line with a space, and the printer does the same. The older dump `fixtures/sp2k.df` has no space after its one field trigger.
 - `print_schema` never writes a table of the built-in metaschema. It writes the tables of `Schema::tables` only.
@@ -158,9 +158,24 @@ cpstream=<code page>
 0000058137
 ```
 
-`trailer(codepage, count, line_end)` writes the five lines. The count has at least 10 digits. A control character in the code page name is left out. `trailer_count(text)` is the count that `dump_df.p` writes (step TR01): the bytes of the file through the first `.` of the trailer and its line feed, which is the length of the text before the trailer plus 2. It counts bytes, so a multi-byte character counts each of its bytes (step PR04). `load_df.p` never reads the count: a wrong count, a file with no trailer, a trailer with no count and a trailer with no `cpstream` line all load (steps TR02, TR03 and TR04). A CR of a CRLF line end counts as one byte in this crate; a dump made on Windows has not been measured (step TR05). The reader of this crate ignores the count too.
+`trailer(codepage, count, line_end)` writes the five lines. The count has at least 10 digits. A control character in the code page name is left out. `trailer_count(text)` is the count that `dump_df.p` writes (step TR01): the bytes of the file through the first `.` of the trailer and its line feed, which is the length of the text before the trailer plus 2. It counts bytes, so a multi-byte character counts each of its bytes (step PR04). `load_df.p` never reads the count: a wrong count, a file with no trailer, a trailer with no count and a trailer with no `cpstream` line all load (steps TR02, TR03 and TR04). With CRLF line ends this crate still writes the length of the text plus 2, which is one less than the bytes through the `.` and its CRLF; a dump made on Windows has not been measured (step TR05). The count is of the bytes of the file as written: `recount_trailer` makes it again for a file that is not UTF-8, and `oxabl format` calls it with the encoding of the file. The reader of this crate ignores the count too.
 
 The fixture `sp2k.df` has `0000060070` for a text of 58,159 bytes before its trailer. The fixture was edited after the dump, so its count is not the count of its text.
+
+## The primary index of a table
+
+OpenEdge 12.8.9 keeps one primary index in each table that has an index that is not a word index, whatever the text of the `.df` says. The loader does the same, so `Index::primary` is what OpenEdge holds and the printer, the diff and the delta read nothing else. The runs, each on a fresh database (the file names are the ones of the run, not of the repository):
+
+| Step | Run | Result |
+|---|---|---|
+| PI01 | a table that gets `zz` and then `aa`, no `PRIMARY` anywhere | the dump has `PRIMARY` on `zz`: the first index added, not the first by name. The same when a later file adds the first indexes to a table that has none. A table that has a primary index keeps it when a later file adds an index with no `PRIMARY` |
+| PI02 | `zz`, then `aa` with `PRIMARY` | `aa` is primary; an `ADD INDEX` that says `PRIMARY` takes the flag from the primary index |
+| PI03 | the primary index `p` and the indexes `z`, `a`, `m` (also with `Z`, `_x`, `a10`, `a9`, `B1`, `b2`) dropped alone | the first of the others by name is primary: `a`, `a10`, `Z`. The names fold to upper case for this order and for the order of the dump: `Z` comes before `_x`, and `xA` before `x_y` |
+| PI04 | a `WORD` index added first, then a plain index | the plain index is primary. Dropping the primary index skips a word index too |
+| PI05 | `DROP INDEX` of the only index that is not a word index | refused ("Cannot remove last non-word index") and the load is backed out |
+| PI06 | `DROP FIELD` of a field that the primary index uses, with other indexes on another field | refused (161, "must change Prime-Index before deleting primary Index"); a field that only other indexes use is dropped with them |
+
+The loader does the same: an `ADD INDEX` makes the primary index as PI01 and PI02 say, and a `DROP INDEX` as PI03 to PI05 say (the last one and PI06 are `SCHEMA0020`), and a `DROP FIELD` drops the indexes that use the field. The edit engine settles the primary flags of a table after an edit the same way, so the model of an edited text is the model of its load.
 
 ## What the model does not keep
 
@@ -216,7 +231,7 @@ The comparison with a real `dump_df.p` needs an OpenEdge scratch database. It is
 - `Drop` writes `DROP TABLE "t"`, `DROP FIELD "f" OF "t"`, `DROP INDEX "i" ON "t"` or `DROP SEQUENCE "s"`.
 - `Rename` writes `RENAME TABLE "a" TO "b"`, `RENAME FIELD "a" OF "t" TO "b"`, `RENAME INDEX "a" TO "b" ON "t"` or `RENAME SEQUENCE "a" TO "b"`.
 - `Update` writes the object and the attributes that `attribute_text` made.
-- `UpdatePrimaryIndex` and `UpdateInactiveIndex` write `UPDATE PRIMARY INDEX "i" ON "t"` and `UPDATE INACTIVE INDEX "i" ON "t"`.
+- `UpdatePrimaryIndex` and `UpdateInactiveIndex` write `UPDATE PRIMARY INDEX "i" ON "t"` and `UPDATE INACTIVE INDEX "i" OF "t"`, the second as `dump_inc.p` writes it (step DL14).
 
 `attribute_text(kind, keyword, value)` writes one attribute with the style of its layout row, so a delta and a dump write one attribute in one way. `AttrValue::Unknown` writes `?`, which clears the attribute in an `UPDATE`. It gives `None` for what it cannot write: a keyword of another kind, an attribute that the model drops, a value of the wrong type, and a flag that is `false` where the grammar has no keyword for it (`FROZEN`, `HIDDEN`, `PRIMARY`, `UNIQUE`, `WORD`, `INACTIVE`, `IS-LOCAL`). `MANDATORY` and `CASE-SENSITIVE` write `NULL-ALLOWED` and `NOT-CASE-SENSITIVE` for `false`. The caller of such an attribute decides what to do; the delta writer refuses the change.
 

@@ -585,3 +585,190 @@ fn a_delta_loads_both_ways_for_each_direction() {
     let reversed = db_diff_df(&[&a, &b], &["--reverse"]);
     assert_eq!(out(&reversed), out(&back));
 }
+
+#[test]
+fn the_delta_leaves_physical_changes_out_unless_physical_is_given() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(
+        tmp.path(),
+        "a.df",
+        "ADD TABLE \"t\"\n  AREA \"a\"\n  LABEL \"first\"\nADD FIELD \"f\" OF \"t\" AS integer\n\
+         ADD INDEX \"i\" ON \"t\"\n  AREA \"a\"\n  INDEX-FIELD \"f\" ASCENDING\n",
+    );
+    // B names no area and changes the label: a cleared area has no directive.
+    let b = write(
+        tmp.path(),
+        "b.df",
+        "ADD TABLE \"t\"\n  LABEL \"second\"\nADD FIELD \"f\" OF \"t\" AS integer\n\
+         ADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"f\" ASCENDING\n",
+    );
+    let output = db_diff_df(&[&a, &b], &[]);
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    assert_eq!(out(&output), "UPDATE TABLE \"t\"\n  LABEL \"second\"\n\n");
+
+    let output = db_diff_df(&[&a, &b], &["--physical"]);
+    assert_eq!(output.status.code(), Some(2), "{}", err(&output));
+    assert_eq!(out(&output), "");
+    assert!(
+        err(&output).contains("no directive clears a physical attribute"),
+        "{}",
+        err(&output)
+    );
+
+    // Only the area differs: with no `--physical` there is nothing to write, and
+    // the exit code says so.
+    let c = write(
+        tmp.path(),
+        "c.df",
+        "ADD TABLE \"t\"\n  AREA \"c\"\n  LABEL \"first\"\nADD FIELD \"f\" OF \"t\" AS integer\n\
+         ADD INDEX \"i\" ON \"t\"\n  AREA \"a\"\n  INDEX-FIELD \"f\" ASCENDING\n",
+    );
+    let output = db_diff_df(&[&a, &c], &[]);
+    assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+    assert_eq!(out(&output), "");
+    let output = db_diff_df(&[&a, &c], &["--physical"]);
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    assert_eq!(out(&output), "UPDATE TABLE \"t\"\n  AREA \"c\"\n\n");
+}
+
+/// `Café` and its Latin-1 bytes.
+const CAFE_UTF8: &[u8] = "Café".as_bytes();
+const CAFE_LATIN1: &[u8] = b"Caf\xE9";
+
+fn labelled(label: &[u8], trailer: &str) -> Vec<u8> {
+    let mut bytes = b"ADD TABLE \"t\"\n  LABEL \"".to_vec();
+    bytes.extend_from_slice(label);
+    bytes.extend_from_slice(b"\"\nADD FIELD \"f\" OF \"t\" AS integer\n\n");
+    bytes.extend_from_slice(trailer.as_bytes());
+    bytes
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn the_delta_is_written_in_the_code_page_of_codepage() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(tmp.path(), "a.df", TABLE);
+    let b = tmp.path().join("b.df");
+    std::fs::write(&b, labelled(CAFE_UTF8, "")).unwrap();
+    let output = db_diff_df(&[&a, &b], &["--codepage", "ISO8859-1"]);
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    let bytes = output.stdout;
+    assert!(contains(&bytes, b"LABEL \"Caf\xE9\""), "{bytes:?}");
+    assert!(!contains(&bytes, CAFE_UTF8), "{bytes:?}");
+    // The count is of the bytes that are written (one less than the characters
+    // of UTF-8): the text before the trailer's first `.`, then `.` and its line
+    // feed.
+    let marker = b".\nPSC\ncpstream=ISO8859-1\n.\n";
+    let at = bytes
+        .windows(marker.len())
+        .rposition(|w| w == marker)
+        .expect("a trailer");
+    let count = format!("{:010}\n", at + 2);
+    assert!(bytes.ends_with(count.as_bytes()), "{bytes:?} wants {count}");
+}
+
+#[test]
+fn a_code_page_that_is_unknown_or_cannot_hold_the_delta_exits_2_with_no_output() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(tmp.path(), "a.df", TABLE);
+    let b = tmp.path().join("b.df");
+    std::fs::write(&b, labelled(CAFE_UTF8, "")).unwrap();
+    let output = db_diff_df(&[&a, &b], &["--codepage", "no-such-page"]);
+    assert_eq!(output.status.code(), Some(2), "{}", err(&output));
+    assert!(output.stdout.is_empty());
+    assert!(err(&output).contains("no-such-page"), "{}", err(&output));
+    let c = tmp.path().join("c.df");
+    std::fs::write(&c, labelled("\u{2713}".as_bytes(), "")).unwrap();
+    let output = db_diff_df(&[&a, &c], &["--codepage", "ISO8859-1"]);
+    assert_eq!(output.status.code(), Some(2), "{}", err(&output));
+    assert!(output.stdout.is_empty());
+    assert!(err(&output).contains("ISO8859-1"), "{}", err(&output));
+}
+
+#[test]
+fn a_dump_in_the_code_page_of_its_trailer_is_read_and_diffed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let trailer = ".\nPSC\ncpstream=ISO8859-1\n.\n0000000100\n";
+    let latin1 = tmp.path().join("dump.df");
+    std::fs::write(&latin1, labelled(CAFE_LATIN1, trailer)).unwrap();
+    let utf8 = tmp.path().join("project.df");
+    std::fs::write(&utf8, labelled(CAFE_UTF8, "")).unwrap();
+    // The same label in two encodings is no difference.
+    let output = db_diff(&[&utf8, &latin1]);
+    assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+    // A different label is shown as text.
+    let other = tmp.path().join("other.df");
+    std::fs::write(&other, labelled(b"Cafe", "")).unwrap();
+    let output = db_diff(&[&other, &latin1]);
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    assert!(out(&output).contains("\"Café\""), "{}", out(&output));
+    // Control: a single-byte file whose trailer names no code page cannot be
+    // read, and the error says what to do.
+    let bare = tmp.path().join("bare.df");
+    std::fs::write(&bare, labelled(CAFE_LATIN1, "")).unwrap();
+    let output = db_diff(&[&utf8, &bare]);
+    assert_eq!(output.status.code(), Some(2), "{}", err(&output));
+}
+
+#[test]
+fn a_file_cut_inside_a_directive_is_exit_2_and_never_the_same() {
+    let tmp = tempfile::tempdir().unwrap();
+    let whole = "ADD TABLE \"t\"\n\nADD FIELD \"f\" OF \"t\" AS integer\n\n";
+    let a = write(tmp.path(), "a.df", whole);
+    // The same text cut inside a directive: OpenEdge refuses it (11564) and
+    // backs out the whole load.
+    let cut = write(
+        tmp.path(),
+        "b.df",
+        &format!("{whole}ADD FIELD \"g\" OF \"t\" AS\n"),
+    );
+    for extra in [&["--format", "text"][..], &["--format", "df"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+            .args(["db", "diff"])
+            .args([&a, &cut])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{extra:?}: {}", err(&output));
+        assert_eq!(out(&output), "");
+        assert!(err(&output).contains("SCHEMA0001"), "{}", err(&output));
+    }
+    // A form that is no `ADD` is refused the same way.
+    let odd = write(
+        tmp.path(),
+        "c.df",
+        &format!("{whole}ADD PRIMARY SEQUENCE \"z\"\n"),
+    );
+    let output = db_diff(&[&a, &odd]);
+    assert_eq!(output.status.code(), Some(2), "{}", err(&output));
+    // Control: the whole file is the same as itself.
+    let output = db_diff(&[&a, &a]);
+    assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+}
+
+#[test]
+fn an_object_that_a_side_adds_twice_is_exit_2_because_openedge_refuses_the_second_add() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(tmp.path(), "a.df", TABLE);
+    for (name, twice) in [
+        ("table.df", "ADD TABLE \"t\"\n  LABEL \"again\"\n"),
+        (
+            "field.df",
+            "ADD FIELD \"f\" OF \"t\" AS integer\n  LABEL \"again\"\n",
+        ),
+        ("sequence.df", "ADD SEQUENCE \"s\"\nADD SEQUENCE \"s\"\n"),
+    ] {
+        let b = write(tmp.path(), name, &format!("{TABLE}{twice}"));
+        let output = db_diff(&[&a, &b]);
+        assert_eq!(output.status.code(), Some(2), "{name}: {}", err(&output));
+        assert_eq!(out(&output), "", "{name}");
+        assert!(
+            err(&output).contains("duplicate"),
+            "{name}: {}",
+            err(&output)
+        );
+    }
+}

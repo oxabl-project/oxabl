@@ -2,8 +2,8 @@
 //! that the directives and records before it made.
 //!
 //! A change that cannot apply (an object the schema does not have, a rename
-//! onto a name that is taken, a drop of a field that an index uses) changes
-//! nothing and gives the warning `SCHEMA0020` at the directive.
+//! onto a name that is taken, a drop of a field that the primary index uses)
+//! changes nothing and gives the warning `SCHEMA0020` at the directive.
 
 use oxabl_common::FileSpan;
 use oxabl_lexer::oxabl_atom::OxablAtom;
@@ -131,13 +131,17 @@ fn apply_to_field(table: &mut Table, name: &OxablAtom, action: ChangeAction) -> 
             field.display_name = to;
         }
         ChangeAction::Drop => {
-            if let Some(index) = table
-                .indexes
-                .iter()
-                .find(|i| i.fields.iter().any(|part| part.name == *name))
-            {
-                return Err(format!("index `{}` uses it", index.display_name));
+            // OpenEdge drops each index that uses the field, and refuses the
+            // drop when the primary index is one of them (step DL02).
+            let uses =
+                |index: &crate::schema::Index| index.fields.iter().any(|part| part.name == *name);
+            if let Some(index) = table.indexes.iter().find(|i| i.primary && uses(i)) {
+                return Err(format!(
+                    "the primary index `{}` uses it; make another index primary first",
+                    index.display_name
+                ));
             }
+            table.indexes.retain(|index| !uses(index));
             table.fields.remove(at);
         }
         ChangeAction::Update(_) => return Err("the update is not for a field".to_string()),
@@ -175,9 +179,7 @@ fn apply_to_index(table: &mut Table, name: &OxablAtom, action: ChangeAction) -> 
             index.name = renamed;
             index.display_name = to;
         }
-        ChangeAction::Drop => {
-            table.indexes.remove(at);
-        }
+        ChangeAction::Drop => table.drop_index(at).map_err(String::from)?,
         ChangeAction::Update(_) => return Err("the update is not for an index".to_string()),
     }
     Ok(())

@@ -143,7 +143,7 @@ These are not lint rules: `[workspace.lint]` does not configure them.
 | SCHEMA0010 | Duplicate table across merged `.df` files (last one wins). |
 | SCHEMA0011 | Duplicate field within a table. |
 | SCHEMA0012 | A field type that conflicts across merged `.df` files. |
-| SCHEMA0020 | An `UPDATE`, `CHANGE`, `DROP` or `RENAME` directive in a `.df` that cannot apply: an object that is not there, a rename onto a name that is taken, a drop of a field that an index uses, a `CHANGE`, or a form the loader does not read. The directive changes nothing. |
+| SCHEMA0020 | An `UPDATE`, `CHANGE`, `DROP` or `RENAME` directive in a `.df` that cannot apply: an object that is not there, a rename onto a name that is taken, a drop of a field that the primary index uses or of the last index that is not a word index, a `CHANGE`, or a form the loader does not read. The directive changes nothing. |
 | SCHEMA0021 | A `.df` path that is not UTF-8 (schema browser). |
 | SCHEMA0030 | A schema path outside the workspace root. |
 | SCHEMA0031 | Too many tables or fields (resource cap). |

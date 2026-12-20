@@ -159,4 +159,9 @@ pub enum EditError {
     NoSuchAttribute { object: ObjectRef, keyword: String },
     /// The text to add is not whole directives.
     InvalidDirective(&'static str),
+    /// A rename would make the text load with a diagnostic that it did not
+    /// give before (the message names it). A file with `RENAME` or `UPDATE`
+    /// directives names an object by the names that the file gives it in turn,
+    /// and the engine edits the names of the `ADD` of the object only.
+    ChangesTheLoad(String),
 }

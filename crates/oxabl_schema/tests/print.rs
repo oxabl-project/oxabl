@@ -51,6 +51,14 @@ const DUMPS: &[(&str, &str)] = &[
         include_str!("../fixtures/print/dump-field-position.df"),
     ),
     (
+        "dump-table-fold",
+        include_str!("../fixtures/print/dump-table-fold.df"),
+    ),
+    (
+        "dump-index-fold",
+        include_str!("../fixtures/print/dump-index-fold.df"),
+    ),
+    (
         "dump-sequence-order",
         include_str!("../fixtures/print/dump-sequence-order.df"),
     ),
@@ -805,8 +813,9 @@ fn the_directives_of_a_delta_print_as_the_golden_and_load_onto_a_base() {
     let printed: String = directives.iter().map(print_directive).collect();
     assert_eq!(printed, include_str!("../fixtures/print/directives.df"));
 
-    // pending OpenEdge confirmation (step DL07): the order of a delta that
-    // OpenEdge accepts. The loader of this crate applies the file in order.
+    // pending OpenEdge confirmation (step DL15): that OpenEdge loads this file,
+    // which holds every directive form of the printer. The loader of this crate
+    // applies it in order.
     let schema = load_clean(&[DELTA_BASE, &printed]);
     assert!(schema.table("t").is_none(), "t is renamed");
     assert!(schema.table("gone").is_none(), "gone is dropped");
@@ -932,8 +941,10 @@ const REPOSITORY_DF: &[&[&str]] = &[
     &["crates/oxabl_schema/fixtures/print/dump-field-position.df"],
     &["crates/oxabl_schema/fixtures/print/dump-hidden.df"],
     &["crates/oxabl_schema/fixtures/print/dump-index-flags.df"],
+    &["crates/oxabl_schema/fixtures/print/dump-index-fold.df"],
     &["crates/oxabl_schema/fixtures/print/dump-pr01.df"],
     &["crates/oxabl_schema/fixtures/print/dump-sequence-order.df"],
+    &["crates/oxabl_schema/fixtures/print/dump-table-fold.df"],
     &["crates/oxabl_schema/fixtures/print/dump-table-order.df"],
     &["crates/oxabl_schema/fixtures/print/dump-utf8.df"],
     &["crates/oxabl_schema/fixtures/print/field-types.df"],
@@ -1035,6 +1046,20 @@ mod round_trip {
         }
     }
 
+    /// Whether the `ADD INDEX` that holds line `at` is the first of its table
+    /// in `lines`: its `PRIMARY` line says what OpenEdge does with no such line.
+    fn first_index_of_its_table(lines: &[&str], at: usize) -> bool {
+        let header = |line: &str| line.starts_with("ADD INDEX");
+        let own = lines[..at]
+            .iter()
+            .rposition(|line| header(line))
+            .expect("a header");
+        let table = lines[own].split(" ON ").nth(1);
+        !lines[..own]
+            .iter()
+            .any(|line| header(line) && line.split(" ON ").nth(1) == table)
+    }
+
     #[test]
     fn the_model_text_tells_two_schemas_apart_by_each_attribute() {
         // Each attribute line of a fixture, taken out, changes the model: so
@@ -1048,7 +1073,10 @@ mod round_trip {
             for (at, line) in lines.iter().enumerate() {
                 let attribute = line.starts_with("  ") && !line.starts_with("   ");
                 // `no` is what a sequence has when the line is missing.
-                if !attribute || *line == "  CYCLE-ON-LIMIT no" {
+                if !attribute
+                    || *line == "  CYCLE-ON-LIMIT no"
+                    || (*line == "  PRIMARY" && first_index_of_its_table(&lines, at))
+                {
                     continue;
                 }
                 let variant: String = lines

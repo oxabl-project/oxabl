@@ -495,3 +495,20 @@ fn damaged_texts_never_panic_and_a_formatted_result_is_a_fixed_point_that_keeps_
         "only {formatted_count} damaged texts formatted"
     );
 }
+
+#[test]
+fn the_trailer_count_is_made_again_for_the_bytes_of_another_encoding() {
+    let body = "ADD TABLE \"Caf\u{e9}\"\n\n";
+    let text = format!("{body}.\nPSC\ncpstream=ISO8859-1\n.\n0000000999\n");
+    // In Latin-1 `é` is one byte, in UTF-8 two.
+    let latin1 = |part: &str| part.chars().count();
+    let counted = oxabl_schema::recount_trailer(&text, latin1);
+    assert!(counted.ends_with("\n0000000020\n"), "{counted:?}");
+    assert_eq!(body.chars().count() + 2, 20);
+    let utf8 = oxabl_schema::recount_trailer(&text, str::len);
+    assert!(utf8.ends_with("\n0000000021\n"), "{utf8:?}");
+    // No trailer, and a count that is no number: as they are.
+    assert_eq!(oxabl_schema::recount_trailer(body, str::len), body);
+    let odd = format!("{body}.\nPSC\ncpstream=x\n.\nabc\n");
+    assert_eq!(oxabl_schema::recount_trailer(&odd, str::len), odd);
+}

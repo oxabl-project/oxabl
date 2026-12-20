@@ -65,9 +65,9 @@ pub use names::{NameProblem, SCHEMA_NAME_LENGTH_MAX, SchemaNameKind, check_schem
 
 mod diff;
 pub use diff::{
-    AttrChange, AttrClass, Delta, DeltaError, FieldDiff, IndexDiff, MAX_HINT_LINES, NameHint,
-    ObjectChange, RenameHints, SchemaDiff, SequenceDiff, TableDiff, diff, read_rename_hints,
-    write_delta,
+    AttrChange, AttrClass, Delta, DeltaError, DeltaOptions, FieldDiff, IndexDiff, MAX_HINT_LINES,
+    NameHint, ObjectChange, RenameHints, SchemaDiff, SequenceDiff, TableDiff, diff,
+    read_rename_hints, write_delta, write_delta_with,
 };
 
 mod display_format;
@@ -82,7 +82,7 @@ pub use edit::{
 };
 
 mod format;
-pub use format::{DfFormat, df_parse_problem, format_df};
+pub use format::{DfFormat, df_parse_problem, format_df, recount_trailer};
 
 mod initial;
 pub use initial::{InitialProblem, InitialValue, parse_initial};
@@ -91,7 +91,7 @@ mod print;
 pub use print::{
     AddObject, AttrText, AttrValue, LineEnd, ObjectName, PrintDirective, PrintOptions,
     attribute_text, print_directive, print_directive_ended, print_field, print_index, print_schema,
-    print_sequence, print_table, trailer, trailer_count,
+    print_sequence, print_table, trailer, trailer_count, trailer_count_of_len,
 };
 
 pub use patch::{

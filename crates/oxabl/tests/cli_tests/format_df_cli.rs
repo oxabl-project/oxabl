@@ -119,6 +119,41 @@ fn a_file_in_a_single_byte_encoding_keeps_its_bytes_outside_the_changed_layout()
     assert_eq!(fs::read(tmp.path().join("schema.df")).unwrap(), expected);
 }
 
+/// The count of the trailer is of the bytes of the file as written: in a
+/// single-byte encoding a character is one byte, not the two of UTF-8.
+#[test]
+fn the_trailer_count_of_a_single_byte_file_is_of_the_bytes_written() {
+    let tmp = TempDir::new().unwrap();
+    fs::write(
+        tmp.path().join("oxabl.toml"),
+        "[workspace]\nname = \"t\"\n[workspace.sources]\nencoding = \"iso-8859-1\"\n",
+    )
+    .unwrap();
+    let messy = [
+        b"add table \"Caf".as_slice(),
+        &[0xE9],
+        b"\"\n  label \"Caf",
+        &[0xE9],
+        b"\"  area \"Schema Area\"\n.\nPSC\ncpstream=ISO8859-1\n.\n0000000001\n",
+    ]
+    .concat();
+    fs::write(tmp.path().join("schema.df"), &messy).unwrap();
+    let out = run(&["format", "schema.df"], tmp.path());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let bytes = fs::read(tmp.path().join("schema.df")).unwrap();
+    let marker = b".\nPSC\n";
+    let at = bytes
+        .windows(marker.len())
+        .position(|w| w == marker)
+        .expect("a trailer");
+    // The bytes through the first `.` of the trailer and its line feed.
+    let count = format!("{:010}\n", at + 2);
+    assert!(bytes.ends_with(count.as_bytes()), "{bytes:?} wants {count}");
+    // A formatted file is formatted: the count that it has is the right one.
+    let out = run(&["format", "--check", "schema.df"], tmp.path());
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
 #[test]
 fn a_df_file_with_a_parse_error_is_left_as_it_is_and_says_why() {
     let text = "ADD TABLE \"t\"\n  LABEL\nADD TABLE \"u\"\n";

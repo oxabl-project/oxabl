@@ -28,7 +28,8 @@ pub const MAX_HINT_LINES: usize = 100_000;
 pub struct NameHint {
     /// The line of the hint file, from 1.
     pub line: u32,
-    /// The table of a field or index hint, as the first schema names it.
+    /// The table of a field or index hint, as the first schema names it, or
+    /// by its new name when a table hint renames it.
     pub table: Option<String>,
     pub old: String,
     pub new: String,

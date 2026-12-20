@@ -9,9 +9,16 @@ ADD TABLE "customer"
 ADD FIELD "custnum" OF "customer" AS integer
   FORMAT ">>9"
 
+ADD FIELD "note" OF "customer" AS character
+  FORMAT "x(8)"
+
 ADD INDEX "custidx" ON "customer"
   AREA "Data"
   PRIMARY
   INDEX-FIELD "custnum" ASCENDING
+
+ADD INDEX "other" ON "customer"
+  AREA "Data"
+  INDEX-FIELD "note" DESCENDING
 
 .

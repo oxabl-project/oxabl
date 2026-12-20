@@ -484,6 +484,48 @@ fn a_rename_that_changes_only_the_case_is_allowed_and_a_taken_name_is_not() {
     assert!(matches!(taken, Err(EditError::NameTaken(_))));
 }
 
+/// A rename that would make a file with `RENAME` directives load with a
+/// warning that it did not give before is refused: the directives name objects
+/// by the names that the file gives them in order, which the edit engine does
+/// not follow.
+fn assert_breaks_the_load(body: &str, edit: DfEdit) {
+    let text = df(body);
+    match plan(&text, &[edit]) {
+        Err(EditError::ChangesTheLoad(message)) => {
+            assert!(message.contains("SCHEMA0020"), "{message}");
+        }
+        other => panic!("the plan was not refused: {other:?}"),
+    }
+}
+
+#[test]
+fn a_rename_onto_the_new_name_of_a_rename_directive_is_refused() {
+    let body = "ADD TABLE \"a\"\n\nADD TABLE \"x\"\n\nRENAME TABLE \"x\" TO \"b\"\n\n";
+    assert_breaks_the_load(body, rename(ObjectRef::table("a"), "b"));
+    let body = "ADD TABLE \"t\"\n\nADD FIELD \"f\" OF \"t\" AS integer\n\n\
+                ADD FIELD \"h\" OF \"t\" AS integer\n\nRENAME FIELD \"h\" OF \"t\" TO \"k\"\n\n";
+    assert_breaks_the_load(body, rename(ObjectRef::field("t", "f"), "k"));
+}
+
+#[test]
+fn a_rename_of_a_field_of_a_table_that_a_rename_directive_renames_is_refused() {
+    // `UPDATE FIELD "f" OF "u"` names the field through the new name of the table.
+    let body = "ADD TABLE \"t\"\n\nADD FIELD \"f\" OF \"t\" AS integer\n\n\
+                RENAME TABLE \"t\" TO \"u\"\n\nUPDATE FIELD \"f\" OF \"u\"\n  LABEL \"x\"\n\n";
+    assert_breaks_the_load(body, rename(ObjectRef::field("t", "f"), "g"));
+    // Control: the same rename of a file with no `RENAME` is planned.
+    let plain = "ADD TABLE \"t\"\n\nADD FIELD \"f\" OF \"t\" AS integer\n\n";
+    assert!(plan(&df(plain), &[rename(ObjectRef::field("t", "f"), "g")]).is_ok());
+}
+
+#[test]
+fn a_rename_that_a_rename_directive_follows_is_planned() {
+    // Control for the guard: a file with a `RENAME` that the edit keeps whole.
+    let body = "ADD TABLE \"a\"\n\nADD TABLE \"x\"\n\nRENAME TABLE \"x\" TO \"y\"\n\n";
+    let after = edited_body(body, &[rename(ObjectRef::table("a"), "c")]);
+    assert!(after.contains("ADD TABLE \"c\""), "{after}");
+}
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------

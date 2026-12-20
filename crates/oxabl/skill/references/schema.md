@@ -31,7 +31,8 @@ One line for each change:
 - Values are `.df` texts: a quoted text, `yes` or `no`, a number. `(none)` is an attribute that a side does not set.
 - An added or removed table is one line. Its fields and indexes are not listed.
 - A physical attribute (areas, buffer pools, LOB storage, encryption) ends with `(physical)`. A dump of a database may differ from a project's `.df` in these only.
-- An index shows its field list as one attribute, `INDEX-FIELD`, in order. A field that a hint renames also changes the field list of each index that uses it, which the diff shows as a change of that index.
+- The `LABEL-SA` and `VALMSG-SA` of a table are stored by OpenEdge and are not in the model, so no diff, delta or `--schema-drift` sees a change of them. The same holds for what `docs/design/schema-print.md` lists as not kept (`ADD CONSTRAINT`, `ADD DATABASE`, a table or index attribute that the grammar does not know).
+- An index shows its field list as one attribute, `INDEX-FIELD`, in order. A field that a hint renames does not change the indexes that use it: OpenEdge keeps the field of an index by the field, so the diff shows `> field t.f -> t.g` and nothing for the index.
 
 ## JSON
 
@@ -74,18 +75,21 @@ oxabl format db/schema.df --stdout
 oxabl db diff db/old.df db/new.df --format df > delta.df
 oxabl db diff db/old.df db/new.df --format df --reverse > undo.df
 oxabl db diff db/old db/new --renames renames.txt --format df --codepage utf-8
+oxabl db diff db/old.df db/new.df --format df --physical
 ```
 
 `--format df` prints the delta `.df` that turns A into B. The directives are `ADD`, `UPDATE`, `RENAME` and `DROP`. A and the delta, loaded as two files, give B. `--reverse` swaps the two sides and reverses each rename hint, so it writes the delta that turns B into A.
 
 - Exit codes: `0` the schemas are the same (the delta is empty), `1` they differ, `2` a usage error, a side that did not load whole, or a change that no directive can make.
 - A rename needs a hint in `--renames`. Without it the delta drops the object and adds a new one, and the data of the old object is lost.
+- The delta writes the changes of logical attributes. `--physical` adds the changes of physical attributes (an area, a buffer pool, LOB storage). OpenEdge loads an `UPDATE` of an area and keeps the old area, so such a delta does not move data. A cleared physical attribute is never written (no directive clears an area): it is a change that no directive can make. With no `--physical`, a pair that differs in physical attributes only has an empty delta and exit `0`.
 - The order is: renames, new tables, the changes of each table, new sequences, and then the drops of tables and sequences. Inside a table a new primary index comes before the old one is dropped, and an index is dropped before the field that it uses.
 - A field whose data type or extent changes is dropped and added again. This loses its data. Each such field is a line on stderr: `warning: data loss, t.f: the data type changes; the field is dropped and added`. `--format json` lists them in `dataLoss`.
 - An index whose field list changes is dropped and added again. So is an index that gets `UNIQUE`, `WORD` or `IS-LOCAL`, or an inactive index that becomes active.
 - A change that no directive can make is an error that names it, with exit 2 and no delta. Examples: a flag cleared that has no negative keyword (`FROZEN`, `HIDDEN`), a number or an unknown attribute removed from a field, and two tables that swap names. `--format json` lists them in `notWritable`.
 - The writer checks its own result. It applies the delta to A with the loader and compares with B. A delta that does not give B is refused.
-- The delta has no comments. With `--codepage NAME` it ends with the trailer of a dump (`cpstream=NAME`); the default writes no trailer.
+- The delta has no comments. With `--codepage NAME` it is written in that code page and ends with the trailer of a dump (`cpstream=NAME`, with the count of the bytes written); a name that oxabl does not know, or a character that the code page cannot hold, is an error with exit 2. The default writes UTF-8 and no trailer.
+- `db diff` reads a side as UTF-8, or, when the file is not UTF-8, in the code page that its trailer names (`cpstream=NAME`), as a dump of a database writes it. It reads no `oxabl.toml`. A single-byte file with no such trailer is an error.
 - OpenEdge has not confirmed every order and form yet. The rows that are open are in `docs/design/schema-diff.md`, "Delta". Load a delta into a scratch database before you trust it.
 
 ## Check
