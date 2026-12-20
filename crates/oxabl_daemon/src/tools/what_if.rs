@@ -47,16 +47,18 @@ pub(super) fn what_if(
     }
     // The first call of a session waits for a pass with usage, within the budget
     // of the workspace tools: past it the answer says so and lists nothing.
-    if let Wait::Done(result) = ready(unit, "the effect of the change")? {
-        return Ok(result);
-    }
+    let pass = match ready(unit, "the effect of the change")? {
+        Wait::Done(result) => return Ok(result),
+        Wait::Ready(pass) => pass,
+    };
     let request = WhatIfRequest {
         files: files.iter().map(|file| rooted(unit, file)).collect(),
         delta: delta.map(str::to_string),
         limit: None,
     };
-    let answer = crate::what_if::answer_what_if(unit.host, &unit.root, &request, unit.cancel)
-        .map_err(|error| error.message)?;
+    let answer =
+        crate::what_if::answer_what_if_ready(unit.host, &unit.root, &request, &pass, unit.cancel)
+            .map_err(|error| error.message)?;
     match answer {
         None => Err(CANCELLED.to_string()),
         Some(Sourced::Unavailable { reason }) => Ok(ToolResult {

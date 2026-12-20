@@ -71,6 +71,17 @@ pub fn answer_what_if(
     cancel: &AtomicBool,
 ) -> Result<Option<Sourced<WhatIfResponse>>, MethodError> {
     hold_for_tests(root, request);
+    check_size(request)?;
+    let ready = match prepare(host, root, cancel)? {
+        Prepared::Stopped => return Ok(None),
+        Prepared::Unavailable(reason) => return Ok(Some(Sourced::unavailable(reason))),
+        Prepared::Ready(ready) => *ready,
+    };
+    answer_what_if_ready(host, root, request, &ready, cancel)
+}
+
+/// The texts of a request together are at most [`MAX_PROPOSED_BYTES`].
+fn check_size(request: &WhatIfRequest) -> Result<(), MethodError> {
     let bytes: usize = request
         .files
         .iter()
@@ -80,11 +91,20 @@ pub fn answer_what_if(
     if bytes > MAX_PROPOSED_BYTES {
         return Err(MethodError::invalid_params(ProposedError::TooLarge));
     }
-    let ready = match prepare(host, root, cancel)? {
-        Prepared::Stopped => return Ok(None),
-        Prepared::Unavailable(reason) => return Ok(Some(Sourced::unavailable(reason))),
-        Prepared::Ready(ready) => *ready,
-    };
+    Ok(())
+}
+
+/// [`answer_what_if`] for a caller that has waited for the pass already, within
+/// a budget of its own: it does not wait again, so an edit after the first wait
+/// cannot start a second one with no budget.
+pub(crate) fn answer_what_if_ready(
+    host: &SessionHost,
+    root: &Path,
+    request: &WhatIfRequest,
+    ready: &Ready,
+    cancel: &AtomicBool,
+) -> Result<Option<Sourced<WhatIfResponse>>, MethodError> {
+    check_size(request)?;
     let config = &ready.workspace.config;
     let overlay = host.with(|sessions| sessions.for_root(root).buffer_overlay());
     // A what-if reads every file fresh: no stamp of an earlier pass applies to a
@@ -104,7 +124,7 @@ pub fn answer_what_if(
         ))));
     }
     let limit = request.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT) as usize;
-    let plan = Plan::of(&ready, &proposed.schema, limit);
+    let plan = Plan::of(ready, &proposed.schema, limit);
     let Some(outcomes) = compare(&WhatIfInput {
         config,
         proposed: Arc::clone(&proposed.schema),
@@ -115,7 +135,7 @@ pub fn answer_what_if(
     }) else {
         return Ok(None);
     };
-    let value = plan.response(&ready, &proposed.schema, outcomes);
+    let value = plan.response(ready, &proposed.schema, outcomes);
     Ok(Some(Sourced::Available { value }))
 }
 
