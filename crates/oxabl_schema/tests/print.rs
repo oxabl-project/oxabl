@@ -805,8 +805,9 @@ fn the_directives_of_a_delta_print_as_the_golden_and_load_onto_a_base() {
     let printed: String = directives.iter().map(print_directive).collect();
     assert_eq!(printed, include_str!("../fixtures/print/directives.df"));
 
-    // pending OpenEdge confirmation (step DL07): the order of a delta that
-    // OpenEdge accepts. The loader of this crate applies the file in order.
+    // pending OpenEdge confirmation (step DL15): that OpenEdge loads this file,
+    // which holds every directive form of the printer. The loader of this crate
+    // applies it in order.
     let schema = load_clean(&[DELTA_BASE, &printed]);
     assert!(schema.table("t").is_none(), "t is renamed");
     assert!(schema.table("gone").is_none(), "gone is dropped");

@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_schema::{
-    DeltaError, DeltaOptions, LineEnd, PrintOptions, RenameHints, SCHEMA0020, Schema, SchemaDiff,
-    SchemaLoader, df_files_in_dir, diff, read_rename_hints, trailer, trailer_count_of_len,
-    write_delta_with,
+    DeltaError, DeltaOptions, LineEnd, PrintOptions, RenameHints, SCHEMA0010, SCHEMA0011,
+    SCHEMA0020, Schema, SchemaDiff, SchemaLoader, df_files_in_dir, diff, read_rename_hints,
+    trailer, trailer_count_of_len, write_delta_with,
 };
 use oxabl_workspace::{FileSystem, SourceDecoding, SourceEncoding};
 
@@ -264,12 +264,13 @@ fn load_side(path: &Path) -> Result<(Vec<String>, Schema), String> {
     let (schema, diagnostics) = SchemaLoader::load_files_without_metaschema(&files, &DfFiles);
     let mut failed = false;
     for diagnostic in &diagnostics {
-        failed |= diagnostic.severity == Severity::Error || diagnostic.code.0 == SCHEMA0020;
+        failed |= diagnostic.severity == Severity::Error
+            || [SCHEMA0010, SCHEMA0011, SCHEMA0020].contains(&diagnostic.code.0);
         eprintln!("{}", describe(diagnostic, &files));
     }
     if failed {
         return Err(format!(
-            "{} did not load whole (an error, or a directive that the loader does not apply, can hide a difference), so no diff is made",
+            "{} did not load whole (an error, a directive that the loader does not apply, or an object that is added twice, which OpenEdge refuses, can hide a difference), so no diff is made",
             path.display()
         ));
     }

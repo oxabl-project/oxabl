@@ -25,11 +25,16 @@ pub enum Command {
     /// name is a change of the attribute `NAME`. Two objects of different
     /// names are one renamed object only when `--renames` says so: the file is
     /// the rename file of `prodict/dump_inc.p`, one line each: `T,old,new`,
-    /// `F,table,old,new` (the table as the first schema names it),
-    /// `I,table,old,new` and `S,old,new`. A hint that names an object that is
-    /// not there, or one that another hint names too, is not applied and is
-    /// reported on stderr and in the JSON; the diff never guesses a rename. A
-    /// sequence rename (`S`) is read and reported and not applied yet.
+    /// `F,table,old,new` and `I,table,old,new` (the table as the first schema
+    /// names it, or by its new name when a `T` line renames it, as
+    /// `dump_inc.p` reads it) and `S,old,new`. A hint that names an object
+    /// that is not there, or one that another hint names too, is not applied
+    /// and is reported on stderr and in the JSON; the diff never guesses a
+    /// rename.
+    ///
+    /// A comparison sees the attributes that the model keeps. It does not see
+    /// the `LABEL-SA` and `VALMSG-SA` of a table, which OpenEdge stores, nor
+    /// `ADD CONSTRAINT` and `ADD DATABASE`.
     ///
     /// The text has one line for each change: `+ table t`, `- field t.f`,
     /// `~ field t.f: FORMAT "x(8)" -> "x(10)"` and `> field t.a -> t.b`. An
@@ -43,8 +48,8 @@ pub enum Command {
     /// again, which loses its data: each such field is a `warning: data loss`
     /// line on stderr. A change that no directive can make (a flag that
     /// cannot be cleared, two tables that swap names) is an error that names
-    /// it, with exit 2 and no delta. `--codepage NAME` ends the delta with the
-    /// trailer of a dump. The delta writes the changes of logical attributes. A
+    /// it, with exit 2 and no delta. `--codepage NAME` writes the delta in that
+    /// code page and ends it with the trailer of a dump. The delta writes the changes of logical attributes. A
     /// change of a physical attribute (an area, a buffer pool, LOB storage) is
     /// written only with `--physical`, and a cleared one never: no directive
     /// makes an object leave its area. OpenEdge also keeps the area of an
@@ -53,9 +58,11 @@ pub enum Command {
     ///
     /// Exit codes: `0` when the schemas are the same, `1` when they differ,
     /// `2` for a usage error, a path that cannot be read, a folder with no
-    /// `.df` file, or a schema file that did not load whole: a load error, or a
+    /// `.df` file, or a schema file that did not load whole: a load error, a
     /// directive that the loader does not apply (`CHANGE`, an unknown form of
-    /// `UPDATE`, `RENAME` or `DROP`), which can hide a difference.
+    /// `UPDATE`, `RENAME` or `DROP`), or a table, field, index or sequence that
+    /// is added twice (OpenEdge refuses the second `ADD`), which can hide a
+    /// difference.
     Diff(diff::DiffArgs),
     /// Check what the code of the workspace says about a schema change.
     ///

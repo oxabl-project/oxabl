@@ -31,7 +31,8 @@ One line for each change:
 - Values are `.df` texts: a quoted text, `yes` or `no`, a number. `(none)` is an attribute that a side does not set.
 - An added or removed table is one line. Its fields and indexes are not listed.
 - A physical attribute (areas, buffer pools, LOB storage, encryption) ends with `(physical)`. A dump of a database may differ from a project's `.df` in these only.
-- An index shows its field list as one attribute, `INDEX-FIELD`, in order. A field that a hint renames also changes the field list of each index that uses it, which the diff shows as a change of that index.
+- The `LABEL-SA` and `VALMSG-SA` of a table are stored by OpenEdge and are not in the model, so no diff, delta or `--schema-drift` sees a change of them. The same holds for what `docs/design/schema-print.md` lists as not kept (`ADD CONSTRAINT`, `ADD DATABASE`, a table or index attribute that the grammar does not know).
+- An index shows its field list as one attribute, `INDEX-FIELD`, in order. A field that a hint renames does not change the indexes that use it: OpenEdge keeps the field of an index by the field, so the diff shows `> field t.f -> t.g` and nothing for the index.
 
 ## JSON
 

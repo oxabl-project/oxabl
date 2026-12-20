@@ -748,3 +748,27 @@ fn a_file_cut_inside_a_directive_is_exit_2_and_never_the_same() {
     let output = db_diff(&[&a, &a]);
     assert_eq!(output.status.code(), Some(0), "{}", err(&output));
 }
+
+#[test]
+fn an_object_that_a_side_adds_twice_is_exit_2_because_openedge_refuses_the_second_add() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(tmp.path(), "a.df", TABLE);
+    for (name, twice) in [
+        ("table.df", "ADD TABLE \"t\"\n  LABEL \"again\"\n"),
+        (
+            "field.df",
+            "ADD FIELD \"f\" OF \"t\" AS integer\n  LABEL \"again\"\n",
+        ),
+        ("sequence.df", "ADD SEQUENCE \"s\"\nADD SEQUENCE \"s\"\n"),
+    ] {
+        let b = write(tmp.path(), name, &format!("{TABLE}{twice}"));
+        let output = db_diff(&[&a, &b]);
+        assert_eq!(output.status.code(), Some(2), "{name}: {}", err(&output));
+        assert_eq!(out(&output), "", "{name}");
+        assert!(
+            err(&output).contains("duplicate"),
+            "{name}: {}",
+            err(&output)
+        );
+    }
+}
