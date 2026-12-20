@@ -467,6 +467,25 @@ fn a_name_that_differs_only_in_case_is_a_rename() {
 }
 
 #[test]
+fn the_rename_file_of_dump_inc_names_the_new_table_for_its_fields_and_indexes() {
+    // `F,client,name,label2` is the line that `dump_inc.p` reads for a field of
+    // a table that `T,cust,client` renames; the old table name also works.
+    let a = include_str!("../fixtures/delta-write/rename-add/a.df");
+    let b = include_str!("../fixtures/delta-write/rename-add/b.df");
+    let old_form = include_str!("../fixtures/delta-write/rename-add/renames.txt");
+    let new_form =
+        "T,cust,client\nF,client,name,label2\nI,client,byid,byident\nI,client,byname,bylabel\n";
+    let text = delta_text(a, b, new_form);
+    assert_eq!(text, delta_text(a, b, old_form));
+    assert!(
+        text.contains("RENAME FIELD \"name\" OF \"client\" TO \"label2\""),
+        "{text}"
+    );
+    assert!(!text.contains("DROP FIELD"), "{text}");
+    assert_round_trip(a, b, new_form, None);
+}
+
+#[test]
 fn a_sequence_that_a_hint_names_is_renamed_and_updated_by_its_new_name() {
     // `dump_inc.p` writes `RENAME SEQUENCE "old" TO "new"` and then
     // `UPDATE SEQUENCE "new"` (step RN01).

@@ -59,7 +59,7 @@ A rename comes only from a hint. `read_rename_hints` reads the rename file of `p
 | Line | Meaning |
 |---|---|
 | `T,old,new` | a table |
-| `F,table,old,new` | a field; the table is the name that it has in the first schema |
+| `F,table,old,new` | a field; the table is the name that it has in the first schema, or the new name of a table that a `T` line renames, which is the form that `dump_inc.p` matches (step RN01) |
 | `I,table,old,new` | an index, with the table as for `F` |
 | `S,old,new` | a sequence; the delta line is `RENAME SEQUENCE "old" TO "new"` (step RN01) |
 

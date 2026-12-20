@@ -11,9 +11,10 @@
 //! ```
 //!
 //! The table of an `F` or `I` line is the name that the table has in the first
-//! schema. A hint is never guessed or half applied: one that names an object
-//! that is not there, or an object that another hint names too, is a problem
-//! and changes nothing.
+//! schema, or, as `dump_inc.p` reads it, the new name of a table that a `T` line
+//! renames (step RN01). A hint is never guessed or half applied: one that names
+//! an object that is not there, or an object that another hint names too, is a
+//! problem and changes nothing.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -191,6 +192,10 @@ pub(crate) fn resolve(hints: &RenameHints, a: &Scope<'_>, b: &Scope<'_>) -> Reso
             .iter()
             .map(|(old, new)| (old.as_str(), new.as_str()))
             .collect(),
+        renamed_back: tables
+            .iter()
+            .map(|(old, new)| (new.as_str(), old.as_str()))
+            .collect(),
         taken: tables.iter().map(|(_, new)| new.as_str()).collect(),
     };
     let fields = members.accept(&hints.fields, Member::Field, &mut found);
@@ -215,10 +220,25 @@ struct MemberHints<'r, 'a> {
     b: &'r Scope<'a>,
     /// The accepted table renames, by the old name, and the new names they take.
     renamed: FxHashMap<&'r str, &'r str>,
+    /// The same, by the new name, and the old names they leave.
+    renamed_back: FxHashMap<&'r str, &'r str>,
     taken: FxHashSet<&'r str>,
 }
 
 impl MemberHints<'_, '_> {
+    /// The name that the first schema has for the table that a hint names, which
+    /// is the old name of a renamed table, or its new name as `dump_inc.p` wants
+    /// it. A name that is the old name of one rename and the new name of
+    /// another (two tables that swap names, a chain) names no one table: `Err`.
+    fn first_schema_name<'h>(&'h self, table: &'h str) -> Result<&'h str, ()> {
+        let as_old = self.renamed.contains_key(table);
+        match (as_old, self.renamed_back.get(table).copied()) {
+            (true, Some(_)) => Err(()),
+            (false, Some(old)) => Ok(old),
+            _ => Ok(table),
+        }
+    }
+
     fn accept(
         &self,
         hints: &[NameHint],
@@ -226,7 +246,25 @@ impl MemberHints<'_, '_> {
         found: &mut Found,
     ) -> FxHashMap<String, Vec<(String, String)>> {
         let mut out = FxHashMap::default();
-        for (table, group) in group_by_table(hints) {
+        let mut named: Vec<NameHint> = Vec::with_capacity(hints.len());
+        for hint in hints {
+            let table = fold(hint.table.as_deref().unwrap_or_default());
+            match self.first_schema_name(&table) {
+                Ok(first) => named.push(NameHint {
+                    table: Some(first.to_string()),
+                    ..hint.clone()
+                }),
+                Err(()) => found.push((
+                    hint.line,
+                    format!(
+                        "the table `{}` of the {} hint is the old name of one table rename and the new name of another; none of its hints is applied",
+                        hint.table.as_deref().unwrap_or_default(),
+                        member.word()
+                    ),
+                )),
+            }
+        }
+        for (table, group) in group_by_table(&named) {
             let accepted = self.accept_in(member, &table, &group, found);
             if !accepted.is_empty() {
                 out.insert(table, accepted);

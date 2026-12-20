@@ -620,6 +620,59 @@ fn a_field_of_a_renamed_table_is_found_by_the_old_table_name() {
 }
 
 #[test]
+fn a_field_and_index_hint_may_name_the_new_table_as_dump_inc_does() {
+    // With a renamed table, `dump_inc.p` matches the field and the index lines
+    // by the new name of the table; with the old name it drops and adds them
+    // (step RN01). Both forms pair the members here.
+    let a = "ADD TABLE \"tren\"\nADD FIELD \"fold\" OF \"tren\" AS integer\nADD INDEX \"iold\" ON \"tren\"\n  INDEX-FIELD \"fold\" ASCENDING\n";
+    let b = "ADD TABLE \"tnew\"\nADD FIELD \"fnew\" OF \"tnew\" AS integer\nADD INDEX \"inew\" ON \"tnew\"\n  INDEX-FIELD \"fnew\" ASCENDING\n";
+    let new_form = hinted(a, b, "T,tren,tnew\nF,tnew,fold,fnew\nI,tnew,iold,inew\n");
+    let old_form = hinted(a, b, "T,tren,tnew\nF,tren,fold,fnew\nI,tren,iold,inew\n");
+    assert_eq!(new_form.to_text(), old_form.to_text());
+    assert_eq!(
+        lines(&new_form),
+        [
+            "> table tren -> tnew",
+            "~ table tnew: DUMP-NAME \"tren\" -> \"tnew\"",
+            "> field tren.fold -> tnew.fnew",
+            "> index tren.iold -> tnew.inew",
+        ]
+    );
+    assert!(
+        new_form.hint_problems.is_empty(),
+        "{:?}",
+        new_form.hint_problems
+    );
+    // Control: the name of a table that no rename names finds no table, as before.
+    let none = plain_with_hints(a, b, "T,tren,tnew\nF,ghost,fold,fnew\n");
+    assert_eq!(none.hint_problems.len(), 1);
+    assert!(none.hint_problems[0].contains("not in the first schema"));
+}
+
+#[test]
+fn a_table_that_is_the_old_name_of_one_rename_and_the_new_name_of_another_names_no_table() {
+    // `y` is the new name of the first rename and the old name of the second:
+    // a field hint of `y` could be either table, so it is not applied.
+    let a = "ADD TABLE \"x\"\nADD FIELD \"f\" OF \"x\" AS integer\nADD TABLE \"y\"\nADD FIELD \"f\" OF \"y\" AS integer\nADD TABLE \"z\"\n";
+    let b = "ADD TABLE \"y\"\nADD FIELD \"g\" OF \"y\" AS integer\nADD TABLE \"z\"\nADD FIELD \"f\" OF \"z\" AS integer\nADD TABLE \"x\"\n";
+    let d = plain_with_hints(a, b, "T,x,y\nT,y,z\nF,y,f,g\n");
+    assert_eq!(d.hint_problems.len(), 1, "{:?}", d.hint_problems);
+    assert!(
+        d.hint_problems[0].starts_with("line 3: "),
+        "{:?}",
+        d.hint_problems
+    );
+    assert!(
+        d.hint_problems[0].contains("old name of one table rename and the new name of another")
+    );
+    assert!(
+        !lines(&d).iter().any(|l| l.starts_with("> field")),
+        "{}",
+        d.to_text()
+    );
+}
+
+#[test]
 fn the_same_pair_with_no_hint_is_a_removal_and_an_addition() {
     let a = format!("{T}ADD FIELD \"old\" OF \"t\" AS integer\n");
     let b = format!("{T}ADD FIELD \"new\" OF \"t\" AS integer\n");
