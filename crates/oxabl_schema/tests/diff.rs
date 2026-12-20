@@ -972,3 +972,15 @@ fn the_json_has_the_shape_the_command_prints() {
     assert!(json.contains("\"fields\":[{\"name\":\"f\",\"change\":\"added\",\"attributes\":[]}]"));
     assert!(json.ends_with("\"sequences\":[],\"hintProblems\":[]}"));
 }
+
+#[test]
+fn an_index_field_that_differs_only_in_case_is_the_same_field() {
+    // OpenEdge names the field of an index by the field, so the case in the
+    // text of the index says nothing. The field has its own `NAME` change.
+    let a = "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"f\" ASCENDING\n";
+    let b = "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"F\" ASCENDING\n";
+    assert!(plain(a, b).is_empty());
+    // Control: another field is a change.
+    let c = "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS integer\nADD FIELD \"g\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"g\" ASCENDING\n";
+    assert!(!plain(a, c).is_empty());
+}

@@ -467,22 +467,47 @@ fn triggers_are_set_and_deleted_by_event() {
 }
 
 #[test]
-fn a_name_that_differs_only_in_case_is_a_rename() {
+fn a_name_that_differs_only_in_case_is_renamed_in_two_steps_but_for_a_field() {
+    // OpenEdge refuses `RENAME TABLE "t" TO "T"`, and the same for an index and
+    // a sequence, and loads the two steps through a free name (step DL12). A
+    // field is renamed in one step.
     let a = include_str!("../fixtures/delta-write/case-rename/a.df");
     let b = include_str!("../fixtures/delta-write/case-rename/b.df");
     let text = delta_text(a, b, "");
-    assert!(
-        text.contains("RENAME TABLE \"Customer\" TO \"Customer\""),
-        "{text}"
+    // The name between the two steps: the `TO` name of the first directive.
+    let two_steps = |first: &str, header: fn(&str, &str) -> String, last: &str| {
+        let start = text
+            .find(first)
+            .unwrap_or_else(|| panic!("{first} in:\n{text}"));
+        let rest = &text[start + first.len()..];
+        let temp = rest[..rest.find('"').expect("a closing quote")].to_string();
+        let second = header(&temp, last);
+        assert!(text[start..].contains(&second), "{second} in:\n{text}");
+        assert_ne!(temp.to_lowercase(), last.to_lowercase(), "{text}");
+    };
+    two_steps(
+        "RENAME TABLE \"customer\" TO \"",
+        |from, to| format!("RENAME TABLE \"{from}\" TO \"{to}\""),
+        "Customer",
+    );
+    two_steps(
+        "RENAME SEQUENCE \"seq\" TO \"",
+        |from, to| format!("RENAME SEQUENCE \"{from}\" TO \"{to}\""),
+        "Seq",
+    );
+    two_steps(
+        "RENAME INDEX \"custidx\" TO \"",
+        |from, to| format!("RENAME INDEX \"{from}\" TO \"{to}\" ON \"Customer\""),
+        "CustIdx",
     );
     assert!(
-        text.contains("RENAME SEQUENCE \"Seq\" TO \"Seq\""),
+        text.contains("RENAME FIELD \"custnum\" OF \"Customer\" TO \"CustNum\""),
         "{text}"
     );
-    assert!(
-        text.contains("RENAME FIELD \"CustNum\" OF \"Customer\" TO \"CustNum\""),
-        "{text}"
-    );
+    // The index follows the renamed field (step RN03): it is renamed, not
+    // dropped and added again.
+    assert!(!text.contains("DROP INDEX"), "{text}");
+    assert_applies(a, &text, b);
 }
 
 #[test]

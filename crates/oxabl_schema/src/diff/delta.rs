@@ -363,12 +363,13 @@ impl<'a> Writer<'a> {
 
     fn rename_tables(&mut self, diff: &SchemaDiff) {
         let mut renames: Vec<(&str, &str)> = Vec::new();
-        let mut case_only: Vec<&str> = Vec::new();
+        let mut case_only: Vec<(&str, &str)> = Vec::new();
         for t in &diff.tables {
             match &t.change {
                 ObjectChange::Renamed { from } => renames.push((from, &t.name)),
                 ObjectChange::Changed if has_name_change(&t.attributes) => {
-                    case_only.push(&t.name);
+                    let old = self.a.table(&t.name).map_or(&*t.name, |a| &*a.display_name);
+                    case_only.push((old, &t.name));
                 }
                 _ => {}
             }
@@ -380,23 +381,48 @@ impl<'a> Writer<'a> {
                 to,
             });
         }
-        // pending OpenEdge confirmation (step DL12): a rename that changes only
-        // the case of a name. The same holds for fields, indexes and sequences.
-        for to in case_only {
-            self.emit(&PrintDirective::Rename {
-                from: ObjectName::Table(to),
-                to,
-            });
+        if !case_only.is_empty() {
+            let taken: FxHashSet<String> = self
+                .a
+                .tables()
+                .chain(self.b.tables())
+                .map(|(_, t)| folded(&t.name))
+                .collect();
+            for (from, to) in case_only {
+                self.case_rename(CaseKind::Table, from, to, &taken);
+            }
         }
+    }
+
+    /// A rename that changes only the case of a name. OpenEdge refuses
+    /// `RENAME TABLE "t" TO "T"` and the same for an index and a sequence ("the
+    /// name exists") and loads the two steps through a name that is free (step
+    /// DL12). A field has no such refusal and is renamed in one step.
+    fn case_rename(&mut self, kind: CaseKind<'_>, from: &str, to: &str, taken: &FxHashSet<String>) {
+        let temp = unused_name(taken);
+        self.emit(&PrintDirective::Rename {
+            from: kind.object(from),
+            to: &temp,
+        });
+        self.emit(&PrintDirective::Rename {
+            from: kind.object(&temp),
+            to,
+        });
     }
 
     fn rename_sequences(&mut self, diff: &SchemaDiff) {
         let mut renames: Vec<(&str, &str)> = Vec::new();
-        let mut case_only: Vec<&str> = Vec::new();
+        let mut case_only: Vec<(&str, &str)> = Vec::new();
         for s in &diff.sequences {
             match &s.change {
                 ObjectChange::Renamed { from } => renames.push((from, &s.name)),
-                ObjectChange::Changed if has_name_change(&s.attributes) => case_only.push(&s.name),
+                ObjectChange::Changed if has_name_change(&s.attributes) => {
+                    let old = self
+                        .a
+                        .sequence(&s.name)
+                        .map_or(&*s.name, |a| &*a.display_name);
+                    case_only.push((old, &s.name));
+                }
                 _ => {}
             }
         }
@@ -407,11 +433,16 @@ impl<'a> Writer<'a> {
                 to,
             });
         }
-        for name in case_only {
-            self.emit(&PrintDirective::Rename {
-                from: ObjectName::Sequence(name),
-                to: name,
-            });
+        if !case_only.is_empty() {
+            let taken: FxHashSet<String> = self
+                .a
+                .sequences()
+                .chain(self.b.sequences())
+                .map(|s| folded(&s.name))
+                .collect();
+            for (from, to) in case_only {
+                self.case_rename(CaseKind::Sequence, from, to, &taken);
+            }
         }
     }
 
@@ -613,6 +644,33 @@ fn trigger_lines(
     out
 }
 
+/// The kind of object that a case-only rename names, with the table of an
+/// index.
+#[derive(Clone, Copy)]
+enum CaseKind<'t> {
+    Table,
+    Sequence,
+    Index(&'t str),
+}
+
+impl CaseKind<'_> {
+    fn object<'x>(&'x self, name: &'x str) -> ObjectName<'x> {
+        match *self {
+            CaseKind::Table => ObjectName::Table(name),
+            CaseKind::Sequence => ObjectName::Sequence(name),
+            CaseKind::Index(table) => ObjectName::Index { table, name },
+        }
+    }
+}
+
+/// A name that no object of `taken` (folded names) has.
+fn unused_name(taken: &FxHashSet<String>) -> String {
+    (1..=taken.len() + 1)
+        .map(|n| format!("temp-{n}"))
+        .find(|name| !taken.contains(name))
+        .unwrap_or_else(|| format!("temp-{}", taken.len() + 1))
+}
+
 fn has_name_change(attributes: &[AttrChange]) -> bool {
     attributes.iter().any(|c| c.keyword == "NAME")
 }
@@ -674,7 +732,7 @@ struct TablePlan<'a> {
     a: &'a Table,
     b: &'a Table,
     renames: Vec<(&'a Field, &'a Field)>,
-    case_renames: Vec<&'a Field>,
+    case_renames: Vec<(&'a Field, &'a Field)>,
     /// Indexes that are dropped before the fields change: one that is added
     /// again, and one that uses a field that is dropped and added again.
     drop_early: Vec<&'a Index>,
@@ -685,7 +743,7 @@ struct TablePlan<'a> {
     add_fields: FxHashSet<&'a str>,
     update_fields: Vec<FieldUpdate<'a>>,
     index_renames: Vec<(&'a Index, &'a Index)>,
-    index_case_renames: Vec<&'a Index>,
+    index_case_renames: Vec<(&'a Index, &'a Index)>,
     add_indexes: FxHashSet<&'a str>,
     primary: Vec<&'a Index>,
     inactive: Vec<&'a Index>,
@@ -775,7 +833,7 @@ impl<'a> Writer<'a> {
         if matches!(fd.change, ObjectChange::Renamed { .. }) {
             plan.renames.push((old, new));
         } else if has_name_change(&fd.attributes) {
-            plan.case_renames.push(new);
+            plan.case_renames.push((old, new));
         }
         let changes: Vec<&AttrChange> = fd
             .attributes
@@ -873,7 +931,7 @@ impl<'a> Writer<'a> {
         if matches!(d.change, ObjectChange::Renamed { .. }) {
             plan.index_renames.push((old, new));
         } else if has_name_change(&d.attributes) {
-            plan.index_case_renames.push(new);
+            plan.index_case_renames.push((old, new));
         }
         let mut changes = Vec::new();
         for change in &d.attributes {
@@ -1043,13 +1101,13 @@ impl<'a> Writer<'a> {
                 to,
             });
         }
-        for field in &plan.case_renames {
+        for (old, new) in &plan.case_renames {
             self.emit(&PrintDirective::Rename {
                 from: ObjectName::Field {
                     table: plan.name,
-                    name: &field.display_name,
+                    name: &old.display_name,
                 },
-                to: &field.display_name,
+                to: &new.display_name,
             });
         }
     }
@@ -1107,14 +1165,18 @@ impl<'a> Writer<'a> {
                 to,
             });
         }
-        for index in &plan.index_case_renames {
-            self.emit(&PrintDirective::Rename {
-                from: ObjectName::Index {
-                    table: plan.name,
-                    name: &index.display_name,
-                },
-                to: &index.display_name,
-            });
+        if !plan.index_case_renames.is_empty() {
+            let taken: FxHashSet<String> = plan
+                .a
+                .indexes
+                .iter()
+                .chain(&plan.b.indexes)
+                .map(|i| folded(&i.name))
+                .collect();
+            for (old, new) in &plan.index_case_renames {
+                let kind = CaseKind::Index(plan.name);
+                self.case_rename(kind, &old.display_name, &new.display_name, &taken);
+            }
         }
     }
 

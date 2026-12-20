@@ -364,7 +364,7 @@ fn index_fields(fields: &[IndexField]) -> Option<String> {
     let shown: Vec<String> = fields
         .iter()
         .map(|f| {
-            let mut out = quote(&f.display_name);
+            let mut out = quote(f.name.as_ref());
             out.push_str(if f.ascending {
                 " ASCENDING"
             } else {

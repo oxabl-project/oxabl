@@ -169,7 +169,7 @@ A rename is ordered so that its new name is free when it runs: a chain (`x` to `
 - A field whose `AS` or `EXTENT` changes is dropped and added again, and each is a line of `data_loss`. The indexes that use it go with it (dropped first, added after). A renamed field that also changes type is a drop and an add, not a rename.
 - An index whose `INDEX-FIELD`, `UNIQUE`, `WORD` or `IS-LOCAL` changes, and an inactive index that becomes active, are dropped and added again. An index that names a renamed field is not: `RENAME FIELD` renames the field in the index (RN03).
 - A new primary index is `UPDATE PRIMARY INDEX`; a new inactive index and an index that becomes inactive are `UPDATE INACTIVE INDEX`.
-- A name that differs only in case is a `RENAME` to the new spelling (DL12).
+- A name that differs only in case is a `RENAME` to the new spelling. A table, an index and a sequence go through a name that is free (`RENAME "t" TO "temp-1"`, then `RENAME "temp-1" TO "T"`); a field is renamed in one step (DL12). The field of an index is compared by the name of the field in any case, so a field that changes case does not change its indexes.
 - A change that no line can write is named in `DeltaError::NotWritable` and nothing is written: a flag that is cleared and has no negative keyword, a number that is cleared, an attribute of a field that the grammar does not know and that goes away, a primary index that loses its flag with no index to take it, a field that is dropped while a kept index uses it.
 
 ### The check
@@ -194,6 +194,7 @@ OpenEdge 12.8.9 loaded each delta that this writer makes for the pairs of step D
 | RN02 `DUMP-NAME` after a table rename | it stays the old name | the delta writes `UPDATE TABLE` for the dump name |
 | RN03 the `INDEX-FIELD` name after `RENAME FIELD` | the index follows the new name | an index that names a renamed field is renamed, not dropped and added |
 | DL11 `UPDATE` of an area | `UPDATE TABLE "t"` and `UPDATE INDEX "i" ON "t"` with `AREA "Other"` (an area of the database) load, and a dump after the load still has the old area: OpenEdge keeps the area. `AREA ?` is refused for a table and for an index ("Error during MODIFY") and the load is backed out | the delta leaves physical attributes out unless `--physical`; with it an area is written as an `UPDATE`, which OpenEdge ignores; a cleared one is never written |
+| DL12 `RENAME` to a name that differs only in case | `RENAME TABLE "t" TO "T"`, the same for an index and for a sequence: refused ("Error during RENAME", the load is backed out). A field is renamed in one step and the dump has the new case. Two steps through a free name load for a table, an index and a sequence, and the dump has the new case | two steps for a table, an index and a sequence, one for a field |
 | DL14 the form of `UPDATE INACTIVE INDEX` | `OF "t"` (the output of `dump_inc.p`, `fixtures/delta/dump-inc/delta.df`) and `ON "t"` both load, and the dump has the index `INACTIVE` | `OF` |
 | TR01 to TR05 the trailer | a delta with no trailer loads; the count is never read | no trailer unless `--codepage` is given; with it, the count of the printer (TR01) |
 
@@ -203,7 +204,6 @@ Rows that no run has decided yet. Each keeps the conservative path, and its test
 |---|---|
 | DL09 a flag with no negative keyword, a number and an unknown attribute cleared | refused (`NotWritable`) |
 | DL10 the text that clears a validation message | `""` for `VALMSG` (as `dump_inc.p` writes it) and `?` for every other text |
-| DL12 `RENAME` to a name that differs only in case | written |
 | DL13 `UNIQUE`, `WORD` or `IS-LOCAL` changes, and an inactive index that becomes active | `DROP INDEX` and `ADD INDEX` |
 
 ### Bounds
