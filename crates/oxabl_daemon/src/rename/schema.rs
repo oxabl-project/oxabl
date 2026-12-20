@@ -676,7 +676,7 @@ fn usage_judgement(
     (placed, cancel): (&[Target], &AtomicBool),
 ) -> Result<Usage, ReferenceError> {
     let stop = || cancel.load(Ordering::Relaxed);
-    let ready = match prepare_until(host, session_root, &stop, &AtomicBool::new(false)) {
+    let ready = match prepare_until(host, session_root, &stop) {
         Err(error) => return Err(ReferenceError::Failed(format!("{error:?}"))),
         Ok(Prepared::Stopped) => return Err(ReferenceError::Cancelled),
         Ok(Prepared::Unavailable(reason)) => {

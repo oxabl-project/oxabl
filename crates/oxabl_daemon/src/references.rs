@@ -1074,7 +1074,7 @@ fn add_usage_gaps(
     if matches!(object, SchemaObject::Sequence { .. }) {
         return Ok(false);
     }
-    match crate::usage::prepare_until(host, session_root, stop, &AtomicBool::new(false)) {
+    match crate::usage::prepare_until(host, session_root, stop) {
         Err(error) => Err(ReferenceError::Failed(format!("{error:?}"))),
         Ok(crate::usage::Prepared::Stopped) => Err(ReferenceError::Cancelled),
         Ok(crate::usage::Prepared::Unavailable(reason)) => {
@@ -1191,7 +1191,7 @@ fn index_answer(
         name: index.to_string(),
         ..ReferenceAnswer::default()
     };
-    let prepared = crate::usage::prepare_until(host, session_root, stop, &AtomicBool::new(false));
+    let prepared = crate::usage::prepare_until(host, session_root, stop);
     let ready = match prepared {
         Err(error) => return Err(ReferenceError::Failed(format!("{error:?}"))),
         Ok(crate::usage::Prepared::Stopped) => return Err(ReferenceError::Cancelled),

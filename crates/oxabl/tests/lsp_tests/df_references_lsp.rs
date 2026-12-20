@@ -842,3 +842,43 @@ fn a_sequence_lens_never_waits_for_a_search_and_the_client_is_asked_again_when_i
     let resolved = session.request("codeLens/resolve", sequence);
     assert_eq!(title(&resolved), "\"5 references\"", "{resolved}");
 }
+
+#[test]
+fn a_references_request_that_waits_for_the_index_of_another_reads_its_cancel() {
+    // The build of the usage index is held for 8 s. The first request builds it;
+    // the second waits for that build, and a cancel must end its wait.
+    let ws = Workspace::new(&[(
+        "oxabl-relations.toml",
+        "# OXABL-TEST-HOLD:daemon.usage-index@8000\n",
+    )]);
+    let mut session = start(&ws);
+    let uri = open_df(&mut session, &ws.path("db/shop.df"), SHOP);
+    let at = position(SHOP, "\"customer\"", 0, 1);
+    let ask = |session: &mut Session| {
+        let id = session.next_request_id();
+        session.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "textDocument/references",
+            "params": {"textDocument": {"uri": uri}, "position": at,
+                       "context": {"includeDeclaration": false}}
+        }));
+        id
+    };
+    let builder = ask(&mut session);
+    std::thread::sleep(Duration::from_millis(2000));
+    let waiter = ask(&mut session);
+    std::thread::sleep(Duration::from_millis(300));
+    let cancelled = Instant::now();
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": waiter}
+    }));
+    let answer = session.wait_for(|m| m["id"] == json!(waiter) && m.get("method").is_none());
+    assert!(
+        cancelled.elapsed() < Duration::from_millis(2500),
+        "the cancelled request answered after {:?}",
+        cancelled.elapsed()
+    );
+    assert!(answer.get("error").is_some(), "{answer}");
+    // The control: the request that builds is not cut short, and gives its list.
+    let answer = session.wait_for(|m| m["id"] == json!(builder) && m.get("method").is_none());
+    assert!(answer["result"].is_array(), "{answer}");
+}
