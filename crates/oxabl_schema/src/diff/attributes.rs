@@ -74,7 +74,7 @@ pub(crate) static TABLE_ROWS: &[Row<Table>] = &[
     logical("NAME", |t| quoted(&t.display_name)),
     physical("AREA", |t| text(&t.area)),
     logical("DESCRIPTION", |t| text(&t.description)),
-    logical("DUMP-NAME", |t| text(&t.dump_name)),
+    logical("DUMP-NAME", |t| quoted(dump_name(t))),
     logical("FROZEN", |t| flag(t.frozen)),
     logical("HIDDEN", |t| flag(t.hidden)),
     logical("LABEL", |t| text(&t.label)),
@@ -224,6 +224,14 @@ pub(crate) fn quote(text: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// The dump name that the database holds: the attribute, else the name of the
+/// table as it was loaded. OpenEdge fills the attribute on load and `dump_df.p`
+/// always writes it, so a `.df` with no `DUMP-NAME` and a dump of the same
+/// table have one value.
+fn dump_name(table: &Table) -> &str {
+    table.dump_name.as_deref().unwrap_or(&table.display_name)
 }
 
 fn quoted(text: &str) -> Option<String> {

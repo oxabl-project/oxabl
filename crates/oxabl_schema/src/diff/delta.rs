@@ -512,6 +512,13 @@ impl<'a> Writer<'a> {
                 Some((old, new)) if keyword.ends_with("-TRIGGER") => {
                     Some(trigger_lines(kind, keyword, old, new))
                 }
+                // The value is the dump name that the diff compared, which is
+                // the table's name when the table sets none: the loaded table
+                // keeps its old name after a rename, so it is always written.
+                _ if kind == ObjectKind::Table && keyword == "DUMP-NAME" => Some(vec![AttrText {
+                    keyword: keyword.to_string(),
+                    value: change.new.clone(),
+                }]),
                 _ => update_lines(new, keyword),
             };
             match written {

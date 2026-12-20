@@ -899,6 +899,8 @@ const REPOSITORY_DF: &[&[&str]] = &[
     &["crates/oxabl_schema/fixtures/delta-write/rename-add/b.df"],
     &["crates/oxabl_schema/fixtures/delta-write/rename-change/a.df"],
     &["crates/oxabl_schema/fixtures/delta-write/rename-change/b.df"],
+    &["crates/oxabl_schema/fixtures/delta-write/rename-dump-name/a.df"],
+    &["crates/oxabl_schema/fixtures/delta-write/rename-dump-name/b.df"],
     &["crates/oxabl_schema/fixtures/delta-write/sequences/a.df"],
     &["crates/oxabl_schema/fixtures/delta-write/sequences/b.df"],
     &["crates/oxabl_schema/fixtures/delta-write/triggers/a.df"],

@@ -133,6 +133,54 @@ fn every_fixture_pair_loads_to_the_second_schema_and_back() {
 }
 
 #[test]
+fn a_renamed_table_gets_a_dump_name_update_when_the_files_set_none() {
+    // OpenEdge gives a table with no `DUMP-NAME` its own name on load and keeps
+    // it through a rename, so the renamed table needs its new dump name. The
+    // files set none; the loaded databases differ in it.
+    let a = include_str!("../fixtures/delta-write/rename-dump-name/a.df");
+    let b = include_str!("../fixtures/delta-write/rename-dump-name/b.df");
+    let hints = "T,tbold,tbnew\n";
+    let text = delta_text(a, b, hints);
+    let rename = at(&text, "RENAME TABLE \"tbold\" TO \"tbnew\"");
+    let update = at(&text, "UPDATE TABLE \"tbnew\"\n  DUMP-NAME \"tbnew\"\n");
+    assert!(rename < update, "{text}");
+    assert_applies(a, &text, b);
+    // The rename alone leaves the databases different: the control.
+    let renamed = load_all(&[a, "RENAME TABLE \"tbold\" TO \"tbnew\"\n"]).0;
+    let rest = diff(&renamed, &load(b), &RenameHints::default());
+    assert!(
+        rest.to_text().contains("DUMP-NAME \"tbold\" -> \"tbnew\""),
+        "{}",
+        rest.to_text()
+    );
+    // The reverse needs the old dump name back.
+    let (hints, _) = read_rename_hints(hints);
+    let (la, lb) = (load(a), load(b));
+    let back = write_delta(&diff(&lb, &la, &hints.reversed()), &lb, &la, &options()).unwrap();
+    assert!(
+        back.text
+            .contains("UPDATE TABLE \"tbold\"\n  DUMP-NAME \"tbold\"\n")
+    );
+    assert_applies(b, &back.text, a);
+}
+
+#[test]
+fn a_dump_name_that_differs_from_the_name_is_updated_and_one_that_equals_it_is_not() {
+    let plain = "ADD TABLE \"t\"\n";
+    let named = "ADD TABLE \"t\"\n  DUMP-NAME \"tt\"\n";
+    let text = delta_text(plain, named, "");
+    assert_eq!(text, "UPDATE TABLE \"t\"\n  DUMP-NAME \"tt\"\n\n");
+    assert_applies(plain, &text, named);
+    // Back to the table's own name: written, not cleared with `?`.
+    let back = delta_text(named, plain, "");
+    assert_eq!(back, "UPDATE TABLE \"t\"\n  DUMP-NAME \"t\"\n\n");
+    assert_applies(named, &back, plain);
+    // A dump name that is the name is the same as none.
+    let explicit = "ADD TABLE \"t\"\n  DUMP-NAME \"t\"\n";
+    assert_eq!(delta_text(plain, explicit, ""), "");
+}
+
+#[test]
 fn an_empty_diff_is_an_empty_delta() {
     let text = "ADD TABLE \"t\"\n";
     let delta = delta_of(text, text, "").unwrap();

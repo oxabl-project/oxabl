@@ -87,6 +87,12 @@ fn apply_to_table(
             {
                 return Err(format!("table `{to}` exists"));
             }
+            // The dump name of a table that has none is the name it had when it
+            // was loaded, and a rename keeps it (OpenEdge does: step RN02).
+            let table = schema.table_mut(id);
+            if table.dump_name.is_none() {
+                table.dump_name = Some(table.display_name.clone());
+            }
             schema.rename_table(id, &to);
             fold.touch_rename(name, &renamed, source);
         }

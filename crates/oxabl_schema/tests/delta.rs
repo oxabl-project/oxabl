@@ -230,6 +230,33 @@ fn rename_table_moves_the_name_and_keeps_the_object() {
 }
 
 #[test]
+fn rename_table_keeps_the_dump_name_it_had() {
+    // OpenEdge fills a missing `DUMP-NAME` with the table's name when it loads
+    // the table, and a rename leaves it (step RN02). A table that sets one
+    // keeps that one.
+    let schema = load_clean(&[
+        "ADD TABLE \"ta\"\nADD TABLE \"tn\"\n  DUMP-NAME \"dumpn\"\n",
+        "RENAME TABLE \"ta\" TO \"tb\"\nRENAME TABLE \"tn\" TO \"tm\"\n",
+    ]);
+    assert_eq!(
+        schema.table("tb").expect("tb").dump_name.as_deref(),
+        Some("ta")
+    );
+    assert_eq!(
+        schema.table("tm").expect("tm").dump_name.as_deref(),
+        Some("dumpn")
+    );
+    let update = load_clean(&[
+        "ADD TABLE \"ta\"\n",
+        "RENAME TABLE \"ta\" TO \"tb\"\nUPDATE TABLE \"tb\"\n  DUMP-NAME \"tb\"\n",
+    ]);
+    assert_eq!(
+        update.table("tb").expect("tb").dump_name.as_deref(),
+        Some("tb")
+    );
+}
+
+#[test]
 fn rename_field_also_renames_the_index_components() {
     let schema = with("RENAME FIELD \"b\" OF \"t\" TO \"Bee\"\n");
     let t = schema.table("t").expect("t");

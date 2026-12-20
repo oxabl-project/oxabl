@@ -415,6 +415,7 @@ fn a_name_that_differs_only_in_case_is_a_changed_object_with_a_name_attribute() 
         lines(&d),
         [
             "~ table customer: NAME \"Customer\" -> \"customer\"",
+            "~ table customer: DUMP-NAME \"Customer\" -> \"customer\"",
             "~ field customer.custnum: NAME \"CustNum\" -> \"custnum\"",
             "~ sequence SEQ: NAME \"Seq\" -> \"SEQ\"",
         ]
@@ -513,13 +514,37 @@ fn logical_only_keeps_a_table_that_holds_a_logical_change() {
 }
 
 #[test]
+fn a_table_with_no_dump_name_has_its_name_as_the_dump_name() {
+    // OpenEdge fills the dump name on load and `dump_df.p` always writes it,
+    // so a `.df` with none and a dump of the same table agree.
+    let none = format!("{T}ADD FIELD \"f\" OF \"t\" AS integer\n");
+    let same = "ADD TABLE \"t\"\n  DUMP-NAME \"t\"\nADD FIELD \"f\" OF \"t\" AS integer\n";
+    assert!(plain(&none, same).is_empty());
+    assert!(plain(same, &none).is_empty());
+    let other = "ADD TABLE \"t\"\n  DUMP-NAME \"tt\"\nADD FIELD \"f\" OF \"t\" AS integer\n";
+    assert_eq!(
+        lines(&plain(&none, other)),
+        ["~ table t: DUMP-NAME \"t\" -> \"tt\""]
+    );
+    assert_eq!(
+        lines(&plain(other, &none)),
+        ["~ table t: DUMP-NAME \"tt\" -> \"t\""]
+    );
+}
+
+#[test]
 fn a_rename_with_a_hint_is_one_renamed_table() {
     let d = hinted(
         &format!("{T}ADD FIELD \"f\" OF \"t\" AS integer\n"),
         "ADD TABLE \"u\"\nADD FIELD \"f\" OF \"u\" AS integer\n",
         "T,t,u\n",
     );
-    assert_eq!(lines(&d), ["> table t -> u"]);
+    // The dump name of a table stays when the table is renamed, so a file that
+    // sets none still differs from the renamed table's own `.df` in it.
+    assert_eq!(
+        lines(&d),
+        ["> table t -> u", "~ table u: DUMP-NAME \"t\" -> \"u\""]
+    );
     assert_eq!(
         d.tables[0].change,
         ObjectChange::Renamed { from: "t".into() }
@@ -538,6 +563,7 @@ fn a_renamed_table_still_shows_its_other_changes() {
         lines(&d),
         [
             "> table t -> u",
+            "~ table u: DUMP-NAME \"t\" -> \"u\"",
             "~ table u: LABEL \"a\" -> \"b\"",
             "~ field u.f: LABEL (none) -> \"x\"",
         ]
@@ -560,7 +586,14 @@ fn a_field_of_a_renamed_table_is_found_by_the_old_table_name() {
     let a = format!("{T}ADD FIELD \"old\" OF \"t\" AS integer\n");
     let b = "ADD TABLE \"u\"\nADD FIELD \"new\" OF \"u\" AS integer\n";
     let d = hinted(&a, b, "T,t,u\nF,t,old,new\n");
-    assert_eq!(lines(&d), ["> table t -> u", "> field t.old -> u.new"]);
+    assert_eq!(
+        lines(&d),
+        [
+            "> table t -> u",
+            "~ table u: DUMP-NAME \"t\" -> \"u\"",
+            "> field t.old -> u.new"
+        ]
+    );
 }
 
 #[test]
@@ -578,7 +611,15 @@ fn two_tables_can_swap_names_with_two_hints() {
     let a = "ADD TABLE \"x\"\n  LABEL \"was x\"\nADD TABLE \"y\"\n  LABEL \"was y\"\n";
     let b = "ADD TABLE \"x\"\n  LABEL \"was y\"\nADD TABLE \"y\"\n  LABEL \"was x\"\n";
     let d = hinted(a, b, "T,x,y\nT,y,x\n");
-    assert_eq!(lines(&d), ["> table y -> x", "> table x -> y"]);
+    assert_eq!(
+        lines(&d),
+        [
+            "> table y -> x",
+            "~ table x: DUMP-NAME \"y\" -> \"x\"",
+            "> table x -> y",
+            "~ table y: DUMP-NAME \"x\" -> \"y\""
+        ]
+    );
 }
 
 #[test]
@@ -639,7 +680,13 @@ fn hints_that_name_one_object_twice_are_all_refused() {
 fn a_hint_that_only_changes_the_case_is_a_problem() {
     let d = plain_with_hints("ADD TABLE \"a\"\n", "ADD TABLE \"A\"\n", "T,a,A\n");
     assert_eq!(d.hint_problems.len(), 1);
-    assert_eq!(lines(&d), ["~ table A: NAME \"a\" -> \"A\""]);
+    assert_eq!(
+        lines(&d),
+        [
+            "~ table A: NAME \"a\" -> \"A\"",
+            "~ table A: DUMP-NAME \"a\" -> \"A\""
+        ]
+    );
 }
 
 #[test]
@@ -661,7 +708,15 @@ fn a_field_hint_of_a_table_whose_name_another_table_takes_is_a_problem() {
         "{:?}",
         d.hint_problems
     );
-    assert_eq!(lines(&d), ["> table y -> x", "+ field x.g", "- table x"]);
+    assert_eq!(
+        lines(&d),
+        [
+            "> table y -> x",
+            "~ table x: DUMP-NAME \"y\" -> \"x\"",
+            "+ field x.g",
+            "- table x"
+        ]
+    );
 }
 
 #[test]
