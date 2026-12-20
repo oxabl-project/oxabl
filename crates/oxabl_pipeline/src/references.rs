@@ -231,6 +231,33 @@ pub fn fold_gaps(gaps: Vec<Gap>) -> Vec<Gap> {
     out
 }
 
+/// The places of a unit that spell the referent's name and that the unit binds
+/// to another declaration, and those that it binds to the referent (both only
+/// when a rename asked for them).
+fn bindings_of(
+    memo: &mut ReferenceMemo,
+    occurrences: &[Occurrence],
+    root: &Path,
+) -> (Vec<OtherBinding>, Vec<OtherBinding>) {
+    let in_unit = |place: Target| OtherBinding {
+        place,
+        unit: root.to_path_buf(),
+    };
+    let elsewhere = std::mem::take(&mut memo.elsewhere)
+        .into_iter()
+        .map(in_unit)
+        .collect();
+    let bound_here = if memo.track_elsewhere {
+        occurrences
+            .iter()
+            .map(|occurrence| in_unit(occurrence.place.clone()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    (elsewhere, bound_here)
+}
+
 /// What a count shows when a call that no search follows can reach the
 /// referent. Any procedure or function can be run by a call that no search
 /// follows (through a handle or a super procedure, `PUBLISH`, a trigger or a
@@ -347,6 +374,16 @@ pub struct UnitReferences {
     pub elsewhere: Vec<OtherBinding>,
     /// For a rename: the places of this unit that it binds to the referent.
     pub bound_here: Vec<OtherBinding>,
+    /// For the rename of a database table or field: the places that can name
+    /// it at run time. The rename does not change them.
+    pub dynamic: Vec<DynamicUse>,
+}
+
+/// A place that can name a database table or field at run time, and why it can.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DynamicUse {
+    pub place: Target,
+    pub what: String,
 }
 
 /// A place that is written like the referent and that its unit binds to
@@ -513,6 +550,35 @@ impl Referent {
             reach: vec![Reach::Table(def.name.to_string())],
             gaps: Vec::new(),
             whole_name: false,
+        })
+    }
+
+    /// The table or field of `schema` that the referent stands for: the
+    /// inverse of [`of_schema`](Self::of_schema). `None` for any other referent.
+    #[must_use]
+    pub fn schema_object(&self, schema: &oxabl_schema::Schema) -> Option<SchemaObject> {
+        let table = self.reach.iter().find_map(|reach| match reach {
+            Reach::Table(table) => Some(table),
+            _ => None,
+        })?;
+        let id = schema.table_id(&oxabl_schema::fold_atom(table))?;
+        let (path, def) = schema.table_source(id)?;
+        let declared = self.keys.iter().find_map(|key| match key {
+            Key::At(target) if target.path == path => target.span,
+            _ => None,
+        })?;
+        if def.source.span == declared {
+            return Some(SchemaObject::Table {
+                table: def.display_name.clone(),
+            });
+        }
+        let field = def
+            .fields
+            .iter()
+            .find(|field| field.source.span == declared)?;
+        Some(SchemaObject::Field {
+            table: def.display_name.clone(),
+            field: field.display_name.clone(),
         })
     }
 
@@ -1010,7 +1076,7 @@ pub fn includers_of(graph: &ReverseGraph, include: &Path) -> Vec<PathBuf> {
 #[derive(Debug, Default)]
 pub struct ReferenceMemo {
     /// By site, once resolved.
-    site_keys: Vec<Option<Option<Vec<Key>>>>,
+    pub(crate) site_keys: Vec<Option<Option<Vec<Key>>>>,
     /// The place of each declared symbol that has one, with its name.
     declared: Option<Vec<(Target, VirtualSpan)>>,
     /// Set by a rename: [`Navigation::occurrences`] keeps the places that it
@@ -1409,21 +1475,7 @@ impl Navigation<'_, '_> {
                 1,
             ));
         }
-        if referent
-            .reach
-            .iter()
-            .any(|reach| matches!(reach, Reach::Sequence(_)))
-            && self.computed_sequence_call()
-        {
-            gaps.push(Gap::in_unit(
-                format!(
-                    "a call of DYNAMIC-NEXT-VALUE or DYNAMIC-CURRENT-VALUE has a computed \
-                     sequence name, which can read `{}`",
-                    referent.name
-                ),
-                root.clone(),
-            ));
-        }
+        gaps.extend(self.sequence_gap(referent, &root));
         let unresolved_calls =
             mark_lost_text(self.expanded, &mut gaps, unresolved_calls, referent, &root);
         if referent.reach.iter().any(through_handles) && self.calls().truncated {
@@ -1434,29 +1486,34 @@ impl Navigation<'_, '_> {
                 oxabl_index::calls::MAX_SITES
             )));
         }
-        let in_unit = |place: Target| OtherBinding {
-            place,
-            unit: root.clone(),
-        };
-        let elsewhere = std::mem::take(&mut memo.elsewhere)
-            .into_iter()
-            .map(in_unit)
-            .collect();
-        let bound_here = if memo.track_elsewhere {
-            occurrences
-                .iter()
-                .map(|occurrence| in_unit(occurrence.place.clone()))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let (elsewhere, bound_here) = bindings_of(memo, &occurrences, &root);
         UnitReferences {
             occurrences,
             gaps,
             unresolved_calls,
             elsewhere,
             bound_here,
+            dynamic: Vec::new(),
         }
+    }
+
+    /// The gap of a sequence referent in a unit that calls `DYNAMIC-NEXT-VALUE`
+    /// or `DYNAMIC-CURRENT-VALUE` with a computed name.
+    fn sequence_gap(&self, referent: &Referent, root: &Path) -> Option<Gap> {
+        let sequence = referent
+            .reach
+            .iter()
+            .any(|reach| matches!(reach, Reach::Sequence(_)));
+        (sequence && self.computed_sequence_call()).then(|| {
+            Gap::in_unit(
+                format!(
+                    "a call of DYNAMIC-NEXT-VALUE or DYNAMIC-CURRENT-VALUE has a computed \
+                     sequence name, which can read `{}`",
+                    referent.name
+                ),
+                root.to_path_buf(),
+            )
+        })
     }
 
     /// Whether the unit calls `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE`

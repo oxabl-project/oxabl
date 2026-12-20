@@ -242,19 +242,36 @@ pub fn rename_place(
     let unit = Unit::open(host, root, &cancel)?;
     let file = unit.file(path)?;
     let text = unit.read(&file)?;
-    let offset = text::Lines::new(text).offset(line, column)?;
+    let offset = text::Lines::new(text.clone()).offset(line, column)?;
+    // A name in a `.df` file is a table or a field of the schema.
+    let schema_object = if file
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("df"))
+    {
+        let tree = oxabl_pipeline::schema_document::parse(&text);
+        match oxabl_pipeline::schema_document::object_at(&tree, offset) {
+            Some(object) => Some(object),
+            None => {
+                return Err(format!(
+                    "{path}:{line}:{column} is not on the name of a table or a field"
+                ));
+            }
+        }
+    } else {
+        None
+    };
     unit.attempts(|| {
-        match crate::rename::rename_at(
-            host,
-            root,
-            &file,
-            &crate::rename::Ask {
-                file: &file,
-                offset,
-                new_name: Some(new_name),
-            },
-            &cancel,
-        ) {
+        let ask = crate::rename::Ask {
+            file: &file,
+            offset,
+            new_name: Some(new_name),
+            documents: &[],
+        };
+        let outcome = match &schema_object {
+            Some(object) => crate::rename::rename_schema_object(host, root, object, &ask, &cancel),
+            None => crate::rename::rename_at(host, root, &file, &ask, &cancel),
+        };
+        match outcome {
             Ok(outcome) => Some(Ok(outcome)),
             Err(crate::references::ReferenceError::Modified) => None,
             Err(crate::references::ReferenceError::Failed(reason)) => Some(Err(reason)),

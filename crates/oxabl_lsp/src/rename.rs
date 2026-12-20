@@ -17,13 +17,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use lsp_server::{Message, Notification, Request};
 use lsp_types::notification::Notification as _;
 use lsp_types::{
-    DocumentChanges, MessageType, OneOf, OptionalVersionedTextDocumentIdentifier,
-    PositionEncodingKind, PrepareRenameResponse, RenameOptions, RenameParams, TextDocumentEdit,
-    TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
+    AnnotatedTextEdit, ChangeAnnotation, DocumentChanges, MessageType, OneOf,
+    OptionalVersionedTextDocumentIdentifier, PositionEncodingKind, PrepareRenameResponse,
+    RenameOptions, RenameParams, TextDocumentEdit, TextDocumentPositionParams, TextEdit, Uri,
+    WorkspaceEdit,
 };
 use oxabl_daemon::canonical_path;
 use oxabl_daemon::references::ReferenceError;
-use oxabl_daemon::rename::{Ask, RenameEdits, rename_at};
+use oxabl_daemon::rename::{Ask, RenameEdits, rename_at, rename_schema_object};
+use oxabl_pipeline::schema_document::{SchemaObject, name_at};
+use serde_json::Value;
 
 use crate::references::{Rendered, Ropes, invalid};
 use crate::uri::ClientUriMap;
@@ -54,11 +57,23 @@ fn refusal(old: &str, reasons: &[String]) -> ReferenceError {
     ReferenceError::Refused(format!("cannot rename {old}: {}", reasons.join("; ")))
 }
 
+/// The id of the change annotation that a rename of a database table or field
+/// puts on the edit of the `.df`.
+const ANNOTATION: &str = "oxabl.schema-rename";
+
 /// What a client gets for a rename: the files, each with its edits and the
 /// version of its open document, and the include files that change.
 struct Planned {
-    files: Vec<(Uri, Option<i32>, Vec<TextEdit>)>,
+    files: Vec<PlannedFile>,
     includes: Vec<String>,
+}
+
+struct PlannedFile {
+    uri: Uri,
+    version: Option<i32>,
+    edits: Vec<TextEdit>,
+    /// The file is a `.df` that the rename edits.
+    schema: bool,
 }
 
 fn plan(
@@ -72,20 +87,17 @@ fn plan(
         files: Vec::new(),
         includes: Vec::new(),
     };
-    for (path, spans) in &edits.files {
-        let canonical = canonical_path(path);
+    for (path, changes) in edits.changes(new_name) {
+        let canonical = canonical_path(&path);
         let uri = uris
             .uri_for_path(&canonical)
             .ok_or_else(|| format!("{} has no URI", path.display()))?;
-        let mut changes = Vec::with_capacity(spans.len());
-        for span in spans {
+        let mut text_edits = Vec::with_capacity(changes.len());
+        for (span, new_text) in changes {
             let range = ropes
-                .range(path, *span, encoding)
+                .range(&path, span, encoding)
                 .ok_or_else(|| format!("a place in {} cannot be shown", path.display()))?;
-            changes.push(TextEdit {
-                range,
-                new_text: new_name.to_string(),
-            });
+            text_edits.push(TextEdit { range, new_text });
         }
         if oxabl_workspace::is_include_fragment(&canonical) {
             let name = canonical
@@ -93,25 +105,83 @@ fn plan(
                 .map(|n| n.to_string_lossy().into_owned());
             planned.includes.extend(name);
         }
-        planned
-            .files
-            .push((uri, versions.get(&canonical).copied(), changes));
+        let schema = edits
+            .schema
+            .as_ref()
+            .is_some_and(|change| change.df.contains_key(&path));
+        planned.files.push(PlannedFile {
+            uri,
+            version: versions.get(&canonical).copied(),
+            edits: text_edits,
+            schema,
+        });
     }
     Ok(planned)
 }
 
+/// The change annotation of a rename of a database table or field: the label
+/// says what was done to the `.df`, the description lists what is not changed,
+/// and the edit needs the person's confirmation when a place can name the
+/// object at run time.
+fn annotation_of(edits: &RenameEdits) -> Option<ChangeAnnotation> {
+    let change = edits.schema.as_ref()?;
+    let mut description = Vec::new();
+    description.extend(change.dynamic_summary());
+    for place in &change.dynamic {
+        description.push(match place.line {
+            Some(line) => format!("{}:{line}: {}", place.path.display(), place.what),
+            None => format!("{}: {}", place.path.display(), place.what),
+        });
+    }
+    description.extend(
+        change
+            .untouched
+            .iter()
+            .map(|line| format!("not changed: {line}")),
+    );
+    Some(ChangeAnnotation {
+        label: change.summary(&edits.old_name),
+        needs_confirmation: Some(change.dynamic_total > 0),
+        description: (!description.is_empty()).then(|| description.join("\n")),
+    })
+}
+
 /// The edit as the client takes it: `documentChanges` with versions, or `changes`.
-fn workspace_edit(files: Vec<(Uri, Option<i32>, Vec<TextEdit>)>, versioned: bool) -> WorkspaceEdit {
+/// The edit of a `.df` carries `annotation` when the client takes one.
+fn workspace_edit(
+    files: Vec<PlannedFile>,
+    versioned: bool,
+    annotation: Option<ChangeAnnotation>,
+) -> WorkspaceEdit {
     if versioned {
+        let annotate = annotation.is_some();
         let edits = files
             .into_iter()
-            .map(|(uri, version, edits)| TextDocumentEdit {
-                text_document: OptionalVersionedTextDocumentIdentifier { uri, version },
-                edits: edits.into_iter().map(OneOf::Left).collect(),
+            .map(|file| TextDocumentEdit {
+                text_document: OptionalVersionedTextDocumentIdentifier {
+                    uri: file.uri,
+                    version: file.version,
+                },
+                edits: file
+                    .edits
+                    .into_iter()
+                    .map(|edit| {
+                        if annotate && file.schema {
+                            OneOf::Right(AnnotatedTextEdit {
+                                text_edit: edit,
+                                annotation_id: ANNOTATION.to_string(),
+                            })
+                        } else {
+                            OneOf::Left(edit)
+                        }
+                    })
+                    .collect(),
             })
             .collect();
         WorkspaceEdit {
             document_changes: Some(DocumentChanges::Edits(edits)),
+            change_annotations: annotation
+                .map(|annotation| HashMap::from([(ANNOTATION.to_string(), annotation)])),
             ..WorkspaceEdit::default()
         }
     } else {
@@ -119,7 +189,7 @@ fn workspace_edit(files: Vec<(Uri, Option<i32>, Vec<TextEdit>)>, versioned: bool
             changes: Some(
                 files
                     .into_iter()
-                    .map(|(uri, _, edits)| (uri, edits))
+                    .map(|file| (file.uri, file.edits))
                     .collect(),
             ),
             ..WorkspaceEdit::default()
@@ -159,6 +229,42 @@ fn prepared(
     Ok((serde_json::to_value(response)?, 0))
 }
 
+/// What the response of a rename needs besides its edits.
+struct Render {
+    new_name: String,
+    versions: HashMap<PathBuf, i32>,
+    versioned: bool,
+    annotated: bool,
+    sender: crossbeam_channel::Sender<Message>,
+    skips_shown: SkipsShown,
+}
+
+impl Render {
+    /// The workspace edit, and the messages that go with it.
+    fn render(
+        self,
+        edits: &RenameEdits,
+        encoding: &PositionEncodingKind,
+        uris: &ClientUriMap,
+    ) -> Rendered {
+        let planned = plan(edits, &self.new_name, &self.versions, (encoding, uris))
+            .map_err(serde::ser::Error::custom)?;
+        if !planned.includes.is_empty() {
+            notify_includes(&self.sender, &planned.includes);
+        }
+        if !edits.skipped.is_empty() {
+            notify_skipped(&self.sender, &edits.skipped, self.skips_shown.first());
+        }
+        let annotate = self.annotated && self.versioned;
+        if edits.schema.is_some() {
+            notify_schema(&self.sender, edits, annotate);
+        }
+        let annotation = if annotate { annotation_of(edits) } else { None };
+        let edit = workspace_edit(planned.files, self.versioned, annotation);
+        Ok((serde_json::to_value(edit)?, 0))
+    }
+}
+
 impl Server<'_> {
     pub(crate) fn handle_prepare_rename(&mut self, req: Request) -> anyhow::Result<()> {
         let params: TextDocumentPositionParams = match serde_json::from_value(req.params) {
@@ -169,6 +275,7 @@ impl Server<'_> {
             return Ok(());
         };
         let log_sender = self.connection.sender.clone();
+        let documents = self.open_df_documents();
         self.spawn_answer(
             req.id,
             root,
@@ -180,6 +287,7 @@ impl Server<'_> {
                         file: &file,
                         offset,
                         new_name: None,
+                        documents: &documents,
                     };
                     match rename_at(host, session_root, root, &ask, cancel)? {
                         Ok(edits) => Ok(edits),
@@ -205,11 +313,9 @@ impl Server<'_> {
             return Ok(());
         };
         let new_name = params.new_name;
-        let versions = self.open_versions();
-        let versioned = self.document_changes;
-        let sender = self.connection.sender.clone();
+        let render = self.render_of(&new_name);
         let log_sender = self.connection.sender.clone();
-        let skips_shown = self.rename_skips_shown.clone();
+        let documents = self.open_df_documents();
         self.spawn_answer(
             req.id,
             root,
@@ -221,6 +327,7 @@ impl Server<'_> {
                         file: &file,
                         offset,
                         new_name: Some(&new_name),
+                        documents: &documents,
                     };
                     match rename_at(host, session_root, root, &ask, cancel)? {
                         Ok(edits) => Ok(edits),
@@ -232,28 +339,151 @@ impl Server<'_> {
                 }
             },
             |_| Vec::new(),
-            move |edits: RenameEdits, encoding, uris| {
-                let planned = plan(&edits, &new_name, &versions, (encoding, uris))
-                    .map_err(serde::ser::Error::custom)?;
-                if !planned.includes.is_empty() {
-                    notify_includes(&sender, &planned.includes);
-                }
-                if !edits.skipped.is_empty() {
-                    notify_skipped(&sender, &edits.skipped, skips_shown.first());
-                }
-                let edit = workspace_edit(planned.files, versioned);
-                Ok((serde_json::to_value(edit)?, 0))
-            },
+            move |edits: RenameEdits, encoding, uris| render.render(&edits, encoding, uris),
         )
     }
 
-    /// The version of each open document, by canonical path.
+    /// `textDocument/prepareRename` of a `.df` document: the name at the cursor,
+    /// when it is a table or a field. The refusals of the rename itself come with
+    /// the rename: they need the whole workspace.
+    pub(crate) fn df_prepare_rename(
+        &mut self,
+        req: &Request,
+        uri: &Uri,
+    ) -> Option<crate::df_document::DfAnswer> {
+        use crate::df_document::{DfAnswer, offset_of, range_of};
+        let null = || Some(DfAnswer::Value(Value::Null));
+        let Some(document) = self.df.document(uri) else {
+            return null();
+        };
+        let rope = document.rope.clone();
+        let tree = match self.tree_for_request(uri) {
+            Ok(tree) => tree,
+            Err(reply) => return reply,
+        };
+        let Some(offset) = offset_of(&req.params, &rope, &self.encoding) else {
+            return null();
+        };
+        let Some((object, span)) = name_at(&tree, offset) else {
+            return null();
+        };
+        if !matches!(
+            object,
+            SchemaObject::Table { .. } | SchemaObject::Field { .. }
+        ) {
+            return null();
+        }
+        let placeholder = rope
+            .get_byte_slice(span.start as usize..span.end as usize)
+            .map(|slice| slice.to_string())
+            .unwrap_or_default();
+        let range = range_of(&rope, span.start, span.end, &self.encoding);
+        let response = PrepareRenameResponse::RangeWithPlaceholder { range, placeholder };
+        serde_json::to_value(response).ok().map(DfAnswer::Value)
+    }
+
+    /// `textDocument/rename` of a `.df` document, on a worker thread.
+    pub(crate) fn df_rename(
+        &mut self,
+        req: &Request,
+        uri: &Uri,
+    ) -> Option<crate::df_document::DfAnswer> {
+        use crate::df_document::{DfAnswer, offset_of};
+        let null = || Some(DfAnswer::Value(Value::Null));
+        let Ok(params) = serde_json::from_value::<RenameParams>(req.params.clone()) else {
+            return null();
+        };
+        let Some(document) = self.df.document(uri) else {
+            return null();
+        };
+        let rope = document.rope.clone();
+        let tree = match self.tree_for_request(uri) {
+            Ok(tree) => tree,
+            Err(reply) => return reply,
+        };
+        let Some(offset) = offset_of(&req.params, &rope, &self.encoding) else {
+            return null();
+        };
+        let Some((object, _)) = name_at(&tree, offset) else {
+            return null();
+        };
+        let Some(path) = uri_to_path(uri).map(|path| canonical_path(&path)) else {
+            return null();
+        };
+        let new_name = params.new_name;
+        let render = self.render_of(&new_name);
+        let log_sender = self.connection.sender.clone();
+        let documents = self.open_df_documents();
+        let spawned = self.spawn_answer(
+            req.id.clone(),
+            path.clone(),
+            ("the rename", "references and calls"),
+            {
+                let new_name = new_name.clone();
+                move |host, session_root, _root, cancel| {
+                    if !matches!(
+                        object,
+                        SchemaObject::Table { .. } | SchemaObject::Field { .. }
+                    ) {
+                        return Err(ReferenceError::Refused(
+                            "only a table or a field can be renamed".to_string(),
+                        ));
+                    }
+                    let ask = Ask {
+                        file: &path,
+                        offset,
+                        new_name: Some(&new_name),
+                        documents: &documents,
+                    };
+                    match rename_schema_object(host, session_root, &object, &ask, cancel)? {
+                        Ok(edits) => Ok(edits),
+                        Err(refused) => {
+                            log_blocking_files(&log_sender, &refused.blocking_files);
+                            Err(refusal(&format!("to `{new_name}`"), &refused.reasons))
+                        }
+                    }
+                }
+            },
+            |_| Vec::new(),
+            move |edits: RenameEdits, encoding, uris| render.render(&edits, encoding, uris),
+        );
+        spawned.ok().map(|()| DfAnswer::Deferred)
+    }
+
+    fn render_of(&self, new_name: &str) -> Render {
+        Render {
+            new_name: new_name.to_string(),
+            versions: self.open_versions(),
+            versioned: self.edit_support.document_changes,
+            annotated: self.edit_support.change_annotations,
+            sender: self.connection.sender.clone(),
+            skips_shown: self.rename_skips_shown.clone(),
+        }
+    }
+
+    /// The version of each open document, by canonical path: the ABL documents
+    /// and the `.df` documents.
     fn open_versions(&self) -> HashMap<PathBuf, i32> {
-        self.documents
-            .uris()
+        let abl = self.documents.uris().filter_map(|uri| {
+            let path = canonical_path(&uri_to_path(uri)?);
+            Some((path, self.documents.get(uri)?.version))
+        });
+        let df = self.df.open_uris().into_iter().filter_map(|uri| {
+            let path = canonical_path(&uri_to_path(&uri)?);
+            Some((path, self.df.document(&uri)?.version))
+        });
+        abl.chain(df).collect()
+    }
+
+    /// The path and the text of each open `.df` document.
+    fn open_df_documents(&self) -> Vec<(PathBuf, Arc<str>)> {
+        self.df
+            .open_uris()
+            .into_iter()
             .filter_map(|uri| {
-                let path = canonical_path(&uri_to_path(uri)?);
-                Some((path, self.documents.get(uri)?.version))
+                let path = canonical_path(&uri_to_path(&uri)?);
+                let text: Arc<str> = Arc::from(self.df.document(&uri)?.rope.to_string());
+                Some((path, text))
             })
             .collect()
     }
@@ -311,6 +541,56 @@ fn notify_skipped(sender: &crossbeam_channel::Sender<Message>, skipped: &[String
         method: lsp_types::notification::ShowMessage::METHOD.to_string(),
         params: serde_json::json!({"type": MessageType::WARNING, "message": message}),
     })));
+}
+
+/// Tell the user what a rename of a database table or field did to the `.df`,
+/// and which places it leaves: the full list in the log, and a message when the
+/// client cannot show them in the annotation of the edit.
+fn notify_schema(sender: &crossbeam_channel::Sender<Message>, edits: &RenameEdits, shown: bool) {
+    let Some(change) = &edits.schema else {
+        return;
+    };
+    let mut lines = vec![format!("oxabl: {}", change.summary(&edits.old_name))];
+    lines.extend(
+        change
+            .dynamic_summary()
+            .map(|line| format!("oxabl: {line}")),
+    );
+    for place in &change.dynamic {
+        lines.push(match place.line {
+            Some(line) => format!("  {}:{line}: {}", place.path.display(), place.what),
+            None => format!("  {}: {}", place.path.display(), place.what),
+        });
+    }
+    lines.extend(
+        change
+            .untouched
+            .iter()
+            .map(|line| format!("  not changed: {line}")),
+    );
+    let send = |method: &str, kind: MessageType, message: String| {
+        drop(sender.send(Message::Notification(Notification {
+            method: method.to_string(),
+            params: serde_json::json!({"type": kind, "message": message}),
+        })));
+    };
+    send(
+        lsp_types::notification::LogMessage::METHOD,
+        MessageType::INFO,
+        lines.join("\n"),
+    );
+    if !shown {
+        let mut message = lines[0].clone();
+        if let Some(dynamic) = change.dynamic_summary() {
+            message.push_str(&format!(". oxabl: {dynamic}; the output log lists them"));
+        }
+        let kind = if change.dynamic_total > 0 {
+            MessageType::WARNING
+        } else {
+            MessageType::INFO
+        };
+        send(lsp_types::notification::ShowMessage::METHOD, kind, message);
+    }
 }
 
 /// Write the full list of workspace files that blocked a rename to the

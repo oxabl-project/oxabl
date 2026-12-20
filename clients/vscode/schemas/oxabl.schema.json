@@ -797,6 +797,14 @@
       "additionalProperties": false,
       "description": "The `[workspace.schema]` section.",
       "properties": {
+        "delta": {
+          "default": null,
+          "description": "The delta file that a rename of a table or a field appends its `RENAME` directive to. It must be one of `files`. Without it, a rename changes the `ADD` directives in place.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "files": {
           "default": [],
           "description": "Paths to `.df` schema dump files.",
@@ -1628,6 +1636,7 @@
             }
           ],
           "default": {
+            "delta": null,
             "files": []
           },
           "description": "Optional schema (`.df`) file declarations."

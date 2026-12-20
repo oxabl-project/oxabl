@@ -1438,6 +1438,32 @@ impl Navigation<'_, '_> {
         let written = self.text(symbol.name_span).unwrap_or_default();
         let unqualified = written.rsplit('.').next().unwrap_or(written);
         unqualified.eq_ignore_ascii_case(table.name.as_ref())
+            || self.implicit_abbreviation(symbol, unqualified, table.name.as_ref())
+    }
+
+    /// Whether the buffer is the one that a record phrase makes for a table
+    /// that it names by an abbreviation (`FOR EACH cust`): the name written
+    /// there is a proper start of the table's name, and no `DEFINE BUFFER` or
+    /// `BUFFER` parameter gave the buffer a name of its own.
+    fn implicit_abbreviation(
+        &self,
+        symbol: &oxabl_semantic::Symbol,
+        written: &str,
+        table: &str,
+    ) -> bool {
+        let proper_start = !written.is_empty()
+            && written.len() < table.len()
+            && table.as_bytes()[..written.len()].eq_ignore_ascii_case(written.as_bytes());
+        if symbol.kind != SymbolKind::Buffer || !proper_start {
+            return false;
+        }
+        let tokens = self.parsed().tokens;
+        let at = tokens.partition_point(|token| token.start < symbol.name_span.start);
+        at > 0
+            && tokens
+                .get(at)
+                .is_some_and(|token| token.start == symbol.name_span.start)
+            && tokens[at - 1].kind != oxabl_lexer::Kind::Buffer
     }
 
     fn file_target(

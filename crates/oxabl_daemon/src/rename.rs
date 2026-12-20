@@ -17,6 +17,10 @@ use std::sync::atomic::AtomicBool;
 
 use oxabl_pipeline::{HANDLE_GAP, OutlineKind, Span, check_new_name};
 
+mod schema;
+
+pub use schema::rename_schema_object;
+
 use crate::SessionHost;
 use crate::hierarchy::{Member, NoProgress, member_family};
 use crate::references::{ReferenceAnswer, ReferenceError, ReferenceQuery, answer_references};
@@ -38,6 +42,132 @@ pub struct RenameEdits {
     /// search skipped, each as `path: reason`. A use of the name there is not
     /// changed.
     pub skipped: Vec<String>,
+    /// For a database table or field: the edit of the `.df` files, and what the
+    /// rename does not change.
+    pub schema: Option<SchemaChange>,
+}
+
+impl RenameEdits {
+    /// Every edit of the rename, by file: the places of `files` take `new_name`
+    /// (an abbreviated use gets the whole name), and a `.df` file takes its
+    /// own text.
+    pub fn changes(&self, new_name: &str) -> BTreeMap<PathBuf, Vec<(Span, String)>> {
+        let mut out: BTreeMap<PathBuf, Vec<(Span, String)>> = self
+            .files
+            .iter()
+            .map(|(path, spans)| {
+                let edits = spans
+                    .iter()
+                    .map(|span| (*span, new_name.to_string()))
+                    .collect();
+                (path.clone(), edits)
+            })
+            .collect();
+        if let Some(schema) = &self.schema {
+            for (path, edits) in &schema.df {
+                out.insert(path.clone(), edits.clone());
+            }
+        }
+        out
+    }
+}
+
+/// How the `.df` files change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DfMode {
+    /// One `RENAME` directive, appended to the delta file of
+    /// `[workspace.schema].delta`.
+    Delta(PathBuf),
+    /// The `ADD` directives of each file that names the object.
+    InPlace,
+}
+
+/// A place that can name a database table or field at run time. The rename
+/// does not change it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DynamicUse {
+    pub path: PathBuf,
+    /// The line, counted from 1, when the text of the file is known.
+    pub line: Option<u32>,
+    pub what: String,
+}
+
+/// What a rename of a database table or field does besides the code.
+#[derive(Debug, Clone)]
+pub struct SchemaChange {
+    /// The edits of the `.df` files: in each, the byte spans of the text that
+    /// `texts` of the [`RenameEdits`] holds, and their new text.
+    pub df: BTreeMap<PathBuf, Vec<(Span, String)>>,
+    pub mode: DfMode,
+    /// The places that can name the object at run time, at most 1,000, and how
+    /// many there are.
+    pub dynamic: Vec<DynamicUse>,
+    pub dynamic_total: usize,
+    /// Text of the schema that names the object and that the rename leaves: a
+    /// validation message, a trigger procedure, an annotation. As
+    /// `file:line: text`.
+    pub untouched: Vec<String>,
+    pub new_name: String,
+    /// A table: the dump name of the table stays the old name.
+    pub dump_name_stays: bool,
+    /// A field with no label of its own: a widget or a frame shows its name as
+    /// its label, so it shows the new name.
+    pub label_changes: bool,
+}
+
+impl SchemaChange {
+    /// What the rename did to the `.df`, in words: the label of the editor
+    /// edit and the first line of `oxabl rename`.
+    pub fn summary(&self, old_name: &str) -> String {
+        let new = &self.new_name;
+        let mut text = match &self.mode {
+            DfMode::Delta(file) => format!(
+                "rename `{old_name}` to `{new}`: appended a RENAME directive to the delta file {}",
+                file.display()
+            ),
+            DfMode::InPlace => {
+                let files: Vec<String> = self
+                    .df
+                    .keys()
+                    .map(|path| path.display().to_string())
+                    .collect();
+                format!(
+                    "rename `{old_name}` to `{new}`: edited the ADD directives in place in {}",
+                    files.join(", ")
+                )
+            }
+        };
+        if self.dump_name_stays {
+            text.push_str(&format!("; the dump name of the table stays `{old_name}`"));
+        }
+        if self.label_changes {
+            text.push_str(&format!(
+                "; the field has no label, so a widget shows `{new}` as its label"
+            ));
+        }
+        text
+    }
+
+    /// The places of dynamic use as one text: the first three and the count.
+    pub fn dynamic_summary(&self) -> Option<String> {
+        if self.dynamic_total == 0 {
+            return None;
+        }
+        let first: Vec<String> = self
+            .dynamic
+            .iter()
+            .take(3)
+            .map(|place| match place.line {
+                Some(line) => format!("{}:{line}", place.path.display()),
+                None => place.path.display().to_string(),
+            })
+            .collect();
+        Some(format!(
+            "{} place(s) can name it at run time and are not changed, such as {}",
+            self.dynamic_total,
+            first.join(", ")
+        ))
+    }
 }
 
 /// What a rename asks: the name at byte `offset` of `file`, and the new name.
@@ -47,6 +177,9 @@ pub struct Ask<'a> {
     pub offset: u32,
     /// `None` asks only where the name is and whether it can be renamed.
     pub new_name: Option<&'a str>,
+    /// The open `.df` documents, as the editor holds them. A rename of a
+    /// database table or field refuses while one holds text that is not saved.
+    pub documents: &'a [(PathBuf, Arc<str>)],
 }
 
 /// Why a rename was refused: the concise reasons shown to the user, and the
@@ -96,6 +229,9 @@ pub fn rename_at(
         new_name: new_name.map(str::to_string),
     };
     let mut answer = answer_references(host, session_root, root, &query, cancel)?;
+    if let Some(object) = answer.schema.take() {
+        return rename_schema_object(host, session_root, &object, ask, cancel);
+    }
     let member = answer.refusal.is_none()
         && answer.member
         && matches!(
@@ -255,7 +391,118 @@ fn judge(answer: &ReferenceAnswer) -> Outcome {
         texts,
         old_name: answer.name.clone(),
         skipped: unique(&answer.skipped_files),
+        schema: None,
     })
+}
+
+/// The code edit of the rename of a database table or field: [`judge`], except
+/// that a place may be written by an abbreviation (the edit writes the whole
+/// new name there), and that a name with no use in code is still a rename of
+/// the `.df`.
+fn judge_schema(answer: &ReferenceAnswer) -> Outcome {
+    if let Some(reason) = &answer.refusal {
+        return Err(RenameRefusal::only(vec![reason.clone()]));
+    }
+    if !answer.resolved {
+        return Err(RenameRefusal::only(vec![
+            "oxabl finds no declaration of the name".to_string(),
+        ]));
+    }
+    let mut reasons: Vec<String> = Vec::new();
+    if answer.volatile {
+        reasons.push(
+            "the workspace index is not ready or is out of date: ask again in a moment".to_string(),
+        );
+    }
+    reasons.extend(answer.hidden.iter().cloned());
+    reasons.extend(
+        answer
+            .gaps
+            .iter()
+            .filter(|gap| !gap.unreadable)
+            .filter(|gap| !(gap.standing && gap.reason == HANDLE_GAP))
+            .map(|gap| gap.reason.clone()),
+    );
+    let mut files: BTreeMap<PathBuf, Vec<Span>> = BTreeMap::new();
+    for target in &answer.locations {
+        let Some(span) = target.span else {
+            reasons.push(format!(
+                "{} names `{}` as a whole file, not by a spelling that a rename can change",
+                target.path.display(),
+                answer.name
+            ));
+            continue;
+        };
+        files.entry(target.path.clone()).or_default().push(span);
+    }
+    reasons.extend(other_bindings(answer, &files));
+    for (path, spans) in &mut files {
+        spans.sort_by_key(|span| (span.start, span.end));
+        spans.dedup();
+        let Some(text) = answer.texts.get(path) else {
+            reasons.push(format!("the text of {} could not be read", path.display()));
+            continue;
+        };
+        if let Some(reason) = unclean_schema(path, text, spans, &answer.name) {
+            reasons.push(reason);
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    reasons.retain(|reason| seen.insert(reason.clone()));
+    if !reasons.is_empty() {
+        return Err(refusal_of(answer, reasons));
+    }
+    let texts = files
+        .keys()
+        .filter_map(|path| Some((path.clone(), answer.texts.get(path)?.clone())))
+        .collect();
+    Ok(RenameEdits {
+        files,
+        texts,
+        old_name: answer.name.clone(),
+        skipped: unique(&answer.skipped_files),
+        schema: None,
+    })
+}
+
+/// A refusal for `reasons` of the whole rename of a database object, with the
+/// blocking files of `answer`.
+fn refusal_of_reasons(reasons: Vec<String>, answer: &ReferenceAnswer) -> RenameRefusal {
+    refusal_of(answer, reasons)
+}
+
+/// Why the spans of one file cannot all be replaced by the new name: a span
+/// that is neither the name nor a start of it (an abbreviation of a table or a
+/// field is written in full), text that a preprocessor name wrote, or two
+/// spans that overlap.
+fn unclean_schema(path: &Path, text: &str, spans: &[Span], old: &str) -> Option<String> {
+    let mut end = 0;
+    for span in spans {
+        let held = text.get(span.start as usize..span.end as usize);
+        let is_start = held.is_some_and(|held| {
+            !held.is_empty()
+                && old
+                    .as_bytes()
+                    .get(..held.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(held.as_bytes()))
+        });
+        if !is_start {
+            let line = text
+                .get(..span.start as usize)
+                .map_or(0, |before| before.matches('\n').count() + 1);
+            return Some(format!(
+                "{}:{line} writes `{}` where the name is `{old}`: text that a preprocessor \
+                 name writes cannot be renamed",
+                path.display(),
+                held.unwrap_or("?")
+            ));
+        }
+        if span.start < end {
+            return Some(format!("two places in {} overlap", path.display()));
+        }
+        end = span.end;
+    }
+    None
 }
 
 /// The refusal for `reasons`: at most [`MAX_REASONS`] of them, and each

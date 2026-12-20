@@ -579,6 +579,8 @@ impl Server<'_> {
         let answer = match req.method.as_str() {
             "textDocument/references" => self.df_references(req, &uri),
             "textDocument/codeLens" => self.df_code_lens(req, &uri),
+            "textDocument/prepareRename" => self.df_prepare_rename(req, &uri),
+            "textDocument/rename" => self.df_rename(req, &uri),
             _ => self.df_value(req, &uri),
         };
         match answer {
