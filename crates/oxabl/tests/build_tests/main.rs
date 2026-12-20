@@ -71,4 +71,5 @@ mod build_yield;
 mod check_delta;
 mod schema_drift;
 #[cfg(unix)]
+mod schema_scratch;
 mod schema_workers;
