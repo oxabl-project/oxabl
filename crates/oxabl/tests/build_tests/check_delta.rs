@@ -292,6 +292,31 @@ fn only_the_programs_that_depend_on_a_changed_name_are_compiled() {
 }
 
 #[test]
+fn several_programs_compile_one_after_another_on_the_one_scratch_worker() {
+    // The real worker writes the program of a view once, and runs it for every
+    // later view of the session: a stage that goes away between two views
+    // stops the worker.
+    let workspace = workspace(
+        ADD_FIELD,
+        &[
+            ("src/a.p", READS_CUSTOMER),
+            ("src/b.p", READS_CUSTOMER),
+            ("src/c.p", READS_CUSTOMER),
+        ],
+    );
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+    assert_eq!(
+        compiled(&workspace),
+        ["src/a.p", "src/b.p", "src/c.p"],
+        "{}",
+        outcome.out
+    );
+}
+
+#[test]
 fn a_file_that_oxabl_cannot_read_in_full_is_compiled_too() {
     // A statement that does not parse is recovered from: the file can hide a
     // use of any table, so it is never "not affected". The fake compiler does
@@ -339,7 +364,7 @@ fn a_dropped_sequence_compiles_the_program_that_reads_it() {
 }
 
 #[test]
-fn a_delta_that_changes_nothing_compiles_nothing_and_starts_no_worker() {
+fn a_delta_that_changes_nothing_is_still_loaded_and_compiles_nothing() {
     let workspace = workspace(
         "UPDATE FIELD \"Name\" OF \"customer\"\n  FORMAT \"x(8)\"\n",
         &[("src/a.p", READS_CUSTOMER)],
@@ -349,12 +374,154 @@ fn a_delta_that_changes_nothing_compiles_nothing_and_starts_no_worker() {
 
     assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
     assert!(
-        outcome.out.contains("nothing to compile"),
+        outcome.out.contains("no program is affected"),
         "{}",
         outcome.out
     );
+    let log = fake_log(&workspace);
+    assert_eq!(
+        log,
+        ["load db", "load db"],
+        "OpenEdge loads the files and the delta; nothing is compiled"
+    );
+    nothing_left(&workspace);
+}
+
+/// Makes `delta.df` one of the configured files, as `[workspace.schema].delta`
+/// names it.
+fn configure_the_delta(workspace: &Workspace) {
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    let config = config.replace(
+        "files = [\"schema/base.df\"]",
+        "files = [\"schema/base.df\", \"delta.df\"]\ndelta = \"delta.df\"",
+    );
+    workspace.write("oxabl.toml", &config);
+}
+
+#[test]
+fn the_configured_delta_is_loaded_once_after_the_files_before_it() {
+    let workspace = workspace(ADD_FIELD, &[("src/a.p", READS_CUSTOMER)]);
+    configure_the_delta(&workspace);
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+    assert!(
+        !outcome.err.contains("SCHEMA0011"),
+        "the delta is not applied twice in the model: {}",
+        outcome.err
+    );
+    assert_eq!(
+        compiled(&workspace),
+        ["src/a.p"],
+        "the delta adds a field, so the dependents compile: {}",
+        outcome.out
+    );
+    let log = fake_log(&workspace);
+    assert_eq!(
+        log.iter().filter(|line| *line == "load db").count(),
+        2,
+        "the file before the delta, then the delta once: {log:?}"
+    );
+    nothing_left(&workspace);
+}
+
+#[test]
+fn a_delta_that_repeats_a_definition_of_the_files_is_exit_2_and_starts_no_worker() {
+    let workspace = workspace(
+        "ADD FIELD \"Name\" OF \"customer\" AS character\n  FORMAT \"x(8)\"\n",
+        &[("src/a.p", READS_CUSTOMER)],
+    );
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(2), "{}{}", outcome.out, outcome.err);
+    assert!(outcome.err.contains("SCHEMA0011"), "{}", outcome.err);
     assert!(requests(&workspace).is_empty(), "no worker was started");
     assert!(!workspace.path(".oxabl/build/scratch").exists());
+}
+
+/// Names other databases than the `db` of the scratch database.
+fn declare(workspace: &Workspace, list: &str) {
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    assert!(config.contains("databases = [\"db\"]"), "{config}");
+    workspace.write(
+        "oxabl.toml",
+        &config.replace("databases = [\"db\"]", &format!("databases = [{list}]")),
+    );
+}
+
+#[test]
+fn a_project_with_more_than_one_database_is_exit_2_and_makes_no_scratch_database() {
+    let workspace = workspace(ADD_FIELD, &[("src/a.p", READS_CUSTOMER)]);
+    declare(&workspace, "\"ledger\", \"stock\"");
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(2), "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome.err.contains("one database") && outcome.err.contains("ledger, stock"),
+        "{}",
+        outcome.err
+    );
+    assert!(requests(&workspace).is_empty(), "no worker was started");
+    assert!(!workspace.path(".oxabl/build/scratch").exists());
+}
+
+#[test]
+fn a_scratch_database_under_another_logical_name_is_exit_2_and_says_to_add_ld() {
+    let workspace = workspace(ADD_FIELD, &[("src/a.p", READS_CUSTOMER)]);
+    declare(&workspace, "\"ledger\"");
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(2), "{}{}", outcome.out, outcome.err);
+    assert!(outcome.err.contains("-ld ledger"), "{}", outcome.err);
+    assert!(
+        fake_log(&workspace).is_empty(),
+        "nothing is loaded or compiled: {:?}",
+        fake_log(&workspace)
+    );
+    nothing_left(&workspace);
+}
+
+#[test]
+fn a_load_waits_while_another_run_loads_under_the_same_name() {
+    use oxabl_common::lock::{LockOutcome, try_acquire_file};
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    let workspace = workspace(ADD_FIELD, &[("src/a.p", READS_CUSTOMER)]);
+    // Another run is in the middle of a load: `<ldb>.e` is its to read.
+    let LockOutcome::Held(other_run) =
+        try_acquire_file(&workspace.path(".oxabl/build/scratch"), "load-db.lock")
+    else {
+        panic!("the lock of the other run");
+    };
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oxabl"));
+    command
+        .current_dir(workspace.root())
+        .args(["build", "--check-delta", "delta.df"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = command.spawn().expect("oxabl starts");
+
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(
+        fake_log(&workspace).is_empty(),
+        "no load while the other run holds the lock: {:?}",
+        fake_log(&workspace)
+    );
+    drop(other_run);
+    let output = child.wait_with_output().expect("oxabl ends");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let loads = fake_log(&workspace)
+        .iter()
+        .filter(|line| *line == "load db")
+        .count();
+    assert_eq!(loads, 2, "the loads go ahead once the lock is free");
+    nothing_left(&workspace);
 }
 
 #[test]

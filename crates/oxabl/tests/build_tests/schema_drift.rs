@@ -439,7 +439,7 @@ fn a_worker_that_connects_no_database_has_nothing_to_compare() {
 }
 
 #[test]
-fn a_table_in_two_databases_is_one_table_of_the_union_and_names_both() {
+fn a_table_in_two_databases_is_not_compared_and_is_exit_2_naming_both() {
     let workspace = workspace(
         [LEDGER, LEDGER],
         &[("ledger.df", &LEDGER.replace("\"9\"", "\"99\""))],
@@ -447,12 +447,118 @@ fn a_table_in_two_databases_is_one_table_of_the_union_and_names_both() {
 
     let outcome = drift(&workspace, &[]);
 
-    assert_eq!(outcome.code, Some(1), "{}", outcome.err);
+    assert_eq!(outcome.code, Some(2), "{}{}", outcome.out, outcome.err);
     assert!(
-        outcome.out.contains("  table customer: ledger, stock\n"),
+        outcome
+            .err
+            .contains("table customer is in the databases ledger, stock"),
         "{}",
+        outcome.err
+    );
+    assert!(
+        outcome.out.is_empty(),
+        "no comparison is printed: {}",
         outcome.out
     );
+}
+
+#[test]
+fn drift_in_the_first_of_two_databases_with_a_table_of_one_name_is_not_hidden() {
+    // `one` has drifted (a field `Other` and no `Code`), `two` has not. A union
+    // keeps only the last `config`, so it would match the configured `two.df`.
+    let one_dump = "ADD TABLE \"config\"\n  AREA \"Schema Area\"\n\nADD FIELD \"Other\" OF \"config\" AS character\n  FORMAT \"x(8)\"\n";
+    let one_df = "ADD TABLE \"config\"\n  AREA \"Schema Area\"\n\nADD FIELD \"Code\" OF \"config\" AS character\n  FORMAT \"x(8)\"\n";
+    let two_df = "ADD TABLE \"config\"\n  AREA \"Schema Area\"\n\nADD FIELD \"Key\" OF \"config\" AS integer\n  FORMAT \"9\"\n";
+    let workspace = workspace(
+        [one_dump, two_df],
+        &[("one.df", one_df), ("two.df", two_df)],
+    );
+
+    let outcome = drift(&workspace, &[]);
+
+    assert_ne!(
+        outcome.code,
+        Some(0),
+        "a drifted database must not pass: {}{}",
+        outcome.out,
+        outcome.err
+    );
+    assert!(!outcome.out.contains("are the same"), "{}", outcome.out);
+}
+
+/// A field as the database dumps it: with the values that it fills in.
+fn dumped_code(initial: &str, position: u32) -> String {
+    format!(
+        "ADD TABLE \"config\"\n  AREA \"Schema Area\"\n\nADD FIELD \"Code\" OF \"config\" AS character\n  FORMAT \"x(8)\"\n  INITIAL {initial}\n  POSITION {position}\n  MAX-WIDTH 16\n  ORDER 10\n"
+    )
+}
+
+const MINIMAL_CODE: &str = "ADD TABLE \"config\"\n  AREA \"Schema Area\"\n\nADD FIELD \"Code\" OF \"config\" AS character\n  FORMAT \"x(8)\"\n";
+
+#[test]
+fn a_value_that_the_database_fills_in_and_the_files_leave_out_is_no_drift() {
+    let workspace = workspace(
+        [&dumped_code("\"\"", 2), STOCK],
+        &[("config.df", MINIMAL_CODE), ("stock.df", STOCK)],
+    );
+
+    let outcome = drift(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+}
+
+#[test]
+fn a_value_that_the_files_state_or_that_is_not_the_default_is_still_drift() {
+    // The files state POSITION 3 and the database says 2.
+    let stated = MINIMAL_CODE.replace("x(8)\"\n", "x(8)\"\n  POSITION 3\n");
+    let workspace = workspace(
+        [&dumped_code("\"\"", 2), STOCK],
+        &[("config.df", &stated), ("stock.df", STOCK)],
+    );
+    let outcome = drift(&workspace, &[]);
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    assert!(outcome.out.contains("POSITION 3 -> 2"), "{}", outcome.out);
+
+    // The database holds an initial value that is not the default of a
+    // character field, and the files say nothing.
+    let workspace = self::workspace(
+        [&dumped_code("\"abc\"", 2), STOCK],
+        &[("config.df", MINIMAL_CODE), ("stock.df", STOCK)],
+    );
+    let outcome = drift(&workspace, &[]);
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    assert!(outcome.out.contains("INITIAL"), "{}", outcome.out);
+}
+
+#[test]
+fn a_configured_file_is_read_in_the_encoding_of_the_sources_and_the_dump_as_utf8() {
+    // The files are Latin-1 and the dump is UTF-8: the same text.
+    let with_text = |text: &str| {
+        format!(
+            "ADD TABLE \"config\"\n  AREA \"Schema Area\"\n  DESCRIPTION \"{text}\"\n\nADD FIELD \"Code\" OF \"config\" AS character\n  FORMAT \"x(8)\"\n"
+        )
+    };
+    let workspace = workspace(
+        [&with_text("caf\u{e9}"), STOCK],
+        &[("config.df", ""), ("stock.df", STOCK)],
+    );
+    fs::write(
+        workspace.path("schema/config.df"),
+        with_text("caf\u{e9}")
+            .chars()
+            .map(|c| c as u8)
+            .collect::<Vec<u8>>(),
+    )
+    .unwrap();
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    workspace.write(
+        "oxabl.toml",
+        &format!("{config}\n[workspace.sources]\nencoding = \"iso-8859-1\"\n"),
+    );
+
+    let outcome = drift(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
 }
 
 #[test]

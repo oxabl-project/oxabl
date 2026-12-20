@@ -4,10 +4,13 @@
    need the alias DICTDB, so this is the only part of the worker that creates
    an alias or runs another program. The compile key does not hash this text:
    it holds no compile logic, and the procedures never run during a compile.
-   A test lexes it and allows exactly these statements besides the plain calls
-   of its own procedures:
+   A test lexes it and refuses every statement of the driver's deny list, and
+   allows exactly these statements besides the plain calls of its own
+   procedures (a RUN of a name that no procedure of the program has, an
+   INPUT THROUGH, an OUTPUT THROUGH and any other OS-DELETE are refused):
      CREATE ALIAS DICTDB FOR DATABASE VALUE(<variable>)
      DELETE ALIAS DICTDB
+     OS-DELETE VALUE(<variable>)   (the error file that its own load wrote)
      RUN prodict/dump_df.p
      RUN prodict/load_df.p
    It reads no protocol line and uses no variable of the driver part, which
@@ -80,14 +83,14 @@ PROCEDURE dumpDf:
     CREATE ALIAS DICTDB FOR DATABASE VALUE(pcLdb) NO-ERROR.
     lFailed = ERROR-STATUS:ERROR.
     IF NOT lFailed THEN DO:
-        RUN prodict/dump_df.p ("ALL", pcFile, "") NO-ERROR.
+        RUN prodict/dump_df.p ("ALL", pcFile, "UTF-8") NO-ERROR.
         lFailed = ERROR-STATUS:ERROR.
         IF lFailed THEN
             pcText = IF ERROR-STATUS:NUM-MESSAGES > 0 THEN ERROR-STATUS:GET-MESSAGE(1)
                      ELSE "prodict/dump_df.p failed".
     END.
     ELSE pcText = "cannot make the alias DICTDB for " + pcLdb.
-    IF cOld = ? THEN DELETE ALIAS DICTDB NO-ERROR.
+    IF cOld = ? THEN DELETE ALIAS DICTDB.
     ELSE CREATE ALIAS DICTDB FOR DATABASE VALUE(cOld) NO-ERROR.
     IF lFailed THEN RETURN.
     FILE-INFO:FILE-NAME = pcFile.
@@ -166,7 +169,7 @@ PROCEDURE loadDf:
         IF lFailed AND ERROR-STATUS:NUM-MESSAGES > 0 THEN pcText = ERROR-STATUS:GET-MESSAGE(1).
     END.
     ELSE pcText = "cannot make the alias DICTDB for " + pcLdb.
-    IF cOld = ? THEN DELETE ALIAS DICTDB NO-ERROR.
+    IF cOld = ? THEN DELETE ALIAS DICTDB.
     ELSE CREATE ALIAS DICTDB FOR DATABASE VALUE(cOld) NO-ERROR.
 
     RUN readErrorFile(cHere, OUTPUT cSeen).

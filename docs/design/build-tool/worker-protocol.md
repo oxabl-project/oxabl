@@ -411,11 +411,12 @@ program ([Five parts](#five-parts)), the one part that creates an alias or runs 
   to the current user, made by `SchemaDir` and removed when it drops). A path that starts below
   the root starts with `./`, as a stage path does. Oxabl reads and writes the host copy.
 - **`DUMPDF <req> <ldb> <file>`.** The worker checks `CONNECTED(<ldb>)`, makes `DICTDB` for
-  `<ldb>`, runs `prodict/dump_df.p ("ALL", <file>, "")`, puts `DICTDB` back as it found it (made
+  `<ldb>`, runs `prodict/dump_df.p ("ALL", <file>, "UTF-8")`, puts `DICTDB` back as it found it (made
   again for the database it named, or deleted when it was not set), and answers
   `DUMPED <req> <ldb> <bytes>` with the size of the file, or `FAILED <req> <text>`. A
   connected database that is not the one the dump names is not dumped: the worker never guesses
-  a database.
+  a database. The code page argument is `UTF-8`, so the dump is UTF-8 whatever the `CPSTREAM`
+  of the session is; oxabl reads the configured files as `[workspace.sources].encoding` says.
 - **`LOADDF` never reaches a database of the project.** A load runs only in a **scratch
   worker**: a worker that `oxabl build` started with `[build.scratch].command` for a database
   that it made in this run ([`[build.scratch]`](config.md#buildscratch)). Two checks hold it, and each
@@ -443,6 +444,11 @@ program ([Five parts](#five-parts)), the one part that creates an alias or runs 
   file and with `ERROR-STATUS:ERROR` set is `LOADERR` with the first message.
 - **Order.** Loads run one after the other, in the order oxabl sends them; a `LOADERR` ends the
   run, and oxabl sends no more files.
+- **Loads are serialised across runs.** The error file is one file for each working directory
+  and logical name, so two runs in one workspace that loaded at once could read each other's
+  error file, and one could report a refused load as `LOADED`. `oxabl build --check-delta` holds
+  the lock `<state>/scratch/load-<ldb>.lock` for each `LOADDF` and waits for it up to the
+  caller's deadline; a lock that stays held is exit 3.
 - **Timeouts.** A dump or a load takes the caller's deadline (`[build.workers].unit_timeout` is the
   default of a caller that has no better one).
 
@@ -649,7 +655,7 @@ The program is five files that oxabl joins into one text: a header line
 | Compile part | What decides how a unit compiles: the session setup (`COMPILER:MULTI-COMPILE`), the PROPATH and the compile options by id, the generator of the compile procedure and the `COMPILE` itself, and the creation of the output directories. It reads no protocol line. |
 | View part | The compile of a view (`VIEW`): the procedure that holds the `COMPILE` statement with a `LISTING`, `DEBUG-LIST`, `XREF`, `XREF-XML` or `PREPROCESS` phrase, and no `SAVE`. The `syntax` shape uses `LISTING` too, so it is never a bare compile. The compile key leaves it out, because a view is never cached. A test refuses `SAVE`, `GENERATE-MD5` and `MIN-SIZE` in it. |
 | Startup part | The run of `[build.workers].startup`: it finds the program, copies and hashes it, and runs the copy on its own PROPATH and with its own output, in a block that handles `STOP`. It holds the one `RUN VALUE` of the program that is the user's own code. The compile key leaves it out, because it holds no compile logic: the environment identity holds the startup program and what it reads. A test allows it exactly one `RUN VALUE(pcPrivate) NO-ERROR` and no statement outside a procedure. |
-| Schema part | `dumpDf` and `loadDf` ([Dump and load](#dump-and-load)): they make the alias `DICTDB` for a database, run `prodict/dump_df.p` or `prodict/load_df.p`, and put the alias back. The compile key leaves it out, because it holds no compile logic and runs in no compile. A test lexes it and allows exactly `CREATE ALIAS DICTDB FOR DATABASE VALUE(<variable>)`, `DELETE ALIAS DICTDB` (each may end in `NO-ERROR`), `RUN prodict/dump_df.p` and `RUN prodict/load_df.p` (no `VALUE`), plain `RUN` of its own procedures, and no statement outside a procedure; it refuses everything else of the driver's list. |
+| Schema part | `dumpDf` and `loadDf` ([Dump and load](#dump-and-load)): they make the alias `DICTDB` for a database, run `prodict/dump_df.p` or `prodict/load_df.p`, and put the alias back. The compile key leaves it out, because it holds no compile logic and runs in no compile. A test lexes it and allows exactly `CREATE ALIAS DICTDB FOR DATABASE VALUE(<variable>)`, `OS-DELETE VALUE(<variable>)`, `DELETE ALIAS DICTDB` (only `CREATE` may end in `NO-ERROR`: `DELETE ALIAS` has no such option and OpenEdge does not compile it), `RUN prodict/dump_df.p` and `RUN prodict/load_df.p` (no `VALUE`), plain `RUN` of its own procedures, and no statement outside a procedure; it refuses everything else of the driver's list. |
 | Driver part | The protocol, the handshake, the schema image, the hashing and the messages. It decodes a request and calls the compile part, and `DUMPDF`, `SCRATCH` and `LOADDF` call the schema part. |
 
 The compile key hashes the compile part and not the driver part
@@ -663,7 +669,12 @@ persistent procedure. A driver that needs one of these moves it into the compile
 exception, for the alias and the two Dictionary programs listed above: adding the part moves
 no key, because the golden digest of the compile part does not change.
 
-The program reads no file except the files that `HASH` names (and the error file of a load),
-and writes no file except the compile outputs in the stage, its generated compile procedures
-under `<stage>/gen/` and the dump of a `DUMPDF`. It connects no database. It runs no other
-program than the two Dictionary programs of a dump and a load.
+The program reads no file except the files that `HASH` names, the error file of a load
+(`<ldb>.e` in the working directory, which the worker reads and then deletes with
+`OS-DELETE VALUE(<variable>)`) and the `.df` files of a load, and writes no file except the
+compile outputs in the stage, its generated compile procedures under `<stage>/gen/`, the dump
+of a `DUMPDF`, and the `<ldb>.e` that `prodict/load_df.p` writes itself. It connects no
+database. It runs no other program than the two Dictionary programs of a dump and a load. The
+lint of the schema part also refuses `INPUT THROUGH`, `OUTPUT THROUGH`, any `OS-DELETE` but
+that one, and a `RUN` of a name that no procedure of the program has (OpenEdge would run the
+file of that name).

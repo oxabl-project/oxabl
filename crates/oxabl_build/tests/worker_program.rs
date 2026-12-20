@@ -396,8 +396,9 @@ fn each_rule_trips_on_a_statement_added_to_the_startup_part() {
 const ALIAS_RULE: &str = "CREATE ALIAS or DELETE ALIAS";
 
 /// The alias statements that the schema part may hold: it makes `DICTDB` for
-/// the database that a variable names, and removes `DICTDB`. Each may end in
-/// `NO-ERROR`. Any other alias statement is a violation.
+/// the database that a variable names, and removes `DICTDB`. `CREATE` may end
+/// in `NO-ERROR`; `DELETE ALIAS` has no such option, and OpenEdge does not
+/// compile it. Any other alias statement is a violation.
 fn alias_statement_is_allowed(window: &[Token]) -> bool {
     let words = |from: usize, expected: &[&str]| {
         expected
@@ -416,7 +417,7 @@ fn alias_statement_is_allowed(window: &[Token]) -> bool {
                 && is(window, 8, Kind::RightParen)
                 && ends(9)
         }
-        Some(Kind::Delete) => words(2, &["dictdb"]) && ends(3),
+        Some(Kind::Delete) => words(2, &["dictdb"]) && is(window, 3, Kind::Period),
         _ => false,
     }
 }
@@ -464,13 +465,51 @@ fn schema_violations(text: &str) -> Vec<String> {
     if refused_alias {
         found.push(format!("{ALIAS_RULE} outside its allowed form"));
     }
-    if run_targets(text)
+    let targets = run_targets(text);
+    if targets
         .iter()
         .any(|target| target.contains(['/', '.']) && !ALLOWED_PROGRAMS.contains(&target.as_str()))
     {
         found.push("RUN of a program other than the two of the Dictionary".to_string());
     }
+    // A `RUN name` of a name that no procedure of the program has would run
+    // the file `name.r` or `name.p` of the PROPATH.
+    let procedures = procedure_names(&code_tokens(source()));
+    if targets.iter().any(|target| {
+        !target.contains(['/', '.'])
+            && target != "value"
+            && !target.is_empty()
+            && !procedures.contains(target)
+    }) {
+        found.push("RUN of a name that is no procedure of the program".to_string());
+    }
+    if tokens.iter().any(|token| token.text == "through") {
+        found.push("INPUT THROUGH or OUTPUT THROUGH".to_string());
+    }
+    let refused_delete = (0..tokens.len())
+        .any(|at| is(&tokens[at..], 0, Kind::OsDelete) && !os_delete_is_allowed(&tokens[at..]));
+    if refused_delete {
+        found.push("OS-DELETE of anything but VALUE(variable)".to_string());
+    }
     found
+}
+
+/// The names of the procedures that the tokens define, lower case.
+fn procedure_names(tokens: &[Token]) -> Vec<String> {
+    (0..tokens.len().saturating_sub(1))
+        .filter(|&at| is(tokens, at, Kind::Procedure))
+        .map(|at| tokens[at + 1].text.clone())
+        .collect()
+}
+
+/// `OS-DELETE VALUE(variable).`: the one deletion of the schema part, of the
+/// error file that its own load wrote.
+fn os_delete_is_allowed(window: &[Token]) -> bool {
+    is(window, 1, Kind::Value)
+        && is(window, 2, Kind::LeftParen)
+        && is(window, 3, Kind::Identifier)
+        && is(window, 4, Kind::RightParen)
+        && is(window, 5, Kind::Period)
 }
 
 #[test]
@@ -493,7 +532,7 @@ fn the_schema_part_holds_only_its_four_statements() {
 
 #[test]
 fn the_schema_part_lint_refuses_everything_else() {
-    let cases: [(&str, &str); 9] = [
+    let cases: [(&str, &str); 14] = [
         ("RUN VALUE(\"x.p\").", "RUN VALUE"),
         ("OS-COMMAND SILENT \"x\".", "OS-COMMAND"),
         ("CONNECT -db x.", "CONNECT or DISCONNECT"),
@@ -511,10 +550,30 @@ fn the_schema_part_lint_refuses_everything_else() {
             "CREATE ALIAS or DELETE ALIAS outside its allowed form",
         ),
         (
+            "DELETE ALIAS DICTDB NO-ERROR.",
+            "CREATE ALIAS or DELETE ALIAS outside its allowed form",
+        ),
+        (
             "RUN other/program.p.",
             "RUN of a program other than the two of the Dictionary",
         ),
         ("COMPILE x.p SAVE.", "COMPILE"),
+        (
+            "OS-DELETE VALUE(\"/home/x\") RECURSIVE.",
+            "OS-DELETE of anything but VALUE(variable)",
+        ),
+        (
+            "INPUT THROUGH VALUE(cCommand).",
+            "INPUT THROUGH or OUTPUT THROUGH",
+        ),
+        (
+            "OUTPUT THROUGH VALUE(cCommand).",
+            "INPUT THROUGH or OUTPUT THROUGH",
+        ),
+        (
+            "RUN nosuchprocedure.",
+            "RUN of a name that is no procedure of the program",
+        ),
     ];
     for (snippet, rule) in cases {
         let part = format!("{SCHEMA_PART}\nPROCEDURE other:\n    {snippet}\nEND PROCEDURE.\n");
@@ -529,6 +588,7 @@ fn the_schema_part_lint_refuses_everything_else() {
         "DELETE ALIAS DICTDB.",
         "RUN prodict/load_df.p (pcFile) NO-ERROR.",
         "RUN dumpDf(a, b, OUTPUT c, OUTPUT d).",
+        "OS-DELETE VALUE(cHere).",
     ] {
         let part = format!("{SCHEMA_PART}\nPROCEDURE other:\n    {allowed}\nEND PROCEDURE.\n");
         assert_eq!(

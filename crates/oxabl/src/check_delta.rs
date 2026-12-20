@@ -31,11 +31,11 @@ use oxabl_pipeline::schema_impact::{ChangedNames, affected, changed_names};
 use oxabl_pipeline::{
     ConfigOverrides, LintPipeline, ReverseGraph, SharedFacts, resolve_from_config,
 };
-use oxabl_schema::{RenameHints, diff};
+use oxabl_schema::{RenameHints, Schema, diff};
 use oxabl_workspace::discover_path_in_excluding;
 
 use crate::build_view::render;
-use crate::schema_drift::{configured_files, load};
+use crate::schema_drift::{configured_files, load_whole};
 use crate::{build_probe, job_count};
 
 /// The most roots one run compiles. A delta that affects more is too wide for
@@ -85,6 +85,14 @@ fn check(workspace: &BuildWorkspace, options: &Options<'_>) -> Result<ExitCode, 
     if let Some(error) = unsupported() {
         return Err(error);
     }
+    let databases = declared_databases(workspace);
+    if databases.len() > 1 {
+        return Err(BuildError::Usage(format!(
+            "--check-delta loads the .df files into one scratch database, and [workspace.preprocessor].databases names {} ({}): it checks a project of one database",
+            databases.len(),
+            databases.join(", ")
+        )));
+    }
     let files = configured_files(
         workspace,
         "--check-delta loads the delta after the .df files of [workspace.schema]",
@@ -101,23 +109,31 @@ fn check(workspace: &BuildWorkspace, options: &Options<'_>) -> Result<ExitCode, 
             options.delta.display()
         )));
     }
-    let current = load(&files).map_err(BuildError::Usage)?;
-    let mut proposed_files = files;
-    proposed_files.push(delta);
-    let proposed = load(&proposed_files).map_err(BuildError::Usage)?;
-    let changes = diff(&current, &proposed, &RenameHints::default());
-    if changes.is_empty() {
-        let text = "the delta changes no table, field, index or sequence: nothing to compile";
-        match options.json {
-            true => println!(
-                "{}",
-                serde_json::json!({ "ok": true, "roots": [], "note": text })
-            ),
-            false => println!("{text}"),
+    // A delta that is one of the configured files is not applied a second
+    // time: the base is the files before it, and the files are loaded as they
+    // are listed.
+    let (base_files, proposed_files) = match position_of(&files, &delta) {
+        Some(at) => (files[..at].to_vec(), files),
+        None => {
+            let mut proposed = files.clone();
+            proposed.push(delta);
+            (files, proposed)
         }
-        return Ok(ExitCode::SUCCESS);
-    }
-    let roots = select_roots(workspace, &changed_names(&changes))?;
+    };
+    let current = if base_files.is_empty() {
+        Schema::default()
+    } else {
+        load_whole(workspace, &base_files).map_err(BuildError::Usage)?
+    };
+    let proposed = load_whole(workspace, &proposed_files).map_err(BuildError::Usage)?;
+    let changes = diff(&current, &proposed, &RenameHints::default());
+    // A delta that the model sees as no change still goes to OpenEdge: the
+    // model is not the loader, so only the load can say it loads.
+    let roots = if changes.is_empty() {
+        Vec::new()
+    } else {
+        select_roots(workspace, &changed_names(&changes))?
+    };
     if roots.len() > ROOTS_MAX {
         return Err(BuildError::Usage(format!(
             "the delta can affect {} programs, more than the {ROOTS_MAX} that one run compiles: narrow the delta",
@@ -128,6 +144,27 @@ fn check(workspace: &BuildWorkspace, options: &Options<'_>) -> Result<ExitCode, 
     build_probe::install_signal_handler(&cancel);
     let outcome = compile_on_scratch(workspace, &proposed_files, &roots, &cancel)?;
     Ok(report(&roots, &outcome, options.json))
+}
+
+/// The databases that `[workspace.preprocessor].databases` names: the ones the
+/// project's code compiles against. Empty when the key is absent.
+fn declared_databases(workspace: &BuildWorkspace) -> Vec<String> {
+    workspace
+        .config
+        .workspace
+        .preprocessor
+        .databases
+        .clone()
+        .unwrap_or_default()
+}
+
+/// The index of `delta` in `files`, by the file it names.
+fn position_of(files: &[PathBuf], delta: &Path) -> Option<usize> {
+    let same = |file: &Path| match (file.canonicalize(), delta.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => file == delta,
+    };
+    files.iter().position(|file| same(file))
 }
 
 /// The programs to compile: the dependents of each changed name, and every
@@ -226,7 +263,7 @@ fn compile_on_scratch(
     let made = load_and_compile(
         workspace,
         &mut worker,
-        (&dir, schema_files, timeout),
+        (&scratch, &dir, schema_files, timeout),
         roots,
         cancel,
     );
@@ -237,7 +274,7 @@ fn compile_on_scratch(
 fn load_and_compile(
     workspace: &BuildWorkspace,
     worker: &mut ViewWorker,
-    (dir, schema_files, timeout): (&SchemaDir, &[PathBuf], Duration),
+    (scratch, dir, schema_files, timeout): (&ScratchDb, &SchemaDir, &[PathBuf], Duration),
     roots: &[Root],
     cancel: &Cancel,
 ) -> Result<Outcome, BuildError> {
@@ -246,6 +283,16 @@ fn load_and_compile(
             "the scratch worker did not name its database".to_string(),
         ));
     };
+    // The code names its tables as the project's database does. A scratch
+    // database under another logical name makes every qualified name fail,
+    // and the report would blame the delta.
+    if let [declared] = declared_databases(workspace).as_slice()
+        && !declared.eq_ignore_ascii_case(&ldb)
+    {
+        return Err(BuildError::Usage(format!(
+            "the scratch database is connected as {ldb}, and [workspace.preprocessor].databases names {declared}: add `-ld {declared}` to [build.scratch].command"
+        )));
+    }
     // The worker reads each file from the schema directory of this run, a
     // path that it and oxabl both name.
     for (index, file) in schema_files.iter().enumerate() {
@@ -253,9 +300,12 @@ fn load_and_compile(
         std::fs::copy(file, dir.host_file(&name)).map_err(|error| {
             BuildError::Infrastructure(format!("cannot copy {}: {error}", file.display()))
         })?;
+        // The load reads its error from a file that other runs share.
+        let guard = scratch.lock_load(&ldb, timeout, cancel)?;
         let loaded = worker
             .worker_mut()
             .load_df(&ldb, &dir.worker_file(&name), timeout);
+        drop(guard);
         match loaded {
             Ok(Load::Loaded) => {}
             Ok(Load::Rejected(text)) => {
@@ -325,6 +375,10 @@ fn report_text(roots: &[Root], outcome: &Outcome) -> String {
         }
         Outcome::Compiled(views) => views,
     };
+    if views.is_empty() {
+        return "the delta loads into the scratch database; no program is affected, so nothing was compiled"
+            .to_string();
+    }
     let mut out = String::new();
     for (root, view) in roots.iter().zip(views) {
         if let Some(reason) = &root.unanalysed

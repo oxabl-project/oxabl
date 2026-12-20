@@ -466,9 +466,11 @@ no scratch database and needs no `[build.scratch]`. It runs in the umbrella crat
 
 - **Two unions.** The dumps, in connection order, are one schema; the configured files, in
   their order, are another. `[workspace.schema]` lists files and does not say which database
-  each one describes, so the databases are not compared one by one. A table of the same name in
-  two dumps is one table of the union (the loader keeps the last, as it does for two files), and
-  the report names both databases.
+  each one describes, so the databases are not compared one by one. A table or sequence of the
+  same name in two databases cannot be compared through a union, which keeps one definition of it
+  (a drift in the other database would be hidden, or the order of the files would make a false
+  one). That is exit 2: the message names the object and its databases, and nothing is compared.
+  A definition that two configured files both hold is the same refusal.
 - **The comparison** is `oxabl_schema::diff` with no rename hints, configured files first, and
   its output is that of `oxabl db diff` (`docs/design/schema-diff.md`) followed by a block that
   names the database of each reported table and sequence (`configured files only` for an object
@@ -483,12 +485,14 @@ no scratch database and needs no `[build.scratch]`. It runs in the umbrella crat
   table at all and the files hold a hidden one. Each is a `note:` line on standard error. An
   attribute that the database does not store (`CATEGORY`, `CAN-READ`, `CAN-WRITE`) is never a
   difference, and a configured `SQL-WIDTH` is the `MAX-WIDTH` that the dump shows. A table with
-  no `DUMP-NAME` in the files has its own name as the dump name, as the dump has.
-- **Fail closed.** A schema that did not load whole (an error, or a directive that the loader
-  does not apply, `SCHEMA0020`) makes no comparison: exit 2 for a configured file and exit 3
+  no `DUMP-NAME` in the files has its own name as the dump name, as the dump has. A field whose files leave out `POSITION`, `ORDER` or `MAX-WIDTH` has the value that the
+  database gave it, and one with no `INITIAL` has the default of its type (`""`, `0`, `no`, `?`): neither is a
+  difference. A value that the files state is compared as it is.
+- **Fail closed.** A schema that did not load whole (an error, a directive that the loader
+  does not apply, `SCHEMA0020`, or a duplicate definition in the configured files) makes no comparison: exit 2 for a configured file and exit 3
   for a dump. A dump that fails or a worker that ends is exit 3, and nothing is printed.
 - **Exit codes.** 0 the same, 1 a difference, 2 no `[workspace.schema]` file, a configured file
-  that did not load whole, or no connected database, 3 a worker that did not start or a dump
+  that did not load whole, an object that two databases both have, or no connected database, 3 a worker that did not start or a dump
   that failed, 130 cancelled.
 - The dumps are written to `<state>/schema/<id>/` (private, removed when the command ends).
 
@@ -502,9 +506,13 @@ worker command. **Unix only:** elsewhere it is exit 2. It runs in the umbrella c
 (`crates/oxabl/src/check_delta.rs`).
 
 1. **What changes.** The model loads the configured files, and then the configured files and the
-   delta. `oxabl_schema::diff` of the two, with no rename hints, gives the names that the delta
-   touches. A delta that changes none is exit 0 and starts no worker. A delta that the model
-   does not load whole (an error, or `SCHEMA0020`) is exit 2.
+   delta. When the delta is one of the configured files (`[workspace.schema].delta` is usually
+   one), the first load holds the files before it, the second holds the files as they are
+   listed, and each file is loaded once. `oxabl_schema::diff` of the two, with no rename hints,
+   gives the names that the delta touches. A delta that the model does not load whole is exit 2:
+   an error, `SCHEMA0020`, or a duplicate definition (`SCHEMA0010`, `SCHEMA0011`: the model keeps
+   the last one, and a real load refuses it). A delta that changes nothing in the model is still
+   loaded by OpenEdge, and no program is compiled: only the load says that it loads.
 2. **What can be affected.** `oxabl_pipeline::schema_impact::affected` over the dependency graph
    of the workspace: the dependents of each changed table and sequence, and the dependents of
    each table that starts with the first character of a new table name (an upper bound: with no
@@ -524,12 +532,19 @@ worker command. **Unix only:** elsewhere it is exit 2. It runs in the umbrella c
 
 - **Exit codes.** 0 the delta loads and every root compiles, 1 OpenEdge refused a load or a
   root has an error, 2 no `[build.scratch]` keys, no `[workspace.schema]` file, a delta or a
-  configured file that the model does not load, more than 2,000 roots, or a system that is not
+  configured file that the model does not load whole, more than one database or a scratch
+  database under another logical name than the configured one, more than 2,000 roots, or a system that is not
   Unix, 3 a worker that did not start or ended, or a scratch database that could not be made,
   130 cancelled.
 - **`--json`** has `ok` and `roots`, each with `unit`, `ok`, `unanalysed` (the reason, or
   `null`) and `messages` (`severity`, `number`, `file`, `line`, `column`, `text`); a refused
   load has `load` (`file`, `error`) and no roots.
+- **One database.** Every file loads into one scratch database under one logical name, so the
+  command checks a project of one database. When `[workspace.preprocessor].databases` names more
+  than one, it is exit 2 before a scratch database is made. When it names one, the scratch worker
+  must connect its database under that name (add `-ld <name>` to `[build.scratch].command`), or
+  it is exit 2 before any load: a program that names `<name>.<table>` would otherwise fail to
+  compile, and the report would blame the delta.
 - **What it does not say.** A program that is not a root is not compiled, so a break that the
   affected set misses is not found. The set fails closed for every unknown that the graph
   names, and it is the same set that `oxabl/whatIf` uses.

@@ -282,6 +282,49 @@ impl ScratchDb {
         &self.target
     }
 
+    /// Takes the lock that serialises the loads of every run in this
+    /// workspace for the logical name `ldb`, waiting up to `wait`. The Dictionary's
+    /// load writes its errors to `<ldb>.e` in the working directory of the
+    /// worker, which all runs of a workspace share, so two loads at once would
+    /// read each other's error file. Hold the lock for one load, no longer.
+    pub fn lock_load(
+        &self,
+        ldb: &str,
+        wait: Duration,
+        cancel: &Cancel,
+    ) -> Result<WorkspaceLock, ScratchError> {
+        let root = self.dir.parent().unwrap_or(&self.dir);
+        let name = format!(
+            "load-{}.lock",
+            ldb.chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect::<String>()
+        );
+        let end = Instant::now() + wait;
+        loop {
+            match try_acquire_file(root, &name) {
+                LockOutcome::Held(lock) => return Ok(lock),
+                LockOutcome::Busy(_) => {}
+                LockOutcome::Unavailable(why) => {
+                    return Err(ScratchError::Create(format!(
+                        "cannot lock {}: {why}",
+                        root.join(&name).display()
+                    )));
+                }
+            }
+            if cancel.is_cancelled() {
+                return Err(ScratchError::Cancelled);
+            }
+            if Instant::now() >= end {
+                return Err(ScratchError::Create(format!(
+                    "another oxabl is loading a .df file under the name {ldb}: {} stays locked",
+                    root.join(&name).display()
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// The directory below the state directory.
     pub fn dir(&self) -> &Path {
         &self.dir

@@ -5,7 +5,9 @@
 //! in connection order, are one schema; the configured files, in their
 //! configured order, are another. The two are compared as unions, not database
 //! by database, because `[workspace.schema]` lists files and does not say which
-//! database each one describes. The report names the database of each table.
+//! database each one describes. A table or sequence that two databases both have
+//! is refused (exit 2): a union keeps one definition of it, so it would hide a
+//! drift of the other. The report names the database of each table.
 //! The comparison is `oxabl_schema::diff` with no rename hints, over the
 //! logical attributes unless `--physical` is given: a dump holds storage
 //! (areas, buffer pools) that a project's `.df` may leave out.
@@ -29,8 +31,11 @@ use oxabl_build::key::DatabaseInfo;
 use oxabl_build::worker::{Cancel, DfError, Pool, PoolSpec, SchemaDir, WorkerError, random};
 use oxabl_common::Severity;
 use oxabl_pipeline::{ConfigOverrides, configured_schema_files};
-use oxabl_schema::{ObjectChange, RenameHints, SCHEMA0020, Schema, SchemaDiff, SchemaLoader, diff};
-use oxabl_workspace::RealFileSystem;
+use oxabl_schema::{
+    ObjectChange, RenameHints, SCHEMA0010, SCHEMA0011, SCHEMA0020, Schema, SchemaDiff,
+    SchemaLoader, SchemaType, diff,
+};
+use oxabl_workspace::{EncodedFileSystem, FileSystem, RealFileSystem};
 
 use crate::build_probe;
 
@@ -58,6 +63,32 @@ struct Origins {
     sequences: BTreeMap<String, Vec<String>>,
 }
 
+impl Origins {
+    /// The refusal for a table or sequence that two databases both have, or
+    /// `None`. The union keeps one definition of it, so a difference in the
+    /// other database would be hidden, or a difference would be made by the
+    /// order of the files: neither is a comparison.
+    fn ambiguous(&self) -> Option<String> {
+        let lines: Vec<String> = [("table", &self.tables), ("sequence", &self.sequences)]
+            .into_iter()
+            .flat_map(|(kind, objects)| {
+                objects
+                    .iter()
+                    .filter(|(_, databases)| databases.len() > 1)
+                    .map(move |(name, databases)| {
+                        format!("{kind} {name} is in the databases {}", databases.join(", "))
+                    })
+            })
+            .collect();
+        (!lines.is_empty()).then(|| {
+            format!(
+                "{}: the union of the databases keeps one definition of it, so no comparison is made",
+                lines.join("; ")
+            )
+        })
+    }
+}
+
 pub fn run(workspace: &BuildWorkspace, options: Options) -> ExitCode {
     match compare(workspace, &options) {
         Ok(code) => code,
@@ -75,15 +106,19 @@ fn compare(workspace: &BuildWorkspace, options: &Options) -> Result<ExitCode, Bu
         workspace,
         "--schema-drift compares the databases with the .df files of [workspace.schema]",
     )?;
-    let configured = load(&configured_files).map_err(BuildError::Usage)?;
+    let configured = load_whole(workspace, &configured_files).map_err(BuildError::Usage)?;
     let run = dump_databases(workspace)?;
     let (dumped, origins) = load_dumps(&run.dumps).map_err(BuildError::Infrastructure)?;
+    if let Some(error) = origins.ambiguous() {
+        return Err(BuildError::Usage(error));
+    }
 
     let hints = RenameHints::default();
     let mut result = diff(&configured, &dumped, &hints);
     for note in leave_out(&configured, &dumped, &mut result) {
         eprintln!("note: {note}");
     }
+    fill_in(&dumped, &mut result);
     if !options.physical {
         result = result.logical_only();
     }
@@ -109,6 +144,61 @@ fn compare(workspace: &BuildWorkspace, options: &Options) -> Result<ExitCode, Bu
     };
     println!("{text}");
     Ok(ExitCode::from(u8::from(!result.is_empty())))
+}
+
+/// The attributes of a field that the database fills in when a `.df` leaves
+/// them out: its place in the table and the width it reserves.
+const FILLED_IN: [&str; 3] = ["POSITION", "ORDER", "MAX-WIDTH"];
+
+/// The text that a dump gives `INITIAL` of a field of this type when none was
+/// stated: the default of the type.
+fn default_initial(data_type: &SchemaType) -> &'static str {
+    match data_type {
+        SchemaType::Character | SchemaType::Longchar => "\"\"",
+        SchemaType::Integer | SchemaType::Int64 | SchemaType::Decimal => "0",
+        SchemaType::Logical => "no",
+        _ => "?",
+    }
+}
+
+/// Takes out of `result` the attribute changes of a field where the configured
+/// files state nothing and the database gives the value it fills in (the
+/// effective value is the same): `POSITION`, `ORDER`, `MAX-WIDTH`, and an
+/// `INITIAL` that is the default of the type. A value that the files state is
+/// compared as it is.
+fn fill_in(dumped: &Schema, result: &mut SchemaDiff) {
+    for table in &mut result.tables {
+        for field in &mut table.fields {
+            if field.change != ObjectChange::Changed {
+                continue;
+            }
+            let data_type = dumped
+                .table(&table.name)
+                .and_then(|t| t.field(&field.name))
+                .map(|f| &f.data_type);
+            field.attributes.retain(|attribute| {
+                let unstated = attribute.old.is_none();
+                let filled = FILLED_IN.contains(&attribute.keyword.as_str())
+                    || (attribute.keyword == "INITIAL"
+                        && data_type.is_some_and(|ty| {
+                            attribute.new.as_deref() == Some(default_initial(ty))
+                        }));
+                !(unstated && filled)
+            });
+            if field.attributes.is_empty() {
+                field.change = ObjectChange::Same;
+            }
+        }
+        table
+            .fields
+            .retain(|field| field.change != ObjectChange::Same);
+    }
+    result.tables.retain(|table| {
+        table.change != ObjectChange::Same
+            || !table.fields.is_empty()
+            || !table.indexes.is_empty()
+            || !table.attributes.is_empty()
+    });
 }
 
 /// Takes out of `result` what `dump_df.p` could not have written (step PR): a
@@ -245,32 +335,35 @@ fn dump_failure(ldb: &str, error: &DfError) -> BuildError {
     }
 }
 
-/// The dumps as one schema, and the databases that hold each object. A table
+/// The dumps as one schema (the worker writes each as UTF-8), and the databases that hold each object. A table
 /// of the same name in two databases is one table of the union (the loader
-/// keeps the last), so the report lists both databases for it.
+/// keeps the last): `Origins::ambiguous` finds it, and the comparison stops.
 fn load_dumps(dumps: &[Dump]) -> Result<(Schema, Origins), String> {
     let files: Vec<PathBuf> = dumps.iter().map(|dump| dump.file.clone()).collect();
-    let schema = load_named(&files, |index| {
+    let schema = load_named(&files, Duplicates::Allowed, &RealFileSystem, |index| {
         dumps
             .get(index)
             .map_or_else(String::new, |dump| format!("database {}", dump.ldb))
     })?;
     let mut origins = Origins::default();
     for dump in dumps {
-        let own = load_named(std::slice::from_ref(&dump.file), |_| {
-            format!("database {}", dump.ldb)
-        })?;
+        let own = load_named(
+            std::slice::from_ref(&dump.file),
+            Duplicates::Allowed,
+            &RealFileSystem,
+            |_| format!("database {}", dump.ldb),
+        )?;
         for (_, table) in own.tables() {
             origins
                 .tables
-                .entry(table.name.to_string())
+                .entry(fold(&table.name))
                 .or_default()
                 .push(dump.ldb.clone());
         }
         for sequence in own.sequences() {
             origins
                 .sequences
-                .entry(sequence.name.to_string())
+                .entry(fold(&sequence.name))
                 .or_default()
                 .push(dump.ldb.clone());
         }
@@ -280,22 +373,44 @@ fn load_dumps(dumps: &[Dump]) -> Result<(Schema, Origins), String> {
 
 /// The configured files as one schema. A load error, and a directive that the
 /// loader read and did not apply, make a schema that is not what the files
-/// say, so no comparison of it is true.
-pub(crate) fn load(files: &[PathBuf]) -> Result<Schema, String> {
-    load_named(files, |index| {
+/// say, so no comparison of it is true. A file that defines a table, sequence
+/// or field a second time is a failure too: the loader keeps the last
+/// definition, but a real load refuses it, so the model is not what OpenEdge
+/// will see.
+pub(crate) fn load_whole(workspace: &BuildWorkspace, files: &[PathBuf]) -> Result<Schema, String> {
+    // The files are read as `[workspace.sources].encoding` says.
+    let fs = EncodedFileSystem::new(workspace.config.workspace.sources.decoding());
+    load_named(files, Duplicates::Fail, &fs, |index| {
         files
             .get(index)
             .map_or_else(String::new, |file| file.display().to_string())
     })
 }
 
+/// What a load does with a duplicate definition across its files.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Duplicates {
+    /// A warning; the last definition wins.
+    Allowed,
+    /// A failure, like an error.
+    Fail,
+}
+
 /// Loads `files` as one schema; `name` gives the text of the file at an index
-/// for a message. Fails on an error, and on `SCHEMA0020`.
-fn load_named(files: &[PathBuf], name: impl Fn(usize) -> String) -> Result<Schema, String> {
-    let (schema, diagnostics) = SchemaLoader::load_files_without_metaschema(files, &RealFileSystem);
+/// for a message. Fails on an error, on `SCHEMA0020`, and on a duplicate
+/// definition when `duplicates` says so.
+fn load_named(
+    files: &[PathBuf],
+    duplicates: Duplicates,
+    fs: &dyn FileSystem,
+    name: impl Fn(usize) -> String,
+) -> Result<Schema, String> {
+    let (schema, diagnostics) = SchemaLoader::load_files_without_metaschema(files, fs);
     let mut failed = false;
     for diagnostic in &diagnostics {
         failed |= diagnostic.severity == Severity::Error || diagnostic.code.0 == SCHEMA0020;
+        failed |=
+            duplicates == Duplicates::Fail && matches!(diagnostic.code.0, SCHEMA0010 | SCHEMA0011);
         let level = match diagnostic.severity {
             Severity::Error => "error",
             _ => "warning",
