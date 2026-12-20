@@ -147,7 +147,7 @@ fn row<'a>(json: &'a Value, object: &str) -> &'a Value {
 
 #[test]
 fn a_dropped_field_that_the_code_uses_is_reported_with_the_use_and_the_new_diagnostic() {
-    // pending OpenEdge confirmation (step WI01): the compiler's refusal.
+    // The compiler refuses `a.p` too: error 201, unknown field `Region` (step WI01).
     let ws = Workspace::two_commits(
         &schema(REGION, "", "c"),
         &schema("", "", "c"),
@@ -186,7 +186,8 @@ fn the_usage_is_built_against_the_base_schema() {
 
 #[test]
 fn a_renamed_table_with_a_hint_is_one_renamed_object_and_not_a_drop_and_an_add() {
-    // pending OpenEdge confirmation (step WI02): the compiler's refusal.
+    // The compiler refuses each program that names `customer`: error 725, unknown
+    // or ambiguous table (step WI02).
     let before = schema(REGION, "", "c");
     let after = before
         .replace("ADD TABLE \"customer\"", "ADD TABLE \"client\"")
@@ -207,7 +208,8 @@ fn a_renamed_table_with_a_hint_is_one_renamed_object_and_not_a_drop_and_an_add()
 
 #[test]
 fn an_added_field_that_makes_a_written_prefix_ambiguous_is_a_conflict() {
-    // pending OpenEdge confirmation (step WI04): error 3509 for `CustNam`.
+    // The compiler refuses `customer.CustNam` too: error 3509, `CustNam` matches
+    // more than one field (step WI04).
     let before = schema(REGION, "", "c");
     let after = before.replace(
         REGION,
@@ -230,7 +232,8 @@ fn an_added_field_that_makes_a_written_prefix_ambiguous_is_a_conflict() {
 
 #[test]
 fn a_dropped_sequence_is_used_where_the_graph_has_an_edge_of_its_name() {
-    // pending OpenEdge confirmation (step WI05): the compiler's refusal.
+    // The compiler refuses `NEXT-VALUE(NextCust)` too: error 3588, sequence not
+    // found (step WI05).
     let ws = Workspace::two_commits(
         &schema(REGION, NEXT_CUST, "c"),
         &schema(REGION, "", "c"),
@@ -297,8 +300,8 @@ fn a_dynamic_sequence_call_makes_a_dropped_sequence_not_known_and_a_plain_one_do
 
 #[test]
 fn a_dropped_index_is_used_where_a_search_chooses_it() {
-    // pending OpenEdge confirmation (step WI06): the compiler refuses a
-    // `USE-INDEX` of an index that is gone.
+    // The compiler refuses a `USE-INDEX` of an index that is gone: error 229
+    // (step WI06).
     let index = "ADD INDEX \"Region\" ON \"customer\"\n  AREA \"Data\"\n  \
                  INDEX-FIELD \"Region\" ASCENDING\n\n";
     let before = schema(REGION, "", "c").replace(".\n", &format!("{index}.\n"));
@@ -320,7 +323,10 @@ fn a_dropped_index_is_used_where_a_search_chooses_it() {
 
 #[test]
 fn a_changed_data_type_shows_as_a_new_diagnostic_where_the_field_is_assigned() {
-    // pending OpenEdge confirmation (step WI03): the compiler's refusal.
+    // The compiler refuses a program that uses the field with its old data type:
+    // error 223, incompatible data types (step WI03). It does so for an
+    // expression too (`customer.CustName + "x"`), which no rule of oxabl reports:
+    // a known gap, listed in `docs/design/schema-check.md`.
     let before = schema(REGION, "", "c");
     let after = before.replace(
         "ADD FIELD \"CustName\" OF \"customer\" AS character",
@@ -340,7 +346,7 @@ fn a_changed_data_type_shows_as_a_new_diagnostic_where_the_field_is_assigned() {
 
 #[test]
 fn a_change_that_breaks_nothing_exits_0() {
-    // pending OpenEdge confirmation (step WI07): nothing refused.
+    // The compiler refuses none of the programs either (step WI07).
     let ws = Workspace::two_commits(
         &schema(REGION, NEXT_CUST, "before"),
         &schema(REGION, NEXT_CUST, "after"),

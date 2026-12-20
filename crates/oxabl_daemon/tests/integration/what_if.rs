@@ -504,8 +504,7 @@ fn a_dropped_index_is_listed_and_no_rule_reports_its_use_index() {
     // The reader of the index is analysed, because its table changed.
     assert!(analysed(&answer).contains(&"indexed.p".to_string()));
     // A known gap: the rules that run say nothing about a `USE-INDEX` of an
-    // index that is gone, and the compiler refuses it.
-    // pending OpenEdge confirmation (step WI06)
+    // index that is gone, and the compiler refuses it (step WI06, error 229).
     assert!(added(&answer).is_empty(), "{:?}", added(&answer));
 }
 
@@ -529,8 +528,8 @@ fn a_changed_format_and_label_break_nothing() {
         "{:?}",
         answer.changes
     );
-    // The readers of the table are analysed, and no finding changes.
-    // pending OpenEdge confirmation (step WI07)
+    // The readers of the table are analysed, and no finding changes; the
+    // compiler refuses none of them either (step WI07).
     assert!(analysed(&answer).contains(&"name.p".to_string()));
     assert!(
         answer

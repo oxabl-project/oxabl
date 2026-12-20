@@ -62,24 +62,24 @@ The text has a section for each report that has rows, then the gaps, then one su
 
 ## What the compiler says
 
-Each row is a change to a base schema of `customer` and `ordhead`, with a sequence and an index, and what `oxabl db check` says for it. The compiler's side is **pending OpenEdge confirmation** (step WI); nobody has run these programs against a compiler. The test of each row has the marker comment.
+Each row is a change to a base schema of `customer` and `ordhead`, with a sequence and an index, and what `oxabl db check` says for it. The compiler's side is what OpenEdge 12.8.9 said to the programs of step WI after the same change was loaded into a copy of the database (the programs and the numbers are in `docs/design/what-if.md`). The test of each row says which refusal the compiler made.
 
 | Row | Change | `oxabl db check` says | Compiler |
 |---|---|---|---|
-| WI01 | drop `customer.Region` | the field is `used` at each reader; each reader gets `LINT0003` (unknown field) | pending (WI01) |
-| WI02 | rename the table `customer` (with a hint) | `table customer`, `renamed to client`, with its places | pending (WI02) |
-| WI03 | change a field to another data type | no use row; `LINT0004` (type mismatch) where the field is assigned | pending (WI03) |
-| WI04 | add `CustNameAlt` beside `CustName` | a conflict, `ambiguous`, at each `customer.CustNam` | pending (WI04), error 3509 expected |
-| WI05 | drop the sequence | the sequence is `used` at each `NEXT-VALUE`; `not known` when a dynamic call exists | pending (WI05) |
-| WI06 | drop an index | the index is `used` at each search that chooses it, `USE-INDEX` included; the what-if comparison says nothing (known gap of `docs/design/what-if.md`), the uses report covers it | pending (WI06), error 229 expected |
-| WI07 | change a `FORMAT` and a `LABEL` | nothing: exit 0 | pending (WI07) |
+| WI01 | drop `customer.Region` | the field is `used` at each reader; each reader gets `LINT0003` (unknown field) | 201, unknown field |
+| WI02 | rename the table `customer` (with a hint) | `table customer`, `renamed to client`, with its places | 725, unknown or ambiguous table, in each program that names it |
+| WI03 | change a field to another data type | no use row; `LINT0004` (type mismatch) where the field is assigned. **A known gap:** an expression such as `customer.CustName + "x"` | 223, incompatible data types, also for an expression |
+| WI04 | add `CustNameAlt` beside `CustName` | a conflict, `ambiguous`, at each `customer.CustNam` | 3509, `CustNam` matches more than one field |
+| WI05 | drop the sequence | the sequence is `used` at each `NEXT-VALUE`; `not known` when a dynamic call exists | 3588, sequence not found |
+| WI06 | drop an index | the index is `used` at each search that chooses it, `USE-INDEX` included; the what-if comparison says nothing (known gap of `docs/design/what-if.md`), the uses report covers it | 229, could not find the index |
+| WI07 | change a `FORMAT` and a `LABEL` | nothing: exit 0 | nothing refused |
 
 ## Known limits
 
 - The uses are those of the analysis. A `USE-INDEX` name that is also a field name can be read as a use of the field (the analysis resolves the operand as an identifier), which makes a field `used` where only an index of its name is written.
 - The code is read as it is on disk; the base is only the schema. A program that was changed together with the schema is read in its new form.
 - A rename is only what `--renames` says. A rename with no hint is a drop and an add, and the uses of the old name are reported as uses of a dropped object.
-- The sequence part of a rename hint (`S,old,new`) is read and not applied by the diff: the sequence shows as a drop.
+- A change of a data type is reported only where the type check sees a mismatch (an assignment). A program that uses the field in an expression that the compiler refuses (error 223) gets no finding, so exit 0 does not say that the compiler accepts every program after such a change.
 - Many dropped fields of one big table walk the rows of that table once for each field.
 
 ## Tests

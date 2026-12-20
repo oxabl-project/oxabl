@@ -158,24 +158,34 @@ on threads would need a second session for each thread. So A stays.
 ## What the analysis says, row by row
 
 Each row is a change to a base schema of two tables (`customer`, `ordhead`)
-and two sequences, and what `oxabl/whatIf` answers for it. The compiler's side
-of each row is **pending OpenEdge confirmation** (step WI): nobody has run it
-against a compiler yet.
+and two sequences, and what `oxabl/whatIf` answers for it, next to what the
+OpenEdge 12.8.9 compiler says to five small programs after the same change was
+loaded into a copy of the database (step WI: `a.p` reads `customer.CustName`
+and `customer.Region`, `b.p` reads `customer.CustNam`, `c.p` takes
+`NEXT-VALUE(NextCust)`, `d.p` is `FOR EACH customer USE-INDEX CustName`, `e.p`
+displays `customer.CustName + "x"`).
 
 | Row | Change | `oxabl/whatIf` says | Compiler |
 |---|---|---|---|
-| WI01 | drop `customer.CustName` | `LINT0003` unknown field in each reader, also through an include | pending (WI01) |
-| WI02 | rename a table | `LINT0001` and `LINT0003` in each reader of the old name | pending (WI02) |
-| WI03 | change a field to character | `LINT0004` type mismatch where the field is assigned | pending (WI03) |
-| WI04 | add `CustNameAlt` beside `CustName` | `LINT0003` unknown field in a file that writes `CustNam` (the message says unknown, the compiler says ambiguous) | pending (WI04) |
-| WI05 | drop a sequence | `LINT0003` unknown sequence in each reader and no finding for a reader of another sequence | pending (WI05) |
-| WI06 | drop an index | nothing: no rule that runs reports a `USE-INDEX` of an index that is gone. A **known gap**; the compiler refuses it (error 229) | pending (WI06) |
-| WI07 | change a `FORMAT` and a `LABEL` | nothing, in every analysed root | pending (WI07) |
+| WI01 | drop a field that a program reads (`customer.CustName` in the daemon test, `customer.Region` in the compiler run) | `LINT0003` unknown field in each reader, also through an include | `a.p` refused, 201: unknown field or variable name `Region`; the others compile |
+| WI02 | rename a table | `LINT0001` and `LINT0003` in each reader of the old name | `a.p`, `b.p`, `d.p` and `e.p` refused, 725: unknown or ambiguous table `customer`; `c.p`, which names only the sequence, compiles |
+| WI03 | change a field to another data type (drop and add) | `LINT0004` type mismatch where the field is assigned. **A known gap:** nothing for an expression | `e.p` refused, 223: incompatible data types in expression or assignment; the others compile |
+| WI04 | add `CustNameAlt` beside `CustName` | `LINT0003` unknown field in a file that writes `CustNam` (the message says unknown, the compiler says ambiguous) | `b.p` refused, 3509: `CustNam` matches more than one field in `customer` |
+| WI05 | drop a sequence | `LINT0003` unknown sequence in each reader and no finding for a reader of another sequence | `c.p` refused, 3588: sequence `NextCust` not found |
+| WI06 | drop an index | nothing: no rule that runs reports a `USE-INDEX` of an index that is gone. A **known gap** | `d.p` refused, 229: could not find the index `CustName` in `customer` |
+| WI07 | change a `FORMAT` and a `LABEL` | nothing, in every analysed root | nothing refused |
 
-WI06 is the one row where oxabl says nothing and the compiler refuses. The
-effects model has the fault (`UseIndexFault`), and `oxabl db check` reads it;
-the what-if comparison shows only the findings that the configured rules
-emit.
+Two rows are known gaps, where oxabl says nothing and the compiler refuses:
+
+- WI06. The effects model has the fault (`UseIndexFault`), and `oxabl db check`
+  reads it; the what-if comparison shows only the findings that the configured
+  rules emit.
+- WI03 for an expression. The type check reports a mismatch where a field is
+  assigned to a variable of another type (`LINT0004`) and not for an operator
+  (`customer.CustName + "x"` with an integer field), so a changed data type
+  breaks that program with no finding. Neither `oxabl/whatIf` nor
+  `oxabl db check` can say that no program breaks after a change of a data
+  type.
 
 ## Tests
 
