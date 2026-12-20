@@ -171,6 +171,25 @@ fn the_dependents_of_a_changed_table_are_affected_and_no_others() {
 }
 
 #[test]
+fn a_file_that_reaches_a_changed_table_only_through_another_file_is_affected() {
+    // `caller.p` runs `cust.p`, which reads the table: its compilation depends on
+    // `cust.p` as `oxabl/impact` says. `none.p` depends on nothing.
+    let ws = Workspace::new(
+        &base(),
+        &[
+            ("cust.p", READS_CUSTOMER),
+            ("caller.p", "RUN cust.p.\n"),
+            ("none.p", NO_DATABASE),
+        ],
+    );
+    let proposed = schema(&[&customer_without_name(), ORDHEAD, SEQUENCES]);
+    let answer = ws.affected(&proposed, true);
+    assert_eq!(ws.names(&answer.roots), vec!["caller.p", "cust.p"]);
+    // The count of a name is of its direct dependents.
+    assert_eq!(answer.by_name, vec![("customer".to_string(), 1)]);
+}
+
+#[test]
 fn a_dropped_sequence_affects_its_readers_and_every_dynamic_caller() {
     let head = "DEFINE VARIABLE i AS INT64 NO-UNDO.\nDEFINE VARIABLE n AS CHARACTER NO-UNDO.\n";
     let ws = Workspace::new(

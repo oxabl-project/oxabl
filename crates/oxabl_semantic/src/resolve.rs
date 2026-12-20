@@ -4803,8 +4803,14 @@ impl<'a> ResolveWalker<'a> {
                     return;
                 }
                 let sequence = crate::sequence_operand(name, *arguments, self.ctx.pools);
-                if let Some(op) = &sequence {
-                    self.resolve_sequence_operand(op);
+                match &sequence {
+                    Some(op) => self.resolve_sequence_operand(op),
+                    // A dynamic function with no literal operand: the name is
+                    // computed, so any sequence can be read.
+                    None if is_dynamic_sequence_function(callee) => {
+                        self.symbols.record_computed_sequence_call();
+                    }
+                    None => {}
                 }
                 // A user function never takes a type operand, so the built-in
                 // reading applies only when the callee did not resolve here.
@@ -8810,6 +8816,13 @@ fn is_record_operand_function(name: &str) -> bool {
         (*shortest..=keyword.len()).contains(&name.len())
             && keyword.as_bytes()[..name.len()].eq_ignore_ascii_case(name.as_bytes())
     })
+}
+
+/// `DYNAMIC-NEXT-VALUE` and `DYNAMIC-CURRENT-VALUE`: the two functions that read a
+/// sequence by a name that can be computed.
+fn is_dynamic_sequence_function(name: &str) -> bool {
+    name.eq_ignore_ascii_case("dynamic-next-value")
+        || name.eq_ignore_ascii_case("dynamic-current-value")
 }
 
 /// Built-ins whose single operand names a stream.

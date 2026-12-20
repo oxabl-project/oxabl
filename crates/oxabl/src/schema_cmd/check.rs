@@ -14,7 +14,7 @@ use std::sync::atomic::AtomicBool;
 
 use oxabl_common::SourceMap;
 use oxabl_lint::SchemaObject;
-use oxabl_pipeline::schema_impact::{ChangedNames, affected, changed_names};
+use oxabl_pipeline::schema_impact::{ChangedNames, RETYPED_REASON, affected, changed_names};
 use oxabl_pipeline::schema_lint::{SchemaUses, lint_df_files_with};
 use oxabl_pipeline::usage::{Conflict, ConflictKind, PlaceLines, UsageIndex, UsageUses};
 use oxabl_pipeline::what_if::{FileOutcome, WhatIfInput, compare};
@@ -27,7 +27,9 @@ use oxabl_workspace::{FileSystem, discover_path_in_excluding};
 
 use super::base::{self, Base};
 use super::diff::read_renames;
-use super::report::{Compared, ConflictRow, DiagnosticRow, FileRow, Finding, Report, UseRow};
+use super::report::{
+    Compared, ConflictRow, DiagnosticRow, FileRow, Finding, NotKnownRow, Report, UseRow,
+};
 use crate::usage_walk::{Walk, build_walk};
 
 /// Places that a row of the uses report lists.
@@ -37,7 +39,8 @@ const PLACES_SHOWN: usize = 20;
 pub struct CheckArgs {
     /// The workspace to check: a folder or a file of it (default: the current
     /// folder). Its `oxabl.toml` names the schema files, which are the new
-    /// schema.
+    /// schema. The whole workspace is read, so a file or a subfolder only
+    /// finds the workspace.
     #[arg(default_value = ".")]
     path: PathBuf,
     /// The schema before the change: a `.df` file, a folder of `.df` files, or
@@ -48,7 +51,7 @@ pub struct CheckArgs {
     #[arg(long, value_name = "FILE")]
     renames: Option<PathBuf>,
     /// Output JSON: one document with the lists `findings`, `uses`,
-    /// `conflicts` and `diagnostics`.
+    /// `conflicts`, `notKnown` and `diagnostics`.
     #[arg(long)]
     json: bool,
     /// Include search path (repeatable).
@@ -149,16 +152,6 @@ fn open_workspace(args: &CheckArgs) -> Result<Workspace, String> {
                 .to_string(),
         );
     }
-    let files = discover_path_in_excluding(
-        &args.path,
-        &config.root_extensions,
-        config.exclude_root(&args.path),
-        &config.source_excludes,
-    )
-    .map_err(|e| e.to_string())?;
-    if files.is_empty() {
-        return Err(format!("no ABL files found in {}", args.path.display()));
-    }
     let root = ConfigInputs::discover_root(&args.path).unwrap_or_else(|| {
         if args.path.is_dir() {
             args.path.clone()
@@ -169,6 +162,18 @@ fn open_workspace(args: &CheckArgs) -> Result<Workspace, String> {
                 .unwrap_or_default()
         }
     });
+    // The whole workspace is read, whatever `PATH` is: a use in a file outside
+    // it is a use, and a part of the code cannot say that an object is unused.
+    let files = discover_path_in_excluding(
+        &root,
+        &config.root_extensions,
+        config.exclude_root(&root),
+        &config.source_excludes,
+    )
+    .map_err(|e| e.to_string())?;
+    if files.is_empty() {
+        return Err(format!("no ABL files found in {}", root.display()));
+    }
     Ok(Workspace {
         config,
         root,
@@ -226,12 +231,35 @@ fn gather(
         .iter()
         .map(|conflict| conflict_row(conflict, &lines, &workspace.root))
         .collect();
+    report.not_known = not_known(&walk.index, &base.schema, &changed, &workspace.root);
     report.compared = compared(
         (workspace, &base_config),
         (&walk, &changed, &conflicts),
         jobs,
         &lines,
     );
+}
+
+/// The programs that read a field whose data type changes: the type check does
+/// not judge every expression, so each is listed and none is called unaffected.
+fn not_known(
+    index: &UsageIndex,
+    schema: &Schema,
+    changed: &ChangedNames,
+    root: &Path,
+) -> Vec<NotKnownRow> {
+    let mut rows = Vec::new();
+    for (table, field) in &changed.retyped_fields {
+        let roots = index.field_roots(schema, table, field);
+        for path in roots.into_iter().flatten() {
+            rows.push(NotKnownRow {
+                path: shown_path(&path, root),
+                field: format!("{table}.{field}"),
+                reason: RETYPED_REASON,
+            });
+        }
+    }
+    rows
 }
 
 /// The findings of the `schema` rules on the changed objects, over the

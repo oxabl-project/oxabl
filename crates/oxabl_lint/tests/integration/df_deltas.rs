@@ -150,7 +150,7 @@ fn each_form_of_drop_and_rename_is_judged_at_the_old_name() {
         (
             "DROP SEQUENCE \"NextCust\"",
             "\"NextCust\"",
-            "`DROP SEQUENCE \"NextCust\"` drops a sequence that 4 places of the code use",
+            "`DROP SEQUENCE \"NextCust\"` drops a sequence that 4 files of the code use",
         ),
         (
             "RENAME TABLE \"customer\" TO \"client\"",
@@ -170,7 +170,7 @@ fn each_form_of_drop_and_rename_is_judged_at_the_old_name() {
         (
             "RENAME SEQUENCE \"NextCust\" TO \"NextClient\"",
             "\"NextCust\"",
-            "`RENAME SEQUENCE \"NextCust\" TO \"NextClient\"` renames a sequence that 4 places of the code use",
+            "`RENAME SEQUENCE \"NextCust\" TO \"NextClient\"` renames a sequence that 4 files of the code use",
         ),
     ];
     for (directive, place, message) in forms {
@@ -211,7 +211,7 @@ fn the_rule_asks_about_the_names_as_the_directive_writes_them() {
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert!(
         hits[0].message.starts_with(
-            "`DROP SEQUENCE \"Next\"\"Cust\"` drops a sequence that 1 place of the code uses"
+            "`DROP SEQUENCE \"Next\"\"Cust\"` drops a sequence that 1 file of the code uses"
         ),
         "{}",
         hits[0].message

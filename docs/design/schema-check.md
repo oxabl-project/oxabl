@@ -8,35 +8,38 @@
 
 - a `.df` file: the whole base schema;
 - a folder: its `.df` files, in the order of their names, as the loader merges them;
-- a git revision: each configured schema file as it was at the revision.
+- a git revision: the schema files that the `oxabl.toml` at the revision names, as they were at the revision.
 
 A name that is a file or a folder on disk is a path. Anything else is a revision. A revision is read with `git`, started as a process with no shell and no new dependency (`rev-parse` for the work tree, the top of it and the commit; `cat-file blob <commit>:<path>` for each file). Every file is read from one commit, so a branch that moves during the run does not mix two states. The text is decoded as `[workspace.sources].encoding` says and put in an in-memory file system at the configured path, so the loader sees the base as it sees the new schema.
 
-These are exit 2, each with its reason on stderr: a root that is not in a git work tree, a revision that git does not know, a configured schema file that the revision does not have or that is not in the work tree, a base that did not load whole (a load error, or a directive that the loader does not apply, can hide a difference), and a configured schema that did not load whole.
+The base is the configured schema of the base, not the files of today's configuration. A delta file that the change adds to `[workspace.schema].files` is not in the base, and its directives are the change. A folder in `files` is read at the revision too: its `.df` files at the revision, in the order of their names.
+
+These are exit 2, each with its reason on stderr: a root that is not in a git work tree, a revision that git does not know, a revision with no `oxabl.toml`, a schema file that the `oxabl.toml` at the revision names and the revision does not hold, a base that did not load whole (a load error, or a directive that the loader does not apply, can hide a difference), and a configured schema that did not load whole.
 
 ## What it reads
 
 1. The new schema: the files of `[workspace.schema]`, as `oxabl check` reads them.
 2. The base schema, loaded as the workspace loads its own (with the built-in tables), so that the code resolves against it.
 3. `diff(base, new, hints)` (`docs/design/schema-diff.md`), with `--renames FILE` as for `oxabl db diff`. A diff with no change ends the run: exit 0.
-4. The usage index and the dependency graph of the workspace, **built against the base schema** (`usage_walk::build_walk`, the walk that `oxabl effects` makes with `build_index`). The code uses what the change drops. Against the new schema those uses no longer resolve, so a dropped field would have no use. The code is read as it is on disk.
+4. The usage index and the dependency graph of the workspace, **built against the base schema** (`usage_walk::build_walk`, the walk that `oxabl effects` makes with `build_index`). The code uses what the change drops. Against the new schema those uses no longer resolve, so a dropped field would have no use. The code is read as it is on disk. The whole workspace is read, whatever `PATH` is: a file or a subfolder only finds the workspace root, because a part of the code cannot say that an object is unused.
 
 ## The four reports
 
 In this order:
 
 1. **Findings.** The `.df` lint of the configured files with the `schema` group on (DF008 to DF013 and the rest), with the uses of step 4 as `SchemaUses`, so DF012 and DF013 name their places. A finding is kept when the directive that holds it names a changed object, by any name it holds (the old and the new name of a rename). A directive of an added or removed table counts for all its fields and indexes. A finding on an object that the change leaves alone is dropped.
-2. **Uses.** For each table, field, index and sequence that the change drops or renames, under its name in the base, the places of the code that use it (`UsageUses::object_uses`, the answer DF013 reads, so the two cannot disagree). A table is used by a statement, a field or a table name; a field by a reference or a statement that covers it as part of a record; an index by a search that chooses it (`USE-INDEX` included); a sequence by a `NEXT-VALUE` or `CURRENT-VALUE` that names it. At most 20 places are listed; the count is of all of them.
+2. **Uses.** For each table, field, index and sequence that the change drops or renames, under its name in the base, the places of the code that use it (`UsageUses::object_uses`, the answer DF013 reads, so the two cannot disagree). A table is used by a statement, a field or a table name; a field by a reference or a statement that covers it as part of a record; an index by a search that chooses it (`USE-INDEX` included); a sequence by a `NEXT-VALUE` or `CURRENT-VALUE` that names it, counted by file (the graph has one edge for each file). At most 20 places are listed; the count is of all of them.
 3. **Conflicts.** For each added table and field, the uses that its name makes `ambiguous` (the written part is a prefix of the old and of the new name: the compiler refuses it), `rebinds` (the written part is the new name: it silently means the new field) or `unsure` (an unqualified use of another table that can see the new name: the compiler's answer is not known). The source is `UsageIndex::abbreviation_conflicts`.
+3a. **Not known.** Each program that reads a field whose data type changes (`UsageIndex::field_roots`, on the usage of the base schema), with the field and the reason `the data type changes; oxabl does not type every expression`. The type check does not judge every expression, so no program is called unaffected. The list is printed and does not fail the run.
 4. **Diagnostics.** The roots that the change can affect (`schema_impact::affected`: the dependents of each changed table and sequence, and the roots of the conflicts of step 3), each analysed twice with the same pipeline, once under the base schema and once under the new one (`what_if::compare`). The diagnostics that only the new schema gives are listed. A root whose comparison failed is listed with the reason and is never counted as unchanged. A file that the pass could not read in full is listed and is never counted as safe.
 
 The work of step 4 is two analyses for each affected root, and none for any other. A walk of the workspace is made once.
 
 ## Three states
 
-An object with no use found is `not used` only when the pass has no gap that can hide a use. With a gap it is `not known`. A gap is a dynamic query or buffer, a field named at run time, a statement that the parser skipped, an include that did not expand, a parse that recovered, a file past the analysis limit, a table name that the analysis could not place, and a file that could not be analysed (an encrypted file, for example). For a sequence, a `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` anywhere in the workspace is a gap, and a plain `NEXT-VALUE` of another sequence is not. An object that the pass does not have is `not known` too.
+An object with no use found is `not used` only when the pass has no gap that can hide a use. With a gap it is `not known`. A gap is a dynamic query or buffer, a field named at run time, a statement that the parser skipped, an include that did not expand, a parse that recovered, a file past the analysis limit, a table name that the analysis could not place, and a file that could not be analysed (an encrypted file, for example). For a sequence, a `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` with a computed name anywhere in the workspace is a gap; a plain `NEXT-VALUE` of another sequence is not, and neither is a dynamic call with the literal name of another sequence. An object that the pass does not have is `not known` too.
 
-A count of uses is a lower bound: a use that a gap hides is not counted. A count above 0 is a use that exists.
+A count of uses leaves out the uses that a gap hides, so it can be too low. It can also be too high: a `USE-INDEX` that names an index with the name of a field is counted as a use of that field (see the known limits). So a count above 0 says that a place names the object, not that the place is a use.
 
 ## Exit codes and output
 
@@ -44,7 +47,7 @@ A count of uses is a lower bound: a use that a gap hides is not counted. A count
 - `1`: a finding on a changed object, an object that the change drops or renames and that the code uses (count above 0), an `ambiguous` or `rebinds` name, a new diagnostic, or a root that could not be compared.
 - `2`: a usage or configuration error, no schema, or a base problem listed above.
 
-An `unsure` conflict, a `not known` object, a gap and an unanalysed file are printed and do not fail the run.
+An `unsure` conflict, a `not known` object, a program in `notKnown` (it reads a field whose data type changes), a gap and an unanalysed file are printed and do not fail the run.
 
 The text has a section for each report that has rows, then the gaps, then one summary line. `--json` prints one document:
 
@@ -53,6 +56,7 @@ The text has a section for each report that has rows, then the gaps, then one su
   findings:  [ { file, line, column, code, severity, message } ],
   uses:      [ { object, change, state, count, places } ],
   conflicts: [ { name, kind, place, written, resolved } ],
+  notKnown:  [ { path, field, reason } ],
   diagnostics: { affected, files: [ { path, failed, added: [ { place, code, severity, message } ] } ],
                  unanalysed: [ { path, reason } ] },
   gaps, hintProblems }
@@ -68,7 +72,7 @@ Each row is a change to a base schema of `customer` and `ordhead`, with a sequen
 |---|---|---|---|
 | WI01 | drop `customer.Region` | the field is `used` at each reader; each reader gets `LINT0003` (unknown field) | 201, unknown field |
 | WI02 | rename the table `customer` (with a hint) | `table customer`, `renamed to client`, with its places | 725, unknown or ambiguous table, in each program that names it |
-| WI03 | change a field to another data type | no use row; `LINT0004` (type mismatch) where the field is assigned. **A known gap:** an expression such as `customer.CustName + "x"` | 223, incompatible data types, also for an expression |
+| WI03 | change a field to another data type | no use row; `LINT0004` (type mismatch) where the field is assigned; each program that reads the field is in `notKnown`, because the type check does not judge an expression such as `customer.CustName + "x"` | 223, incompatible data types, also for an expression |
 | WI04 | add `CustNameAlt` beside `CustName` | a conflict, `ambiguous`, at each `customer.CustNam` | 3509, `CustNam` matches more than one field |
 | WI05 | drop the sequence | the sequence is `used` at each `NEXT-VALUE`; `not known` when a dynamic call exists | 3588, sequence not found |
 | WI06 | drop an index | the index is `used` at each search that chooses it, `USE-INDEX` included; the what-if comparison says nothing (known gap of `docs/design/what-if.md`), the uses report covers it | 229, could not find the index |
@@ -79,9 +83,9 @@ Each row is a change to a base schema of `customer` and `ordhead`, with a sequen
 - The uses are those of the analysis. A `USE-INDEX` name that is also a field name can be read as a use of the field (the analysis resolves the operand as an identifier), which makes a field `used` where only an index of its name is written.
 - The code is read as it is on disk; the base is only the schema. A program that was changed together with the schema is read in its new form.
 - A rename is only what `--renames` says. A rename with no hint is a drop and an add, and the uses of the old name are reported as uses of a dropped object.
-- A change of a data type is reported only where the type check sees a mismatch (an assignment). A program that uses the field in an expression that the compiler refuses (error 223) gets no finding, so exit 0 does not say that the compiler accepts every program after such a change.
+- A change of a data type is reported as a new diagnostic only where the type check sees a mismatch (an assignment). A program that uses the field in an expression that the compiler refuses (error 223) gets no finding, so each program that reads a field whose data type changes is listed under `notKnown` and the summary does not say that nothing breaks. The list does not fail the run, as an `unsure` conflict does not.
 - Many dropped fields of one big table walk the rows of that table once for each field.
 
 ## Tests
 
-`crates/oxabl/tests/cli_tests/schema_check_cli.rs` runs the binary in a git repository that each test makes with two commits. It covers a dropped field, the usage built against the base schema, a renamed table with and without a hint, an added field that makes a prefix ambiguous, a dropped sequence with a dynamic call and with a plain read of another sequence, a dropped index, a changed data type, a change that breaks nothing, equal schemas, a `.df` file and a folder as base, a root outside a work tree, an unknown revision, a configured file the revision lacks, DF012 and DF013 with their places, a finding on an unchanged object, a file that could not be analysed, and the JSON. `crates/oxabl_lint/tests/integration/df_deltas.rs` and `crates/oxabl_pipeline/tests/integration/usage_uses.rs` test DF013 and `object_uses`.
+`crates/oxabl/tests/cli_tests/schema_check_cli.rs` runs the binary in a git repository that each test makes with two commits. It covers a dropped field, the usage built against the base schema, a renamed table with and without a hint, an added field that makes a prefix ambiguous, a dropped sequence with a dynamic call and with a plain read of another sequence, a dropped index, a changed data type, a change that breaks nothing, equal schemas, a `.df` file and a folder as base, a root outside a work tree, an unknown revision, a delta file that the change adds, a folder of the base configuration, a file that the configuration at the revision names and the revision lacks, a revision with no `oxabl.toml`, a path that is a file or a subfolder, a git that writes much to its error stream, a program that reads a field of a changed data type, DF012 and DF013 with their places, a finding on an unchanged object, a file that could not be analysed, and the JSON. `crates/oxabl_lint/tests/integration/df_deltas.rs` and `crates/oxabl_pipeline/tests/integration/usage_uses.rs` test DF013 and `object_uses`.

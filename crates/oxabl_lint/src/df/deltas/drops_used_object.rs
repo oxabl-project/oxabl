@@ -33,13 +33,18 @@
 //! the pass over the schema as it was before the delta. It is silent when no
 //! pass is there, which is the case in `oxabl check` (it has no workspace
 //! pass), and for an object that the pass does not know (an object that the
-//! delta adds first, or one that the pass's schema already lacks).
+//! delta adds first, or one that the pass's schema already lacks). In the editor
+//! the delta is read from the buffer while the pass has the schema on disk, so a
+//! delta that is saved and configured is loaded by the next pass and the rule
+//! goes silent: `oxabl db check --against` gives its uses.
 //!
-//! The count is a lower bound: a dynamic query, a statement that the parser
-//! skipped, an include that did not expand and a file that could not be
-//! analysed can use the object and are not counted, and the dynamic calls
-//! `DYNAMIC-NEXT-VALUE` and `DYNAMIC-CURRENT-VALUE` are not counted for a
-//! sequence. An object with a count of 0 gives no finding, whatever the gaps
+//! The count leaves out what a gap hides, so it can be too low: a dynamic query,
+//! a statement that the parser skipped, an include that did not expand and a
+//! file that could not be analysed can use the object and are not counted, and
+//! the dynamic calls `DYNAMIC-NEXT-VALUE` and `DYNAMIC-CURRENT-VALUE` with a
+//! computed name are not counted for a sequence. It can be too high too: a
+//! `USE-INDEX` operand that has the name of a field counts as a use of that
+//! field. An object with a count of 0 gives no finding, whatever the gaps
 //! are: the rule cannot say "used". An `ADD` and an `UPDATE` never fire.
 //!
 //! # OpenEdge results
@@ -205,10 +210,12 @@ fn finding(
     } else {
         "drops"
     };
-    let (plural, verb) = if named.kind == ObjectKind::Index {
-        (if count == 1 { "search" } else { "searches" }, "choose")
-    } else {
-        (if count == 1 { "place" } else { "places" }, "use")
+    // The graph keeps one edge for each file and kind, so a sequence is counted
+    // by file.
+    let (plural, verb) = match named.kind {
+        ObjectKind::Index => (if count == 1 { "search" } else { "searches" }, "choose"),
+        ObjectKind::Sequence => (if count == 1 { "file" } else { "files" }, "use"),
+        _ => (if count == 1 { "place" } else { "places" }, "use"),
     };
     // A singular subject takes the verb with an s.
     let verb = if count == 1 {

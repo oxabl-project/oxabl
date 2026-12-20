@@ -145,6 +145,11 @@ fn df(parts: &[&str]) -> String {
 }
 
 fn workspace() -> tempfile::TempDir {
+    workspace_with(&[])
+}
+
+/// The workspace of the cases, with `extra` programs written too.
+fn workspace_with(extra: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::Builder::new().prefix("wi-").tempdir().unwrap();
     let write = |name: &str, text: &str| {
         let path = dir.path().join(name);
@@ -153,7 +158,7 @@ fn workspace() -> tempfile::TempDir {
     };
     write("oxabl.toml", TOML);
     write("schema.df", &df(&[CUSTOMER, ORDHEAD, SEQUENCES]));
-    for (name, text) in PROGRAMS {
+    for (name, text) in PROGRAMS.iter().chain(extra) {
         write(name, text);
     }
     dir
@@ -198,7 +203,6 @@ fn a_dropped_field_adds_a_finding_to_the_file_that_reads_it_only() {
     assert!(answer.schema.loaded);
     assert_eq!(answer.schema.table_count, 2);
     assert_ne!(answer.schema.revision, 0);
-    assert!(answer.proposed.problems.is_empty());
     assert_eq!(answer.proposed.tables, 2);
     assert_eq!(answer.proposed.sequences, 2);
     assert!(
@@ -271,6 +275,44 @@ fn a_changed_data_type_adds_a_finding_where_the_field_is_assigned() {
 }
 
 #[test]
+fn a_changed_data_type_lists_every_reader_of_the_field_as_not_known() {
+    // The compiler refuses `customer.CustNum + "x"` after the change (step WI03),
+    // and the type check does not see every expression: each program that reads
+    // the field is not known to compile, whether or not a finding is new.
+    let dir = workspace();
+    let mut daemon = Daemon::start(dir.path());
+    let changed = CUSTOMER.replace(
+        "\"CustNum\" OF \"customer\" AS integer",
+        "\"CustNum\" OF \"customer\" AS character",
+    );
+    let request = daemon.replacing(&df(&[&changed, ORDHEAD, SEQUENCES]));
+    let answer = daemon.answer(&request);
+    let mut readers: Vec<String> = answer.dynamic.iter().map(|u| file_name(&u.root)).collect();
+    readers.sort();
+    // `indexed.p` and `number.p` read the field; `name.p` reads another field of
+    // the table and `order.p` another table.
+    assert_eq!(readers, ["indexed.p", "number.p"], "{:?}", answer.dynamic);
+    for gap in &answer.dynamic {
+        assert!(
+            gap.reason.contains("customer.CustNum")
+                && gap
+                    .reason
+                    .contains("the data type changes; oxabl does not type every expression"),
+            "{}",
+            gap.reason
+        );
+    }
+
+    // Control: a change that keeps the data type lists no program.
+    let relabelled = CUSTOMER.replace(
+        "\"CustNum\" OF \"customer\" AS integer\n  ORDER 10",
+        "\"CustNum\" OF \"customer\" AS integer\n  LABEL \"Number\"\n  ORDER 10",
+    );
+    let request = daemon.replacing(&df(&[&relabelled, ORDHEAD, SEQUENCES]));
+    assert!(daemon.answer(&request).dynamic.is_empty());
+}
+
+#[test]
 fn an_added_field_makes_an_abbreviated_use_ambiguous() {
     let dir = workspace();
     let mut daemon = Daemon::start(dir.path());
@@ -310,6 +352,32 @@ fn a_dropped_sequence_adds_a_finding_to_its_readers_and_not_to_the_others() {
     assert!(answer.changes.iter().any(|row| row.object == "sequence"
         && row.name.eq_ignore_ascii_case("cust-seq")
         && row.change == "removed"));
+}
+
+#[test]
+fn a_dynamic_sequence_call_is_a_gap_of_a_dropped_sequence_and_a_plain_one_is_not() {
+    let only_order = "ADD SEQUENCE \"Order-Seq\"\n  INITIAL 1\n  INCREMENT 1\n\n";
+    // The sequence that a computed name reads is known only when the program runs.
+    let dynamic = "DEFINE VARIABLE n AS CHARACTER NO-UNDO.\nDEFINE VARIABLE i AS INT64 NO-UNDO.\n\
+        n = \"Cust-Seq\".\ni = DYNAMIC-NEXT-VALUE(n, \"db\").\nMESSAGE i.\n";
+    let dir = workspace_with(&[("src/dynamic.p", dynamic)]);
+    let mut daemon = Daemon::start(dir.path());
+    let request = daemon.replacing(&df(&[CUSTOMER, ORDHEAD, only_order]));
+    let answer = daemon.answer(&request);
+    let gaps: Vec<String> = answer.dynamic.iter().map(|u| file_name(&u.root)).collect();
+    assert_eq!(gaps, ["dynamic.p"], "{:?}", answer.dynamic);
+    assert!(
+        answer.dynamic[0].reason.contains("DYNAMIC"),
+        "{:?}",
+        answer.dynamic
+    );
+
+    // The control: the plain reads of the workspace make no gap.
+    let dir = workspace();
+    let mut daemon = Daemon::start(dir.path());
+    let request = daemon.replacing(&df(&[CUSTOMER, ORDHEAD, only_order]));
+    let answer = daemon.answer(&request);
+    assert!(answer.dynamic.is_empty(), "{:?}", answer.dynamic);
 }
 
 #[test]
@@ -369,6 +437,30 @@ fn a_proposal_that_does_not_load_is_unavailable() {
         }
         Sourced::Available { value } => panic!("answered: {value:?}"),
     }
+}
+
+#[test]
+fn a_directive_that_the_loader_does_not_apply_is_unavailable_and_not_no_change() {
+    let dir = workspace();
+    let mut daemon = Daemon::start(dir.path());
+    // `CustNum` is in an index: the loader does not apply the drop (a warning),
+    // so the proposed schema would be the current one and hide the change.
+    let request = WhatIfRequest {
+        delta: Some("DROP FIELD \"CustNum\" OF \"customer\"\n\n.\n".to_string()),
+        ..WhatIfRequest::default()
+    };
+    match daemon.ask(&request).expect("served") {
+        Sourced::Unavailable { reason } => {
+            assert!(reason.contains("does not load"), "{reason}")
+        }
+        Sourced::Available { value } => panic!("answered: {value:?}"),
+    }
+    // Control: a drop that applies is answered.
+    let request = WhatIfRequest {
+        delta: Some("DROP FIELD \"CustName\" OF \"customer\"\n\n.\n".to_string()),
+        ..WhatIfRequest::default()
+    };
+    assert!(!daemon.answer(&request).changes.is_empty());
 }
 
 #[test]
@@ -476,6 +568,9 @@ fn the_answer_serialises_with_camel_case_names() {
     ] {
         assert!(value.get(key).is_some(), "no `{key}` in {value}");
     }
+    // A proposal that does not load is unavailable, so the answer has no list of
+    // load problems that could never be filled.
+    assert_eq!(value["proposed"], json!({"tables": 2, "sequences": 2}));
     // The schema is the current one: it is identified, and nothing changed.
     assert_eq!(value["schema"]["loaded"], json!(true));
     assert_eq!(value["changes"], json!([]));

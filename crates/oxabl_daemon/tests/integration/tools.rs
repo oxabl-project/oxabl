@@ -1240,3 +1240,40 @@ fn schema_diff_reads_nothing_outside_the_workspace() {
     let inside = daemon.tool(json!({"tool": "schema_diff", "a": "a.df", "b": "a.df"}));
     assert!(!inside.is_error, "got {}", inside.text);
 }
+
+/// How many waits for a usage pass the work of `label` started. A test build
+/// counts them (`daemon.usage-prepare`).
+fn usage_waits(label: &str) -> usize {
+    oxabl_common::test_tally::counts()
+        .expect("the test build counts events")
+        .into_iter()
+        .filter(|(name, event, _)| name == label && *event == "daemon.usage-prepare")
+        .map(|(.., count)| count)
+        .sum()
+}
+
+#[test]
+fn the_what_if_tool_waits_for_the_pass_once_within_its_budget() {
+    // A second wait would have no budget: an edit between the two would make the
+    // call wait for a whole new pass.
+    let dir = shop(&[(
+        "a.p",
+        "FIND FIRST Customer NO-LOCK.\nDISPLAY Customer.Name.\n",
+    )]);
+    let mut daemon = Daemon::start(dir.path());
+    let result = oxabl_common::test_tally::within(
+        || "what-if-tool".to_string(),
+        || {
+            daemon.tool(json!({
+                "tool": "what_if",
+                "delta": "RENAME TABLE \"Customer\" TO \"Client\"\n\n.\n"
+            }))
+        },
+    );
+    assert!(
+        result.text.contains("unknown field `Name`"),
+        "{}",
+        result.text
+    );
+    assert_eq!(usage_waits("what-if-tool"), 1);
+}

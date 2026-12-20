@@ -643,6 +643,7 @@ pub(crate) fn prepare_until(
     stop: &dyn Fn() -> bool,
     cancel: &AtomicBool,
 ) -> Result<Prepared, MethodError> {
+    oxabl_common::test_tally::count("daemon.usage-prepare");
     host.with(|sessions| sessions.for_root(root).want_usage());
     let waiting = || {};
     let graph = match pass_or_stop(host, root, stop, &waiting, usage_graph) {

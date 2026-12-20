@@ -16,7 +16,10 @@ use oxabl_daemon_protocol::{
     ByteSpan, DiagnosticRow, ProposedSchema, SchemaChangeRow, Sourced, UsageUnknown, WhatIfFile,
     WhatIfRequest, WhatIfResponse, method,
 };
-use oxabl_pipeline::schema_impact::{Affected, ChangedNames, affected, changed_names};
+use oxabl_pipeline::Subject;
+use oxabl_pipeline::schema_impact::{
+    Affected, ChangedNames, RETYPED_REASON, affected, changed_names,
+};
 use oxabl_pipeline::usage::{MAX_GAPS, Window};
 use oxabl_pipeline::what_if::{
     Found, MAX_PROPOSED_BYTES, ProposedError, WhatIfInput, compare, proposed_schema,
@@ -32,6 +35,8 @@ use crate::usage::{Prepared, Ready, clamp_u32, lookup_table, prepare, unknown};
 const DEFAULT_LIMIT: u32 = 500;
 /// The most roots a request may ask to analyse.
 const MAX_LIMIT: u32 = 5000;
+/// Programs that read a retyped field that an answer lists at most.
+const MAX_RETYPED: usize = 5000;
 /// Differences of the schemas an answer lists at most.
 const MAX_CHANGES: usize = 1000;
 
@@ -70,6 +75,17 @@ pub fn answer_what_if(
     cancel: &AtomicBool,
 ) -> Result<Option<Sourced<WhatIfResponse>>, MethodError> {
     hold_for_tests(root, request);
+    check_size(request)?;
+    let ready = match prepare(host, root, cancel)? {
+        Prepared::Stopped => return Ok(None),
+        Prepared::Unavailable(reason) => return Ok(Some(Sourced::unavailable(reason))),
+        Prepared::Ready(ready) => *ready,
+    };
+    answer_what_if_ready(host, root, request, &ready, cancel)
+}
+
+/// The texts of a request together are at most [`MAX_PROPOSED_BYTES`].
+fn check_size(request: &WhatIfRequest) -> Result<(), MethodError> {
     let bytes: usize = request
         .files
         .iter()
@@ -79,11 +95,20 @@ pub fn answer_what_if(
     if bytes > MAX_PROPOSED_BYTES {
         return Err(MethodError::invalid_params(ProposedError::TooLarge));
     }
-    let ready = match prepare(host, root, cancel)? {
-        Prepared::Stopped => return Ok(None),
-        Prepared::Unavailable(reason) => return Ok(Some(Sourced::unavailable(reason))),
-        Prepared::Ready(ready) => *ready,
-    };
+    Ok(())
+}
+
+/// [`answer_what_if`] for a caller that has waited for the pass already, within
+/// a budget of its own: it does not wait again, so an edit after the first wait
+/// cannot start a second one with no budget.
+pub(crate) fn answer_what_if_ready(
+    host: &SessionHost,
+    root: &Path,
+    request: &WhatIfRequest,
+    ready: &Ready,
+    cancel: &AtomicBool,
+) -> Result<Option<Sourced<WhatIfResponse>>, MethodError> {
+    check_size(request)?;
     let config = &ready.workspace.config;
     let overlay = host.with(|sessions| sessions.for_root(root).buffer_overlay());
     // A what-if reads every file fresh: no stamp of an earlier pass applies to a
@@ -103,7 +128,7 @@ pub fn answer_what_if(
         ))));
     }
     let limit = request.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT) as usize;
-    let plan = Plan::of(&ready, &proposed.schema, limit);
+    let plan = Plan::of(ready, &proposed.schema, limit);
     let Some(outcomes) = compare(&WhatIfInput {
         config,
         proposed: Arc::clone(&proposed.schema),
@@ -114,7 +139,7 @@ pub fn answer_what_if(
     }) else {
         return Ok(None);
     };
-    let value = plan.response(&ready, &proposed.schema, outcomes);
+    let value = plan.response(ready, &proposed.schema, outcomes);
     Ok(Some(Sourced::Available { value }))
 }
 
@@ -164,7 +189,6 @@ impl Plan {
             proposed: ProposedSchema {
                 tables: clamp_u32(proposed.len()),
                 sequences: clamp_u32(proposed.sequences().count()),
-                problems: Vec::new(),
             },
             freshness: ready.freshness.clone(),
             provenance: ready.provenance.clone(),
@@ -206,9 +230,60 @@ fn jobs() -> usize {
         .max(1)
 }
 
+/// What can use a changed name and that no finding shows: the gaps of the usage
+/// rows for the changed tables, and the callers of `DYNAMIC-NEXT-VALUE` and
+/// `DYNAMIC-CURRENT-VALUE` for the changed sequences.
+fn dynamic_gaps(ready: &Ready, changed: &ChangedNames) -> Vec<UsageUnknown> {
+    let mut gaps = table_gaps(ready, changed);
+    if !changed.sequences.is_empty() {
+        gaps.extend(dynamic_sequence_callers(ready));
+    }
+    gaps.extend(retyped_readers(ready, changed));
+    gaps
+}
+
+/// The programs that read a field whose data type changes. The type check does
+/// not judge every expression, so none of them is known to compile.
+fn retyped_readers(ready: &Ready, changed: &ChangedNames) -> Vec<UsageUnknown> {
+    let schema = &ready.workspace.config.schema;
+    let mut out = Vec::new();
+    for (table, field) in &changed.retyped_fields {
+        let roots = ready.index.field_roots(schema, table, field);
+        for root in roots.into_iter().flatten() {
+            out.push(UsageUnknown {
+                root,
+                unit: None,
+                reason: format!("{table}.{field}: {RETYPED_REASON}"),
+                place: None,
+            });
+        }
+    }
+    out.truncate(MAX_RETYPED);
+    out
+}
+
+/// The files whose computed sequence name can read any sequence. A runtime read
+/// is no compile-time finding, so these files are a gap for each changed
+/// sequence, never a "safe".
+fn dynamic_sequence_callers(ready: &Ready) -> impl Iterator<Item = UsageUnknown> {
+    let callers = ready.workspace.graph.dependents(&Subject::any_sequence());
+    let files: Vec<PathBuf> = callers
+        .files()
+        .into_iter()
+        .take(MAX_GAPS)
+        .map(Path::to_path_buf)
+        .collect();
+    files.into_iter().map(|file| UsageUnknown {
+        root: file,
+        unit: None,
+        reason: "DYNAMIC-NEXT-VALUE or DYNAMIC-CURRENT-VALUE can read any sequence".to_string(),
+        place: None,
+    })
+}
+
 /// The gaps of the usage rows, for the changed tables: each can hide a use of
 /// any table. They are the same for every table, so one table gives them all.
-fn dynamic_gaps(ready: &Ready, changed: &ChangedNames) -> Vec<UsageUnknown> {
+fn table_gaps(ready: &Ready, changed: &ChangedNames) -> Vec<UsageUnknown> {
     let schema = &ready.workspace.config.schema;
     let Some(table) = changed
         .tables
@@ -276,24 +351,25 @@ fn attribute_texts(attributes: &[AttrChange]) -> Vec<String> {
 }
 
 /// The differences of the diff as rows, at most [`MAX_CHANGES`], and whether
-/// there were more.
+/// there were more. Removed objects come first, then renamed, changed and added
+/// ones, so that the cut of a long list drops the least important rows: an
+/// object that the change adds breaks no code.
 fn change_rows(schema_diff: &SchemaDiff) -> (Vec<SchemaChangeRow>, bool) {
-    let mut rows: Vec<SchemaChangeRow> = Vec::new();
-    let mut total = 0usize;
+    let mut rows: Vec<(u8, SchemaChangeRow)> = Vec::new();
     let mut push =
         |object: &str, name: String, change: &ObjectChange, attributes: &[AttrChange]| {
-            let Some(change) = change_text(change) else {
+            let Some(text) = change_text(change) else {
                 return;
             };
-            total += 1;
-            if rows.len() < MAX_CHANGES {
-                rows.push(SchemaChangeRow {
+            rows.push((
+                change_rank(change),
+                SchemaChangeRow {
                     object: object.to_string(),
                     name,
-                    change,
+                    change: text,
                     attributes: attribute_texts(attributes),
-                });
-            }
+                },
+            ));
         };
     for table in &schema_diff.tables {
         push(
@@ -319,5 +395,20 @@ fn change_rows(schema_diff: &SchemaDiff) -> (Vec<SchemaChangeRow>, bool) {
             &sequence.attributes,
         );
     }
-    (rows, total > MAX_CHANGES)
+    // The sort is stable: the order of the diff holds inside a rank.
+    rows.sort_by_key(|(rank, _)| *rank);
+    let truncated = rows.len() > MAX_CHANGES;
+    rows.truncate(MAX_CHANGES);
+    (rows.into_iter().map(|(_, row)| row).collect(), truncated)
+}
+
+/// How early a change is listed: what removes a name breaks code, what adds one
+/// rarely does.
+fn change_rank(change: &ObjectChange) -> u8 {
+    match change {
+        ObjectChange::Removed => 0,
+        ObjectChange::Renamed { .. } => 1,
+        ObjectChange::Changed => 2,
+        ObjectChange::Added | ObjectChange::Same => 3,
+    }
 }

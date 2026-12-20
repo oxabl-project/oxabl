@@ -4,7 +4,7 @@
 //!
 //! Both read the last workspace pass and never start one.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxabl_lint::{SchemaObject, SchemaUses};
@@ -100,7 +100,9 @@ pub struct ObjectUses {
     /// `limit` that was asked.
     pub places: Vec<PlaceUsage>,
     /// How many distinct places use the object. A place that a gap of the pass
-    /// can hide is not counted, so this is a lower bound.
+    /// can hide is not counted, so this can be too low; a `USE-INDEX` operand
+    /// with the name of a field is counted as a use of that field, so it can be
+    /// too high.
     pub total: usize,
 }
 
@@ -148,6 +150,32 @@ impl UsageIndex {
             self.collect_object_rows(slot, (wanted, position), &mut found);
         }
         Some(self.object_places(found, limit))
+    }
+
+    /// The roots with a row that uses the field `table.field`: a reference to
+    /// it, or a statement that covers it as part of a record. In the order of
+    /// the paths, each once. `None` when the schema has no such field.
+    pub fn field_roots(&self, schema: &Schema, table: &str, field: &str) -> Option<Vec<PathBuf>> {
+        let id = schema.table_id(&fold_atom(table))?;
+        let def = schema.get_by_id(id)?;
+        let found = def.field(field)?;
+        let position = def.fields.iter().position(|f| std::ptr::eq(f, found))?;
+        let position = u16::try_from(position).ok()?;
+        let mut parts: Vec<u32> = Vec::new();
+        if let Some(slot) = self.slots.get(&id) {
+            let mut found: Vec<(RowRef, super::UsagePlace)> = Vec::new();
+            self.collect_object_rows(slot, (Wanted::Field(field), position), &mut found);
+            parts.extend(found.iter().map(|(at, _)| at.part));
+        }
+        parts.sort_unstable();
+        parts.dedup();
+        let mut roots: Vec<PathBuf> = parts
+            .into_iter()
+            .map(|part| self.root_of(part).to_path_buf())
+            .collect();
+        roots.sort();
+        roots.dedup();
+        Some(roots)
     }
 
     /// The rows of `slot` that use the object, with their places.

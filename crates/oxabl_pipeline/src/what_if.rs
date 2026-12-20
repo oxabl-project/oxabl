@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_index::SharedFacts;
-use oxabl_schema::{Schema, SchemaLoader};
+use oxabl_schema::{SCHEMA0020, Schema, SchemaLoader};
 use oxabl_workspace::{DirEntry, FileSystem};
 
 use crate::{LintPipeline, LintResult, PipelineConfig};
@@ -57,7 +57,8 @@ impl std::fmt::Display for ProposedError {
 #[derive(Debug, Clone)]
 pub struct ProposedSchema {
     pub schema: Arc<Schema>,
-    /// The messages of the load diagnostics of severity error, at most
+    /// The messages of the load diagnostics of severity error and of a directive
+    /// that the loader did not apply, at most
     /// [`MAX_PROBLEMS`]. A proposal with a problem is no schema to judge the
     /// code by: callers fail closed.
     pub problems: Vec<String>,
@@ -159,7 +160,11 @@ pub fn proposed_schema(
     let (schema, diagnostics) = SchemaLoader::load_files(&paths, &overlay);
     let problems = diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+        // A directive that the loader does not apply (`SCHEMA0020`) would leave
+        // the proposed schema as it was, and hide the change.
+        .filter(|diagnostic| {
+            diagnostic.severity == Severity::Error || diagnostic.code.0 == SCHEMA0020
+        })
         .take(MAX_PROBLEMS)
         .map(|diagnostic| diagnostic.message.clone())
         .collect();

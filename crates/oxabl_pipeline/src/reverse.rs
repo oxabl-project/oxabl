@@ -1393,24 +1393,34 @@ impl ReverseGraph {
     /// well as its resolved dependents: a file that is created or renamed into
     /// place must rebuild the files that could not find it before.
     pub fn rebuild_set(&self, subject: &Subject) -> Vec<PathBuf> {
+        self.rebuild_set_of(std::slice::from_ref(subject))
+    }
+
+    /// The rebuild set of several subjects together: one walk, each file once,
+    /// so the cost does not grow with the number of subjects times the files.
+    pub fn rebuild_set_of(&self, subjects: &[Subject]) -> Vec<PathBuf> {
         let mut seen: FxHashSet<GraphFileId> = FxHashSet::default();
-        // The subject file, when the pass did not cover it (an include that no
-        // root lists): it has no id.
-        let mut outside: Option<&Path> = None;
+        // The subject files, when the pass did not cover them (an include that
+        // no root lists): they have no id.
+        let mut outside: Vec<&Path> = Vec::new();
         let mut queue: VecDeque<GraphFileId> = VecDeque::new();
 
-        if let Subject::File(path) = subject {
-            match self.file_id(path) {
-                Some(id) => {
-                    seen.insert(id);
+        for subject in subjects {
+            if let Subject::File(path) = subject {
+                match self.file_id(path) {
+                    Some(id) => {
+                        seen.insert(id);
+                    }
+                    None => outside.push(path),
                 }
-                None => outside = Some(path),
             }
         }
         // Each file is walked once, when it is first reached.
-        for row in self.unresolved_naming(subject) {
-            if seen.insert(row.file) {
-                queue.push_back(row.file);
+        for subject in subjects {
+            for row in self.unresolved_naming(subject) {
+                if seen.insert(row.file) {
+                    queue.push_back(row.file);
+                }
             }
         }
         let mut walk = |rows: &[FileEdge], queue: &mut VecDeque<GraphFileId>| {
@@ -1420,7 +1430,9 @@ impl ReverseGraph {
                 }
             }
         };
-        walk(self.file_edges(subject), &mut queue);
+        for subject in subjects {
+            walk(self.file_edges(subject), &mut queue);
+        }
         while let Some(current) = queue.pop_front() {
             let owner = Subject::File(self.file_path(current).to_path_buf());
             walk(self.file_edges(&owner), &mut queue);
@@ -1432,10 +1444,11 @@ impl ReverseGraph {
             .into_iter()
             .map(|id| self.file_path(id).to_path_buf())
             .collect();
-        if let Some(path) = outside {
+        for path in outside {
             let at = out.partition_point(|kept| cmp_paths(kept, path).is_lt());
             out.insert(at, path.to_path_buf());
         }
+        out.dedup();
         out
     }
 

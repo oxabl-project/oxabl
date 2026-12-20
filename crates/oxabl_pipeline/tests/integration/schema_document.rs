@@ -700,7 +700,7 @@ fn object_named(text: &str, quoted: &str, n: usize) -> Option<SchemaObject> {
     object_at(&tree(text), at(text, quoted, n) + 1)
 }
 
-// The forms of the names of a header, one row for each (R-forms): the object
+// The forms of the names of a header, one row for each: the object
 // that each name stands for.
 #[test]
 fn each_form_of_a_header_names_the_objects_it_places() {

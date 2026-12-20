@@ -107,9 +107,13 @@ impl Workspace {
     }
 
     fn check(&self, args: &[&str]) -> Output {
+        self.check_at(&self.root, args)
+    }
+
+    fn check_at(&self, path: &std::path::Path, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_oxabl"))
             .args(["db", "check"])
-            .arg(&self.root)
+            .arg(path)
             .args(args)
             .env("GIT_CEILING_DIRECTORIES", self.tmp.path())
             .output()
@@ -244,6 +248,12 @@ fn a_dropped_sequence_is_used_where_the_graph_has_an_edge_of_its_name() {
     let sequence = row(&json, "sequence NextCust");
     assert_eq!(sequence["count"], 1);
     assert_eq!(sequence["places"], serde_json::json!(["a.p:5"]));
+    // A sequence is counted by file: two reads in one file are one use.
+    let text = out(&ws.check(&["--against", "HEAD~1"]));
+    assert!(
+        text.contains("sequence NextCust (dropped): used in 1 file\n"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -267,6 +277,34 @@ fn a_renamed_sequence_with_a_hint_is_one_renamed_object_and_not_a_drop_and_an_ad
 }
 
 #[test]
+fn a_file_or_folder_as_the_path_still_reads_the_whole_workspace() {
+    // `b.p` and `sub/c.p` are the only readers of the dropped sequence.
+    let reader = "DEFINE VARIABLE i AS INT64 NO-UNDO.\ni = NEXT-VALUE(NextCust).\n";
+    let ws = Workspace::new(
+        &schema(REGION, NEXT_CUST, "c"),
+        &[("a.p", A), ("b.p", reader)],
+    );
+    std::fs::create_dir_all(ws.root.join("sub")).unwrap();
+    ws.write("sub/c.p", reader);
+    ws.commit("base");
+    ws.write("db/shop.df", &schema(REGION, "", "c"));
+    ws.commit("change");
+    for path in [ws.root.clone(), ws.root.join("a.p"), ws.root.join("sub")] {
+        let output = ws.check_at(&path, &["--against", "HEAD~1", "--json"]);
+        let json: Value = serde_json::from_str(&out(&output)).unwrap();
+        // Used in the three files, wherever the path points: never "not used".
+        let sequence = row(&json, "sequence NextCust");
+        assert_eq!(
+            (sequence["count"].as_u64(), sequence["state"].as_str()),
+            (Some(3), Some("used")),
+            "path {}: {json:#}",
+            path.display()
+        );
+        assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    }
+}
+
+#[test]
 fn a_dynamic_sequence_call_makes_a_dropped_sequence_not_known_and_a_plain_one_does_not() {
     let dynamic = "DEFINE VARIABLE n AS CHARACTER NO-UNDO.\nDEFINE VARIABLE i AS INT64 NO-UNDO.\n\
                    i = DYNAMIC-NEXT-VALUE(n, \"db\").\n";
@@ -287,15 +325,21 @@ fn a_dynamic_sequence_call_makes_a_dropped_sequence_not_known_and_a_plain_one_do
         (sequence["count"].as_u64(), sequence["state"].as_str()),
         (Some(0), Some("not known"))
     );
-    // Control: a plain read of another sequence is no gap for `NextCust`.
-    let ws = Workspace::two_commits(&before, &after, &[("p.p", plain_other)]);
-    let (code, json) = ws.json(&["--against", "HEAD~1"]);
-    assert_eq!(code, Some(0), "{json:#}");
-    let sequence = row(&json, "sequence NextCust");
-    assert_eq!(
-        (sequence["count"].as_u64(), sequence["state"].as_str()),
-        (Some(0), Some("not used"))
-    );
+    // Control: a plain read of another sequence is no gap for `NextCust`, and a
+    // dynamic call with the literal name of another sequence is none either.
+    let literal_other =
+        "DEFINE VARIABLE i AS INT64 NO-UNDO.\ni = DYNAMIC-NEXT-VALUE(\"OtherSeq\").\n";
+    for program in [plain_other, literal_other] {
+        let ws = Workspace::two_commits(&before, &after, &[("p.p", program)]);
+        let (code, json) = ws.json(&["--against", "HEAD~1"]);
+        assert_eq!(code, Some(0), "{program}: {json:#}");
+        let sequence = row(&json, "sequence NextCust");
+        assert_eq!(
+            (sequence["count"].as_u64(), sequence["state"].as_str()),
+            (Some(0), Some("not used")),
+            "{program}"
+        );
+    }
 }
 
 #[test]
@@ -342,6 +386,51 @@ fn a_changed_data_type_shows_as_a_new_diagnostic_where_the_field_is_assigned() {
     assert_eq!(added["place"], "a.p:3");
     // A data type change drops nothing and renames nothing.
     assert_eq!(json["uses"], serde_json::json!([]));
+}
+
+#[test]
+fn a_changed_data_type_lists_every_reader_of_the_field_as_not_known_and_does_not_fail() {
+    // After the change the compiler refuses `customer.CustNum + 1` as an
+    // incompatible expression (step WI03); oxabl does not type every expression.
+    let reads_number = "FIND FIRST customer NO-LOCK.\nDISPLAY customer.CustNum + 1.\n";
+    let reads_name = "FIND FIRST customer NO-LOCK.\nDISPLAY customer.CustName.\n";
+    let before = schema("", "", "c");
+    let after = before.replace(
+        "\"CustNum\" OF \"customer\" AS integer",
+        "\"CustNum\" OF \"customer\" AS character",
+    );
+    assert_ne!(before, after);
+    let ws = Workspace::two_commits(
+        &before,
+        &after,
+        &[("num.p", reads_number), ("name.p", reads_name)],
+    );
+    let (code, json) = ws.json(&["--against", "HEAD~1"]);
+    // Printed, as an `unsure` conflict is, and not a failure.
+    assert_eq!(code, Some(0), "{json:#}");
+    let unknown = json["notKnown"].as_array().unwrap();
+    assert_eq!(unknown.len(), 1, "{json:#}");
+    assert_eq!(unknown[0]["path"], "num.p");
+    assert_eq!(unknown[0]["field"], "customer.CustNum");
+    assert_eq!(
+        unknown[0]["reason"],
+        "the data type changes; oxabl does not type every expression"
+    );
+    let text = out(&ws.check(&["--against", "HEAD~1"]));
+    assert!(
+        text.contains("num.p: customer.CustNum: the data type changes"),
+        "{text}"
+    );
+    assert!(!text.contains("name.p"), "{text}");
+    // The run does not claim that nothing breaks.
+    assert!(!text.contains("nothing in the code breaks"), "{text}");
+
+    // Control: a change that keeps the data type lists no program.
+    let relabelled = schema("", "", "other");
+    let ws = Workspace::two_commits(&before, &relabelled, &[("num.p", reads_number)]);
+    let (code, json) = ws.json(&["--against", "HEAD~1"]);
+    assert_eq!(code, Some(0), "{json:#}");
+    assert_eq!(json["notKnown"], serde_json::json!([]));
 }
 
 #[test]
@@ -428,18 +517,73 @@ fn a_revision_that_git_does_not_know_exits_2() {
 }
 
 #[test]
-fn a_configured_file_that_the_revision_lacks_exits_2() {
+fn a_delta_that_the_change_adds_is_not_in_the_base() {
     let ws = Workspace::new(&schema(REGION, "", "c"), &[("a.p", A)]);
     ws.commit("base");
-    ws.write("db/more.df", ".\n");
+    // The change adds the delta file and names it in the configuration.
+    ws.write(
+        "db/delta.df",
+        "DROP FIELD \"Region\" OF \"customer\"\n\n.\n",
+    );
+    ws.write(
+        "oxabl.toml",
+        &CONFIG.replace("\"db/shop.df\"", "\"db/shop.df\", \"db/delta.df\""),
+    );
+    let (code, json) = ws.json(&["--against", "HEAD"]);
+    assert_eq!(code, Some(1), "{json:#}");
+    assert_eq!(row(&json, "field customer.Region")["count"], 1);
+    // The delta is new: the change has no other difference.
+    assert_eq!(json["changes"], 1, "{json:#}");
+}
+
+#[test]
+fn a_folder_of_the_base_configuration_is_read_at_the_revision() {
+    let folder_config = CONFIG.replace("\"db/shop.df\"", "\"db\"");
+    let ws = Workspace::new(&schema(REGION, "", "c"), &[("a.p", A)]);
+    ws.write("oxabl.toml", &folder_config);
+    ws.commit("base");
+    // A file that the folder gains is not in the base.
+    ws.write(
+        "db/zdelta.df",
+        "DROP FIELD \"Region\" OF \"customer\"\n\n.\n",
+    );
+    let (code, json) = ws.json(&["--against", "HEAD"]);
+    assert_eq!(code, Some(1), "{json:#}");
+    assert_eq!(row(&json, "field customer.Region")["count"], 1);
+}
+
+#[test]
+fn a_file_that_the_configuration_at_the_revision_names_and_the_revision_lacks_exits_2() {
+    let ws = Workspace::new(&schema(REGION, "", "c"), &[("a.p", A)]);
     ws.write(
         "oxabl.toml",
         &CONFIG.replace("\"db/shop.df\"", "\"db/shop.df\", \"db/more.df\""),
     );
+    // The file is on disk and is not in the commit.
+    ws.write("db/more.df", ".\n");
+    ws.git(&["init", "-q"]);
+    ws.git(&["add", "oxabl.toml", "db/shop.df", "a.p"]);
+    ws.git(&["commit", "-q", "-m", "base"]);
     let output = ws.check(&["--against", "HEAD"]);
     assert_eq!(output.status.code(), Some(2), "{}", out(&output));
     assert!(
         err(&output).contains("has no schema file db/more.df"),
+        "{}",
+        err(&output)
+    );
+}
+
+#[test]
+fn a_revision_with_no_configuration_exits_2() {
+    let ws = Workspace::new(&schema(REGION, "", "c"), &[("a.p", A)]);
+    // The configuration is new: the base has no schema file to read.
+    ws.git(&["init", "-q"]);
+    ws.git(&["add", "db/shop.df", "a.p"]);
+    ws.git(&["commit", "-q", "-m", "base"]);
+    let output = ws.check(&["--against", "HEAD"]);
+    assert_eq!(output.status.code(), Some(2), "{}", out(&output));
+    assert!(
+        err(&output).contains("has no oxabl.toml"),
         "{}",
         err(&output)
     );
@@ -570,4 +714,45 @@ fn the_json_has_the_four_lists_and_the_text_has_the_same_facts() {
     for object in ["field customer.Region", "sequence NextCust"] {
         assert!(text.contains(object), "{text}");
     }
+}
+
+/// A `git` that says far more on its error stream than is kept must still be
+/// read to its end: when the pipe closes early, git dies of the closed pipe
+/// and a call that succeeded counts as a failure.
+#[cfg(unix)]
+#[test]
+fn a_git_that_writes_a_lot_to_its_error_stream_still_gives_its_answer() {
+    use std::os::unix::fs::PermissionsExt;
+    let ws = Workspace::new(&schema(REGION, "", "c"), &[("a.p", A)]);
+    let bin = ws.tmp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("git");
+    // The shell builtin dies of the closed pipe, as git does.
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\ni=0\nwhile [ $i -lt 400 ]; do printf '%01000d' 0 >&2; i=$((i+1)); done\n\
+         echo true\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+        .args(["db", "check"])
+        .arg(&ws.root)
+        .args(["--against", "HEAD"])
+        .env("PATH", path)
+        .env("GIT_CEILING_DIRECTORIES", ws.tmp.path())
+        .output()
+        .unwrap();
+    // The first call of git answered `true`: the failure is a later one.
+    assert_eq!(output.status.code(), Some(2), "{}", err(&output));
+    assert!(
+        !err(&output).contains("is not in a git work tree"),
+        "{}",
+        err(&output)
+    );
 }

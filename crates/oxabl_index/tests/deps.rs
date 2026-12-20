@@ -1017,9 +1017,28 @@ fn a_dynamic_sequence_call_is_an_edge_to_every_sequence() {
         );
         assert_eq!(sequence_edges(&source), vec!["*"], "{call}");
     }
-    // A literal operand names its sequence and is still a dynamic call.
+}
+
+#[test]
+fn a_dynamic_call_with_a_literal_name_is_an_edge_to_that_sequence_only() {
+    // The literal names one sequence of the schema: no other sequence can be read.
     let literal = "DEFINE VARIABLE i AS INT64 NO-UNDO.\ni = DYNAMIC-NEXT-VALUE(\"Cust-Seq\").\n";
-    assert_eq!(sequence_edges(literal), vec!["*", "cust-seq"]);
+    assert_eq!(sequence_edges(literal), vec!["cust-seq"]);
+    let current =
+        "DEFINE VARIABLE i AS INT64 NO-UNDO.\ni = DYNAMIC-CURRENT-VALUE(\"Order-Seq\", \"db\").\n";
+    assert_eq!(sequence_edges(current), vec!["order-seq"]);
+    // Control: a computed operand, in the same file as a literal one, still can
+    // read any sequence.
+    let both = "DEFINE VARIABLE name AS CHARACTER NO-UNDO.\nDEFINE VARIABLE i AS INT64 NO-UNDO.\n\
+                i = DYNAMIC-NEXT-VALUE(\"Cust-Seq\").\ni = DYNAMIC-NEXT-VALUE(name).\n";
+    assert_eq!(sequence_edges(both), vec!["*", "cust-seq"]);
+    // An operand that is no plain string literal is computed.
+    let joined =
+        "DEFINE VARIABLE i AS INT64 NO-UNDO.\ni = DYNAMIC-NEXT-VALUE(\"Cust\" + \"-Seq\").\n";
+    assert_eq!(sequence_edges(joined), vec!["*"]);
+    // A literal names one sequence, also when the schema lacks it: no edge at all.
+    let unknown = "DEFINE VARIABLE i AS INT64 NO-UNDO.\ni = DYNAMIC-NEXT-VALUE(\"Nope-Seq\").\n";
+    assert!(sequence_edges(unknown).is_empty());
 }
 
 #[test]

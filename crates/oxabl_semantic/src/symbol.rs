@@ -592,6 +592,10 @@ struct SymbolSideMaps {
     unusable_class_files: FxHashMap<OxablAtom, IndexedFileId>,
     /// Every `RUN` target that did not link, in walk order.
     unlinked_runs: Vec<UnlinkedRun>,
+    /// Whether the file calls `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE`
+    /// with a name that is not one string literal, so the call can read any
+    /// sequence.
+    computed_sequence_call: bool,
     /// Every place this file names a class whose lookup is in
     /// [`Self::class_lookups`], keyed the same way, in walk order.
     ///
@@ -1041,6 +1045,21 @@ impl SymbolTable {
     /// Record a `RUN` target that did not link.
     pub fn record_unlinked_run(&mut self, run: UnlinkedRun) {
         self.side_mut().unlinked_runs.push(run);
+    }
+
+    /// Record a call of `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` that can
+    /// read any sequence.
+    pub fn record_computed_sequence_call(&mut self) {
+        self.side_mut().computed_sequence_call = true;
+    }
+
+    /// Whether the file calls `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE`
+    /// with a name that can be any sequence. A call whose operand is one string
+    /// literal names that sequence and no other.
+    pub fn has_computed_sequence_call(&self) -> bool {
+        self.side
+            .as_deref()
+            .is_some_and(|side| side.computed_sequence_call)
     }
 
     /// Every `RUN` target that did not link, in walk order.

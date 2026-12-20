@@ -140,8 +140,10 @@ pub trait SchemaUses {
     /// The places (already formatted `path:line`) that use `object`, at most
     /// `limit`, and their count; `None` when they are not known: no pass has
     /// run, or the pass does not have the object. A use that a gap of the pass
-    /// may hide is not counted, so the count is a lower bound, and a count of 0
-    /// does not say that nothing uses the object.
+    /// may hide is not counted, so the count can be too low, and a count of 0
+    /// does not say that nothing uses the object. A `USE-INDEX` operand with the
+    /// name of a field is counted as a use of that field, so the count can be
+    /// too high.
     ///
     /// The provided body says "not known", so an implementation that predates
     /// the method keeps compiling and the rules that need it stay silent.
