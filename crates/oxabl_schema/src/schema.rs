@@ -241,6 +241,19 @@ impl Field {
     /// The `extras` key that marks an `INITIAL "?"`: a string, not the unknown value.
     pub const INITIAL_QUOTED: &'static str = "INITIAL-QUOTED";
 
+    /// The `MAX-WIDTH` that the database holds: a loaded `SQL-WIDTH` replaces
+    /// it (step PR01), and the model keeps that attribute as an extra. The
+    /// diff and the `UPDATE` of a delta read this, not `max_width`, so that a
+    /// change of width has one value in both.
+    pub fn stored_max_width(&self) -> Option<u32> {
+        self.extras
+            .iter()
+            .rev()
+            .find(|(key, _)| key.as_str() == "sql-width")
+            .and_then(|(_, value)| value.trim().parse::<u32>().ok())
+            .or(self.max_width)
+    }
+
     /// Whether the field starts at the unknown value `?`: its `INITIAL` is the
     /// bare `?` that a `.df` writes for it, not a string.
     pub fn initial_is_unknown(&self) -> bool {

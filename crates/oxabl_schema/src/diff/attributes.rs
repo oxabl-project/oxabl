@@ -10,8 +10,9 @@
 use std::collections::BTreeMap;
 
 use crate::atom::fold_atom;
+use crate::print::{quote_text as quote, type_text};
+use crate::schema::Sequence;
 use crate::schema::{Field, Index, IndexField, Table, Trigger};
-use crate::schema::{SchemaType, Sequence};
 
 /// Whether an attribute says what the data is, or where the database keeps it.
 ///
@@ -109,7 +110,7 @@ pub(crate) static TABLE_ROWS: &[Row<Table>] = &[
 /// extras are compared apart (`field_extras`).
 pub(crate) static FIELD_ROWS: &[Row<Field>] = &[
     logical("NAME", |f| quoted(&f.display_name)),
-    logical("AS", |f| Some(type_name(&f.data_type))),
+    logical("AS", |f| Some(type_text(&f.data_type).to_string())),
     logical("EXTENT", |f| number(f.extent)),
     logical("MANDATORY", |f| flag(f.mandatory)),
     logical("CASE-SENSITIVE", |f| flag(f.case_sensitive)),
@@ -120,7 +121,7 @@ pub(crate) static FIELD_ROWS: &[Row<Field>] = &[
     logical("DECIMALS", |f| number(f.decimals)),
     logical("POSITION", |f| number(f.position)),
     logical("ORDER", |f| number(f.order)),
-    logical("MAX-WIDTH", max_width),
+    logical("MAX-WIDTH", |f| number(f.stored_max_width())),
     logical("HELP", |f| text(&f.help)),
     logical("VALEXP", |f| text(&f.valexp)),
     logical("VALMSG", |f| text(&f.valmsg)),
@@ -213,21 +214,10 @@ pub(crate) fn field_extras(a: &Field, b: &Field) -> Vec<AttrChange> {
 
 /// The keys of `Field::extras` that `load_df.p` accepts and the database does
 /// not store (the model keeps them as extras; the dump never has them), and
-/// `SQL-WIDTH`, which sets `MAX-WIDTH` instead of being stored (`max_width`).
+/// `SQL-WIDTH`, which sets `MAX-WIDTH` instead of being stored
+/// (`Field::stored_max_width`).
 /// Folded keys.
 const NOT_STORED_EXTRAS: &[&str] = &["can-read", "can-write", "sql-width"];
-
-/// The `MAX-WIDTH` that the database holds: a loaded `SQL-WIDTH` replaces it.
-fn max_width(field: &Field) -> Option<String> {
-    let sql = field
-        .extras
-        .iter()
-        .rev()
-        .find(|(key, _)| key.as_str() == "sql-width")
-        .and_then(|(_, value)| value.trim().parse::<u64>().ok());
-    sql.map(|n| n.to_string())
-        .or_else(|| number(field.max_width))
-}
 
 /// A key with more than one text (a `.df` may repeat one) keeps them in file
 /// order. The marker of a quoted `?` initial is part of `INITIAL`.
@@ -245,20 +235,6 @@ fn extras(field: &Field) -> BTreeMap<&str, String> {
         entry.push_str(value);
     }
     map
-}
-
-/// A text as a `.df` writes it: in quotes, with a quote doubled.
-pub(crate) fn quote(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('"');
-    for ch in text.chars() {
-        if ch == '"' {
-            out.push('"');
-        }
-        out.push(ch);
-    }
-    out.push('"');
-    out
 }
 
 /// The dump name that the database holds: the attribute, else the name of the
@@ -300,28 +276,6 @@ fn initial(field: &Field) -> Option<String> {
         return Some("?".to_string());
     }
     Some(quote(value))
-}
-
-fn type_name(ty: &SchemaType) -> String {
-    match ty {
-        SchemaType::Integer => "integer".to_string(),
-        SchemaType::Int64 => "int64".to_string(),
-        SchemaType::Decimal => "decimal".to_string(),
-        SchemaType::Character => "character".to_string(),
-        SchemaType::Longchar => "longchar".to_string(),
-        SchemaType::Logical => "logical".to_string(),
-        SchemaType::Date => "date".to_string(),
-        SchemaType::Datetime => "datetime".to_string(),
-        SchemaType::DatetimeTz => "datetime-tz".to_string(),
-        SchemaType::Handle => "handle".to_string(),
-        SchemaType::Raw => "raw".to_string(),
-        SchemaType::Recid => "recid".to_string(),
-        SchemaType::Rowid => "rowid".to_string(),
-        SchemaType::Blob => "blob".to_string(),
-        SchemaType::Clob => "clob".to_string(),
-        SchemaType::Unknown(name) => name.to_string(),
-        SchemaType::Error => "error".to_string(),
-    }
 }
 
 /// All triggers of an object as one text, ordered by event: a trigger belongs
@@ -385,7 +339,7 @@ fn index_fields(fields: &[IndexField]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::FieldDetails;
+    use crate::schema::{FieldDetails, SchemaType};
     use oxabl_ast::Span;
     use oxabl_common::{FileId, FileSpan};
 

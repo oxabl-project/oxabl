@@ -136,6 +136,8 @@ pub enum DeltaError { NotWritable(Vec<String>) }
 
 The writer takes the changes from the diff, so the attribute table of `attributes.rs` is the one source of what changed. It writes each `UPDATE` line with the printer (`print::update_lines`, which uses the layout table of `print/layout.rs`), in the order of the layout. A delta and a dump spell an attribute the same way.
 
+The diff rows and the printer share what they write: the quoting (`print::quote_text`), the data type word (`print::type_text`) and the `MAX-WIDTH` that the database holds (`Field::stored_max_width`: a loaded `SQL-WIDTH` replaces it). Each `each_*_attribute_is_compared` test of `tests/diff.rs` also writes the delta of its pair, loads it after the first text and wants no difference from the second, so a row that the diff compares and the writer cannot write fails there.
+
 ### Order
 
 `SCHEMA_ORDER` and `TABLE_ORDER` in `delta.rs` are the order. The writer runs the stages in the order of those two tables, and each row that depends on OpenEdge has its step. The order is not the order of `prodict/dump_inc.p` (`DROP TABLE` first), and it is not the order of the issue ("drops last") for fields and indexes.

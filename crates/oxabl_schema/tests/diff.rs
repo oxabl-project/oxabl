@@ -6,7 +6,8 @@ use std::path::PathBuf;
 
 use oxabl_common::Severity;
 use oxabl_schema::{
-    AttrClass, ObjectChange, RenameHints, Schema, SchemaDiff, SchemaLoader, diff, read_rename_hints,
+    AttrClass, DeltaError, DeltaOptions, ObjectChange, PrintOptions, RenameHints, Schema,
+    SchemaDiff, SchemaLoader, diff, read_rename_hints, write_delta_with,
 };
 use oxabl_workspace::InMemoryFileSystem;
 
@@ -125,9 +126,51 @@ const fn physical(c: Case) -> Case {
     }
 }
 
+/// The attributes that no directive changes, so a delta of them is refused
+/// and names them (they have no negative keyword, or are an unknown one).
+const NO_DIRECTIVE: &[&str] = &["FROZEN", "HIDDEN"];
+
+/// One diff row and the delta are one fact: the delta of the two texts, loaded
+/// after the first, gives the second, or it is refused for an attribute that no
+/// directive changes.
+fn assert_delta_matches(a: &str, b: &str, c: &Case) {
+    let (first, second) = (load(a), load(b));
+    let result = diff(&first, &second, &RenameHints::default());
+    let options = DeltaOptions {
+        physical: c.physical,
+    };
+    match write_delta_with(&result, &first, &second, &PrintOptions::default(), options) {
+        Ok(delta) => {
+            let mut fs = InMemoryFileSystem::new();
+            let paths = [PathBuf::from("/a.df"), PathBuf::from("/delta.df")];
+            fs.insert(paths[0].clone(), a.to_string());
+            fs.insert(paths[1].clone(), delta.text.clone());
+            let (applied, diagnostics) = SchemaLoader::load_files_without_metaschema(&paths, &fs);
+            assert_eq!(diagnostics, [], "{}: {}", c.keyword, delta.text);
+            let mut rest = diff(&applied, &second, &RenameHints::default());
+            if !c.physical {
+                rest = rest.logical_only();
+            }
+            assert!(
+                rest.is_empty(),
+                "{}: the delta leaves\n{}\n{}",
+                c.keyword,
+                rest.to_text(),
+                delta.text
+            );
+        }
+        Err(DeltaError::NotWritable(lines)) => assert!(
+            NO_DIRECTIVE.contains(&c.keyword),
+            "{}: no delta, though a directive can change it: {lines:?}",
+            c.keyword
+        ),
+    }
+}
+
 /// The only change of two texts that differ in one attribute line.
 fn one_change(template: &str, c: &Case, pick: impl Fn(&SchemaDiff) -> &[oxabl_schema::AttrChange]) {
     let build = |attr: &str| template.replace("{attr}", attr);
+    assert_delta_matches(&build(c.a), &build(c.b), c);
     let d = plain(&build(c.a), &build(c.b));
     let got = pick(&d);
     assert_eq!(got.len(), 1, "{}: {got:?}", c.keyword);
@@ -266,6 +309,14 @@ fn each_field_attribute_is_compared() {
         case("POSITION", "POSITION 2", "POSITION 3", Some("2"), Some("3")),
         case("ORDER", "ORDER 10", "ORDER 20", Some("10"), Some("20")),
         case("MAX-WIDTH", "", "MAX-WIDTH 8", None, Some("8")),
+        // A loaded `SQL-WIDTH` replaces `MAX-WIDTH` (step PR01).
+        case(
+            "MAX-WIDTH",
+            "MAX-WIDTH 80",
+            "SQL-WIDTH 99",
+            Some("80"),
+            Some("99"),
+        ),
         case("HELP", "HELP \"a\"", "", Some("\"a\""), None),
         case("VALEXP", "", "VALEXP \"f > 1\"", None, Some("\"f > 1\"")),
         case("VALMSG", "", "VALMSG \"m\"", None, Some("\"m\"")),

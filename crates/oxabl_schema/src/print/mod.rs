@@ -19,13 +19,14 @@ mod value;
 use crate::grammar::ObjectKind;
 use crate::schema::{Field, Index, Schema, SchemaType, Sequence, Table};
 
-use self::layout::{Line, attribute_lines, row_for, rows, values};
+use self::layout::{Line, attribute_lines, row_for, rows, update_values};
 use self::value::{Rendered, Style, is_keyword_text, quote, render};
 
 pub(crate) use self::layout::Subject;
 
 pub use self::trailer::{trailer, trailer_count, trailer_count_of_len};
 pub use self::value::AttrValue;
+pub(crate) use self::value::quote as quote_text;
 
 /// The line end of a printed file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -161,7 +162,7 @@ pub fn attribute_text(
 /// trigger needs the old object.
 pub(crate) fn update_lines(subject: Subject<'_>, keyword: &str) -> Option<Vec<AttrText>> {
     let kind = subject.kind();
-    let held = values(subject, keyword);
+    let held = update_values(subject, keyword);
     if held.is_empty() {
         return cleared_text(kind, keyword).map(|text| vec![text]);
     }
@@ -366,7 +367,7 @@ fn rename_header(from: &ObjectName<'_>, to: &str) -> String {
 }
 
 /// The type word of an `AS` clause.
-fn type_text(data_type: &SchemaType) -> &str {
+pub(crate) fn type_text(data_type: &SchemaType) -> &str {
     match data_type {
         SchemaType::Integer => "integer",
         SchemaType::Int64 => "int64",

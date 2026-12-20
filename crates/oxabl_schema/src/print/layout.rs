@@ -221,6 +221,16 @@ fn on(value: bool) -> Vec<AttrValue<'static>> {
     }
 }
 
+/// The values that an `UPDATE` of attribute `keyword` of `subject` writes: those
+/// of [`values`], except that a field has the `MAX-WIDTH` that the database
+/// holds (`Field::stored_max_width`).
+pub(crate) fn update_values<'a>(subject: Subject<'a>, keyword: &str) -> Vec<AttrValue<'a>> {
+    match subject {
+        Subject::Field(field) if keyword == "MAX-WIDTH" => number(field.stored_max_width()),
+        _ => values(subject, keyword),
+    }
+}
+
 /// The model values of attribute `keyword` of `subject`: none when the model
 /// holds nothing to write.
 pub(crate) fn values<'a>(subject: Subject<'a>, keyword: &str) -> Vec<AttrValue<'a>> {
