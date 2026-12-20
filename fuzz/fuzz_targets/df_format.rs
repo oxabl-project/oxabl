@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use libfuzzer_sys::fuzz_target;
 use oxabl_common::FileId;
-use oxabl_schema::{DfFormat, PrintOptions, SchemaLoader, format_df, parse_df_tree, print_schema};
+use oxabl_schema::test_support::model_text;
+use oxabl_schema::{DfFormat, SchemaLoader, format_df, parse_df_tree};
 use oxabl_workspace::InMemoryFileSystem;
 
 // The formatter never panics on a `.df` text. When it formats, the loader reads
@@ -14,8 +15,9 @@ fuzz_target!(|data: &[u8]| {
     oxabl_fuzz::on_analysis_stack(data, check);
 });
 
-/// What the loader makes of a text: the schema as the printer writes it, and
-/// its diagnostics without their places.
+/// What the loader makes of a text: every value of its model (`model_text`,
+/// which the printer and the guard of `format_df` do not share), and its
+/// diagnostics without their places.
 fn meaning(text: &str) -> String {
     let mut fs = InMemoryFileSystem::new();
     let path = PathBuf::from("/fuzz.df");
@@ -25,10 +27,7 @@ fn meaning(text: &str) -> String {
         .iter()
         .map(|d| format!("{} {}", d.code.0, d.message))
         .collect();
-    format!(
-        "{}\n{diagnostics:?}",
-        print_schema(&schema, &PrintOptions::default())
-    )
+    format!("{}\n{diagnostics:?}", model_text(&schema))
 }
 
 fn check(data: &[u8]) {
