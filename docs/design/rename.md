@@ -66,7 +66,7 @@ Each reason is a line of the message, and a test goes red when its check is remo
 - A name that the new name hides or joins in a unit that reads the table, a unit that writes the new name already, and the other reasons of a unit (`collision`, `writes_identifier`).
 - For a field: a `BUFFER-COPY` or `BUFFER-COMPARE` in a unit that reads the table (it matches fields by name), and a use of the copy of the field in a temp-table or a buffer that is `LIKE` the table (the copy takes the new name from the schema, and the search does not follow it). A `BUFFER-COPY` in a program that reads another table is no reason.
 - An identifier that is a proper start of the old name and that no place of the search covers (an unqualified abbreviated field of a `WHERE`): it is an abbreviation that the search did not resolve, and a rename would leave it.
-- A preprocessor definition or an inactive branch that holds the old or the new name, and every gap of the search and of the usage rows that is not a dynamic access.
+- A preprocessor definition or an inactive branch that holds the old or the new name, and every gap of the search and of the usage rows that is not a dynamic access. A gap of the usage rows names the first three files that have it and the count; the full list is in `window/logMessage` (and on stderr of `oxabl rename`, past three).
 - The `.df` side: a configured file with a parse error, with changes that are not saved in the editor, or (in place) that names the object with no `ADD` of it or with more than one; a delta file that is not one of `files`, or that loads before a file that names the object; a `VALEXP` that holds the name.
 
 A rename that is refused makes no edit, and the message lists every reason.

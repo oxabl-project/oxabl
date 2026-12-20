@@ -132,6 +132,7 @@ pub fn rename_schema_object(
         reasons.retain(|reason| seen.insert(reason.clone()));
         let mut refused = refusal_of_reasons(reasons, &code.answer);
         refused.blocking_files.extend(code.blocking);
+        refused.blocking_files.extend(usage.blocking);
         return Ok(Err(refused));
     }
     Ok(Ok(assemble(schema, &names, df, code, usage)))
@@ -593,6 +594,8 @@ fn plan_delta(
 #[derive(Default)]
 struct Usage {
     reasons: Vec<String>,
+    /// Each file that has a gap that refuses the rename, as `path: reason`.
+    blocking: Vec<String>,
     dynamic: Vec<(PathBuf, Option<Span>, String)>,
     texts: HashMap<PathBuf, Arc<str>>,
 }
@@ -632,9 +635,14 @@ fn usage_judgement(
         ));
         return Ok(usage);
     };
-    usage
-        .reasons
-        .extend(GapSummary::of(&ready.index).refusing_reasons());
+    for gap in GapSummary::refusing(&ready.index) {
+        usage.reasons.push(gap_reason(&gap));
+        usage.blocking.extend(
+            gap.files
+                .iter()
+                .map(|file| format!("{}: {}", file.display(), gap.words)),
+        );
+    }
     usage.dynamic = dynamic_rows(&ready, id);
     if names.old != names.new {
         usage
@@ -653,6 +661,29 @@ fn usage_judgement(
         .reasons
         .extend(unplaced_reasons(&named, names.object, &usage.texts));
     Ok(usage)
+}
+
+/// The reason that a gap gives: what it can hide, the first files that have it
+/// and how many there are. The full list is the blocking files of the refusal.
+fn gap_reason(gap: &oxabl_pipeline::schema_document::RefusingGap) -> String {
+    let shown: Vec<String> = gap
+        .files
+        .iter()
+        .take(MAX_SHOWN)
+        .map(|file| file.display().to_string())
+        .collect();
+    let more = gap.files.len().saturating_sub(MAX_SHOWN);
+    let rest = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    format!(
+        "{} ({} file(s): {}{rest})",
+        gap.words,
+        gap.files.len(),
+        shown.join(", ")
+    )
 }
 
 /// The dynamic accesses of the pass: a dynamic query or buffer, and a field

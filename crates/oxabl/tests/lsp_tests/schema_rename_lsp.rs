@@ -779,6 +779,22 @@ fn a_file_that_oxabl_cannot_follow_refuses_the_rename() {
 }
 
 #[test]
+fn a_refusal_for_a_gap_of_the_usage_rows_names_the_files_that_have_it() {
+    const LOST: &str = "{missing.i}\nDISPLAY 1.\n";
+    let ws = Workspace::new(&[("lost-one.p", LOST), ("lost-two.p", LOST)]);
+    let answered = rename_field(&ws, SHOP, "ClientName");
+    let message = refusal(&answered);
+    assert!(
+        message.contains("an include did not expand")
+            && message.contains("lost-one.p")
+            && message.contains("lost-two.p"),
+        "{message}"
+    );
+    // The full list is in the log.
+    assert!(answered.log().contains("lost-one.p"), "{}", answered.log());
+}
+
+#[test]
 fn a_preprocessor_definition_that_holds_the_name_refuses_the_rename() {
     const DEFINED: &str = "&SCOPED-DEFINE tbl customer\nFIND FIRST {&tbl} NO-LOCK.\n";
     const UNRELATED: &str =

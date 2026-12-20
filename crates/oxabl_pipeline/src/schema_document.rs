@@ -8,6 +8,7 @@
 //! the configured files before the document and the document itself.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use oxabl_ast::Span;
 use oxabl_schema::{
@@ -646,20 +647,40 @@ impl GapSummary {
     /// What the pass cannot see and that a rename of a table or a field must
     /// not pass: every kind of gap but a dynamic query and a field named at run
     /// time, which a rename lists and leaves, and the files that the pass could
-    /// not analyse.
+    /// not analyse. Each gap has the files that hold it, in the order of the
+    /// pass.
     #[must_use]
-    pub fn refusing_reasons(&self) -> Vec<String> {
-        let mut out: Vec<String> = self
-            .kinds
-            .iter()
-            .filter(|(kind, _)| !matches!(kind, GapKind::Dynamic | GapKind::DynamicField))
-            .map(|(_, words)| (*words).to_string())
-            .collect();
-        if self.unanalysed > 0 {
-            out.push(format!(
-                "{} file(s) of the pass could not be analysed",
-                self.unanalysed
-            ));
+    pub fn refusing(index: &UsageIndex) -> Vec<RefusingGap> {
+        let mut out: Vec<RefusingGap> = Vec::new();
+        for part in index.parts() {
+            let Some(root) = part.root() else { continue };
+            for row in &part.unknowns {
+                if matches!(row.kind, GapKind::Dynamic | GapKind::DynamicField) {
+                    continue;
+                }
+                let words = gap_kind_words(row.kind);
+                let at = out.iter().position(|gap| gap.words == words);
+                let at = at.unwrap_or_else(|| {
+                    out.push(RefusingGap {
+                        kind: Some(row.kind),
+                        words,
+                        files: Vec::new(),
+                    });
+                    out.len() - 1
+                });
+                let gap = &mut out[at];
+                if gap.files.last().is_none_or(|last| last != root) {
+                    gap.files.push(root.to_path_buf());
+                }
+            }
+        }
+        out.sort_by_key(|gap| gap.kind);
+        if index.unanalysed_count() > 0 {
+            out.push(RefusingGap {
+                kind: None,
+                words: "a file of the pass could not be analysed",
+                files: index.unanalysed_files().map(Path::to_path_buf).collect(),
+            });
         }
         out
     }
@@ -678,6 +699,16 @@ impl GapSummary {
         }
         out
     }
+}
+
+/// A gap that makes a rename refuse, with the files that hold it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusingGap {
+    kind: Option<GapKind>,
+    /// What the gap can hide.
+    pub words: &'static str,
+    /// The root file of each unit that has it, each once in a row.
+    pub files: Vec<std::path::PathBuf>,
 }
 
 fn gap_kind_words(kind: GapKind) -> &'static str {
@@ -702,9 +733,10 @@ pub const MAX_LENS_PLACES: usize = 1_000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectUse {
     pub kind: ObjectUseKind,
-    /// A table: the units that use it. A field: the places that name it and the
-    /// statements that cover it as part of a record (`BUFFER-COPY`, `EXPORT`),
-    /// the rows of `field_usage`. An index: the searches that chose it.
+    /// A table: the units that use it. A field: the places that name it, as
+    /// find references lists them (a statement that covers it as part of a
+    /// record, `BUFFER-COPY` or `EXPORT`, is none). An index: the searches that
+    /// chose it.
     pub count: u32,
     /// A table or a field: the units that write it. An index: none.
     pub writers: u32,

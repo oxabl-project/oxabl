@@ -429,6 +429,11 @@ impl UsageIndex {
         self.unanalysed.len()
     }
 
+    /// The files that gave no rows.
+    pub fn unanalysed_files(&self) -> impl Iterator<Item = &Path> {
+        self.unanalysed.iter().map(|(path, _)| path.as_path())
+    }
+
     /// Whether a file was not analysed.
     pub fn has_unanalysed(&self) -> bool {
         !self.unanalysed.is_empty()
