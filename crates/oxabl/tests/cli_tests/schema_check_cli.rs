@@ -248,6 +248,12 @@ fn a_dropped_sequence_is_used_where_the_graph_has_an_edge_of_its_name() {
     let sequence = row(&json, "sequence NextCust");
     assert_eq!(sequence["count"], 1);
     assert_eq!(sequence["places"], serde_json::json!(["a.p:5"]));
+    // A sequence is counted by file: two reads in one file are one use.
+    let text = out(&ws.check(&["--against", "HEAD~1"]));
+    assert!(
+        text.contains("sequence NextCust (dropped): used in 1 file\n"),
+        "{text}"
+    );
 }
 
 #[test]

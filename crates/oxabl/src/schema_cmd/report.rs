@@ -21,8 +21,8 @@ pub struct UseRow {
     pub change: String,
     /// The first places, as `path:line`.
     pub places: Vec<String>,
-    /// How many places use the object: a lower bound, because a gap of the
-    /// pass can hide a use.
+    /// How many places use the object (files, for a sequence). A gap of the pass
+    /// can hide a use, so the count can be too low.
     pub count: usize,
     /// Whether a gap of the pass can hide a use that the rows do not show.
     pub doubt: bool,
@@ -207,6 +207,10 @@ impl Report {
         out.push_str("\nUses of dropped or renamed objects:\n");
         for row in &self.uses {
             let state = match row.state() {
+                // A sequence is counted by file, the others by place.
+                "used" if row.object.starts_with("sequence ") => {
+                    format!("used in {} file{}", row.count, plural(row.count))
+                }
                 "used" => format!("used in {} place{}", row.count, plural(row.count)),
                 "not used" => "no use found".to_string(),
                 _ => {

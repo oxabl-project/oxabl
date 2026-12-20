@@ -210,10 +210,12 @@ fn finding(
     } else {
         "drops"
     };
-    let (plural, verb) = if named.kind == ObjectKind::Index {
-        (if count == 1 { "search" } else { "searches" }, "choose")
-    } else {
-        (if count == 1 { "place" } else { "places" }, "use")
+    // The graph keeps one edge for each file and kind, so a sequence is counted
+    // by file.
+    let (plural, verb) = match named.kind {
+        ObjectKind::Index => (if count == 1 { "search" } else { "searches" }, "choose"),
+        ObjectKind::Sequence => (if count == 1 { "file" } else { "files" }, "use"),
+        _ => (if count == 1 { "place" } else { "places" }, "use"),
     };
     // A singular subject takes the verb with an s.
     let verb = if count == 1 {

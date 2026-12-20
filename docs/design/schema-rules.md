@@ -322,7 +322,7 @@ What a use is has one source, `UsageIndex::object_uses` (`oxabl_pipeline::usage`
 | index | a search that chooses it, `USE-INDEX` included |
 | sequence | a `NEXT-VALUE` or `CURRENT-VALUE` that names it: an edge of the dependency graph of the same pass |
 
-A place is one file and one span: a use in an include that two programs expand is one place. A use in text that no file wrote has no place and is not counted. The work for one object is one walk of the rows of its table.
+A place is one file and one span: a use in an include that two programs expand is one place. A sequence is counted by file, because the graph keeps one edge for each file: two reads in one file are one, and the finding says `files`. A use in text that no file wrote has no place and is not counted. The work for one object is one walk of the rows of its table.
 
 The uses are those of the last workspace pass, which ran on the schema as it was before the delta. A name that the pass does not have gives no finding: an object that the delta adds first and then drops, a table that an earlier directive of the delta renamed, and an object that the schema of the pass already lacks. The editor gives the uses after a pass has run, and only while the dropped object is still in the schema of that pass: for an unsaved delta, or a delta that is not one of the configured files. When the delta is saved and configured, the next pass loads it, the dropped object leaves the schema of the pass, and DF013 goes silent in the editor. Use `oxabl db check --against HEAD` for that case. `oxabl check` has no workspace pass, so DF013 is silent there. `oxabl db check --against <base>` builds the pass on the base schema and runs the rule over the configured files with it.
 

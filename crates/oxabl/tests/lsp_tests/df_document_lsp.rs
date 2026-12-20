@@ -1678,7 +1678,7 @@ fn a_drop_of_an_object_that_the_code_uses_names_the_place_once_a_pass_has_run() 
     );
     assert!(
         messages[1].starts_with(
-            "`DROP SEQUENCE \"NextCust\"` drops a sequence that 1 place of the code uses, such as \
+            "`DROP SEQUENCE \"NextCust\"` drops a sequence that 1 file of the code uses, such as \
              a.p:4"
         ),
         "{messages:?}"
