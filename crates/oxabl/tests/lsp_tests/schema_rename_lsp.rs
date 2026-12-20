@@ -344,14 +344,50 @@ fn a_table_is_renamed_from_its_df_name_in_the_df_and_in_code() {
         text_of(&ws, &files, "inc/name.i"),
         "FIND FIRST client NO-LOCK.\nDISPLAY client.CustName.\n"
     );
-    // The dump name stays and the label says so.
+    // The `ADD TABLE` sets no dump name, so the loader takes the table name for
+    // it: the dump name follows the rename, and the label says so.
     let label = answered.answer["result"]["changeAnnotations"]["oxabl.schema-rename"]["label"]
         .as_str()
         .unwrap();
     assert!(
-        label.contains("dump name") && label.contains("stays"),
+        label.contains("dump name")
+            && label.contains("becomes `client`")
+            && !label.contains("stays"),
         "{label}"
     );
+}
+
+#[test]
+fn the_label_says_that_the_dump_name_stays_when_the_add_sets_one_and_in_the_delta_file() {
+    // An `ADD TABLE` with its own `DUMP-NAME` keeps it.
+    let df = SHOP.replace(
+        "ADD TABLE \"customer\"\n  AREA \"Data\"\n",
+        "ADD TABLE \"customer\"\n  AREA \"Data\"\n  DUMP-NAME \"customer\"\n",
+    );
+    let ws = Workspace::new(&[("db/shop.df", &df)]);
+    let mut session = start(&ws);
+    let uri = open_df(&mut session, &ws.path("db/shop.df"), &df);
+    let at = position(&df, "\"customer\"", 0, 1);
+    let answered = rename(&mut session, &uri, at, "client");
+    let label = answered.answer["result"]["changeAnnotations"]["oxabl.schema-rename"]["label"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    apply(&answered.answer);
+    assert!(label.contains("stays `customer`"), "{label}");
+
+    // A `RENAME` directive in the delta file keeps it, whatever the `ADD` says.
+    let ws = Workspace::configured(DELTA_CONFIG, &[("db/delta.df", DELTA)]);
+    let mut session = start(&ws);
+    let uri = open_df(&mut session, &ws.path("db/shop.df"), SHOP);
+    let at = position(SHOP, "\"customer\"", 0, 1);
+    let answered = rename(&mut session, &uri, at, "client");
+    let label = answered.answer["result"]["changeAnnotations"]["oxabl.schema-rename"]["label"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    apply(&answered.answer);
+    assert!(label.contains("stays `customer`"), "{label}");
 }
 
 #[test]
@@ -417,6 +453,82 @@ fn prepare_rename_gives_the_name_without_its_quotes_for_a_table_or_a_field_only(
                "position": position(SHOP, "ADD INDEX \"CustName\"", 0, 14)}),
     );
     assert_eq!(answer["result"], Value::Null, "{answer}");
+}
+
+#[test]
+fn prepare_rename_of_a_table_or_field_in_code_waits_for_no_workspace_pass() {
+    // The build of the usage index is held for 5 s: only the rename itself
+    // needs it, and the editor shows its rename box before that.
+    let ws = Workspace::new(&[(
+        "oxabl-relations.toml",
+        "# OXABL-TEST-HOLD:daemon.usage-index@5000\n",
+    )]);
+    let mut session = start(&ws);
+    let uri = file_uri(&ws.path("reads.p"));
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "textDocument/didOpen",
+        "params": {"textDocument": {"uri": uri, "languageId": "abl", "version": 1, "text": READS}}
+    }));
+    for (needle, shift, placeholder) in [
+        ("customer NO-LOCK", 2, "customer"),
+        ("customer.CustName", 11, "CustName"),
+        ("customer.CustNa.", 11, "CustNa"),
+    ] {
+        let asked = std::time::Instant::now();
+        let answer = session.request(
+            "textDocument/prepareRename",
+            json!({"textDocument": {"uri": uri}, "position": position(READS, needle, 0, shift)}),
+        );
+        assert_eq!(
+            answer["result"]["placeholder"],
+            json!(placeholder),
+            "{answer}"
+        );
+        assert!(
+            asked.elapsed() < std::time::Duration::from_millis(2500),
+            "prepareRename of {needle} waited {:?}",
+            asked.elapsed()
+        );
+    }
+    // A name that is no table or field of the schema is no rename of one.
+    let answer = session.request(
+        "textDocument/prepareRename",
+        json!({"textDocument": {"uri": uri}, "position": position(READS, "NO-LOCK", 0, 2)}),
+    );
+    assert_eq!(answer["result"], Value::Null, "{answer}");
+}
+
+#[test]
+fn a_df_file_that_no_configuration_names_is_not_renamed_from() {
+    // A copy of the schema that `oxabl.toml` does not name: renaming from it
+    // would change the configured file and leave the one the person pointed at.
+    let ws = Workspace::new(&[("other.df", SHOP)]);
+    let mut session = start(&ws);
+    let uri = open_df(&mut session, &ws.path("other.df"), SHOP);
+    let at = position(SHOP, "\"CustName\"", 0, 2);
+    let answer = session.request(
+        "textDocument/prepareRename",
+        json!({"textDocument": {"uri": uri}, "position": at.clone()}),
+    );
+    assert_eq!(answer["result"], Value::Null, "{answer}");
+    let message = refusal(&rename(&mut session, &uri, at.clone(), "ClientName"));
+    assert!(
+        message.contains("not a configured schema file"),
+        "{message}"
+    );
+
+    // The control: the configured file.
+    let uri = open_df(&mut session, &ws.path("db/shop.df"), SHOP);
+    let answer = session.request(
+        "textDocument/prepareRename",
+        json!({"textDocument": {"uri": uri}, "position": at.clone()}),
+    );
+    assert_eq!(
+        answer["result"]["placeholder"],
+        json!("CustName"),
+        "{answer}"
+    );
+    apply(&rename(&mut session, &uri, at, "ClientName").answer);
 }
 
 #[test]
@@ -611,6 +723,24 @@ fn a_name_that_the_schema_has_is_refused_and_a_change_of_case_is_a_rename() {
 }
 
 #[test]
+fn a_change_of_case_alone_is_not_appended_to_the_delta_file() {
+    // pending OpenEdge confirmation (step DL12): whether OpenEdge loads a
+    // `RENAME` to a name that differs only in case. Until a run says so, the
+    // rename does not write that directive.
+    let ws = Workspace::configured(DELTA_CONFIG, &[("db/delta.df", DELTA)]);
+    let message = refusal(&rename_field(&ws, SHOP, "custname"));
+    assert!(
+        message.contains("only the case") && message.contains("[workspace.schema].delta"),
+        "{message}"
+    );
+    let message = refusal(&rename_table(&ws, "Customer"));
+    assert!(message.contains("only the case"), "{message}");
+    // The control: another name is appended as before.
+    let (files, _) = apply(&rename_field(&ws, SHOP, "ClientName").answer);
+    assert!(text_of(&ws, &files, "db/delta.df").contains("RENAME FIELD"));
+}
+
+#[test]
 fn a_new_name_that_makes_a_short_use_ambiguous_is_refused() {
     // `Reg` is a start of `Region` only. `Regional` would make it a start of two
     // fields, and a use that is written in full would not mind.
@@ -703,6 +833,22 @@ fn a_file_that_oxabl_cannot_follow_refuses_the_rename() {
 }
 
 #[test]
+fn a_refusal_for_a_gap_of_the_usage_rows_names_the_files_that_have_it() {
+    const LOST: &str = "{missing.i}\nDISPLAY 1.\n";
+    let ws = Workspace::new(&[("lost-one.p", LOST), ("lost-two.p", LOST)]);
+    let answered = rename_field(&ws, SHOP, "ClientName");
+    let message = refusal(&answered);
+    assert!(
+        message.contains("an include did not expand")
+            && message.contains("lost-one.p")
+            && message.contains("lost-two.p"),
+        "{message}"
+    );
+    // The full list is in the log.
+    assert!(answered.log().contains("lost-one.p"), "{}", answered.log());
+}
+
+#[test]
 fn a_preprocessor_definition_that_holds_the_name_refuses_the_rename() {
     const DEFINED: &str = "&SCOPED-DEFINE tbl customer\nFIND FIRST {&tbl} NO-LOCK.\n";
     const UNRELATED: &str =
@@ -753,6 +899,77 @@ fn a_validation_expression_that_names_the_field_refuses_and_a_message_is_listed(
     );
 }
 
+/// The schema of two files: `db/inv.df` holds a table of its own, whose field
+/// has the validation expression `valexp`.
+fn two_files(valexp_line: &str) -> Workspace {
+    let config = CONFIG.replace(
+        "files = [\"db/shop.df\"]",
+        "files = [\"db/shop.df\", \"db/inv.df\"]",
+    );
+    let invoice = format!(
+        "ADD TABLE \"invoice\"\n  AREA \"Data\"\n\n\
+         ADD FIELD \"InvNum\" OF \"invoice\" AS integer\n{valexp_line}  ORDER 10\n\n.\n\
+         PSC\ncpstream=UTF-8\n.\n0000000050\n"
+    );
+    Workspace::configured(&config, &[("db/inv.df", &invoice)])
+}
+
+#[test]
+fn a_validation_expression_in_another_file_that_names_the_field_refuses() {
+    let named = "  VALEXP \"CAN-FIND(FIRST customer WHERE customer.CustName = 'x')\"\n";
+    let message = refusal(&rename_field(&two_files(named), SHOP, "ClientName"));
+    assert!(
+        message.contains("validation expression") && message.contains("db/inv.df"),
+        "{message}"
+    );
+
+    // The control: the same expression without the name of the field.
+    let away = "  VALEXP \"CAN-FIND(FIRST customer WHERE customer.Region = 'x')\"\n";
+    apply(&rename_field(&two_files(away), SHOP, "ClientName").answer);
+
+    // A table rename reads the same text.
+    let named = "  VALEXP \"CAN-FIND(FIRST customer)\"\n";
+    let message = refusal(&rename_table(&two_files(named), "client"));
+    assert!(message.contains("validation expression"), "{message}");
+    apply(&rename_table(&two_files(""), "client").answer);
+}
+
+#[test]
+fn a_validation_expression_that_abbreviates_the_name_refuses() {
+    let abbreviated = "  VALEXP \"CAN-FIND(FIRST customer WHERE customer.CustNa = 'x')\"\n";
+    let message = refusal(&rename_field(&two_files(abbreviated), SHOP, "ClientName"));
+    assert!(message.contains("validation expression"), "{message}");
+
+    // The same file, with the expression in the file of the field.
+    let df = shop_with_validation("customer.CustNa = 'x'", "ok");
+    let ws = Workspace::new(&[("db/shop.df", &df)]);
+    let message = refusal(&rename_field(&ws, &df, "ClientName"));
+    assert!(message.contains("validation expression"), "{message}");
+
+    // The control: a word that is not the start of the name.
+    let other = "  VALEXP \"CAN-FIND(FIRST customer WHERE customer.Cx = 'x')\"\n";
+    apply(&rename_field(&two_files(other), SHOP, "ClientName").answer);
+}
+
+#[test]
+fn a_validation_expression_that_starts_on_the_next_line_refuses() {
+    let df = SHOP.replace(
+        "ADD FIELD \"Region\" OF \"customer\" AS character\n",
+        "ADD FIELD \"Region\" OF \"customer\" AS character\n  VALEXP\n    \"CustName <> 'x'\"\n",
+    );
+    let ws = Workspace::new(&[("db/shop.df", &df)]);
+    let message = refusal(&rename_field(&ws, &df, "ClientName"));
+    assert!(message.contains("validation expression"), "{message}");
+
+    // The control: a message on the next line is listed, not a refusal.
+    let df = SHOP.replace(
+        "ADD FIELD \"Region\" OF \"customer\" AS character\n",
+        "ADD FIELD \"Region\" OF \"customer\" AS character\n  VALMSG\n    \"CustName is required\"\n",
+    );
+    let ws = Workspace::new(&[("db/shop.df", &df)]);
+    apply(&rename_field(&ws, &df, "ClientName").answer);
+}
+
 #[test]
 fn the_delta_file_must_be_a_schema_file_and_load_after_the_files_that_name_the_object() {
     // Not one of `files`.
@@ -772,6 +989,19 @@ fn the_delta_file_must_be_a_schema_file_and_load_after_the_files_that_name_the_o
     let ws = Workspace::configured(&config, &[("db/delta.df", DELTA)]);
     let message = refusal(&rename_field(&ws, SHOP, "ClientName"));
     assert!(message.contains("loads after the delta file"), "{message}");
+}
+
+#[test]
+fn a_configuration_that_cannot_be_read_at_rename_time_refuses_and_edits_no_base_file() {
+    let ws = Workspace::configured(DELTA_CONFIG, &[("db/delta.df", DELTA)]);
+    let mut session = start(&ws);
+    let uri = open_df(&mut session, &ws.path("db/shop.df"), SHOP);
+    // A person is editing `oxabl.toml`: it does not parse for a moment.
+    std::fs::write(ws.path("oxabl.toml"), "[workspace\nname = ").unwrap();
+    let at = position(SHOP, "\"CustName\"", 0, 1);
+    let message = refusal(&rename(&mut session, &uri, at, "ClientName"));
+    assert!(message.contains("oxabl.toml cannot be read"), "{message}");
+    assert_eq!(ws.read("db/shop.df"), SHOP, "no base file is edited");
 }
 
 #[test]

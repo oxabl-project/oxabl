@@ -10,7 +10,13 @@
 //! known yet`, and a second thread (one at a time) waits for a current pass and
 //! its index, and asks the client for the lenses again when the pass it built
 //! is not the one the last answers read.
+//!
+//! The index has no rows for a sequence. The second thread also counts the
+//! places of every sequence, in one references search for the pass, and keeps
+//! the counts with the id of the pass; the lens thread reads them like the
+//! index and runs no search.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,6 +24,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use crossbeam_channel::{Receiver, Sender};
 use lsp_server::{ErrorCode, Message, Request, RequestId, Response};
 use lsp_types::{CodeLens, Command, Position, PositionEncodingKind, Range, Uri};
+use oxabl_daemon::references::SequenceUses;
 use oxabl_daemon::{SessionHost, canonical_path};
 use oxabl_pipeline::Span;
 use oxabl_pipeline::schema_document::{
@@ -37,8 +44,9 @@ use crate::{Server, uri_to_path};
 /// never read as one of these.
 const DATA_TAG: &str = "df-references";
 
-/// How long the lens of a sequence waits for the search of its places.
-const SEQUENCE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long the search for the places of the sequences runs, off the lens
+/// thread, before the lenses of the pass stay `usage not known yet`.
+const SEQUENCE_SEARCH: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The longest gap text a title shows, in characters.
 const REASON_LIMIT: usize = 60;
@@ -118,6 +126,20 @@ struct Shared {
     answered: AtomicU64,
     /// A thread waits for a current pass and its index.
     building: AtomicBool,
+    /// The places of each sequence, for one pass.
+    sequences: Mutex<Option<SequenceCounts>>,
+    /// A lens of a sequence was answered with no count: the client is asked
+    /// again when the counts are made.
+    waiting_for_sequences: AtomicBool,
+    /// The lens thread has ended: the connection is gone and no wait is of use.
+    closed: AtomicBool,
+}
+
+/// The places of the sequences for one pass, by folded name. `None` for a
+/// sequence whose search did not end.
+struct SequenceCounts {
+    pass: u64,
+    by_name: HashMap<String, Option<SequenceUses>>,
 }
 
 /// The lens thread of one client, started with its first resolve.
@@ -286,7 +308,10 @@ impl Lens {
         let shared = Arc::clone(&self.shared);
         let started = oxabl_common::stack::builder()
             .name("oxabl-df-lens".to_string())
-            .spawn(move || serve(&queue, &context, &shared));
+            .spawn(move || {
+                serve(&queue, &context, &shared);
+                shared.closed.store(true, Ordering::Release);
+            });
         if started.is_err() {
             return Err(id);
         }
@@ -337,15 +362,21 @@ fn title_for(
     let pass = latest.pass_id();
     shared.answered.store(pass, Ordering::Relaxed);
     if let SchemaObject::Sequence { sequence } = object {
-        // The index has no rows for a sequence: its count is the places of
-        // its references search, for the pass that is built.
-        let found = oxabl_daemon::references::sequence_uses(
-            &context.host,
-            &context.root,
-            sequence,
-            SEQUENCE_WAIT,
-        )?;
-        return Some(sequence_use(found.places, found.incomplete));
+        // The index has no rows for a sequence: the other thread counts their
+        // places for each pass. Until it has, ask the client again when it has.
+        let counts = shared
+            .sequences
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(counts) = counts.as_ref().filter(|counts| counts.pass == pass) else {
+            shared.waiting_for_sequences.store(true, Ordering::Release);
+            return None;
+        };
+        let found = counts
+            .by_name
+            .get(&sequence.to_ascii_lowercase())?
+            .as_ref()?;
+        return Some(sequence_use(found.places.clone(), found.incomplete.clone()));
     }
     let mut kept = gaps.lock().unwrap_or_else(PoisonError::into_inner);
     let summary = match kept.as_ref() {
@@ -483,19 +514,91 @@ fn ensure_current(context: &Context, shared: &Arc<Shared>) {
         .spawn({
             let shared = Arc::clone(&shared);
             move || {
+                let stop = || shared.closed.load(Ordering::Acquire);
+                // A server that has gone has no use for a refresh.
+                let refresh = || events.send(DfEvent::RefreshLenses).ok();
                 let built = oxabl_common::catch_panic(|| {
-                    oxabl_daemon::usage::wait_for_index(&host, &root, &|| false)
+                    oxabl_daemon::usage::wait_for_index(&host, &root, &stop)
                 })
                 .ok()
                 .flatten();
-                shared.building.store(false, Ordering::Release);
                 if built.is_some_and(|pass| pass != shared.answered.load(Ordering::Relaxed)) {
-                    // A server that has gone has no use for the refresh.
-                    events.send(DfEvent::RefreshLenses).ok();
+                    refresh();
+                }
+                if let Some(pass) = built {
+                    // The counts of the sequences take a search, so the titles
+                    // of the index are shown first.
+                    oxabl_common::catch_panic(|| {
+                        count_sequences(&host, &root, pass, &shared, &stop);
+                    })
+                    .ok();
+                }
+                shared.building.store(false, Ordering::Release);
+                if shared.waiting_for_sequences.swap(false, Ordering::AcqRel) && built.is_some() {
+                    refresh();
                 }
             }
         });
     if started.is_err() {
         shared.building.store(false, Ordering::Release);
     }
+}
+
+/// Count the places of every sequence of the schema of `pass`, in one search,
+/// unless that is done. A search that is stopped or that does not end in time
+/// is kept as not known, so the lenses of the pass say so and the search is not
+/// run again until a newer pass.
+fn count_sequences(
+    host: &SessionHost,
+    root: &std::path::Path,
+    pass: u64,
+    shared: &Shared,
+    stop: &dyn Fn() -> bool,
+) {
+    let kept = |shared: &Shared| {
+        let counts = shared
+            .sequences
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        counts.as_ref().is_some_and(|counts| counts.pass == pass)
+    };
+    if kept(shared) {
+        return;
+    }
+    let Some(latest) = oxabl_daemon::usage::latest_built(host, root) else {
+        return;
+    };
+    if latest.pass_id() != pass {
+        return;
+    }
+    let names: Vec<String> = latest
+        .schema()
+        .sequences()
+        .map(|sequence| sequence.display_name.clone())
+        .collect();
+    drop(latest);
+    if names.is_empty() {
+        let mut counts = shared
+            .sequences
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *counts = Some(SequenceCounts {
+            pass,
+            by_name: HashMap::new(),
+        });
+        return;
+    }
+    let started = std::time::Instant::now();
+    let limited = || stop() || started.elapsed() >= SEQUENCE_SEARCH;
+    let found = oxabl_daemon::references::sequences_uses(host, root, &names, &limited);
+    let by_name = names
+        .iter()
+        .map(|name| name.to_ascii_lowercase())
+        .zip(found)
+        .collect();
+    let mut counts = shared
+        .sequences
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    *counts = Some(SequenceCounts { pass, by_name });
 }

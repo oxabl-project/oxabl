@@ -287,7 +287,7 @@ impl Server<'_> {
                         file: &file,
                         offset,
                         new_name: None,
-                        documents: &documents,
+                        documents: &texts_of(&documents),
                     };
                     match rename_at(host, session_root, root, &ask, cancel)? {
                         Ok(edits) => Ok(edits),
@@ -327,7 +327,7 @@ impl Server<'_> {
                         file: &file,
                         offset,
                         new_name: Some(&new_name),
-                        documents: &documents,
+                        documents: &texts_of(&documents),
                     };
                     match rename_at(host, session_root, root, &ask, cancel)? {
                         Ok(edits) => Ok(edits),
@@ -361,6 +361,9 @@ impl Server<'_> {
             Ok(tree) => tree,
             Err(reply) => return reply,
         };
+        if !self.is_schema_file(uri) {
+            return null();
+        }
         let Some(offset) = offset_of(&req.params, &rope, &self.encoding) else {
             return null();
         };
@@ -433,7 +436,7 @@ impl Server<'_> {
                         file: &path,
                         offset,
                         new_name: Some(&new_name),
-                        documents: &documents,
+                        documents: &texts_of(&documents),
                     };
                     match rename_schema_object(host, session_root, &object, &ask, cancel)? {
                         Ok(edits) => Ok(edits),
@@ -475,18 +478,27 @@ impl Server<'_> {
         abl.chain(df).collect()
     }
 
-    /// The path and the text of each open `.df` document.
-    fn open_df_documents(&self) -> Vec<(PathBuf, Arc<str>)> {
+    /// The path and the rope of each open `.df` document. A rope is cloned for
+    /// the cost of a reference count; the worker makes the text.
+    fn open_df_documents(&self) -> Vec<(PathBuf, ropey::Rope)> {
         self.df
             .open_uris()
             .into_iter()
             .filter_map(|uri| {
                 let path = canonical_path(&uri_to_path(&uri)?);
-                let text: Arc<str> = Arc::from(self.df.document(&uri)?.rope.to_string());
-                Some((path, text))
+                Some((path, self.df.document(&uri)?.rope.clone()))
             })
             .collect()
     }
+}
+
+/// The text of each open `.df` document, made on the worker: a schema dump of
+/// several megabytes is never copied on the loop.
+fn texts_of(documents: &[(PathBuf, ropey::Rope)]) -> Vec<(PathBuf, Arc<str>)> {
+    documents
+        .iter()
+        .map(|(path, rope)| (path.clone(), Arc::from(rope.to_string())))
+        .collect()
 }
 
 /// Tell the user that a rename changes include files, so each unit that

@@ -10,6 +10,13 @@ use super::{ObjectRef, Untouched};
 use crate::token::quoted_contents;
 use crate::tree::{AttributeValue, DfTree, Directive, ObjectKind, Verb};
 
+/// The reason of a place in the value of a `VALEXP`: an expression that the
+/// schema evaluates, so a name in it that is not changed breaks it.
+pub const VALEXP_REASON: &str = "a validation expression holds it";
+
+/// The reason of a place in the value of a `VALMSG` or a `VALMSG-SA`.
+pub const VALMSG_REASON: &str = "a validation message holds it";
+
 /// An object by folded names: its kind, its table (empty for a table and a
 /// sequence) and its name.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -221,8 +228,11 @@ impl<'t> ObjectIndex<'t> {
                         self.add_words(&text, span, "a trigger procedure name holds it");
                     }
                 }
-                _ if is_expression_keyword(keyword) => {
-                    self.expression(attribute.span, attribute.tokens.start)
+                _ if keyword.eq_ignore_ascii_case("VALEXP") => {
+                    self.expression(attribute.span, attribute.tokens.start, VALEXP_REASON)
+                }
+                _ if is_message_keyword(keyword) => {
+                    self.expression(attribute.span, attribute.tokens.start, VALMSG_REASON)
                 }
                 _ => {}
             }
@@ -231,7 +241,7 @@ impl<'t> ObjectIndex<'t> {
 
     /// The words of the value of a `VALEXP` or a `VALMSG`: the text from the
     /// first token after the keyword to the end of the attribute.
-    fn expression(&mut self, span: Span, keyword: u32) {
+    fn expression(&mut self, span: Span, keyword: u32, reason: &'static str) {
         let tree = self.tree;
         let value = tree.tokens()[keyword as usize + 1..]
             .iter()
@@ -245,7 +255,7 @@ impl<'t> ObjectIndex<'t> {
                 start: value,
                 end: span.end,
             },
-            "a validation expression or message holds it",
+            reason,
         );
     }
 
@@ -290,10 +300,26 @@ impl<'t> ObjectIndex<'t> {
     pub fn words(&self, word: &str) -> &[Untouched] {
         self.words.get(word).map_or(&[], Vec::as_slice)
     }
+
+    /// The places of text the engine does not edit that can name the folded
+    /// name: those that hold it as a word, and the `VALEXP` places that hold a
+    /// proper start of it, because an expression is ABL and ABL takes an
+    /// abbreviated field or table name.
+    pub fn names(&self, name: &str) -> Vec<Untouched> {
+        let mut places = self.words(name).to_vec();
+        for (at, _) in name.char_indices().skip(1) {
+            places.extend(
+                self.words(&name[..at])
+                    .iter()
+                    .filter(|place| place.reason == VALEXP_REASON),
+            );
+        }
+        places
+    }
 }
 
-fn is_expression_keyword(keyword: &str) -> bool {
-    ["VALEXP", "VALMSG", "VALMSG-SA"]
+fn is_message_keyword(keyword: &str) -> bool {
+    ["VALMSG", "VALMSG-SA"]
         .iter()
         .any(|known| keyword.eq_ignore_ascii_case(known))
 }

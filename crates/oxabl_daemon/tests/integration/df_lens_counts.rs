@@ -21,6 +21,35 @@ impl Daemon {
     }
 }
 
+impl Daemon {
+    /// Every row of the field in the usage index, the statements that cover it
+    /// as a record too.
+    fn lens_rows(&self, object: &SchemaObject) -> Option<Vec<oxabl_pipeline::usage::FieldUseRow>> {
+        let SchemaObject::Field { table, field } = object else {
+            return None;
+        };
+        let latest = oxabl_daemon::usage::latest(&self.host, &self.root)?;
+        let schema = latest.schema();
+        let id = schema.table_id(&oxabl_schema::fold_atom(table))?;
+        let def = schema.get_by_id(id)?;
+        let position = def
+            .fields
+            .iter()
+            .position(|f| f.display_name.eq_ignore_ascii_case(field))?;
+        let window = oxabl_pipeline::usage::Window {
+            offset: 0,
+            limit: 1_000,
+        };
+        Some(
+            latest
+                .index()
+                .field_usage(schema, (id, position), window)?
+                .rows
+                .rows,
+        )
+    }
+}
+
 fn lens_places(found: &ObjectUse) -> Vec<(std::path::PathBuf, u32, u32)> {
     let mut places: Vec<(std::path::PathBuf, u32, u32)> = found
         .places
@@ -31,15 +60,32 @@ fn lens_places(found: &ObjectUse) -> Vec<(std::path::PathBuf, u32, u32)> {
     places
 }
 
+/// Statements that cover every field of the table as a record and name none:
+/// find references does not list them, and neither does a lens.
+const WHOLE_RECORD: &str = "DEFINE TEMP-TABLE tt LIKE customer.\nFIND FIRST customer NO-LOCK.\n\
+    EXPORT customer.\nCREATE tt.\nBUFFER-COPY customer TO tt.\nDISPLAY customer.CustNum.\n";
+
 #[test]
 fn the_places_of_a_field_from_a_df_are_those_of_its_lens() {
-    let dir = workspace(&[]);
+    let dir = workspace(&[("src/whole.p", WHOLE_RECORD)]);
     let daemon = Daemon::start(dir.path());
-    let from_df = code_places(&daemon.query(field("CustNum"), false));
-    let found = daemon.lens(&field("CustNum"));
-    assert_eq!(lens_places(&found), from_df);
-    assert_eq!(usize::try_from(found.count).unwrap(), from_df.len());
-    assert!(found.incomplete.is_empty(), "{:?}", found.incomplete);
+    for name in ["CustNum", "CustName"] {
+        let from_df = code_places(&daemon.query(field(name), false));
+        let found = daemon.lens(&field(name));
+        assert_eq!(lens_places(&found), from_df, "{name}");
+        assert_eq!(
+            usize::try_from(found.count).unwrap(),
+            from_df.len(),
+            "{name}"
+        );
+        assert!(found.incomplete.is_empty(), "{:?}", found.incomplete);
+    }
+    // The control: the statements are rows of the field, so a lens that counted
+    // every row would not agree with the places above.
+    let rows = daemon
+        .lens_rows(&field("CustName"))
+        .expect("the pass has the field");
+    assert!(rows.iter().any(|row| row.whole_record), "{rows:?}");
 }
 
 #[test]

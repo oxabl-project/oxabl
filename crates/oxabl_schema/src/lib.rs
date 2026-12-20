@@ -77,8 +77,8 @@ pub use display_format::{
 
 mod edit;
 pub use edit::{
-    DfEdit, EDITS_MAX, EditError, EditPlan, ObjectRef, TextEdit, Untouched, apply_model,
-    apply_text, plan_edits,
+    DfEdit, EDITS_MAX, EditError, EditPlan, ObjectRef, TextEdit, Untouched, VALEXP_REASON,
+    VALMSG_REASON, apply_model, apply_text, plan_edits, untouched_names,
 };
 
 mod format;

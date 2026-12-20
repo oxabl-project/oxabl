@@ -92,6 +92,17 @@ pub struct DynamicUse {
     pub what: String,
 }
 
+/// What a table rename does to the dump name of the table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DumpName {
+    /// It stays the old name: a `RENAME` directive does not change it, and an
+    /// `ADD TABLE` that sets `DUMP-NAME` keeps its line.
+    Stays,
+    /// The `ADD TABLE` sets none, so the loader takes the table name for it and
+    /// the dump name is the new name.
+    BecomesNewName,
+}
+
 /// What a rename of a database table or field does besides the code.
 #[derive(Debug, Clone)]
 pub struct SchemaChange {
@@ -108,8 +119,8 @@ pub struct SchemaChange {
     /// `file:line: text`.
     pub untouched: Vec<String>,
     pub new_name: String,
-    /// A table: the dump name of the table stays the old name.
-    pub dump_name_stays: bool,
+    /// A table: what becomes of its dump name. `None` for a field.
+    pub dump_name: Option<DumpName>,
     /// A field with no label of its own: a widget or a frame shows its name as
     /// its label, so it shows the new name.
     pub label_changes: bool,
@@ -137,8 +148,14 @@ impl SchemaChange {
                 )
             }
         };
-        if self.dump_name_stays {
-            text.push_str(&format!("; the dump name of the table stays `{old_name}`"));
+        match self.dump_name {
+            Some(DumpName::Stays) => {
+                text.push_str(&format!("; the dump name of the table stays `{old_name}`"));
+            }
+            Some(DumpName::BecomesNewName) => text.push_str(&format!(
+                "; the `ADD TABLE` sets no dump name, so the dump name of the table becomes `{new}`"
+            )),
+            None => {}
         }
         if self.label_changes {
             text.push_str(&format!(
@@ -230,6 +247,10 @@ pub fn rename_at(
     };
     let mut answer = answer_references(host, session_root, root, &query, cancel)?;
     if let Some(object) = answer.schema.take() {
+        if new_name.is_none() {
+            // The refusals come with the rename: they need the whole workspace.
+            return Ok(Ok(schema_name_at(&object, answer)));
+        }
         return rename_schema_object(host, session_root, &object, ask, cancel);
     }
     let member = answer.refusal.is_none()
@@ -252,6 +273,33 @@ pub fn rename_at(
         }
     }
     Ok(judge(&answer))
+}
+
+/// What `prepareRename` of a database table or field needs: the name at the
+/// cursor, as the unit wrote it.
+fn schema_name_at(
+    object: &oxabl_pipeline::schema_document::SchemaObject,
+    answer: ReferenceAnswer,
+) -> RenameEdits {
+    use oxabl_pipeline::schema_document::SchemaObject;
+    let old_name = match object {
+        SchemaObject::Table { table } => table.clone(),
+        SchemaObject::Field { field, .. } => field.clone(),
+        SchemaObject::Index { index, .. } => index.clone(),
+        SchemaObject::Sequence { sequence } => sequence.clone(),
+    };
+    let mut files: BTreeMap<PathBuf, Vec<Span>> = BTreeMap::new();
+    for place in answer.locations {
+        if let Some(span) = place.span {
+            files.entry(place.path).or_default().push(span);
+        }
+    }
+    RenameEdits {
+        files,
+        texts: answer.texts,
+        old_name,
+        ..RenameEdits::default()
+    }
 }
 
 /// The answers of the other declarations of the member that `first` is about.

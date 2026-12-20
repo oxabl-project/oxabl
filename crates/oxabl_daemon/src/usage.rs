@@ -149,27 +149,26 @@ impl UsageSlot {
     /// `None` when the pass kept no rows. For a thread that no request
     /// cancels: a hover and the background job.
     fn index_of(&self, workspace: &WorkspaceSnapshot) -> Option<Arc<UsageIndex>> {
-        self.build_or_wait(workspace, &AtomicBool::new(false), false)
-            .flatten()
+        self.build_or_wait(workspace, &|| false, false).flatten()
     }
 
     /// [`index_of`](Self::index_of) for a request. A thread that waits for the
-    /// build of another one looks at `cancel` while it waits and gives `None`
-    /// when it is set; `Some(None)` is a pass that kept no rows. The thread that
+    /// build of another one looks at `stop` while it waits and gives `None`
+    /// when it says so; `Some(None)` is a pass that kept no rows. The thread that
     /// builds does not stop: the build is bounded.
     fn index_of_unless(
         &self,
         workspace: &WorkspaceSnapshot,
-        cancel: &AtomicBool,
+        stop: &dyn Fn() -> bool,
     ) -> Option<Option<Arc<UsageIndex>>> {
-        self.build_or_wait(workspace, cancel, true)
+        self.build_or_wait(workspace, stop, true)
     }
 
     /// `counted` says that a wait is a request's wait, which a test counts.
     fn build_or_wait(
         &self,
         workspace: &WorkspaceSnapshot,
-        cancel: &AtomicBool,
+        stop: &dyn Fn() -> bool,
         counted: bool,
     ) -> Option<Option<Arc<UsageIndex>>> {
         if let Some(built) = self.index.get() {
@@ -177,7 +176,7 @@ impl UsageSlot {
         }
         let mut waited = false;
         let _building = loop {
-            if cancel.load(Ordering::Relaxed) {
+            if stop() {
                 return None;
             }
             match self.building.try_lock() {
@@ -276,7 +275,7 @@ impl Latest {
 /// the pass ([`Latest::pass_id`]), or `None` when `stop` says so or the pass has
 /// no usage (no schema is loaded).
 pub fn wait_for_index(host: &SessionHost, root: &Path, stop: &dyn Fn() -> bool) -> Option<u64> {
-    match prepare_until(host, root, stop, &AtomicBool::new(false)) {
+    match prepare_until(host, root, stop) {
         Ok(Prepared::Ready(ready)) => Some(ready.pass),
         _ => None,
     }
@@ -630,18 +629,16 @@ pub(crate) fn prepare(
     root: &Path,
     cancel: &AtomicBool,
 ) -> Result<Prepared, MethodError> {
-    prepare_until(host, root, &|| cancel.load(Ordering::Relaxed), cancel)
+    prepare_until(host, root, &|| cancel.load(Ordering::Relaxed))
 }
 
 /// [`prepare`] for a caller that stops by a function and not a flag. The wait
-/// for the pass looks at `stop`; the wait for the index that another thread
-/// builds looks at `cancel`, which such a caller keeps clear (the build is
-/// bounded).
+/// for the pass and the wait for the index that another thread builds both look
+/// at `stop`.
 pub(crate) fn prepare_until(
     host: &SessionHost,
     root: &Path,
     stop: &dyn Fn() -> bool,
-    cancel: &AtomicBool,
 ) -> Result<Prepared, MethodError> {
     oxabl_common::test_tally::count("daemon.usage-prepare");
     host.with(|sessions| sessions.for_root(root).want_usage());
@@ -663,7 +660,7 @@ pub(crate) fn prepare_until(
     if !workspace.config.schema_loaded {
         return Ok(Prepared::Unavailable("no schema is loaded".to_string()));
     }
-    let index = match workspace.usage.index_of_unless(&workspace, cancel) {
+    let index = match workspace.usage.index_of_unless(&workspace, stop) {
         None => return Ok(Prepared::Stopped),
         Some(index) => index,
     };

@@ -789,3 +789,96 @@ fn a_sequence_lens_counts_its_places_and_a_computed_name_makes_it_a_lower_bound(
         "{title}"
     );
 }
+
+#[test]
+fn a_sequence_lens_never_waits_for_a_search_and_the_client_is_asked_again_when_it_ends() {
+    // The analysis of one program that reads the sequence is held for 4 s.
+    const HELD: &str = "/* OXABL-TEST-HOLD:daemon.reference-unit@4000 */\n\
+        DEFINE VARIABLE n AS INT64 NO-UNDO.\nn = NEXT-VALUE(OrderNum).\n";
+    let ws = sequence_workspace(&[("seq-held.p", HELD)]);
+    let mut session = start(&ws);
+    let uri = open_df(&mut session, &ws.path("db/shop.df"), SEQUENCES);
+    let lenses = session.request(
+        "textDocument/codeLens",
+        json!({"textDocument": {"uri": uri}}),
+    )["result"]
+        .clone();
+    let lens_on = |line: usize| {
+        lenses
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|lens| lens["range"]["start"]["line"] == json!(line))
+            .unwrap_or_else(|| panic!("no lens on line {line}"))
+            .clone()
+    };
+    let line_of = |needle: &str| SEQUENCES.lines().position(|l| l == needle).unwrap();
+    let sequence = lens_on(line_of("ADD SEQUENCE \"OrderNum\""));
+    let table = lens_on(line_of("ADD TABLE \"customer\""));
+    let title = |resolved: &Value| resolved["result"]["command"]["title"].to_string();
+
+    // The first resolve starts the pass and its index; the refresh comes when
+    // the index is built.
+    let resolved = session.request("codeLens/resolve", sequence.clone());
+    assert_eq!(title(&resolved), "\"usage not known yet\"", "{resolved}");
+    session.wait_for(|m| m["method"] == "workspace/codeLens/refresh");
+
+    // The search for the places of the sequences is held now. No lens waits for
+    // it: a table lens has its title, and the sequence lens says that it is not
+    // known yet.
+    let asked = Instant::now();
+    let resolved = session.request("codeLens/resolve", table);
+    assert!(title(&resolved).contains("used in "), "{resolved}");
+    let resolved = session.request("codeLens/resolve", sequence.clone());
+    assert_eq!(title(&resolved), "\"usage not known yet\"", "{resolved}");
+    assert!(
+        asked.elapsed() < Duration::from_millis(2500),
+        "the lenses waited {:?} for the search of a sequence",
+        asked.elapsed()
+    );
+
+    // The search ends, and the client is asked again.
+    session.wait_for(|m| m["method"] == "workspace/codeLens/refresh");
+    let resolved = session.request("codeLens/resolve", sequence);
+    assert_eq!(title(&resolved), "\"5 references\"", "{resolved}");
+}
+
+#[test]
+fn a_references_request_that_waits_for_the_index_of_another_reads_its_cancel() {
+    // The build of the usage index is held for 8 s. The first request builds it;
+    // the second waits for that build, and a cancel must end its wait.
+    let ws = Workspace::new(&[(
+        "oxabl-relations.toml",
+        "# OXABL-TEST-HOLD:daemon.usage-index@8000\n",
+    )]);
+    let mut session = start(&ws);
+    let uri = open_df(&mut session, &ws.path("db/shop.df"), SHOP);
+    let at = position(SHOP, "\"customer\"", 0, 1);
+    let ask = |session: &mut Session| {
+        let id = session.next_request_id();
+        session.send(json!({
+            "jsonrpc": "2.0", "id": id, "method": "textDocument/references",
+            "params": {"textDocument": {"uri": uri}, "position": at,
+                       "context": {"includeDeclaration": false}}
+        }));
+        id
+    };
+    let builder = ask(&mut session);
+    std::thread::sleep(Duration::from_millis(2000));
+    let waiter = ask(&mut session);
+    std::thread::sleep(Duration::from_millis(300));
+    let cancelled = Instant::now();
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": waiter}
+    }));
+    let answer = session.wait_for(|m| m["id"] == json!(waiter) && m.get("method").is_none());
+    assert!(
+        cancelled.elapsed() < Duration::from_millis(2500),
+        "the cancelled request answered after {:?}",
+        cancelled.elapsed()
+    );
+    assert!(answer.get("error").is_some(), "{answer}");
+    // The control: the request that builds is not cut short, and gives its list.
+    let answer = session.wait_for(|m| m["id"] == json!(builder) && m.get("method").is_none());
+    assert!(answer["result"].is_array(), "{answer}");
+}

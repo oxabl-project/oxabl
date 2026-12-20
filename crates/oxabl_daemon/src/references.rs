@@ -307,6 +307,8 @@ pub fn answer_batch(
             .collect()
     };
     let mut extras: HashMap<usize, Vec<Target>> = HashMap::new();
+    // The queries whose answer a later request can change with no edit between.
+    let mut unsettled: std::collections::HashSet<usize> = std::collections::HashSet::new();
     for (at, query) in queries.iter().enumerate() {
         if let ReferenceQuery::RenameSchema { object, new_name } = query {
             match schema_rename_local(host, session_root, object, new_name) {
@@ -327,9 +329,12 @@ pub fn answer_batch(
                 (object, *include_declaration, document.as_ref()),
                 stop,
             ) {
-                Ok((local, extra)) => {
+                Ok((local, extra, volatile)) => {
                     locals[at] = local;
                     extras.insert(at, extra);
+                    if volatile {
+                        unsettled.insert(at);
+                    }
                 }
                 Err(error) => return every(error),
             }
@@ -362,7 +367,7 @@ pub fn answer_batch(
                     local: Some(part),
                     texts,
                     units: Vec::new(),
-                    volatile: false,
+                    volatile: unsettled.contains(&at),
                     pass: None,
                     count_reasons: Vec::new(),
                     blocking_files: Vec::new(),
@@ -399,7 +404,7 @@ pub fn answer_batch(
         {
             match &graph {
                 Ok(Ok(graph)) => {
-                    search.volatile = !graph.gaps.is_empty();
+                    search.volatile |= !graph.gaps.is_empty();
                     search.pass = Some(Pass(Arc::downgrade(&graph.graph)));
                     pass_graph = Some(Arc::clone(&graph.graph));
                     search
@@ -565,51 +570,56 @@ pub fn answer_batch(
     }
 }
 
-/// The places that name the sequence `sequence`, and what can hide more of
-/// them, for a lens: the answer of a references search, the same one. Waits at
-/// most `wait` for a workspace pass, so a thread that serves a lens is never
-/// held by a pass that is not ready. `None` when the answer is not known yet
-/// (no pass in time, a pass that an edit dated, an error).
-pub fn sequence_uses(
+/// The places that name each of the sequences `sequences`, and what can hide
+/// more of them, for a lens: the answer of a references search, the same one,
+/// made for all in one search. One entry for each name, in order; `None` when
+/// the answer is not known yet (the search was stopped, a pass that an edit
+/// dated, an error). It waits for a workspace pass and for the analysis of each
+/// unit, so a thread that serves a request never calls it.
+pub fn sequences_uses(
     host: &SessionHost,
     session_root: &Path,
-    sequence: &str,
-    wait: Duration,
-) -> Option<SequenceUses> {
-    let started = std::time::Instant::now();
-    let stop = || started.elapsed() >= wait;
-    let query = ReferenceQuery::Schema {
-        object: SchemaObject::Sequence {
-            sequence: sequence.to_string(),
-        },
-        include_declaration: false,
-        document: None,
-    };
-    let answer = answer_batch(host, session_root, session_root, &[query], &stop)
-        .answers
-        .pop()?
-        .ok()?;
-    if !answer.resolved || answer.volatile {
-        return None;
-    }
-    let places = answer
-        .locations
+    sequences: &[String],
+    stop: &dyn Fn() -> bool,
+) -> Vec<Option<SequenceUses>> {
+    let queries: Vec<ReferenceQuery> = sequences
         .iter()
-        .filter_map(|target| {
-            let span = target.span?;
-            Some(oxabl_pipeline::usage::PlaceUsage {
-                path: target.path.clone(),
-                start: span.start,
-                end: span.end,
-                include: oxabl_workspace::is_include_fragment(&target.path),
-            })
+        .map(|sequence| ReferenceQuery::Schema {
+            object: SchemaObject::Sequence {
+                sequence: sequence.clone(),
+            },
+            include_declaration: false,
+            document: None,
         })
         .collect();
-    let incomplete = answer.gaps.iter().map(|gap| gap.reason.clone()).collect();
-    Some(SequenceUses { places, incomplete })
+    answer_batch(host, session_root, session_root, &queries, stop)
+        .answers
+        .into_iter()
+        .map(|answer| {
+            let answer = answer.ok()?;
+            if !answer.resolved || answer.volatile {
+                return None;
+            }
+            let places = answer
+                .locations
+                .iter()
+                .filter_map(|target| {
+                    let span = target.span?;
+                    Some(oxabl_pipeline::usage::PlaceUsage {
+                        path: target.path.clone(),
+                        start: span.start,
+                        end: span.end,
+                        include: oxabl_workspace::is_include_fragment(&target.path),
+                    })
+                })
+                .collect();
+            let incomplete = answer.gaps.iter().map(|gap| gap.reason.clone()).collect();
+            Some(SequenceUses { places, incomplete })
+        })
+        .collect()
 }
 
-/// What [`sequence_uses`] found.
+/// What [`sequences_uses`] found for one sequence.
 #[derive(Debug, Clone, Default)]
 pub struct SequenceUses {
     pub places: Vec<oxabl_pipeline::usage::PlaceUsage>,
@@ -985,7 +995,7 @@ fn schema_local(
     session_root: &Path,
     (object, include_declaration, document): (&SchemaObject, bool, Option<&(PathBuf, Arc<str>)>),
     stop: &dyn Fn() -> bool,
-) -> Result<(Local, Vec<Target>), ReferenceError> {
+) -> Result<(Local, Vec<Target>, bool), ReferenceError> {
     let taken = host.with(|sessions| {
         let session = sessions.get(session_root)?;
         let config = session.database().config();
@@ -1023,7 +1033,7 @@ fn schema_local(
             .and_then(|def| def.get_index(&oxabl_schema::fold_atom(index)))
             .map(|found| (table.clone(), found.display_name.clone()));
         let Some((table, index)) = found else {
-            return Ok((Local::Done(ReferenceAnswer::default()), Vec::new()));
+            return Ok((Local::Done(ReferenceAnswer::default()), Vec::new(), false));
         };
         let overlaid = crate::db::OverlayFs {
             overlay,
@@ -1038,29 +1048,55 @@ fn schema_local(
             (&a.path, a.span.map(|s| s.start)).cmp(&(&b.path, b.span.map(|s| s.start)))
         });
         answer.locations.dedup();
-        return Ok((Local::Done(answer), Vec::new()));
+        return Ok((Local::Done(answer), Vec::new(), false));
     }
     let Some(mut referent) = Referent::of_schema(schema, object) else {
-        return Ok((Local::Done(ReferenceAnswer::default()), Vec::new()));
+        return Ok((Local::Done(ReferenceAnswer::default()), Vec::new(), false));
     };
-    // A dynamic query, a field named at run time and the other gaps of the usage
-    // rows can name any table and any field, and the dependency graph does not
-    // see them. They are the same for every request of the workspace. A
-    // sequence has no usage rows: its own gap is the computed name of
-    // `DYNAMIC-NEXT-VALUE`, which the search of its referent reports.
-    if !matches!(object, SchemaObject::Sequence { .. }) {
-        match crate::usage::prepare_until(host, session_root, stop, &AtomicBool::new(false)) {
-            Err(error) => return Err(ReferenceError::Failed(format!("{error:?}"))),
-            Ok(crate::usage::Prepared::Stopped) => return Err(ReferenceError::Cancelled),
-            Ok(crate::usage::Prepared::Unavailable(_)) => {}
-            Ok(crate::usage::Prepared::Ready(ready)) => {
-                let found = GapSummary::of(&ready.index).code_reasons();
-                referent.gaps.extend(found.into_iter().map(Gap::standing));
-            }
+    let volatile = add_usage_gaps(host, session_root, object, &mut referent, stop)?;
+    let part = Part::References(UnitReferences::default());
+    Ok((Local::Search(referent, part, texts, None), places, volatile))
+}
+
+/// A dynamic query, a field named at run time and the other gaps of the usage
+/// rows can name any table and any field, and the dependency graph does not see
+/// them. They are the same for every request of the workspace. A sequence has no
+/// usage rows: its own gap is the computed name of `DYNAMIC-NEXT-VALUE`, which
+/// the search of its referent reports. Gives `true` when the rows are not
+/// available: a later request can then answer otherwise with no edit between.
+fn add_usage_gaps(
+    host: &SessionHost,
+    session_root: &Path,
+    object: &SchemaObject,
+    referent: &mut Referent,
+    stop: &dyn Fn() -> bool,
+) -> Result<bool, ReferenceError> {
+    if matches!(object, SchemaObject::Sequence { .. }) {
+        return Ok(false);
+    }
+    match crate::usage::prepare_until(host, session_root, stop) {
+        Err(error) => Err(ReferenceError::Failed(format!("{error:?}"))),
+        Ok(crate::usage::Prepared::Stopped) => Err(ReferenceError::Cancelled),
+        Ok(crate::usage::Prepared::Unavailable(reason)) => {
+            // Not used needs no unknown that can reach the object: with no
+            // rows, a dynamic use can be there.
+            referent.gaps.push(usage_unknown(&reason));
+            Ok(true)
+        }
+        Ok(crate::usage::Prepared::Ready(ready)) => {
+            let found = GapSummary::of(&ready.index).code_reasons();
+            referent.gaps.extend(found.into_iter().map(Gap::standing));
+            Ok(false)
         }
     }
-    let part = Part::References(UnitReferences::default());
-    Ok((Local::Search(referent, part, texts, None), places))
+}
+
+/// The gap of an answer that could not read the usage rows of the workspace.
+fn usage_unknown(reason: &str) -> Gap {
+    Gap::of_referent(format!(
+        "the uses that the usage rows hold (a dynamic query, a field named at run time) are not \
+         known: {reason}"
+    ))
 }
 
 /// What the rename of a database table or field starts from, in place of the
@@ -1155,7 +1191,7 @@ fn index_answer(
         name: index.to_string(),
         ..ReferenceAnswer::default()
     };
-    let prepared = crate::usage::prepare_until(host, session_root, stop, &AtomicBool::new(false));
+    let prepared = crate::usage::prepare_until(host, session_root, stop);
     let ready = match prepared {
         Err(error) => return Err(ReferenceError::Failed(format!("{error:?}"))),
         Ok(crate::usage::Prepared::Stopped) => return Err(ReferenceError::Cancelled),
@@ -1217,13 +1253,37 @@ fn rename_answer(
     memo: &mut ReferenceMemo,
 ) -> Local {
     match unit.navigation.rename_subject(&unit.spelled(file), offset) {
-        Ok(RenameSubject {
-            schema: Some(object),
-            ..
-        }) => Local::Done(ReferenceAnswer {
-            schema: Some(object),
-            ..ReferenceAnswer::default()
-        }),
+        Ok(subject) if subject.schema.is_some() => {
+            let mut answer = ReferenceAnswer {
+                schema: subject.schema.clone(),
+                ..ReferenceAnswer::default()
+            };
+            if new_name.is_none() {
+                // `prepareRename` asks for the name at the cursor only: the
+                // place in this unit, with no other file and no workspace pass.
+                let rename = Rename {
+                    new_name: subject.referent.name.clone(),
+                    subject,
+                };
+                let referent = rename.subject.referent.clone();
+                let (part, texts) = unit_part(unit, (&referent, Some(&rename)), false, read, memo);
+                if let Part::References(found) = part {
+                    answer.locations = found
+                        .occurrences
+                        .into_iter()
+                        .map(|occurrence| occurrence.place)
+                        .filter(|place| {
+                            place.path == file
+                                && place
+                                    .span
+                                    .is_some_and(|span| span.start <= offset && offset <= span.end)
+                        })
+                        .collect();
+                    answer.texts = texts;
+                }
+            }
+            Local::Done(answer)
+        }
         Ok(subject) => {
             let rename = Rename {
                 new_name: new_name.map_or_else(|| subject.referent.name.clone(), str::to_string),

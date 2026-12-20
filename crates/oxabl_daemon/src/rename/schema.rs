@@ -19,23 +19,39 @@ use oxabl_pipeline::schema_document::{GapSummary, SchemaObject, object_places, p
 use oxabl_pipeline::usage::{ConflictKind, NewName, PlaceUsage, Window};
 use oxabl_pipeline::{Span, Target};
 use oxabl_schema::{
-    DfEdit, EditError, NameProblem, ObjectName, ObjectRef, PrintDirective, Schema, SchemaNameKind,
-    TableId, check_schema_name, df_parse_problem, fold_atom, plan_edits, print_directive,
+    DfEdit, EditError, NameProblem, ObjectKind, ObjectName, ObjectRef, PrintDirective, Schema,
+    SchemaNameKind, TableId, Verb, check_schema_name, df_parse_problem, fold_atom, plan_edits,
+    print_directive, untouched_names,
 };
 
 use super::{
-    Ask, DfMode, DynamicUse, Outcome, RenameEdits, RenameRefusal, SchemaChange, judge_schema,
-    refusal_of_reasons,
+    Ask, DfMode, DumpName, DynamicUse, Outcome, RenameEdits, RenameRefusal, SchemaChange,
+    judge_schema, refusal_of_reasons,
 };
 use crate::SessionHost;
 use crate::references::{ReferenceAnswer, ReferenceError, ReferenceQuery, answer_references};
 use crate::usage::{Prepared, Ready, prepare_until};
 
-/// The most places of dynamic use that a rename keeps. The count is kept whole.
+/// The most places of dynamic use that a rename lists. The count is whole: the
+/// places of the usage rows past the limit are counted and not listed.
 const MAX_DYNAMIC: usize = 1_000;
 
 /// The most places of one kind of reason that a refusal names.
 const MAX_SHOWN: usize = 3;
+
+fn is_df_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("df"))
+}
+
+fn is_schema_file(context: &Context, path: &Path) -> bool {
+    let path = crate::canonical_path(path);
+    context
+        .pipeline
+        .schema_files
+        .iter()
+        .any(|file| crate::canonical_path(file) == path)
+}
 
 /// What a rename is about: the object, its name in the schema and the new name.
 struct Names<'a> {
@@ -61,11 +77,10 @@ fn context(host: &SessionHost, session_root: &Path) -> Option<Context> {
 }
 
 /// The edits that rename `object` to the new name of `ask`, or every reason it
-/// cannot be. With no new name it asks only where the name is and whether it
-/// can be renamed, as `prepareRename` does: a rename to the name it has.
+/// cannot be. With no new name it is a rename to the name it has.
 ///
 /// Blocks until a workspace pass is current, so callers keep it off the LSP
-/// thread.
+/// thread. `prepareRename` does not call it (`rename_at`).
 pub fn rename_schema_object(
     host: &SessionHost,
     session_root: &Path,
@@ -76,6 +91,13 @@ pub fn rename_schema_object(
     let Some(context) = context(host, session_root) else {
         return Err(ReferenceError::Failed("no session".to_string()));
     };
+    if is_df_file(ask.file) && !is_schema_file(&context, ask.file) {
+        return Ok(Err(RenameRefusal::only(vec![format!(
+            "{} is not a configured schema file: oxabl renames from a file that \
+             [workspace.schema].files names, so that the file you point at is the one it edits",
+            ask.file.display()
+        )])));
+    }
     let schema = &context.pipeline.schema;
     let Some(old) = declared_name(schema, object) else {
         return Ok(Err(RenameRefusal::only(vec![format!(
@@ -111,6 +133,7 @@ pub fn rename_schema_object(
         reasons.retain(|reason| seen.insert(reason.clone()));
         let mut refused = refusal_of_reasons(reasons, &code.answer);
         refused.blocking_files.extend(code.blocking);
+        refused.blocking_files.extend(usage.blocking);
         return Ok(Err(refused));
     }
     Ok(Ok(assemble(schema, &names, df, code, usage)))
@@ -179,16 +202,19 @@ fn assemble(
             )
         })
         .collect();
+    let unlisted = usage.dynamic_total.saturating_sub(usage.dynamic.len());
     places.extend(usage.dynamic);
     let mut texts = code.answer.texts.clone();
     texts.extend(usage.texts);
     let (dynamic, dynamic_total) = describe_dynamic(places, &texts);
+    let dynamic_total = dynamic_total + unlisted;
     let mut edited = code.texts;
     for (path, text) in &df.plan.texts {
         edited
             .entry(path.clone())
             .or_insert_with(|| Arc::clone(text));
     }
+    let dump_name = dump_name_of(names, &df);
     let change = SchemaChange {
         df: df.plan.edits,
         mode: df.mode,
@@ -196,7 +222,7 @@ fn assemble(
         dynamic_total,
         untouched: df.plan.untouched,
         new_name: names.new.to_string(),
-        dump_name_stays: matches!(names.object, SchemaObject::Table { .. }),
+        dump_name,
         label_changes: label_changes(schema, names.object),
     };
     RenameEdits {
@@ -206,6 +232,43 @@ fn assemble(
         skipped: code.skipped,
         schema: Some(change),
     }
+}
+
+/// What becomes of the dump name of a renamed table. A `RENAME` directive keeps
+/// it. In place, an `ADD TABLE` that sets no `DUMP-NAME` has the table name for
+/// it, so the dump name follows the rename.
+fn dump_name_of(names: &Names<'_>, df: &DfSide) -> Option<DumpName> {
+    if !matches!(names.object, SchemaObject::Table { .. }) {
+        return None;
+    }
+    if matches!(df.mode, DfMode::Delta(_)) || names.old == names.new {
+        return Some(DumpName::Stays);
+    }
+    let sets_none = df.plan.texts.iter().any(|(_, text)| {
+        let tree = parse(text);
+        object_places(&tree, names.object)
+            .iter()
+            .filter(|place| place.declares)
+            .filter_map(|place| {
+                tree.directives().iter().find(|directive| {
+                    directive.verb == Verb::Add
+                        && directive.object == ObjectKind::Table
+                        && directive.span.start <= place.span.start
+                        && place.span.end <= directive.span.end
+                })
+            })
+            .any(|directive| {
+                !directive
+                    .attributes
+                    .iter()
+                    .any(|attribute| attribute.name(&tree).eq_ignore_ascii_case("DUMP-NAME"))
+            })
+    });
+    Some(if sets_none {
+        DumpName::BecomesNewName
+    } else {
+        DumpName::Stays
+    })
 }
 
 fn describe(object: &SchemaObject) -> String {
@@ -343,9 +406,18 @@ fn read_df_files(
 /// How the `.df` is changed: in the delta file that `[workspace.schema].delta`
 /// names, or in place.
 fn df_mode(session_root: &Path, files: &[PathBuf], reasons: &mut Vec<String>) -> DfMode {
-    let configured = oxabl_workspace::WorkspaceConfig::from_path(session_root)
-        .ok()
-        .and_then(|config| config.workspace.schema.delta);
+    // A configuration that cannot be read now may name a delta file: editing the
+    // base files in place is the mode that the person chose not to use.
+    let configured = match oxabl_workspace::WorkspaceConfig::from_path(session_root) {
+        Ok(config) => config.workspace.schema.delta,
+        Err(error) => {
+            reasons.push(format!(
+                "oxabl.toml cannot be read ({error}): the rename cannot tell whether \
+                 [workspace.schema].delta names a delta file, so it edits nothing"
+            ));
+            return DfMode::InPlace;
+        }
+    };
     let Some(delta) = configured else {
         return DfMode::InPlace;
     };
@@ -397,10 +469,8 @@ fn line_of(text: &str, at: u32) -> usize {
 /// Whether the span of an `untouched` place is the value of a `VALEXP`: an
 /// expression that the schema evaluates, so a name in it that is not changed
 /// breaks it. A message or a trigger name is text that the rename leaves.
-fn in_expression(text: &str, span: Span) -> bool {
-    let before = text.get(..span.start as usize).unwrap_or_default();
-    let line = before.rsplit('\n').next().unwrap_or_default();
-    line.trim().eq_ignore_ascii_case("VALEXP")
+fn in_expression(place: &oxabl_schema::Untouched) -> bool {
+    place.reason == oxabl_schema::VALEXP_REASON
 }
 
 /// The edits of the `.df` for the rename.
@@ -414,6 +484,12 @@ fn plan_df(
     let mut named_at: Vec<usize> = Vec::new();
     for (at, (path, text)) in texts.iter().enumerate() {
         if object_places(&parse(text), names.object).is_empty() {
+            // The file does not name the object, but an expression in it can.
+            if let Some(old_ref) = object_ref(names.object, names.old) {
+                for place in untouched_names(&parse(text), &old_ref) {
+                    left_alone(path, text, &place, names.old, (&mut plan, reasons));
+                }
+            }
             continue;
         }
         named_at.push(at);
@@ -497,7 +573,7 @@ fn left_alone(
         .get(place.span.start as usize..place.span.end as usize)
         .unwrap_or_default()
         .trim();
-    if in_expression(text, place.span) {
+    if in_expression(place) {
         reasons.push(format!(
             "{}:{line} holds `{old}` in a validation expression that the rename does not \
              change ({held}): change it by hand first",
@@ -517,6 +593,18 @@ fn plan_delta(
     (plan, reasons): (&mut Plan, &mut Vec<String>),
 ) {
     if names.old == names.new {
+        return;
+    }
+    // pending OpenEdge confirmation (step DL12): whether a load takes a `RENAME`
+    // to a name that differs only in case. A form that no run confirmed is not
+    // written; in place the rename edits the `ADD` and needs no such directive.
+    if names.old.eq_ignore_ascii_case(names.new) {
+        reasons.push(format!(
+            "`{}` to `{}` changes only the case of the name, and the delta file has no \
+             confirmed directive for that: remove [workspace.schema].delta to edit the `ADD` \
+             directives in place, or rename to another name",
+            names.old, names.new
+        ));
         return;
     }
     let Some(position) = texts.iter().position(|(path, _)| path == delta) else {
@@ -568,7 +656,11 @@ fn plan_delta(
 #[derive(Default)]
 struct Usage {
     reasons: Vec<String>,
+    /// Each file that has a gap that refuses the rename, as `path: reason`.
+    blocking: Vec<String>,
     dynamic: Vec<(PathBuf, Option<Span>, String)>,
+    /// How many places the pass has in all; `dynamic` holds the first.
+    dynamic_total: usize,
     texts: HashMap<PathBuf, Arc<str>>,
 }
 
@@ -584,7 +676,7 @@ fn usage_judgement(
     (placed, cancel): (&[Target], &AtomicBool),
 ) -> Result<Usage, ReferenceError> {
     let stop = || cancel.load(Ordering::Relaxed);
-    let ready = match prepare_until(host, session_root, &stop, &AtomicBool::new(false)) {
+    let ready = match prepare_until(host, session_root, &stop) {
         Err(error) => return Err(ReferenceError::Failed(format!("{error:?}"))),
         Ok(Prepared::Stopped) => return Err(ReferenceError::Cancelled),
         Ok(Prepared::Unavailable(reason)) => {
@@ -607,10 +699,15 @@ fn usage_judgement(
         ));
         return Ok(usage);
     };
-    usage
-        .reasons
-        .extend(GapSummary::of(&ready.index).refusing_reasons());
-    usage.dynamic = dynamic_rows(&ready, id);
+    for gap in GapSummary::refusing(&ready.index) {
+        usage.reasons.push(gap_reason(&gap));
+        usage.blocking.extend(
+            gap.files
+                .iter()
+                .map(|file| format!("{}: {}", file.display(), gap.words)),
+        );
+    }
+    (usage.dynamic, usage.dynamic_total) = dynamic_rows(&ready);
     if names.old != names.new {
         usage
             .reasons
@@ -630,23 +727,39 @@ fn usage_judgement(
     Ok(usage)
 }
 
+/// The reason that a gap gives: what it can hide, the first files that have it
+/// and how many there are. The full list is the blocking files of the refusal.
+fn gap_reason(gap: &oxabl_pipeline::schema_document::RefusingGap) -> String {
+    let shown: Vec<String> = gap
+        .files
+        .iter()
+        .take(MAX_SHOWN)
+        .map(|file| file.display().to_string())
+        .collect();
+    let more = gap.files.len().saturating_sub(MAX_SHOWN);
+    let rest = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    format!(
+        "{} ({} file(s): {}{rest})",
+        gap.words,
+        gap.files.len(),
+        shown.join(", ")
+    )
+}
+
 /// The dynamic accesses of the pass: a dynamic query or buffer, and a field
-/// named at run time. Each can name any table.
-fn dynamic_rows(ready: &Ready, id: TableId) -> Vec<(PathBuf, Option<Span>, String)> {
-    let schema = &ready.workspace.config.schema;
-    let window = Window {
-        offset: 0,
-        limit: 1,
-    };
-    let Some(page) = ready.index.table_usage(schema, id, window) else {
-        return Vec::new();
-    };
+/// named at run time. Each can name any table. At most [`MAX_DYNAMIC`] places,
+/// and how many the pass has in all.
+fn dynamic_rows(ready: &Ready) -> (Vec<(PathBuf, Option<Span>, String)>, usize) {
+    let page = ready.index.dynamic_gaps(MAX_DYNAMIC);
     let mut rows = Vec::new();
-    for gap in page.gaps.rows {
+    for gap in page.rows {
         let words = match gap.reason.as_str() {
-            "dynamic" => "a dynamic query or buffer can name any table",
             "dynamic-field" => "a field is named at run time",
-            _ => continue,
+            _ => "a dynamic query or buffer can name any table",
         };
         let (path, span) = match gap.place {
             Some(place) => (
@@ -660,7 +773,7 @@ fn dynamic_rows(ready: &Ready, id: TableId) -> Vec<(PathBuf, Option<Span>, Strin
         };
         rows.push((path, span, words.to_string()));
     }
-    rows
+    (rows, page.total)
 }
 
 /// The uses that the new name makes ambiguous or changes
