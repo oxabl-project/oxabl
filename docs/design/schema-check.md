@@ -30,6 +30,7 @@ In this order:
 1. **Findings.** The `.df` lint of the configured files with the `schema` group on (DF008 to DF013 and the rest), with the uses of step 4 as `SchemaUses`, so DF012 and DF013 name their places. A finding is kept when the directive that holds it names a changed object, by any name it holds (the old and the new name of a rename). A directive of an added or removed table counts for all its fields and indexes. A finding on an object that the change leaves alone is dropped.
 2. **Uses.** For each table, field, index and sequence that the change drops or renames, under its name in the base, the places of the code that use it (`UsageUses::object_uses`, the answer DF013 reads, so the two cannot disagree). A table is used by a statement, a field or a table name; a field by a reference or a statement that covers it as part of a record; an index by a search that chooses it (`USE-INDEX` included); a sequence by a `NEXT-VALUE` or `CURRENT-VALUE` that names it, counted by file (the graph has one edge for each file). At most 20 places are listed; the count is of all of them.
 3. **Conflicts.** For each added table and field, the uses that its name makes `ambiguous` (the written part is a prefix of the old and of the new name: the compiler refuses it), `rebinds` (the written part is the new name: it silently means the new field) or `unsure` (an unqualified use of another table that can see the new name: the compiler's answer is not known). The source is `UsageIndex::abbreviation_conflicts`.
+3a. **Not known.** Each program that reads a field whose data type changes (`UsageIndex::field_roots`, on the usage of the base schema), with the field and the reason `the data type changes; oxabl does not type every expression`. The type check does not judge every expression, so no program is called unaffected. The list is printed and does not fail the run.
 4. **Diagnostics.** The roots that the change can affect (`schema_impact::affected`: the dependents of each changed table and sequence, and the roots of the conflicts of step 3), each analysed twice with the same pipeline, once under the base schema and once under the new one (`what_if::compare`). The diagnostics that only the new schema gives are listed. A root whose comparison failed is listed with the reason and is never counted as unchanged. A file that the pass could not read in full is listed and is never counted as safe.
 
 The work of step 4 is two analyses for each affected root, and none for any other. A walk of the workspace is made once.
@@ -46,7 +47,7 @@ A count of uses leaves out the uses that a gap hides, so it can be too low. It c
 - `1`: a finding on a changed object, an object that the change drops or renames and that the code uses (count above 0), an `ambiguous` or `rebinds` name, a new diagnostic, or a root that could not be compared.
 - `2`: a usage or configuration error, no schema, or a base problem listed above.
 
-An `unsure` conflict, a `not known` object, a gap and an unanalysed file are printed and do not fail the run.
+An `unsure` conflict, a `not known` object, a program in `notKnown` (it reads a field whose data type changes), a gap and an unanalysed file are printed and do not fail the run.
 
 The text has a section for each report that has rows, then the gaps, then one summary line. `--json` prints one document:
 
@@ -55,6 +56,7 @@ The text has a section for each report that has rows, then the gaps, then one su
   findings:  [ { file, line, column, code, severity, message } ],
   uses:      [ { object, change, state, count, places } ],
   conflicts: [ { name, kind, place, written, resolved } ],
+  notKnown:  [ { path, field, reason } ],
   diagnostics: { affected, files: [ { path, failed, added: [ { place, code, severity, message } ] } ],
                  unanalysed: [ { path, reason } ] },
   gaps, hintProblems }
@@ -70,7 +72,7 @@ Each row is a change to a base schema of `customer` and `ordhead`, with a sequen
 |---|---|---|---|
 | WI01 | drop `customer.Region` | the field is `used` at each reader; each reader gets `LINT0003` (unknown field) | 201, unknown field |
 | WI02 | rename the table `customer` (with a hint) | `table customer`, `renamed to client`, with its places | 725, unknown or ambiguous table, in each program that names it |
-| WI03 | change a field to another data type | no use row; `LINT0004` (type mismatch) where the field is assigned. **A known gap:** an expression such as `customer.CustName + "x"` | 223, incompatible data types, also for an expression |
+| WI03 | change a field to another data type | no use row; `LINT0004` (type mismatch) where the field is assigned; each program that reads the field is in `notKnown`, because the type check does not judge an expression such as `customer.CustName + "x"` | 223, incompatible data types, also for an expression |
 | WI04 | add `CustNameAlt` beside `CustName` | a conflict, `ambiguous`, at each `customer.CustNam` | 3509, `CustNam` matches more than one field |
 | WI05 | drop the sequence | the sequence is `used` at each `NEXT-VALUE`; `not known` when a dynamic call exists | 3588, sequence not found |
 | WI06 | drop an index | the index is `used` at each search that chooses it, `USE-INDEX` included; the what-if comparison says nothing (known gap of `docs/design/what-if.md`), the uses report covers it | 229, could not find the index |
@@ -81,7 +83,7 @@ Each row is a change to a base schema of `customer` and `ordhead`, with a sequen
 - The uses are those of the analysis. A `USE-INDEX` name that is also a field name can be read as a use of the field (the analysis resolves the operand as an identifier), which makes a field `used` where only an index of its name is written.
 - The code is read as it is on disk; the base is only the schema. A program that was changed together with the schema is read in its new form.
 - A rename is only what `--renames` says. A rename with no hint is a drop and an add, and the uses of the old name are reported as uses of a dropped object.
-- A change of a data type is reported only where the type check sees a mismatch (an assignment). A program that uses the field in an expression that the compiler refuses (error 223) gets no finding, so exit 0 does not say that the compiler accepts every program after such a change.
+- A change of a data type is reported as a new diagnostic only where the type check sees a mismatch (an assignment). A program that uses the field in an expression that the compiler refuses (error 223) gets no finding, so each program that reads a field whose data type changes is listed under `notKnown` and the summary does not say that nothing breaks. The list does not fail the run, as an `unsure` conflict does not.
 - Many dropped fields of one big table walk the rows of that table once for each field.
 
 ## Tests

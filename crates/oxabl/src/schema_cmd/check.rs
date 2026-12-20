@@ -14,7 +14,7 @@ use std::sync::atomic::AtomicBool;
 
 use oxabl_common::SourceMap;
 use oxabl_lint::SchemaObject;
-use oxabl_pipeline::schema_impact::{ChangedNames, affected, changed_names};
+use oxabl_pipeline::schema_impact::{ChangedNames, RETYPED_REASON, affected, changed_names};
 use oxabl_pipeline::schema_lint::{SchemaUses, lint_df_files_with};
 use oxabl_pipeline::usage::{Conflict, ConflictKind, PlaceLines, UsageIndex, UsageUses};
 use oxabl_pipeline::what_if::{FileOutcome, WhatIfInput, compare};
@@ -27,7 +27,9 @@ use oxabl_workspace::{FileSystem, discover_path_in_excluding};
 
 use super::base::{self, Base};
 use super::diff::read_renames;
-use super::report::{Compared, ConflictRow, DiagnosticRow, FileRow, Finding, Report, UseRow};
+use super::report::{
+    Compared, ConflictRow, DiagnosticRow, FileRow, Finding, NotKnownRow, Report, UseRow,
+};
 use crate::usage_walk::{Walk, build_walk};
 
 /// Places that a row of the uses report lists.
@@ -49,7 +51,7 @@ pub struct CheckArgs {
     #[arg(long, value_name = "FILE")]
     renames: Option<PathBuf>,
     /// Output JSON: one document with the lists `findings`, `uses`,
-    /// `conflicts` and `diagnostics`.
+    /// `conflicts`, `notKnown` and `diagnostics`.
     #[arg(long)]
     json: bool,
     /// Include search path (repeatable).
@@ -229,12 +231,35 @@ fn gather(
         .iter()
         .map(|conflict| conflict_row(conflict, &lines, &workspace.root))
         .collect();
+    report.not_known = not_known(&walk.index, &base.schema, &changed, &workspace.root);
     report.compared = compared(
         (workspace, &base_config),
         (&walk, &changed, &conflicts),
         jobs,
         &lines,
     );
+}
+
+/// The programs that read a field whose data type changes: the type check does
+/// not judge every expression, so each is listed and none is called unaffected.
+fn not_known(
+    index: &UsageIndex,
+    schema: &Schema,
+    changed: &ChangedNames,
+    root: &Path,
+) -> Vec<NotKnownRow> {
+    let mut rows = Vec::new();
+    for (table, field) in &changed.retyped_fields {
+        let roots = index.field_roots(schema, table, field);
+        for path in roots.into_iter().flatten() {
+            rows.push(NotKnownRow {
+                path: shown_path(&path, root),
+                field: format!("{table}.{field}"),
+                reason: RETYPED_REASON,
+            });
+        }
+    }
+    rows
 }
 
 /// The findings of the `schema` rules on the changed objects, over the

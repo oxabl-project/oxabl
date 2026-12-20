@@ -389,6 +389,51 @@ fn a_changed_data_type_shows_as_a_new_diagnostic_where_the_field_is_assigned() {
 }
 
 #[test]
+fn a_changed_data_type_lists_every_reader_of_the_field_as_not_known_and_does_not_fail() {
+    // After the change the compiler refuses `customer.CustNum + 1` as an
+    // incompatible expression (step WI03); oxabl does not type every expression.
+    let reads_number = "FIND FIRST customer NO-LOCK.\nDISPLAY customer.CustNum + 1.\n";
+    let reads_name = "FIND FIRST customer NO-LOCK.\nDISPLAY customer.CustName.\n";
+    let before = schema("", "", "c");
+    let after = before.replace(
+        "\"CustNum\" OF \"customer\" AS integer",
+        "\"CustNum\" OF \"customer\" AS character",
+    );
+    assert_ne!(before, after);
+    let ws = Workspace::two_commits(
+        &before,
+        &after,
+        &[("num.p", reads_number), ("name.p", reads_name)],
+    );
+    let (code, json) = ws.json(&["--against", "HEAD~1"]);
+    // Printed, as an `unsure` conflict is, and not a failure.
+    assert_eq!(code, Some(0), "{json:#}");
+    let unknown = json["notKnown"].as_array().unwrap();
+    assert_eq!(unknown.len(), 1, "{json:#}");
+    assert_eq!(unknown[0]["path"], "num.p");
+    assert_eq!(unknown[0]["field"], "customer.CustNum");
+    assert_eq!(
+        unknown[0]["reason"],
+        "the data type changes; oxabl does not type every expression"
+    );
+    let text = out(&ws.check(&["--against", "HEAD~1"]));
+    assert!(
+        text.contains("num.p: customer.CustNum: the data type changes"),
+        "{text}"
+    );
+    assert!(!text.contains("name.p"), "{text}");
+    // The run does not claim that nothing breaks.
+    assert!(!text.contains("nothing in the code breaks"), "{text}");
+
+    // Control: a change that keeps the data type lists no program.
+    let relabelled = schema("", "", "other");
+    let ws = Workspace::two_commits(&before, &relabelled, &[("num.p", reads_number)]);
+    let (code, json) = ws.json(&["--against", "HEAD~1"]);
+    assert_eq!(code, Some(0), "{json:#}");
+    assert_eq!(json["notKnown"], serde_json::json!([]));
+}
+
+#[test]
 fn a_change_that_breaks_nothing_exits_0() {
     // The compiler refuses none of the programs either (step WI07).
     let ws = Workspace::two_commits(

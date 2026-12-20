@@ -776,6 +776,29 @@ fn what_if_gives_the_verdict_and_the_removals_before_a_long_list_of_additions() 
 }
 
 #[test]
+fn what_if_does_not_call_a_changed_data_type_safe() {
+    let workspace = Workspace::new();
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    // `main.p` displays `Customer.Name`: after the change to integer, oxabl does
+    // not type every expression, so it is not known whether the program compiles.
+    let proposed = SCHEMA.replace(
+        "\"Name\" OF \"Customer\" AS character",
+        "\"Name\" OF \"Customer\" AS integer",
+    );
+    let text = mcp.text(
+        "what_if",
+        json!({"files": [{"path": "db/shop.df", "text": format!("{proposed}.\n")}]}),
+    );
+    assert!(
+        text.contains("Customer.Name: the data type changes; oxabl does not type every expression"),
+        "got {text}"
+    );
+    assert!(text.contains("main.p"), "got {text}");
+    assert!(!text.contains("nothing hides one"), "got {text}");
+}
+
+#[test]
 fn what_if_refuses_what_it_cannot_load_and_an_empty_question() {
     let workspace = Workspace::new();
     let mut mcp = Mcp::start(&workspace.root);

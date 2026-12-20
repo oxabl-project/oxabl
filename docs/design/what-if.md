@@ -40,7 +40,7 @@ the `Freshness` and the `Provenance` of the stored workspace pass.
 | `changes` | the differences, at most 1000 (`changesTruncated`): removed objects first, then renamed, changed and added ones, so a cut drops the added ones |
 | `files` | one entry for each analysed root: `added`, `removed`, `failed` |
 | `unanalysed` | files the pass could not read in full: they can use a changed name |
-| `dynamic` | the gaps of the usage rows that can hide a use of a changed table, and the files that call `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` when a sequence changes |
+| `dynamic` | the gaps of the usage rows that can hide a use of a changed table, the files that call `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` when a sequence changes, and each program that reads a field whose data type changes (the reason names the field: `the data type changes; oxabl does not type every expression`) |
 | `notAnalysed` | roots over `limit`: no analysis covers them |
 | `affected`, `analysed` | the roots the change affects, and the ones in `files` |
 
@@ -189,23 +189,27 @@ displays `customer.CustName + "x"`).
 |---|---|---|---|
 | WI01 | drop a field that a program reads (`customer.CustName` in the daemon test, `customer.Region` in the compiler run) | `LINT0003` unknown field in each reader, also through an include | `a.p` refused, 201: unknown field or variable name `Region`; the others compile |
 | WI02 | rename a table | `LINT0001` and `LINT0003` in each reader of the old name | `a.p`, `b.p`, `d.p` and `e.p` refused, 725: unknown or ambiguous table `customer`; `c.p`, which names only the sequence, compiles |
-| WI03 | change a field to another data type (drop and add) | `LINT0004` type mismatch where the field is assigned. **A known gap:** nothing for an expression | `e.p` refused, 223: incompatible data types in expression or assignment; the others compile |
+| WI03 | change a field to another data type (drop and add) | `LINT0004` type mismatch where the field is assigned; each program that reads the field is in `dynamic`, not known to compile, because the type check does not judge an expression | `e.p` refused, 223: incompatible data types in expression or assignment; the others compile |
 | WI04 | add `CustNameAlt` beside `CustName` | `LINT0003` unknown field in a file that writes `CustNam` (the message says unknown, the compiler says ambiguous) | `b.p` refused, 3509: `CustNam` matches more than one field in `customer` |
 | WI05 | drop a sequence | `LINT0003` unknown sequence in each reader and no finding for a reader of another sequence | `c.p` refused, 3588: sequence `NextCust` not found |
 | WI06 | drop an index | nothing: no rule that runs reports a `USE-INDEX` of an index that is gone. A **known gap** | `d.p` refused, 229: could not find the index `CustName` in `customer` |
 | WI07 | change a `FORMAT` and a `LABEL` | nothing, in every analysed root | nothing refused |
 
-Two rows are known gaps, where oxabl says nothing and the compiler refuses:
+One row is a known gap, where oxabl says nothing and the compiler refuses:
 
 - WI06. The effects model has the fault (`UseIndexFault`), and `oxabl db check`
   reads it; the what-if comparison shows only the findings that the configured
   rules emit.
-- WI03 for an expression. The type check reports a mismatch where a field is
-  assigned to a variable of another type (`LINT0004`) and not for an operator
-  (`customer.CustName + "x"` with an integer field), so a changed data type
-  breaks that program with no finding. Neither `oxabl/whatIf` nor
-  `oxabl db check` can say that no program breaks after a change of a data
-  type.
+
+One row is answered as not known. The type check reports a mismatch where a
+field is assigned to a variable of another type (`LINT0004`) and not for an
+operator (`customer.CustName + "x"` with an integer field), so a changed data
+type can break a program with no finding. Each program that reads a field whose
+data type changes is listed in `dynamic`, with the field and the reason, and the
+answer is never "no new finding, nothing hides one" while one exists. The
+programs are the roots with a usage row of the field (a reference, or a record
+statement that covers it), from the same index as the other answers. `oxabl db
+check` lists them in `notKnown`.
 
 ## Tests
 

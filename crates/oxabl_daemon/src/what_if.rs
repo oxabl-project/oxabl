@@ -17,7 +17,9 @@ use oxabl_daemon_protocol::{
     WhatIfRequest, WhatIfResponse, method,
 };
 use oxabl_pipeline::Subject;
-use oxabl_pipeline::schema_impact::{Affected, ChangedNames, affected, changed_names};
+use oxabl_pipeline::schema_impact::{
+    Affected, ChangedNames, RETYPED_REASON, affected, changed_names,
+};
 use oxabl_pipeline::usage::{MAX_GAPS, Window};
 use oxabl_pipeline::what_if::{
     Found, MAX_PROPOSED_BYTES, ProposedError, WhatIfInput, compare, proposed_schema,
@@ -33,6 +35,8 @@ use crate::usage::{Prepared, Ready, clamp_u32, lookup_table, prepare, unknown};
 const DEFAULT_LIMIT: u32 = 500;
 /// The most roots a request may ask to analyse.
 const MAX_LIMIT: u32 = 5000;
+/// Programs that read a retyped field that an answer lists at most.
+const MAX_RETYPED: usize = 5000;
 /// Differences of the schemas an answer lists at most.
 const MAX_CHANGES: usize = 1000;
 
@@ -234,7 +238,28 @@ fn dynamic_gaps(ready: &Ready, changed: &ChangedNames) -> Vec<UsageUnknown> {
     if !changed.sequences.is_empty() {
         gaps.extend(dynamic_sequence_callers(ready));
     }
+    gaps.extend(retyped_readers(ready, changed));
     gaps
+}
+
+/// The programs that read a field whose data type changes. The type check does
+/// not judge every expression, so none of them is known to compile.
+fn retyped_readers(ready: &Ready, changed: &ChangedNames) -> Vec<UsageUnknown> {
+    let schema = &ready.workspace.config.schema;
+    let mut out = Vec::new();
+    for (table, field) in &changed.retyped_fields {
+        let roots = ready.index.field_roots(schema, table, field);
+        for root in roots.into_iter().flatten() {
+            out.push(UsageUnknown {
+                root,
+                unit: None,
+                reason: format!("{table}.{field}: {RETYPED_REASON}"),
+                place: None,
+            });
+        }
+    }
+    out.truncate(MAX_RETYPED);
+    out
 }
 
 /// The files whose computed sequence name can read any sequence. A runtime read

@@ -213,7 +213,7 @@ fn unknowns(report: &mut Report, unit: &Unit<'_>, answer: &WhatIfResponse) {
     unknown_list(
         report,
         unit,
-        "Places that can use a changed table or sequence and that no row shows",
+        "Code that can use a changed name, or that reads a field of a changed data type, and that no finding shows",
         &answer.dynamic,
     );
     if !answer.not_analysed.is_empty() {
@@ -249,7 +249,11 @@ fn caveats(answer: &WhatIfResponse, failed: usize) -> Option<String> {
         why.push("a file could not be read in full".to_string());
     }
     if !answer.dynamic.is_empty() {
-        why.push("code that oxabl cannot read can use a changed table or sequence".to_string());
+        why.push(
+            "code that oxabl cannot read can use a changed table or sequence, or reads a field \
+             whose data type changes"
+                .to_string(),
+        );
     }
     if !answer.not_analysed.is_empty() {
         why.push("some affected files were not compared".to_string());

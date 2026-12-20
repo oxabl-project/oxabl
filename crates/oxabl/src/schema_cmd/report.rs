@@ -58,6 +58,16 @@ impl ConflictRow {
     }
 }
 
+/// A program that reads a field whose data type changes: it is not known to
+/// compile, and the check does not fail for it (as for an `unsure` conflict).
+pub struct NotKnownRow {
+    /// The program, relative to the workspace root when below it.
+    pub path: String,
+    /// `customer.CustNum`, as the base schema spells it.
+    pub field: String,
+    pub reason: &'static str,
+}
+
 /// A diagnostic that the code gets under the new schema and did not have.
 pub struct DiagnosticRow {
     pub place: String,
@@ -93,6 +103,8 @@ pub struct Report {
     pub findings: Vec<Finding>,
     pub uses: Vec<UseRow>,
     pub conflicts: Vec<ConflictRow>,
+    /// Programs that read a field of a changed data type.
+    pub not_known: Vec<NotKnownRow>,
     pub compared: Compared,
     /// The gaps of the pass, in words: each can hide a use.
     pub gaps: Vec<String>,
@@ -141,6 +153,11 @@ impl Report {
                 "written": c.written,
                 "resolved": c.resolved,
             })).collect::<Vec<_>>(),
+            "notKnown": self.not_known.iter().map(|row| json!({
+                "path": row.path,
+                "field": row.field,
+                "reason": row.reason,
+            })).collect::<Vec<_>>(),
             "diagnostics": {
                 "affected": self.compared.affected,
                 "files": self.compared.files.iter().map(|file| json!({
@@ -173,6 +190,7 @@ impl Report {
         self.findings_text(&mut out);
         self.uses_text(&mut out);
         self.conflicts_text(&mut out);
+        self.not_known_text(&mut out);
         self.compared_text(&mut out);
         if !self.gaps.is_empty() {
             out.push_str("\nWhat the pass cannot see (a use can hide in it):\n");
@@ -254,6 +272,19 @@ impl Report {
         }
     }
 
+    fn not_known_text(&self, out: &mut String) {
+        if self.not_known.is_empty() {
+            return;
+        }
+        out.push_str(&format!(
+            "\nPrograms that read a field whose data type changes, not known to compile ({}):\n",
+            self.not_known.len()
+        ));
+        for row in &self.not_known {
+            out.push_str(&format!("  {}: {}: {}\n", row.path, row.field, row.reason));
+        }
+    }
+
     fn compared_text(&self, out: &mut String) {
         let compared = &self.compared;
         if compared.affected == 0 && compared.unanalysed.is_empty() {
@@ -301,6 +332,14 @@ impl Report {
             .filter(|f| f.failed.is_some())
             .count();
         let conflicts = self.conflicts.iter().filter(|c| c.fails()).count();
+        if !self.fails() && !self.not_known.is_empty() {
+            return format!(
+                "no break found, but {} program{} read a field whose data type changes and are \
+                 not known to compile",
+                self.not_known.len(),
+                plural(self.not_known.len())
+            );
+        }
         if !self.fails() {
             return "nothing in the code breaks under the change, as far as oxabl can see"
                 .to_string();

@@ -74,7 +74,8 @@ pub enum Command {
     /// counts as a use of the field. An object with no use found and a gap in
     /// the pass is `not known`, not `not used`.
     /// `--json` prints one document with the lists `findings`, `uses`,
-    /// `conflicts` and `diagnostics`.
+    /// `conflicts`, `notKnown` (programs that read a field whose data type
+    /// changes) and `diagnostics`.
     ///
     /// Exit codes: `0` when nothing is reported; `1` when a finding, a use of
     /// a dropped or renamed object, an ambiguous or rebinding name, a new

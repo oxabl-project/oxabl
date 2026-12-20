@@ -275,6 +275,44 @@ fn a_changed_data_type_adds_a_finding_where_the_field_is_assigned() {
 }
 
 #[test]
+fn a_changed_data_type_lists_every_reader_of_the_field_as_not_known() {
+    // The compiler refuses `customer.CustNum + "x"` after the change (step WI03),
+    // and the type check does not see every expression: each program that reads
+    // the field is not known to compile, whether or not a finding is new.
+    let dir = workspace();
+    let mut daemon = Daemon::start(dir.path());
+    let changed = CUSTOMER.replace(
+        "\"CustNum\" OF \"customer\" AS integer",
+        "\"CustNum\" OF \"customer\" AS character",
+    );
+    let request = daemon.replacing(&df(&[&changed, ORDHEAD, SEQUENCES]));
+    let answer = daemon.answer(&request);
+    let mut readers: Vec<String> = answer.dynamic.iter().map(|u| file_name(&u.root)).collect();
+    readers.sort();
+    // `indexed.p` and `number.p` read the field; `name.p` reads another field of
+    // the table and `order.p` another table.
+    assert_eq!(readers, ["indexed.p", "number.p"], "{:?}", answer.dynamic);
+    for gap in &answer.dynamic {
+        assert!(
+            gap.reason.contains("customer.CustNum")
+                && gap
+                    .reason
+                    .contains("the data type changes; oxabl does not type every expression"),
+            "{}",
+            gap.reason
+        );
+    }
+
+    // Control: a change that keeps the data type lists no program.
+    let relabelled = CUSTOMER.replace(
+        "\"CustNum\" OF \"customer\" AS integer\n  ORDER 10",
+        "\"CustNum\" OF \"customer\" AS integer\n  LABEL \"Number\"\n  ORDER 10",
+    );
+    let request = daemon.replacing(&df(&[&relabelled, ORDHEAD, SEQUENCES]));
+    assert!(daemon.answer(&request).dynamic.is_empty());
+}
+
+#[test]
 fn an_added_field_makes_an_abbreviated_use_ambiguous() {
     let dir = workspace();
     let mut daemon = Daemon::start(dir.path());

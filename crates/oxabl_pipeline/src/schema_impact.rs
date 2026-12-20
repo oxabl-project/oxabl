@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use oxabl_schema::{ObjectChange, SchemaDiff};
+use oxabl_schema::{FieldDiff, ObjectChange, SchemaDiff, TableDiff};
 
 use crate::ReverseGraph;
 use crate::reverse::Subject;
@@ -38,7 +38,15 @@ pub struct ChangedNames {
     /// Fields of the proposed schema that the current one lacks, as written,
     /// with the name of their table.
     pub new_fields: Vec<(String, String)>,
+    /// Fields of the current schema whose data type changes, as the current
+    /// schema spells their table and name. A program that reads one is not known
+    /// to compile: the type check does not see every expression.
+    pub retyped_fields: Vec<(String, String)>,
 }
+
+/// Why a program that reads a field of a changed data type is not known to be
+/// unaffected.
+pub const RETYPED_REASON: &str = "the data type changes; oxabl does not type every expression";
 
 impl ChangedNames {
     /// Whether the change touches no name.
@@ -47,6 +55,7 @@ impl ChangedNames {
             && self.sequences.is_empty()
             && self.new_tables.is_empty()
             && self.new_fields.is_empty()
+            && self.retyped_fields.is_empty()
     }
 
     /// The new names, for the abbreviation check of the usage index.
@@ -65,6 +74,27 @@ impl ChangedNames {
 
 fn fold(name: &str) -> String {
     name.to_ascii_lowercase()
+}
+
+/// The field, as the current schema names it and its table, when the change
+/// gives it another data type.
+fn retyped(table: &TableDiff, field: &FieldDiff) -> Option<(String, String)> {
+    let kept = !matches!(field.change, ObjectChange::Added | ObjectChange::Removed);
+    let retyped = field
+        .attributes
+        .iter()
+        .any(|attribute| attribute.keyword == "AS");
+    if !(kept && retyped) {
+        return None;
+    }
+    let old = |change: &ObjectChange, name: &String| match change {
+        ObjectChange::Renamed { from } => from.clone(),
+        _ => name.clone(),
+    };
+    Some((
+        old(&table.change, &table.name),
+        old(&field.change, &field.name),
+    ))
 }
 
 /// The names that `diff` (current to proposed) touches.
@@ -95,6 +125,7 @@ pub fn changed_names(diff: &SchemaDiff) -> ChangedNames {
             names.tables.insert(held);
         }
         for field in &table.fields {
+            names.retyped_fields.extend(retyped(table, field));
             let renamed_or_added = matches!(
                 field.change,
                 ObjectChange::Added | ObjectChange::Renamed { .. }
