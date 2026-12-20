@@ -1710,7 +1710,7 @@ fn a_saved_delta_that_is_configured_no_longer_names_its_uses() {
         "{unsaved:#?}"
     );
 
-    // The person saves the delta.
+    // The user saves the delta.
     std::fs::write(&path, delta).unwrap();
     session.send(json!({
         "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",

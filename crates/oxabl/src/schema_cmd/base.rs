@@ -157,7 +157,7 @@ fn read_revision(rev: &str, root: &Path) -> Result<(InMemoryFileSystem, Vec<Path
 
 /// One commit of the work tree whose top is `top`.
 struct Revision<'a> {
-    /// The revision as the person wrote it, for messages.
+    /// The revision as the user wrote it, for messages.
     rev: &'a str,
     commit: String,
     top: PathBuf,
