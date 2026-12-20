@@ -82,7 +82,7 @@ pub use edit::{
 };
 
 mod format;
-pub use format::{DfFormat, df_parse_problem, format_df};
+pub use format::{DfFormat, df_parse_problem, format_df, recount_trailer};
 
 mod initial;
 pub use initial::{InitialProblem, InitialValue, parse_initial};

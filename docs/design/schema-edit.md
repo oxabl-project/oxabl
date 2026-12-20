@@ -124,7 +124,7 @@ A text that mixes `\r\n` and `\n` line ends is left as it is: a directive that i
 
 ### The trailer
 
-The count is made again by the rule of the printer (`trailer_count`, step TR01): the bytes through the first `.` of the trailer and its line feed, in the width it had. The rest of the trailer is copied. A trailer with no count that is a number is copied as it is. A CR of a CRLF line end counts as one byte; OpenEdge never reads the count (step TR05), and a dump made on Windows has not been measured.
+The count is made again by the rule of the printer (`trailer_count`, step TR01): the bytes through the first `.` of the trailer and its line feed, in the width it had. The rest of the trailer is copied. A trailer with no count that is a number is copied as it is. With CRLF line ends the count is still the length of the text plus 2; OpenEdge never reads the count (step TR05), and a dump made on Windows has not been measured. The plan counts the bytes of the UTF-8 text; a file in another encoding is counted again by `oxabl format` with `recount_trailer`.
 
 ### The guard
 

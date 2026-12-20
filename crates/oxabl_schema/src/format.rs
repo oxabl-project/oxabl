@@ -34,7 +34,7 @@ use crate::parser::parse_df;
 use crate::patch::{ChangeAction, Patch};
 use crate::print::{
     PrintOptions, print_field, print_index, print_schema, print_sequence, print_table,
-    trailer_count,
+    trailer_count, trailer_count_of_len,
 };
 use crate::schema::{Field, FieldDetails, Index, IndexField, SchemaType, Sequence, Table, Trigger};
 use crate::token::to_u32;
@@ -76,6 +76,34 @@ pub fn df_parse_problem(text: &str) -> Option<String> {
 #[must_use]
 pub fn format_df(text: &str) -> DfFormat {
     format_with(text, |formatted| formatted)
+}
+
+/// `text` with the count of its trailer made again for a file written with
+/// `bytes_of`: the bytes of a text of the file (the count is of bytes, step
+/// PR04, and the file may not be UTF-8). A text with no trailer, or with a
+/// count that is not a number, is returned as it is.
+#[must_use]
+pub fn recount_trailer(text: &str, bytes_of: impl Fn(&str) -> usize) -> String {
+    let tree = parse_df_tree(text, FileId::UNKNOWN);
+    let Some(trailer) = tree.trailer() else {
+        return text.to_string();
+    };
+    let tokens = tree.tokens();
+    let count = (trailer.tokens.start..trailer.tokens.end)
+        .rev()
+        .find(|&at| !tokens[at as usize].kind.is_trivia());
+    let Some(count) = count else {
+        return text.to_string();
+    };
+    let (token, written) = (tokens[count as usize], tree.token_text(count));
+    if token.kind != TreeTokenKind::Word || !written.bytes().all(|b| b.is_ascii_digit()) {
+        return text.to_string();
+    }
+    let before = &text[..trailer.span.start as usize];
+    let (start, end) = (token.span.start as usize, token.span.end as usize);
+    let new = trailer_count_of_len(bytes_of(before));
+    let width = written.len();
+    format!("{}{new:0width$}{}", &text[..start], &text[end..])
 }
 
 /// [`format_df`] with `tamper` applied to the formatted text before it is

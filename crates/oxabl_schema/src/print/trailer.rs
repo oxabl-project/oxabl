@@ -9,8 +9,9 @@ use super::LineEnd;
 ///
 /// `dump_df.p` of OpenEdge 12.8.9 writes this count, in bytes of the file as
 /// written (a multi-byte character counts each of its bytes), and `load_df.p`
-/// does not read it. A CR of a CRLF line end counts as one byte; a dump made
-/// on Windows has not been measured. The reader of this crate ignores the
+/// does not read it. With CRLF line ends the count is still the length of the
+/// text plus 2, one byte for the `.` and one for the line end, so it is one less
+/// than the bytes through the CRLF; a dump made on Windows has not been measured. The reader of this crate ignores the
 /// count.
 pub fn trailer_count(text_before_trailer: &str) -> u64 {
     trailer_count_of_len(text_before_trailer.len())
