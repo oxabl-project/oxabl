@@ -73,6 +73,22 @@ fn same_file(a: &Path, b: &Path) -> bool {
     oxabl_common::path_starts_with_os(&a, &b) && oxabl_common::path_starts_with_os(&b, &a)
 }
 
+/// Whether a proposed file is a configured one: the same text under the rules
+/// of the platform, or the same file on disk. A client may name a file through
+/// a `subst` drive, an 8.3 short name or a link, which no text rule resolves.
+fn same_configured_file(configured: &Path, proposed: &Path) -> bool {
+    if same_file(configured, proposed) {
+        return true;
+    }
+    match (
+        oxabl_common::canonical_path(configured),
+        oxabl_common::canonical_path(proposed),
+    ) {
+        (Ok(a), Ok(b)) => same_file(&a, &b),
+        _ => false,
+    }
+}
+
 /// The file system of a load: the proposed texts first, then `inner`.
 struct ProposedFiles<'a> {
     inner: &'a dyn FileSystem,
@@ -138,7 +154,7 @@ pub fn proposed_schema(
         let Some(configured) = config
             .schema_files
             .iter()
-            .find(|configured| same_file(configured, path))
+            .find(|configured| same_configured_file(configured, path))
         else {
             return Err(ProposedError::NotConfigured(path.clone()));
         };

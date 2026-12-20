@@ -20,6 +20,9 @@ pub struct Session {
     pub raw_requests: usize,
     /// The path that `SCRATCH` named: the one database a load may reach.
     pub scratch: Option<String>,
+    /// The directory of the last `DUMPDF` file. A worker that quits logs
+    /// whether the directory is still there (`FAKE_AVM_LOG`).
+    pub dump_dir: Option<PathBuf>,
 }
 
 const ENV_FIELDS: &[&str] = &[
@@ -474,6 +477,13 @@ impl Session {
                 "DUMPDF" if handshook => self.dump_df(out, &line)?,
                 "LOADDF" if handshook => self.load_df(out, &line)?,
                 "QUIT" => {
+                    if let Some(dir) = &self.dump_dir {
+                        let state = if dir.is_dir() { "present" } else { "gone" };
+                        log::append(
+                            self.faults.log.as_deref(),
+                            &format!("quit schema-dir {state}"),
+                        );
+                    }
                     emit(out, "BYE", &[])?;
                     return Ok(());
                 }

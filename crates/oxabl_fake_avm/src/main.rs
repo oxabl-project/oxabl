@@ -48,7 +48,9 @@
 //! connects more than one database, or `<ldb>` is not the one that `SCRATCH`
 //! named. `FAKE_AVM_NO_SCRATCH_CHECK=1` leaves that check out, and
 //! `FAKE_AVM_EXIT_ON_DF=1` ends the worker on a dump or a load. A load that
-//! happens is `load <ldb>` in `FAKE_AVM_LOG`.
+//! happens is `load <ldb>` in `FAKE_AVM_LOG`. A worker that had a `DUMPDF`
+//! logs `quit schema-dir present` or `gone` on `QUIT`, by whether the directory
+//! of the last dump file is still there.
 //!
 //! A `HELLO` with a third field names a startup program, which the fake runs
 //! before it answers (`startup.rs`: `FAKE-ALIAS <alias> <ldb>`, `FAKE-FAIL
@@ -292,6 +294,7 @@ fn main() {
         compiler: compile::Compiler::default(),
         raw_requests: 0,
         scratch: None,
+        dump_dir: None,
     };
     let stdin = io::stdin();
     let mut input = BufReader::new(stdin.lock());

@@ -95,6 +95,7 @@ impl Session {
             Self::text(line, 1),
             Self::text(line, 2),
         );
+        self.dump_dir = std::path::Path::new(&file).parent().map(Into::into);
         let Some(database) = self.database(&ldb) else {
             return Self::failed(out, &req, &format!("database {ldb} is not connected"));
         };

@@ -380,6 +380,45 @@ fn a_dump_that_the_worker_cannot_make_is_a_failure_of_the_workers() {
     assert!(outcome.out.is_empty(), "no report from a partial dump");
 }
 
+/// On Windows a file that the AVM holds open cannot be removed, so the schema
+/// directory of a failed run goes only after the worker has quit.
+#[test]
+fn the_schema_directory_of_a_failed_dump_is_removed_after_the_worker_quits() {
+    let workspace = workspace(
+        [LEDGER, STOCK],
+        &[("ledger.df", LEDGER), ("stock.df", STOCK)],
+    );
+    workspace.env_file(
+        "env.json",
+        &json!({ "databases": [
+            { "ldb": "ledger", "df": LEDGER },
+            { "ldb": "stock", "dump_error": "the dictionary is locked" },
+        ] }),
+    );
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    workspace.write(
+        "oxabl.toml",
+        &config.replace(
+            "FAKE_AVM_REQUEST_LOG = \"requests.log\"",
+            "FAKE_AVM_REQUEST_LOG = \"requests.log\", FAKE_AVM_LOG = \"fake-avm.log\"",
+        ),
+    );
+
+    let outcome = drift(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(3), "{}", outcome.err);
+    let log = fs::read_to_string(workspace.fake_log()).unwrap_or_default();
+    assert!(
+        log.contains("quit schema-dir present"),
+        "the worker quits while its dump directory is still there: {log}"
+    );
+    let state = workspace.path(".oxabl/build/schema");
+    assert!(
+        fs::read_dir(&state).is_ok_and(|mut left| left.next().is_none()),
+        "the directory of the failed run is removed"
+    );
+}
+
 #[test]
 fn a_worker_that_ends_during_a_dump_is_a_failure_of_the_workers() {
     let workspace = workspace(
@@ -595,4 +634,27 @@ fn json_has_the_diff_the_mode_and_the_databases_of_each_object() {
     };
     assert_eq!(same.code, Some(0), "{}", same.err);
     assert_eq!(json_of(&same)["tables"], json!([]));
+}
+
+/// A system with no scratch databases refuses `--check-delta` before it does
+/// any work: exit 2, the reason, no scratch directory and no worker.
+#[cfg(not(unix))]
+#[test]
+fn check_delta_is_refused_where_scratch_databases_are_unix_only() {
+    let workspace = workspace([LEDGER, STOCK], &[("ledger.df", LEDGER)]);
+    workspace.write("delta.df", "DROP FIELD \"Id\" OF \"customer\"\n");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oxabl"));
+    command
+        .current_dir(workspace.root())
+        .args(["build", "--check-delta", "delta.df"]);
+
+    let output = run(command);
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("Unix only"), "{}", stderr(&output));
+    assert!(
+        !workspace.path(".oxabl/build/scratch").exists(),
+        "a refusal makes no scratch directory"
+    );
+    assert!(requests(&workspace).is_empty(), "no worker was started");
 }
