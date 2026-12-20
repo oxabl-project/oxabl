@@ -140,6 +140,10 @@ fn load_into_a_scratch_database_and_dump_it_back() {
     for name in ["\"customer\"", "\"CustName\"", "\"Region\""] {
         assert!(back.contains(name), "{name} is in the dump:\n{back}");
     }
+    assert!(
+        back.contains("\ncpstream=UTF-8\n"),
+        "the dump is written as UTF-8 whatever the session's code page is:\n{back}"
+    );
 
     std::fs::write(
         dir.host_file("bad.df"),

@@ -15,8 +15,10 @@ use crate::common::openedge::compile::{Compile, Options, compile_workspace_with}
 use crate::schema::workers::json_list;
 use crate::setup;
 
-/// `customer` with an index and a sequence, as step WI describes its base.
-const WI_DF: &str = "ADD SEQUENCE \"NextCust\"\n  INITIAL 1\n  INCREMENT 1\n  CYCLE-ON-LIMIT no\n\nADD TABLE \"customer\"\n  AREA \"Schema Area\"\n  DUMP-NAME \"customer\"\n\nADD FIELD \"CustName\" OF \"customer\" AS character\n  FORMAT \"x(30)\"\n  INITIAL \"\"\n  POSITION 2\n  ORDER 10\n\nADD FIELD \"Region\" OF \"customer\" AS character\n  FORMAT \"x(8)\"\n  INITIAL \"\"\n  POSITION 3\n  ORDER 20\n\nADD INDEX \"CustName\" ON \"customer\"\n  AREA \"Schema Area\"\n  PRIMARY\n  INDEX-FIELD \"CustName\" ASCENDING\n\n";
+/// `customer` with two indexes and a sequence, as step WI describes its base: a
+/// database refuses to drop the last index of a table, so the drop of `CustName`
+/// needs another one.
+const WI_DF: &str = "ADD SEQUENCE \"NextCust\"\n  INITIAL 1\n  INCREMENT 1\n  CYCLE-ON-LIMIT no\n\nADD TABLE \"customer\"\n  AREA \"Schema Area\"\n  DUMP-NAME \"customer\"\n\nADD FIELD \"CustName\" OF \"customer\" AS character\n  FORMAT \"x(30)\"\n  INITIAL \"\"\n  POSITION 2\n  ORDER 10\n\nADD FIELD \"Region\" OF \"customer\" AS character\n  FORMAT \"x(8)\"\n  INITIAL \"\"\n  POSITION 3\n  ORDER 20\n\nADD INDEX \"CustName\" ON \"customer\"\n  AREA \"Schema Area\"\n  PRIMARY\n  INDEX-FIELD \"CustName\" ASCENDING\n\nADD INDEX \"Spare\" ON \"customer\"\n  AREA \"Schema Area\"\n  INDEX-FIELD \"CustName\" DESCENDING\n\n";
 
 /// The programs of step WI, by file name.
 const PROGRAMS: [(&str, &str); 5] = [
@@ -87,8 +89,13 @@ fn workspace() -> Compile {
         quote(json_list("OXABL_OPENEDGE_SCRATCH_CREATE")),
         quote(json_list("OXABL_OPENEDGE_SCRATCH_COMMAND")),
     );
+    // The project of these tests has one database, the one the scratch worker
+    // connects as `db`: `--check-delta` refuses a project whose declared
+    // database is another one.
+    let mut target = setup();
+    target.databases = vec!["db".to_string()];
     let workspace = compile_workspace_with(
-        &setup(),
+        &target,
         Options {
             extra,
             workers: 1,

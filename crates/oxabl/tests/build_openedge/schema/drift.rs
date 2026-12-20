@@ -79,8 +79,13 @@ fn the_databases_match_their_own_dump_and_a_changed_file_is_drift() {
     eprintln!("EVIDENCE drift {}", String::from_utf8_lossy(&same.stdout));
 
     let first = format!("schema/{}.df", target.databases[0]);
+    // The table goes before the trailer: the loader stops at it.
     let text = workspace.read(&first);
-    workspace.write(&first, &format!("{text}{PROBE_TABLE}"));
+    let trailer = text
+        .rfind(".\nPSC\n")
+        .expect("the dump ends with a trailer");
+    let (tables, end) = text.split_at(trailer);
+    workspace.write(&first, &format!("{tables}{PROBE_TABLE}{end}"));
     let drift = workspace.build(&["--schema-drift"], 1);
     let out = String::from_utf8_lossy(&drift.stdout);
     assert!(
