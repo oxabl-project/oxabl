@@ -1414,9 +1414,6 @@ pub struct WhatIfRequest {
 pub struct ProposedSchema {
     pub tables: u32,
     pub sequences: u32,
-    /// The messages of the load errors, at most 50. An answer that has one is
-    /// unavailable: a schema that does not load cannot say what breaks.
-    pub problems: Vec<String>,
 }
 
 /// One difference between the current schema and the proposed one.

@@ -185,7 +185,6 @@ impl Plan {
             proposed: ProposedSchema {
                 tables: clamp_u32(proposed.len()),
                 sequences: clamp_u32(proposed.sequences().count()),
-                problems: Vec::new(),
             },
             freshness: ready.freshness.clone(),
             provenance: ready.provenance.clone(),

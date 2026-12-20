@@ -36,7 +36,7 @@ the `Freshness` and the `Provenance` of the stored workspace pass.
 
 | Field | Meaning |
 |---|---|
-| `proposed` | the number of tables and sequences of the proposed schema |
+| `proposed` | the number of tables and sequences of the proposed schema. A proposal that does not load has no answer: it is `Unavailable` with the load errors in its reason |
 | `changes` | the differences, at most 1000 (`changesTruncated`): removed objects first, then renamed, changed and added ones, so a cut drops the added ones |
 | `files` | one entry for each analysed root: `added`, `removed`, `failed` |
 | `unanalysed` | files the pass could not read in full: they can use a changed name |

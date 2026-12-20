@@ -203,7 +203,6 @@ fn a_dropped_field_adds_a_finding_to_the_file_that_reads_it_only() {
     assert!(answer.schema.loaded);
     assert_eq!(answer.schema.table_count, 2);
     assert_ne!(answer.schema.revision, 0);
-    assert!(answer.proposed.problems.is_empty());
     assert_eq!(answer.proposed.tables, 2);
     assert_eq!(answer.proposed.sequences, 2);
     assert!(
@@ -531,6 +530,9 @@ fn the_answer_serialises_with_camel_case_names() {
     ] {
         assert!(value.get(key).is_some(), "no `{key}` in {value}");
     }
+    // A proposal that does not load is unavailable, so the answer has no list of
+    // load problems that could never be filled.
+    assert_eq!(value["proposed"], json!({"tables": 2, "sequences": 2}));
     // The schema is the current one: it is identified, and nothing changed.
     assert_eq!(value["schema"]["loaded"], json!(true));
     assert_eq!(value["changes"], json!([]));
