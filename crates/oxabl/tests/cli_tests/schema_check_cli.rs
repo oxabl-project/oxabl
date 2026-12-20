@@ -460,18 +460,73 @@ fn a_revision_that_git_does_not_know_exits_2() {
 }
 
 #[test]
-fn a_configured_file_that_the_revision_lacks_exits_2() {
+fn a_delta_that_the_change_adds_is_not_in_the_base() {
     let ws = Workspace::new(&schema(REGION, "", "c"), &[("a.p", A)]);
     ws.commit("base");
-    ws.write("db/more.df", ".\n");
+    // The change adds the delta file and names it in the configuration.
+    ws.write(
+        "db/delta.df",
+        "DROP FIELD \"Region\" OF \"customer\"\n\n.\n",
+    );
+    ws.write(
+        "oxabl.toml",
+        &CONFIG.replace("\"db/shop.df\"", "\"db/shop.df\", \"db/delta.df\""),
+    );
+    let (code, json) = ws.json(&["--against", "HEAD"]);
+    assert_eq!(code, Some(1), "{json:#}");
+    assert_eq!(row(&json, "field customer.Region")["count"], 1);
+    // The delta is new: the change has no other difference.
+    assert_eq!(json["changes"], 1, "{json:#}");
+}
+
+#[test]
+fn a_folder_of_the_base_configuration_is_read_at_the_revision() {
+    let folder_config = CONFIG.replace("\"db/shop.df\"", "\"db\"");
+    let ws = Workspace::new(&schema(REGION, "", "c"), &[("a.p", A)]);
+    ws.write("oxabl.toml", &folder_config);
+    ws.commit("base");
+    // A file that the folder gains is not in the base.
+    ws.write(
+        "db/zdelta.df",
+        "DROP FIELD \"Region\" OF \"customer\"\n\n.\n",
+    );
+    let (code, json) = ws.json(&["--against", "HEAD"]);
+    assert_eq!(code, Some(1), "{json:#}");
+    assert_eq!(row(&json, "field customer.Region")["count"], 1);
+}
+
+#[test]
+fn a_file_that_the_configuration_at_the_revision_names_and_the_revision_lacks_exits_2() {
+    let ws = Workspace::new(&schema(REGION, "", "c"), &[("a.p", A)]);
     ws.write(
         "oxabl.toml",
         &CONFIG.replace("\"db/shop.df\"", "\"db/shop.df\", \"db/more.df\""),
     );
+    // The file is on disk and is not in the commit.
+    ws.write("db/more.df", ".\n");
+    ws.git(&["init", "-q"]);
+    ws.git(&["add", "oxabl.toml", "db/shop.df", "a.p"]);
+    ws.git(&["commit", "-q", "-m", "base"]);
     let output = ws.check(&["--against", "HEAD"]);
     assert_eq!(output.status.code(), Some(2), "{}", out(&output));
     assert!(
         err(&output).contains("has no schema file db/more.df"),
+        "{}",
+        err(&output)
+    );
+}
+
+#[test]
+fn a_revision_with_no_configuration_exits_2() {
+    let ws = Workspace::new(&schema(REGION, "", "c"), &[("a.p", A)]);
+    // The configuration is new: the base has no schema file to read.
+    ws.git(&["init", "-q"]);
+    ws.git(&["add", "db/shop.df", "a.p"]);
+    ws.git(&["commit", "-q", "-m", "base"]);
+    let output = ws.check(&["--against", "HEAD"]);
+    assert_eq!(output.status.code(), Some(2), "{}", out(&output));
+    assert!(
+        err(&output).contains("has no oxabl.toml"),
         "{}",
         err(&output)
     );

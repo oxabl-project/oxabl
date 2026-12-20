@@ -3,16 +3,17 @@
 //! `<base>` is a `.df` file, a folder of `.df` files, or a git revision. A name
 //! that is a file or a folder on disk is a path; anything else is a revision.
 //! A revision is read with `git` as a process (no shell, no new dependency):
-//! each configured schema file as it was at the revision.
+//! the schema files that the `oxabl.toml` at the revision names, as they were
+//! at the revision.
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_pipeline::PipelineConfig;
 use oxabl_schema::{SCHEMA0020, Schema, SchemaLoader, df_files_in_dir};
-use oxabl_workspace::{FileSystem, InMemoryFileSystem};
+use oxabl_workspace::{FileSystem, InMemoryFileSystem, WorkspaceConfig};
 
 /// A schema file is a few hundred kilobytes at most. A blob over this size is
 /// not read: the limit keeps a wrong path from filling memory.
@@ -54,8 +55,8 @@ pub fn load(spec: &str, root: &Path, config: &PipelineConfig) -> Result<Base, St
             &config.file_system(),
         );
     }
-    let overlay = read_revision(spec, root, config)?;
-    from_files(format!("revision {spec}"), &config.schema_files, &overlay)
+    let (overlay, files) = read_revision(spec, root)?;
+    from_files(format!("revision {spec}"), &files, &overlay)
 }
 
 fn from_files(label: String, files: &[PathBuf], fs: &dyn FileSystem) -> Result<Base, String> {
@@ -96,16 +97,11 @@ pub fn describe(diagnostic: &Diagnostic, files: &[PathBuf]) -> String {
     )
 }
 
-/// The configured schema files as they were at the revision, at the paths of
-/// the configured files.
-fn read_revision(
-    rev: &str,
-    root: &Path,
-    config: &PipelineConfig,
-) -> Result<InMemoryFileSystem, String> {
-    if config.schema_files.is_empty() {
-        return Err("no schema file is configured".to_string());
-    }
+/// The schema files that the `oxabl.toml` at the revision names, as they were at
+/// the revision, at their paths below `root`. The files of the base are the
+/// configured schema of the base, so a delta file that the change adds is not
+/// in it.
+fn read_revision(rev: &str, root: &Path) -> Result<(InMemoryFileSystem, Vec<PathBuf>), String> {
     let inside = git(root, &["rev-parse", "--is-inside-work-tree"])
         .map_err(|_| format!("{} is not in a git work tree", root.display()))?;
     if inside.trim() != "true" {
@@ -128,43 +124,144 @@ fn read_revision(
     let top = git(root, &["rev-parse", "--show-toplevel"])?;
     let top = oxabl_common::canonical_path(top.trim())
         .map_err(|e| format!("cannot read the top of the git work tree: {e}"))?;
+    let root = oxabl_common::canonical_path(root)
+        .map_err(|e| format!("cannot read the workspace root {}: {e}", root.display()))?;
+    let revision = Revision { rev, commit, top };
+    let config = revision.config(&root)?;
+    let decoding = config.workspace.sources.decoding();
+    let mut files: Vec<PathBuf> = Vec::new();
+    for entry in &config.workspace.schema.files {
+        for file in revision.expand(&root, entry)? {
+            // The last place of a file that two entries name is its place.
+            files.retain(|kept| *kept != file);
+            files.push(file);
+        }
+    }
+    if files.is_empty() {
+        return Err(format!(
+            "the oxabl.toml at the revision {rev} names no schema file"
+        ));
+    }
     let mut overlay = InMemoryFileSystem::new();
-    for file in &config.schema_files {
-        let relative = repository_path(file, &top)?;
-        let bytes = git_bytes(root, &["cat-file", "blob", &format!("{commit}:{relative}")])
-            .map_err(|reason| {
-                format!(
-                    "the revision {rev} has no schema file {relative}: {}",
-                    reason.lines().next().unwrap_or_default()
-                )
-            })?;
-        let text = config
-            .decoding
+    for file in &files {
+        let relative = revision.path_of(file)?;
+        let bytes = revision.blob(&relative)?;
+        let text = decoding
             .decode(bytes)
             .map_err(|e| format!("cannot read {relative} at {rev}: {e}"))?
             .text;
         overlay.insert(file.clone(), text);
     }
-    Ok(overlay)
+    Ok((overlay, files))
 }
 
-/// The path of `file` below the top of the work tree, as git writes it: names
-/// joined by `/`.
-fn repository_path(file: &Path, top: &Path) -> Result<String, String> {
-    let canonical = oxabl_common::canonical_path(file)
-        .map_err(|e| format!("cannot read the schema file {}: {e}", file.display()))?;
-    let below = canonical.strip_prefix(top).map_err(|_| {
-        format!(
-            "the schema file {} is not in the git work tree {}",
-            file.display(),
-            top.display()
+/// One commit of the work tree whose top is `top`.
+struct Revision<'a> {
+    /// The revision as the person wrote it, for messages.
+    rev: &'a str,
+    commit: String,
+    top: PathBuf,
+}
+
+impl Revision<'_> {
+    /// The `oxabl.toml` of the workspace at the revision.
+    fn config(&self, root: &Path) -> Result<WorkspaceConfig, String> {
+        let relative = self.path_of(&root.join("oxabl.toml"))?;
+        let bytes = self.blob(&relative).map_err(|_| {
+            format!(
+                "the revision {} has no {relative}, so the schema files of the base are not \
+                 known: name a .df file or a folder as the base",
+                self.rev
+            )
+        })?;
+        let text = String::from_utf8(bytes)
+            .map_err(|_| format!("{relative} at {} is not UTF-8 text", self.rev))?;
+        WorkspaceConfig::from_toml(&text).map_err(|e| format!("{relative} at {}: {e}", self.rev))
+    }
+
+    /// The `.df` files that one entry of `[workspace.schema].files` names at the
+    /// revision: the file, or the `.df` files of the folder in the order of their
+    /// names, as the workspace expands them.
+    fn expand(&self, root: &Path, entry: &Path) -> Result<Vec<PathBuf>, String> {
+        let path = lexical(&root.join(entry));
+        let relative = self.path_of(&path)?;
+        let kind = git(
+            &self.top,
+            &["cat-file", "-t", &format!("{}:{relative}", self.commit)],
         )
-    })?;
-    let names: Vec<String> = below
-        .components()
-        .map(|part| part.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    Ok(names.join("/"))
+        .map_err(|_| format!("the revision {} has no schema file {relative}", self.rev))?;
+        if kind.trim() != "tree" {
+            return Ok(vec![path]);
+        }
+        let listing = git(
+            &self.top,
+            &[
+                "ls-tree",
+                "--name-only",
+                "-z",
+                &format!("{}:{relative}", self.commit),
+            ],
+        )?;
+        let mut files: Vec<PathBuf> = listing
+            .split('\0')
+            .filter(|name| {
+                Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("df"))
+            })
+            .map(|name| path.join(name))
+            .collect();
+        files.sort();
+        Ok(files)
+    }
+
+    /// The bytes of the file `relative` at the revision.
+    fn blob(&self, relative: &str) -> Result<Vec<u8>, String> {
+        git_bytes(
+            &self.top,
+            &["cat-file", "blob", &format!("{}:{relative}", self.commit)],
+        )
+        .map_err(|reason| {
+            format!(
+                "the revision {} has no schema file {relative}: {}",
+                self.rev,
+                reason.lines().next().unwrap_or_default()
+            )
+        })
+    }
+
+    /// The path of `file` below the top of the work tree, as git writes it:
+    /// names joined by `/`.
+    fn path_of(&self, file: &Path) -> Result<String, String> {
+        let below = file.strip_prefix(&self.top).map_err(|_| {
+            format!(
+                "the file {} is not in the git work tree {}",
+                file.display(),
+                self.top.display()
+            )
+        })?;
+        let names: Vec<String> = below
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        Ok(names.join("/"))
+    }
+}
+
+/// `path` with its `.` and `..` names resolved, with no read of the disk: the
+/// file may exist only at the revision.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// The output of `git -C <dir> <args>` as text. The error is the first line of

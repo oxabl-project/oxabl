@@ -8,11 +8,13 @@
 
 - a `.df` file: the whole base schema;
 - a folder: its `.df` files, in the order of their names, as the loader merges them;
-- a git revision: each configured schema file as it was at the revision.
+- a git revision: the schema files that the `oxabl.toml` at the revision names, as they were at the revision.
 
 A name that is a file or a folder on disk is a path. Anything else is a revision. A revision is read with `git`, started as a process with no shell and no new dependency (`rev-parse` for the work tree, the top of it and the commit; `cat-file blob <commit>:<path>` for each file). Every file is read from one commit, so a branch that moves during the run does not mix two states. The text is decoded as `[workspace.sources].encoding` says and put in an in-memory file system at the configured path, so the loader sees the base as it sees the new schema.
 
-These are exit 2, each with its reason on stderr: a root that is not in a git work tree, a revision that git does not know, a configured schema file that the revision does not have or that is not in the work tree, a base that did not load whole (a load error, or a directive that the loader does not apply, can hide a difference), and a configured schema that did not load whole.
+The base is the configured schema of the base, not the files of today's configuration. A delta file that the change adds to `[workspace.schema].files` is not in the base, and its directives are the change. A folder in `files` is read at the revision too: its `.df` files at the revision, in the order of their names.
+
+These are exit 2, each with its reason on stderr: a root that is not in a git work tree, a revision that git does not know, a revision with no `oxabl.toml`, a schema file that the `oxabl.toml` at the revision names and the revision does not hold, a base that did not load whole (a load error, or a directive that the loader does not apply, can hide a difference), and a configured schema that did not load whole.
 
 ## What it reads
 
