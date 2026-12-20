@@ -34,6 +34,7 @@ mod schema_cmd;
 mod schema_drift;
 mod self_update;
 mod skill;
+mod usage_walk;
 mod watch;
 
 use clap::Parser as ClapParser;

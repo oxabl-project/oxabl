@@ -7,7 +7,10 @@
 
 use std::process::ExitCode;
 
+mod base;
+mod check;
 mod diff;
+mod report;
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -48,10 +51,43 @@ pub enum Command {
     /// directive that the loader does not apply (`CHANGE`, an unknown form of
     /// `UPDATE`, `RENAME` or `DROP`), which can hide a difference.
     Diff(diff::DiffArgs),
+    /// Check what the code of the workspace says about a schema change.
+    ///
+    /// `--against` names the schema before the change: a `.df` file, a folder
+    /// of `.df` files, or a git revision (the configured schema files as they
+    /// were at it, read with `git`). The schema after the change is the
+    /// `.df` files that `[workspace.schema]` names, as they are on disk. The
+    /// code is read as it is on disk. Its usage is built against the base
+    /// schema, because the code uses what the change drops.
+    ///
+    /// Four reports, in this order: the findings of the `schema` rules on the
+    /// changed objects (DF012 and DF013 name the places of the uses); for each
+    /// dropped or renamed table, field, index and sequence, the places of the
+    /// code that use it; the uses that an added table or field name makes
+    /// ambiguous or silently rebinds; and the diagnostics that the code gets
+    /// under the new schema and did not have, from the files that the change
+    /// can affect. `--renames` is a rename file as for `oxabl db diff`.
+    ///
+    /// A use that a gap hides (a dynamic query, a statement the parser
+    /// skipped, an include that did not expand, a file that could not be
+    /// analysed) is not counted: a count is a lower bound, and an object with
+    /// no use found and a gap in the pass is `not known`, not `not used`.
+    /// `--json` prints one document with the lists `findings`, `uses`,
+    /// `conflicts` and `diagnostics`.
+    ///
+    /// Exit codes: `0` when nothing is reported; `1` when a finding, a use of
+    /// a dropped or renamed object, an ambiguous or rebinding name, a new
+    /// diagnostic, or a file that could not be compared is reported (an unsure
+    /// conflict and a gap are printed and do not fail); `2` for a usage or
+    /// configuration error, no schema, a base that cannot be read or did not
+    /// load whole, a root that is not in a git work tree, or a revision that
+    /// git does not know.
+    Check(check::CheckArgs),
 }
 
 pub fn run(command: Command) -> ExitCode {
     match command {
         Command::Diff(args) => diff::run(&args),
+        Command::Check(args) => check::run(&args),
     }
 }

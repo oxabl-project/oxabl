@@ -145,7 +145,8 @@ fn the_list_of_tools_names_what_the_call_takes() {
             "table_usage",
             "field_usage",
             "index_usage",
-            "schema_diff"
+            "schema_diff",
+            "what_if"
         ]
     );
 }

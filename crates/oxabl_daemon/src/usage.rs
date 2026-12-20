@@ -253,6 +253,12 @@ impl Latest {
         &self.workspace.config.schema
     }
 
+    /// The dependency graph of the same pass: the uses of a sequence are its
+    /// edges, and the usage rows hold none.
+    pub fn graph(&self) -> &oxabl_pipeline::ReverseGraph {
+        &self.workspace.graph
+    }
+
     /// The directory of the `oxabl.toml` of the pass.
     pub fn config_dir(&self) -> std::path::PathBuf {
         crate::relations::overrides_dir(&self.workspace)

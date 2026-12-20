@@ -111,11 +111,11 @@ mod rules;
 mod shared;
 
 pub use df::{
-    DF001, DF002, DF003, DF004, DF005, DF006, DF007, DF008, DF009, DF010, DF011, DF012, DfInput,
-    DfProblem, Named, SchemaUses, duplicate_dump_name, format_type_mismatch, initial_type_mismatch,
-    invalid_index_definition, invalid_valexp, mandatory_unknown_initial, missing_trigger_procedure,
-    name_shadows_abbreviation, redundant_index, reserved_schema_name, sql_width_below_format,
-    table_without_unique_index,
+    DF001, DF002, DF003, DF004, DF005, DF006, DF007, DF008, DF009, DF010, DF011, DF012, DF013,
+    DfInput, DfProblem, Named, SchemaObject, SchemaUses, drops_used_object, duplicate_dump_name,
+    format_type_mismatch, initial_type_mismatch, invalid_index_definition, invalid_valexp,
+    mandatory_unknown_initial, missing_trigger_procedure, name_shadows_abbreviation,
+    redundant_index, reserved_schema_name, sql_width_below_format, table_without_unique_index,
 };
 pub use registry::{
     BUILTIN_GROUPS, BUILTIN_RULES, DfFn, EffectsFn, EffectsSemFn, FnRule, HandlesFn, NullsFn,

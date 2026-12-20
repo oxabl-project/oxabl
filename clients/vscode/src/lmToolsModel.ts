@@ -47,6 +47,7 @@ export const TOOLS = [
   "oxabl_field_usage",
   "oxabl_index_usage",
   "oxabl_schema_diff",
+  "oxabl_what_if",
   "oxabl_expand",
   "oxabl_references",
   "oxabl_definition",
@@ -70,13 +71,18 @@ export interface Schema {
   additionalProperties?: boolean;
 }
 
+/** The items of a list: a string, or an object whose properties are strings. */
+export type ItemSchema =
+  | { type: "string"; minLength?: number }
+  | { type: "object"; properties: Record<string, { type: "string"; minLength?: number }>; required?: string[] };
+
 export interface PropertySchema {
   type: "string" | "integer" | "boolean" | "array";
   minimum?: number;
   maximum?: number;
   minLength?: number;
-  /** For an array: the type of its items, which are strings. */
-  items?: { type: "string"; minLength?: number };
+  /** For an array: the type of its items, which are strings or objects of strings. */
+  items?: ItemSchema;
   maxItems?: number;
   description?: string;
 }
@@ -140,19 +146,58 @@ function checkValue(name: string, property: PropertySchema, value: unknown): str
   return undefined;
 }
 
-/** A list of non-empty strings, at most `maxItems` long. */
+/** A list of non-empty strings, or of objects of strings, at most `maxItems` long. */
 function checkArray(name: string, property: PropertySchema, value: unknown): string | undefined {
+  const items = property.items;
+  if (items?.type === "object") {
+    return checkObjects(name, items, property.maxItems, value);
+  }
   if (!Array.isArray(value)) {
     return `\`${name}\` must be a list of strings`;
   }
   if (property.maxItems !== undefined && value.length > property.maxItems) {
     return `\`${name}\` must have at most ${property.maxItems} items`;
   }
-  const minLength = property.items?.minLength ?? 0;
+  const minLength = items?.minLength ?? 0;
   if (value.some((item) => typeof item !== "string")) {
     return `\`${name}\` must be a list of strings`;
   }
   return (value as string[]).some((item) => item.trim().length < minLength) ? `\`${name}\` must not hold an empty string` : undefined;
+}
+
+/** A list of objects with the properties of `items`, each a string, and the required ones present. */
+function checkObjects(
+  name: string,
+  items: Extract<ItemSchema, { type: "object" }>,
+  maxItems: number | undefined,
+  value: unknown,
+): string | undefined {
+  if (!Array.isArray(value)) {
+    return `\`${name}\` must be a list of objects`;
+  }
+  if (maxItems !== undefined && value.length > maxItems) {
+    return `\`${name}\` must have at most ${maxItems} items`;
+  }
+  for (const item of value) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      return `\`${name}\` must be a list of objects`;
+    }
+    const object = item as Record<string, unknown>;
+    for (const required of items.required ?? []) {
+      if (object[required] === undefined) {
+        return `each item of \`${name}\` needs \`${required}\``;
+      }
+    }
+    for (const [key, field] of Object.entries(object)) {
+      if (!items.properties[key]) {
+        return `\`${key}\` is not a property of an item of \`${name}\``;
+      }
+      if (typeof field !== "string") {
+        return `\`${key}\` of an item of \`${name}\` must be a string`;
+      }
+    }
+  }
+  return undefined;
 }
 
 type Input = Record<string, unknown>;
@@ -196,6 +241,8 @@ export function plan(tool: ToolName, input: Input): { request: Request } | { err
       return daemon("index_usage", { table: text(input, "table") });
     case "oxabl_schema_diff":
       return daemon("schema_diff", { a: text(input, "a"), b: text(input, "b"), renames: text(input, "renames") });
+    case "oxabl_what_if":
+      return daemon("what_if", { delta: text(input, "delta"), files: Array.isArray(input.files) ? input.files : undefined });
     case "oxabl_expand":
       return daemon("expand", { path: text(input, "path") });
     case "oxabl_references":

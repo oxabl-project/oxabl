@@ -12,14 +12,13 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use oxabl_pipeline::relations::{Relations, read_overrides};
-use oxabl_pipeline::usage::{FileUsage, PlaceLines, UsageIndex, index_report};
-use oxabl_pipeline::{
-    ConfigInputs, ConfigOverrides, LintPipeline, PipelineConfig, ReverseGraph, SharedFacts,
-};
+use oxabl_pipeline::usage::{PlaceLines, UsageIndex, index_report};
+use oxabl_pipeline::{ConfigInputs, ConfigOverrides, PipelineConfig};
 use oxabl_workspace::{FileSystem, RealFileSystem, discover_path_in_excluding};
+
+use crate::usage_walk::build_index;
 
 /// The arguments of `oxabl effects`. A struct of their own, not the fields of
 /// the variant: clap builds a variant's arguments inside the one function that
@@ -139,38 +138,6 @@ fn reads_part_of_workspace(path: &Path) -> bool {
         (Ok(path), Ok(root)) => path != root,
         _ => false,
     }
-}
-
-/// The usage index of `files`: each file is analysed once, on `jobs` threads,
-/// and a file that gave no rows is a gap of every table.
-fn build_index(config: &PipelineConfig, files: &[PathBuf], jobs: usize) -> UsageIndex {
-    let indexed: Vec<PathBuf> = files
-        .iter()
-        .map(|file| std::path::absolute(file).unwrap_or_else(|_| file.clone()))
-        .collect();
-    let fs = config.file_system();
-    let producers = LintPipeline::new(config, &fs).deferred_producers(&indexed, jobs);
-    let facts = SharedFacts::default();
-    let analysed = ReverseGraph::analyse_parts(
-        &indexed,
-        jobs,
-        || {
-            LintPipeline::new(config, &fs)
-                .with_deferred_producers(&producers)
-                .with_shared_facts(&facts)
-                .with_usage(true)
-        },
-        |_, _, result| result.usage().cloned(),
-    );
-    let mut parts: Vec<Arc<FileUsage>> = Vec::with_capacity(analysed.len());
-    let mut unanalysed = Vec::new();
-    for (path, analysed) in indexed.iter().zip(analysed) {
-        match analysed.inspected.flatten() {
-            Some(usage) => parts.push(usage),
-            None => unanalysed.push((path.clone(), "the file could not be analysed".to_string())),
-        }
-    }
-    UsageIndex::build(parts, unanalysed)
 }
 
 /// `--relations`: the relations of the index, under the overrides file beside

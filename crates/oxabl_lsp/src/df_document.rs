@@ -1165,6 +1165,7 @@ fn spawn_lint(
                 let read = |path: &std::path::Path| inputs.fs.read(path).ok();
                 let uses = latest.as_ref().map(|latest| {
                     UsageUses::new(latest.index(), latest.schema(), &inputs.usage.root, &read)
+                        .with_graph(latest.graph())
                 });
                 lint_df_text_with(
                     &inputs.pipeline,

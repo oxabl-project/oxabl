@@ -1635,3 +1635,52 @@ fn a_dynamic_query_hides_the_claim_that_no_search_chooses_an_index() {
         "{found:?}"
     );
 }
+
+#[test]
+fn a_drop_of_an_object_that_the_code_uses_names_the_place_once_a_pass_has_run() {
+    // The pass reads the schema on disk; the document holds the delta that
+    // drops what the pass saw.
+    let base = format!("{CUSTOMERS}ADD SEQUENCE \"NextCust\"\n  INITIAL 0\n\n.\n");
+    let program = "DEFINE VARIABLE i AS INT64 NO-UNDO.\n\
+                   FIND FIRST customer NO-LOCK.\n\
+                   DISPLAY customer.Region.\n\
+                   i = NEXT-VALUE(NextCust).\n";
+    let ws = usage_workspace(&base, &[("a.p", program)]);
+    let edited = format!(
+        "{CUSTOMERS}ADD SEQUENCE \"NextCust\"\n  INITIAL 0\n\n\
+         DROP FIELD \"Region\" OF \"customer\"\n\n\
+         DROP FIELD \"CustName\" OF \"customer\"\n\n\
+         DROP SEQUENCE \"NextCust\"\n\n.\n"
+    );
+    let mut session = Session::start(&ws.root);
+    // Before any pass the rule has no uses to read and is silent.
+    let silent = messages(&mut session, &ws.path("db/shop.df"), &edited, "DF013");
+    assert!(silent.is_empty(), "{silent:?}");
+
+    ask_usage(&mut session);
+    let uri = file_uri(&ws.path("db/shop.df"));
+    change(&mut session, &uri, 2, &edited);
+    let found = published(&session, &uri, Some(2));
+    let messages: Vec<String> = found
+        .iter()
+        .filter(|d| d["code"] == json!("DF013"))
+        .map(|d| d["message"].as_str().unwrap().to_string())
+        .collect();
+    // The field and the sequence are used; `CustName` is not, so it gives no
+    // finding.
+    assert_eq!(messages.len(), 2, "{found:#?}");
+    assert!(
+        messages[0].starts_with(
+            "`DROP FIELD \"Region\" OF \"customer\"` drops a field that 1 place of the code uses, \
+             such as a.p:3"
+        ),
+        "{messages:?}"
+    );
+    assert!(
+        messages[1].starts_with(
+            "`DROP SEQUENCE \"NextCust\"` drops a sequence that 1 place of the code uses, such as \
+             a.p:4"
+        ),
+        "{messages:?}"
+    );
+}

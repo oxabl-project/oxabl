@@ -257,3 +257,220 @@ fn asking_for_the_index_of_a_finding_builds_no_search_row_and_one_gap_list() {
     assert_eq!(steps("choice", SEARCH_STEP), 0);
     assert_eq!(steps("choice", GAP_STEP), 1);
 }
+
+// `object_uses`: the places that use one table, field, index or sequence, for
+// the rule that reports a `DROP` or a `RENAME` of it (DF013).
+
+use oxabl_lint::SchemaObject;
+use oxabl_pipeline::usage::ROW_STEP;
+
+fn field(name: &'static str) -> SchemaObject<'static> {
+    SchemaObject::Field {
+        table: "customer",
+        name,
+    }
+}
+
+fn index(name: &'static str) -> SchemaObject<'static> {
+    SchemaObject::Index {
+        table: "customer",
+        name,
+    }
+}
+
+/// The places of `object` as `path:line`, and the count.
+fn places(uses: &UsageUses<'_>, object: &SchemaObject<'_>, limit: usize) -> (Vec<String>, usize) {
+    uses.object_uses(object, limit).expect("the pass has it")
+}
+
+#[test]
+fn a_field_is_used_where_it_is_named_or_covered_as_part_of_a_record() {
+    let named = "FIND FIRST customer NO-LOCK.\nDISPLAY customer.Region.\n";
+    let other = "FIND FIRST customer NO-LOCK.\nDISPLAY customer.CustName.\n";
+    let record = "FIND FIRST customer NO-LOCK.\nEXPORT customer.\n";
+    let ws = Workspace::new(&[("a.p", named), ("b.p", other), ("c.p", record)], &[]);
+    let index = ws.index();
+    let uses = uses_of(&ws, &index, &read_file);
+    // The named reference and the record statement; the use of `CustName` is
+    // another field's.
+    assert_eq!(
+        places(&uses, &field("Region"), 10),
+        (vec!["a.p:2".to_string(), "c.p:2".to_string()], 2)
+    );
+    // A spelling in any case is the same field.
+    assert_eq!(places(&uses, &field("REGION"), 10).1, 2);
+    // The count is of all the places, the list of at most `limit`.
+    assert_eq!(places(&uses, &field("Region"), 1).0.len(), 1);
+    assert_eq!(places(&uses, &field("Region"), 1).1, 2);
+    // A field no unit names: only the record statement covers it. Control: the
+    // count is not "every use of the table".
+    assert_eq!(places(&uses, &field("Balance"), 10).1, 1);
+}
+
+#[test]
+fn a_table_is_used_by_every_kind_of_row_that_names_it() {
+    let a = "FIND FIRST customer NO-LOCK.\nDISPLAY customer.CustName.\n";
+    let buffer = "DEFINE BUFFER b FOR customer.\n";
+    let other = "FIND FIRST ordhead NO-LOCK.\n";
+    let ws = Workspace::new(&[("a.p", a), ("buf.p", buffer), ("o.p", other)], &[]);
+    let index = ws.index();
+    let uses = uses_of(&ws, &index, &read_file);
+    let (shown, count) = places(&uses, &SchemaObject::Table("CUSTOMER"), 10);
+    // The statement, the field and the buffer's table name; `o.p` is another
+    // table's.
+    assert!(count >= 3, "{shown:?}");
+    assert!(shown.iter().any(|p| p.starts_with("a.p:")), "{shown:?}");
+    assert!(shown.iter().any(|p| p.starts_with("buf.p:")), "{shown:?}");
+    assert!(!shown.iter().any(|p| p.starts_with("o.p:")), "{shown:?}");
+}
+
+#[test]
+fn an_index_is_used_where_a_search_chooses_it() {
+    let chosen = "FOR EACH customer NO-LOCK USE-INDEX Region:\nEND.\n";
+    let other = "FOR EACH customer NO-LOCK USE-INDEX CustName:\nEND.\n";
+    let ws = Workspace::new(&[("a.p", chosen), ("b.p", other)], &[]);
+    let index = ws.index();
+    let uses = uses_of(&ws, &index, &read_file);
+    assert_eq!(
+        places(&uses, &self::index("Region"), 10),
+        (vec!["a.p:1".to_string()], 1)
+    );
+    // Control: an index that no search chose has a count of 0, not "not known".
+    assert_eq!(places(&uses, &self::index("RegionName"), 10), (vec![], 0));
+}
+
+#[test]
+fn an_object_that_the_pass_does_not_have_is_not_known() {
+    let ws = Workspace::new(&[("a.p", READ)], &[]);
+    let index = ws.index();
+    let uses = uses_of(&ws, &index, &read_file);
+    for object in [
+        SchemaObject::Table("nosuch"),
+        field("nosuch"),
+        index_named("nosuch"),
+        SchemaObject::Field {
+            table: "nosuch",
+            name: "CustName",
+        },
+        SchemaObject::Sequence("nosuch"),
+    ] {
+        assert_eq!(uses.object_uses(&object, 3), None, "{object:?}");
+    }
+    // Control: a name the pass has answers.
+    assert!(uses.object_uses(&field("CustName"), 3).is_some());
+}
+
+fn index_named(name: &'static str) -> SchemaObject<'static> {
+    index(name)
+}
+
+#[test]
+fn a_gap_adds_no_use_and_a_use_in_text_no_file_wrote_has_no_place() {
+    // A dynamic query can use any field. The count stays at the uses that the
+    // rows show, and a count of 0 stays 0.
+    let dynamic = "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nCREATE QUERY h.\n\
+                   h:QUERY-PREPARE(\"FOR EACH customer\").\n";
+    let ws = Workspace::new(&[("a.p", READ), ("c.p", dynamic)], &[]);
+    let index = ws.index();
+    let uses = uses_of(&ws, &index, &read_file);
+    assert_eq!(places(&uses, &field("CustName"), 10).1, 1);
+    assert_eq!(places(&uses, &field("Balance"), 10), (vec![], 0));
+}
+
+#[test]
+fn a_use_in_an_include_that_two_roots_expand_is_one_place() {
+    let include = "DISPLAY customer.Region.\n";
+    let a = "FIND FIRST customer NO-LOCK.\n{shared.i}\n";
+    let b = "FIND FIRST customer NO-LOCK.\n{shared.i}\n";
+    let ws = Workspace::new(&[("a.p", a), ("b.p", b)], &[("shared.i", include)]);
+    let index = ws.index();
+    let uses = uses_of(&ws, &index, &read_file);
+    let (shown, count) = places(&uses, &field("Region"), 10);
+    assert_eq!((shown.len(), count), (1, 1), "{shown:?}");
+    assert!(shown[0].starts_with("shared.i:"), "{shown:?}");
+}
+
+#[test]
+fn the_work_is_the_rows_of_the_one_table() {
+    // A workspace with many uses of another table adds no step: the walk reads
+    // the rows of the asked table. The second input has one field name shared
+    // by the two tables.
+    let ordhead = "FIND FIRST ordhead NO-LOCK.\nDISPLAY ordhead.OrdNum.\n".repeat(50);
+    let small = Workspace::new(&[("a.p", READ)], &[]);
+    let large = Workspace::new(&[("a.p", READ), ("o.p", &ordhead)], &[]);
+    let rows_read = |ws: &Workspace, label: &'static str| {
+        let index = ws.index();
+        let uses = uses_of(ws, &index, &read_file);
+        oxabl_common::test_tally::within(
+            || label.to_string(),
+            || uses.object_uses(&field("CustName"), 3),
+        );
+        steps(label, ROW_STEP)
+    };
+    let (small_steps, large_steps) = (
+        rows_read(&small, "object-small"),
+        rows_read(&large, "object-large"),
+    );
+    assert!(small_steps > 0, "the walk reads rows");
+    assert_eq!(small_steps, large_steps);
+}
+
+#[test]
+fn a_sequence_is_used_where_the_graph_has_an_edge_of_its_name() {
+    use oxabl_pipeline::{LintPipeline, PipelineConfig, ReverseGraph};
+    use oxabl_schema::test_support::schema_from_df;
+    use oxabl_workspace::InMemoryFileSystem;
+
+    let head = "DEFINE VARIABLE i AS INT64 NO-UNDO.\n";
+    let mut fs = InMemoryFileSystem::new();
+    let mut files = Vec::new();
+    for (name, text) in [
+        ("cust.p", format!("{head}i = NEXT-VALUE(Cust-Seq).\n")),
+        ("other.p", format!("{head}i = NEXT-VALUE(Order-Seq).\n")),
+        (
+            "dyn.p",
+            format!(
+                "DEFINE VARIABLE n AS CHARACTER NO-UNDO.\n{head}i = DYNAMIC-NEXT-VALUE(n, \"db\").\n"
+            ),
+        ),
+    ] {
+        let path = std::path::PathBuf::from(format!("/proj/{name}"));
+        fs.insert(path.clone(), text);
+        files.push(path);
+    }
+    let config = PipelineConfig {
+        include_paths: vec![std::path::PathBuf::from("/proj")],
+        schema: schema_from_df(
+            "ADD SEQUENCE \"Cust-Seq\"\n  INITIAL 1\n\nADD SEQUENCE \"Order-Seq\"\n  INITIAL 1\n",
+        ),
+        schema_loaded: true,
+        ..PipelineConfig::default()
+    };
+    let pipeline = LintPipeline::new(&config, &fs).with_known_files(&files);
+    let graph = ReverseGraph::build(&pipeline, &files);
+    let index = oxabl_pipeline::usage::UsageIndex::build(Vec::new(), Vec::new());
+    let root = std::path::Path::new("/proj");
+    let read = |path: &Path| fs_text(&fs, path);
+    let uses = UsageUses::new(&index, &config.schema, root, &read).with_graph(&graph);
+    // `Cust-Seq` is named by one file; the dynamic call can read any sequence
+    // and is not counted.
+    let seq = SchemaObject::Sequence("CUST-SEQ");
+    let (shown, count) = uses.object_uses(&seq, 3).expect("known");
+    assert_eq!((shown, count), (vec!["cust.p:2".to_string()], 1));
+    // Control: the other sequence has its own file, and a sequence the schema
+    // lacks is not known.
+    assert_eq!(
+        uses.object_uses(&SchemaObject::Sequence("Order-Seq"), 3)
+            .map(|(_, n)| n),
+        Some(1)
+    );
+    assert_eq!(uses.object_uses(&SchemaObject::Sequence("Nope"), 3), None);
+    // With no graph the answer is "not known", not "no use".
+    let plain = UsageUses::new(&index, &config.schema, root, &read);
+    assert_eq!(plain.object_uses(&seq, 3), None);
+}
+
+fn fs_text(fs: &oxabl_workspace::InMemoryFileSystem, path: &Path) -> Option<Arc<str>> {
+    use oxabl_workspace::FileSystem;
+    fs.read(path).ok()
+}
