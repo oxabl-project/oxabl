@@ -7,8 +7,8 @@ use std::process::ExitCode;
 
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_schema::{
-    DeltaError, LineEnd, PrintOptions, RenameHints, SCHEMA0020, Schema, SchemaDiff, SchemaLoader,
-    df_files_in_dir, diff, read_rename_hints, write_delta,
+    DeltaError, DeltaOptions, LineEnd, PrintOptions, RenameHints, SCHEMA0020, Schema, SchemaDiff,
+    SchemaLoader, df_files_in_dir, diff, read_rename_hints, write_delta_with,
 };
 use oxabl_workspace::RealFileSystem;
 
@@ -44,6 +44,11 @@ pub struct DiffArgs {
     /// code page (`cpstream=NAME`). The default writes no trailer.
     #[arg(long, value_name = "NAME")]
     codepage: Option<String>,
+    /// With `--format df`, write the changes of physical attributes (areas,
+    /// buffer pools, LOB storage) too. The default writes the logical changes
+    /// only, as `build --schema-drift` compares them.
+    #[arg(long)]
+    physical: bool,
 }
 
 pub fn run(args: &DiffArgs) -> ExitCode {
@@ -80,19 +85,37 @@ fn make(args: &DiffArgs) -> Result<ExitCode, String> {
     };
     match args.format {
         Format::Text => print!("{}", result.to_text()),
-        Format::Json => println!("{}", json(&result, &a, &b, (&a_paths, &b_paths), &options)),
+        Format::Json => println!(
+            "{}",
+            json(
+                &result,
+                &a,
+                &b,
+                (&a_paths, &b_paths),
+                &options,
+                args.physical
+            )
+        ),
         Format::Df => {
-            if let Err(error) = write_df(&result, &a, &b, &options) {
+            if let Err(error) = write_df(&result, &a, &b, &options, args.physical) {
                 eprintln!("error: {error}");
                 return Ok(ExitCode::from(2));
             }
+            // The exit code says whether the delta has a change to make.
+            if !args.physical {
+                return Ok(exit_code(&result.logical_only()));
+            }
         }
     }
-    Ok(if result.is_empty() {
+    Ok(exit_code(&result))
+}
+
+fn exit_code(result: &SchemaDiff) -> ExitCode {
+    if result.is_empty() {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
-    })
+    }
 }
 
 /// The delta on stdout, and each line of lost data on stderr.
@@ -101,8 +124,9 @@ fn write_df(
     a: &Schema,
     b: &Schema,
     options: &PrintOptions,
+    physical: bool,
 ) -> Result<(), DeltaError> {
-    let delta = write_delta(result, a, b, options)?;
+    let delta = write_delta_with(result, a, b, options, DeltaOptions { physical })?;
     for line in &delta.data_loss {
         eprintln!("warning: data loss, {line}");
     }
@@ -118,8 +142,10 @@ fn json(
     b: &Schema,
     paths: (&[String], &[String]),
     options: &PrintOptions,
+    physical: bool,
 ) -> String {
-    let (data_loss, not_writable) = match write_delta(result, a, b, options) {
+    let delta = write_delta_with(result, a, b, options, DeltaOptions { physical });
+    let (data_loss, not_writable) = match delta {
         Ok(delta) => (delta.data_loss, Vec::new()),
         Err(DeltaError::NotWritable(lines)) => (Vec::new(), lines),
     };

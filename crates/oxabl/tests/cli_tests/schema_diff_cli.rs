@@ -585,3 +585,48 @@ fn a_delta_loads_both_ways_for_each_direction() {
     let reversed = db_diff_df(&[&a, &b], &["--reverse"]);
     assert_eq!(out(&reversed), out(&back));
 }
+
+#[test]
+fn the_delta_leaves_physical_changes_out_unless_physical_is_given() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(
+        tmp.path(),
+        "a.df",
+        "ADD TABLE \"t\"\n  AREA \"a\"\n  LABEL \"first\"\nADD FIELD \"f\" OF \"t\" AS integer\n\
+         ADD INDEX \"i\" ON \"t\"\n  AREA \"a\"\n  INDEX-FIELD \"f\" ASCENDING\n",
+    );
+    // B names no area and changes the label: a cleared area has no directive.
+    let b = write(
+        tmp.path(),
+        "b.df",
+        "ADD TABLE \"t\"\n  LABEL \"second\"\nADD FIELD \"f\" OF \"t\" AS integer\n\
+         ADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"f\" ASCENDING\n",
+    );
+    let output = db_diff_df(&[&a, &b], &[]);
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    assert_eq!(out(&output), "UPDATE TABLE \"t\"\n  LABEL \"second\"\n\n");
+
+    let output = db_diff_df(&[&a, &b], &["--physical"]);
+    assert_eq!(output.status.code(), Some(2), "{}", err(&output));
+    assert_eq!(out(&output), "");
+    assert!(
+        err(&output).contains("no directive clears a physical attribute"),
+        "{}",
+        err(&output)
+    );
+
+    // Only the area differs: with no `--physical` there is nothing to write, and
+    // the exit code says so.
+    let c = write(
+        tmp.path(),
+        "c.df",
+        "ADD TABLE \"t\"\n  AREA \"c\"\n  LABEL \"first\"\nADD FIELD \"f\" OF \"t\" AS integer\n\
+         ADD INDEX \"i\" ON \"t\"\n  AREA \"a\"\n  INDEX-FIELD \"f\" ASCENDING\n",
+    );
+    let output = db_diff_df(&[&a, &c], &[]);
+    assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+    assert_eq!(out(&output), "");
+    let output = db_diff_df(&[&a, &c], &["--physical"]);
+    assert_eq!(output.status.code(), Some(1), "{}", err(&output));
+    assert_eq!(out(&output), "UPDATE TABLE \"t\"\n  AREA \"c\"\n\n");
+}

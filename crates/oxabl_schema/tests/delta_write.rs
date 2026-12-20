@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 use oxabl_common::Severity;
 use oxabl_schema::{
-    DeltaError, LineEnd, PrintOptions, RenameHints, Schema, SchemaDiff, SchemaLoader, diff,
-    print_schema, read_rename_hints, write_delta,
+    DeltaError, DeltaOptions, LineEnd, PrintOptions, RenameHints, Schema, SchemaDiff, SchemaLoader,
+    diff, print_schema, read_rename_hints, write_delta, write_delta_with,
 };
 use oxabl_workspace::InMemoryFileSystem;
 
@@ -54,11 +54,12 @@ fn delta_text(a_text: &str, b_text: &str, hints: &str) -> String {
 }
 
 /// `a_text` and then `delta` loaded as two files give a schema with no
-/// difference from `b_text`, and the loader says nothing.
+/// logical difference from `b_text`, and the loader says nothing. A delta
+/// leaves the physical attributes of the objects that stay as they were.
 fn assert_applies(a_text: &str, delta: &str, b_text: &str) {
     let (applied, diagnostics) = load_all(&[a_text, delta]);
     assert_eq!(diagnostics, [], "the loader on the delta:\n{delta}");
-    let rest = diff(&applied, &load(b_text), &RenameHints::default());
+    let rest = diff(&applied, &load(b_text), &RenameHints::default()).logical_only();
     assert!(rest.is_empty(), "left over:\n{}\n{delta}", rest.to_text());
 }
 
@@ -361,9 +362,9 @@ fn dropped_tables_and_sequences_come_last() {
         "nothing else changes"
     );
     let body = |text: &str| text.trim_end().trim_end_matches('.').to_string();
-    let mixed = format!("{}\nADD TABLE \"keep2\"\n  AREA \"Data\"\n", body(a));
+    let mixed = format!("{}\nADD TABLE \"keep2\"\n  LABEL \"Old\"\n", body(a));
     let mixed_b = format!(
-        "{}\nADD TABLE \"keep2\"\n  AREA \"Archive\"\nADD SEQUENCE \"new\"\n  INITIAL 1\n  INCREMENT 1\n  CYCLE-ON-LIMIT no\n",
+        "{}\nADD TABLE \"keep2\"\n  LABEL \"New\"\nADD SEQUENCE \"new\"\n  INITIAL 1\n  INCREMENT 1\n  CYCLE-ON-LIMIT no\n",
         body(b)
     );
     let text = delta_text(&mixed, &mixed_b, "");
@@ -827,22 +828,70 @@ fn a_long_chain_of_renames_is_ordered_from_its_end() {
     assert_applies(&a, &text, &b);
 }
 
-/// A physical attribute is an `UPDATE` like any other: the delta says what
-/// differs, and OpenEdge decides whether it can move an area.
-// pending OpenEdge confirmation (step DL11)
+/// The delta leaves physical attributes out unless it is asked for them: a
+/// database has its own areas, and OpenEdge keeps the area of an object that an
+/// `UPDATE` names (step DL11).
 #[test]
-fn a_physical_attribute_is_updated_like_a_logical_one() {
+fn a_changed_area_is_not_written_unless_the_delta_is_physical() {
     let a = include_str!("../fixtures/delta-write/rename-change/a.df");
     let b = include_str!("../fixtures/delta-write/rename-change/b.df");
     let text = delta_text(a, b, "T,old,renamed\n");
-    assert!(
-        text.contains("UPDATE TABLE \"renamed\"\n  AREA \"Archive\"\n"),
-        "{text}"
-    );
+    assert!(!text.contains("AREA"), "{text}");
+    assert!(text.contains("UPDATE FIELD \"amount\""), "{text}");
+    assert_applies(a, &text, b);
+}
+
+#[test]
+fn with_the_physical_option_a_changed_area_is_updated() {
+    let a = include_str!("../fixtures/delta-write/rename-change/a.df");
+    let b = include_str!("../fixtures/delta-write/rename-change/b.df");
+    let (hints, _) = read_rename_hints("T,old,renamed\n");
+    let (schema_a, schema_b) = (load(a), load(b));
+    let text = write_delta_with(
+        &diff(&schema_a, &schema_b, &hints),
+        &schema_a,
+        &schema_b,
+        &options(),
+        DeltaOptions { physical: true },
+    )
+    .unwrap_or_else(|e| panic!("{e}"))
+    .text;
     assert!(
         text.contains(
             "UPDATE INDEX \"pk\" ON \"renamed\"\n  AREA \"Archive\"\n  DESCRIPTION \"the key\"\n"
         ),
         "{text}"
+    );
+    let (applied, diagnostics) = load_all(&[a, &text]);
+    assert_eq!(diagnostics, [], "{text}");
+    let rest = diff(&applied, &schema_b, &RenameHints::default());
+    assert!(rest.is_empty(), "left over:\n{}", rest.to_text());
+}
+
+/// No directive makes an object leave its area: OpenEdge refuses `AREA ?`
+/// (step DL11), so a cleared area is named and never written.
+#[test]
+fn an_area_that_goes_away_is_never_written_as_a_cleared_area() {
+    let a = "ADD TABLE \"t\"\n  AREA \"Data\"\n  LABEL \"x\"\nADD FIELD \"f\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  AREA \"Data\"\n  INDEX-FIELD \"f\" ASCENDING\n";
+    let b = "ADD TABLE \"t\"\n  LABEL \"y\"\nADD FIELD \"f\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"f\" ASCENDING\n";
+    let text = delta_text(a, b, "");
+    assert!(!text.contains("AREA"), "{text}");
+    assert_applies(a, &text, b);
+    let (schema_a, schema_b) = (load(a), load(b));
+    let physical = write_delta_with(
+        &diff(&schema_a, &schema_b, &RenameHints::default()),
+        &schema_a,
+        &schema_b,
+        &options(),
+        DeltaOptions { physical: true },
+    );
+    let Err(DeltaError::NotWritable(lines)) = physical else {
+        panic!("a delta was written: {physical:?}");
+    };
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("clears a physical attribute")),
+        "{lines:?}"
     );
 }

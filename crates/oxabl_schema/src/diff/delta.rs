@@ -27,7 +27,9 @@ use oxabl_common::FileId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::hints::NameHint;
-use super::{AttrChange, FieldDiff, IndexDiff, ObjectChange, RenameHints, SchemaDiff, TableDiff};
+use super::{
+    AttrChange, AttrClass, FieldDiff, IndexDiff, ObjectChange, RenameHints, SchemaDiff, TableDiff,
+};
 use crate::atom::fold_atom;
 use crate::grammar::ObjectKind;
 use crate::loader::SchemaLoader;
@@ -204,21 +206,56 @@ fn folded(name: &str) -> String {
     text.to_string()
 }
 
-/// The delta that turns `a` into `b`. `diff` must be `diff(a, b, hints)`.
-///
-/// `options.codepage` writes the trailer of a dump after the directives; with
-/// none the text ends after the last directive.
+/// What a delta changes besides the logical attributes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DeltaOptions {
+    /// Write the changes of physical attributes (`AREA`, `BUFFER-POOL`, LOB
+    /// storage) too. The default leaves them out, as `--schema-drift`
+    /// compares only logical attributes: a database has its own areas, and
+    /// OpenEdge keeps the area of an object that an `UPDATE` names (step DL11).
+    pub physical: bool,
+}
+
+/// The delta that turns `a` into `b`, with the logical changes only.
+/// `diff` must be `diff(a, b, hints)`. See [`write_delta_with`].
 ///
 /// # Errors
 ///
-/// [`DeltaError::NotWritable`] when a change has no directive, or when the
-/// check of the result finds that the delta does not give `b`.
+/// As [`write_delta_with`].
 pub fn write_delta(
     diff: &SchemaDiff,
     a: &Schema,
     b: &Schema,
     options: &PrintOptions,
 ) -> Result<Delta, DeltaError> {
+    write_delta_with(diff, a, b, options, DeltaOptions::default())
+}
+
+/// The delta that turns `a` into `b`. `diff` must be `diff(a, b, hints)`.
+///
+/// `options.codepage` writes the trailer of a dump after the directives; with
+/// none the text ends after the last directive. A new object keeps its `AREA`
+/// in its `ADD`; the changes of physical attributes of objects that stay are
+/// written only with `delta.physical`.
+///
+/// # Errors
+///
+/// [`DeltaError::NotWritable`] when a change has no directive, or when the
+/// check of the result finds that the delta does not give `b`.
+pub fn write_delta_with(
+    diff: &SchemaDiff,
+    a: &Schema,
+    b: &Schema,
+    options: &PrintOptions,
+    delta: DeltaOptions,
+) -> Result<Delta, DeltaError> {
+    let logical;
+    let diff = if delta.physical {
+        diff
+    } else {
+        logical = diff.logical_only();
+        &logical
+    };
     let mut writer = Writer {
         a,
         b,
@@ -234,7 +271,7 @@ pub fn write_delta(
         return Err(DeltaError::NotWritable(writer.refused));
     }
     if !diff.is_empty() {
-        check(a, b, &writer.out)?;
+        check(a, b, &writer.out, delta)?;
     }
     let mut text = writer.out;
     if let Some(codepage) = &options.codepage {
@@ -248,7 +285,7 @@ pub fn write_delta(
 }
 
 /// Apply `body` to `a` with the loader and compare with `b`.
-fn check(a: &Schema, b: &Schema, body: &str) -> Result<(), DeltaError> {
+fn check(a: &Schema, b: &Schema, body: &str, delta: DeltaOptions) -> Result<(), DeltaError> {
     let after = SchemaLoader::load_file_after(body, FileId::new(CHECK_FILE), a.clone());
     let mut problems: Vec<String> = after
         .diagnostics
@@ -260,7 +297,10 @@ fn check(a: &Schema, b: &Schema, body: &str) -> Result<(), DeltaError> {
             )
         })
         .collect();
-    let rest = super::diff(&after.folded, b, &RenameHints::default());
+    let mut rest = super::diff(&after.folded, b, &RenameHints::default());
+    if !delta.physical {
+        rest = rest.logical_only();
+    }
     problems.extend(
         rest.to_text()
             .lines()
@@ -509,6 +549,14 @@ impl<'a> Writer<'a> {
         changes.sort_by_key(|c| layout_position(kind, &c.keyword));
         for change in changes {
             let keyword = change.keyword.as_str();
+            if change.class == AttrClass::Physical && change.new.is_none() {
+                // No directive makes an object leave its area (step DL11).
+                self.refuse(format!(
+                    "{label}: {keyword} {} -> (none): no directive clears a physical attribute",
+                    change.old.as_deref().unwrap_or("(none)"),
+                ));
+                continue;
+            }
             let written = match triggers {
                 Some((old, new)) if keyword.ends_with("-TRIGGER") => {
                     Some(trigger_lines(kind, keyword, old, new))

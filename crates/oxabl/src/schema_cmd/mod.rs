@@ -42,7 +42,11 @@ pub enum Command {
     /// line on stderr. A change that no directive can make (a flag that
     /// cannot be cleared, two tables that swap names) is an error that names
     /// it, with exit 2 and no delta. `--codepage NAME` ends the delta with the
-    /// trailer of a dump. `--reverse` swaps the two sides and reverses each
+    /// trailer of a dump. The delta writes the changes of logical attributes. A
+    /// change of a physical attribute (an area, a buffer pool, LOB storage) is
+    /// written only with `--physical`, and a cleared one never: no directive
+    /// makes an object leave its area. OpenEdge also keeps the area of an
+    /// object that an `UPDATE` names. `--reverse` swaps the two sides and reverses each
     /// rename hint, for the delta that undoes the change.
     ///
     /// Exit codes: `0` when the schemas are the same, `1` when they differ,

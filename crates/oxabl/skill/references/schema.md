@@ -74,12 +74,14 @@ oxabl format db/schema.df --stdout
 oxabl db diff db/old.df db/new.df --format df > delta.df
 oxabl db diff db/old.df db/new.df --format df --reverse > undo.df
 oxabl db diff db/old db/new --renames renames.txt --format df --codepage utf-8
+oxabl db diff db/old.df db/new.df --format df --physical
 ```
 
 `--format df` prints the delta `.df` that turns A into B. The directives are `ADD`, `UPDATE`, `RENAME` and `DROP`. A and the delta, loaded as two files, give B. `--reverse` swaps the two sides and reverses each rename hint, so it writes the delta that turns B into A.
 
 - Exit codes: `0` the schemas are the same (the delta is empty), `1` they differ, `2` a usage error, a side that did not load whole, or a change that no directive can make.
 - A rename needs a hint in `--renames`. Without it the delta drops the object and adds a new one, and the data of the old object is lost.
+- The delta writes the changes of logical attributes. `--physical` adds the changes of physical attributes (an area, a buffer pool, LOB storage). OpenEdge loads an `UPDATE` of an area and keeps the old area, so such a delta does not move data. A cleared physical attribute is never written (no directive clears an area): it is a change that no directive can make. With no `--physical`, a pair that differs in physical attributes only has an empty delta and exit `0`.
 - The order is: renames, new tables, the changes of each table, new sequences, and then the drops of tables and sequences. Inside a table a new primary index comes before the old one is dropped, and an index is dropped before the field that it uses.
 - A field whose data type or extent changes is dropped and added again. This loses its data. Each such field is a line on stderr: `warning: data loss, t.f: the data type changes; the field is dropped and added`. `--format json` lists them in `dataLoss`.
 - An index whose field list changes is dropped and added again. So is an index that gets `UNIQUE`, `WORD` or `IS-LOCAL`, or an inactive index that becomes active.

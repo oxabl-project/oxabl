@@ -165,7 +165,7 @@ A rename is ordered so that its new name is free when it runs: a chain (`x` to `
 ### What each change becomes
 
 - An added table is `ADD TABLE`, then each of its fields and then each of its indexes, with `PRIMARY` and `INACTIVE` in `ADD INDEX` (the table has no other index). An added field, index and sequence is an `ADD`.
-- A changed attribute is an `UPDATE` line. A text that the new object does not set is cleared with `?` (`""` for `VALMSG`, as `dump_inc.p` writes it); a `yes`/`no` attribute with `no`; a flag with its negative keyword (`NULL-ALLOWED`, `NOT-CASE-SENSITIVE`); the limit of a sequence with `?`. A trigger is `"event" ...` when it is new or changed and `"event" DELETE` when it is gone.
+- A changed attribute of a logical kind is an `UPDATE` line. A physical attribute (`AREA`, `BUFFER-POOL`, LOB storage, `ENCRYPTION`) of an object that stays is written only with `DeltaOptions::physical` (`--physical`); a new object keeps its `AREA` in its `ADD`. A cleared physical attribute is never written: no directive clears an area (DL11). A text that the new object does not set is cleared with `?` (`""` for `VALMSG`, as `dump_inc.p` writes it); a `yes`/`no` attribute with `no`; a flag with its negative keyword (`NULL-ALLOWED`, `NOT-CASE-SENSITIVE`); the limit of a sequence with `?`. A trigger is `"event" ...` when it is new or changed and `"event" DELETE` when it is gone.
 - A field whose `AS` or `EXTENT` changes is dropped and added again, and each is a line of `data_loss`. The indexes that use it go with it (dropped first, added after). A renamed field that also changes type is a drop and an add, not a rename.
 - An index whose `INDEX-FIELD`, `UNIQUE`, `WORD` or `IS-LOCAL` changes, and an inactive index that becomes active, are dropped and added again. An index that names a renamed field is not: `RENAME FIELD` renames the field in the index (RN03).
 - A new primary index is `UPDATE PRIMARY INDEX`; a new inactive index and an index that becomes inactive are `UPDATE INACTIVE INDEX`.
@@ -193,6 +193,7 @@ OpenEdge 12.8.9 loaded each delta that this writer makes for the pairs of step D
 | RN01 the `S` line | see "Renames" | `RENAME SEQUENCE "old" TO "new"`, then `UPDATE SEQUENCE "new"` |
 | RN02 `DUMP-NAME` after a table rename | it stays the old name | the delta writes `UPDATE TABLE` for the dump name |
 | RN03 the `INDEX-FIELD` name after `RENAME FIELD` | the index follows the new name | an index that names a renamed field is renamed, not dropped and added |
+| DL11 `UPDATE` of an area | `UPDATE TABLE "t"` and `UPDATE INDEX "i" ON "t"` with `AREA "Other"` (an area of the database) load, and a dump after the load still has the old area: OpenEdge keeps the area. `AREA ?` is refused for a table and for an index ("Error during MODIFY") and the load is backed out | the delta leaves physical attributes out unless `--physical`; with it an area is written as an `UPDATE`, which OpenEdge ignores; a cleared one is never written |
 | TR01 to TR05 the trailer | a delta with no trailer loads; the count is never read | no trailer unless `--codepage` is given; with it, the count of the printer (TR01) |
 
 Rows that no run has decided yet. Each keeps the conservative path, and its test says so with the marker `pending OpenEdge confirmation`. The ids are ones that the code needed and that section 4 of the plan does not have:
@@ -201,7 +202,6 @@ Rows that no run has decided yet. Each keeps the conservative path, and its test
 |---|---|
 | DL09 a flag with no negative keyword, a number and an unknown attribute cleared | refused (`NotWritable`) |
 | DL10 the text that clears a validation message | `""` for `VALMSG` (as `dump_inc.p` writes it) and `?` for every other text |
-| DL11 `UPDATE` of a physical attribute (`AREA`, `BUFFER-POOL`) | written as any other `UPDATE` |
 | DL12 `RENAME` to a name that differs only in case | written |
 | DL13 `UNIQUE`, `WORD` or `IS-LOCAL` changes, and an inactive index that becomes active | `DROP INDEX` and `ADD INDEX` |
 | DL14 the form of `UPDATE INACTIVE INDEX` | `ON`, as the printer writes it (the real `dump_inc.p` output in `fixtures/delta/dump-inc/delta.df` has `OF`) |
