@@ -4,10 +4,13 @@
    need the alias DICTDB, so this is the only part of the worker that creates
    an alias or runs another program. The compile key does not hash this text:
    it holds no compile logic, and the procedures never run during a compile.
-   A test lexes it and allows exactly these statements besides the plain calls
-   of its own procedures:
+   A test lexes it and refuses every statement of the driver's deny list, and
+   allows exactly these statements besides the plain calls of its own
+   procedures (a RUN of a name that no procedure of the program has, an
+   INPUT THROUGH, an OUTPUT THROUGH and any other OS-DELETE are refused):
      CREATE ALIAS DICTDB FOR DATABASE VALUE(<variable>)
      DELETE ALIAS DICTDB
+     OS-DELETE VALUE(<variable>)   (the error file that its own load wrote)
      RUN prodict/dump_df.p
      RUN prodict/load_df.p
    It reads no protocol line and uses no variable of the driver part, which

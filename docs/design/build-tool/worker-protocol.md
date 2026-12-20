@@ -654,7 +654,7 @@ The program is five files that oxabl joins into one text: a header line
 | Compile part | What decides how a unit compiles: the session setup (`COMPILER:MULTI-COMPILE`), the PROPATH and the compile options by id, the generator of the compile procedure and the `COMPILE` itself, and the creation of the output directories. It reads no protocol line. |
 | View part | The compile of a view (`VIEW`): the procedure that holds the `COMPILE` statement with a `LISTING`, `DEBUG-LIST`, `XREF`, `XREF-XML` or `PREPROCESS` phrase, and no `SAVE`. The `syntax` shape uses `LISTING` too, so it is never a bare compile. The compile key leaves it out, because a view is never cached. A test refuses `SAVE`, `GENERATE-MD5` and `MIN-SIZE` in it. |
 | Startup part | The run of `[build.workers].startup`: it finds the program, copies and hashes it, and runs the copy on its own PROPATH and with its own output, in a block that handles `STOP`. It holds the one `RUN VALUE` of the program that is the user's own code. The compile key leaves it out, because it holds no compile logic: the environment identity holds the startup program and what it reads. A test allows it exactly one `RUN VALUE(pcPrivate) NO-ERROR` and no statement outside a procedure. |
-| Schema part | `dumpDf` and `loadDf` ([Dump and load](#dump-and-load)): they make the alias `DICTDB` for a database, run `prodict/dump_df.p` or `prodict/load_df.p`, and put the alias back. The compile key leaves it out, because it holds no compile logic and runs in no compile. A test lexes it and allows exactly `CREATE ALIAS DICTDB FOR DATABASE VALUE(<variable>)`, `DELETE ALIAS DICTDB` (only `CREATE` may end in `NO-ERROR`: `DELETE ALIAS` has no such option and OpenEdge does not compile it), `RUN prodict/dump_df.p` and `RUN prodict/load_df.p` (no `VALUE`), plain `RUN` of its own procedures, and no statement outside a procedure; it refuses everything else of the driver's list. |
+| Schema part | `dumpDf` and `loadDf` ([Dump and load](#dump-and-load)): they make the alias `DICTDB` for a database, run `prodict/dump_df.p` or `prodict/load_df.p`, and put the alias back. The compile key leaves it out, because it holds no compile logic and runs in no compile. A test lexes it and allows exactly `CREATE ALIAS DICTDB FOR DATABASE VALUE(<variable>)`, `OS-DELETE VALUE(<variable>)`, `DELETE ALIAS DICTDB` (only `CREATE` may end in `NO-ERROR`: `DELETE ALIAS` has no such option and OpenEdge does not compile it), `RUN prodict/dump_df.p` and `RUN prodict/load_df.p` (no `VALUE`), plain `RUN` of its own procedures, and no statement outside a procedure; it refuses everything else of the driver's list. |
 | Driver part | The protocol, the handshake, the schema image, the hashing and the messages. It decodes a request and calls the compile part, and `DUMPDF`, `SCRATCH` and `LOADDF` call the schema part. |
 
 The compile key hashes the compile part and not the driver part
@@ -668,7 +668,12 @@ persistent procedure. A driver that needs one of these moves it into the compile
 exception, for the alias and the two Dictionary programs listed above: adding the part moves
 no key, because the golden digest of the compile part does not change.
 
-The program reads no file except the files that `HASH` names (and the error file of a load),
-and writes no file except the compile outputs in the stage, its generated compile procedures
-under `<stage>/gen/` and the dump of a `DUMPDF`. It connects no database. It runs no other
-program than the two Dictionary programs of a dump and a load.
+The program reads no file except the files that `HASH` names, the error file of a load
+(`<ldb>.e` in the working directory, which the worker reads and then deletes with
+`OS-DELETE VALUE(<variable>)`) and the `.df` files of a load, and writes no file except the
+compile outputs in the stage, its generated compile procedures under `<stage>/gen/`, the dump
+of a `DUMPDF`, and the `<ldb>.e` that `prodict/load_df.p` writes itself. It connects no
+database. It runs no other program than the two Dictionary programs of a dump and a load. The
+lint of the schema part also refuses `INPUT THROUGH`, `OUTPUT THROUGH`, any `OS-DELETE` but
+that one, and a `RUN` of a name that no procedure of the program has (OpenEdge would run the
+file of that name).
