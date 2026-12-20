@@ -175,9 +175,7 @@ fn apply_to_index(table: &mut Table, name: &OxablAtom, action: ChangeAction) -> 
             index.name = renamed;
             index.display_name = to;
         }
-        ChangeAction::Drop => {
-            table.indexes.remove(at);
-        }
+        ChangeAction::Drop => table.drop_index(at).map_err(String::from)?,
         ChangeAction::Update(_) => return Err("the update is not for an index".to_string()),
     }
     Ok(())

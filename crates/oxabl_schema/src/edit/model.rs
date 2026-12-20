@@ -68,6 +68,9 @@ pub fn apply_model(schema: &mut Schema, edits: &[DfEdit]) -> Result<(), EditErro
     for (at, new_name) in renames {
         model.rename(at, new_name);
     }
+    for table in &mut model.tables {
+        table.settle_primary();
+    }
     *schema = model.build(schema);
     Ok(())
 }

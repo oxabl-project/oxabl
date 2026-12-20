@@ -266,6 +266,24 @@ fn an_index_whose_fields_change_is_dropped_and_added_again() {
 }
 
 #[test]
+fn a_table_whose_every_index_changes_is_refused_because_openedge_cannot_drop_its_last_index() {
+    // The pair of the test above without its fourth index `id`, which stays:
+    // the drops come before the adds, and OpenEdge refuses the drop of the last
+    // index that is not a word index ("Cannot remove last non-word index").
+    let cut =
+        |text: &'static str| format!("{}.\n", &text[..text.find("ADD INDEX \"id\"").expect("id")]);
+    let a = cut(include_str!("../fixtures/delta-write/index-fields/a.df"));
+    let b = cut(include_str!("../fixtures/delta-write/index-fields/b.df"));
+    let lines = refused(&a, &b, "");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("last index that is not a word index")),
+        "{lines:?}"
+    );
+}
+
+#[test]
 fn an_index_on_a_renamed_field_follows_the_rename() {
     // `RENAME FIELD` renames the field in each index that uses it (step RN03),
     // so the index is only renamed, never dropped and added.
@@ -573,8 +591,10 @@ fn a_number_that_no_directive_clears_is_named() {
 
 #[test]
 fn a_primary_index_that_loses_the_flag_with_no_successor_is_named() {
+    // The first index of a table is primary whatever the text says, so only a
+    // table with no index that is not a word index has none.
     let a = "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  PRIMARY\n  INDEX-FIELD \"f\" ASCENDING\n";
-    let b = "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"f\" ASCENDING\n";
+    let b = "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  WORD\n  INDEX-FIELD \"f\" ASCENDING\n";
     let lines = refused(a, b, "");
     assert!(
         lines.iter().any(|l| l.contains("primary index")),

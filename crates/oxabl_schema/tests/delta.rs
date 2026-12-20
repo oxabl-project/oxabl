@@ -294,8 +294,10 @@ fn rename_index_and_sequence_change_only_the_name() {
 
 #[test]
 fn drop_removes_each_kind_of_object() {
+    // `ic` stays: OpenEdge refuses to drop the last index that is not a word index.
     let schema = with(
-        "DROP INDEX \"ib\" ON \"t\"\nDROP INDEX \"ia\" ON \"t\"\nDROP FIELD \"b\" OF \"t\"\n\
+        "ADD INDEX \"ic\" ON \"t\"\n  INDEX-FIELD \"a\" ASCENDING\n\
+         DROP INDEX \"ib\" ON \"t\"\nDROP INDEX \"ia\" ON \"t\"\nDROP FIELD \"b\" OF \"t\"\n\
          DROP TABLE \"other\"\nDROP SEQUENCE \"seq\"\n",
     );
     assert_eq!(schema.len(), 1);
@@ -303,7 +305,11 @@ fn drop_removes_each_kind_of_object() {
     assert!(schema.table("other").is_none());
     let t = schema.table("t").expect("t");
     assert!(t.field("b").is_none() && t.field("a").is_some());
-    assert!(t.indexes.is_empty());
+    assert_eq!(t.indexes.len(), 1);
+    assert!(
+        t.indexes[0].primary,
+        "the primary index went, `ic` takes its place"
+    );
     // The ids are dense after the drop, and every name leads to its table.
     for (id, table) in schema.tables() {
         assert_eq!(schema.table_id(&table.name), Some(id));
@@ -540,8 +546,10 @@ fn dropping_a_field_that_an_index_uses_is_refused() {
 #[test]
 fn a_field_is_dropped_after_the_index_that_used_it() {
     // The order of an incremental dump: the index goes first.
-    let schema =
-        with("DROP INDEX \"ib\" ON \"t\"\nDROP INDEX \"ia\" ON \"t\"\nDROP FIELD \"b\" OF \"t\"\n");
+    let schema = with(
+        "ADD INDEX \"ic\" ON \"t\"\n  INDEX-FIELD \"a\" ASCENDING\n\
+         DROP INDEX \"ib\" ON \"t\"\nDROP INDEX \"ia\" ON \"t\"\nDROP FIELD \"b\" OF \"t\"\n",
+    );
     assert!(schema.table("t").expect("t").field("b").is_none());
 }
 

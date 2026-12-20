@@ -381,7 +381,64 @@ pub enum FieldResolution<'a> {
     NotFound,
 }
 
+/// The order in which OpenEdge sorts names: ASCII letters fold to upper case,
+/// so `Z` comes before `_x` and `x_y` after `xA`.
+pub(crate) fn dump_name_order(a: &str, b: &str) -> std::cmp::Ordering {
+    a.bytes()
+        .map(|byte| byte.to_ascii_uppercase())
+        .cmp(b.bytes().map(|byte| byte.to_ascii_uppercase()))
+}
+
 impl Table {
+    /// The primary index rules of OpenEdge for the index at `at`, which was
+    /// just added: an index that says `PRIMARY` takes it from the others, and
+    /// the first index that is not a word index is primary when no index is.
+    pub(crate) fn settle_added_index(&mut self, at: usize) {
+        if self.indexes[at].primary {
+            for (i, index) in self.indexes.iter_mut().enumerate() {
+                index.primary = i == at;
+            }
+        } else if !self.indexes[at].word && self.indexes.iter().all(|index| !index.primary) {
+            self.indexes[at].primary = true;
+        }
+    }
+
+    /// Drop the index at `at`. The first of the others by name that is not a
+    /// word index takes the primary flag of a primary index. OpenEdge refuses
+    /// to drop the last index that is not a word index: the reason is the
+    /// error then.
+    pub(crate) fn drop_index(&mut self, at: usize) -> Result<(), &'static str> {
+        let dropped = &self.indexes[at];
+        let others = |i: &usize| *i != at && !self.indexes[*i].word;
+        if !dropped.word && !(0..self.indexes.len()).any(|i| others(&i)) {
+            return Err("it is the last index that is not a word index");
+        }
+        let was_primary = dropped.primary;
+        self.indexes.remove(at);
+        if was_primary {
+            let next = (0..self.indexes.len())
+                .filter(|&i| !self.indexes[i].word)
+                .min_by(|&a, &b| {
+                    dump_name_order(self.indexes[a].name.as_str(), self.indexes[b].name.as_str())
+                });
+            if let Some(next) = next {
+                self.indexes[next].primary = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Make the primary flags what the text of the table says: one primary
+    /// index, the last that says so, else the first that is not a word index.
+    /// An edit of the text changes a table as one load of it would.
+    pub(crate) fn settle_primary(&mut self) {
+        let last = self.indexes.iter().rposition(|index| index.primary);
+        let first = self.indexes.iter().position(|index| !index.word);
+        for (i, index) in self.indexes.iter_mut().enumerate() {
+            index.primary = Some(i) == last.or(first);
+        }
+    }
+
     /// Case-insensitive lookup of a field within this table.
     pub fn get_field(&self, name: &OxablAtom) -> Option<&Field> {
         self.fields.iter().find(|f| f.name == *name)

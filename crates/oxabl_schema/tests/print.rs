@@ -1035,6 +1035,20 @@ mod round_trip {
         }
     }
 
+    /// Whether the `ADD INDEX` that holds line `at` is the first of its table
+    /// in `lines`: its `PRIMARY` line says what OpenEdge does with no such line.
+    fn first_index_of_its_table(lines: &[&str], at: usize) -> bool {
+        let header = |line: &str| line.starts_with("ADD INDEX");
+        let own = lines[..at]
+            .iter()
+            .rposition(|line| header(line))
+            .expect("a header");
+        let table = lines[own].split(" ON ").nth(1);
+        !lines[..own]
+            .iter()
+            .any(|line| header(line) && line.split(" ON ").nth(1) == table)
+    }
+
     #[test]
     fn the_model_text_tells_two_schemas_apart_by_each_attribute() {
         // Each attribute line of a fixture, taken out, changes the model: so
@@ -1048,7 +1062,10 @@ mod round_trip {
             for (at, line) in lines.iter().enumerate() {
                 let attribute = line.starts_with("  ") && !line.starts_with("   ");
                 // `no` is what a sequence has when the line is missing.
-                if !attribute || *line == "  CYCLE-ON-LIMIT no" {
+                if !attribute
+                    || *line == "  CYCLE-ON-LIMIT no"
+                    || (*line == "  PRIMARY" && first_index_of_its_table(&lines, at))
+                {
                     continue;
                 }
                 let variant: String = lines

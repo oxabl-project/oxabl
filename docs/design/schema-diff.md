@@ -153,7 +153,7 @@ The writer takes the changes from the diff, so the attribute table of `attribute
 | `DropReplacedIndexes` | DL04 | an index that is dropped and added again has the same name; an index that uses a field that is dropped and added again must go before the field |
 | `DropRecreatedFields` | DL05 | the new field has the old name |
 | `AddFields`, `UpdateFields`, `RenameIndexes` | | |
-| `AddIndexes` | | the new index has no `PRIMARY` and no `INACTIVE`, as in the `dump_inc.p` delta |
+| `AddIndexes` | | the new index has no `PRIMARY` and no `INACTIVE`, as in the `dump_inc.p` delta. A table whose indexes are all dropped and added again is refused: OpenEdge cannot drop its last index that is not a word index (PI05) |
 | `SetPrimaryIndex` | DL01 | the new primary index comes before the old one is dropped |
 | `SetInactiveIndexes`, `UpdateIndexes` | DL14 | the form `UPDATE INACTIVE INDEX "i" ON "t"` |
 | `DropIndexes` | DL02 | an index goes before the field that it uses |

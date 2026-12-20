@@ -47,6 +47,11 @@ fn schema_text(tables: usize) -> String {
                 (field + 1) * 10
             ));
         }
+        // The first index of a table is primary, and a primary index is never
+        // redundant, so it is one on a field of its own.
+        text.push_str(&format!(
+            "ADD INDEX \"ix{table}p\" ON \"t{table}\"\n  INDEX-FIELD \"f9\" ASCENDING\n\n"
+        ));
         text.push_str(&format!(
             "ADD INDEX \"ix{table}a\" ON \"t{table}\"\n  INDEX-FIELD \"f0\" ASCENDING\n  \
              INDEX-FIELD \"f1\" ASCENDING\n\n"

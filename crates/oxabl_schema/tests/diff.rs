@@ -353,10 +353,17 @@ fn each_index_attribute_is_compared() {
         case("IS-LOCAL", "", "IS-LOCAL", Some("no"), Some("yes")),
     ];
     for c in &cases {
+        // `p` is the primary index, so that `i` is not the primary index of the
+        // table unless the text says so; `PRIMARY` on `i` also changes `p`.
         one_change(
-            "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS character\nADD INDEX \"i\" ON \"t\"\n  {attr}\n  INDEX-FIELD \"f\" ASCENDING\n",
+            "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS character\n\
+             ADD INDEX \"p\" ON \"t\"\n  PRIMARY\n  INDEX-FIELD \"f\" ASCENDING\n\
+             ADD INDEX \"i\" ON \"t\"\n  {attr}\n  INDEX-FIELD \"f\" ASCENDING\n",
             c,
-            |d| &d.tables[0].indexes[0].attributes,
+            |d| {
+                let index = d.tables[0].indexes.iter().find(|i| i.name == "i");
+                &index.expect("index i").attributes
+            },
         );
     }
 }

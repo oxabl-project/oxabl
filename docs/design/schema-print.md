@@ -162,6 +162,20 @@ cpstream=<code page>
 
 The fixture `sp2k.df` has `0000060070` for a text of 58,159 bytes before its trailer. The fixture was edited after the dump, so its count is not the count of its text.
 
+## The primary index of a table
+
+OpenEdge 12.8.9 keeps one primary index in each table that has an index that is not a word index, whatever the text of the `.df` says. The loader does the same, so `Index::primary` is what OpenEdge holds and the printer, the diff and the delta read nothing else. The runs, each on a fresh database (the file names are the ones of the run, not of the repository):
+
+| Step | Run | Result |
+|---|---|---|
+| PI01 | a table that gets `zz` and then `aa`, no `PRIMARY` anywhere | the dump has `PRIMARY` on `zz`: the first index added, not the first by name. The same when a later file adds the first indexes to a table that has none. A table that has a primary index keeps it when a later file adds an index with no `PRIMARY` |
+| PI02 | `zz`, then `aa` with `PRIMARY` | `aa` is primary; an `ADD INDEX` that says `PRIMARY` takes the flag from the primary index |
+| PI03 | the primary index `p` and the indexes `z`, `a`, `m` (also with `Z`, `_x`, `a10`, `a9`, `B1`, `b2`) dropped alone | the first of the others by name is primary: `a`, `a10`, `Z`. The names fold to upper case for this order and for the order of the dump: `Z` comes before `_x`, and `xA` before `x_y` |
+| PI04 | a `WORD` index added first, then a plain index | the plain index is primary. Dropping the primary index skips a word index too |
+| PI05 | `DROP INDEX` of the only index that is not a word index | refused ("Cannot remove last non-word index") and the load is backed out |
+
+The loader does the same: an `ADD INDEX` makes the primary index as PI01 and PI02 say, and a `DROP INDEX` as PI03 to PI05 say (the last one is `SCHEMA0020`). The edit engine settles the primary flags of a table after an edit the same way, so the model of an edited text is the model of its load.
+
 ## What the model does not keep
 
 The printer writes the model. It does not write:
