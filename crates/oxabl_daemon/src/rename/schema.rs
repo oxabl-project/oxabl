@@ -20,7 +20,8 @@ use oxabl_pipeline::usage::{ConflictKind, NewName, PlaceUsage, Window};
 use oxabl_pipeline::{Span, Target};
 use oxabl_schema::{
     DfEdit, EditError, NameProblem, ObjectName, ObjectRef, PrintDirective, Schema, SchemaNameKind,
-    TableId, check_schema_name, df_parse_problem, fold_atom, plan_edits, print_directive, untouched_names,
+    TableId, check_schema_name, df_parse_problem, fold_atom, plan_edits, print_directive,
+    untouched_names,
 };
 
 use super::{
@@ -36,6 +37,20 @@ const MAX_DYNAMIC: usize = 1_000;
 
 /// The most places of one kind of reason that a refusal names.
 const MAX_SHOWN: usize = 3;
+
+fn is_df_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("df"))
+}
+
+fn is_schema_file(context: &Context, path: &Path) -> bool {
+    let path = crate::canonical_path(path);
+    context
+        .pipeline
+        .schema_files
+        .iter()
+        .any(|file| crate::canonical_path(file) == path)
+}
 
 /// What a rename is about: the object, its name in the schema and the new name.
 struct Names<'a> {
@@ -76,6 +91,13 @@ pub fn rename_schema_object(
     let Some(context) = context(host, session_root) else {
         return Err(ReferenceError::Failed("no session".to_string()));
     };
+    if is_df_file(ask.file) && !is_schema_file(&context, ask.file) {
+        return Ok(Err(RenameRefusal::only(vec![format!(
+            "{} is not a configured schema file: oxabl renames from a file that \
+             [workspace.schema].files names, so that the file you point at is the one it edits",
+            ask.file.display()
+        )])));
+    }
     let schema = &context.pipeline.schema;
     let Some(old) = declared_name(schema, object) else {
         return Ok(Err(RenameRefusal::only(vec![format!(

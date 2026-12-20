@@ -361,6 +361,9 @@ impl Server<'_> {
             Ok(tree) => tree,
             Err(reply) => return reply,
         };
+        if !self.is_schema_file(uri) {
+            return null();
+        }
         let Some(offset) = offset_of(&req.params, &rope, &self.encoding) else {
             return null();
         };

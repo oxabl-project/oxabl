@@ -74,6 +74,25 @@ fn place(file: &str, text: &str, needle: &str, n: usize) -> String {
 }
 
 #[test]
+fn a_rename_from_a_df_file_that_no_configuration_names_is_refused() {
+    let (_dir, root) = project(
+        CONFIG,
+        &[("db/shop.df", SHOP), ("other.df", SHOP), ("reads.p", READS)],
+    );
+    let at = place("other.df", SHOP, "\"CustName\"", 0);
+    let out = rename(&root, &at, "ClientName", &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("not a configured schema file"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(read(&root, "db/shop.df"), SHOP);
+    assert_eq!(read(&root, "other.df"), SHOP);
+    assert_eq!(read(&root, "reads.p"), READS);
+}
+
+#[test]
 fn a_rename_from_the_df_writes_the_df_and_the_code_and_lists_the_dynamic_uses_on_stderr() {
     let (_dir, root) = project(
         CONFIG,

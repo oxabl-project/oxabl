@@ -420,6 +420,39 @@ fn prepare_rename_gives_the_name_without_its_quotes_for_a_table_or_a_field_only(
 }
 
 #[test]
+fn a_df_file_that_no_configuration_names_is_not_renamed_from() {
+    // A copy of the schema that `oxabl.toml` does not name: renaming from it
+    // would change the configured file and leave the one the person pointed at.
+    let ws = Workspace::new(&[("other.df", SHOP)]);
+    let mut session = start(&ws);
+    let uri = open_df(&mut session, &ws.path("other.df"), SHOP);
+    let at = position(SHOP, "\"CustName\"", 0, 2);
+    let answer = session.request(
+        "textDocument/prepareRename",
+        json!({"textDocument": {"uri": uri}, "position": at.clone()}),
+    );
+    assert_eq!(answer["result"], Value::Null, "{answer}");
+    let message = refusal(&rename(&mut session, &uri, at.clone(), "ClientName"));
+    assert!(
+        message.contains("not a configured schema file"),
+        "{message}"
+    );
+
+    // The control: the configured file.
+    let uri = open_df(&mut session, &ws.path("db/shop.df"), SHOP);
+    let answer = session.request(
+        "textDocument/prepareRename",
+        json!({"textDocument": {"uri": uri}, "position": at.clone()}),
+    );
+    assert_eq!(
+        answer["result"]["placeholder"],
+        json!("CustName"),
+        "{answer}"
+    );
+    apply(&rename(&mut session, &uri, at, "ClientName").answer);
+}
+
+#[test]
 fn a_dynamic_use_is_listed_and_not_changed() {
     const DYNAMIC: &str = "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nFIND FIRST customer NO-LOCK.\n\
         h = BUFFER customer:HANDLE.\nDISPLAY h:BUFFER-FIELD(\"CustName\"):BUFFER-VALUE.\n";
