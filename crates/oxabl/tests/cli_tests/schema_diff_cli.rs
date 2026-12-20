@@ -219,6 +219,54 @@ fn the_rename_file_pairs_what_it_names() {
 }
 
 #[test]
+fn a_sequence_hint_renames_the_sequence_in_the_text_and_in_the_delta() {
+    // The `S,old,new` line of the rename file of `dump_inc.p` (step RN01).
+    let tmp = tempfile::tempdir().unwrap();
+    let a = write(
+        tmp.path(),
+        "a.df",
+        "ADD SEQUENCE \"seqold\"\n  INITIAL 0\n  INCREMENT 1\n  CYCLE-ON-LIMIT no\n",
+    );
+    let b = write(
+        tmp.path(),
+        "b.df",
+        "ADD SEQUENCE \"seqnew\"\n  INITIAL 0\n  INCREMENT 3\n  CYCLE-ON-LIMIT no\n",
+    );
+    let renames = write(tmp.path(), "r.txt", "S,seqold,seqnew\n");
+    let diff = |format: &str, with_hint: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_oxabl"));
+        command
+            .args(["db", "diff", "--format", format])
+            .arg(&a)
+            .arg(&b);
+        if with_hint {
+            command.arg("--renames").arg(&renames);
+        }
+        command.output().unwrap()
+    };
+    let text = diff("text", true);
+    assert_eq!(text.status.code(), Some(1), "{}", err(&text));
+    assert_eq!(
+        out(&text),
+        "> sequence seqold -> seqnew\n~ sequence seqnew: INCREMENT 1 -> 3\n"
+    );
+    assert_eq!(err(&text), "");
+    let delta = diff("df", true);
+    let delta_text = out(&delta);
+    assert!(
+        delta_text.starts_with("RENAME SEQUENCE \"seqold\" TO \"seqnew\"\n"),
+        "{delta_text}"
+    );
+    assert!(delta_text.contains("UPDATE SEQUENCE \"seqnew\"\n  INCREMENT 3\n"));
+    assert!(!delta_text.contains("DROP SEQUENCE"), "{delta_text}");
+    // Control: without the hint the sequences are a removal and an addition.
+    assert_eq!(
+        out(&diff("text", false)),
+        "+ sequence seqnew\n- sequence seqold\n"
+    );
+}
+
+#[test]
 fn a_hint_that_cannot_be_applied_is_a_warning_and_changes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let a = write(tmp.path(), "a.df", "ADD TABLE \"a\"\n");
@@ -517,7 +565,9 @@ fn the_codepage_option_ends_the_delta_with_the_trailer() {
     let text = out(&with);
     let body = out(&plain);
     assert!(text.starts_with(&body), "{text}");
-    let trailer = format!(".\nPSC\ncpstream=utf-8\n.\n{:010}\n", body.len());
+    // The count is the bytes through the first `.` of the trailer and its line
+    // feed.
+    let trailer = format!(".\nPSC\ncpstream=utf-8\n.\n{:010}\n", body.len() + 2);
     assert!(text.ends_with(&trailer), "{text:?}");
     assert_delta_gives(&a, &text, &b);
 }

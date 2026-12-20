@@ -1,11 +1,11 @@
 //! The layout table: for each kind of object, the attributes in the order that
 //! the dump writes them and how each value is written.
 //!
-//! The place of a row comes from `fixtures/sp2k.df`, a dump of the Sports2000
-//! database. A row that this fixture does not show takes its place from what
-//! is known of the dump program, and waits for the dump of a synthetic schema
-//! that holds every attribute. `PENDING_PR01` lists those rows, and
-//! `docs/design/schema-print.md` shows them.
+//! The place of a row comes from the dumps that OpenEdge 12.8.9 wrote for a
+//! synthetic schema with every attribute (`fixtures/print/dump-*.df`). A row
+//! that no dump shows is listed in `UNMEASURED`, with its place from the older
+//! dump `fixtures/sp2k.df` or from what is known of the dump program, and
+//! `docs/design/schema-print.md` says why it is not measured.
 
 use crate::grammar::ObjectKind;
 use crate::schema::{Field, Index, Sequence, Table};
@@ -92,8 +92,8 @@ pub(crate) const FIELD_ROWS: &[Row] = &[
     row("HELP", Quoted),
     row("HELP-SA", Quoted),
     row("LENGTH", ExtraNumber),
-    row("DECIMALS", Number),
     row("EXTENT", Number),
+    row("DECIMALS", Number),
     row("LOB-AREA", Quoted),
     row("LOB-BYTES", Number),
     row("LOB-SIZE", Word),
@@ -113,8 +113,8 @@ pub(crate) const FIELD_ROWS: &[Row] = &[
 pub(crate) const INDEX_ROWS: &[Row] = &[
     row("AREA", Quoted),
     flag("UNIQUE", None),
-    flag("INACTIVE", None),
     flag("PRIMARY", None),
+    flag("INACTIVE", None),
     flag("WORD", None),
     flag("IS-LOCAL", None),
     row("DESCRIPTION", Quoted),
@@ -370,40 +370,28 @@ fn unnamed_extras(field: &Field, lines: &mut Vec<Line>) {
     }
 }
 
-/// The rows whose place in the dump is not shown by `fixtures/sp2k.df` in an
-/// `ADD` directive. The first test below checks the list against the fixture,
-/// so a row cannot stay pending after the fixture shows it, and a row cannot
-/// be left out of the list. When the dump of the layout arrives, the
-/// owner puts each row in its place and empties this list.
-// pending OpenEdge confirmation (step PR01)
+/// The rows that no dump of OpenEdge 12.8.9 shows, with the place they have
+/// in the older dump `fixtures/sp2k.df` or the place that is known of the dump
+/// program. The test below checks the list against the dumps, so a row cannot
+/// stay unmeasured after a dump shows it, and a row cannot be left out.
+///
+/// Each of these is an attribute that the dump never writes on this database:
+/// the load accepts it and stores nothing (`CATEGORY`, `CAN-READ`, `CAN-WRITE`,
+/// `IS-LOCAL`), it replaces another one (`SQL-WIDTH` sets `MAX-WIDTH`), or the
+/// database must have a feature that the test database lacks (`MULTITENANT`,
+/// `KEEP-DEFAULT-AREA`, `BUFFER-POOL`, `ENCRYPTION`, `CIPHER-NAME`).
 #[cfg(test)]
-const PENDING_PR01: &[(ObjectKind, &str)] = &[
-    (ObjectKind::Table, "LABEL"),
-    (ObjectKind::Table, "FROZEN"),
-    (ObjectKind::Table, "HIDDEN"),
+const UNMEASURED: &[(ObjectKind, &str)] = &[
     (ObjectKind::Table, "CATEGORY"),
     (ObjectKind::Table, "MULTITENANT"),
     (ObjectKind::Table, "KEEP-DEFAULT-AREA"),
     (ObjectKind::Table, "BUFFER-POOL"),
     (ObjectKind::Table, "ENCRYPTION"),
     (ObjectKind::Table, "CIPHER-NAME"),
-    (ObjectKind::Field, "FORMAT-SA"),
-    (ObjectKind::Field, "INITIAL-SA"),
-    (ObjectKind::Field, "LABEL-SA"),
     (ObjectKind::Field, "SQL-WIDTH"),
-    (ObjectKind::Field, "COLUMN-LABEL-SA"),
-    (ObjectKind::Field, "VALMSG-SA"),
-    (ObjectKind::Field, "HELP-SA"),
-    (ObjectKind::Field, "LOB-AREA"),
-    (ObjectKind::Field, "CLOB-CODEPAGE"),
-    (ObjectKind::Field, "CLOB-COLLATION"),
-    (ObjectKind::Field, "CLOB-TYPE"),
     (ObjectKind::Field, "CAN-READ"),
     (ObjectKind::Field, "CAN-WRITE"),
-    (ObjectKind::Index, "INACTIVE"),
     (ObjectKind::Index, "IS-LOCAL"),
-    (ObjectKind::Index, "DESCRIPTION"),
-    (ObjectKind::Sequence, "MAX-VAL"),
 ];
 
 #[cfg(test)]
@@ -433,13 +421,21 @@ mod tests {
         }
     }
 
-    /// A pending row is one that the fixture's `ADD` directives do not show;
-    /// every other row that the printer writes is shown.
+    /// An unmeasured row is one that no dump shows; every other row that the
+    /// printer writes is shown by a dump.
     #[test]
-    fn the_pending_list_is_what_the_sp2k_fixture_does_not_show() {
-        let text = include_str!("../../fixtures/sp2k.df");
-        let tree = parse_df_tree(text, FileId::new(1));
-        let counts = inventory([&tree]);
+    fn the_unmeasured_list_is_what_the_openedge_dumps_do_not_show() {
+        let dumps = [
+            include_str!("../../fixtures/print/dump-pr01.df"),
+            include_str!("../../fixtures/print/dump-hidden.df"),
+            include_str!("../../fixtures/print/dump-index-flags.df"),
+            include_str!("../../fixtures/print/dump-extent.df"),
+        ];
+        let trees: Vec<_> = dumps
+            .iter()
+            .map(|text| parse_df_tree(text, FileId::new(1)))
+            .collect();
+        let counts = inventory(trees.iter());
         for kind in KINDS {
             for row in rows(kind) {
                 if matches!(row.style, Style::NotKept | Style::Inverse) {
@@ -448,13 +444,13 @@ mod tests {
                 let shown = counts.attributes().any(|(verb, object, name, _)| {
                     verb == Verb::Add && object == kind && name == row.keyword
                 });
-                let pending = PENDING_PR01
+                let unmeasured = UNMEASURED
                     .iter()
                     .any(|(k, keyword)| *k == kind && *keyword == row.keyword);
                 assert_eq!(
-                    pending,
+                    unmeasured,
                     !shown,
-                    "{} {}: pending {pending}, shown in the fixture {shown}",
+                    "{} {}: unmeasured {unmeasured}, shown in a dump {shown}",
                     kind.keyword(),
                     row.keyword
                 );

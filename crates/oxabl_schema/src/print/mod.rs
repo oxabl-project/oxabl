@@ -1,11 +1,13 @@
 //! A canonical `.df` printer (`docs/design/schema-print.md`).
 //!
-//! It writes a [`Schema`] in the layout of the OpenEdge dump: the sequences,
-//! then each table with its fields and its indexes, the attributes of each
-//! object in the order of the layout table (`layout.rs`), the values quoted as
-//! the dump quotes them (`value.rs`) and the trailer (`trailer.rs`). It writes
-//! what the model keeps and nothing else: comments, `ADD DATABASE`,
-//! `ADD CONSTRAINT` and the attributes the model drops are not in its output.
+//! It writes a [`Schema`] in the layout of the OpenEdge dump: the sequences in
+//! the order they were added, then the tables by name, each with its fields by
+//! `POSITION` and its indexes (the primary one first, then by name), the
+//! attributes of each object in the order of the layout table (`layout.rs`),
+//! the values quoted as the dump quotes them (`value.rs`) and the trailer
+//! (`trailer.rs`). It writes what the model keeps and nothing else: comments,
+//! `ADD DATABASE`, `ADD CONSTRAINT` and the attributes the model drops are not
+//! in its output.
 //!
 //! The functions of one object end the text with a blank line, so the text of
 //! several objects is their concatenation.
@@ -227,22 +229,42 @@ fn cleared_text(kind: ObjectKind, keyword: &str) -> Option<AttrText> {
     }
 }
 
-/// The text of `schema`: the sequences, then each table with its fields and
-/// indexes in the order the model has them. The tables of the built-in
-/// metaschema are never printed.
+/// The tables of `schema` in the order of the dump: by name, in either case.
+pub(crate) fn tables_in_dump_order(schema: &Schema) -> Vec<&Table> {
+    let mut tables: Vec<&Table> = schema.tables().map(|(_, table)| table).collect();
+    tables.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
+    tables
+}
+
+/// The fields of `table` in the order of the dump: by `POSITION`. A field with
+/// no position comes last, and fields with one position keep the order of the
+/// model.
+pub(crate) fn fields_in_dump_order(table: &Table) -> Vec<&Field> {
+    let mut fields: Vec<&Field> = table.fields.iter().collect();
+    fields.sort_by_key(|field| field.position.unwrap_or(u32::MAX));
+    fields
+}
+
+/// The indexes of `table` in the order of the dump: the primary index first,
+/// then the others by name, in either case.
+pub(crate) fn indexes_in_dump_order(table: &Table) -> Vec<&Index> {
+    let mut indexes: Vec<&Index> = table.indexes.iter().collect();
+    indexes.sort_by(|a, b| (!a.primary, a.name.as_str()).cmp(&(!b.primary, b.name.as_str())));
+    indexes
+}
+
+/// The text of `schema`: the sequences in the order of the model, then each
+/// table with its fields and indexes in the order of the dump
+/// ([`tables_in_dump_order`], [`fields_in_dump_order`],
+/// [`indexes_in_dump_order`]). The tables of the built-in metaschema are never
+/// printed.
 pub fn print_schema(schema: &Schema, options: &PrintOptions) -> String {
     let mut sink = Sink::new(options.line_end);
     for sequence in schema.sequences() {
         sink.sequence(sequence);
     }
-    for (_, table) in schema.tables() {
-        sink.table(table);
-        for field in &table.fields {
-            sink.field(table, field);
-        }
-        for index in &table.indexes {
-            sink.index(table, index);
-        }
+    for table in tables_in_dump_order(schema) {
+        sink.whole_table(table);
     }
     let mut text = sink.out;
     if let Some(codepage) = &options.codepage {
@@ -255,13 +277,7 @@ pub fn print_schema(schema: &Schema, options: &PrintOptions) -> String {
 /// `ADD TABLE` with its fields and then its indexes.
 pub fn print_table(table: &Table) -> String {
     let mut sink = Sink::new(LineEnd::Lf);
-    sink.table(table);
-    for field in &table.fields {
-        sink.field(table, field);
-    }
-    for index in &table.indexes {
-        sink.index(table, index);
-    }
+    sink.whole_table(table);
     sink.out
 }
 
@@ -410,6 +426,17 @@ impl Sink {
     fn sequence(&mut self, sequence: &Sequence) {
         let header = format!("ADD SEQUENCE {}", quote(&sequence.display_name));
         self.directive(&header, &attribute_lines(Subject::Sequence(sequence)));
+    }
+
+    /// A table, its fields and its indexes, in the order of the dump.
+    fn whole_table(&mut self, table: &Table) {
+        self.table(table);
+        for field in fields_in_dump_order(table) {
+            self.field(table, field);
+        }
+        for index in indexes_in_dump_order(table) {
+            self.index(table, index);
+        }
     }
 
     fn table(&mut self, table: &Table) {

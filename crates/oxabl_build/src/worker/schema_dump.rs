@@ -13,17 +13,16 @@
 //! does not name a physical path, so the second check is the one that tells a
 //! project database from the scratch one.
 //!
-//! Rows that wait for the OpenEdge runs of the schema tracker plan. Each stays
-//! on the conservative path until the director's results turn it on
+//! What the OpenEdge 12.8.9 runs of the schema tracker showed
 //! (`docs/design/build-tool/worker-protocol.md`, "Dump and load"):
 //!
-//! | Id | Not known | Until then |
+//! | Id | Result | What the code does |
 //! | --- | --- | --- |
-//! | WK01 | `dump_df.p` dumps the database of `DICTDB` with two databases connected | the worker makes `DICTDB` for the named database before each dump |
-//! | WK02 | where `load_df.p` writes its error file, and whether it raises `ERROR` | both candidate files are read; either one, or `ERROR`, is a failed load; an old file stops the load |
-//! | WK03 | the time of a dump of 500 tables | the caller's deadline |
-//! | SD01 | whether `prodb <db> empty` or `procopy` makes a scratch database | `[build.scratch].create` has no default |
-//! | SD02 | `NUM-DBS` and `PDBNAME(1)` of a worker started with `-db <dir>/db -1` | the worker refuses on any form of the path that it cannot match |
+//! | WK01 | `dump_df.p` dumps the database of `DICTDB` | the worker makes `DICTDB` for the named database before each dump |
+//! | WK02 | `load_df.p` writes `<ldb>.e` in the working directory and raises no `ERROR` | the worker reads that file; an old file stops the load |
+//! | WK03 | a dump of 500 tables takes 0.25 s | the caller's deadline |
+//! | SD01 | `prodb <db> empty` and `procopy $DLC/empty <db>` both work, in 0.04 s | `[build.scratch].create` has no default |
+//! | SD02 | `PDBNAME(1)` is the path as it was given, with no `.db` and no normalisation | the worker compares the path of `SCRATCH` after it removes a trailing `.db` and turns backslashes into slashes |
 
 use std::fmt;
 use std::path::{Path, PathBuf};

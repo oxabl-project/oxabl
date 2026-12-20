@@ -649,7 +649,7 @@ impl<'t> Formatter<'t> {
 
     /// One attribute line: two spaces, the keyword in upper case, the tokens of
     /// the value as written, and the space that the dump puts after a trigger
-    /// of a table and after an index field.
+    /// and after an index field.
     fn attribute(&self, directive: &Directive, attribute: &Attribute) -> String {
         let tree = self.tree;
         let keyword = attribute.name(tree).to_ascii_uppercase();
@@ -671,8 +671,11 @@ impl<'t> Formatter<'t> {
                 line.push_str(written);
             }
         }
-        let spaced =
-            directive.verb == Verb::Add && (keyword == "INDEX-FIELD" || keyword == "TABLE-TRIGGER");
+        let spaced = directive.verb == Verb::Add
+            && matches!(
+                keyword.as_str(),
+                "INDEX-FIELD" | "TABLE-TRIGGER" | "FIELD-TRIGGER"
+            );
         if spaced {
             line.push(' ');
         }

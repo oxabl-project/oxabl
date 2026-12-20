@@ -298,9 +298,9 @@ impl<'t> Collector<'t> {
     }
 
     /// The count of the trailer, when it was right for the text before the
-    /// edits: the length of the text before the trailer, made again. A count
-    /// that was already wrong stays as it is and is listed.
-    // pending OpenEdge confirmation (step TR04): whether a load refuses a stale count
+    /// edits: the count of `trailer_count`, made again. A count that was
+    /// already wrong stays as it is and is listed; OpenEdge loads such a file
+    /// (it does not read the count), so leaving it loses nothing.
     fn correct_trailer(&mut self) {
         let Some(trailer) = self.tree.trailer() else {
             return;

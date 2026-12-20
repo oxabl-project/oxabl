@@ -186,13 +186,6 @@ fn each_table_attribute_is_compared() {
             Some("\"CREATE\" NO-OVERRIDE PROCEDURE \"a.p\" CRC \"1234\""),
         ),
         case(
-            "CATEGORY",
-            "CATEGORY \"x\"",
-            "CATEGORY \"y\"",
-            Some("\"x\""),
-            Some("\"y\""),
-        ),
-        case(
             "MULTITENANT",
             "",
             "MULTITENANT yes",
@@ -415,6 +408,7 @@ fn a_name_that_differs_only_in_case_is_a_changed_object_with_a_name_attribute() 
         lines(&d),
         [
             "~ table customer: NAME \"Customer\" -> \"customer\"",
+            "~ table customer: DUMP-NAME \"Customer\" -> \"customer\"",
             "~ field customer.custnum: NAME \"CustNum\" -> \"custnum\"",
             "~ sequence SEQ: NAME \"Seq\" -> \"SEQ\"",
         ]
@@ -513,13 +507,67 @@ fn logical_only_keeps_a_table_that_holds_a_logical_change() {
 }
 
 #[test]
+fn an_attribute_that_the_database_does_not_store_is_no_difference() {
+    // `load_df.p` accepts `CATEGORY` and the `CAN-*` permissions and stores
+    // none of them, so a dump never has them (step PR).
+    let a = format!("{T}ADD FIELD \"f\" OF \"t\" AS integer\n");
+    let b = "ADD TABLE \"t\"\n  CATEGORY \"x\"\nADD FIELD \"f\" OF \"t\" AS integer\n  CAN-READ \"*\"\n  CAN-WRITE \"mgr\"\n";
+    assert!(plain(&a, b).is_empty(), "{}", plain(&a, b).to_text());
+    assert!(plain(b, &a).is_empty());
+    // Control: a stored attribute in the same place is a difference.
+    let c = "ADD TABLE \"t\"\n  LABEL \"x\"\nADD FIELD \"f\" OF \"t\" AS integer\n  LABEL \"y\"\n";
+    assert_eq!(plain(&a, c).tables.len(), 1);
+}
+
+#[test]
+fn a_loaded_sql_width_is_the_max_width() {
+    // A loaded `SQL-WIDTH` replaces `MAX-WIDTH` and is not stored (step PR).
+    let field =
+        |extra: &str| format!("{T}ADD FIELD \"f\" OF \"t\" AS character\n  MAX-WIDTH 16\n{extra}");
+    let dumped = format!("{T}ADD FIELD \"f\" OF \"t\" AS character\n  MAX-WIDTH 99\n");
+    assert!(plain(&field("  SQL-WIDTH 99\n"), &dumped).is_empty());
+    assert_eq!(
+        lines(&plain(&field(""), &dumped)),
+        ["~ field t.f: MAX-WIDTH 16 -> 99"]
+    );
+    assert_eq!(
+        lines(&plain(&field(""), &field("  SQL-WIDTH 99\n"))),
+        ["~ field t.f: MAX-WIDTH 16 -> 99"]
+    );
+}
+
+#[test]
+fn a_table_with_no_dump_name_has_its_name_as_the_dump_name() {
+    // OpenEdge fills the dump name on load and `dump_df.p` always writes it,
+    // so a `.df` with none and a dump of the same table agree.
+    let none = format!("{T}ADD FIELD \"f\" OF \"t\" AS integer\n");
+    let same = "ADD TABLE \"t\"\n  DUMP-NAME \"t\"\nADD FIELD \"f\" OF \"t\" AS integer\n";
+    assert!(plain(&none, same).is_empty());
+    assert!(plain(same, &none).is_empty());
+    let other = "ADD TABLE \"t\"\n  DUMP-NAME \"tt\"\nADD FIELD \"f\" OF \"t\" AS integer\n";
+    assert_eq!(
+        lines(&plain(&none, other)),
+        ["~ table t: DUMP-NAME \"t\" -> \"tt\""]
+    );
+    assert_eq!(
+        lines(&plain(other, &none)),
+        ["~ table t: DUMP-NAME \"tt\" -> \"t\""]
+    );
+}
+
+#[test]
 fn a_rename_with_a_hint_is_one_renamed_table() {
     let d = hinted(
         &format!("{T}ADD FIELD \"f\" OF \"t\" AS integer\n"),
         "ADD TABLE \"u\"\nADD FIELD \"f\" OF \"u\" AS integer\n",
         "T,t,u\n",
     );
-    assert_eq!(lines(&d), ["> table t -> u"]);
+    // The dump name of a table stays when the table is renamed, so a file that
+    // sets none still differs from the renamed table's own `.df` in it.
+    assert_eq!(
+        lines(&d),
+        ["> table t -> u", "~ table u: DUMP-NAME \"t\" -> \"u\""]
+    );
     assert_eq!(
         d.tables[0].change,
         ObjectChange::Renamed { from: "t".into() }
@@ -538,6 +586,7 @@ fn a_renamed_table_still_shows_its_other_changes() {
         lines(&d),
         [
             "> table t -> u",
+            "~ table u: DUMP-NAME \"t\" -> \"u\"",
             "~ table u: LABEL \"a\" -> \"b\"",
             "~ field u.f: LABEL (none) -> \"x\"",
         ]
@@ -547,7 +596,7 @@ fn a_renamed_table_still_shows_its_other_changes() {
 #[test]
 fn a_rename_of_a_field_and_an_index_with_hints() {
     let a = "ADD TABLE \"t\"\nADD FIELD \"old\" OF \"t\" AS integer\nADD INDEX \"iold\" ON \"t\"\n  INDEX-FIELD \"old\" ASCENDING\n";
-    let b = "ADD TABLE \"t\"\nADD FIELD \"new\" OF \"t\" AS integer\nADD INDEX \"inew\" ON \"t\"\n  INDEX-FIELD \"old\" ASCENDING\n";
+    let b = "ADD TABLE \"t\"\nADD FIELD \"new\" OF \"t\" AS integer\nADD INDEX \"inew\" ON \"t\"\n  INDEX-FIELD \"new\" ASCENDING\n";
     let d = hinted(a, b, "F,t,old,new\nI,t,iold,inew\n");
     assert_eq!(
         lines(&d),
@@ -560,7 +609,67 @@ fn a_field_of_a_renamed_table_is_found_by_the_old_table_name() {
     let a = format!("{T}ADD FIELD \"old\" OF \"t\" AS integer\n");
     let b = "ADD TABLE \"u\"\nADD FIELD \"new\" OF \"u\" AS integer\n";
     let d = hinted(&a, b, "T,t,u\nF,t,old,new\n");
-    assert_eq!(lines(&d), ["> table t -> u", "> field t.old -> u.new"]);
+    assert_eq!(
+        lines(&d),
+        [
+            "> table t -> u",
+            "~ table u: DUMP-NAME \"t\" -> \"u\"",
+            "> field t.old -> u.new"
+        ]
+    );
+}
+
+#[test]
+fn a_field_and_index_hint_may_name_the_new_table_as_dump_inc_does() {
+    // With a renamed table, `dump_inc.p` matches the field and the index lines
+    // by the new name of the table; with the old name it drops and adds them
+    // (step RN01). Both forms pair the members here.
+    let a = "ADD TABLE \"tren\"\nADD FIELD \"fold\" OF \"tren\" AS integer\nADD INDEX \"iold\" ON \"tren\"\n  INDEX-FIELD \"fold\" ASCENDING\n";
+    let b = "ADD TABLE \"tnew\"\nADD FIELD \"fnew\" OF \"tnew\" AS integer\nADD INDEX \"inew\" ON \"tnew\"\n  INDEX-FIELD \"fnew\" ASCENDING\n";
+    let new_form = hinted(a, b, "T,tren,tnew\nF,tnew,fold,fnew\nI,tnew,iold,inew\n");
+    let old_form = hinted(a, b, "T,tren,tnew\nF,tren,fold,fnew\nI,tren,iold,inew\n");
+    assert_eq!(new_form.to_text(), old_form.to_text());
+    assert_eq!(
+        lines(&new_form),
+        [
+            "> table tren -> tnew",
+            "~ table tnew: DUMP-NAME \"tren\" -> \"tnew\"",
+            "> field tren.fold -> tnew.fnew",
+            "> index tren.iold -> tnew.inew",
+        ]
+    );
+    assert!(
+        new_form.hint_problems.is_empty(),
+        "{:?}",
+        new_form.hint_problems
+    );
+    // Control: the name of a table that no rename names finds no table, as before.
+    let none = plain_with_hints(a, b, "T,tren,tnew\nF,ghost,fold,fnew\n");
+    assert_eq!(none.hint_problems.len(), 1);
+    assert!(none.hint_problems[0].contains("not in the first schema"));
+}
+
+#[test]
+fn a_table_that_is_the_old_name_of_one_rename_and_the_new_name_of_another_names_no_table() {
+    // `y` is the new name of the first rename and the old name of the second:
+    // a field hint of `y` could be either table, so it is not applied.
+    let a = "ADD TABLE \"x\"\nADD FIELD \"f\" OF \"x\" AS integer\nADD TABLE \"y\"\nADD FIELD \"f\" OF \"y\" AS integer\nADD TABLE \"z\"\n";
+    let b = "ADD TABLE \"y\"\nADD FIELD \"g\" OF \"y\" AS integer\nADD TABLE \"z\"\nADD FIELD \"f\" OF \"z\" AS integer\nADD TABLE \"x\"\n";
+    let d = plain_with_hints(a, b, "T,x,y\nT,y,z\nF,y,f,g\n");
+    assert_eq!(d.hint_problems.len(), 1, "{:?}", d.hint_problems);
+    assert!(
+        d.hint_problems[0].starts_with("line 3: "),
+        "{:?}",
+        d.hint_problems
+    );
+    assert!(
+        d.hint_problems[0].contains("old name of one table rename and the new name of another")
+    );
+    assert!(
+        !lines(&d).iter().any(|l| l.starts_with("> field")),
+        "{}",
+        d.to_text()
+    );
 }
 
 #[test]
@@ -578,7 +687,15 @@ fn two_tables_can_swap_names_with_two_hints() {
     let a = "ADD TABLE \"x\"\n  LABEL \"was x\"\nADD TABLE \"y\"\n  LABEL \"was y\"\n";
     let b = "ADD TABLE \"x\"\n  LABEL \"was y\"\nADD TABLE \"y\"\n  LABEL \"was x\"\n";
     let d = hinted(a, b, "T,x,y\nT,y,x\n");
-    assert_eq!(lines(&d), ["> table y -> x", "> table x -> y"]);
+    assert_eq!(
+        lines(&d),
+        [
+            "> table y -> x",
+            "~ table x: DUMP-NAME \"y\" -> \"x\"",
+            "> table x -> y",
+            "~ table y: DUMP-NAME \"x\" -> \"y\""
+        ]
+    );
 }
 
 #[test]
@@ -639,7 +756,13 @@ fn hints_that_name_one_object_twice_are_all_refused() {
 fn a_hint_that_only_changes_the_case_is_a_problem() {
     let d = plain_with_hints("ADD TABLE \"a\"\n", "ADD TABLE \"A\"\n", "T,a,A\n");
     assert_eq!(d.hint_problems.len(), 1);
-    assert_eq!(lines(&d), ["~ table A: NAME \"a\" -> \"A\""]);
+    assert_eq!(
+        lines(&d),
+        [
+            "~ table A: NAME \"a\" -> \"A\"",
+            "~ table A: DUMP-NAME \"a\" -> \"A\""
+        ]
+    );
 }
 
 #[test]
@@ -661,7 +784,15 @@ fn a_field_hint_of_a_table_whose_name_another_table_takes_is_a_problem() {
         "{:?}",
         d.hint_problems
     );
-    assert_eq!(lines(&d), ["> table y -> x", "+ field x.g", "- table x"]);
+    assert_eq!(
+        lines(&d),
+        [
+            "> table y -> x",
+            "~ table x: DUMP-NAME \"y\" -> \"x\"",
+            "+ field x.g",
+            "- table x"
+        ]
+    );
 }
 
 #[test]
@@ -679,31 +810,58 @@ fn plain_with_hints(a: &str, b: &str, hints: &str) -> SchemaDiff {
 }
 
 #[test]
-fn a_sequence_rename_hint_is_not_applied() {
-    // pending OpenEdge confirmation (step RN01): the `S` line form of the rename file
-    let d = plain_with_hints(
-        "ADD SEQUENCE \"old\"\n",
-        "ADD SEQUENCE \"new\"\n",
-        "S,old,new\n",
+fn a_sequence_rename_hint_pairs_the_two_sequences() {
+    // The `S,old,new` line is the form of the rename file of `dump_inc.p`
+    // (step RN01): the two sequences are one, with the changes of the new one.
+    let a = "ADD SEQUENCE \"old\"\n  INCREMENT 1\n";
+    let b = "ADD SEQUENCE \"new\"\n  INCREMENT 3\n";
+    let d = hinted(a, b, "S,old,new\n");
+    assert_eq!(
+        lines(&d),
+        ["> sequence old -> new", "~ sequence new: INCREMENT 1 -> 3"]
     );
-    assert_eq!(lines(&d), ["+ sequence new", "- sequence old"]);
-    assert_eq!(d.hint_problems.len(), 1);
-    assert!(d.hint_problems[0].starts_with("line 1: the sequence rename"));
+    assert!(d.hint_problems.is_empty());
+    assert_eq!(
+        d.sequences[0].change,
+        ObjectChange::Renamed { from: "old".into() }
+    );
+    // Control: with no hint the pair is a removal and an addition.
+    assert_eq!(lines(&plain(a, b)), ["+ sequence new", "- sequence old"]);
 }
 
 #[test]
-fn an_index_that_names_a_renamed_field_shows_its_field_list_change() {
-    // pending OpenEdge confirmation (step RN03): what `INDEX-FIELD` says after a field rename
-    let a = "ADD TABLE \"t\"\nADD FIELD \"old\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"old\" ASCENDING\n";
-    let b = "ADD TABLE \"t\"\nADD FIELD \"new\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"new\" ASCENDING\n";
-    let d = hinted(a, b, "F,t,old,new\n");
+fn a_sequence_rename_hint_that_names_a_missing_sequence_is_a_problem() {
+    let a = "ADD SEQUENCE \"old\"\n";
+    let b = "ADD SEQUENCE \"new\"\n";
+    let d = plain_with_hints(a, b, "S,ghost,new\nS,old,ghost\n");
+    assert_eq!(lines(&d), ["+ sequence new", "- sequence old"]);
     assert_eq!(
-        lines(&d),
+        d.hint_problems,
         [
-            "> field t.old -> t.new",
-            "~ index t.i: INDEX-FIELD \"old\" ASCENDING -> \"new\" ASCENDING",
+            "line 1: the sequence `ghost` is not in the first schema",
+            "line 2: the sequence `ghost` is not in the second schema",
         ]
     );
+}
+
+#[test]
+fn an_index_that_names_a_renamed_field_has_not_changed() {
+    // `RENAME FIELD` renames the field in each index that uses it (step RN03),
+    // so the index shows no change of its field list. An index that names
+    // another field still does.
+    let a = "ADD TABLE \"t\"\nADD FIELD \"old\" OF \"t\" AS integer\nADD FIELD \"other\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"old\" ASCENDING\n  INDEX-FIELD \"other\" ASCENDING\n";
+    let b = "ADD TABLE \"t\"\nADD FIELD \"new\" OF \"t\" AS integer\nADD FIELD \"other\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"new\" ASCENDING\n  INDEX-FIELD \"other\" ASCENDING\n";
+    let d = hinted(a, b, "F,t,old,new\n");
+    assert_eq!(lines(&d), ["> field t.old -> t.new"]);
+    let c = b.replace(
+        "INDEX-FIELD \"new\" ASCENDING",
+        "INDEX-FIELD \"new\" DESCENDING",
+    );
+    let d = hinted(a, &c, "F,t,old,new\n");
+    assert_eq!(d.tables[0].indexes.len(), 1, "{}", d.to_text());
+    // Without the hint the field is gone and the index names a field that is new.
+    let d = plain(a, b);
+    assert_eq!(d.tables[0].indexes.len(), 1, "{}", d.to_text());
 }
 
 #[test]

@@ -35,16 +35,20 @@ The members of a table (fields, indexes) are paired inside the pair of tables th
 
 | Object | Rows |
 |---|---|
-| table | `NAME`, `AREA`\*, `DESCRIPTION`, `DUMP-NAME`, `FROZEN`, `HIDDEN`, `LABEL`, `VALEXP`, `VALMSG`, `TABLE-TRIGGER`, `CATEGORY`, `MULTITENANT`, `KEEP-DEFAULT-AREA`\*, `BUFFER-POOL`\*, `ENCRYPTION`\*, `CIPHER-NAME`\* |
+| table | `NAME`, `AREA`\*, `DESCRIPTION`, `DUMP-NAME`, `FROZEN`, `HIDDEN`, `LABEL`, `VALEXP`, `VALMSG`, `TABLE-TRIGGER`, `CATEGORY`\*\*, `MULTITENANT`, `KEEP-DEFAULT-AREA`\*, `BUFFER-POOL`\*, `ENCRYPTION`\*, `CIPHER-NAME`\* |
 | field | `NAME`, `AS`, `EXTENT`, `MANDATORY`, `CASE-SENSITIVE`, `FORMAT`, `LABEL`, `INITIAL`, `DESCRIPTION`, `DECIMALS`, `POSITION`, `ORDER`, `MAX-WIDTH`, `HELP`, `VALEXP`, `VALMSG`, `COLUMN-LABEL`, `FIELD-TRIGGER`, `LOB-AREA`\*, `LOB-BYTES`\*, `LOB-SIZE`\*, `CLOB-CODEPAGE`, `CLOB-COLLATION`, `CLOB-TYPE`, and the five `-SA` texts of the field |
 | index | `NAME`, `AREA`\*, `DESCRIPTION`, `UNIQUE`, `PRIMARY`, `WORD`, `INACTIVE`, `IS-LOCAL`, `INDEX-FIELD` |
 | sequence | `NAME`, `INITIAL`, `INCREMENT`, `MIN-VAL`, `MAX-VAL`, `CYCLE-ON-LIMIT` |
 
 \* the physical class: where the database keeps the data, not what the data is. A dump of a database holds storage that a project's `.df` may not, so a comparison of the two ignores these by default.
 
+\*\* the `not stored` class, below.
+
 - `TABLE-TRIGGER` and `FIELD-TRIGGER` are one attribute each: the triggers of the object as one text, ordered by event, because a trigger belongs to its event and the order of a `.df` is not a difference.
 - `INDEX-FIELD` is the whole field list in order, with the direction, `ABBREVIATED` and `UNSORTED` of each field. A new order is a change.
 - `INITIAL ?` (the unknown value) and `INITIAL "?"` (a text) are different values.
+- `CATEGORY` of a table and the `CAN-READ` and `CAN-WRITE` of a field are class `not stored`: `load_df.p` accepts them and the database keeps none, so a dump never has them. A row of that class is in the table (the model keeps the value) and is never a difference. `SQL-WIDTH` is not stored either: a loaded one replaces `MAX-WIDTH`, so the `MAX-WIDTH` row reads the `SQL-WIDTH` when a field has one, and `SQL-WIDTH` is no difference of its own. `AttrClass::NotStored` is a third class beside logical and physical; `logical_only` drops it like the others and it never reaches the JSON.
+- `DUMP-NAME` compares the dump name that the database holds: the attribute, else the name of the table as written. OpenEdge fills a missing dump name with the table's name when it loads the table, and `dump_df.p` always writes it, so a `.df` with none and a dump of the same table are one value. A rename keeps the dump name (step RN02), and the loader of this crate does the same: a `RENAME TABLE` gives a table that has no `DUMP-NAME` the name it had. So a renamed table whose two `.df` files set no dump name differs in `DUMP-NAME` (`~ table u: DUMP-NAME "t" -> "u"`), and the delta writes `UPDATE TABLE "u"` with `DUMP-NAME "u"` after the `RENAME TABLE`. The dump name is always written, never cleared with `?`: a table that goes back to its own name gets that name.
 - The attributes that the model keeps as opaque extras of a field are compared by key, with the key in upper case as the keyword, after the rows of the table. A key that only one side has is a change.
 - A test destructures every model struct (`Table`, `Field`, `FieldDetails`, `Index`, `Sequence`) and changes each value in turn, so a new public field fails the build until it has a row, and a row that reads the wrong value fails its own check.
 
@@ -55,9 +59,9 @@ A rename comes only from a hint. `read_rename_hints` reads the rename file of `p
 | Line | Meaning |
 |---|---|
 | `T,old,new` | a table |
-| `F,table,old,new` | a field; the table is the name that it has in the first schema |
+| `F,table,old,new` | a field; the table is the name that it has in the first schema, or the new name of a table that a `T` line renames, which is the form that `dump_inc.p` matches (step RN01) |
 | `I,table,old,new` | an index, with the table as for `F` |
-| `S,old,new` | a sequence, see the table of pending rows below |
+| `S,old,new` | a sequence; the delta line is `RENAME SEQUENCE "old" TO "new"` (step RN01) |
 
 At most 100,000 lines are read (`MAX_HINT_LINES`). A blank line is skipped. Any other line that is not a hint is a problem with its line number, and the other lines still count; there is no comment form.
 
@@ -67,12 +71,12 @@ A hint is applied only when all of these hold. Otherwise it is a problem, listed
 - The two names differ in more than case.
 - No other hint names the same old name or the same new name in the same scope. All the hints that share a name are refused, because the file does not say which one is right.
 
-## OpenEdge confirmation
+## OpenEdge results
 
-| Row | What the code does while it is pending | Test |
-|---|---|---|
-| RN01: the `S` line of the rename file | a sequence hint is read and reported, and not applied: the sequence is a removal and an addition (`SEQUENCE_HINTS_CONFIRMED`) | `a_sequence_rename_hint_is_not_applied` |
-| RN03: the `INDEX-FIELD` name after a `RENAME FIELD` | the field list of an index is compared as written, so an index that names a renamed field also shows a change of its field list | `an_index_that_names_a_renamed_field_shows_its_field_list_change` |
+| Row | Result | What the code does | Test |
+|---|---|---|---|
+| RN01: the `S` line of the rename file | `S,old,new` works: `dump_inc.p` writes `RENAME SEQUENCE "old" TO "new"` and then `UPDATE SEQUENCE "new"` | a sequence hint pairs the two sequences like any other hint | `a_sequence_rename_hint_pairs_the_two_sequences` |
+| RN03: the `INDEX-FIELD` name after a `RENAME FIELD` | the index takes the new name of the field; only the field, the index name and the `INDEX-FIELD` line change | an index whose only change is a renamed field is not changed: the field list of the first schema is compared with the renamed fields in place | `an_index_that_names_a_renamed_field_has_not_changed` |
 
 ## The command
 
@@ -114,7 +118,7 @@ The pairing and the comparison are linear in the number of objects and attribute
 
 ## Tests
 
-- `crates/oxabl_schema/tests/diff.rs`: each kind of change for each kind of object, one test for each row of the attribute table, renames with and without a hint, the hints that are refused, the case-only change, the pending rows, the real rename file and `.df` pair of `prodict/dump_inc.p` (`fixtures/delta/dump-inc/`), and the JSON shape.
+- `crates/oxabl_schema/tests/diff.rs`: each kind of change for each kind of object, one test for each row of the attribute table, renames with and without a hint, the hints that are refused, the case-only change, the real rename file and `.df` pair of `prodict/dump_inc.p` (`fixtures/delta/dump-inc/`), and the JSON shape.
 - `crates/oxabl_schema/src/diff/attributes.rs`: the model structs against the table.
 - `crates/oxabl/tests/cli_tests/schema_diff_cli.rs`: the exit codes, the text, the JSON, a folder as a side, the rename file, and that the bare `oxabl schema` is as it was.
 
@@ -132,12 +136,12 @@ The writer takes the changes from the diff, so the attribute table of `attribute
 
 ### Order
 
-`SCHEMA_ORDER` and `TABLE_ORDER` in `delta.rs` are the order. The writer runs the stages in the order of those two tables, and each row that depends on OpenEdge has a `pending OpenEdge confirmation` marker with its step. The order is not the order of `prodict/dump_inc.p` (`DROP TABLE` first), and it is not the order of the issue ("drops last") for fields and indexes.
+`SCHEMA_ORDER` and `TABLE_ORDER` in `delta.rs` are the order. The writer runs the stages in the order of those two tables, and each row that depends on OpenEdge has its step. The order is not the order of `prodict/dump_inc.p` (`DROP TABLE` first), and it is not the order of the issue ("drops last") for fields and indexes.
 
 | Stage | Step | Why it is here |
 |---|---|---|
 | `RenameTables` | DL03 | a later directive names the table by its new name |
-| `RenameSequences` | RN01 | a sequence hint is not applied yet, so this stage is empty |
+| `RenameSequences` | RN01 | the sequence has its new name when `UPDATE SEQUENCE` names it |
 | `AddTables` | | a new table needs nothing from another change |
 | for each table that is in both schemas, `TABLE_ORDER` | | |
 | `AddSequences`, `UpdateSequences` | | |
@@ -163,7 +167,7 @@ A rename is ordered so that its new name is free when it runs: a chain (`x` to `
 - An added table is `ADD TABLE`, then each of its fields and then each of its indexes, with `PRIMARY` and `INACTIVE` in `ADD INDEX` (the table has no other index). An added field, index and sequence is an `ADD`.
 - A changed attribute is an `UPDATE` line. A text that the new object does not set is cleared with `?` (`""` for `VALMSG`, as `dump_inc.p` writes it); a `yes`/`no` attribute with `no`; a flag with its negative keyword (`NULL-ALLOWED`, `NOT-CASE-SENSITIVE`); the limit of a sequence with `?`. A trigger is `"event" ...` when it is new or changed and `"event" DELETE` when it is gone.
 - A field whose `AS` or `EXTENT` changes is dropped and added again, and each is a line of `data_loss`. The indexes that use it go with it (dropped first, added after). A renamed field that also changes type is a drop and an add, not a rename.
-- An index whose `INDEX-FIELD`, `UNIQUE`, `WORD` or `IS-LOCAL` changes, an inactive index that becomes active, and an index that names a renamed field (RN03) are dropped and added again.
+- An index whose `INDEX-FIELD`, `UNIQUE`, `WORD` or `IS-LOCAL` changes, and an inactive index that becomes active, are dropped and added again. An index that names a renamed field is not: `RENAME FIELD` renames the field in the index (RN03).
 - A new primary index is `UPDATE PRIMARY INDEX`; a new inactive index and an index that becomes inactive are `UPDATE INACTIVE INDEX`.
 - A name that differs only in case is a `RENAME` to the new spelling (DL12).
 - A change that no line can write is named in `DeltaError::NotWritable` and nothing is written: a flag that is cleared and has no negative keyword, a number that is cleared, an attribute of a field that the grammar does not know and that goes away, a primary index that loses its flag with no index to take it, a field that is dropped while a kept index uses it.
@@ -172,25 +176,26 @@ A rename is ordered so that its new name is free when it runs: a chain (`x` to `
 
 The last step of `write_delta` is a check: it applies the text to a copy of A with `SchemaLoader::load_file_after`, and the result must have no diagnostic and no difference from B. A delta that fails is refused with the differences that are left. No quirk of the model can make a delta that looks right and is not. A test makes the check fail on purpose (`INITIAL` cleared: `?` is the unknown value, not no value), and the guard has a break check.
 
-### OpenEdge confirmation
+### OpenEdge results
 
-Each row is pending until the director's OpenEdge run decides it. A pending row keeps the conservative path, and its test says so with the marker.
+OpenEdge 12.8.9 loaded each delta that this writer makes for the pairs of step DL onto a database that held the first schema, and a dump of the result had no difference from a dump of the second schema (the pair of DL03 needed the `UPDATE TABLE` for the dump name, see "The attributes"). The results that decided the order:
 
-| Row | What the code does while it is pending |
-|---|---|
-| DL01 new primary before the drop of the old | `UPDATE PRIMARY INDEX` comes before `DROP INDEX` of the old one |
-| DL02 `DROP INDEX` before `DROP FIELD` | an index goes first |
-| DL03 `RENAME TABLE` first, then the new name in `OF` and `ON` | renames first |
-| DL04 an index whose fields change | `DROP INDEX` and `ADD INDEX` |
-| DL05 a field whose data type changes | `DROP FIELD` and `ADD FIELD` |
-| DL06 drops at the end | `DROP TABLE` and `DROP SEQUENCE` last |
-| DL08 a `#` comment in a delta | the writer writes no comment |
-| RN01 the `S` line | a sequence is dropped and added |
-| RN02 `DUMP-NAME` after a table rename | the delta writes the `UPDATE TABLE` for the `DUMP-NAME` change that the diff shows |
-| RN03 the `INDEX-FIELD` name after `RENAME FIELD` | an index that names a renamed field is dropped and added again, though the loader renames its field |
-| TR01, TR03 the trailer | no trailer unless `--codepage` is given |
+| Row | Result | What the code does |
+|---|---|---|
+| DL01 new primary before the drop of the old | `ADD INDEX`, `UPDATE PRIMARY INDEX`, `DROP INDEX` loads, and so do the other four orders (drop first, `PRIMARY` inside the `ADD`); dropping the old primary promotes the new index | `UPDATE PRIMARY INDEX` comes before the `DROP INDEX` of the old one, as `dump_inc.p` writes it: the table never has no index |
+| DL02 `DROP INDEX` before `DROP FIELD` | a `DROP FIELD` before the `DROP INDEX` lines is refused ("Try to modify unknown INDEX") and the load is backed out; a `DROP FIELD` alone loads and drops every index that uses the field | an index goes before the field that it uses |
+| DL03 `RENAME TABLE` first, then the new name in `OF` and `ON` | the old name after the rename is refused ("Try to modify FIELD without table"); `UPDATE TABLE ... DUMP-NAME` is needed when the target's dump name is the new name (RN02) | renames first; the new name in every later directive |
+| DL04 an index whose fields change | `DROP INDEX` and `ADD INDEX` loads; `UPDATE INDEX` with new fields is refused ("Cannot add index field to existing index"); `ADD INDEX` of an existing name is refused; `dump_inc.p` renames the old index away, adds, then drops | `DROP INDEX` and `ADD INDEX` |
+| DL05 a field whose data type changes | `UPDATE FIELD ... AS` is refused ("Cannot change datatype of existing field"), and so is a data type through `DATA-TYPE`; `DROP FIELD` and `ADD FIELD` loads | `DROP FIELD` and `ADD FIELD`, with the data loss named |
+| DL06 drops at the end | `DROP TABLE` and `DROP SEQUENCE` load at the end and at the start | the drops come last |
+| DL07 the delta of `dump_inc.p` | it loads to the same schema as ours for the pairs of 02 to 06; for 01 it writes the new unique index `INACTIVE` (a new unique index of an existing table), ours is active as the second schema has it | the opt-in test compares each delta with the second schema |
+| DL08 a `#` comment in a delta | accepted at the start, between directives, inside an attribute list, after the trailer and at the end of a directive line; a commented directive is not executed; `/* */` is not a comment between directives | the writer writes no comment: the data loss is on stderr and in `dataLoss` |
+| RN01 the `S` line | see "Renames" | `RENAME SEQUENCE "old" TO "new"`, then `UPDATE SEQUENCE "new"` |
+| RN02 `DUMP-NAME` after a table rename | it stays the old name | the delta writes `UPDATE TABLE` for the dump name |
+| RN03 the `INDEX-FIELD` name after `RENAME FIELD` | the index follows the new name | an index that names a renamed field is renamed, not dropped and added |
+| TR01 to TR05 the trailer | a delta with no trailer loads; the count is never read | no trailer unless `--codepage` is given; with it, the count of the printer (TR01) |
 
-Rows that the code needs and the plan does not have yet (proposed ids, to add to section 4 of the plan):
+Rows that no run has decided yet. Each keeps the conservative path, and its test says so with the marker `pending OpenEdge confirmation`. The ids are ones that the code needed and that section 4 of the plan does not have:
 
 | Row | What the code does while it is pending |
 |---|---|
@@ -207,6 +212,6 @@ The writer is linear in the objects and attributes of the diff: a hash map for e
 
 ### Tests
 
-- `crates/oxabl_schema/tests/delta_write.rs`: each pair of `fixtures/delta/` and `fixtures/delta-write/` (one for each row of the order table) loads to the second schema and back, with the merging loader and not with the check of the writer; the order of the pending rows; the data loss; the refusals; the trailer and the line end; `RenameHints::reversed`; a seeded generator of pairs.
+- `crates/oxabl_schema/tests/delta_write.rs`: each pair of `fixtures/delta/` and `fixtures/delta-write/` (one for each row of the order table) loads to the second schema and back, with the merging loader and not with the check of the writer; the data loss; the refusals; the trailer and the line end; `RenameHints::reversed`; a seeded generator of pairs.
 - `crates/oxabl/tests/cli_tests/schema_diff_cli.rs`: `--format df` and `--reverse` through the binary, the data-loss line, the exit codes, `--codepage`, and the JSON fields `dataLoss` and `notWritable`.
 - `crates/oxabl/tests/build_openedge/schema/delta.rs` (opt-in, needs OpenEdge): our delta and the delta of `dump_inc.p` for the same rename file, each loaded into a scratch database that holds A, dump to schemas with no difference from each other and from B.

@@ -48,7 +48,8 @@ fn the_databases_match_their_own_dump_and_a_changed_file_is_drift() {
     let (mut pool, _, _) = Pool::start_one(&spec, &Cancel::new()).expect("a worker");
     for ldb in &target.databases {
         let file = format!("{ldb}.df");
-        // pending OpenEdge confirmation (steps WK01 and WK03)
+        // Steps WK01 and WK03: a dump of the database that the alias names, and
+        // the time of the dump.
         let began = std::time::Instant::now();
         let bytes = pool.workers_mut()[0]
             .dump_df(ldb, &dir.worker_file(&file), TIMEOUT)

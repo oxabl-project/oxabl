@@ -39,9 +39,10 @@ pub(crate) enum Style {
     Flag,
     /// The keyword and `yes` or `no`.
     YesNo,
-    /// `"event" [NO-]OVERRIDE PROCEDURE "name" CRC "x"` of a field.
+    /// `"event" [NO-]OVERRIDE PROCEDURE "name" CRC "x"` of a field, which the
+    /// dump ends with a space.
     Trigger,
-    /// The same of a table, which the dump ends with a space.
+    /// The same of a table.
     TableTrigger,
     /// `"name" ASCENDING|DESCENDING [ABBREVIATED] [UNSORTED]`.
     IndexField,
@@ -63,7 +64,10 @@ pub(crate) enum Style {
 impl Style {
     /// Whether the dump writes a space after the end of the line of this style.
     pub(crate) fn trailing_space(self) -> bool {
-        matches!(self, Style::TableTrigger | Style::IndexField)
+        matches!(
+            self,
+            Style::Trigger | Style::TableTrigger | Style::IndexField
+        )
     }
 }
 

@@ -1,0 +1,200 @@
+ADD SEQUENCE "SeqPlain"
+  INITIAL 5
+  INCREMENT 2
+  CYCLE-ON-LIMIT no
+  MIN-VAL 1
+
+ADD SEQUENCE "SeqCycle"
+  INITIAL 10
+  INCREMENT -1
+  CYCLE-ON-LIMIT yes
+  MIN-VAL 1
+  MAX-VAL 100
+
+ADD TABLE "prtab"
+  AREA "Schema Area"
+  LABEL "Pr label"
+  DESCRIPTION "a table with ""quotes"" in its text"
+  VALEXP "true"
+  VALMSG "never shown"
+  FROZEN
+  DUMP-NAME "prt"
+  TABLE-TRIGGER "CREATE" NO-OVERRIDE PROCEDURE "trg/crt.p" CRC "?" 
+  TABLE-TRIGGER "DELETE" OVERRIDE PROCEDURE "trg/del.p" CRC "?" 
+
+ADD FIELD "fchar" OF "prtab" AS character 
+  DESCRIPTION "char field"
+  FORMAT "x(20)"
+  INITIAL ""
+  LABEL "Char"
+  POSITION 2
+  MAX-WIDTH 40
+  ORDER 40
+
+ADD FIELD "fint" OF "prtab" AS integer 
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 3
+  MAX-WIDTH 4
+  ORDER 10
+
+ADD FIELD "fint64" OF "prtab" AS int64 
+  FORMAT "->,>>>,>>>,>>9"
+  INITIAL "0"
+  POSITION 4
+  MAX-WIDTH 8
+  ORDER 30
+
+ADD FIELD "fdec" OF "prtab" AS decimal 
+  FORMAT "->>,>>9.99"
+  INITIAL "0"
+  POSITION 5
+  MAX-WIDTH 17
+  DECIMALS 2
+  ORDER 20
+
+ADD FIELD "flog" OF "prtab" AS logical 
+  FORMAT "yes/no"
+  INITIAL "no"
+  POSITION 6
+  MAX-WIDTH 1
+  ORDER 50
+
+ADD FIELD "fdate" OF "prtab" AS date 
+  FORMAT "99/99/99"
+  INITIAL ?
+  POSITION 7
+  MAX-WIDTH 4
+  ORDER 60
+
+ADD FIELD "fdt" OF "prtab" AS datetime 
+  FORMAT "99/99/9999 HH:MM:SS.SSS"
+  INITIAL ?
+  POSITION 8
+  MAX-WIDTH 8
+  ORDER 70
+
+ADD FIELD "fdttz" OF "prtab" AS datetime-tz 
+  FORMAT "99/99/9999 HH:MM:SS.SSS+HH:MM"
+  INITIAL ?
+  POSITION 9
+  MAX-WIDTH 12
+  ORDER 80
+
+ADD FIELD "frecid" OF "prtab" AS recid 
+  FORMAT ">>>>>>9"
+  INITIAL ?
+  POSITION 10
+  MAX-WIDTH 4
+  ORDER 90
+
+ADD FIELD "fraw" OF "prtab" AS raw 
+  FORMAT "x(8)"
+  INITIAL ?
+  POSITION 12
+  MAX-WIDTH 16
+  ORDER 110
+
+ADD FIELD "fblob" OF "prtab" AS blob 
+  FORMAT "x(8)"
+  INITIAL ?
+  POSITION 13
+  LOB-AREA "Schema Area"
+  LOB-BYTES 104857600
+  LOB-SIZE 100M
+  ORDER 120
+
+ADD FIELD "fclob" OF "prtab" AS clob 
+  FORMAT "x(8)"
+  INITIAL ?
+  POSITION 14
+  LOB-AREA "Schema Area"
+  LOB-BYTES 104857600
+  LOB-SIZE 100M
+  CLOB-CODEPAGE "iso8859-1"
+  CLOB-COLLATION "basic"
+  CLOB-TYPE 1
+  ORDER 130
+
+ADD FIELD "fext" OF "prtab" AS integer 
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 15
+  MAX-WIDTH 16
+  EXTENT 3
+  ORDER 140
+
+ADD FIELD "fmand" OF "prtab" AS character 
+  FORMAT "x(8)"
+  INITIAL ""
+  POSITION 16
+  MAX-WIDTH 16
+  ORDER 150
+  MANDATORY
+
+ADD FIELD "fcase" OF "prtab" AS character 
+  FORMAT "x(8)"
+  INITIAL ""
+  POSITION 17
+  MAX-WIDTH 16
+  ORDER 160
+  CASE-SENSITIVE
+
+ADD FIELD "fmisc" OF "prtab" AS character 
+  DESCRIPTION "misc"
+  FORMAT "x(12)"
+  FORMAT-SA "11"
+  INITIAL "ab"
+  INITIAL-SA "12"
+  LABEL "Misc"
+  LABEL-SA "14"
+  POSITION 18
+  MAX-WIDTH 80
+  VIEW-AS "VIEW-AS FILL-IN SIZE 12 BY 1"
+  COLUMN-LABEL "Mcol"
+  COLUMN-LABEL-SA "15"
+  VALEXP "fmisc <> ""x"""
+  VALMSG "must not be ""x"""
+  VALMSG-SA "16"
+  HELP "help text"
+  HELP-SA "13"
+  LENGTH 0
+  ORDER 170
+  FIELD-TRIGGER "ASSIGN" NO-OVERRIDE PROCEDURE "trg/asg.p" CRC "?" 
+
+ADD INDEX "ixpk" ON "prtab" 
+  AREA "Schema Area"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "fint" ASCENDING 
+
+ADD INDEX "ixabbr" ON "prtab" 
+  AREA "Schema Area"
+  INDEX-FIELD "fcase" ASCENDING ABBREVIATED 
+
+ADD INDEX "ixdesc" ON "prtab" 
+  AREA "Schema Area"
+  DESCRIPTION "desc index"
+  INDEX-FIELD "fint64" DESCENDING 
+  INDEX-FIELD "flog" ASCENDING 
+
+ADD INDEX "ixnon" ON "prtab" 
+  AREA "Schema Area"
+  INDEX-FIELD "fdec" ASCENDING 
+  INDEX-FIELD "fchar" ASCENDING 
+
+ADD INDEX "ixoff" ON "prtab" 
+  AREA "Schema Area"
+  INACTIVE
+  INDEX-FIELD "fdate" ASCENDING 
+
+ADD INDEX "ixword" ON "prtab" 
+  AREA "Schema Area"
+  WORD
+  INDEX-FIELD "fmisc" ASCENDING 
+
+.
+PSC
+cpstream=ibm850
+.
+0000003608

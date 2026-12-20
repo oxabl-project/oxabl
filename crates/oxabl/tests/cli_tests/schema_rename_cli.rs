@@ -215,16 +215,26 @@ fn load(root: &Path, files: &[&str]) -> oxabl_schema::Schema {
 
 /// The written files must load to the schema before, with the rename that the
 /// hint line says: the diff with the hint holds that rename and nothing else.
+/// A table that sets no dump name has its own name as the dump name, so a
+/// rename of its `ADD` in place moves the dump name with it (`in_place`), and a
+/// `RENAME` directive keeps it.
 fn assert_loads_as_renamed(
     before: &oxabl_schema::Schema,
     after: &oxabl_schema::Schema,
     hint: &str,
+    in_place: bool,
 ) {
     let (hints, problems) = oxabl_schema::read_rename_hints(hint);
     assert_eq!(problems, Vec::<String>::new());
     let rest = oxabl_schema::diff(before, after, &hints).to_text();
-    assert_eq!(rest.lines().count(), 1, "left over:\n{rest}");
-    assert!(rest.starts_with("> "), "not a rename:\n{rest}");
+    let lines: Vec<&str> = rest.lines().collect();
+    assert!(lines[0].starts_with("> "), "not a rename:\n{rest}");
+    if in_place {
+        assert_eq!(lines.len(), 2, "left over:\n{rest}");
+        assert!(lines[1].contains("DUMP-NAME"), "left over:\n{rest}");
+    } else {
+        assert_eq!(lines.len(), 1, "left over:\n{rest}");
+    }
 }
 
 #[test]
@@ -262,7 +272,7 @@ fn what_the_rename_writes_loads_to_the_schema_with_the_object_renamed_in_both_mo
         let out = rename(&root, &at, "client", &[]);
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
         let after = load(&root, &files);
-        assert_loads_as_renamed(&before, &after, "T,customer,client\n");
+        assert_loads_as_renamed(&before, &after, "T,customer,client\n", !delta);
         assert!(after.table("customer").is_none() && after.table("client").is_some());
     }
 }

@@ -30,6 +30,7 @@ Or to build from source (this build doesn't update itself or use the remote cach
 cargo install oxabl
 oxabl check path/to/src     # lint and report formatting drift
 oxabl format path/to/src    # format in place
+oxabl db check --against <base>    # what a schema change breaks in the code
 ```
 
 ### VSCode Extension
@@ -164,6 +165,8 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
         - redundant-index
         - table-without-unique-index
         - duplicate-dump-name
+    - Deltas (schema)
+        - delta-drops-used-object
 
 The strict groups are off by default and in preview. The `style` group is off by default too, and `strict` does not turn it on. `enable = ["strict"]` in `[workspace.lint]` turns on all seven strict groups, or you can toggle each group on its own.
 

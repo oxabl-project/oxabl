@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use oxabl_workspace::InMemoryFileSystem;
 
+use crate::print::{fields_in_dump_order, indexes_in_dump_order, tables_in_dump_order};
 use crate::{Schema, SchemaLoader};
 
 /// `.df` source for the canonical test fixture:
@@ -40,7 +41,10 @@ pub fn customer_schema() -> Schema {
 }
 
 /// Every model value of `schema`, one line for each table, field, index and
-/// sequence, in the model's order, with the source spans left out. Two
+/// sequence, with the source spans left out. The sequences are in the order of
+/// the model; the tables, and the fields and indexes of a table, are in the
+/// order of the dump (`print` writes them so), because the order of those
+/// objects is the order of the file and not a value of the model. Two
 /// schemas that give the same text hold the same model, so a test compares the
 /// text of a schema with the text of its printed and loaded form.
 ///
@@ -71,12 +75,12 @@ pub fn model_text(schema: &Schema) -> String {
             ),
         );
     }
-    for (_, table) in schema.tables() {
+    for table in tables_in_dump_order(schema) {
         table_text(&mut out, table);
-        for field in &table.fields {
+        for field in fields_in_dump_order(table) {
             field_text(&mut out, &table.display_name, field);
         }
-        for index in &table.indexes {
+        for index in indexes_in_dump_order(table) {
             index_text(&mut out, &table.display_name, index);
         }
     }

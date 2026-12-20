@@ -133,6 +133,54 @@ fn every_fixture_pair_loads_to_the_second_schema_and_back() {
 }
 
 #[test]
+fn a_renamed_table_gets_a_dump_name_update_when_the_files_set_none() {
+    // OpenEdge gives a table with no `DUMP-NAME` its own name on load and keeps
+    // it through a rename, so the renamed table needs its new dump name. The
+    // files set none; the loaded databases differ in it.
+    let a = include_str!("../fixtures/delta-write/rename-dump-name/a.df");
+    let b = include_str!("../fixtures/delta-write/rename-dump-name/b.df");
+    let hints = "T,tbold,tbnew\n";
+    let text = delta_text(a, b, hints);
+    let rename = at(&text, "RENAME TABLE \"tbold\" TO \"tbnew\"");
+    let update = at(&text, "UPDATE TABLE \"tbnew\"\n  DUMP-NAME \"tbnew\"\n");
+    assert!(rename < update, "{text}");
+    assert_applies(a, &text, b);
+    // The rename alone leaves the databases different: the control.
+    let renamed = load_all(&[a, "RENAME TABLE \"tbold\" TO \"tbnew\"\n"]).0;
+    let rest = diff(&renamed, &load(b), &RenameHints::default());
+    assert!(
+        rest.to_text().contains("DUMP-NAME \"tbold\" -> \"tbnew\""),
+        "{}",
+        rest.to_text()
+    );
+    // The reverse needs the old dump name back.
+    let (hints, _) = read_rename_hints(hints);
+    let (la, lb) = (load(a), load(b));
+    let back = write_delta(&diff(&lb, &la, &hints.reversed()), &lb, &la, &options()).unwrap();
+    assert!(
+        back.text
+            .contains("UPDATE TABLE \"tbold\"\n  DUMP-NAME \"tbold\"\n")
+    );
+    assert_applies(b, &back.text, a);
+}
+
+#[test]
+fn a_dump_name_that_differs_from_the_name_is_updated_and_one_that_equals_it_is_not() {
+    let plain = "ADD TABLE \"t\"\n";
+    let named = "ADD TABLE \"t\"\n  DUMP-NAME \"tt\"\n";
+    let text = delta_text(plain, named, "");
+    assert_eq!(text, "UPDATE TABLE \"t\"\n  DUMP-NAME \"tt\"\n\n");
+    assert_applies(plain, &text, named);
+    // Back to the table's own name: written, not cleared with `?`.
+    let back = delta_text(named, plain, "");
+    assert_eq!(back, "UPDATE TABLE \"t\"\n  DUMP-NAME \"t\"\n\n");
+    assert_applies(named, &back, plain);
+    // A dump name that is the name is the same as none.
+    let explicit = "ADD TABLE \"t\"\n  DUMP-NAME \"t\"\n";
+    assert_eq!(delta_text(plain, explicit, ""), "");
+}
+
+#[test]
 fn an_empty_diff_is_an_empty_delta() {
     let text = "ADD TABLE \"t\"\n";
     let delta = delta_of(text, text, "").unwrap();
@@ -153,7 +201,8 @@ fn at(text: &str, needle: &str) -> usize {
 const NEW_PRIMARY_A: &str = include_str!("../fixtures/delta-write/new-primary/a.df");
 const NEW_PRIMARY_B: &str = include_str!("../fixtures/delta-write/new-primary/b.df");
 
-// pending OpenEdge confirmation (step DL01)
+// OpenEdge loads this order, and `dump_inc.p` writes it (step DL01). Both orders
+// load; this one never leaves the table with no index.
 #[test]
 fn the_new_primary_index_is_set_before_the_old_one_is_dropped() {
     let text = delta_text(NEW_PRIMARY_A, NEW_PRIMARY_B, "");
@@ -167,7 +216,8 @@ fn the_new_primary_index_is_set_before_the_old_one_is_dropped() {
     assert!(!text.contains("  PRIMARY\n"), "{text}");
 }
 
-// pending OpenEdge confirmation (step DL02)
+// OpenEdge refuses a `DROP FIELD` that comes before the `DROP INDEX` of an index
+// that uses the field (step DL02), so the index goes first.
 #[test]
 fn an_index_is_dropped_before_the_field_it_uses() {
     let a = include_str!("../fixtures/delta-write/drop-field-index/a.df");
@@ -180,7 +230,8 @@ fn an_index_is_dropped_before_the_field_it_uses() {
     assert_applies(a, &text, b);
 }
 
-// pending OpenEdge confirmation (step DL03)
+// A directive after a `RENAME TABLE` names the table by its new name; OpenEdge
+// refuses the old name (step DL03).
 #[test]
 fn a_renamed_table_is_named_by_its_new_name_after_the_rename() {
     let a = include_str!("../fixtures/delta-write/rename-change/a.df");
@@ -198,7 +249,9 @@ fn a_renamed_table_is_named_by_its_new_name_after_the_rename() {
     assert!(!text.contains("ON \"old\""), "{text}");
 }
 
-// pending OpenEdge confirmation (step DL04)
+// `UPDATE INDEX` cannot change the fields of an index ("Cannot add index field to
+// existing index"), and `ADD INDEX` of an existing name is refused, so the index
+// is dropped and added (step DL04).
 #[test]
 fn an_index_whose_fields_change_is_dropped_and_added_again() {
     let a = include_str!("../fixtures/delta-write/index-fields/a.df");
@@ -212,9 +265,10 @@ fn an_index_whose_fields_change_is_dropped_and_added_again() {
     assert_applies(a, &text, b);
 }
 
-// pending OpenEdge confirmation (step RN03)
 #[test]
-fn an_index_on_a_renamed_field_is_dropped_and_added_again() {
+fn an_index_on_a_renamed_field_follows_the_rename() {
+    // `RENAME FIELD` renames the field in each index that uses it (step RN03),
+    // so the index is only renamed, never dropped and added.
     let a = include_str!("../fixtures/delta-write/rename-add/a.df");
     let b = include_str!("../fixtures/delta-write/rename-add/b.df");
     let text = delta_text(
@@ -227,17 +281,26 @@ fn an_index_on_a_renamed_field_is_dropped_and_added_again() {
         "{text}"
     );
     assert!(
-        at(&text, "DROP INDEX \"byname\"") < at(&text, "ADD INDEX \"bylabel\""),
+        text.contains("RENAME INDEX \"byname\" TO \"bylabel\" ON \"client\""),
         "{text}"
     );
-    // An index whose fields did not change is only renamed.
+    assert!(!text.contains("DROP INDEX \"byname\""), "{text}");
+    assert!(!text.contains("ADD INDEX \"bylabel\""), "{text}");
     assert!(
         text.contains("RENAME INDEX \"byid\" TO \"byident\" ON \"client\""),
         "{text}"
     );
+    // Control: the same field rename with no hint for the index is a drop and an
+    // add of the index, because the index changes name and fields.
+    let no_index_hint = delta_text(a, b, "T,cust,client\nF,cust,name,label2\n");
+    assert!(
+        no_index_hint.contains("DROP INDEX \"byname\""),
+        "{no_index_hint}"
+    );
 }
 
-// pending OpenEdge confirmation (step DL05)
+// `UPDATE FIELD` cannot change the data type ("Cannot change datatype of
+// existing field"); a drop and an add loads (step DL05).
 #[test]
 fn a_field_whose_type_changes_is_dropped_and_added_and_its_data_is_lost() {
     let a = include_str!("../fixtures/delta-write/type-change/a.df");
@@ -268,7 +331,8 @@ fn a_field_whose_type_changes_is_dropped_and_added_and_its_data_is_lost() {
     assert_applies(a, text, b);
 }
 
-// pending OpenEdge confirmation (step DL06)
+// OpenEdge loads the drops of a table and of a sequence at the end (step DL06),
+// and at the start too; `dump_inc.p` writes the table drop first.
 #[test]
 fn dropped_tables_and_sequences_come_last() {
     let a = include_str!("../fixtures/delta-write/drop-table/a.df");
@@ -354,7 +418,7 @@ fn an_index_is_made_inactive_with_an_update_and_made_active_with_a_new_index() {
         text.contains("UPDATE INACTIVE INDEX \"ib\" ON \"t\""),
         "{text}"
     );
-    // pending OpenEdge confirmation (step DL04): no `UPDATE` makes an index active.
+    // pending OpenEdge confirmation (step DL13): no `UPDATE` makes an index active.
     assert!(
         at(&text, "DROP INDEX \"ic\"") < at(&text, "ADD INDEX \"ic\""),
         "{text}"
@@ -402,17 +466,48 @@ fn a_name_that_differs_only_in_case_is_a_rename() {
     );
 }
 
-// pending OpenEdge confirmation (step RN01): a sequence hint is not applied, so
-// the delta drops and adds the sequence.
 #[test]
-fn a_sequence_that_a_hint_names_is_dropped_and_added() {
+fn the_rename_file_of_dump_inc_names_the_new_table_for_its_fields_and_indexes() {
+    // `F,client,name,label2` is the line that `dump_inc.p` reads for a field of
+    // a table that `T,cust,client` renames; the old table name also works.
+    let a = include_str!("../fixtures/delta-write/rename-add/a.df");
+    let b = include_str!("../fixtures/delta-write/rename-add/b.df");
+    let old_form = include_str!("../fixtures/delta-write/rename-add/renames.txt");
+    let new_form =
+        "T,cust,client\nF,client,name,label2\nI,client,byid,byident\nI,client,byname,bylabel\n";
+    let text = delta_text(a, b, new_form);
+    assert_eq!(text, delta_text(a, b, old_form));
+    assert!(
+        text.contains("RENAME FIELD \"name\" OF \"client\" TO \"label2\""),
+        "{text}"
+    );
+    assert!(!text.contains("DROP FIELD"), "{text}");
+    assert_round_trip(a, b, new_form, None);
+}
+
+#[test]
+fn a_sequence_that_a_hint_names_is_renamed_and_updated_by_its_new_name() {
+    // `dump_inc.p` writes `RENAME SEQUENCE "old" TO "new"` and then
+    // `UPDATE SEQUENCE "new"` (step RN01).
     let a = "ADD SEQUENCE \"s1\"\n  INITIAL 1\n  INCREMENT 1\n  CYCLE-ON-LIMIT no\n";
-    let b = "ADD SEQUENCE \"s2\"\n  INITIAL 1\n  INCREMENT 1\n  CYCLE-ON-LIMIT no\n";
+    let b = "ADD SEQUENCE \"s2\"\n  INITIAL 1\n  INCREMENT 3\n  CYCLE-ON-LIMIT no\n";
     let text = delta_text(a, b, "S,s1,s2\n");
-    assert!(text.contains("ADD SEQUENCE \"s2\""), "{text}");
-    assert!(text.contains("DROP SEQUENCE \"s1\""), "{text}");
-    assert!(!text.contains("RENAME SEQUENCE"), "{text}");
+    assert!(
+        at(&text, "RENAME SEQUENCE \"s1\" TO \"s2\"")
+            < at(&text, "UPDATE SEQUENCE \"s2\"\n  INCREMENT 3\n"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("ADD SEQUENCE") && !text.contains("DROP SEQUENCE"),
+        "{text}"
+    );
     assert_applies(a, &text, b);
+    assert_round_trip(a, b, "S,s1,s2\n", None);
+    // Control: without the hint the sequence is dropped and added.
+    let plain = delta_text(a, b, "");
+    assert!(plain.contains("ADD SEQUENCE \"s2\""), "{plain}");
+    assert!(plain.contains("DROP SEQUENCE \"s1\""), "{plain}");
+    assert!(!plain.contains("RENAME SEQUENCE"), "{plain}");
 }
 
 fn refused(a: &str, b: &str, hints: &str) -> Vec<String> {

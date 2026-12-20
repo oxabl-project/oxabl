@@ -477,6 +477,13 @@ no scratch database and needs no `[build.scratch]`. It runs in the umbrella crat
   that a project's `.df` may leave out, so the default drops the attributes of the physical
   class (`SchemaDiff::logical_only`; the class of each attribute is a row of
   `diff/attributes.rs`). `--physical` keeps them.
+- **What a dump leaves out.** `dump_df.p ("ALL", ...)` writes no `HIDDEN` table, and a database
+  whose tables it all leaves out dumps no sequence either (step PR). So a configured `HIDDEN`
+  table is not compared, and the configured sequences are not compared when the dump holds no
+  table at all and the files hold a hidden one. Each is a `note:` line on standard error. An
+  attribute that the database does not store (`CATEGORY`, `CAN-READ`, `CAN-WRITE`) is never a
+  difference, and a configured `SQL-WIDTH` is the `MAX-WIDTH` that the dump shows. A table with
+  no `DUMP-NAME` in the files has its own name as the dump name, as the dump has.
 - **Fail closed.** A schema that did not load whole (an error, or a directive that the loader
   does not apply, `SCHEMA0020`) makes no comparison: exit 2 for a configured file and exit 3
   for a dump. A dump that fails or a worker that ends is exit 3, and nothing is printed.

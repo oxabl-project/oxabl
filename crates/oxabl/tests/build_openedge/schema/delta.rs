@@ -8,8 +8,12 @@
 //! `dump_inc.p` (`fixtures/delta/dump-inc/delta.df`), one loads the old schema
 //! and that delta. Each is dumped, and the dumps are compared with the
 //! structural diff. A pair whose delta OpenEdge refuses prints its error text
-//! as `EVIDENCE` lines for the rows of step DL that are still open (DL01 to
-//! DL06, DL08, RN01 to RN03).
+//! as `EVIDENCE` lines.
+//!
+//! The delta of `dump_inc.p` and ours make the same schema only for a pair
+//! that adds no unique index to an existing table: `dump_inc.p` writes such an
+//! index `INACTIVE` (step DL07), ours is active, as the new schema has it. So
+//! each is also compared with the new schema on its own.
 
 use std::fs;
 use std::path::{Path, PathBuf};

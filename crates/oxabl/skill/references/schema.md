@@ -48,9 +48,9 @@ I,table,old_index,new_index
 S,old_sequence,new_sequence
 ```
 
-- The table of an `F` or `I` line is the name that the table has in the first schema.
+- The table of an `F` or `I` line is the name that the table has in the first schema, or, as `prodict/dump_inc.p` reads it, the new name of a table that a `T` line renames. A name that is the old name of one `T` line and the new name of another is not applied.
 - A hint that names an object that is not in the schema, or an object that another hint names too, is not applied. The diff lists it on stderr and in `hintProblems`, and the exit code does not change. The diff never guesses a rename.
-- A sequence hint (`S`) is read and reported and is not applied yet: the sequence shows as a removal and an addition.
+- A sequence hint (`S`) renames the sequence, and the delta writes `RENAME SEQUENCE "old" TO "new"`.
 
 ## Format
 

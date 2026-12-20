@@ -138,6 +138,7 @@ oxabl build --schema-drift --physical
 - The default compares logical attributes. `--physical` adds areas, buffer pools, encryption and LOB storage, which a dump holds and a project's `.df` may leave out.
 - `--json` is the JSON of `oxabl db diff` with `mode` (`logical` or `physical`), `databases` and `origin` (the databases of each reported object).
 - A table of the same name in two databases is one table of the union, and the report names both databases.
+- A `HIDDEN` table of the configured files is not compared (a dump of all tables leaves it out), and a stderr `note:` says so. `CATEGORY` and the `CAN-READ` and `CAN-WRITE` permissions are not stored by a database and are never a difference.
 - Exit `0` the same, `1` a difference, `2` no `[workspace.schema]` file, a configured file that does not load whole, or a worker that connects no database, `3` a worker that could not start or could not dump a database (nothing is compared), `130` cancelled.
 - The worker start checks that the names of the configured files and the connected databases agree (set `[workspace.preprocessor].databases` when a file name differs from the database name); a disagreement is exit `2` before any dump.
 
