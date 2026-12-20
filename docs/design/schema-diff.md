@@ -183,7 +183,7 @@ The last step of `write_delta` is a check: it applies the text to a copy of A wi
 
 ### OpenEdge results
 
-OpenEdge 12.8.9 loaded each delta that this writer makes for the pairs of step DL onto a database that held the first schema, and a dump of the result had no difference from a dump of the second schema (the pair of DL03 needed the `UPDATE TABLE` for the dump name, see "The attributes"). The results that decided the order:
+OpenEdge 12.8.9 loaded each delta that this writer makes for the pairs of step DL onto a database that held the first schema, and a dump of the result had no difference from a dump of the second schema (the pair of DL03 needed the `UPDATE TABLE` for the dump name, see "The attributes"). The deltas of the pairs `case-rename`, `index-fields` and `inactive` of `fixtures/delta-write/`, of a pair that changes a label and drops every `AREA` line, and of an empty schema to four indexes with no `PRIMARY` line were loaded onto a database that held the first schema. The dump after the load had no difference from the dump of the second schema (for the last pair the two dumps were byte for byte the same: the delta puts `PRIMARY` on the index that OpenEdge picks, step PI01). The results that decided the order:
 
 | Row | Result | What the code does |
 |---|---|---|
