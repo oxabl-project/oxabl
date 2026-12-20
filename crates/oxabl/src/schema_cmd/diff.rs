@@ -92,26 +92,16 @@ fn make(args: &DiffArgs) -> Result<ExitCode, String> {
     for problem in &result.hint_problems {
         eprintln!("warning: rename hint, {problem}");
     }
-    // The trailer is written here, with the count of the bytes that are written.
-    let options = PrintOptions {
-        codepage: None,
-        line_end: LineEnd::Lf,
+    let pair = Pair {
+        result: &result,
+        a: &a,
+        b: &b,
     };
     match args.format {
         Format::Text => print!("{}", result.to_text()),
-        Format::Json => println!(
-            "{}",
-            json(
-                &result,
-                &a,
-                &b,
-                (&a_paths, &b_paths),
-                &options,
-                args.physical
-            )
-        ),
+        Format::Json => println!("{}", json(&pair, (&a_paths, &b_paths), args.physical)),
         Format::Df => {
-            if let Err(error) = write_df(&result, &a, &b, &options, args.physical, codepage) {
+            if let Err(error) = write_df(&pair, args.physical, codepage) {
                 eprintln!("error: {error}");
                 return Ok(ExitCode::from(2));
             }
@@ -132,17 +122,38 @@ fn exit_code(result: &SchemaDiff) -> ExitCode {
     }
 }
 
+/// Two schemas and their diff.
+struct Pair<'a> {
+    result: &'a SchemaDiff,
+    a: &'a Schema,
+    b: &'a Schema,
+}
+
+impl Pair<'_> {
+    /// The delta of the two. The trailer is written by the caller, with the
+    /// count of the bytes that are written.
+    fn delta(&self, physical: bool) -> Result<oxabl_schema::Delta, DeltaError> {
+        let options = PrintOptions {
+            codepage: None,
+            line_end: LineEnd::Lf,
+        };
+        write_delta_with(
+            self.result,
+            self.a,
+            self.b,
+            &options,
+            DeltaOptions { physical },
+        )
+    }
+}
+
 /// The delta on stdout, and each line of lost data on stderr.
 fn write_df(
-    result: &SchemaDiff,
-    a: &Schema,
-    b: &Schema,
-    options: &PrintOptions,
+    pair: &Pair<'_>,
     physical: bool,
     codepage: Option<(&str, SourceEncoding)>,
 ) -> Result<(), String> {
-    let delta = write_delta_with(result, a, b, options, DeltaOptions { physical })
-        .map_err(|e| e.to_string())?;
+    let delta = pair.delta(physical).map_err(|e| e.to_string())?;
     let mut bytes = delta.text.clone().into_bytes();
     if let Some((name, encoding)) = codepage {
         // The delta is in the code page of its trailer, and the count is of the
@@ -167,20 +178,12 @@ fn write_df(
 
 /// The JSON of the diff with what the delta would lose (`dataLoss`) and what
 /// it cannot write (`notWritable`), each a list of lines.
-fn json(
-    result: &SchemaDiff,
-    a: &Schema,
-    b: &Schema,
-    paths: (&[String], &[String]),
-    options: &PrintOptions,
-    physical: bool,
-) -> String {
-    let delta = write_delta_with(result, a, b, options, DeltaOptions { physical });
-    let (data_loss, not_writable) = match delta {
+fn json(pair: &Pair<'_>, paths: (&[String], &[String]), physical: bool) -> String {
+    let (data_loss, not_writable) = match pair.delta(physical) {
         Ok(delta) => (delta.data_loss, Vec::new()),
         Err(DeltaError::NotWritable(lines)) => (Vec::new(), lines),
     };
-    let mut text = result.to_json(paths.0, paths.1);
+    let mut text = pair.result.to_json(paths.0, paths.1);
     // The diff's JSON is one object: its last byte closes it.
     assert_eq!(text.pop(), Some('}'));
     let lines = |lines: &[String]| serde_json::to_string(lines).unwrap_or_else(|_| "[]".into());
