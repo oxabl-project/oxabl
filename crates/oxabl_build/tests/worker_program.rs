@@ -396,8 +396,9 @@ fn each_rule_trips_on_a_statement_added_to_the_startup_part() {
 const ALIAS_RULE: &str = "CREATE ALIAS or DELETE ALIAS";
 
 /// The alias statements that the schema part may hold: it makes `DICTDB` for
-/// the database that a variable names, and removes `DICTDB`. Each may end in
-/// `NO-ERROR`. Any other alias statement is a violation.
+/// the database that a variable names, and removes `DICTDB`. `CREATE` may end
+/// in `NO-ERROR`; `DELETE ALIAS` has no such option, and OpenEdge does not
+/// compile it. Any other alias statement is a violation.
 fn alias_statement_is_allowed(window: &[Token]) -> bool {
     let words = |from: usize, expected: &[&str]| {
         expected
@@ -416,7 +417,7 @@ fn alias_statement_is_allowed(window: &[Token]) -> bool {
                 && is(window, 8, Kind::RightParen)
                 && ends(9)
         }
-        Some(Kind::Delete) => words(2, &["dictdb"]) && ends(3),
+        Some(Kind::Delete) => words(2, &["dictdb"]) && is(window, 3, Kind::Period),
         _ => false,
     }
 }
@@ -493,7 +494,7 @@ fn the_schema_part_holds_only_its_four_statements() {
 
 #[test]
 fn the_schema_part_lint_refuses_everything_else() {
-    let cases: [(&str, &str); 9] = [
+    let cases: [(&str, &str); 10] = [
         ("RUN VALUE(\"x.p\").", "RUN VALUE"),
         ("OS-COMMAND SILENT \"x\".", "OS-COMMAND"),
         ("CONNECT -db x.", "CONNECT or DISCONNECT"),
@@ -508,6 +509,10 @@ fn the_schema_part_lint_refuses_everything_else() {
         ),
         (
             "DELETE ALIAS other.",
+            "CREATE ALIAS or DELETE ALIAS outside its allowed form",
+        ),
+        (
+            "DELETE ALIAS DICTDB NO-ERROR.",
             "CREATE ALIAS or DELETE ALIAS outside its allowed form",
         ),
         (

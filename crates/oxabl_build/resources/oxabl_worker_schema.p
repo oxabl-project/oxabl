@@ -87,7 +87,7 @@ PROCEDURE dumpDf:
                      ELSE "prodict/dump_df.p failed".
     END.
     ELSE pcText = "cannot make the alias DICTDB for " + pcLdb.
-    IF cOld = ? THEN DELETE ALIAS DICTDB NO-ERROR.
+    IF cOld = ? THEN DELETE ALIAS DICTDB.
     ELSE CREATE ALIAS DICTDB FOR DATABASE VALUE(cOld) NO-ERROR.
     IF lFailed THEN RETURN.
     FILE-INFO:FILE-NAME = pcFile.
@@ -166,7 +166,7 @@ PROCEDURE loadDf:
         IF lFailed AND ERROR-STATUS:NUM-MESSAGES > 0 THEN pcText = ERROR-STATUS:GET-MESSAGE(1).
     END.
     ELSE pcText = "cannot make the alias DICTDB for " + pcLdb.
-    IF cOld = ? THEN DELETE ALIAS DICTDB NO-ERROR.
+    IF cOld = ? THEN DELETE ALIAS DICTDB.
     ELSE CREATE ALIAS DICTDB FOR DATABASE VALUE(cOld) NO-ERROR.
 
     RUN readErrorFile(cHere, OUTPUT cSeen).
