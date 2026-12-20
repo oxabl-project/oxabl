@@ -33,7 +33,10 @@
 //! the pass over the schema as it was before the delta. It is silent when no
 //! pass is there, which is the case in `oxabl check` (it has no workspace
 //! pass), and for an object that the pass does not know (an object that the
-//! delta adds first, or one that the pass's schema already lacks).
+//! delta adds first, or one that the pass's schema already lacks). In the editor
+//! the delta is read from the buffer while the pass has the schema on disk, so a
+//! delta that is saved and configured is loaded by the next pass and the rule
+//! goes silent: `oxabl db check --against` gives its uses.
 //!
 //! The count is a lower bound: a dynamic query, a statement that the parser
 //! skipped, an include that did not expand and a file that could not be

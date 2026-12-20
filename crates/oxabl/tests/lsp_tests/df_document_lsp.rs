@@ -1684,3 +1684,60 @@ fn a_drop_of_an_object_that_the_code_uses_names_the_place_once_a_pass_has_run() 
         "{messages:?}"
     );
 }
+
+#[test]
+fn a_saved_delta_that_is_configured_no_longer_names_its_uses() {
+    // The documented limit: the uses are those of the last pass, and once the
+    // pass has loaded the saved delta, the dropped object is no longer in its
+    // schema, so the rule is silent. `oxabl db check --against` gives the uses.
+    let program = "FIND FIRST customer NO-LOCK.\nDISPLAY customer.Region.\n";
+    let base = format!("{CUSTOMERS}.\n");
+    let ws = usage_workspace(&base, &[("a.p", program)]);
+    let config = USAGE_CONFIG.replace("\"db/shop.df\"", "\"db/shop.df\", \"db/delta.df\"");
+    std::fs::write(ws.path("oxabl.toml"), config).unwrap();
+    std::fs::write(ws.path("db/delta.df"), ".\n").unwrap();
+    let delta = "DROP FIELD \"Region\" OF \"customer\"\n\n.\n";
+    let mut session = Session::start(&ws.root);
+    let path = ws.path("db/delta.df");
+    let uri = open_df(&mut session, &path, 1, delta);
+    published(&session, &uri, Some(1));
+    ask_usage(&mut session);
+    change(&mut session, &uri, 2, delta);
+    let unsaved = published(&session, &uri, Some(2));
+    assert_eq!(
+        codes(&unsaved).iter().filter(|c| *c == "DF013").count(),
+        1,
+        "{unsaved:#?}"
+    );
+
+    // The person saves the delta.
+    std::fs::write(&path, delta).unwrap();
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+        "params": {"changes": [{"uri": uri, "type": 2}]}
+    }));
+    // The pass has loaded the delta when the field is no longer in its schema.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let usage = answer(
+            &mut session,
+            "oxabl/fieldUsage",
+            json!({"table": "customer", "field": "Region"}),
+        );
+        if usage["field"].is_null() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the pass did not load the delta: {usage}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    change(&mut session, &uri, 3, delta);
+    let saved = published(&session, &uri, Some(3));
+    assert_eq!(
+        codes(&saved).iter().filter(|c| *c == "DF013").count(),
+        0,
+        "{saved:#?}"
+    );
+}
