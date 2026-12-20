@@ -403,9 +403,18 @@ fn read_df_files(
 /// How the `.df` is changed: in the delta file that `[workspace.schema].delta`
 /// names, or in place.
 fn df_mode(session_root: &Path, files: &[PathBuf], reasons: &mut Vec<String>) -> DfMode {
-    let configured = oxabl_workspace::WorkspaceConfig::from_path(session_root)
-        .ok()
-        .and_then(|config| config.workspace.schema.delta);
+    // A configuration that cannot be read now may name a delta file: editing the
+    // base files in place is the mode that the person chose not to use.
+    let configured = match oxabl_workspace::WorkspaceConfig::from_path(session_root) {
+        Ok(config) => config.workspace.schema.delta,
+        Err(error) => {
+            reasons.push(format!(
+                "oxabl.toml cannot be read ({error}): the rename cannot tell whether \
+                 [workspace.schema].delta names a delta file, so it edits nothing"
+            ));
+            return DfMode::InPlace;
+        }
+    };
     let Some(delta) = configured else {
         return DfMode::InPlace;
     };

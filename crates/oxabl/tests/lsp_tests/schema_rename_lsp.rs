@@ -974,6 +974,19 @@ fn the_delta_file_must_be_a_schema_file_and_load_after_the_files_that_name_the_o
 }
 
 #[test]
+fn a_configuration_that_cannot_be_read_at_rename_time_refuses_and_edits_no_base_file() {
+    let ws = Workspace::configured(DELTA_CONFIG, &[("db/delta.df", DELTA)]);
+    let mut session = start(&ws);
+    let uri = open_df(&mut session, &ws.path("db/shop.df"), SHOP);
+    // A person is editing `oxabl.toml`: it does not parse for a moment.
+    std::fs::write(ws.path("oxabl.toml"), "[workspace\nname = ").unwrap();
+    let at = position(SHOP, "\"CustName\"", 0, 1);
+    let message = refusal(&rename(&mut session, &uri, at, "ClientName"));
+    assert!(message.contains("oxabl.toml cannot be read"), "{message}");
+    assert_eq!(ws.read("db/shop.df"), SHOP, "no base file is edited");
+}
+
+#[test]
 fn in_place_a_file_that_names_the_object_with_no_add_refuses_and_points_to_the_delta() {
     const MORE: &str = "UPDATE FIELD \"CustName\" OF \"customer\"\n  LABEL \"Customer name\"\n\n\
         .\nPSC\ncpstream=UTF-8\n.\n0000000050\n";
