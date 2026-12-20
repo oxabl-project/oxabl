@@ -712,3 +712,39 @@ fn a_dump_in_the_code_page_of_its_trailer_is_read_and_diffed() {
     let output = db_diff(&[&utf8, &bare]);
     assert_eq!(output.status.code(), Some(2), "{}", err(&output));
 }
+
+#[test]
+fn a_file_cut_inside_a_directive_is_exit_2_and_never_the_same() {
+    let tmp = tempfile::tempdir().unwrap();
+    let whole = "ADD TABLE \"t\"\n\nADD FIELD \"f\" OF \"t\" AS integer\n\n";
+    let a = write(tmp.path(), "a.df", whole);
+    // The same text cut inside a directive: OpenEdge refuses it (11564) and
+    // backs out the whole load.
+    let cut = write(
+        tmp.path(),
+        "b.df",
+        &format!("{whole}ADD FIELD \"g\" OF \"t\" AS\n"),
+    );
+    for extra in [&["--format", "text"][..], &["--format", "df"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+            .args(["db", "diff"])
+            .args([&a, &cut])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{extra:?}: {}", err(&output));
+        assert_eq!(out(&output), "");
+        assert!(err(&output).contains("SCHEMA0001"), "{}", err(&output));
+    }
+    // A form that is no `ADD` is refused the same way.
+    let odd = write(
+        tmp.path(),
+        "c.df",
+        &format!("{whole}ADD PRIMARY SEQUENCE \"z\"\n"),
+    );
+    let output = db_diff(&[&a, &odd]);
+    assert_eq!(output.status.code(), Some(2), "{}", err(&output));
+    // Control: the whole file is the same as itself.
+    let output = db_diff(&[&a, &a]);
+    assert_eq!(output.status.code(), Some(0), "{}", err(&output));
+}
