@@ -235,7 +235,9 @@ impl SchemaDir {
     /// `state_dir` is the state directory; `root` the workspace root.
     pub fn new(state_dir: &Path, root: &Path, id: &str) -> SchemaDir {
         let relative = state_dir.strip_prefix(root).unwrap_or(state_dir);
-        let prefix = if relative.is_absolute() { "" } else { "./" };
+        // `has_root`, not `is_absolute`: on Windows a path such as `\state` has a
+        // root and no drive, and is still no path below the working directory.
+        let prefix = if relative.has_root() { "" } else { "./" };
         SchemaDir {
             host: state_dir.join("schema").join(id),
             worker: format!(
