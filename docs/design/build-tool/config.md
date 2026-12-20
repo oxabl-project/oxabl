@@ -466,9 +466,11 @@ no scratch database and needs no `[build.scratch]`. It runs in the umbrella crat
 
 - **Two unions.** The dumps, in connection order, are one schema; the configured files, in
   their order, are another. `[workspace.schema]` lists files and does not say which database
-  each one describes, so the databases are not compared one by one. A table of the same name in
-  two dumps is one table of the union (the loader keeps the last, as it does for two files), and
-  the report names both databases.
+  each one describes, so the databases are not compared one by one. A table or sequence of the
+  same name in two databases cannot be compared through a union, which keeps one definition of it
+  (a drift in the other database would be hidden, or the order of the files would make a false
+  one). That is exit 2: the message names the object and its databases, and nothing is compared.
+  A definition that two configured files both hold is the same refusal.
 - **The comparison** is `oxabl_schema::diff` with no rename hints, configured files first, and
   its output is that of `oxabl db diff` (`docs/design/schema-diff.md`) followed by a block that
   names the database of each reported table and sequence (`configured files only` for an object
@@ -484,11 +486,11 @@ no scratch database and needs no `[build.scratch]`. It runs in the umbrella crat
   attribute that the database does not store (`CATEGORY`, `CAN-READ`, `CAN-WRITE`) is never a
   difference, and a configured `SQL-WIDTH` is the `MAX-WIDTH` that the dump shows. A table with
   no `DUMP-NAME` in the files has its own name as the dump name, as the dump has.
-- **Fail closed.** A schema that did not load whole (an error, or a directive that the loader
-  does not apply, `SCHEMA0020`) makes no comparison: exit 2 for a configured file and exit 3
+- **Fail closed.** A schema that did not load whole (an error, a directive that the loader
+  does not apply, `SCHEMA0020`, or a duplicate definition in the configured files) makes no comparison: exit 2 for a configured file and exit 3
   for a dump. A dump that fails or a worker that ends is exit 3, and nothing is printed.
 - **Exit codes.** 0 the same, 1 a difference, 2 no `[workspace.schema]` file, a configured file
-  that did not load whole, or no connected database, 3 a worker that did not start or a dump
+  that did not load whole, an object that two databases both have, or no connected database, 3 a worker that did not start or a dump
   that failed, 130 cancelled.
 - The dumps are written to `<state>/schema/<id>/` (private, removed when the command ends).
 

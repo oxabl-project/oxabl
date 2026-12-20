@@ -5,7 +5,9 @@
 //! in connection order, are one schema; the configured files, in their
 //! configured order, are another. The two are compared as unions, not database
 //! by database, because `[workspace.schema]` lists files and does not say which
-//! database each one describes. The report names the database of each table.
+//! database each one describes. A table or sequence that two databases both have
+//! is refused (exit 2): a union keeps one definition of it, so it would hide a
+//! drift of the other. The report names the database of each table.
 //! The comparison is `oxabl_schema::diff` with no rename hints, over the
 //! logical attributes unless `--physical` is given: a dump holds storage
 //! (areas, buffer pools) that a project's `.df` may leave out.
@@ -61,6 +63,32 @@ struct Origins {
     sequences: BTreeMap<String, Vec<String>>,
 }
 
+impl Origins {
+    /// The refusal for a table or sequence that two databases both have, or
+    /// `None`. The union keeps one definition of it, so a difference in the
+    /// other database would be hidden, or a difference would be made by the
+    /// order of the files: neither is a comparison.
+    fn ambiguous(&self) -> Option<String> {
+        let lines: Vec<String> = [("table", &self.tables), ("sequence", &self.sequences)]
+            .into_iter()
+            .flat_map(|(kind, objects)| {
+                objects
+                    .iter()
+                    .filter(|(_, databases)| databases.len() > 1)
+                    .map(move |(name, databases)| {
+                        format!("{kind} {name} is in the databases {}", databases.join(", "))
+                    })
+            })
+            .collect();
+        (!lines.is_empty()).then(|| {
+            format!(
+                "{}: the union of the databases keeps one definition of it, so no comparison is made",
+                lines.join("; ")
+            )
+        })
+    }
+}
+
 pub fn run(workspace: &BuildWorkspace, options: Options) -> ExitCode {
     match compare(workspace, &options) {
         Ok(code) => code,
@@ -78,9 +106,12 @@ fn compare(workspace: &BuildWorkspace, options: &Options) -> Result<ExitCode, Bu
         workspace,
         "--schema-drift compares the databases with the .df files of [workspace.schema]",
     )?;
-    let configured = load(&configured_files).map_err(BuildError::Usage)?;
+    let configured = load_whole(&configured_files).map_err(BuildError::Usage)?;
     let run = dump_databases(workspace)?;
     let (dumped, origins) = load_dumps(&run.dumps).map_err(BuildError::Infrastructure)?;
+    if let Some(error) = origins.ambiguous() {
+        return Err(BuildError::Usage(error));
+    }
 
     let hints = RenameHints::default();
     let mut result = diff(&configured, &dumped, &hints);
@@ -250,7 +281,7 @@ fn dump_failure(ldb: &str, error: &DfError) -> BuildError {
 
 /// The dumps as one schema, and the databases that hold each object. A table
 /// of the same name in two databases is one table of the union (the loader
-/// keeps the last), so the report lists both databases for it.
+/// keeps the last): `Origins::ambiguous` finds it, and the comparison stops.
 fn load_dumps(dumps: &[Dump]) -> Result<(Schema, Origins), String> {
     let files: Vec<PathBuf> = dumps.iter().map(|dump| dump.file.clone()).collect();
     let schema = load_named(&files, Duplicates::Allowed, |index| {
@@ -268,14 +299,14 @@ fn load_dumps(dumps: &[Dump]) -> Result<(Schema, Origins), String> {
         for (_, table) in own.tables() {
             origins
                 .tables
-                .entry(table.name.to_string())
+                .entry(fold(&table.name))
                 .or_default()
                 .push(dump.ldb.clone());
         }
         for sequence in own.sequences() {
             origins
                 .sequences
-                .entry(sequence.name.to_string())
+                .entry(fold(&sequence.name))
                 .or_default()
                 .push(dump.ldb.clone());
         }
@@ -285,18 +316,10 @@ fn load_dumps(dumps: &[Dump]) -> Result<(Schema, Origins), String> {
 
 /// The configured files as one schema. A load error, and a directive that the
 /// loader read and did not apply, make a schema that is not what the files
-/// say, so no comparison of it is true.
-pub(crate) fn load(files: &[PathBuf]) -> Result<Schema, String> {
-    load_named(files, Duplicates::Allowed, |index| {
-        files
-            .get(index)
-            .map_or_else(String::new, |file| file.display().to_string())
-    })
-}
-
-/// Like [`load`], and a file that defines a table, sequence or field a second
-/// time is a failure too: the loader keeps the last definition, but a real
-/// load refuses it, so the model is not what OpenEdge will see.
+/// say, so no comparison of it is true. A file that defines a table, sequence
+/// or field a second time is a failure too: the loader keeps the last
+/// definition, but a real load refuses it, so the model is not what OpenEdge
+/// will see.
 pub(crate) fn load_whole(files: &[PathBuf]) -> Result<Schema, String> {
     load_named(files, Duplicates::Fail, |index| {
         files

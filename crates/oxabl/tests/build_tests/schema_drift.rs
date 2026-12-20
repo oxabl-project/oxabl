@@ -439,7 +439,7 @@ fn a_worker_that_connects_no_database_has_nothing_to_compare() {
 }
 
 #[test]
-fn a_table_in_two_databases_is_one_table_of_the_union_and_names_both() {
+fn a_table_in_two_databases_is_not_compared_and_is_exit_2_naming_both() {
     let workspace = workspace(
         [LEDGER, LEDGER],
         &[("ledger.df", &LEDGER.replace("\"9\"", "\"99\""))],
@@ -447,12 +447,43 @@ fn a_table_in_two_databases_is_one_table_of_the_union_and_names_both() {
 
     let outcome = drift(&workspace, &[]);
 
-    assert_eq!(outcome.code, Some(1), "{}", outcome.err);
+    assert_eq!(outcome.code, Some(2), "{}{}", outcome.out, outcome.err);
     assert!(
-        outcome.out.contains("  table customer: ledger, stock\n"),
+        outcome
+            .err
+            .contains("table customer is in the databases ledger, stock"),
         "{}",
+        outcome.err
+    );
+    assert!(
+        outcome.out.is_empty(),
+        "no comparison is printed: {}",
         outcome.out
     );
+}
+
+#[test]
+fn drift_in_the_first_of_two_databases_with_a_table_of_one_name_is_not_hidden() {
+    // `one` has drifted (a field `Other` and no `Code`), `two` has not. A union
+    // keeps only the last `config`, so it would match the configured `two.df`.
+    let one_dump = "ADD TABLE \"config\"\n  AREA \"Schema Area\"\n\nADD FIELD \"Other\" OF \"config\" AS character\n  FORMAT \"x(8)\"\n";
+    let one_df = "ADD TABLE \"config\"\n  AREA \"Schema Area\"\n\nADD FIELD \"Code\" OF \"config\" AS character\n  FORMAT \"x(8)\"\n";
+    let two_df = "ADD TABLE \"config\"\n  AREA \"Schema Area\"\n\nADD FIELD \"Key\" OF \"config\" AS integer\n  FORMAT \"9\"\n";
+    let workspace = workspace(
+        [one_dump, two_df],
+        &[("one.df", one_df), ("two.df", two_df)],
+    );
+
+    let outcome = drift(&workspace, &[]);
+
+    assert_ne!(
+        outcome.code,
+        Some(0),
+        "a drifted database must not pass: {}{}",
+        outcome.out,
+        outcome.err
+    );
+    assert!(!outcome.out.contains("are the same"), "{}", outcome.out);
 }
 
 #[test]
