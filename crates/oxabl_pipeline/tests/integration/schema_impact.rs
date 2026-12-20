@@ -406,6 +406,37 @@ fn a_proposal_loads_the_given_texts_then_the_delta() {
     );
 }
 
+/// A client may spell the root another way than the canonical session root: a
+/// `subst` drive, an 8.3 short name or a linked directory. The same file is
+/// still a configured schema file.
+#[cfg(unix)]
+#[test]
+fn a_proposed_file_under_another_spelling_of_the_root_is_the_configured_file() {
+    let ws = Workspace::new(&base(), &[("cust.p", READS_CUSTOMER)]);
+    let real = RealFileSystem;
+    let links = tempfile::TempDir::new().unwrap();
+    let link = links.path().join("linked-root");
+    std::os::unix::fs::symlink(&ws.root, &link).unwrap();
+
+    let proposed = proposed_schema(
+        &ws.config,
+        &real,
+        &[(link.join("schema.df"), df(&[CUSTOMER]))],
+        None,
+    )
+    .expect("the same file through a link");
+    assert!(proposed.problems.is_empty(), "{:?}", proposed.problems);
+    assert!(proposed.schema.table_id(&fold_atom("ordhead")).is_none());
+    assert!(proposed.schema.table_id(&fold_atom("customer")).is_some());
+
+    // A file of the linked directory that is not configured stays refused.
+    let other = link.join("other.df");
+    assert_eq!(
+        proposed_schema(&ws.config, &real, &[(other.clone(), String::new())], None).unwrap_err(),
+        ProposedError::NotConfigured(other)
+    );
+}
+
 #[test]
 fn a_changed_name_list_is_empty_for_equal_schemas() {
     let same = schema(&[CUSTOMER, ORDHEAD, SEQUENCES]);

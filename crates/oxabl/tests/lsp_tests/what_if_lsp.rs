@@ -54,13 +54,15 @@ fn started() -> (tempfile::TempDir, Session) {
     write("src/via.p", INCLUDER);
     write("inc/name.i", NAME_I);
     write("src/order.p", READS_ORDER);
-    let session = Session::start(dir.path());
+    // The session root is canonical; a request names the same spelling.
+    let root = oxabl_common::canonical_path(dir.path()).unwrap();
+    let session = Session::start(&root);
     (dir, session)
 }
 
 fn dropped_field_request(dir: &tempfile::TempDir) -> Value {
     json!({"files": [{
-        "path": dir.path().join("schema.df").to_string_lossy(),
+        "path": oxabl_common::canonical_path(dir.path()).unwrap().join("schema.df").to_string_lossy(),
         "text": df(&[&without_name(), ORDHEAD]),
     }]})
 }
