@@ -109,37 +109,38 @@ enum TableStage {
 /// This is not the order of `prodict/dump_inc.p`, which puts `DROP TABLE`
 /// first, and not the order that the issue words ("drops last") for fields and
 /// indexes. A row that depends on what OpenEdge accepts has the step of the
-/// confirmation that decides it; until it does, the row is the conservative
-/// order.
+/// run that decided it; a row with no step is free (any order loads), and a row
+/// that still waits for a run is marked `pending OpenEdge confirmation`.
 static SCHEMA_ORDER: &[SchemaStage] = &[
-    // pending OpenEdge confirmation (step DL03): a later directive names the
-    // table by its new name.
+    // Step DL03: a later directive names the table by its new name, and
+    // OpenEdge refuses the old one after the rename.
     SchemaStage::RenameTables,
-    // pending OpenEdge confirmation (step RN01): sequences have names of their
-    // own, and a sequence hint is not applied yet, so this stage is empty.
+    // Step RN01: `RENAME SEQUENCE "old" TO "new"`, and `UPDATE SEQUENCE` names
+    // the new name.
     SchemaStage::RenameSequences,
     SchemaStage::AddTables,
     // The changes of the tables that exist in both schemas, in `TABLE_ORDER`.
     SchemaStage::EachTable,
     SchemaStage::AddSequences,
     SchemaStage::UpdateSequences,
-    // pending OpenEdge confirmation (step DL06): a dropped table and a dropped
-    // sequence are named by no other directive.
+    // Step DL06: a dropped table and a dropped sequence are named by no other
+    // directive, and OpenEdge loads them at the end.
     SchemaStage::DropTables,
     SchemaStage::DropSequences,
 ];
 
 /// The order of the directives for one table that exists in both schemas.
 static TABLE_ORDER: &[TableStage] = &[
-    // pending OpenEdge confirmation (step DL03): the name of a renamed field
-    // is free before a directive names it.
+    // Step DL03: the name of a renamed field is free before a directive names
+    // it.
     TableStage::RenameFields,
-    // pending OpenEdge confirmation (step DL04): an index that is dropped and
-    // added again has the same name, so its drop comes first; so does the drop
-    // of an index that uses a field that is dropped and added again.
+    // Step DL04: an index that is dropped and added again has the same name,
+    // so its drop comes first (`UPDATE INDEX` cannot change the fields); so
+    // does the drop of an index that uses a field that is dropped and added
+    // again.
     TableStage::DropReplacedIndexes,
-    // pending OpenEdge confirmation (step DL05): a field whose data type
-    // changes is dropped and added again with the same name.
+    // Step DL05: a field whose data type changes is dropped and added again
+    // with the same name (`UPDATE FIELD` refuses a new data type).
     TableStage::DropRecreatedFields,
     TableStage::AddFields,
     TableStage::UpdateFields,
@@ -147,15 +148,15 @@ static TABLE_ORDER: &[TableStage] = &[
     // The new index has no `PRIMARY` and no `INACTIVE`: the next two stages
     // set them.
     TableStage::AddIndexes,
-    // pending OpenEdge confirmation (step DL01): the new primary index comes
-    // before the old one is dropped.
+    // Step DL01: the new primary index comes before the old one is dropped, as
+    // `dump_inc.p` writes it, so the table never has no index.
     TableStage::SetPrimaryIndex,
     TableStage::SetInactiveIndexes,
     TableStage::UpdateIndexes,
-    // pending OpenEdge confirmation (step DL02): an index that uses a dropped
-    // field is dropped before the field.
+    // Step DL02: an index that uses a dropped field is dropped before the
+    // field; OpenEdge refuses the load when the field goes first.
     TableStage::DropIndexes,
-    // pending OpenEdge confirmation (step DL02)
+    // Step DL02.
     TableStage::DropFields,
     TableStage::UpdateTable,
 ];
@@ -898,7 +899,9 @@ fn recreation(fd: &FieldDiff) -> Option<&'static str> {
 /// Whether the change of an index that stays needs a drop and an add: its
 /// fields, its uniqueness, its word index or local flag, or an inactive index
 /// that becomes active (an `UPDATE` only inactivates).
-// pending OpenEdge confirmation (steps DL04 and DL13)
+// pending OpenEdge confirmation (step DL13): that `UNIQUE`, `WORD` and
+// `IS-LOCAL` cannot change with an `UPDATE`, and that an inactive index cannot
+// become active with one. `INDEX-FIELD` is decided (step DL04).
 fn needs_replacing(d: &IndexDiff) -> bool {
     d.attributes.iter().any(|c| match c.keyword.as_str() {
         "INDEX-FIELD" | "UNIQUE" | "WORD" | "IS-LOCAL" => true,

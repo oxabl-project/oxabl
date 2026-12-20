@@ -201,7 +201,8 @@ fn at(text: &str, needle: &str) -> usize {
 const NEW_PRIMARY_A: &str = include_str!("../fixtures/delta-write/new-primary/a.df");
 const NEW_PRIMARY_B: &str = include_str!("../fixtures/delta-write/new-primary/b.df");
 
-// pending OpenEdge confirmation (step DL01)
+// OpenEdge loads this order, and `dump_inc.p` writes it (step DL01). Both orders
+// load; this one never leaves the table with no index.
 #[test]
 fn the_new_primary_index_is_set_before_the_old_one_is_dropped() {
     let text = delta_text(NEW_PRIMARY_A, NEW_PRIMARY_B, "");
@@ -215,7 +216,8 @@ fn the_new_primary_index_is_set_before_the_old_one_is_dropped() {
     assert!(!text.contains("  PRIMARY\n"), "{text}");
 }
 
-// pending OpenEdge confirmation (step DL02)
+// OpenEdge refuses a `DROP FIELD` that comes before the `DROP INDEX` of an index
+// that uses the field (step DL02), so the index goes first.
 #[test]
 fn an_index_is_dropped_before_the_field_it_uses() {
     let a = include_str!("../fixtures/delta-write/drop-field-index/a.df");
@@ -228,7 +230,8 @@ fn an_index_is_dropped_before_the_field_it_uses() {
     assert_applies(a, &text, b);
 }
 
-// pending OpenEdge confirmation (step DL03)
+// A directive after a `RENAME TABLE` names the table by its new name; OpenEdge
+// refuses the old name (step DL03).
 #[test]
 fn a_renamed_table_is_named_by_its_new_name_after_the_rename() {
     let a = include_str!("../fixtures/delta-write/rename-change/a.df");
@@ -246,7 +249,9 @@ fn a_renamed_table_is_named_by_its_new_name_after_the_rename() {
     assert!(!text.contains("ON \"old\""), "{text}");
 }
 
-// pending OpenEdge confirmation (step DL04)
+// `UPDATE INDEX` cannot change the fields of an index ("Cannot add index field to
+// existing index"), and `ADD INDEX` of an existing name is refused, so the index
+// is dropped and added (step DL04).
 #[test]
 fn an_index_whose_fields_change_is_dropped_and_added_again() {
     let a = include_str!("../fixtures/delta-write/index-fields/a.df");
@@ -294,7 +299,8 @@ fn an_index_on_a_renamed_field_follows_the_rename() {
     );
 }
 
-// pending OpenEdge confirmation (step DL05)
+// `UPDATE FIELD` cannot change the data type ("Cannot change datatype of
+// existing field"); a drop and an add loads (step DL05).
 #[test]
 fn a_field_whose_type_changes_is_dropped_and_added_and_its_data_is_lost() {
     let a = include_str!("../fixtures/delta-write/type-change/a.df");
@@ -325,7 +331,8 @@ fn a_field_whose_type_changes_is_dropped_and_added_and_its_data_is_lost() {
     assert_applies(a, text, b);
 }
 
-// pending OpenEdge confirmation (step DL06)
+// OpenEdge loads the drops of a table and of a sequence at the end (step DL06),
+// and at the start too; `dump_inc.p` writes the table drop first.
 #[test]
 fn dropped_tables_and_sequences_come_last() {
     let a = include_str!("../fixtures/delta-write/drop-table/a.df");
@@ -411,7 +418,7 @@ fn an_index_is_made_inactive_with_an_update_and_made_active_with_a_new_index() {
         text.contains("UPDATE INACTIVE INDEX \"ib\" ON \"t\""),
         "{text}"
     );
-    // pending OpenEdge confirmation (step DL04): no `UPDATE` makes an index active.
+    // pending OpenEdge confirmation (step DL13): no `UPDATE` makes an index active.
     assert!(
         at(&text, "DROP INDEX \"ic\"") < at(&text, "ADD INDEX \"ic\""),
         "{text}"

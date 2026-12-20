@@ -115,7 +115,7 @@ The pairing and the comparison are linear in the number of objects and attribute
 
 ## Tests
 
-- `crates/oxabl_schema/tests/diff.rs`: each kind of change for each kind of object, one test for each row of the attribute table, renames with and without a hint, the hints that are refused, the case-only change, the pending rows, the real rename file and `.df` pair of `prodict/dump_inc.p` (`fixtures/delta/dump-inc/`), and the JSON shape.
+- `crates/oxabl_schema/tests/diff.rs`: each kind of change for each kind of object, one test for each row of the attribute table, renames with and without a hint, the hints that are refused, the case-only change, the real rename file and `.df` pair of `prodict/dump_inc.p` (`fixtures/delta/dump-inc/`), and the JSON shape.
 - `crates/oxabl_schema/src/diff/attributes.rs`: the model structs against the table.
 - `crates/oxabl/tests/cli_tests/schema_diff_cli.rs`: the exit codes, the text, the JSON, a folder as a side, the rename file, and that the bare `oxabl schema` is as it was.
 
@@ -133,7 +133,7 @@ The writer takes the changes from the diff, so the attribute table of `attribute
 
 ### Order
 
-`SCHEMA_ORDER` and `TABLE_ORDER` in `delta.rs` are the order. The writer runs the stages in the order of those two tables, and each row that depends on OpenEdge has a `pending OpenEdge confirmation` marker with its step. The order is not the order of `prodict/dump_inc.p` (`DROP TABLE` first), and it is not the order of the issue ("drops last") for fields and indexes.
+`SCHEMA_ORDER` and `TABLE_ORDER` in `delta.rs` are the order. The writer runs the stages in the order of those two tables, and each row that depends on OpenEdge has its step. The order is not the order of `prodict/dump_inc.p` (`DROP TABLE` first), and it is not the order of the issue ("drops last") for fields and indexes.
 
 | Stage | Step | Why it is here |
 |---|---|---|
@@ -173,23 +173,26 @@ A rename is ordered so that its new name is free when it runs: a chain (`x` to `
 
 The last step of `write_delta` is a check: it applies the text to a copy of A with `SchemaLoader::load_file_after`, and the result must have no diagnostic and no difference from B. A delta that fails is refused with the differences that are left. No quirk of the model can make a delta that looks right and is not. A test makes the check fail on purpose (`INITIAL` cleared: `?` is the unknown value, not no value), and the guard has a break check.
 
-### OpenEdge confirmation
+### OpenEdge results
 
-Each row is pending until the director's OpenEdge run decides it. A pending row keeps the conservative path, and its test says so with the marker.
+OpenEdge 12.8.9 loaded each delta that this writer makes for the pairs of step DL onto a database that held the first schema, and a dump of the result had no difference from a dump of the second schema (the pair of DL03 needed the `UPDATE TABLE` for the dump name, see "The attributes"). The results that decided the order:
 
-| Row | What the code does while it is pending |
-|---|---|
-| DL01 new primary before the drop of the old | `UPDATE PRIMARY INDEX` comes before `DROP INDEX` of the old one |
-| DL02 `DROP INDEX` before `DROP FIELD` | an index goes first |
-| DL03 `RENAME TABLE` first, then the new name in `OF` and `ON` | renames first |
-| DL04 an index whose fields change | `DROP INDEX` and `ADD INDEX` |
-| DL05 a field whose data type changes | `DROP FIELD` and `ADD FIELD` |
-| DL06 drops at the end | `DROP TABLE` and `DROP SEQUENCE` last |
-| DL08 a `#` comment in a delta | the writer writes no comment |
-| RN02 `DUMP-NAME` after a table rename | the delta writes the `UPDATE TABLE` for the `DUMP-NAME` change that the diff shows |
-| TR01, TR03 the trailer | no trailer unless `--codepage` is given |
+| Row | Result | What the code does |
+|---|---|---|
+| DL01 new primary before the drop of the old | `ADD INDEX`, `UPDATE PRIMARY INDEX`, `DROP INDEX` loads, and so do the other four orders (drop first, `PRIMARY` inside the `ADD`); dropping the old primary promotes the new index | `UPDATE PRIMARY INDEX` comes before the `DROP INDEX` of the old one, as `dump_inc.p` writes it: the table never has no index |
+| DL02 `DROP INDEX` before `DROP FIELD` | a `DROP FIELD` before the `DROP INDEX` lines is refused ("Try to modify unknown INDEX") and the load is backed out; a `DROP FIELD` alone loads and drops every index that uses the field | an index goes before the field that it uses |
+| DL03 `RENAME TABLE` first, then the new name in `OF` and `ON` | the old name after the rename is refused ("Try to modify FIELD without table"); `UPDATE TABLE ... DUMP-NAME` is needed when the target's dump name is the new name (RN02) | renames first; the new name in every later directive |
+| DL04 an index whose fields change | `DROP INDEX` and `ADD INDEX` loads; `UPDATE INDEX` with new fields is refused ("Cannot add index field to existing index"); `ADD INDEX` of an existing name is refused; `dump_inc.p` renames the old index away, adds, then drops | `DROP INDEX` and `ADD INDEX` |
+| DL05 a field whose data type changes | `UPDATE FIELD ... AS` is refused ("Cannot change datatype of existing field"), and so is a data type through `DATA-TYPE`; `DROP FIELD` and `ADD FIELD` loads | `DROP FIELD` and `ADD FIELD`, with the data loss named |
+| DL06 drops at the end | `DROP TABLE` and `DROP SEQUENCE` load at the end and at the start | the drops come last |
+| DL07 the delta of `dump_inc.p` | it loads to the same schema as ours for the pairs of 02 to 06; for 01 it writes the new unique index `INACTIVE` (a new unique index of an existing table), ours is active as the second schema has it | the opt-in test compares each delta with the second schema |
+| DL08 a `#` comment in a delta | accepted at the start, between directives, inside an attribute list, after the trailer and at the end of a directive line; a commented directive is not executed; `/* */` is not a comment between directives | the writer writes no comment: the data loss is on stderr and in `dataLoss` |
+| RN01 the `S` line | see "Renames" | `RENAME SEQUENCE "old" TO "new"`, then `UPDATE SEQUENCE "new"` |
+| RN02 `DUMP-NAME` after a table rename | it stays the old name | the delta writes `UPDATE TABLE` for the dump name |
+| RN03 the `INDEX-FIELD` name after `RENAME FIELD` | the index follows the new name | an index that names a renamed field is renamed, not dropped and added |
+| TR01 to TR05 the trailer | a delta with no trailer loads; the count is never read | no trailer unless `--codepage` is given; with it, the count of the printer (TR01) |
 
-Rows that the code needs and the plan does not have yet (proposed ids, to add to section 4 of the plan):
+Rows that no run has decided yet. Each keeps the conservative path, and its test says so with the marker `pending OpenEdge confirmation`. The ids are ones that the code needed and that section 4 of the plan does not have:
 
 | Row | What the code does while it is pending |
 |---|---|
@@ -206,6 +209,6 @@ The writer is linear in the objects and attributes of the diff: a hash map for e
 
 ### Tests
 
-- `crates/oxabl_schema/tests/delta_write.rs`: each pair of `fixtures/delta/` and `fixtures/delta-write/` (one for each row of the order table) loads to the second schema and back, with the merging loader and not with the check of the writer; the order of the pending rows; the data loss; the refusals; the trailer and the line end; `RenameHints::reversed`; a seeded generator of pairs.
+- `crates/oxabl_schema/tests/delta_write.rs`: each pair of `fixtures/delta/` and `fixtures/delta-write/` (one for each row of the order table) loads to the second schema and back, with the merging loader and not with the check of the writer; the data loss; the refusals; the trailer and the line end; `RenameHints::reversed`; a seeded generator of pairs.
 - `crates/oxabl/tests/cli_tests/schema_diff_cli.rs`: `--format df` and `--reverse` through the binary, the data-loss line, the exit codes, `--codepage`, and the JSON fields `dataLoss` and `notWritable`.
 - `crates/oxabl/tests/build_openedge/schema/delta.rs` (opt-in, needs OpenEdge): our delta and the delta of `dump_inc.p` for the same rename file, each loaded into a scratch database that holds A, dump to schemas with no difference from each other and from B.

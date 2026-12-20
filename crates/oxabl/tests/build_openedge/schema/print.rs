@@ -1,21 +1,21 @@
 //! The canonical `.df` printer against `prodict/dump_df.p` on a real AVM
 //! (#756, opt-in).
 //!
-//! For each whole-schema fixture of `crates/oxabl_schema/fixtures/print/`, the
-//! test loads the fixture into a scratch database, dumps that database with
-//! `DUMPDF`, and compares the dump with `print_schema` of the loaded fixture.
-//! The comparison is byte for byte except the trailer: its count is the row
-//! TR of the plan (what the count counts is not known), so the test prints the
-//! trailer as an `EVIDENCE` line and compares the text before it. A line end of
-//! `\r\n` (a Windows AVM) is read as `\n`.
+//! For each dump of OpenEdge in `crates/oxabl_schema/fixtures/print/`
+//! (`dump-*.df`), the test loads the dump into a scratch database, dumps that
+//! database with `DUMPDF`, and compares the new dump with `print_schema` of the
+//! loaded fixture, byte for byte. The count of the trailer is compared too:
+//! it is the count that `trailer_count` gives for the text before the trailer
+//! (step TR01). The `cpstream` line is the code page of the session, so it is
+//! not compared. A line end of `\r\n` (a Windows AVM) is read as `\n`.
 //!
-//! A fixture that holds a directive that changes a database (`UPDATE`, `DROP`,
-//! `RENAME`, `CHANGE`) is a delta, which does not load into an empty database,
-//! and is left out and named in the output.
+//! A dump that this comparison cannot use is named in `LEFT_OUT` with its
+//! reason. The other fixtures of the directory are written by hand: they hold
+//! attributes that need database features or that load refuses, so a database
+//! cannot hold them (`docs/design/schema-print.md`).
 //!
 //! Needs `OXABL_OPENEDGE_SCRATCH_CREATE` and `OXABL_OPENEDGE_SCRATCH_COMMAND`
-//! (see `schema/mod.rs`). The rows that this settles are PR01 (the layout of
-//! each attribute and the order of the objects) and TR01 to TR03 (the trailer).
+//! (see `schema/mod.rs`).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -35,9 +35,14 @@ use crate::{setup, var};
 /// Long enough for a load into a new database and its dump.
 const TIMEOUT: Duration = Duration::from_secs(600);
 
-/// A delta directive starts a line of a file that does not load into an empty
-/// database.
-const DELTA_WORDS: [&str; 4] = ["UPDATE ", "DROP ", "RENAME ", "CHANGE "];
+/// The dumps that the comparison leaves out, with the reason.
+const LEFT_OUT: [(&str, &str); 2] = [
+    (
+        "dump-hidden",
+        "a dump by table name: `dump_df.p (\"ALL\")` leaves out a hidden table",
+    ),
+    ("dump-utf8", "UTF-8 text in a database of another code page"),
+];
 
 /// The most fixtures one run reads. The directory has a handful.
 const FIXTURES_MAX: usize = 64;
@@ -70,23 +75,22 @@ fn scratch_workspace(target: &Target) -> Compile {
     )
 }
 
-/// The `.df` files of the fixture directory, by name.
+/// The dumps of OpenEdge in the fixture directory, by name.
 fn fixtures() -> Vec<PathBuf> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../oxabl_schema/fixtures/print");
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", dir.display()))
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
         .filter(|path| path.extension().is_some_and(|ext| ext == "df"))
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("dump-"))
+        })
         .collect();
     files.sort();
     assert!(!files.is_empty(), "{} holds no fixture", dir.display());
     files.truncate(FIXTURES_MAX);
     files
-}
-
-fn is_delta(text: &str) -> bool {
-    text.lines()
-        .any(|line| DELTA_WORDS.iter().any(|word| line.starts_with(word)))
 }
 
 /// The text of a dump before its trailer, and the trailer.
@@ -152,8 +156,8 @@ fn the_printer_writes_what_dump_df_writes() {
     for path in fixtures() {
         let name = path.file_stem().unwrap().to_string_lossy().into_owned();
         let text = std::fs::read_to_string(&path).unwrap();
-        if is_delta(&text) {
-            eprintln!("EVIDENCE PR01 {name}: a delta, not loaded");
+        if let Some((_, why)) = LEFT_OUT.iter().find(|(left_out, _)| *left_out == name) {
+            eprintln!("EVIDENCE PR01 {name}: left out: {why}");
             continue;
         }
         let (schema, diagnostics) = SchemaLoader::load_files_without_metaschema(
@@ -173,18 +177,27 @@ fn the_printer_writes_what_dump_df_writes() {
         );
         let dump = dump_of(&config, &spec, &dir, &name, &text);
         let (body, trailer) = split_trailer(&dump);
-        // pending OpenEdge confirmation (steps TR01 to TR03)
         eprintln!(
             "EVIDENCE TR {name}: trailer {trailer:?}, bytes before it {}, trailer_count {}",
             body.len(),
             trailer_count(body)
         );
+        let count = trailer
+            .lines()
+            .last()
+            .and_then(|line| line.parse::<u64>().ok());
+        if count != Some(trailer_count(body)) {
+            differences.push(format!(
+                "{name}: the trailer counts {count:?}, trailer_count says {}",
+                trailer_count(body)
+            ));
+        }
         if printed != body {
             differences.push(format!("{name}: {}", first_difference(&printed, body)));
         }
     }
-    // pending OpenEdge confirmation (step PR01): a difference is a row of the
-    // layout table to correct, never a reason to loosen this comparison.
+    // A difference is a row of the layout table to correct, never a reason to
+    // loosen this comparison.
     assert!(
         differences.is_empty(),
         "the printer and dump_df.p differ:\n{}",
