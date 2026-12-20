@@ -1147,6 +1147,51 @@ fn schema_diff_refuses_a_side_that_does_not_load_whole_or_does_not_exist() {
     }
 }
 
+#[test]
+fn schema_diff_says_a_path_outside_the_workspace_is_outside_whether_or_not_it_exists() {
+    // The check of the path itself, with no file behind it to refuse later: a
+    // side that does not exist, and a folder that holds no `.df` file, would
+    // otherwise be answered as missing or empty, which says nothing of the
+    // workspace and hides that the path was never allowed.
+    let outside = workspace(&[("empty/readme.txt", "no schema\n")]);
+    let dir = workspace(&[("a.df", SHOP_DF)]);
+    let mut daemon = Daemon::start(dir.path());
+    let missing = outside.path().join("nowhere.df");
+    let empty_folder = outside.path().join("empty");
+    let relative = format!(
+        "../{}/nowhere.df",
+        outside.path().file_name().unwrap().to_string_lossy()
+    );
+    for b in [
+        missing.to_string_lossy().to_string(),
+        empty_folder.to_string_lossy().to_string(),
+        relative,
+    ] {
+        let result = daemon.tool(json!({"tool": "schema_diff", "a": "a.df", "b": b}));
+        assert!(result.is_error, "{b}: got {}", result.text);
+        assert!(
+            result.text.contains("outside the workspace"),
+            "{b}: got {}",
+            result.text
+        );
+        // The same on the other side.
+        let result = daemon.tool(json!({"tool": "schema_diff", "a": b, "b": "a.df"}));
+        assert!(
+            result.text.contains("outside the workspace"),
+            "{b} as a: got {}",
+            result.text
+        );
+    }
+    // The control: a path inside the workspace that does not exist is missing,
+    // which is another answer.
+    let result = daemon.tool(json!({"tool": "schema_diff", "a": "a.df", "b": "nowhere.df"}));
+    assert!(
+        result.text.contains("is not a file or a folder"),
+        "got {}",
+        result.text
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn schema_diff_reads_nothing_outside_the_workspace() {
