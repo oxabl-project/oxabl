@@ -33,6 +33,10 @@ pub struct Compiler {
     pub compiled: usize,
     /// Whether `-cpstream` is ISO8859-1 (`env.json`): see `Context::latin1`.
     pub latin1: bool,
+    /// The shapes (`<options>-<kind>`) of the views whose viewer program this
+    /// session has written below a stage: the real worker writes it once, in
+    /// the stage of the first request, and runs that file for every later one.
+    viewers: std::collections::HashSet<String>,
 }
 
 fn text(line: &frame::Line, index: usize) -> String {

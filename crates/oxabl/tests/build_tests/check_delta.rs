@@ -292,6 +292,31 @@ fn only_the_programs_that_depend_on_a_changed_name_are_compiled() {
 }
 
 #[test]
+fn several_programs_compile_one_after_another_on_the_one_scratch_worker() {
+    // The real worker writes the program of a view once, and runs it for every
+    // later view of the session: a stage that goes away between two views
+    // stops the worker.
+    let workspace = workspace(
+        ADD_FIELD,
+        &[
+            ("src/a.p", READS_CUSTOMER),
+            ("src/b.p", READS_CUSTOMER),
+            ("src/c.p", READS_CUSTOMER),
+        ],
+    );
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+    assert_eq!(
+        compiled(&workspace),
+        ["src/a.p", "src/b.p", "src/c.p"],
+        "{}",
+        outcome.out
+    );
+}
+
+#[test]
 fn a_file_that_oxabl_cannot_read_in_full_is_compiled_too() {
     // A statement that does not parse is recovered from: the file can hide a
     // use of any table, so it is never "not affected". The fake compiler does

@@ -59,7 +59,7 @@ pub struct View {
     pub notes: Vec<String>,
 }
 
-/// Deletes the stage of a view when it goes out of scope.
+/// Deletes the stage of a view worker when it goes out of scope.
 struct StageGuard(PathBuf);
 
 impl Drop for StageGuard {
@@ -177,6 +177,10 @@ pub struct ViewWorker {
     stream: Stream,
     /// The worker runs on Windows.
     windows: bool,
+    /// The stage of the views, which goes with the worker: the worker writes
+    /// the program of a view once, in the stage of its first request, and runs
+    /// that path for every later one, so the directory must outlive each view.
+    stage: Option<StageGuard>,
 }
 
 impl ViewWorker {
@@ -194,6 +198,7 @@ impl ViewWorker {
             defaults,
             spec,
             pool,
+            stage: None,
         }
     }
 
@@ -239,6 +244,9 @@ impl ViewWorker {
             (Some(bytes), _) | (None, Some(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
             (None, None) => String::new(),
         };
+        let stage = Stage::for_view(&settings.state_dir, &settings.root, &self.spec.build_id);
+        self.stage
+            .get_or_insert_with(|| StageGuard(stage.host().to_path_buf()));
         let job = Prepared {
             unit,
             id: &self.spec.build_id,
@@ -287,7 +295,6 @@ fn make(
     let rcode = layout.as_ref().and_then(OutputLayout::rcode_directory);
     let mut entries = worker_entries(workspace, &placed.propath, rcode);
     let stage = Stage::for_view(&settings.state_dir, &settings.root, prepared.id);
-    let _guard = StageGuard(stage.host().to_path_buf());
     let mut shadow = String::new();
     if let Some(bytes) = prepared.buffer {
         write_shadow(&stage.host().join("shadow").join(&placed.name), bytes)?;

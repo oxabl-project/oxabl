@@ -94,7 +94,11 @@
 //! its page headers and block table, the debug list, the preprocessed text,
 //! the text XREF with its code page rows, and the XML XREF with its default
 //! namespace, `Source-guid`, and `File-num` and `Line-num` as child elements.
-//! The faults of a source apply as for `COMPILE`.
+//! The faults of a source apply as for `COMPILE`. As the real view part does,
+//! it writes the viewer procedure `<stage>/gen/v-<options>-<kind>.p` for the
+//! first view of a shape and, for a later view of the shape, ends the process
+//! with exit 0 and no reply (error 293 on standard error) when that file of
+//! the stage is not there.
 //!
 //! On Windows the `file` of a `MSG` line, and that name in its text, has `\`
 //! for each `/`, as `_progres.exe` writes them (`.\.oxabl\...` for the copy

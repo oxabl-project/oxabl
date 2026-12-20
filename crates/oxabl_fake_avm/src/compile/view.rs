@@ -74,6 +74,24 @@ fn bare_compile(name: &str, found: &resolve::Found) -> Option<Outcome> {
 }
 
 impl Compiler {
+    /// What the real view part does with its viewer program: it writes
+    /// `<stage>/gen/v-<options>-<kind>.p` for the first view of a shape in the
+    /// session, and runs that path of the stage of the request for the later
+    /// ones without writing it again. When the file is gone, OpenEdge stops
+    /// the worker with error 293 and no reply.
+    fn viewer_program(&mut self, options: &str, kind: &str, stage: &Path) -> io::Result<()> {
+        let shape = format!("{options}-{kind}");
+        let file = stage.join("gen").join(format!("v-{shape}.p"));
+        if self.viewers.insert(shape) {
+            return output::put(&file, Vec::new());
+        }
+        if !file.is_file() {
+            eprintln!("** \"{}\" was not found. (293)", file.display());
+            std::process::exit(0);
+        }
+        Ok(())
+    }
+
     /// `VIEW <req> <propath> <options> <stage> <kind> <unit>`, answered with
     /// `MSG`, `DONE` and `END`.
     pub fn view(
@@ -92,6 +110,7 @@ impl Compiler {
         let stage = PathBuf::from(text(line, 3));
         let kind = text(line, 4);
         let name = text(line, 5);
+        self.viewer_program(&text(line, 2), &kind, &stage)?;
         if self.current.as_ref() != Some(&propath) {
             self.classes.clear();
             self.current = Some(propath.clone());
