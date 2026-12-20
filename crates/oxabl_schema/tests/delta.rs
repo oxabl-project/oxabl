@@ -535,12 +535,28 @@ fn a_directive_that_cannot_apply_warns_at_its_span_and_changes_nothing() {
 }
 
 #[test]
-fn dropping_a_field_that_an_index_uses_is_refused() {
+fn dropping_a_field_that_the_primary_index_uses_is_refused() {
+    // OpenEdge: "must change Prime-Index before deleting primary Index".
     cannot_apply(
         "DROP FIELD \"b\" OF \"t\"\n",
         "DROP FIELD \"b\" OF \"t\"",
-        "index `ia` uses it",
+        "primary index `ia` uses it",
     );
+}
+
+#[test]
+fn dropping_a_field_drops_each_index_that_uses_it() {
+    // OpenEdge drops the indexes with the field, with no `DROP INDEX` before it.
+    // `ia` and `ib` use `b`; `ic` is primary and does not.
+    let schema = with(
+        "ADD INDEX \"ic\" ON \"t\"\n  INDEX-FIELD \"a\" ASCENDING\n\
+         UPDATE PRIMARY INDEX \"ic\" ON \"t\"\nDROP FIELD \"b\" OF \"t\"\n",
+    );
+    let t = schema.table("t").expect("t");
+    assert!(t.field("b").is_none());
+    let names: Vec<&str> = t.indexes.iter().map(|i| i.display_name.as_str()).collect();
+    assert_eq!(names, ["ic"]);
+    assert!(t.indexes[0].primary);
 }
 
 #[test]

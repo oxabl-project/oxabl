@@ -173,8 +173,9 @@ OpenEdge 12.8.9 keeps one primary index in each table that has an index that is 
 | PI03 | the primary index `p` and the indexes `z`, `a`, `m` (also with `Z`, `_x`, `a10`, `a9`, `B1`, `b2`) dropped alone | the first of the others by name is primary: `a`, `a10`, `Z`. The names fold to upper case for this order and for the order of the dump: `Z` comes before `_x`, and `xA` before `x_y` |
 | PI04 | a `WORD` index added first, then a plain index | the plain index is primary. Dropping the primary index skips a word index too |
 | PI05 | `DROP INDEX` of the only index that is not a word index | refused ("Cannot remove last non-word index") and the load is backed out |
+| PI06 | `DROP FIELD` of a field that the primary index uses, with other indexes on another field | refused (161, "must change Prime-Index before deleting primary Index"); a field that only other indexes use is dropped with them |
 
-The loader does the same: an `ADD INDEX` makes the primary index as PI01 and PI02 say, and a `DROP INDEX` as PI03 to PI05 say (the last one is `SCHEMA0020`). The edit engine settles the primary flags of a table after an edit the same way, so the model of an edited text is the model of its load.
+The loader does the same: an `ADD INDEX` makes the primary index as PI01 and PI02 say, and a `DROP INDEX` as PI03 to PI05 say (the last one and PI06 are `SCHEMA0020`), and a `DROP FIELD` drops the indexes that use the field. The edit engine settles the primary flags of a table after an edit the same way, so the model of an edited text is the model of its load.
 
 ## What the model does not keep
 
