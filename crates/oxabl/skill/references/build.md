@@ -144,7 +144,7 @@ oxabl build --schema-drift --physical
 
 ## Check a delta
 
-`oxabl build --check-delta <delta.df>` asks what a delta `.df` breaks, and the compiler answers. It makes a scratch database for the run, loads the `[workspace.schema]` files and then the delta into it, and compiles against it the programs that depend on what the delta changes, with the messages of the compiler and no r-code. It needs `[build.scratch].create` and `[build.scratch].command` (both required; Unix only), a worker command and at least one `[workspace.schema]` file.
+`oxabl build --check-delta <delta.df>` asks what a delta `.df` breaks, and the compiler answers. It makes a scratch database for the run, loads the `[workspace.schema]` files and then the delta into it, and compiles against it the programs that depend on what the delta changes, with the messages of the compiler and no r-code. It needs `[build.scratch].create` and `[build.scratch].command` (both required; Unix only), a worker command and at least one `[workspace.schema]` file. It checks a project of one database: with `[workspace.preprocessor].databases` naming more than one it is exit 2, and with one the scratch worker must connect under that name (`-ld <name>` in `[build.scratch].command`).
 
 ```toml
 [workspace]

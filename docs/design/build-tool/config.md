@@ -532,12 +532,19 @@ worker command. **Unix only:** elsewhere it is exit 2. It runs in the umbrella c
 
 - **Exit codes.** 0 the delta loads and every root compiles, 1 OpenEdge refused a load or a
   root has an error, 2 no `[build.scratch]` keys, no `[workspace.schema]` file, a delta or a
-  configured file that the model does not load whole, more than 2,000 roots, or a system that is not
+  configured file that the model does not load whole, more than one database or a scratch
+  database under another logical name than the configured one, more than 2,000 roots, or a system that is not
   Unix, 3 a worker that did not start or ended, or a scratch database that could not be made,
   130 cancelled.
 - **`--json`** has `ok` and `roots`, each with `unit`, `ok`, `unanalysed` (the reason, or
   `null`) and `messages` (`severity`, `number`, `file`, `line`, `column`, `text`); a refused
   load has `load` (`file`, `error`) and no roots.
+- **One database.** Every file loads into one scratch database under one logical name, so the
+  command checks a project of one database. When `[workspace.preprocessor].databases` names more
+  than one, it is exit 2 before a scratch database is made. When it names one, the scratch worker
+  must connect its database under that name (add `-ld <name>` to `[build.scratch].command`), or
+  it is exit 2 before any load: a program that names `<name>.<table>` would otherwise fail to
+  compile, and the report would blame the delta.
 - **What it does not say.** A program that is not a root is not compiled, so a break that the
   affected set misses is not found. The set fails closed for every unknown that the graph
   names, and it is the same set that `oxabl/whatIf` uses.

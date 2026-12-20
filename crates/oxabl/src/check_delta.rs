@@ -85,6 +85,14 @@ fn check(workspace: &BuildWorkspace, options: &Options<'_>) -> Result<ExitCode, 
     if let Some(error) = unsupported() {
         return Err(error);
     }
+    let databases = declared_databases(workspace);
+    if databases.len() > 1 {
+        return Err(BuildError::Usage(format!(
+            "--check-delta loads the .df files into one scratch database, and [workspace.preprocessor].databases names {} ({}): it checks a project of one database",
+            databases.len(),
+            databases.join(", ")
+        )));
+    }
     let files = configured_files(
         workspace,
         "--check-delta loads the delta after the .df files of [workspace.schema]",
@@ -136,6 +144,18 @@ fn check(workspace: &BuildWorkspace, options: &Options<'_>) -> Result<ExitCode, 
     build_probe::install_signal_handler(&cancel);
     let outcome = compile_on_scratch(workspace, &proposed_files, &roots, &cancel)?;
     Ok(report(&roots, &outcome, options.json))
+}
+
+/// The databases that `[workspace.preprocessor].databases` names: the ones the
+/// project's code compiles against. Empty when the key is absent.
+fn declared_databases(workspace: &BuildWorkspace) -> Vec<String> {
+    workspace
+        .config
+        .workspace
+        .preprocessor
+        .databases
+        .clone()
+        .unwrap_or_default()
 }
 
 /// The index of `delta` in `files`, by the file it names.
@@ -263,6 +283,16 @@ fn load_and_compile(
             "the scratch worker did not name its database".to_string(),
         ));
     };
+    // The code names its tables as the project's database does. A scratch
+    // database under another logical name makes every qualified name fail,
+    // and the report would blame the delta.
+    if let [declared] = declared_databases(workspace).as_slice()
+        && !declared.eq_ignore_ascii_case(&ldb)
+    {
+        return Err(BuildError::Usage(format!(
+            "the scratch database is connected as {ldb}, and [workspace.preprocessor].databases names {declared}: add `-ld {declared}` to [build.scratch].command"
+        )));
+    }
     // The worker reads each file from the schema directory of this run, a
     // path that it and oxabl both name.
     for (index, file) in schema_files.iter().enumerate() {

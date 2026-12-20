@@ -416,6 +416,50 @@ fn a_delta_that_repeats_a_definition_of_the_files_is_exit_2_and_starts_no_worker
     assert!(!workspace.path(".oxabl/build/scratch").exists());
 }
 
+/// Names other databases than the `db` of the scratch database.
+fn declare(workspace: &Workspace, list: &str) {
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    assert!(config.contains("databases = [\"db\"]"), "{config}");
+    workspace.write(
+        "oxabl.toml",
+        &config.replace("databases = [\"db\"]", &format!("databases = [{list}]")),
+    );
+}
+
+#[test]
+fn a_project_with_more_than_one_database_is_exit_2_and_makes_no_scratch_database() {
+    let workspace = workspace(ADD_FIELD, &[("src/a.p", READS_CUSTOMER)]);
+    declare(&workspace, "\"ledger\", \"stock\"");
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(2), "{}{}", outcome.out, outcome.err);
+    assert!(
+        outcome.err.contains("one database") && outcome.err.contains("ledger, stock"),
+        "{}",
+        outcome.err
+    );
+    assert!(requests(&workspace).is_empty(), "no worker was started");
+    assert!(!workspace.path(".oxabl/build/scratch").exists());
+}
+
+#[test]
+fn a_scratch_database_under_another_logical_name_is_exit_2_and_says_to_add_ld() {
+    let workspace = workspace(ADD_FIELD, &[("src/a.p", READS_CUSTOMER)]);
+    declare(&workspace, "\"ledger\"");
+
+    let outcome = check_delta(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(2), "{}{}", outcome.out, outcome.err);
+    assert!(outcome.err.contains("-ld ledger"), "{}", outcome.err);
+    assert!(
+        fake_log(&workspace).is_empty(),
+        "nothing is loaded or compiled: {:?}",
+        fake_log(&workspace)
+    );
+    nothing_left(&workspace);
+}
+
 #[test]
 fn a_delta_the_model_cannot_apply_is_exit_2_and_makes_no_database() {
     let workspace = workspace(
