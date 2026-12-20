@@ -486,6 +486,50 @@ fn drift_in_the_first_of_two_databases_with_a_table_of_one_name_is_not_hidden() 
     assert!(!outcome.out.contains("are the same"), "{}", outcome.out);
 }
 
+/// A field as the database dumps it: with the values that it fills in.
+fn dumped_code(initial: &str, position: u32) -> String {
+    format!(
+        "ADD TABLE \"config\"\n  AREA \"Schema Area\"\n\nADD FIELD \"Code\" OF \"config\" AS character\n  FORMAT \"x(8)\"\n  INITIAL {initial}\n  POSITION {position}\n  MAX-WIDTH 16\n  ORDER 10\n"
+    )
+}
+
+const MINIMAL_CODE: &str = "ADD TABLE \"config\"\n  AREA \"Schema Area\"\n\nADD FIELD \"Code\" OF \"config\" AS character\n  FORMAT \"x(8)\"\n";
+
+#[test]
+fn a_value_that_the_database_fills_in_and_the_files_leave_out_is_no_drift() {
+    let workspace = workspace(
+        [&dumped_code("\"\"", 2), STOCK],
+        &[("config.df", MINIMAL_CODE), ("stock.df", STOCK)],
+    );
+
+    let outcome = drift(&workspace, &[]);
+
+    assert_eq!(outcome.code, Some(0), "{}{}", outcome.out, outcome.err);
+}
+
+#[test]
+fn a_value_that_the_files_state_or_that_is_not_the_default_is_still_drift() {
+    // The files state POSITION 3 and the database says 2.
+    let stated = MINIMAL_CODE.replace("x(8)\"\n", "x(8)\"\n  POSITION 3\n");
+    let workspace = workspace(
+        [&dumped_code("\"\"", 2), STOCK],
+        &[("config.df", &stated), ("stock.df", STOCK)],
+    );
+    let outcome = drift(&workspace, &[]);
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    assert!(outcome.out.contains("POSITION 3 -> 2"), "{}", outcome.out);
+
+    // The database holds an initial value that is not the default of a
+    // character field, and the files say nothing.
+    let workspace = self::workspace(
+        [&dumped_code("\"abc\"", 2), STOCK],
+        &[("config.df", MINIMAL_CODE), ("stock.df", STOCK)],
+    );
+    let outcome = drift(&workspace, &[]);
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    assert!(outcome.out.contains("INITIAL"), "{}", outcome.out);
+}
+
 #[test]
 fn json_has_the_diff_the_mode_and_the_databases_of_each_object() {
     let configured = LEDGER.replace("FORMAT \"9\"", "FORMAT \"99\"");

@@ -485,7 +485,9 @@ no scratch database and needs no `[build.scratch]`. It runs in the umbrella crat
   table at all and the files hold a hidden one. Each is a `note:` line on standard error. An
   attribute that the database does not store (`CATEGORY`, `CAN-READ`, `CAN-WRITE`) is never a
   difference, and a configured `SQL-WIDTH` is the `MAX-WIDTH` that the dump shows. A table with
-  no `DUMP-NAME` in the files has its own name as the dump name, as the dump has.
+  no `DUMP-NAME` in the files has its own name as the dump name, as the dump has. A field whose files leave out `POSITION`, `ORDER` or `MAX-WIDTH` has the value that the
+  database gave it, and one with no `INITIAL` has the default of its type (`""`, `0`, `no`, `?`): neither is a
+  difference. A value that the files state is compared as it is.
 - **Fail closed.** A schema that did not load whole (an error, a directive that the loader
   does not apply, `SCHEMA0020`, or a duplicate definition in the configured files) makes no comparison: exit 2 for a configured file and exit 3
   for a dump. A dump that fails or a worker that ends is exit 3, and nothing is printed.

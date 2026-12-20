@@ -33,7 +33,7 @@ use oxabl_common::Severity;
 use oxabl_pipeline::{ConfigOverrides, configured_schema_files};
 use oxabl_schema::{
     ObjectChange, RenameHints, SCHEMA0010, SCHEMA0011, SCHEMA0020, Schema, SchemaDiff,
-    SchemaLoader, diff,
+    SchemaLoader, SchemaType, diff,
 };
 use oxabl_workspace::RealFileSystem;
 
@@ -118,6 +118,7 @@ fn compare(workspace: &BuildWorkspace, options: &Options) -> Result<ExitCode, Bu
     for note in leave_out(&configured, &dumped, &mut result) {
         eprintln!("note: {note}");
     }
+    fill_in(&dumped, &mut result);
     if !options.physical {
         result = result.logical_only();
     }
@@ -143,6 +144,61 @@ fn compare(workspace: &BuildWorkspace, options: &Options) -> Result<ExitCode, Bu
     };
     println!("{text}");
     Ok(ExitCode::from(u8::from(!result.is_empty())))
+}
+
+/// The attributes of a field that the database fills in when a `.df` leaves
+/// them out: its place in the table and the width it reserves.
+const FILLED_IN: [&str; 3] = ["POSITION", "ORDER", "MAX-WIDTH"];
+
+/// The text that a dump gives `INITIAL` of a field of this type when none was
+/// stated: the default of the type.
+fn default_initial(data_type: &SchemaType) -> &'static str {
+    match data_type {
+        SchemaType::Character | SchemaType::Longchar => "\"\"",
+        SchemaType::Integer | SchemaType::Int64 | SchemaType::Decimal => "0",
+        SchemaType::Logical => "no",
+        _ => "?",
+    }
+}
+
+/// Takes out of `result` the attribute changes of a field where the configured
+/// files state nothing and the database gives the value it fills in (the
+/// effective value is the same): `POSITION`, `ORDER`, `MAX-WIDTH`, and an
+/// `INITIAL` that is the default of the type. A value that the files state is
+/// compared as it is.
+fn fill_in(dumped: &Schema, result: &mut SchemaDiff) {
+    for table in &mut result.tables {
+        for field in &mut table.fields {
+            if field.change != ObjectChange::Changed {
+                continue;
+            }
+            let data_type = dumped
+                .table(&table.name)
+                .and_then(|t| t.field(&field.name))
+                .map(|f| &f.data_type);
+            field.attributes.retain(|attribute| {
+                let unstated = attribute.old.is_none();
+                let filled = FILLED_IN.contains(&attribute.keyword.as_str())
+                    || (attribute.keyword == "INITIAL"
+                        && data_type.is_some_and(|ty| {
+                            attribute.new.as_deref() == Some(default_initial(ty))
+                        }));
+                !(unstated && filled)
+            });
+            if field.attributes.is_empty() {
+                field.change = ObjectChange::Same;
+            }
+        }
+        table
+            .fields
+            .retain(|field| field.change != ObjectChange::Same);
+    }
+    result.tables.retain(|table| {
+        table.change != ObjectChange::Same
+            || !table.fields.is_empty()
+            || !table.indexes.is_empty()
+            || !table.attributes.is_empty()
+    });
 }
 
 /// Takes out of `result` what `dump_df.p` could not have written (step PR): a
