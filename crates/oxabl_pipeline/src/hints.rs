@@ -147,10 +147,11 @@ impl LintPipeline<'_> {
              in a root file.",
         );
         let site = |span| expanded.resolve_include_site(span);
-        let (placed, view) =
-            self.place_hints((expanded, unit), wanted, note, Some(&site), |span| {
-                expanded.resolve_root_span(span)
-            });
+        let places = transactions::Places {
+            own: &|span| expanded.resolve_root_span(span),
+            site: Some(&site),
+        };
+        let (placed, view) = self.place_hints((expanded, unit), wanted, note, places);
         let placed = if fragment && !placed.is_empty() {
             let dependence = oxabl_lint::fragment::IncludeDependence::scan(source);
             let probe = crate::lint::ExpansionProbe::new(source, expansion, self.file_system());
@@ -217,11 +218,14 @@ impl LintPipeline<'_> {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let note = format!(" Read in `{root}`, the selected include context.");
-        let (placed, mut view) =
-            self.place_hints((expanded, None), wanted, Some(&note), None, |span| {
+        let places = transactions::Places {
+            own: &|span| {
                 let (path, span, _) = expanded.resolve_include_span(span)?;
                 (same_file_key(path) == include).then_some(span)
-            });
+            },
+            site: None,
+        };
+        let (placed, mut view) = self.place_hints((expanded, None), wanted, Some(&note), places);
         view.incomplete = view.incomplete.or_else(|| {
             Some(format!(
                 "the blocks of `{root}` around this include are not shown"
@@ -230,18 +234,16 @@ impl LintPipeline<'_> {
         (order(placed), view)
     }
 
-    /// The hints of `kinds` placed by `place`, which maps an expanded span to
-    /// the shown file's bytes. The index kind needs no rule; each other kind
+    /// The hints of `kinds` placed by `places.own`, which maps an expanded span
+    /// to the shown file's bytes. The index kind needs no rule; each other kind
     /// is computed only where its rule is on. `unit`, when given, holds the
-    /// tokens and the tree of `expanded`. `site` is the view's
-    /// [`Places::site`](transactions::Places::site).
+    /// tokens and the tree of `expanded`.
     fn place_hints(
         &self,
         (expanded, unit): (&oxabl_analyze::ExpandedFile, Option<&ExpandedUnit>),
         wanted: FactsWanted,
         note: Option<&str>,
-        site: Option<&dyn Fn(Span) -> Option<Span>>,
-        place: impl Fn(Span) -> Option<Span>,
+        places: transactions::Places<'_>,
     ) -> (Vec<Placed<'static>>, TransactionView) {
         let FactsWanted {
             kinds,
@@ -297,7 +299,6 @@ impl LintPipeline<'_> {
                 source_context,
                 index,
             };
-            let places = transactions::Places { own: &place, site };
             transactions::analyse(&input, kinds, (view_wanted && !encrypted).then_some(places))
         });
         let view = if encrypted {
@@ -308,14 +309,14 @@ impl LintPipeline<'_> {
         };
         let text = expanded.text.as_str();
         let start = |span: Span| {
-            place(Span {
+            (places.own)(Span {
                 start: span.start,
                 end: span.start.saturating_add(1).min(span.end),
             })
             .map(|s| s.start)
         };
         let end = |span: Span| {
-            place(Span {
+            (places.own)(Span {
                 start: span.end.saturating_sub(1).max(span.start),
                 end: span.end,
             })
@@ -366,7 +367,7 @@ impl LintPipeline<'_> {
             match fact {
                 DatabaseHint::Lock { at, mode } => {
                     let Some(to) = end(at) else { continue };
-                    let finding = place(at).map(|s| (oxabl_lint::LK001, s));
+                    let finding = (places.own)(at).map(|s| (oxabl_lint::LK001, s));
                     let mode = mode.as_str().to_ascii_uppercase();
                     placed.push(point(
                         to,
@@ -393,7 +394,7 @@ impl LintPipeline<'_> {
                     } else {
                         oxabl_lint::DB001
                     };
-                    let finding = place(at).map(|s| (code, s));
+                    let finding = (places.own)(at).map(|s| (code, s));
                     let mut tooltip = format!(
                         "oxabl expects the compiler to use the index `{name}` for this search: {}.",
                         reason_text(reason)
@@ -426,7 +427,7 @@ impl LintPipeline<'_> {
                     let (Some(from), Some(to)) = (start(span), end(span)) else {
                         continue;
                     };
-                    let finding = place(raised_by).map(|s| (oxabl_lint::TX005, s));
+                    let finding = (places.own)(raised_by).map(|s| (oxabl_lint::TX005, s));
                     block(
                         from,
                         to,
@@ -458,7 +459,7 @@ impl LintPipeline<'_> {
                     } else {
                         oxabl_lint::TX001
                     };
-                    let finding = place(update).map(|s| (code, s));
+                    let finding = (places.own)(update).map(|s| (code, s));
                     let tooltip = if procedure {
                         format!(
                             "The main block is a transaction block because of `{}` \
