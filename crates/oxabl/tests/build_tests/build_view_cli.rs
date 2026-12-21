@@ -580,3 +580,53 @@ fn each_view_has_its_own_build_id_and_log_directory() {
         assert!(log.is_file(), "{} is the log of {id}", log.display());
     }
 }
+
+/// Waits until `met` answers, for at most 30 s.
+#[cfg(unix)]
+fn wait_until(what: &str, met: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !met() {
+        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// The workers of the killed view are not stopped here before the last view,
+/// so the test also shows that no worker holds the logs.
+#[cfg(unix)]
+#[test]
+fn a_running_view_keeps_its_log_directory_until_its_process_is_gone() {
+    let workspace = workspace();
+    workspace.write("src/hang.p", "/* FAKE-HANG */\nMESSAGE \"h\".\n");
+    let mut hung = workspace.spawn(&["--view", "listing", "src/hang.p"]);
+    wait_until("the view compiles", || !workspace.compiled().is_empty());
+    let views = workspace.path(".oxabl/build/logs/view");
+    let ids: Vec<_> = fs::read_dir(&views)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    let workers: Vec<u32> = workspace.log_lines().iter().map(|line| line.0).collect();
+    let newer_views = || {
+        for _ in 0..11 {
+            workspace
+                .build_with(&["--view", "listing", "src/a.p"])
+                .succeeded();
+        }
+    };
+
+    newer_views();
+    let kept = ids[0].join("worker-1.log").is_file();
+    hung.kill().unwrap();
+    hung.wait().unwrap();
+    newer_views();
+    let removed = !ids[0].exists();
+    for pid in workers {
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .output();
+    }
+
+    assert!(kept, "newer views removed the logs of a running view");
+    assert!(removed, "the logs of a killed view stayed");
+}

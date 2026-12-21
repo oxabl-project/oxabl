@@ -3,6 +3,9 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use oxabl_common::lock::{self, LockOutcome, WorkspaceLock};
 
 /// The start of the name of the file that `latest.log` is staged in. A crash
 /// can leave one; `Logs::create` removes them.
@@ -15,13 +18,18 @@ const KEPT_BUILDS: usize = 5;
 /// removal of old logs never counts it.
 const VIEW_LOGS: &str = "view";
 
-/// Views whose logs stay on disk.
+/// Views whose logs stay on disk, besides the views that still run.
 const KEPT_VIEWS: usize = 10;
+
+/// The lock a view holds in its log directory while it runs.
+const RUNNING_LOCK: &str = "running.lock";
 
 /// The log directory of one build.
 #[derive(Clone, Debug)]
 pub struct Logs {
     directory: PathBuf,
+    /// Held for the logs of a view, until the last clone goes.
+    _running: Option<Arc<WorkspaceLock>>,
 }
 
 impl Logs {
@@ -43,15 +51,26 @@ impl Logs {
         for old in builds.iter().take(excess).filter(|name| *name != build_id) {
             let _ = fs::remove_dir_all(parent.join(old));
         }
-        Ok(Logs { directory })
+        Ok(Logs {
+            directory,
+            _running: None,
+        })
     }
 
     /// Creates `<state>/logs/view/<id>` and removes the logs of all but the
-    /// newest views. View ids sort by time.
+    /// newest views and of the views that still run. View ids sort by time.
     pub fn create_view(state_dir: &Path, id: &str) -> io::Result<Logs> {
         let parent = state_dir.join("logs").join(VIEW_LOGS);
         let directory = parent.join(id);
-        fs::create_dir_all(&directory)?;
+        let running = match lock::try_acquire_file(&directory, RUNNING_LOCK) {
+            LockOutcome::Held(held) => held,
+            LockOutcome::Busy(_) => {
+                return Err(io::Error::other(format!("view {id} runs already")));
+            }
+            LockOutcome::Unavailable(error) => {
+                return Err(io::Error::other(format!("cannot lock view {id}: {error}")));
+            }
+        };
         let mut views: Vec<String> = fs::read_dir(&parent)?
             .filter_map(|entry| entry.ok())
             .filter(|entry| entry.path().is_dir())
@@ -60,14 +79,12 @@ impl Logs {
         views.sort();
         let excess = views.len().saturating_sub(KEPT_VIEWS);
         for old in views.iter().take(excess).filter(|name| *name != id) {
-            match fs::remove_dir_all(parent.join(old)) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                    eprintln!("warning: cannot remove the logs of view {old}: {error}");
-                }
-                _ => {}
-            }
+            remove_finished_view(&parent.join(old));
         }
-        Ok(Logs { directory })
+        Ok(Logs {
+            directory,
+            _running: Some(Arc::new(running)),
+        })
     }
 
     pub fn path(&self, worker: usize) -> PathBuf {
@@ -80,6 +97,26 @@ impl Logs {
             .create(true)
             .append(true)
             .open(self.path(worker))
+    }
+}
+
+/// Removes the logs of one view, unless its process still holds its lock.
+fn remove_finished_view(directory: &Path) {
+    match lock::try_acquire_file(directory, RUNNING_LOCK) {
+        // The lock is let go first: Windows keeps a directory that holds an
+        // open file. No view takes the lock of an old id again.
+        LockOutcome::Held(held) => drop(held),
+        LockOutcome::Busy(_) => return,
+        LockOutcome::Unavailable(error) => {
+            eprintln!("warning: cannot lock {}: {error}", directory.display());
+            return;
+        }
+    }
+    match fs::remove_dir_all(directory) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            eprintln!("warning: cannot remove {}: {error}", directory.display());
+        }
+        _ => {}
     }
 }
 
@@ -125,6 +162,23 @@ mod tests {
         assert!(state.path().join("logs/view/01A").is_dir());
         assert!(state.path().join("logs/view/01B").is_dir());
         assert!(!state.path().join("logs/b1").exists(), "builds still prune");
+    }
+
+    #[test]
+    fn newer_views_keep_the_logs_of_a_running_view_and_remove_them_after_it() {
+        let state = tempfile::tempdir().unwrap();
+        let running = Logs::create_view(state.path(), "0100").unwrap();
+        let held = running.clone();
+        drop(running);
+        for at in 1..KEPT_VIEWS + 4 {
+            Logs::create_view(state.path(), &format!("01{at:02}")).unwrap();
+        }
+        assert!(state.path().join("logs/view/0100").is_dir());
+        assert!(!state.path().join("logs/view/0101").exists());
+
+        drop(held);
+        Logs::create_view(state.path(), "0199").unwrap();
+        assert!(!state.path().join("logs/view/0100").exists());
     }
 
     #[test]

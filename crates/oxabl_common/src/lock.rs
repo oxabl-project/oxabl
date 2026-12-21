@@ -14,6 +14,7 @@ const HOLDER_SUFFIX: &str = ".holder";
 
 /// The exclusive lock on a workspace's state directory. The kernel releases it
 /// when the holder exits, so a stale lock cannot exist.
+#[derive(Debug)]
 pub struct WorkspaceLock {
     file: File,
     holder: PathBuf,
