@@ -22,6 +22,11 @@ fn reason(reason: &Reason) -> Value {
             "paths": [],
             "details": fields,
         }),
+        Reason::KeyChanged(why) => json!({
+            "kind": reason.kind(),
+            "paths": [],
+            "details": [why],
+        }),
         Reason::Unverified(note) => json!({
             "kind": reason.kind(),
             "paths": [],

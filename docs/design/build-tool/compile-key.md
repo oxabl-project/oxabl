@@ -820,6 +820,8 @@ digest = derive_key("oxabl 2026-11 propath tree v1",
                     u64(n) || for each file sorted by path bytes: str(path) hash(hash of the bytes))
 ```
 
+The plan keeps one digest for each tree, not a hash for each file, so it cannot name the file of a tree that changed: when no file of the closure changed, the reason of the unit is `key-changed` (a file below the root or a `$DLC` directory changed).
+
 The closure files are the files that oxabl read for the unit (the unit's analysis, its
 includes, the classes it names), as for a parsed closure. There are two kinds of tree.
 

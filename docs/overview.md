@@ -188,6 +188,7 @@ Once a build has recorded results, these reasons come from them (the first that 
 | `new` | The unit has no result. |
 | `failed` | The last compile failed. |
 | `source-changed`, `dependency-changed`, `closure-changed` | As above, now against the last result: a file counts when it changed in a later refresh than the one the result was made from. With `--probe` the key sections that differ name the reason. |
+| `key-changed` | The closure part of the compile key differs and no file of the closure changed; the detail says why, for example that a file below the root changed under a `propath-tree` key of encrypted source (`--probe` only). |
 | `propath-changed` | The unit PROPATH differs from the last compile (`--probe` only). |
 | `environment-changed` | The environment differs from the last compile; the fields are listed, for example `cpcoll` or `schema: ledger` (`--probe` only). |
 | `options-changed` | `[build.compile]` or the requested outputs differ (`--probe` only). |
