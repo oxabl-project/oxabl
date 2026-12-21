@@ -20,6 +20,7 @@ pub mod implicit_transaction;
 pub mod lob_field_misuse;
 pub mod lock_outlives_transaction;
 pub mod lock_upgrade_in_loop;
+pub mod locked_never_true;
 pub mod member_call_mismatch;
 pub mod memptr_not_freed;
 pub mod missing_no_undo;
@@ -123,6 +124,8 @@ pub const LK001: &str = "LK001";
 pub const LK002: &str = "LK002";
 /// Diagnostic code for `lock-upgrade-in-loop` (LK003).
 pub const LK003: &str = "LK003";
+/// Diagnostic code for `locked-never-true` (LK004).
+pub const LK004: &str = "LK004";
 
 /// Diagnostic code for `find-in-loop` (DB001).
 pub const DB001: &str = "DB001";

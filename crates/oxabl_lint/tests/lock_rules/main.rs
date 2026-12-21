@@ -1,6 +1,6 @@
 //! End-to-end coverage for the rules over `oxabl_scope`: the `strict.locks`
 //! rules `default-lock` (LK001), `lock-outlives-transaction` (LK002) and
-//! `lock-upgrade-in-loop` (LK003), and the `strict.transactions` rules
+//! `lock-upgrade-in-loop` (LK003) and `locked-never-true` (LK004), and the `strict.transactions` rules
 //! `implicit-transaction` (TX001), `procedure-wide-transaction` (TX002),
 //! `transaction-spans-ui` (TX003), `transaction-spans-call` (TX004) and
 //! `scope-widened` (TX005), the `strict.access` rules `find-in-loop`
@@ -21,6 +21,7 @@ mod gate;
 mod lk001_default_lock;
 mod lk002_lock_outlives_transaction;
 mod lk003_lock_upgrade_in_loop;
+mod lk004_locked_never_true;
 mod nl003_field_after_failed_find;
 mod nl004_nullable_db_field;
 mod registry_run;

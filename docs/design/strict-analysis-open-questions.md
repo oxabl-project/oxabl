@@ -637,6 +637,7 @@ carry.
 | L3 | A record read with `SHARE-LOCK` and then changed in a transaction is upgraded to `EXCLUSIVE-LOCK` at the change. A change to a record read with `NO-LOCK` is a run-time error. The model marks a read `written` when a write to the same buffer, in the same scope of that buffer, may run after the read: the input LK001 needs to know whether `NO-LOCK` is a safe fix. A write in the read's routine may run after it when it comes later in the text, or when an iterating block (`REPEAT`, `FOR`, `DO WHILE`, `DO ... TO`) inside the scope holds both the read and the write: the next iteration writes the record the read gave. The scope block itself counts as iterating, on purpose: when a `REPEAT` or `FOR` scopes the buffer, the record may be released at the end of each iteration, so the earlier write could not touch it (Recalled, to be confirmed by the `LISTING`/oracle gate), but the model does not rely on that. The cost is a `written` that is Yes where No is true, so LK001 suggests `EXCLUSIVE-LOCK` where `NO-LOCK` is safe: the safe direction. A write in another routine of a scope raised across routines (B2) runs whenever that routine is called, so the answer is Unknown (`unit-order`). When no such write exists but the buffer is passed to a call that may run after the read (`RUN p (BUFFER b)`, `f(BUFFER b)`), or it is a shared buffer and such a `RUN` is in the unit, the answer is Unknown (`callee`); a statement form the model does not know that names the buffer gives Unknown (`skipped-statement`). | Recalled, medium; the `written` test is Inferred (it reads blocks, not paths). | `locks.p`, `written_order.p` |
 | L4 | **Lifetime.** A lock taken in a transaction is held until the transaction ends. If the buffer's scope is still open then, an `EXCLUSIVE-LOCK` is downgraded to `SHARE-LOCK`, held until the scope ends, the buffer reads another record, or `RELEASE`. A `SHARE-LOCK` taken outside a transaction is released when the buffer's record changes or its scope ends. This is why LK002 compares a buffer's scope with its transaction block. | Documented for the end of the transaction; Recalled, medium, for the downgrade. | LK002 tests in `oxabl_lint` |
 | L5 | A lock phrase that the text does not show gives Unknown (`unexpanded-include`). That is a read with no visible lock phrase where, after the record phrase, the preprocessor replaced a reference with nothing (an include it did not find, a `{&name}` with no value, a `{N}` with no argument; not inside a string), or a reference stays unexpanded (`--no-preprocess`). The hidden text may be `EXCLUSIVE-LOCK`, so the block's transaction is Unknown too unless an update decides it. In an include checked alone, such a reference anywhere in the read does the same, because the includer's definitions are missing. An undefined `{&name}` expands to nothing in the compiler as well; it still counts, because the author put the reference where a lock phrase goes. | Inferred. | `hidden_lock.p` |
+| L6 | `LOCKED b` is true only after a `FIND ... NO-WAIT` or `GET ... NO-WAIT` of `b` that another session's lock stopped. A `FIND` without `NO-WAIT` waits for the lock, so `LOCKED b` is false after it. | Documented. | LK004 tests in `oxabl_lint` |
 
 ### 7.5 What `COMPILE ... LISTING` shows
 
@@ -696,11 +697,11 @@ with both sides.
 
 ### 7.7 The lock rules (M3)
 
-LK001, LK002 and LK003 (`strict.locks`, preview, warning) select findings from `oxabl_scope`;
-`oxabl_lint` computes one analysis per file through `RunShared`, and only when one of the three
+LK001 to LK004 (`strict.locks`, preview, warning) select findings from `oxabl_scope`;
+`oxabl_lint` computes one analysis per file through `RunShared`, and only when one of these
 rules is enabled. They are routed like the `HD` rules (section 3, "Handle rules in includes").
 
-Common to the three rules:
+Common to these rules:
 
 - **Unknown is silent.** A file with a file-level Unknown (recovered parse, unexpanded include,
   past the work budget) gets no finding. A buffer whose scope is Unknown or external gets no LK002
@@ -743,6 +744,8 @@ phrase, or a `FIND` or `GET` before it). "Every iteration": the end of the loop 
 from its start on normal edges, but not around the upgrade. An upgrade with `NO-WAIT` is not
 reported: the loop then skips records that another session holds, which a loop that reads with
 `EXCLUSIVE-LOCK` cannot do.
+
+LK004 rests on L6 and needs a candidate `LOCKED` test in the file before it builds anything. It solves, on the flow graph of the routine, which search of the buffer may have run last, and reports the test only when every such search is a `FIND` with `SHARE-LOCK` (written or default) or `EXCLUSIVE-LOCK` and no `NO-WAIT`. A path with no search in the routine, a `NO-LOCK` read, a `GET`, a `FOR` phrase, a `NO-WAIT` search and a `FIND` that raised leave the answer open. So does a buffer that is shared, a parameter, a trigger buffer, passed to a call, named through `BUFFER b` or by a statement the model does not know, or searched with `NO-WAIT` by another routine of the file.
 
 **Corpus check (verified, counts only).** Over two large real corpora, with their schemas, the
 three rules ran with no panic. LK001 gave 5,321 and 466 findings, 96 % and 82 % of them on

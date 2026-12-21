@@ -93,6 +93,7 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | LK001 | default-lock | `FIND`, `FOR EACH` or `CAN-FIND` without an explicit lock (defaults to `SHARE-LOCK`) | Yes, `NO-LOCK` when the buffer is never written in scope |
 | LK002 | lock-outlives-transaction | Record still held `SHARE-LOCK` after its transaction ends because the buffer scope is wider | No |
 | LK003 | lock-upgrade-in-loop | `NO-LOCK` read followed by `FIND CURRENT EXCLUSIVE-LOCK` on every iteration | No |
+| LK004 | locked-never-true | `LOCKED` tested after a `FIND` without `NO-WAIT`, which waits for the lock | No |
 | DB001 | find-in-loop | `FIND` or `CAN-FIND` per iteration of a `FOR EACH` or query (N+1) | No |
 | DB002 | whole-index-scan | `WHERE` clause not bracketed by any index | No |
 | DB003 | order-from-index | `FOR EACH` without `BY` where the order is consumed (output, `FIRST-OF`, `FIRST`/`LAST`) | No |

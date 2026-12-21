@@ -123,6 +123,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
                 warning
             ),
             ("LK003", "lock-upgrade-in-loop", "strict.locks", warning),
+            ("LK004", "locked-never-true", "strict.locks", warning),
             (
                 "TX001",
                 "implicit-transaction",
