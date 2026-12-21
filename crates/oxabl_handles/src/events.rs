@@ -1235,6 +1235,22 @@ fn tokens(src: &str, span: Span) -> impl Iterator<Item = Kind> + '_ {
         .take_while(|k| *k != Kind::Eof)
 }
 
+/// Whether the text at `span` names the variable `name`, also as
+/// `THIS-OBJECT:name`.
+pub(crate) fn names_variable(src: &str, span: Span, name: &str) -> bool {
+    let text = src
+        .get(span.start as usize..span.end as usize)
+        .unwrap_or("");
+    Lexer::new(text)
+        .take_while(|t| t.kind != Kind::Eof)
+        .any(|t| {
+            let word = t.slice(text);
+            word.rsplit(':')
+                .next()
+                .is_some_and(|w| w.eq_ignore_ascii_case(name))
+        })
+}
+
 /// Whether the statement at `span` runs a procedure, calls a function or
 /// method, reads an attribute, or touches a database record: where a raised
 /// condition most likely comes from.

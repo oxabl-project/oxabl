@@ -33,6 +33,17 @@
 //! One diagnostic per `RUN ... PERSISTENT SET h` on the `RUN`. The loss must
 //! happen on a path that raises nothing.
 //!
+//! A class loses one too when a method runs into the same field again. That is
+//! reported when all of this holds, and not otherwise:
+//!
+//! - the method is `PUBLIC` and `h` is a `PRIVATE` variable of the class;
+//! - every call that raises nothing reaches the `RUN`: no `IF`, `CASE`,
+//!   `DO WHILE` or early `RETURN` decides it, and nothing before it names `h`;
+//! - the method can return with the procedure still in `h`;
+//! - no member but a constructor or destructor deletes `h`, assigns it or
+//!   hands it on;
+//! - every include of the file arrived.
+//!
 //! Not reported:
 //!
 //! - `RUN prog.p PERSISTENT` without `SET`: it keeps no handle here, which is
@@ -57,7 +68,7 @@
 
 use oxabl_ast::StmtList;
 use oxabl_common::{Diagnostic, Severity};
-use oxabl_handles::{FileHandles, ObjectKind};
+use oxabl_handles::{FileHandles, Object, ObjectKind};
 use oxabl_semantic::{AnalysisContext, Semantic};
 
 use super::HD003;
@@ -90,6 +101,13 @@ pub fn check(handles: &FileHandles, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     }
     let mut diags = Vec::new();
     for (unit, o) in handles.objects() {
+        if o.overwritten_on_next_call {
+            // A member the file does not show may delete the procedure.
+            if ctx.elided_includes.is_empty() {
+                diags.push(overwrite(ctx, o));
+            }
+            continue;
+        }
         if o.kind != ObjectKind::PersistentProcedure || !o.leaks_on_normal_path() {
             continue;
         }
@@ -115,4 +133,22 @@ pub fn check(handles: &FileHandles, ctx: &AnalysisContext) -> Vec<Diagnostic> {
         diags.push(with_fragment_note(d, includer_may_free(ctx, unit, leak)));
     }
     diags
+}
+
+/// The finding for a procedure a method runs into a field on every call.
+fn overwrite(ctx: &AnalysisContext, o: &Object) -> Diagnostic {
+    let holder = o.holder.as_deref().unwrap_or("the handle");
+    warning(
+        ctx,
+        HD003,
+        format!(
+            "`{holder}` may still hold a running procedure from an earlier call; this \
+             overwrites it without deleting it"
+        ),
+        format!(
+            "Run it only when there is none (`IF NOT VALID-HANDLE({holder}) THEN RUN ...`), \
+             or delete the procedure before the method returns."
+        ),
+        o.create.span,
+    )
 }

@@ -46,6 +46,9 @@ pub(crate) fn dump(fh: &FileHandles, source: &str) -> String {
                 }
             }
             out.push('\n');
+            if o.overwritten_on_next_call {
+                out.push_str("    overwritten-on-next-call\n");
+            }
             for f in &o.frees {
                 let _ = writeln!(
                     out,

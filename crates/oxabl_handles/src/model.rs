@@ -444,6 +444,10 @@ pub struct Object {
     pub leaks: Vec<Leak>,
     pub opaque: Vec<Opaque>,
     pub verdict: Verdict,
+    /// A persistent procedure that a public method runs into a private field on
+    /// every call, and that the field still holds when the method returns: the
+    /// next call overwrites it. No other member of the class manages the field.
+    pub overwritten_on_next_call: bool,
 }
 
 impl Object {

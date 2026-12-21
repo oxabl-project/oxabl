@@ -49,6 +49,19 @@ pub fn check_with_include(rule: RuleFn, source: &str, include_len: u32) -> Vec<D
     rule(program.statements, &sem, &ctx)
 }
 
+/// [`check`] for a file with an include at byte `at` that did not arrive.
+pub fn check_without_include(rule: RuleFn, source: &str, at: u32) -> Vec<Diagnostic> {
+    let tokens = tokenize(source);
+    let program = Parser::new(&tokens, source).parse_program();
+    assert!(program.errors.is_empty(), "{:?}", program.errors);
+    let schema = Schema::empty();
+    let includes = [at];
+    let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools)
+        .with_elided_includes(&includes);
+    let sem = analyze_file(program.statements, &ctx);
+    rule(program.statements, &sem, &ctx)
+}
+
 fn check_in(rule: RuleFn, source: &str, context: SourceContext) -> Vec<Diagnostic> {
     let tokens = tokenize(source);
     let program = Parser::new(&tokens, source).parse_program();
