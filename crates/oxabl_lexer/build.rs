@@ -626,6 +626,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "sub-total",
             "subscribe",
             "system-dialog",
+            "system-help",
             "table",
             "table-handle",
             "table-number",

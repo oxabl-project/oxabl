@@ -1963,6 +1963,7 @@ impl<'a> Parser<'a> {
                 // COMPILE appears as an ordinary identifier in variable names (e.g. "comp" is a
                 // valid variable name even though "comp" is the min abbreviation of COMPILE)
                 | Kind::Compile
+                | Kind::SystemHelp
                 // ENUM is a reserved keyword but appears as a field name in DEFINE TEMP-TABLE (field enum as int)
                 | Kind::KwEnum
         )

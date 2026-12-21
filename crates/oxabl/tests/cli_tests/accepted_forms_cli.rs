@@ -118,3 +118,26 @@ fn through_does_not_read_the_program_name() {
     );
     assert_eq!(found, ["1 LINT0002 unused variable `tty`"]);
 }
+
+#[test]
+fn system_help_is_a_statement() {
+    no_findings(
+        "define variable iContext as integer no-undo.\n\
+         iContext = 2.\n\
+         system-help file-info:full-pathname contents.\n\
+         system-help file-info:full-pathname context iContext.\n\
+         SYSTEM-HELP file-info:full-pathname position maximize.\n",
+    );
+}
+
+/// `system-help` is not a reserved word, so it stays a name. The value assigned
+/// to it is read like any other, which a skipped statement would not do.
+#[test]
+fn system_help_stays_a_name() {
+    let found = findings(
+        "define variable system-help as integer no-undo.\n\
+         system-help = missing.\n\
+         message system-help.\n",
+    );
+    assert_eq!(found, ["2 LINT0001 undefined symbol `missing`"]);
+}

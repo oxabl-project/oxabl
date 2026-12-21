@@ -169,6 +169,7 @@ pub enum Kind {
     EndEnum,
     Connect,
     Compile,
+    SystemHelp,
 
     // Functions
     Accum,
@@ -669,7 +670,7 @@ pub enum Kind {
 
 impl Kind {
     /// The number of kinds.
-    pub const COUNT: usize = 626;
+    pub const COUNT: usize = 627;
 
     /// Every kind, in the order of the enum: `Kind::ALL[k as usize] == k`.
     pub const ALL: [Kind; Kind::COUNT] = [
@@ -825,6 +826,7 @@ impl Kind {
         Kind::EndEnum,
         Kind::Connect,
         Kind::Compile,
+        Kind::SystemHelp,
         Kind::Accum,
         Kind::Alias,
         Kind::Cast,
@@ -1316,7 +1318,7 @@ const _: () = {
 /// Every keyword spelling, in lower case, with its kind: each name from its
 /// shortest abbreviation to its full length. `keywords.rs` builds the hash
 /// table of the keyword matcher from it at compile time.
-pub(crate) static SPELLINGS: [(&[u8], Kind); 1001] = [
+pub(crate) static SPELLINGS: [(&[u8], Kind); 1002] = [
     (b"&else", Kind::PreprocElse),
     (b"&elseif", Kind::PreprocElseif),
     (b"&endif", Kind::PreprocEndif),
@@ -2217,6 +2219,7 @@ pub(crate) static SPELLINGS: [(&[u8], Kind); 1001] = [
     (b"sub-total", Kind::SubTotal),
     (b"subscribe", Kind::Subscribe),
     (b"system-dialog", Kind::SystemDialog),
+    (b"system-help", Kind::SystemHelp),
     (b"table", Kind::Table),
     (b"table-handle", Kind::TableHandle),
     (b"table-number", Kind::TableNumber),

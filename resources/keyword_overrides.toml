@@ -1176,3 +1176,9 @@ keyword_type = "Phrase"
 name = "PRINTER"
 reserved = false
 keyword_type = "Option"
+
+# The SYSTEM-HELP statement. Unreserved, so it stays a valid name.
+[[add]]
+name = "SYSTEM-HELP"
+reserved = false
+keyword_type = "Statement"

@@ -548,6 +548,13 @@ impl Parser<'_> {
                 let (_, hi) = self.skip_to_period();
                 Some(Ok(self.skipped_stmt(hi)))
             }
+            // SYSTEM-HELP file [WINDOW-NAME name] topic-phrase. Its operands are
+            // harvested.
+            Kind::SystemHelp => {
+                self.advance();
+                let (_, hi) = self.skip_to_statement_end();
+                Some(Ok(self.skipped_stmt(hi)))
+            }
             // PAGE / DISABLE / ENABLE / ACCUMULATE / DOWN / OPEN / APPLY / STATUS /
             // CLEAR / HIDE — skip to end.
             // Uses skip_to_statement_end() (not skip_to_period()) so that field-access dots
