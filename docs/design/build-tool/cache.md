@@ -46,7 +46,12 @@ directory per output kind.
 The output name is defined in
 [compile-key.md](compile-key.md#the-unit-propath-and-the-compile-name): with `[build].rcode = "beside-source"`
 it is the unit path of every unit (`src/a/x.p` gives `r/src/a/x.r`). So two class units of
-one name below two package roots never share an artifact path in a fetch stage. The keys of
+one name below two package roots never share an artifact path in a fetch stage. An entry class
+that compiles from its own directory
+([compile-key.md](compile-key.md#a-class-that-buildentry_classes-lists)) has the
+unit path as its output name in both modes, so its artifact is `r/src/api/Handler.r`; its key
+has the mode, so its entry never meets the entry of another unit of the same compile name and
+PROPATH (not tested against the cache yet). The keys of
 the two modes differ (the unit PROPATH of `beside-source` has no `$OUT`), so their entries
 never meet. A fetch in place installs each file beside its source with the same rename as
 a compile.

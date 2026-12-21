@@ -25,6 +25,18 @@ Never put passwords in `oxabl.toml`; use the project's existing `.pf`.
 
 On Windows the command starts `_progres.exe`, and `[workspace.preprocessor]` must set `opsys = "WIN32"`: the default is `UNIX`, and the build stops with `the analysis and the worker disagree on predefined names` while the two differ.
 
+A class that the runtime loads by its configuration (a PASOE web handler) and that no code names has no package and sits in a directory that is not on the PROPATH, so `oxabl build` skips it with `package-root-not-on-propath: <dir>`. List it to compile it from its own directory:
+
+```toml
+[workspace]
+name = "acme"
+
+[build]
+entry_classes = ["web/OrderHandler.cls", "web/auth/LoginHandler.cls"]
+```
+
+Each entry is the exact path of a `.cls` file relative to the root, written with `/` (no glob). It is your word that no code names the class: `oxabl build` and `oxabl build --plan --probe` exit 2 and name the entry when the list is wrong (no such file, excluded, a name with a package, a name that is not the file name) or when a unit, an unresolved class name or another unit's r-code contradicts it. An unlisted class stays skipped.
+
 A program that uses a database alias made at run time (`CREATE ALIAS`) compiles only when the alias exists, and a `.pf` cannot make one. Set `[build.workers].startup = "tools/startup.p"`: each worker runs that program once before its first compile. The path is relative to the root. A program that fails, or prints an error message (also one it handles itself), stops the build with exit 2 and its messages; use `NO-ERROR` for an error it must ignore. The worker runs a private copy of the program, made in `<state>/startup` (mode 0700), never a `.r` beside it; the copy has the extension of the file, so a `.r` program runs as r-code. A change of the program, or of a file it includes, rebuilds every unit. A program that the startup program `RUN`s is not in the key and its `.r` may run, so a `.p` startup program with a `RUN` of a program file, or one that oxabl cannot read whole, gives no key (`startup-untracked`). A program that changes after the worker read it gives no key in that build (`startup-changed`).
 
 ## No OpenEdge available

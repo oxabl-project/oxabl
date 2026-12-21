@@ -508,6 +508,37 @@ fn a_class_unit_that_cannot_compile_where_it_is_leaves_the_observed_key_in_place
 }
 
 #[test]
+fn a_listed_class_unit_that_compiles_from_its_own_directory_stays_in_the_observed_key() {
+    let workspace = class_user();
+    workspace.build_keys("entry_classes = [\"src/tools/Helper.cls\"]");
+    workspace.write(
+        "src/tools/Helper.cls",
+        "CLASS Helper:\n    METHOD PUBLIC VOID Run():\n    END METHOD.\nEND CLASS.\n",
+    );
+    workspace.build().succeeded();
+
+    let plan = workspace.plan();
+    let class = unit(&plan, "src/tools/Helper.cls");
+    assert_eq!(class["compile_mode"], "own-directory", "{plan}");
+    assert_eq!(class["action"], "up-to-date", "{plan}");
+    let enc = unit(&plan, "src/enc.p");
+    assert_eq!(enc["closure"], "observed", "{plan}");
+    assert_eq!(enc["action"], "up-to-date", "{plan}");
+
+    workspace.write(
+        "src/tools/Helper.cls",
+        "CLASS Helper:\n    METHOD PUBLIC VOID Run2():\n    END METHOD.\nEND CLASS.\n",
+    );
+    let plan = workspace.plan();
+    assert_eq!(
+        unit(&plan, "src/enc.p")["action"],
+        "rebuild",
+        "the bytes of the class are in the key: {plan}"
+    );
+    assert_eq!(unit(&plan, "src/tools/Helper.cls")["action"], "rebuild");
+}
+
+#[test]
 fn an_encrypted_unit_never_gets_an_observed_key() {
     let workspace = Built::new();
     workspace.write("src/inc/seen.i", "DEFINE VARIABLE a AS INTEGER NO-UNDO.\n");

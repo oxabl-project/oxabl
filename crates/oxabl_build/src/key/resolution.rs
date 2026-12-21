@@ -26,6 +26,8 @@ use crate::paths::PathMap;
 use crate::paths::propath::{OUT, library_name};
 use crate::refresh::Outcome;
 
+mod own;
+
 /// A condition a named edge fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Failed {
@@ -219,6 +221,9 @@ enum Read {
 pub struct Resolver<'a> {
     paths: &'a PathMap,
     propaths: &'a [Vec<String>],
+    /// How many of `propaths` are shared by several units. The checks across
+    /// PROPATH ids read these only; the rest belong to one directory each.
+    shared: usize,
     units: Units<'a>,
     listings: FxHashMap<std::path::PathBuf, Option<Rc<FxHashSet<String>>>>,
     exists: FxHashMap<(String, String), Option<String>>,
@@ -275,10 +280,16 @@ fn sorted(files: BTreeSet<String>) -> Vec<String> {
 }
 
 impl<'a> Resolver<'a> {
-    pub fn new(paths: &'a PathMap, propaths: &'a [Vec<String>], units: Units<'a>) -> Self {
+    pub fn new(
+        paths: &'a PathMap,
+        propaths: &'a [Vec<String>],
+        shared: usize,
+        units: Units<'a>,
+    ) -> Self {
         Resolver {
             paths,
             propaths,
+            shared,
             units,
             listings: FxHashMap::default(),
             exists: FxHashMap::default(),
@@ -294,7 +305,7 @@ impl<'a> Resolver<'a> {
     }
 
     fn several(&self) -> bool {
-        self.propaths.len() > 1
+        self.shared > 1
     }
 
     fn listing(&mut self, dir: &Path) -> Option<Rc<FxHashSet<String>>> {
@@ -460,7 +471,7 @@ impl<'a> Resolver<'a> {
                     _ => {}
                 }
                 if self.several() {
-                    for other in 0..self.propaths.len() {
+                    for other in 0..self.shared {
                         let hit = self.class_hit(other, &stem);
                         if let Some(file) = hit.file.as_deref()
                             && file != target_path
@@ -517,7 +528,7 @@ impl<'a> Resolver<'a> {
                     failed.insert(Failed::U3);
                     files.extend(own.file.clone());
                 }
-                for other in (0..self.propaths.len()).filter(|_| every) {
+                for other in (0..self.shared).filter(|_| every) {
                     let hit = self.hit(other, &names, *exact_only);
                     if let Some(file) = hit.file.as_ref().filter(|file| *file != target_path) {
                         failed.insert(Failed::U1);

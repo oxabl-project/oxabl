@@ -6,8 +6,10 @@ use super::reasons::{Named, Reason};
 use super::stored::Stored;
 use crate::graph::{Graph, Reverse, Scratch};
 use crate::key::compute::{Keyed, UnitKey};
+use crate::key::layout::Skips;
 use crate::output::OutputLayout;
 use crate::paths::PathMap;
+use crate::paths::propath::CompileMode;
 use crate::refresh::Outcome;
 use crate::store::{OutputRow, Results, StoredEnvironment};
 
@@ -44,6 +46,26 @@ pub struct Plan {
     pub restat: Vec<(u32, OutputRow)>,
     /// The environment of the last build, when this plan did not probe.
     pub stored_environment: Option<StoredEnvironment>,
+    /// The units that compile from their own directory, when the plan has no
+    /// keys to say so, sorted by path.
+    pub own_directory: Vec<String>,
+}
+
+impl Plan {
+    /// Whether the unit `path` compiles from its own directory: the key phase
+    /// says so, or, with no keys, the layout of the paths and the
+    /// configuration.
+    pub fn compiles_from_own_directory(&self, path: &str) -> bool {
+        match &self.keys {
+            Some(keys) => keys.get(path).is_some_and(|state| {
+                state.compile_name.is_some() && state.compile_mode == CompileMode::OwnDirectory
+            }),
+            None => self
+                .own_directory
+                .binary_search_by(|own| own.as_str().cmp(path))
+                .is_ok(),
+        }
+    }
 }
 
 /// What the store knows from earlier builds.
@@ -115,7 +137,7 @@ pub fn decide(
     paths: &PathMap,
     named: &[std::path::PathBuf],
     keyed: Option<Keyed>,
-    skips: Option<Vec<Option<String>>>,
+    skips: Option<Skips>,
     stored: Option<StoredInputs<'_>>,
 ) -> Plan {
     let after = &outcome.after;
@@ -171,7 +193,9 @@ pub fn decide(
             Some(key) => key
                 .skipped
                 .then(|| key.unkeyable.first().cloned().unwrap_or_default()),
-            None => skips.as_ref().and_then(|skips| skips[position].clone()),
+            None => skips
+                .as_ref()
+                .and_then(|skips| skips.reasons[position].clone()),
         };
         if let Some(reason) = skip {
             skipped.push(name);
@@ -236,7 +260,17 @@ pub fn decide(
             .collect();
         PlanKeys { keyed, index }
     });
+    let mut own_directory: Vec<String> = match (&keys, &skips) {
+        (None, Some(skips)) => skips
+            .own
+            .iter()
+            .map(|position| outcome.name(outcome.units[*position]).to_string())
+            .collect(),
+        _ => Vec::new(),
+    };
+    own_directory.sort_unstable();
     Plan {
+        own_directory,
         rebuild,
         unchanged,
         skipped,

@@ -15,6 +15,7 @@ use super::environment::Environment;
 use super::keyability::{ExternalPackage, Resolved, Rules, Verdict};
 use super::layout::{Layout, Placed, lay_out, search};
 use super::options::CompileSettings;
+use super::own_directory::check_references;
 use super::resolution::{ClassResolution, InPlace, ResolutionSummary, Resolver, Units};
 use super::startup;
 use super::tree::{self, ReadSet, ReadsKind, Verifier};
@@ -22,7 +23,7 @@ use crate::config::{BuildWorkspace, Excludes};
 use crate::graph::Scratch;
 use crate::observe::class_listing;
 use crate::output::in_place::rcode_path;
-use crate::paths::propath::{OUT, Placement, is_class_unit, library_name};
+use crate::paths::propath::{CompileMode, OUT, Placement, is_class_unit, library_name};
 use crate::paths::{Declared, PathMap};
 use crate::refresh::{Content, Observed, Outcome, parallel};
 use crate::store::Components;
@@ -42,6 +43,8 @@ pub struct UnitKey {
     /// skipped. Empty when there is a key.
     pub unkeyable: Vec<String>,
     pub skipped: bool,
+    /// How the compile finds the unit; `Propath` for a skipped unit.
+    pub compile_mode: CompileMode,
     /// The index of the unit PROPATH in [`Keyed::propaths`].
     pub propath: Option<usize>,
     /// The unit has no key from its source only because oxabl cannot read its
@@ -99,10 +102,22 @@ impl KeyBase {
         source: ClosureSource<'_>,
         propath: usize,
     ) -> ([u8; 32], Components) {
+        self.key_in(unit, CompileMode::Propath, (closure, source), propath)
+    }
+
+    /// [`KeyBase::key`] for a unit compiled in `mode`.
+    pub fn key_in(
+        &self,
+        unit: (&str, &str, [u8; 32]),
+        mode: CompileMode,
+        (closure, source): (&[ClosureFile<'_>], ClosureSource<'_>),
+        propath: usize,
+    ) -> ([u8; 32], Components) {
         let (unit_path, compile_name, unit_content) = unit;
         let material = Material {
             unit_path,
             compile_name,
+            mode,
             unit_content,
             closure,
             source,
@@ -325,7 +340,8 @@ pub fn compute(
         .map(|l| l.entry.clone())
         .collect();
     let search = search(workspace, &paths, defaults).map_err(config_error)?;
-    let layout = lay_out(outcome, &paths, &search);
+    let layout = lay_out(outcome, &paths, &search, settings).map_err(config_error)?;
+    check_references(outcome, &layout, &search).map_err(config_error)?;
 
     let active: Vec<usize> = (0..outcome.units.len())
         .filter(|at| !matches!(layout.units[*at].placement, Placement::Skipped(_)))
@@ -388,7 +404,7 @@ pub fn compute(
         &closures,
         &class_sources,
     );
-    let mut resolver = Resolver::new(&paths, &layout.propaths, units);
+    let mut resolver = Resolver::new(&paths, &layout.propaths, layout.shared, units);
     if search.has_root_relative() {
         let written = class_units_with_written_names(&layout, (&active, &active_ids));
         misread_classes(
@@ -406,6 +422,13 @@ pub fn compute(
         );
     }
 
+    own_directory_reads(
+        outcome,
+        &layout,
+        (&active, &active_ids),
+        &mut resolver,
+        &mut verdicts,
+    );
     let resolutions = resolve(
         outcome,
         &mut resolver,
@@ -560,7 +583,7 @@ pub fn compute(
         let verdict = &verdicts[*k];
         let at = active[*k];
         let unit = active_ids[*k];
-        let Placement::Compiles { name, .. } = &layout.units[at].placement else {
+        let Placement::Compiles { name, mode, .. } = &layout.units[at].placement else {
             return Err(Vec::new());
         };
         let Content::Hash(unit_content) = outcome.content_of(unit) else {
@@ -614,7 +637,11 @@ pub fn compute(
             ClosureSource::Observed => Made::Observed,
             _ => Made::Parsed,
         };
-        Ok((base.key(unit, &files, source, propath), made, ids))
+        Ok((
+            base.key_in(unit, *mode, (&files, source), propath),
+            made,
+            ids,
+        ))
     });
 
     let mut units: Vec<UnitKey> = layout
@@ -627,9 +654,10 @@ pub fn compute(
                 propath: placed.propath,
                 ..UnitKey::default()
             },
-            Placement::Compiles { name, output } => UnitKey {
+            Placement::Compiles { name, output, mode } => UnitKey {
                 compile_name: Some(name.clone()),
                 output_name: Some(output.clone()),
+                compile_mode: *mode,
                 propath: placed.propath,
                 ..UnitKey::default()
             },
@@ -696,7 +724,7 @@ pub fn compute(
             shown.join(", ")
         ));
     }
-    let class_resolution = (layout.propaths.len() > 1).then(|| summarise(&units));
+    let class_resolution = (layout.shared > 1).then(|| summarise(&units));
     let propaths = base
         .propaths
         .iter()
@@ -793,12 +821,17 @@ fn resolver_units<'a>(
             units.propath.insert(*id, propath);
         }
         units.closure.insert(*id, closure.as_slice());
-        let Placement::Compiles { output, .. } = &placed.placement else {
+        let Placement::Compiles { output, mode, .. } = &placed.placement else {
             continue;
         };
         let Some(stem) = output.strip_suffix(".cls").filter(|_| placed.class) else {
             continue;
         };
+        // The list says that no code names this class, so no compile binds
+        // its r-code.
+        if *mode == CompileMode::OwnDirectory {
+            continue;
+        }
         if !beside_source {
             units.out.insert(stem.to_string(), *id);
         }
@@ -858,7 +891,7 @@ fn resolve(
     closures: &[Vec<u32>],
     verdicts: &mut [Verdict],
 ) -> Vec<Option<ClassResolution>> {
-    let several = layout.propaths.len() > 1;
+    let several = layout.shared > 1;
     let mut resolutions = Vec::with_capacity(active.len());
     for (k, (unit, closure)) in active_ids.iter().zip(closures).enumerate() {
         let class_sources = resolver.units().class_sources;
@@ -878,6 +911,29 @@ fn resolve(
         resolutions.push(several.then_some(resolution));
     }
     resolutions
+}
+
+/// K10 for the classes that compile from their own directory: what their own
+/// PROPATH reads is checked for those classes alone, so a workspace with none
+/// pays nothing.
+fn own_directory_reads(
+    outcome: &Outcome,
+    layout: &Layout,
+    (active, active_ids): (&[usize], &[u32]),
+    resolver: &mut Resolver<'_>,
+    verdicts: &mut [Verdict],
+) {
+    for at in &layout.own {
+        let Ok(k) = active.binary_search(at) else {
+            continue;
+        };
+        let Some(own) = layout.units[*at].propath else {
+            continue;
+        };
+        for misread in resolver.own_reads(outcome, active_ids[k], own) {
+            verdicts[k].add_reason(10, misread.reason());
+        }
+    }
 }
 
 /// The class units whose analysis searched what their own compile does.

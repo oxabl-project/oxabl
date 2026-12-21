@@ -360,6 +360,19 @@ reasons come from the paths and the configuration only, so every plan reports th
 without `--probe`, before and after a build: the worker's DLC default entries come after
 every workspace entry and cannot hold or shadow a unit under the root.
 
+A class that `[build].entry_classes` lists is the one exception: a class with no package whose
+directory is not on the PROPATH, which the runtime loads by configuration, compiles by its file
+name from its own directory
+([compile-key.md](build-tool/compile-key.md#a-class-that-buildentry_classes-lists)). Every other
+class of that kind stays skipped with `package-root-not-on-propath`. The plan shows an entry
+class with `"compile_mode": "own-directory"` with or without `--probe` (and the text plan adds
+` (own directory)` after the path), because the build compiles it that way or stops with exit
+code 2. A bad entry fails in every plan; a reference that contradicts the list (a class edge to
+it, an unresolved class name equal to one of its names, another unit whose r-code lands at
+`$OUT/<name>.r`) fails a plan with `--probe` and a build, where the analyses are read. The
+`compile_mode` is `"propath"` on every other unit that has a compile name, and it is part of
+the key. The field is as unstable as the rest of the shape.
+
 The `format` number changes when the shape changes. The shape is unstable before 1.0, like
 `analyze --json`.
 

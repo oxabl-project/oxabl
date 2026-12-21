@@ -64,7 +64,13 @@ fn material_of(vector: &Value) -> Vec<u8> {
         "{}: the environment identity",
         vector["name"]
     );
+    // A unit that compiles from its own directory has a section of its own.
+    let section = match vector["mode"].as_str() {
+        Some("own-directory") => "unit-own-directory",
+        _ => "unit",
+    };
     let unit = serde_json::json!({
+        "section": section,
         "path": vector["unit"],
         "compile_name": vector["compile_name"],
         "content": vector["unit_content"],

@@ -41,6 +41,7 @@ mod build_key_vectors;
 mod build_log;
 mod build_observed;
 mod build_overlay;
+mod build_own_directory;
 mod build_package_root;
 mod build_plan_condition_forms;
 mod build_plan_cutoff;

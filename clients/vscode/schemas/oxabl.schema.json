@@ -155,6 +155,14 @@
           "description": "The files each encrypted file reads, by the root-relative path of the encrypted file. An empty list says it reads none. The build trusts this list, so it keys the unit by those files only, in place of every file on the PROPATH.",
           "type": "object"
         },
+        "entry_classes": {
+          "default": [],
+          "description": "Classes that the runtime loads from its configuration (for example PASOE web handlers), so that no code names them: root-relative paths of `.cls` files, written with `/`, exact (no glob). A listed class with no package, in a directory that is not on the PROPATH, compiles by its file name with its own directory first on its PROPATH. The list is the word that nothing names the class; the build fails on an entry that cannot compile this way, and on a reference that contradicts it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "exclude": {
           "default": [],
           "description": "Glob patterns, relative to the root, of files that are not compile units. `**` crosses directories; a pattern that matches a directory excludes every file under it. `[workspace.sources].exclude` applies to the build as well.",
@@ -1778,6 +1786,7 @@
           "v6frame": false
         },
         "encrypted_reads": {},
+        "entry_classes": [],
         "exclude": [],
         "external_packages": {
           "OpenEdge.": [

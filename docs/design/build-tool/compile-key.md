@@ -176,6 +176,134 @@ final path. With the r-code beside the source, only units of one directory can c
 file that the walk reaches through two spellings (a linked directory) is one unit, so two
 units never name one real file.
 
+### A class that `[build].entry_classes` lists
+
+A class whose `CLASS` statement names no package has its own directory as its package root.
+When the first entry that holds it is another directory (`src/api/Handler.cls` with
+`include_paths = ["src"]`), the compiler refuses its relative name `api/Handler.cls`
+(error 12629), and the build skips the unit (`package-root-not-on-propath: src/api`). Such
+classes are real: a web handler that an application server loads by its configuration, and
+that no code names. The person lists them as **entry classes**:
+
+```toml
+[build]
+entry_classes = ["web/OrderHandler.cls", "web/auth/LoginHandler.cls"]
+```
+
+**Only an entry class compiles this way.** An unlisted class is skipped exactly as it is without the list: the
+same placement, the same reason, no PROPATH id of its own, no change to any key. The list is
+the person's word that no code names the entry class.
+
+Why a list and not a proof from the analyses: the analyses cannot see a file that oxabl cannot
+read (encrypted source). A proof would have to treat such a file as one that could name the
+class whenever a PROPATH could resolve its name, so on a workspace with encrypted source it
+would compile no class at all. The list removes that case and every other special case of the
+proof. The checks that can show the word to be wrong stay (below).
+
+An entry class compiles by its **file name**, with its **own directory** as the first
+workspace entry of its PROPATH (`compile_mode: "own-directory"`):
+
+- The compile name is `Handler.cls`. The unit PROPATH is the usual one with the unit's own
+  directory moved to the first place after `$OUT` (the first place with the r-code beside
+  the source). No absolute path reaches the worker, so the r-code does not depend on where
+  the root is.
+- The output name is the unit path, as for a root-relative procedure: the r-code is
+  `<output>/src/api/Handler.r`, or `src/api/Handler.r` beside the source. XREF, debug list
+  and listing follow the output name. Two classes of one name in two directories keep their
+  own files. The class is not in the `$OUT` binding table of the other units
+  ([Class r-code](#class-r-code)): its r-code is not the class that its path names.
+- The key's unit section is named `unit-own-directory`, because the key does not hold the
+  output name and the same compile name and PROPATH give other outputs in the other mode.
+  The list itself is not in the key. The keys of all other units stay as they were.
+
+**An entry is exact.** It is a path of a `.cls` file relative to the root, written with `/`.
+There is no glob, no `.` or `..` part, no absolute path and no `\`. A bad entry is a usage
+error (exit 2) that names the entry and the reason, in a plan with no `--probe`, in a plan
+with `--probe` and in a build, before any compile:
+
+| Entry | Message after the start ``[build].entry_classes: `<entry>` `` |
+| --- | --- |
+| a path that is not plain (absolute, `..`, `.`, an empty part, `\`, `$`, a drive) | ``must be a path below the workspace root, relative and written with `/` `` or ``must be the exact path of the file below the workspace root, with no `.`, `..` or empty part`` |
+| a glob | `must be a path and not a glob; list each class by its path` |
+| not a `.cls` path | ``is not a class file: the path must end in `.cls` `` |
+| the same path twice | `is listed twice` |
+| no such file | `is no unit of the build: there is no such file below the workspace root` |
+| excluded | `is excluded by [build].exclude or [workspace.sources].exclude, so it is no unit of the build` |
+| a file outside `[workspace.sources].directories` | `is no unit of the build: it is not below a directory of [workspace.sources].directories` |
+| the name is computed or conditional (an include or a preprocessor branch gives it) | `writes a CLASS name that is computed or conditional (...), so its compile name is not known` |
+| the unit compiles by its path already | `compiles by its path below a PROPATH entry, so it needs no entry; remove it from the list` |
+| the unit is skipped for another reason (`package-mismatch`, ...) | ``is skipped with `<reason>`, which an entry cannot change`` |
+| the name has a package | `writes CLASS <name>, which has a package; add its package root to the PROPATH so that its path gives its name` |
+| the name is not the file name (exact case) | `writes CLASS <name>, which is not its file name <stem>; the compiler finds the class by its file name` |
+
+**What the word can contradict** is checked where the analyses exist: with `--probe` and in a
+build. A plan with no `--probe` does not look at references, and shows a entry class as
+compiling from its own directory, because the build compiles it that way or stops with an
+error. The names of a entry class are the bare class name and each name that a workspace
+entry of a PROPATH of the build gives to its path (`src.api.Handler` for the entry `.`,
+`api.Handler` for the entry `src`), the own directories of the other entry classes
+included. It is a usage error (exit 2, the message names the entry and the file) when:
+
+- an analysis has a class edge of any compile-time kind, a conditional one included, whose
+  target is the class: ``[build].entry_classes: `src/api/Handler.cls` is referenced by
+  src/x.p as handler, so a compile could bind it by that name; remove the reference or remove
+  the entry``. The analysis of the class itself does not count;
+- an analysis has an unresolved class name that equals one of the names, ignoring case: ``...
+  is the class that the unresolved name handler in src/y.p gives, so a compile could bind it
+  by that name; remove the reference or remove the entry``. A sibling class that writes the
+  bare name has none of its own directory searched by the analysis, so its `Handler` is such a
+  name;
+- in output mode, another unit's output stem is the bare name, so `$OUT/<name>.r` would be
+  bound by a reference to the class's own name: ``... has the name of $OUT/Handler.r, which the
+  compile of lib/Handler.cls writes and a compile of the class would bind in its place; change
+  the path of lib/Handler.cls, or remove the entry``.
+
+When several files contradict one entry, the message names the smallest path. The checks are
+errors and not skips on purpose: a skip would remove the r-code of the class (a build with the
+r-code beside the source clears the r-code beside a skipped class), and the person who listed
+the class wants it compiled or an answer. A build that stops here compiles nothing and leaves
+the output as it was.
+
+The dropped checks: a file that oxabl cannot read does not block a entry class, whether its
+analysis is degraded or it is encrypted. The person's word covers what oxabl cannot see.
+Dynamic references (`DYNAMIC-NEW`, `Progress.Lang.Class:GetClass`) do not contradict an entry
+either: the compiler opens no file for them, as for the target of a `RUN`.
+
+**What the class reads is what its own PROPATH finds.** The analysis searched its names from
+the package root joined to the root-relative entries and did not search the directory itself,
+so with the own directory first a name can find another file. For the class and each class
+source of its closure that its compile reads from source, each include and class name is
+resolved on the class's own PROPATH. A name that finds another file first, finds class
+r-code, finds nothing or cannot be searched gives the class no key (K10,
+`class-propath: <name> in <file> finds <file>, analysed <file>`). The class still compiles. A
+class that `$OUT` binds is judged by the class that compiles there. This protects the key and
+is not a check of the word, so it stays a reason and not an error.
+
+**The cost follows the list.** An empty list returns at the first line and allocates nothing.
+A list pays for one pass over the class edges and the unresolved class names of the analyses
+(a table keyed by unit id and one table of case-folded names), and for the check of what each
+entry class reads, which walks only its own closure. The extra PROPATH ids belong to one
+directory each, and they are not counted by K9: the checks across PROPATH ids read only the
+ids that units share (`Layout::shared`), so the keys and the `class_resolution` of every other
+unit are what they were. The reason is cost. K9 resolves each class name of each unit that
+reaches a class under every PROPATH id, so a PROPATH id more than the units share costs every
+unit. On a copy of a large real-world codebase kept outside the repository, with more than
+one shared PROPATH id a warm `oxabl build --plan --probe` took about three times as long as
+with one, and most of that time was in that resolution.
+
+**To measure on a real AVM** (not yet run): the class compiles by `Handler.cls` with the
+PROPATH `<out>,api,.` and its r-code and XREF names are as above (A1); the same with the r-code
+beside the source, with and without a stale `api/Handler.r` (A2); the r-code of the same
+compile in two roots is equivalent (A3); a reference `NEW api.Handler()` while
+`api/Handler.r` is on the PROPATH gives which error (A4); two classes of one name in two
+directories in one `MULTI-COMPILE` session each get their own r-code (A5); another class's
+`$OUT/Handler.r` before the own directory on the PROPATH is read or not (A6, the shadow check
+is kept either way); `<out>/api/Handler.r` loads at run time with `<out>/api` on the PROPATH
+(A7); a compile by absolute path puts the r-code where and embeds which path (A8); a
+`USING api.Handler.` that no statement uses makes the compiler open the class or not (A9). The
+analysis records no edge and no unresolved name for such a `USING`, so the checks do not see
+it until A9 says that it matters.
+
 The worker compiles `COMPILE VALUE(<compile name>)` with the unit PROPATH as worker-side
 paths (`$OUT` is the worker-side output directory, a root-relative entry is relative to the
 worker's working directory, which is the worker root). Every entry the worker sees is
@@ -286,7 +414,10 @@ over the files its compile reads.
 A **PROPATH id** is one distinct unit PROPATH (the list of entries with their digests). The
 build has more than one PROPATH id when `root_relative_include_paths` is non-empty and gives
 units in different directories different PROPATHs. Oxabl counts the PROPATH ids over the
-**whole graph** (every unit, whatever the rebuild set).
+**whole graph** (every unit, whatever the rebuild set). The own-directory PROPATH of a class
+with no package ([A class that `[build].entry_classes` lists](#a-class-that-buildentry_classes-lists))
+is no PROPATH id here: no other unit uses it, so no name can resolve differently for a unit
+because of it.
 
 With more than one PROPATH id, a unit that is a class unit or whose closure reaches a class
 source is keyed when every named edge it reaches is **uniform**
@@ -674,7 +805,11 @@ it as a class. By the name it declares, the PROPATH holds no such source, and `$
 r-code of it, because it never compiles and the build removes outputs that no unit owns. By
 its path name, the compiler finds the source, sees another name and fails (error 12629), and
 a failed compile records nothing. Any other read of the file is covered by its bytes in the
-key. Otherwise no unit on that
+key. An entry class that compiles from its own directory
+([A class that `[build].entry_classes` lists](#a-class-that-buildentry_classes-lists))
+is the same case: its r-code is not under `$OUT` by the name it declares (it is under its
+path), and the list says that no other compile names it (the checks of that section stop a
+build when an analysis shows one that does). Otherwise no unit on that
 PROPATH gets a key from an observed closure: `observed-class: <class>: <reason>`. A listed
 class that oxabl did not analyse (a `.cls` outside `[workspace.sources].directories` that no
 analysis reaches, or one that `[build].exclude` matches) gives
@@ -1361,6 +1496,8 @@ makes them: a new driver images the schema once again, and no unit rebuilds for 
 ```text
 material =
     section("unit")         str(unit_path) str(compile_name) hash(content(unit))
+                            (section("unit-own-directory") for a
+                             [an entry class compiled from its own directory](#a-class-that-buildentry_classes-lists))
     section("closure")      list(entry, closure sorted by path bytes)
                             entry = str(path) str(algorithm) hash(content(path))
                             (section("observed-closure") for the observed closure,
@@ -1379,7 +1516,9 @@ compile_key = derive_key("oxabl 2026-11 compile key v1", material)
 `unit_path` and each closure path are canonical paths. The unit path is in the key, because
 the r-code names its source. For a unit keyed by [the observed closure](#the-observed-closure),
 the closure is the observed one and the section is named `observed-closure`. The three kinds
-of section never give equal keys.
+of section never give equal keys. The unit section has two names for the same reason: an entry class
+that compiles from its own directory has the same compile name and PROPATH as a class that
+compiles by its path, but it has another output name, which the key does not hold.
 
 ### What the key leaves out, and why
 
@@ -1418,10 +1557,10 @@ source.
 | K4 | ... has a reference with a computed name in an include or class position (`{{&x}.i}`, a conditional include with `{&...}` in its name, also in a branch that is decided). A class unit whose `CLASS` name is not written out is also K4 (`computed-name: class statement in <path>`, `conditional-name: class statement in <path>`), unless exactly one directory can be its package root, and, with `root_relative_include_paths` non-empty, that directory is the unit's own directory (the analysis searches from there). | `computed-name: <name> in <path>` |
 | K5 | A file in the closure, or the unit, is absent, cannot be read, or has no canonical path. | `outside-workspace: <path>`, `unreadable: <path>` |
 | K6 | The environment was not established in this build (no probe, a failed probe, or a schema imaging failure for any database), or the startup program is not a source file below the root, runs a program file, or changed after the worker read it, or a file it includes cannot be read ([The startup program](#the-startup-program)). | `environment-unknown`, `startup-untracked: <path>`, `startup-changed: <path>`, `unreadable-startup-read: <path>` |
-| K7 | The unit is skipped (`not-on-propath`, `shadowed-by`, `output-collision`, `package-mismatch`, `package-root-not-on-propath`). | the skip reason |
+| K7 | The unit is skipped (`not-on-propath`, `shadowed-by`, `output-collision`, `package-mismatch`, `package-root-not-on-propath`). A class that `[build].entry_classes` lists is not skipped for `package-root-not-on-propath`: it compiles from its own directory. | the skip reason |
 | K8 | The unit's closure holds a class name that K3 accepted as external, and a class unit or class edge target in the whole graph has that name ([Class conflicts](#class-conflicts)). | `class-conflict: <name>` |
-| K9 | The build has more than one PROPATH id, the unit is a class unit or its closure reaches a class source, and a named edge it reaches is not uniform ([Per-unit PROPATH classes](#per-unit-propath-classes)). | `per-unit-propath-classes: <name> (<files>)`, `per-unit-propath-classes: {<include>} in <class> (<files>)` |
-| K10 | `root_relative_include_paths` is non-empty, and the unit's closure holds a class source that does not compile as a unit on the unit's PROPATH id, with an include or class name that the unit PROPATH resolves to another file than the analysis did ([The closure](#the-closure)). | `class-propath: <name> in <class> finds <file>, analysed <file>` |
+| K9 | The build has more than one shared PROPATH id, the unit is a class unit or its closure reaches a class source, and a named edge it reaches is not uniform ([Per-unit PROPATH classes](#per-unit-propath-classes)). | `per-unit-propath-classes: <name> (<files>)`, `per-unit-propath-classes: {<include>} in <class> (<files>)` |
+| K10 | `root_relative_include_paths` is non-empty, and the unit's closure holds a class source that does not compile as a unit on the unit's PROPATH id, with an include or class name that the unit PROPATH resolves to another file than the analysis did ([The closure](#the-closure)). Also, for a class that compiles from its own directory, with or without `root_relative_include_paths`: the class itself and each class source of its closure that its compile reads from source ([A class that `[build].entry_classes` lists](#a-class-that-buildentry_classes-lists)). | `class-propath: <name> in <class> finds <file>, analysed <file>` |
 | K11 | The unit's compile binds class r-code that oxabl does not hash: a class in its closure that is not a class unit compiling into `$OUT` in this build, and whose first PROPATH hit (the first entry that holds `<pkg>/<Name>.r` or `<pkg>/<Name>.cls`, exact in case, the r-code first) on the unit's PROPATH is r-code ([Class r-code](#class-r-code)). With any number of PROPATH ids. | `class-rcode: <file>` |
 
 **A name a superclass declares is not a class.** A class that `INHERITS` a workspace

@@ -37,6 +37,15 @@ pub struct BuildConfig {
     /// the build as well.
     pub exclude: Vec<String>,
 
+    /// Classes that the runtime loads from its configuration (for example
+    /// PASOE web handlers), so that no code names them: root-relative paths
+    /// of `.cls` files, written with `/`, exact (no glob). A listed class
+    /// with no package, in a directory that is not on the PROPATH, compiles by
+    /// its file name with its own directory first on its PROPATH. The list is
+    /// the word that nothing names the class; the build fails on an entry
+    /// that cannot compile this way, and on a reference that contradicts it.
+    pub entry_classes: Vec<String>,
+
     /// Procedure libraries outside the root and outside `$DLC`: a logical name
     /// and the path of the library as the worker sees it.
     pub libraries: BTreeMap<String, String>,
@@ -78,6 +87,7 @@ impl Default for BuildConfig {
             state: PathBuf::from(".oxabl/build"),
             store: PathBuf::new(),
             exclude: Vec::new(),
+            entry_classes: Vec::new(),
             libraries: BTreeMap::new(),
             external_packages: BTreeMap::from([
                 ("OpenEdge.".to_string(), vec!["$DLC".to_string()]),

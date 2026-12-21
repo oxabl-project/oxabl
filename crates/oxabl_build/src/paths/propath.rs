@@ -123,7 +123,20 @@ impl Search {
     }
 }
 
-fn directory_of(unit: &str) -> &str {
+impl Search {
+    /// The PROPATH of a unit that compiles from its own directory `base`
+    /// ([`CompileMode::OwnDirectory`]): [`Search::propath`] with `base` moved to
+    /// the first workspace entry, after `$OUT`.
+    pub fn own_directory_propath(&self, paths: &PathMap, base: &str) -> Vec<String> {
+        let mut propath = self.propath(paths, base);
+        propath.retain(|entry| entry != base);
+        let first = usize::from(!self.beside_source);
+        propath.insert(first, base.to_string());
+        propath
+    }
+}
+
+pub(crate) fn directory_of(unit: &str) -> &str {
     unit.rsplit_once('/')
         .map_or(".", |(directory, _)| directory)
 }
@@ -207,12 +220,40 @@ pub fn is_class_unit(unit: &str) -> bool {
 }
 
 /// The part of `unit` below the directory `entry`, when the entry holds it.
-fn below<'a>(entry: &str, unit: &'a str) -> Option<&'a str> {
+pub(crate) fn below<'a>(entry: &str, unit: &'a str) -> Option<&'a str> {
     if entry == "." {
         return (!crate::paths::windows::is_library_or_absolute(unit)).then_some(unit);
     }
     unit.strip_prefix(entry)?.strip_prefix('/')
 }
+
+/// How a compiling unit is found on its PROPATH. It is part of the compile
+/// key, because the same compile name and PROPATH give different outputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CompileMode {
+    /// The compile name is the unit's path below the PROPATH entry that holds
+    /// it.
+    #[default]
+    Propath,
+    /// A class with no package outside its package root: the compile name is
+    /// its file name, and its own directory is the first workspace entry of
+    /// its PROPATH.
+    OwnDirectory,
+}
+
+impl CompileMode {
+    /// The name the plan and the report show.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CompileMode::Propath => "propath",
+            CompileMode::OwnDirectory => "own-directory",
+        }
+    }
+}
+
+/// The start of the reason for a class whose package root is not where its
+/// PROPATH finds it.
+pub const ROOT_OFF_PROPATH: &str = "package-root-not-on-propath: ";
 
 /// Where a unit compiles from, or why it cannot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -223,8 +264,17 @@ pub enum Placement {
     Compiles {
         name: String,
         output: String,
+        mode: CompileMode,
     },
     Skipped(String),
+}
+
+impl Placement {
+    /// Whether the unit is a class that its PROPATH finds outside its package
+    /// root.
+    pub fn is_root_off_propath(&self) -> bool {
+        matches!(self, Placement::Skipped(reason) if reason.starts_with(ROOT_OFF_PROPATH))
+    }
 }
 
 /// The compile name of `unit` on `propath`: its path below the first entry
@@ -247,12 +297,12 @@ pub fn place(
         .find_map(|(at, entry)| below(entry, unit).map(|name| (at, entry, name)));
     let Some((at, entry, name)) = holder else {
         return Placement::Skipped(match class {
-            true => format!("package-root-not-on-propath: {base}"),
+            true => format!("{ROOT_OFF_PROPATH}{base}"),
             false => "not-on-propath".to_string(),
         });
     };
     if class && entry != base {
-        return Placement::Skipped(format!("package-root-not-on-propath: {base}"));
+        return Placement::Skipped(format!("{ROOT_OFF_PROPATH}{base}"));
     }
     for earlier in entries
         .take(at)
@@ -273,5 +323,6 @@ pub fn place(
     Placement::Compiles {
         name: name.to_string(),
         output: output.to_string(),
+        mode: CompileMode::Propath,
     }
 }
