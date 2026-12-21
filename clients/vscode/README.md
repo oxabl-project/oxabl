@@ -89,6 +89,7 @@ See all of oxabl's major features with screenshots at [oxabl.org/vscode](https:/
     - The lock a read takes by default
     - Transaction and buffer scope
     - Tables each routine reads and writes
+- Transaction view that moves no code: bars in the gutter over each transaction block and buffer scope, the reason on hover, the transaction at the cursor in the status bar and an **ABL Transactions** view (`oxabl.transactionView.marks` picks the bars)
 - Hover hints
     - Signatures of procedures, functions, and methods
     - Tables read, written and locked

@@ -31,6 +31,10 @@ says that oxabl does not read the `-NL` startup option. The transaction tooltip
 says that a transaction starts at the block only when none is active yet: a
 block that runs inside the caller's transaction is a subtransaction.
 
+The VS Code extension turns the `transactions` hints off by default: each pushes
+code to the right, and its transaction view marks the same blocks without that
+(`docs/design/transaction-view.md`).
+
 When two block pairs start and end at the same place (a raised scope and a
 procedure-wide transaction both cover the main block), the end hints come in
 the reverse order of the start hints, so the pairs nest.
@@ -155,7 +159,8 @@ hints. A file that does not show hints gets an empty list, so a change of
 The client turns each kind off on its own. The server reads an `inlayHints`
 object with the boolean keys `locks`, `index`, `scope`, `transactions` and
 `parameters`. A key that is absent keeps its value; at the start every kind is
-on, except `parameters`, which is off.
+on, except `parameters`, which is off. The VS Code extension always sends the
+five keys, with `transactions` off unless its setting is on.
 
 - At the start: `initializationOptions.inlayHints`.
 - After a change: `workspace/didChangeConfiguration` with
