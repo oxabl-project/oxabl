@@ -95,6 +95,16 @@ pub(crate) fn not_preprocessed(asked: bool) -> TransactionView {
     unavailable(asked, "the file does not preprocess")
 }
 
+/// How a span of the expanded text is found in the shown file.
+#[derive(Clone, Copy)]
+pub(crate) struct Places<'a> {
+    /// Its place, when the shown file's own bytes wrote it.
+    pub own: &'a dyn Fn(Span) -> Option<Span>,
+    /// For a shown root, the `{...}` in it that brought the span in; `None`
+    /// for a shown include, whose main block belongs to the root.
+    pub site: Option<&'a dyn Fn(Span) -> Option<Span>>,
+}
+
 /// What one run of the analysis reads.
 pub(crate) struct Input<'a> {
     pub expanded: &'a ExpandedFile,
@@ -105,13 +115,12 @@ pub(crate) struct Input<'a> {
     pub index: &'a dyn WorkspaceIndex,
 }
 
-/// The hint facts of `kinds`, and the view when `place` is given, from one
-/// analysis of the expanded file. `place` maps a span of the expanded text to
-/// the shown file's bytes.
+/// The hint facts of `kinds`, and the view when `places` is given, from one
+/// analysis of the expanded file.
 pub(crate) fn analyse(
     input: &Input<'_>,
     kinds: HintKinds,
-    place: Option<&dyn Fn(Span) -> Option<Span>>,
+    places: Option<Places<'_>>,
 ) -> (Vec<DatabaseHint>, TransactionView) {
     let Input {
         expanded,
@@ -144,9 +153,9 @@ pub(crate) fn analyse(
     ctx.schema_loaded = config.schema_loaded;
     let shared = oxabl_lint::RunShared::default();
     let hints = oxabl_lint::hints::database_hints(program.statements, &ctx, &shared, kinds);
-    let view = place.map_or_else(TransactionView::default, |place| {
+    let view = places.map_or_else(TransactionView::default, |places| {
         let scopes = shared.scopes(program.statements, &ctx);
-        Builder::new(scopes, &ctx, tokens, place).view()
+        Builder::new(scopes, &ctx, tokens, places).view()
     });
     (hints, view)
 }
@@ -183,7 +192,7 @@ struct Builder<'a> {
     scopes: &'a FileScopes,
     text: &'a str,
     tokens: &'a [Token],
-    place: &'a dyn Fn(Span) -> Option<Span>,
+    places: Places<'a>,
     fragment: bool,
     schema_loaded: bool,
     unjudged: Option<&'static str>,
@@ -196,13 +205,13 @@ impl<'a> Builder<'a> {
         scopes: &'a FileScopes,
         ctx: &AnalysisContext<'a>,
         tokens: &'a [Token],
-        place: &'a dyn Fn(Span) -> Option<Span>,
+        places: Places<'a>,
     ) -> Self {
         let mut builder = Builder {
             scopes,
             text: ctx.source,
             tokens,
-            place,
+            places,
             fragment: ctx.source_context.is_include_fragment(),
             schema_loaded: ctx.schema_loaded,
             unjudged: not_judged(scopes, ctx),
@@ -417,18 +426,12 @@ impl<'a> Builder<'a> {
         (kind, reason, in_transaction): Verdict,
     ) -> Option<Entry> {
         let block = unit.block(id);
-        let span = self.trim(block.span);
-        let (start, end) = (self.start_of(span)?, self.end_of(span)?);
+        let (Span { start, end }, head) = self.placed(block)?;
         if start >= end {
             return None;
         }
-        let head = self.head(block, span);
-        let head = Span {
-            start,
-            end: self.end_of(head).filter(|&e| e > start && e <= end)?,
-        };
         let cause = match block.transaction.kind {
-            TxKind::Implicit(update) if !kind.is_scope() => (self.place)(update.at),
+            TxKind::Implicit(update) if !kind.is_scope() => (self.places.own)(update.at),
             _ => None,
         };
         let locks = if kind.is_scope() || !in_transaction {
@@ -469,6 +472,56 @@ impl<'a> Builder<'a> {
                 buffer: None,
                 table: None,
             },
+        })
+    }
+
+    /// The range and the header of `block` in the shown file, when its start
+    /// and its end are in it. The main block of a shown root is the whole
+    /// file, so an include may write its first or its last text.
+    fn placed(&self, block: &BlockScopes) -> Option<(Span, Span)> {
+        let span = self.trim(block.span);
+        let main = matches!(block.kind, BlockKind::Routine(UnitKind::Main));
+        if main && self.places.site.is_some() {
+            let range = self.extent(span)?;
+            let head = self.code(span).find_map(|t| self.shown(t))?;
+            return Some((range, head));
+        }
+        let (start, end) = (self.start_of(span)?, self.end_of(span)?);
+        let head_end = self.end_of(self.head(block, span))?;
+        let head = Span {
+            start,
+            end: Some(head_end).filter(|&e| e > start && e <= end)?,
+        };
+        Some((Span { start, end }, head))
+    }
+
+    /// The tokens of `span` that are not comments.
+    fn code(&self, span: Span) -> impl DoubleEndedIterator<Item = &'a Token> + use<'a> {
+        let first = self.tokens.partition_point(|t| t.start < span.start);
+        let last = self.tokens.partition_point(|t| t.end <= span.end);
+        self.tokens[first..last.max(first)]
+            .iter()
+            .filter(|t| !matches!(t.kind, Kind::Comment | Kind::Eof))
+    }
+
+    /// Where `token` is in the shown file: its own bytes, or the `{...}` that
+    /// brought it into a shown root.
+    fn shown(&self, token: &Token) -> Option<Span> {
+        let span = Span {
+            start: token.start,
+            end: token.end,
+        };
+        (self.places.own)(span).or_else(|| self.places.site.and_then(|site| site(span)))
+    }
+
+    /// From the first to the last place of a token of `span`.
+    fn extent(&self, span: Span) -> Option<Span> {
+        let mut shown = self.code(span).filter_map(|t| self.shown(t));
+        let first = shown.next()?;
+        let last = shown.next_back().unwrap_or(first);
+        Some(Span {
+            start: first.start,
+            end: last.end,
         })
     }
 
@@ -631,11 +684,7 @@ impl<'a> Builder<'a> {
     /// `span` from its first to its last token that is not a comment: the main
     /// block's span holds the file's leading comments and trailing lines.
     fn trim(&self, span: Span) -> Span {
-        let first = self.tokens.partition_point(|t| t.start < span.start);
-        let last = self.tokens.partition_point(|t| t.end <= span.end);
-        let mut inside = self.tokens[first..last.max(first)]
-            .iter()
-            .filter(|t| !matches!(t.kind, Kind::Comment | Kind::Eof));
+        let mut inside = self.code(span);
         let Some(a) = inside.next() else {
             return span;
         };
@@ -650,7 +699,7 @@ impl<'a> Builder<'a> {
             start: span.start,
             end: span.start.saturating_add(1).min(span.end),
         };
-        (self.place)(first).map(|s| s.start)
+        (self.places.own)(first).map(|s| s.start)
     }
 
     fn end_of(&self, span: Span) -> Option<u32> {
@@ -658,7 +707,7 @@ impl<'a> Builder<'a> {
             start: span.end.saturating_sub(1).max(span.start),
             end: span.end,
         };
-        (self.place)(last).map(|s| s.end)
+        (self.places.own)(last).map(|s| s.end)
     }
 
     /// The text of `span` on one line, shortened.

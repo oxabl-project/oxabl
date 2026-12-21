@@ -146,9 +146,11 @@ impl LintPipeline<'_> {
              example with a temp-table of the same name. Select an include context to read it \
              in a root file.",
         );
-        let (placed, view) = self.place_hints((expanded, unit), wanted, note, |span| {
-            expanded.resolve_root_span(span)
-        });
+        let site = |span| expanded.resolve_include_site(span);
+        let (placed, view) =
+            self.place_hints((expanded, unit), wanted, note, Some(&site), |span| {
+                expanded.resolve_root_span(span)
+            });
         let placed = if fragment && !placed.is_empty() {
             let dependence = oxabl_lint::fragment::IncludeDependence::scan(source);
             let probe = crate::lint::ExpansionProbe::new(source, expansion, self.file_system());
@@ -215,10 +217,11 @@ impl LintPipeline<'_> {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let note = format!(" Read in `{root}`, the selected include context.");
-        let (placed, mut view) = self.place_hints((expanded, None), wanted, Some(&note), |span| {
-            let (path, span, _) = expanded.resolve_include_span(span)?;
-            (same_file_key(path) == include).then_some(span)
-        });
+        let (placed, mut view) =
+            self.place_hints((expanded, None), wanted, Some(&note), None, |span| {
+                let (path, span, _) = expanded.resolve_include_span(span)?;
+                (same_file_key(path) == include).then_some(span)
+            });
         view.incomplete = view.incomplete.or_else(|| {
             Some(format!(
                 "the blocks of `{root}` around this include are not shown"
@@ -230,12 +233,14 @@ impl LintPipeline<'_> {
     /// The hints of `kinds` placed by `place`, which maps an expanded span to
     /// the shown file's bytes. The index kind needs no rule; each other kind
     /// is computed only where its rule is on. `unit`, when given, holds the
-    /// tokens and the tree of `expanded`.
+    /// tokens and the tree of `expanded`. `site` is the view's
+    /// [`Places::site`](transactions::Places::site).
     fn place_hints(
         &self,
         (expanded, unit): (&oxabl_analyze::ExpandedFile, Option<&ExpandedUnit>),
         wanted: FactsWanted,
         note: Option<&str>,
+        site: Option<&dyn Fn(Span) -> Option<Span>>,
         place: impl Fn(Span) -> Option<Span>,
     ) -> (Vec<Placed<'static>>, TransactionView) {
         let FactsWanted {
@@ -292,8 +297,8 @@ impl LintPipeline<'_> {
                 source_context,
                 index,
             };
-            let place: &dyn Fn(Span) -> Option<Span> = &place;
-            transactions::analyse(&input, kinds, (view_wanted && !encrypted).then_some(place))
+            let places = transactions::Places { own: &place, site };
+            transactions::analyse(&input, kinds, (view_wanted && !encrypted).then_some(places))
         });
         let view = if encrypted {
             let why = "the file reaches encrypted source, which is not read";

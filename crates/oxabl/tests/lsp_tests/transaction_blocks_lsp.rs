@@ -657,3 +657,29 @@ END CLASS.
         "{answer:#}"
     );
 }
+
+const INCLUDES: &str = "[workspace.sources]\ninclude_paths = [\".\"]";
+
+#[test]
+fn a_file_that_starts_or_ends_with_an_include_keeps_its_procedure_wide_transaction() {
+    let root = workspace(
+        INCLUDES,
+        &[
+            ("defs.i", "DEFINE VARIABLE cDef AS CHARACTER NO-UNDO.\n"),
+            ("first.p", "{defs.i}\nCREATE customer.\n"),
+            ("last.p", "CREATE customer.\n{defs.i}\n"),
+        ],
+    );
+    let mut session = Session::start(root.path());
+    for name in ["first.p", "last.p"] {
+        open(&mut session, root.path(), name);
+        let answer = result(&mut session, root.path(), name);
+        let main = entry(&answer, "procedureWide", "main block");
+        assert_eq!(
+            main["range"]["start"]["line"],
+            json!(0),
+            "{name}: {answer:#}"
+        );
+        assert_eq!(main["range"]["end"]["line"], json!(1), "{name}: {answer:#}");
+    }
+}
