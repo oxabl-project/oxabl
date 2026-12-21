@@ -450,6 +450,8 @@ Size: the budget of the maintainer for the blob is 650 KB. The first blob was 69
 
 After the merge of master (the catalog of .NET types and the Windows work), and with the fix of the `Object` rows, the module is 7,605,936 bytes and 2,096,685 bytes gzip, against 7,916,897 and 2,026,074 for the module of master: 310,961 bytes under (met) and 70,611 bytes gzip over (the budget of 50,000 is missed by 20,611). The CI job `wasm` checks both sizes, each in a band of 1% over and 5% under a number that the pull request writes (`crates/oxabl_wasm/size-budget.txt` and `size-budget-gzip.txt`), so the missed budget cannot grow with no change of the number.
 
+The numbers in those two files were taken at the merge with master `0feab92b2`, whose own module is 8,901,065 bytes and 2,288,088 bytes gzip (mostly the `.df` language, write and rename features). The merged module is 8,597,003 bytes raw, 304,062 bytes under master (the budget is at least 300,000: met), and 2,370,613 bytes gzip, 82,525 bytes over master (the budget is at most 50,000: missed by 32,525).
+
 The budget, the benches and the guards are in `docs/design/builtin-classes-steps.md`, "Cost".
 
 ## Out of scope
