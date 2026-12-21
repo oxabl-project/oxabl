@@ -15,8 +15,8 @@ use oxabl_lexer::{Kind, Token};
 use oxabl_lint::hints::{DatabaseHint, HintKinds};
 use oxabl_parser::Program;
 use oxabl_scope::{
-    BlockScopes, Buffer, FileScopes, LockMode, ScopeKind, Table, TxKind, UnitScopes, UnknownReason,
-    Update, UpdateKind,
+    BlockScopes, Buffer, FileScopes, LockMode, ReadKind, ScopeKind, Table, TxKind, UnitScopes,
+    UnknownReason, Update, UpdateKind,
 };
 use oxabl_semantic::{AnalysisContext, SourceContext, WorkspaceIndex};
 
@@ -226,7 +226,13 @@ impl<'a> Builder<'a> {
             let buffer = self.scopes.buffer(u.update.buffer?);
             Some((u.unit, u.block, &buffer.table, LockMode::ExclusiveLock))
         });
-        let reads = self.scopes.reads().iter().filter_map(|r| {
+        // A `CAN-FIND` keeps no record, so it holds no lock.
+        let kept = self
+            .scopes
+            .reads()
+            .iter()
+            .filter(|r| r.kind != ReadKind::CanFind);
+        let reads = kept.filter_map(|r| {
             let lock = r.lock.effective().filter(|&l| l != LockMode::NoLock)?;
             Some((r.unit, r.block, &r.table, lock))
         });
