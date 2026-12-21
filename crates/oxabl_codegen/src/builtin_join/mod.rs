@@ -118,6 +118,7 @@ pub fn join(reflected: &str, crawl: &str) -> Result<Joined, JoinError> {
         .map_err(|why| JoinError(format!("the reflected catalog: {why}")))?;
     let crawl: CrawlFile =
         serde_json::from_str(crawl).map_err(|why| JoinError(format!("the crawl: {why}")))?;
+    crawl.check_crawls()?;
     if file.format != 1 {
         return Err(JoinError(format!(
             "the reflected catalog has format {}, and the join reads format 1",

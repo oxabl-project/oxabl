@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use oxabl_codegen::builtin_join::build;
+use oxabl_codegen::builtin_join::{build, join};
 use oxabl_semantic::builtin::{
     AccessModifier, BuiltinMemberId, BuiltinMemberKind, BuiltinType, BuiltinTypeId, Catalog,
     Extent, PrimitiveTy, Tail,
@@ -59,6 +59,19 @@ fn the_shipped_blob_is_the_join_of_the_committed_files() {
         read("resources/progress_builtin_join.txt"),
         "the join report is not the join"
     );
+}
+
+#[test]
+fn the_checked_in_index_records_every_bundle() {
+    let read = |path: &str| fs::read_to_string(root().join(path)).expect("a committed file");
+    let crawl = read("resources/progress_builtin_classes.json");
+    // The join refuses a bundle of `bundle_ids` with no complete record.
+    join(&read("resources/progress_builtin_reflected.json"), &crawl)
+        .unwrap_or_else(|why| panic!("{why}"));
+    let index: serde_json::Value = serde_json::from_str(&crawl).expect("the crawl is JSON");
+    let bundles = serde_json::json!(["openedge-abl-api-reference-128", "abl-reference"]);
+    assert_eq!(index["bundle_ids"], bundles);
+    assert_eq!(index["crawls"].as_array().map(Vec::len), Some(2));
 }
 
 #[test]

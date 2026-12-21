@@ -153,6 +153,7 @@ pub struct ReflectedEnumValue {
 /// (`Progress.Collections.List<T>`), and what each bundle of pages says about its version.
 #[derive(Debug, Deserialize)]
 pub struct CrawlFile {
+    pub bundle_ids: Vec<String>,
     pub crawls: Vec<CrawlRecord>,
     pub types: BTreeMap<String, CrawlType>,
 }
@@ -160,7 +161,36 @@ pub struct CrawlFile {
 #[derive(Debug, Deserialize)]
 pub struct CrawlRecord {
     pub bundle_id: String,
+    #[serde(default)]
     pub docs_version: String,
+    #[serde(default)]
+    pub docs_last_modified: String,
+    #[serde(default)]
+    pub crawled_at: String,
+}
+
+impl CrawlFile {
+    /// Fail unless every bundle of the index has a record with a docs version, a last modified
+    /// date and a crawl time. An index that mixes crawls cannot say which docs a type comes from.
+    pub fn check_crawls(&self) -> Result<(), String> {
+        for bundle in &self.bundle_ids {
+            let crawl = self
+                .crawls
+                .iter()
+                .find(|record| &record.bundle_id == bundle)
+                .ok_or_else(|| format!("bundle `{bundle}` has no crawl record"))?;
+            for (field, value) in [
+                ("docs_version", &crawl.docs_version),
+                ("docs_last_modified", &crawl.docs_last_modified),
+                ("crawled_at", &crawl.crawled_at),
+            ] {
+                if value.is_empty() {
+                    return Err(format!("bundle `{bundle}` has no `{field}`"));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Deserialize)]

@@ -143,10 +143,17 @@ impl World {
     }
 
     pub fn crawl_text(&self) -> String {
+        let record = |bundle: &str, version: &str| {
+            json!({
+                "bundle_id": bundle, "docs_version": version,
+                "docs_last_modified": "2026-01-02", "crawled_at": "2026-01-03T04:05:06Z"
+            })
+        };
         json!({
+            "bundle_ids": ["openedge-abl-api-reference-128", "abl-reference"],
             "crawls": [
-                {"bundle_id": "openedge-abl-api-reference-128", "docs_version": self.api_docs},
-                {"bundle_id": "abl-reference", "docs_version": self.reference_docs}
+                record("openedge-abl-api-reference-128", &self.api_docs),
+                record("abl-reference", &self.reference_docs)
             ],
             "types": self.crawl
         })

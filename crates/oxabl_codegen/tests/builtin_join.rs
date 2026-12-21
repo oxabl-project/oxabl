@@ -52,6 +52,41 @@ fn error_of(world: &World) -> String {
 }
 
 #[test]
+fn a_bundle_without_a_version_or_a_crawl_time_is_refused() {
+    let world = World::new();
+    world.built();
+    let refused = |change: &dyn Fn(&mut Value)| {
+        let mut crawl: Value = serde_json::from_str(&world.crawl_text()).expect("JSON");
+        change(&mut crawl);
+        match join(&world.reflected_text(), &crawl.to_string()) {
+            Ok(_) => panic!("the join must refuse this crawl"),
+            Err(why) => why.to_string(),
+        }
+    };
+
+    let error = refused(&|crawl| crawl["crawls"] = json!([]));
+    assert!(error.contains("no crawl record"), "{error}");
+
+    let error = refused(&|crawl| {
+        crawl["crawls"].as_array_mut().expect("crawls").truncate(1);
+    });
+    assert!(
+        error.contains("`abl-reference` has no crawl record"),
+        "{error}"
+    );
+
+    for field in ["docs_version", "docs_last_modified", "crawled_at"] {
+        let error = refused(&|crawl| crawl["crawls"][0][field] = json!(""));
+        assert!(error.contains(&format!("no `{field}`")), "{field}: {error}");
+        let error = refused(&|crawl| {
+            let record = crawl["crawls"][0].as_object_mut().expect("a record");
+            record.remove(field);
+        });
+        assert!(error.contains(&format!("no `{field}`")), "{field}: {error}");
+    }
+}
+
+#[test]
 fn a_documented_type_that_loads_is_documented_reflected_and_has_its_page() {
     let mut world = World::new();
     let mut ty = loaded("Demo.Base", "class");
