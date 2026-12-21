@@ -486,10 +486,20 @@ impl<'a> Builder<'a> {
             return Some((range, head));
         }
         let (start, end) = (self.start_of(span)?, self.end_of(span)?);
-        let head_end = self.end_of(self.head(block, span))?;
+        // A preprocessor name can write the end of a header, as in `DO {&TX}:`.
+        let head_end = self
+            .code(self.head(block, span))
+            .rev()
+            .find_map(|t| {
+                self.end_of(Span {
+                    start: t.start,
+                    end: t.end,
+                })
+            })
+            .filter(|&e| e > start && e <= end)?;
         let head = Span {
             start,
-            end: Some(head_end).filter(|&e| e > start && e <= end)?,
+            end: head_end,
         };
         Some((Span { start, end }, head))
     }

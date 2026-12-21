@@ -715,3 +715,16 @@ fn a_routine_whose_header_an_include_writes_is_not_part_of_the_main_block() {
     assert_eq!(excluded["start"]["line"], json!(1), "{answer:#}");
     assert_eq!(excluded["end"]["line"], json!(3), "{answer:#}");
 }
+
+#[test]
+fn a_header_that_a_preprocessor_name_ends_keeps_its_block() {
+    let program = "&SCOPED-DEFINE TX TRANSACTION\nDO {&TX}:\n    CREATE customer.\nEND.\n";
+    let root = workspace("", &[("named.p", program)]);
+    let mut session = Session::start(root.path());
+    open(&mut session, root.path(), "named.p");
+    let answer = result(&mut session, root.path(), "named.p");
+    let block = entry(&answer, "explicit", "DO TRANSACTION");
+    assert_eq!(block["range"]["start"]["line"], json!(1), "{answer:#}");
+    assert_eq!(block["range"]["end"]["line"], json!(3), "{answer:#}");
+    assert_eq!(answer["incomplete"], json!(null), "{answer:#}");
+}
