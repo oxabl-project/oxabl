@@ -33,6 +33,12 @@
 //!
 //! Not reported:
 //!
+//! - a test after an earlier skip of the loop that asks the same question of the
+//!   same field, such as `IF NOT FIRST-OF(f) THEN NEXT.`: the filters after it
+//!   see only the rows the later test asks about;
+//! - in a condition joined by `AND` or `OR`, a test that is negated or is one
+//!   side of an `OR`: a skipped row need not lose the group. A bare
+//!   `IF NOT LAST-OF(f)` is reported;
 //! - a condition on a break field, up to the tested one: it holds for the whole
 //!   group;
 //! - a condition that itself calls `FIRST-OF`, `LAST-OF`, `FIRST` or `LAST`;
@@ -44,6 +50,9 @@
 //!   row;
 //! - a file the scope analysis cannot judge: a recovered parse, an unexpanded
 //!   include, or a file past its work budget.
+//!
+//! One condition gives one finding, for the outermost break field of those it
+//! tests.
 //!
 //! # Include files
 //!
@@ -115,20 +124,25 @@ pub fn check_shared(
         }
     }
 
-    let mut diags = Vec::new();
+    let mut skipped: Vec<(&Test, Skip)> = Vec::new();
     for test in &tests {
         let cfg = flow.unit(test.unit);
-        let same: Vec<NodeIx> = tests
-            .iter()
-            .filter(|t| t.same_group(test))
-            .map(|t| t.node)
-            .collect();
-        let Some(skip) = Skip::find(&file, cfg, test, &same) else {
+        if weakened(file.tokens, cfg.node(test.node).span, test.call) {
             continue;
-        };
-        diags.push(finding(ctx, cfg, test, &skip));
+        }
+        let same: Vec<&Test> = tests.iter().filter(|t| t.same_group(test)).collect();
+        if let Some(skip) = Skip::find(&file, cfg, test, &same) {
+            skipped.push((test, skip));
+        }
     }
-    diags
+
+    // The group of an outer break field has fewer names, and is the one to report.
+    skipped.sort_by_key(|(t, _)| (t.unit, t.node.index(), t.group.len()));
+    skipped.dedup_by_key(|(t, _)| (t.unit, t.node.index()));
+    skipped
+        .iter()
+        .map(|(test, skip)| finding(ctx, flow.unit(test.unit), test, skip))
+        .collect()
 }
 
 fn finding(ctx: &AnalysisContext, cfg: &Cfg, test: &Test, skip: &Skip) -> Diagnostic {
@@ -138,29 +152,14 @@ fn finding(ctx: &AnalysisContext, cfg: &Cfg, test: &Test, skip: &Skip) -> Diagno
     } else {
         "last"
     };
-    let line = |at: u32| {
-        1 + ctx.source.as_bytes()[..at as usize]
-            .iter()
-            .filter(|&&b| b == b'\n')
-            .count()
-    };
+    // The place is a label: a line of `ctx.source` is one of the expanded text.
     let (cause, span, label) = match skip.next {
-        Some(next) => {
-            let span = cfg.node(next).span;
-            (
-                format!("the `NEXT` at line {}", line(span.start)),
-                span,
-                "this `NEXT` skips the row",
-            )
-        }
-        None => {
-            let span = cfg.node(skip.branch).span;
-            (
-                format!("the condition at line {}", line(span.start)),
-                span,
-                "this condition can pass over the test",
-            )
-        }
+        Some(next) => ("a `NEXT`", cfg.node(next).span, "this `NEXT` skips the row"),
+        None => (
+            "a condition on the row",
+            cfg.node(skip.branch).span,
+            "this condition can pass over the test",
+        ),
     };
     let mut d = warning(
         ctx,
@@ -180,6 +179,60 @@ fn finding(ctx: &AnalysisContext, cfg: &Cfg, test: &Test, skip: &Skip) -> Diagno
         message: label.to_string(),
     });
     d
+}
+
+/// Whether the test at `call` is negated, or one side of an `OR`, in a
+/// `condition` that `AND` or `OR` joins: the row it names is then not all that
+/// the condition waits for.
+fn weakened(tokens: &[Token], condition: Span, call: Span) -> bool {
+    /// One level of parentheses.
+    #[derive(Default)]
+    struct Group {
+        negated: bool,
+        or: bool,
+        holds_call: bool,
+    }
+
+    let first = tokens.partition_point(|t| t.start < condition.start);
+    let words = tokens[first..]
+        .iter()
+        .take_while(|t| t.start < condition.end && t.kind != Kind::Eof)
+        .filter(|t| t.kind != Kind::Comment);
+
+    let mut outer = Group::default();
+    let mut open: Vec<Group> = Vec::new();
+    let mut joined = false;
+    let mut weak = false;
+    let mut after_not = false;
+    for token in words {
+        match token.kind {
+            Kind::LeftParen => open.push(Group {
+                negated: after_not,
+                ..Group::default()
+            }),
+            Kind::RightParen => {
+                if let Some(group) = open.pop()
+                    && group.holds_call
+                {
+                    weak |= group.negated || group.or;
+                    open.last_mut().unwrap_or(&mut outer).holds_call = true;
+                }
+            }
+            Kind::And => joined = true,
+            Kind::Or => {
+                joined = true;
+                open.last_mut().unwrap_or(&mut outer).or = true;
+            }
+            _ if token.start == call.start => {
+                weak |= after_not;
+                open.last_mut().unwrap_or(&mut outer).holds_call = true;
+            }
+            _ => {}
+        }
+        after_not = token.kind == Kind::Not;
+    }
+    weak |= outer.holds_call && outer.or;
+    joined && weak
 }
 
 /// One `FIRST-OF(f)` or `LAST-OF(f)` in the source.
@@ -369,31 +422,28 @@ struct Skip {
 impl Skip {
     /// The first condition on the row, in source order, that decides whether an
     /// iteration reaches `test`. `same` holds every site of the same test.
-    fn find(file: &File<'_>, cfg: &Cfg, test: &Test, same: &[NodeIx]) -> Option<Skip> {
+    /// `None` also when an earlier skip on the same test guards that condition.
+    fn find(file: &File<'_>, cfg: &Cfg, test: &Test, same: &[&Test]) -> Option<Skip> {
         let graph = Iteration { cfg, test };
+        let guards = same
+            .iter()
+            .filter(|t| t.loop_block == test.loop_block)
+            .map(|t| t.node);
+        let same: Vec<NodeIx> = same.iter().map(|t| t.node).collect();
         let ends: Vec<NodeIx> = cfg
             .nodes()
             .map(|(ix, _)| ix)
             .filter(|&ix| graph.is_end(ix))
             .collect();
-        let skips = graph.reaching(&ends, same);
+        let skips = graph.reaching(&ends, &same);
         let tests = graph.reaching(&[test.node], &[]);
-        let any_test = graph.reaching(same, &[]);
+        let any_test = graph.reaching(&same, &[]);
 
         for (ix, node) in cfg.nodes() {
             if node.kind != NodeKind::Stmt || !cfg.node_in_block(ix, test.loop_block) {
                 continue;
             }
-            let ways: Vec<NodeIx> = cfg
-                .successors(ix)
-                .filter(|e| {
-                    matches!(
-                        e.kind,
-                        EdgeKind::True | EdgeKind::False | EdgeKind::When(_) | EdgeKind::Otherwise
-                    )
-                })
-                .map(|e| e.to)
-                .collect();
+            let ways = graph.ways(ix);
             let skipping = ways.iter().copied().find(|&a| {
                 ways.iter().any(|&b| {
                     tests[b.index()]
@@ -406,6 +456,12 @@ impl Skip {
             };
             if !reads_row(file, node.span, test) {
                 continue;
+            }
+            let guarded = guards
+                .clone()
+                .any(|g| cfg.node(g).span.start < node.span.start && graph.decides_a_next(g));
+            if guarded {
+                return None;
             }
             return Some(Skip {
                 branch: ix,
@@ -436,6 +492,57 @@ impl Iteration<'_> {
             EdgeKind::LoopBack => !self.is_end(from),
             _ => true,
         }
+    }
+
+    /// Where the condition at `n` can go.
+    fn ways(&self, n: NodeIx) -> Vec<NodeIx> {
+        self.cfg
+            .successors(n)
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    EdgeKind::True | EdgeKind::False | EdgeKind::When(_) | EdgeKind::Otherwise
+                )
+            })
+            .map(|e| e.to)
+            .collect()
+    }
+
+    /// Whether a `NEXT` of this loop runs on one way out of the condition at
+    /// `branch` and not on another.
+    fn decides_a_next(&self, branch: NodeIx) -> bool {
+        let reached: Vec<Vec<bool>> = self
+            .ways(branch)
+            .into_iter()
+            .map(|way| self.reached_from(way))
+            .collect();
+        self.cfg.nodes().any(|(n, _)| {
+            self.cfg
+                .successors(n)
+                .any(|e| e.kind == EdgeKind::Next && self.is_end(e.to))
+                && reached.iter().any(|r| r[n.index()])
+                && reached.iter().any(|r| !r[n.index()])
+        })
+    }
+
+    /// The nodes of the loop that one iteration reaches from `start`.
+    fn reached_from(&self, start: NodeIx) -> Vec<bool> {
+        let mut seen = vec![false; self.cfg.node_count()];
+        let mut work = vec![start];
+        // Each node is expanded once.
+        while let Some(n) = work.pop() {
+            if !self.cfg.node_in_block(n, self.test.loop_block)
+                || std::mem::replace(&mut seen[n.index()], true)
+            {
+                continue;
+            }
+            for edge in self.cfg.successors(n) {
+                if self.runs(edge.kind, n) {
+                    work.push(edge.to);
+                }
+            }
+        }
+        seen
     }
 
     /// The nodes of the loop from which one of `targets` is reached without

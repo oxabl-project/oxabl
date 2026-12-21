@@ -38,8 +38,8 @@ fn a_next_before_first_of_is_reported() {
     assert_eq!(lines(&src, &diags), [OFFSET + 3]);
     assert_eq!(
         diags[0].message,
-        "the `NEXT` at line 9 can skip the first row of a group, so this group is then never \
-         seen as `FIRST-OF(ttLine.item)`"
+        "a `NEXT` can skip the first row of a group, so this group is then never seen as \
+         `FIRST-OF(ttLine.item)`"
     );
     assert!(help(&diags[0]).contains("`WHERE`"));
     assert_eq!(
@@ -58,9 +58,16 @@ fn a_condition_around_the_test_is_reported() {
     assert!(
         diags[0]
             .message
-            .starts_with("the condition at line 9 can skip the last row"),
+            .starts_with("a condition on the row can skip the last row"),
         "{}",
         diags[0].message
+    );
+    assert_eq!(
+        labels(&src, &diags[0]),
+        [(
+            OFFSET + 2,
+            "this condition can pass over the test".to_string()
+        )]
     );
 }
 
@@ -106,6 +113,120 @@ fn every_way_of_skipping_is_reported() {
         ),
     ] {
         assert_eq!(found(body), [expected], "{body}");
+    }
+}
+
+/// The earlier skip lets only the rows through that the later test asks about,
+/// so the filter between them is meant for those rows.
+#[test]
+fn a_test_behind_an_earlier_skip_on_the_same_break_is_not_reported() {
+    let test = "IF FIRST-OF(ttLine.item) THEN DO: n = n + 1. END.";
+    for guard in [
+        "IF NOT FIRST-OF(ttLine.item) THEN NEXT.",
+        "IF NOT FIRST-OF(ttLine.item) THEN DO:\n n = 1.\n NEXT.\nEND.",
+        "IF NOT FIRST-OF(ttLine.item) THEN IF l THEN NEXT.",
+        "IF FIRST-OF(ttLine.item) THEN n = 0. ELSE NEXT.",
+    ] {
+        let body = format!("{guard}\nIF ttLine.qty = 0 THEN NEXT.\n{test}");
+        assert_eq!(found(&body), Vec::<usize>::new(), "{body}");
+    }
+}
+
+#[test]
+fn an_earlier_test_that_does_not_guard_does_not_answer() {
+    let filter = "IF ttLine.qty = 0 THEN NEXT.";
+    let test = "IF FIRST-OF(ttLine.item) THEN.";
+    for (body, expected) in [
+        // It skips nothing.
+        (
+            format!("IF FIRST-OF(ttLine.item) THEN n = 0.\n{filter}\n{test}"),
+            vec![3],
+        ),
+        (
+            format!("IF FIRST-OF(ttLine.item) THEN n = 0.\nIF l THEN NEXT.\n{filter}\n{test}"),
+            vec![4],
+        ),
+        // It asks another question.
+        (
+            format!("IF NOT LAST-OF(ttLine.item) THEN NEXT.\n{filter}\n{test}"),
+            vec![3],
+        ),
+        (
+            format!("IF NOT FIRST-OF(ttLine.seq) THEN NEXT.\n{filter}\n{test}"),
+            vec![3],
+        ),
+        // It comes after the filter, which loses a group for both.
+        (
+            format!("{filter}\nIF NOT FIRST-OF(ttLine.item) THEN NEXT.\n{test}"),
+            vec![2, 3],
+        ),
+    ] {
+        assert_eq!(found(&body), expected, "{body}");
+    }
+}
+
+/// The inner loop asks about its own rows, though its field has the same name.
+#[test]
+fn the_guard_of_an_inner_loop_does_not_answer() {
+    let src = format!(
+        "{HEAD}rows:\nFOR EACH ttLine BREAK BY ttLine.item:\n    \
+         FOR EACH bb BREAK BY bb.item:\n        IF NOT FIRST-OF(bb.item) THEN NEXT rows.\n    END.\n    \
+         IF ttLine.qty = 0 THEN NEXT.\n    IF FIRST-OF(ttLine.item) THEN.\nEND.\n"
+    );
+    assert_eq!(lines(&src, &check(run, &src)), [OFFSET + 7]);
+}
+
+/// A negated test, or one side of an `OR`, in a condition of more than one
+/// part: a skipped row need not lose the group.
+#[test]
+fn a_negated_or_alternative_test_in_a_compound_condition_is_not_reported() {
+    let filter = "IF NOT l AND ttLine.qty >= n THEN DO:\n l = TRUE.\n NEXT.\nEND.";
+    for test in [
+        "IF l OR (NOT l AND NOT LAST-OF(ttLine.item)) THEN.",
+        "IF l AND NOT LAST-OF(ttLine.item) THEN.",
+        "IF NOT LAST-OF(ttLine.item) AND l THEN.",
+        "IF NOT (l AND LAST-OF(ttLine.item)) THEN.",
+        "IF l OR LAST-OF(ttLine.item) THEN.",
+        "IF LAST-OF(ttLine.item) OR l THEN.",
+        "IF (LAST-OF(ttLine.item) AND n > 0) OR l THEN.",
+        "IF l OR (n > 0 AND LAST-OF(ttLine.item)) THEN.",
+        "IF n > 0 AND (l OR LAST-OF(ttLine.item)) THEN.",
+    ] {
+        let body = format!("{filter}\n{test}");
+        assert_eq!(found(&body), Vec::<usize>::new(), "{body}");
+    }
+}
+
+#[test]
+fn a_bare_or_plainly_joined_test_is_reported() {
+    for test in [
+        "IF NOT LAST-OF(ttLine.item) THEN NEXT.",
+        "IF NOT (LAST-OF(ttLine.item)) THEN NEXT.",
+        "IF LAST-OF(ttLine.item) AND l THEN.",
+        "IF NOT l AND LAST-OF(ttLine.item) THEN.",
+        "IF (l OR n > 0) AND LAST-OF(ttLine.item) THEN.",
+        "IF NOT (l OR n > 0) AND LAST-OF(ttLine.item) THEN.",
+    ] {
+        let body = format!("IF ttLine.qty = 0 THEN NEXT.\n{test}");
+        assert_eq!(found(&body), [2], "{body}");
+    }
+}
+
+#[test]
+fn one_condition_gives_one_finding_for_the_outermost_break() {
+    let src = "\
+DEFINE TEMP-TABLE ttSale FIELD a AS INTEGER FIELD b AS INTEGER FIELD c AS INTEGER FIELD qty AS INTEGER.
+FOR EACH ttSale BREAK BY ttSale.a BY ttSale.b BY ttSale.c:
+    IF ttSale.qty = 0 THEN NEXT.
+    IF LAST-OF(ttSale.c) AND LAST-OF(ttSale.a) AND LAST-OF(ttSale.b) THEN.
+    IF LAST-OF(ttSale.b) AND LAST-OF(ttSale.c) THEN.
+END.
+";
+    let diags = check(run, src);
+    assert_eq!(lines(src, &diags), [4, 5]);
+    for (diag, field) in diags.iter().zip(["a", "b"]) {
+        let call = format!("`LAST-OF(ttSale.{field})`");
+        assert!(diag.message.ends_with(&call), "{}", diag.message);
     }
 }
 
