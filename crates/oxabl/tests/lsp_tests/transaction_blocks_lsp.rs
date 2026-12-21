@@ -785,3 +785,25 @@ fn a_can_find_holds_no_lock() {
         "{answer:#}"
     );
 }
+
+#[test]
+fn a_write_to_a_table_an_unread_base_class_may_define_holds_no_known_lock() {
+    let class = "\
+CLASS unread INHERITS Nobody:
+    METHOD PUBLIC VOID add():
+        DO TRANSACTION:
+            CREATE customer.
+        END.
+    END METHOD.
+END CLASS.
+";
+    let root = workspace(INCLUDES, &[("unread.cls", class)]);
+    let mut session = Session::start(root.path());
+    open(&mut session, root.path(), "unread.cls");
+    let answer = result(&mut session, root.path(), "unread.cls");
+    assert_eq!(
+        entry(&answer, "explicit", "DO TRANSACTION")["locks"],
+        json!([]),
+        "{answer:#}"
+    );
+}

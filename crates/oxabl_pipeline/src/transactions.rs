@@ -224,7 +224,8 @@ impl<'a> Builder<'a> {
     fn collect_locks(&mut self) {
         let writes = self.scopes.updates().iter().filter_map(|u| {
             let buffer = self.scopes.buffer(u.update.buffer?);
-            Some((u.unit, u.block, &buffer.table, LockMode::ExclusiveLock))
+            // The record may be one of a base class that cannot be read.
+            (!buffer.unread).then_some((u.unit, u.block, &buffer.table, LockMode::ExclusiveLock))
         });
         // A `CAN-FIND` keeps no record, so it holds no lock.
         let kept = self
