@@ -146,6 +146,8 @@ pub enum StatementKind {
     Find {
         find_type: FindType,
         buffer: Identifier,
+        /// The table of `FIND buffer OF table`, whole: `customer` or `sports.customer`.
+        of: Option<Identifier>,
         /// Key value for direct lookup (FIND Customer 1 syntax)
         key_value: Option<ExprId>,
         where_clause: Option<ExprId>,

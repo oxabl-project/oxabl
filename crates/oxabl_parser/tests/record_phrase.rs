@@ -3,7 +3,7 @@
 //! most, and the exact syntax of `GET`. Each accepted form parses clean and
 //! each refused form gives a parse error.
 
-use oxabl_ast::{ExpressionKind, FindType, LockType, StatementKind};
+use oxabl_ast::{ExpressionKind, FindType, LockType, OnKind, Statement, StatementKind, StmtList};
 use oxabl_parser::{Program, try_parse};
 
 fn parse(source: &str) -> Program {
@@ -209,4 +209,176 @@ fn a_refused_get_does_not_stop_the_statements_after_it() {
             .any(|s| matches!(s.kind, StatementKind::Assignment { .. })),
         "the statement after the refused GET must still parse"
     );
+}
+
+fn top(program: &Program) -> Vec<&Statement> {
+    program.stmt_iter(program.statements).collect()
+}
+
+/// The text of each statement of a block body.
+fn body<'s>(program: &Program, source: &'s str, list: StmtList) -> Vec<&'s str> {
+    program
+        .stmt_iter(list)
+        .map(|s| &source[s.span.start as usize..s.span.end as usize])
+        .collect()
+}
+
+#[test]
+fn a_qualified_table_of_a_join_stays_in_the_header() {
+    let source = "FOR EACH dba.acct NO-LOCK, EACH dbb.acct NO-LOCK: DISPLAY 1. END.";
+    let program = assert_clean(source);
+    let [stmt] = top(&program)[..] else {
+        panic!("one statement: {:?}", top(&program));
+    };
+    let StatementKind::ForEach { body: list, .. } = &stmt.kind else {
+        panic!("a FOR EACH: {stmt:?}");
+    };
+    assert_eq!(body(&program, source, *list), ["DISPLAY 1."]);
+    let tail = stmt
+        .skipped_tail
+        .as_ref()
+        .expect("the join is skipped text");
+    assert!(
+        source[tail.span.start as usize..tail.span.end as usize].contains("dbb.acct NO-LOCK"),
+        "{tail:?}"
+    );
+}
+
+#[test]
+fn a_qualified_table_of_a_preselect_stays_in_the_header() {
+    for (source, expected) in [
+        (
+            "DO PRESELECT EACH dba.acct NO-LOCK: DISPLAY 1. END.",
+            "DISPLAY 1.",
+        ),
+        ("REPEAT PRESELECT EACH dba.acct: LEAVE. END.", "LEAVE."),
+        (
+            "REPEAT PRESELECT EACH dba.acct, EACH dbb.acct OF dba.acct: LEAVE. END.",
+            "LEAVE.",
+        ),
+    ] {
+        let program = assert_clean(source);
+        let [stmt] = top(&program)[..] else {
+            panic!("{source}: one statement: {:?}", top(&program));
+        };
+        let (StatementKind::Do { body: list, .. } | StatementKind::Repeat { body: list, .. }) =
+            &stmt.kind
+        else {
+            panic!("{source}: a block: {stmt:?}");
+        };
+        assert_eq!(body(&program, source, *list), [expected], "{source}");
+    }
+}
+
+#[test]
+fn the_of_table_of_a_find_is_kept_whole() {
+    for (source, expected) in [
+        ("FIND FIRST dba.q OF dba.p NO-ERROR.", "dba.p"),
+        ("FIND FIRST q OF p NO-ERROR.", "p"),
+    ] {
+        let program = assert_clean(source);
+        let [stmt] = top(&program)[..] else {
+            panic!("{source}: one statement: {:?}", top(&program));
+        };
+        let StatementKind::Find { of, no_error, .. } = &stmt.kind else {
+            panic!("{source}: a FIND: {stmt:?}");
+        };
+        let of = of.expect("the OF table");
+        assert_eq!(program.ident(of), expected, "{source}");
+        assert_eq!(
+            &source[of.span.start as usize..of.span.end as usize],
+            expected
+        );
+        assert!(no_error, "{source}");
+    }
+}
+
+#[test]
+fn the_of_table_of_a_for_each_is_kept_whole() {
+    for (source, expected) in [
+        ("FOR EACH dba.q OF dba.p: END.", "dba.p"),
+        ("FOR EACH dba.q NO-LOCK, EACH dba.r OF dba.q: END.", ""),
+        ("FOR EACH q OF p: END.", "p"),
+    ] {
+        let program = assert_clean(source);
+        let [stmt] = top(&program)[..] else {
+            panic!("{source}: one statement: {:?}", top(&program));
+        };
+        let StatementKind::ForEach {
+            of_relation,
+            body: list,
+            ..
+        } = &stmt.kind
+        else {
+            panic!("{source}: a FOR EACH: {stmt:?}");
+        };
+        assert_eq!(body(&program, source, *list), [""; 0], "{source}");
+        assert_eq!(
+            of_relation.map_or("", |of| program.ident(of)),
+            expected,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_qualified_buffer_of_a_data_source_is_kept_whole() {
+    for (source, expected) in [
+        ("DEFINE DATA-SOURCE ds FOR dba.acct.", &["dba.acct"][..]),
+        (
+            "DEFINE DATA-SOURCE ds FOR dba.acct KEYS (ka), dbb.acct.",
+            &["dba.acct", "dbb.acct"],
+        ),
+        ("DEFINE DATA-SOURCE ds FOR acct.", &["acct"]),
+    ] {
+        let program = assert_clean(source);
+        let [stmt] = top(&program)[..] else {
+            panic!("{source}: one statement: {:?}", top(&program));
+        };
+        let StatementKind::DefineDataSource { source_buffers, .. } = &stmt.kind else {
+            panic!("{source}: a DATA-SOURCE: {stmt:?}");
+        };
+        let names: Vec<&str> = source_buffers
+            .iter()
+            .map(|b| program.ident(b.name))
+            .collect();
+        assert_eq!(names, expected, "{source}");
+    }
+}
+
+#[test]
+fn the_field_of_a_field_event_is_read_with_its_database() {
+    for (source, expected) in [
+        ("ON ASSIGN OF dba.acct.ka DO: END.", "dba.acct.ka"),
+        ("ON ASSIGN OF acct.ka DO: END.", "acct.ka"),
+        ("ON WRITE OF dba.acct DO: END.", "dba.acct"),
+        ("ON WRITE OF acct DO: END.", "acct"),
+        (
+            "TRIGGER PROCEDURE FOR ASSIGN OF dba.acct.ka.",
+            "dba.acct.ka",
+        ),
+        ("TRIGGER PROCEDURE FOR ASSIGN OF acct.ka.", "acct.ka"),
+        ("TRIGGER PROCEDURE FOR WRITE OF dba.acct.", "dba.acct"),
+    ] {
+        let program = assert_clean(source);
+        let [stmt] = top(&program)[..] else {
+            panic!("{source}: one statement: {:?}", top(&program));
+        };
+        let target = match &stmt.kind {
+            StatementKind::On {
+                kind: OnKind::DbEvent { target, .. },
+            } => *target,
+            StatementKind::TriggerProcedure(def) => def.target,
+            other => panic!("{source}: a trigger: {other:?}"),
+        };
+        assert_eq!(program.ident(target), expected, "{source}");
+    }
+}
+
+/// The period that ends a statement is not read as the field separator.
+#[test]
+fn a_trigger_target_stops_before_the_next_statement_of_its_line() {
+    let source = "TRIGGER PROCEDURE FOR ASSIGN OF acct.ka. x = 1.";
+    let program = assert_clean(source);
+    assert_eq!(top(&program).len(), 2, "{source}");
 }

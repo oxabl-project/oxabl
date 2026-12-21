@@ -3,9 +3,9 @@
 //! ([`crate::resolve`]), once every definition of the file is known.
 
 use oxabl_ast::{
-    AstPools, BufferTarget, CreateTarget, ExprId, ExpressionKind as EK, NodeId, OnAction, OnKind,
-    ParameterType, RunTarget, Span, Statement, StatementKind as SK, StmtList, StreamOperation,
-    StreamTarget, TriggerReferencing,
+    AstPools, BufferTarget, CreateTarget, DbTriggerEvent, ExprId, ExpressionKind as EK, NodeId,
+    OnAction, OnKind, ParameterType, RunTarget, Span, Statement, StatementKind as SK, StmtList,
+    StreamOperation, StreamTarget, TriggerReferencing,
 };
 use oxabl_flow::{BlockId, BlockKind, Cfg, FileFlow, UnitId, UnitKind};
 use oxabl_lexer::{Kind, Token as LexToken, is_callable_kind};
@@ -415,8 +415,7 @@ impl<'a> Collector<'a> {
             SK::Interface { .. } => {}
             SK::On { kind } => self.on(s, kind, unit),
             SK::TriggerProcedure(def) => {
-                let target_name = self.pools.ident(def.target);
-                let table = target_name.split('.').next().unwrap_or(target_name);
+                let table = trigger_table(def.event, self.pools.ident(def.target));
                 self.trigger_buffers(unit, table, &def.referencing, def.target.span);
             }
             SK::Do { body, .. } | SK::Repeat { body, .. } | SK::ForEach { body, .. } => {
@@ -947,13 +946,13 @@ impl<'a> Collector<'a> {
             return;
         };
         if let OnKind::DbEvent {
+            event,
             target,
             referencing,
             ..
         } = kind
         {
-            let target_name = self.pools.ident(*target);
-            let table = target_name.split('.').next().unwrap_or(target_name);
+            let table = trigger_table(*event, self.pools.ident(*target));
             self.trigger_buffers(u, table, referencing, target.span);
         }
         let _ = unit;
@@ -966,7 +965,7 @@ impl<'a> Collector<'a> {
 
     fn trigger_buffers(&mut self, unit: UnitId, table: &str, r: &TriggerReferencing, at: Span) {
         let mut names: SmallVec<[(&str, Span); 3]> = SmallVec::new();
-        names.push((table, at));
+        names.push((last_segment(table), at));
         for b in [&r.new_buffer, &r.old_buffer].into_iter().flatten() {
             names.push((self.pools.ident(*b), b.span));
         }
@@ -2102,6 +2101,15 @@ fn list_span(pools: &AstPools, list: StmtList) -> Option<Span> {
         start: pools.stmt(*ids.first()?).span.start,
         end: pools.stmt(*ids.last()?).span.end,
     })
+}
+
+/// The table of a trigger target: `[db.]table` of a table event, and `[db.]table` of the
+/// `[db.]table.field` of `ASSIGN`.
+fn trigger_table(event: DbTriggerEvent, target: &str) -> &str {
+    match event {
+        DbTriggerEvent::Assign => target.rsplit_once('.').map_or(target, |(table, _)| table),
+        _ => target,
+    }
 }
 
 /// The last dotted segment: `db.table` gives `table`.

@@ -3928,35 +3928,37 @@ impl<'a> ResolveWalker<'a> {
                     .chain(where_clause.map(|w| self.ctx.pools.expr(w).span.end))
                     .max()
                     .unwrap_or(stmt.span.start);
-                self.note_unmodelled_text(after(stmt.span, first_end), bs);
+                self.note_record_text(after(stmt.span, first_end), bs);
                 self.walk_block(*body, bs);
             }
             StatementKind::Find {
                 buffer,
+                of,
                 key_value,
                 where_clause,
                 ..
             } => {
-                self.resolve_record_ident(
-                    buffer,
-                    scope,
-                    &[NamespaceId::Buffers, NamespaceId::Tables],
-                    AccessMode::Read,
-                );
+                for record in std::iter::once(buffer).chain(of) {
+                    self.resolve_record_ident(
+                        record,
+                        scope,
+                        &[NamespaceId::Buffers, NamespaceId::Tables],
+                        AccessMode::Read,
+                    );
+                }
                 if let Some(k) = *key_value {
                     self.walk_expression(k, scope, AccessMode::Read);
                 }
                 if let Some(w) = *where_clause {
                     self.walk_expression(w, scope, AccessMode::Read);
                 }
-                // The `OF` table, between the record and its key or `WHERE`, is
-                // not in the AST.
+                // The options before the key or `WHERE` are not in the AST.
                 let end = (*key_value)
                     .or(*where_clause)
                     .map_or(stmt.span.end, |e| self.ctx.pools.expr(e).span.start);
                 self.note_unmodelled_text(
                     Span {
-                        start: buffer.span.end,
+                        start: of.map_or(buffer.span.end, |of| of.span.end),
                         end,
                     },
                     scope,
@@ -7059,6 +7061,25 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
+    /// [`Self::note_unmodelled_text`] for the rest of a `FOR EACH` header,
+    /// whose joins name records that may be `db.table`.
+    fn note_record_text(&mut self, span: Span, scope: ScopeId) {
+        if !self.ctx.schema_loaded {
+            return;
+        }
+        let Some(text) = self.ctx.source.get(span.start as usize..span.end as usize) else {
+            return;
+        };
+        if opens_with_end(text) {
+            return;
+        }
+        let tokens = oxabl_lexer::Lexer::new(text).peekable();
+        let records = RecordNames::Qualified(None);
+        for (name, name_span) in header_names(tokens, text, span.start, records) {
+            self.note_unmodelled_schema_table(name, name_span, scope);
+        }
+    }
+
     /// The records of `DO FOR`, `DO PRESELECT`, `REPEAT FOR` and
     /// `REPEAT PRESELECT`, which are not in the AST. Only a block whose
     /// keyword is followed by `FOR` or `PRESELECT` is lexed past that token.
@@ -7073,13 +7094,15 @@ impl<'a> ResolveWalker<'a> {
         let mut tokens = oxabl_lexer::Lexer::new(text).peekable();
         tokens.next(); // DO or REPEAT
         tokens.next_if(|t| t.kind == Kind::Transaction);
-        if tokens
-            .next_if(|t| matches!(t.kind, Kind::KwFor | Kind::Preselect))
-            .is_none()
-        {
+        let Some(opener) = tokens.next_if(|t| matches!(t.kind, Kind::KwFor | Kind::Preselect))
+        else {
             return;
-        }
-        for (name, name_span) in header_names(tokens, text, span.start) {
+        };
+        let records = match opener.kind {
+            Kind::Preselect => RecordNames::Qualified(Some(Kind::Preselect)),
+            _ => RecordNames::Bare,
+        };
+        for (name, name_span) in header_names(tokens, text, span.start, records) {
             self.note_unmodelled_schema_table(name, name_span, scope);
         }
     }
@@ -8394,7 +8417,19 @@ fn unmodelled_names(source: &str, span: Span) -> Vec<(&str, Span)> {
     if opens_with_end(text) {
         return Vec::new();
     }
-    header_names(oxabl_lexer::Lexer::new(text).peekable(), text, span.start)
+    let tokens = oxabl_lexer::Lexer::new(text).peekable();
+    header_names(tokens, text, span.start, RecordNames::Bare)
+}
+
+/// How [`header_names`] reads `a.b`.
+#[derive(Clone, Copy)]
+enum RecordNames {
+    /// `a` alone: `b` is a field or an attribute.
+    Bare,
+    /// `db.table` where a record stands: after `EACH`, `FIRST`, `LAST`, `NEXT`,
+    /// `PREV`, `OF`, `PRESELECT` or a comma outside parentheses. Holds the
+    /// kind of the token before the text.
+    Qualified(Option<oxabl_lexer::Kind>),
 }
 
 /// Whether the first token of `text` is a `:` or `.` that [`header_names`]
@@ -8412,10 +8447,14 @@ fn header_names<'s>(
     mut tokens: std::iter::Peekable<oxabl_lexer::Lexer<'_>>,
     text: &'s str,
     base: u32,
+    records: RecordNames,
 ) -> Vec<(&'s str, Span)> {
     use oxabl_lexer::Kind;
-    let mut names = Vec::new();
+    let mut names: Vec<(&str, Span)> = Vec::new();
     let mut previous: Option<(Kind, u32)> = None;
+    let mut depth = 0u32;
+    // Whether the last name stands where a record does, so a `.name` belongs to it.
+    let mut open_record = false;
     while let Some(token) = tokens.next() {
         if token.kind == Kind::Eof {
             break;
@@ -8431,6 +8470,23 @@ fn header_names<'s>(
             end == token.start && matches!(kind, Kind::Colon | Kind::DoubleColon | Kind::Period)
         });
         if token.kind == Kind::Identifier && !after_qualifier {
+            open_record = match records {
+                RecordNames::Bare => false,
+                RecordNames::Qualified(before) => match previous.map(|(kind, _)| kind).or(before) {
+                    Some(Kind::Comma) => depth == 0,
+                    Some(kind) => matches!(
+                        kind,
+                        Kind::Each
+                            | Kind::First
+                            | Kind::Last
+                            | Kind::Next
+                            | Kind::Prev
+                            | Kind::Of
+                            | Kind::Preselect
+                    ),
+                    None => false,
+                },
+            };
             names.push((
                 token.slice(text),
                 Span {
@@ -8438,10 +8494,27 @@ fn header_names<'s>(
                     end: base + token.end,
                 },
             ));
+        } else if open_record && after_qualifier && token.slice(text).starts_with(is_name_start) {
+            open_record = false;
+            if let Some((name, span)) = names.last_mut() {
+                *name = &text[(span.start - base) as usize..token.end as usize];
+                span.end = base + token.end;
+            }
+        } else if token.kind != Kind::Period {
+            open_record = false;
+        }
+        match token.kind {
+            Kind::LeftParen => depth += 1,
+            Kind::RightParen => depth = depth.saturating_sub(1),
+            _ => {}
         }
         previous = Some((token.kind, token.end));
     }
     names
+}
+
+fn is_name_start(c: char) -> bool {
+    c.is_alphabetic() || c == '_'
 }
 
 /// The part of `span` from `start` on, or an empty span when `start` is past it.
@@ -14104,7 +14177,7 @@ mod folded_atom_tests {
 
 #[cfg(test)]
 mod unmodelled_names_tests {
-    use super::{header_names, opens_with_end};
+    use super::{RecordNames, header_names, opens_with_end};
 
     #[test]
     fn the_lexing_shortcut_only_skips_text_that_names_nothing() {
@@ -14124,7 +14197,12 @@ mod unmodelled_names_tests {
             ":/* c */ x",
             "~\n:",
         ] {
-            let lexed = header_names(oxabl_lexer::Lexer::new(text).peekable(), text, 0);
+            let lexed = header_names(
+                oxabl_lexer::Lexer::new(text).peekable(),
+                text,
+                0,
+                RecordNames::Bare,
+            );
             if opens_with_end(text) {
                 assert!(lexed.is_empty(), "{text:?}");
             }

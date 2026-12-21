@@ -274,3 +274,64 @@ END.
     let found = findings(CONFIG, Some(CUSTOMER_SCHEMA), source);
     assert_eq!(found, ["5:34 LINT0003 unknown field `no-such-field`"]);
 }
+
+/// One `.df` with both tables: the `.` that ends the first dump would end the file.
+fn both_tables() -> String {
+    format!("{}{ORDERS_SCHEMA}", CUSTOMER_SCHEMA.trim_end_matches(".\n"))
+}
+
+/// Every record position of a statement reads `db.table` as one name, so no
+/// part of it becomes a statement of its own.
+#[test]
+fn a_qualified_table_is_not_read_as_a_statement() {
+    let schema = both_tables();
+    for source in [
+        "FOR EACH sports.customer NO-LOCK, EACH sports.orders NO-LOCK:\n    DISPLAY 1.\nEND.\n",
+        "DO PRESELECT EACH sports.orders NO-LOCK:\n    DISPLAY 1.\nEND.\n",
+        "REPEAT PRESELECT EACH sports.orders:\n    LEAVE.\nEND.\n",
+        "FIND FIRST sports.orders OF sports.customer NO-ERROR.\n",
+        "FOR EACH sports.orders OF sports.customer:\nEND.\n",
+        "DEFINE DATA-SOURCE ds FOR sports.orders.\n",
+        "ON ASSIGN OF sports.orders.order-num DO:\nEND.\n",
+    ] {
+        assert_eq!(
+            findings(CONFIG, Some(&schema), source),
+            Vec::<String>::new(),
+            "{source}"
+        );
+    }
+}
+
+/// A change of the table must reach the file, whichever record position names it.
+#[test]
+fn a_qualified_table_is_a_dependency_of_the_file() {
+    let schema = both_tables();
+    let tmp = TempDir::new().unwrap();
+    write(&tmp.path().join("oxabl.toml"), CONFIG);
+    write(&tmp.path().join("db.df"), &schema);
+    for source in [
+        "FOR EACH customer NO-LOCK, EACH sports.orders NO-LOCK:\nEND.\n",
+        "FOR EACH customer NO-LOCK, sports.orders NO-LOCK:\nEND.\n",
+        "DO PRESELECT EACH sports.orders NO-LOCK:\nEND.\n",
+        "REPEAT PRESELECT sports.orders:\n    LEAVE.\nEND.\n",
+        "FIND FIRST customer OF sports.orders NO-ERROR.\n",
+        "FOR EACH customer OF sports.orders:\nEND.\n",
+        "DEFINE DATA-SOURCE ds FOR sports.orders.\n",
+        "ON ASSIGN OF sports.orders.order-num DO:\nEND.\n",
+    ] {
+        write(&tmp.path().join("t.p"), source);
+        let out = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+            .current_dir(tmp.path())
+            .args(["analyze", "--schema", "db.df", "t.p"])
+            .output()
+            .unwrap();
+        let dump: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let edges = dump["dependencies"]["edges"].as_array().unwrap();
+        assert!(
+            edges
+                .iter()
+                .any(|e| e["via"] == "schema_table" && e["target"] == "orders"),
+            "{source}: {edges:?}"
+        );
+    }
+}
