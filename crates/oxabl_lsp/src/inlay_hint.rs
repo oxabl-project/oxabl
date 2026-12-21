@@ -30,6 +30,9 @@
 //! open buffer or file on disk); a request renders only the hints in its
 //! range. A request whose file changed before the worker reached it, or while
 //! it ran, answers `ContentModified`: the client asks again for the new text.
+//!
+//! `oxabl/transactionBlocks` (`crate::transaction_blocks`) reads the same
+//! worker and the same cache entry, so one text is analysed once for both.
 
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
@@ -46,7 +49,7 @@ use oxabl_daemon::SessionHost;
 use oxabl_daemon::db::{
     Buffer, HintSource, buffer_unit, compute_buffer_parameter_hints, compute_parameter_hints,
 };
-use oxabl_pipeline::{ExpandedUnit, HintKinds};
+use oxabl_pipeline::{ExpandedUnit, HintKinds, TransactionView};
 use serde_json::Value;
 
 use crate::Server;
@@ -216,67 +219,53 @@ impl Server<'_> {
         else {
             return self.respond(none());
         };
-        let Some(doc) = self.documents.get(&uri) else {
+        let Some(mut job) = self.database_job(req.id.clone(), &uri, path.clone()) else {
             return self.respond(none());
         };
-        let root = self.contexts.selected(&uri).cloned();
+        let parameter_source = parameters.then(|| Box::new(self.parameter_source(&job, &path)));
+        let from = position_to_byte(&job.rope, params.range.start, &job.encoding) as u32;
+        let to = position_to_byte(&job.rope, params.range.end, &job.encoding) as u32;
+        job.wanted = Wanted::Hints {
+            parameters: parameter_source,
+            range: from..=to,
+        };
+        self.queue(job)
+    }
+
+    /// A request of the worker for the open file `uri` at `path`, with what
+    /// the database facts are computed from. It wants the transaction blocks
+    /// until the caller says otherwise. `None` when the file is not open or
+    /// the session is gone.
+    pub(crate) fn database_job(&self, id: RequestId, uri: &Uri, path: PathBuf) -> Option<Job> {
+        let doc = self.documents.get(uri)?;
+        let root = self.contexts.selected(uri).cloned();
         let root_version = root.as_ref().and_then(|r| self.inlay.shared.version_of(r));
-        let shared = Arc::clone(&self.inlay.shared);
-        let version = doc.version;
-        let Some((config, generations, overlay, parameter_source, buffer)) =
-            self.host.with(|sessions| {
-                let session = sessions.get(&self.session_root)?;
-                let generations = (session.config_generation(), session.schema_revision());
-                // A file read in a context is analysed in its root, not in its buffer.
-                let buffer = root
-                    .is_none()
-                    .then(|| session.buffer(uri.as_str()))
-                    .flatten();
-                let parameter_source = parameters.then(|| {
-                    Box::new(ParameterSource {
-                        key: ParameterKey {
-                            version,
-                            root: root.clone(),
-                            root_version,
-                            config: generations.0,
-                            schema: generations.1,
-                            disk: shared.disk.load(Ordering::SeqCst),
-                        },
-                        host: self.host.clone(),
-                        session_root: self.session_root.clone(),
-                        root: root
-                            .clone()
-                            .unwrap_or_else(|| oxabl_daemon::canonical_path(&path)),
-                        file: oxabl_daemon::canonical_path(&path),
-                        buffer,
-                    })
-                });
-                Some((
-                    session.database().config().clone(),
-                    generations,
-                    root.as_ref().map(|_| session.buffer_overlay()),
-                    parameter_source,
-                    buffer,
-                ))
-            })
-        else {
-            return self.respond(none());
-        };
-        let rope = doc.rope.clone();
-        let encoding = self.encoding.clone();
-        let from = position_to_byte(&rope, params.range.start, &encoding) as u32;
-        let to = position_to_byte(&rope, params.range.end, &encoding) as u32;
+        let (config, generations, overlay, buffer) = self.host.with(|sessions| {
+            let session = sessions.get(&self.session_root)?;
+            let generations = (session.config_generation(), session.schema_revision());
+            // A file read in a context is analysed in its root, not in its buffer.
+            let buffer = root
+                .is_none()
+                .then(|| session.buffer(uri.as_str()))
+                .flatten();
+            Some((
+                session.database().config().clone(),
+                generations,
+                root.as_ref().map(|_| session.buffer_overlay()),
+                buffer,
+            ))
+        })?;
         let key = Key {
             text: 0,
             context: root.clone(),
             config: generations.0,
             schema: generations.1,
             disk: self.inlay.shared.disk.load(Ordering::SeqCst),
-            kinds,
+            kinds: self.inlay.kinds,
         };
-        let job = Job {
-            id: req.id.clone(),
-            uri,
+        Some(Job {
+            id,
+            uri: uri.clone(),
             version: doc.version,
             root_version,
             source: HintSource {
@@ -292,11 +281,35 @@ impl Server<'_> {
                 config_generation: generations.0,
             }),
             key,
-            parameters: parameter_source,
-            range: from..=to,
-            rope,
-            encoding,
-        };
+            wanted: Wanted::Blocks,
+            rope: doc.rope.clone(),
+            encoding: self.encoding.clone(),
+        })
+    }
+
+    /// What the worker needs to give the parameter-name hints of the file of `job`.
+    fn parameter_source(&self, job: &Job, path: &std::path::Path) -> ParameterSource {
+        let root = job.key.context.clone();
+        ParameterSource {
+            key: ParameterKey {
+                version: job.version,
+                root: root.clone(),
+                root_version: job.root_version,
+                config: job.key.config,
+                schema: job.key.schema,
+                disk: job.key.disk,
+            },
+            host: self.host.clone(),
+            session_root: self.session_root.clone(),
+            root: root.unwrap_or_else(|| oxabl_daemon::canonical_path(path)),
+            file: oxabl_daemon::canonical_path(path),
+            buffer: job.unit.as_ref().map(|unit| unit.buffer),
+        }
+    }
+
+    /// Hand `job` to the worker, which answers it.
+    pub(crate) fn queue(&mut self, job: Job) -> anyhow::Result<()> {
+        let id = job.id.clone();
         match self.inlay.worker(&self.connection.sender) {
             Ok(worker) => {
                 lock(&self.inlay.shared.queued).insert(job.id.clone(), false);
@@ -305,13 +318,13 @@ impl Server<'_> {
                 }
                 self.inlay.jobs = None;
                 self.respond(Response::new_err(
-                    req.id,
+                    id,
                     ErrorCode::InternalError as i32,
                     "oxabl-lsp: the inlay hint worker stopped".to_string(),
                 ))
             }
             Err(error) => self.respond(Response::new_err(
-                req.id,
+                id,
                 ErrorCode::InternalError as i32,
                 format!("oxabl-lsp: cannot start the inlay hint worker: {error}"),
             )),
@@ -521,7 +534,14 @@ struct Cached {
     /// of their open-buffer text then.
     read: Vec<PathBuf>,
     overlay: u64,
+    facts: Facts,
+}
+
+/// The database hints and the transaction view of a whole file.
+#[derive(Clone)]
+struct Facts {
     hints: Hints,
+    view: Arc<TransactionView>,
 }
 
 impl Shared {
@@ -534,8 +554,20 @@ impl Shared {
     }
 }
 
+/// What a request wants of the worker.
+enum Wanted {
+    /// The inlay hints in `range`, with the parameter-name hints when the
+    /// client wants them.
+    Hints {
+        parameters: Option<Box<ParameterSource>>,
+        range: RangeInclusive<u32>,
+    },
+    /// The transaction blocks of the file.
+    Blocks,
+}
+
 /// One request, queued for the worker.
-struct Job {
+pub(crate) struct Job {
     id: RequestId,
     uri: Uri,
     version: i32,
@@ -545,9 +577,7 @@ struct Job {
     /// Where the expanded unit of the open buffer is, for a file read alone.
     unit: Option<UnitSource>,
     key: Key,
-    /// The parameter-name hints, when the client wants them.
-    parameters: Option<Box<ParameterSource>>,
-    range: RangeInclusive<u32>,
+    wanted: Wanted,
     rope: ropey::Rope,
     encoding: PositionEncodingKind,
 }
@@ -695,6 +725,21 @@ fn answer(shared: &Shared, sender: &crossbeam_channel::Sender<Message>, job: Job
             "oxabl-lsp: an edit replaced this text".to_string(),
         );
     }
+    match &job.wanted {
+        Wanted::Hints { parameters, range } => {
+            answer_hints(shared, sender, &job, parameters.as_deref(), range)
+        }
+        Wanted::Blocks => answer_blocks(shared, &job),
+    }
+}
+
+fn answer_hints(
+    shared: &Shared,
+    sender: &crossbeam_channel::Sender<Message>,
+    job: &Job,
+    parameters: Option<&ParameterSource>,
+    range: &RangeInclusive<u32>,
+) -> Response {
     let cancelled = std::cell::Cell::new(false);
     let computed = oxabl_common::catch_panic(|| {
         if !job.source.enabled() {
@@ -703,17 +748,18 @@ fn answer(shared: &Shared, sender: &crossbeam_channel::Sender<Message>, job: Job
         let mut hints: Vec<oxabl_pipeline::InlayHint> = if job.key.kinds.none() {
             Vec::new()
         } else {
-            database_hints(shared, &job)
+            database_facts(shared, job)
+                .hints
                 .iter()
-                .filter(|h| job.range.contains(&h.at))
+                .filter(|h| range.contains(&h.at))
                 .cloned()
                 .collect()
         };
-        if let Some(source) = &job.parameters {
+        if let Some(source) = parameters {
             let mut attempts = 0;
             let kept = loop {
                 attempts += 1;
-                let kept = parameter_hints(shared, sender, &job, source);
+                let kept = parameter_hints(shared, sender, job, source);
                 // A write to another file cancels the analysis. The text of
                 // this file is the same, and the client does not ask again
                 // after `ContentModified`, so it runs again.
@@ -729,7 +775,7 @@ fn answer(shared: &Shared, sender: &crossbeam_channel::Sender<Message>, job: Job
             };
             match kept {
                 Some(kept) => {
-                    hints.extend(kept.iter().filter(|h| job.range.contains(&h.at)).cloned());
+                    hints.extend(kept.iter().filter(|h| range.contains(&h.at)).cloned());
                     hints.sort_by_key(|h| h.at);
                 }
                 None => cancelled.set(true),
@@ -737,26 +783,55 @@ fn answer(shared: &Shared, sender: &crossbeam_channel::Sender<Message>, job: Job
         }
         hints
     });
+    let id = job.id.clone();
     if cancelled.get() {
         return Response::new_err(
-            job.id,
+            id,
             ErrorCode::ContentModified as i32,
             "oxabl-lsp: an edit replaced this analysis".to_string(),
         );
     }
     match computed {
-        Ok(hints) => Response::new_ok(job.id, render(&hints, &job.rope, &job.encoding)),
+        Ok(hints) => Response::new_ok(id, render(&hints, &job.rope, &job.encoding)),
         Err(panic) => Response::new_err(
-            job.id,
+            id,
             ErrorCode::InternalError as i32,
             format!("oxabl-lsp: the inlay hints failed: {panic}"),
         ),
     }
 }
 
-/// The database hints of the whole file, from the cache when its text,
+fn answer_blocks(shared: &Shared, job: &Job) -> Response {
+    let computed = oxabl_common::catch_panic(|| {
+        job.source
+            .enabled()
+            .then(|| database_facts(shared, job).view)
+    });
+    let id = job.id.clone();
+    match computed {
+        Ok(Some(view)) => Response::new_ok(
+            id,
+            crate::transaction_blocks::render(&view, &job.rope, &job.encoding),
+        ),
+        Ok(None) => Response::new_err(
+            id,
+            ErrorCode::RequestFailed as i32,
+            format!(
+                "oxabl-lsp: {}",
+                oxabl_daemon::transaction_blocks::DIAGNOSTICS_OFF
+            ),
+        ),
+        Err(panic) => Response::new_err(
+            id,
+            ErrorCode::InternalError as i32,
+            format!("oxabl-lsp: the transaction blocks failed: {panic}"),
+        ),
+    }
+}
+
+/// The database facts of the whole file, from the cache when its text,
 /// context and settings are those of the last request.
-fn database_hints(shared: &Shared, job: &Job) -> Hints {
+fn database_facts(shared: &Shared, job: &Job) -> Facts {
     let key = Key {
         text: hash(&job.source.text),
         ..job.key.clone()
@@ -764,18 +839,21 @@ fn database_hints(shared: &Shared, job: &Job) -> Hints {
     let cached = lock(&shared.cache)
         .get(&job.uri)
         .filter(|c| c.key == key && c.overlay == job.source.overlay_fingerprint(&c.read))
-        .map(|c| Arc::clone(&c.hints));
+        .map(|c| c.facts.clone());
     cached.unwrap_or_else(|| {
         let unit = job
             .unit
             .as_ref()
             .and_then(|unit| unit.unit(&job.source.text));
-        let (hints, read) = job.source.hints_over(key.kinds, unit);
+        let (hints, view, read) = job.source.facts(key.kinds, unit, true);
         let read: Vec<PathBuf> = read
             .iter()
             .map(|p| oxabl_daemon::canonical_path(p))
             .collect();
-        let hints = Arc::new(hints);
+        let facts = Facts {
+            hints: Arc::new(hints),
+            view: Arc::new(view),
+        };
         let overlay = job.source.overlay_fingerprint(&read);
         lock(&shared.cache).insert(
             job.uri.clone(),
@@ -783,10 +861,10 @@ fn database_hints(shared: &Shared, job: &Job) -> Hints {
                 key,
                 read,
                 overlay,
-                hints: Arc::clone(&hints),
+                facts: facts.clone(),
             },
         );
-        hints
+        facts
     })
 }
 

@@ -24,7 +24,7 @@ const ATTEMPTS: usize = 3;
 /// for the writer, which waits for it. So a snapshot lives only inside
 /// [`settle`](Self::settle), for one read, and a workspace-wide call takes one for
 /// each file: an editor's edit waits at most for one of them.
-pub(super) struct Unit<'h> {
+pub(crate) struct Unit<'h> {
     pub host: &'h SessionHost,
     /// The workspace root of the connection.
     pub root: PathBuf,
@@ -59,7 +59,7 @@ impl<'h> Unit<'h> {
     /// installed one, or when the files of one that the tools installed changed.
     /// The index bumps each file that changed on disk since it was read, so an edit
     /// that no editor announced is still seen.
-    pub(super) fn open(
+    pub(crate) fn open(
         host: &'h SessionHost,
         root: &Path,
         cancel: &'h AtomicBool,
@@ -170,7 +170,7 @@ impl<'h> Unit<'h> {
     }
 
     /// The file `path` names: absolute, or relative to the workspace root.
-    pub(super) fn file(&self, path: &str) -> Result<PathBuf, String> {
+    pub(crate) fn file(&self, path: &str) -> Result<PathBuf, String> {
         let file = self.inside(path)?;
         if self.overlay.contains_key(&file) || file.is_file() {
             Ok(file)
@@ -198,7 +198,7 @@ impl<'h> Unit<'h> {
     }
 
     /// The text of `file` as the analysis reads it: the open buffer, else the disk.
-    pub(super) fn read(&self, file: &Path) -> Result<Arc<str>, String> {
+    pub(crate) fn read(&self, file: &Path) -> Result<Arc<str>, String> {
         if let Some(text) = self.overlay.get(file) {
             return Ok(Arc::clone(text));
         }

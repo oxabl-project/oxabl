@@ -18,7 +18,7 @@
 //! other, and the refusal names both numbers so the mismatch is diagnosable from
 //! one message. Bump it whenever a type here changes shape.
 //!
-//! The current contract is 11. It is not compatible with 10: there is no
+//! The current contract is 12. It is not compatible with 11: there is no
 //! negotiation step and no window in which the two interoperate, so a client and
 //! a daemon have to be built from the same contract and deployed together. A
 //! client that finds a daemon speaking another contract is refused at the
@@ -55,7 +55,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// Bump on any shape change to a type in this crate. There is no negotiation and
 /// no compatibility window: both products are pre-1.0 and are built together, so a
 /// mismatch means one side is stale and should be told so rather than accommodated.
-pub const CONTRACT_VERSION: u32 = 11;
+pub const CONTRACT_VERSION: u32 = 12;
 
 /// The `oxabl/*` method names, as they travel.
 pub mod method {
@@ -72,6 +72,7 @@ pub mod method {
     pub const INDEX_USAGE: &str = "oxabl/indexUsage";
     pub const RELATIONS: &str = "oxabl/relations";
     pub const WHAT_IF: &str = "oxabl/whatIf";
+    pub const TRANSACTION_BLOCKS: &str = "oxabl/transactionBlocks";
 }
 
 /// A method this crate knows, or one it does not.
@@ -94,6 +95,7 @@ pub enum Method {
     IndexUsage,
     Relations,
     WhatIf,
+    TransactionBlocks,
     Unknown(String),
 }
 
@@ -114,6 +116,7 @@ impl Method {
             method::INDEX_USAGE => Method::IndexUsage,
             method::RELATIONS => Method::Relations,
             method::WHAT_IF => Method::WhatIf,
+            method::TRANSACTION_BLOCKS => Method::TransactionBlocks,
             other => Method::Unknown(other.to_string()),
         }
     }
@@ -134,6 +137,7 @@ impl Method {
             Method::IndexUsage => method::INDEX_USAGE,
             Method::Relations => method::RELATIONS,
             Method::WhatIf => method::WHAT_IF,
+            Method::TransactionBlocks => method::TRANSACTION_BLOCKS,
             Method::Unknown(name) => name,
         }
     }
@@ -1492,6 +1496,101 @@ pub struct WhatIfResponse {
 }
 
 // ---------------------------------------------------------------------------
+// oxabl/transactionBlocks
+// ---------------------------------------------------------------------------
+
+/// What `oxabl/transactionBlocks` asks for: one file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransactionBlocksRequest {
+    pub path: PathBuf,
+}
+
+/// What a block of the transaction view is. A kind that the transaction
+/// rules would not give is [`Unknown`](TransactionBlockKind::Unknown).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TransactionBlockKind {
+    Explicit,
+    Implicit,
+    ProcedureWide,
+    Subtransaction,
+    Unknown,
+    BufferScope,
+    TempTableBufferScope,
+}
+
+/// A database table that statements of a block lock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableLock {
+    pub table: String,
+    /// `share-lock` or `exclusive-lock`, the strongest of the block.
+    pub lock: String,
+}
+
+/// One transaction block or buffer scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransactionBlock {
+    pub kind: TransactionBlockKind,
+    /// The block, from its first to its last token.
+    pub span: ByteSpan,
+    /// The header of the block: up to its colon. The main block has its first
+    /// line.
+    pub head_span: ByteSpan,
+    /// The routines written inside `span`, which are not part of the block.
+    #[serde(default)]
+    pub excluded_spans: Vec<ByteSpan>,
+    /// The header as one line, or the name of the routine.
+    pub label: String,
+    /// Why the block has this kind.
+    pub reason: String,
+    /// The statements of the block run in a transaction.
+    pub in_transaction: bool,
+    /// The first database update or `EXCLUSIVE-LOCK` read of an implicit
+    /// transaction, when it is in this file.
+    #[serde(default)]
+    pub cause_span: Option<ByteSpan>,
+    /// The index, in [`TransactionBlocksResponse::blocks`], of the closest
+    /// block around this one. A buffer scope is never a parent.
+    #[serde(default)]
+    pub parent: Option<u32>,
+    /// The tables that statements of the block lock. What called code locks
+    /// is not listed.
+    #[serde(default)]
+    pub locks: Vec<TableLock>,
+    /// The buffer of a buffer scope.
+    #[serde(default)]
+    pub buffer: Option<String>,
+    /// The table of a buffer scope.
+    #[serde(default)]
+    pub table: Option<String>,
+}
+
+/// A buffer whose scope is not known.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnknownScope {
+    pub buffer: String,
+    pub table: String,
+    pub temp_table: bool,
+    pub reason: String,
+}
+
+/// The answer to `oxabl/transactionBlocks`. Travels as [`Sourced`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransactionBlocksResponse {
+    /// In source order; a block comes before the blocks inside it.
+    pub blocks: Vec<TransactionBlock>,
+    pub unknown_scopes: Vec<UnknownScope>,
+    /// Why a line that no block covers is not known to be outside a
+    /// transaction; absent when the file shows every answer.
+    pub incomplete: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
 // Discovery (KTD20)
 // ---------------------------------------------------------------------------
 
@@ -2415,6 +2514,7 @@ mod tests {
             method::INDEX_USAGE,
             method::RELATIONS,
             method::WHAT_IF,
+            method::TRANSACTION_BLOCKS,
         ] {
             assert!(Method::from_name(name).is_known(), "{name}");
             assert_eq!(Method::from_name(name).name(), name);

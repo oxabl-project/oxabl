@@ -11,7 +11,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use session::{Session, file_uri};
 
-fn encrypted_bytes() -> Vec<u8> {
+pub(crate) fn encrypted_bytes() -> Vec<u8> {
     let mut bytes = vec![0x13, 0x59, 0x2f, 0x25, 0x07, 0x09, 0x31, 0x49, 0x3b, 0x25];
     let mut state = 0x2545_f491_4f6c_dd1d_u64;
     for _ in 0..400 {

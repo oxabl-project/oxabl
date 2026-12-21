@@ -35,7 +35,7 @@ mod expand;
 mod navigate;
 mod schema_diff;
 mod text;
-mod unit;
+pub(crate) mod unit;
 mod usage;
 mod what_if;
 
