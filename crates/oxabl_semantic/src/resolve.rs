@@ -6451,10 +6451,9 @@ impl<'a> ResolveWalker<'a> {
                 // buffer/table field resolution first.
                 self.walk_receiver_link(*qualifier, scope, false);
                 self.resolve_field_access(*qualifier, field, expr.id, scope, AccessMode::Read);
-                self.soften_unresolved_to_external(expr.id);
-                // resolve_field_access also records the bare-identifier
-                // qualifier; soften that too when it was NotInScope.
-                self.soften_unresolved_to_external(self.ctx.pools.expr(*qualifier).id);
+                // Over the whole chain, because resolving three or more parts
+                // reads the earlier links again and marks them undefined.
+                self.soften_receiver_chain(expr);
                 if whole {
                     self.try_dotted_receiver_type(expr, scope);
                 }
@@ -6472,6 +6471,18 @@ impl<'a> ResolveWalker<'a> {
                 self.walk_expression(expr_id, scope, AccessMode::Read);
                 self.soften_unresolved_to_external(expr.id);
             }
+        }
+    }
+
+    /// [`Self::soften_unresolved_to_external`] for each link of a dotted chain.
+    fn soften_receiver_chain(&mut self, expr: &Expression) {
+        let mut link = expr;
+        loop {
+            self.soften_unresolved_to_external(link.id);
+            let ExpressionKind::FieldAccess { qualifier, .. } = &link.kind else {
+                break;
+            };
+            link = self.ctx.pools.expr(*qualifier);
         }
     }
 

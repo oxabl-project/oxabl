@@ -335,3 +335,28 @@ fn a_qualified_table_is_a_dependency_of_the_file() {
         );
     }
 }
+
+/// With a schema, `a.b.c` may be `database.table.field`. Before a `:` it may
+/// also name a class by its package, so a miss there is no finding.
+#[test]
+fn a_receiver_of_three_or_more_parts_is_no_undefined_symbol() {
+    for source in [
+        "MESSAGE acme.util.Helper:Instance.\n",
+        "acme.util.Helper:Instance:GetData(1).\n",
+        "acme.util.more.Helper:Run().\n",
+        "MESSAGE sports.customer.name:HANDLE.\n",
+    ] {
+        let found = findings(CONFIG, Some(CUSTOMER_SCHEMA), source);
+        assert!(found.is_empty(), "{source}: {found:?}");
+    }
+}
+
+/// The same text outside a receiver position names a field, so it is still reported.
+#[test]
+fn a_dotted_name_that_is_no_receiver_is_still_an_undefined_symbol() {
+    let found = findings(CONFIG, Some(CUSTOMER_SCHEMA), "MESSAGE acme.util.Helper.\n");
+    assert!(
+        found.iter().any(|f| f.ends_with("undefined symbol `acme`")),
+        "{found:?}"
+    );
+}
