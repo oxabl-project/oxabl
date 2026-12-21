@@ -104,6 +104,7 @@ mod signature_help_lsp;
 mod style_preset_lsp;
 mod token_cutoff_lsp;
 mod tools_lsp;
+mod trigger_buffers_lsp;
 mod watched_files_scope_lsp;
 mod what_if_lsp;
 mod workspace_symbol_lsp;

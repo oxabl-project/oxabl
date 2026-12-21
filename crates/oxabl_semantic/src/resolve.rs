@@ -1062,6 +1062,14 @@ impl<'a> Walker<'a> {
                                 stmt.id,
                                 self.scope_span(stmt),
                             );
+                            if let OnKind::DbEvent {
+                                target,
+                                referencing,
+                                ..
+                            } = kind
+                            {
+                                self.declare_trigger_buffers(stmt, ts, target, referencing);
+                            }
                             self.walk_statement(self.ctx.pools.stmt(*body), ts);
                         }
                     }
@@ -1098,17 +1106,7 @@ impl<'a> Walker<'a> {
                     stmt.id,
                     self.scope_span(stmt),
                 );
-                // `NEW BUFFER n` / `OLD BUFFER n` are buffers of the target table.
-                // A target that does not resolve declares neither, so a use of
-                // one still reports the unknown name.
-                if let Some(source) = self.record_source_of(target, scope) {
-                    for alias in [&referencing.new_buffer, &referencing.old_buffer]
-                        .into_iter()
-                        .flatten()
-                    {
-                        self.declare_buffer(stmt, scope, alias, SymbolFlags::empty(), Some(source));
-                    }
-                }
+                self.declare_trigger_buffers(stmt, scope, target, referencing);
             }
 
             // ---- PreprocIf: walk both branches so declarations in either
@@ -1133,6 +1131,27 @@ impl<'a> Walker<'a> {
     // ------------------------------------------------------------------
     // Declaration helpers
     // ------------------------------------------------------------------
+
+    /// `NEW BUFFER n` and `OLD BUFFER n` are buffers of the target table. A target
+    /// that does not resolve declares neither, so a use of one still reports the
+    /// unknown name.
+    fn declare_trigger_buffers(
+        &mut self,
+        stmt: &Statement,
+        scope: ScopeId,
+        target: &Identifier,
+        referencing: &oxabl_ast::TriggerReferencing,
+    ) {
+        let Some(source) = self.record_source_of(target, scope) else {
+            return;
+        };
+        for alias in [&referencing.new_buffer, &referencing.old_buffer]
+            .into_iter()
+            .flatten()
+        {
+            self.declare_buffer(stmt, scope, alias, SymbolFlags::empty(), Some(source));
+        }
+    }
 
     fn declare_variable(
         &mut self,

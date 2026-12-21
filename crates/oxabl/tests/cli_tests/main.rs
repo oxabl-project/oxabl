@@ -113,6 +113,7 @@ mod strict_calls_probe_cli;
 mod strip_appbuilder_cli;
 #[cfg(unix)]
 mod substitution_includes;
+mod trigger_buffers_cli;
 mod undefined_macro_expansion;
 mod unjudged_symbols_reporting;
 mod unused_in_skipped_branch_cli;

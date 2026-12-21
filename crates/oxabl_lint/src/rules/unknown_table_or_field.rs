@@ -39,7 +39,8 @@
 //! the loaded schema does not declare is reported as an unknown sequence.
 
 use oxabl_ast::{
-    ExprId, ExprList, ExpressionKind, Statement, StatementKind, StmtList, StreamOperation,
+    ExprId, ExprList, ExpressionKind, OnAction, OnKind, Statement, StatementKind, StmtList,
+    StreamOperation,
 };
 use oxabl_common::{Diagnostic, FileSpan};
 use oxabl_semantic::{AnalysisContext, Resolution, Semantic, UnresolvedReason, sequence_operand};
@@ -185,6 +186,17 @@ impl Visitor<'_> {
                 self.walk_block(*body)
             }
             StatementKind::Label { body, .. } => self.walk_statement(self.ctx.pools.stmt(*body)),
+            StatementKind::On {
+                kind:
+                    OnKind::UiEvent {
+                        action: OnAction::Block(body),
+                        ..
+                    }
+                    | OnKind::DbEvent {
+                        action: OnAction::Block(body),
+                        ..
+                    },
+            } => self.walk_statement(self.ctx.pools.stmt(*body)),
             StatementKind::PreprocIf(pif) => {
                 self.walk_expression(pif.condition);
                 self.walk_block(pif.then_branch);
