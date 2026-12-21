@@ -847,6 +847,49 @@ fn the_built_in_classes_are_offered_in_the_type_slots() {
     assert!(has(list, "Progress.*"), "{}", list.summary());
 }
 
+/// `NEW` offers a built-in class that it can make: not an abstract class and not a class with no
+/// public constructor. The other positions list them.
+#[test]
+fn new_offers_the_built_in_classes_that_have_a_public_constructor() {
+    let mut ws = files(Case::Upper).start();
+    let answer = ws.complete_trigger("n1.p", "x = NEW Progress.Lang.|", ".");
+    let list = answer.list();
+    assert!(has(list, "Progress.Lang.AppError"), "{}", list.summary());
+    for name in [
+        "Progress.Lang.Enum",
+        "Progress.Lang.FlagsEnum",
+        "Progress.Lang.Class",
+    ] {
+        assert!(!has(list, name), "{name} in {}", list.summary());
+    }
+    let answer = ws.complete_trigger("n2.p", "x = NEW OpenEdge.BusinessLogic.|", ".");
+    let list = answer.list();
+    assert!(
+        !has(list, "OpenEdge.BusinessLogic.BusinessEntity"),
+        "{}",
+        list.summary()
+    );
+
+    // The same classes are offered where a type is declared.
+    let answer = ws.complete_trigger("n3.p", "DEFINE VARIABLE o AS Progress.Lang.|", ".");
+    let list = answer.list();
+    for name in [
+        "Progress.Lang.AppError",
+        "Progress.Lang.Enum",
+        "Progress.Lang.FlagsEnum",
+        "Progress.Lang.Class",
+    ] {
+        assert!(has(list, name), "{name} in {}", list.summary());
+    }
+    let answer = ws.complete_trigger("n4.p", "DEFINE VARIABLE o AS OpenEdge.BusinessLogic.|", ".");
+    let list = answer.list();
+    assert!(
+        has(list, "OpenEdge.BusinessLogic.BusinessEntity"),
+        "{}",
+        list.summary()
+    );
+}
+
 /// The kinds that a position rejects are not offered among the built-in
 /// classes: an interface after `NEW`, a class after `IMPLEMENTS`, a final
 /// class or an enum after `INHERITS`, an enum after `CATCH ... AS`.

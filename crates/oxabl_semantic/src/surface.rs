@@ -1,37 +1,53 @@
 //! The members a class offers a receiver: its own and its supertypes', as the
-//! role of the receiver reaches them. Code completion after `obj:` reads it.
+//! role of the receiver reaches them, for a class of any origin: a class of the
+//! analysed file, a class of the workspace and a built-in class. Code
+//! completion after `obj:` and in a class body reads it.
 //!
 //! The rules are the ones of `docs/design/class-members.md` (access, static
 //! and completeness), and the walk of the supertypes is the one of the resolve
-//! pass ([`lookup_supertype`](crate::resolve::lookup_supertype) and a visited
-//! set), so completion offers what go to definition resolves. The resolve pass
-//! itself is not changed by this module.
+//! pass ([`lookup_supertype_with`](crate::resolve::lookup_supertype_with) and a
+//! visited set), so completion offers what go to definition resolves. A
+//! built-in supertype ends the walk: the flattened surface of the type
+//! (`Catalog::surface`) and the shared tails hold the rest, and they are read
+//! in place, with no list of their members.
 
 use std::sync::Arc;
 
 use oxabl_ast::{AccessModifier, NodeId};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 
+use crate::builtin::{
+    BuiltinMemberId, BuiltinMemberKind, BuiltinNameId, BuiltinParam, BuiltinTypeId, Catalog,
+    MemberView, Tail, object_type,
+};
 use crate::index::ImportCandidate;
-use crate::resolve::{SupertypeLookup, lookup_supertype_in};
+use crate::resolve::{Sameness, SupertypeLookup, lookup_supertype_in, workspace_vs_builtin};
 use crate::{
-    ClassDescriptor, ClassKind, ImportContext, IndexAnswer, IndexName, IndexedFileId,
-    MemberDescriptor, MemberParam, MemberParamShape, MemberType, NamespaceId, ResolvedType,
-    ScopeKind, Semantic, SymbolFlags, SymbolId, SymbolKind, SymbolTable, WorkspaceIndex,
+    ClassDescriptor, ClassKind, ClassMembers, ImportContext, IndexAnswer, IndexName, IndexedFileId,
+    MemberParam, MemberParamShape, MemberType, NamespaceId, ResolvedType, ScopeKind, Semantic,
+    SymbolFlags, SymbolId, SymbolKind, SymbolTable, WorkspaceIndex,
 };
 
-/// Classes and their own members, by qualified name. The workspace index is
-/// one source ([`WorkspaceClasses`]); a catalog of the built-in classes is
-/// another. A chain asks the workspace first.
+/// Classes and their own members, by qualified name: the workspace index
+/// ([`WorkspaceClasses`]). The built-in classes are not a source: the walk
+/// reads the shipped catalog when a supertype name means a built-in type.
 pub trait ClassSource {
     /// The class or interface `name`.
     fn class(&self, name: &IndexName) -> IndexAnswer<Arc<ClassDescriptor>>;
     /// The members `name` declares itself, in declaration order.
-    fn class_members(&self, name: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>>;
+    fn class_members(&self, name: &IndexName) -> IndexAnswer<Arc<ClassMembers>>;
     /// The classes, interfaces and enums whose qualified name starts with
     /// `package` (for example `"app.models."`, or `""` for the root), for type
     /// completion. `complete` is false when the source cannot list them all.
     fn classes_in(&self, package: &str) -> ClassList;
+    /// Whether a miss of [`Self::class`] is a fact: the source looked for the
+    /// class on the paths where it can be. A built-in type is the answer for a
+    /// name only when every earlier candidate of the name was looked up. Defaults
+    /// to `true`.
+    fn searches_paths(&self) -> bool {
+        true
+    }
 }
 
 /// A class, interface or enum that a [`ClassSource`] lists.
@@ -42,6 +58,9 @@ pub struct ClassListing {
     /// `None` when the file reads no kind from its header (an include
     /// reference or a directive comes before it).
     pub kind: Option<ClassKind>,
+    /// `NEW` cannot make the class. For a class of the workspace: it is
+    /// abstract. For a built-in class: it is abstract or has no public
+    /// constructor.
     pub is_abstract: bool,
     /// A class that no class inherits.
     pub is_final: bool,
@@ -65,12 +84,16 @@ impl ClassSource for WorkspaceClasses<'_> {
         self.0.class(name)
     }
 
-    fn class_members(&self, name: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+    fn class_members(&self, name: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
         self.0.class_members(name)
     }
 
     fn classes_in(&self, _package: &str) -> ClassList {
         ClassList::default()
+    }
+
+    fn searches_paths(&self) -> bool {
+        self.0.searches_any_path()
     }
 }
 
@@ -81,13 +104,21 @@ pub enum ClassRef {
     Local(SymbolId),
     /// A class by qualified name, from a class source.
     Named(IndexName),
+    /// A built-in type of the shipped catalog. Its flattened surface is read
+    /// in place. A value or a type name of a built-in class is read from
+    /// outside, as the resolve pass reads it: `inside` is false, and the
+    /// `PUBLIC` members are reached.
+    Builtin(BuiltinTypeId),
 }
 
 impl ClassRef {
-    /// The class that class symbol `sym` stands for: a class of this file, or
-    /// a class the resolve pass found in the index. `None` for any other
-    /// symbol.
+    /// The class that class symbol `sym` stands for: a class of this file, a
+    /// class the resolve pass found in the index, or a built-in type. `None`
+    /// for any other symbol.
     pub fn of(symbols: &SymbolTable, sym: SymbolId) -> Option<ClassRef> {
+        if let Some(ty) = symbols.builtin_class(sym) {
+            return Some(ClassRef::Builtin(ty));
+        }
         if let Some(name) = symbols.indexed_class_name(sym) {
             return Some(ClassRef::Named(name.clone()));
         }
@@ -136,9 +167,15 @@ pub struct SurfaceMember {
     pub declared_in: String,
     /// Whether that class is an enum, so a static property is an enum member.
     pub declared_in_enum: bool,
-    /// One entry for each overload of a method, one entry for any other
-    /// member.
+    /// One entry for each overload of a method of the analysed file or of the
+    /// workspace, one entry for any other member. Empty for a member of the
+    /// built-in catalog ([`MemberOrigin::Builtin`]).
     pub signatures: Vec<MemberSignature>,
+    /// The rows of the built-in catalog that the member has: the overloads of
+    /// a method that the built-in levels add (those with the parameter types of
+    /// a nearer declaration are left out), or the one row of a built-in member.
+    /// Zero when no built-in level gave the name.
+    pub builtin_rows: u16,
     /// Where the documentation of `completionItem/resolve` comes from.
     pub origin: MemberOrigin,
 }
@@ -167,6 +204,10 @@ pub enum MemberOrigin {
         file: IndexedFileId,
         imports: Arc<ImportContext>,
     },
+    /// A row of the built-in catalog: the nearest row of the name. The member
+    /// has no [`MemberSignature`]: the row gives the types and the parameters,
+    /// and [`SurfaceMember::builtin_rows`] counts the rows.
+    Builtin(BuiltinMemberId),
 }
 
 /// The members a receiver reaches, nearest class first, and whether the list
@@ -175,9 +216,9 @@ pub enum MemberOrigin {
 pub struct ClassSurface {
     pub members: Vec<SurfaceMember>,
     /// False when a member can be missing: a supertype that was not read, a
-    /// level whose member list is not whole, a cycle in the inheritance, and
-    /// every class until a source answers for `Progress.Lang.Object`, whose
-    /// members every class inherits.
+    /// level whose member list is not whole (a built-in type that the catalog
+    /// does not hold whole too), a cycle in the inheritance, and a method that
+    /// a built-in level may hide.
     pub complete: bool,
 }
 
@@ -273,6 +314,7 @@ pub fn class_surface(
             }
             _ => None,
         },
+        ClassRef::Builtin(ty) => return builtin_surface(source, *ty, reach, inside),
     };
     let Some((header, descriptor)) = start else {
         surface.complete = false;
@@ -304,8 +346,12 @@ pub fn class_surface(
                 }
             }
             (ClassRef::Named(_), None) => surface.complete = false,
+            // Returned above.
+            (ClassRef::Builtin(_), _) => {}
         }
     }
+    // The built-in classes that the walk reached, nearest first.
+    let mut builtins: Vec<BuiltinTypeId> = Vec::new();
 
     let mut read = 0usize;
     while let Some((raw, imports, superclass)) = queue.pop_front() {
@@ -316,6 +362,17 @@ pub fn class_surface(
         };
         let name = match lookup_supertype_in(source, &imports, &raw) {
             SupertypeLookup::Class(name) => name,
+            // A built-in type ends the walk: its flattened surface holds the rest. The members
+            // of `Progress.Lang.Object` are a tail of every surface.
+            SupertypeLookup::Builtin(ty) => {
+                if !Catalog::shipped().ty(ty).is_complete() {
+                    unread(&mut surface);
+                }
+                if Some(ty) != object_type() && !builtins.contains(&ty) {
+                    builtins.push(ty);
+                }
+                continue;
+            }
             SupertypeLookup::Assembly => {
                 unread(&mut surface);
                 continue;
@@ -360,17 +417,42 @@ pub fn class_surface(
         }
     }
 
-    // Every class inherits the members of `Progress.Lang.Object`. Until a
-    // source answers for it, no surface is whole.
-    if !matches!(
-        source.class(&IndexName::new("Progress.Lang.Object")),
-        IndexAnswer::Found(_)
-    ) {
-        surface.complete = false;
+    // An `ENUM` of the workspace has the implicit methods of an enum.
+    let user_enum = header.kind == ClassKind::Enum;
+    if user_enum
+        && let Some(base) = Catalog::shipped().type_named("Progress.Lang", "Enum")
+        && !builtins.contains(&base)
+    {
+        builtins.push(base);
     }
-
-    surface.members = reachable(source, levels, reach, inside);
+    let built = BuiltinLevels {
+        types: builtins,
+        user_enum,
+        own: false,
+    };
+    let (members, open) = reachable(source, levels, reach, inside, &built);
+    surface.complete &= !open;
+    surface.members = members;
     surface
+}
+
+/// The surface of a built-in type: its flattened surface and the tails, read in place.
+fn builtin_surface(
+    source: &dyn ClassSource,
+    ty: BuiltinTypeId,
+    reach: MemberReach,
+    inside: bool,
+) -> ClassSurface {
+    let built = BuiltinLevels {
+        types: vec![ty],
+        user_enum: false,
+        own: reach != MemberReach::Super,
+    };
+    let (members, open) = reachable(source, Vec::new(), reach, inside, &built);
+    ClassSurface {
+        members,
+        complete: Catalog::shipped().ty(ty).is_complete() && !open,
+    }
 }
 
 /// The class `member` evaluates to when it is read: a property or data
@@ -408,7 +490,8 @@ pub fn member_class(
 }
 
 /// The class the name `raw`, written in a file with `imports`, means: the
-/// first candidate the source knows, in the order the AVM tries them.
+/// first candidate the source knows or the built-in type, in the order the
+/// AVM tries them.
 pub fn resolve_named(
     source: &dyn ClassSource,
     imports: &ImportContext,
@@ -416,6 +499,7 @@ pub fn resolve_named(
 ) -> Option<ClassRef> {
     match lookup_supertype_in(source, imports, raw) {
         SupertypeLookup::Class(name) => Some(ClassRef::Named(name)),
+        SupertypeLookup::Builtin(ty) => Some(ClassRef::Builtin(ty)),
         SupertypeLookup::Assembly | SupertypeLookup::Missing { .. } => None,
     }
 }
@@ -661,7 +745,7 @@ fn canonical_class(
             return None;
         };
         if !matches!(source.class(&name), IndexAnswer::NotFound)
-            || crate::builtin_class(name.as_written()).is_some()
+            || crate::index::builtin_type_named(name.as_written()).is_some()
         {
             return Some(name);
         }
@@ -669,62 +753,116 @@ fn canonical_class(
     None
 }
 
-/// The members of `levels` that `reach` reaches, one entry for each name (a
-/// method gathers its overloads from every level).
+/// The built-in classes that a surface reads after its levels of the workspace.
+struct BuiltinLevels {
+    /// The built-in classes the walk reached, nearest first. Each one's flattened surface
+    /// holds the members of its own supertypes.
+    types: Vec<BuiltinTypeId>,
+    /// The class is an `ENUM` of the workspace: it has the implicit methods of an enum.
+    user_enum: bool,
+    /// The first type is the class that the surface is of, not a supertype.
+    own: bool,
+}
+
+/// The entries of a surface while its levels are merged.
+struct Merge<'a> {
+    source: &'a dyn ClassSource,
+    /// The role: a type name reaches the static members only.
+    statik: bool,
+    /// The cursor is in the body of the class.
+    inside: bool,
+    /// The type name of a parent, read from inside a subclass.
+    subclass: bool,
+    out: Vec<SurfaceMember>,
+    /// The imports of the declaring file of each signature of each entry.
+    declared_under: Vec<Vec<Arc<ImportContext>>>,
+    /// The rows of the catalog of each entry that a built-in level gave.
+    rows: Vec<SmallVec<[BuiltinMemberId; 1]>>,
+    /// Where each folded name is in `out`; a method and a value of one name are two entries.
+    at: FxHashMap<(bool, String), usize>,
+    /// Where each name of a built-in level is in `out`.
+    at_row: FxHashMap<(bool, BuiltinNameId), usize>,
+    /// The names that any row of a built-in level has, whatever its access or its static
+    /// rule: a tail gives no name that a level gave, as the resolve pass reads a miss only.
+    named: FxHashSet<BuiltinNameId>,
+    /// A method that a built-in level may hide, with a parameter list oxabl cannot compare.
+    open: bool,
+}
+
+/// The members of `levels` and of the built-in classes that `reach` reaches, one entry for
+/// each name (a method gathers its overloads from every level), and whether a built-in method
+/// may be hidden by a declaration that oxabl cannot compare.
 fn reachable(
     source: &dyn ClassSource,
     levels: Vec<Level>,
     reach: MemberReach,
     inside: bool,
-) -> Vec<SurfaceMember> {
-    let mut out: Vec<SurfaceMember> = Vec::new();
-    // The imports of the declaring file of each signature of each entry.
-    let mut declared_under: Vec<Vec<Arc<ImportContext>>> = Vec::new();
-    // Where each folded name is in `out`; a method and a value of one name are
-    // two entries.
-    let mut at: rustc_hash::FxHashMap<(bool, String), usize> = rustc_hash::FxHashMap::default();
+    built: &BuiltinLevels,
+) -> (Vec<SurfaceMember>, bool) {
     // `Super` skips the own level, so the first level it holds is a parent.
     let first_depth = usize::from(reach == MemberReach::Super);
-    let statik = matches!(reach, MemberReach::TypeName | MemberReach::ParentTypeName);
-    let subclass = reach == MemberReach::ParentTypeName;
+    let mut merge = Merge {
+        source,
+        statik: matches!(reach, MemberReach::TypeName | MemberReach::ParentTypeName),
+        inside,
+        subclass: reach == MemberReach::ParentTypeName,
+        out: Vec::new(),
+        declared_under: Vec::new(),
+        rows: Vec::new(),
+        at: FxHashMap::default(),
+        at_row: FxHashMap::default(),
+        named: FxHashSet::default(),
+        open: false,
+    };
+    let user_levels = levels.len();
     for (depth, level) in levels.into_iter().enumerate() {
-        let depth = depth + first_depth;
+        merge.add_level(level, depth + first_depth);
+    }
+    merge.add_builtin(built, user_levels + first_depth);
+    merge.finish()
+}
+
+impl Merge<'_> {
+    fn add_level(&mut self, level: Level, depth: usize) {
         for declared in level.members {
-            if declared.is_static != statik
-                || !is_reachable(declared.access, depth, inside, subclass)
+            if declared.is_static != self.statik
+                || !is_reachable(declared.access, depth, self.inside, self.subclass)
             {
                 continue;
             }
             let is_method = declared.kind == SymbolKind::Function;
-            match at.get(&(is_method, declared.folded.clone())) {
+            match self.at.get(&(is_method, declared.folded.clone())) {
                 Some(&found) if is_method => {
-                    let member = &mut out[found];
+                    let member = &mut self.out[found];
                     // A declaration with the parameter list of a nearer one is
                     // the method it overrides or implements. The lists are
                     // compared with the class names resolved, each under the
                     // imports of the file that wrote it; a name that does not
                     // resolve is compared as written.
                     let same = declared.signature.params.as_deref().is_some_and(|params| {
-                        let new = canonical_params(source, &declared.imports, params);
-                        member.signatures.iter().zip(&declared_under[found]).any(
-                            |(signature, imports)| {
+                        let new = canonical_params(self.source, &declared.imports, params);
+                        member
+                            .signatures
+                            .iter()
+                            .zip(&self.declared_under[found])
+                            .any(|(signature, imports)| {
                                 signature.params.as_deref().is_some_and(|old| {
-                                    canonical_params(source, imports, old) == new
+                                    canonical_params(self.source, imports, old) == new
                                 })
-                            },
-                        )
+                            })
                     });
                     if !same {
                         member.signatures.push(declared.signature);
-                        declared_under[found].push(declared.imports);
+                        self.declared_under[found].push(declared.imports);
                     }
                 }
                 // The nearest declaration of anything else wins.
                 Some(_) => {}
                 None => {
-                    at.insert((is_method, declared.folded), out.len());
-                    declared_under.push(vec![declared.imports]);
-                    out.push(SurfaceMember {
+                    self.at.insert((is_method, declared.folded), self.out.len());
+                    self.declared_under.push(vec![declared.imports]);
+                    self.rows.push(SmallVec::new());
+                    self.out.push(SurfaceMember {
                         name: declared.name,
                         kind: declared.kind,
                         access: declared.access,
@@ -732,11 +870,235 @@ fn reachable(
                         declared_in: level.name.clone(),
                         declared_in_enum: level.is_enum,
                         signatures: vec![declared.signature],
+                        builtin_rows: 0,
                         origin: declared.origin,
                     });
                 }
             }
         }
     }
-    out
+
+    /// The built-in levels: the flattened surface of each type, nearest first, and then the
+    /// tails that every surface shares, which give only a name that no level gave (as the
+    /// resolve pass reads them: on a miss).
+    fn add_builtin(&mut self, built: &BuiltinLevels, user_depth: usize) {
+        let catalog = Catalog::shipped();
+        let (statik, inside, subclass) = (self.statik, self.inside, self.subclass);
+        // A name takes the kind of its first row that the access rule reaches, as the resolve
+        // pass reads a batch of rows; the static rule is read after it.
+        let reaches = |batch: &mut Batch, row: &MemberView<'_>, depth: usize| {
+            let is_method = row.kind() == BuiltinMemberKind::Method;
+            row.kind() != BuiltinMemberKind::Constructor
+                && is_reachable(row.access(), depth, inside, subclass)
+                && *batch.kinds.entry(row.name_id()).or_insert(is_method) == is_method
+                && is_static_row(row) == statik
+        };
+        for (at, ty) in built.types.iter().enumerate() {
+            // The first type is the class itself when `own`; every other level is a supertype.
+            let depth = if built.own {
+                at
+            } else {
+                user_depth.max(1) + at
+            };
+            let mut batch = Batch::default();
+            for id in catalog.surface(*ty) {
+                let row = catalog.member(id);
+                self.named.insert(row.name_id());
+                if reaches(&mut batch, &row, depth) {
+                    self.add_row(&mut batch, &row, false);
+                }
+            }
+        }
+        let mut is_enum = built.user_enum;
+        let mut is_flags = false;
+        for ty in &built.types {
+            let view = catalog.ty(*ty);
+            is_enum |= view.kind() == ClassKind::Enum;
+            is_flags |= view.is_flags_enum();
+        }
+        let depth = user_depth.max(1) + built.types.len();
+        let mut tails: SmallVec<[Tail; 3]> = SmallVec::new();
+        if is_enum {
+            tails.push(Tail::Enum);
+        }
+        if is_flags {
+            tails.push(Tail::FlagsEnum);
+        }
+        tails.push(Tail::Object);
+        for tail in tails {
+            let mut batch = Batch::default();
+            for id in catalog.tail(tail) {
+                let row = catalog.member(id);
+                if reaches(&mut batch, &row, depth) && !self.named.contains(&row.name_id()) {
+                    self.add_row(&mut batch, &row, true);
+                }
+            }
+        }
+    }
+
+    /// The entry of the name of `row` with the kind `is_method`, whichever level gave it.
+    fn find(&self, is_method: bool, row: &MemberView<'_>) -> Option<usize> {
+        if let Some(found) = self.at_row.get(&(is_method, row.name_id())) {
+            return Some(*found);
+        }
+        if self.at.is_empty() {
+            return None;
+        }
+        self.at
+            .get(&(is_method, row.name().to_ascii_lowercase()))
+            .copied()
+    }
+
+    /// Add the built-in row `row` to the entry of its name. A method of the same name as a
+    /// nearer one is an overload, unless it has the parameter types of a nearer declaration (it
+    /// is the method that one overrides). Any other member is hidden by the nearest one. A row
+    /// of a tail gives only a name that no level gave before the tail.
+    fn add_row(&mut self, batch: &mut Batch, row: &MemberView<'_>, tail: bool) {
+        let is_method = row.kind() == BuiltinMemberKind::Method;
+        let found = self.find(is_method, row);
+        // A nearer declaration of the name with another kind hides the row.
+        if found.is_none() && self.find(!is_method, row).is_some() {
+            return;
+        }
+        if tail && found.is_some_and(|present| !batch.created.contains(&present)) {
+            return;
+        }
+        let Some(found) = found else {
+            self.create(batch, row);
+            return;
+        };
+        if !is_method || self.rows[found].contains(&row.id()) {
+            return;
+        }
+        let (signatures, rows) = batch.before(found, &self.out, &self.rows);
+        let mut unclear = false;
+        for signature in self.out[found].signatures.iter().take(signatures) {
+            match signature.params.as_deref() {
+                Some(decls) => match workspace_vs_builtin(decls, *row) {
+                    Sameness::Same => return,
+                    Sameness::Unclear => unclear = true,
+                    Sameness::Different => {}
+                },
+                None => unclear = true,
+            }
+        }
+        let catalog = Catalog::shipped();
+        if self.rows[found]
+            .iter()
+            .take(rows)
+            .any(|earlier| same_parameters(&catalog.member(*earlier), row))
+        {
+            return;
+        }
+        self.open |= unclear;
+        self.rows[found].push(row.id());
+    }
+
+    /// A new entry for `row`.
+    fn create(&mut self, batch: &mut Batch, row: &MemberView<'_>) {
+        let catalog = Catalog::shipped();
+        let owner = catalog.ty(row.owner());
+        let is_static = is_static_row(row);
+        let at = self.out.len();
+        self.at_row
+            .insert((row.kind() == BuiltinMemberKind::Method, row.name_id()), at);
+        batch.created.insert(at);
+        batch.seen.insert(at, (0, 0));
+        self.declared_under.push(Vec::new());
+        self.rows.push(SmallVec::from_elem(row.id(), 1));
+        self.out.push(SurfaceMember {
+            name: row.name().to_string(),
+            kind: match row.kind() {
+                BuiltinMemberKind::Method => SymbolKind::Function,
+                BuiltinMemberKind::Event => SymbolKind::Event,
+                BuiltinMemberKind::Variable => SymbolKind::Variable,
+                BuiltinMemberKind::Property
+                | BuiltinMemberKind::EnumValue
+                | BuiltinMemberKind::Constructor => SymbolKind::Property,
+            },
+            access: row.access(),
+            is_static,
+            declared_in: owner.name().to_string(),
+            declared_in_enum: owner.kind() == ClassKind::Enum && is_static,
+            signatures: Vec::new(),
+            builtin_rows: 1,
+            origin: MemberOrigin::Builtin(row.id()),
+        });
+    }
+
+    fn finish(mut self) -> (Vec<SurfaceMember>, bool) {
+        for (member, rows) in self.out.iter_mut().zip(&self.rows) {
+            member.builtin_rows = u16::try_from(rows.len()).unwrap_or(u16::MAX);
+        }
+        (self.out, self.open)
+    }
 }
+
+/// The rows of one level of the built-in catalog that are merged together: the surface of a
+/// type has hidden each row that another row of it overrides, so a row is compared only with
+/// what an earlier level gave.
+#[derive(Default)]
+struct Batch {
+    /// For each entry that the batch touched: the signatures and rows it had before.
+    seen: FxHashMap<usize, (usize, usize)>,
+    /// The entries that the batch made.
+    created: FxHashSet<usize>,
+    /// For each name of the batch: whether its first row that the access rule reaches is a
+    /// method.
+    kinds: FxHashMap<BuiltinNameId, bool>,
+}
+
+impl Batch {
+    fn before(
+        &mut self,
+        entry: usize,
+        out: &[SurfaceMember],
+        rows: &[SmallVec<[BuiltinMemberId; 1]>],
+    ) -> (usize, usize) {
+        *self
+            .seen
+            .entry(entry)
+            .or_insert_with(|| (out[entry].signatures.len(), rows[entry].len()))
+    }
+}
+
+/// Whether a row belongs to the type name and not to a value: a static member, and an enum
+/// value, which is a static property of its type.
+fn is_static_row(row: &MemberView<'_>) -> bool {
+    row.is_static() || row.kind() == BuiltinMemberKind::EnumValue
+}
+
+/// Whether two rows have the parameters of one list: the same modes and types.
+fn same_parameters(a: &MemberView<'_>, b: &MemberView<'_>) -> bool {
+    let (mut a, mut b) = (a.params(), b.params());
+    a.len() == b.len()
+        && a.all(|x: BuiltinParam| b.next().is_some_and(|y| x.mode == y.mode && x.ty == y.ty))
+}
+
+/// The rows of a shared tail, from the types that own them: the members of
+/// `Progress.Lang.Object`, and the implicit methods of an enum and of a flags enum. The oracle
+/// of the tests of `Catalog::tail` and `Catalog::tail_named`, which read the column of the tails.
+#[cfg(test)]
+pub(crate) fn tail_rows(
+    catalog: &'static Catalog<'static>,
+    tail: Tail,
+) -> impl Iterator<Item = BuiltinMemberId> {
+    let owner = match tail {
+        Tail::Object => object_type(),
+        Tail::Enum => catalog.type_named("Progress.Lang", "Enum"),
+        Tail::FlagsEnum => catalog.type_named("Progress.Lang", "FlagsEnum"),
+    };
+    let implicit = tail != Tail::Object;
+    owner
+        .into_iter()
+        .flat_map(move |owner| catalog.ty(owner).own_members())
+        .filter(move |id| {
+            let row = catalog.member(*id);
+            row.is_implicit() == implicit
+                && (implicit || row.kind() != BuiltinMemberKind::Constructor)
+        })
+}
+
+#[cfg(test)]
+#[path = "surface_builtin_tests.rs"]
+mod builtin_tests;

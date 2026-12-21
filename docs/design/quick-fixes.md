@@ -594,7 +594,7 @@ The language server reads an `assemblies.xml` or a `-pf` file change through its
 The fix is offered only when all of these are true:
 
 - the listing is complete (not past its file limit, each entry listed);
-- exactly one class has the simple name (case-insensitive) across the listing and the built-in class catalog (`oxabl_semantic::all_builtin_classes`). A built-in class and a workspace class of one name, or two built-in classes in two packages, have no fix. A listed class counts once only when its header scan found its declared name;
+- exactly one class has the simple name (case-insensitive) across the listing and the built-in class catalog (`oxabl_semantic::builtin::Catalog::types`). A built-in class and a workspace class of one name, or two built-in classes in two packages, have no fix. A listed class counts once only when its header scan found its declared name;
 - no `USING` of the file already names a class of that simple name;
 - the `USING` edit can be placed (below), and the fix has the condition `WholeExpansion`. (The `USING` edit lies at the top of the file, where `Preamble` accepts no directive and no include, so no `&IF` branch holds it.)
 

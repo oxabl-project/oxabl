@@ -106,3 +106,18 @@ ADD INDEX "ShipKey" ON "Shipment"
 
 ADD INDEX "Shipped" ON "Shipment"
   INDEX-FIELD "Shipped" ASCENDING
+
+ADD TABLE "Tie"
+ADD FIELD "Id" OF "Tie" AS integer
+ADD FIELD "Code" OF "Tie" AS character
+
+ADD INDEX "Id" ON "Tie"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "Id" ASCENDING
+
+ADD INDEX "Zeta" ON "Tie"
+  INDEX-FIELD "Code" ASCENDING
+
+ADD INDEX "beta" ON "Tie"
+  INDEX-FIELD "Code" ASCENDING

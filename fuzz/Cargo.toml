@@ -21,6 +21,8 @@ oxabl_pipeline = { path = "../crates/oxabl_pipeline" }
 # `test-support` for `model_text`, which reads every value of the model and is
 # independent of the printer and of the guard of the formatter.
 oxabl_schema = { path = "../crates/oxabl_schema", features = ["test-support"] }
+oxabl_semantic = { path = "../crates/oxabl_semantic" }
+oxabl_codegen = { path = "../crates/oxabl_codegen" }
 oxabl_debug = { path = "../crates/oxabl_debug" }
 oxabl_dap = { path = "../crates/oxabl_dap" }
 oxabl_formatter = { path = "../crates/oxabl_formatter" }
@@ -93,6 +95,13 @@ bench = false
 [[bin]]
 name = "dap"
 path = "fuzz_targets/dap.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "catalog"
+path = "fuzz_targets/catalog.rs"
 test = false
 doc = false
 bench = false

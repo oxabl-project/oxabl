@@ -16,6 +16,10 @@ mod session;
 mod ws;
 
 mod block_class_variable_lsp;
+mod builtin_members_lsp;
+mod builtin_navigation_lsp;
+mod builtin_references_lsp;
+mod builtin_sources_lsp;
 mod class_members_lsp;
 mod code_actions_lsp;
 mod compile_view_lsp;
@@ -94,6 +98,7 @@ mod schema_usage_hover_lsp;
 mod schema_usage_lsp;
 #[cfg(unix)]
 mod semantic_tokens_lsp;
+mod signature_help_builtin_lsp;
 mod signature_help_include_lsp;
 mod signature_help_lsp;
 mod style_preset_lsp;

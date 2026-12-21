@@ -32,7 +32,6 @@ exclude_globs = [
     "crates/oxabl_pipeline/src/keyword_docs.rs",
     "crates/oxabl_pipeline/src/handle_table.rs",
     "crates/oxabl_pipeline/src/completion/snippets.rs",
-    "crates/oxabl_semantic/src/builtin_classes.rs",
 ]
 
 # Skip noisy, low-signal mutants: Display/Debug impls, logging helpers, and CLI help printing.

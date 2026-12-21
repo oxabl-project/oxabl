@@ -46,13 +46,29 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+/// The crawl of the documentation, relative to the workspace root. The join of the built-in
+/// catalog reads it (`builtin-catalog-table`).
+pub const BUILTIN_CLASSES_JSON: &str = "resources/progress_builtin_classes.json";
+
+/// Read the crawl at `path`.
+pub fn read_index(path: &Path) -> Result<BuiltinIndex, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("parsing {}: {e}", path.display()))
+}
+
 pub const DEFAULT_BUNDLE_ID: &str = "openedge-abl-api-reference-128";
 /// The "ABL Reference" bundle, which documents the `Progress.*` built-in
 /// classes (plus every keyword/statement/function). Its type pages use a
 /// different naming scheme and renderer than the API-reference bundle.
 pub const ABL_REFERENCE_BUNDLE_ID: &str = "abl-reference";
 
-const DOCS_HOST: &str = "https://docs-be.progress.com";
+/// The URL that a reference page of `bundle_id` is under: the page file name
+/// follows. The generated tables write it into their code.
+pub(crate) fn page_url_base(bundle_id: &str) -> String {
+    format!("{DOCS_HOST}/bundle/{bundle_id}/page/")
+}
+
+pub(crate) const DOCS_HOST: &str = "https://docs-be.progress.com";
 const USER_AGENT: &str = "oxabl-builtin-class-index/0.1 (+https://github.com/oxabl-project/oxabl)";
 const THROTTLE: Duration = Duration::from_millis(80);
 
@@ -139,12 +155,32 @@ pub struct BuiltinIndex {
     pub version: String,
     /// UTC timestamp of generation (RFC 3339).
     pub generated_at: String,
+    /// One record for each bundle in `bundle_ids`: which documentation it
+    /// was and when it was crawled. `builtin-catalog-table` reads the version
+    /// of each bundle it needs and refuses a crawl that has no record of it.
+    #[serde(default)]
+    pub crawls: Vec<BundleCrawl>,
     /// Every package in the bundles, including the root packages, as dotted
     /// names (e.g. `Ccs`, `OpenEdge.Core.Collections`, `Progress.Lang`).
     pub packages: Vec<String>,
     /// Every documented type keyed by its fully-qualified dotted name
     /// (e.g. `OpenEdge.Core.String`, `Progress.Lang.Object`).
     pub types: BTreeMap<String, TypeEntry>,
+}
+
+/// What one crawl read from one bundle, as `HandleIndex` records it for the
+/// handle pages.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundleCrawl {
+    pub bundle_id: String,
+    /// The product version the pages name (`zoomin:product`), such as `12.8`.
+    pub docs_version: String,
+    /// The newest `zoomin:lastMod` of the pages of the bundle.
+    pub docs_last_modified: String,
+    /// When the oldest page of the bundle was fetched (RFC 3339, UTC). With
+    /// `--refresh` this is the start of the crawl; pages that come from the
+    /// cache give the time that they were fetched.
+    pub crawled_at: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,6 +250,66 @@ pub struct Param {
 // =============================================================================
 // CLI
 // =============================================================================
+
+/// What the pages of each bundle say about their docs, collected while the
+/// crawl fetches them.
+#[derive(Default)]
+struct CrawlNotes {
+    bundles: BTreeMap<String, BundleCrawl>,
+}
+
+impl CrawlNotes {
+    /// Fetch a page and note its docs version, its date and its fetch time.
+    fn page(
+        &mut self,
+        bundle: &str,
+        page: &str,
+        cache_dir: &Path,
+        refresh: bool,
+    ) -> Result<String, String> {
+        let html = fetch_or_cache(bundle, "page", page, cache_dir, refresh)?;
+        let fetched = fs::metadata(cache_dir.join("page").join(page))
+            .and_then(|m| m.modified())
+            .map(rfc3339)
+            .unwrap_or_default();
+        let note = self
+            .bundles
+            .entry(bundle.to_string())
+            .or_insert_with(|| BundleCrawl {
+                bundle_id: bundle.to_string(),
+                docs_version: String::new(),
+                docs_last_modified: String::new(),
+                crawled_at: String::new(),
+            });
+        if let Some(date) = meta_content(&html, "zoomin:lastMod")
+            && date > note.docs_last_modified
+        {
+            note.docs_last_modified = date;
+        }
+        if let Some(product) = meta_content(&html, "zoomin:product")
+            && let Some(at) = product.find("version ")
+        {
+            let version = product[at + "version ".len()..].trim().to_string();
+            if version > note.docs_version {
+                note.docs_version = version;
+            }
+        }
+        if !fetched.is_empty() && (note.crawled_at.is_empty() || fetched < note.crawled_at) {
+            note.crawled_at = fetched;
+        }
+        Ok(html)
+    }
+}
+
+/// The `content` of the `<meta name="...">` tag of a page, read from the text
+/// so that the crawl does not parse each page twice.
+fn meta_content(html: &str, name: &str) -> Option<String> {
+    let head = &html[..html.find("</head>").unwrap_or(html.len())];
+    let tag = format!("<meta name=\"{name}\" content=\"");
+    let start = head.find(&tag)? + tag.len();
+    let len = head[start..].find('"')?;
+    Some(head[start..start + len].to_string())
+}
 
 /// Handle the `builtin-classes` codegen command.
 ///
@@ -356,16 +452,18 @@ pub fn run_builtin_classes(args: &[String]) -> Result<(), String> {
         bundle_ids: bundles.clone(),
         version,
         generated_at: now_rfc3339(),
+        crawls: Vec::new(),
         packages,
         types: BTreeMap::new(),
     };
 
+    let mut notes = CrawlNotes::default();
     let mut parsed = 0usize;
     let mut skipped = 0usize;
     let mut failed = Vec::new();
     for tr in selected {
         let cache_dir = cache_dir(&tr.bundle);
-        let page_html = match fetch_or_cache(&tr.bundle, "page", &tr.page, &cache_dir, refresh) {
+        let page_html = match notes.page(&tr.bundle, &tr.page, &cache_dir, refresh) {
             Ok(h) => h,
             Err(e) => {
                 failed.push((tr.name.clone(), e));
@@ -411,14 +509,13 @@ pub fn run_builtin_classes(args: &[String]) -> Result<(), String> {
             }
         } else {
             for mref in &member_inventory {
-                let member_html =
-                    match fetch_or_cache(&tr.bundle, "page", &mref.page, &cache_dir, refresh) {
-                        Ok(h) => h,
-                        Err(e) => {
-                            failed.push((format!("{}::{}", tr.name, mref.page), e));
-                            continue;
-                        }
-                    };
+                let member_html = match notes.page(&tr.bundle, &mref.page, &cache_dir, refresh) {
+                    Ok(h) => h,
+                    Err(e) => {
+                        failed.push((format!("{}::{}", tr.name, mref.page), e));
+                        continue;
+                    }
+                };
                 let members = parse_dita_member_page(&member_html, mref.kind);
                 for member in reconcile_members(members, &mref.name) {
                     push_member(&mut te, mref.kind, member);
@@ -443,6 +540,10 @@ pub fn run_builtin_classes(args: &[String]) -> Result<(), String> {
     // pages render supertypes as plain text, no link) against the owning
     // type's package, when the qualified name exists in the index.
     qualify_unqualified_supertypes(&mut index);
+    index.crawls = bundles
+        .iter()
+        .filter_map(|b| notes.bundles.remove(b))
+        .collect();
 
     let out = workspace_root().join(&out_path);
     if let Some(parent) = out.parent() {
@@ -1017,7 +1118,12 @@ fn version_from_bundle(bundle_id: &str) -> String {
 /// Current time as an RFC 3339 UTC timestamp, computed without a date
 /// dependency (civil-from-days conversion).
 pub(crate) fn now_rfc3339() -> String {
-    let secs = std::time::SystemTime::now()
+    rfc3339(std::time::SystemTime::now())
+}
+
+/// `time` as an RFC 3339 UTC timestamp.
+pub(crate) fn rfc3339(time: std::time::SystemTime) -> String {
+    let secs = time
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
@@ -2280,6 +2386,7 @@ mod tests {
             bundle_ids: vec!["b".to_string()],
             version: String::new(),
             generated_at: String::new(),
+            crawls: Vec::new(),
             packages: Vec::new(),
             types: BTreeMap::from([
                 (
@@ -2353,5 +2460,31 @@ mod tests {
             "Progress.Data.DataType"
         );
         assert_eq!(dita_stem_to_name("Progress.Lang.package"), None);
+    }
+
+    #[test]
+    fn meta_content_reads_the_tag_of_the_head_only() {
+        let html = concat!(
+            "<html><head><meta name=\"zoomin:lastMod\" content=\"2026-08-18\">",
+            "<meta name=\"zoomin:product\" content=\"product_openedge, openedge; ",
+            "product_openedge_128, version 12.8\"></head>",
+            "<body><meta name=\"zoomin:lastMod\" content=\"1999-01-01\"></body></html>"
+        );
+        assert_eq!(
+            meta_content(html, "zoomin:lastMod").as_deref(),
+            Some("2026-08-18")
+        );
+        assert!(
+            meta_content(html, "zoomin:product")
+                .unwrap()
+                .ends_with("version 12.8")
+        );
+        assert_eq!(meta_content(html, "zoomin:absent"), None);
+    }
+
+    #[test]
+    fn rfc3339_formats_a_time() {
+        let time = std::time::UNIX_EPOCH + Duration::from_secs(1_780_000_000);
+        assert_eq!(rfc3339(time), "2026-05-28T20:26:40Z");
     }
 }

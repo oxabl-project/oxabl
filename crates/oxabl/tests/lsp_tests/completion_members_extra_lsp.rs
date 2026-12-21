@@ -141,7 +141,9 @@ fn a_class_body_offers_the_names_its_parent_passes_on() {
     // reached by the type name and by its own name.
     list.lacks(&["Wipe", "cSecret", "iSecretCount"]);
     list.contains(METHOD, &["Build"]);
-    assert!(list.incomplete, "{}", list.summary());
+    // The members of `Progress.Lang.Object` come from the built-in catalog: the list is whole.
+    list.contains(METHOD, &["Clone", "Equals", "GetClass", "ToString"]);
+    assert!(!list.incomplete, "{}", list.summary());
 }
 
 /// X4.
@@ -619,11 +621,12 @@ END INTERFACE.
     let answer = ws.complete("main.p", "DEFINE VARIABLE oI AS app.I0 NO-UNDO.\noI:|");
     let list = answer.list();
     list.contains(METHOD, &["M0", "M5a", "M9a", "M9b"]);
-    // One interface at the top and two for each of the nine levels below.
+    // One interface at the top and two for each of the nine levels below, and the four methods
+    // of `Progress.Lang.Object`, which every interface has too.
     let methods = list
         .items
         .iter()
         .filter(|item| item["kind"] == METHOD)
         .count();
-    assert_eq!(methods, 1 + 2 * (DEPTH - 1), "{}", list.summary());
+    assert_eq!(methods, 1 + 2 * (DEPTH - 1) + 4, "{}", list.summary());
 }

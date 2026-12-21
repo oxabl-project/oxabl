@@ -1,0 +1,218 @@
+# The join of the built-in catalog. Written by `cargo run -p oxabl_codegen --
+# builtin-catalog-table`: do not edit. It holds counts, documentation-only rows and
+# the names of the crawl that are no ABL names, and no member that the import dropped.
+count type.documented-reflected 1204
+count type.documented-not-loaded 49
+count type.not-documented 6
+count type.spelled-as-documented 1
+count type.not-complete 247
+count member.constructor-reflected 1441
+count member.reflected 14490
+count member.enum-value-reflected 713
+count member.implicit-row-of-an-enum 154
+count member.implicit-row-shared 5
+count member.implicit-parameter-name-differs 2
+count member.docs-only-type-not-loaded 185
+count member.docs-only-newer-docs 20
+count member.docs-parameter-without-a-name 20
+count crawl.name-dropped 1
+count accessor.private-written-as-none 516
+count accessor.package-protected-written-as-protected 8
+count type-ref.nested-argument-reduced 4
+count crawl.supertype-not-valid-for-its-kind 6
+count crawl.supertype-outside-the-catalog 19
+docs-only member.docs-only-newer-docs Progress.Database.VSTTableId StatBaseId
+docs-only member.docs-only-newer-docs Progress.Lang.Class GetAnnotation
+docs-only member.docs-only-newer-docs Progress.Lang.Class GetAnnotations
+docs-only member.docs-only-newer-docs Progress.Lang.Class HasAnnotation
+docs-only member.docs-only-newer-docs Progress.Lang.Class IsAnnotation
+docs-only member.docs-only-newer-docs Progress.Reflect.Constructor GetAnnotation
+docs-only member.docs-only-newer-docs Progress.Reflect.Constructor GetAnnotations
+docs-only member.docs-only-newer-docs Progress.Reflect.Constructor HasAnnotation
+docs-only member.docs-only-newer-docs Progress.Reflect.Event GetAnnotation
+docs-only member.docs-only-newer-docs Progress.Reflect.Event GetAnnotations
+docs-only member.docs-only-newer-docs Progress.Reflect.Event HasAnnotation
+docs-only member.docs-only-newer-docs Progress.Reflect.Method GetAnnotation
+docs-only member.docs-only-newer-docs Progress.Reflect.Method GetAnnotations
+docs-only member.docs-only-newer-docs Progress.Reflect.Method HasAnnotation
+docs-only member.docs-only-newer-docs Progress.Reflect.Property GetAnnotation
+docs-only member.docs-only-newer-docs Progress.Reflect.Property GetAnnotations
+docs-only member.docs-only-newer-docs Progress.Reflect.Property HasAnnotation
+docs-only member.docs-only-newer-docs Progress.Reflect.Variable GetAnnotation
+docs-only member.docs-only-newer-docs Progress.Reflect.Variable GetAnnotations
+docs-only member.docs-only-newer-docs Progress.Reflect.Variable HasAnnotation
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.IAuthProvider GetAttribute
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.IAuthProvider GetAttributeNames
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.IAuthProvider SetAttribute
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.IAuthProvider ValidatePassword
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.IAuthProvider ValidateUser
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.IAuthProviderAdmin GetUserNames
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.IAuthProviderAdmin GetUserNamesByQuery
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.IAuthProviderAdmin RemoveAttribute
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.IPasswordPolicyProvider GetUserSalt
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.IPasswordPolicyProvider HashPassword
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.ProviderConfig ClearConfig
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.ProviderConfig FileCheckInterval
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.ProviderConfig GetConfig
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.ProviderConfig HasConfig
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.ProviderConfig LoadConfig
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.ProviderConfig Logger
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.ProviderConfig ProviderConfig
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UnimplementedPolicyProvider ApplyPolicy
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider FindUserRecordForRead
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider FindUserRecordForUpdate
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider GetAttribute
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider GetAttributeNames
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider Initialize
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider Logger
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider PasswordProvider
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider REALM_ATTR_DESCRIPTION
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider REALM_ATTR_DOMAIN
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider REALM_ATTR_EMAIL
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider REALM_ATTR_ENABLED
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider REALM_ATTR_EXPIRED
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider REALM_ATTR_GIVENNAME
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider REALM_ATTR_LAST_LOGIN
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider REALM_ATTR_LOCKED
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider REALM_ATTR_LOGIN_FAILURES
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider REALM_ATTR_MIDDLEINITIAL
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider REALM_ATTR_PASSWD
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider REALM_ATTR_PROPERTIES
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider REALM_ATTR_ROLES
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider REALM_ATTR_SQL_ONLY
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider REALM_ATTR_SURNAME
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider REALM_ATTR_TELEPHONE
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider REALM_ATTR_USERID
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider SetAttribute
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider SplitUserId
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider Stringify
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider UserTableAuthProvider
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider ValidatePassword
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTableAuthProvider ValidateUser
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTablePasswordProvider GetUserSalt
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.Provider.UserTablePasswordProvider HashPassword
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.STS.EventDispatcher ApplyPolicy
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.STS.EventDispatcher EmitEvent
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.STS.EventDispatcher EventDispatcher
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.STS.EventDispatcher HandleError
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.STS.EventDispatcher Logger
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.STS.EventDispatcher ParseContext
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.STS.IErrorProvider HandleError
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.STS.IEventProvider RecordEvent
+docs-only member.docs-only-type-not-loaded OpenEdge.Security.STS.IPolicyProvider ApplyPolicy
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.CatalogWebHandler CatalinaBase
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.CatalogWebHandler CatalogWebHandler
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.CatalogWebHandler Discovery
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.CatalogWebHandler GetAblAppForWebApp
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.CatalogWebHandler GetContext
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.CatalogWebHandler GetCurrentWebApp
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.CatalogWebHandler GetFullPathname
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.CatalogWebHandler GetHostname
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.CatalogWebHandler GetOpenApiCatalog
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.CatalogWebHandler GetScheme
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.CatalogWebHandler HandleGet
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.CatalogWebHandler HandleNotAllowedMethod
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.CatalogWebHandler HandleNotImplemented
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.CatalogWebHandler ScanCatalinaProperties
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.CatalogWebHandler ScanOpenEdgeProperties
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.CatalogWebHandler WriteResponse
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter Close
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter IncludeRoleRequirements
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter Open
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter SetDocumentVersion
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter SetServer
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter UseBasicAuth
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter UseBearerAuth
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter Value
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.DataObject.Writer.IOpenAPIServiceWriter Write
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.DataObject.Writer.OpenAPI31ServiceWriter AddNullableProperty
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.DataObject.Writer.OpenAPI31ServiceWriter ApplyFieldFormat
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.DataObject.Writer.OpenAPI31ServiceWriter MarkRequiredField
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.DataObject.Writer.OpenAPI31ServiceWriter MarkRequiredFields
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.DataObject.Writer.OpenAPI31ServiceWriter OpenAPI31ServiceWriter
+docs-only member.docs-only-type-not-loaded OpenEdge.Web.DataObject.Writer.OpenAPI32ServiceWriter OpenAPI32ServiceWriter
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource AfterFetchNextBatch
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource AllowEdit
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource AllowNew
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource AllowRemove
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource Assign
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource AutoSort
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource AutoSync
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource AutoUpdate
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource Batching
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource BeforeFetchNextBatch
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource BindingSource
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource CancelCreateRow
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource ChildAllowEdit
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource ChildAllowNew
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource ChildAllowRemove
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource ChildInputValue
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource Count
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource CreateRow
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource Dispose
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource Handle
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource InputValue
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource MapNullToEmptyString
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource MaxDataGuess
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource NewRow
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource OffEnd
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource Position
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource PositionChanged
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource Refresh
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource RefreshAll
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource RowModified
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource SetFields
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource SortRequest
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource SyncToSelectedRow
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource TableSchema
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource Tag
+docs-only member.docs-only-type-not-loaded Progress.Data.BindingSource UseFullFieldNames
+docs-only member.docs-only-type-not-loaded Progress.Data.CancelCreateRowEventArgs BandIndex
+docs-only member.docs-only-type-not-loaded Progress.Data.CancelCreateRowEventArgs BufferHdl
+docs-only member.docs-only-type-not-loaded Progress.Data.CancelCreateRowEventArgs BufferName
+docs-only member.docs-only-type-not-loaded Progress.Data.CreateRowEventArgs BandIndex
+docs-only member.docs-only-type-not-loaded Progress.Data.CreateRowEventArgs BufferHdl
+docs-only member.docs-only-type-not-loaded Progress.Data.CreateRowEventArgs BufferName
+docs-only member.docs-only-type-not-loaded Progress.Data.CreateRowEventArgs Created
+docs-only member.docs-only-type-not-loaded Progress.Data.OffEndEventArgs RowsAdded
+docs-only member.docs-only-type-not-loaded Progress.Data.SortRequestEventArgs ArrayIndex
+docs-only member.docs-only-type-not-loaded Progress.Data.SortRequestEventArgs Ascending
+docs-only member.docs-only-type-not-loaded Progress.Data.SortRequestEventArgs BufferHdl
+docs-only member.docs-only-type-not-loaded Progress.Data.SortRequestEventArgs FieldIndex
+docs-only member.docs-only-type-not-loaded Progress.Data.SortRequestEventArgs FieldName
+docs-only member.docs-only-type-not-loaded Progress.Data.SortRequestEventArgs Sorted
+docs-only member.docs-only-type-not-loaded Progress.Util.DateTimeHelper Create
+docs-only member.docs-only-type-not-loaded Progress.Util.DecimalHelper Create
+docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper Add
+docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper And
+docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper AreEqual
+docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper AreNotEqual
+docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper Complement
+docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper IsGreater
+docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper IsGreaterOrEqual
+docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper IsLess
+docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper IsLessOrEqual
+docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper Or
+docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper Subtract
+docs-only member.docs-only-type-not-loaded Progress.Util.EnumHelper Xor
+docs-only member.docs-only-type-not-loaded Progress.Util.ResourceHelper Load
+docs-only member.docs-only-type-not-loaded Progress.Util.StringHelper Create
+docs-only member.docs-only-type-not-loaded Progress.Util.TypeHelper GetType
+docs-only member.docs-only-type-not-loaded Progress.Windows.Form DisposeDialogOnClose
+docs-only member.docs-only-type-not-loaded Progress.Windows.Form Form
+docs-only member.docs-only-type-not-loaded Progress.Windows.Form NextForm
+docs-only member.docs-only-type-not-loaded Progress.Windows.Form PrevForm
+docs-only member.docs-only-type-not-loaded Progress.Windows.Form ProWinHandle
+docs-only member.docs-only-type-not-loaded Progress.Windows.FormProxy NextForm
+docs-only member.docs-only-type-not-loaded Progress.Windows.FormProxy PrevForm
+docs-only member.docs-only-type-not-loaded Progress.Windows.FormProxy ProWinHandle
+docs-only member.docs-only-type-not-loaded Progress.Windows.IForm NextForm
+docs-only member.docs-only-type-not-loaded Progress.Windows.IForm PrevForm
+docs-only member.docs-only-type-not-loaded Progress.Windows.IForm ProWinHandle
+docs-only member.docs-only-type-not-loaded Progress.Windows.MDIChildForm EmbeddedWindow
+docs-only member.docs-only-type-not-loaded Progress.Windows.OERadForm OERadForm
+docs-only member.docs-only-type-not-loaded Progress.Windows.OERadRibbonForm OERadRibbonForm
+docs-only member.docs-only-type-not-loaded Progress.Windows.OEShapedForm OEShapedForm
+docs-only member.docs-only-type-not-loaded Progress.Windows.UserControl UserControl
+docs-only member.docs-only-type-not-loaded Progress.Windows.WindowContainer EmbeddedWindow
+dropped-crawl-name Progress.Data.BindingSource constructor "\"table1.field1, table1.field2, table2.field1, table1.field3\""

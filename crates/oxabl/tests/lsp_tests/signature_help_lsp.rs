@@ -702,8 +702,6 @@ fn a_call_oxabl_cannot_resolve_has_no_signature() {
         "oUnknown = NEW nowhere.Thing(‸).\n",
         // A built-in function that the table does not hold.
         "iResult = ENCODE(‸cName).\n",
-        // The members of a built-in class are not read yet.
-        "DEFINE VARIABLE oError AS Progress.Lang.AppError NO-UNDO.\noError:AddMessage(‸\"x\", 1).\n",
         // The cursor is in no call.
         "iResult = Calc(1, \"x\")‸.\n",
         // Parentheses that are no call.

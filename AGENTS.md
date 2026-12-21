@@ -23,6 +23,8 @@ Triage uses the labels `needs-triage`, `needs-info`, `ready-for-agent`, `ready-f
 
 Rust follows `docs/TIGER_STYLE.md`: safety first, then performance, then developer experience. Its lints come in with a ratchet, so an `#[allow]` added to pass one undoes the ratchet; fix the code instead.
 
+Project helpers and tools are Rust (an `xtask` job or a crate subcommand), not shell scripts, unless they must run where no Rust tool exists (the install scripts).
+
 The lexer classifies tokens so the parser dispatches on `Kind` variants, not on string comparisons. When the parser needs a new keyword, add it to `resources/keyword_overrides.toml` and regenerate rather than matching text with `eq_ignore_ascii_case()`. Hot paths (lexer, parser, per-token and per-file work) avoid heap allocation: removing one `to_lowercase()` per token once gave about 20% overall. `docs/agents/architecture.md`, "Lexer", has the detail.
 
 Files with a "DO NOT EDIT" header are generated. Change their source and run `cargo run -p oxabl_codegen` (`docs/agents/codegen.md`); the CI job `Grammar drift` fails when a committed file differs from the generated one.

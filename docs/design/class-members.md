@@ -137,6 +137,18 @@ declaration up in that routine scope. `block_class_variable_lsp.rs` and
 | A class of the analysed file | Its body scope in the scope tree, as the declare pass bound them | `walk_member_surface` in the `Subclass` role |
 | A workspace class | `WorkspaceIndex::class_members` | `walk_member_surface` in the `Outside` role |
 
+The index gives the members of a workspace class as a `ClassMembers`: the flat
+surface of one class file, in declaration order, with the hash of each folded
+name sorted beside the rows. The index builds it once for each revision of the
+file (`oxabl_index::index_file`; the daemon keeps it in the facts of the file),
+and every file that reads the class shares it. The walk keeps each workspace
+level as the index gave it (`Surface`, `SurfaceLevel`) and copies no member. A
+name is read from the levels only when a reference names it
+(`read_surface_name`: a binary search of the hashes of each level, nearest level
+first), into the entry of `(class, name)`. A candidate of a workspace level is a
+row of its level (`InheritedCandidate::Workspace`: the level, the row and the
+access flags), as a candidate of a built-in level is a row of the catalog.
+
 Methods are looked up in the `Functions` namespace and only from a
 `MethodCall`. Properties, variables, datasets and data-sources are looked up in
 the `Values` namespace and only from a `MemberAccess`. So `obj:Name()` never
@@ -192,8 +204,9 @@ candidates, because the compiler does not remove them.
 An enum member is a static property whose type is the enum itself:
 `Shade:Dark` has the type `Class(Shade)`. The index gives it
 `MemberType::Named(<the enum name>)`. A method of an enum
-(`Shade:Dark:GetValue()`) comes from `Progress.Lang.Enum`, which this work
-does not model, so it is `Unknown`.
+(`Shade:Dark:GetValue()`) comes from `Progress.Lang.Enum`: the index gives an
+`ENUM` of the workspace that tail, so `GetValue()` is `INT64`
+(`builtin-classes.md`, "Enums").
 
 ### When a surface is not complete
 
@@ -204,8 +217,10 @@ surface of a class"). A surface is not complete when:
 
 1. **An `INHERITS` ancestor was not read**: no file supplies it, its file does
    not parse, the index declined to choose between two files, or it is a
-   built-in class (`INHERITS Progress.Lang.AppError`). The walk already
-   records this as an opaque surface (`CrossFileState::opaque_surfaces`). An
+   built-in class that the catalog does not give whole (a type that is not
+   `complete`, or a generic one). The walk records this as an opaque surface
+   (`CrossFileState::opaque_surfaces`). A built-in ancestor that is whole is
+   read from the catalog (`builtin-classes.md`, "Members"). An
    unread `IMPLEMENTS` interface of a concrete class does not count: the class
    or one of its read ancestors declares the methods of its interfaces. For an
    interface receiver and for an `ABSTRACT` class, every unread supertype
@@ -224,10 +239,13 @@ surface of a class"). A surface is not complete when:
    `CLASS b INHERITS a` does not compile. The walk stops on its visited set,
    as today, and every member of a class on the cycle has the type `Unknown`,
    properties too.
-4. **The method name is a method of `Progress.Lang.Object`** (`Clone`,
-   `Equals`, `GetClass`, `ToString`). Every class inherits these, and oxabl
-   does not model their signatures until #154. So `obj:ToString()` is
-   `Unknown`, also when the class overrides it.
+4. **A built-in level is not whole.** A built-in ancestor that the catalog
+   does not give whole (a type that is not `complete`, which includes a type
+   with a row that only the documentation has) or that is generic leaves the
+   method set open (`builtin-classes.md`, "Members"). The methods of
+   `Progress.Lang.Object` are no cause: every class and interface reaches them
+   as the last level, so `obj:ToString()` is `CHARACTER`, also when the class
+   overrides it.
 
 ### Includes that hold part of a class
 
@@ -287,11 +305,30 @@ The parameter list is a new fact:
   `DATASET-HANDLE`) and the type (`MemberType`, so a class name keeps its
   spelling).
 - A side map of the symbol table for each candidate symbol, with the class
-  names resolved in this file (`CallParam`, with a `ResolvedType`).
+  names resolved in this file (`CallParam`, with a `ResolvedType`). A row of
+  the built-in catalog has no symbol and no stored list: the pick reads its
+  parameters in place (see below).
 
 One function builds the portable list from the AST parameters, for the declare
 pass and for the index, so a local method and a workspace method are read by
 the same code.
+
+A method of a built-in class is a candidate like a workspace one. Its rows come
+from the catalog (`members_named`, one contiguous range of the type), and each
+row has the mode, the shape and the type of every parameter, so the pick reads
+it as it reads a workspace list: the overload set of a built-in name holds the
+rows themselves (`Overload::Row`, see `builtin-data-layout.md`, "The resolve
+pass"), and the pick fits a parameter of a row from its mode and its type
+reference, with no `CallParam` and, for a scalar or an array of a primitive,
+no `ResolvedType` made. The pick is one generic function over the kind of its
+candidates (`Pickable`): a set of symbols, a set of rows and a mixed set each
+get code made for them. A fixed `EXTENT n` is `Array { extent: Some(n) }`
+and an indeterminate `EXTENT` is `Array { extent: None }`. A row that only the
+documentation lists has no runtime signature: it is not a candidate of the
+pick (hover and signature help still show it). The pick keeps the "modes are not
+known" rule only for the built-in functions, whose parameters carry no mode. A
+user method hides the built-in candidate with the same parameter types (see
+"The surface of a class").
 
 ### How an argument fits a parameter
 
@@ -301,8 +338,8 @@ Each argument gets one fit against each parameter at its position:
 | --- | --- |
 | Exact | The argument type and the parameter type are the same: the same primitive, the same class, or arrays with the same element and extent. |
 | Widen | The parameter is `INPUT` and the argument widens to it, or the parameter is `OUTPUT` and the parameter type widens to the argument. Primitive widening: `INTEGER` to `INT64` to `DECIMAL`, `CHARACTER` to `LONGCHAR`, `DATE` to `DATETIME` to `DATETIME-TZ`. Class widening: a subclass to its parent or to an interface it implements, through a complete chain (see "Assignability"). An `INPUT-OUTPUT` parameter takes only Exact. |
-| No | The two types are of families that never convert: a class and a primitive, a class whose complete chain does not reach the class it must widen to, a scalar and an array, `LOGICAL` and any other primitive, a character type and a numeric, date or `LOGICAL` type, a numeric type and a date type. |
-| Maybe | Anything else: an argument of type `Unknown` or `Error` (also `?`), a `BUFFER`, `TABLE` or `DATASET` shape on either side, a parameter type oxabl does not know, a narrowing between numeric types, a class chain that is not complete. |
+| No | The two types are of families that never convert: a class and a primitive, a class whose complete chain does not reach the class it must widen to, a scalar and an array, two arrays whose elements never convert (whatever their extents), `LOGICAL` and any other primitive, a character type and a numeric, date or `LOGICAL` type, a numeric type and a date type. |
+| Maybe | Anything else: an argument of type `Unknown` or `Error` (also `?`), a `BUFFER`, `TABLE` or `DATASET` shape on either side, a parameter type oxabl does not know, a narrowing between numeric types, arrays of the same element with other extents (a fixed `EXTENT n` and an indeterminate `EXTENT`, or two fixed ones that differ), a class chain that is not complete. |
 
 "No" removes a candidate, so a "No" must be sure. When oxabl is not sure, the
 fit is "Maybe", which never removes a candidate.
@@ -370,6 +407,14 @@ The same function serves three places:
 A single non-overloaded method goes through the same rules: with one candidate
 of the right count and no No, rule 5 gives its type.
 
+The pick of a set of built-in rows takes a short way that gives the same
+answers. When every row of the right count is a method that is not
+documentation only and has the same type reference for its return type (the
+17 overloads of `JsonObject:Add` all return `LOGICAL`), rules 3 to 6 come to
+that type whenever a row is left, and to `Unknown` when none is: the pick
+stops at the first row that no argument rules out. The modes of the positions
+are read first, so a mixed position is fitted as rule 2 says.
+
 ## Assignability
 
 `ClassLattice::widens_to` climbs from a class through
@@ -384,9 +429,17 @@ This work makes the lattice fail closed. The resolve pass records each class
 whose header names a workspace supertype that did not resolve
 (`TypeLookup::NotFound`, `Unusable` or `Unknowable`). `widens_to` gives
 "unknown" when its climb reaches such a class before it finds the target, and
-`assignable` treats "unknown" as assignable. A built-in or .NET supertype does
-not make the chain incomplete for a workspace target: a built-in class cannot
-inherit a workspace class or implement a workspace interface.
+`assignable` treats "unknown" as assignable. A .NET supertype does not make the
+chain incomplete for a workspace target: a .NET class cannot inherit a
+workspace class or implement a workspace interface.
+
+A built-in supertype is the symbol of a built-in type (`builtin-classes.md`,
+"A symbol for the type"). The climb ends at it and asks the catalog for the
+rest of the chain. Every class, interface and enum widens to
+`Progress.Lang.Object`. A built-in type never widens to a type of the
+workspace, because a built-in class cannot inherit a workspace class or
+implement a workspace interface. A built-in chain that leaves the catalog is
+"unknown".
 
 ## Where the work happens
 
@@ -415,7 +468,11 @@ Salsa stays in `oxabl_daemon`. This work adds no query there. The new facts
 (`params`, `members_complete`, the wider `imports`) are fields of
 `MemberDescriptor` and `ClassDescriptor`, which `oxabl_index::index_file`
 produces and which the daemon already memoizes per file and per class
-(`indexed_facts`, `indexed_class`, `indexed_class_members`).
+(`indexed_facts`, `indexed_class`, `indexed_class_members`). The members of a
+class are one `ClassMembers` (the rows and their name order), made once with
+the facts of the file and shared by every buffer that reads the class: the
+daemon keeps one for each class file it read, and its memory is the rows plus
+eight bytes a member.
 
 - **An edit of a method body** in a class file changes no fact, so the facts
   compare equal and salsa stops there (early cutoff). No dependent buffer is
@@ -458,7 +515,9 @@ change.
 - **The declare pass** builds one small parameter list for each method. Files
   with no method pay nothing.
 - **A class receiver** walks its surface once per run (already memoized per
-  class). Each member reference is then one hash lookup. Each distinct
+  class). The walk keeps each level as the index gave it and copies no member.
+  The first reference to a name searches each level once (a binary search of
+  the name hashes); each later reference to it is one hash lookup. Each distinct
   class-typed member type costs one class lookup per run (memoized in
   `type_lookups`), plus the lookups of that class's supertypes.
 - **The pick** runs once per method call with an overload set: a loop over the
@@ -483,9 +542,9 @@ State the numbers in the pull request.
 
 | Work | Issue | Seam |
 | --- | --- | --- |
-| Members of built-in classes (`Progress.Lang.*`, `OpenEdge.*`), including the four methods of `Progress.Lang.Object` and the methods of `Progress.Lang.Enum` | #154 | The surface walk treats a built-in ancestor as opaque. #154 gives it members through the same candidate list, and then removes the opaque mark and the `Progress.Lang.Object` name rule. |
+| Members of built-in classes (`Progress.Lang.*`, `OpenEdge.*`), including the methods of `Progress.Lang.Object` and of `Progress.Lang.Enum` | #154 (done in steps 1 and 2 of `builtin-classes-steps.md`) | The resolve pass reads them from the catalog by name, through the same candidate list as a workspace level; a built-in ancestor that is whole is no longer opaque, and the name rule for the four methods of `Progress.Lang.Object` is gone. |
 | .NET types | #465 (done: `dotnet-catalog.md`) | A `FROM ASSEMBLY` import gives `TypeLookup::External` with no catalog. With a catalog, `TypeLookup::Dotnet` carries the type, and a member of a .NET receiver is read from the catalog. The type of such a member stays `Unknown` in the type lattice. |
-| Completion after `obj:` | #436, #614 (done: `completion.md`, "Members") | `oxabl_semantic::class_surface` reads the same rules as the resolve pass: the access and static rules above, and the walk of the supertypes with `lookup_supertype` and a visited set. It lists the members a role reaches and says when the list is not whole; the resolve pass is not changed by it. |
+| Completion after `obj:` | #436, #614 (done: `completion.md`, "Members") | `oxabl_semantic::class_surface` reads the same rules as the resolve pass: the access and static rules above, and the walk of the supertypes with `lookup_supertype_with` and a visited set. It lists the members a role reaches, the built-in levels from the catalog too, and says when the list is not whole; the resolve pass is not changed by it. |
 | Signature help, parameter inlay hints | #438 (done: `signature-help.md`) | `oxabl_semantic::reachable_overloads` returns the candidates and the picked one; `call_candidates` gives the set. |
 | The picked overload in hover and go to definition | none | The same functions. Argument modes need a change of the AST (`MethodCall::arguments`). |
 | Go to implementation, super method, type hierarchy, rename of members | #439, #440, #441 | The candidates of a call and the member file of each. |

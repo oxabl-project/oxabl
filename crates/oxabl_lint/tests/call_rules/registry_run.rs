@@ -1,4 +1,4 @@
-//! The two rules through the registry: off until the group is enabled.
+//! The call rules through the registry: off until the group, or the rule, is enabled.
 
 use std::path::PathBuf;
 
@@ -19,15 +19,26 @@ RUN p.
 RUN missing-one.
 ";
 
+/// A source that CL006 and CL007 both report.
+const MEMBERS: &str = "\
+DEFINE VARIABLE oErr AS Progress.Lang.AppError NO-UNDO.
+MESSAGE oErr:GetMessage(1, 2).
+MESSAGE oErr:GetMesage(1).
+";
+
 fn codes(severities: LintSeverityMap) -> Vec<&'static str> {
+    codes_of(SOURCE, severities)
+}
+
+fn codes_of(source: &'static str, severities: LintSeverityMap) -> Vec<&'static str> {
     let fs = InMemoryFileSystem::new();
     let paths = [PathBuf::from("/src")];
     let known: [PathBuf; 0] = [];
     let index = BatchIndex::new(&fs, &paths).seeded_with(&known);
-    let tokens = tokenize(SOURCE);
-    let program = Parser::new(&tokens, SOURCE).parse_program();
+    let tokens = tokenize(source);
+    let program = Parser::new(&tokens, source).parse_program();
     let schema = Schema::empty();
-    let ctx = AnalysisContext::new(FileId::UNKNOWN, SOURCE, &schema, &program.pools)
+    let ctx = AnalysisContext::new(FileId::UNKNOWN, source, &schema, &program.pools)
         .with_tokens(&tokens)
         .with_index(&index)
         .with_lint_severities(severities);
@@ -64,6 +75,32 @@ fn each_rule_can_be_enabled_alone() {
 fn both_rules_are_registered_in_the_calls_group() {
     let registry = Registry::builtin();
     for code in ["CL003", "CL004"] {
+        let rule = registry.rules().find(|r| r.meta().code == code).unwrap();
+        assert_eq!(rule.meta().group, "strict.calls");
+    }
+}
+
+#[test]
+fn the_built_in_class_rules_are_off_until_enabled() {
+    assert!(codes_of(MEMBERS, LintSeverityMap::new()).is_empty());
+
+    let mut group = LintSeverityMap::new();
+    group.base_mut().enable_group("strict.calls");
+    assert_eq!(codes_of(MEMBERS, group), ["CL006", "CL007"]);
+
+    for (code, other) in [("CL006", "CL007"), ("CL007", "CL006")] {
+        let mut one = LintSeverityMap::new();
+        one.base_mut()
+            .set_rule(code, Some(oxabl_common::Severity::Error));
+        let found = codes_of(MEMBERS, one);
+        assert_eq!(found, [code], "{other} stays off");
+    }
+}
+
+#[test]
+fn the_built_in_class_rules_are_in_the_calls_group() {
+    let registry = Registry::builtin();
+    for code in ["CL006", "CL007"] {
         let rule = registry.rules().find(|r| r.meta().code == code).unwrap();
         assert_eq!(rule.meta().group, "strict.calls");
     }

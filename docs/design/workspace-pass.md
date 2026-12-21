@@ -65,6 +65,13 @@ Each file gives one part to a pass (`crates/oxabl_daemon/src/pass.rs`):
 - its rows of the symbol search, which the pass keeps one by one and shares
   with the next pass (a row of a file that was not analysed again is not
   copied);
+- its built-in uses (`Semantic::builtin_uses`): the types and the member rows of
+  the catalog that its analysis minted a symbol for, each list sorted, for find
+  references of a built-in name. A file with no built-in use keeps nothing for
+  them; a file with some keeps 4 bytes for each. The pass makes no index of them:
+  the first search for a built-in name after the pass sorts the pairs (id,
+  file) of the kept parts once (`KeptPass::builtin_holders`), and an edit that
+  makes a new pass makes a new index at its first search;
 - its inputs: the paths that its analysis read, the paths it looked for and
   did not find, and the directories it listed;
 - when the pass built the map of `SHARED` producers (below): the `SHARED` names

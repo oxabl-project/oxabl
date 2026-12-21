@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 
 use oxabl_lexer::Lexer;
-use oxabl_semantic::all_builtin_classes;
+use oxabl_semantic::builtin::Catalog;
 
 use crate::completion::ClassCatalog;
 use crate::completion::case::Case;
@@ -57,7 +57,8 @@ pub fn using_for(text: &str, name: &str, lookup: UsingLookup<'_>) -> Option<Usin
         .iter()
         .flat_map(|list| list.iter())
         .map(|class| class.name.as_str());
-    let builtins = all_builtin_classes().iter().map(|class| class.name);
+    let catalog = Catalog::shipped();
+    let builtins = catalog.types().map(|id| catalog.ty(id).name());
     let mut found: Option<&str> = None;
     for candidate in workspace.chain(builtins) {
         let simple = candidate.rsplit('.').next().unwrap_or(candidate);

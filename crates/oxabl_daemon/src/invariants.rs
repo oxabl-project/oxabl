@@ -3,7 +3,8 @@
 //! These checks inspect internal state that black-box queries cannot observe
 //! directly: the kept-path table and its compaction invariant, dependency-graph
 //! edges against recorded file reads, open/closed buffer tables, completion
-//! base ownership, and subtype index consistency.
+//! base ownership, the built-in uses that each kept file keeps (sorted, in range, and the index
+//! that a search builds from them), and subtype index consistency.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -16,6 +17,15 @@ use crate::pass::KeptPass;
 use crate::session::Session;
 use crate::subtypes::IndexSlot;
 
+/// The built-in types and member rows that the analysis of one kept file used, as ids of the
+/// shipped catalog, each list sorted. A file that used none has no fact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinFact {
+    pub file: PathBuf,
+    pub types: Vec<u32>,
+    pub members: Vec<u32>,
+}
+
 /// Summary of internal daemon state after all invariants pass.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InvariantReport {
@@ -23,6 +33,8 @@ pub struct InvariantReport {
     pub kept_file_count: usize,
     /// Distinct input paths kept in the latest pass's compacted path table.
     pub kept_path_count: usize,
+    /// The built-in facts of the kept files, in the order of the pass.
+    pub builtin_facts: Vec<BuiltinFact>,
     /// Open buffers held by the session.
     pub open_buffer_count: usize,
     /// Document slots currently retained by completion bases.
@@ -46,12 +58,23 @@ pub(crate) struct SubtypeReport {
 /// Verify every internal invariant of `session`.
 pub fn check_session(session: &Session) -> Result<InvariantReport, String> {
     session.check_buffer_tables()?;
-    let (kept_file_count, kept_path_count, stored_graph) = match session.workspace() {
+    let (kept_file_count, kept_path_count, stored_graph, builtin_facts) = match session.workspace()
+    {
         Some(snapshot) => {
             let (files, paths) = snapshot.kept.check_invariants(Some(&snapshot.graph))?;
-            (files, paths, Some(snapshot.graph))
+            let facts = snapshot
+                .kept
+                .builtin_facts()
+                .into_iter()
+                .map(|(file, types, members)| BuiltinFact {
+                    file,
+                    types,
+                    members,
+                })
+                .collect();
+            (files, paths, Some(snapshot.graph), facts)
         }
-        None => (0, 0, None),
+        None => (0, 0, None, Vec::new()),
     };
     let open_keys: HashSet<String> = session.buffer_keys().into_iter().collect();
     let completion_slot_count = check_completion(&session.completion_bases(), &open_keys)?;
@@ -60,6 +83,7 @@ pub fn check_session(session: &Session) -> Result<InvariantReport, String> {
     Ok(InvariantReport {
         kept_file_count,
         kept_path_count,
+        builtin_facts,
         open_buffer_count: open_keys.len(),
         completion_slot_count,
         workspace_pass_in_progress: session.workspace_progress().is_some(),

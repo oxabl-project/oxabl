@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use oxabl_ast::{NodeId, ParameterType, Statement, StatementKind};
-use oxabl_semantic::{ParamMode, SymbolId, SymbolKind, call_candidates};
+use oxabl_semantic::{Overload, ParamMode, SymbolId, SymbolKind};
 
 use super::super::hover::{Source, find_declaration, find_doc, full_function_name};
 use super::{CalleeKind, Resolver, Sig, builtin_table_sigs, class_of};
@@ -199,7 +199,11 @@ impl Navigation<'_, '_> {
         let resolver = Resolver::new(self);
         let mut callees = Vec::new();
         let mut spans = Vec::new();
-        for candidate in call_candidates(symbols, sym) {
+        for candidate in symbols.overloads(sym).iter() {
+            // A row of the catalog is a member that the unit does not declare.
+            let Overload::Symbol(candidate) = candidate else {
+                return None;
+            };
             let symbol = symbols.get(candidate);
             if symbol.declaration == NodeId::DUMMY || symbols.member_file(candidate).is_some() {
                 return None;

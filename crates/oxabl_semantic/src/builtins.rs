@@ -74,6 +74,16 @@ static SEED: LazyLock<SeedData> = LazyLock::new(|| {
 
 /// The pre-interned atom of a system handle when `id` belongs to the base
 /// table (`0..SYSTEM_HANDLES.len()`), or `None` for any program-declared name.
+/// The symbol of the system handle `index`, which every file shares: its counts are not kept.
+pub(crate) fn seeded_symbol(index: u32) -> &'static Symbol {
+    let symbol = SEED.symbols.get(index as usize);
+    assert!(symbol.is_some(), "a seeded system handle");
+    match symbol {
+        Some(symbol) => symbol,
+        None => unreachable!("asserted above"),
+    }
+}
+
 #[inline]
 pub(crate) fn system_handle_atom(names: &FoldedNames, id: FoldedNameId) -> Option<OxablAtom> {
     let idx = id.index();
@@ -105,7 +115,7 @@ pub(crate) fn seed(tree: &mut ScopeTree, symbols: &mut SymbolTable) {
         "seed() requires an empty root Values binding map"
     );
     tree.set_names(FoldedNames::with_base(&data.names));
-    symbols.seed_builtins(&data.symbols);
+    symbols.seed_builtins(data.symbols.len());
     *tree
         .get_mut(ScopeId::ROOT)
         .bindings

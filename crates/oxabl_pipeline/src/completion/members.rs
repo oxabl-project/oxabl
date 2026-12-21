@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex};
 
 use oxabl_lexer::Kind;
 use oxabl_lexer::oxabl_atom::OxablAtom;
+use oxabl_semantic::builtin::{BuiltinMemberKind, BuiltinType, BuiltinTypeId, Catalog, MemberView};
 use oxabl_semantic::{
-    ClassDescriptor, ClassList, ClassRef, ClassSource, ClassSurface, IndexAnswer, IndexName,
-    MAX_SUPERTYPES, MemberDescriptor, MemberOrigin, MemberParam, MemberParamShape, MemberReach,
+    ClassDescriptor, ClassList, ClassMembers, ClassRef, ClassSource, ClassSurface, IndexAnswer,
+    IndexName, MAX_SUPERTYPES, MemberOrigin, MemberParam, MemberParamShape, MemberReach,
     MemberType, NamespaceId, ParamMode, ResolvedType, ScopeId, ScopeKind, Semantic, SurfaceMember,
     SymbolId, SymbolKind, SymbolTable, WorkspaceClasses, class_surface, member_class,
     resolve_named,
@@ -51,7 +52,7 @@ struct MemoState {
 #[derive(Default, Clone)]
 struct Entry {
     class: Option<IndexAnswer<Arc<ClassDescriptor>>>,
-    members: Option<IndexAnswer<Arc<[MemberDescriptor]>>>,
+    members: Option<IndexAnswer<Arc<ClassMembers>>>,
 }
 
 /// A [`ClassMemo`] as one request sees it.
@@ -117,7 +118,7 @@ impl ClassSource for MemoSource<'_> {
         answer
     }
 
-    fn class_members(&self, name: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+    fn class_members(&self, name: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
         let Some(memo) = self.memo else {
             return self.index.class_members(name);
         };
@@ -131,6 +132,10 @@ impl ClassSource for MemoSource<'_> {
 
     fn classes_in(&self, _package: &str) -> ClassList {
         ClassList::default()
+    }
+
+    fn searches_paths(&self) -> bool {
+        self.index.searches_paths()
     }
 }
 
@@ -190,6 +195,37 @@ impl Engine<'_, '_, '_, '_> {
             Some((items, !surface.complete || self.base_incomplete()))
         });
         class_members.or_else(|| self.special_members(base, receiver, scope, place))
+    }
+
+    /// The members of the built-in class `class` that a value reaches (`statics` false) or that
+    /// its type name reaches, for a receiver that the typing of handles read. The resolve pass
+    /// reads the members of a built-in receiver from outside, so the `PUBLIC` ones are listed;
+    /// the `PROTECTED` ones come with `THIS-OBJECT` and the names of a class body.
+    pub(super) fn builtin_members(
+        &self,
+        base: &CompletionBase<'_, '_, '_>,
+        class: BuiltinTypeId,
+        statics: bool,
+    ) -> Option<(Vec<Candidate>, bool)> {
+        let semantic = &base.navigation.model.semantic;
+        let reach = if statics {
+            MemberReach::TypeName
+        } else {
+            MemberReach::Instance
+        };
+        base.navigation.run.with_run_index(|index| {
+            let source = MemoSource {
+                index: &WorkspaceClasses(index),
+                memo: base.classes,
+            };
+            let surface = class_surface(semantic, &source, ClassRef::Builtin(class), reach, false);
+            let items = surface
+                .members
+                .iter()
+                .filter_map(|member| self.member_item(base, member, nearness::SCOPE))
+                .collect();
+            Some((items, !surface.complete || self.base_incomplete()))
+        })
     }
 
     /// The inherited members of the class whose body is scope `class`, for
@@ -253,9 +289,12 @@ impl Engine<'_, '_, '_, '_> {
         nearness: u8,
     ) -> Option<Candidate> {
         let symbols = &base.navigation.model.semantic.symbols;
+        if let MemberOrigin::Builtin(row) = member.origin {
+            return Some(builtin_item(row, member.builtin_rows, nearness));
+        }
         let label = match &member.origin {
             MemberOrigin::Local(anchor) => self.spelling(base, symbols.get(*anchor))?.to_string(),
-            MemberOrigin::Workspace { .. } => member.name.clone(),
+            MemberOrigin::Workspace { .. } | MemberOrigin::Builtin(_) => member.name.clone(),
         };
         let first = member.signatures.first()?;
         let (kind, detail) = match member.kind {
@@ -268,7 +307,7 @@ impl Engine<'_, '_, '_, '_> {
                 let params = first.params.as_ref().map_or_else(String::new, |params| {
                     format!(" ({})", params_text(base, params))
                 });
-                let more = match member.signatures.len() - 1 {
+                let more = match (member.signatures.len() + usize::from(member.builtin_rows)) - 1 {
                     0 => String::new(),
                     1 => " (+1 overload)".to_string(),
                     n => format!(" (+{n} overloads)"),
@@ -297,11 +336,13 @@ impl Engine<'_, '_, '_, '_> {
         };
         let data = match &member.origin {
             MemberOrigin::Local(anchor) => ItemData::Symbol(anchor.raw()),
-            MemberOrigin::Workspace { .. } => ItemData::Member(Box::new(MemberData {
-                class: member.declared_in.clone(),
-                kind: member_kind_code(member.kind),
-                name: member.name.clone(),
-            })),
+            MemberOrigin::Workspace { .. } | MemberOrigin::Builtin(_) => {
+                ItemData::Member(Box::new(MemberData {
+                    class: member.declared_in.clone(),
+                    kind: member_kind_code(member.kind),
+                    name: member.name.clone(),
+                }))
+            }
         };
         Some(Candidate {
             insert: label.clone(),
@@ -513,7 +554,9 @@ impl Typing<'_, '_, '_, '_> {
 
     /// Whether the class of the body is a subclass of `class`, by the
     /// `INHERITS` chain that the index reads. A chain that is cut gives
-    /// false: the list then has fewer members, never a wrong one.
+    /// false: the list then has fewer members, never a wrong one. A built-in
+    /// class is never one: the resolve pass reads the members of a built-in
+    /// receiver from outside.
     fn inherits_from(&self, class: &ClassRef) -> bool {
         let (Some(current), ClassRef::Named(wanted)) = (self.current, class) else {
             return false;
@@ -641,7 +684,7 @@ impl Typing<'_, '_, '_, '_> {
 }
 
 /// The class whose body holds `scope`, as its symbol.
-fn current_class(semantic: &Semantic, scope: ScopeId) -> Option<SymbolId> {
+pub(super) fn current_class(semantic: &Semantic, scope: ScopeId) -> Option<SymbolId> {
     let tree = &semantic.scope_tree;
     let class = tree
         .ancestors(scope)
@@ -660,6 +703,72 @@ fn class_symbol(semantic: &Semantic, scope: ScopeId) -> Option<SymbolId> {
                 && matches!(symbol.kind, SymbolKind::Class | SymbolKind::Interface)
         })
         .map(|(sym, _)| sym)
+}
+
+/// The item of the built-in member whose nearest row is `row`; `overloads` is the number of rows
+/// of its name that the receiver reaches. The documentation is the one of the row
+/// ([`ItemData::Reference`] `member:`).
+fn builtin_item(
+    row: oxabl_semantic::builtin::BuiltinMemberId,
+    overloads: u16,
+    nearness: u8,
+) -> Candidate {
+    let catalog = Catalog::shipped();
+    let member = catalog.member(row);
+    let owner = catalog.ty(member.owner());
+    let statik = if member.is_static() { "STATIC " } else { "" };
+    let (kind, mut detail) = match member.kind() {
+        BuiltinMemberKind::Method => {
+            let params = member
+                .params()
+                .map(|param| row_type_text(&member, param.ty))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let more = match overloads.saturating_sub(1) {
+                0 => String::new(),
+                1 => " (+1 overload)".to_string(),
+                n => format!(" (+{n} overloads)"),
+            };
+            let params = if params.is_empty() {
+                String::new()
+            } else {
+                format!(" ({params})")
+            };
+            (
+                ItemKind::Method,
+                format!(
+                    "METHOD {statik}{}{params}{more}",
+                    row_type_text(&member, member.ty())
+                ),
+            )
+        }
+        BuiltinMemberKind::EnumValue => (ItemKind::EnumMember, owner.name().to_string()),
+        BuiltinMemberKind::Property => (ItemKind::Property, row_type_text(&member, member.ty())),
+        BuiltinMemberKind::Variable => (ItemKind::Variable, row_type_text(&member, member.ty())),
+        BuiltinMemberKind::Event => (ItemKind::Event, "EVENT".to_string()),
+        // A constructor is no member of a surface.
+        BuiltinMemberKind::Constructor => (ItemKind::Method, "CONSTRUCTOR".to_string()),
+    };
+    if member.is_docs_only() {
+        detail.push_str(" (documentation only)");
+    }
+    Candidate {
+        insert: member.name().to_string(),
+        label: member.name().to_string(),
+        kind,
+        detail: Some(detail),
+        snippet: false,
+        data: ItemData::Reference(format!("member:{}", member.id().index())),
+        fit: fit::OTHER,
+        nearness,
+    }
+}
+
+/// A type of a row of the catalog as the detail of an item writes it.
+fn row_type_text(member: &MemberView<'_>, ty: BuiltinType) -> String {
+    let mut text = String::new();
+    member.write_type(ty, &mut text);
+    text
 }
 
 /// The code `ItemData::Member` carries for a member kind, which resolve maps
@@ -774,7 +883,7 @@ mod tests {
             IndexAnswer::NotFound
         }
 
-        fn class_members(&self, _name: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+        fn class_members(&self, _name: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
             self.0.at(1);
             IndexAnswer::NotFound
         }
@@ -815,7 +924,7 @@ mod tests {
             IndexAnswer::NotFound
         }
 
-        fn class_members(&self, _name: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+        fn class_members(&self, _name: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
             IndexAnswer::NotFound
         }
 

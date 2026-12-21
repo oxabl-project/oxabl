@@ -17,8 +17,8 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard}
 
 use oxabl_lexer::oxabl_atom::OxablAtom;
 use oxabl_semantic::{
-    ClassDescriptor, IndexAnswer, IndexName, IndexRevision, IndexedFileId, LocateKind, Located,
-    MemberDescriptor, ProgramSignatures, Signature, WorkspaceIndex,
+    ClassDescriptor, ClassMembers, IndexAnswer, IndexName, IndexRevision, IndexedFileId,
+    LocateKind, Located, ProgramSignatures, Signature, WorkspaceIndex,
 };
 use oxabl_workspace::{FileSystem, Observed, PreprocessorConfig, unobserved};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1138,7 +1138,7 @@ impl WorkspaceIndex for BatchIndex<'_> {
         self.class_facts(name).map(|facts| facts.descriptor)
     }
 
-    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
         // Same lookup, same memo entry, so the consumer's two-question pattern
         // (descriptor, then members, then up the chain) costs one search and one
         // parse per class.
@@ -1329,7 +1329,7 @@ impl WorkspaceIndex for ExcludingFile<'_, '_> {
         }
     }
 
-    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<[MemberDescriptor]>> {
+    fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
         // The member list carries no file id of its own, so the owning class is
         // asked for one first. That costs nothing: both queries read the same
         // memo entry, so the pair is still one search and one parse.

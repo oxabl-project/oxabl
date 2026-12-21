@@ -95,6 +95,7 @@ pub mod fixtures;
 
 pub mod appbuilder;
 mod builtin_signatures;
+mod builtin_source;
 mod effects;
 mod explain;
 pub mod fix;
@@ -135,6 +136,7 @@ pub mod usage;
 pub mod usings;
 pub mod what_if;
 
+pub use builtin_source::{ClassSource, class_path as builtin_class_path};
 pub use config::{
     ConfigInputs, ConfigOverrides, ConfigWarning, ConfiguredInputs, PipelineConfig,
     configured_schema_files, resolve_from_config, resolve_from_config_deferred, set_schema_cache,
@@ -155,6 +157,7 @@ pub use navigate::{
     ArgumentKeyword, CallAt, Callee, CalleeParameter, DocBundle, DocEntry, DocEntryKind, DocMember,
     DocMemberKind, Highlight, Hover, Link, Navigation, NavigationModel, SemanticKind,
     SemanticModifiers, SemanticToken, SignatureHelp, SignatureInfo, Target, close_open_call,
+    member_doc_entry,
 };
 pub use outline::{OutlineKind, OutlineSymbol, outline, outline_of};
 pub use outline_includes::{

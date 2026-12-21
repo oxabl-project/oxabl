@@ -1,0 +1,2 @@
+unit main
+  @2 read Tie find no-lock once index beta eq=1 (equality, tie alphabetical)

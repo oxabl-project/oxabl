@@ -20,7 +20,9 @@ Both kinds come in one `textDocument/codeLens` answer.
 `N` is the length of the find references answer for the declaration, without
 the declaration itself (`includeDeclaration: false`). `M` is the number of
 files that have one of these places. A
-constructor, a destructor, an event and a variable have no lens.
+constructor, a destructor, an event and a variable have no lens. A built-in type
+or member has no declaration in the workspace, so it has no lens either: its
+references are found from a use (`docs/design/references.md`, "Built-in names").
 
 The ranges come from the outline of the open text. A declaration that an
 include holds gets its lens in the include, not in the file that includes it.

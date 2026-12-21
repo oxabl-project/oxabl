@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { DocsCache } from "./docsCache";
 import { DOC_VERSIONS, kindOfBundle } from "./docsModel";
-import { type ServerEntry, isServerEntry, offerActions, resolveEntry } from "./docsOpen";
+import { OPEN_ENTRY_COMMAND, type ServerEntry, entryOfArgument, isServerEntry, offerActions, resolveEntry } from "./docsOpen";
 import { DocsService } from "./docsService";
 import { DocsStub } from "./docsStub";
 
@@ -144,5 +144,29 @@ describe("the offers for a page that a version lacks", () => {
   it("read the kind of a bundle from its name", () => {
     expect(kindOfBundle("openedge-abl-api-reference")).toBe("api-reference");
     expect(kindOfBundle("openedge-abl-reference-128")).toBe("reference");
+  });
+});
+
+describe("the command that opens an entry", () => {
+  const entry: ServerEntry = {
+    kind: "member",
+    title: "Progress.Lang.Object:ToString",
+    bundle: "reference",
+    page: "Progress.Lang.Object-class.html",
+    member: { name: "ToString", kind: "method" },
+  };
+
+  it("has one name for the view and the commands that run it", () => {
+    expect(OPEN_ENTRY_COMMAND).toBe("oxabl.docs.openEntry");
+  });
+
+  it("takes an answer of oxabl/docEntry", () => {
+    expect(entryOfArgument(entry)).toBe(entry);
+  });
+
+  it("refuses an argument that is no entry", () => {
+    for (const value of [undefined, null, "ToString", {}, { ...entry, page: 3 }, { ...entry, bundle: "other" }]) {
+      expect(entryOfArgument(value)).toBeUndefined();
+    }
   });
 });

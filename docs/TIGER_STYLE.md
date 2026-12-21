@@ -31,7 +31,8 @@ The style is new here. The code does not meet all of it yet.
 
 ### Integers
 
-- Stored data, wire types, offsets and ids use `u32` or `u64`. Use `usize` only where the code indexes.
+- Stored data, wire types, offsets and ids use `u32` or `u64`, except the data that the next bullet names. Use `usize` only where the code indexes.
+- Data that is held in memory and whose size is known when it is made, such as a generated table, uses the smallest width that holds its bound. The writer and the reader check the bound. Data on disk or on the wire uses `u32` or `u64`.
 - Convert between widths with `try_from` or `From`. Do not use `as` to make a number narrower or to change its sign.
 - *Held by:* clippy `cast_possible_truncation`, `cast_sign_loss`, `cast_possible_wrap`.
 

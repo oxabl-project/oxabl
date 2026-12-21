@@ -31,7 +31,7 @@ import {
   versionOfBundle,
   websiteUrl,
 } from "./docsModel";
-import { type Resolved, type ServerEntry, isServerEntry, offerActions, resolveEntry } from "./docsOpen";
+import { OPEN_ENTRY_COMMAND, type Resolved, type ServerEntry, entryOfArgument, isServerEntry, offerActions, resolveEntry } from "./docsOpen";
 import { SearchIndex } from "./docsSearch";
 import { DEFAULT_MAX_AGE_DAYS, DocsService, type PageResult, docsBaseFrom } from "./docsService";
 
@@ -42,6 +42,8 @@ export const COMMANDS = {
   loadContents: "oxabl.docs.loadContents",
   clearCache: "oxabl.docs.clearCache",
   openPage: "oxabl.docs.openPage",
+  /** Hidden: no menu or palette entry; other commands of the extension run it with an `oxabl/docEntry` answer. */
+  openEntry: OPEN_ENTRY_COMMAND,
 } as const;
 
 const VIEW_TYPE = "oxabl.docs";
@@ -139,6 +141,7 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
       vscode.commands.registerCommand(COMMANDS.loadContents, () => this.loadContents()),
       vscode.commands.registerCommand(COMMANDS.clearCache, () => this.clearCache()),
       vscode.commands.registerCommand(COMMANDS.openPage, (bundle: unknown, page: unknown) => this.openFromTree(bundle, page)),
+      vscode.commands.registerCommand(COMMANDS.openEntry, (entry: unknown) => this.openGivenEntry(entry)),
       projectFiles,
       projectFiles.onDidChange(() => this.proversions.clear()),
       projectFiles.onDidCreate(() => this.proversions.clear()),
@@ -432,6 +435,16 @@ export class DocsView implements vscode.Disposable, vscode.TreeDataProvider<Tree
       return;
     }
     await this.openEntry(answer);
+  }
+
+  /** Command `oxabl.docs.openEntry`: open the page that an entry names. An argument that is no entry is refused. */
+  private async openGivenEntry(entry: unknown): Promise<void> {
+    const given = entryOfArgument(entry);
+    if (given === undefined) {
+      void vscode.window.showErrorMessage("oxabl: the documentation view got no page to open.");
+      return;
+    }
+    await this.openEntry(given);
   }
 
   private async openEntry(entry: ServerEntry): Promise<void> {
