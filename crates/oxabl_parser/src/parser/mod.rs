@@ -1832,6 +1832,40 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// True at a `:` that white space or the end of the text follows. It
+    /// ends a statement or a block header and reads no attribute or method.
+    fn colon_terminates(&self) -> bool {
+        let colon = self.peek();
+        colon.kind == Kind::Colon
+            && self
+                .source
+                .as_bytes()
+                .get(colon.end as usize)
+                .is_none_or(u8::is_ascii_whitespace)
+    }
+
+    /// Consume the `:` that opens the body of a `DO` or `FOR` block. `head`
+    /// is the `DO` keyword or the record name: a colon that touches both `head`
+    /// and a word reads that word as an attribute to the compiler. The body is
+    /// still parsed, so the form gives one error.
+    fn expect_block_colon(&mut self, head: Span, msg: &str) -> ParseResult<()> {
+        let colon = *self.peek();
+        self.expect_kind(Kind::Colon, msg)?;
+        let word = *self.peek();
+        if colon.start == head.end
+            && word.start == colon.end
+            && word
+                .slice(self.source)
+                .starts_with(|c: char| c.is_alphabetic())
+        {
+            let partial = self.slice(head.start, word.end);
+            let message = format!("Unable to understand after -- \"{partial}\". (247)");
+            let span = tok_span(&colon);
+            self.record_error(ParseError { message, span });
+        }
+        Ok(())
+    }
+
     /// Consume a period statement terminator, or silently accept EoF.
     /// ABL allows the final statement in a file to omit the trailing `.`.
     #[inline]
@@ -1852,6 +1886,12 @@ impl<'a> Parser<'a> {
     #[cold]
     #[inline(never)]
     fn error_here(&self, msg: &str) -> ParseError {
+        // Whatever was expected here, the compiler stops at such a colon.
+        let msg = if self.colon_terminates() {
+            "Colon followed by white space terminates a statement. (199)"
+        } else {
+            msg
+        };
         ParseError {
             message: msg.to_string(),
             span: self.current_span(),

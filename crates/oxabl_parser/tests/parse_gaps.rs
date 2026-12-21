@@ -1314,3 +1314,67 @@ fn a_slice_without_an_eof_token_ends_the_input() {
             .unwrap_or_else(|why| panic!("{source}: {why}"));
     }
 }
+
+fn messages(source: &str) -> Vec<String> {
+    parse(source)
+        .errors
+        .into_iter()
+        .map(|error| error.message)
+        .collect()
+}
+
+/// A colon followed by white space ends a statement, so it reads no attribute
+/// or method: compiler error 199.
+#[test]
+fn white_space_after_a_colon_ends_the_statement() {
+    const TERMINATES: &str = "Colon followed by white space terminates a statement. (199)";
+    for source in [
+        "h = TEMP-TABLE tt: HANDLE.",
+        "MESSAGE h: NAME.",
+        "x = h:\nNAME.",
+        "x = h:BUFFER-FIELD(1): BUFFER-VALUE.",
+    ] {
+        assert_eq!(
+            messages(source).first().map(String::as_str),
+            Some(TERMINATES),
+            "{source}"
+        );
+    }
+}
+
+/// The colon of a `DO` or `FOR` header needs white space before a word:
+/// compiler error 247.
+#[test]
+fn a_block_colon_needs_white_space_before_a_word() {
+    assert_eq!(
+        messages("DO:MESSAGE \"d\". END."),
+        ["Unable to understand after -- \"DO:MESSAGE\". (247)"]
+    );
+    assert_eq!(
+        messages("IF x THEN DO:MESSAGE \"x\". END."),
+        ["Unable to understand after -- \"DO:MESSAGE\". (247)"]
+    );
+    assert_eq!(
+        messages("FOR EACH tt:custName = \"x\". END."),
+        ["Unable to understand after -- \"tt:custName\". (247)"]
+    );
+}
+
+#[test]
+fn a_colon_with_no_white_space_before_a_name_reads_it() {
+    for source in [
+        "h = TEMP-TABLE tt:HANDLE.",
+        "MESSAGE h:NAME.",
+        "MESSAGE h :NAME \"a\":U.",
+        "x = h\n  :NAME.",
+        "x = h::custName.",
+        "DO: MESSAGE \"d\". END.",
+        "DO:\nMESSAGE \"d\". END.",
+        "DO:/* c */ MESSAGE \"d\". END.",
+        "FOR EACH tt: custName = \"x\". END.",
+        "DO WHILE h:AVAILABLE: h:GET-NEXT(). END.",
+        "REPEAT:\n  LEAVE.\nEND.",
+    ] {
+        parse_clean(source);
+    }
+}

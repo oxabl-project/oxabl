@@ -14365,7 +14365,6 @@ fn a_keyword_against_a_block_header_colon_still_ends_the_header() {
         "DO WHILE x:LEAVE. END.",
         "REPEAT WHILE x < 3:ASSIGN x = x + 1. END.",
         "DO i = 1 TO n:IF i > 1 THEN LEAVE. END.",
-        "IF x THEN DO:MESSAGE \"x\". END.",
     ] {
         assert_parses_clean(source);
     }

@@ -2629,7 +2629,7 @@ impl Parser<'_> {
     }
 
     fn parse_do_statement(&mut self) -> ParseResult<StmtId> {
-        self.advance(); // Consume DO
+        let keyword = self.advance(); // Consume DO
 
         let mut header = DoHeader::default();
 
@@ -2676,7 +2676,7 @@ impl Parser<'_> {
         if self.check(Kind::Period) {
             self.advance(); // consume '.' as body-start
         } else {
-            self.expect_kind(Kind::Colon, "Expected ':' after DO")?;
+            self.expect_block_colon(tok_span(&keyword), "Expected ':' after DO")?;
         }
 
         let body = self.parse_block_body()?;
@@ -3314,7 +3314,7 @@ impl Parser<'_> {
         self.skip_for_each_joins()?;
         let mut on_actions: SmallVec<[ExprId; 8]> = SmallVec::new();
         self.parse_for_each_trailing_clauses(&mut on_actions);
-        self.consume_for_each_opener()?;
+        self.consume_for_each_opener(buffer.span)?;
 
         let tail = self.skipped_tail((header_tail_start, self.current));
         let body = self.parse_block_body()?;
@@ -3530,15 +3530,11 @@ impl Parser<'_> {
     }
 
     /// Consume the `:` or `.` opening a `FOR EACH` body (skipping unexpanded preproc tokens).
-    fn consume_for_each_opener(&mut self) -> ParseResult<()> {
+    fn consume_for_each_opener(&mut self, record: Span) -> ParseResult<()> {
         // ABL accepts either ':' or '.' to start the FOR EACH body.
         // Some code uses 'FOR EACH table WHERE cond NO-LOCK.' with a period.
         // Also handle cases where a preprocessor reference expands to include the WHERE clause —
         // in unexpanded source, unrecognized tokens may appear before ':'; skip them.
-        if self.check(Kind::Period) || self.check(Kind::Colon) {
-            self.advance();
-            return Ok(());
-        }
         // Skip unrecognized tokens (e.g. condition from {&preproc} expansion) until ':' or '.'
         while !self.at_end() && !self.check(Kind::Colon) && !self.check(Kind::Period) {
             self.advance();
@@ -3547,7 +3543,7 @@ impl Parser<'_> {
             self.advance();
             Ok(())
         } else {
-            self.expect_kind(Kind::Colon, "Expected ':' after FOR EACH")?;
+            self.expect_block_colon(record, "Expected ':' after FOR EACH")?;
             Ok(())
         }
     }
