@@ -1,0 +1,6 @@
+     File Name       Line Blk. Type   Tran            Blk. Label            
+-------------------- ---- ----------- ---- --------------------------------
+./Locks.cls             2 Method      No   Method setTotal
+./Locks.cls             3 Do          Yes
+./Locks.cls             0 Class       No
+    Buffers: d.OrderHead

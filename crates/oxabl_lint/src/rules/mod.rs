@@ -54,6 +54,7 @@ mod call_support;
 // Wording and anchoring for the handle rules.
 mod handle_support;
 // Shared queries over the scope analysis for the lock and transaction rules.
+mod lock_class_buffer;
 pub(crate) mod lock_support;
 // The window of a created record, shared by the integrity rules.
 mod integrity_support;

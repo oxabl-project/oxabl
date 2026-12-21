@@ -148,7 +148,7 @@ pub(super) fn same_buffer_name(a: &str, b: &str) -> bool {
     last(a).eq_ignore_ascii_case(last(b))
 }
 
-/// A class file: the scope rules for classes (B3) are inferred.
+/// A class file: most scope rules for classes (B3) are inferred.
 pub(super) fn is_class(scopes: &FileScopes) -> bool {
     scopes.units().iter().any(|u| {
         matches!(

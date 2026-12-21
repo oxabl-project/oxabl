@@ -20,6 +20,7 @@ mod db007_break_group_skipped;
 mod doc_examples;
 mod gate;
 mod lk001_default_lock;
+mod lk002_class_buffer;
 mod lk002_lock_outlives_transaction;
 mod lk003_lock_upgrade_in_loop;
 mod lk004_locked_never_true;

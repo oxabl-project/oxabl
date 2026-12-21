@@ -589,13 +589,23 @@ carry.
 |---|---|---|---|
 | B1 | Every database table and every temp-table has a default buffer with the table's name. A table name in a record phrase, a field qualifier or a buffer position (`DISPLAY t`, `AVAILABLE t`, `BUFFER t:HANDLE`, `RELEASE t`) names that buffer. `db.table` names the same buffer as `table`. | Documented. | `free.p` |
 | B2 | A default buffer belongs to the procedure file, not to the internal procedure, function or trigger that uses it. A free reference in an internal procedure to a buffer the procedure does not define therefore scopes the buffer to the main procedure block, and the record stays in the buffer after the call returns. A `FOR` block in the internal procedure still scopes the buffer to that block, unless a scope at the main block absorbs it (S5). The same holds for a buffer the main block defines with `DEFINE BUFFER`. | Recalled, medium. The "define a buffer in every internal procedure" practice rests on it. | `units.p` |
-| B3 | In a class, a default buffer, or a buffer the class body defines, that a method uses belongs to the class: the method's free references scope it to the class's main block. | Inferred, low: the class rule is the procedure rule carried over. | `class.cls` |
+| B3 | In a class, a default buffer, or a buffer the class body defines, that a method uses belongs to the class: the method's free references scope it to the class's main block. A buffer a method defines stays in the method. | Confirmed for the default buffer of a database table used in a method, and for a buffer a method defines, by a compiler listing; for the lock, by a run (both below). Inferred, low, for a buffer the class body defines, a constructor, a static method and a property accessor. | `class.cls`, `listings/Locks.cls` |
 | B4 | `DEFINE BUFFER b FOR t` makes a new buffer owned by the unit that defines it. Its scopes lie in that unit (or, for a main-block definition, as in B2). `FOR TEMP-TABLE tt` and a `t` that names a temp-table of the file give a temp-table buffer; otherwise `t` is a database table. | Documented. | `buffer_kinds.p` |
 | B5 | A buffer parameter (`DEFINE PARAMETER BUFFER b FOR t`) and the buffers of a database trigger (`TRIGGER PROCEDURE FOR WRITE OF t NEW BUFFER n OLD BUFFER o`, the table's own buffer included) and of an `ON WRITE OF t NEW BUFFER n` trigger hold the caller's record. Their scope is the caller's: the model gives them no scope (`external`). | Recalled, medium. | `buffer_kinds.p` |
 | B6 | `DEFINE SHARED BUFFER b` uses the producer's buffer, and its scope is the producer's (`external`). `DEFINE NEW SHARED BUFFER b` and `NEW GLOBAL SHARED` are scoped to the main block of the procedure that defines them, whatever the references. | Recalled, medium for `SHARED`; low for `NEW SHARED`. | `buffer_kinds.p` |
 | B7 | Temp-table buffers are scoped by the same rules as database buffers. A temp-table write never makes a block a transaction block (T3). A temp-table without `NO-UNDO` is undone with the transaction or sub-transaction that changed it; one with `NO-UNDO` is not. | Documented for scoping; Recalled, medium, that temp-table writes start no transaction. | `temp_tables.p` |
 | B8 | Dynamic buffers (`CREATE BUFFER h FOR TABLE ...`) are run-time objects: they have no compile-time scope and are not modelled. A dynamic method on a handle (`h:BUFFER-CREATE()`, `h:FIND-FIRST(..., EXCLUSIVE-LOCK)`, `h:BUFFER-FIELD(...):BUFFER-VALUE = v`) may update a database record that the compiler cannot see (T7). | Documented that the compiler cannot see the table; the effect on transactions is Inferred. | `opaque.p` |
 | B9 | A name that a class does not define, and that a superclass in the workspace defines as a buffer or temp-table, names that record in the subclass. A `PROTECTED` or `PUBLIC` member of the nearest superclass that has one gives the table. A definition in the subclass hides the inherited one. A buffer `FOR` a name has the table of that name in the class that declares the buffer: a temp-table of that class or of a class above it hides a schema table (a `PRIVATE` one of a class above it makes the table Unknown), a temp-table of a class below it does not. A buffer is never the target of a `FOR`. A name with a database qualifier (`db.t`, and `db.t.f` in an expression) is always a table of the schema: no temp-table has a qualifier, so neither a temp-table nor an Unknown chain changes it. Beside a temp-table or inherited record of its name, or in an Unknown chain, `db.t` and `t` are two buffers, so `t` alone stays the temp-table or the Unknown table. A name that only a `PRIVATE` member has, and a buffer whose declaration names no table, are an Unknown table (`unknown-table`). The `INHERITS` chain is read to its root, `Progress.Lang.Object`: a superclass that the index cannot read, or that the AVM supplies, may define any name, so every name that no definition of the file explains is then an Unknown table, not a table of the schema. An index with nowhere to search, or no index, gives no records and no such Unknown. The `NO-UNDO` flag of an inherited temp-table is not known. | Inferred, from the compiler's inheritance rules. | `crates/oxabl/tests/cli_tests/explain_inherited_records_cli.rs`, `crates/oxabl_semantic/tests/inherited_records.rs` |
+
+**What confirms B3** (OpenEdge 12.8.9). A method reads `OrderHead` with `EXCLUSIVE-LOCK` in a `DO TRANSACTION` and returns. `COMPILE ... LISTING` gives the buffer to the class block, not to the method; with `DEFINE BUFFER OrderHead FOR OrderHead.` in the method, it gives the buffer to the method (`tests/listings/Locks.cls.lst`). A second session then tries `FIND ... EXCLUSIVE-LOCK NO-WAIT` on two rows:
+
+| First session | Row 1 | Row 2 |
+| --- | --- | --- |
+| nothing run | free | free |
+| local buffer, method returned, object alive | free | free |
+| class default buffer, method returned, object alive (`AVAILABLE` is still true in another method) | locked | free |
+| the same method then finds row 2 | free | locked |
+| the object is deleted | free | free |
 
 ### 7.2 Scopes
 
@@ -645,6 +655,9 @@ The harness parses the listing. The text format below is remembered, not read fr
 listing on this host, so the parser is lenient: it finds the table by its header, reads each row
 from its words rather than fixed columns, and skips page headers. The listings in
 `crates/oxabl_scope/tests/listings/` are **synthetic**: they were written from this description.
+The exception is `Locks.cls.lst`, whose block rows are a compiler's (OpenEdge 12.8.9). It confirms
+that the main block of a class file is a row of type `Class`, that a method is `Method` with the
+label `Method <name>`, and that a default database buffer is written with its database name.
 
 | # | The format | Confidence |
 |---|---|---|
@@ -691,7 +704,8 @@ first. One sample showed a bug, now fixed: a variable named like a buffer hid th
 **Still to verify against a licensed install**, in this order, because each changes many
 answers: B2 (default buffers in internal procedures and triggers, and whether a raise absorbs
 scopes in sibling procedures), S4 (`DO TRANSACTION` and `DO ON ERROR` without record scoping), T6
-(the meaning of `Tran`), X3 and X4 (the format), then B3, S7, S10 and S11.
+(the meaning of `Tran`), the rest of X3 and X4 (the format), then the unconfirmed part of B3, S7,
+S10 and S11.
 `scripts/gen-scope-listings.sh` writes the listings, and the harness reports each disagreement
 with both sides.
 
@@ -729,13 +743,27 @@ medium for `DO TRANSACTION`), the documented half of S5 (a weak scope raised by 
 reference), B2 (Recalled medium), T1 and the documented half of T2. Those meet the bar
 "Documented, or Recalled with medium confidence or more", so the rule ships. Findings that need
 an inferred rule are left out: the general merge of S5 (a free scope absorbed by an outer free
-scope), B3 (classes), and T2 for functions, methods, property accessors and `ON ... DO` triggers.
+scope), and T2 for functions, methods, property accessors and `ON ... DO` triggers.
 Also left out: a transaction whose last read into the buffer is `NO-LOCK`, or that releases or
 deletes the record after it; a transaction whose last read is a `FOR EACH` or `PRESELECT` phrase
 (whether the buffer still holds a record after the last iteration is not decided); a scope in
 which nothing runs after the transaction block. A record that `CREATE` makes is held the same way
 but is not reported. Medium confidence overall: B2 and S4 decide most findings, and section 7.6
 lists both as the first to check against a listing.
+
+**LK002 in a class** rests on the confirmed part of B3. A record a method locks in a
+transaction stays in the class default buffer, `SHARE-LOCK`ed, after the method returns, until the
+object is deleted or the buffer moves. It is reported for a `FIND` in a method or a constructor
+(a constructor and a static method are taken to scope as a method does; no compiler has
+confirmed it). It is silent when every path that leaves the method after the transaction block
+releases or deletes the record, reads the buffer with `NO-LOCK` (`FIND`, `FOR` or `PRESELECT`:
+what a loop leaves in the buffer is not decided), or calls a method of the class that does one of
+those (one level: a method that this one calls in turn is not followed). Raised conditions are not
+followed; `RETURN ERROR` and `THROW` are. Also silent: a buffer the method or the class body
+defines, a buffer parameter, a destructor (the object goes with it), a property accessor, an
+`ON ... DO` trigger, a method's own implicit transaction, a `FOR` phrase that a reference in
+another method raises to the class, a `FIND` inside a `REPEAT` or `FOR` block, and a table that an
+unread base class may shadow. A class file gets no `TX005` finding.
 
 LK003 uses the flow graph of the unit (`oxabl_flow::UnitBuilder`, built only when a candidate
 exists). The upgrade is `FIND CURRENT b EXCLUSIVE-LOCK` or `FIND b2 WHERE ROWID(b2) = ROWID(b)

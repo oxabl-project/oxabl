@@ -1,6 +1,7 @@
 //! The LISTING parser and the comparison with the model, on synthetic
 //! listings (`tests/listings/*.lst`, written by hand from the remembered
-//! format, not by a compiler).
+//! format, not by a compiler), and on the block rows of one compiler's
+//! listing (`Locks.cls.lst`).
 
 use std::path::Path;
 
@@ -12,22 +13,26 @@ fn dir() -> std::path::PathBuf {
 
 fn compare(name: &str) -> listing::Comparison {
     let df = std::fs::read_to_string(dir().join("fixtures/schema.df")).expect("schema.df");
-    let schema = oxabl_schema::test_support::schema_from_df(&df);
     let source = std::fs::read_to_string(dir().join("listings").join(name)).expect("source");
     let lst = std::fs::read_to_string(dir().join("listings").join(format!("{name}.lst")))
         .expect("listing");
-    let tokens = oxabl_lexer::tokenize(&source);
-    let program = oxabl_parser::Parser::new(&tokens, &source).parse_program();
+    listing::compare(&listing::parse(&lst), &model(name, &source, &df))
+}
+
+/// The model's blocks of `source`, the file `name`, against the schema `df`.
+fn model(name: &str, source: &str, df: &str) -> Vec<listing::ModelBlock> {
+    let schema = oxabl_schema::test_support::schema_from_df(df);
+    let tokens = oxabl_lexer::tokenize(source);
+    let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     let scopes =
-        oxabl_scope::analyze_file(program.statements, &program.pools, &source, Some(&schema));
+        oxabl_scope::analyze_file(program.statements, &program.pools, source, Some(&schema));
     let line_of = |at: u32| source[..at as usize].matches('\n').count() as u32 + 1;
-    let model = listing::model_blocks(
+    listing::model_blocks(
         &scopes,
         |span| Some((name.to_string(), line_of(span.start))),
         name,
-    );
-    listing::compare(&listing::parse(&lst), &model)
+    )
 }
 
 #[test]
@@ -43,6 +48,46 @@ fn a_listing_that_agrees_has_no_disagreement() {
     // The REPEAT's DO and the procedure are transaction blocks of their own
     // unit only, so the outermost reading agrees too.
     assert_eq!(c.tran_outermost_agree, 6);
+}
+
+const ORDER_HEAD: &str = "\
+ADD TABLE \"OrderHead\"
+ADD FIELD \"OrderNum\" OF \"OrderHead\" AS integer
+ADD FIELD \"Total\" OF \"OrderHead\" AS decimal
+";
+
+/// Rule B3: the listing gives the buffer a method uses to the class block.
+#[test]
+fn a_compiler_listing_scopes_a_class_default_buffer_to_the_class() {
+    let source = std::fs::read_to_string(dir().join("listings/Locks.cls")).expect("source");
+    let lst = std::fs::read_to_string(dir().join("listings/Locks.cls.lst")).expect("listing");
+    let c = listing::compare(
+        &listing::parse(&lst),
+        &model("Locks.cls", &source, ORDER_HEAD),
+    );
+    assert_eq!(c.disagreements, Vec::new());
+    assert_eq!(
+        (c.matched, c.kind_agree, c.tran_agree, c.buffers_agree),
+        (3, 3, 3, 3)
+    );
+}
+
+/// The same compiler gave a buffer the method defines to the method.
+#[test]
+fn a_buffer_a_method_defines_is_scoped_to_the_method() {
+    let source = std::fs::read_to_string(dir().join("listings/Locks.cls"))
+        .expect("source")
+        .replace(
+            "decimal):\n",
+            "decimal):\n      define buffer OrderHead for OrderHead.\n",
+        );
+    let blocks = model("Locks.cls", &source, ORDER_HEAD);
+    let buffers = |kind: &str| {
+        let block = blocks.iter().find(|b| b.kind == kind).expect("a block");
+        block.buffers.clone().expect("known buffers")
+    };
+    assert_eq!(buffers("Method"), ["orderhead"]);
+    assert_eq!(buffers("Class"), Vec::<String>::new());
 }
 
 #[test]
