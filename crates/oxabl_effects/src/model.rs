@@ -31,8 +31,8 @@ impl Op {
     }
 }
 
-/// How often a statement runs relative to the record loops around it
-/// (section 8.3): once, or once per row of `depth` nested record loops of
+/// How often a statement runs relative to the record loops and counted loops
+/// around it (section 8.3): once, or once per row of `depth` nested loops of
 /// its unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Shape {
@@ -274,9 +274,12 @@ pub struct Effect {
     /// The lock of a read; `None` for a write.
     pub lock: Option<Lock>,
     pub shape: Shape,
-    /// The innermost record loop of the unit the statement runs in once per
-    /// row, when [`shape`](Self::shape) is per-row.
+    /// The innermost loop of the unit the statement runs in once per row, when
+    /// [`shape`](Self::shape) is per-row. A read skips a counted loop whose
+    /// counter its search does not use, so it may then be `None`.
     pub per_row_of: Option<BlockId>,
+    /// [`per_row_of`](Self::per_row_of) is a counted loop (`i = a TO b`).
+    pub counted_loop: bool,
     /// How a search finds its records. `None` for a write, a `GET`, and
     /// `FIND CURRENT`, which do not search.
     pub access: Option<Access>,

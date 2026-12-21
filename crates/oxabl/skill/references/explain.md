@@ -51,7 +51,7 @@ Each line is `<direct|transitive>: <operation> <table> <lock> <shape> [@line] [i
 | operation | `read`, `create`, `update`, `delete` |
 | table | a database table; `tt:NAME` a temp-table (direct only); `?:NAME` (direct) or `?NAME` (transitive) a table the schema does not have, or any table with no schema. With a schema loaded, a read or write of such a table makes the summary partial (`unit:unknown-table`, or `unit:unplaced-table` when the name may be a table of the schema that oxabl could not place) |
 | lock | `no-lock`, `share-lock`, `exclusive-lock`, `share-lock(default)` (no lock phrase), `n/a` (writes, temp-tables), `unknown` / `unknown(...)` |
-| shape | `once`, `per-row` (inside one record loop), `nested(N)` (N loops deep). A `FOR EACH`'s own read is `once`; a `FIND` inside it is `per-row`. |
+| shape | `once`, `per-row` (inside one loop), `nested(N)` (N loops deep). A loop is a record loop (`FOR EACH`, or one that `GET NEXT` or `FIND NEXT` drives) or a counted `DO`/`REPEAT i = a TO b`. A `FOR EACH`'s own read is `once`; a `FIND` inside it is `per-row`. |
 | index reason | `use-index`, `contains`, `key-value`, `unique-equality`, `equality`, `range`, `sort`, `primary`, then `tie=`, `whole=`, `equality=`, `range=`; or `rowid`, `table-scan`, `unknown:<why>` |
 | partial reason | `unit:<why>` (own effects unknown: `dynamic`, `skipped-statement`, `unknown-table`, `unplaced-table`, `no-schema`, `unexpanded-include`, `recovered-parse`, `too-complex`, `dynamic-field`), `call:<why>` (a call target unknown: `dynamic`, `handle`, `super`, `event`, `method`, `unexpanded`, `not-found`, `unusable`, `ambiguous`, `no-routine`), `bound` (an analysis limit was reached) |
 

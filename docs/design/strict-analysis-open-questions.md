@@ -916,8 +916,8 @@ phrase (the parser keeps only the first phrase's `WHERE`).
 | # | The model | Confidence | Fixture |
 |---|---|---|---|
 | A1 | A **record loop** is a `FOR` block with an `EACH` phrase, or a `REPEAT` or `DO WHILE` block whose body drives a query: `GET NEXT`/`PREV`, `FIND NEXT`/`PREV`, or `h:GET-NEXT()`/`GET-PREV()` on a dynamic query (in its header too: `DO WHILE q:GET-NEXT():`). The innermost iterating block around the driving statement is the loop. | Documented for `FOR EACH`; Inferred for query loops. | `shapes.p` |
-| A2 | Not record loops: `FOR FIRST` and `FOR LAST` with no `EACH` phrase (one record), `DO i = 1 TO n`, a `REPEAT` that drives no query. `FOR t` with no qualifier is not counted. | Documented for `FOR FIRST`/`LAST`; Inferred for the rest. | `shapes.p` |
-| A3 | A statement's shape is **once** with no record loop of its unit around it, **per row** with one, **nested(d)** with `d`. A `FOR` phrase does not count its own block; a joined phrase counts the `EACH` phrases before it in the same statement. The statement that drives a query loop does not count that loop. | Inferred. | `shapes.p` |
+| A2 | Not loops: `FOR FIRST` and `FOR LAST` with no `EACH` phrase (one record), a `REPEAT` or `DO WHILE` that drives no query and has no counter. `FOR t` with no qualifier is not counted. | Documented for `FOR FIRST`/`LAST`; Inferred for the rest. | `shapes.p` |\n| A2a | A **counted loop** is a `DO` or `REPEAT` block with `v = a TO b [BY c]` in its header, unless constant bounds allow one pass at most. It counts in the shape as a record loop does. A read is taken to repeat in it (and DB001 names it) only when the `WHERE` uses `v`: a retry loop asks for the same record again. A variable that the body derives from `v` is not followed. | Documented for the counting; Proposed for the use of the counter. | `shapes.p` |
+| A3 | A statement's shape is **once** with no record loop or counted loop of its unit around it, **per row** with one, **nested(d)** with `d`. A `FOR` phrase does not count its own block; a joined phrase counts the `EACH` phrases before it in the same statement. The statement that drives a query loop does not count that loop. | Inferred. | `shapes.p` |
 | A4 | Shapes stop at the unit: a statement in an internal procedure has the shape it has there. Through a call, the callee's shapes add the depth of the call site (8.6). | Inferred. | `calls.p` |
 | A5 | A `CAN-FIND` in the header of a `FOR` block is placed in the block around it (S8): its shape does not count the loop, though the compiler evaluates it per candidate row. | Inferred; known to under-count. | `shapes.p` |
 
@@ -1037,7 +1037,7 @@ analysis the `LK` and `TX` rules use, and only when the rule is enabled. They ar
 `HD`, `LK` and `TX` rules.
 
 - **DB001** rests on A1-A3 and O1. A `FIND` or `CAN-FIND` of a table of the loaded schema whose
-  innermost record loop is in the same unit. Left out: `FIND NEXT`/`PREV` that drives its loop,
+  innermost record loop, or counted loop whose counter the search uses (A2a), is in the same unit. Left out: `FIND NEXT`/`PREV` that drives its loop,
   `FIND CURRENT`, a find by `ROWID`/`RECID` of a record the program holds (a re-read to lock, LK003's
   domain; a find whose `RECID` is a field of another database table follows a stored reference and
   is reported: I15), a `CAN-FIND` in a loop's header (A5), a read in a routine the loop calls (A4), temp-tables, no schema, and files with

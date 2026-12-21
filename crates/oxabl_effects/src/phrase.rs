@@ -87,6 +87,64 @@ impl<'a> Reader<'a> {
         self.toks[i].kind == Kind::Identifier && self.text(i).eq_ignore_ascii_case(word)
     }
 
+    /// The counter of the `DO` or `REPEAT` header at `span`, `v = a TO b [BY
+    /// c]`. `None` when the block does not count, or constant bounds allow one
+    /// pass at most.
+    pub fn loop_counter(&self, span: oxabl_ast::Span) -> Option<&'a str> {
+        let from = self.toks.partition_point(|t| t.start < span.start);
+        let mut depth = 0i32;
+        let mut equals = None;
+        let mut to = None;
+        let mut by = None;
+        let mut end = from;
+        while end < self.toks.len() && self.toks[end].start < span.end {
+            match self.toks[end].kind {
+                Kind::LeftParen | Kind::LeftBracket => depth += 1,
+                Kind::RightParen | Kind::RightBracket => depth -= 1,
+                _ if depth > 0 => {}
+                Kind::Colon | Kind::Period if self.ends(end) => break,
+                Kind::KwWhile | Kind::On | Kind::Transaction | Kind::With if to.is_some() => break,
+                Kind::Equals if equals.is_none() => equals = Some(end),
+                Kind::To if equals.is_some() && to.is_none() => to = Some(end),
+                Kind::By if to.is_some() => by = Some(end),
+                _ => {}
+            }
+            end += 1;
+        }
+        let (equals, to) = (equals?, to?);
+        let constant = |from: usize, until: usize| -> Option<i64> {
+            let text: String = (from..until).map(|i| self.text(i)).collect();
+            text.parse().ok()
+        };
+        let step = by.map_or(Some(1), |b| constant(b + 1, end));
+        let first = constant(equals + 1, to);
+        let last = constant(to + 1, by.unwrap_or(end));
+        if let (Some(first), Some(last), Some(step)) = (first, last, step) {
+            let second = first.saturating_add(step);
+            if (step > 0 && second > last) || (step < 0 && second < last) {
+                return None;
+            }
+        }
+        equals.checked_sub(1).map(|i| self.text(i))
+    }
+
+    /// Whether the criteria of `phrase` use the variable `name`: the word on
+    /// its own, not as a field of a buffer or an attribute of a handle.
+    pub fn names(&self, phrase: &Phrase, name: &str) -> bool {
+        let member = |i: usize| {
+            i > 0
+                && matches!(self.toks[i - 1].kind, Kind::Period | Kind::Colon)
+                && self.touches_next(i - 1)
+                && !self.ends(i - 1)
+        };
+        let qualifier = |i: usize| {
+            self.touches_next(i) && self.toks[i + 1].kind == Kind::Period && !self.ends(i + 1)
+        };
+        phrase.criteria.clone().is_some_and(|mut criteria| {
+            criteria.any(|i| self.text(i).eq_ignore_ascii_case(name) && !member(i) && !qualifier(i))
+        })
+    }
+
     /// The end of a possibly dotted name starting at `i`, and its text.
     pub fn name(&self, i: usize) -> (usize, String) {
         let mut j = i;

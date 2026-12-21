@@ -70,7 +70,7 @@
 //! | TX003 | [`transaction_spans_ui`]    | `strict.transactions` | a statement that waits for the user inside a transaction  |
 //! | TX004 | [`transaction_spans_call`]  | `strict.transactions` | a `RUN` inside a transaction whose callee is not in the file |
 //! | TX005 | [`scope_widened`]           | `strict.transactions` | a reference that raises a `FOR` block's buffer scope to the procedure |
-//! | DB001 | [`find_in_loop`]            | `strict.access`       | a `FIND` or `CAN-FIND` that runs once per row of a record loop (N+1) |
+//! | DB001 | [`find_in_loop`]            | `strict.access`       | a `FIND` or `CAN-FIND` that runs once per row of a record or counted loop (N+1) |
 //! | DB002 | [`whole_index_scan`]        | `strict.access`       | a search with a condition that brackets no index, so it reads the whole index |
 //! | DB005 | [`find_not_unique`]         | `strict.access`       | a `FIND` with no `FIRST` or `LAST` that does not match a unique index in full |
 //! | DB006 | [`unknown_use_index`]       | `strict.access`       | a `USE-INDEX` that names no index of the table, or an inactive index |
