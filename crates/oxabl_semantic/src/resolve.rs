@@ -4653,13 +4653,12 @@ impl<'a> ResolveWalker<'a> {
                     );
                 }
                 match operation {
-                    StreamOperation::From(target) | StreamOperation::To { target, .. } => {
+                    StreamOperation::From(target)
+                    | StreamOperation::To { target, .. }
+                    | StreamOperation::Through(target) => {
                         if let Some(e) = target.expression() {
                             self.walk_expression(e, scope, AccessMode::Read);
                         }
-                    }
-                    StreamOperation::Through(e) => {
-                        self.walk_expression(*e, scope, AccessMode::Read);
                     }
                     StreamOperation::Close => {}
                 }

@@ -82,3 +82,39 @@ fn the_window_state_constants_are_values() {
          \x20 hWin:window-state = window-maximized.\n",
     );
 }
+
+#[test]
+fn the_command_line_of_through_is_text_except_value() {
+    for statement in [
+        "input through tty no-echo",
+        "input through who am i",
+        "input through asbman -NAME value(cName) -QUERY",
+        "output through lpr -P printer",
+        "input-output through myprog -x unbuffered no-echo no-map",
+        "input stream s through ls -l ./a/b.txt",
+        "output stream s through sort > out.txt",
+        "input through date +%Z convert target \"utf-8\" source cName",
+        "input through value(cName) -l",
+        "output through value(cName) paged",
+    ] {
+        no_findings(&format!(
+            "define variable cName as character no-undo.\n\
+             define stream s.\n\
+             cName = \"x\".\n\
+             {statement}.\n\
+             input close.\n\
+             message cName.\n"
+        ));
+    }
+}
+
+/// The program name of the command line is no read of the variable with that name.
+#[test]
+fn through_does_not_read_the_program_name() {
+    let found = findings(
+        "define variable tty as character no-undo.\n\
+         input through tty.\n\
+         input close.\n",
+    );
+    assert_eq!(found, ["1 LINT0002 unused variable `tty`"]);
+}

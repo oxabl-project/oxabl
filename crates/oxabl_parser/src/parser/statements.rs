@@ -16,9 +16,8 @@ use oxabl_ast::{
     PersistentRunTarget, PreprocIf, PropertyDef, RunArgList, RunArgument, RunTarget, SkippedTail,
     SortDirection, Span, StatementKind, StmtId, StmtList, StreamDirection, StreamOperation,
     StreamTarget, StringLiteral, SubscribeTarget, TempTableDef, TempTableField, TempTableIndex,
-    TriggerAssignParam, TriggerProcedureDef, TriggerReferencing, TypeSource, UnknownLiteral,
-    UseIndex, UsingSource, WhenBranch, WidgetQualifier, WidgetRef, WidgetTrigger,
-    XmlSerializeOptions,
+    TriggerAssignParam, TriggerProcedureDef, TriggerReferencing, TypeSource, UseIndex, UsingSource,
+    WhenBranch, WidgetQualifier, WidgetRef, WidgetTrigger, XmlSerializeOptions,
 };
 use oxabl_lexer::{Kind, is_callable_kind};
 use smallvec::SmallVec;
@@ -8361,34 +8360,24 @@ impl Parser<'_> {
         Ok(Some(StreamOperation::To { target, append }))
     }
 
-    /// `THROUGH/THRU target ...` stream I/O statement, recovering unparseable OS commands.
+    /// `THROUGH/THRU program [argument...] [options]`. The command line is text
+    /// that the operating system reads, so only `VALUE(...)` and a preprocessor
+    /// reference are expressions. The rest is a tail.
     fn parse_stream_through(
         &mut self,
         direction: StreamDirection,
         stream_name: Option<Identifier>,
     ) -> ParseResult<StmtId> {
         self.advance(); // consume THROUGH/THRU
-        // The THROUGH target may be a raw OS command (e.g. "date +%Z") that
-        // contains tokens invalid in ABL expressions (%, etc.). Try to parse
-        // as an expression; if it fails, skip to the statement end and use an
-        // Unknown placeholder so the rest of the file can still be parsed.
-        let target_start = self.current;
-        let (target, tail) = match self.parse_expression() {
-            Ok(expr) => (expr, self.skip_tail_to_statement_end()),
-            Err(_) => {
-                // The failed expression may have consumed tokens before it
-                // gave up, so the tail starts where it did.
-                let (_, hi) = self.skip_to_statement_end();
-                let tail = self.skipped_tail((target_start, hi));
-                let span = self.current_span();
-                let dummy = self.spanned_expr(
-                    span.start,
-                    span.end,
-                    ExpressionKind::Literal(Literal::Unknown(UnknownLiteral { span })),
-                );
-                (dummy, tail)
-            }
+        // One operand only: in `value(c) -l`, `-l` is an argument, not a subtraction.
+        let target = if self.stream_io_target_is_expression() || self.check(Kind::IncludeReference)
+        {
+            StreamTarget::Expression(self.parse_primary()?)
+        } else {
+            StreamTarget::FileName(self.parse_file_name())
         };
+        let arguments = self.skip_command_line();
+        let tail = self.skipped_tail(arguments);
         Ok(self.stmt_with_tail(
             StatementKind::StreamIo {
                 direction,
@@ -8397,6 +8386,21 @@ impl Parser<'_> {
             },
             tail,
         ))
+    }
+
+    /// Skip the rest of a command line and the period that ends the statement.
+    /// A period that touches the next token is part of a path, as in `./log`.
+    fn skip_command_line(&mut self) -> (usize, usize) {
+        let start = self.current;
+        while !self.at_end() {
+            let token = self.advance();
+            let (kind, end) = (token.kind, token.end);
+            let next = self.peek();
+            if kind == Kind::Period && (next.start != end || next.kind == Kind::Eof) {
+                break;
+            }
+        }
+        (start, self.current)
     }
 
     /// Parse the target of a stream I/O `TO`/`FROM` phrase.

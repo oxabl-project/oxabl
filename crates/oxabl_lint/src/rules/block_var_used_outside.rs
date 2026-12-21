@@ -681,12 +681,13 @@ mod paths {
                     }
                 }
                 SK::StreamIo { operation, .. } => match operation {
-                    StreamOperation::From(target) | StreamOperation::To { target, .. } => {
+                    StreamOperation::From(target)
+                    | StreamOperation::To { target, .. }
+                    | StreamOperation::Through(target) => {
                         if let Some(e) = target.expression() {
                             read(self, e);
                         }
                     }
-                    StreamOperation::Through(e) => read(self, *e),
                     StreamOperation::Close => {}
                 },
                 SK::Create {

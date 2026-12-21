@@ -1426,8 +1426,12 @@ impl StreamTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamOperation {
     From(StreamTarget),
-    To { target: StreamTarget, append: bool },
-    Through(ExprId),
+    To {
+        target: StreamTarget,
+        append: bool,
+    },
+    /// The program of the command line. The words after it are text.
+    Through(StreamTarget),
     Close,
 }
 

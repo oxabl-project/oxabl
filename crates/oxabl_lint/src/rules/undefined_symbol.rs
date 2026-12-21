@@ -425,10 +425,11 @@ impl Visitor<'_> {
                 }
             }
             StatementKind::StreamIo { operation, .. } => match operation {
-                StreamOperation::From(target) | StreamOperation::To { target, .. } => {
+                StreamOperation::From(target)
+                | StreamOperation::To { target, .. }
+                | StreamOperation::Through(target) => {
                     self.walk_opt_expr(target.expression());
                 }
-                StreamOperation::Through(e) => self.walk_expression(*e),
                 StreamOperation::Close => {}
             },
             StatementKind::Create { target, .. } => {

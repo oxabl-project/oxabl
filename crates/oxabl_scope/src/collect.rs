@@ -673,26 +673,19 @@ impl<'a> Collector<'a> {
                 // A bare file name, or any target written without `VALUE(...)`,
                 // names a file and no record.
                 let file: SmallVec<[Span; 1]> = match operation {
-                    StreamOperation::From(target) | StreamOperation::To { target, .. } => {
-                        match target {
-                            StreamTarget::FileName(f) => smallvec::smallvec![f.span],
-                            StreamTarget::Expression(e)
-                                if self.tokens[self.range(self.pools.expr(*e).span)]
-                                    .first()
-                                    .is_some_and(|t| t.kind != Kind::Value) =>
-                            {
-                                smallvec::smallvec![self.pools.expr(*e).span]
-                            }
-                            StreamTarget::Expression(_) => SmallVec::new(),
+                    StreamOperation::From(target)
+                    | StreamOperation::To { target, .. }
+                    | StreamOperation::Through(target) => match target {
+                        StreamTarget::FileName(f) => smallvec::smallvec![f.span],
+                        StreamTarget::Expression(e)
+                            if self.tokens[self.range(self.pools.expr(*e).span)]
+                                .first()
+                                .is_some_and(|t| t.kind != Kind::Value) =>
+                        {
+                            smallvec::smallvec![self.pools.expr(*e).span]
                         }
-                    }
-                    StreamOperation::Through(e)
-                        if self.tokens[self.range(self.pools.expr(*e).span)]
-                            .first()
-                            .is_some_and(|t| t.kind != Kind::Value) =>
-                    {
-                        smallvec::smallvec![self.pools.expr(*e).span]
-                    }
+                        StreamTarget::Expression(_) => SmallVec::new(),
+                    },
                     _ => SmallVec::new(),
                 };
                 let spans = Spans {
