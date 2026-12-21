@@ -1277,3 +1277,40 @@ fn delete_of_a_record_stays_a_delete() {
         assert!(matches!(stmt.kind, StatementKind::Delete { .. }));
     }
 }
+
+/// A token slice need not end in `Eof`: the end of the slice is the end of the
+/// input, so it parses as the whole stream does.
+#[test]
+fn a_slice_without_an_eof_token_ends_the_input() {
+    const SOURCES: [&str; 6] = [
+        "DEFINE VARIABLE x AS INTEGER NO-UNDO. /* c */",
+        "DEFINE VARIABLE x AS INTEGER NO-UNDO.  \n\t ",
+        "x = 1.",
+        "/* only a comment */",
+        "DO: x = 1. /* c */",
+        "RUN p(1, /* c */",
+    ];
+    let (done, parsed) = std::sync::mpsc::sync_channel(SOURCES.len());
+    std::thread::spawn(move || {
+        for source in SOURCES {
+            let tokens = oxabl_lexer::tokenize(source);
+            let whole = oxabl_parser::Parser::new(&tokens, source).parse_program();
+            let slice = &tokens[..tokens.len() - 1];
+            let sliced = oxabl_parser::Parser::new(slice, source).parse_program();
+            let shape = |program: &oxabl_parser::Program| {
+                (
+                    program.statements.len(),
+                    program.errors.len(),
+                    program.comments.len(),
+                )
+            };
+            assert_eq!(shape(&sliced), shape(&whole), "{source}");
+            done.send(()).expect("the test still waits");
+        }
+    });
+    for source in SOURCES {
+        parsed
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap_or_else(|why| panic!("{source}: {why}"));
+    }
+}

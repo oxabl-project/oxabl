@@ -255,6 +255,22 @@ impl Program {
     }
 }
 
+/// The `Eof` token that ends the input. A slice need not end in one, so the
+/// parser makes it then, after the last token.
+fn end_token(tokens: &[Token]) -> Token {
+    match tokens.last() {
+        Some(last) if last.kind == Kind::Eof => *last,
+        last => {
+            let at = last.map_or(0, |token| token.end);
+            Token {
+                kind: Kind::Eof,
+                start: at,
+                end: at,
+            }
+        }
+    }
+}
+
 /// A recursive-descent parser for ABL source code.
 ///
 /// Holds a borrowed token slice and the original source string, advancing a
@@ -271,6 +287,8 @@ pub struct Parser<'a> {
     /// token at the cursor, so it is kept beside the parser's other fields and
     /// not looked up, clamped and bounds-checked again for each read.
     cur: Token,
+    /// The `Eof` token that every read past `tokens` gives.
+    end: Token,
     /// True iff the remaining token stream (after the initial skip) contains at
     /// least one Comment token.  When false, `advance()` skips its comment
     /// loop entirely, eliminating the per-advance overhead in
@@ -405,7 +423,6 @@ fn covers_backslash(tokens: &[Token], source: &str) -> bool {
 
 impl<'a> Parser<'a> {
     pub fn new(tokens: &'a [Token], source: &'a str) -> Self {
-        debug_assert!(!tokens.is_empty(), "Token slice must contain at least EOF");
         assert!(
             source.len() <= u32::MAX as usize,
             "source length {} exceeds u32::MAX Span limit",
@@ -460,11 +477,13 @@ impl<'a> Parser<'a> {
         };
         let byte_cap = if tok_count >= 64 { covered / 12 } else { 0 };
         let has_backslash = covers_backslash(tokens, source);
+        let end = end_token(tokens);
         Parser {
             tokens,
             source,
             current,
-            cur: tokens[current.min(tokens.len() - 1)],
+            cur: *tokens.get(current).unwrap_or(&end),
+            end,
             has_comments,
             first_comment,
             leading_comments_end,
@@ -1703,12 +1722,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The token at `index`, or the EOF token that ends the stream when `index`
-    /// is past it, so no lookahead near the end of a file can index out of
-    /// bounds.
+    /// The token at `index`, or the EOF token when `index` is past the slice,
+    /// so no lookahead near the end of a file can index out of bounds.
     #[inline(always)]
     fn token_at(&self, index: usize) -> &Token {
-        &self.tokens[index.min(self.tokens.len() - 1)]
+        self.tokens.get(index).unwrap_or(&self.end)
     }
 
     #[inline(always)]
@@ -1728,16 +1746,13 @@ impl<'a> Parser<'a> {
     /// that token.
     pub fn advance(&mut self) -> Token {
         let token = self.cur;
-        let last = self.tokens.len() - 1;
-        let mut index = self.current + 1;
-        let mut next = self.tokens[index.min(last)];
-        // The EOF token that ends the tokens is never a comment, so the loop
-        // stops there; the bound keeps a slice that ends in a comment from
-        // reading past it.
+        // The cursor stops one past the slice, where every read is `Eof`.
+        let mut index = (self.current + 1).min(self.tokens.len());
+        let mut next = *self.token_at(index);
         if self.has_comments {
-            while next.kind == Kind::Comment && index <= last {
+            while next.kind == Kind::Comment {
                 index += 1;
-                next = self.tokens[index.min(last)];
+                next = *self.token_at(index);
             }
         }
         self.current = index;
