@@ -16,19 +16,30 @@ use rust_decimal::Decimal;
 
 mod builtins;
 mod callable;
+mod fold;
+#[cfg(test)]
+mod keyword_table_tests;
+mod keywords;
 mod kind;
-use crate::kind::match_keyword;
+mod reserved;
+use crate::keywords::match_keyword;
 pub use builtins::{BUILTIN_FUNCTIONS, is_builtin_function};
 pub use callable::{CALLABLE_FUNCTION_KINDS, is_callable_kind};
 pub use kind::Kind;
+pub use reserved::{RESERVED_KEYWORDS, is_reserved_keyword};
 
 /// Lookup table for ASCII bytes that may continue an ABL identifier or keyword
-/// (`a-z`, `A-Z`, `0-9`, `_`, `-`, `#`, `$`).
+/// (`a-z`, `A-Z`, `0-9`, `_`, `-`, `#`, `$`, `%`, `&`). `%` and `&` never start
+/// a word: `&` at a word start is a preprocessor directive. `oxabl_preprocessor`
+/// keeps a table of the same set, because this crate cannot depend on it and
+/// the preprocessor reads a `&` after one of these bytes as part of a name; a
+/// test in each crate pins the set.
 const WORD_BYTES: [bool; 256] = {
     let mut table = [false; 256];
     let mut b: u8 = 0;
     loop {
-        table[b as usize] = b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'#' | b'$');
+        table[b as usize] =
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'#' | b'$' | b'%' | b'&');
         if b == u8::MAX {
             break;
         }
@@ -184,7 +195,10 @@ impl Token {
 /// `raw` unchanged in the common case where no backslash is present.
 #[inline]
 pub fn normalize_identifier(raw: &str) -> Cow<'_, str> {
-    if memchr::memchr(b'\\', raw.as_bytes()).is_some() {
+    // The parser calls this for each name it interns, and names are short:
+    // `<[u8]>::contains` scans them inline, where `memchr::memchr` pays its
+    // dispatch on every call (about 45 instructions for a 10-byte name).
+    if raw.as_bytes().contains(&b'\\') {
         Cow::Owned(raw.replace('\\', ""))
     } else {
         Cow::Borrowed(raw)
@@ -350,6 +364,11 @@ pub struct Lexer<'a> {
     /// When set, newlines emit `Kind::PreprocEnd` instead of being skipped.
     in_directive: bool,
 
+    /// True between an `&IF` or `&ELSEIF` and the next directive. In the
+    /// condition the compiler reads `&THEN` as the directive even when a word
+    /// directly precedes it (`a&THEN`); outside a condition it is part of a name.
+    in_condition: bool,
+
     /// True once the terminal [`Kind::Eof`] token has been yielded through the
     /// [`Iterator`] impl, so iteration stops instead of re-reading past EOF.
     finished: bool,
@@ -387,6 +406,7 @@ impl<'a> Lexer<'a> {
             bytes: source.as_bytes(),
             pos: 0,
             in_directive: false,
+            in_condition: false,
             finished: false,
             #[cfg(feature = "test-counters")]
             started_at: None,
@@ -398,6 +418,7 @@ impl<'a> Lexer<'a> {
     /// `from` must be a char boundary at which no `&SCOPED-DEFINE` or
     /// `&GLOBAL-DEFINE` value is open: the end of a token that no such
     /// directive precedes on its line, or of the `PreprocEnd` that closes it.
+    /// No `&IF` or `&ELSEIF` condition may be open there either.
     pub fn starting_at(source: &'a str, from: usize) -> Self {
         assert!(
             u32::try_from(source.len()).is_ok(),
@@ -414,6 +435,7 @@ impl<'a> Lexer<'a> {
             bytes: source.as_bytes(),
             pos: from,
             in_directive: false,
+            in_condition: false,
             finished: false,
             #[cfg(feature = "test-counters")]
             started_at: Some(from),
@@ -452,6 +474,7 @@ impl<'a> Lexer<'a> {
         debug_assert!(self.source.is_char_boundary(self.pos));
     }
 
+    #[inline(always)]
     fn skip_whitespace(&mut self) {
         let bytes = self.bytes;
         loop {
@@ -502,6 +525,7 @@ impl<'a> Lexer<'a> {
         false
     }
 
+    #[inline(never)]
     fn read_next_kind(&mut self, start: usize) -> Kind {
         while let Some(&b) = self.bytes.get(self.pos) {
             self.pos += 1;
@@ -667,12 +691,22 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    // Read and return the next token in the source.
+    // Read and return the next token in the source. A word, about half of
+    // the tokens, is read here; every other token in `read_next_kind`, which
+    // stays out of line so that this function, inlined in the loop of
+    // `tokenize`, keeps few registers.
+    #[inline(always)]
     fn read_next_token(&mut self) -> Token {
         debug_assert!(self.source.is_char_boundary(self.pos));
         self.skip_whitespace();
         let start = self.pos;
-        let mut kind = self.read_next_kind(start);
+        let mut kind = match self.bytes.get(start) {
+            Some(b'a'..=b'z' | b'A'..=b'Z' | b'_') => {
+                self.pos = start + 1;
+                self.read_identifier_or_keyword(start)
+            }
+            _ => self.read_next_kind(start),
+        };
 
         // If EOF reached while inside a &DEFINE directive, emit PreprocEnd first.
         // The next call will produce Eof.
@@ -693,12 +727,12 @@ impl<'a> Lexer<'a> {
 
     /// Try to read a space-separated lock type (e.g., "NO LOCK", "SHARE LOCK", "EXCLUSIVE LOCK").
     /// Called only when the scanned word already matched `No`, `ShareLock`, or `ExclusiveLock`.
-    fn try_read_space_separated_lock(&mut self, first_word: &str) -> Option<Kind> {
-        let lock_kind = if first_word.eq_ignore_ascii_case("no") {
+    fn try_read_space_separated_lock(&mut self, first_word: &[u8]) -> Option<Kind> {
+        let lock_kind = if first_word.eq_ignore_ascii_case(b"no") {
             Kind::NoLock
-        } else if first_word.eq_ignore_ascii_case("share") {
+        } else if first_word.eq_ignore_ascii_case(b"share") {
             Kind::ShareLock
-        } else if first_word.eq_ignore_ascii_case("exclusive") {
+        } else if first_word.eq_ignore_ascii_case(b"exclusive") {
             Kind::ExclusiveLock
         } else {
             return None;
@@ -735,13 +769,14 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// Classify a normalized word as a keyword, space-separated lock type, or
-    /// identifier.
-    #[inline]
-    fn classify_word(&mut self, text: &str) -> Kind {
-        let kind = match_keyword(text).unwrap_or(Kind::Identifier);
+    /// Classify the normalized word `window[..len]` as a keyword,
+    /// space-separated lock type, or identifier. The bytes after the word in
+    /// `window` let the keyword matcher load the word as two `u64`s.
+    #[inline(always)]
+    fn classify_word(&mut self, window: &[u8], len: usize) -> Kind {
+        let kind = match_keyword(window, len).unwrap_or(Kind::Identifier);
         if matches!(kind, Kind::No | Kind::ShareLock | Kind::ExclusiveLock)
-            && let Some(lock_kind) = self.try_read_space_separated_lock(text)
+            && let Some(lock_kind) = self.try_read_space_separated_lock(&window[..len])
         {
             return lock_kind;
         }
@@ -749,15 +784,19 @@ impl<'a> Lexer<'a> {
     }
 
     /// Reads the word that will resolve to either a keyword or identifier.
+    #[inline(always)]
     fn read_identifier_or_keyword(&mut self, start: usize) -> Kind {
-        // Keep consuming alphanumeric chars, underscores, hyphens, '#', and '$'.
-        // ABL allows '#' and '$' in identifiers (e.g. pPrintDoc#, v-tot-sum$).
+        // Keep consuming alphanumeric chars, underscores, hyphens, '#', '$', '%' and '&'.
+        // ABL allows them in identifiers (e.g. pPrintDoc#, v-tot-sum$, r&d).
         let bytes = self.bytes;
         let mut escaped = bytes.get(start) == Some(&b'\\');
         let mut pos = self.pos;
         while pos < bytes.len() {
             let b = bytes[pos];
             if WORD_BYTES[usize::from(b)] {
+                if b == b'&' && self.in_condition && self.directive_then_at(pos) {
+                    break;
+                }
                 pos += 1;
             } else if b == b'\\'
                 && bytes
@@ -772,11 +811,23 @@ impl<'a> Lexer<'a> {
         }
         self.pos = pos;
 
-        let raw = &self.source[start..pos];
         if !escaped {
-            return self.classify_word(raw);
+            return self.classify_word(&bytes[start..], pos - start);
         }
-        self.classify_escaped_word(raw)
+        self.classify_escaped_word(&self.source[start..pos])
+    }
+
+    /// Whether the bytes at `pos` spell the directive `&THEN`, a whole word.
+    #[cold]
+    fn directive_then_at(&self, pos: usize) -> bool {
+        let Some(word) = self.bytes.get(pos..pos + 5) else {
+            return false;
+        };
+        word.eq_ignore_ascii_case(b"&then")
+            && !self
+                .bytes
+                .get(pos + 5)
+                .is_some_and(|&next| next.is_ascii_alphanumeric() || matches!(next, b'-' | b'_'))
     }
 
     #[cold]
@@ -793,10 +844,7 @@ impl<'a> Lexer<'a> {
             buf[len] = b;
             len += 1;
         }
-        match std::str::from_utf8(&buf[..len]) {
-            Ok(text) => self.classify_word(text),
-            Err(_) => Kind::Identifier,
-        }
+        self.classify_word(&buf, len)
     }
 
     /// Peek past the quote at `self.pos` and decide whether it should be
@@ -1001,8 +1049,7 @@ impl<'a> Lexer<'a> {
             Some(offset) => self.pos += offset + 1,
             None => self.pos = self.bytes.len(),
         }
-        let text = &self.source[start..self.pos];
-        match_keyword(text).unwrap_or(Kind::Preprop)
+        match_keyword(&self.bytes[start..], self.pos - start).unwrap_or(Kind::Preprop)
     }
 
     /// Reads an include file reference like `{file.i}` or `{file.i arg1 arg2}`.
@@ -1066,12 +1113,12 @@ impl<'a> Lexer<'a> {
             }
         }
 
-        let text = &self.source[start..self.pos];
-        let kind = match_keyword(text).unwrap_or(Kind::Invalid);
+        let kind = match_keyword(&self.bytes[start..], self.pos - start).unwrap_or(Kind::Invalid);
 
         if matches!(kind, Kind::PreprocScopedDefine | Kind::PreprocGlobalDefine) {
             self.in_directive = true;
         }
+        self.in_condition = matches!(kind, Kind::PreprocIf | Kind::PreprocElseif);
 
         // Unknown &-directives (e.g. AppBuilder's &ANALYZE-SUSPEND/&ANALYZE-RESUME) are
         // not part of standard ABL syntax. Treat them as line comments: skip to EOL.
@@ -2815,6 +2862,116 @@ mod byte_scan_tests {
 }
 
 #[cfg(test)]
+mod word_char_tests {
+    use super::*;
+
+    fn words(source: &str) -> Vec<(Kind, &str)> {
+        tokenize(source)
+            .iter()
+            .filter(|t| t.kind != Kind::Eof)
+            .map(|t| (t.kind, t.slice(source)))
+            .collect()
+    }
+
+    /// The compiler reads `&` and `%` inside a word as part of its name, as it
+    /// does `#` and `$`.
+    #[test]
+    fn percent_and_ampersand_continue_a_word() {
+        for name in ["r&d", "a%b", "ab&", "a&&b", "a-&b", "a1&2", "a&if", "p%"] {
+            assert_eq!(words(name), [(Kind::Identifier, name)], "{name}");
+        }
+        assert_eq!(
+            words("tt.r&d,"),
+            [
+                (Kind::Identifier, "tt"),
+                (Kind::Period, "."),
+                (Kind::Identifier, "r&d"),
+                (Kind::Comma, ","),
+            ]
+        );
+    }
+
+    /// A word never starts with `%`, and a `&` at a word start is still a
+    /// preprocessor directive.
+    #[test]
+    fn percent_and_ampersand_start_no_word() {
+        assert_eq!(words("&IF x")[0].0, Kind::PreprocIf);
+        assert_eq!(words("%x")[0].0, Kind::Invalid);
+        assert_eq!(words("x = 1")[0], (Kind::Identifier, "x"));
+    }
+
+    /// The preprocessor keeps its own table of this set (the crates do not
+    /// depend on each other); its test pins the same string.
+    #[test]
+    fn the_word_bytes_are_the_pinned_set() {
+        let set: String = (0..=u8::MAX)
+            .filter(|&b| WORD_BYTES[usize::from(b)])
+            .map(char::from)
+            .collect();
+        assert_eq!(
+            set,
+            "#$%&-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
+        );
+    }
+
+    /// In an `&IF` or `&ELSEIF` condition the compiler reads `&THEN` as the
+    /// directive even when a word precedes it. Outside a condition `x&THEN` is a
+    /// name. The compiler gives these answers.
+    #[test]
+    fn then_ends_a_word_in_a_condition_only() {
+        assert_eq!(
+            words("&IF a&THEN x"),
+            [
+                (Kind::PreprocIf, "&IF"),
+                (Kind::Identifier, "a"),
+                (Kind::PreprocThen, "&THEN"),
+                (Kind::Identifier, "x"),
+            ]
+        );
+        assert_eq!(
+            words("&IF 1 = 1 AND TRUE&then x &ELSEIF b&THEN y &ENDIF"),
+            [
+                (Kind::PreprocIf, "&IF"),
+                (Kind::IntegerLiteral, "1"),
+                (Kind::Equals, "="),
+                (Kind::IntegerLiteral, "1"),
+                (Kind::And, "AND"),
+                (Kind::KwTrue, "TRUE"),
+                (Kind::PreprocThen, "&then"),
+                (Kind::Identifier, "x"),
+                (Kind::PreprocElseif, "&ELSEIF"),
+                (Kind::Identifier, "b"),
+                (Kind::PreprocThen, "&THEN"),
+                (Kind::Identifier, "y"),
+                (Kind::PreprocEndif, "&ENDIF"),
+            ]
+        );
+        // After the condition `&THEN` is part of a name again.
+        assert_eq!(
+            words("&IF a THEN b &THEN x&THEN"),
+            [
+                (Kind::PreprocIf, "&IF"),
+                (Kind::Identifier, "a"),
+                (Kind::Then, "THEN"),
+                (Kind::Identifier, "b"),
+                (Kind::PreprocThen, "&THEN"),
+                (Kind::Identifier, "x&THEN"),
+            ]
+        );
+        for text in ["x&THEN", "DO x&THEN:", "a&THENb", "a&then-b"] {
+            assert!(
+                words(text)
+                    .iter()
+                    .all(|(kind, _)| *kind != Kind::PreprocThen),
+                "{text}"
+            );
+        }
+        // A longer word that starts with `&THEN` is no directive.
+        assert_eq!(words("&IF a&THENb")[1], (Kind::Identifier, "a&THENb"));
+    }
+}
+
+#[cfg(test)]
 mod object_keyword_tests {
     use super::*;
 
@@ -2829,6 +2986,7 @@ mod object_keyword_tests {
             "fix-codepage",
             "widget-h",
             "widget-handl",
+            "last-key",
         ] {
             assert!(is_builtin_function(name), "`{name}` should be a built-in");
         }

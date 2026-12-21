@@ -73,11 +73,13 @@ use oxabl_ast::Span;
 use oxabl_common::VirtualSpan;
 use oxabl_lexer::oxabl_atom::OxablAtom;
 use oxabl_schema::Schema;
-use oxabl_semantic::{ClassLookup, IndexName, IndexedFileId, Semantic, UnresolvedReason};
+use oxabl_semantic::{
+    ClassLookup, IndexName, IndexedFileId, Semantic, SymbolKind, UnresolvedReason,
+};
 
 /// Why one file depends on another.
 ///
-/// The six kinds are the vocabulary a consumer groups an impact answer by, so it
+/// The seven kinds are the vocabulary a consumer groups an impact answer by, so it
 /// never has to re-derive the reason from the shape of the answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EdgeKind {
@@ -94,6 +96,8 @@ pub enum EdgeKind {
     /// The file whose `DEFINE NEW [GLOBAL] SHARED` a local `DEFINE SHARED`
     /// consumes.
     SharedProducer,
+    /// The dependent file reads a schema sequence (`NEXT-VALUE`, `CURRENT-VALUE`).
+    SchemaSequence,
 }
 
 impl EdgeKind {
@@ -106,6 +110,7 @@ impl EdgeKind {
             EdgeKind::ClassReference => "class",
             EdgeKind::ProgramReference => "program",
             EdgeKind::SharedProducer => "shared_producer",
+            EdgeKind::SchemaSequence => "schema_sequence",
         }
     }
 
@@ -143,15 +148,31 @@ pub enum EdgeTarget {
     /// into one `Schema` arena rather than a workspace-stable identity (KTD14), so
     /// the folded name is the only identity that travels.
     SchemaTable(IndexName),
+    /// A schema sequence, by folded name, for the reason a table has no id.
+    ///
+    /// [`EdgeTarget::any_sequence`] is the one name that is no sequence: a
+    /// dynamic call that can read any of them.
+    SchemaSequence(IndexName),
 }
 
 impl EdgeTarget {
+    /// The folded name of the target of a dynamic sequence call. No sequence
+    /// has it: a schema name has no `*`.
+    pub const ANY_SEQUENCE: &'static str = "*";
+
+    /// The target of a call that can read any sequence.
+    pub fn any_sequence() -> Self {
+        EdgeTarget::SchemaSequence(IndexName::new(Self::ANY_SEQUENCE))
+    }
+
     /// A stable string identity, for ordering and for a consumer that groups by
     /// target without matching on the variant.
     pub fn key(&self) -> &str {
         match self {
             EdgeTarget::IncludePath(path) => path.to_str().unwrap_or_default(),
-            EdgeTarget::IndexedFile { name, .. } | EdgeTarget::SchemaTable(name) => name.as_str(),
+            EdgeTarget::IndexedFile { name, .. }
+            | EdgeTarget::SchemaTable(name)
+            | EdgeTarget::SchemaSequence(name) => name.as_str(),
         }
     }
 }
@@ -194,6 +215,12 @@ pub struct DependencyEdge {
     /// module docs on origin.
     pub include_site: Option<Span>,
 }
+
+// The size of an edge is locked: the graph keeps one for each include, run and
+// class reference of each file. The check runs on 64-bit targets only. Raise
+// the bound only on purpose.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<DependencyEdge>() <= 64);
 
 /// One reference that named something oxabl could not resolve.
 ///
@@ -328,6 +355,10 @@ pub struct ConditionalInclude {
     /// The name holds a `{&name}` or `{N}` reference, so the file it names depends
     /// on values that were not substituted.
     pub computed_name: bool,
+    /// Every enclosing condition was decided, so a compile in the environment of
+    /// the analysis does not take the branch. `false` when the analysis did not
+    /// track branches.
+    pub decided: bool,
 }
 
 /// A class or program name written in a branch the preprocessor did not take.
@@ -374,6 +405,12 @@ pub struct ConditionalIncludeClosure {
     /// not-taken branch. `None` for a name the dependent file's own expansion
     /// skipped.
     pub via: Option<String>,
+    /// Every reference of the name in the dependent file's own expansion is in a
+    /// branch whose conditions were all decided
+    /// ([`ConditionalInclude::decided`]), so a compile in the environment of the
+    /// analysis never reads the target. Always `false` for an entry with a
+    /// [`via`](Self::via).
+    pub decided: bool,
     /// The file the name resolves to, lexically normalised. `None` when the name is
     /// computed or resolves to no file.
     pub path: Option<PathBuf>,
@@ -390,6 +427,28 @@ pub struct ConditionalIncludeClosure {
     /// once. Empty unless the caller supplied an analysis
     /// ([`conditional_include_closure_with`](crate::conditional_include_closure_with)).
     pub references: Vec<ClosureReference>,
+}
+
+impl ConditionalIncludeClosure {
+    /// An entry whose target was not read: `path` is the file the name resolved
+    /// to, if any.
+    pub(crate) fn unread(
+        name: String,
+        via: Option<String>,
+        decided: bool,
+        path: Option<PathBuf>,
+    ) -> Self {
+        ConditionalIncludeClosure {
+            name,
+            via,
+            decided,
+            path,
+            reaches: Vec::new(),
+            unresolved: Vec::new(),
+            complete: false,
+            references: Vec::new(),
+        }
+    }
 }
 
 /// A class or program name a [`ConditionalIncludeClosure`]'s target writes.
@@ -763,6 +822,7 @@ pub fn build_edge_set(inputs: &EdgeInputs<'_>) -> DependencyEdges {
     symbol_linked_edges(inputs, &mut edges);
     unlinked_run_rows(inputs, &mut edges, &mut unresolved);
     schema_edges(inputs, &mut edges);
+    sequence_edges(inputs, &mut edges);
 
     // Both collections are built partly from hash maps, so an unstable order would
     // make two edge sets over one unchanged file compare unequal and defeat the
@@ -1084,10 +1144,45 @@ fn class_edges(
         };
         unresolved.push(UnresolvedReference {
             kind: EdgeKind::ClassReference,
-            name: name.as_ref().to_string(),
+            name: name.as_str().to_string(),
             reason,
             span,
             include_site,
+        });
+    }
+}
+
+/// Sequence edges, keyed by folded sequence name.
+///
+/// The resolve pass mints one `Sequence` symbol for each sequence a file reads,
+/// and only when the loaded schema has it, so a file with a use of a name that
+/// the schema lacks has no edge. The edge holds the name and no id, so it does
+/// not depend on the schema revision.
+///
+/// A call of `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` whose operand is
+/// not one string literal also gets the edge of
+/// [`EdgeTarget::any_sequence`]: its operand can be computed, so the call can
+/// read any sequence. A literal names its sequence and has the named edge only.
+/// `NEXT-VALUE` and `CURRENT-VALUE` always name their sequence.
+fn sequence_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
+    for (_id, symbol) in inputs.semantic.symbols.iter() {
+        if symbol.kind != SymbolKind::Sequence {
+            continue;
+        }
+        let (span, include_site) = sites_of(inputs, symbol.name_span);
+        out.push(DependencyEdge {
+            kind: EdgeKind::SchemaSequence,
+            target: EdgeTarget::SchemaSequence(IndexName::new(symbol.name.as_ref())),
+            span,
+            include_site,
+        });
+    }
+    if inputs.semantic.symbols.has_computed_sequence_call() {
+        out.push(DependencyEdge {
+            kind: EdgeKind::SchemaSequence,
+            target: EdgeTarget::any_sequence(),
+            span: None,
+            include_site: None,
         });
     }
 }
@@ -1111,7 +1206,7 @@ fn symbol_linked_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
                 kind: EdgeKind::ProgramReference,
                 target: EdgeTarget::IndexedFile {
                     file,
-                    name: IndexName::new(symbol.name.as_ref()),
+                    name: IndexName::new(symbol.name.as_str()),
                 },
                 span,
                 include_site,
@@ -1122,7 +1217,7 @@ fn symbol_linked_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
                 kind: EdgeKind::SharedProducer,
                 target: EdgeTarget::IndexedFile {
                     file,
-                    name: IndexName::new(symbol.name.as_ref()),
+                    name: IndexName::new(symbol.name.as_str()),
                 },
                 span,
                 include_site,
@@ -1143,10 +1238,10 @@ fn unlinked_run_rows(
 ) {
     for run in inputs.semantic.symbols.unlinked_runs() {
         let (span, include_site) = sites_of(inputs, run.span);
-        let name = if run.name.as_ref().is_empty() {
+        let name = if run.name.as_str().is_empty() {
             COMPUTED_RUN_TARGET.to_string()
         } else {
-            run.name.as_ref().to_string()
+            run.name.as_str().to_string()
         };
         if let Some(file) = run.located {
             edges.push(DependencyEdge {
@@ -1190,7 +1285,7 @@ fn schema_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
             kind: EdgeKind::SchemaTable,
             // Already folded by the schema, so two spellings of one table name
             // arrive here as one key and dedup to one edge.
-            target: EdgeTarget::SchemaTable(IndexName::new(table.name.as_ref())),
+            target: EdgeTarget::SchemaTable(IndexName::new(table.name.as_str())),
             span,
             include_site,
         });

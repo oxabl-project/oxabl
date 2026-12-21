@@ -13,6 +13,7 @@ scripts/**
 **/tsconfig.json
 pnpm-lock.yaml
 pnpm-workspace.yaml
+patches/**
 test/**
 dist/**
 .vscode-test/**

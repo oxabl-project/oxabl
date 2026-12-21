@@ -1,5 +1,47 @@
 # Changelog
 
+## [7.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_workspace-v6.1.0...oxabl_workspace-v7.0.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **workspace:** read OXABL_DLC_SOURCES at the edge, not inside resolve ([#926](https://github.com/oxabl-project/oxabl/issues/926))
+* **schema:** the daemon contract goes from 9 to 10. Public enums of oxabl_effects, oxabl_scope and oxabl_pipeline get new variants.
+
+### Features
+
+* **schema:** field effects, usage index, relations and the integrity rules ([#915](https://github.com/oxabl-project/oxabl/issues/915)) ([d34447c](https://github.com/oxabl-project/oxabl/commit/d34447c7ff42064937cba0d27d159152bd5c0c71))
+* **workspace:** read sources in the single-byte code pages of OpenEdge ([#922](https://github.com/oxabl-project/oxabl/issues/922)) ([5e48a53](https://github.com/oxabl-project/oxabl/commit/5e48a53fc544f4b986b50091beabb72c1774780c))
+
+
+### Bug Fixes
+
+* **workspace:** read OXABL_DLC_SOURCES at the edge, not inside resolve ([#926](https://github.com/oxabl-project/oxabl/issues/926)) ([c5d8833](https://github.com/oxabl-project/oxabl/commit/c5d8833e012c1d705653db998345f659a3e54354))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_common bumped from 4.0.1 to 5.0.0
+
+## [6.1.0](https://github.com/oxabl-project/oxabl/compare/oxabl_workspace-v6.0.1...oxabl_workspace-v6.1.0) (2026-12-07)
+
+
+### Features
+
+* **cli:** add oxabl init to scaffold oxabl.toml ([#891](https://github.com/oxabl-project/oxabl/issues/891)) ([9136892](https://github.com/oxabl-project/oxabl/commit/913689214033c8e76fb95f9fcbace48209c4f583))
+
+## [6.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl_workspace-v6.0.0...oxabl_workspace-v6.0.1) (2026-12-06)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_common bumped from 4.0.0 to 4.0.1
+    * oxabl_ast bumped from 9.0.0 to 9.0.1
+
 ## [6.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_workspace-v5.0.0...oxabl_workspace-v6.0.0) (2026-12-03)
 
 

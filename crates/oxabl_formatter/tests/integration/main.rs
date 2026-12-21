@@ -4,6 +4,7 @@
 //! avoids linking dozens of nearly identical executables per test run.
 
 mod attachment;
+mod compiler_forms;
 mod formatting;
 mod idempotency;
 mod keyword_fix;
@@ -12,4 +13,5 @@ mod layout_indent;
 mod range;
 mod safe_default;
 mod signature_params;
+mod stable_findings;
 mod tab_literals;

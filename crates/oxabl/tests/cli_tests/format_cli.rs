@@ -157,8 +157,9 @@ fn directory_formats_every_abl_file_and_ignores_others() {
 fn parse_error_bails_unchanged_and_reports_write_mode() {
     let tmp = TempDir::new().unwrap();
     let file = tmp.path().join("bad.p");
-    // An unterminated DO block (no matching END) → parse errors → bail.
-    let bad = "DO:\n  MESSAGE \"hi\".\n";
+    // An unterminated DO block (no matching END) in a text that has another END
+    // → parse errors → bail.
+    let bad = "DO:\nEND.\nDO:\n  MESSAGE \"hi\".\n";
     write(&file, bad);
 
     let out = oxabl().arg("format").arg(&file).output().unwrap();
@@ -198,7 +199,7 @@ fn stdout_emits_original_bytes_on_unchanged_and_on_a_refusal() {
 
     // A refusal (unterminated DO → parse errors): still the original bytes, and
     // still exit 0 — declining is expected behavior, not a failure.
-    let bad_source = "DO:\n  MESSAGE \"hi\".\n";
+    let bad_source = "DO:\nEND.\nDO:\n  MESSAGE \"hi\".\n";
     let bad = tmp.path().join("bad.p");
     write(&bad, bad_source);
     let out = oxabl()
@@ -224,7 +225,10 @@ fn batch_continues_past_a_bailing_file() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
     write(&root.join("a_good.p"), MIS_INDENTED);
-    write(&root.join("b_bad.p"), "DO:\n  MESSAGE \"unterminated\".\n");
+    write(
+        &root.join("b_bad.p"),
+        "DO:\nEND.\nDO:\n  MESSAGE \"unterminated\".\n",
+    );
     write(&root.join("c_good.p"), MIS_INDENTED);
 
     let out = oxabl().arg("format").arg(root).output().unwrap();
@@ -241,7 +245,7 @@ fn batch_continues_past_a_bailing_file() {
     // The bad file is untouched and reported.
     assert_eq!(
         fs::read_to_string(root.join("b_bad.p")).unwrap(),
-        "DO:\n  MESSAGE \"unterminated\".\n"
+        "DO:\nEND.\nDO:\n  MESSAGE \"unterminated\".\n"
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("b_bad.p"), "bailing file must be reported");
@@ -254,7 +258,7 @@ fn check_treats_bail_as_no_change() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();
     write(&root.join("good.p"), FORMATTED_4);
-    write(&root.join("bad.p"), "DO:\n  MESSAGE \"x\".\n");
+    write(&root.join("bad.p"), "DO:\nEND.\nDO:\n  MESSAGE \"x\".\n");
 
     let out = oxabl()
         .arg("format")
@@ -376,6 +380,109 @@ fn workspace_style_discovered_and_cli_overrides_it() {
         FORMATTED_4,
         "CLI --style must override the discovered [workspace.style] table"
     );
+}
+
+const BARE_END: &str = "PROCEDURE foo:\n    MESSAGE \"x\".\nEND.\n";
+const TYPED_END: &str = "PROCEDURE foo:\n    MESSAGE \"x\".\nEND PROCEDURE.\n";
+
+/// Format `BARE_END` in a project whose `[workspace.style]` is `table`, with
+/// `extra` arguments; returns the output.
+fn format_with_style_table(table: &str, extra: &[&str]) -> std::process::Output {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    write(
+        &root.join("oxabl.toml"),
+        &format!("[workspace]\nname = \"t\"\n[workspace.style]\n{table}"),
+    );
+    let file = root.join("a.p");
+    write(&file, BARE_END);
+    oxabl()
+        .arg("format")
+        .arg(&file)
+        .arg("--stdout")
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn workspace_style_preset_seeds_the_table() {
+    let out = format_with_style_table("preset = \"oestandards\"\n", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), TYPED_END);
+}
+
+#[test]
+fn workspace_style_field_beats_its_preset() {
+    let out = format_with_style_table("preset = \"oestandards\"\nend_with_type = false\n", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), BARE_END);
+}
+
+#[test]
+fn workspace_style_without_preset_is_unchanged() {
+    let out = format_with_style_table("indent_size = 4\n", &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), BARE_END);
+}
+
+#[test]
+fn workspace_style_unknown_preset_exits_2_and_names_the_valid_ones() {
+    let out = format_with_style_table("preset = \"nope\"\n", &[]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("oestandards") && stderr.contains("consultingwerk"),
+        "{stderr}"
+    );
+}
+
+/// An unknown key, a bad value and an unknown preset are reported at their own
+/// line, with and without a preset (the table header is line 3).
+#[test]
+fn workspace_style_errors_point_at_their_own_line() {
+    let cases = [
+        ("indent_sise = 2\n", "line 4"),
+        ("indent_size = \"x\"\n", "line 4"),
+        ("preset = \"oestandards\"\nindent_sise = 2\n", "line 5"),
+        ("preset = \"oestandards\"\nindent_size = \"x\"\n", "line 5"),
+        ("indent_size = 2\npreset = \"nope\"\n", "line 5"),
+    ];
+    for (table, line) in cases {
+        let out = format_with_style_table(table, &[]);
+        assert_eq!(out.status.code(), Some(2), "{table}: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains(&format!("at {line}, column 1")),
+            "{table}: expected {line} in {stderr}"
+        );
+    }
+}
+
+#[test]
+fn style_flag_beats_the_preset_of_the_table() {
+    // The table asks for oestandards; `--style` names a file with end_with_type off.
+    let tmp = TempDir::new().unwrap();
+    let style = tmp.path().join("s.toml");
+    write(&style, "end_with_type = false\n");
+    let out = format_with_style_table(
+        "preset = \"oestandards\"\n",
+        &["--style", style.to_str().unwrap()],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), BARE_END);
+}
+
+/// A style file is a plain style guide: `preset` belongs to the table of
+/// `oxabl.toml`, so the file is refused and the error names the key.
+#[test]
+fn style_file_takes_no_preset_key() {
+    let tmp = TempDir::new().unwrap();
+    let style = tmp.path().join("s.toml");
+    write(&style, "preset = \"oestandards\"\n");
+    let out = format_with_style_table("", &["--style", style.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("preset"));
 }
 
 /// `format` reads no schema and reports no schema problem (D2).
@@ -513,7 +620,7 @@ fn mixed_tree() -> TempDir {
         let body = match i % 3 {
             0 => MIS_INDENTED,
             1 => FORMATTED_4,
-            _ => "DO:\n  MESSAGE \"unterminated\".\n",
+            _ => "DO:\nEND.\nDO:\n  MESSAGE \"unterminated\".\n",
         };
         write(&root.join(format!("d{}/f{i:02}.p", i % 2)), body);
     }
@@ -653,4 +760,69 @@ fn preserve_follows_each_token_in_a_mixed_case_file() {
         ),
         "DEFINE VARIABLE i as integer.\nprocedure foo:\nend procedure.\nFUNCTION f RETURNS INTEGER ():\n    RETURN 1.\nEND FUNCTION.\n"
     );
+}
+
+/// Programs whose `END` lives in an include or a macro: the text as written
+/// ends inside a block, but the compiler sees the closed block. `format` must
+/// not indent what follows, and `check` must not report drift for them.
+const END_IN_INCLUDE: &[(&str, &str)] = &[
+    (
+        "do.p",
+        "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nDO:\n  x = 1.\n{endblk.i}\nx = 2.\nMESSAGE x.\n",
+    ),
+    (
+        "proc.p",
+        "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nPROCEDURE p:\n  x = 1.\n{procend.i}\n\nPROCEDURE q:\n  x = 2.\n{procend.i}\n",
+    ),
+    (
+        "macro.p",
+        "{defs.i}\nDEFINE VARIABLE x AS INTEGER NO-UNDO.\nDO:\n  x = 1.\n{&close-it}\nx = 2.\nMESSAGE x.\n",
+    ),
+];
+
+#[test]
+fn a_block_closed_by_an_include_or_a_macro_is_left_alone() {
+    let tmp = TempDir::new().unwrap();
+    write(&tmp.path().join("endblk.i"), "END.\n");
+    write(&tmp.path().join("procend.i"), "END PROCEDURE.\n");
+    write(&tmp.path().join("defs.i"), "&SCOPED-DEFINE close-it END.\n");
+    for (name, text) in END_IN_INCLUDE {
+        write(&tmp.path().join(name), text);
+    }
+
+    for (name, text) in END_IN_INCLUDE {
+        let file = tmp.path().join(name);
+        let out = oxabl()
+            .args(["format", "--stdout"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{name}: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), *text, "{name}");
+
+        let out = oxabl()
+            .args(["format", "--check"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{name}: format --check found drift: {out:?}"
+        );
+
+        let out = oxabl().arg("format").arg(&file).output().unwrap();
+        assert!(out.status.success(), "{name}: {out:?}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), *text, "{name}");
+
+        let out = oxabl()
+            .current_dir(tmp.path())
+            .args(["check", "-I", ".", name])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !stdout.contains("would be reformatted"),
+            "{name}: check reports drift:\n{stdout}"
+        );
+    }
 }

@@ -180,16 +180,19 @@ pub fn program_signatures_at(
     source: &str,
     includes: &IncludeContext<'_>,
 ) -> (Option<ProgramSignatures>, Vec<PathBuf>) {
-    fn parse(source: &str) -> Option<ProgramSignatures> {
+    fn parse(source: &str, expanded: bool) -> Option<ProgramSignatures> {
         let tokens = oxabl_lexer::tokenize(source);
         let program = Parser::new(&tokens, source)
             .without_comments()
             .parse_program();
-        program
-            .is_ok()
-            .then(|| ProgramSignatures::of(program.statements, &program.pools))
+        let whole = if expanded {
+            expansion_scan::is_whole_expanded(&program)
+        } else {
+            expansion_scan::is_whole(&program, source)
+        };
+        whole.then(|| ProgramSignatures::of(program.statements, &program.pools))
     }
-    let Some(written) = parse(source) else {
+    let Some(written) = parse(source, false) else {
         return (None, Vec::new());
     };
     if written.main.is_some() && written.procedures.iter().all(|(_, s)| s.is_some()) {
@@ -207,7 +210,7 @@ pub fn program_signatures_at(
     let read = included_paths(&expansion.processed);
     let signatures = expansion
         .text
-        .and_then(|text| parse(&text))
+        .and_then(|text| parse(&text, true))
         .map(|expanded| expanded.marking_includes(&written));
     (Some(signatures.unwrap_or(written)), read)
 }
@@ -287,7 +290,7 @@ fn index_file_and_signatures(
     includes: &IncludeContext<'_>,
     signatures: bool,
 ) -> (FileFacts, Option<ProgramSignatures>, Vec<PathBuf>) {
-    let written = Written::parse(source);
+    let written = Written::parse(source, false);
     if let Some(written) = written.as_ref().filter(|w| !w.needs_expansion()) {
         let shown = signatures
             .then(|| ProgramSignatures::of(written.program.statements, &written.program.pools))
@@ -309,7 +312,7 @@ fn index_file_and_signatures(
     let expanded = expansion
         .text
         .as_deref()
-        .and_then(Written::parse)
+        .and_then(|text| Written::parse(text, true))
         .map(|expanded| expanded.facts(file, None, false));
     match expanded {
         Some(expanded) => (expanded, None, read),
@@ -402,8 +405,8 @@ pub(crate) fn may_be_expanded_tokens(source: &str, tokens: &[Token]) -> bool {
 }
 
 /// [`may_be_expanded`] of a text already parsed.
-pub(crate) fn may_be_expanded_parsed(program: &Program) -> bool {
-    !program.is_ok()
+pub(crate) fn may_be_expanded_parsed(program: &Program, source: &str) -> bool {
+    !expansion_scan::is_whole(program, source)
         || only_includes(program.statements, &program.pools)
         || program.top_level().any(|stmt| {
             matches!(
@@ -511,13 +514,20 @@ struct Written<'s> {
 }
 
 impl<'s> Written<'s> {
-    /// `None` when the parse recovered an error.
-    fn parse(source: &'s str) -> Option<Self> {
+    /// `None` when the parse recovered an error, or a block runs to the end of
+    /// a written text that holds a `{`: an include may hold its `END`. An
+    /// `expanded` text has nothing left to expand, so its open block is whole.
+    fn parse(source: &'s str, expanded: bool) -> Option<Self> {
         let tokens = oxabl_lexer::tokenize(source);
         let program = Parser::new(&tokens, source)
             .without_comments()
             .parse_program();
-        program.is_ok().then_some(Written {
+        let whole = if expanded {
+            expansion_scan::is_whole_expanded(&program)
+        } else {
+            expansion_scan::is_whole(&program, source)
+        };
+        whole.then_some(Written {
             source,
             tokens,
             program,

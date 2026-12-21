@@ -26,6 +26,9 @@
 //! with the text `FAKE-RCODE <debug list> <r-code>` runs as r-code: the debug-list file is the
 //! file of its own lines and lists no breakpoint. `OXABL_FAKE_AVM_PRESENT=<real>=<shown>` shows
 //! the files under `<real>` as the same files under `<shown>` (`present.rs`).
+//! `OXABL_FAKE_AVM_LATE_PROCESS_ID` makes the fake write the wrapper's line with its process id at
+//! the first resume, after the start of the adapter is over, as a late delivery of the output
+//! would show it.
 
 mod assign;
 mod data;

@@ -351,12 +351,14 @@ fn candidates_in(path: &Path, source: &str, includes: &IncludeContext<'_>) -> Ve
         // The text as written answers when it parses, unless the index reads
         // the expanded text; and when the expanded text does not parse, the
         // index falls back to it. So its names are kept in both cases.
-        if program.is_ok() && !scan_definitions(&mut tokens, source, &mut names) {
+        if crate::expansion_scan::is_whole(&program, source)
+            && !scan_definitions(&mut tokens, source, &mut names)
+        {
             // A statement that does not parse alone in a text that parses
             // whole: the names of the declare pass, as the index finds them.
             names = crate::declared_shared(program.statements, &program.pools, source);
         }
-        crate::may_be_expanded_parsed(&program)
+        crate::may_be_expanded_parsed(&program, source)
     } else {
         // Only the expanded text can say `NEW SHARED`, and the index reads it
         // only when it may expand the file: the test `may_define_shared` makes.
@@ -376,7 +378,7 @@ fn candidates_in(path: &Path, source: &str, includes: &IncludeContext<'_>) -> Ve
             let program = Parser::new(&whole, &text)
                 .without_comments()
                 .parse_program();
-            if program.is_ok() {
+            if crate::expansion_scan::is_whole_expanded(&program) {
                 names.extend(crate::declared_shared(
                     program.statements,
                     &program.pools,
@@ -1111,7 +1113,7 @@ mod tests {
         for source in [
             "&IF TRUE &THEN\nCLASS c:\n{defs.i}\nEND CLASS.\n&ENDIF",
             "x = obj:\n{defs.i}\n",
-            "PROCEDURE p:\n{defs.i}\n",
+            "x = (\n{defs.i}\n",
         ] {
             let fs = fs_with(&[
                 ("/f.p", source),

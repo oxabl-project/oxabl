@@ -18,6 +18,10 @@ pub fn default_dispatch() -> Dispatch {
     register_handshake(&mut dispatch);
     crate::methods::register_methods(&mut dispatch);
     crate::tools::register_tools(&mut dispatch);
+    crate::schema_tree::register_schema_tree(&mut dispatch);
+    crate::usage::register_usage(&mut dispatch);
+    crate::relations::register_relations(&mut dispatch);
+    crate::what_if::register_what_if(&mut dispatch);
     dispatch
 }
 

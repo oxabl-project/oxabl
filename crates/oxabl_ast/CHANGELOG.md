@@ -1,5 +1,12 @@
 # Changelog
 
+## [9.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl_ast-v9.0.0...oxabl_ast-v9.0.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* release blockers in format, lint, completion, references and the subtype index ([#882](https://github.com/oxabl-project/oxabl/issues/882)) ([1198e8d](https://github.com/oxabl-project/oxabl/commit/1198e8d799d13a38503c2d6d4108b55e160b00ce))
+
 ## [9.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_ast-v8.0.0...oxabl_ast-v9.0.0) (2026-12-02)
 
 

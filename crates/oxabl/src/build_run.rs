@@ -9,13 +9,15 @@ use oxabl_build::cache::{Environment, Flags, RemoteOpener, select};
 use oxabl_build::config::BuildWorkspace;
 use oxabl_build::error::BuildError;
 use oxabl_build::events::Event;
-use oxabl_build::run::{BuildReport, BuildRequest, build};
+use oxabl_build::run::{BuildReport, BuildRequest, Listing, build};
 use oxabl_build::worker::Cancel;
 
 use crate::build_probe;
 
 /// What the command line asked of a build.
 pub struct Options<'a> {
+    /// Which units the text names.
+    pub listing: Listing,
     pub workers: Option<usize>,
     pub json: bool,
     pub events: bool,
@@ -103,7 +105,7 @@ pub fn run(workspace: &BuildWorkspace, options: Options<'_>) -> ExitCode {
     {
         return fail(&error);
     }
-    let text = report.to_text();
+    let text = report.to_text(options.listing);
     if options.events {
         eprint!("{text}");
     } else if options.json {

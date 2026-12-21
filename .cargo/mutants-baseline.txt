@@ -1,18 +1,235 @@
 # Known survivors of `cargo xtask mutants`: one mutant per line, as
 # `<file>: <description>` (line and column are left out, so a line stays valid
-# when the code above it moves). The nightly workflow fails on a survivor that
-# is not here. Remove a line when a test catches its mutant.
+# when the code above it moves). A mutant that occurs twice in a run needs two
+# lines. The nightly workflow fails on a survivor or a timeout that is not here.
+# Remove a line when a test catches its mutant. `--check-baseline` does not
+# report a line that no shard produces any more, so after a change that adds
+# tests, run the file with `cargo xtask mutants -p <crate> -f <file>` and
+# remove the lines of the mutants that are now caught.
 #
 # cargo-mutants runs only the tests of the mutated crate (`-p`), so a mutant
 # that only the tests of another crate catch survives here.
+#
+# Each block says why its mutants stay. `equivalent` means that no input can
+# tell the mutant from the code. `unkilled` means that no black-box test of this
+# crate reaches the edge yet; each is open work, not a decision.
 
+# condition.rs: equivalent: at the end of the text the extra round reads no byte and moves past the end
+crates/oxabl_preprocessor/src/condition.rs: replace < with <= in skip_comment
+
+# condition.rs: equivalent: the fallback to expand_refs_with visits the same names as the fast path, and a search that restarts at or before the closing brace finds the same next reference
+crates/oxabl_preprocessor/src/condition.rs: replace + with * in visit_ref_names
+crates/oxabl_preprocessor/src/condition.rs: replace + with - in visit_ref_names
+crates/oxabl_preprocessor/src/condition.rs: replace == with != in visit_ref_names
+
+# condition.rs: equivalent: the round bound of a match only fires on a defect; a smaller first factor still covers the worst case, a restart at the star reads it again within the bound, and a counter that never reaches zero gives the same result on every input
+crates/oxabl_preprocessor/src/condition.rs: replace + with * in glob_matches
+crates/oxabl_preprocessor/src/condition.rs: replace + with * in glob_matches
+crates/oxabl_preprocessor/src/condition.rs: replace -= with += in glob_matches
+crates/oxabl_preprocessor/src/condition.rs: replace -= with /= in glob_matches
+
+# condition.rs: unkilled: needs the name of a reference that holds a lone `{` before its closing brace; no input found that a run reads that way
+crates/oxabl_preprocessor/src/condition.rs: replace && with || in last_var_ref
+
+# preprocessor.rs: equivalent: an optimisation; when every name is known, is_known answers true for each name
+crates/oxabl_preprocessor/src/preprocessor.rs: replace Knowledge::knows_all -> bool with false
+
+# preprocessor.rs: equivalent: the early return skips a change that would leave the state as it is
+crates/oxabl_preprocessor/src/preprocessor.rs: replace && with || in Knowledge::learn
+crates/oxabl_preprocessor/src/preprocessor.rs: replace || with && in Knowledge::learn
+
+# preprocessor.rs: equivalent: the early return skips a scan that finds nothing, and the next round after a reference reads the digits or the brace of the one before again with no effect
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in positional_expansion_len
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with - in positional_expansion_len
+crates/oxabl_preprocessor/src/preprocessor.rs: replace || with && in positional_expansion_len
+
+# preprocessor.rs: equivalent: the two counts only size a reservation of the scan
+crates/oxabl_preprocessor/src/preprocessor.rs: replace += with *= in count_markers
+crates/oxabl_preprocessor/src/preprocessor.rs: replace += with *= in count_markers
+crates/oxabl_preprocessor/src/preprocessor.rs: replace += with *= in count_markers
+crates/oxabl_preprocessor/src/preprocessor.rs: replace += with *= in count_markers
+crates/oxabl_preprocessor/src/preprocessor.rs: replace == with != in count_markers
+crates/oxabl_preprocessor/src/preprocessor.rs: replace == with != in count_markers
+crates/oxabl_preprocessor/src/preprocessor.rs: replace count_markers -> (usize, usize) with (0, 0)
+crates/oxabl_preprocessor/src/preprocessor.rs: replace count_markers -> (usize, usize) with (0, 1)
+crates/oxabl_preprocessor/src/preprocessor.rs: replace count_markers -> (usize, usize) with (1, 0)
+crates/oxabl_preprocessor/src/preprocessor.rs: replace count_markers -> (usize, usize) with (1, 1)
+
+# preprocessor.rs: unkilled: an edge of the include and define bookkeeping of the body scan that no black-box test reaches yet
+crates/oxabl_preprocessor/src/preprocessor.rs: delete ! in ProcessContext<'_>::computed_value
+crates/oxabl_preprocessor/src/preprocessor.rs: delete ! in ProcessContext<'_>::define_value
+crates/oxabl_preprocessor/src/preprocessor.rs: delete ! in ProcessContext<'_>::expand_positional_ref_at
+crates/oxabl_preprocessor/src/preprocessor.rs: delete ! in ProcessContext<'_>::note_skipped_include
+crates/oxabl_preprocessor/src/preprocessor.rs: delete ! in in_list_position
+crates/oxabl_preprocessor/src/preprocessor.rs: delete match arm b"THEN" in ProcessContext<'_>::try_parse_directive
+crates/oxabl_preprocessor/src/preprocessor.rs: delete match arm b'&' in written_include_name
+crates/oxabl_preprocessor/src/preprocessor.rs: replace != with == in Knowledge::learn_argument
+crates/oxabl_preprocessor/src/preprocessor.rs: replace != with == in ProcessContext<'_>::evaluate_condition
+crates/oxabl_preprocessor/src/preprocessor.rs: replace && with || in ProcessContext<'_>::evaluate_condition
+crates/oxabl_preprocessor/src/preprocessor.rs: replace && with || in ProcessContext<'_>::expand_defined_preproc_vars
+crates/oxabl_preprocessor/src/preprocessor.rs: replace && with || in ProcessContext<'_>::include_name_is_computed
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::computed_value
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::expand_positional_ref_at
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::expand_positional_ref_at
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::expand_preproc_vars
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::include_name_is_computed
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::nested_value_nodes
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::note_skipped_include
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::process_source
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::report_unterminated_include
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::splice_open_include
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::splice_open_include
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::substitute_computed_names
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in ProcessContext<'_>::substitute_computed_names
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with - in ProcessContext<'_>::include_name_is_computed
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with - in ProcessContext<'_>::note_skipped_include
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with - in ProcessContext<'_>::process_source
+crates/oxabl_preprocessor/src/preprocessor.rs: replace += with *= in ProcessContext<'_>::expand_preproc_vars
+crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in ProcessContext<'_>::expand_defined_preproc_vars
+crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in ProcessContext<'_>::expand_preproc_vars
+crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in ProcessContext<'_>::expand_var_ref_at
+crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in ProcessContext<'_>::find_closer
+crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in ProcessContext<'_>::first_argument_fault
+crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in ProcessContext<'_>::process_source
+crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in ProcessContext<'_>::process_source
+crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in ProcessContext<'_>::try_parse_directive
+crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in parse_include_args
+crates/oxabl_preprocessor/src/preprocessor.rs: replace < with == in ProcessContext<'_>::try_parse_directive
+crates/oxabl_preprocessor/src/preprocessor.rs: replace == with != in ProcessContext<'_>::nodes_text
+crates/oxabl_preprocessor/src/preprocessor.rs: replace == with != in ProcessContext<'_>::nodes_text
+crates/oxabl_preprocessor/src/preprocessor.rs: replace == with != in ProcessContext<'_>::process_source
+crates/oxabl_preprocessor/src/preprocessor.rs: replace > with == in ProcessContext<'_>::report_unterminated_include
+crates/oxabl_preprocessor/src/preprocessor.rs: replace > with >= in ProcessContext<'_>::expand_positional_ref_at
+crates/oxabl_preprocessor/src/preprocessor.rs: replace > with >= in ProcessContext<'_>::expand_var_ref_at
+crates/oxabl_preprocessor/src/preprocessor.rs: replace > with >= in ProcessContext<'_>::report_unterminated_include
+crates/oxabl_preprocessor/src/preprocessor.rs: replace > with >= in ProcessContext<'_>::splice_open_include
+crates/oxabl_preprocessor/src/preprocessor.rs: replace Knowledge::forget with ()
+crates/oxabl_preprocessor/src/preprocessor.rs: replace match guard emitting with true in ProcessContext<'_>::process_source
+crates/oxabl_preprocessor/src/preprocessor.rs: replace || with && in ProcessContext<'_>::expand_positional_ref_at
+crates/oxabl_preprocessor/src/preprocessor.rs: replace || with && in ProcessContext<'_>::process_source
+crates/oxabl_preprocessor/src/preprocessor.rs: replace || with && in ProcessContext<'_>::reads_unknown_name
+crates/oxabl_preprocessor/src/preprocessor.rs: replace || with && in ProcessContext<'_>::try_parse_directive
+
+# preprocessor.rs: unkilled: decides only whether the value is copied and trimmed; no test passes a value with blanks at its ends and no comment
+crates/oxabl_preprocessor/src/preprocessor.rs: replace && with || in strip_comments
+crates/oxabl_preprocessor/src/preprocessor.rs: replace == with != in strip_comments
+
+# preprocessor.rs: unkilled: needs an include reference with an empty name that reaches the cut of its name and arguments; no input found
+crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in find_args_start
+crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in find_args_start
+
+# preprocessor.rs: unkilled: no public field of the result shows the file skeleton of a nested reference in a define value
+crates/oxabl_preprocessor/src/preprocessor.rs: delete ! in include_skeleton
+crates/oxabl_preprocessor/src/preprocessor.rs: replace include_skeleton -> Vec<SpanNode> with vec![]
+crates/oxabl_preprocessor/src/preprocessor.rs: replace || with && in include_skeleton
+
+# preprocessor.rs: unkilled: the bound of 64 nested escaped references; no test nests that many
+crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in read_escaped_references
+
+# preprocessor.rs: unkilled: the depth of braces in a nested reference of an include argument; no test builds a nest deep enough to tell these apart
+crates/oxabl_preprocessor/src/preprocessor.rs: delete match arm b'{' in nested_close
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with * in nested_close
+crates/oxabl_preprocessor/src/preprocessor.rs: replace + with - in nested_close
+crates/oxabl_preprocessor/src/preprocessor.rs: replace += with *= in nested_close
+crates/oxabl_preprocessor/src/preprocessor.rs: replace += with *= in nested_ref_nesting
+crates/oxabl_preprocessor/src/preprocessor.rs: replace += with -= in nested_close
+crates/oxabl_preprocessor/src/preprocessor.rs: replace += with -= in nested_ref_nesting
+crates/oxabl_preprocessor/src/preprocessor.rs: replace > with < in nested_ref_nesting
+crates/oxabl_preprocessor/src/preprocessor.rs: replace > with == in nested_ref_nesting
+crates/oxabl_preprocessor/src/preprocessor.rs: replace > with >= in nested_ref_nesting
+crates/oxabl_preprocessor/src/preprocessor.rs: replace match guard depth > 0 with false in nested_ref_nesting
+crates/oxabl_preprocessor/src/preprocessor.rs: replace match guard depth > 0 with true in nested_ref_nesting
+
+# preprocessor.rs: unkilled: the memo of matching braces that keeps a run of `{` linear; only a nest or a run that sits exactly on one of its cut-offs tells these apart
+crates/oxabl_preprocessor/src/preprocessor.rs: replace -= with += in BraceMatches::find
+crates/oxabl_preprocessor/src/preprocessor.rs: replace -= with /= in BraceMatches::find
+crates/oxabl_preprocessor/src/preprocessor.rs: replace < with <= in BraceMatches::find
+crates/oxabl_preprocessor/src/preprocessor.rs: replace == with != in BraceMatches::find
+crates/oxabl_preprocessor/src/preprocessor.rs: replace > with >= in BraceMatches::find
+
+# scan.rs: equivalent: at the end of the text the search for the next trigger finds nothing and the scan ends either way
+crates/oxabl_preprocessor/src/scan.rs: replace < with <= in string_references
+
+# scan.rs: equivalent: the guard fires only on a defect, never on a correct run
+crates/oxabl_preprocessor/src/scan.rs: replace Progress::at with ()
+
+# scan.rs: timeout, equivalent: with the guard false the quote is searched for again on every call, which is only slower (quadratic) and no test can tell it apart except by time
+crates/oxabl_preprocessor/src/scan.rs: replace match guard at >= from with false in next_plain_stop
+
+# span_tree.rs: equivalent: ids are given in the order the sources are pushed, so a guess that hits is the source, and the scan after a guess that does not hit finds the same one
+crates/oxabl_preprocessor/src/span_tree.rs: replace == with != in PreprocessedFile::source
+
+# var_table.rs: equivalent: a name hidden in the table and a name removed from it read the same
+crates/oxabl_preprocessor/src/var_table.rs: replace match guard self.base.as_ref().is_some_and(|b| b.0.contains_key(key)) with true in PreprocVarTable::store
+
+# var_table.rs: equivalent: a name of exactly 64 bytes is folded on the heap or on the stack with the same result
+crates/oxabl_preprocessor/src/var_table.rs: replace > with >= in with_folded
+
+# var_table.rs: equivalent: a name recorded at depth 0 sits below every scope mark, so end_scope never reads it; only the length of the frame differs
+crates/oxabl_preprocessor/src/var_table.rs: replace > with >= in PreprocVarTable::merge_globals
+crates/oxabl_preprocessor/src/var_table.rs: replace > with >= in PreprocVarTable::push
+
+# var_table.rs: equivalent: link sets the behind of every entry again from the chain
+crates/oxabl_preprocessor/src/var_table.rs: delete field behind from struct Entry expression in PreprocVarTable::chain
+
+# var_table.rs: equivalent: the unchanged test only skips a copy of an entry that is already the same
+crates/oxabl_preprocessor/src/var_table.rs: replace == with != in PreprocVarTable::merge_globals
+
+# index_rules.rs: equivalent: the loop skips at == other_at, so `<` and `<=` agree
+crates/oxabl_schema/src/index_rules.rs: replace < with <= in redundant_to
+
+# initial.rs: equivalent: an exact true word is also a prefix of itself, and the prefix test returns true first
+crates/oxabl_schema/src/initial.rs: replace || with && in logical_value
+crates/oxabl_schema/src/initial.rs: replace || with && in logical_value
+
+# like.rs: only tests of other crates (the hover) tell these apart; this crate has none
+crates/oxabl_schema/src/like.rs: delete ! in EffectiveTable::declare
 crates/oxabl_schema/src/like.rs: delete ! in EffectiveTable::declare
 crates/oxabl_schema/src/like.rs: delete ! in used_indexes
 crates/oxabl_schema/src/like.rs: replace && with || in used_indexes
 crates/oxabl_schema/src/like.rs: replace == with != in used_indexes
 crates/oxabl_schema/src/like.rs: replace EffectiveTable::declare -> EffectiveTable with Default::default()
-crates/oxabl_schema/src/like.rs: replace EffectiveTable::from_schema -> EffectiveTable with Default::default()
-crates/oxabl_schema/src/like.rs: replace match guard use_indexes.is_empty() with false in EffectiveTable::declare
-crates/oxabl_schema/src/like.rs: replace match guard use_indexes.is_empty() with true in EffectiveTable::declare
 crates/oxabl_schema/src/like.rs: replace used_indexes -> Vec<EffectiveIndex> with vec![]
 crates/oxabl_schema/src/like.rs: replace || with && in used_indexes
+
+# loader.rs: equivalent: a record never starts at the byte of a change directive, so `<` and `<=` agree
+crates/oxabl_schema/src/loader.rs: replace < with <= in Items::merge_before
+crates/oxabl_schema/src/loader.rs: replace < with <= in Items::merge_before
+crates/oxabl_schema/src/loader.rs: replace < with <= in Items::merge_before
+crates/oxabl_schema/src/loader.rs: replace < with <= in Items::merge_before
+
+# loader.rs: unkilled: needs a file that names a table before its ADD TABLE and declares it again; no input found
+crates/oxabl_schema/src/loader.rs: replace && with || in Touch::merge
+crates/oxabl_schema/src/loader.rs: replace < with <= in Touch::merge
+
+# changes.rs: equivalent: the primary bit is set only together with primary = true
+crates/oxabl_schema/src/loader/changes.rs: replace && with || in apply_to_index
+
+# parser.rs: equivalent: at the end of the tokens is_at_next_directive is true, so `<` and `<=` agree
+crates/oxabl_schema/src/parser.rs: replace < with <= in Parser<'a>::skip_to_next_directive
+
+# parser.rs: equivalent: the parser skips an unread token silently as a stray token, so the tree is the same
+crates/oxabl_schema/src/parser.rs: replace += with *= in Parser<'a>::expect_string_or_word
+crates/oxabl_schema/src/parser.rs: replace += with *= in Parser<'a>::parse_add
+crates/oxabl_schema/src/parser.rs: replace += with *= in Parser<'a>::parse_dump
+crates/oxabl_schema/src/parser.rs: replace += with -= in Parser<'a>::parse_add_table
+crates/oxabl_schema/src/parser.rs: replace += with -= in Parser<'a>::parse_add_table
+
+# progress.rs: equivalent: the guard fires only on a defect, never on a correct run
+crates/oxabl_schema/src/progress.rs: replace Progress::at with ()
+
+# schema.rs: equivalent: names are unique in by_name, and prefix_matches runs only after an exact match missed, so these edges agree
+crates/oxabl_schema/src/schema.rs: replace + with - in Schema::by_name_position
+crates/oxabl_schema/src/schema.rs: replace < with <= in Schema::insert_table
+crates/oxabl_schema/src/schema.rs: replace < with <= in Schema::prefix_matches
+crates/oxabl_schema/src/schema.rs: replace < with <= in Schema::rename_table
+
+# schema.rs: equivalent: the index and the builtin bit never share a bit, so `|` and `^` agree
+crates/oxabl_schema/src/schema.rs: replace | with ^ in TableId::builtin
+
+# mod.rs: equivalent: a lone quote cannot occur in a well-formed quoted value
+crates/oxabl_schema/src/tree/mod.rs: replace + with * in Attribute::source_offset
+
+# mod.rs: equivalent: a postcondition check that fails only on a defect of the builder
+crates/oxabl_schema/src/tree/mod.rs: replace DfTree::assert_invariants with ()
+crates/oxabl_schema/src/tree/mod.rs: replace DfTree::count_solid -> usize with 0

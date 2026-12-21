@@ -14,11 +14,13 @@ use std::sync::atomic::Ordering;
 
 use lsp_server::{ErrorCode, Message, Request, RequestId, Response};
 use lsp_types::PositionEncodingKind;
-use oxabl_daemon::canonical_path;
-use oxabl_pipeline::{
-    SchemaDatabase, SchemaTable, SchemaView, TextPosition, TextRange, schema_view_table,
-    schema_view_until,
+use oxabl_daemon::{SessionHost, canonical_path};
+use oxabl_daemon_protocol::{
+    SchemaTableAnswer, SchemaTableQuery, SchemaTreeAnswer, SchemaTreeDatabase, SchemaTreeRequest,
+    SchemaTreeView,
 };
+use oxabl_pipeline::{TextPosition, TextRange};
+use oxabl_workspace::{EncodedFileSystem, FileSystem, SourceDecoding};
 use ropey::Rope;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -41,6 +43,15 @@ struct TableParams {
 enum Query {
     Tree,
     Table { database: PathBuf, table: String },
+}
+
+/// The session and rendering state of one schema request.
+struct SchemaContext {
+    host: SessionHost,
+    session_root: PathBuf,
+    encoding: PositionEncodingKind,
+    uris: ClientUriMap,
+    decoding: SourceDecoding,
 }
 
 impl Server<'_> {
@@ -76,10 +87,23 @@ impl Server<'_> {
     /// `ContentModified`.
     fn spawn_schema(&mut self, id: RequestId, query: Query) -> anyhow::Result<()> {
         let anchor = self.workspace_anchor.clone();
-        let encoding = self.encoding.clone();
-        let uris = self.client_uris.clone();
         let sender = self.connection.sender.clone();
         let latest = Arc::clone(&self.schema_requests);
+        let decoding = self
+            .host
+            .with(|sessions| {
+                sessions
+                    .get(&self.session_root)
+                    .map(|session| session.database().config().pipeline.decoding)
+            })
+            .unwrap_or_default();
+        let context = SchemaContext {
+            host: self.host.clone(),
+            session_root: self.session_root.clone(),
+            encoding: self.encoding.clone(),
+            uris: self.client_uris.clone(),
+            decoding,
+        };
         let generation = match query {
             Query::Tree => latest.fetch_add(1, Ordering::SeqCst) + 1,
             Query::Table { .. } => 0,
@@ -92,7 +116,7 @@ impl Server<'_> {
                 move || {
                     let stop = || generation != 0 && latest.load(Ordering::SeqCst) != generation;
                     let answered = oxabl_common::catch_panic(|| {
-                        answer(anchor.as_deref(), &query, (&encoding, &uris), &stop)
+                        answer(&context, anchor.as_deref(), &query, &stop)
                     });
                     let response = match answered {
                         Ok(Ok(Some(value))) => Response::new_ok(id, value),
@@ -149,9 +173,9 @@ impl Failure {
 
 /// The answer; `None` when `stop` said so.
 fn answer(
+    context: &SchemaContext,
     anchor: Option<&Path>,
     query: &Query,
-    (encoding, uris): (&PositionEncodingKind, &ClientUriMap),
     stop: &dyn Fn() -> bool,
 ) -> Result<Option<Value>, Failure> {
     let Some(anchor) = anchor else {
@@ -166,45 +190,60 @@ fn answer(
             }),
         };
     };
-    match query {
-        // Checked again before the answer is built: rendering a large schema
-        // costs more than reading it.
-        Query::Tree => match schema_view_until(anchor, stop) {
-            Some(view) if !stop() => tree(view, (encoding, uris)).map(Some),
-            _ => Ok(None),
-        },
-        Query::Table { database, table } => match schema_view_table(anchor, database, table) {
-            Ok(Some((database, table))) => one_table(&database, table, (encoding, uris)).map(Some),
-            Ok(None) => Ok(Some(Value::Null)),
-            Err(message) => Err(Failure {
-                code: ErrorCode::InvalidParams,
-                message: format!("oxabl-lsp: {message}"),
+    let request = match query {
+        Query::Tree => SchemaTreeRequest::default(),
+        Query::Table { database, table } => SchemaTreeRequest {
+            table: Some(SchemaTableQuery {
+                database: database.clone(),
+                table: table.clone(),
             }),
+            attributes: false,
         },
+    };
+    let response = match oxabl_daemon::schema_tree::answer(
+        &context.host,
+        &context.session_root,
+        anchor,
+        &request,
+        stop,
+    ) {
+        Ok(Some(response)) => response,
+        Ok(None) => return Ok(None),
+        Err(error) => {
+            return Err(Failure {
+                code: ErrorCode::InvalidParams,
+                message: error.message,
+            });
+        }
+    };
+    match response.answer {
+        SchemaTreeAnswer::Tree(view) => tree(view, context).map(Some),
+        SchemaTreeAnswer::Table(answer) => one_table(answer, context).map(Some),
     }
 }
 
-fn tree(
-    mut view: SchemaView,
-    (encoding, uris): (&PositionEncodingKind, &ClientUriMap),
-) -> Result<Value, Failure> {
+fn tree(view: SchemaTreeView, context: &SchemaContext) -> Result<Value, Failure> {
     let mut databases = Vec::with_capacity(view.databases.len());
-    for database in &mut view.databases {
-        let rope = Rope::from_str(&database.text);
-        database.place(|span| range(&rope, span.start, span.end, encoding));
-        databases.push(database_value(database, uris)?);
+    for database in &view.databases {
+        databases.push(database_value(database, context)?);
     }
-    view.databases.clear();
     let mut value = serde_json::to_value(&view).map_err(Failure::render)?;
     value["databases"] = Value::Array(databases);
     Ok(value)
 }
 
 /// The database with its `uri`, which a client hands back to
-/// `oxabl/schemaTable`. `null` for a path a URI cannot name.
-fn database_value(database: &SchemaDatabase, uris: &ClientUriMap) -> Result<Value, Failure> {
+/// `oxabl/schemaTable`, and its `range`s in the negotiated encoding. `uri` is
+/// `null` for a path a URI cannot name.
+fn database_value(
+    database: &SchemaTreeDatabase,
+    context: &SchemaContext,
+) -> Result<Value, Failure> {
     let mut value = serde_json::to_value(database).map_err(Failure::render)?;
-    value["uri"] = json!(uri_of(&database.path, uris));
+    value["uri"] = json!(uri_of(&database.path, &context.uris));
+    let text = read_text(&database.path, context.decoding);
+    let rope = Rope::from_str(&text);
+    place_spans(&mut value, &rope, &context.encoding);
     Ok(value)
 }
 
@@ -213,22 +252,66 @@ fn uri_of(path: &Path, uris: &ClientUriMap) -> Option<String> {
         .map(|uri| uri.as_str().to_string())
 }
 
-fn one_table(
-    database: &SchemaDatabase,
-    mut table: SchemaTable,
-    (encoding, uris): (&PositionEncodingKind, &ClientUriMap),
-) -> Result<Value, Failure> {
-    let rope = Rope::from_str(&database.text);
-    table.place(&mut |span| range(&rope, span.start, span.end, encoding));
+/// The table answer with its `uri` and its `range`s. `Value::Null` when the
+/// database has no such table.
+fn one_table(answer: Option<SchemaTableAnswer>, context: &SchemaContext) -> Result<Value, Failure> {
+    let Some(answer) = answer else {
+        return Ok(Value::Null);
+    };
+    let text = read_text(&answer.database.path, context.decoding);
+    let rope = Rope::from_str(&text);
+    let mut table = serde_json::to_value(&answer.table).map_err(Failure::render)?;
+    place_spans(&mut table, &rope, &context.encoding);
+    let mut database = serde_json::to_value(&answer.database).map_err(Failure::render)?;
+    database["uri"] = json!(uri_of(&answer.database.path, &context.uris));
     Ok(json!({
-        "database": {
-            "name": database.name,
-            "path": database.path.to_string_lossy(),
-            "uri": uri_of(&database.path, uris),
-            "complete": database.complete,
-        },
-        "table": serde_json::to_value(&table).map_err(Failure::render)?,
+        "database": database,
+        "table": table,
     }))
+}
+
+/// The text of a `.df` file, read with the configured source encoding. A file
+/// that cannot be read gives no ranges; the answer's `problems` say why.
+fn read_text(path: &Path, decoding: SourceDecoding) -> String {
+    EncodedFileSystem::new(decoding)
+        .read(path)
+        .map(|text| text.to_string())
+        .unwrap_or_default()
+}
+
+/// Replace every `span` of the serialized tree with a `range`, in the
+/// negotiated position encoding. The protocol carries byte spans; the LSP
+/// surface carries ranges. A `span` of `null` becomes a `range` of `null`.
+fn place_spans(value: &mut Value, rope: &Rope, encoding: &PositionEncodingKind) {
+    match value {
+        Value::Object(map) => {
+            if let Some(span) = map.remove("span") {
+                let range = span_range(&span, rope, encoding);
+                map.insert("range".to_string(), range);
+            }
+            for child in map.values_mut() {
+                place_spans(child, rope, encoding);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                place_spans(item, rope, encoding);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn span_range(span: &Value, rope: &Rope, encoding: &PositionEncodingKind) -> Value {
+    let (Some(start), Some(end)) = (
+        span.get("start").and_then(Value::as_u64),
+        span.get("end").and_then(Value::as_u64),
+    ) else {
+        return Value::Null;
+    };
+    let start = u32::try_from(start).unwrap_or(u32::MAX);
+    let end = u32::try_from(end).unwrap_or(u32::MAX);
+    serde_json::to_value(range(rope, start, end, encoding)).unwrap_or(Value::Null)
 }
 
 fn range(rope: &Rope, start: u32, end: u32, encoding: &PositionEncodingKind) -> TextRange {

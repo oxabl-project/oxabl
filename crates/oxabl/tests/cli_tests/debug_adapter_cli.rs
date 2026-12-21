@@ -368,6 +368,32 @@ fn terminate_in_a_long_statement_of_an_avm_that_the_adapter_started_confirms_the
     dap.disconnect();
 }
 
+// The thread that reads the standard output can deliver the wrapper's line after the start is
+// over. The fake writes the line only at the first resume here, so the adapter is always past its
+// start when the line comes: the line still names the AVM, and it is not shown.
+#[test]
+fn the_line_with_the_process_id_names_the_avm_when_it_comes_after_the_start() {
+    let project = Project::new();
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({"adapterID": "oxabl"}));
+    let mut arguments = project.launch_arguments("blocked.p");
+    arguments["env"] = json!({"OXABL_FAKE_AVM_LATE_PROCESS_ID": "1"});
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    dap.ok("configurationDone", Value::Null);
+    dap.wait_for_output("stdout", "blocked started");
+
+    let response = dap.request("terminate", Value::Null);
+    assert_eq!(response["success"], true, "{response}");
+    dap.event("terminated");
+    let output = dap.output("stdout");
+    assert!(
+        !output.contains("oxabl-debug-pid:"),
+        "the wrapper's line is shown: {output}"
+    );
+    dap.disconnect();
+}
+
 /// An AVM behind a shell that a kill of the shell does not reach, as `docker exec` is: the shell
 /// starts the fake in the background and writes its process id to `pidfile`.
 #[cfg(unix)]

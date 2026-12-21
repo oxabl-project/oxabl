@@ -59,6 +59,7 @@
 
 mod collect;
 mod dump;
+pub mod except;
 pub mod listing;
 mod model;
 mod resolve;
@@ -507,6 +508,7 @@ pub fn analyze_flow_inherited(
             write: r.write,
             passed: r.passed,
             opaque: r.skipped,
+            stmt: r.stmt,
         })
         .collect();
     references.sort_by_key(|r| r.at.start);

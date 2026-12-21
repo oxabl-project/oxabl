@@ -1,0 +1,85 @@
+ADD TABLE "t-z"
+  AREA "Schema Area"
+  DUMP-NAME "t-z"
+
+ADD FIELD "f" OF "t-z" AS character 
+  FORMAT "x(8)"
+  INITIAL ""
+  POSITION 2
+  MAX-WIDTH 16
+  ORDER 10
+
+ADD INDEX "i" ON "t-z" 
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "f" ASCENDING 
+
+ADD TABLE "t1"
+  AREA "Schema Area"
+  DUMP-NAME "t1"
+
+ADD FIELD "f" OF "t1" AS character 
+  FORMAT "x(8)"
+  INITIAL ""
+  POSITION 2
+  MAX-WIDTH 16
+  ORDER 10
+
+ADD INDEX "i" ON "t1" 
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "f" ASCENDING 
+
+ADD TABLE "tA"
+  AREA "Schema Area"
+  DUMP-NAME "tA"
+
+ADD FIELD "f" OF "tA" AS character 
+  FORMAT "x(8)"
+  INITIAL ""
+  POSITION 2
+  MAX-WIDTH 16
+  ORDER 10
+
+ADD INDEX "i" ON "tA" 
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "f" ASCENDING 
+
+ADD TABLE "tb"
+  AREA "Schema Area"
+  DUMP-NAME "tb"
+
+ADD FIELD "f" OF "tb" AS character 
+  FORMAT "x(8)"
+  INITIAL ""
+  POSITION 2
+  MAX-WIDTH 16
+  ORDER 10
+
+ADD INDEX "i" ON "tb" 
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "f" ASCENDING 
+
+ADD TABLE "t_b"
+  AREA "Schema Area"
+  DUMP-NAME "t_b"
+
+ADD FIELD "f" OF "t_b" AS character 
+  FORMAT "x(8)"
+  INITIAL ""
+  POSITION 2
+  MAX-WIDTH 16
+  ORDER 10
+
+ADD INDEX "i" ON "t_b" 
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "f" ASCENDING 
+
+.
+PSC
+cpstream=ISO8859-1
+.
+0000001225

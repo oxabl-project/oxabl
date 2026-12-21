@@ -7,6 +7,7 @@ use std::path::Path;
 
 mod builtin_catalog;
 mod builtin_reflect;
+mod df_grammar;
 mod grammar;
 mod handle_table;
 mod progress_docs;
@@ -17,8 +18,11 @@ const KIND_RS_PATH: &str = "crates/oxabl_lexer/src/kind.rs";
 const BUILD_RS_PATH: &str = "crates/oxabl_lexer/build.rs";
 const CALLABLE_RS_PATH: &str = "crates/oxabl_lexer/src/callable.rs";
 const BUILTINS_RS_PATH: &str = "crates/oxabl_lexer/src/builtins.rs";
+const RESERVED_RS_PATH: &str = "crates/oxabl_lexer/src/reserved.rs";
 const FORMATTER_SPELLING_PATH: &str = "crates/oxabl_formatter/src/keyword_spelling.rs";
 const GRAMMAR_PATH: &str = "clients/vscode/syntaxes/abl.tmLanguage.json";
+const DF_GRAMMAR_PATH: &str = "clients/vscode/syntaxes/df.tmLanguage.json";
+const DF_GRAMMAR_SOURCE: &str = "crates/oxabl_schema/src/grammar.rs";
 const KEYWORD_DOCS_PATH: &str = "crates/oxabl_pipeline/src/keyword_docs.rs";
 const SNIPPETS_JSON_PATH: &str = "clients/vscode/snippets/abl.json";
 const SNIPPETS_RS_PATH: &str = "crates/oxabl_pipeline/src/completion/snippets.rs";
@@ -41,11 +45,13 @@ pub(crate) const UNRESERVED_FUNCTION_ABBREVS: &[(&str, &str)] = &[
 /// Functions that real code calls but the function index does not list: the
 /// settable MEMPTR and codepage forms (`SET-SIZE(m) = 16`) and the case
 /// conversions. OS-DIR is the `INPUT FROM OS-DIR(path)` source; the byte-order
-/// names are the constants `SET-BYTE-ORDER(m) = BIG-ENDIAN` takes.
+/// names are the constants `SET-BYTE-ORDER(m) = BIG-ENDIAN` takes. LAST-KEY is
+/// the hyphenated spelling of the LASTKEY function.
 pub(crate) const UNINDEXED_FUNCTIONS: &[&str] = &[
     "big-endian",
     "fix-codepage",
     "host-byte-order",
+    "last-key",
     "little-endian",
     "lower",
     "os-dir",
@@ -735,6 +741,43 @@ pub fn generate_kind_enum(keywords: &[Keyword]) -> String {
     output.push_str("    /// Include positional argument reference: {0}, {1}, {2}, etc.\n");
     output.push_str("    IncludeArgReference,\n");
     output.push_str("}\n");
+    output.push_str(&generate_kind_list(&output));
+    output
+}
+
+/// `Kind::COUNT` and `Kind::ALL`, read from the variant lines of the generated
+/// enum, so a table indexed by `kind as usize` can be built at compile time.
+fn generate_kind_list(enum_text: &str) -> String {
+    let variants: Vec<&str> = enum_text
+        .lines()
+        .filter_map(|line| line.strip_prefix("    ")?.strip_suffix(','))
+        .filter(|name| name.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .collect();
+    let mut output = String::new();
+    output.push_str("\nimpl Kind {\n");
+    output.push_str("    /// The number of kinds.\n");
+    output.push_str(&format!(
+        "    pub const COUNT: usize = {};\n\n",
+        variants.len()
+    ));
+    output
+        .push_str("    /// Every kind, in the order of the enum: `Kind::ALL[k as usize] == k`.\n");
+    output.push_str("    pub const ALL: [Kind; Kind::COUNT] = [\n");
+    for variant in &variants {
+        output.push_str(&format!("        Kind::{variant},\n"));
+    }
+    output.push_str("    ];\n");
+    output.push_str("}\n\n");
+    output.push_str("const _: () = {\n");
+    output.push_str("    let mut index = 0;\n");
+    output.push_str("    while index < Kind::COUNT {\n");
+    output.push_str("        assert!(Kind::ALL[index] as usize == index);\n");
+    output.push_str("        index += 1;\n");
+    output.push_str("    }\n");
+    output.push_str("    // `IncludeArgReference` is the last kind of the enum, so no kind\n");
+    output.push_str("    // follows the ones that `ALL` holds.\n");
+    output.push_str("    assert!(Kind::IncludeArgReference as usize + 1 == Kind::COUNT);\n");
+    output.push_str("};\n");
     output
 }
 
@@ -799,7 +842,7 @@ pub fn generate_build_rs(keywords: &[Keyword]) -> String {
     output
 }
 
-/// Generate a keyword matching function
+/// Generate the table of keyword spellings that the lexer's matcher hashes.
 /// The `alternates` map contains keywords that have both space and hyphen forms
 /// (e.g., "ACTIVE WINDOW" -> "ACTIVE-WINDOW" if both exist in sources)
 pub fn generate_keyword_match(
@@ -808,24 +851,6 @@ pub fn generate_keyword_match(
 ) -> String {
     let mut output = String::new();
 
-    output.push_str("/// Match a string to a keyword Kind\n");
-    output.push_str("/// Handles ABL prefix abbreviations and case-insensitive matching\n");
-    output.push_str("/// e.g., \"def\", \"defi\", \"defin\", \"define\" all match Kind::Define\n");
-    output.push_str(
-        "// Generated keyword dispatch table; length is bounded by the ABL keyword catalog.\n",
-    );
-    output.push_str("#[allow(clippy::too_many_lines)]\n");
-    output.push_str("pub fn match_keyword(s: &str) -> Option<Kind> {\n");
-    output.push_str("    const MAX_KEYWORD_LEN: usize = 64;\n");
-    output.push_str("    let bytes = s.as_bytes();\n");
-    output.push_str("    if bytes.is_empty() || bytes.len() > MAX_KEYWORD_LEN {\n");
-    output.push_str("        return None;\n");
-    output.push_str("    }\n");
-    output.push_str("    let mut buf = [0u8; MAX_KEYWORD_LEN];\n");
-    output.push_str("    for (i, &b) in bytes.iter().enumerate() {\n");
-    output.push_str("        buf[i] = b.to_ascii_lowercase();\n");
-    output.push_str("    }\n");
-    output.push_str("    let lower = &buf[..bytes.len()];\n");
     // Track all string -> Kind mappings, detecting collisions
     let mut match_to_kind: HashMap<String, String> = HashMap::new();
     let mut collisions: Vec<(String, String, String)> = Vec::new();
@@ -889,40 +914,38 @@ pub fn generate_keyword_match(
         );
     }
 
-    // Dispatch on length and the first byte before comparing spellings.
-    let mut buckets = std::collections::BTreeMap::<(usize, u8), Vec<_>>::new();
-    for (spelling, kind) in &match_to_kind {
-        buckets
-            .entry((spelling.len(), spelling.as_bytes()[0]))
-            .or_default()
-            .push((spelling, kind));
-    }
-    output.push_str("    match (lower.len(), buf[0]) {\n");
-    for ((length, first), mut entries) in buckets {
-        entries.sort_by(|a, b| a.0.cmp(b.0));
-        output.push_str(&format!("        ({length}, {first}) => match lower {{\n"));
-        for (spelling, kind) in entries {
-            output.push_str(&format!(
-                "            b\"{spelling}\" => Some(Kind::{kind}),\n"
-            ));
-        }
-        output.push_str("            _ => None,\n");
-        output.push_str("        },\n");
-    }
+    output.push_str(&spelling_table(&match_to_kind));
+    output
+}
 
-    output.push_str("        _ => None,\n");
-    output.push_str("    }\n");
-    output.push_str("}\n\n");
-
-    // Emit a compile-time assertion that the longest keyword fits in the stack buffer
-    let longest = match_to_kind.keys().map(|s| s.len()).max().unwrap_or(0);
+/// The table of keyword spellings that `oxabl_lexer`'s `keywords.rs` builds
+/// its hash table from at compile time: each spelling in lower case with its
+/// kind, sorted by spelling.
+fn spelling_table(match_to_kind: &HashMap<String, String>) -> String {
+    assert!(
+        match_to_kind.keys().all(|s| !s.is_empty()
+            && s.len() <= 64
+            && s.is_ascii()
+            && *s == s.to_ascii_lowercase()),
+        "every spelling is lower case ASCII of 1 to 64 bytes"
+    );
+    let mut spellings: Vec<(&String, &String)> = match_to_kind.iter().collect();
+    spellings.sort();
+    let mut output = String::new();
+    output
+        .push_str("/// Every keyword spelling, in lower case, with its kind: each name from its\n");
+    output
+        .push_str("/// shortest abbreviation to its full length. `keywords.rs` builds the hash\n");
+    output.push_str("/// table of the keyword matcher from it at compile time.\n");
     output.push_str(&format!(
-        "// Compile-time check: longest keyword ({} bytes) fits in match_keyword() stack buffer\n",
-        longest
+        "pub(crate) static SPELLINGS: [(&[u8], Kind); {}] = [\n",
+        spellings.len()
     ));
-    output.push_str("#[allow(clippy::assertions_on_constants)]\n");
-    output.push_str(&format!("const _: () = assert!({} <= 64);\n", longest));
-
+    for (spelling, kind) in spellings {
+        let escaped = spelling.replace('\\', "\\\\").replace('"', "\\\"");
+        output.push_str(&format!("    (b\"{escaped}\", Kind::{kind}),\n"));
+    }
+    output.push_str("];\n");
     output
 }
 
@@ -960,7 +983,7 @@ pub fn generate_callable_rs(keywords: &[Keyword]) -> String {
     output.push_str("/// // - TRIM(x)          -> Kind::Trim\n");
     output.push_str("/// ```\n");
     output.push_str("#[inline]\n");
-    output.push_str("pub fn is_callable_kind(kind: Kind) -> bool {\n");
+    output.push_str("pub const fn is_callable_kind(kind: Kind) -> bool {\n");
     output.push_str("    matches!(\n");
     output.push_str("        kind,\n");
     output.push_str("        Kind::Identifier\n");
@@ -1088,6 +1111,79 @@ pub fn generate_builtins_rs(function_names: &[String], keywords: &[Keyword]) -> 
     );
 
     output
+}
+
+/// Generate the `reserved.rs` file with every official reserved ABL keyword
+/// spelling a schema name cannot use.
+///
+/// The source is the official reserved list before the TOML overrides: those
+/// overrides also mark words reserved for the lexer's own needs, but a user
+/// table or field may still have such a name. Multi-word keywords, operators
+/// and preprocessor directives are not names. A documented minimum
+/// abbreviation adds every legal prefix of its keyword.
+pub fn generate_reserved_rs(keywords: &[Keyword]) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for keyword in keywords {
+        if !is_name_word(&keyword.name) {
+            continue;
+        }
+        let full = keyword.name.to_ascii_lowercase();
+        if let Some(abbreviation) = keyword.min_abbreviation.as_deref()
+            && abbreviation.len() <= full.len()
+            && full[..abbreviation.len()].eq_ignore_ascii_case(abbreviation)
+        {
+            for length in abbreviation.len()..full.len() {
+                names.push(full[..length].to_string());
+            }
+        }
+        names.push(full);
+    }
+    names.sort();
+    names.dedup();
+
+    let mut output = String::new();
+    output.push_str("// Generated by oxabl_codegen - DO NOT EDIT\n\n");
+    output.push_str("//! Official reserved ABL keywords that cannot be a schema name.\n\n");
+    output.push_str(&format!(
+        "/// Sorted, ASCII-lowercased reserved keyword spellings ({} entries).\n",
+        names.len()
+    ));
+    output.push_str("pub static RESERVED_KEYWORDS: &[&str] = &[\n");
+    for name in &names {
+        output.push_str(&format!("    \"{name}\",\n"));
+    }
+    output.push_str("];\n\n");
+    output.push_str(
+        "/// Returns `true` if `word` is an official reserved ABL keyword or a legal\n\
+         /// abbreviation of one, in any ASCII case.\n\
+         pub fn is_reserved_keyword(word: &str) -> bool {\n\
+         \x20   const MAX_KEYWORD_LEN: usize = 64;\n\
+         \x20   let bytes = word.as_bytes();\n\
+         \x20   if bytes.is_empty() || bytes.len() > MAX_KEYWORD_LEN || !word.is_ascii() {\n\
+         \x20       return false;\n\
+         \x20   }\n\
+         \x20   let mut folded = [0_u8; MAX_KEYWORD_LEN];\n\
+         \x20   for (slot, byte) in folded.iter_mut().zip(bytes) {\n\
+         \x20       *slot = byte.to_ascii_lowercase();\n\
+         \x20   }\n\
+         \x20   RESERVED_KEYWORDS\n\
+         \x20       .binary_search_by(|entry| entry.as_bytes().cmp(&folded[..bytes.len()]))\n\
+         \x20       .is_ok()\n\
+         }\n",
+    );
+    output
+}
+
+/// Whether an official keyword spelling is one ABL name: an ASCII letter first,
+/// then the characters a schema name may contain. Multi-word keywords, `&`
+/// directives and operators are not names.
+fn is_name_word(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || b"#$%&-_".contains(&byte))
 }
 
 /// One documented statement, built-in function or system handle.
@@ -1252,7 +1348,7 @@ fn generate_keyword_docs_rs(
     out
 }
 
-/// Generate the complete kind.rs file (enum + match function)
+/// Generate the complete kind.rs file (enum + keyword spelling table)
 pub fn generate_kind_rs(keywords: &[Keyword], alternates: &HashMap<String, String>) -> String {
     let mut output = String::new();
 
@@ -1262,7 +1358,7 @@ pub fn generate_kind_rs(keywords: &[Keyword], alternates: &HashMap<String, Strin
     // Kind enum
     output.push_str(&generate_kind_enum(keywords));
 
-    // Match function
+    // Keyword spelling table
     output.push('\n');
     output.push_str(&generate_keyword_match(keywords, alternates));
 
@@ -1337,8 +1433,11 @@ fn write_handle_table() {
 }
 
 /// Fill the grammar template (default `resources/abl.tmLanguage.template.json`)
-/// and write the grammar.
+/// and write the grammar. With no template argument it also writes the `.df`
+/// grammar, from `resources/df.tmLanguage.template.json` and the keyword lists
+/// of `crates/oxabl_schema/src/grammar.rs`.
 fn write_grammar(resources_dir: &Path, template: Option<&str>) {
+    let both = template.is_none();
     let template = template.map_or_else(
         || resources_dir.join("abl.tmLanguage.template.json"),
         |path| path.into(),
@@ -1348,6 +1447,34 @@ fn write_grammar(resources_dir: &Path, template: Option<&str>) {
         std::process::exit(1);
     });
     write_generated_file(GRAMMAR_PATH, &content).expect("Failed to write abl.tmLanguage.json");
+    if both {
+        write_df_grammar(resources_dir);
+    }
+}
+
+/// Fill the `.df` grammar template and write the `.df` grammar. The keyword
+/// lists come from the text of the schema parser's `grammar.rs`.
+fn write_df_grammar(resources_dir: &Path) {
+    let root = resources_dir.parent().unwrap_or(resources_dir);
+    let template = resources_dir.join("df.tmLanguage.template.json");
+    let source = root.join(DF_GRAMMAR_SOURCE);
+    let content = df_grammar::generate(&template, &source).unwrap_or_else(|e| {
+        eprintln!("grammar (df): {e}");
+        std::process::exit(1);
+    });
+    if let Err(error) = write_generated_file(DF_GRAMMAR_PATH, &content) {
+        eprintln!("grammar (df): {error}");
+        std::process::exit(1);
+    }
+}
+
+/// Write the reserved keyword table without adding an `expect` to a generated
+/// file path: the codegen crate's ratchet counts those.
+fn write_reserved(content: &str) {
+    if let Err(error) = write_generated_file(RESERVED_RS_PATH, content) {
+        eprintln!("reserved: {error}");
+        std::process::exit(1);
+    }
 }
 
 fn write_generated_file(relative_path: &str, content: &str) -> std::io::Result<()> {
@@ -1458,6 +1585,9 @@ fn main() {
         reserved_path.display()
     );
     let reserved_keywords = parse_reserved_keywords(&reserved_path);
+    // Generate before the TOML overrides: those also mark words reserved for
+    // the lexer, which a user routine or schema name may still use.
+    let reserved_rs = generate_reserved_rs(&reserved_keywords);
     // What the language reserves, for the docs. The overrides mark keywords
     // reserved for the lexer, which a user routine may still be named.
     let official_reserved: HashSet<String> = reserved_keywords
@@ -1539,6 +1669,7 @@ fn main() {
             let content = generate_builtins_rs(&function_names, &keywords);
             write_generated_file(BUILTINS_RS_PATH, &content).expect("Failed to write builtins.rs");
         }
+        "reserved" => write_reserved(&reserved_rs),
         "formatter-spelling" => {
             let content = generate_formatter_spelling_rs(&keywords);
             write_generated_file(FORMATTER_SPELLING_PATH, &content)
@@ -1605,6 +1736,8 @@ fn main() {
             write_generated_file(BUILTINS_RS_PATH, &builtins_content)
                 .expect("Failed to write builtins.rs");
 
+            write_reserved(&reserved_rs);
+
             let doc_entries = parse_keyword_docs(&json_path);
             let docs_content =
                 generate_keyword_docs_rs(&doc_entries, &keywords, &official_reserved);
@@ -1628,10 +1761,11 @@ fn main() {
             eprintln!("Usage: cargo run -p oxabl_codegen [command]");
             eprintln!("Commands:");
             eprintln!("  all      - Write all generated files (default)");
-            eprintln!("  kind     - Write kind.rs (enum + match function)");
+            eprintln!("  kind     - Write kind.rs (enum + keyword spelling table)");
             eprintln!("  atoms    - Write build.rs (atom list)");
             eprintln!("  callable - Write callable.rs (is_callable_kind function)");
             eprintln!("  builtins - Write builtins.rs (built-in function registry)");
+            eprintln!("  reserved - Write reserved.rs (schema name keyword table)");
             eprintln!("  keyword-docs - Write the pipeline's keyword documentation table (hover)");
             eprintln!(
                 "  snippets - Write the server's snippet table from the extension's abl.json"

@@ -44,6 +44,8 @@
 //!   no lock phrase);
 //! - a re-find by anything other than `ROWID` or `RECID` equality;
 //! - `GET CURRENT ... EXCLUSIVE-LOCK`;
+//! - a table that a base class the index cannot read may shadow with a
+//!   temp-table or buffer of the same name;
 //! - a file the scope analysis cannot judge: a recovered parse, an unexpanded
 //!   include, or a file past its work budget.
 //!
@@ -100,7 +102,7 @@ enum Upgrade {
 
 /// The findings over an analysed file.
 pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> Vec<Diagnostic> {
-    if not_judged(scopes) {
+    if not_judged(scopes, ctx) {
         return Vec::new();
     }
     let upgrades = upgrades(program, ctx.pools, ctx.source);
@@ -114,6 +116,7 @@ pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> V
         if x.kind != ReadKind::Find
             || x.lock != Lock::Explicit(LockMode::ExclusiveLock)
             || x.buffer.is_none()
+            || x.unread
         {
             continue;
         }

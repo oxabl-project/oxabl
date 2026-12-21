@@ -177,6 +177,10 @@ pub enum UnknownReason {
     NoSchema,
     /// The schema does not have the table, so its fields are not known.
     UnknownTable,
+    /// The name may be a table of the schema that the file cannot show: an
+    /// abbreviation of two tables, a name an unread include or class can
+    /// define. A use of it may be a use of a table of the schema.
+    UnplacedTable,
     /// A `GET` without a lock phrase takes the lock its query was opened
     /// with, and the file opens it nowhere before.
     QueryLock,
@@ -203,6 +207,7 @@ impl UnknownReason {
             UnknownReason::DynamicBuffer => "dynamic-buffer",
             UnknownReason::NoSchema => "no-schema",
             UnknownReason::UnknownTable => "unknown-table",
+            UnknownReason::UnplacedTable => "unplaced-table",
             UnknownReason::QueryLock => "query-lock",
             UnknownReason::Callee => "callee",
             UnknownReason::UnitOrder => "unit-order",
@@ -239,6 +244,10 @@ pub struct Buffer {
     pub unknown: Vec<Unknown>,
     /// References to the buffer, all kinds.
     pub references: u32,
+    /// The table is a table of the schema that an unread superclass may define
+    /// a record of the same name for: a use of the buffer is a use of the
+    /// table only if no such record exists.
+    pub unread: bool,
 }
 
 impl Buffer {
@@ -257,6 +266,12 @@ impl Buffer {
         )
     }
 }
+
+// The size of a reference is locked: the unit has one for each record or field
+// it names. The check runs on 64-bit targets only. Raise the bound only on
+// purpose.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Reference>() <= 32);
 
 /// One reference to a buffer, resolved: a buffer position (`FIND b`,
 /// `CREATE b`), a buffer name in an expression (`AVAILABLE b`), or a field.
@@ -278,6 +293,9 @@ pub struct Reference {
     /// In a statement of a form the model does not know, which may change
     /// the record (of a temp-table too).
     pub opaque: bool,
+    /// The statement of a reference found in a statement's tokens (a field, a
+    /// buffer name in an expression); `None` for a name in a record phrase.
+    pub stmt: Option<NodeId>,
 }
 
 /// What makes a block a transaction block implicitly.
@@ -502,6 +520,15 @@ pub struct RecordRead {
     /// known, for a `GET`, or when text the file does not show may stand
     /// there.
     pub phrase: Option<Span>,
+    /// The table may be a record that an unread superclass defines instead
+    /// (see [`Buffer::unread`]).
+    pub unread: bool,
+    /// The table is an unknown name that a table of the schema may stand for:
+    /// the name is the start of a table name, or a definition that the file
+    /// does not show (an unread superclass, the includer of a fragment) may
+    /// bind it to one. A search of it may be a search of a table, so it is a
+    /// gap in the usage and not a table that no search can reach.
+    pub unplaced: bool,
 }
 
 /// Whether a write to a record read's buffer may run after the read, in its

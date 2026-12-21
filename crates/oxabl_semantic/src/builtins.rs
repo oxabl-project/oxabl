@@ -88,7 +88,7 @@ pub(crate) fn seeded_symbol(index: u32) -> &'static Symbol {
 pub(crate) fn system_handle_atom(names: &FoldedNames, id: FoldedNameId) -> Option<OxablAtom> {
     let idx = id.index();
     if idx < names.base_len() && names.base_len() == SYSTEM_HANDLES.len() {
-        debug_assert_eq!(names.text(id), SEED.symbols[idx].name.as_ref());
+        debug_assert_eq!(names.text(id), SEED.symbols[idx].name.as_str());
         Some(SEED.symbols[idx].name.clone())
     } else {
         None

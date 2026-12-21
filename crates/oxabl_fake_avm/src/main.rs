@@ -31,6 +31,27 @@
 //! classic debug protocol while it runs `<program>` in a small model of ABL
 //! (`debug/mod.rs`).
 //!
+//! A fourth form makes a database: `oxabl_fake_avm --create-db <path>` writes the
+//! empty file `<path>.db`, as `prodb <path> empty` does, and fails with exit
+//! code 1 when `FAKE_AVM_CREATE_FAIL=1` or the file is there. A worker started
+//! with `--db <path>` after its program connects that database alone (single
+//! user), under the logical name that is the last part of the path (`--ld
+//! <name>` gives another, as `-ld` does), and fails when `<path>.db` is not
+//! there. `DUMPDF <req> <ldb> <file>` writes the
+//! `.df` text of a database (the `df` of the environment file, or the text of
+//! `<path>.db` for a scratch database) and answers `DUMPED`, or `FAILED` when
+//! the database has a `dump_error` or is not connected. `SCRATCH <id> <path>`
+//! names the scratch database, and `LOADDF <req> <ldb> <file>` appends the
+//! text of the file to it and answers `LOADED`, `LOADERR` with the text after
+//! the first `FAKE-LOAD-ERROR` of the file (and loads nothing), or `FAILED`
+//! when the worker is not a scratch worker: `SCRATCH` was not sent, it
+//! connects more than one database, or `<ldb>` is not the one that `SCRATCH`
+//! named. `FAKE_AVM_NO_SCRATCH_CHECK=1` leaves that check out, and
+//! `FAKE_AVM_EXIT_ON_DF=1` ends the worker on a dump or a load. A load that
+//! happens is `load <ldb>` in `FAKE_AVM_LOG`. A worker that had a `DUMPDF`
+//! logs `quit schema-dir present` or `gone` on `QUIT`, by whether the directory
+//! of the last dump file is still there.
+//!
 //! A `HELLO` with a third field names a startup program, which the fake runs
 //! before it answers (`startup.rs`: `FAKE-ALIAS <alias> <ldb>`, `FAKE-FAIL
 //! <text>`, `FAKE-FAIL-HEX <hex>`, `FAKE-STOP`, `FAKE-QUIT`, `FAKE-OUT <text>`,
@@ -50,6 +71,7 @@
 //! `FAKE-FAIL-NAMED` (an error whose text quotes the file name as the compiler
 //! sees it), `FAKE-FAIL-ONCE` (the first compile only), `FAKE-FAIL-TWICE` (the first two compiles), `FAKE-FAIL-SILENT` (a
 //! failure with no message), `FAKE-WARN`,
+//! `FAKE-WARN-DLC` (a warning that names a file below the DLC by its absolute path),
 //! `FAKE-WARN-NOPOS` (a warning with a number and no file, row or column),
 //! `FAKE-CRASH` (exit 1), `FAKE-CRASH-ONCE`, `FAKE-HANG`, `FAKE-SLOW` (two
 //! seconds before the outputs), `FAKE-NO-OUTPUT` (success with no output
@@ -74,7 +96,11 @@
 //! its page headers and block table, the debug list, the preprocessed text,
 //! the text XREF with its code page rows, and the XML XREF with its default
 //! namespace, `Source-guid`, and `File-num` and `Line-num` as child elements.
-//! The faults of a source apply as for `COMPILE`.
+//! The faults of a source apply as for `COMPILE`. As the real view part does,
+//! it writes the viewer procedure `<stage>/gen/v-<options>-<kind>.p` for the
+//! first view of a shape and, for a later view of the shape, ends the process
+//! with exit 0 and no reply (error 293 on standard error) when that file of
+//! the stage is not there.
 //!
 //! On Windows the `file` of a `MSG` line, and that name in its text, has `\`
 //! for each `/`, as `_progres.exe` writes them (`.\.oxabl\...` for the copy
@@ -114,6 +140,7 @@ mod log;
 mod model;
 mod propath;
 mod schema;
+mod schema_df;
 mod session;
 mod startup;
 
@@ -175,6 +202,7 @@ fn outside_the_protocol(args: &[String]) -> Option<Result<(), String>> {
         return Some(result);
     }
     match args.as_slice() {
+        [flag, path] if flag == "--create-db" => Some(schema_df::create_database(path)),
         [start, target] if start == "-p" || start == "-new" => {
             Some(compile::runtime::run(start, target))
         }
@@ -224,9 +252,13 @@ fn main() {
         std::process::exit(2);
     };
     let mut env_file = std::env::var_os("FAKE_AVM_ENV").map(PathBuf::from);
+    let mut scratch_db = None;
+    let mut logical_name = None;
     while let Some(arg) = args.next() {
         match (arg.as_str(), args.next()) {
             ("--env", Some(file)) => env_file = Some(PathBuf::from(file)),
+            ("--db", Some(path)) => scratch_db = Some(path),
+            ("--ld", Some(name)) => logical_name = Some(name),
             ("--build-id", Some(id)) => note_build_id(&id),
             _ => {
                 eprintln!("unknown argument {arg}");
@@ -238,13 +270,19 @@ fn main() {
         eprintln!("{message}");
         std::process::exit(2);
     }
-    let model = match Model::load(env_file.as_deref()) {
+    let mut model = match Model::load(env_file.as_deref()) {
         Ok(model) => model,
         Err(message) => {
             eprintln!("{message}");
             std::process::exit(2);
         }
     };
+    if let Some(path) = scratch_db
+        && let Err(message) = schema_df::connect_scratch(&mut model, &path, logical_name.as_deref())
+    {
+        eprintln!("{message}");
+        std::process::exit(2);
+    }
     let faults = faults::Faults::from_env();
     log::append(faults.log.as_deref(), "start");
     if let Some(delay) = faults.start_delay {
@@ -255,6 +293,8 @@ fn main() {
         faults,
         compiler: compile::Compiler::default(),
         raw_requests: 0,
+        scratch: None,
+        dump_dir: None,
     };
     let stdin = io::stdin();
     let mut input = BufReader::new(stdin.lock());

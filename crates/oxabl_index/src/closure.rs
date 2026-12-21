@@ -22,6 +22,9 @@ const TARGET_FILE: FileId = FileId::new(1);
 pub struct ConditionalIncludeName<'a> {
     pub name: &'a str,
     pub computed_name: bool,
+    /// Every enclosing condition of the reference was decided
+    /// ([`ConditionalInclude::decided`](crate::ConditionalInclude::decided)).
+    pub decided: bool,
 }
 
 /// What one target read.
@@ -130,24 +133,24 @@ fn closure(
         .rev()
         .map(|n| (n.name.to_string(), n.computed_name, None, 0))
         .collect();
+    // One entry stands for every reference of a name, so it is decided only
+    // when each of them is.
+    let undecided: FxHashSet<&str> = names
+        .iter()
+        .filter(|n| !n.decided)
+        .map(|n| n.name)
+        .collect();
 
     while let Some((name, computed, via, depth)) = work.pop() {
         if !seen.insert(name.clone()) {
             continue;
         }
+        let decided = via.is_none() && !undecided.contains(name.as_str());
         let path = (!computed)
             .then(|| includes.fs.resolve_include(includes.include_paths, &name))
             .flatten();
         let Some(path) = path else {
-            out.push(ConditionalIncludeClosure {
-                name,
-                via,
-                path: None,
-                reaches: Vec::new(),
-                unresolved: Vec::new(),
-                complete: false,
-                references: Vec::new(),
-            });
+            out.push(ConditionalIncludeClosure::unread(name, via, decided, None));
             continue;
         };
         let key = normalize_lexically(&path);
@@ -155,15 +158,12 @@ fn closure(
             .entry(key.clone())
             .or_insert_with(|| expand(&path, &key, &name, includes, expansions, references));
         let Some(expanded) = expanded else {
-            out.push(ConditionalIncludeClosure {
+            out.push(ConditionalIncludeClosure::unread(
                 name,
                 via,
-                path: Some(key),
-                reaches: Vec::new(),
-                unresolved: Vec::new(),
-                complete: false,
-                references: Vec::new(),
-            });
+                decided,
+                Some(key),
+            ));
             continue;
         };
         let read = &expanded.read;
@@ -175,6 +175,7 @@ fn closure(
         }
         out.push(ConditionalIncludeClosure {
             via,
+            decided,
             path: Some(key.clone()),
             reaches: read
                 .reaches
@@ -320,6 +321,7 @@ mod tests {
             let names = [ConditionalIncludeName {
                 name: "t.i",
                 computed_name: false,
+                decided: false,
             }];
             let closure =
                 conditional_include_closure_cached(&names, &includes, &expansions, &mut |_| {
@@ -333,5 +335,58 @@ mod tests {
         assert_eq!(reaches(&["/src", "/a"]), [PathBuf::from("/a/inner.i")]);
         let reads = fs.reads.lock().unwrap();
         assert_eq!(reads[Path::new("/src/t.i")], 2, "one read per search path");
+    }
+
+    /// The entries of the closure of `names`, as `(name, via, decided)`.
+    fn decided(files: &[(&str, &str)], names: &[(&str, bool)]) -> Vec<(String, bool, bool)> {
+        let mut fs = InMemoryFileSystem::new();
+        for (path, text) in files {
+            fs.insert(PathBuf::from(*path), *text);
+        }
+        let paths = vec![PathBuf::from("/src")];
+        let predefined = PreprocessorConfig::default();
+        let includes = IncludeContext {
+            fs: &fs,
+            include_paths: &paths,
+            root_relative_paths: &[],
+            predefined: &predefined,
+        };
+        let names: Vec<ConditionalIncludeName<'_>> = names
+            .iter()
+            .map(|(name, decided)| ConditionalIncludeName {
+                name,
+                computed_name: false,
+                decided: *decided,
+            })
+            .collect();
+        conditional_include_closure(&names, &includes)
+            .into_iter()
+            .map(|c| (c.name, c.via.is_some(), c.decided))
+            .collect()
+    }
+
+    #[test]
+    fn a_name_is_decided_when_every_reference_of_it_is() {
+        assert_eq!(
+            decided(&[], &[("a.i", true), ("b.i", false)]),
+            [("a.i".into(), false, true), ("b.i".into(), false, false)]
+        );
+        assert_eq!(
+            decided(&[], &[("a.i", true), ("a.i", false)]),
+            [("a.i".into(), false, false)]
+        );
+        assert_eq!(
+            decided(&[], &[("a.i", true), ("a.i", true)]),
+            [("a.i".into(), false, true)]
+        );
+    }
+
+    #[test]
+    fn an_include_that_a_target_skips_is_never_decided() {
+        let files = [("/src/t.i", "&IF FALSE &THEN\n{deep.i}\n&ENDIF\n")];
+        assert_eq!(
+            decided(&files, &[("t.i", true)]),
+            [("t.i".into(), false, true), ("deep.i".into(), true, false)]
+        );
     }
 }

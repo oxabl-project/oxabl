@@ -229,9 +229,14 @@ fn bail_buffer_yields_no_edits_and_server_survives() {
     let handle = thread::spawn(move || oxabl_lsp::serve_with(&server, Duration::from_millis(20)));
     let _project = handshake(&client);
 
-    // Unterminated DO → parse errors → the formatter bails → no edits.
+    // Unterminated DO in a text with another END → parse errors → the formatter
+    // bails → no edits.
     let bad = Uri::from_str("file:///bad.p").unwrap();
-    did_open(&client, &bad, "DO:\n  MESSAGE \"hi\".\n");
+    did_open(
+        &client,
+        &bad,
+        "DO:\n  MESSAGE \"hi\".\nEND.\nDO:\n  MESSAGE \"hi\".\n",
+    );
     let edits = format(&client, 2, &bad);
     assert!(edits.is_empty(), "bailing buffer must yield no edits");
 

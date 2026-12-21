@@ -640,6 +640,34 @@ fn format_exits_2_on_a_usage_or_config_error() {
 }
 
 // ===========================================================================
+// init - 0 / 2 (init_cli.rs covers every flag and source mode)
+// ===========================================================================
+
+#[test]
+fn init_exits_0_when_created_and_2_when_refused() {
+    let dir = TempDir::new().unwrap();
+    let status_create = oxabl()
+        .current_dir(dir.path())
+        .env_remove("DLC")
+        .env_remove("OXABL_TEST_INIT_ROOTS")
+        .env("PATH", dir.path().join("no-path"))
+        .arg("init")
+        .status()
+        .unwrap();
+    assert_eq!(status_create.code(), Some(0));
+
+    let status_refused = oxabl()
+        .current_dir(dir.path())
+        .env_remove("DLC")
+        .env_remove("OXABL_TEST_INIT_ROOTS")
+        .env("PATH", dir.path().join("no-path"))
+        .arg("init")
+        .status()
+        .unwrap();
+    assert_eq!(status_refused.code(), Some(2));
+}
+
+// ===========================================================================
 // Documented unreachable
 // ===========================================================================
 

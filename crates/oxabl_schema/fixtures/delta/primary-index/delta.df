@@ -1,0 +1,12 @@
+UPDATE PRIMARY INDEX "i2" ON "t"
+
+UPDATE INACTIVE INDEX "i3" OF "t"
+
+ADD INDEX "i4" ON "t"
+  AREA "Data"
+  INDEX-FIELD "f3" DESCENDING
+
+UPDATE INDEX "i1" ON "t"
+  DESCRIPTION "the first one"
+
+.

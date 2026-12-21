@@ -10,9 +10,11 @@ use oxabl_build::config::{
 };
 use oxabl_build::error::BuildError;
 use oxabl_build::plan::{PlanRequest, Probe, plan, render, render_json};
+use oxabl_build::run::Listing;
 use oxabl_build::verify::policy::Policy;
+use oxabl_workspace::dlc_sources_from_environment;
 
-use crate::{build_probe, build_run, build_view};
+use crate::{build_probe, build_run, build_view, check_delta, schema_drift};
 
 /// How many reads the watch of standard input makes before it gives up. A
 /// parent that holds the pipe writes nothing, so a stream that sends data is
@@ -110,6 +112,7 @@ pub struct Options<'a> {
     pub plan: bool,
     pub probe: bool,
     pub all: bool,
+    pub quiet: bool,
     pub files: &'a [PathBuf],
     pub since: Option<String>,
     pub json: bool,
@@ -129,6 +132,13 @@ pub struct Options<'a> {
     pub stdin: bool,
     /// Stop as a `SIGINT` does when standard input ends (hidden flag).
     pub stop_on_stdin_eof: bool,
+    /// Compare the databases of a worker with the configured `.df` files.
+    pub schema_drift: bool,
+    /// With `schema_drift`, compare the physical attributes too.
+    pub physical: bool,
+    /// Load this delta `.df` into a scratch database and compile what it can
+    /// affect.
+    pub check_delta: Option<&'a Path>,
     pub file: Option<&'a Path>,
 }
 
@@ -137,6 +147,7 @@ pub fn run(options: Options<'_>) -> ExitCode {
         plan: plan_only,
         probe,
         all,
+        quiet,
         files,
         since,
         json,
@@ -154,6 +165,9 @@ pub fn run(options: Options<'_>) -> ExitCode {
         view,
         stdin,
         stop_on_stdin_eof: stop_on_stdin_eof_requested,
+        schema_drift,
+        physical,
+        check_delta,
         file,
     } = options;
     if probe && !plan_only && !files.is_empty() {
@@ -161,11 +175,19 @@ pub fn run(options: Options<'_>) -> ExitCode {
             "--files takes effect with --plan or in a build, not with --probe alone".to_string(),
         ));
     }
+    if all && json && !plan_only && !probe && view.is_none() && !print_config {
+        return fail(&BuildError::Usage(
+            "--all lists units in the text of a build; the JSON report of a build holds every unit it touched"
+                .to_string(),
+        ));
+    }
     if stop_on_stdin_eof_requested {
         stop_on_stdin_eof();
     }
     let overlay = overlay_file(config_overlay);
-    let workspace = match BuildWorkspace::open_with(root, overlay.as_ref()) {
+    let dlc_sources = dlc_sources_from_environment();
+    let workspace = match BuildWorkspace::open_with(root, overlay.as_ref(), dlc_sources.as_deref())
+    {
         Ok(workspace) => workspace,
         Err(error) => return fail(&error),
     };
@@ -174,7 +196,9 @@ pub fn run(options: Options<'_>) -> ExitCode {
             workers: workers.map(|n| n as u32),
             no_cache,
             no_remote_cache,
-            dlc_sources: non_empty_variable("OXABL_DLC_SOURCES"),
+            dlc_sources: dlc_sources
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned()),
             cache_dir: non_empty_variable("OXABL_BUILD_CACHE_DIR"),
         };
         let mut entries = effective(&workspace.config, &workspace.layers, &overrides);
@@ -210,6 +234,12 @@ pub fn run(options: Options<'_>) -> ExitCode {
             },
         );
     }
+    if let Some(delta) = check_delta {
+        return check_delta::run(&workspace, &check_delta::Options { delta, json });
+    }
+    if schema_drift {
+        return schema_drift::run(&workspace, schema_drift::Options { json, physical });
+    }
     if probe && !plan_only {
         return build_probe::run(&workspace, json, workers);
     }
@@ -221,6 +251,11 @@ pub fn run(options: Options<'_>) -> ExitCode {
         return build_run::run(
             &workspace,
             build_run::Options {
+                listing: match (quiet, all) {
+                    (true, _) => Listing::Problems,
+                    (false, true) => Listing::All,
+                    (false, false) => Listing::Touched,
+                },
                 workers,
                 json,
                 events,

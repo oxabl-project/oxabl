@@ -242,7 +242,10 @@ scope covers the whole text. A block that the parser closed at the end of the
 text without `END` covers up to the end of the text: the parser marks it
 (`Program::unclosed_blocks`, for each block kind whose `END` the end of the
 text replaced), so that a routine the person is still writing holds the
-cursor. Both spans end at `u32::MAX`, so the scope tree needs no text length.
+cursor. The compiler accepts such a block with no error when no other `END`
+(apart from the `END` of a `CASE`) is in the text, and the parser then records
+no error; with another `END` in the text it records the missing `END`. Both
+spans end at `u32::MAX`, so the scope tree needs no text length.
 The scope at an offset (`ScopeTree::innermost_at`) is the innermost scope whose
 span holds it; completion then steps out of the implicit scope of a
 `DEFINE TEMP-TABLE` or a frame.
@@ -379,13 +382,15 @@ it reads the window from its end. The first row that matches wins.
 | A receiver joined to `:` (`obj:`, `obj:Get():`, `THIS-OBJECT:`, `SUPER:`, `Cls:`, `NEW Cls():`, `CAST(x, Cls):`) | Members | `null` |
 | `FIND [FIRST\|LAST\|NEXT\|PREV\|CURRENT]`, `FOR [EACH\|FIRST\|LAST]`, `, EACH`/`, FIRST`/`, LAST` in a `FOR` or `OPEN QUERY` header, `PRESELECT EACH`, `DO FOR`, `REPEAT FOR`, `DEFINE ... BUFFER b FOR [TEMP-TABLE]`, `CREATE`, `DELETE`, `RELEASE`, `VALIDATE`, `BUFFER-COPY`, `BUFFER-COPY a TO`, `BUFFER-COMPARE`, `CAN-FIND([FIRST\|LAST]`, `AVAILABLE`/`AVAIL`, `OF`, `LIKE` | Records | Always found |
 | A name joined to `.` (`Customer.`, `b.`, `ttLine.`, `shop.`, `shop.Customer.`) in an expression position | Qualified name: fields of a record, or tables of a database. Right after a record keyword of the row above (except `LIKE`), only a database name qualifies: `FIND FIRST shop.` gives the tables of `shop`, and `RELEASE Customer.` ends a statement | `null` |
-| `WHERE`, or a `WHERE` before the cursor in the same `FOR`, `FIND`, `CAN-FIND`, `OPEN QUERY` or `PRESELECT` with an operator or `AND`/`OR`/`NOT`/`(` at the end of the window | Fields of the records of the statement, then values | Values only |
+| `WHERE`, or a `WHERE` before the cursor in the same `FOR`, `FIND`, `CAN-FIND`, `OPEN QUERY` or `PRESELECT` with an operator or `AND`/`OR`/`NOT`/`(` at the end of the window | Fields of the records of the statement, then values; right after `WHERE` also the join conditions (see "Joins") | Values only |
+| The name of the record of a record phrase, with no option after it: `FIND [FIRST\|LAST\|NEXT\|PREV\|CURRENT] t`, `FOR EACH t`, `, EACH t`/`, FIRST t`/`, LAST t` in a `FOR` or `OPEN QUERY` header, `PRESELECT EACH t`, `CAN-FIND([FIRST\|LAST] t`, with a database qualifier when it has one | Record options: the `OF` joins (see "Joins") | `null` |
 | A complete operand (a name, a literal, `?`, `)`) or a phrase option (a lock, `NO-WAIT`, `NO-ERROR`, `NO-PREFETCH`) at the end of the window, after a `WHERE` of a record phrase of `FIND`, `FOR`, `CAN-FIND`, `OPEN QUERY` or `PRESELECT` whose parentheses are closed | Record phrase options: `AND` and `OR` while the condition is open, `NO-LOCK`, `SHARE-LOCK` and `EXCLUSIVE-LOCK` when the phrase has no lock, `NO-WAIT`, `USE-INDEX`, `NO-PREFETCH` and `OF` when not yet written, `OUTER-JOIN` for a record after the first of `OPEN QUERY` only (the compiler refuses it in `FOR`), `NO-ERROR` for `FIND`, `BY` for `FOR`, `OPEN QUERY` and `PRESELECT`, `BREAK BY` and the block options of `FOR`, `INDEXED-REPOSITION` and `MAX-ROWS` for `OPEN QUERY`. No fields. The phrase is the text after the last `,` before its `WHERE`. After `BY` or `USE-INDEX` there is no list | `null` |
 | `RUN` (also `RUN ... ` while the target is still being typed) | Programs and internal procedures | Always found |
 | `NEW`, `AS`, `AS CLASS`, `RETURNS`, `INHERITS`, `IMPLEMENTS` and a `,` after it, `CAST(x,`, `TYPE-OF(x,`, `USING`, `CATCH e AS`, the return type of a `METHOD` header | Types | Always found |
 | `DEFINE` and its modifiers (`NEW`, `GLOBAL`, `SHARED`, `PRIVATE`, `PROTECTED`, `PUBLIC`, `PACKAGE-PRIVATE`, `PACKAGE-PROTECTED`, `STATIC`, `ABSTRACT`, `OVERRIDE`, `SERIALIZABLE`, `NON-SERIALIZABLE`, `INPUT`, `OUTPUT`, `INPUT-OUTPUT`, `RETURN`) | Keywords after `DEFINE` | Always found |
 | Nothing (the word is the first token of the window) | Statement start | Always found |
 | `=`, an operator, `(`, `,` in a call, `IF`, `RETURN`, `WHEN`, `THEN` of an expression, `AND`, `OR`, `NOT` | Values (an expression) | Always found |
+| The start of an item of `MESSAGE`, `DISPLAY`, `PUT`, `EXPORT`, `UPDATE`, `SET`, `ENABLE`, `ASSIGN` or `FORM`: the keyword alone (also after `STREAM name` and `UNFORMATTED`), or then only operands, operators and calls, with a complete operand last and no open `(` | Values (an expression). A phrase word in the window (`VIEW-AS`, `WITH`, `FORMAT`, `SKIP`, ...) ends the list: the tails of these statements give `null` as before | `null` |
 | Anything else | None | `null` |
 
 Keywords are compared by `Kind`, so `DEF VAR`, `defi buf` and `FIND FIRST`
@@ -505,6 +510,15 @@ Buffers, temp-tables and tables, as the row of the statement allows:
   `isIncomplete: true`.
 - With more than one database, the database names come too (kind `Module`,
   detail `database`), for `db.` (see "Database-qualified names").
+
+### Joins
+
+Two places offer a join, from the relations between the tables of the schema (`docs/design/schema-usage.md`, "Relations"). `CompletionRequest::relations` carries them; a request that is at neither place never reads them (`needs`, which also says whether the request wants a base).
+
+- Right after `WHERE` (the word is the first thing after the keyword, also a word typed there): one item for each relation between the record of the phrase `T` and another record `R`, where `R` is another record of the statement or a buffer that the cursor reaches. The label is the condition, with the names the file writes (`ordhead.CustNum = customer.CustNum AND ...`). The detail is `relation 85%: 1 OF, 3 joins, name match` (`confirmed relation 100%` for a confirmed one). The items sort before the names of the place, the most confident first, at most 10. A rejected relation, or one with confidence 0, is never offered. Their kind is `Snippet` and they insert plain text.
+- Right after the record name, before any option (the `RecordOptions` context): one `OF R` item for each record `R` that the compiler's own rule joins with `T` (`oxabl_schema::of_join_fields`: one unique key whose fields the other table has, and not two candidates). The detail is `join on CustNum`, and the relation's detail when one is known; the order is the relation's confidence. An `OF` that a rejected relation of the same fields names is hidden. With no item the answer is `null`, as it was before.
+
+The daemon gives the request the relations of the last workspace pass when a background job has made them, and else the relations that name matches give, kept for one schema revision and one state of `oxabl-relations.toml`. A request at a join place asks the session to keep usage (`Session::want_usage`) for the next pass, and never waits for a pass and never starts one. It never builds the usage index or the relations of a pass, and it never waits for a lock that a build holds: one job for each pass that kept usage (`oxabl_daemon::usage::after_pass`, started when the pass is stored, or by a request that finds the relations missing or outdated) builds the index and then the relations on a thread of its own. A job checks, before each step, that its pass is still the stored one and that no edit has moved the session, so a newer pass or an edit ends it; the newer pass gets its own job. While the relations of a pass are not built, a request uses the name matches (and, after a change of `oxabl-relations.toml`, the previous relations of the pass) and the answer with the evidence of the pass comes with a later request. The slots make a build outside their lock and then keep it, so a reader of a slot never waits for `Relations::infer`. The name-match relations are made once for each schema revision, on the completion thread of the first request.
 
 ### Qualified names and fields
 
@@ -1425,7 +1439,13 @@ numbers of the table above hold them, and only a manual run of
 ## Tests
 
 The black-box tests are over stdio against the real server, with synthetic
-files only: `crates/oxabl/tests/completion_*_lsp.rs`. A separate tester writes
+files only: `crates/oxabl/tests/completion_*_lsp.rs`. `completion_joins_lsp.rs`
+tests the joins: the name match first, the evidence of a pass, the `OF` items,
+no item for tables with no relation, a rejected relation, a change of
+`oxabl-relations.toml`, a request that does not wait for a held pass, and a
+request that does not wait for the relations of a pass that a job builds
+(`OXABL-TEST-HOLD:daemon.relations@<ms>` in the text of `oxabl-relations.toml`,
+test builds only). A separate tester writes
 them from a specification of behaviour; `completion-steps.md` names the file of
 each step. The bench
 is in `crates/oxabl_pipeline/benches/completion_bench.rs`. The VS Code e2e

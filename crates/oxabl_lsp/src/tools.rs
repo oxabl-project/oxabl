@@ -25,12 +25,19 @@ pub(crate) const CALL_METHOD: &str = "oxabl/tool";
 
 /// How many calls of one workspace run at the same time. Each one can read every
 /// file of the workspace.
-const MAX_RUNNING: usize = 4;
+pub(crate) const MAX_RUNNING: usize = 4;
 
-/// The calls that run for each workspace root, in this process: the clients of
-/// one daemon share them.
-static RUNNING: LazyLock<Mutex<HashMap<PathBuf, usize>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// The calls of one kind that run for each workspace root, in this process: the
+/// clients of one daemon share them.
+pub(crate) type Pool = LazyLock<Mutex<HashMap<PathBuf, usize>>>;
+
+/// A pool with no call in it.
+pub(crate) const fn pool() -> Pool {
+    LazyLock::new(|| Mutex::new(HashMap::new()))
+}
+
+/// The tool calls.
+static RUNNING: Pool = pool();
 
 /// The calls of one client that have not answered yet, by request id, with the
 /// flag that stops each.
@@ -63,19 +70,36 @@ impl Calls {
 
 /// One running call: a place of its workspace and an entry of its client. It
 /// frees both when it is dropped, also when the call thread panics.
-struct Running {
+pub(crate) struct Running {
+    pool: &'static Pool,
     root: PathBuf,
     id: RequestId,
     calls: Calls,
-    cancel: Arc<AtomicBool>,
+    pub(crate) cancel: Arc<AtomicBool>,
 }
 
 impl Running {
-    /// Takes a place, or `None` when the workspace runs the most it may.
-    fn start(root: &Path, id: &RequestId, calls: &Calls) -> Option<Running> {
-        let most = oxabl_common::injected_bound("lsp.tool-calls", &root.to_string_lossy())
-            .unwrap_or(MAX_RUNNING);
-        let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Takes a place in `pool`, or `None` when the workspace runs the most it
+    /// may. `site` names the bound that a test build's root path can lower.
+    pub(crate) fn start(
+        (pool, site): (&'static Pool, &str),
+        root: &Path,
+        id: &RequestId,
+        calls: &Calls,
+    ) -> Option<Running> {
+        Self::start_most((pool, site, MAX_RUNNING), root, id, calls)
+    }
+
+    /// [`start`](Self::start) for a pool whose bound is `default` and not
+    /// [`MAX_RUNNING`].
+    pub(crate) fn start_most(
+        (pool, site, default): (&'static Pool, &str, usize),
+        root: &Path,
+        id: &RequestId,
+        calls: &Calls,
+    ) -> Option<Running> {
+        let most = oxabl_common::injected_bound(site, &root.to_string_lossy()).unwrap_or(default);
+        let mut running = pool.lock().unwrap_or_else(PoisonError::into_inner);
         let count = running.entry(root.to_path_buf()).or_insert(0);
         if *count >= most {
             return None;
@@ -84,6 +108,7 @@ impl Running {
         let cancel = Arc::new(AtomicBool::new(false));
         calls.lock().insert(id.clone(), Arc::clone(&cancel));
         Some(Running {
+            pool,
             root: root.to_path_buf(),
             id: id.clone(),
             calls: calls.clone(),
@@ -95,7 +120,7 @@ impl Running {
 impl Drop for Running {
     fn drop(&mut self) {
         self.calls.lock().remove(&self.id);
-        let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut running = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(count) = running.get_mut(&self.root) {
             *count = count.saturating_sub(1);
             if *count == 0 {
@@ -120,7 +145,7 @@ pub(crate) fn spawn(
 ) {
     let id = req.id.clone();
     let params = req.params;
-    let Some(running) = Running::start(&root, &id, calls) else {
+    let Some(running) = Running::start((&RUNNING, "lsp.tool-calls"), &root, &id, calls) else {
         reply(
             &sender,
             Response::new_err(
@@ -207,8 +232,20 @@ mod tests {
     fn a_cancel_reaches_its_call_and_the_end_of_the_client_reaches_all() {
         let calls = Calls::new();
         let root = Path::new("/unit-test-root-for-cancels");
-        let one = Running::start(root, &RequestId::from(1), &calls).unwrap();
-        let two = Running::start(root, &RequestId::from(2), &calls).unwrap();
+        let one = Running::start(
+            (&RUNNING, "lsp.tool-calls"),
+            root,
+            &RequestId::from(1),
+            &calls,
+        )
+        .unwrap();
+        let two = Running::start(
+            (&RUNNING, "lsp.tool-calls"),
+            root,
+            &RequestId::from(2),
+            &calls,
+        )
+        .unwrap();
         calls.cancel(&RequestId::from(2));
         assert!(!flag(&one), "another call is not cancelled");
         assert!(flag(&two), "the call that was named is");
@@ -227,12 +264,44 @@ mod tests {
         let calls = Calls::new();
         let root = Path::new("/unit-test-root-for-limits");
         let running: Vec<Running> = (0..MAX_RUNNING)
-            .map(|n| Running::start(root, &RequestId::from(n as i32), &calls).unwrap())
+            .map(|n| {
+                Running::start(
+                    (&RUNNING, "lsp.tool-calls"),
+                    root,
+                    &RequestId::from(n as i32),
+                    &calls,
+                )
+                .unwrap()
+            })
             .collect();
-        assert!(Running::start(root, &RequestId::from(99), &calls).is_none());
+        assert!(
+            Running::start(
+                (&RUNNING, "lsp.tool-calls"),
+                root,
+                &RequestId::from(99),
+                &calls
+            )
+            .is_none()
+        );
         let other = Path::new("/unit-test-another-root");
-        assert!(Running::start(other, &RequestId::from(100), &calls).is_some());
+        assert!(
+            Running::start(
+                (&RUNNING, "lsp.tool-calls"),
+                other,
+                &RequestId::from(100),
+                &calls
+            )
+            .is_some()
+        );
         drop(running);
-        assert!(Running::start(root, &RequestId::from(101), &calls).is_some());
+        assert!(
+            Running::start(
+                (&RUNNING, "lsp.tool-calls"),
+                root,
+                &RequestId::from(101),
+                &calls
+            )
+            .is_some()
+        );
     }
 }

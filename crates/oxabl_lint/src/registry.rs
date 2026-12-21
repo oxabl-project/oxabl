@@ -12,18 +12,22 @@ use oxabl_nulls::FileNulls;
 use oxabl_scope::FileScopes;
 use oxabl_semantic::{AnalysisContext, Semantic};
 
+use crate::df::DfInput;
 use crate::rules::{
-    CL001, CL002, CL003, CL004, CL005, CL006, CL007, DB001, HD001, HD002, HD003, HD004, HD005,
-    LINT0001, LINT0002, LINT0003, LINT0004, LINT0005, LINT0006, LK001, LK002, LK003, NL001, NL002,
-    NL003, NL004, NL005, TX001, TX002, TX003, TX004, TX005, TX006, assigned_but_never_read,
-    block_var_used_outside, default_lock, delete_not_in_finally, dynamic_invoke,
-    field_after_failed_find, find_in_loop, handle_not_deleted, implicit_transaction,
+    CL001, CL002, CL003, CL004, CL005, CL006, CL007, DB001, DB002, DB005, DB006, HD001, HD002,
+    HD003, HD004, HD005, IG001, IG002, IG003, LINT0001, LINT0002, LINT0003, LINT0004, LINT0005,
+    LINT0006, LINT0007, LINT0008, LK001, LK002, LK003, NL001, NL002, NL003, NL004, NL005, ST001,
+    TX001, TX002, TX003, TX004, TX005, TX006, abbreviated_schema_name, assigned_but_never_read,
+    block_var_used_outside, create_misses_mandatory, create_misses_unique_key, default_lock,
+    delete_not_in_finally, dynamic_invoke, extent_out_of_range, field_after_failed_find,
+    find_in_loop, find_not_unique, handle_not_deleted, implicit_transaction, lob_field_misuse,
     lock_outlives_transaction, lock_upgrade_in_loop, member_call_mismatch, memptr_not_freed,
     missing_no_undo, missing_return, missing_widget_pool, nullable_db_field,
     persistent_procedure_leak, procedure_wide_transaction, run_value, scope_widened, shared_state,
     signature_mismatch, transaction_spans_call, transaction_spans_ui, type_mismatch_assignment,
     undefined_symbol, unknown_in_comparison, unknown_member, unknown_propagation,
-    unknown_table_or_field, unresolved_call, unused_variable,
+    unknown_table_or_field, unknown_use_index, unresolved_call, unused_variable, valexp_bypassed,
+    whole_index_scan,
 };
 use crate::shared::RunShared;
 
@@ -43,6 +47,12 @@ pub mod groups {
     pub const STRICT_NULLS: &str = "strict.nulls";
     /// Call and shared-state rules (`CL`).
     pub const STRICT_CALLS: &str = "strict.calls";
+    /// Design rules for `.df` schema files (`DF`).
+    pub const SCHEMA: &str = "schema";
+    /// Records that break mandatory fields, unique keys and validation (`IG`).
+    pub const STRICT_INTEGRITY: &str = "strict.integrity";
+    /// How database names are written (`ST`).
+    pub const STYLE: &str = "style";
 }
 
 /// How settled a rule is.
@@ -52,6 +62,16 @@ pub enum Stability {
     Stable,
     /// May change behaviour, or false-positive more than a stable rule.
     Preview,
+}
+
+/// What a rule reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RuleTarget {
+    /// An analysed ABL file. Every rule that [`Registry::run_where`] runs.
+    Abl,
+    /// A `.df` schema file. [`Registry::run_df`] runs these rules, and
+    /// [`Registry::run_where`] never does.
+    Df,
 }
 
 /// A rule's metadata: everything about it except how it runs.
@@ -86,6 +106,9 @@ pub struct RuleMeta {
     /// of being dropped. The rule's answer needs the includer: it creates,
     /// names or frees an object that the include alone does not see.
     pub use_site_in_includer: bool,
+    /// What the rule reads. [`RuleMeta::new`] gives [`RuleTarget::Abl`];
+    /// [`FnRule::over_df`] gives [`RuleTarget::Df`].
+    pub target: RuleTarget,
 }
 
 impl RuleMeta {
@@ -107,6 +130,7 @@ impl RuleMeta {
             requires_compilation_unit: false,
             context_free: false,
             use_site_in_includer: false,
+            target: RuleTarget::Abl,
         }
     }
 
@@ -168,6 +192,16 @@ pub trait Rule: Send + Sync {
         false
     }
 
+    /// Whether the rule reads the field facts of the file's database effects
+    /// ([`oxabl_effects::FileEffects::field_uses`], `record_uses`,
+    /// `table_name_uses`, `Effect::fields`, `Effect::joins`). A registry run
+    /// computes them only when an enabled rule says so, because they cost
+    /// time and memory in every file. A rule that reads them and does not say
+    /// so panics at the first read. The default is `false`.
+    fn reads_fields(&self) -> bool {
+        false
+    }
+
     /// [`run`](Self::run) with the facts that one registry run shares between
     /// rules. The default ignores them.
     fn run_shared(
@@ -178,6 +212,12 @@ pub trait Rule: Send + Sync {
         _shared: &RunShared,
     ) -> Vec<Diagnostic> {
         self.run(program, sem, ctx)
+    }
+
+    /// Run the rule over one `.df` file. A rule over ABL files keeps the
+    /// default, which finds nothing.
+    fn run_df(&self, _input: &DfInput<'_>) -> Vec<Diagnostic> {
+        Vec::new()
     }
 }
 
@@ -197,6 +237,12 @@ pub type ScopesFn = fn(&FileScopes, StmtList, &AnalysisContext) -> Vec<Diagnosti
 /// ([`oxabl_effects`]) with the scope analysis they were made over.
 pub type EffectsFn = fn(&FileEffects, &FileScopes, StmtList, &AnalysisContext) -> Vec<Diagnostic>;
 
+/// The signature of a rule that reads the database effects of the file and
+/// the semantic model ([`FnRule::over_effects_semantic`]): the names that the
+/// file declares decide what the rule reports or fixes.
+pub type EffectsSemFn =
+    fn(&FileEffects, &FileScopes, &Semantic, StmtList, &AnalysisContext) -> Vec<Diagnostic>;
+
 /// The signature of a rule that reads the null analysis of the file
 /// ([`oxabl_nulls`]): its failed finds ([`FnRule::over_nulls`]), its local
 /// value facts ([`FnRule::over_null_values`]) or its nullable database fields
@@ -204,18 +250,25 @@ pub type EffectsFn = fn(&FileEffects, &FileScopes, StmtList, &AnalysisContext) -
 /// over.
 pub type NullsFn = fn(&FileNulls, &FileScopes, StmtList, &AnalysisContext) -> Vec<Diagnostic>;
 
+/// The signature of a rule over one `.df` file ([`FnRule::over_df`]).
+pub type DfFn = fn(&DfInput<'_>) -> Vec<Diagnostic>;
+
 #[derive(Debug, Clone, Copy)]
 enum Body {
     Plain(RuleFn),
     Handles(HandlesFn),
     Scopes(ScopesFn),
     Effects(EffectsFn),
+    EffectsSemantic(EffectsSemFn),
+    FieldEffects(EffectsFn),
+    FieldEffectsSemantic(EffectsSemFn),
     Nulls(NullsFn),
     NullValues(NullsFn),
     NullFields(NullsFn),
     Shared(fn(StmtList, &AnalysisContext, &RunShared) -> Vec<Diagnostic>),
     Flow(fn(StmtList, &AnalysisContext, &RunShared) -> Vec<Diagnostic>),
     Calls(fn(StmtList, &Semantic, &AnalysisContext, &RunShared) -> Vec<Diagnostic>),
+    Df(DfFn),
 }
 
 /// A [`Rule`] made of metadata and a plain function — how every built-in rule
@@ -232,6 +285,17 @@ impl FnRule {
         FnRule {
             meta,
             body: Body::Plain(run),
+        }
+    }
+
+    /// Pair `meta` with a query over one `.df` file, and make it a
+    /// [`RuleTarget::Df`] rule: [`Registry::run_df`] runs it and no run over an
+    /// ABL file does.
+    pub const fn over_df(mut meta: RuleMeta, check: DfFn) -> Self {
+        meta.target = RuleTarget::Df;
+        FnRule {
+            meta,
+            body: Body::Df(check),
         }
     }
 
@@ -260,6 +324,47 @@ impl FnRule {
         FnRule {
             meta,
             body: Body::Effects(check),
+        }
+    }
+
+    /// Pair `meta` with a query over the file's database effects and its
+    /// semantic model. One registry run analyses the file once for every such
+    /// rule, over the same scope analysis the scope rules read.
+    pub const fn over_effects_semantic(meta: RuleMeta, check: EffectsSemFn) -> Self {
+        FnRule {
+            meta,
+            body: Body::EffectsSemantic(check),
+        }
+    }
+
+    /// Mark a rule over the database effects as one that reads their field
+    /// facts, as [`over_field_effects`](Self::over_field_effects) does. A rule
+    /// of another kind is returned as it is.
+    pub const fn reading_fields(mut self) -> Self {
+        self.body = match self.body {
+            Body::Effects(check) => Body::FieldEffects(check),
+            Body::EffectsSemantic(check) => Body::FieldEffectsSemantic(check),
+            body => body,
+        };
+        self
+    }
+
+    /// [`over_effects`](Self::over_effects) for a rule that reads the field
+    /// facts of the effects. A run with no such rule enabled does not compute
+    /// them.
+    pub const fn over_field_effects(meta: RuleMeta, check: EffectsFn) -> Self {
+        FnRule {
+            meta,
+            body: Body::FieldEffects(check),
+        }
+    }
+
+    /// [`over_effects_semantic`](Self::over_effects_semantic) for a rule that
+    /// reads the field facts of the effects.
+    pub const fn over_field_effects_semantic(meta: RuleMeta, check: EffectsSemFn) -> Self {
+        FnRule {
+            meta,
+            body: Body::FieldEffectsSemantic(check),
         }
     }
 
@@ -308,11 +413,21 @@ impl Rule for FnRule {
         matches!(self.body, Body::Handles(_))
     }
 
+    fn reads_fields(&self) -> bool {
+        matches!(
+            self.body,
+            Body::FieldEffects(_) | Body::FieldEffectsSemantic(_)
+        )
+    }
+
     fn reads_scopes(&self) -> bool {
         matches!(
             self.body,
             Body::Scopes(_)
                 | Body::Effects(_)
+                | Body::EffectsSemantic(_)
+                | Body::FieldEffects(_)
+                | Body::FieldEffectsSemantic(_)
                 | Body::Nulls(_)
                 | Body::NullValues(_)
                 | Body::NullFields(_)
@@ -330,12 +445,20 @@ impl Rule for FnRule {
         match self.body {
             Body::Shared(check) | Body::Flow(check) => check(program, ctx, shared),
             Body::Calls(check) => check(program, sem, ctx, shared),
+            Body::Df(_) => Vec::new(),
             Body::Plain(run) => run(program, sem, ctx),
             Body::Handles(check) => check(shared.handles(program, ctx), ctx),
             Body::Scopes(check) => check(shared.scopes(program, ctx), program, ctx),
-            Body::Effects(check) => check(
+            Body::Effects(check) | Body::FieldEffects(check) => check(
                 shared.effects(program, ctx),
                 shared.scopes(program, ctx),
+                program,
+                ctx,
+            ),
+            Body::EffectsSemantic(check) | Body::FieldEffectsSemantic(check) => check(
+                shared.effects(program, ctx),
+                shared.scopes(program, ctx),
+                sem,
                 program,
                 ctx,
             ),
@@ -357,6 +480,13 @@ impl Rule for FnRule {
                 program,
                 ctx,
             ),
+        }
+    }
+
+    fn run_df(&self, input: &DfInput<'_>) -> Vec<Diagnostic> {
+        match self.body {
+            Body::Df(check) => check(input),
+            _ => Vec::new(),
         }
     }
 }
@@ -414,6 +544,12 @@ pub const BUILTIN_GROUPS: &[RuleGroup] = &[
     RuleGroup::opt_in(groups::STRICT_HANDLES, "Leaked dynamic objects."),
     RuleGroup::opt_in(groups::STRICT_NULLS, "Unknown values reaching sinks."),
     RuleGroup::opt_in(groups::STRICT_CALLS, "Dynamic calls and shared state."),
+    RuleGroup::opt_in(
+        groups::STRICT_INTEGRITY,
+        "Records that break mandatory fields, unique keys and validation.",
+    ),
+    RuleGroup::opt_in(groups::SCHEMA, "Design rules for .df schema files."),
+    RuleGroup::opt_in(groups::STYLE, "How database names are written."),
 ];
 
 /// The built-in rules, in run order.
@@ -477,6 +613,29 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         )
         .requiring_compilation_unit(),
         assigned_but_never_read::run,
+    ),
+    FnRule::new(
+        RuleMeta::new(
+            LINT0007,
+            "extent-out-of-range",
+            groups::DEFAULT,
+            "A constant subscript of a database field that is 0, negative, above its EXTENT, or \
+             on a field with no EXTENT. Needs a schema.",
+        )
+        .with_default_severity(Severity::Error),
+        extent_out_of_range::run,
+    ),
+    FnRule::new(
+        RuleMeta::new(
+            LINT0008,
+            "lob-field-misuse",
+            groups::DEFAULT,
+            "A BLOB or CLOB field used where the compiler refuses it: compared, joined, \
+             assigned across types, named in a WHERE clause, or shown with DISPLAY, MESSAGE \
+             or PUT. Move the data with COPY-LOB.",
+        )
+        .with_default_severity(Severity::Error),
+        lob_field_misuse::run,
     ),
     strict_rule(
         CL001,
@@ -673,6 +832,30 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         find_in_loop::DEFAULT_SEVERITY,
         find_in_loop::check,
     ),
+    effects_rule(
+        DB002,
+        whole_index_scan::NAME,
+        whole_index_scan::GROUP,
+        whole_index_scan::DESCRIPTION,
+        whole_index_scan::DEFAULT_SEVERITY,
+        whole_index_scan::check,
+    ),
+    effects_rule(
+        DB005,
+        find_not_unique::NAME,
+        find_not_unique::GROUP,
+        find_not_unique::DESCRIPTION,
+        find_not_unique::DEFAULT_SEVERITY,
+        find_not_unique::check,
+    ),
+    effects_rule(
+        DB006,
+        unknown_use_index::NAME,
+        unknown_use_index::GROUP,
+        unknown_use_index::DESCRIPTION,
+        unknown_use_index::DEFAULT_SEVERITY,
+        unknown_use_index::check,
+    ),
     FnRule::over_null_values(
         RuleMeta::new(
             NL001,
@@ -738,6 +921,46 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         .reported_at_use_site(),
         body: Body::Flow(missing_return::check),
     },
+    effects_rule(
+        IG001,
+        create_misses_mandatory::NAME,
+        create_misses_mandatory::GROUP,
+        create_misses_mandatory::DESCRIPTION,
+        create_misses_mandatory::DEFAULT_SEVERITY,
+        create_misses_mandatory::check,
+    )
+    .reading_fields(),
+    effects_rule(
+        IG002,
+        create_misses_unique_key::NAME,
+        create_misses_unique_key::GROUP,
+        create_misses_unique_key::DESCRIPTION,
+        create_misses_unique_key::DEFAULT_SEVERITY,
+        create_misses_unique_key::check,
+    )
+    .reading_fields(),
+    effects_rule(
+        IG003,
+        valexp_bypassed::NAME,
+        valexp_bypassed::GROUP,
+        valexp_bypassed::DESCRIPTION,
+        valexp_bypassed::DEFAULT_SEVERITY,
+        valexp_bypassed::check,
+    )
+    .reading_fields(),
+    FnRule::over_field_effects_semantic(
+        RuleMeta::new(
+            ST001,
+            abbreviated_schema_name::NAME,
+            abbreviated_schema_name::GROUP,
+            abbreviated_schema_name::DESCRIPTION,
+        )
+        .with_default_severity(abbreviated_schema_name::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .context_free()
+        .reported_at_use_site(),
+        abbreviated_schema_name::check,
+    ),
 ];
 
 /// A syntactic strict rule: context-free, and in preview until its
@@ -883,7 +1106,7 @@ impl Registry {
     /// Every built-in group and rule.
     pub fn builtin() -> Self {
         let mut registry = Self::empty();
-        for rule in BUILTIN_RULES {
+        for rule in BUILTIN_RULES.iter().chain(crate::df::rules()) {
             registry
                 .register(*rule)
                 .expect("built-in rules are unique and name built-in groups");
@@ -950,6 +1173,16 @@ impl Registry {
 
     /// The group with this exact name, compared case-insensitively.
     pub fn group(&self, name: &str) -> Option<&RuleGroup> {
+        // A rule names its group with the group's own constant, so the exact
+        // match is the usual hit. It stands for the slow scan only for a name
+        // with no blanks at its ends: the scan trims the name and never the
+        // group's, so a group registered as `"acme "` is not found by the
+        // name `"acme "`.
+        if name == name.trim()
+            && let Some(group) = self.groups.iter().find(|g| g.name == name)
+        {
+            return Some(group);
+        }
         self.groups
             .iter()
             .find(|g| g.name.eq_ignore_ascii_case(name.trim()))
@@ -1014,17 +1247,30 @@ impl Registry {
         shared: &RunShared,
     ) -> Vec<Diagnostic> {
         let fragment = ctx.source_context.is_include_fragment();
-        let enabled = |rule: &dyn Rule| {
-            let meta = rule.meta();
-            if !select(meta) || (fragment && meta.requires_compilation_unit) {
-                return None;
-            }
-            self.severity_for(rule, &ctx.lint_severities)
-        };
+        // Resolve each rule's severity once: the two look-aheads below and the
+        // run loop all read it, and a lookup walks the severity layers.
+        let severities: Vec<Option<Severity>> = self
+            .rules()
+            .map(|rule| {
+                let meta = rule.meta();
+                if meta.target != RuleTarget::Abl
+                    || !select(meta)
+                    || (fragment && meta.requires_compilation_unit)
+                {
+                    return None;
+                }
+                self.severity_for(rule, &ctx.lint_severities)
+            })
+            .collect();
+        shared.fields_read(
+            self.rules()
+                .zip(&severities)
+                .any(|(r, sev)| sev.is_some() && r.reads_fields()),
+        );
         let mut decided = false;
         let mut out = Vec::new();
-        for (i, rule) in self.rules().enumerate() {
-            let Some(severity) = enabled(rule) else {
+        for (i, (rule, severity)) in self.rules().zip(&severities).enumerate() {
+            let Some(severity) = *severity else {
                 continue;
             };
             ctx.index.checkpoint();
@@ -1034,8 +1280,9 @@ impl Registry {
                 decided = true;
                 let scopes = self
                     .rules()
+                    .zip(&severities)
                     .skip(i + 1)
-                    .any(|r| r.reads_scopes() && enabled(r).is_some());
+                    .any(|(r, sev)| sev.is_some() && r.reads_scopes());
                 shared.share_flow(scopes);
             }
             out.extend(
@@ -1046,6 +1293,26 @@ impl Registry {
                         d
                     }),
             );
+        }
+        out
+    }
+
+    /// Run every `.df` rule that `severities` enables over `input`, in
+    /// registration order. Each diagnostic is reported at its rule's resolved
+    /// severity. A rule over ABL files is not run.
+    pub fn run_df(&self, input: &DfInput<'_>, severities: &LintSeverityMap) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        for rule in self.rules() {
+            if rule.meta().target != RuleTarget::Df {
+                continue;
+            }
+            let Some(severity) = self.severity_for(rule, severities) else {
+                continue;
+            };
+            out.extend(rule.run_df(input).into_iter().map(|mut d| {
+                d.severity = severity;
+                d
+            }));
         }
         out
     }

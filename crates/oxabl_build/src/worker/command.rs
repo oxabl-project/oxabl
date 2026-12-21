@@ -8,6 +8,9 @@ pub struct Values<'a> {
     pub root: &'a str,
     pub worker: usize,
     pub build: &'a str,
+    /// The scratch database path, for the command of a scratch worker; `None`
+    /// for every other worker, whose command has no `{db}`.
+    pub db: Option<&'a str>,
 }
 
 const PLACEHOLDERS: [&str; 4] = ["program", "root", "worker", "build"];
@@ -77,15 +80,21 @@ pub fn expand_values(argv: &[String], values: &[(&str, String)]) -> Result<Vec<S
         .collect()
 }
 
-/// The argument list with every placeholder replaced.
+/// The argument list with every placeholder replaced. `{db}` is a placeholder
+/// only when `values` has a scratch database.
 pub fn expand(argv: &[String], values: &Values<'_>) -> Result<Vec<String>, String> {
-    let map = BTreeMap::from([
+    let mut map = BTreeMap::from([
         ("program", values.program.to_string()),
         ("root", values.root.to_string()),
         ("worker", values.worker.to_string()),
         ("build", values.build.to_string()),
     ]);
+    let mut names = PLACEHOLDERS.to_vec();
+    if let Some(db) = values.db {
+        map.insert("db", db.to_string());
+        names.push("db");
+    }
     argv.iter()
-        .map(|arg| expand_arg(arg, &PLACEHOLDERS, Some(&map)))
+        .map(|arg| expand_arg(arg, &names, Some(&map)))
         .collect()
 }

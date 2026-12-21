@@ -12,18 +12,47 @@ import {
   type SchemaSequence,
   type SchemaTable,
   type TableAnswer,
+  escapeHtml,
   failureText,
+  fieldFacts,
   filterSchema,
   indexText,
   DF_GLOB,
   outsideWatches,
   qualifiedName,
+  tableFacts,
   tableHtml,
   typeText,
   viewMessage,
 } from "./schemaModel";
+import { LatestRender, isCancelledCode } from "./latestRender";
+import {
+  type FieldUsage,
+  type IndexUsage,
+  type TableUsage,
+  type UsageLocation,
+  appendToPage,
+  fieldUsageHtml,
+  indexUsageHtml,
+  serverGivesSchemaUsage,
+  usageHtml,
+} from "./schemaUsage";
 
 export const VIEW = "oxabl.schema";
+
+/** The `command:` link of a usage row: it opens the statement. */
+const openLocation = (location: UsageLocation): string =>
+  `command:oxabl.schema.open?${encodeURIComponent(JSON.stringify([{ uri: location.uri, range: location.range }]))}`;
+
+/** A usage section that could not be read. The rest of the page stays. */
+const usageProblem = (title: string, reason: unknown): string => {
+  // A request that was cancelled is not a problem of the page.
+  if (isCancelledCode(errorCode(reason))) {
+    return "";
+  }
+  const message = failureText(`The ${title.toLowerCase()}`, errorCode(reason), reason instanceof Error ? reason.message : String(reason));
+  return `<section class="usage"><h2>${title}</h2><p class="note">${escapeHtml(message)}</p></section>`;
+};
 
 /** A filter that keeps at most this many tables shows their fields at once. */
 const EXPAND_AT_MOST = 50;
@@ -98,7 +127,12 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
   private readonly subscriptions: vscode.Disposable[];
   private readonly panels = new Map<
     string,
-    { panel: vscode.WebviewPanel; scope: string; db: string; table: string; requested: number }
+    { panel: vscode.WebviewPanel; scope: string; db: string; table: string; requested: number; renders: LatestRender<vscode.CancellationTokenSource> }
+  >();
+  /** The pages of `oxabl/fieldUsage`, by scope, database, table and field. */
+  private readonly fieldPanels = new Map<
+    string,
+    { panel: vscode.WebviewPanel; scope: string; table: string; field: string; requested: number; renders: LatestRender<vscode.CancellationTokenSource> }
   >();
   /** Watchers outside the workspace folders, by directory and glob. */
   private readonly outside = new Map<string, vscode.FileSystemWatcher>();
@@ -141,6 +175,7 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
       vscode.commands.registerCommand("oxabl.schema.copyName", (node?: Node) => this.copy(node, false)),
       vscode.commands.registerCommand("oxabl.schema.copyQualifiedName", (node?: Node) => this.copy(node, true)),
       vscode.commands.registerCommand("oxabl.schema.showTable", (node?: Node) => this.showTable(node)),
+      vscode.commands.registerCommand("oxabl.schema.fieldUsage", (node?: Node) => this.showFieldUsage(node)),
     ];
     void vscode.commands.executeCommand("setContext", "oxabl.schema.available", true);
     if (this.view.visible && this.single) {
@@ -176,8 +211,16 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
     }
     for (const [key, entry] of [...this.panels]) {
       if (!keys.includes(entry.scope)) {
+        entry.renders.cancel();
         entry.panel.dispose();
         this.panels.delete(key);
+      }
+    }
+    for (const [key, entry] of [...this.fieldPanels]) {
+      if (!keys.includes(entry.scope)) {
+        entry.renders.cancel();
+        entry.panel.dispose();
+        this.fieldPanels.delete(key);
       }
     }
     this.watchOutside();
@@ -271,6 +314,11 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
     for (const [panelKey, panel] of this.panels) {
       if (panel.scope === key) {
         void this.renderPanel(panelKey);
+      }
+    }
+    for (const [panelKey, panel] of this.fieldPanels) {
+      if (panel.scope === key) {
+        void this.renderFieldUsage(panelKey);
       }
     }
   }
@@ -484,6 +532,7 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
           ["Description", table.description],
           ["Dump name", table.dumpName],
           ["Area", table.area],
+          ...tableFacts(table),
           ["Fields", table.fields.length],
           ["Indexes", table.indexes.length],
           ["Declared", table.declared ? null : `not in ${node.db.name}; this file adds to it`],
@@ -507,6 +556,7 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
           ["Decimals", field.decimals],
           ["Description", field.description],
           ["Help", field.help],
+          ...fieldFacts(field),
         ]);
         item.iconPath = new vscode.ThemeIcon("symbol-field");
         item.contextValue = "field";
@@ -525,6 +575,7 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
           ["Unique", index.unique ? "yes" : null],
           ["Word", index.word ? "yes" : null],
           ["Inactive", index.inactive ? "yes" : null],
+          ["Local", index.isLocal ? "yes" : null],
           ["Description", index.description],
         ]);
         item.iconPath = new vscode.ThemeIcon("list-ordered");
@@ -655,8 +706,19 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
       { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
       { enableScripts: false, enableCommandUris: ["oxabl.schema.open"], localResourceRoots: [] },
     );
-    this.panels.set(key, { panel, scope: node.scope, db: node.db.uri, table: node.table.name, requested: 0 });
-    panel.onDidDispose(() => this.panels.delete(key));
+    const entry = {
+      panel,
+      scope: node.scope,
+      db: node.db.uri,
+      table: node.table.name,
+      requested: 0,
+      renders: new LatestRender(() => new vscode.CancellationTokenSource()),
+    };
+    this.panels.set(key, entry);
+    panel.onDidDispose(() => {
+      entry.renders.cancel();
+      this.panels.delete(key);
+    });
     await this.renderPanel(key);
   }
 
@@ -668,6 +730,8 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
     const client = await this.clientOf(entry.scope, false);
     const csp = `default-src 'none'; style-src ${entry.panel.webview.cspSource} 'unsafe-inline';`;
     const requested = ++entry.requested;
+    // The usage requests of the render before this one end at the server.
+    const { token } = entry.renders.begin();
     // A newer request, or a closed page, makes this answer stale.
     const stale = () => this.panels.get(key) !== entry || entry.requested !== requested;
     let answer: TableAnswer | null;
@@ -690,11 +754,99 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
       return;
     }
     const uri = answer.database.uri ?? entry.db;
-    entry.panel.webview.html = tableHtml(
+    const page = tableHtml(
       answer,
       (range) => `command:oxabl.schema.open?${encodeURIComponent(JSON.stringify([{ uri, range }]))}`,
       csp,
     );
+    entry.panel.webview.html = page;
+    if (!client || !serverGivesSchemaUsage(client.initializeResult?.capabilities)) {
+      return;
+    }
+    const [programs, indexes] = await Promise.allSettled([
+      client.sendRequest<TableUsage>("oxabl/tableUsage", { table: entry.table }, token),
+      client.sendRequest<IndexUsage>("oxabl/indexUsage", { table: entry.table }, token),
+    ]);
+    if (stale()) {
+      return;
+    }
+    const sections = [
+      programs.status === "fulfilled" ? usageHtml(programs.value, openLocation) : usageProblem("Programs", programs.reason),
+      indexes.status === "fulfilled" ? indexUsageHtml(indexes.value, openLocation) : usageProblem("Index use", indexes.reason),
+    ];
+    entry.panel.webview.html = appendToPage(page, sections.join("\n"));
+  }
+
+  private async showFieldUsage(node?: Node): Promise<void> {
+    node ??= this.view.selection[0];
+    if (!node || node.kind !== "field" || !node.db.uri) {
+      return;
+    }
+    const key = [node.scope, node.db.uri, node.table.name.toLowerCase(), node.field.name.toLowerCase()].join("\u0000");
+    const open = this.fieldPanels.get(key);
+    if (open) {
+      open.panel.reveal();
+      return;
+    }
+    const panel = vscode.window.createWebviewPanel(
+      "oxabl.schemaFieldUsage",
+      `${node.table.name}.${node.field.name} (${node.db.name})`,
+      { viewColumn: vscode.ViewColumn.Active, preserveFocus: false },
+      { enableScripts: false, enableCommandUris: ["oxabl.schema.open"], localResourceRoots: [] },
+    );
+    const entry = {
+      panel,
+      scope: node.scope,
+      table: node.table.name,
+      field: node.field.name,
+      requested: 0,
+      renders: new LatestRender(() => new vscode.CancellationTokenSource()),
+    };
+    this.fieldPanels.set(key, entry);
+    panel.onDidDispose(() => {
+      entry.renders.cancel();
+      this.fieldPanels.delete(key);
+    });
+    await this.renderFieldUsage(key);
+  }
+
+  private async renderFieldUsage(key: string): Promise<void> {
+    const entry = this.fieldPanels.get(key);
+    if (!entry) {
+      return;
+    }
+    const requested = ++entry.requested;
+    const { token } = entry.renders.begin();
+    const stale = () => this.fieldPanels.get(key) !== entry || entry.requested !== requested;
+    const csp = `default-src 'none'; style-src ${entry.panel.webview.cspSource} 'unsafe-inline';`;
+    const client = await this.clientOf(entry.scope, false);
+    if (stale()) {
+      return;
+    }
+    if (!client) {
+      entry.panel.webview.html = notice("The oxabl language server is not running.", csp);
+      return;
+    }
+    if (!serverGivesSchemaUsage(client.initializeResult?.capabilities)) {
+      entry.panel.webview.html = notice("This oxabl does not report where a field is used.", csp);
+      return;
+    }
+    let answer: FieldUsage;
+    try {
+      answer = await client.sendRequest<FieldUsage>("oxabl/fieldUsage", { table: entry.table, field: entry.field }, token);
+    } catch (err) {
+      if (!stale() && !isCancelledCode(errorCode(err))) {
+        entry.panel.webview.html = notice(
+          failureText("The field usage", errorCode(err), err instanceof Error ? err.message : String(err)),
+          csp,
+        );
+      }
+      return;
+    }
+    if (stale()) {
+      return;
+    }
+    entry.panel.webview.html = fieldUsageHtml(answer, openLocation);
   }
 
   dispose(): void {
@@ -703,7 +855,8 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
     for (const watcher of this.outside.values()) {
       watcher.dispose();
     }
-    for (const { panel } of this.panels.values()) {
+    for (const { panel, renders } of [...this.panels.values(), ...this.fieldPanels.values()]) {
+      renders.cancel();
       panel.dispose();
     }
     for (const subscription of this.subscriptions) {

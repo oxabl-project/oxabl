@@ -1,0 +1,27 @@
+ADD TABLE "ctab"
+  AREA "Schema Area"
+  LABEL "Café über"
+  DESCRIPTION "Straße"
+  DUMP-NAME "ctab"
+
+ADD FIELD "ftext" OF "ctab" AS character 
+  DESCRIPTION "déjà vu"
+  FORMAT "x(8)"
+  INITIAL "éè"
+  LABEL "Naïve"
+  POSITION 2
+  MAX-WIDTH 16
+  HELP "Hölp"
+  ORDER 10
+
+ADD INDEX "ixc" ON "ctab" 
+  AREA "Schema Area"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "ftext" ASCENDING 
+
+.
+PSC
+cpstream=UTF-8
+.
+0000000380

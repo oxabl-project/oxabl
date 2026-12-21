@@ -222,6 +222,8 @@ impl Visitor<'_> {
             StatementKind::Throw(e) => self.walk_expression(*e),
 
             // ---- Output forms -------------------------------------------
+            // The `EXCEPT` entries are fields of the displayed record, judged
+            // by LINT0003 alone.
             StatementKind::Display { items, .. } => {
                 for item in items {
                     self.walk_expression(item.expression);
@@ -430,17 +432,17 @@ impl Visitor<'_> {
                 StreamOperation::Close => {}
             },
             StatementKind::Create { target, .. } => {
-                if let oxabl_ast::CreateTarget::Handle {
-                    handle,
-                    widget_pool,
-                    class,
-                    assignments,
-                    triggers,
-                    connect,
-                    for_table,
-                    ..
-                } = target
-                {
+                if let oxabl_ast::CreateTarget::Handle(create) = target {
+                    let oxabl_ast::CreateHandle {
+                        handle,
+                        widget_pool,
+                        class,
+                        assignments,
+                        triggers,
+                        connect,
+                        for_table,
+                        ..
+                    } = &**create;
                     self.walk_expression(*handle);
                     // A bare name may be a table, which is not a symbol.
                     if let Some(t) = for_table

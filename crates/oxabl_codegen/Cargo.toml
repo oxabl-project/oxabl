@@ -1,6 +1,6 @@
 [package]
 name = "oxabl_codegen"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2024"
 license = "MIT"
 description = "Code generation tool for Oxabl lexer keywords and atoms"
@@ -11,7 +11,7 @@ name = "oxabl-codegen"
 path = "src/main.rs"
 
 [dependencies]
-oxabl_semantic = { path = "../oxabl_semantic", version = "10.0.0" }
+oxabl_semantic = { path = "../oxabl_semantic", version = "11.0.0" }
 scraper = "0.22"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

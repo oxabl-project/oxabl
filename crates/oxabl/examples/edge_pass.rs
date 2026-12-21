@@ -151,7 +151,7 @@ fn main() {
     if let Some(limit) = limit {
         files.truncate(limit);
     }
-    let (mut config, _) = PipelineConfig::resolve(&root, &ConfigOverrides::default());
+    let (mut config, _) = PipelineConfig::resolve(&root, &ConfigOverrides::from_environment());
     if let Some(paths) = root_relative {
         config.root_relative_include_paths = paths;
     }

@@ -4,12 +4,14 @@
 //! This is the one definition of those rules; the hover and the effects
 //! analysis both read it. The rules are the ones OpenEdge 12.8.9 applies:
 //!
-//! - `LIKE src` takes all fields and indexes of `src`.
+//! - `LIKE src` takes all fields and indexes of `src` when the statement has
+//!   no `USE-INDEX` and no own `INDEX`.
 //! - `USE-INDEX` takes only the named indexes, in the order of `src`. The one
 //!   marked `AS PRIMARY` is primary. With none marked, the primary index of
-//!   `src` stays primary when it is taken.
-//! - An own `INDEX` is added to the inherited ones. An own `IS PRIMARY` index
-//!   replaces the inherited primary index.
+//!   `src` stays primary when it is taken. An own `INDEX` is added to them.
+//! - An own `INDEX` without `USE-INDEX` inherits no index: the temp-table has
+//!   only its own indexes. An own `IS PRIMARY` index replaces the inherited
+//!   primary index.
 //! - A table has one primary index. When none is marked, the first is.
 
 use oxabl_ast::{NamePool, TempTableIndex, UseIndex};
@@ -97,11 +99,18 @@ impl EffectiveTable {
         names: &NamePool,
     ) -> EffectiveTable {
         let (mut all_fields, mut inherited) = match source {
-            Some(source) if use_indexes.is_empty() => (source.fields, source.indexes),
-            Some(source) => (
-                source.fields,
-                used_indexes(source.indexes, use_indexes, names),
-            ),
+            Some(source) => {
+                let inherited = if !use_indexes.is_empty() {
+                    used_indexes(source.indexes, use_indexes, names)
+                } else if indexes.is_empty() {
+                    source.indexes
+                } else {
+                    // An own `INDEX` without `USE-INDEX` inherits no index:
+                    // OpenEdge 12.8.9 gives the temp-table only its own.
+                    Vec::new()
+                };
+                (source.fields, inherited)
+            }
             None => (Vec::new(), Vec::new()),
         };
         all_fields.extend(fields.into_iter().map(str::to_string));
@@ -152,4 +161,50 @@ fn used_indexes(
             index
         })
         .collect()
+}
+
+/// The fields an `OF` join matches by equality, as the compiler picks them: the
+/// components of the one unique index of `other` that `own` has all of, else
+/// of the one unique index of `own` that `other` has all of. The names are
+/// the spelling of the table that owns the index.
+///
+/// `None` when no such index exists, and when a side has more than one: the
+/// compiler refuses the join with error 446 ("More than one index found").
+/// It is `None` too where OpenEdge was not asked: a covering unique index on
+/// each side, and a covering unique index that is inactive.
+pub fn of_join_fields(own: &EffectiveTable, other: &EffectiveTable) -> Option<Vec<String>> {
+    match (covering_index(other, own), covering_index(own, other)) {
+        (Cover::One(index), Cover::None) | (Cover::None, Cover::One(index)) => {
+            Some(index.fields.clone())
+        }
+        _ => None,
+    }
+}
+
+enum Cover<'a> {
+    None,
+    One(&'a EffectiveIndex),
+    /// More than one, or one that is not known to count.
+    Many,
+}
+
+/// The unique indexes of `owner` whose fields `by` all has.
+fn covering_index<'a>(owner: &'a EffectiveTable, by: &EffectiveTable) -> Cover<'a> {
+    let covered = |index: &&EffectiveIndex| {
+        index.unique
+            && !index.fields.is_empty()
+            && index
+                .fields
+                .iter()
+                .all(|c| by.fields.iter().any(|f| f.eq_ignore_ascii_case(c)))
+    };
+    let mut found = owner.indexes.iter().filter(covered);
+    match (found.next(), found.next()) {
+        // The compiler may skip an inactive index or refuse the join: not
+        // decided.
+        (Some(index), None) if index.inactive => Cover::Many,
+        (Some(index), None) => Cover::One(index),
+        (Some(_), Some(_)) => Cover::Many,
+        (None, _) => Cover::None,
+    }
 }

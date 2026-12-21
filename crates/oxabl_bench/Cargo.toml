@@ -1,6 +1,6 @@
 [package]
 name = "oxabl_bench"
-version = "0.1.4"
+version = "0.1.7"
 edition = "2024"
 license = "MIT"
 description = "End-to-end and memory benchmarks of oxabl, and a generator of large synthetic ABL workspaces"
@@ -23,6 +23,7 @@ oxabl_workspace = { path = "../oxabl_workspace" }
 [dev-dependencies]
 oxabl_analyze = { path = "../oxabl_analyze" }
 oxabl_index = { path = "../oxabl_index" }
+oxabl_preprocessor = { path = "../oxabl_preprocessor" }
 
 # Only the `[[bench]]` targets run under `cargo bench`, so Criterion options
 # after `--` reach them and no libtest harness refuses them.
@@ -47,6 +48,10 @@ harness = false
 
 [[bench]]
 name = "large_bench"
+harness = false
+
+[[bench]]
+name = "throughput_bench"
 harness = false
 
 # Not on the workspace lints yet: its counts are in tigerstyle-ratchet.txt

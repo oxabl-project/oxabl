@@ -53,7 +53,7 @@ An assertion finds a programmer error. An operating error, such as a file that i
 
 TigerStyle allocates all memory at startup. oxabl cannot: it reads source trees of unknown size. These rules apply instead.
 
-- Do not allocate on a hot path. Borrow, or reuse a buffer. The lexer matches keywords in a stack buffer for this reason.
+- Do not allocate on a hot path. Borrow, or reuse a buffer. The lexer matches keywords on two words loaded from the source for this reason.
 - Give a buffer or a collection its capacity when you know the size.
 - *Held by:* benchmarks, review.
 
@@ -88,7 +88,7 @@ TigerStyle allocates all memory at startup. oxabl cannot: it reads source trees 
 - Make a cost sketch before you build. For a new subsystem or a hot path, estimate the bytes read for each file, the allocations for each token, the rows for each SQLite transaction and the round trips to the remote cache. Put the sketch in the plan.
 - Make the slowest resource faster first: network, then disk, then memory, then CPU. Weigh each by how often the code uses it. Batch the work.
 - Move a hot loop into a free function with primitive arguments. Then the compiler and the reader see what the loop touches.
-- Add a benchmark for each new hot path, in its own fixture. Measure the base before the change. See `CLAUDE.md`, "Benchmarks".
+- Add a benchmark for each new hot path, in its own fixture. Measure the base before the change. See `docs/agents/benchmarks.md`.
 
 ## Developer experience
 

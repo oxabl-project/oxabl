@@ -1,0 +1,3 @@
+DEF PROPERTY g AS O
+  GET:.
+, END 

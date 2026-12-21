@@ -1,5 +1,91 @@
 # Changelog
 
+## [7.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_lsp-v6.0.3...oxabl_lsp-v7.0.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **workspace:** read OXABL_DLC_SOURCES at the edge, not inside resolve ([#926](https://github.com/oxabl-project/oxabl/issues/926))
+* **schema:** the daemon contract goes from 9 to 10. Public enums of oxabl_effects, oxabl_scope and oxabl_pipeline get new variants.
+* **schema:** oxabl check lints the configured .df files under its path and a .df file named on the command line, so a project with such a file can get new findings and a new exit code. The daemon contract goes from 8 to 9.
+
+### Features
+
+* **schema:** .df files as a language, the .df rules and the schema tree from the daemon ([#908](https://github.com/oxabl-project/oxabl/issues/908)) ([40c7494](https://github.com/oxabl-project/oxabl/commit/40c7494f1e9c5b5cbe8070d343e96aac555ac2fd))
+* **schema:** field effects, usage index, relations and the integrity rules ([#915](https://github.com/oxabl-project/oxabl/issues/915)) ([d34447c](https://github.com/oxabl-project/oxabl/commit/d34447c7ff42064937cba0d27d159152bd5c0c71))
+
+
+### Bug Fixes
+
+* **parser:** accept seven legal ABL forms that the parser rejected ([#925](https://github.com/oxabl-project/oxabl/issues/925)) ([0ecb64a](https://github.com/oxabl-project/oxabl/commit/0ecb64a67fec131c8afea9cdea0ca62eaa518b4c))
+* **workspace:** read OXABL_DLC_SOURCES at the edge, not inside resolve ([#926](https://github.com/oxabl-project/oxabl/issues/926)) ([c5d8833](https://github.com/oxabl-project/oxabl/commit/c5d8833e012c1d705653db998345f659a3e54354))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_analyze bumped from 8.0.2 to 9.0.0
+    * oxabl_build bumped from 0.12.3 to 0.13.0
+    * oxabl_common bumped from 4.0.1 to 5.0.0
+    * oxabl_daemon bumped from 0.13.2 to 0.14.0
+    * oxabl_daemon_protocol bumped from 0.7.0 to 0.8.0
+    * oxabl_pipeline bumped from 8.0.2 to 9.0.0
+    * oxabl_workspace bumped from 6.1.0 to 7.0.0
+  * dev-dependencies
+    * oxabl_daemon bumped from 0.13.2 to 0.14.0
+    * oxabl_analyze bumped from 8.0.2 to 9.0.0
+    * oxabl_schema bumped from 0.8.3 to 0.9.0
+    * oxabl_common bumped from 4.0.1 to 5.0.0
+    * oxabl_workspace bumped from 6.1.0 to 7.0.0
+    * oxabl_pipeline bumped from 8.0.2 to 9.0.0
+
+## [6.0.3](https://github.com/oxabl-project/oxabl/compare/oxabl_lsp-v6.0.2...oxabl_lsp-v6.0.3) (2026-12-07)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_analyze bumped from 8.0.1 to 8.0.2
+    * oxabl_build bumped from 0.12.2 to 0.12.3
+    * oxabl_daemon bumped from 0.13.1 to 0.13.2
+    * oxabl_pipeline bumped from 8.0.1 to 8.0.2
+    * oxabl_workspace bumped from 6.0.1 to 6.1.0
+  * dev-dependencies
+    * oxabl_daemon bumped from 0.13.1 to 0.13.2
+    * oxabl_analyze bumped from 8.0.1 to 8.0.2
+    * oxabl_schema bumped from 0.8.2 to 0.8.3
+    * oxabl_workspace bumped from 6.0.1 to 6.1.0
+    * oxabl_pipeline bumped from 8.0.1 to 8.0.2
+
+## [6.0.2](https://github.com/oxabl-project/oxabl/compare/oxabl_lsp-v6.0.1...oxabl_lsp-v6.0.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* **lint:** keep LINT0002 and LINT0006 silent for a name that a skipped &IF branch reads ([#564](https://github.com/oxabl-project/oxabl/issues/564)) ([#886](https://github.com/oxabl-project/oxabl/issues/886)) ([c218a45](https://github.com/oxabl-project/oxabl/commit/c218a458e634e6b1e43e8a1ae23aae8585f7a698))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_analyze bumped from 8.0.0 to 8.0.1
+    * oxabl_build bumped from 0.12.1 to 0.12.2
+    * oxabl_common bumped from 4.0.0 to 4.0.1
+    * oxabl_daemon bumped from 0.13.0 to 0.13.1
+    * oxabl_pipeline bumped from 8.0.0 to 8.0.1
+    * oxabl_workspace bumped from 6.0.0 to 6.0.1
+  * dev-dependencies
+    * oxabl_daemon bumped from 0.13.0 to 0.13.1
+    * oxabl_analyze bumped from 8.0.0 to 8.0.1
+    * oxabl_ast bumped from 9.0.0 to 9.0.1
+    * oxabl_schema bumped from 0.8.1 to 0.8.2
+    * oxabl_common bumped from 4.0.0 to 4.0.1
+    * oxabl_workspace bumped from 6.0.0 to 6.0.1
+    * oxabl_pipeline bumped from 8.0.0 to 8.0.1
+
 ## [6.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl_lsp-v6.0.0...oxabl_lsp-v6.0.1) (2026-12-04)
 
 

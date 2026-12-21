@@ -1,0 +1,15 @@
+field @5 write(assign) customer.CustName
+field @6 write(assign) customer.CustName abbreviated(CustNa)
+field @7 read customer.CustName
+field @7 read customer.Region
+field @8 write(input) customer.Balance
+field @10 write(assign) tt:tt.Note
+field @11 read customer.Region
+field @11 read customer.CustName
+field @12 read customer.CustNum
+table @4 customer
+table @11 customer
+effect @5 update customer written[CustName]
+effect @6 update customer written[CustName]
+effect @8 update customer written[Balance]
+effect @11 read customer read[Region,CustName]

@@ -17,5 +17,6 @@ pub use remote::{RemoteError, RemoteOpener};
 pub use seam::{
     ArtifactCache, ArtifactFileRef, ArtifactPath, ArtifactSetRef, ArtifactUploader, CompileKey,
     FetchOutcome, FetchRequest, MissReason, NotStoredReason, Origin, RemoteOrigin, StoreOutcome,
+    set_key,
 };
 pub use select::{Environment, Flags, Selection, select};

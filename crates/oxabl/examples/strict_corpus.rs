@@ -9,7 +9,8 @@ use oxabl_workspace::{RealFileSystem, discover_path, walk_include_fragments};
 fn main() {
     let root =
         PathBuf::from(std::env::var_os("OXABL_STRICT_CORPUS").expect("set OXABL_STRICT_CORPUS"));
-    let (mut config, warnings) = PipelineConfig::resolve(&root, &ConfigOverrides::default());
+    let (mut config, warnings) =
+        PipelineConfig::resolve(&root, &ConfigOverrides::from_environment());
     for w in warnings {
         eprintln!("warning: {w}");
     }

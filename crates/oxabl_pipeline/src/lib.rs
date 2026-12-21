@@ -67,6 +67,12 @@
 //! fields, indexes and sequences, for an editor's schema browser, and
 //! [`schema_table`], one table as the browser and the hover show it.
 //!
+//! [`schema_document`] — the outline, folds, hover, completions and semantic tokens
+//! of one open `.df` text.
+//!
+//! [`schema_valexp`] — the `VALEXP` of a `.df` table or field read as one ABL
+//! expression of its table, with its syntax errors and unknown field names.
+//!
 //! [`RawUnit`] and [`ExpandedUnit`] — a text lexed and parsed once, with its
 //! tokens and tree, for the stages that read it. [`LazyRawUnit`] makes the raw
 //! unit of a root on first use, so the format check and the analysis of an
@@ -113,14 +119,22 @@ mod parity;
 mod pf;
 pub mod position;
 mod references;
+pub mod relations;
 mod rename;
 mod reverse;
+pub mod schema_document;
 pub mod schema_hover;
+pub mod schema_impact;
+pub mod schema_lint;
+pub mod schema_valexp;
 mod schema_view;
 mod source_actions;
 mod syntax;
+pub mod tokens;
 mod unit;
+pub mod usage;
 pub mod usings;
+pub mod what_if;
 
 pub use builtin_source::{ClassSource, class_path as builtin_class_path};
 pub use config::{
@@ -155,15 +169,15 @@ pub use oxabl_workspace::Excludes;
 // byte spans their answers carry.
 pub use oxabl_ast::Span;
 pub use references::{
-    CallItem, CallItemKind, Gap, HANDLE_GAP, IncomingCall, ItemKey, Occurrence, OtherBinding,
-    Outgoing, OutgoingCall, Reach, ReferenceMemo, Referent, Search, UnitIncoming, UnitReferences,
-    dedupe_spans, fold_gaps, includers_of,
+    CallItem, CallItemKind, DynamicUse, Gap, HANDLE_GAP, IncomingCall, ItemKey, Occurrence,
+    OtherBinding, Outgoing, OutgoingCall, Reach, ReferenceMemo, Referent, Search, UnitIncoming,
+    UnitReferences, dedupe_spans, fold_gaps, includers_of,
 };
 pub use rename::{RenameSubject, check_new_name};
 pub use schema_view::{
     SchemaDatabase, SchemaField, SchemaIndex, SchemaIndexField, SchemaProblem, SchemaSequence,
-    SchemaTable, SchemaView, TextPosition, TextRange, schema_database, schema_table, schema_view,
-    schema_view_table, schema_view_until,
+    SchemaTable, SchemaTrigger, SchemaView, TextPosition, TextRange, schema_database, schema_table,
+    schema_view, schema_view_table, schema_view_until,
 };
 pub use source_actions::{
     KeywordFixBail, KeywordFixFailure, KeywordFixRequest, KeywordFixes, Refused, SourceAction,

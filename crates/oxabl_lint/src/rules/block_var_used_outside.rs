@@ -158,7 +158,7 @@ fn display_name(sym: &Symbol, source: &str) -> String {
     source
         .get(start..end)
         .map(str::to_string)
-        .unwrap_or_else(|| sym.name.as_ref().to_string())
+        .unwrap_or_else(|| sym.name.as_str().to_string())
 }
 
 mod paths {
@@ -168,8 +168,9 @@ mod paths {
     //! block (a bit for each), and only the unit that holds the block is built.
 
     use oxabl_ast::{
-        AstPools, CreateTarget, ExprId, ExprList, ExpressionKind, NodeId, OnAction, OnKind,
-        RunTarget, Statement, StatementKind as SK, StmtList, StreamOperation, SubscribeTarget,
+        AstPools, CreateHandle, CreateTarget, ExprId, ExprList, ExpressionKind, NodeId, OnAction,
+        OnKind, RunTarget, Statement, StatementKind as SK, StmtList, StreamOperation,
+        SubscribeTarget,
     };
     use oxabl_flow::dataflow::{Analysis, Direction, solve};
     use oxabl_flow::{
@@ -689,19 +690,19 @@ mod paths {
                     StreamOperation::Close => {}
                 },
                 SK::Create {
-                    target:
-                        CreateTarget::Handle {
-                            handle,
-                            widget_pool,
-                            class,
-                            assignments,
-                            triggers,
-                            connect,
-                            for_table,
-                            ..
-                        },
+                    target: CreateTarget::Handle(create),
                     ..
                 } => {
+                    let CreateHandle {
+                        handle,
+                        widget_pool,
+                        class,
+                        assignments,
+                        triggers,
+                        connect,
+                        for_table,
+                        ..
+                    } = &**create;
                     self.target(*handle, id);
                     if let Some(e) = for_table {
                         read(self, *e);

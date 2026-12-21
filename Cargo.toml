@@ -52,12 +52,12 @@ inherits = "dev"
 debug = true
 
 [workspace.dependencies]
-oxabl-cache-client = "0.2.0"
+oxabl-cache-client = "0.6.0"
 
 # The oxabl-cache server, admin and member binaries the remote-cache tests run
 # against: the revision the client above was published from.
 [workspace.metadata.oxabl-cache]
-binaries-rev = "0adaa4899993205d48ba994799ed21b59d0529f9"
+binaries-rev = "e7542692846db03b7d73c71cf9e9f6ba835c383b"
 
 # Target TigerStyle lint set (see docs/TIGER_STYLE.md). Crates opt in with
 # `[lints] workspace = true` once their findings reach zero under
@@ -73,6 +73,16 @@ inherits = "release"
 opt-level = "z"
 lto = "fat"
 codegen-units = 1
+
+# The binaries a release ships (`scripts/build-musl.sh`, `scripts/build-windows.ps1`).
+# Fat LTO made the lexer 11-22% and a whole-workspace parse about 7% faster, and the
+# static binary 19% smaller, for a clean build about twice as long. Everyday
+# `--release` builds keep `release`. `codegen-units` stays at its default: one unit
+# made the lexer slower under fat LTO. `panic` stays `unwind`: `panic_guard` and
+# Salsa's cancellation need it.
+[profile.dist]
+inherits = "release"
+lto = "fat"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }

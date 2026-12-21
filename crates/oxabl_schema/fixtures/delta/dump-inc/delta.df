@@ -1,0 +1,68 @@
+DROP TABLE "tdrop"
+
+RENAME TABLE "tren" TO "tnew"
+
+UPDATE TABLE "t1"
+  DESCRIPTION "new description"
+  LABEL "New table"
+  VALEXP ?
+  VALMSG ""
+
+UPDATE TABLE "t1"
+  TABLE-TRIGGER "DELETE" DELETE
+
+RENAME FIELD "fold" OF "t1" TO "fnew"
+
+DROP INDEX "ixa" ON "t1"
+
+UPDATE FIELD "flab" OF "t1"
+  FORMAT "x(20)"
+  HELP "new help"
+  LABEL "New Label"
+  VALEXP ?
+  VALMSG ""
+  NULL-ALLOWED
+  NOT-CASE-SENSITIVE
+  MAX-WIDTH 40
+  FIELD-TRIGGER "ASSIGN" DELETE
+
+ADD FIELD "fadd" OF "t1" AS integer
+  FORMAT ">>9"
+  POSITION 7
+  INITIAL "0"
+  ORDER 60
+  MAX-WIDTH 4
+
+ADD INDEX "ixa" ON "t1"
+  AREA "Schema Area"
+  INDEX-FIELD "flab" ASCENDING
+
+UPDATE INACTIVE INDEX "ixa" OF "t1"
+RENAME INDEX "iold" TO "irenamed" ON "t1"
+
+
+ADD INDEX "inew" ON "t1"
+  AREA "Schema Area"
+  INDEX-FIELD "fadd" ASCENDING
+
+UPDATE PRIMARY INDEX "inew" ON "t1"
+
+DROP FIELD "fdrop" OF "t1"
+
+
+UPDATE TABLE "tnew"
+  DUMP-NAME "tnew"
+
+DROP SEQUENCE "s2"
+
+UPDATE SEQUENCE "s1"
+  INITIAL 10
+  INCREMENT 5
+  CYCLE-ON-LIMIT yes
+  MAX-VAL 1000
+
+.
+PSC
+cpstream=iso8859-1
+.
+0000001003

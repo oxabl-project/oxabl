@@ -1,0 +1,35 @@
+# Schema of the shop
+
+ADD TABLE "Customer"
+  AREA "Schema Area"
+  LABEL "Cust"
+  DESCRIPTION "The customers"
+
+ADD FIELD "Id" OF "Customer" AS integer 
+  FORMAT "->>>9"
+  INITIAL "0"
+  ORDER 10
+  MANDATORY
+
+# the name field
+ADD FIELD "Name" OF "Customer" AS character	
+  FORMAT "x(20)" # keep this
+  ORDER 20
+
+ADD INDEX "ById" ON "Customer" 
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "Id" ASCENDING 
+
+add field "Extra" of "Customer" as character
+  order 30
+  custom-thing "x"
+
+UPDATE FIELD "Id" OF "Customer"
+  NULL-ALLOWED
+
+.
+PSC
+cpstream=utf-8
+.
+0000000529

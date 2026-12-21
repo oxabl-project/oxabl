@@ -41,6 +41,10 @@ mod code_lens;
 mod compile_view;
 mod completion;
 pub mod debounce;
+mod df_document;
+mod df_jobs;
+mod df_lens;
+mod df_references;
 pub mod diagnostics;
 mod doc_entry;
 pub mod document;
@@ -67,7 +71,9 @@ mod semantic_tokens;
 mod signature_help;
 mod tools;
 pub mod uri;
+mod usage;
 mod watch_scope;
+mod what_if;
 mod work_progress;
 mod workspace_symbol;
 
@@ -249,7 +255,7 @@ fn initialize_daemon(
             registration.pid, registration.socket_path
         ))
     })?;
-    let (daemon, daemon_threads) = oxabl_daemon::connection_over(stream);
+    let (daemon, daemon_threads) = oxabl_daemon::forwarding_connection_over(stream);
     let answer = match daemon.sender.send(initialize.clone()) {
         Ok(()) => daemon.receiver.recv_timeout(limit),
         Err(_) => Err(RecvTimeoutError::Disconnected),
@@ -1197,6 +1203,27 @@ fn anchor_or_current_dir(declared: Option<PathBuf>) -> PathBuf {
     declared.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
+/// What the client takes in a workspace edit.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct EditSupport {
+    /// `documentChanges`, with the version of each document.
+    pub(crate) document_changes: bool,
+    /// Change annotations (`changeAnnotationSupport`).
+    pub(crate) change_annotations: bool,
+}
+
+/// What the client takes in a workspace edit, from its capabilities.
+fn workspace_edit_support(capabilities: &lsp_types::ClientCapabilities) -> EditSupport {
+    let edit = capabilities
+        .workspace
+        .as_ref()
+        .and_then(|c| c.workspace_edit.as_ref());
+    EditSupport {
+        document_changes: edit.and_then(|c| c.document_changes).unwrap_or(false),
+        change_annotations: edit.is_some_and(|c| c.change_annotation_support.is_some()),
+    }
+}
+
 /// What the handshake learned from the client's capabilities.
 struct Negotiated {
     options: code_lens::Options,
@@ -1215,8 +1242,8 @@ struct Negotiated {
     /// Whether the client takes a `CodeAction` literal (`codeActionLiteralSupport`)
     /// and not only a `Command`.
     code_action_literals: bool,
-    /// Whether the client takes `documentChanges` in a workspace edit.
-    document_changes: bool,
+    /// What the client takes in a workspace edit.
+    edit_support: EditSupport,
     /// The most folding ranges the client takes (`rangeLimit`), if it says.
     folding_range_limit: Option<usize>,
     /// Whether the client takes `window/workDoneProgress/create`.
@@ -1313,13 +1340,7 @@ fn finish_handshake(
         .as_ref()
         .and_then(|c| c.code_action.as_ref())
         .is_some_and(|c| c.code_action_literal_support.is_some());
-    let document_changes = init
-        .capabilities
-        .workspace
-        .as_ref()
-        .and_then(|c| c.workspace_edit.as_ref())
-        .and_then(|c| c.document_changes)
-        .unwrap_or(false);
+    let edit_support = workspace_edit_support(&init.capabilities);
     let folding_range_limit = init
         .capabilities
         .text_document
@@ -1346,7 +1367,7 @@ fn finish_handshake(
         && (options.reference_lenses
             || workspace_root.as_ref().is_some_and(|root| {
                 let (config, _) =
-                    PipelineConfig::resolve_for_editor(root, &ConfigOverrides::default());
+                    PipelineConfig::resolve_for_editor(root, &ConfigOverrides::from_environment());
                 let fs = oxabl_workspace::RealFileSystem;
                 oxabl_pipeline::LintPipeline::new(&config, &fs)
                     .with_file(root)
@@ -1377,7 +1398,7 @@ fn finish_handshake(
     result["capabilities"]["typeHierarchyProvider"] = serde_json::Value::Bool(true);
     // The client sends the old side of a diff only to a server that says it takes it. This sets
     // the whole object: a later experimental capability must merge into it, never replace it.
-    result["capabilities"]["experimental"] = read_only::capability();
+    result["capabilities"]["experimental"] = df_document::capability(read_only::capability());
     // The options type has no `rangesSupport` field either.
     result["capabilities"]["documentRangeFormattingProvider"] = range_formatting::capability();
     connection
@@ -1397,7 +1418,7 @@ fn finish_handshake(
             inactive_regions,
             related_information,
             code_action_literals,
-            document_changes,
+            edit_support,
             folding_range_limit,
             work_done_progress,
             watches_files,
@@ -1521,8 +1542,8 @@ struct Server<'c> {
     related_information: bool,
     /// Whether the client takes a `CodeAction` literal, as at `initialize`.
     code_action_literals: bool,
-    /// Whether the client takes `documentChanges` in a workspace edit.
-    document_changes: bool,
+    /// What the client takes in a workspace edit.
+    edit_support: EditSupport,
     /// Whether this client was shown that a rename skips the files that
     /// oxabl cannot read. It is shown once for each connection.
     rename_skips_shown: rename::SkipsShown,
@@ -1537,6 +1558,8 @@ struct Server<'c> {
     client_uris: uri::ClientUriMap,
     /// The read-only documents of a diff view. Never open buffers.
     read_only: read_only::ReadOnly,
+    /// The `.df` documents, with their debounce timers. Never open buffers.
+    df: df_document::DfDocuments,
     /// The daemon's one session map. No analysis state lives in this client.
     host: SessionHost,
     /// The session this LSP connection shares with every other client.
@@ -1677,7 +1700,7 @@ impl<'c> Server<'c> {
             inactive_regions,
             related_information,
             code_action_literals,
-            document_changes,
+            edit_support,
             folding_range_limit,
             work_done_progress,
             watches_files,
@@ -1692,13 +1715,14 @@ impl<'c> Server<'c> {
             inactive_regions,
             related_information,
             code_action_literals,
-            document_changes,
+            edit_support,
             rename_skips_shown: rename::SkipsShown::default(),
             quick_fixes: quick_fix::Store::default(),
             folding_range_limit,
             documents: DocumentStore::new(),
             client_uris: uri::ClientUriMap::for_root(&session_root, client_root.as_ref()),
             read_only: read_only::ReadOnly::default(),
+            df: df_document::DfDocuments::new(debounce_window),
             host,
             session_root,
             config_resolved: false,
@@ -1756,15 +1780,20 @@ impl<'c> Server<'c> {
         let (result_tx, result_rx) = crossbeam_channel::unbounded::<ComputeResult>();
 
         let (lens_tx, lens_rx) = crossbeam_channel::unbounded();
+        let df_rx = self.df.events();
         let context_rx = self.context_results.clone();
         let listing_rx = self.listing_waits.ticked();
         let mut shutdown_received = false;
         loop {
             // Size the timeout to the nearest pending debounce deadline.
-            let timer = match [self.debouncer.next_deadline(), self.lens_refresh.due()]
-                .into_iter()
-                .flatten()
-                .min()
+            let timer = match [
+                self.debouncer.next_deadline(),
+                self.df.debouncer.next_deadline(),
+                self.lens_refresh.due(),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
             {
                 Some(deadline) => {
                     after(deadline.saturating_duration_since(std::time::Instant::now()))
@@ -1781,13 +1810,27 @@ impl<'c> Server<'c> {
                                 self.respond(refusal)?;
                                 continue;
                             }
+                            match self.df_document_request(&req) {
+                                df_document::DfReply::Answer(answer) => {
+                                    self.respond(answer)?;
+                                    continue;
+                                }
+                                df_document::DfReply::Parked | df_document::DfReply::Deferred => {
+                                    continue;
+                                }
+                                df_document::DfReply::Other => {}
+                            }
                             if req.method == "shutdown" {
                                 shutdown_received = true;
                                 self.respond(Response::new_ok(req.id, serde_json::Value::Null))?;
                             } else if req.method == "textDocument/codeLens" {
                                 self.handle_code_lens(req, &lens_tx)?;
                             } else if req.method == "codeLens/resolve" {
-                                self.handle_code_lens_resolve(req)?;
+                                if df_lens::is_df_lens(&req) {
+                                    self.handle_df_lens_resolve(req)?;
+                                } else {
+                                    self.handle_code_lens_resolve(req)?;
+                                }
                             } else if req.method == InlayHintRequest::METHOD {
                                 self.handle_inlay_hint(req)?;
                             } else if req.method == SemanticTokensFullRequest::METHOD {
@@ -1866,6 +1909,10 @@ impl<'c> Server<'c> {
                                 self.handle_schema(req)?;
                             } else if req.method == schema::TABLE_METHOD {
                                 self.handle_schema_table(req)?;
+                            } else if usage::is_usage_method(&req.method) {
+                                self.handle_usage(req);
+                            } else if req.method == what_if::METHOD {
+                                self.handle_what_if(req);
                             } else if req.method == tools::LIST_METHOD {
                                 self.respond(tools::list(req.id))?;
                             } else if req.method == tools::CALL_METHOD {
@@ -1925,6 +1972,11 @@ impl<'c> Server<'c> {
                         self.handle_result(res);
                     }
                 }
+                recv(df_rx) -> res => {
+                    if let Ok(res) = res {
+                        self.handle_df_event(res);
+                    }
+                }
                 recv(listing_rx) -> tick => {
                     if tick.is_ok() {
                         self.analyse_again_for_listings();
@@ -1932,6 +1984,7 @@ impl<'c> Server<'c> {
                 }
                 recv(timer) -> _ => {
                     self.fire_due_debounces(&result_tx);
+                    self.fire_due_df();
                     self.fire_lens_refresh();
                 }
             }
@@ -2105,6 +2158,10 @@ impl<'c> Server<'c> {
     fn handle_notification(&mut self, not: Notification) {
         if self.is_read_only_notification(&not) {
             self.handle_read_only_notification(not);
+            return;
+        }
+        if self.is_df_notification(&not) {
+            self.handle_df_notification(not);
             return;
         }
         if matches!(
@@ -2431,8 +2488,10 @@ impl<'c> Server<'c> {
     /// editor's diagnostics *silently* while the CLI printed a `warning:` line
     /// for the same file.
     fn resolve_config_from(&mut self, path: &Path) {
-        let (resolved, warnings, inputs) =
-            PipelineConfig::resolve_for_editor_with_inputs(path, &ConfigOverrides::default());
+        let (resolved, warnings, inputs) = PipelineConfig::resolve_for_editor_with_inputs(
+            path,
+            &ConfigOverrides::from_environment(),
+        );
         self.report_config_warnings(&warnings);
         self.watch_scope = watch_scope::WatchScope::new(
             self.workspace_root.as_deref(),
@@ -2457,6 +2516,8 @@ impl<'c> Server<'c> {
         // Every install moves the generation, so any worker still running against
         // the previous configuration is identifiable when its result lands.
         self.outlines.invalidate_includes();
+        // A `.df` document reads the configuration and the files before it.
+        self.schedule_df_documents(std::time::Instant::now());
         self.formatter = FormatPipeline::new(resolved.style.clone());
         self.features = resolved.features;
         self.host.with(|sessions| {
@@ -2570,6 +2631,7 @@ impl<'c> Server<'c> {
         }
         // A file on disk changed: no session generation says so.
         self.reference_cache.clear();
+        self.forget_df_folds(&changed);
         self.note_files_that_came_or_went(&params);
         oxabl_daemon::hierarchy::forget_subtype_index(&self.host, &self.session_root);
         let mut schema_changed = false;
@@ -2582,7 +2644,7 @@ impl<'c> Server<'c> {
                 continue;
             };
             let ext = path.extension().and_then(|e| e.to_str());
-            if ext == Some("df") {
+            if ext.is_some_and(|e| e.eq_ignore_ascii_case("df")) {
                 schema_changed = true;
             } else if is_config_file(&path) {
                 config_changed = true;
@@ -3320,7 +3382,7 @@ mod tests {
                 inactive_regions: false,
                 related_information: false,
                 code_action_literals: false,
-                document_changes: false,
+                edit_support: EditSupport::default(),
                 folding_range_limit: None,
                 work_done_progress: false,
                 watches_files: false,

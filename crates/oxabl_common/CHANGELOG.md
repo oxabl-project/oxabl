@@ -1,5 +1,30 @@
 # Changelog
 
+## [5.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_common-v4.0.1...oxabl_common-v5.0.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **schema:** the daemon contract goes from 9 to 10. Public enums of oxabl_effects, oxabl_scope and oxabl_pipeline get new variants.
+
+### Features
+
+* **schema:** field effects, usage index, relations and the integrity rules ([#915](https://github.com/oxabl-project/oxabl/issues/915)) ([d34447c](https://github.com/oxabl-project/oxabl/commit/d34447c7ff42064937cba0d27d159152bd5c0c71))
+
+## [4.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl_common-v4.0.0...oxabl_common-v4.0.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **lint:** keep LINT0002 and LINT0006 silent for a name that a skipped &IF branch reads ([#564](https://github.com/oxabl-project/oxabl/issues/564)) ([#886](https://github.com/oxabl-project/oxabl/issues/886)) ([c218a45](https://github.com/oxabl-project/oxabl/commit/c218a458e634e6b1e43e8a1ae23aae8585f7a698))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_ast bumped from 9.0.0 to 9.0.1
+
 ## [4.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_common-v3.0.0...oxabl_common-v4.0.0) (2026-12-03)
 
 

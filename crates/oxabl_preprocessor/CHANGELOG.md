@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.12.4](https://github.com/oxabl-project/oxabl/compare/oxabl_preprocessor-v0.12.3...oxabl_preprocessor-v0.12.4) (2026-12-19)
+
+
+### Bug Fixes
+
+* **build:** give a compile key to units with macro-made includes, dead-branch includes and odd &IF conditions ([#923](https://github.com/oxabl-project/oxabl/issues/923)) ([fb6b210](https://github.com/oxabl-project/oxabl/commit/fb6b2102420bd9c377bb8b460a04f98fb0018911))
+* **parser:** accept seven legal ABL forms that the parser rejected ([#925](https://github.com/oxabl-project/oxabl/issues/925)) ([0ecb64a](https://github.com/oxabl-project/oxabl/commit/0ecb64a67fec131c8afea9cdea0ca62eaa518b4c))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_common bumped from 4.0.1 to 5.0.0
+    * oxabl_workspace bumped from 6.1.0 to 7.0.0
+
+## [0.12.3](https://github.com/oxabl-project/oxabl/compare/oxabl_preprocessor-v0.12.2...oxabl_preprocessor-v0.12.3) (2026-12-07)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_workspace bumped from 6.0.1 to 6.1.0
+
+## [0.12.2](https://github.com/oxabl-project/oxabl/compare/oxabl_preprocessor-v0.12.1...oxabl_preprocessor-v0.12.2) (2026-12-06)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_common bumped from 4.0.0 to 4.0.1
+    * oxabl_ast bumped from 9.0.0 to 9.0.1
+    * oxabl_workspace bumped from 6.0.0 to 6.0.1
+
 ## [0.12.1](https://github.com/oxabl-project/oxabl/compare/oxabl_preprocessor-v0.12.0...oxabl_preprocessor-v0.12.1) (2026-12-03)
 
 

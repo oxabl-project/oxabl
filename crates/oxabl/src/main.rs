@@ -17,18 +17,24 @@ mod build_cmd;
 mod build_probe;
 mod build_run;
 mod build_view;
+mod check_delta;
 mod check_fix;
 mod display_path;
 mod dotnet_cmd;
+mod effects_cmd;
 mod explain;
 mod fix_cmd;
+mod init_cmd;
 mod mcp;
 mod paths;
 mod rename_cmd;
 mod run_cmd;
 mod schema_cache;
+mod schema_cmd;
+mod schema_drift;
 mod self_update;
 mod skill;
+mod usage_walk;
 mod watch;
 
 use clap::Parser as ClapParser;
@@ -352,6 +358,20 @@ enum Cli {
         #[arg(long = "schema")]
         schema: Option<PathBuf>,
     },
+    /// Reports from the database effects of every file of a workspace.
+    ///
+    /// `--index-report` lists, for each table a statement touches, the indexes
+    /// that no known search chose, the indexes that DF008 calls redundant, and
+    /// the searches that read a whole index. A search that oxabl cannot place
+    /// (a dynamic query, a statement it skips) is listed apart and never counts
+    /// as a use. A PATH that is a folder or a file inside the workspace makes a
+    /// partial report: an index is unused only in the files read. `--relations` lists the relations between tables that the joins
+    /// of the workspace and the schema show (an OF join, an equality of a WHERE,
+    /// field names that match a unique key), each with its evidence and a
+    /// confidence; `oxabl-relations.toml` beside `oxabl.toml` confirms or rejects
+    /// one. Exit 0 with a report, 2 for a configuration error, no schema, or a
+    /// table the schema does not have.
+    Effects(effects_cmd::EffectsArgs),
     /// Format ABL source: fix layout (indentation, blank-line runs, comment
     /// placement) in place, or check/print without writing.
     ///
@@ -682,6 +702,67 @@ enum Cli {
     /// no hand-maintained mirror. Editors (e.g. Even Better TOML) consume it for
     /// autocomplete/validation inside `oxabl.toml`.
     Schema,
+    /// Commands about the database that the `.df` schema files describe.
+    #[command(name = "db", visible_alias = "database")]
+    Db {
+        #[command(subcommand)]
+        command: schema_cmd::Command,
+    },
+    /// Write a first `oxabl.toml` for a project.
+    ///
+    /// It imports the configuration that the project already has: an
+    /// `openedge-project.json` (with its profiles and `.vscode/profile.json`),
+    /// else a `.propath` of Progress Developer Studio, else it scans the
+    /// directory for ABL sources and `.df` files. It reads those files once;
+    /// no other oxabl command reads them. It also looks for a local OpenEdge
+    /// installation (`DLC`, the `PATH`, the usual install directories) to read
+    /// its `version` file. It starts no process and reads no Docker state.
+    ///
+    /// The file holds no path of this machine. What is specific to the
+    /// machine (the installation directory, a worker command) is printed on
+    /// stderr, and the file holds a commented template for it.
+    ///
+    /// The report goes to stderr. Stdout gets one line that names the file,
+    /// or with `--stdout` the file itself.
+    ///
+    /// Exit codes: `0` when the file was written, printed, or would be
+    /// written; `2` on a usage error, an `oxabl.toml` that exists (without
+    /// `--force`), a project file that cannot be read, or an I/O error.
+    Init {
+        /// The project directory; `oxabl.toml` is written into it
+        #[arg(value_name = "DIR", default_value = ".")]
+        dir: PathBuf,
+
+        /// Replace an `oxabl.toml` that exists
+        #[arg(long, conflicts_with = "stdout")]
+        force: bool,
+
+        /// Write nothing; report what a run would import, skip and write
+        #[arg(long, conflicts_with = "stdout")]
+        dry_run: bool,
+
+        /// Print the generated `oxabl.toml` to stdout and write no file
+        #[arg(long)]
+        stdout: bool,
+
+        /// Import this `openedge-project.json` or `.propath` in place of the
+        /// one in DIR
+        #[arg(long, value_name = "FILE", conflicts_with = "no_import")]
+        from: Option<PathBuf>,
+
+        /// The profile of `openedge-project.json` to import. Default: the one
+        /// that `.vscode/profile.json` names, else `default`
+        #[arg(long, value_name = "NAME", conflicts_with = "no_import")]
+        profile: Option<String>,
+
+        /// Import no project file; scan the directory
+        #[arg(long)]
+        no_import: bool,
+
+        /// Do not look for a local OpenEdge installation
+        #[arg(long)]
+        no_runtime_scan: bool,
+    },
     /// Show or install the agent skill that teaches coding agents to use oxabl.
     ///
     /// The skill is a `SKILL.md` with reference files, in the Agent Skills
@@ -764,6 +845,19 @@ enum Cli {
     /// an include file name the include file. `--stdin` compiles the text on
     /// standard input in place of the file, as an editor compiles an unsaved
     /// buffer.
+    /// `--schema-drift` dumps each database that a worker connects, loads the
+    /// dumps in connection order as one schema, and shows how that schema
+    /// differs from the union of the `[workspace.schema]` files (as
+    /// `oxabl db diff` shows it, with the database of each table). It compares
+    /// the logical attributes; `--physical` adds areas, buffer pools and LOB
+    /// storage. Exit `0` when they are the same and `1` when they differ.
+    /// `--check-delta DELTA` loads the delta `.df` into a scratch database
+    /// that this run makes (`[build.scratch]`, Unix only), after the
+    /// `[workspace.schema]` files, and compiles against it the programs that
+    /// depend on what the delta changes, and every program that oxabl could
+    /// not read in full. It prints the compiler's messages. Exit `0` when the
+    /// delta loads and everything compiles, `1` when OpenEdge refuses the load
+    /// or a program has an error.
     /// Exit codes: `0` when everything compiled or a plan or a probe was
     /// printed, `1` when a unit failed to compile, `2` on a usage or
     /// configuration error (including workers that disagree), `3` when the
@@ -780,9 +874,18 @@ enum Cli {
         #[arg(long)]
         probe: bool,
 
-        /// With `--plan`, also list the units that do not need to rebuild.
-        #[arg(long, requires = "plan")]
+        /// Also list the units that do not need to rebuild: with `--plan`,
+        /// in the plan; in a build, as `up to date` lines, and each skipped
+        /// unit. Not with `--json` in a build: its report has every unit the
+        /// build touched.
+        #[arg(long)]
         all: bool,
+
+        /// In a build, list only the units that failed or did not run and the
+        /// units with compiler messages, then the counts. The log file of
+        /// the build still lists every unit the build touched.
+        #[arg(long, conflicts_with_all = ["plan", "probe", "json", "all"])]
+        quiet: bool,
 
         /// Treat these files as changed, as if each one had been edited: with
         /// `--plan`, list the units that reach them; in a build, compile
@@ -796,7 +899,7 @@ enum Cli {
         #[arg(long, value_name = "REV", requires = "plan", conflicts_with = "files")]
         since: Option<String>,
 
-        /// Print the plan or the probe as one JSON document.
+        /// Print the plan, the probe or the schema drift as one JSON document.
         #[arg(long)]
         json: bool,
 
@@ -818,7 +921,7 @@ enum Cli {
         /// and stop. With `--json`, print it as a JSON document.
         #[arg(
             long,
-            conflicts_with_all = ["plan", "probe", "all", "files", "since", "events", "report", "fail_fast", "wait_lock", "yield_to_newer"]
+            conflicts_with_all = ["plan", "probe", "all", "quiet", "files", "since", "events", "report", "fail_fast", "wait_lock", "yield_to_newer"]
         )]
         print_config: bool,
 
@@ -884,6 +987,22 @@ enum Cli {
         #[arg(long, hide = true, conflicts_with_all = ["stdin", "print_config"])]
         stop_on_stdin_eof: bool,
 
+        /// Compare the databases that a worker connects with the configured
+        /// `.df` files, and print the difference.
+        #[arg(long, conflicts_with_all = SCHEMA_DRIFT_CONFLICTS)]
+        schema_drift: bool,
+
+        /// With `--schema-drift`, compare the physical attributes (areas,
+        /// buffer pools, LOB storage) too.
+        #[arg(long, requires = "schema_drift")]
+        physical: bool,
+
+        /// Load the delta `.df` FILE into a scratch database made for this
+        /// run, after the `[workspace.schema]` files, and compile the programs
+        /// it can affect against it. Needs `[build.scratch]`; Unix only.
+        #[arg(long, value_name = "DELTA", conflicts_with_all = CHECK_DELTA_CONFLICTS)]
+        check_delta: Option<PathBuf>,
+
         /// The file to compile for `--view` or `--check-syntax`, below the
         /// workspace root.
         #[arg(value_name = "FILE", requires = "view_choice")]
@@ -892,7 +1011,26 @@ enum Cli {
 }
 
 /// The options of a build that a view does not take.
-const VIEW_CONFLICTS: [&str; 14] = [
+const VIEW_CONFLICTS: [&str; 15] = [
+    "plan",
+    "probe",
+    "all",
+    "quiet",
+    "files",
+    "since",
+    "print_config",
+    "workers",
+    "events",
+    "report",
+    "fail_fast",
+    "no_cache",
+    "no_remote_cache",
+    "wait_lock",
+    "yield_to_newer",
+];
+
+/// The options of a build that `--schema-drift` does not take.
+const SCHEMA_DRIFT_CONFLICTS: [&str; 17] = [
     "plan",
     "probe",
     "all",
@@ -907,6 +1045,32 @@ const VIEW_CONFLICTS: [&str; 14] = [
     "no_remote_cache",
     "wait_lock",
     "yield_to_newer",
+    "view",
+    "check_syntax",
+    "stdin",
+];
+
+/// The options of a build that `--check-delta` does not take.
+const CHECK_DELTA_CONFLICTS: [&str; 19] = [
+    "plan",
+    "probe",
+    "all",
+    "files",
+    "since",
+    "print_config",
+    "workers",
+    "events",
+    "report",
+    "fail_fast",
+    "no_cache",
+    "no_remote_cache",
+    "wait_lock",
+    "yield_to_newer",
+    "view",
+    "check_syntax",
+    "stdin",
+    "schema_drift",
+    "physical",
 ];
 
 enum FileResult {
@@ -1072,7 +1236,9 @@ fn main() -> ExitCode {
     if oxabl_common::INJECTION_ENABLED {
         oxabl_sys::console::suppress_crash_dialogs();
     }
-    let cli = Cli::parse();
+    // Parse CLI arguments on a known-size stack so debug builds stay safe under
+    // low `ulimit -s` limits (see `deep_nesting.rs`).
+    let cli = oxabl_common::stack::run(Cli::parse);
     schema_cache::install();
     // The server runs for hours: its check starts first. A command that ends
     // soon schedules its check after it has done its work.
@@ -1238,6 +1404,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             include_paths,
             schema,
         } => explain::run(&file, json, &include_paths, schema.as_deref()),
+        Cli::Effects(args) => effects_cmd::run(&args),
         Cli::Format {
             path,
             check,
@@ -1331,6 +1498,26 @@ fn dispatch(cli: Cli) -> ExitCode {
             root: root.as_deref(),
         }),
         Cli::Schema => run_schema(),
+        Cli::Db { command } => schema_cmd::run(command),
+        Cli::Init {
+            dir,
+            force,
+            dry_run,
+            stdout,
+            from,
+            profile,
+            no_import,
+            no_runtime_scan,
+        } => init_cmd::run(&init_cmd::Options {
+            dir: &dir,
+            force,
+            dry_run,
+            stdout,
+            from: from.as_deref(),
+            profile: profile.as_deref(),
+            no_import,
+            no_runtime_scan,
+        }),
         Cli::Skill { command } => skill::run(command),
         Cli::Run {
             root,
@@ -1353,6 +1540,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             plan,
             probe,
             all,
+            quiet,
             files,
             since,
             json,
@@ -1371,6 +1559,9 @@ fn dispatch(cli: Cli) -> ExitCode {
             check_syntax,
             stdin,
             stop_on_stdin_eof,
+            schema_drift,
+            physical,
+            check_delta,
             file,
         } => {
             #[cfg(windows)]
@@ -1379,6 +1570,7 @@ fn dispatch(cli: Cli) -> ExitCode {
                 plan,
                 probe,
                 all,
+                quiet,
                 files: &files,
                 since,
                 json,
@@ -1400,6 +1592,9 @@ fn dispatch(cli: Cli) -> ExitCode {
                 },
                 stdin,
                 stop_on_stdin_eof,
+                schema_drift,
+                physical,
+                check_delta: check_delta.as_deref(),
                 file: file.as_deref(),
             })
         }
@@ -1718,14 +1913,17 @@ fn style_run_inputs(
         Some(style) => (
             PipelineConfig {
                 style,
-                decoding: PipelineConfig::resolve_style_only(path, &ConfigOverrides::default())
-                    .0
-                    .decoding,
+                decoding: PipelineConfig::resolve_style_only(
+                    path,
+                    &ConfigOverrides::from_environment(),
+                )
+                .0
+                .decoding,
                 ..PipelineConfig::default()
             },
             Vec::new(),
         ),
-        None => PipelineConfig::resolve_style_only(path, &ConfigOverrides::default()),
+        None => PipelineConfig::resolve_style_only(path, &ConfigOverrides::from_environment()),
     };
     if let Some(msg) = config_error(&warnings) {
         eprintln!("error: {msg}");
@@ -1900,48 +2098,106 @@ fn format_one<'a>(
         }
     };
     let source = &stored.text;
-    let encoded = |text: &str| {
-        let mut bytes = Vec::new();
-        write_stored(&stored, text, &mut bytes).map(|()| bytes)
-    };
-
-    let outcome = pipeline.format(source);
-    if let Some(formatted) = outcome.output() {
-        if check {
-            let _ = writeln!(messages, "{}: would reformat", file.display());
-            result.would_change = true;
-        } else if stdout {
-            result.stdout = Some(encoded(formatted));
-        } else if let Err(e) = stored
-            .encode(formatted)
-            .and_then(|bytes| write_atomic(file, &bytes))
-        {
-            let _ = writeln!(messages, "error: cannot write {}: {e}", file.display());
-            result.io_error = true;
-        }
+    // A `.df` file named on the command line takes the formatter of the schema
+    // crate; a walk of a directory never finds one (`root_extensions`).
+    let df = is_df_file(file);
+    let outcome = (!df).then(|| pipeline.format(source));
+    let (df_text, df_note) = if df {
+        format_df_text(source, &stored)
     } else {
-        // Unchanged or a refusal: nothing to write in any mode, and --stdout
-        // still emits the original bytes so a pipeline never loses the file.
-        if let Some(not_formatted) = outcome.not_formatted() {
-            // A contained panic keeps its own wording — the reason alone
-            // reads as an ordinary refusal, and an oxabl bug should not
-            // (R5).
+        (None, None)
+    };
+    let output = match &outcome {
+        Some(outcome) => outcome.output(),
+        None => df_text.as_deref(),
+    };
+    if let Some(formatted) = output {
+        write_formatted(&mut result, &stored, formatted, check, stdout);
+        return result;
+    }
+    let note = match &outcome {
+        // A contained panic keeps its own wording — the reason alone reads as
+        // an ordinary refusal, and an oxabl bug should not (R5).
+        Some(outcome) => outcome.not_formatted().map(|not_formatted| {
             if not_formatted.is_internal_panic() {
-                let _ = writeln!(
-                    messages,
-                    "{}: internal panic while formatting; left unchanged ({})",
-                    file.display(),
+                format!(
+                    "internal panic while formatting; left unchanged ({})",
                     not_formatted.reason()
-                );
+                )
             } else {
-                let _ = writeln!(messages, "{}: {}", file.display(), not_formatted.reason());
+                not_formatted.reason().to_string()
             }
-        }
-        if stdout {
-            result.stdout = Some(encoded(source));
-        }
+        }),
+        None => df_note,
+    };
+    // Unchanged or a refusal: nothing to write in any mode, and --stdout still
+    // emits the original bytes so a pipeline never loses the file.
+    if let Some(note) = note {
+        let _ = writeln!(result.messages, "{}: {note}", file.display());
+    }
+    if stdout {
+        result.stdout = Some(encode_stored(&stored, source));
     }
     result
+}
+
+/// What `format` does with the text of a file that changed: says it would
+/// (`--check`), hands it back (`--stdout`) or writes it in place.
+fn write_formatted(
+    result: &mut FormattedFile<'_>,
+    stored: &oxabl_workspace::DecodedSource,
+    formatted: &str,
+    check: bool,
+    stdout: bool,
+) {
+    use std::fmt::Write as _;
+    let file = result.file;
+    // A file that `oxabl format` cannot write is no drift in check mode: its
+    // refusal is reported as the write mode reports it.
+    if check && stored.encode(formatted).is_ok() {
+        let _ = writeln!(result.messages, "{}: would reformat", file.display());
+        result.would_change = true;
+    } else if stdout {
+        result.stdout = Some(encode_stored(stored, formatted));
+    } else if let Err(e) = stored.encode(formatted).and_then(|bytes| match check {
+        true => Ok(()),
+        false => write_atomic(file, &bytes),
+    }) {
+        let _ = writeln!(
+            result.messages,
+            "error: cannot write {}: {e}",
+            file.display()
+        );
+        result.io_error = true;
+    }
+}
+
+/// `text` in the encoding that `stored` was read in.
+fn encode_stored(stored: &oxabl_workspace::DecodedSource, text: &str) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    write_stored(stored, text, &mut bytes).map(|()| bytes)
+}
+
+/// The formatted text of a `.df` file and, when there is none, why: a text with
+/// a parse error is left as it is, and a refusal says what it would change.
+fn format_df_text(
+    source: &str,
+    stored: &oxabl_workspace::DecodedSource,
+) -> (Option<String>, Option<String>) {
+    match oxabl_schema::format_df(source) {
+        oxabl_schema::DfFormat::Formatted(text) => {
+            // The count of the trailer is of the bytes of the file as stored.
+            let bytes = |part: &str| stored.encode(part).map_or(part.len(), |bytes| bytes.len());
+            let text = oxabl_schema::recount_trailer(&text, bytes);
+            // A file in another encoding can have the count already: no change.
+            ((text != source).then_some(text), None)
+        }
+        oxabl_schema::DfFormat::Unchanged => (
+            None,
+            oxabl_schema::df_parse_problem(source).map(|why| format!("not formatted: {why}")),
+        ),
+        oxabl_schema::DfFormat::Refused(why) => (None, Some(format!("not formatted: {why}"))),
+    }
 }
 
 /// `oxabl check`'s machine-readable report — **two findings keys**, not one
@@ -2386,6 +2642,7 @@ fn run_check(
         include_paths: include_paths.to_vec(),
         schema_path: schema_path.map(Path::to_path_buf),
         style: None,
+        ..ConfigOverrides::from_environment()
     };
     let (config, warnings) = PipelineConfig::resolve(path, &overrides);
 
@@ -2455,6 +2712,12 @@ fn run_check(
         }
     };
 
+    // A `.df` is not an ABL root: the walk may find one (a project that lists
+    // `df` among its root extensions) and a person may name one, and neither is
+    // parsed as ABL.
+    let (files, named_df) = split_named_df(files);
+    let df_targets = df_targets(path, named_df, &config);
+
     let baseline = match baseline_file.map(|(file, update)| baseline::Run::open(file, update, path))
     {
         None => None,
@@ -2520,7 +2783,7 @@ fn run_check(
     } else {
         Vec::new()
     };
-    if files.is_empty() && fragments.is_empty() {
+    if files.is_empty() && fragments.is_empty() && df_targets.is_empty() {
         eprintln!("error: no ABL files found in {}", path.display());
         return ExitCode::from(2);
     }
@@ -2610,10 +2873,8 @@ fn run_check(
 
     // TX004 asks for the summaries of its callees. Built once over the walk and
     // shared, as each thread's handle would otherwise build its own.
-    let summaries =
-        (channels.diagnostics && !no_lint && lint.callee_summaries_enabled()).then(|| {
-            std::sync::Arc::new(lint.build_workspace_effect_summaries_parallel(&indexed, jobs))
-        });
+    let summaries = (channels.diagnostics && !no_lint && lint.callee_summaries_enabled())
+        .then(|| std::sync::Arc::new(lint.build_run_effect_summaries(&indexed, jobs)));
     let lint = match &summaries {
         Some(s) => lint.with_effect_summaries(std::sync::Arc::clone(s)),
         None => lint,
@@ -2656,6 +2917,13 @@ fn run_check(
             |unit| totals.absorb(unit),
         );
     }
+    // The `.df` files come after the ABL files, so the output keeps one order
+    // at any thread count. The fix phase has no fix for them and skips them.
+    if fixing.is_none() && channels.diagnostics && !no_lint {
+        for unit in df_units(&pass, &config, &fs, &df_targets) {
+            totals.absorb(unit);
+        }
+    }
     let included_roots = included_roots(&totals);
     drop_fixes_of(&mut totals, &included_roots);
     if let Some(mode) = fixing {
@@ -2693,6 +2961,7 @@ fn run_check(
         include_files_checked,
         encrypted_files,
         withheld_files,
+        df_files_checked,
         includers: _,
         row_files: _,
         included: _,
@@ -2731,7 +3000,7 @@ fn run_check(
             // 6: a diagnostic row carries its quick `fixes`, and `--fix` adds
             // the `fix` object.
             version: 6,
-            files_checked: files.len() - not_checked,
+            files_checked: files.len() - not_checked + df_files_checked,
             include_files_checked,
             encrypted_files,
             withheld_files,
@@ -2798,7 +3067,7 @@ fn run_check(
         && drifted.is_empty()
         && failures.is_empty()
     {
-        let checked = files.len() - not_checked;
+        let checked = files.len() - not_checked + df_files_checked;
         let plural = if checked == 1 { "file" } else { "files" };
         let includes = match include_files_checked {
             0 => String::new(),
@@ -3013,6 +3282,8 @@ struct Unit {
     fragment_root: Option<String>,
     include_file_checked: bool,
     encrypted: bool,
+    /// The unit is a `.df` file that the lint read.
+    df_checked: bool,
     /// The unit reaches encrypted source, so its findings are withheld.
     withheld: bool,
     /// The root's display path and, for each include it read, the include's
@@ -3043,6 +3314,8 @@ struct Totals {
     include_files_checked: usize,
     encrypted_files: usize,
     withheld_files: usize,
+    /// The `.df` files that the lint read.
+    df_files_checked: usize,
     includers: Option<IncludersBuilder>,
     /// The file of each run of rows of `diagnostics`, with the number of rows.
     row_files: Vec<(Option<PathBuf>, usize)>,
@@ -3082,6 +3355,7 @@ impl Totals {
         self.include_files_checked += usize::from(unit.include_file_checked);
         self.encrypted_files += usize::from(unit.encrypted);
         self.withheld_files += usize::from(unit.withheld);
+        self.df_files_checked += usize::from(unit.df_checked);
     }
 }
 
@@ -3147,8 +3421,8 @@ impl CheckPass<'_> {
     ) -> Unit {
         let mut unit = Unit::default();
         let display = file.display().to_string();
-        let source = match read_source(file, self.decoding) {
-            Ok(s) => s,
+        let stored = match self.decoding.read_file(file) {
+            Ok(stored) => stored,
             Err(e) if oxabl_workspace::is_encrypted(&e) => {
                 self.report_encrypted(file, &mut unit, true);
                 return unit;
@@ -3166,12 +3440,14 @@ impl CheckPass<'_> {
             }
         };
 
+        let source = &stored.text;
+
         // The analysis makes the raw unit when the root expands to itself, and
         // the format check then reads it: the root is lexed and parsed once.
         // Any other root makes no unit; the analysis lexes and parses its
         // expansion and the format check its text, as ever. The unit lives to
         // the end of this root.
-        let raw = oxabl_pipeline::LazyRawUnit::new(&source);
+        let raw = oxabl_pipeline::LazyRawUnit::new(source);
 
         if self.diagnostics {
             self.diagnose(lint, texts, file, indexed_path, &raw, &mut unit);
@@ -3185,7 +3461,19 @@ impl CheckPass<'_> {
             // `format`, whose own guard reports a panic. A unit that the
             // analysis could not make reports its panic here too.
             let outcome = self.format.format_lazy(&raw);
-            if outcome.changed() {
+            let unwritable = outcome
+                .output()
+                .and_then(|formatted| stored.encode(formatted).err());
+            if let Some(e) = unwritable {
+                // `oxabl format` would refuse to write this file, so "run
+                // `oxabl format`" is no fix: report the file as a failure.
+                unit.output
+                    .err(format!("error: cannot write {display}: {e}\n"));
+                unit.failures.push(CheckJsonFailure {
+                    path: display,
+                    reason: format!("cannot write: {e}"),
+                });
+            } else if outcome.changed() {
                 unit.drifted = Some(display);
             } else if let Some(not_formatted) = outcome.not_formatted() {
                 if not_formatted.is_internal_panic() {
@@ -3545,6 +3833,145 @@ fn in_task_order<'t, T: Sync, S, R: Send>(
             }
         }
     });
+}
+
+/// A `.df` file that `check` lints.
+struct DfTarget {
+    /// The path as the report shows it: as the person typed it for a named
+    /// file, and the path under the walked directory for a configured one.
+    display: String,
+    /// The path that is read and compared with `PipelineConfig::schema_files`.
+    file: PathBuf,
+    /// Whether a person named the file. Only such a file may be unconfigured.
+    named: bool,
+}
+
+/// Whether `file` has the extension `df`, in any case.
+fn is_df_file(file: &Path) -> bool {
+    file.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("df"))
+}
+
+/// The files of a discovery that are not `.df` files, and the `.df` files.
+fn split_named_df(files: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    files.into_iter().partition(|file| !is_df_file(file))
+}
+
+/// The `.df` files that a run over `path` lints: the one that `path` names, or
+/// each configured `.df` file below `path` that no `[workspace.sources].exclude`
+/// pattern covers. A `.df` file that the walk met and nothing configures is an
+/// old dump as likely as a schema: it is not a target.
+fn df_targets(path: &Path, discovered: Vec<PathBuf>, config: &PipelineConfig) -> Vec<DfTarget> {
+    if path.is_file() {
+        return discovered
+            .into_iter()
+            .map(|file| DfTarget {
+                display: file.display().to_string(),
+                file,
+                named: true,
+            })
+            .collect();
+    }
+    let Ok(base) = oxabl_common::canonical_path(path) else {
+        return Vec::new();
+    };
+    let exclude_root = config.exclude_root(path);
+    config
+        .schema_files
+        .iter()
+        .filter_map(|file| {
+            let canonical = canonical_or_self(file);
+            let below = canonical.strip_prefix(&base).ok()?;
+            if config
+                .source_excludes
+                .excludes_path(exclude_root, &canonical)
+            {
+                return None;
+            }
+            Some(DfTarget {
+                display: path.join(below).display().to_string(),
+                file: file.clone(),
+                named: false,
+            })
+        })
+        .collect()
+}
+
+/// The units of the `.df` files: their findings, as lint findings of the file.
+fn df_units(
+    pass: &CheckPass<'_>,
+    config: &PipelineConfig,
+    fs: &dyn oxabl_workspace::FileSystem,
+    targets: &[DfTarget],
+) -> Vec<Unit> {
+    let mut units = Vec::with_capacity(targets.len());
+    let configured = |file: &Path| targets.iter().any(|t| !t.named && t.file == file);
+    let mut linted = if targets.iter().any(|t| !t.named) {
+        oxabl_pipeline::schema_lint::lint_df_files(config, fs, &configured)
+    } else {
+        Vec::new()
+    };
+    for target in targets {
+        let outcome = if target.named {
+            read_source(&target.file, config.decoding)
+                .map(|text| {
+                    let lint =
+                        oxabl_pipeline::schema_lint::lint_df_text(config, fs, &target.file, &text);
+                    (text, lint)
+                })
+                .map_err(|e| e.to_string())
+        } else {
+            match linted.iter().position(|(file, _)| file == &target.file) {
+                Some(at) => linted.swap_remove(at).1,
+                None => Err("not read".to_string()),
+            }
+        };
+        units.push(df_unit(pass, target, outcome));
+    }
+    units
+}
+
+/// One `.df` file's contribution: its rule findings, like those of an ABL file.
+fn df_unit(
+    pass: &CheckPass<'_>,
+    target: &DfTarget,
+    outcome: oxabl_pipeline::schema_lint::DfFileOutcome,
+) -> Unit {
+    let mut unit = Unit::default();
+    let (text, lint) = match outcome {
+        Ok(read) => read,
+        Err(reason) => {
+            unit.output
+                .err(format!("error: cannot read {}: {reason}\n", target.display));
+            unit.failures.push(CheckJsonFailure {
+                path: target.display.clone(),
+                reason: format!("cannot read: {reason}"),
+            });
+            return unit;
+        }
+    };
+    unit.df_checked = true;
+    let mut findings = lint.findings;
+    findings.sort_by_key(|d| d.span.span.start);
+    let collected = findings
+        .into_iter()
+        .map(|diagnostic| oxabl_analyze::CollectedDiagnostic {
+            diagnostic,
+            source: oxabl_analyze::DiagnosticSource::Lint,
+        })
+        .collect();
+    let root = Lines::new(text);
+    let indexed_path = std::path::absolute(&target.file).unwrap_or_else(|_| target.file.clone());
+    report_findings(
+        pass,
+        &target.display,
+        &indexed_path,
+        &root,
+        CollectedDiagnostics::new(collected),
+        None,
+        &mut unit,
+    );
+    unit
 }
 
 /// Apply the baseline to one file's findings, then print them (text mode) and
@@ -4210,6 +4637,7 @@ fn run_analyze(
         include_paths: include_paths.to_vec(),
         schema_path: schema_path.map(Path::to_path_buf),
         style: None,
+        ..ConfigOverrides::from_environment()
     };
     let (config, warnings) = PipelineConfig::resolve(path, &overrides);
     for warning in &warnings {
@@ -4387,7 +4815,7 @@ fn run_conformance(
             } else {
                 Vec::new()
             },
-            ..Default::default()
+            ..ConfigOverrides::from_environment()
         };
         let (config, warnings) = PipelineConfig::resolve_style_only(path, &overrides);
         for warning in &warnings {

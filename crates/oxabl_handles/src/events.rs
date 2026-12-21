@@ -5,8 +5,9 @@
 //! [`Effect`]s, so supporting a new AST form is a change here.
 
 use oxabl_ast::{
-    AstPools, CreateTarget, CreateTargetKind, DeleteObjectKind, ExprId, ExpressionKind as EK,
-    Identifier, Literal, ParameterDirection, Span, Statement, StatementKind as SK,
+    AstPools, CreateHandle, CreateTarget, CreateTargetKind, DeleteObjectKind, ExprId,
+    ExpressionKind as EK, Identifier, Literal, ParameterDirection, Span, Statement,
+    StatementKind as SK,
 };
 use oxabl_lexer::{Kind, Lexer};
 use smallvec::SmallVec;
@@ -151,18 +152,18 @@ pub(crate) fn effects<'a>(s: &'a Statement, pools: &'a AstPools, src: &str) -> E
     let mut out = Effects::new();
     match &s.kind {
         SK::Create {
-            target:
-                CreateTarget::Handle {
-                    kind,
-                    handle,
-                    widget_pool,
-                    class,
-                    assignments,
-                    for_table,
-                    ..
-                },
+            target: CreateTarget::Handle(create),
             no_error,
         } => {
+            let CreateHandle {
+                kind,
+                handle,
+                widget_pool,
+                class,
+                assignments,
+                for_table,
+                ..
+            } = &**create;
             for e in [class, for_table, widget_pool].into_iter().flatten() {
                 scan(*e, pools, src, &mut out);
             }

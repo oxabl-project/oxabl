@@ -64,3 +64,24 @@ FIND FIRST Item WHERE Item.ItemNum = 1 USE-INDEX Nope NO-LOCK NO-ERROR.
 DEFINE BUFFER bCust FOR Customer.
 FIND FIRST bCust WHERE bCust.CustNum = Customer.CustNum NO-LOCK NO-ERROR.
 FIND FIRST bCust WHERE bCust.Name = bCust.City NO-LOCK NO-ERROR.
+/* USE-INDEX naming an inactive index: the model names no index. */
+FIND FIRST Item WHERE Item.Price = 1 USE-INDEX ItemPrice NO-LOCK NO-ERROR.
+FOR EACH Item USE-INDEX ItemPrice NO-LOCK:
+END.
+/* The USE-INDEX name is judged before an undecided criterion (DB006). */
+FIND FIRST Customer WHERE Customer.Name = someMember USE-INDEX Nope NO-LOCK NO-ERROR.
+FOR EACH Shipment WHERE NOT Shipment.Shipped USE-INDEX Nope NO-LOCK:
+END.
+FIND FIRST Item WHERE Item.Price = someMember USE-INDEX ItemPrice NO-LOCK NO-ERROR.
+/* The USE-INDEX name is judged apart from the access (DB006): a ROWID, an OF
+   join the model cannot read and a name it cannot resolve keep their access.
+   A ROWID with an inactive index is error 995 on OpenEdge 12.8.9. */
+DEFINE VARIABLE r AS ROWID NO-UNDO.
+FIND Item WHERE ROWID(Item) = r USE-INDEX ItemPrice NO-LOCK NO-ERROR.
+FIND FIRST Item WHERE ROWID(Item) = r USE-INDEX ItemPrice NO-LOCK NO-ERROR.
+FIND Item WHERE ROWID(Item) = r USE-INDEX ItemN NO-LOCK NO-ERROR.
+FIND Item WHERE ROWID(Item) = r USE-INDEX ItemName NO-LOCK NO-ERROR.
+FIND Item WHERE ROWID(Item) = r NO-LOCK NO-ERROR.
+FIND FIRST Item OF Shipment USE-INDEX Nope NO-LOCK NO-ERROR.
+FIND FIRST Item WHERE Item.Price = someMember USE-INDEX ItemPrice NO-LOCK NO-ERROR.
+FIND Item WHERE ROWID(Item) = r USE-INDEX Nope NO-LOCK NO-ERROR.

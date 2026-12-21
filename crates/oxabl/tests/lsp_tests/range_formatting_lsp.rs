@@ -267,8 +267,9 @@ fn assert_logged_only(answer: &Answered, reason: &str) {
 
 #[test]
 fn a_file_the_formatter_refuses_gives_no_edits_and_a_log_line() {
-    // The unterminated block elsewhere makes the whole file unformattable.
-    let text = "MESSAGE \"a\".\nDO:\nMESSAGE \"b\".\n";
+    // The unterminated block elsewhere makes the whole file unformattable. The
+    // compiler accepts it only in a text with no other END.
+    let text = "MESSAGE \"a\".\nDO:\nEND.\nDO:\nMESSAGE \"b\".\n";
     let (_dir, mut session, path) = open(text);
     let answer = format_range(&mut session, &path, range((0, 0), (0, 5)));
     assert_logged_only(&answer, "parse errors");

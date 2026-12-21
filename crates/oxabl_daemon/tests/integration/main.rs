@@ -7,11 +7,18 @@ mod cancellation;
 mod context_canonical;
 #[cfg(windows)]
 mod daemon_stop;
+mod df_lens_counts;
+mod df_references;
 mod dst;
 mod incremental_graph;
 mod ipc;
 mod methods;
 mod parity_daemon;
+mod pass_schema_hash;
+mod relations;
 mod rename_index;
+mod schema_tree;
 mod threading;
 mod tools;
+mod usage;
+mod what_if;

@@ -14,7 +14,9 @@
 //! table-shaped parameters (whose counts are meaningless). Notably that skip
 //! list is what leaves the *callee*-written flavor — a variable written only
 //! through a write-back `RUN` argument — to the separate opt-in advisory (#125)
-//! instead of annexing it here at warning severity.
+//! instead of annexing it here at warning severity. A name that an `&IF` branch
+//! the preprocessor did not take holds is also silent, as for LINT0002: another
+//! compile of the file can take the branch and read the value.
 //!
 //! Which write forms reach this rule is a deliberately audited list, because a
 //! form arriving unexamined is a false positive waiting to happen. Reported:
@@ -155,6 +157,7 @@ pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diag
                 format!("value assigned to {label} `{name}` is never read"),
                 span,
             )
+            .unless_skipped_text_holds(name)
         })
         .collect()
 }
@@ -248,15 +251,12 @@ impl Visitor<'_> {
                 ..
             } => self.record_ident(result),
             StatementKind::Create {
-                target:
-                    CreateTarget::Handle {
-                        handle, triggers, ..
-                    },
+                target: CreateTarget::Handle(create),
                 ..
             } => {
-                self.record_target(*handle);
+                self.record_target(create.handle);
                 self.within(owner, ScopeKind::Trigger, |v| {
-                    for t in triggers {
+                    for t in &create.triggers {
                         if let OnAction::Block(body) = &t.action {
                             v.walk_statement(v.pools.stmt(*body));
                         }
@@ -418,9 +418,9 @@ mod tests {
     use crate::rules::test_ast;
     use oxabl_ast::Expression;
     use oxabl_ast::{
-        CreateTarget, CreateTargetKind, DataType, Identifier, IntegerLiteral, Literal,
-        ParameterDirection, ParameterType, RunArgList, RunArgument, RunTarget, Span, TempTableDef,
-        TypeSource,
+        CreateHandle, CreateTarget, CreateTargetKind, DataType, Identifier, IntegerLiteral,
+        Literal, ParameterDirection, ParameterType, RunArgList, RunArgument, RunTarget, Span,
+        TempTableDef, TypeSource,
     };
     use oxabl_schema::Schema;
     use oxabl_semantic::analyze_file;
@@ -807,7 +807,7 @@ mod tests {
         let stmts = vec![
             var_decl("hWidget"),
             stmt(StatementKind::Create {
-                target: CreateTarget::Handle {
+                target: CreateTarget::Handle(Box::new(CreateHandle {
                     kind: CreateTargetKind::Widget,
                     handle: test_ast::expr(ident_expr("hWidget", 90)),
                     widget_pool: None,
@@ -816,7 +816,7 @@ mod tests {
                     triggers: Vec::new(),
                     connect: None,
                     for_table: None,
-                },
+                })),
                 no_error: false,
             }),
         ];
@@ -850,7 +850,7 @@ mod tests {
             var_decl("hWidget"),
             var_decl("x"),
             stmt(StatementKind::Create {
-                target: CreateTarget::Handle {
+                target: CreateTarget::Handle(Box::new(CreateHandle {
                     kind: CreateTargetKind::Widget,
                     handle: test_ast::expr(ident_expr("hWidget", 90)),
                     widget_pool: None,
@@ -862,7 +862,7 @@ mod tests {
                     }],
                     connect: None,
                     for_table: None,
-                },
+                })),
                 no_error: false,
             }),
         ];

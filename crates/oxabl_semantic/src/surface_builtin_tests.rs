@@ -366,7 +366,7 @@ impl crate::WorkspaceIndex for Base {
         &self,
         name: &crate::IndexName,
     ) -> crate::IndexAnswer<std::sync::Arc<crate::ClassDescriptor>> {
-        if name.as_atom().as_ref() != "pkg.base" {
+        if name.as_atom().as_str() != "pkg.base" {
             return crate::IndexAnswer::NotFound;
         }
         crate::IndexAnswer::Found(std::sync::Arc::new(crate::ClassDescriptor {

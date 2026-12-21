@@ -898,6 +898,16 @@ reserved = false
 keyword_type = "Option"
 
 # =============================================================================
+# LAST-KEY
+# The hyphenated spelling of the LASTKEY function. The index lists it with no
+# page, so it would be a plain keyword; it takes no arguments, as LASTKEY.
+# =============================================================================
+
+[[override]]
+name = "LAST-KEY"
+keyword_type = "Function"
+
+# =============================================================================
 # TYPE-OF
 # Unreserved built-in function whose second argument names a type; the
 # dependency scan of not-taken &IF text dispatches on it.

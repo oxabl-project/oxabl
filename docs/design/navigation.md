@@ -93,8 +93,8 @@ name is declared when that helps.
 | `RUN p IN h` | The signature of `p` in the program the handle runs, when its text declares `p` once |
 | A program (`RUN x.p`) | `RUN x.p`, the path relative to its include path entry |
 | A class name | The class header with `INHERITS` and `IMPLEMENTS` |
-| A table, a buffer named like its table | Its label, description, number of fields and indexes (`oxabl_pipeline::schema_hover::table_markdown`) |
-| A schema field | Its type, format, label, initial value, description and the indexes it takes part in (`schema_hover::field_markdown`) |
+| A table, a buffer named like its table | Its label, description, validation expression and message, number of fields and indexes (`oxabl_pipeline::schema_hover::table_markdown`) |
+| A schema field | Its type, format, label, initial value, description, validation expression and message (`Validation:` and `Message:`, when the `.df` sets `VALEXP` and `VALMSG`) and the indexes it takes part in (`schema_hover::field_markdown`) |
 | A built-in type or a member of one (`Progress.Lang.AppError`, `GetMessage`) | The header of the type, or each declaration of the member as `MemberView::write_signature` writes it (access word, parameter modes, `EXTENT`), the declaring type, the OpenEdge version of the catalog and a link to the page of that type; a row that only the documentation lists has a note. With a class source from the installation (`[workspace.sources].dlc`), the hover of a member also shows the doc comment of each declaration in the file of its declaring type, and go to definition gives the place in that file. Without one, no definition: the type has no source file. No references. See `builtin-classes.md`, "Hover and go to definition" and "Class sources from the installation" |
 | A built-in function, statement keyword or system handle | Its title in the Progress documentation and a link to the page. The VS Code extension adds one line of description under the title when the documentation view has the page in its local cache (see below) |
 
@@ -132,17 +132,19 @@ schema. The rules are the ones that OpenEdge 12.8.9 applies, as its
 one and several indexes, `AS PRIMARY`, `LIKE-SEQUENTIAL`, own primary index,
 chains):
 
-- `LIKE t` takes all fields and all indexes of `t`, with their primary and
-  unique flags. `LIKE-SEQUENTIAL` takes the same.
+- `LIKE t` takes all fields of `t`. It takes all the indexes of `t`, with
+  their primary and unique flags, when the statement has no `USE-INDEX` and no
+  own `INDEX`. `LIKE-SEQUENTIAL` takes the same.
 - `USE-INDEX` takes only the indexes it names, listed in the order of the
   source table, not the order written. The one marked `AS PRIMARY` is the
   primary one. When none is marked, the inherited primary index stays primary
   if it is taken (`USE-INDEX ia USE-INDEX ib` and `USE-INDEX ib USE-INDEX ia`
   both keep `ia`), and a single non-primary index that is taken becomes
-  primary.
-- Own `FIELD` and `INDEX` definitions come after the inherited ones. An own
-  primary index replaces the inherited primary index. When no index is
-  primary, the first index is.
+  primary. An own `INDEX` is added to them.
+- An own `INDEX` with no `USE-INDEX` inherits no index: the temp-table has
+  only its own indexes. Own `FIELD` and `INDEX` definitions come after the
+  inherited ones. An own primary index replaces the inherited primary index.
+  When no index is primary, the first index is.
 
 When the source is a table that the loaded schema does not have, when no schema
 is loaded, or when the chain does not end, the hover does not count the

@@ -1597,6 +1597,7 @@ mod tests {
         let empty = ReverseGraph::build(&LintPipeline::new(&config, &fs), &[]);
         Ok(Ok(ReferenceGraph {
             graph: Arc::new(empty),
+            workspace: None,
             gaps: gaps.iter().map(|gap| gap.to_string()).collect(),
         }))
     }

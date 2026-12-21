@@ -76,6 +76,39 @@ fn ci_writes_and_a_second_workspace_with_a_fresh_local_cache_fetches_everything(
     assert!(!files(&second, "build/xref").is_empty());
 }
 
+/// The `[login]` table that the onboarding of oxabl-cache writes into
+/// `.oxabl/cache.toml`. A build does not sign in; it reads the table and goes on.
+const LOGIN: &str = "[login]\nissuer = \"https://login.example.test\"\nclient_id = \"oxabl-cache-test\"\ndevice_client_id = \"oxabl-cache-device\"\n";
+
+#[test]
+fn a_cache_file_with_a_login_table_stores_and_fetches() {
+    let world = World::start();
+    let ci = project("");
+    world.attach(&ci, &world.ci, "ci");
+    ci.write(".oxabl/cache.toml", &world.cache_toml(LOGIN));
+
+    let run = ci.build();
+
+    run.succeeded();
+    assert!(
+        run.stdout.contains("remote: 4 sets offered, 4 stored"),
+        "{}\n{}",
+        run.stdout,
+        run.stderr
+    );
+    assert!(!run.stderr.contains("remote cache"), "{}", run.stderr);
+    let local = TempDir::new().unwrap();
+    let second = developer(&world, &local, "");
+    second.write(".oxabl/cache.toml", &world.cache_toml(LOGIN));
+
+    let run = second.build_with(&["--report", "report.json"]);
+
+    let fetched = report(&second, &run);
+    assert!(second.compiled().is_empty(), "{:?}", second.compiled());
+    assert_eq!(sources(&fetched), vec!["remote-cache"; UNITS]);
+    assert_eq!(files(&second, "build/r"), files(&ci, "build/r"));
+}
+
 #[test]
 fn a_remote_hit_fills_the_local_cache_and_says_where_it_came_from() {
     let mut world = World::start();

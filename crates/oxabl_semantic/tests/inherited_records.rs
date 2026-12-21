@@ -14,7 +14,7 @@ struct Classes(HashMap<String, (Option<&'static str>, Vec<MemberDescriptor>)>);
 
 impl WorkspaceIndex for Classes {
     fn class(&self, name: &IndexName) -> IndexAnswer<Arc<ClassDescriptor>> {
-        match self.0.get(name.as_atom().as_ref()) {
+        match self.0.get(name.as_atom().as_str()) {
             None => IndexAnswer::NotFound,
             Some((parent, _)) => IndexAnswer::Found(Arc::new(ClassDescriptor {
                 name: name.clone(),
@@ -30,7 +30,7 @@ impl WorkspaceIndex for Classes {
     }
 
     fn class_members(&self, class: &IndexName) -> IndexAnswer<Arc<ClassMembers>> {
-        match self.0.get(class.as_atom().as_ref()) {
+        match self.0.get(class.as_atom().as_str()) {
             None => IndexAnswer::NotFound,
             Some((_, members)) => IndexAnswer::Found(ClassMembers::shared(members.clone())),
         }
@@ -143,7 +143,7 @@ fn the_nearest_reachable_member_gives_the_binding() {
         found
             .records
             .iter()
-            .find(|r| r.name.as_atom().as_ref() == name)
+            .find(|r| r.name.as_atom().as_str() == name)
             .map(|r| r.binding.clone())
     };
     // The private `b_` of `pkg.base` is out of reach, so `pkg.top`'s is the one.
@@ -248,7 +248,7 @@ fn a_database_qualified_buffer_target_is_a_table_of_the_schema() {
     let binding = found
         .records
         .iter()
-        .find(|r| r.name.as_atom().as_ref() == "q_")
+        .find(|r| r.name.as_atom().as_str() == "q_")
         .map(|r| r.binding.clone());
     assert_eq!(binding, Some(InheritedBinding::Table("db.customer".into())));
 }

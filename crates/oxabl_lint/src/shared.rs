@@ -3,7 +3,7 @@
 use std::cell::{Cell, OnceCell};
 
 use oxabl_ast::StmtList;
-use oxabl_effects::{EffectOptions, FileEffects};
+use oxabl_effects::{Detail, EffectOptions, FileEffects};
 use oxabl_flow::{FileFlow, FileInput, FlowOptions};
 use oxabl_handles::FileHandles;
 use oxabl_index::calls::FileCalls;
@@ -28,6 +28,9 @@ pub struct RunShared<'a> {
     flow: OnceCell<FileFlow>,
     scopes: OnceCell<FileScopes>,
     effects: OnceCell<FileEffects>,
+    /// Whether a rule of the run reads field facts. Set before the effects
+    /// are first asked for; a run that sets nothing gets them.
+    skip_fields: Cell<bool>,
     nulls: OnceCell<FileNulls>,
     null_values: OnceCell<FileNulls>,
     null_fields: OnceCell<FileNulls>,
@@ -43,6 +46,15 @@ impl<'a> RunShared<'a> {
     pub fn with_summaries(mut self, summaries: &'a dyn CalleeSummaries) -> Self {
         self.summaries = Some(summaries);
         self
+    }
+
+    /// Note whether a rule of the run reads field facts of the effects
+    /// ([`FileEffects::field_uses`] and its siblings, [`Effect::fields`],
+    /// [`Effect::joins`]). When none does, [`effects`](Self::effects) keeps the
+    /// table level only and the run pays nothing for the fields. A run that
+    /// never says gets them.
+    pub fn fields_read(&self, read: bool) {
+        self.skip_fields.set(!read);
     }
 
     /// Note whether the run will analyse the scopes too.
@@ -90,7 +102,11 @@ impl<'a> RunShared<'a> {
     }
 
     /// The database effects of the file, analysed once over
-    /// [`scopes`](Self::scopes).
+    /// [`scopes`](Self::scopes). A registry run keeps the field facts only
+    /// when an enabled rule reads them (see [`FnRule::over_field_effects`]);
+    /// without it, `FileEffects::tables_only` is true.
+    ///
+    /// [`FnRule::over_field_effects`]: crate::FnRule::over_field_effects
     pub fn effects(&self, program: StmtList, ctx: &AnalysisContext) -> &FileEffects {
         self.effects.get_or_init(|| {
             let scopes = self.scopes(program, ctx);
@@ -106,7 +122,15 @@ impl<'a> RunShared<'a> {
                 scopes,
                 calls,
                 schema,
-                &EffectOptions { elided: ctx.elided },
+                &EffectOptions {
+                    elided: ctx.elided,
+                    fragment: ctx.source_context.is_include_fragment(),
+                    detail: if self.skip_fields.get() {
+                        Detail::Tables
+                    } else {
+                        Detail::Fields
+                    },
+                },
             )
         })
     }

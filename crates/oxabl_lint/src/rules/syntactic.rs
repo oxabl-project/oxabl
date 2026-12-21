@@ -13,8 +13,8 @@
 //! function body, so its parameters *are* visited.)
 
 use oxabl_ast::{
-    AstPools, CreateTarget, ExprId, ExprList, Expression, ExpressionKind, OnAction, OnKind,
-    PreprocIf, Span, Statement, StatementKind, StmtList, StreamOperation, SubscribeTarget,
+    AstPools, CreateHandle, CreateTarget, ExprId, ExprList, Expression, ExpressionKind, OnAction,
+    OnKind, PreprocIf, Span, Statement, StatementKind, StmtList, StreamOperation, SubscribeTarget,
 };
 use oxabl_common::FileSpan;
 use oxabl_lexer::{Kind, Lexer, Token};
@@ -332,17 +332,17 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, stmt: &Statement) {
             StreamOperation::Close => {}
         },
         StatementKind::Create { target, .. } => {
-            if let CreateTarget::Handle {
-                handle,
-                widget_pool,
-                class,
-                assignments,
-                triggers,
-                connect,
-                for_table,
-                ..
-            } = target
-            {
+            if let CreateTarget::Handle(create) = target {
+                let CreateHandle {
+                    handle,
+                    widget_pool,
+                    class,
+                    assignments,
+                    triggers,
+                    connect,
+                    for_table,
+                    ..
+                } = &**create;
                 walk_expression(v, p, *handle);
                 walk_opt(v, p, *for_table);
                 walk_opt(v, p, *widget_pool);

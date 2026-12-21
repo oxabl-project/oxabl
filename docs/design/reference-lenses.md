@@ -29,6 +29,29 @@ include holds gets its lens in the include, not in the file that includes it.
 An include is analysed in the selected include context, as for find
 references.
 
+## On a `.df` document
+
+A configured schema file (a file that `[workspace.schema].files` names) has a lens above each `ADD TABLE`, `ADD FIELD`, `ADD INDEX` and `ADD SEQUENCE`. A `.df` file that no `oxabl.toml` names has none: it may not be the schema of the code. The setting is the same `referenceLenses` setting, and a client that asks for the lenses of an ABL file gets these for a `.df` file in the same way (`textDocument/codeLens`, then `codeLens/resolve`). At most 20,000 lenses are listed for a document (the first in file order); a client resolves only the lenses in view.
+
+The counts are not made by a references search. They come from the usage index of the last workspace pass, one lookup for each lens (`oxabl_pipeline::schema_document::object_use`), so a lens is a hash lookup and a short walk over the rows of one table and not a search over the workspace. The count and the places of a field are the rows of `UsageIndex::field_usage` that name the field (`FieldUsage::named`), which the daemon test `df_lens_counts` cross-checks with the places of find references, with a whole-record statement in the workspace.
+
+| Declaration | Title | The count is |
+| --- | --- | --- |
+| A table | `used in 14 units, 3 writing` | The units that use the table, as `oxabl/tableUsage` lists them; the units that write it |
+| A field | `14 references, 3 writers` | The places that name the field, as find references lists them; the units that write it, a statement that covers the field as part of a record (`BUFFER-COPY` to a temp-table, say) included. A statement that covers the field as a record (`BUFFER-COPY`, `EXPORT`) names no field and is not counted |
+| An index | `used by 22 searches` | The searches that chose the index, named by `USE-INDEX` or not (`UsageIndex::index_choice`) |
+| A sequence | `5 references` | The places of the references search of the sequence (`oxabl_daemon::references::sequences_uses`) |
+
+The usage index has no rows for a sequence, so the places of the sequences are counted by a references search. The lens thread does not run it. The thread that waits for the index of a pass (below) counts the places of every sequence of the schema in one search once the titles of the index are shown, and keeps the counts with the id of the pass. A sequence lens reads them as the other lenses read the index: until the counts of the pass exist its title is `usage not known yet`, and the client is asked for the lenses again when they do. A search that does not end (60 s, or the connection closes) leaves the lenses of that pass at `usage not known yet`; the next pass searches again. A call of `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` with a computed name marks the count `5+`, as a gap does for a table. Because the lens and the references list are one search, their counts are equal (`df_references_lsp::a_sequence_lens_counts_its_places_and_a_computed_name_makes_it_a_lower_bound`), and a held search leaves every other lens alone (`a_sequence_lens_never_waits_for_a_search_and_the_client_is_asked_again_when_it_ends`).
+
+A table is counted in units and not in places: the usage rows keep a statement for each use of a table and the name of a table that a field qualifier writes has no row of its own, so a count of places is not in the index. The title says units, so that the number is not read as the length of find references. For a field the rows are the places that find references gives from the `.df`, and the number of places is the count. A statement that covers the field as a record is no place of either (`crates/oxabl_daemon/tests/integration/usage.rs` and `df_lens_counts.rs` compare them).
+
+**The marking rule.** A count that a gap can reach is written with a `+` (`14+ references, 3+ writers`), with the word `incomplete`, the first reason and the number of the others, as for ABL (`used in 4+ units, 1+ writing · incomplete: a field is named at run time`). For a table and a field every gap of the pass marks the count: a dynamic query or buffer, a field named at run time, a skipped statement, an include that did not expand, a recovered parse, a file past the analysis limit, a name that the analysis could not place, text no file wrote, a file with more uses than the index keeps, and a file that the pass could not analyse. A name that cannot be a table of the schema (`FIND widget`, a table of another database) is no gap and marks nothing. For an index, only what can hold a search marks it: a search whose index oxabl cannot name, and the gaps of `GapKind::can_hold_search`. A field named at run time can name a field and cannot choose an index, so it marks the counts of tables and fields and not those of indexes.
+
+**The click** runs `oxabl.showReferences` with the places of the count: the names of a field, the statements of a table, the searches of an index. The list is cut at 1,000 places; the number in the title is not. The text of each place is read as the session reads it (open buffers over the disk).
+
+**No wait on the loop, and none on the request.** The loop only queues a resolve to the lens thread of the client (`df_lens.rs`). The thread reads the index of the last pass only when that index is built (`oxabl_daemon::usage::latest_built`), and builds nothing. With no built index (no pass has run with usage rows, or the pass is new and its index not built) the title is `usage not known yet` and it opens nothing. After each resolve a second thread, one at a time, waits for a current pass and builds its index (`oxabl_daemon::usage::wait_for_index`, which asks the session to keep usage). When the pass it ends with is not the pass that the last titles read, the client is asked for the lenses again (`workspace/codeLens/refresh`), so a count that an edit and a save changed is shown again after the next pass, and a client that already has the titles of the current pass is not asked. A client with no refresh support shows the old title until it asks again. A resolve for a text that changed since the lens was made is `ContentModified`. The existing refresh after a save or a change on disk (below) reaches these lenses too.
+
 ## Lazy resolve
 
 `textDocument/codeLens` gives ranges only. A lens has no command and no count.
@@ -145,6 +168,7 @@ and keeps which of these exist:
 | --- | --- | --- |
 | Procedure, function | Always | `calls through a handle are not followed` |
 | Program | A `RUN VALUE`, an `ON ... PERSISTENT RUN VALUE(...)` or a `CREATE CALL` | `a RUN VALUE can run it` |
+| Program | A `RUN` of r-code with the stem of the program's file (`RUN dir/x.r` marks `x.p` and `x.w`, also `RUN x.r PERSISTENT SET h`) | `a RUN of r-code can run it` |
 | Class, interface | A `DYNAMIC-NEW` | `a DYNAMIC-NEW can create it` |
 | Class, interface | A `DYNAMIC-INVOKE` or a `CREATE CALL` (a static method by class name) | `a DYNAMIC-INVOKE can name it` |
 | Class, interface | A `DYNAMIC-PROPERTY` | `a DYNAMIC-PROPERTY can name it` |
@@ -156,6 +180,8 @@ and keeps which of these exist:
 | Method | It overrides a method (`OVERRIDE`, also of a `Progress.Lang.Object` method such as `ToString`) or implements an interface method, or oxabl cannot tell (a supertype that it cannot resolve or read, an overload it cannot match) | `calls through a supertype are not counted` |
 | Property | Its class names a parent or an interface | `calls through a supertype are not counted` |
 | Program, class, interface, method, property | A file that oxabl cannot analyse, or that has an include that does not resolve or cannot be read, a parse error, or text that the preprocessor drops without the facts to decide (an `&IF` on `PROVERSION` with no `proversion` set) | `a file oxabl cannot read can reach it` |
+
+A static `ON ... PERSISTENT RUN x.p` of a trigger is a use of the program, so it is in the count. Only the stem is compared for r-code: the runtime finds the r-code on the PROPATH, which the search does not read, so the lens of any program with that stem is marked and never shows an exact count.
 
 ```text
 2+ references · incomplete: calls through a handle are not followed
@@ -339,6 +365,8 @@ client can see the size of the cache. The `reference-lenses` scenario of
 `clients/vscode/test/e2e` shows the lenses in a real VS Code, clicks the
 procedure lens and the program lens, and counts the rows of the references
 view against the number on the lens.
+
+The lenses of a `.df` document are tested by `crates/oxabl/tests/lsp_tests/df_references_lsp.rs`: the title of each kind (and of a delta), the click, a configured and an unconfigured file, the setting, a gap that marks the counts and a name that is no table that does not, the count after a change on disk and the refresh, a resolve with the index held (`OXABL-TEST-HOLD:daemon.usage-index@<ms>` in `oxabl-relations.toml`: it answers at once with `usage not known yet`, and the client is asked again when the build ends), and a resolve for changed text. `crates/oxabl_daemon/tests/integration/df_references.rs` and `usage.rs` check that the count and the places of a field are the places of its references search, that the count of a table is the units of `oxabl/tableUsage`, and the gaps.
 
 `crates/oxabl_pipeline/benches/references_bench.rs` measures the two parts of
 a batch that grow with the workspace and with the lenses of a file, on a

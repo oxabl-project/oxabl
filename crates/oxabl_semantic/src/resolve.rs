@@ -26,11 +26,11 @@
 use std::sync::Arc;
 
 use oxabl_ast::{
-    AccessModifier, AstPools, BufferTarget, CreateTarget, DataType, ExprId, ExprList, Expression,
-    ExpressionKind, FoldedNameId, FoldedNames, FrameField, HandleParamKind, Identifier, NodeId,
-    OnAction, OnKind, ParameterDirection, ParameterExtent, ParameterType, RunTarget, Span,
-    Statement, StatementKind, StmtId, StmtList, StreamOperation, SubscribeTarget, TypeArguments,
-    TypeSource, UsingSource,
+    AccessModifier, AstPools, BufferTarget, CreateHandle, CreateTarget, DataType, DisplayItem,
+    ExprId, ExprList, Expression, ExpressionKind, FoldedNameId, FoldedNames, FrameField,
+    HandleParamKind, Identifier, NodeId, OnAction, OnKind, ParameterDirection, ParameterExtent,
+    ParameterType, PersistentRunTarget, RunTarget, Span, Statement, StatementKind, StmtId,
+    StmtList, StreamOperation, SubscribeTarget, TypeArguments, TypeSource, UsingSource,
 };
 use oxabl_common::{Diagnostic, VirtualSpan};
 use oxabl_lexer::is_builtin_function;
@@ -1061,13 +1061,13 @@ impl<'a> Walker<'a> {
             }
             // A widget create's TRIGGERS phrase: one scope for all its trigger bodies.
             StatementKind::Create {
-                target: CreateTarget::Handle { triggers, .. },
+                target: CreateTarget::Handle(create),
                 ..
-            } if !triggers.is_empty() => {
+            } if !create.triggers.is_empty() => {
                 let ts = self
                     .tree
                     .push(ScopeKind::Trigger, scope, stmt.id, self.scope_span(stmt));
-                for trigger in triggers {
+                for trigger in &create.triggers {
                     if let oxabl_ast::OnAction::Block(body) = &trigger.action {
                         self.walk_statement(self.ctx.pools.stmt(*body), ts);
                     }
@@ -4545,6 +4545,17 @@ impl<'a> ResolveWalker<'a> {
                             in_handle,
                             arguments,
                         } => {
+                            // The name has no node of its own: the statement's
+                            // id keys it, as it keys a computed `RUN` target.
+                            if let PersistentRunTarget::Name(target) = procedure {
+                                self.resolve_run_target(
+                                    stmt.id,
+                                    self.ctx.pools.name(target.name),
+                                    target.span,
+                                    scope,
+                                    in_handle.is_some(),
+                                );
+                            }
                             for arg in procedure
                                 .expression()
                                 .into_iter()
@@ -4603,7 +4614,7 @@ impl<'a> ResolveWalker<'a> {
             StatementKind::Display {
                 stream_name,
                 items,
-                except: _,
+                except,
                 frame,
             } => {
                 if let Some(s) = stream_name {
@@ -4620,6 +4631,7 @@ impl<'a> ResolveWalker<'a> {
                         self.walk_expression(w, scope, AccessMode::Read);
                     }
                 }
+                self.walk_except_fields(items, self.ctx.pools.exprs(*except), scope);
                 if let Some(fr) = frame {
                     self.resolve_statement_ident(
                         fr,
@@ -5023,16 +5035,17 @@ impl<'a> ResolveWalker<'a> {
                         AccessMode::Write,
                     );
                 }
-                CreateTarget::Handle {
-                    handle,
-                    widget_pool,
-                    class,
-                    assignments,
-                    triggers,
-                    connect,
-                    for_table,
-                    ..
-                } => {
+                CreateTarget::Handle(create) => {
+                    let CreateHandle {
+                        handle,
+                        widget_pool,
+                        class,
+                        assignments,
+                        triggers,
+                        connect,
+                        for_table,
+                        ..
+                    } = &**create;
                     // Under a FRAME or PARENT the widget tree owns the widget, so
                     // the handle needs no later read.
                     let owned = assignments.iter().any(|a| {
@@ -5298,8 +5311,14 @@ impl<'a> ResolveWalker<'a> {
                     return;
                 }
                 let sequence = crate::sequence_operand(name, *arguments, self.ctx.pools);
-                if let Some(op) = &sequence {
-                    self.resolve_sequence_operand(op);
+                match &sequence {
+                    Some(op) => self.resolve_sequence_operand(op),
+                    // A dynamic function with no literal operand: the name is
+                    // computed, so any sequence can be read.
+                    None if is_dynamic_sequence_function(callee) => {
+                        self.symbols.record_computed_sequence_call();
+                    }
+                    None => {}
                 }
                 // A user function never takes a type operand, so the built-in
                 // reading applies only when the callee did not resolve here.
@@ -5687,11 +5706,12 @@ impl<'a> ResolveWalker<'a> {
         // both win over the schema table, matching ABL shadowing rules.
         // Function calls (Functions/Procedures) never reach this fallback —
         // a call named like a table stays `NotInScope`.
+        // The name may carry its database: `CAN-FIND(sports.customer ...)`.
         if self.ctx.schema_loaded
             && namespaces.contains(&NamespaceId::Buffers)
-            && let Some(tid) = self.ctx.schema.table_id(&atom)
+            && let Some((tid, table_atom)) = self.schema_table_of(&atom)
         {
-            let bsym = self.synth_table_buffer_symbol(tid, &atom, id);
+            let bsym = self.synth_table_buffer_symbol(tid, &table_atom, id);
             self.references.insert(expr_id, Resolution::Resolved(bsym));
             self.bump_count(bsym, mode);
             return;
@@ -7448,6 +7468,102 @@ impl<'a> ResolveWalker<'a> {
             );
             self.symbols.get_mut(implicit).table_id = self.symbols.get(member).table_id;
         }
+    }
+
+    /// Resolve the fields that follow `EXCEPT` in a `DISPLAY`.
+    ///
+    /// `EXCEPT` belongs to the `VERB FILE` form, which names exactly one record
+    /// (the compiler refuses a list of several with error 1496). So an entry is
+    /// judged only when the statement has one item and that item is a record
+    /// that resolved. Then a bare entry is a field of that record, or unknown
+    /// (error 442). A qualified entry must name that record: its own field
+    /// resolution stands when the qualifier is the displayed record, and a
+    /// qualifier that is another table, a temp-table or an unknown name makes
+    /// the entry unknown (error 201). With several items, or a first item that
+    /// is no resolved record, an entry stays unrecorded: no finding is better
+    /// than a guess about a statement the compiler refuses.
+    fn walk_except_fields(&mut self, items: &[DisplayItem], except: &[ExprId], scope: ScopeId) {
+        if except.is_empty() {
+            return;
+        }
+        let record = match items {
+            [item] => {
+                let id = self.ctx.pools.expr(item.expression).id;
+                match self.references.get(id) {
+                    Some(Resolution::Resolved(sym)) if self.is_record(*sym) => Some(*sym),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        for &field in except {
+            let mut inner = field;
+            while let ExpressionKind::ArrayAccess { array, index } = self.ctx.pools.expr(inner).kind
+            {
+                self.walk_expression(index, scope, AccessMode::Read);
+                inner = array;
+            }
+            let expr = self.ctx.pools.expr(inner);
+            let ExpressionKind::Identifier(name) = &expr.kind else {
+                self.walk_expression(inner, scope, AccessMode::Read);
+                self.judge_qualified_except(inner, record);
+                continue;
+            };
+            let Some(record) = record else {
+                continue;
+            };
+            let (node, name) = (expr.id, *name);
+            self.note_site_as(name.span, SiteTarget::Reference(node), AccessMode::Read);
+            let resolution = self.record_field_resolution(record, &name, AccessMode::Read);
+            self.references.insert(node, resolution);
+        }
+    }
+
+    /// Settle the resolution of a qualified `EXCEPT` entry that the expression
+    /// walk resolved against its own qualifier: it stands when the qualifier is
+    /// the displayed `record`, is unknown when the qualifier is another record
+    /// of the schema, and is `External` (no rule reports it) in every case the
+    /// compiler's answer is not certain.
+    fn judge_qualified_except(&mut self, entry: ExprId, record: Option<SymbolId>) {
+        let expr = self.ctx.pools.expr(entry);
+        let ExpressionKind::FieldAccess { qualifier, field } = &expr.kind else {
+            return;
+        };
+        let (node, field) = (expr.id, *field);
+        let qualifier = self.ctx.pools.expr(*qualifier);
+        let reason = match (record, &qualifier.kind) {
+            (Some(record), ExpressionKind::Identifier(_)) if self.ctx.schema_loaded => {
+                let displayed = self.symbols.get(record).table_id;
+                match self.references.get(qualifier.id) {
+                    Some(Resolution::Resolved(q)) if *q == record => return,
+                    Some(Resolution::Resolved(q)) if self.is_record(*q) => {
+                        let other = self.symbols.get(*q).table_id;
+                        if displayed.is_some() && displayed != other {
+                            UnresolvedReason::NotInScope
+                        } else {
+                            UnresolvedReason::External
+                        }
+                    }
+                    Some(Resolution::Unresolved {
+                        reason: UnresolvedReason::NotInScope,
+                        ..
+                    }) if displayed.is_some() => UnresolvedReason::NotInScope,
+                    _ => UnresolvedReason::External,
+                }
+            }
+            _ => UnresolvedReason::External,
+        };
+        let name = self.atom_of(&field);
+        self.references
+            .insert(node, Resolution::Unresolved { name, reason });
+    }
+
+    /// Whether `sym` is a buffer or a table: a symbol that has fields.
+    fn is_record(&self, sym: SymbolId) -> bool {
+        matches!(
+            self.symbols.get(sym).kind,
+            SymbolKind::Buffer | SymbolKind::TempTable
+        )
     }
 
     /// Resolve a name the statement uses as a record: `FIND`, `CREATE`,
@@ -9546,6 +9662,17 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
+    /// The schema table that `atom` names, written plain or with its database
+    /// in front, and the atom of the plain name.
+    fn schema_table_of(&self, atom: &OxablAtom) -> Option<(TableId, OxablAtom)> {
+        let schema = self.ctx.schema;
+        if let Some(tid) = schema.table_id(atom) {
+            return Some((tid, atom.clone()));
+        }
+        let plain = fold_atom(strip_db_qualifier(atom)?);
+        Some((schema.table_id(&plain)?, plain))
+    }
+
     /// Return the synthesized default-buffer symbol for schema table `tid`,
     /// minting one on first use. Same synthetic conventions as
     /// [`Self::synth_field_symbol`]; the symbol carries the `table_id` link
@@ -10146,6 +10273,13 @@ fn is_record_operand_function(name: &str) -> bool {
     })
 }
 
+/// `DYNAMIC-NEXT-VALUE` and `DYNAMIC-CURRENT-VALUE`: the two functions that read a
+/// sequence by a name that can be computed.
+fn is_dynamic_sequence_function(name: &str) -> bool {
+    name.eq_ignore_ascii_case("dynamic-next-value")
+        || name.eq_ignore_ascii_case("dynamic-current-value")
+}
+
 /// Built-ins whose single operand names a stream.
 fn is_stream_operand_function(name: &str) -> bool {
     ["page-number", "line-counter", "page-size", "seek"]
@@ -10342,7 +10476,7 @@ fn is_system_namespace(name: &OxablAtom) -> bool {
         "infragistics.",
         "telerik.",
     ];
-    let folded = name.as_ref();
+    let folded = name.as_str();
     SHIPPED.iter().any(|prefix| folded.starts_with(prefix))
 }
 
@@ -13750,7 +13884,7 @@ mod tests {
                     expression: use_x,
                     when_condition: None,
                 }],
-                except: vec![],
+                except: oxabl_ast::ExprList::EMPTY,
                 frame: None,
             }),
         ];
@@ -15241,7 +15375,7 @@ mod class_site_guard_tests {
         resolve_pass(stmts, &ctx, &tree, &mut symbols, rev);
         let mut names: Vec<String> = symbols
             .class_lookups()
-            .map(|(name, _)| name.as_ref().to_string())
+            .map(|(name, _)| name.as_str().to_string())
             .collect();
         names.sort();
         names

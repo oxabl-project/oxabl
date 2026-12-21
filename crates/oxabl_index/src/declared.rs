@@ -1,6 +1,6 @@
 //! The name a class source declares.
 
-use oxabl_lexer::{Kind, Token, tokenize};
+use oxabl_lexer::{Kind, Lexer, Token};
 
 const MODIFIERS: [&str; 3] = ["final", "abstract", "serializable"];
 
@@ -41,18 +41,43 @@ fn is_directive(kind: Kind) -> bool {
     )
 }
 
+/// The tokens of a source other than comments, lexed only as far as they are
+/// read: the statement that names a class is near the top of its file, and a
+/// build reads the name of every class unit.
+struct Tokens<'a> {
+    lexer: Lexer<'a>,
+    seen: Vec<Token>,
+}
+
+impl Tokens<'_> {
+    fn get(&mut self, at: usize) -> Option<Token> {
+        while self.seen.len() <= at {
+            let token = self.lexer.next()?;
+            if token.kind != Kind::Comment {
+                self.seen.push(token);
+            }
+        }
+        Some(self.seen[at])
+    }
+}
+
 /// The name in the first `CLASS`, `INTERFACE` or `ENUM` statement of `source`.
 pub fn declared_name(source: &str) -> Declared {
-    let tokens: Vec<Token> = tokenize(source)
-        .into_iter()
-        .filter(|token| token.kind != Kind::Comment)
-        .collect();
-    let text = |token: &Token| token.slice(source);
+    // A lexer that starts at 0 counts the bytes it read, not the whole source,
+    // in a build with the test-only `test-counters` feature.
+    let mut tokens = Tokens {
+        lexer: Lexer::starting_at(source, 0),
+        seen: Vec::new(),
+    };
+    let text = |token: Token| token.slice(source);
     let mut depth = 0usize;
     // Inside the line of an `&UNDEFINE` or `&MESSAGE`, which have no end token.
     let mut in_line_directive = false;
-    for (at, token) in tokens.iter().enumerate() {
-        let before = at.checked_sub(1).map(|before| &tokens[before]);
+    for at in 0usize.. {
+        let Some(token) = tokens.get(at) else {
+            break;
+        };
+        let before = at.checked_sub(1).and_then(|before| tokens.get(before));
         let after_line_directive = in_line_directive
             && before.is_some_and(|before| {
                 source[before.end as usize..token.start as usize].contains('\n')
@@ -75,7 +100,7 @@ pub fn declared_name(source: &str) -> Declared {
                 let inside_name = before.end == token.start
                     && at
                         .checked_sub(2)
-                        .is_some_and(|word| tokens[word].end == before.start);
+                        .is_some_and(|word| tokens.seen[word].end == before.start);
                 !inside_name
             }
             Some(before) => {
@@ -106,7 +131,7 @@ pub fn declared_name(source: &str) -> Declared {
         let mut next = at + 2;
         while let (Some(dot), Some(word)) = (tokens.get(next), tokens.get(next + 1)) {
             let joined = dot.kind == Kind::Period
-                && dot.start == tokens[next - 1].end
+                && dot.start == tokens.seen[next - 1].end
                 && word.start == dot.end
                 && is_word(text(word));
             if !joined {
@@ -122,7 +147,7 @@ pub fn declared_name(source: &str) -> Declared {
                 .zip(tokens.get(next + 1))
                 .is_some_and(|(dot, word)| {
                     dot.kind == Kind::Period
-                        && dot.start == tokens[next - 1].end
+                        && dot.start == tokens.seen[next - 1].end
                         && is_directive(word.kind)
                 });
         return if cut_by_directive {

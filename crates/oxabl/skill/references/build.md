@@ -57,7 +57,7 @@ oxabl build --view xref --json src/orders/post.p
 - `--print-config`: the effective settings, each with where it came from (flag, environment, overlay, `oxabl.toml`, default). Run it first when a setting looks wrong.
 - `--plan`: list the units a change reaches, and why. Compiles nothing, starts no worker. A plan lists each unit that no build compiled as `new` and, after a build, what changed since. Name a change with `--files PATH...` or `--since REV` (needs git; committed, staged, unstaged and untracked files): each unit that the change reaches has a `named` reason, also while it is `new`. `--all` adds the up-to-date units.
 - `--probe`: start the workers and print the environment and database schema identity. Use it to test a new `[build.workers].command`.
-- `build` alone compiles every unit that changed since its last recorded result (it refreshes the graph from the working tree). `--files`, `--since` and `--all` work only with `--plan`. Failed units are retried once.
+- `build` alone compiles every unit that changed since its last recorded result (it refreshes the graph from the working tree). `--since` works only with `--plan`; `--files` treats files as changed in a plan and in a build. Failed units are retried once.
 - `--check-syntax FILE` asks the real compiler for the messages of one file and makes no r-code, so it is safe in any state of the workspace. `--view listing|debug-list|xref|xref-xml|preprocess FILE` prints one output of that compile. A message in an include names the include file. `--stdin` compiles the text on standard input as the text of FILE. Both need `[build.workers].command`; exit `1` when the compile had an error.
 - `--fail-fast` stops at the first failure. `--no-cache` skips the compile caches. `--workers N` overrides the worker count.
 - A second build in the same workspace exits 3 while the first holds the lock; `--wait-lock SECONDS` waits instead. Do not use `--yield` (it is for editors).
@@ -81,15 +81,18 @@ rebuild    src/update.p  named: inc/defs.i
 
 ## Reading the results
 
-- Text (default) on stdout: `failed    <unit>` (or `compiled  <unit>` when it has messages), then one line per compiler message,
-  `  <error|warning> <number> <file>:<row>:<column>: <text>`, then a `compiled N, failed N, ...` summary.
+- Text (default) on stdout: one line for each unit the build touched, `<what> <unit>` with `<what>` in 10 columns (`compiled`, `fetched`, `failed`, `not run`, `up to date`), sorted by unit, and one line `skipped N, see --all` when units are skipped. Below a unit, one line per compiler message,
+  `  <error|warning> <number> <file>:<row>:<column>: <text>`. The counts come last: `compiled N, failed N, ..., N up to date, N warnings in 1.2s`.
+- A warning stays: an up-to-date unit, or a unit from a cache, is listed as `up to date` or `fetched` with the messages of the compile that made its r-code, until a compile no longer gives them.
+- `--quiet` lists only failed and not-run units and units with messages. `--all` also lists every up-to-date unit and each skipped unit with its reason; it is a usage error with `--json` in a build.
+- Each build also writes its text to `.oxabl/build/logs/<build id>/build.log` and `.oxabl/build/logs/latest.log` (the report's `log` field names the first).
 - `--json`: the report as one JSON document on stdout (with `--plan`, the plan; with `--probe`, the probe).
 - `--report FILE`: the same report written to a file; works with any output.
 - `--events`: one JSON object per line on stdout while the build runs, human text on stderr. Not combinable with `--json`.
 
-Report fields: `exit`, `summary` (`compiled`, `fetched`, `failed`, `skipped`, `not_run`, ...), and `units[]` with `path`, `status` (`ok`, `fail`, `skipped`, `not-run`), `reason`, `messages[]` (`type` `warning`|`error`, `number`, `file`, `row`, `column`, `text`). A message's `file` can be an include. Row and column `0` mean no position. Up-to-date units are not listed.
+Report fields: `exit`, `summary` (`compiled`, `fetched`, `failed`, `skipped`, `not_run`, `up_to_date`, `warnings`, ...), `log`, and `units[]` with `path`, `status` (`ok`, `fail`, `skipped`, `not-run`, `up-to-date`), `reason`, `messages[]` (`type` `warning`|`error`, `number`, `file`, `row`, `column`, `text`). A message's `file` can be an include. Row and column `0` mean no position. An up-to-date unit is listed only when it has messages.
 
-Events: `build-started`, `unit-started`, `message`, `unit-finished` (`status` `ok`|`fail`), `unit-fetched`, `worker-lost`, `summary` (last, with `exit`).
+Events: `build-started`, `unit-started`, `message`, `unit-finished` (`status` `ok`|`fail`), `unit-fetched`, `unit-up-to-date`, `worker-lost`, `summary` (last, with `exit`). The `message` events of a unit come before its `unit-finished`, `unit-fetched` or `unit-up-to-date`.
 
 ## Files it writes
 
@@ -120,3 +123,50 @@ oxabl run --mode character src/orders/post.p
 - `--print-command` shows the command and its added environment and starts nothing; `--json` gives `command`, `env`, `cwd`, `mode`, `program`, `tool`, `propath`, `program_at`, `parameter_files` and `warnings`. Use it to see what a run would do. A warning says that the r-code which the PROPATH reaches first is older than its source: run `oxabl build` first.
 - `--tool dictionary|editor|proenv|appbuilder` opens an OpenEdge tool. On Windows the Data Dictionary and the Procedure Editor are the graphical tools and `[run].mode = "gui"` starts `prowin.exe`; the AppBuilder runs only on Windows. On Windows the PROPATH is comma-separated and a generated ini file passes it to the client.
 - `[run].command` replaces the derived command (placeholders `{root}`, `{propath}`, `{program}`).
+
+## Schema drift
+
+`oxabl build --schema-drift` asks whether the databases that a worker connects still match the `.df` files of `[workspace.schema]`. One worker dumps each connected database (`prodict/dump_df.p`), and oxabl compares the dumps, in connection order and as one schema, with the configured files, as one schema. It loads nothing into a database. It needs `[build.workers].command` and at least one `[workspace.schema]` file.
+
+```sh
+oxabl build --schema-drift
+oxabl build --schema-drift --json
+oxabl build --schema-drift --physical
+```
+
+- The lines are those of `oxabl db diff` (`+ table t`, `- field t.f`, `~ field t.f: FORMAT "x(8)" -> "x(10)"`): the first schema is the configured files, so `+` is in a database and not in the files, and `-` is in the files and not in a database. A last block, `databases`, names the database of each reported table and sequence, or `configured files only`.
+- The default compares logical attributes. `--physical` adds areas, buffer pools, encryption and LOB storage, which a dump holds and a project's `.df` may leave out.
+- `--json` is the JSON of `oxabl db diff` with `mode` (`logical` or `physical`), `databases` and `origin` (the databases of each reported object).
+- A table of the same name in two databases is one table of the union, and the report names both databases.
+- A `HIDDEN` table of the configured files is not compared (a dump of all tables leaves it out), and a stderr `note:` says so. `CATEGORY` and the `CAN-READ` and `CAN-WRITE` permissions are not stored by a database and are never a difference.
+- Exit `0` the same, `1` a difference, `2` no `[workspace.schema]` file, a configured file that does not load whole, or a worker that connects no database, `3` a worker that could not start or could not dump a database (nothing is compared), `130` cancelled.
+- The worker start checks that the names of the configured files and the connected databases agree (set `[workspace.preprocessor].databases` when a file name differs from the database name); a disagreement is exit `2` before any dump.
+
+## Check a delta
+
+`oxabl build --check-delta <delta.df>` asks what a delta `.df` breaks, and the compiler answers. It makes a scratch database for the run, loads the `[workspace.schema]` files and then the delta into it, and compiles against it the programs that depend on what the delta changes, with the messages of the compiler and no r-code. It needs `[build.scratch].create` and `[build.scratch].command` (both required; Unix only), a worker command and at least one `[workspace.schema]` file. It checks a project of one database: with `[workspace.preprocessor].databases` naming more than one it is exit 2, and with one the scratch worker must connect under that name (`-ld <name>` in `[build.scratch].command`).
+
+```toml
+[workspace]
+name = "acme"
+
+[workspace.schema]
+files = ["schema/base.df"]
+
+[build.scratch]
+create = ["prodb", "{db}", "empty"]
+command = ["_progres", "-b", "-q", "-db", "{db}", "-1", "-p", "{program}"]
+```
+
+```sh
+oxabl build --check-delta delta.df
+oxabl build --check-delta delta.df --json
+```
+
+- The programs are the dependents of each changed table and sequence, and every file that oxabl could not read in full (an unresolved include, a recovered parse): such a file can use any name. More than 2,000 is exit `2`; narrow the delta.
+- A delta that changes no object is exit `0` and compiles nothing.
+- A load that OpenEdge refuses is exit `1`, with the file and the text of the error file; nothing is compiled.
+- A compile error is exit `1`: `error <number> <file>:<line>:<column>: <text>`. `--json` has `ok` and a `roots` list with each unit's `messages`.
+- The scratch database, its directory and the `.df` copies are removed when the run ends, also after a failure. A scratch directory of an earlier run that no process holds is listed on stderr and removed.
+- `.df` files load only into this scratch database, never into a database of the project. The worker for it connects the scratch database alone, and its logical name is whatever `command` gives it (`-ld <name>` sets one).
+- Exit `2` for a missing key of `[build.scratch]`, no `[workspace.schema]` file, a delta or configured file that does not load whole, or Windows; `3` for a worker or the scratch database that could not be made; `130` cancelled.

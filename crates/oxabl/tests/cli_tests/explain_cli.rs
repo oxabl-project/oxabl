@@ -97,3 +97,40 @@ fn line_selector_accepts_indented_unit_headers() {
     assert_eq!(value["units"].as_array().unwrap().len(), 1);
     assert_eq!(value["units"][0]["name"], "inner");
 }
+
+#[test]
+fn an_include_file_read_alone_does_not_name_an_index_for_a_bare_word() {
+    let tmp = fixture();
+    let text = "FOR EACH lobt WHERE c = \"x\" NO-LOCK: END.\n";
+    std::fs::write(
+        tmp.path().join("lobt.df"),
+        "ADD TABLE \"lobt\"\nADD FIELD \"c\" OF \"lobt\" AS character\nADD INDEX \"k\" ON \"lobt\"\n  UNIQUE\n  PRIMARY\n  INDEX-FIELD \"c\" ASCENDING\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("oxabl.toml"),
+        "[workspace]\nname = \"fixture\"\n[workspace.schema]\nfiles = [\"lobt.df\"]\n",
+    )
+    .unwrap();
+    let explain = |file: &str| {
+        std::fs::write(tmp.path().join(file), text).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+            .current_dir(tmp.path())
+            .args(["explain", file])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    // A bare word may be a name that the including file declares.
+    let fragment = explain("f.i");
+    assert!(fragment.contains("unknown:unresolved-name"), "{fragment}");
+    assert!(!fragment.contains("index=k"), "{fragment}");
+    // The same text as a program names the index.
+    let unit = explain("f.p");
+    assert!(unit.contains("index=k"), "{unit}");
+}

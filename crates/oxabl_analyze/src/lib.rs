@@ -41,7 +41,7 @@
 //!     "diagnostics": 1,
 //!     "preproc": 1,
 //!     "coverage": 2,
-//!     "dependencies": 4
+//!     "dependencies": 5
 //!   },
 //!   "schema_revision": 0,
 //!   "scopes": [ ... ],
@@ -64,11 +64,12 @@
 mod collect;
 
 pub use collect::{
-    CollectSettings, CollectedDiagnostic, CollectedDiagnostics, DiagnosticSource, DirectInclude,
-    ExpandOptions, ExpandedFile, IncludeExpansion, IncludeFinding, IncludeOccurrence,
-    IncludeOrigin, IncludeOriginDiagnostic, IncludeStep, LabelFile, ParsedExpanded, PlacedDefine,
-    PreprocessMode, RuleSelection, analyze_for_navigation, analyze_for_navigation_checked,
-    analyze_for_navigation_parsed, analyze_from_expanded, analyze_from_expanded_inspecting,
+    AnalysisEnv, CollectSettings, CollectedDiagnostic, CollectedDiagnostics, DiagnosticSource,
+    DirectInclude, ExpandOptions, ExpandedFile, HintSettings, IncludeExpansion, IncludeFinding,
+    IncludeOccurrence, IncludeOrigin, IncludeOriginDiagnostic, IncludeStep, LabelFile,
+    ParsedExpanded, PlacedDefine, PreprocessMode, RuleSelection, SharedFactsSink,
+    analyze_for_navigation, analyze_for_navigation_checked, analyze_for_navigation_parsed,
+    analyze_from_expanded, analyze_from_expanded_inspecting, analyze_from_expanded_sinking,
     collect_diagnostics, collect_from_expanded, collect_from_expanded_selecting,
     collect_from_expanded_with_settings, collect_from_expanded_with_source_context,
     collect_from_expanded_with_summaries, collect_from_parsed, collect_with_model,
@@ -147,6 +148,10 @@ pub const ENVELOPE_VERSION: u32 = 1;
 ///   consumer can tell "named in this file" from "named in an include it pulls
 ///   in". Class rows also arrive for every class-naming site, not only the
 ///   supertype walk.
+/// * `dependencies` 5 — `via` has a seventh value, `schema_sequence`: a file
+///   that reads a sequence has a row whose `target` is the folded sequence
+///   name, and a file that calls `DYNAMIC-NEXT-VALUE` or
+///   `DYNAMIC-CURRENT-VALUE` has one whose `target` is `*`, for any sequence.
 fn section_versions() -> Value {
     let mut sections = Map::new();
     sections.insert("scopes".into(), json!(1));
@@ -156,7 +161,7 @@ fn section_versions() -> Value {
     sections.insert("diagnostics".into(), json!(1));
     sections.insert("preproc".into(), json!(1));
     sections.insert("coverage".into(), json!(2));
-    sections.insert("dependencies".into(), json!(4));
+    sections.insert("dependencies".into(), json!(5));
     Value::Object(sections)
 }
 
@@ -428,7 +433,7 @@ fn write_scopes_and_symbols(out: &mut String, sem: &Semantic) {
             "  [{:>3}] {:<10} {:<14} scope={:<3} reads={} writes={} ty={}{} origin={}",
             id.raw(),
             format!("{:?}", sym.kind),
-            sym.name.as_ref(),
+            sym.name.as_str(),
             sym.declared_in.raw(),
             sym.read_count,
             sym.write_count,
@@ -544,7 +549,7 @@ fn symbols_json(sem: &Semantic) -> Value {
             let (data_type, data_type_source) = symbol_display_type(sem, id, sym);
             SymbolRow {
                 id: id.raw(),
-                name: sym.name.as_ref().to_string(),
+                name: sym.name.as_str().to_string(),
                 namespace: namespace_str(sym.namespace),
                 kind: symbol_kind_str(sym.kind),
                 declared_in: sym.declared_in.raw(),
@@ -705,7 +710,7 @@ fn references_json(sem: &Semantic) -> Value {
                 node: nid.as_u32(),
                 resolution: ResolutionKind::Unresolved,
                 symbol: None,
-                name: Some(name.as_ref().to_string()),
+                name: Some(name.as_str().to_string()),
                 reason: Some(unresolved_reason_str(*reason)),
                 origin: None,
             },
@@ -821,7 +826,7 @@ fn coverage_json(sem: &Semantic) -> Value {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DependencyEdgeRow {
     /// The edge kind: `direct_include`, `transitive_include`, `schema_table`,
-    /// `class`, `program`, or `shared_producer`.
+    /// `class`, `program`, `shared_producer` or `schema_sequence`.
     pub via: String,
     /// The target's identity — a resolved path for an include, a folded name for
     /// everything else.
@@ -1555,8 +1560,8 @@ mod tests {
             "bumped for the resolved row's origin"
         );
         assert_eq!(
-            sections["dependencies"], 4,
-            "bumped for the row's include site"
+            sections["dependencies"], 5,
+            "bumped for the schema_sequence row kind"
         );
         // The untouched five keep their numbers: a bump is a claim about a
         // section's shape, and claiming one falsely is as bad as missing one.

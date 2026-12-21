@@ -54,6 +54,11 @@ pub struct Faults {
     /// From this raw request of the process on, the raw digest differs
     /// (`FAKE_AVM_RAW_CHANGE_FROM`).
     pub raw_change_from: Option<usize>,
+    /// The worker exits on `DUMPDF` and `LOADDF` (`FAKE_AVM_EXIT_ON_DF`).
+    pub exit_on_df: bool,
+    /// The worker does not check that it is a scratch worker before it loads
+    /// (`FAKE_AVM_NO_SCRATCH_CHECK`), as a worker with no such check would.
+    pub no_scratch_check: bool,
     /// A broken raw digest answer (`FAKE_AVM_RAW_FAULT`).
     pub raw_fault: Option<String>,
     /// The share that `raw_fault` breaks (`FAKE_AVM_RAW_FAULT_SHARE`).
@@ -114,6 +119,8 @@ impl Faults {
             raw_change_from: std::env::var("FAKE_AVM_RAW_CHANGE_FROM")
                 .ok()
                 .and_then(|n| n.parse().ok()),
+            exit_on_df: flag("FAKE_AVM_EXIT_ON_DF"),
+            no_scratch_check: flag("FAKE_AVM_NO_SCRATCH_CHECK"),
             raw_fault: std::env::var("FAKE_AVM_RAW_FAULT").ok(),
             raw_fault_share: std::env::var("FAKE_AVM_RAW_FAULT_SHARE")
                 .ok()

@@ -2,7 +2,7 @@
 //!
 //! The selection is a pure function of the changed paths, the workspace manifests and the file
 //! names of `crates/oxabl/tests/`. A path that no rule names selects every job: an unknown
-//! path is never a pass. The rules are in `docs` terms in `AGENTS.md`, "Run CI locally".
+//! path is never a pass. The rules are in `docs` terms in `docs/agents/ci-and-release.md`, "Run CI locally".
 //!
 //! - A path of a crate selects the crate and its direct reverse dependencies, without the
 //!   umbrella crate `oxabl`.
@@ -10,11 +10,29 @@
 //!   (`AREAS`). A crate selects an area when the area's anchor crates depend on it.
 //! - `Cargo.lock`, the root `Cargo.toml`, `.github/`, `xtask/` and the toolchain files select
 //!   every job. Documents select the format check only.
+//! - The advisory check `audit` runs only for a change of a lock file, a manifest or
+//!   `.cargo/audit.toml`: a full selection for any other path leaves it out, so a new advisory
+//!   does not stop work that changes no dependency.
 
 use crate::jobs::JOB_NAMES;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::Command;
+
+/// The RustSec check of the lock files (`ADVISORY_INPUTS`).
+pub const ADVISORY_JOB: &str = "audit";
+/// The files that decide the dependencies of a build, and the advisory ignores. A path that
+/// ends in `/Cargo.toml` counts too.
+const ADVISORY_INPUTS: [&str; 4] = [
+    "Cargo.lock",
+    "Cargo.toml",
+    "fuzz/Cargo.lock",
+    ".cargo/audit.toml",
+];
+
+fn is_advisory_input(path: &str) -> bool {
+    ADVISORY_INPUTS.contains(&path) || path.ends_with("/Cargo.toml")
+}
 
 /// The jobs of the lint tier: what `--lint-only` keeps.
 pub const LINT_JOBS: [&str; 3] = ["check", "fmt", "clippy"];
@@ -81,13 +99,24 @@ const WINDOWS_LSP_CRATES: [&str; 6] = [
 
 /// Crates whose code the `windows-build` job tests: the build tool, the debug adapter and the
 /// fake AVM that stands in for the runtime.
-const WINDOWS_BUILD_CRATES: [&str; 6] = [
+const WINDOWS_BUILD_CRATES: [&str; 7] = [
     "oxabl_sys",
     "oxabl_common",
     "oxabl_build",
     "oxabl_dap",
     "oxabl_debug",
     "oxabl_fake_avm",
+    "oxabl_schema",
+];
+
+/// Modules of `cli_tests` besides the debug adapter ones (`debug_*`) that the `windows-build`
+/// job runs: the `.df` commands, which read a CRLF file, run `git` for `--against` and write
+/// delta text. The crate `oxabl_schema` is in [`WINDOWS_BUILD_CRATES`] for them.
+const WINDOWS_CLI_MODULES: [&str; 4] = [
+    "format_df_cli",
+    "schema_check_cli",
+    "schema_diff_cli",
+    "schema_rename_cli",
 ];
 
 /// The consolidated test target of the command line tests.
@@ -109,6 +138,9 @@ const GENERATED_FILES: [&str; 4] = [
     "crates/oxabl_pipeline/src/handle_table.rs",
     "crates/oxabl_semantic/src/builtin_catalog.bin",
 ];
+
+/// Source files that the generated `.df` grammar reads: a change of one selects `grammar-drift`.
+const GRAMMAR_SOURCES: [&str; 1] = ["crates/oxabl_schema/src/grammar.rs"];
 
 /// A group of umbrella test files that one set of crates can change.
 pub struct Area {
@@ -583,9 +615,11 @@ fn load_target_modules(
 
 impl UmbrellaTests {
     /// A module of `cli_tests` that the `windows-build` job runs: the debug adapter on the fake
-    /// AVM (`debug_*`). The job and the selection both use this rule, so they cannot drift.
-    pub fn is_windows_debug_module(&self, name: &str) -> bool {
-        name.starts_with("debug_") && self.modules.get(name).map(String::as_str) == Some(CLI_TARGET)
+    /// AVM (`debug_*`) and the `.df` commands ([`WINDOWS_CLI_MODULES`]). The job and the
+    /// selection both use this rule, so they cannot drift.
+    pub fn is_windows_cli_module(&self, name: &str) -> bool {
+        (name.starts_with("debug_") || WINDOWS_CLI_MODULES.contains(&name))
+            && self.modules.get(name).map(String::as_str) == Some(CLI_TARGET)
     }
 
     pub fn load(root: &Path) -> Result<UmbrellaTests, String> {
@@ -670,6 +704,8 @@ impl Selection {
 struct Accumulator {
     any: bool,
     every_job: bool,
+    /// A lock file, a manifest or the advisory ignores changed.
+    advisories: bool,
     rust: bool,
     jobs: BTreeSet<&'static str>,
     crates: BTreeSet<String>,
@@ -691,6 +727,14 @@ fn is_grammar_corpus_file(inside: &str) -> bool {
         && CLIENT_ABL_EXTENSIONS
             .iter()
             .any(|e| e.eq_ignore_ascii_case(extension))
+}
+
+/// A `.df` file of a crate: the `.df` grammar tests tokenize every one, in any
+/// directory of the crate. `inside` is the path within the crate.
+fn is_df_file(inside: &str) -> bool {
+    let file = inside.rsplit('/').next().unwrap_or(inside);
+    file.rsplit_once('.')
+        .is_some_and(|(stem, extension)| !stem.is_empty() && extension.eq_ignore_ascii_case("df"))
 }
 
 fn static_job(name: &str) -> &'static str {
@@ -753,7 +797,7 @@ impl Accumulator {
         if WINDOWS_TESTS.contains(&entry) {
             self.job("windows-binary");
         }
-        if tests.is_windows_debug_module(entry) {
+        if tests.is_windows_cli_module(entry) {
             self.job("windows-build");
         }
         let target = tests.modules.get(entry).map_or(entry, String::as_str);
@@ -794,13 +838,13 @@ impl Accumulator {
             let first = parts.next().unwrap_or(entry);
             let stem = first.strip_suffix(".rs").unwrap_or(first);
             // A module of a consolidated target goes by its own name, so that a job that names
-            // modules (`UmbrellaTests::is_windows_debug_module`) sees it. `umbrella_test` finds its target.
+            // modules (`UmbrellaTests::is_windows_cli_module`) sees it. `umbrella_test` finds its target.
             let file = parts.next();
             let module = file
                 .and_then(|file| file.strip_suffix(".rs"))
                 .filter(|module| tests.modules.get(*module).map(String::as_str) == Some(stem));
             self.umbrella_test(tests, module.unwrap_or(stem));
-            // The `mod` lines of `cli_tests/main.rs` say which `debug_*` modules build on Windows.
+            // The `mod` lines of `cli_tests/main.rs` say which of those modules build on Windows.
             if stem == CLI_TARGET && file == Some("main.rs") {
                 self.job("windows-build");
             }
@@ -828,10 +872,11 @@ impl Accumulator {
         } else {
             self.krate(workspace, &krate.name);
         }
-        if GENERATED_FILES.contains(&path) {
+        if GENERATED_FILES.contains(&path) || GRAMMAR_SOURCES.contains(&path) {
             self.job("grammar-drift");
         }
-        if CLIENT_READS_RUST.contains(&path) || is_grammar_corpus_file(inside) {
+        if CLIENT_READS_RUST.contains(&path) || is_grammar_corpus_file(inside) || is_df_file(inside)
+        {
             self.job("vscode-client");
         }
     }
@@ -881,6 +926,9 @@ impl Accumulator {
 
     fn apply(&mut self, workspace: &Workspace, tests: &UmbrellaTests, path: &str) {
         self.any = true;
+        if is_advisory_input(path) {
+            self.advisories = true;
+        }
         if EVERY_JOB_FILES.contains(&path)
             || EVERY_JOB_DIRECTORIES.iter().any(|d| path.starts_with(d))
         {
@@ -926,10 +974,18 @@ impl Accumulator {
 
     fn finish(mut self, workspace: &Workspace, tests: &UmbrellaTests) -> Selection {
         if self.every_job {
+            let advisories = self.advisories;
             return Selection {
-                jobs: JOB_NAMES.iter().copied().collect(),
+                jobs: JOB_NAMES
+                    .iter()
+                    .copied()
+                    .filter(|job| advisories || *job != ADVISORY_JOB)
+                    .collect(),
                 tests: Tests::Full,
             };
+        }
+        if self.advisories {
+            self.job(ADVISORY_JOB);
         }
         if self.any {
             self.job("fmt");
@@ -1163,6 +1219,43 @@ mod tests {
     }
 
     #[test]
+    fn a_df_file_of_a_crate_selects_the_client_grammar_tests() {
+        for path in [
+            "crates/oxabl_schema/fixtures/sp2k.df",
+            "crates/oxabl_schema/resources/metaschema.df",
+            "crates/oxabl/tests/fixtures/explain/schema.DF",
+            "crates/oxabl_lint/tests/fixtures/df/a/b/c.df",
+        ] {
+            assert!(
+                select_paths(&[path]).jobs.contains("vscode-client"),
+                "{path} is tokenized by the df grammar corpus"
+            );
+        }
+        for path in [
+            "crates/oxabl_schema/fixtures/sp2k.df.txt",
+            "crates/oxabl_schema/fixtures/df",
+            "crates/oxabl_schema/src/df",
+            "crates/oxabl_schema/fixtures/.df",
+        ] {
+            assert!(
+                !select_paths(&[path]).jobs.contains("vscode-client"),
+                "{path} is not a .df file"
+            );
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_schema_keyword_lists_selects_the_grammar_drift_job() {
+        let selection = select_paths(&["crates/oxabl_schema/src/grammar.rs"]);
+        assert!(selection.jobs.contains("grammar-drift"));
+        let selection = select_paths(&["crates/oxabl_schema/src/parser.rs"]);
+        assert!(
+            !selection.jobs.contains("grammar-drift"),
+            "only the keyword lists feed the grammar"
+        );
+    }
+
+    #[test]
     fn a_snippet_change_also_selects_the_drift_job_and_its_test() {
         let selection = select_paths(&["clients/vscode/snippets/abl.json"]);
         assert!(selection.jobs.contains("grammar-drift"));
@@ -1195,16 +1288,39 @@ mod tests {
 
     #[test]
     fn a_lock_file_or_a_workflow_or_xtask_selects_every_job() {
-        for path in [
-            "Cargo.lock",
-            "Cargo.toml",
-            ".github/workflows/ci.yml",
-            "xtask/src/jobs.rs",
-        ] {
+        for path in ["Cargo.lock", "Cargo.toml", ".cargo/audit.toml"] {
             let selection = select_paths(&[path]);
             assert_eq!(selection.jobs.len(), jobs::JOB_NAMES.len(), "{path}");
             assert_eq!(selection.tests, Tests::Full, "{path}");
         }
+        for path in [".github/workflows/ci.yml", "xtask/src/jobs.rs", "weird.txt"] {
+            let selection = select_paths(&[path]);
+            assert_eq!(selection.jobs.len(), jobs::JOB_NAMES.len() - 1, "{path}");
+            assert!(!selection.jobs.contains(ADVISORY_JOB), "{path}");
+            assert_eq!(selection.tests, Tests::Full, "{path}");
+        }
+    }
+
+    /// A new advisory must not stop a change that touches no dependency.
+    #[test]
+    fn only_a_lock_file_or_a_manifest_selects_the_advisory_check() {
+        for path in [
+            "crates/oxabl_daemon/Cargo.toml",
+            "fuzz/Cargo.lock",
+            "fuzz/Cargo.toml",
+        ] {
+            assert!(select_paths(&[path]).jobs.contains(ADVISORY_JOB), "{path}");
+        }
+        for path in [
+            "crates/oxabl_daemon/src/lib.rs",
+            "fuzz/fuzz_targets/lex.rs",
+            "clients/vscode/pnpm-lock.yaml",
+            "docs/overview.md",
+        ] {
+            assert!(!select_paths(&[path]).jobs.contains(ADVISORY_JOB), "{path}");
+        }
+        let both = select_paths(&[".github/workflows/ci.yml", "fuzz/Cargo.lock"]);
+        assert!(both.jobs.contains(ADVISORY_JOB));
     }
 
     #[test]
@@ -1422,6 +1538,11 @@ mod tests {
             "crates/oxabl/tests/build_tests/build_compile_basic.rs",
             "crates/oxabl/tests/cli_tests/debug_adapter_cli.rs",
             "crates/oxabl/tests/cli_tests/debug_variables_cli.rs",
+            "crates/oxabl/tests/cli_tests/format_df_cli.rs",
+            "crates/oxabl/tests/cli_tests/schema_check_cli.rs",
+            "crates/oxabl/tests/cli_tests/schema_diff_cli.rs",
+            "crates/oxabl/tests/cli_tests/schema_rename_cli.rs",
+            "crates/oxabl_schema/src/format.rs",
             "crates/oxabl/tests/common/built.rs",
         ] {
             assert!(
@@ -1434,6 +1555,7 @@ mod tests {
             "crates/oxabl_daemon/src/lib.rs",
             "crates/oxabl/tests/lsp_tests/definition_lsp.rs",
             "crates/oxabl/tests/cli_tests/format_cli.rs",
+            "crates/oxabl/tests/cli_tests/schema_rules_cli.rs",
             "docs/overview.md",
         ] {
             assert!(
@@ -1446,7 +1568,7 @@ mod tests {
     #[test]
     fn a_change_of_any_module_that_the_windows_build_job_runs_selects_it() {
         let (_, tests) = setup();
-        let mut modules = jobs::windows_debug_tests(&tests);
+        let mut modules = jobs::windows_cli_tests(&tests);
         modules.extend(jobs::windows_build_tests(&tests));
         assert!(
             modules.len() >= 6,

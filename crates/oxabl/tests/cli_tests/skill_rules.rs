@@ -63,7 +63,7 @@ fn problems(markdown: &str) -> Vec<String> {
     let registry = Registry::builtin();
     let mut stated: BTreeMap<String, Stated> = BTreeMap::new();
 
-    for title in ["Core rules", "Strict rules"] {
+    for title in ["Core rules", "Strict rules", "Schema rules"] {
         let Some(text) = section(markdown, title) else {
             problems.push(format!("rules.md has no `## {title}` section"));
             continue;
@@ -76,6 +76,13 @@ fn problems(markdown: &str) -> Vec<String> {
                     name,
                     group: "default".into(),
                     severity: cells[2].clone(),
+                }
+            } else if title == "Schema rules" {
+                // | Code | Name | Group | Default | Reports |
+                Stated {
+                    name,
+                    group: cells[2].clone(),
+                    severity: cells[3].clone(),
                 }
             } else {
                 // | Code | Name | Group | Reports |, all default to warning

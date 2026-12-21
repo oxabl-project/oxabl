@@ -1,0 +1,81 @@
+ADD SEQUENCE "s1"
+  INITIAL 10
+  INCREMENT 5
+  CYCLE-ON-LIMIT yes
+  MAX-VAL 1000
+
+ADD TABLE "t1"
+  AREA "Schema Area"
+  LABEL "New table"
+  DESCRIPTION "new description"
+  DUMP-NAME "t1"
+  TABLE-TRIGGER "CREATE" NO-OVERRIDE PROCEDURE "tcreate.p" CRC "?" 
+
+ADD FIELD "f1" OF "t1" AS integer
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 2
+  ORDER 10
+
+ADD FIELD "fnew" OF "t1" AS character
+  FORMAT "x(8)"
+  INITIAL ""
+  POSITION 3
+  ORDER 20
+
+ADD FIELD "flab" OF "t1" AS character
+  FORMAT "x(20)"
+  INITIAL ""
+  LABEL "New Label"
+  POSITION 5
+  HELP "new help"
+  ORDER 40
+
+ADD FIELD "fnum" OF "t1" AS decimal
+  FORMAT "->>,>>9.99"
+  INITIAL "0"
+  POSITION 6
+  DECIMALS 2
+  ORDER 50
+
+ADD FIELD "fadd" OF "t1" AS integer
+  FORMAT ">>9"
+  INITIAL "0"
+  POSITION 7
+  ORDER 60
+
+ADD INDEX "i1" ON "t1"
+  AREA "Schema Area"
+  UNIQUE
+  INDEX-FIELD "f1" ASCENDING
+
+ADD INDEX "inew" ON "t1"
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "fadd" ASCENDING
+
+ADD INDEX "irenamed" ON "t1"
+  AREA "Schema Area"
+  INDEX-FIELD "fnew" ASCENDING
+
+ADD INDEX "ixa" ON "t1"
+  AREA "Schema Area"
+  INACTIVE
+  INDEX-FIELD "flab" ASCENDING
+
+ADD TABLE "tnew"
+  AREA "Schema Area"
+  DUMP-NAME "tnew"
+
+ADD FIELD "y" OF "tnew" AS integer
+  FORMAT "->,>>>,>>9"
+  INITIAL "0"
+  POSITION 2
+  ORDER 10
+
+ADD INDEX "pk" ON "tnew"
+  AREA "Schema Area"
+  PRIMARY
+  INDEX-FIELD "y" ASCENDING
+
+.

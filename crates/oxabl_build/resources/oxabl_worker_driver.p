@@ -1,7 +1,9 @@
 /* The driver part of the oxabl build worker. It reads OXW1 lines on stdin and
    answers on stdout with PUT UNFORMATTED ... SKIP. It connects no database
    and runs no other program than the compile procedure that the compile part
-   writes. It decides nothing about a compile: the compile key does not hash
+   writes; the one place that makes an alias or runs prodict is the schema
+   part, whose procedures the dump and load requests call. It decides nothing
+   about a compile: the compile key does not hash
    this text, so a test lexes it and refuses the statements that can change a
    compile. The compile part comes first in the program and defines gcCwd, the
    PROPATH and options tables and the procedures that the requests call. */
@@ -17,6 +19,9 @@ DEFINE VARIABLE giPart     AS INTEGER   NO-UNDO.
 DEFINE VARIABLE giParts    AS INTEGER   NO-UNDO.
 DEFINE VARIABLE glQuit     AS LOGICAL   NO-UNDO.
 DEFINE VARIABLE giMsgs     AS INTEGER   NO-UNDO.
+/* The path of the scratch database that oxabl named this worker for with
+   SCRATCH, or empty. The schema part loads a .df file only while it is set. */
+DEFINE VARIABLE gcScratch  AS CHARACTER NO-UNDO INITIAL "".
 
 /* The canonical text of the entry being built: gcBuf collects pieces and is
    moved into glcText before it can outgrow a CHARACTER. */
@@ -1512,6 +1517,42 @@ PROCEDURE viewRequest:
     RUN sendLine("END" + gcTab + toWire(cReq)).
 END PROCEDURE.
 
+/* DUMPDF: the schema of one connected database as a .df file. */
+PROCEDURE dumpRequest:
+    DEFINE INPUT PARAMETER pcReq  AS CHARACTER NO-UNDO.
+    DEFINE INPUT PARAMETER pcLdb  AS CHARACTER NO-UNDO.
+    DEFINE INPUT PARAMETER pcFile AS CHARACTER NO-UNDO.
+
+    DEFINE VARIABLE iBytes AS INT64     NO-UNDO.
+    DEFINE VARIABLE cText  AS CHARACTER NO-UNDO.
+
+    RUN dumpDf(pcLdb, pcFile, OUTPUT iBytes, OUTPUT cText).
+    IF cText <> "" THEN
+        RUN sendLine("FAILED" + gcTab + toWire(pcReq) + gcTab + toWire(cText)).
+    ELSE
+        RUN sendLine("DUMPED" + gcTab + toWire(pcReq) + gcTab + toWire(pcLdb) + gcTab
+                     + STRING(iBytes)).
+END PROCEDURE.
+
+/* LOADDF: a .df file into the scratch database. The schema part refuses unless
+   SCRATCH named the one connected database. */
+PROCEDURE loadRequest:
+    DEFINE INPUT PARAMETER pcReq  AS CHARACTER NO-UNDO.
+    DEFINE INPUT PARAMETER pcLdb  AS CHARACTER NO-UNDO.
+    DEFINE INPUT PARAMETER pcFile AS CHARACTER NO-UNDO.
+
+    DEFINE VARIABLE cRefused AS CHARACTER NO-UNDO.
+    DEFINE VARIABLE cText    AS CHARACTER NO-UNDO.
+
+    RUN loadDf(pcLdb, pcFile, gcScratch, OUTPUT cRefused, OUTPUT cText).
+    IF cRefused <> "" THEN
+        RUN sendLine("FAILED" + gcTab + toWire(pcReq) + gcTab + toWire(cRefused)).
+    ELSE IF cText <> "" THEN
+        RUN sendLine("LOADERR" + gcTab + toWire(pcReq) + gcTab + toWire(cText)).
+    ELSE
+        RUN sendLine("LOADED" + gcTab + toWire(pcReq)).
+END PROCEDURE.
+
 /* Handles one request line. */
 PROCEDURE dispatch:
     DEFINE INPUT PARAMETER pcLine AS CHARACTER NO-UNDO.
@@ -1550,6 +1591,16 @@ PROCEDURE dispatch:
         WHEN "OPTIONS" THEN RUN onOptions(pcLine).
         WHEN "COMPILE" THEN RUN compileRequest(pcLine).
         WHEN "VIEW" THEN RUN viewRequest(pcLine).
+        WHEN "SCRATCH" THEN DO:
+            gcScratch = fromWire(ENTRY(4, pcLine, gcTab)).
+            RUN sendLine("OK" + gcTab + toWire(fromWire(ENTRY(3, pcLine, gcTab)))).
+        END.
+        WHEN "DUMPDF" THEN
+            RUN dumpRequest(fromWire(ENTRY(3, pcLine, gcTab)), fromWire(ENTRY(4, pcLine, gcTab)),
+                            fromWire(ENTRY(5, pcLine, gcTab))).
+        WHEN "LOADDF" THEN
+            RUN loadRequest(fromWire(ENTRY(3, pcLine, gcTab)), fromWire(ENTRY(4, pcLine, gcTab)),
+                            fromWire(ENTRY(5, pcLine, gcTab))).
         WHEN "PING" THEN RUN sendLine("PONG" + gcTab + toWire(fromWire(ENTRY(3, pcLine, gcTab)))).
         WHEN "QUIT" THEN DO:
             RUN sendLine("BYE").

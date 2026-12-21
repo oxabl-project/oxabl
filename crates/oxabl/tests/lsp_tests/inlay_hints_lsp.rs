@@ -510,6 +510,54 @@ fn a_read_after_an_include_that_did_not_arrive_gives_no_index_hint() {
     }
 }
 
+/// The hints that follow a strict rule: every kind but the index hint.
+fn rule_hints(hints: &[Hint]) -> Vec<&Hint> {
+    hints
+        .iter()
+        .filter(|h| !h.label.starts_with("index "))
+        .collect()
+}
+
+#[test]
+fn a_file_the_rules_do_not_judge_gives_no_hint_of_a_rule_and_no_finding() {
+    let body =
+        "FIND FIRST customer.\nFOR EACH invoice EXCLUSIVE-LOCK:\n    invoice.invnum = 1.\nEND.\n";
+    let method = |header: &str| {
+        let indented: String = body.lines().map(|l| format!("        {l}\n")).collect();
+        format!(
+            "CLASS {header}:\n    METHOD PUBLIC VOID m():\n{indented}    END METHOD.\nEND CLASS.\n"
+        )
+    };
+    let root = workspace_with(
+        &format!("[workspace.sources]\ninclude_paths = [\".\"]\n[workspace.lint]\n{STRICT}"),
+        &[
+            ("control.p", body),
+            // An include that did not arrive may hold a block, a buffer or a
+            // transaction.
+            ("lost.p", &format!("{body}{{missing.i}}\n")),
+            ("control.cls", &method("control")),
+            // A base class that is not read may define a temp-table named
+            // `customer` or `invoice`.
+            ("unread.cls", &method("unread INHERITS Nobody")),
+        ],
+    );
+    let mut session = Session::start_with(root.path(), capabilities());
+    for name in ["control.p", "lost.p", "control.cls", "unread.cls"] {
+        open(&mut session, root.path(), name);
+    }
+    for name in ["control.p", "control.cls"] {
+        let found = database(&findings(root.path(), name));
+        assert!(!found.is_empty(), "{name}: the control has no finding");
+        let hints = hints(&mut session, root.path(), name);
+        assert!(!rule_hints(&hints).is_empty(), "{name}: {hints:?}");
+    }
+    for name in ["lost.p", "unread.cls"] {
+        assert_eq!(database(&findings(root.path(), name)), [], "{name}");
+        let hints = hints(&mut session, root.path(), name);
+        assert!(rule_hints(&hints).is_empty(), "{name}: {hints:?}");
+    }
+}
+
 #[test]
 fn only_the_requested_range_is_answered() {
     let root = workspace(STRICT);
@@ -1086,22 +1134,35 @@ fn edits_of_the_selected_root_run_one_analysis_and_one_refresh() {
     let pid = session.daemon_pid().expect("the daemon registered itself");
 
     // Another file opens and changes: the root reads none of it, so the
-    // answer comes from the cache, with no analysis (which would wait).
+    // answer comes from the cache, with no analysis. An analysis writes its
+    // line and then holds for `HOLD_TIME` before the answer.
     let z = root.path().join("z.p");
     session.open(&z, "MESSAGE 1.\n");
     edit(&mut session, &z, 2, "MESSAGE 2.\n");
-    let start = std::time::Instant::now();
+    let before = analyses(&session);
     let again = hints(&mut session, root.path(), "reads.i");
-    assert!(
-        start.elapsed() < oxabl_common::HOLD_TIME,
-        "an edit of a file the root does not read ran the analysis again: {:?}",
-        start.elapsed()
+    assert_eq!(
+        analyses(&session),
+        before,
+        "an edit of a file the root does not read ran the analysis again: {}",
+        session.stderr()
     );
     assert_eq!(placed(&again, INCLUDE), placed(&first, INCLUDE));
 
     // A burst of edits of the root, each followed by the include's request.
+    // The first request is in its analysis before the rest of the burst
+    // comes, so it is never stale: when the server reads the second edit
+    // before the worker takes the first job, that job is stale too.
     let count = 8u64;
-    for k in 0..count {
+    edit(
+        &mut session,
+        &main_path,
+        2,
+        &format!("{main}/* edit 0 */\n"),
+    );
+    ask(&mut session, 950, &include);
+    wait_for_analyses(&session, before + 1);
+    for k in 1..count {
         edit(
             &mut session,
             &main_path,
@@ -1119,7 +1180,9 @@ fn edits_of_the_selected_root_run_one_analysis_and_one_refresh() {
     // The first is analysed while the rest queue; each but the last then
     // finds the root changed.
     assert_eq!(stale as u64, count - 2, "{answers:?}");
+    assert!(answers[&950].get("result").is_some(), "{answers:?}");
     assert!(answers[&(950 + count - 1)].get("result").is_some());
+    assert_eq!(analyses(&session), before + 2, "{}", session.stderr());
     // The client is asked again once the edits settle, not once per edit.
     let mut refreshes = refreshes;
     while let Some(m) = session.try_next(Duration::from_millis(600)) {
@@ -1241,4 +1304,46 @@ fn an_edit_of_another_file_the_root_reads_refreshes_the_include() {
     assert_eq!(refreshes(&session), 1);
     let after = hints(&mut session, root.path(), "reads.i");
     assert_eq!(placed(&after, reads), ["1|FIND FIRST customer|index k"]);
+}
+
+#[test]
+fn a_whole_index_search_names_whole_index_scan_only_when_that_rule_reports_it() {
+    let toml = format!("[workspace.lint]\n{STRICT}");
+    let src = "\
+FOR EACH customer NO-LOCK WHERE customer.name <> \"x\":
+END.
+FOR EACH customer NO-LOCK:
+END.
+DEFINE TEMP-TABLE tt NO-UNDO FIELD k AS INTEGER.
+FOR EACH tt WHERE tt.k = 1:
+END.
+";
+    let root = workspace_with(&toml, &[("scan.p", src)]);
+    let found = findings(root.path(), "scan.p");
+    let mut session = Session::start_with(root.path(), capabilities());
+    open(&mut session, root.path(), "scan.p");
+    let hints = hints(&mut session, root.path(), "scan.p");
+    let whole: Vec<_> = hints
+        .iter()
+        .filter(|h| h.label.ends_with("WHOLE-INDEX"))
+        .collect();
+    assert_eq!(whole.len(), 3, "{hints:?}");
+    let line = |n: usize| whole.iter().find(|h| h.line == n).unwrap();
+    // The search with a condition: DB002 reports it, and the tooltip says so.
+    assert!(line(1).tooltip.contains("whole-index-scan (DB002)"));
+    let at = |n: usize| {
+        coded(&found, &["DB002"])
+            .iter()
+            .any(|(s, _)| *s == line(n).at - "customer".len())
+    };
+    assert!(at(1), "{found:?}");
+    // No condition, or a temp-table: no rule reports it.
+    for n in [3, 6] {
+        assert!(
+            line(n).tooltip.contains("No lint rule reports"),
+            "{}",
+            line(n).tooltip
+        );
+        assert!(!at(n), "{found:?}");
+    }
 }

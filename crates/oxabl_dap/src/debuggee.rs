@@ -34,9 +34,10 @@ pub const CLASS_PREFIX: &str = "class:";
 pub const PROCESS_ID_MARKER: &str = "oxabl-debug-pid:";
 
 // The wrapper writes the process id of the AVM first, in the way of the system that the AVM runs
-// on, so no other system can decide it. On Unix it reads `/proc/self/stat`, and no line is written
-// where there is no such file. On Windows the preprocessor keeps a call of `GetCurrentProcessId`
-// in `kernel32.dll`, which a Unix compile never sees.
+// on, so no other system can decide it. On Unix it reads `/proc/self/stat`, and where there is no
+// such file it writes the marker with no id: the first marker line is the wrapper's on every
+// system, so a marker line of the program never names a process. On Windows the preprocessor
+// keeps a call of `GetCurrentProcessId` in `kernel32.dll`, which a Unix compile never sees.
 const WRAPPER_SOURCE: &str = "/* The debug adapter runs the program of a launch request through this file. */\n\
 DEFINE VARIABLE cTarget AS CHARACTER NO-UNDO.\n\
 DEFINE VARIABLE cStat AS CHARACTER NO-UNDO.\n\
@@ -50,6 +51,8 @@ IF SEARCH(\"/proc/self/stat\") <> ? THEN DO:\n\
     INPUT CLOSE.\n\
     MESSAGE \"oxabl-debug-pid:\" + ENTRY(1, cStat, \" \").\n\
 END.\n\
+ELSE\n\
+    MESSAGE \"oxabl-debug-pid:\".\n\
 &ENDIF\n\
 &IF \"{&OPSYS}\" = \"WIN32\" &THEN\n\
 RUN GetCurrentProcessId (OUTPUT iPid).\n\
@@ -894,7 +897,7 @@ pub struct Debuggee {
     /// The ini file that gives the AVM its PROPATH, written beside the wrapper.
     propath_ini: Option<PathBuf>,
     /// The process id of the AVM as the AVM sees it, from the first line of the wrapper.
-    avm_pid: Option<u32>,
+    pid_line: PidLine,
     terminate_command: Option<Vec<String>>,
     // The lock on the wrapper file, held until the session ends: no other session of this
     // adapter removes or replaces a wrapper that is in use.
@@ -961,7 +964,7 @@ fn start_process(
         wrapper_file: plan.wrapper_file.clone(),
         wrapper_dir_made: plan.wrapper_dir_made.clone(),
         propath_ini: plan.propath_ini.as_ref().map(|ini| ini.file.clone()),
-        avm_pid: None,
+        pid_line: PidLine::default(),
         terminate_command: plan.terminate_command.clone(),
         wrapper_lock,
         port_reservation: plan.port_reservation.clone(),
@@ -1012,14 +1015,10 @@ impl Debuggee {
         self.wait_exit(EXIT_WAIT).is_some()
     }
 
-    /// Reads a line of the standard output as the wrapper's line with the process id of the AVM.
-    /// The first such line counts; `false` when the line is not one, or an id is known already.
+    /// Reads a line of the standard output as the wrapper's line with the process id of the AVM
+    /// (`PidLine::take`). `true` when the line is the wrapper's and is not to be shown.
     pub fn take_pid_line(&mut self, line: &str) -> bool {
-        if self.avm_pid.is_some() {
-            return false;
-        }
-        self.avm_pid = process_id_of(line);
-        self.avm_pid.is_some()
+        self.pid_line.take(line)
     }
 
     /// Ends the AVM when the debug connection cannot: the terminate command with the process id
@@ -1068,7 +1067,7 @@ impl Debuggee {
         // The process id of the AVM is in the namespace of the AVM, and the id of the process
         // that was started is in ours: they are the same process only when no command carries
         // the kill to another place.
-        if self.terminate_command.is_none() && self.avm_pid == Some(local_pid) {
+        if self.terminate_command.is_none() && self.pid_line.pid == Some(local_pid) {
             return Ended::Confirmed;
         }
         Ended::Unconfirmed(match failure {
@@ -1089,7 +1088,7 @@ impl Debuggee {
     // The terminate command with the process id in place, when both are known.
     fn kill_command(&self) -> Option<Vec<String>> {
         let command = self.terminate_command.as_ref()?;
-        let pid = self.avm_pid?.to_string();
+        let pid = self.pid_line.pid?.to_string();
         Some(
             command
                 .iter()
@@ -1230,6 +1229,28 @@ fn decode(bytes: &[u8], encoding: Encoding) -> String {
     match encoding {
         Encoding::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
         Encoding::Latin1 => bytes.iter().map(|&byte| char::from(byte)).collect(),
+    }
+}
+
+/// The wrapper's marker line, as far as it has come. The wrapper writes it before the program
+/// runs, and the standard output is one ordered stream, so the first marker line is the
+/// wrapper's: it decides, with an id or with none, and a later one is the program's. The line
+/// can come after the start is over, because a thread of its own reads the output.
+#[derive(Debug, Default)]
+struct PidLine {
+    seen: bool,
+    pid: Option<u32>,
+}
+
+impl PidLine {
+    /// `true` when `line` is the first marker line.
+    fn take(&mut self, line: &str) -> bool {
+        if self.seen || !line.trim_end().starts_with(PROCESS_ID_MARKER) {
+            return false;
+        }
+        self.seen = true;
+        self.pid = process_id_of(line);
+        true
     }
 }
 
@@ -1716,6 +1737,25 @@ mod tests {
         assert_eq!(process_id_of("oxabl-debug-pid:4242\n"), Some(4242));
         assert_eq!(process_id_of("oxabl-debug-pid:x"), None);
         assert_eq!(process_id_of("Use port 1 for the Debugger"), None);
+    }
+
+    #[test]
+    fn only_the_first_marker_line_names_the_avm() {
+        let mut line = PidLine::default();
+        assert!(!line.take("Use port 1 for the Debugger to connect to. (11725)"));
+        assert!(line.take("oxabl-debug-pid:4242\n"));
+        assert!(
+            !line.take("oxabl-debug-pid:7\n"),
+            "a later marker line is the program's"
+        );
+        assert_eq!(line.pid, Some(4242));
+
+        // A wrapper that knows no id writes the marker alone: it is not shown, and a marker line
+        // of the program after it names nothing.
+        let mut line = PidLine::default();
+        assert!(line.take("oxabl-debug-pid:"));
+        assert!(!line.take("oxabl-debug-pid:4242"));
+        assert_eq!(line.pid, None);
     }
 
     #[test]

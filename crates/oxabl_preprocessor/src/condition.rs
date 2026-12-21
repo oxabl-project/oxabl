@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use oxabl_workspace::PreprocessorConfig;
 
 use crate::PreprocVarTable;
+use crate::scan::{Progress, skip_while};
 use crate::var_table::Origin;
 
 /// What an `&IF` condition is evaluated against.
@@ -42,6 +43,11 @@ pub struct Evaluation {
     /// on a stated fact: the `OPSYS` function while `opsys` is not set, or
     /// `DBTYPE` of a database that `database-types` does not name.
     pub reads_default: bool,
+    /// Whether the condition orders two strings (`<`, `>`, `<=`, `>=`, or
+    /// `MAXIMUM` and `MINIMUM` of strings). The AVM orders text by the collation
+    /// of the session, which the evaluator does not read: the value is the
+    /// editor's best answer, not one to decide a cache key on.
+    pub orders_text: bool,
 }
 
 /// Evaluate a preprocessor `&IF` condition.
@@ -101,6 +107,7 @@ pub fn evaluate(condition: &str, env: &Environment<'_>) -> Evaluation {
             gaps: Vec::new(),
             reads_unknown_name,
             reads_default: false,
+            orders_text: false,
         };
     }
     let mut parser = CondParser {
@@ -110,6 +117,7 @@ pub fn evaluate(condition: &str, env: &Environment<'_>) -> Evaluation {
         gaps: Vec::new(),
         guesses: 0,
         read_default: false,
+        orders_text: false,
     };
     let value = parser.parse_or();
     if parser.pos < tokens.len() {
@@ -121,6 +129,7 @@ pub fn evaluate(condition: &str, env: &Environment<'_>) -> Evaluation {
         gaps: parser.gaps,
         reads_unknown_name,
         reads_default: parser.read_default,
+        orders_text: parser.orders_text,
     }
 }
 
@@ -146,7 +155,9 @@ pub(crate) fn expand_refs_with<'a>(
     let mut result = String::with_capacity(input.len());
     let mut rest = input;
     let mut nested = false;
+    let mut progress = Progress::new();
     while let Some(open) = find_var_ref(rest) {
+        progress.at(input.len() - rest.len());
         let Some(close) = rest[open..].find('}') else {
             break;
         };
@@ -173,7 +184,9 @@ pub(crate) fn expand_refs_with<'a>(
     let mut out = String::with_capacity(input.len());
     let mut names: Vec<String> = Vec::new();
     let mut rest = input;
+    let mut progress = Progress::new();
     while !rest.is_empty() {
+        progress.at(input.len() - rest.len());
         let marker = if names.is_empty() {
             find_var_ref(rest)
         } else {
@@ -214,7 +227,9 @@ pub(crate) fn visit_ref_names(input: &str, vars: &PreprocVarTable, mut visit: im
     let mut names: [&str; 8] = [""; 8];
     let mut count = 0;
     let mut rest = input;
+    let mut progress = Progress::new();
     while let Some(open) = find_var_ref(rest) {
+        progress.at(input.len() - rest.len());
         let Some(close) = rest[open..].find('}') else {
             break;
         };
@@ -243,15 +258,7 @@ pub(crate) fn last_var_ref(text: &str) -> Option<usize> {
 /// The offset of the first `{&` in `text`.
 pub(crate) fn find_var_ref(text: &str) -> Option<usize> {
     let bytes = text.as_bytes();
-    let mut from = 0;
-    while let Some(brace) = bytes[from..].iter().position(|b| *b == b'{') {
-        let brace = from + brace;
-        if bytes.get(brace + 1) == Some(&b'&') {
-            return Some(brace);
-        }
-        from = brace + 1;
-    }
-    None
+    memchr::memchr_iter(b'{', bytes).find(|&brace| bytes.get(brace + 1) == Some(&b'&'))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -330,10 +337,19 @@ fn tokenize(input: &str) -> Vec<CondToken> {
     let mut tokens = Vec::new();
     let bytes = input.as_bytes();
     let mut i = 0;
+    let mut progress = Progress::new();
 
     while i < bytes.len() {
+        progress.at(i);
         match bytes[i] {
             b' ' | b'\t' | b'\r' | b'\n' => i += 1,
+            // A period that ends a word ends the condition, as it ends a
+            // statement: `&IF NOT {&DEBUG} &THEN` with the value `FALSE .`
+            // reads `NOT FALSE`. A period inside a name or number does not.
+            b'.' if bytes.get(i + 1).is_none_or(u8::is_ascii_whitespace) => break,
+            // The compiler takes an `&ELSE` that stands last before `&THEN` as
+            // no text.
+            b'&' if only_else_left(&bytes[i..]) => break,
             b'(' => {
                 tokens.push(CondToken::LParen);
                 i += 1;
@@ -360,10 +376,7 @@ fn tokenize(input: &str) -> Vec<CondToken> {
             }
             b'/' if bytes.get(i + 1) == Some(&b'*') => i = skip_comment(bytes, i),
             b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                i += bytes[i..]
-                    .iter()
-                    .position(|b| *b == b'\n')
-                    .unwrap_or(bytes.len() - i);
+                i = skip_while(bytes, i, |b| b != b'\n');
             }
             b'/' => {
                 tokens.push(CondToken::Slash);
@@ -398,9 +411,7 @@ fn tokenize(input: &str) -> Vec<CondToken> {
                 let quote = bytes[i];
                 i += 1;
                 let start = i;
-                while i < bytes.len() && bytes[i] != quote {
-                    i += 1;
-                }
+                i = skip_while(bytes, i, |b| b != quote);
                 let s = String::from_utf8_lossy(&bytes[start..i]).into_owned();
                 tokens.push(CondToken::StringLit(s));
                 if i < bytes.len() {
@@ -419,10 +430,7 @@ fn tokenize(input: &str) -> Vec<CondToken> {
                 // `{&x}:U = "hello"`) is not covered — ADM2 always writes the
                 // quoted form `"{N}":U` / `"{&name}":U`, which we handle.
                 if i < bytes.len() && bytes[i] == b':' {
-                    i += 1;
-                    while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
-                        i += 1;
-                    }
+                    i = skip_while(bytes, i + 1, |b| b.is_ascii_alphabetic());
                 }
             }
             b'0'..=b'9' => {
@@ -445,11 +453,9 @@ fn tokenize(input: &str) -> Vec<CondToken> {
             }
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                 let start = i;
-                while i < bytes.len()
-                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'-')
-                {
-                    i += 1;
-                }
+                i = skip_while(bytes, i, |b| {
+                    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+                });
                 let word = &input[start..i];
                 // The longest keyword is `DEFINED` or `MATCHES`.
                 let mut buf = [0u8; 8];
@@ -492,11 +498,28 @@ fn tokenize(input: &str) -> Vec<CondToken> {
     tokens
 }
 
+/// Whether `condition`, as written, ends in an `&ELSE` that stands before
+/// `&THEN`, which [`only_else_left`] reads as no text. The compiler accepts that
+/// only when no `&ELSE` or `&ELSEIF` follows in the chain.
+pub(crate) fn ends_in_else(condition: &str) -> bool {
+    let end = condition.trim_end().as_bytes();
+    end.len() >= 5 && end[end.len() - 5..].eq_ignore_ascii_case(b"&else")
+}
+
+/// Whether `rest`, which starts at a `&`, is `&ELSE` and then nothing.
+fn only_else_left(rest: &[u8]) -> bool {
+    rest.get(1..5)
+        .is_some_and(|word| word.eq_ignore_ascii_case(b"else"))
+        && rest[5..].iter().all(u8::is_ascii_whitespace)
+}
+
 /// The offset after the block comment that starts at `start`. Comments nest.
 pub(crate) fn skip_comment(bytes: &[u8], start: usize) -> usize {
     let mut depth = 0;
     let mut i = start;
+    let mut progress = Progress::new();
     while i < bytes.len() {
+        progress.at(i);
         if bytes[i..].starts_with(b"/*") {
             depth += 1;
             i += 2;
@@ -534,15 +557,9 @@ fn defined(input: &str, at: usize) -> (CondToken, usize) {
 /// Read the number whose digits start at `start`.
 fn number(input: &str, start: usize, negative: bool) -> (CondToken, usize) {
     let bytes = input.as_bytes();
-    let mut end = start;
-    while end < bytes.len() && bytes[end].is_ascii_digit() {
-        end += 1;
-    }
+    let mut end = skip_while(bytes, start, |b| b.is_ascii_digit());
     if end + 1 < bytes.len() && bytes[end] == b'.' && bytes[end + 1].is_ascii_digit() {
-        end += 1;
-        while end < bytes.len() && bytes[end].is_ascii_digit() {
-            end += 1;
-        }
+        end = skip_while(bytes, end + 1, |b| b.is_ascii_digit());
         let sign = if negative { "-" } else { "" };
         return (
             CondToken::Decimal(format!("{sign}{}", &input[start..end])),
@@ -643,6 +660,8 @@ struct CondParser<'a> {
     /// is not set, or `DBTYPE` of a database that `database-types` does not
     /// name.
     read_default: bool,
+    /// See [`Evaluation::orders_text`].
+    orders_text: bool,
 }
 
 impl<'a> CondParser<'a> {
@@ -724,7 +743,9 @@ impl<'a> CondParser<'a> {
         }
         let mut result = self.tri(&first);
         let mut settled = result == Some(settling) && self.guesses == guesses_before;
+        let mut progress = Progress::new();
         while self.eat(&op) {
+            progress.at(self.pos);
             let guesses = self.guesses;
             let rhs = operand(self);
             let rhs = self.tri(&rhs);
@@ -782,7 +803,9 @@ impl<'a> CondParser<'a> {
 
     fn parse_additive(&mut self) -> CondValue {
         let mut lhs = self.parse_term();
+        let mut progress = Progress::new();
         while let Some(op @ (CondToken::Plus | CondToken::Minus)) = self.tokens.get(self.pos) {
+            progress.at(self.pos);
             self.pos += 1;
             let rhs = self.parse_term();
             let result = match (&lhs, op, &rhs) {
@@ -808,9 +831,11 @@ impl<'a> CondParser<'a> {
 
     fn parse_term(&mut self) -> CondValue {
         let mut lhs = self.parse_primary();
+        let mut progress = Progress::new();
         while let Some(op @ (CondToken::Star | CondToken::Slash | CondToken::Modulo)) =
             self.tokens.get(self.pos)
         {
+            progress.at(self.pos);
             self.pos += 1;
             let rhs = self.parse_primary();
             let result = match (&lhs, op, &rhs) {
@@ -818,7 +843,7 @@ impl<'a> CondParser<'a> {
                 (CondValue::Num(a), CondToken::Star, CondValue::Num(b)) => {
                     a.checked_mul(*b).map(CondValue::Num)
                 }
-                (CondValue::Num(a), CondToken::Modulo, CondValue::Num(b)) if *b != 0 => {
+                (CondValue::Num(a), CondToken::Modulo, CondValue::Num(b)) => {
                     a.checked_rem(*b).map(CondValue::Num)
                 }
                 // `/` gives a decimal in ABL.
@@ -915,7 +940,9 @@ impl<'a> CondParser<'a> {
         self.pos += 1; // `(`
         let mut args = Vec::new();
         if !self.eat(&CondToken::RParen) {
+            let mut progress = Progress::new();
             loop {
+                progress.at(self.pos);
                 args.push(self.parse_or());
                 if self.eat(&CondToken::Comma) {
                     continue;
@@ -931,6 +958,11 @@ impl<'a> CondParser<'a> {
         }
         if matches!(upper.as_str(), "DBTYPE" | "CONNECTED" | "LDBNAME") {
             return self.database_call(&upper, &args);
+        }
+        if matches!(upper.as_str(), "MAXIMUM" | "MINIMUM")
+            && args.iter().any(|a| matches!(a, CondValue::Str(_)))
+        {
+            self.orders_text = true;
         }
         match call(&upper, &args) {
             Some(v) => v,
@@ -1041,10 +1073,50 @@ impl<'a> CondParser<'a> {
             }
             // Two character values compare as text, however they look.
             _ => match (lhs, rhs) {
-                (CondValue::Str(l), CondValue::Str(r)) => compare_text(l, op, r),
+                (CondValue::Str(l), CondValue::Str(r)) => {
+                    self.orders_text |= matches!(
+                        op,
+                        CondToken::Lt | CondToken::Gt | CondToken::Le | CondToken::Ge
+                    );
+                    self.check_text_order(l, op, r);
+                    compare_text(l, op, r)
+                }
                 _ => compare_values(lhs, op, rhs),
             },
         })
+    }
+
+    /// Raise a gap for a text comparison whose result depends on what the
+    /// evaluator does not carry: the collation of non-ASCII text, a `~` escape
+    /// or a control character, and the trailing blanks of an ordering (an
+    /// equality ignores them, an ordering of the AVM does not follow one rule
+    /// that is checked here).
+    fn check_text_order(&mut self, lhs: &str, op: &CondToken, rhs: &str) {
+        let comparison = !matches!(op, CondToken::Matches | CondToken::Begins);
+        if comparison && lhs == rhs {
+            // The same bytes are equal under every collation.
+            return;
+        }
+        // A nested reference (`~{`, which the run holds as `NESTED_OPEN`, and
+        // `~}`) has a gap of its own.
+        let odd = |s: &str| {
+            let s = s.replace(crate::preprocessor::NESTED_OPEN, "");
+            let bytes = s.as_bytes();
+            bytes.iter().enumerate().any(|(at, &b)| {
+                !b.is_ascii()
+                    || b.is_ascii_control()
+                    || (b == b'~' && !matches!(bytes.get(at + 1), Some(b'{' | b'}')))
+            })
+        };
+        if odd(lhs) || odd(rhs) {
+            self.gap("a comparison of text with non-ASCII, `~` or control characters".to_string());
+        } else if matches!(
+            op,
+            CondToken::Lt | CondToken::Gt | CondToken::Le | CondToken::Ge
+        ) && (lhs.ends_with(' ') || rhs.ends_with(' '))
+        {
+            self.gap("an ordering of text with trailing blanks".to_string());
+        }
     }
 }
 
@@ -1112,17 +1184,19 @@ fn compare_values(lhs: &CondValue, op: &CondToken, rhs: &CondValue) -> bool {
     compare_text(&as_string(lhs), op, &as_string(rhs))
 }
 
-/// Case-insensitive comparison as text.
+/// Case-insensitive comparison as text. A comparison operator ignores trailing
+/// blanks, as the AVM does (`"a " = "a"`); `BEGINS` and `MATCHES` do not.
 fn compare_text(lhs: &str, op: &CondToken, rhs: &str) -> bool {
     let l = lhs.to_ascii_lowercase();
     let r = rhs.to_ascii_lowercase();
+    let (lt, rt) = (l.trim_end_matches(' '), r.trim_end_matches(' '));
     match op {
-        CondToken::Eq => l == r,
-        CondToken::Neq => l != r,
-        CondToken::Lt => l < r,
-        CondToken::Gt => l > r,
-        CondToken::Le => l <= r,
-        CondToken::Ge => l >= r,
+        CondToken::Eq => lt == rt,
+        CondToken::Neq => lt != rt,
+        CondToken::Lt => lt < rt,
+        CondToken::Gt => lt > rt,
+        CondToken::Le => lt <= rt,
+        CondToken::Ge => lt >= rt,
         CondToken::Matches => glob_matches(&l, &r),
         CondToken::Begins => l.starts_with(&r),
         _ => false,
@@ -1139,8 +1213,13 @@ fn glob_matches(text: &str, pattern: &str) -> bool {
     let mut pi = 0;
     let mut star_pi = usize::MAX;
     let mut star_ti = 0;
+    // Each backtrack moves `star_ti` forward, and between two of them `pi`
+    // only moves forward, so a round for each pair of positions is enough.
+    let mut rounds = (tlen + 1).saturating_mul(plen + 2);
 
     while ti < tlen {
+        assert!(rounds > 0, "the glob match took more rounds than its bound");
+        rounds -= 1;
         if pi < plen && (p[pi] == b'.' || p[pi] == t[ti]) {
             ti += 1;
             pi += 1;
@@ -1157,9 +1236,7 @@ fn glob_matches(text: &str, pattern: &str) -> bool {
         }
     }
 
-    while pi < plen && p[pi] == b'*' {
-        pi += 1;
-    }
+    pi += p[pi..].iter().take_while(|byte| **byte == b'*').count();
 
     pi == plen
 }
@@ -1280,7 +1357,7 @@ fn call(name: &str, args: &[CondValue]) -> Option<CondValue> {
                     let mut pick = first;
                     for arg in rest {
                         let CondValue::Str(s) = arg else { return None };
-                        if beats(s.to_ascii_lowercase().cmp(&pick.to_ascii_lowercase())) {
+                        if beats(fold(s)?.cmp(&fold(pick)?)) {
                             pick = s;
                         }
                     }
@@ -2327,3 +2404,6 @@ mod tests {
         assert!(evaluate_exact(r#""{&v}" = "café""#, &vars));
     }
 }
+
+#[cfg(test)]
+mod table_tests;

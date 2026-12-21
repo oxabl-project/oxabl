@@ -1,5 +1,61 @@
 # Changelog
 
+## [9.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_parser-v8.0.3...oxabl_parser-v9.0.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **schema:** workspaces that list delta .df files see the folded schema, and SchemaLoader::load_file_alone is replaced by load_file_after.
+
+### Features
+
+* **schema:** lossless .df tree, schema values and the first schema-aware code rules ([#906](https://github.com/oxabl-project/oxabl/issues/906)) ([0666138](https://github.com/oxabl-project/oxabl/commit/06661380f3dd6434ab72ea0e9ac46f923ac5fdfb))
+
+
+### Bug Fixes
+
+* **parser:** accept seven legal ABL forms that the parser rejected ([#925](https://github.com/oxabl-project/oxabl/issues/925)) ([0ecb64a](https://github.com/oxabl-project/oxabl/commit/0ecb64a67fec131c8afea9cdea0ca62eaa518b4c))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_common bumped from 4.0.1 to 5.0.0
+    * oxabl_lexer bumped from 5.0.2 to 6.0.0
+  * dev-dependencies
+    * oxabl_preprocessor bumped from 0.12.3 to 0.12.4
+    * oxabl_workspace bumped from 6.1.0 to 7.0.0
+
+## [8.0.3](https://github.com/oxabl-project/oxabl/compare/oxabl_parser-v8.0.2...oxabl_parser-v8.0.3) (2026-12-07)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dev-dependencies
+    * oxabl_preprocessor bumped from 0.12.2 to 0.12.3
+    * oxabl_workspace bumped from 6.0.1 to 6.1.0
+
+## [8.0.2](https://github.com/oxabl-project/oxabl/compare/oxabl_parser-v8.0.1...oxabl_parser-v8.0.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* release blockers in format, lint, completion, references and the subtype index ([#882](https://github.com/oxabl-project/oxabl/issues/882)) ([1198e8d](https://github.com/oxabl-project/oxabl/commit/1198e8d799d13a38503c2d6d4108b55e160b00ce))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_ast bumped from 9.0.0 to 9.0.1
+    * oxabl_common bumped from 4.0.0 to 4.0.1
+    * oxabl_lexer bumped from 5.0.1 to 5.0.2
+  * dev-dependencies
+    * oxabl_preprocessor bumped from 0.12.1 to 0.12.2
+    * oxabl_workspace bumped from 6.0.0 to 6.0.1
+
 ## [8.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl_parser-v8.0.0...oxabl_parser-v8.0.1) (2026-12-03)
 
 

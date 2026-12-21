@@ -58,9 +58,11 @@ pub mod methods;
 mod pass;
 pub mod references;
 pub mod registry;
+pub mod relations;
 pub mod rename;
 #[cfg(unix)]
 pub mod root_watch;
+pub mod schema_tree;
 // Windows holds no handle to the root, and compares file ids (see the module).
 #[cfg(windows)]
 #[path = "root_watch_windows.rs"]
@@ -76,16 +78,19 @@ pub mod stderr;
 mod subtypes;
 pub mod tools;
 pub mod transport;
+pub mod usage;
+pub mod what_if;
 
 pub use dispatch::{ClientContext, Dispatch, MethodError, MethodResult};
 pub use handshake::{default_dispatch, register_handshake};
 pub use idle::{Activity, Busy, DEFAULT_IDLE_TIMEOUT, IDLE_TIMEOUT_VARIABLE, parse_idle_timeout};
-pub use listener::{Listener, Stopper, connection_over};
+pub use listener::{Listener, Stopper, connection_over, forwarding_connection_over};
 pub use methods::register_methods;
 pub use registry::{
     DaemonState, Discovery, daemon_state, discover, process_is_alive, register,
     registration_path_for, socket_path_for, stop_daemon, unregister,
 };
+pub use schema_tree::register_schema_tree;
 pub use server::{serve, serve_stdio, serve_with_first};
 pub use session::{
     Analysis, CompletedWork, Disposition, Session, SessionHost, Sessions, analyze_guarded,

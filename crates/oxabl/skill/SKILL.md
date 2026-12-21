@@ -54,6 +54,12 @@ oxabl explain src/orders/post.p:120 --json
 
 `:120` picks the innermost procedure, function or method at that line of the file. Lines in the output are expanded lines (after includes). A unit marked `partial` may miss effects; its reasons say why. Details: `references/explain.md`.
 
+To see what a change of a `.df` schema did, compare the two versions (files or folders). Exit `1` means they differ; `references/schema.md` has the output:
+
+```sh
+oxabl db diff db/old.df db/new.df
+```
+
 To list the units a change to an include or class reaches (no OpenEdge, no compile; needs an `oxabl.toml`):
 
 ```sh
@@ -81,12 +87,15 @@ Exit codes: `0` compiled (or plan printed), `1` a unit failed to compile, `2` us
 - `check`, `format` and `explain` use the nearest `oxabl.toml` at or above the path you pass; `build` the nearest above the current directory (or `--root`). Relative paths in it are relative to its directory.
 - With no `oxabl.toml`, defaults apply: no include paths, no schema.
 - A new `oxabl.toml` needs `[workspace]` with `name = "..."`; without it every command exits 2 (`missing field name`).
+- No `oxabl.toml` yet: `oxabl init` writes one. It imports an `openedge-project.json` or a `.propath` when the project has one, and else scans the directory. Read its stderr: it lists what it did not import. It never overwrites a file without `--force`.
 - `-I DIR` (repeatable) adds include directories before `[workspace.sources].include_paths`. `--schema PATH` (a `.df` or a directory of them) replaces `[workspace.schema].files`.
 - `oxabl.toml` is strict: an unknown key is a config error (exit 2), and the error lists the valid keys. `oxabl schema` prints its JSON Schema.
 - `[workspace.lint]` `enable = ["strict"]` or one group (`strict.locks`, ...) turns on strict rules; `rule-name = "off"|"hint"|"info"|"warn"|"error"` sets one rule. `[[workspace.lint.overrides]]` scopes settings to globs.
 - Legacy code with many findings: record a baseline once, then gate on new findings only.
 
 ```sh
+oxabl init --dry-run
+oxabl init
 oxabl schema
 oxabl check src --baseline oxabl-baseline.json --update-baseline
 oxabl check src --baseline oxabl-baseline.json
@@ -108,6 +117,7 @@ Only update a baseline when the person asks; it hides findings.
 - `references/rules.md`: every rule code, group and severity.
 - `references/explain.md`: the `explain` text and JSON fields.
 - `references/build.md`: build flags, JSON report, events, no-OpenEdge fallback, and `oxabl run` (a session for a person).
+- `references/schema.md`: `oxabl db diff`, the changes between two `.df` schemas, and the rename file.
 - `references/mcp.md`: register the MCP server, its tools, bounds and errors.
 - Docs: https://docs.oxabl.org/llms.txt, https://docs.oxabl.org/toolchain/configure/oxabl-toml/, https://docs.oxabl.org/toolchain/commands/check/
 - This skill ships with oxabl. Print a file of it, or refresh installed copies after an upgrade:

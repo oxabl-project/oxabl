@@ -3,8 +3,9 @@
 //! `lock-upgrade-in-loop` (LK003), and the `strict.transactions` rules
 //! `implicit-transaction` (TX001), `procedure-wide-transaction` (TX002),
 //! `transaction-spans-ui` (TX003), `transaction-spans-call` (TX004) and
-//! `scope-widened` (TX005), the `strict.access` rule `find-in-loop`
-//! (DB001) over `oxabl_effects`, and the `strict.nulls` rule
+//! `scope-widened` (TX005), the `strict.access` rules `find-in-loop`
+//! (DB001), `whole-index-scan` (DB002), `find-not-unique` (DB005) and
+//! `unknown-use-index` (DB006) over `oxabl_effects`, and the `strict.nulls` rule
 //! `field-after-failed-find` (NL003) and `nullable-db-field` (NL004) over
 //! `oxabl_nulls`.
 //!
@@ -12,7 +13,11 @@
 //! small schema loaded, then through the rule itself.
 
 mod db001_find_in_loop;
+mod db002_whole_index_scan;
+mod db005_find_not_unique;
+mod db006_unknown_use_index;
 mod doc_examples;
+mod gate;
 mod lk001_default_lock;
 mod lk002_lock_outlives_transaction;
 mod lk003_lock_upgrade_in_loop;
@@ -61,6 +66,62 @@ ADD FIELD \"Weight\" OF \"Parcel\" AS decimal
   INITIAL ?
 ";
 
+/// A schema with indexes, for the `strict.access` rules, which read them.
+/// `Customer` and `Order` have a unique primary index on one field,
+/// `OrderLine` one on two fields, `Item` has an inactive index, and `Account`
+/// has a logical field with an index.
+pub const ACCESS_SCHEMA: &str = "\
+ADD TABLE \"Customer\"
+ADD FIELD \"CustNum\" OF \"Customer\" AS integer
+ADD FIELD \"Name\" OF \"Customer\" AS character
+ADD FIELD \"Region\" OF \"Customer\" AS character
+ADD INDEX \"CustNum\" ON \"Customer\"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD \"CustNum\" ASCENDING
+ADD INDEX \"Region\" ON \"Customer\"
+  INDEX-FIELD \"Region\" ASCENDING
+
+ADD TABLE \"Order\"
+ADD FIELD \"OrderNum\" OF \"Order\" AS integer
+ADD FIELD \"CustNum\" OF \"Order\" AS integer
+ADD INDEX \"OrderNum\" ON \"Order\"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD \"OrderNum\" ASCENDING
+ADD INDEX \"CustNum\" ON \"Order\"
+  INDEX-FIELD \"CustNum\" ASCENDING
+
+ADD TABLE \"OrderLine\"
+ADD FIELD \"OrderNum\" OF \"OrderLine\" AS integer
+ADD FIELD \"LineNum\" OF \"OrderLine\" AS integer
+ADD INDEX \"OrderLine\" ON \"OrderLine\"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD \"OrderNum\" ASCENDING
+  INDEX-FIELD \"LineNum\" ASCENDING
+
+ADD TABLE \"Item\"
+ADD FIELD \"ItemNum\" OF \"Item\" AS integer
+ADD FIELD \"Price\" OF \"Item\" AS decimal
+ADD INDEX \"ItemNum\" ON \"Item\"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD \"ItemNum\" ASCENDING
+ADD INDEX \"ItemPrice\" ON \"Item\"
+  INACTIVE
+  INDEX-FIELD \"Price\" ASCENDING
+ADD TABLE \"Account\"
+ADD FIELD \"AcctNum\" OF \"Account\" AS integer
+ADD FIELD \"Active\" OF \"Account\" AS logical
+ADD INDEX \"AcctNum\" ON \"Account\"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD \"AcctNum\" ASCENDING
+ADD INDEX \"Active\" ON \"Account\"
+  INDEX-FIELD \"Active\" ASCENDING
+";
+
 pub fn schema() -> Schema {
     oxabl_schema::test_support::schema_from_df(SCHEMA)
 }
@@ -72,6 +133,76 @@ pub fn check(rule: RuleFn, source: &str) -> Vec<Diagnostic> {
         source,
         Some(&schema()),
         false,
+        SourceContext::CompilationUnit,
+    )
+}
+
+/// [`check`] with the schema text `df` in place of the shared one.
+pub fn check_with(rule: RuleFn, df: &str, source: &str) -> Vec<Diagnostic> {
+    run(
+        rule,
+        source,
+        Some(&oxabl_schema::test_support::schema_from_df(df)),
+        false,
+        SourceContext::CompilationUnit,
+    )
+}
+
+/// [`check_with`] for a file where an include did not arrive at the `@`
+/// marker: the preprocessor leaves no text there, and the file records the
+/// offset.
+pub fn check_lost_include(rule: RuleFn, df: &str, source: &str) -> Vec<Diagnostic> {
+    let (text, at) = elide(source);
+    run_with(
+        rule,
+        &text,
+        Some(&oxabl_schema::test_support::schema_from_df(df)),
+        false,
+        SourceContext::CompilationUnit,
+        &at,
+        false,
+    )
+}
+
+/// [`check_with`] for a class file, with a workspace index that holds no
+/// class: the base class is not read.
+pub fn check_indexed(rule: RuleFn, df: &str, source: &str) -> Vec<Diagnostic> {
+    run_with(
+        rule,
+        source,
+        Some(&oxabl_schema::test_support::schema_from_df(df)),
+        false,
+        SourceContext::CompilationUnit,
+        &[],
+        true,
+    )
+}
+
+/// `source` with its `@` marker dropped, and the offset where it stood.
+pub fn elide(source: &str) -> (String, Vec<u32>) {
+    let at = source.find('@').expect("a marker");
+    let text = format!("{}{}", &source[..at], &source[at + 1..]);
+    (text, vec![u32::try_from(at).unwrap()])
+}
+
+/// [`check_with`] for an include file read on its own.
+pub fn check_with_fragment(rule: RuleFn, df: &str, source: &str) -> Vec<Diagnostic> {
+    run(
+        rule,
+        source,
+        Some(&oxabl_schema::test_support::schema_from_df(df)),
+        false,
+        SourceContext::IncludeFragment,
+    )
+}
+
+/// [`check_with`] for a file the parser must recover from.
+pub fn check_with_recovered(rule: RuleFn, df: &str, source: &str) -> Vec<Diagnostic> {
+    run(
+        rule,
+        source,
+        Some(&oxabl_schema::test_support::schema_from_df(df)),
+        true,
         SourceContext::CompilationUnit,
     )
 }
@@ -110,6 +241,18 @@ fn run(
     recovered: bool,
     context: SourceContext,
 ) -> Vec<Diagnostic> {
+    run_with(rule, source, schema, recovered, context, &[], false)
+}
+
+fn run_with(
+    rule: RuleFn,
+    source: &str,
+    schema: Option<&Schema>,
+    recovered: bool,
+    context: SourceContext,
+    elided: &[u32],
+    indexed: bool,
+) -> Vec<Diagnostic> {
     let tokens = tokenize(source);
     let program = Parser::new(&tokens, source).parse_program();
     assert_eq!(
@@ -119,6 +262,9 @@ fn run(
         program.errors
     );
     let empty = Schema::empty();
+    let fs = oxabl_workspace::InMemoryFileSystem::new();
+    let dirs = vec![std::path::PathBuf::from("/src")];
+    let index = oxabl_index::BatchIndex::new(&fs, &dirs);
     let mut ctx = AnalysisContext::new(
         FileId::UNKNOWN,
         source,
@@ -128,6 +274,10 @@ fn run(
     .with_parse_recovered(recovered)
     .with_source_context(context);
     ctx.schema_loaded = schema.is_some();
+    ctx.elided_includes = elided;
+    if indexed {
+        ctx = ctx.with_index(&index);
+    }
     let sem = analyze_file(program.statements, &ctx);
     rule(program.statements, &sem, &ctx)
 }

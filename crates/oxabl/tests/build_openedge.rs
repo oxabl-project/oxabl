@@ -9,6 +9,7 @@
 //! | `OXABL_OPENEDGE_WORKER_ROOT` | Where the worker sees that directory. A path with a drive letter (`C:/work/oe`) is a Windows AVM: the configurations of the tests set `opsys = "WIN32"`, and the tests compare the paths that the AVM writes as Windows paths. |
 //! | `OXABL_OPENEDGE_PROVERSION` | The `PROVERSION` of the AVM, as it prints it, for example `12.8`. |
 //! | `OXABL_OPENEDGE_DATABASES` | The logical names the command connects, comma-separated, in connection order. At least one. |
+//! | `OXABL_OPENEDGE_SCRATCH_CREATE`, `OXABL_OPENEDGE_SCRATCH_COMMAND` | The commands of `[build.scratch]`, as JSON arrays, for the tests of `build_openedge/schema/` that load a `.df` file (see its `mod.rs`). |
 //! | `OXABL_OPENEDGE_WORKERS` | Worker counts for `probe_time_by_worker_count`, comma-separated. Default `1,4,8`. |
 //!
 //! Run: `OXABL_OPENEDGE_COMMAND='[...]' OXABL_OPENEDGE_WORKSPACE=/path ... cargo
@@ -32,6 +33,8 @@ mod propath;
 mod rcode;
 #[path = "build_openedge/runtime.rs"]
 mod runtime;
+#[path = "build_openedge/schema/mod.rs"]
+mod schema;
 #[path = "build_openedge/startup.rs"]
 mod startup;
 #[path = "build_openedge/view.rs"]

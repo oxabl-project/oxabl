@@ -16,7 +16,8 @@ Part of [the oxabl build PRD](../build-tool.md).
 | `<state>/build.lock` | The workspace lock. |
 | `<state>/stage/<build-id>/` | Compile and fetch stages of one build. |
 | `<state>/worker/<program-hash>/oxabl_worker.p` | The worker program (header, compile part and driver part), written once per hash of the whole program. |
-| `<state>/logs/<build-id>/` | Worker logs of the last five builds. |
+| `<state>/logs/<build-id>/` | The log of the build (`build.log`) and the worker logs (`worker-<n>.log`, only for a worker that printed something outside the protocol) of the last five builds. |
+| `<state>/logs/latest.log` | A copy of the `build.log` of the last build. |
 
 `<state>` is `[build].state`, default `.oxabl/build`. It must be under the workspace root,
 because the workers read the program and write the stage through the root. The store file
@@ -55,8 +56,13 @@ not lose it ([build-tool.md](../build-tool.md#r-code-beside-the-source)). Format
 statement a degraded reason names. Format 6 adds `ino_high` to `files`, `listings` and
 `outputs`, and to the `binary_hash` row: the high half of the 128-bit file id of NTFS and
 ReFS. `ino` holds the low half (on Unix, the inode, and `ino_high` is 0), `dev` the volume
-serial number. A file id that differs in either half is another file. (The tree hash cache
-has its own version, `OXTREE02`.)
+serial number. A file id that differs in either half is another file. Format 7 adds the
+`messages` blob to `results`: the compiler messages of the compile that made the outputs, so
+that a build shows the warnings of an up-to-date unit. A store of format 6 is replaced, and
+its units compile again or come from a cache, which keeps the messages with the outputs
+([cache.md](cache.md#messages)). Format 8 adds `tokens` to `files`: the
+[token hash](#token-hashes) of the text of the file. A store of format 7 is replaced. (The
+tree hash cache has its own version, `OXTREE02`.)
 
 oxabl 10.0.0 added `ino_high` and kept format 5. It read a store of oxabl 9.0.0 as its own
 and stopped with `no such column: ino_high`. Format 6 makes such a store a store of
@@ -124,6 +130,7 @@ CREATE TABLE files (
     ino_high    INTEGER NOT NULL DEFAULT 0,
     dev         INTEGER,
     hash        BLOB,
+    tokens      BLOB,
     observed_ns INTEGER NOT NULL,
     changed_gen INTEGER NOT NULL,
     tracked_by  INTEGER NOT NULL
@@ -160,7 +167,8 @@ CREATE TABLE results (
     origin       INTEGER NOT NULL,
     duration_ms  INTEGER NOT NULL,
     finished_at  INTEGER NOT NULL,
-    note         TEXT
+    note         TEXT,
+    messages     BLOB NOT NULL
 );
 
 CREATE TABLE outputs (
@@ -201,6 +209,8 @@ CREATE TABLE environments (
   bytes, `NULL` when absent. `observed_ns` is the wall clock when oxabl took the stat.
   `tracked_by` is a bit set: `1` a unit found by the walk, `2` a file an analysis read,
   `4` a path an analysis found absent, `8` a file or an absent path of an observed closure.
+  `tokens` is the [token hash](#token-hashes) of the text, `NULL` when the file is absent
+  or its text has none.
 - `listings` holds the directories that a case-insensitive lookup listed. `digest` is the
   BLAKE3 hash of the sorted entry names, each followed by a NUL byte. Names that a build
   writes are left out: names that end in `.r` (ASCII case ignored) and the temporary names
@@ -213,7 +223,10 @@ CREATE TABLE environments (
   `components` holds the component digests of the key
   ([compile-key.md](compile-key.md#component-digests)), which the planner compares to name a
   reason. `origin`: `1` compiled, `2` local cache, `3` remote cache. `note` holds the
-  file that check V3 found outside the closure, for the `unverified` reason.
+  file that check V3 found outside the closure, for the `unverified` reason. `messages`
+  holds the compiler messages of the compile that made the outputs (for a fetched unit,
+  those of its cache set), at most 500 (see [Blob encoding](#blob-encoding)). The report
+  and the events of a build give them for an up-to-date unit.
 - `observed` holds the [observed closure](compile-key.md#the-observed-closure) of each unit
   that has one: the files its last observed compile read, the paths that must stay
   absent and the class sources the compile could read, as canonical paths (see [Blob encoding](#blob-encoding)). A row goes when its unit
@@ -248,7 +261,7 @@ CREATE TABLE environments (
 The blobs in `analyses` use one small encoding, in `store/blob.rs`. It is not a general
 format.
 
-- A blob starts with one byte, the blob version (`1`).
+- A blob starts with one byte, the blob version (`1`). The messages blob has a version byte of its own (`MESSAGES_VERSION`), because the cache files it under a set key that names this encoding.
 - `varint` is unsigned LEB128.
 - `edges` and `observations`: `varint count`, then the entries sorted by `(kind,
   path_id)`. Each entry is `u8 kind` and `varint delta`, where `delta` is the path id minus
@@ -281,6 +294,13 @@ Observation kinds: `1` read, `2` absent, `3` listed.
   closure, `2` an absent path, `3` a listed class source), `varint length` and the UTF-8
   canonical path, sorted by `(kind, path)`. Paths, not path ids: a build records the closure, and only a refresh mints
   path ids.
+
+- `results.messages`: `varint count`, then each message as six texts in the order of the
+  compiler: type, number, file, row, column and text, each `varint length` and UTF-8, as
+  the worker reported them. A unit with more than 500 messages keeps the first 499 and one
+  warning of oxabl with number `0` that counts the others. A cache set holds its messages
+  in the same encoding ([cache.md](cache.md#messages)), so a change of it needs a new
+  `STORE_FORMAT` and a new set key.
 
 Unresolved kinds are the edge kinds. Reasons: `1` absent from workspace, `2` present but
 unusable, `3` unknowable, `4` external, `5` computed name.
@@ -367,8 +387,10 @@ nothing.
    and not racy, the listing is current. Otherwise list it again, and when the digest
    differs set `changed_gen = G`.
 6. **Stale nodes.** A node needs analysis when it is new, when its `content_hash` differs
-   from its file hash, or when an observation of it names a path or a listing with
-   `changed_gen > analysed_gen`. A path that is now absent and was read counts as changed.
+   from its file hash, or when an observation of it names a path or a listing that changed
+   in this refresh. A path that is now absent and was read counts as changed. A file whose
+   bytes changed and whose [token hash](#token-hashes) did not counts as changed only for a
+   node whose analysis the cutoff rules do not keep.
 7. **Analyse.** Analyse the stale nodes through one `SharedRun` on scoped threads with
    `edges_of_observed` (slice 1). The run reads files through a **snapshot file system**:
    for a file hashed in step 3 it serves exactly the bytes it hashed. A file that the run
@@ -386,6 +408,80 @@ nothing.
     now `0` is deleted.
 11. **Commit.** Write all changes and `generation = G` in one `IMMEDIATE` transaction. When
     nothing changed, write nothing.
+
+### Token hashes
+
+A file that the refresh hashes also gets a token hash (`oxabl_pipeline::tokens`, which the
+daemon's workspace pass also uses): BLAKE3, keyed with a key derived from the [analysis
+identity](#analysis-identity), over the tokens of the decoded text. When the content hash of a file changes and its token hash does not, an
+analysis that read the file is kept (step 6): an edit of a comment or of white space in an
+include analyses none of its includers. The file still gets its new content hash and
+`changed_gen`, so every compile key that holds it changes and its units compile again.
+
+The hash covers:
+
+- the kind and the bytes of each token, comments left out;
+- between two tokens, the number of line ends and whether the gap is empty; a gap that
+  holds a `~` or `\` line continuation is hashed whole. After the last token only whether
+  the gap is empty counts: its line ends move no token, so a comment line added at the end
+  of an include keeps the hash;
+- every byte of a directive line (from an `&` word to the first line end that no `~`
+  continues, or to the end of a define), because the preprocessor keeps the white space and
+  the comments of a define value as text.
+
+A comment is left out only when no reader of the text sees it: a `/*` or `//` comment with
+no `&` and no `{`, outside a directive line, and a `//` comment with no `/*` or `*/` in it.
+Any other comment is hashed as a token.
+
+A file has no token hash, and each edit of it analyses again what read it, when its text:
+
+- holds `LINE-NUMBER` in any case, anywhere: `{&LINE-NUMBER}` expands to the line;
+- holds a control byte other than tab, line feed and carriage return (it may read as
+  encrypted), does not decode, or is not readable;
+- holds a reference whose name holds a reference (`{&a-{1}}`), which can compute a name
+  the text does not spell;
+- holds a token that the lexer cannot read (an open string or comment at the end), a lone
+  `{`, a `//` comment with no line end at the end of the file, or a string that the
+  preprocessor, which knows only the `~` escape, ends elsewhere than the lexer;
+- holds a reference (a token that starts with `{`) that touches a `/`, `*`, quote, `~`,
+  `\` or another reference: its value could join that token into a comment, a string or an
+  escape (`{&a}/* c */`);
+- holds a directive line with an include file reference (a `{` that no `&`, digit or `*`
+  follows): a define value that holds one expands the include where the define is used,
+  perhaps inside a string, where the comments and the white space of the include are text;
+- holds a directive line or an include reference whose text could expand to an open quote
+  or comment where it lands: both kinds of quote, a string over a line end, a `~` or `\`
+  that escapes anything but a line end, a comment marker or a `~` in an include reference,
+  a `\` before a quote, a brace or white space in one, or a quote inside a quoted include
+  argument.
+
+A stored analysis that read a file whose token hash is equal is kept only when, also:
+
+- the file of the node and every file it read have a token hash. A file without one could
+  expand text that changes how the edited file reads (a define with an open quote before a
+  comment), and the node's own file is one of them when the edit is in an include it reads;
+- no `unmodelled` place it holds is in a file whose token hash is equal. The line ends
+  between tokens are in the hash, so a line cannot move, but a column can (a longer comment
+  before a statement on its line);
+- neither the file of the node nor a file it read has a quote or a `~` in its canonical path (`{&FILE-NAME}` expands to the
+  name that an include reference or a `RUN` wrote for it), and the `[workspace.preprocessor]`
+  values are plain words.
+
+A token hash made under another analysis identity never equals one made under this one, so
+a hash is compared only with one that the same lexer made from the same decoding. A change
+of the token hash rules therefore needs no new `STORE_FORMAT`: a new binary changes the
+identity. A file whose stat did not change keeps its stored token hash, so after a change of
+the identity the first edit of each file analyses again what read it.
+
+The token hash costs one lex of each file that the refresh hashes: every file of a refresh
+with no store, and only the edited files after that. A file that the analysis reads first
+(an include) gets its token hash from the text that the analysis read.
+
+A kept analysis can still differ from the one a new analysis would give in one way: the
+preprocessor stops at `MAX_EXPANSION_BYTES` of expanded text, and a longer include could
+pass that limit and make a new analysis degraded. The kept analysis is then the complete
+analysis of a text with the same tokens, which is what the compiler reads, so it stays
+correct.
 
 ### The observation set
 

@@ -1,0 +1,52 @@
+ADD SEQUENCE "q1"
+  INITIAL 1
+  INCREMENT 1
+  CYCLE-ON-LIMIT no
+
+ADD SEQUENCE "q2"
+  INITIAL 5
+  INCREMENT 2
+  CYCLE-ON-LIMIT yes
+
+ADD TABLE "orders"
+  AREA "Data"
+  LABEL "Orders"
+  DESCRIPTION "all orders"
+  TABLE-TRIGGER "CREATE" NO-OVERRIDE PROCEDURE "cr.p" CRC "?"
+  TABLE-TRIGGER "WRITE" NO-OVERRIDE PROCEDURE "wr.p" CRC "?"
+
+ADD FIELD "num" OF "orders" AS integer
+  FORMAT ">>>9"
+  LABEL "Number"
+  POSITION 2
+  HELP "the number"
+  ORDER 10
+
+ADD FIELD "amount" OF "orders" AS decimal
+  FORMAT ">>9.99"
+  POSITION 3
+  DECIMALS 2
+  ORDER 20
+
+ADD FIELD "note" OF "orders" AS character
+  FORMAT "x(30)"
+  POSITION 4
+  ORDER 30
+
+ADD INDEX "bynum" ON "orders"
+  AREA "Data"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD "num" ASCENDING
+
+ADD INDEX "bynote" ON "orders"
+  AREA "Data"
+  INDEX-FIELD "note" ASCENDING
+
+ADD TABLE "scrap"
+  AREA "Data"
+
+ADD FIELD "x" OF "scrap" AS integer
+  POSITION 2
+
+.

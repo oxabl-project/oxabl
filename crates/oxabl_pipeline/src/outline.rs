@@ -467,9 +467,9 @@ impl<'a> Walker<'a> {
                 }
             }
             StatementKind::Create {
-                target: CreateTarget::Handle { triggers, .. },
+                target: CreateTarget::Handle(create),
                 ..
-            } => stack.push(Frame::Triggers(triggers.iter())),
+            } => stack.push(Frame::Triggers(create.triggers.iter())),
             StatementKind::TriggerProcedure(def) => {
                 let symbol = self.trigger_procedure(span, &def.target);
                 self.emit(symbol);

@@ -17,6 +17,10 @@ const LAUNCHER_SOURCE = path.join(__dirname, "..", "test", "standin", "launcher.
 /** The file name of a program on this system: `oxabl` is `oxabl.exe` on Windows. */
 export const exe = (name: string): string => (WINDOWS ? `${name}.exe` : name);
 
+// The environment when the tests start. A test may point PATH at a folder of its own stand-ins, and the
+// launcher must still be built with the machine's rustc.
+const STARTING_ENV = { ...process.env };
+
 let launcher: Buffer | undefined;
 
 /** The launcher program (Windows only), built from `test/standin/launcher.rs` the first time it is needed. */
@@ -34,7 +38,10 @@ function launcherBytes(): Buffer {
       const out = path.join(work, "launcher.exe");
       // CI names the toolchain's `rustc` (xtask `vscode-e2e-windows`); elsewhere it is on `PATH`.
       const rustc = process.env.OXABL_TEST_RUSTC || "rustc";
-      const run = childProcess.spawnSync(rustc, ["--edition", "2021", "-O", "-o", out, LAUNCHER_SOURCE], { encoding: "utf8" });
+      const run = childProcess.spawnSync(rustc, ["--edition", "2021", "-O", "-o", out, LAUNCHER_SOURCE], {
+        encoding: "utf8",
+        env: STARTING_ENV,
+      });
       if (run.error || run.status !== 0 || !fs.existsSync(out)) {
         throw new Error(`cannot build the stand-in launcher with rustc: ${run.error?.message ?? run.stderr}`);
       }

@@ -20,6 +20,7 @@ fn file_row() -> FileRow {
         ino_high: HIGH,
         dev: 0xAAAA_BBBB_CCCC_DDDD,
         hash: Some([7; 32]),
+        tokens: Some([8; 32]),
         observed_ns: 5,
         changed_gen: 1,
         tracked_by: 1,
@@ -104,6 +105,7 @@ fn an_output_row_keeps_both_halves_of_a_file_id() {
         duration_ms: 0,
         finished_at: 0,
         note: None,
+        messages: Vec::new(),
     };
     store
         .commit_results(&ResultBatch {

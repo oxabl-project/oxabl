@@ -1293,15 +1293,34 @@ fn timed_references(
     (answer, started.elapsed())
 }
 
+/// The workspace passes that the daemon of a session started with
+/// `OXABL_TEST_PASS_COUNTS` has run so far: it writes one line at the end of
+/// each pass, before the requests that wait for the pass go on.
+fn passes_run(session: &Session) -> usize {
+    session
+        .stderr()
+        .lines()
+        .filter(|line| line.starts_with("oxabl-test: workspace pass analysed "))
+        .count()
+}
+
 #[test]
 fn requests_on_a_stale_index_share_one_pass() {
     let ws = long_pass_workspace();
     let caller = ws.path("a0000.p");
     let text = std::fs::read_to_string(&caller).unwrap();
-    let mut session = Session::start(&ws.root);
+    let launch = session::Launch {
+        env: &[("OXABL_TEST_PASS_COUNTS", "1")],
+        ..session::Launch::default()
+    };
+    let mut session = Session::launch_with(&ws.root, json!({"capabilities": {}}), launch, |_| {})
+        .await_initialize()
+        .0;
     session.open(&caller, &text);
-    let (answer, first) = timed_references(&mut session, &caller, &text, None);
+    let (answer, _) = timed_references(&mut session, &caller, &text, None);
     assert!(answer.get("error").is_none(), "{answer}");
+    let before = passes_run(&session);
+    assert!(before > 0, "no pass line: {}", session.stderr());
 
     // One file changes on disk; four requests come at once.
     let changed = ws.path("b0000.p");
@@ -1311,7 +1330,6 @@ fn requests_on_a_stale_index_share_one_pass() {
     let mut params = position(&caller, &text, "doWork", 0);
     params["context"] = json!({"includeDeclaration": true});
     let ids: Vec<u64> = (0..4).map(|_| 9_000 + next_id()).collect();
-    let started = std::time::Instant::now();
     for id in &ids {
         session.send(json!({
             "jsonrpc": "2.0", "id": id, "method": "textDocument/references", "params": params
@@ -1327,11 +1345,13 @@ fn requests_on_a_stale_index_share_one_pass() {
             left.remove(at);
         }
     }
-    let all = started.elapsed();
-    eprintln!("the first answer took {first:?}, four after a change {all:?}");
-    assert!(
-        all < first * 5 / 2,
-        "four requests took {all:?}, one pass and a search {first:?}"
+    // The four requests find the index out of date, and one pass serves all
+    // of them. Counts and not times: a loaded machine changes the time.
+    assert_eq!(
+        passes_run(&session) - before,
+        1,
+        "the passes after the change: {}",
+        session.stderr()
     );
 }
 
@@ -1476,39 +1496,69 @@ fn many_calls(n: usize) -> String {
     text
 }
 
-/// The shortest of three times for the outgoing calls of a program of `n`.
-fn outgoing_time(n: usize) -> std::time::Duration {
+/// The work of one outgoing calls request for a program of `n` calls: the
+/// spans its lookups examined and the steps of its walk over the calls, as the
+/// daemon of a session started with `OXABL_TEST_TALLY` counts them. Counts and
+/// not times: a loaded machine changes the time and not the work.
+fn outgoing_work(n: usize) -> usize {
     let text = many_calls(n);
     let ws = Workspace::new(&[("oxabl.toml", CONFIG), ("many.p", &text)]);
     let path = ws.path("many.p");
-    let mut session = Session::start(&ws.root);
+    let launch = session::Launch {
+        env: &[("OXABL_TEST_TALLY", "1")],
+        ..session::Launch::default()
+    };
+    let mut session = Session::launch_with(&ws.root, json!({"capabilities": {}}), launch, |_| {})
+        .await_initialize()
+        .0;
     session.open(&path, &text);
     let program = item(&mut session, &path, &text, "\nDEFINE", 0);
-    (0..3)
-        .map(|_| {
-            let started = std::time::Instant::now();
-            let (result, _) = ask(
-                &mut session,
-                "callHierarchy/outgoingCalls",
-                json!({"item": program}),
-            );
-            assert_eq!(result[0]["fromRanges"].as_array().unwrap().len(), n);
-            started.elapsed()
+    let before = work_counted(&session, &path);
+    let (result, _) = ask(
+        &mut session,
+        "callHierarchy/outgoingCalls",
+        json!({"item": program}),
+    );
+    assert_eq!(result[0]["fromRanges"].as_array().unwrap().len(), n);
+    work_counted(&session, &path) - before
+}
+
+/// The steps of the outgoing calls and the spans examined so far in the unit
+/// of `file`, from the last tally lines of each event.
+fn work_counted(session: &Session, file: &Path) -> usize {
+    let label = format!("references {}", file.display());
+    let stderr = session.stderr();
+    ["references.outgoing_step", "navigation.span_scan"]
+        .iter()
+        .map(|event| {
+            let prefix = format!("oxabl-test: tally {event} ");
+            stderr
+                .lines()
+                .filter_map(|line| line.strip_prefix(prefix.as_str()))
+                .filter_map(|rest| {
+                    let (count, named) = rest.split_once(' ')?;
+                    (named == label).then(|| count.parse::<usize>().unwrap())
+                })
+                .next_back()
+                .unwrap_or(0)
         })
-        .min()
-        .unwrap()
+        .sum()
 }
 
 #[test]
-fn outgoing_calls_cost_about_linear_time_in_the_calls() {
-    let small = outgoing_time(500);
-    let large = outgoing_time(8_000);
-    eprintln!("outgoing calls: 500 in {small:?}, 8,000 in {large:?}");
-    // Linear is about 16 times; a cost per call that grows with the unit is
-    // about 256 times.
+fn outgoing_calls_cost_work_linear_in_the_calls() {
+    let small = outgoing_work(500);
+    let large = outgoing_work(8_000);
+    eprintln!("outgoing calls: 500 in {small} steps, 8,000 in {large}");
     assert!(
-        large < small * 40,
-        "500 calls took {small:?}, 8,000 took {large:?}"
+        small >= 500,
+        "the request counted {small} steps for 500 calls"
+    );
+    // Linear is 16 times; a lookup that examines more spans as the unit grows
+    // is about 256 times.
+    assert!(
+        large <= small * 20,
+        "500 calls took {small} steps, 8,000 took {large}"
     );
 }
 
@@ -2189,7 +2239,7 @@ fn include_variable_references_ignore_recovered_and_unmodelled_files_while_progr
         ("lib/util.p", UTIL),
         ("main.p", MAIN),
         ("defs.i", DEFS),
-        ("broken.p", "DO:\n  MESSAGE \"unclosed\".\n"),
+        ("broken.p", "DO:\nEND.\nDO:\n  MESSAGE \"unclosed\".\n"),
         ("unmod.p", "UNDERLINE orders.nothere:two().\n"),
     ]);
     let uses = ws.path("uses-vars.p");
@@ -2239,5 +2289,56 @@ fn an_unresolved_include_of_any_name_is_a_gap_of_a_search_that_asks_only_for_inc
         logged[0].contains("1 file(s) of the workspace cannot be read in full")
             && logged[0].contains("other.p: include `nowhere.i` did not resolve"),
         "{logged:?}"
+    );
+}
+
+const TRIGGER_PROGRAM: &str = "PROCEDURE hello:\nEND PROCEDURE.\n";
+const TRIGGER_MAIN: &str = "DEFINE BUTTON b.\nON CHOOSE OF b PERSISTENT RUN prog.p.\n";
+
+#[test]
+fn a_persistent_trigger_that_names_a_program_is_a_reference_and_a_call() {
+    let ws = Workspace::new(&[
+        ("oxabl.toml", CONFIG),
+        ("prog.p", TRIGGER_PROGRAM),
+        ("main.p", TRIGGER_MAIN),
+    ]);
+    let main = ws.path("main.p");
+    let prog = ws.path("prog.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&main, TRIGGER_MAIN);
+
+    let (found, _) = references(&mut session, &main, TRIGGER_MAIN, "prog.p", 0, false);
+    assert_eq!(
+        found,
+        vec![location(&main, TRIGGER_MAIN, "prog.p", 0)],
+        "find references"
+    );
+
+    let program = item(&mut session, &main, TRIGGER_MAIN, "prog.p", 0);
+    assert_eq!(program["uri"], json!(file_uri(&prog)));
+    let (incoming, _) = calls(&mut session, "incoming", &program);
+    assert_eq!(
+        incoming,
+        vec![call(
+            "main.p",
+            FILE,
+            &main,
+            vec![range(TRIGGER_MAIN, "prog.p", 0)]
+        )],
+        "incoming calls"
+    );
+
+    // The main block that holds the trigger calls the program.
+    let block = item(&mut session, &main, TRIGGER_MAIN, "\nON", 0);
+    let (outgoing, _) = calls(&mut session, "outgoing", &block);
+    assert_eq!(
+        outgoing,
+        vec![call(
+            "prog.p",
+            FILE,
+            &prog,
+            vec![range(TRIGGER_MAIN, "prog.p", 0)]
+        )],
+        "outgoing calls"
     );
 }

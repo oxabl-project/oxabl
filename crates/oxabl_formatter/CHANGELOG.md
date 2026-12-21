@@ -1,5 +1,53 @@
 # Changelog
 
+## [5.0.4](https://github.com/oxabl-project/oxabl/compare/oxabl_formatter-v5.0.3...oxabl_formatter-v5.0.4) (2026-12-19)
+
+
+### Bug Fixes
+
+* **formatter:** keep the carriage returns inside a token that spans lines ([#940](https://github.com/oxabl-project/oxabl/issues/940)) ([83acb9b](https://github.com/oxabl-project/oxabl/commit/83acb9b68e3168766af2cf3d1fe95d894739647f))
+* **formatter:** make two fuzz findings stable on the second pass ([#936](https://github.com/oxabl-project/oxabl/issues/936)) ([637d475](https://github.com/oxabl-project/oxabl/commit/637d475e172d8c0beb14bf2cfb9b2a74c92dcbd3))
+* **parser:** accept seven legal ABL forms that the parser rejected ([#925](https://github.com/oxabl-project/oxabl/issues/925)) ([0ecb64a](https://github.com/oxabl-project/oxabl/commit/0ecb64a67fec131c8afea9cdea0ca62eaa518b4c))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_common bumped from 4.0.1 to 5.0.0
+    * oxabl_lexer bumped from 5.0.2 to 6.0.0
+    * oxabl_parser bumped from 8.0.3 to 9.0.0
+  * dev-dependencies
+    * oxabl_lexer bumped from 5.0.2 to 6.0.0
+
+## [5.0.3](https://github.com/oxabl-project/oxabl/compare/oxabl_formatter-v5.0.2...oxabl_formatter-v5.0.3) (2026-12-07)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_parser bumped from 8.0.2 to 8.0.3
+
+## [5.0.2](https://github.com/oxabl-project/oxabl/compare/oxabl_formatter-v5.0.1...oxabl_formatter-v5.0.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* release blockers in format, lint, completion, references and the subtype index ([#882](https://github.com/oxabl-project/oxabl/issues/882)) ([1198e8d](https://github.com/oxabl-project/oxabl/commit/1198e8d799d13a38503c2d6d4108b55e160b00ce))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_ast bumped from 9.0.0 to 9.0.1
+    * oxabl_common bumped from 4.0.0 to 4.0.1
+    * oxabl_lexer bumped from 5.0.1 to 5.0.2
+    * oxabl_parser bumped from 8.0.1 to 8.0.2
+  * dev-dependencies
+    * oxabl_lexer bumped from 5.0.1 to 5.0.2
+
 ## [5.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl_formatter-v5.0.0...oxabl_formatter-v5.0.1) (2026-12-03)
 
 

@@ -1,5 +1,6 @@
 mod build_config;
 mod cached;
+mod code_page_tables;
 mod config;
 mod discovery;
 mod dotnet_config;
@@ -8,14 +9,16 @@ mod encrypted;
 mod exclude;
 mod file_system;
 mod include_paths;
+pub mod init;
 mod observations;
 mod observing;
+mod relations_file;
 mod run_config;
 mod workspace;
 
 pub use build_config::{
-    BuildCache, BuildCompile, BuildConfig, BuildOutputs, BuildVerify, BuildWorkers, RcodePlace,
-    Size, TimeSpan, XrefFormat,
+    BuildCache, BuildCompile, BuildConfig, BuildOutputs, BuildScratch, BuildVerify, BuildWorkers,
+    RcodePlace, Size, TimeSpan, XrefFormat,
 };
 pub use cached::CachedFileSystem;
 pub use config::{
@@ -42,9 +45,11 @@ pub use file_system::{
     DirEntry, EncodedFileSystem, FileSystem, InMemoryFileSystem, RealFileSystem,
 };
 pub use include_paths::{
-    DLC_SOURCES_VARIABLE, IncludeEntry, dlc_sources, find_workspace_root, include_entry,
+    DLC_SOURCES_VARIABLE, IncludeEntry, dlc_sources, dlc_sources_from_environment,
+    find_workspace_root, include_entry,
 };
 pub use observations::{Observations, Observed, unobserved};
 pub use observing::ObservingFileSystem;
+pub use relations_file::{RELATIONS_FILE, RelationEntry, RelationsFile, parse_relations_file};
 pub use run_config::{RunConfig, RunMode};
 pub use workspace::Workspace;

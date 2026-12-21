@@ -1,5 +1,71 @@
 # Changelog
 
+## [11.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_index-v10.0.2...oxabl_index-v11.0.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **deps:** move to string_cache 0.11, which keeps pointer provenance ([#941](https://github.com/oxabl-project/oxabl/issues/941))
+
+### Bug Fixes
+
+* **build:** give a compile key to units with macro-made includes, dead-branch includes and odd &IF conditions ([#923](https://github.com/oxabl-project/oxabl/issues/923)) ([fb6b210](https://github.com/oxabl-project/oxabl/commit/fb6b2102420bd9c377bb8b460a04f98fb0018911))
+* **deps:** move to string_cache 0.11, which keeps pointer provenance ([#941](https://github.com/oxabl-project/oxabl/issues/941)) ([421b180](https://github.com/oxabl-project/oxabl/commit/421b1802ec24f4f382383e1c612458c7370df945))
+* **parser:** accept seven legal ABL forms that the parser rejected ([#925](https://github.com/oxabl-project/oxabl/issues/925)) ([0ecb64a](https://github.com/oxabl-project/oxabl/commit/0ecb64a67fec131c8afea9cdea0ca62eaa518b4c))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_common bumped from 4.0.1 to 5.0.0
+    * oxabl_lexer bumped from 5.0.2 to 6.0.0
+    * oxabl_parser bumped from 8.0.3 to 9.0.0
+    * oxabl_preprocessor bumped from 0.12.3 to 0.12.4
+    * oxabl_schema bumped from 0.8.3 to 0.9.0
+    * oxabl_semantic bumped from 10.0.2 to 11.0.0
+    * oxabl_workspace bumped from 6.1.0 to 7.0.0
+  * dev-dependencies
+    * oxabl_schema bumped from 0.8.3 to 0.9.0
+
+## [10.0.2](https://github.com/oxabl-project/oxabl/compare/oxabl_index-v10.0.1...oxabl_index-v10.0.2) (2026-12-07)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_parser bumped from 8.0.2 to 8.0.3
+    * oxabl_preprocessor bumped from 0.12.2 to 0.12.3
+    * oxabl_schema bumped from 0.8.2 to 0.8.3
+    * oxabl_semantic bumped from 10.0.1 to 10.0.2
+    * oxabl_workspace bumped from 6.0.1 to 6.1.0
+  * dev-dependencies
+    * oxabl_schema bumped from 0.8.2 to 0.8.3
+
+## [10.0.1](https://github.com/oxabl-project/oxabl/compare/oxabl_index-v10.0.0...oxabl_index-v10.0.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* release blockers in format, lint, completion, references and the subtype index ([#882](https://github.com/oxabl-project/oxabl/issues/882)) ([1198e8d](https://github.com/oxabl-project/oxabl/commit/1198e8d799d13a38503c2d6d4108b55e160b00ce))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_ast bumped from 9.0.0 to 9.0.1
+    * oxabl_common bumped from 4.0.0 to 4.0.1
+    * oxabl_lexer bumped from 5.0.1 to 5.0.2
+    * oxabl_parser bumped from 8.0.1 to 8.0.2
+    * oxabl_preprocessor bumped from 0.12.1 to 0.12.2
+    * oxabl_schema bumped from 0.8.1 to 0.8.2
+    * oxabl_semantic bumped from 10.0.0 to 10.0.1
+    * oxabl_workspace bumped from 6.0.0 to 6.0.1
+  * dev-dependencies
+    * oxabl_schema bumped from 0.8.1 to 0.8.2
+
 ## [10.0.0](https://github.com/oxabl-project/oxabl/compare/oxabl_index-v9.0.0...oxabl_index-v10.0.0) (2026-12-03)
 
 

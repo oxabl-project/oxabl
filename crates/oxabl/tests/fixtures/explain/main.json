@@ -39,7 +39,14 @@
           "line": 6,
           "index": "CustNum",
           "reason": "primary; tie=none; whole=true; equality=0; range=false",
-          "via": null
+          "via": null,
+          "fields": {
+            "read": [],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
         },
         {
           "table": "Customer",
@@ -49,7 +56,16 @@
           "line": 7,
           "index": "CustNum",
           "reason": "unique-equality; tie=none; whole=false; equality=1; range=false",
-          "via": null
+          "via": null,
+          "fields": {
+            "read": [
+              "CustNum"
+            ],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
         }
       ],
       "summary": {
@@ -82,5 +98,10 @@
         ]
       }
     }
-  ]
+  ],
+  "relations": {
+    "scope": "file",
+    "relations": [],
+    "warnings": []
+  }
 }

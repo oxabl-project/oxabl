@@ -59,6 +59,10 @@ pub struct BuildConfig {
     /// How workers start.
     pub workers: BuildWorkers,
 
+    /// The scratch database that `oxabl build --check-delta` loads a delta
+    /// into, and the worker that connects it.
+    pub scratch: BuildScratch,
+
     /// Verification of what a compile read.
     pub verify: BuildVerify,
 
@@ -83,6 +87,7 @@ impl Default for BuildConfig {
             outputs: BuildOutputs::default(),
             compile: BuildCompile::default(),
             workers: BuildWorkers::default(),
+            scratch: BuildScratch::default(),
             verify: BuildVerify::default(),
             cache: BuildCache::default(),
         }
@@ -187,6 +192,25 @@ impl Default for BuildWorkers {
             startup: None,
         }
     }
+}
+
+/// The `[build.scratch]` table: how to make a throwaway database and how to
+/// start a worker that connects only that database. A load of a `.df` file
+/// runs in such a worker and nowhere else. Both keys are required to use it:
+/// oxabl guesses neither from `[build.workers].command`. Unix only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct BuildScratch {
+    /// The argument list that makes an empty database at `{db}`, for example
+    /// `["prodb", "{db}", "empty"]`. `{db}` is the path of the database
+    /// without `.db`, in a new directory below the build state directory.
+    /// Empty means unset.
+    pub create: Vec<String>,
+
+    /// The argument list that starts one worker that connects `{db}` and no
+    /// other database, in single-user mode. Placeholders: `{db}`, `{root}` and
+    /// `{program}`, as for `[build.workers].command`. Empty means unset.
+    pub command: Vec<String>,
 }
 
 /// The `[build.verify]` table.

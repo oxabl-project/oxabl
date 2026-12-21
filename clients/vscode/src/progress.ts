@@ -5,6 +5,8 @@
 //
 // Like `server.ts`, this module is free of any `vscode` import.
 
+import * as path from "node:path";
+
 export interface BuildMessage {
   type: "error" | "warning";
   file: string;
@@ -17,7 +19,8 @@ export interface BuildMessage {
 /** What one event changes outside the counts. */
 export type Effect =
   | { kind: "messages"; unit: string; messages: BuildMessage[] }
-  | { kind: "clear"; unit: string };
+  /** The build ended with every unit in place: no unit outside `units` has messages now. */
+  | { kind: "only"; units: string[] };
 
 /** Counts of one build, from its events. A unit counts once, even when the retry pass compiles it again. */
 export class BuildProgress {
@@ -28,6 +31,10 @@ export class BuildProgress {
   readonly fetched = new Map<string, "local" | "remote">();
   private readonly finished = new Map<string, "ok" | "fail">();
   private readonly pending = new Map<string, BuildMessage[]>();
+  /** `build-started` says that the stream names every unit with messages, up-to-date units included. */
+  private keptMessages = false;
+  /** The units that this build gave messages. */
+  private readonly withMessages = new Set<string>();
   /** The `summary` event, once it has come. */
   summary: { compiled: number; failed: number; fetched: number; exit: number } | undefined;
 
@@ -42,6 +49,7 @@ export class BuildProgress {
       case "build-started":
         this.total = typeof e.rebuild === "number" ? e.rebuild : 0;
         this.units = typeof e.units === "number" ? e.units : 0;
+        this.keptMessages = e.kept_messages === true;
         return [];
       case "unit-started":
         if (unit) {
@@ -65,17 +73,19 @@ export class BuildProgress {
       case "unit-finished":
         if (unit) {
           this.finished.set(unit, e.status === "ok" ? "ok" : "fail");
-          const messages = this.pending.get(unit) ?? [];
-          this.pending.delete(unit);
-          return [{ kind: "messages", unit, messages }];
+          return [this.take(unit)];
         }
         return [];
       case "unit-fetched":
+        // The messages of the compile that made the set come before it; an
+        // older oxabl sends none, which clears the unit.
         if (unit) {
           this.fetched.set(unit, e.cache === "remote" ? "remote" : "local");
-          return [{ kind: "clear", unit }];
+          return [this.take(unit)];
         }
         return [];
+      case "unit-up-to-date":
+        return unit ? [this.take(unit)] : [];
       case "summary":
         this.summary = {
           compiled: num(e.compiled),
@@ -83,10 +93,25 @@ export class BuildProgress {
           fetched: num(e.fetched),
           exit: num(e.exit),
         };
-        return [];
+        // Only a build that put every unit in place names every unit with
+        // messages: after a failure or a cancel, a unit that did not run
+        // keeps what an earlier build said.
+        return this.keptMessages && this.summary.exit === 0 ? [{ kind: "only", units: [...this.withMessages] }] : [];
       default:
         return [];
     }
+  }
+
+  /** The messages that came for `unit` since its last effect, as one effect. */
+  private take(unit: string): Effect {
+    const messages = this.pending.get(unit) ?? [];
+    this.pending.delete(unit);
+    if (messages.length > 0) {
+      this.withMessages.add(unit);
+    } else {
+      this.withMessages.delete(unit);
+    }
+    return { kind: "messages", unit, messages };
   }
 
   get done(): number {
@@ -131,14 +156,56 @@ const FIRST_BUILD_MIN_UNITS = 500;
 
 const num = (v: unknown): number => (typeof v === "number" ? v : 0);
 
-/** Compiler messages per unit, and the files they are about. A message can be about an include file. */
+/**
+ * The host path that a message's file names, or undefined when it names none.
+ * A name under the root is relative to it. An absolute name (an include of the
+ * worker's installation) stays as it is, and is never joined under the root. A
+ * name in canonical form that no build resolved (`$DLC/...`, `$LIB:...`) is no
+ * file here.
+ */
+export function messagePath(rootDir: string, file: string): string | undefined {
+  if (file.startsWith("$")) {
+    return undefined;
+  }
+  return path.isAbsolute(file) ? file : path.join(rootDir, file);
+}
+
+const sameMessage = (a: BuildMessage, b: BuildMessage): boolean =>
+  a.type === b.type && a.file === b.file && a.row === b.row && a.column === b.column && a.number === b.number && a.text === b.text;
+
+const sameMessages = (a: BuildMessage[], b: BuildMessage[]): boolean => a.length === b.length && a.every((m, i) => sameMessage(m, b[i]));
+
+/**
+ * Compiler messages per unit, and the files they are about. A message can be
+ * about an include file. A second index by file makes `forFile` cost the
+ * messages of that file, not of the workspace.
+ */
 export class MessageStore {
   private readonly byUnit = new Map<string, BuildMessage[]>();
+  private readonly byFile = new Map<string, Map<string, BuildMessage[]>>();
 
-  /** Replace the messages of `unit`; the files whose set changed. */
+  /** Replace the messages of `unit`; the files whose set changed, none when the set is equal. */
   set(unit: string, messages: BuildMessage[]): string[] {
-    const files = new Set((this.byUnit.get(unit) ?? []).map((m) => m.file));
+    const old = this.byUnit.get(unit) ?? [];
+    if (sameMessages(old, messages)) {
+      return [];
+    }
+    const files = new Set(old.map((m) => m.file));
     messages.forEach((m) => files.add(m.file));
+    for (const file of files) {
+      const mine = messages.filter((m) => m.file === file);
+      const units = this.byFile.get(file) ?? new Map<string, BuildMessage[]>();
+      if (mine.length === 0) {
+        units.delete(unit);
+      } else {
+        units.set(unit, mine);
+      }
+      if (units.size === 0) {
+        this.byFile.delete(file);
+      } else {
+        this.byFile.set(file, units);
+      }
+    }
     if (messages.length === 0) {
       this.byUnit.delete(unit);
     } else {
@@ -151,8 +218,13 @@ export class MessageStore {
     return this.set(unit, []);
   }
 
+  /** The units that have messages. */
+  units(): string[] {
+    return [...this.byUnit.keys()];
+  }
+
   forFile(file: string): BuildMessage[] {
-    return [...this.byUnit.values()].flat().filter((m) => m.file === file);
+    return [...(this.byFile.get(file)?.values() ?? [])].flat();
   }
 }
 

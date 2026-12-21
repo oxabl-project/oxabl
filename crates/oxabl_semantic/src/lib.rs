@@ -432,7 +432,7 @@ fn soften_includer_dependent_misses(references: &mut NodeIndexVec<Resolution>) {
             continue;
         };
         let includer_dependent = *reason == UnresolvedReason::NotInScope
-            || (*reason == UnresolvedReason::AbsentFromWorkspace && !name.as_ref().contains('.'));
+            || (*reason == UnresolvedReason::AbsentFromWorkspace && !name.as_str().contains('.'));
         if includer_dependent {
             *reason = UnresolvedReason::External;
         }

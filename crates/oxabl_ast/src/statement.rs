@@ -18,21 +18,43 @@ pub struct PreprocIf<T> {
 }
 
 // Guard against accidental growth of the AST's central enum. Expressions,
-// names, child statements, `ASSIGN` pairs and `RUN` arguments live in
-// `AstPools`, and the rare wide definitions (`DefineTempTable`,
-// `DefineDataset`, `TriggerProcedure`, `Property`) are boxed, so `StatementKind`
-// fits within 88 bytes. `On` sets that size; `Create`, `Display` and `Method`
-// come next at 81, 80 and 76. Gated to 64-bit; bump the bound deliberately if a
-// variant legitimately grows.
+// names, child statements, `ASSIGN` pairs, `RUN` arguments and the `EXCEPT` list
+// of `DISPLAY` live in `AstPools`, and the rare wide payloads
+// (`DefineTempTable`, `DefineDataset`, `TriggerProcedure`, `Property`, the
+// handle form of `Create`, the `REFERENCING` phrase of a database trigger) are
+// boxed, so `StatementKind` fits within 72 bytes. `Method` sets that size
+// (68 bytes of fields); `Class`, `DefineBuffer` and `DefineParameter` come next
+// at 67, 66 and 65, and `Display`, `Message` and `On` at 64. A variant of 64
+// bytes or less gives 64 for the whole enum. The check runs on 64-bit targets
+// only. Raise the bound only when a variant must grow.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<StatementKind>() <= 88);
+const _: () = assert!(std::mem::size_of::<StatementKind>() <= 72);
 
-// Lock the `Statement` wrapper size deliberately (KTD4). The wrapper adds a
+// The size of the `Statement` wrapper is locked (KTD4). The wrapper adds a
 // `NodeId` (4 bytes), a `Span` (8 bytes) and the one-pointer `skipped_tail` on
-// top of `StatementKind`, padded to alignment. Bump the bound deliberately if
-// the wrapper legitimately grows.
+// top of `StatementKind`, padded to alignment. Raise the bound only when the
+// wrapper must grow.
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<Statement>() <= 112);
+const _: () = assert!(std::mem::size_of::<Statement>() <= 96);
+
+// The sizes of the payloads that set the size of `StatementKind`, and of the
+// elements of the flat pools, are locked. A `CREATE` of a plain buffer holds
+// only an `Identifier` (12 bytes) and `On` holds an `OnKind`, so each of these
+// is the size of the widest form that a statement keeps inline. The check runs
+// on 64-bit targets only. Raise a bound only on purpose.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<CreateTarget>() <= 16);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<OnKind>() <= 56);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<DataType>() <= 24);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<TypeSource>() <= 24);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<ParameterType>() <= 56);
+const _: () = assert!(std::mem::size_of::<AssignPair>() <= 8);
+const _: () = assert!(std::mem::size_of::<RunArgument>() <= 8);
+const _: () = assert!(std::mem::size_of::<DisplayItem>() <= 8);
 
 /// A statement in ABL — an executable unit that performs an action.
 /// All statements are terminated by a period.
@@ -187,7 +209,7 @@ pub enum StatementKind {
     },
 
     /// Include positional argument reference at statement level: {0}, {1}, {2}
-    IncludeArgReference { index: i64, span: Span },
+    IncludeArgReference { index: i32, span: Span },
 
     /// Leave statement - exist innermost loop
     /// DISPLAY statement — outputs field/variable values to the screen or a frame.
@@ -199,8 +221,10 @@ pub enum StatementKind {
         stream_name: Option<Identifier>,
         /// Expressions to display, each with an optional WHEN condition.
         items: Vec<DisplayItem>,
-        /// Fields to exclude (`DISPLAY Customer EXCEPT CustNum`).
-        except: Vec<Identifier>,
+        /// Fields to exclude (`DISPLAY Customer EXCEPT CustNum Customer.Name`):
+        /// each is an identifier, a `table.field` access, or either with a
+        /// subscript. A bare name is a field of a record in `items`.
+        except: ExprList,
         /// Optional frame name (`WITH FRAME f1`).
         frame: Option<Identifier>,
     },
@@ -524,7 +548,7 @@ pub enum StatementKind {
         /// Whether PRESELECT was specified.
         preselect: bool,
         /// Optional label for error messages.
-        label: Option<String>,
+        label: Option<Box<str>>,
         /// The access modifier a class member declares; `None` when unwritten.
         access: Option<AccessModifier>,
         /// `STATIC` was written.
@@ -1603,26 +1627,32 @@ pub enum CreateTarget {
     /// CREATE buffer-name — record creation or any unrecognized CREATE.
     Name(Identifier),
     /// `CREATE <type> handle [IN WIDGET-POOL pool] ...` — a dynamic object.
-    Handle {
-        kind: CreateTargetKind,
-        /// The variable or field that receives the new handle. An expression so
-        /// that `hArr[i]` and `tt.hq` keep their real target.
-        handle: ExprId,
-        widget_pool: Option<ExprId>,
-        /// The class of an [`Automation`](CreateTargetKind::Automation) or
-        /// [`Dynamic`](CreateTargetKind::Dynamic) create: the string literal of
-        /// `CREATE "Excel.Application" ch`, or the argument of `CREATE VALUE(expr) ch`.
-        class: Option<ExprId>,
-        /// `ASSIGN attribute = expression ...` of a widget create.
-        assignments: Vec<CreateAssignment>,
-        /// `TRIGGERS: ON event ... END TRIGGERS` of a widget create.
-        triggers: Vec<WidgetTrigger>,
-        /// `CONNECT [TO file]` of a COM create.
-        connect: Option<CreateConnect>,
-        /// The `FOR TABLE` operand of `CREATE BUFFER`: a table name or a handle
-        /// expression, so a bare name in it may not be a variable.
-        for_table: Option<ExprId>,
-    },
+    /// Boxed: the wide payload would make `CreateTarget`, and so
+    /// `StatementKind`, 64 bytes larger for the plain `CREATE buffer`.
+    Handle(Box<CreateHandle>),
+}
+
+/// The payload of [`CreateTarget::Handle`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateHandle {
+    pub kind: CreateTargetKind,
+    /// The variable or field that receives the new handle. An expression so
+    /// that `hArr[i]` and `tt.hq` keep their real target.
+    pub handle: ExprId,
+    pub widget_pool: Option<ExprId>,
+    /// The class of an [`Automation`](CreateTargetKind::Automation) or
+    /// [`Dynamic`](CreateTargetKind::Dynamic) create: the string literal of
+    /// `CREATE "Excel.Application" ch`, or the argument of `CREATE VALUE(expr) ch`.
+    pub class: Option<ExprId>,
+    /// `ASSIGN attribute = expression ...` of a widget create.
+    pub assignments: Vec<CreateAssignment>,
+    /// `TRIGGERS: ON event ... END TRIGGERS` of a widget create.
+    pub triggers: Vec<WidgetTrigger>,
+    /// `CONNECT [TO file]` of a COM create.
+    pub connect: Option<CreateConnect>,
+    /// The `FOR TABLE` operand of `CREATE BUFFER`: a table name or a handle
+    /// expression, so a bare name in it may not be a variable.
+    pub for_table: Option<ExprId>,
 }
 
 /// One `attribute = expression` pair of a widget create's ASSIGN clause.
@@ -1785,8 +1815,10 @@ pub enum OnKind {
         event: DbTriggerEvent,
         /// The table (or table.field for ASSIGN) the trigger is on.
         target: Identifier,
-        /// NEW/OLD BUFFER/VALUE referencing phrases.
-        referencing: TriggerReferencing,
+        /// NEW/OLD BUFFER/VALUE referencing phrases. Boxed: three optional
+        /// identifiers would make `OnKind`, and so `StatementKind`, the widest
+        /// in the tree for a form that few statements take.
+        referencing: Box<TriggerReferencing>,
         /// Whether OVERRIDE was specified.
         is_override: bool,
         /// The trigger action (block or REVERT).

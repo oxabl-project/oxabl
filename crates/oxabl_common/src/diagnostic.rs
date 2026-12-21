@@ -75,6 +75,11 @@ pub struct Diagnostic {
     /// incomplete.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub needs_complete_class_listing: bool,
+    /// A name that makes this finding unproven when a branch that the
+    /// preprocessor did not take holds it as a whole word: another compile of
+    /// the file can take that branch. The collector drops such a finding.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub unless_skipped_text_holds: Option<String>,
 }
 
 /// A set of text edits that removes a finding (`docs/design/quick-fixes.md`).
@@ -178,6 +183,7 @@ impl Diagnostic {
             help: None,
             fixes: Vec::new(),
             needs_complete_class_listing: false,
+            unless_skipped_text_holds: None,
         }
     }
 
@@ -192,6 +198,7 @@ impl Diagnostic {
             help: None,
             fixes: Vec::new(),
             needs_complete_class_listing: false,
+            unless_skipped_text_holds: None,
         }
     }
 
@@ -206,6 +213,7 @@ impl Diagnostic {
             help: None,
             fixes: Vec::new(),
             needs_complete_class_listing: false,
+            unless_skipped_text_holds: None,
         }
     }
 
@@ -213,6 +221,13 @@ impl Diagnostic {
     /// complete.
     pub fn requiring_complete_class_listing(mut self) -> Self {
         self.needs_complete_class_listing = true;
+        self
+    }
+
+    /// Mark that this finding holds only when no branch that the preprocessor
+    /// did not take holds `word`.
+    pub fn unless_skipped_text_holds(mut self, word: impl Into<String>) -> Self {
+        self.unless_skipped_text_holds = Some(word.into());
         self
     }
 

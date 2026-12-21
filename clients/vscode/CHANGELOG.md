@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.19.0](https://github.com/oxabl-project/oxabl/compare/oxabl_vscode-v0.18.0...oxabl_vscode-v0.19.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **schema:** the daemon contract goes from 9 to 10. Public enums of oxabl_effects, oxabl_scope and oxabl_pipeline get new variants.
+* **schema:** oxabl check lints the configured .df files under its path and a .df file named on the command line, so a project with such a file can get new findings and a new exit code. The daemon contract goes from 8 to 9.
+
+### Features
+
+* **build:** keep compiler warnings across builds and print a build log ([#924](https://github.com/oxabl-project/oxabl/issues/924)) ([4ecefa1](https://github.com/oxabl-project/oxabl/commit/4ecefa1e2852c077b0d68db689fe3b77dfe9397c))
+* **schema:** .df files as a language, the .df rules and the schema tree from the daemon ([#908](https://github.com/oxabl-project/oxabl/issues/908)) ([40c7494](https://github.com/oxabl-project/oxabl/commit/40c7494f1e9c5b5cbe8070d343e96aac555ac2fd))
+* **schema:** field effects, usage index, relations and the integrity rules ([#915](https://github.com/oxabl-project/oxabl/issues/915)) ([d34447c](https://github.com/oxabl-project/oxabl/commit/d34447c7ff42064937cba0d27d159152bd5c0c71))
+* **workspace:** read sources in the single-byte code pages of OpenEdge ([#922](https://github.com/oxabl-project/oxabl/issues/922)) ([5e48a53](https://github.com/oxabl-project/oxabl/commit/5e48a53fc544f4b986b50091beabb72c1774780c))
+
+
+### Bug Fixes
+
+* **deps:** patch security advisories (salsa, rusqlite, serde_json, rustls, vite, vitest and others) ([#935](https://github.com/oxabl-project/oxabl/issues/935)) ([ff5690c](https://github.com/oxabl-project/oxabl/commit/ff5690cf33425c9782f6184e9e09e7f0127161c9))
+* **parser:** accept seven legal ABL forms that the parser rejected ([#925](https://github.com/oxabl-project/oxabl/issues/925)) ([0ecb64a](https://github.com/oxabl-project/oxabl/commit/0ecb64a67fec131c8afea9cdea0ca62eaa518b4c))
+
+## [0.18.0](https://github.com/oxabl-project/oxabl/compare/oxabl_vscode-v0.17.2...oxabl_vscode-v0.18.0) (2026-12-07)
+
+
+### Features
+
+* **vscode:** add oxabl: Initialize Project command and bundle oxabl 10.1.0 ([#897](https://github.com/oxabl-project/oxabl/issues/897)) ([95568b2](https://github.com/oxabl-project/oxabl/commit/95568b208cc8e501a21b79780a5f0c7643bc58fc))
+
+## [0.17.2](https://github.com/oxabl-project/oxabl/compare/oxabl_vscode-v0.17.1...oxabl_vscode-v0.17.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* **vscode:** bundle oxabl 10.0.2 and its fixes in the platform VSIXs ([#889](https://github.com/oxabl-project/oxabl/issues/889)) ([120742d](https://github.com/oxabl-project/oxabl/commit/120742d76aeb474dd85e96e6ae75e1a5d1436982))
+
 ## [0.17.1](https://github.com/oxabl-project/oxabl/compare/oxabl_vscode-v0.17.0...oxabl_vscode-v0.17.1) (2026-12-04)
 
 

@@ -62,6 +62,7 @@ import { semanticTokens } from "./scenarios/semantic-tokens.mjs";
 import { diffView, diffViewOldServer } from "./scenarios/diff-view.mjs";
 import { inactiveRegions } from "./scenarios/inactive-regions.mjs";
 import { outline } from "./scenarios/outline.mjs";
+import { dfDocument } from "./scenarios/df-document.mjs";
 import { schema, schemaConfigAbove } from "./scenarios/schema.mjs";
 import { snippets } from "./scenarios/snippets.mjs";
 import { completion } from "./scenarios/completion.mjs";
@@ -94,6 +95,7 @@ const SCENARIOS = [
   ["semantic-tokens", semanticTokens],
   ["diff-view", diffView],
   ["diff-view-old-server", diffViewOldServer],
+  ["df-document", dfDocument],
   ["schema", schema],
   ["schema-config-above", schemaConfigAbove],
   ["document-highlight", documentHighlight],

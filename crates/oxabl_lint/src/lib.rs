@@ -12,11 +12,19 @@
 //! | LINT0004 | `type-mismatch-assignment` | Warning  | Assignment type mismatches / narrowing conversions     |
 //! | LINT0005 | `block-var-used-outside`   | Info     | Block-defined variable read outside its block, unset   |
 //! | LINT0006 | `assigned-but-never-read`  | Warning  | Dead store: written, never read; at the write site      |
+//! | LINT0007 | `extent-out-of-range`      | Error    | Constant subscript of a database field outside its EXTENT |
+//! | LINT0008 | `lob-field-misuse`         | Error    | BLOB or CLOB field used where the compiler refuses it   |
 //!
 //! LINT0002 and LINT0006 divide one population — symbols nothing reads — by
 //! whether anything ever wrote to them, so a symbol yields exactly one
 //! diagnostic. A project that had silenced `unused-variable` therefore needs to
 //! silence `assigned-but-never-read` as well to keep the write-only half quiet.
+//!
+//! Both stay silent for a name that an `&IF` branch the preprocessor did not
+//! take holds: another compile of the file (another includer, another `OPSYS`,
+//! a defined name) can take that branch and read the variable. The rule marks
+//! the finding (`Diagnostic::unless_skipped_text_holds`), and the collector,
+//! which has the skipped text, drops it.
 //!
 //! # Registry, groups and configuration
 //!
@@ -63,11 +71,18 @@
 //! | TX004 | [`transaction_spans_call`]  | `strict.transactions` | a `RUN` inside a transaction whose callee is not in the file |
 //! | TX005 | [`scope_widened`]           | `strict.transactions` | a reference that raises a `FOR` block's buffer scope to the procedure |
 //! | DB001 | [`find_in_loop`]            | `strict.access`       | a `FIND` or `CAN-FIND` that runs once per row of a record loop (N+1) |
+//! | DB002 | [`whole_index_scan`]        | `strict.access`       | a search with a condition that brackets no index, so it reads the whole index |
+//! | DB005 | [`find_not_unique`]         | `strict.access`       | a `FIND` with no `FIRST` or `LAST` that does not match a unique index in full |
+//! | DB006 | [`unknown_use_index`]       | `strict.access`       | a `USE-INDEX` that names no index of the table, or an inactive index |
 //! | NL001 | [`unknown_in_comparison`]   | `strict.nulls`        | a local that may hold `?` in an ordering comparison or as a condition |
 //! | NL002 | [`unknown_propagation`]     | `strict.nulls`        | a local that may hold `?` in arithmetic whose result is stored or displayed |
 //! | NL003 | [`field_after_failed_find`] | `strict.nulls`        | a buffer field used after a `FIND ... NO-ERROR` that may have failed |
 //! | NL004 | [`nullable_db_field`]       | `strict.nulls`        | a database field that starts at `?` and is not mandatory, in a comparison or arithmetic |
 //! | NL005 | [`missing_return`]          | `strict.nulls`        | a method, function or property getter with a return type that can end without `RETURN`, or `RETURN` with no value |
+//! | IG001 | [`create_misses_mandatory`] | `strict.integrity`    | a `CREATE` that leaves a mandatory field at its unknown initial value (error 110) |
+//! | IG002 | [`create_misses_unique_key`] | `strict.integrity`   | a `CREATE` that leaves every field of a unique index at its initial value (error 132 at the second record) |
+//! | IG003 | [`valexp_bypassed`]         | `strict.integrity`    | an assignment, `BUFFER-COPY` or `IMPORT` of a field with a `VALEXP`, which only `UPDATE`, `SET` and `PROMPT-FOR` run |
+//! | ST001 | [`abbreviated_schema_name`] | `style`               | a table or field name written as a proper prefix of its schema name (it has a fix) |
 //!
 //! The `HD` rules read one analysis of the file's dynamic objects
 //! (`oxabl_handles`), the `LK` rules and `TX001`-`TX005` one analysis of
@@ -90,28 +105,40 @@ use oxabl_ast::StmtList;
 use oxabl_common::Diagnostic;
 use oxabl_semantic::{AnalysisContext, Semantic};
 
+mod df;
 pub mod fragment;
 pub mod hints;
 mod registry;
 mod rules;
 mod shared;
 
+pub use df::{
+    DF001, DF002, DF003, DF004, DF005, DF006, DF007, DF008, DF009, DF010, DF011, DF012, DF013,
+    DfInput, DfProblem, Named, SchemaObject, SchemaUses, drops_used_object, duplicate_dump_name,
+    format_type_mismatch, initial_type_mismatch, invalid_index_definition, invalid_valexp,
+    mandatory_unknown_initial, missing_trigger_procedure, name_shadows_abbreviation,
+    redundant_index, reserved_schema_name, sql_width_below_format, table_without_unique_index,
+};
 pub use registry::{
-    BUILTIN_GROUPS, BUILTIN_RULES, EffectsFn, FnRule, HandlesFn, NullsFn, Registry, RegistryError,
-    Rule, RuleFn, RuleGroup, RuleMeta, ScopesFn, Stability, groups,
+    BUILTIN_GROUPS, BUILTIN_RULES, DfFn, EffectsFn, EffectsSemFn, FnRule, HandlesFn, NullsFn,
+    Registry, RegistryError, Rule, RuleFn, RuleGroup, RuleMeta, RuleTarget, ScopesFn, Stability,
+    groups,
 };
 pub use rules::{
-    CL001, CL002, CL003, CL004, CL005, CL006, CL007, DB001, HD001, HD002, HD003, HD004, HD005,
-    LINT0001, LINT0002, LINT0003, LINT0004, LINT0005, LINT0006, LK001, LK002, LK003, NL001, NL002,
-    NL003, NL004, NL005, TX001, TX002, TX003, TX004, TX005, TX006, assigned_but_never_read,
-    block_var_used_outside, default_lock, delete_not_in_finally, dynamic_invoke,
-    field_after_failed_find, find_in_loop, handle_not_deleted, implicit_transaction,
+    CL001, CL002, CL003, CL004, CL005, CL006, CL007, DB001, DB002, DB005, DB006, HD001, HD002,
+    HD003, HD004, HD005, IG001, IG002, IG003, LINT0001, LINT0002, LINT0003, LINT0004, LINT0005,
+    LINT0006, LINT0007, LINT0008, LK001, LK002, LK003, NL001, NL002, NL003, NL004, NL005, ST001,
+    TX001, TX002, TX003, TX004, TX005, TX006, abbreviated_schema_name, assigned_but_never_read,
+    block_var_used_outside, create_misses_mandatory, create_misses_unique_key, default_lock,
+    delete_not_in_finally, dynamic_invoke, extent_out_of_range, field_after_failed_find,
+    find_in_loop, find_not_unique, handle_not_deleted, implicit_transaction, lob_field_misuse,
     lock_outlives_transaction, lock_upgrade_in_loop, member_call_mismatch, memptr_not_freed,
     missing_no_undo, missing_return, missing_widget_pool, nullable_db_field,
     persistent_procedure_leak, procedure_wide_transaction, run_value, scope_widened, shared_state,
     signature_mismatch, transaction_spans_call, transaction_spans_ui, type_mismatch_assignment,
     undefined_symbol, unknown_in_comparison, unknown_member, unknown_propagation,
-    unknown_table_or_field, unresolved_call, unused_variable,
+    unknown_table_or_field, unknown_use_index, unresolved_call, unused_variable, valexp_bypassed,
+    whole_index_scan,
 };
 pub use shared::{CalleeSummaries, RunShared};
 

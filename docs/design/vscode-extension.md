@@ -297,7 +297,8 @@ starts, and when there is no `oxabl` binary.
 
 - The extension contributes the token types that are not standard
   (`table`, `tempTable`, `buffer`, `dataset`, `databaseField`,
-  `tempTableField`) in `contributes.semanticTokenTypes`, each with a
+  `tempTableField`, and `index` and `sequence` for a `.df` document) in
+  `contributes.semanticTokenTypes`, each with a
   `superType`. A theme that has no rule for the new type styles it as its super
   type.
 - The setting `oxabl.semanticTokens.enable` (default `true`) goes to the server
@@ -329,8 +330,113 @@ The **ABL Schema** view in the Explorer shows the `.df` files of
 `[workspace.schema]` from the language server's `oxabl/schema` request, with a
 filter, "Open in .df", copy commands and a details page per table. It asks the
 server only after it is visible for the first time, so activation does not
-read the schema. See [schema-browser.md](schema-browser.md). In a window with
-several folders it has one node for each owning folder (below).
+read the schema. When the server's `initialize` has
+`experimental.schemaUsage`, the details page also asks `oxabl/tableUsage` and
+`oxabl/indexUsage` and shows the programs and the index use, and the context
+menu of a field has **Show Readers and Writers**, a page from
+`oxabl/fieldUsage`; an older server gets no such request. See
+[schema-browser.md](schema-browser.md). In a window with several folders it has
+one node for each owning folder (below).
+
+## The df language
+
+A `.df` file (an OpenEdge schema dump) has its own language, `df`, so that it is
+not plain text. The extension contributes the language, its grammar and a
+language configuration. All three work with no `oxabl` binary.
+
+- `contributes.languages` has `df` with the extensions `.df` and `.DF` and the
+  file name pattern `*.[dD][fF]`. `onLanguage:df` activates the extension.
+- `df-language-configuration.json`: `#` is the line comment and `/* */` the
+  block comment (both are tokens of the schema parser, `oxabl_schema`), `(`
+  and `"` close themselves, and a word is `[A-Za-z_][\w#$%&-]*`. There is no
+  format on save for `df`: the formatter is for ABL.
+- `contributes.semanticTokenTypes` has `index` (super type `type`) and `sequence`
+  (super type `variable`), the two names that the server gives to a `.df`
+  document.
+
+### The df grammar is generated
+
+`syntaxes/df.tmLanguage.json` is generated, as the ABL grammar is. The
+structure is in `resources/df.tmLanguage.template.json`. The attribute keywords
+come from the schema parser: `crates/oxabl_codegen/src/df_grammar.rs` reads
+`crates/oxabl_schema/src/grammar.rs` as text (the codegen crate cannot depend on
+`oxabl_schema`: that crate depends on the lexer that the generator writes, and a
+broken lexer would stop the generator). It takes the quoted words of
+`DIRECTIVE_KEYWORDS` and the `read("X")` and `unread("X")` entries of
+`TABLE_ATTRIBUTES`, `FIELD_ATTRIBUTES`, `INDEX_ATTRIBUTES` and
+`SEQUENCE_ATTRIBUTES`. The reader fails closed: a list that is missing or empty,
+and a line in a list that it does not understand, is an error that names the
+list and the line.
+
+- Two placeholders, only inside JSON strings: `{{df:directives}}` and
+  `{{df:attributes}}` (the union of the four attribute lists). Each is an
+  alternation, longest first, for use inside a `(?i)` pattern.
+- `cargo run -p oxabl_codegen -- grammar` (also part of `all`) writes
+  `abl.tmLanguage.json` and `df.tmLanguage.json`. The CI job `Grammar drift`
+  diffs the whole `clients/vscode/syntaxes/` directory, so it covers both. A
+  change of `crates/oxabl_schema/src/grammar.rs` selects that job in
+  `xtask/src/changed.rs`, and a change of a `.df` file under `crates/` selects
+  `vscode-client`.
+- The scopes: `keyword.control.directive.df` for a directive keyword at the start
+  of a line (the tree starts a directive only there), `storage.type.df` for the
+  object kind, `keyword.other.df` for `OF`, `ON`, `TO`, `AS`, `TYPE` and the
+  words that have no value (`UNIQUE`, `PRIMARY`, `INACTIVE`, `WORD`,
+  `ASCENDING`, `DESCENDING`, `ABBREVIATED`, `UNSORTED`, `OVERRIDE`,
+  `NO-OVERRIDE`, `PROCEDURE`, `CRC`, `DELETE`), `support.type.df` for the data
+  type after `AS`, `entity.other.attribute-name.df` for any other attribute
+  keyword, `constant.language.df` for `yes`, `no` and `?`, and
+  `string.quoted.double.df` for a string. A string runs over lines and `""` in
+  it is an escaped quote. `meta.trailer.df` covers the trailer, from a `.` at
+  the start of a line to the end of the file.
+- A directive keyword after a block comment on the same line starts a directive
+  for the parser and does not for the grammar, and so does one after the end of a
+  string that runs over lines. These shapes do not occur in a file that a
+  dictionary dump writes.
+
+### Sending `.df` documents to the server
+
+The language client takes `{ scheme: "file", language: "df" }` in its selector,
+with the pattern of the folder of the client, as it does for ABL. An older
+server has no idea of a `.df` document: it takes the text for an ABL buffer and
+reports ABL findings for it, as it would for the old side of a diff. So the
+gate is the one of the diff views (`src/dfDocuments.ts`, which has no `vscode`
+import): a `.df` document goes to the server only when the server says in
+`initialize` that it takes them, with `experimental.dfDocuments: true`
+(`serverTakesDfDocuments`).
+
+- A `.df` document is a document whose language is `df` or whose path ends in
+  `.df` in any case, the same rule that the server uses.
+- `didOpen`, `didChange`, `didSave` and `didClose` of a `.df` document go to a
+  server that takes them and to no other. The middleware of `src/clients.ts`
+  asks the answer of the current server each time, so a restart with another
+  server applies.
+- A request about a `.df` document gets `null` from the `sendRequest`
+  middleware when the server does not take them, because it would fail there and
+  the library shows each failure.
+- An ABL document and a request that names no document are as they were.
+  `src/dfDocuments.test.ts` has a case for each of these rules.
+
+### What the server gives a `.df` document
+
+The server serves a `.df` document that the extension sends (`docs/design/df-documents.md`):
+the findings of the `.df` rules and of the schema loader in the Problems panel, the
+Outline view and the breadcrumbs (a table with its fields and indexes, and the
+sequences), folding, hover, completion and semantic tokens. The names have the
+token types `table`, `databaseField`, `index` and `sequence`; the `declaration`
+modifier is on the name that an `ADD` directive declares. Format Document, Go to
+Definition and every other request about a `.df` document get no answer, so a
+`.df` is never formatted as ABL. The e2e scenario `df-document` runs this with a
+real `oxabl`.
+
+### Tests
+
+`test/grammar/cases/*.df` are the assertion tests (directives, attributes,
+strings and comments, the trailer), `test/grammar/snapshots/schema-tour.df` is a
+synthetic schema that has every directive form, and
+`test/grammar/dfCorpus.test.ts` checks that every regex of the grammar compiles,
+that none starts with a look-behind, and that every `.df` file under `crates/`
+tokenizes within the time budget of the ABL corpus test. A unit test of the
+generator (`cargo test -p oxabl_codegen`) holds the strict reader.
 
 ## Workspace folders and language servers
 
@@ -571,6 +677,10 @@ person can set the value back in the settings.
     `crates/oxabl/Cargo.toml` at the extension's tagged commit. The script
     asks GitHub for that release by its tag. It never asks for the newest
     release or tag. The binary is never built in the `vsix` job.
+    A release of the crate alone does not release the extension, so the
+    VSIXs keep the binary of the last extension release until a commit
+    changes `clients/vscode` and the extension is in a release with the
+    crate.
   - **Download and verify.** The script downloads
     `oxabl-x86_64-unknown-linux-musl` (for `linux-x64` and `alpine-x64`) and
     `oxabl-x86_64-pc-windows-msvc.zip` with their `.sha256` files. It stops
@@ -962,7 +1072,7 @@ The tools call the daemon's tools, the code that `oxabl mcp` runs (`oxabl_daemon
 - Running the `oxabl` CLI for each call. It starts a process with no unsaved buffers and no caches, and the CLI has no `effects` or `expand`. A tool that answers from the disk while the editor shows other text gives a wrong answer without a sign of it.
 - Connecting to the daemon from TypeScript. It repeats `locate_daemon`, the start lock and the handshake in a second language.
 
-An analysis that the daemon lacks goes into the daemon, not into TypeScript: `effects` and `expand` are new tools of the daemon (so `oxabl mcp` has them too), and the contract version of the daemon protocol is 8. The extension reads no ABL. It finds a whole word in a file to turn a `name` into a position (skipping comments and strings), asking the daemon for `workspace_symbols` with `exact` when there is no file, and reads the rows of `workspace_symbols` to find where the workspace declares a name; the language server answers about that position.
+An analysis that the daemon lacks goes into the daemon, not into TypeScript: `effects` and `expand` are new tools of the daemon (so `oxabl mcp` has them too), and the contract version of the daemon protocol is 9. The extension reads no ABL. It finds a whole word in a file to turn a `name` into a position (skipping comments and strings), asking the daemon for `workspace_symbols` with `exact` when there is no file, and reads the rows of `workspace_symbols` to find where the workspace declares a name; the language server answers about that position.
 
 `oxabl_compile` compiles one file with the worker of `[build.workers]` and returns the messages of the compiler. It sends `oxabl/checkSyntax`, the request of the command **oxabl: Check Syntax with the Compiler**, so the compile reads the open buffer and writes no r-code and no build state. The three view tools send `oxabl/compileView` (`xref`, `listing` or `debug-list`), the request of the view commands (`compile-views.md`), and show the messages of the compile and then `---` and the text of the view, cut at 32 KiB as every answer is. They take the same `path` input and follow the same rules as `oxabl_compile`. When no worker command is configured the answer says so and points to `oxabl_check` (the server's refusal names `[build.workers].command`).
 
@@ -975,7 +1085,7 @@ An analysis that the daemon lacks goes into the daemon, not into TypeScript: `ef
 - **One build for each root.** The tool takes the root through the scheduler of the loop (`Scheduler.claim`). A claim waits for the build that runs, which it does not stop, and comes before the build that a file change wants; that build starts when the tool's build has ended. While a tool build runs, a file change is not a reason to stop it (`Root.tool`, the `cancel` hook of the scheduler): the agent waits for its answer, and the change is built after it. A second `oxabl_build` call for the root while one waits or runs is answered at once: "a build of this project is running". A call whose claim waits behind a long build of the loop shows nothing until that build ends; the loop's build is the work the call needs done first.
 - **Cancel.** The cancel token of the call stops its claim while it waits, and sends the running `oxabl build` a `SIGINT`, as the editor's cancel does. `oxabl build` lets its busy workers finish their unit and stops them, and exits 130. **oxabl: Cancel Build**, `stop`, a change of the folders (a root that goes away) and the end of the window (`dispose`) stop a tool build too, also a call that still waits behind the build of the loop: the `Root` keeps its claim and a flag (`toolClaim`, `toolAborted`), so the call is given up and starts no build when the loop's build has ended. A cancelled call is a `CancellationError`.
 - **What the person sees.** The confirmation (`buildPreparation`) names the project folder, the worker command that `oxabl build --print-config --json` reports, read when the question is asked and with the same `oxabl.build.args` as the build, the `[build.workers].env` entries (each `NAME=value` in a code span, since they also change what runs: `LD_PRELOAD`, the `PROPATH`, the startup parameters; every name is listed and a long value may be cut, a list that is too long for the question shows the names alone, and a list that is still too long is cut and marked, and no build may follow that question), where the r-code goes (the output directory, or beside the source files) and the files it treats as changed. Every word that the model can choose is in a code span that it cannot end. The question comes every time. An untrusted workspace, a file outside the folder, a folder with no project that builds and a setup that cannot be read ask nothing and do nothing: the answer says why. The call is fail closed. `prepareInvocation` remembers the plan that it asked about (`BuildConfirmations`, keyed by the input), and `invoke` takes it once, reads the project and its setup again, and builds only when they are the same (`samePlan`: the root, the files, the command, its environment and the r-code place). A call with no remembered question (the setup could not be read, no question was put, or the list of environment entries was cut), and a call whose project changed after the question, build nothing and say so. A call that waits for the build loop reads the setup once more when it has the root, right before the build starts, and builds only when `samePlan` still holds (`runTool` takes this check, `recheck`). A remembered plan means that a question was put, not that the person answered it: VS Code shows no dialog for an auto-approved tool and gives no signal that tells the two apart. A remembered plan lives for five minutes (`CONFIRMATION_TTL_MS`), so a question that was denied cannot approve a later call. The question is not a boundary against an agent that can edit `oxabl.toml`: `oxabl.build.enable` is on by default, and a change of `oxabl.toml` starts a build of the loop with no question. The check closes the gap between the question and the build for a person who watches, and no more. `oxabl build` itself reads `oxabl.toml` again when it starts, so a change in the last moment before the start is still possible. The status bar and the Problems panel show a tool build as they show the loop's (`oxabl build` source). It shows no notification: the agent reports.
-- **The answer.** The counts, `Build of <root> succeeded|failed: N compiled, N fetched from a cache, N up to date, N failed[, N skipped (...)]`, the named files, up to ten notes, and for each failed unit (at most 20) `failed: <unit>` and its messages (at most 20) as `file:line:column: severity: text (number)`, cut at 32 KiB as every answer is. The counts and the lines come from the report of the build (`--report`), and are the lines that the `build` tool of `oxabl mcp` writes. A build that failed to compile a unit is an answer; one that could not run (a bad configuration, a lock that another build holds, a binary that is too old) says why. No project that builds, an untrusted workspace and a busy root are answers too.
+- **The answer.** The counts, `Build of <root> succeeded|failed: N compiled, N fetched from a cache, N up to date, N failed[, N skipped (...)]`, the named files, up to ten notes, for each failed unit (at most 20) `failed: <unit>` and its messages (at most 20) as `file:line:column: severity: text (number)`, and for each other unit with messages (at most 20, up-to-date and fetched units included) `messages: <unit> (compiled|fetched|up to date)` and its messages, cut at 32 KiB as every answer is. The counts and the lines come from the report of the build (`--report`), and are the lines that the `build` tool of `oxabl mcp` writes. A build that failed to compile a unit is an answer; one that could not run (a bad configuration, a lock that another build holds, a binary that is too old) says why. No project that builds, an untrusted workspace and a busy root are answers too.
 
 The loop's own build stays as it was: it does not name files, it yields, and it waits for the lock for an hour.
 
@@ -1305,9 +1415,24 @@ not repeat it at every start) when the reason names a missing setting (`needs [`
 or a tenth of the workspace has no key: such a project compiles that share at
 every save. Encrypted source has no key by nature, so a few such units only
 show in the tooltip and the log. Compiler messages go to a diagnostic
-collection `oxabl build`: each unit's set is replaced at its `unit-finished`
-and cleared at its `unit-fetched` (a cache gives no messages), and a cancelled
-build keeps the sets of the units it did not reach. One notification shows when
+collection `oxabl build`: each unit's set is replaced by the `message` events
+that come before its `unit-finished`, `unit-fetched` or `unit-up-to-date`. A
+fetched or up-to-date unit has the messages of the compile that made its
+outputs, so the warnings of a project come back at the first build after the
+editor starts, which finds every unit up to date. `MessageStore` skips a set
+equal to the stored one and keeps a second index by file, so a build in which
+no message changed makes no `diagnostics.set` call and a call costs the
+messages of its file. A message file is relative to the root, or absolute (an
+include of the worker's installation, which stays where the compiler put it and is
+never joined under the root); a name in canonical form that no build resolved
+(`$DLC/...`, `$LIB:...`) gets no diagnostic. When `build-started` says
+`kept_messages` and the build ends with exit 0, every unit that the build gave
+no messages has none now, and its set is cleared; a failed or cancelled build
+keeps the sets of the units it did not reach. An older `oxabl` sends no
+messages for a fetched unit and no `unit-up-to-date`: its fetched units are
+cleared, and nothing else is. **Show Build Log** opens the `oxabl build`
+output channel, which holds the text of each build of the window (the same
+text as `<state>/logs/<build id>/build.log`, see `docs/build-output.md`). One notification shows when
 the first build of the window ends; later builds show the status bar only. A
 success is told once per root (`workspaceState`), because "N units up to date"
 at every start tells nothing; a failure is told in every window. On

@@ -55,7 +55,7 @@ Open issues, by theme. Get the live list with `gh issue list --state open --limi
 
 - **`WorkspaceIndex` has four queries** (`class`, `class_members`, `program`, `shared_producer`) plus the defaulted `searches_any_path`. Answers are `Found`, `NotFound`, `Unusable`, or `Unknowable`. A client that cannot answer says `NotFound`. There is no narrower trait.
 - **It has no `Send + Sync` bound, on purpose.** A salsa-backed index borrows the database handle, and salsa makes a database `Send` but not `Sync`. `BatchIndex` pins its own `Send + Sync` in a test.
-- **No `salsa` in `oxabl_index` or `oxabl_pipeline`.** The umbrella re-exports the pipeline, and the browser bundle builds through the umbrella. Only `oxabl_daemon` depends on salsa (pinned `=0.28.1`).
+- **No `salsa` in `oxabl_index` or `oxabl_pipeline`.** The umbrella re-exports the pipeline, and the browser bundle builds through the umbrella. Only `oxabl_daemon` depends on salsa (pinned `=0.28.5`).
 - **Unresolved reasons are four-valued.** `AbsentFromWorkspace` is a real path-search miss. `PresentButUnusable` means the name exists and cannot be used from here. `undefined-symbol` reports only the first. Its reason match is exhaustive, so a new variant fails to compile in that rule.
 - **`index_loaded` is derived from the handle.** Only `NullIndex` reports `IndexRevision::ABSENT`. An index with no search path answers `NotFound` without looking, so that miss stays `External`.
 - **A recovered parse yields no facts.** `index_file` returns `FileFacts::unparseable` when the parse recovered any error. A wrong fact mis-attributes symbols. A missing one stays silent.

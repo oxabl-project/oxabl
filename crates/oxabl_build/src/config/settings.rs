@@ -32,7 +32,13 @@ pub struct BuildSettings {
 
 impl BuildSettings {
     /// Lower `config` for the workspace at the absolute path `root`.
-    pub fn lower(config: &WorkspaceConfig, root: &Path) -> Result<Self, BuildError> {
+    /// `dlc_from_environment` is the value of `OXABL_DLC_SOURCES`, which wins over
+    /// `[workspace.sources].dlc`; this function reads no environment.
+    pub fn lower(
+        config: &WorkspaceConfig,
+        root: &Path,
+        dlc_from_environment: Option<&Path>,
+    ) -> Result<Self, BuildError> {
         let build = &config.build;
         let state_dir = under_root(root, "[build].state", &build.state)?;
         let store_dir = match BuildConfig::directory(&build.store) {
@@ -64,6 +70,7 @@ impl BuildSettings {
             )
             .map_err(|error| BuildError::Usage(format!("[run].command {error}")))?;
         }
+        lower_scratch(&build.scratch)?;
         let sources = &config.workspace.sources;
         let source_excludes = Excludes::new(&sources.exclude).map_err(BuildError::Usage)?;
         let build_excludes =
@@ -78,7 +85,7 @@ impl BuildSettings {
             root: root.to_path_buf(),
             state_dir,
             store_dir,
-            dlc: dlc_sources(sources.dlc.as_deref(), root),
+            dlc: dlc_sources(dlc_from_environment, sources.dlc.as_deref(), root),
             unit_directories,
             excludes,
             source_excludes,
@@ -86,6 +93,25 @@ impl BuildSettings {
             encrypted_reads: declared_reads(&build.encrypted_reads)?,
         })
     }
+}
+
+/// Checks the placeholders of `[build.scratch]`. An unset key is not an
+/// error here: the commands that need a scratch database say so when they run.
+fn lower_scratch(scratch: &oxabl_workspace::BuildScratch) -> Result<(), BuildError> {
+    for (key, argv, names) in [
+        ("[build.scratch].create", &scratch.create, &["db"][..]),
+        (
+            "[build.scratch].command",
+            &scratch.command,
+            &["db", "root", "program"][..],
+        ),
+    ] {
+        if !argv.is_empty() {
+            crate::worker::command::validate_names(argv, names)
+                .map_err(|error| BuildError::Usage(format!("{key} {error}")))?;
+        }
+    }
+    Ok(())
 }
 
 /// `path` as a directory under `root`: relative and never leaving it.

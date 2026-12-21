@@ -109,6 +109,8 @@ pub(crate) struct RawRef {
     /// Where the statement starts.
     pub origin: u32,
     pub context: u32,
+    /// The statement of a reference that a token scan found.
+    pub stmt: Option<NodeId>,
 }
 
 #[derive(Debug, Clone)]
@@ -201,6 +203,12 @@ pub(crate) struct Collected {
     /// Block statements whose header names buffers: `(unit, block)` to the
     /// references of the header's own phrases (strong, weak).
     pub block_phrases: FxHashMap<(UnitId, BlockId), SmallVec<[u32; 2]>>,
+    /// The source is an include file checked alone: the includer may define
+    /// names it does not show.
+    pub fragment: bool,
+    /// An include did not arrive: the text it held may define a temp-table or
+    /// buffer of any name.
+    pub lost_include: bool,
 }
 
 /// A token without its value: what the scans need, cheap to copy.
@@ -248,7 +256,11 @@ pub(crate) fn collect(
         units_of,
         elided: options.elided,
         fragment: options.fragment,
-        out: Collected::default(),
+        out: Collected {
+            fragment: options.fragment,
+            lost_include: !options.elided_includes.is_empty(),
+            ..Collected::default()
+        },
     };
     let main = UnitId::from_index(0);
     c.list(program, main, BlockId::ROUTINE, &mut SmallVec::new());
@@ -626,6 +638,19 @@ impl<'a> Collector<'a> {
                 self.buffer_ref(unit, block, target, None, context);
                 let spans = Spans {
                     consumed: &[from.span.cover(target.span)],
+                    ..Spans::default()
+                };
+                self.scan_stmt(s.span, place, spans, context);
+            }
+            // An `EXCEPT` entry names a field the statement leaves out: it is
+            // not displayed, so it is not a reference.
+            SK::Display { except, .. } if !except.is_empty() => {
+                let context = self.context(enclosing);
+                let except = self.pools.exprs(*except);
+                let first = self.pools.expr(except[0]).span;
+                let last = self.pools.expr(except[except.len() - 1]).span;
+                let spans = Spans {
+                    consumed: &[first.cover(last)],
                     ..Spans::default()
                 };
                 self.scan_stmt(s.span, place, spans, context);
@@ -1064,6 +1089,7 @@ impl<'a> Collector<'a> {
             origin: name.span.start,
             form: Form::Known,
             context,
+            stmt: None,
         })
     }
 
@@ -1317,6 +1343,7 @@ impl<'a> Collector<'a> {
                 origin: s.span.start,
                 form: Form::Known,
                 context,
+                stmt: None,
             });
             own.push(r);
         }
@@ -1336,6 +1363,7 @@ impl<'a> Collector<'a> {
                 origin: s.span.start,
                 form: Form::Known,
                 context,
+                stmt: None,
             });
             own.push(r);
             let end = match toks.get(prange.end) {
@@ -1483,6 +1511,9 @@ impl<'a> Collector<'a> {
         } else {
             form
         };
+        // The names of an `EXCEPT` list are fields the statement leaves out,
+        // so they are no reference, read or write.
+        let except = self.except_names(first, toks);
         let scan = Scan {
             unit,
             block,
@@ -1492,11 +1523,43 @@ impl<'a> Collector<'a> {
             form,
             write,
             writes: &writes,
-            consumed: &[],
+            consumed: except.as_slice(),
             targets: &[],
             context,
         };
         self.scan(range, &scan);
+    }
+
+    /// The span of each name of the `EXCEPT` list of an `UPDATE`, `SET`,
+    /// `IMPORT`, `INSERT` or `EXPORT`.
+    fn except_names(&self, first: Kind, toks: &[Token]) -> SmallVec<[Span; 4]> {
+        let mut spans = SmallVec::new();
+        if !matches!(
+            first,
+            Kind::Update | Kind::Set | Kind::Import | Kind::Insert | Kind::Export
+        ) {
+            return spans;
+        }
+        let Some(at) = toks.iter().position(|t| t.kind == Kind::Except) else {
+            return spans;
+        };
+        let record = at.checked_sub(1).map_or("", |i| self.text(&toks[i]));
+        let list = crate::except::except_list(self.src, at + 1, record, |i| {
+            toks.get(i).map(|t| (t.kind, t.start, t.end))
+        });
+        // A list that is not understood consumes nothing: the names stay
+        // references, so a name of another record keeps its use.
+        if !list.complete {
+            return spans;
+        }
+        for name in list.names {
+            let (a, b) = (&toks[name.start], &toks[name.end - 1]);
+            let (Ok(start), Ok(end)) = (u32::try_from(a.start), u32::try_from(b.end)) else {
+                continue;
+            };
+            spans.push(Span { start, end });
+        }
+        spans
     }
 
     /// `DEFINE QUERY q FOR b1, b2` and `DEFINE WORK-TABLE`; other definitions
@@ -1620,6 +1683,7 @@ impl<'a> Collector<'a> {
                 origin: s.span.start,
                 form: Form::Known,
                 context,
+                stmt: None,
             });
             self.out.contexts[context as usize]
                 .phrase
@@ -1881,6 +1945,7 @@ impl<'a> Collector<'a> {
                 origin: sc.origin,
                 form: sc.form,
                 context: sc.context,
+                stmt: Some(sc.stmt),
             });
             i = end;
         }

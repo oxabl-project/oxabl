@@ -15,6 +15,7 @@ import { readRootConfig, type RootConfig } from "./cli";
 import {
   BuildProgress,
   MessageStore,
+  messagePath,
   finishedText,
   renderStatus,
   shouldWarnUnkeyed,
@@ -555,7 +556,15 @@ export class BuildController implements vscode.Disposable {
         return;
       }
       for (const effect of progress.apply(event)) {
-        this.applyMessages(root, effect.unit, effect.kind === "messages" ? effect.messages : []);
+        if (effect.kind === "messages") {
+          this.applyMessages(root, effect.unit, effect.messages);
+        } else {
+          const keep = new Set(effect.units);
+          root.messages
+            .units()
+            .filter((unit) => !keep.has(unit))
+            .forEach((unit) => this.applyMessages(root, unit, []));
+        }
       }
       if (progress.total !== undefined) {
         root.status = { phase: "building", progress, unkeyed: root.unkeyed };
@@ -684,7 +693,11 @@ export class BuildController implements vscode.Disposable {
   /** Replace the messages of one unit and refresh the diagnostics of the files it touched. */
   private applyMessages(root: Root, unit: string, messages: BuildMessage[]): void {
     for (const file of root.messages.set(unit, messages)) {
-      const uri = vscode.Uri.file(path.join(root.dir, file));
+      const where = messagePath(root.dir, file);
+      if (where === undefined) {
+        continue;
+      }
+      const uri = vscode.Uri.file(where);
       this.diagnostics.set(
         uri,
         root.messages.forFile(file).map((m) => {

@@ -1,0 +1,15 @@
+ADD TABLE "old"
+  AREA "Data"
+  LABEL "Old"
+  DUMP-NAME "old"
+
+ADD FIELD "amount" OF "old" AS decimal
+  FORMAT ">>9.99"
+  DECIMALS 2
+
+ADD INDEX "pk" ON "old"
+  AREA "Data"
+  PRIMARY
+  INDEX-FIELD "amount" ASCENDING
+
+.

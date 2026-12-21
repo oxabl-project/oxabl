@@ -31,15 +31,35 @@ fn refusal(variable: &str) -> RemoteError {
     ))
 }
 
+/// Why the client cannot use the configuration: an attempt to override the
+/// root of trust and a `cache.toml` that it cannot read stop the build; any
+/// other failure leaves the build without the remote cache.
+fn config_error(error: ConfigError) -> RemoteError {
+    match error {
+        ConfigError::TrustOverride(variable) => refusal(variable),
+        // A file that is there and refused is a mistake in the repository. As a
+        // note it hides in CI, where every unit then compiles.
+        // The client's texts for these two name the client crate, which an
+        // oxabl user does not install: say what to do with oxabl.
+        ConfigError::NewerFormat { found, reads, .. } => RemoteError::Refused(format!(
+            "cannot use .oxabl/cache.toml: it has format {found}, and this oxabl reads format {reads} or lower; upgrade oxabl"
+        )),
+        ConfigError::UnknownKey(key) => RemoteError::Refused(format!(
+            "cannot use .oxabl/cache.toml: unknown key `{key}`; the file may need a newer oxabl"
+        )),
+        ConfigError::Parse(_) | ConfigError::Invalid(_) | ConfigError::NotRegularFile(_) => {
+            RemoteError::Refused(format!("cannot use .oxabl/cache.toml: {error}"))
+        }
+        other => RemoteError::Unavailable(other.to_string()),
+    }
+}
+
 impl RemoteCache {
     /// Opens the cache that `<root>/.oxabl/cache.toml` names. An attempt to
-    /// override the root of trust is refused; any other failure is
-    /// unavailable.
+    /// override the root of trust and a `cache.toml` that the client refuses
+    /// are refused; any other failure is unavailable.
     pub fn open(root: &Path, idle_timeout: Duration) -> Result<RemoteCache, RemoteError> {
-        let config = Config::from_repo(root).map_err(|error| match error {
-            ConfigError::TrustOverride(variable) => refusal(variable),
-            other => RemoteError::Unavailable(other.to_string()),
-        })?;
+        let config = Config::from_repo(root).map_err(config_error)?;
         let runtime = Builder::new_multi_thread()
             .enable_all()
             .build()

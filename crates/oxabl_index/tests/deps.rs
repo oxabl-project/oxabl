@@ -17,7 +17,7 @@ use oxabl_index::{
 };
 use oxabl_parser::Parser;
 use oxabl_schema::Schema;
-use oxabl_schema::test_support::customer_schema;
+use oxabl_schema::test_support::{customer_schema, schema_from_df};
 use oxabl_semantic::{AnalysisContext, NullIndex, Semantic, UnresolvedReason, analyze_file};
 use oxabl_workspace::InMemoryFileSystem;
 
@@ -810,6 +810,7 @@ fn conditional(name: &str, at: Option<u32>) -> ConditionalInclude {
             condition: "FALSE".to_string(),
         }],
         computed_name: false,
+        decided: false,
     }
 }
 
@@ -978,4 +979,70 @@ fn a_table_inside_a_format_option_expression_is_an_edge() {
         }
     }
     assert!(missing.is_empty(), "no table edge for: {missing:#?}");
+}
+
+const SEQUENCES_DF: &str = "ADD SEQUENCE \"Cust-Seq\"\n  INITIAL 1\n  INCREMENT 1\n\n\
+                            ADD SEQUENCE \"Order-Seq\"\n  INITIAL 1\n  INCREMENT 1\n";
+
+/// The schema-sequence edges of `source`, analysed against two sequences.
+fn sequence_edges(source: &str) -> Vec<String> {
+    let schema = schema_from_df(SEQUENCES_DF);
+    let semantic = analyse(source, &schema, &NullIndex);
+    let edges = build_edge_set(&inputs(&semantic, &schema, &[], &[], &[]));
+    targets(EdgeKind::SchemaSequence, &edges)
+}
+
+#[test]
+fn a_sequence_read_is_an_edge_keyed_by_folded_name() {
+    let both = "DEFINE VARIABLE i AS INT64 NO-UNDO.\n\
+                i = NEXT-VALUE(Cust-Seq).\n\
+                i = CURRENT-VALUE(CUST-SEQ).\n\
+                i = NEXT-VALUE(order-seq).\n";
+    assert_eq!(sequence_edges(both), vec!["cust-seq", "order-seq"]);
+    // A sequence the schema lacks has no edge, and a file that reads none has none.
+    assert!(
+        sequence_edges("DEFINE VARIABLE i AS INT64 NO-UNDO.\ni = NEXT-VALUE(nope).\n").is_empty()
+    );
+    assert!(sequence_edges("MESSAGE \"x\".\n").is_empty());
+}
+
+#[test]
+fn a_dynamic_sequence_call_is_an_edge_to_every_sequence() {
+    for call in [
+        "DYNAMIC-NEXT-VALUE(name, \"db\")",
+        "DYNAMIC-CURRENT-VALUE(name)",
+    ] {
+        let source = format!(
+            "DEFINE VARIABLE name AS CHARACTER NO-UNDO.\nDEFINE VARIABLE i AS INT64 NO-UNDO.\ni = {call}.\n"
+        );
+        assert_eq!(sequence_edges(&source), vec!["*"], "{call}");
+    }
+}
+
+#[test]
+fn a_dynamic_call_with_a_literal_name_is_an_edge_to_that_sequence_only() {
+    // The literal names one sequence of the schema: no other sequence can be read.
+    let literal = "DEFINE VARIABLE i AS INT64 NO-UNDO.\ni = DYNAMIC-NEXT-VALUE(\"Cust-Seq\").\n";
+    assert_eq!(sequence_edges(literal), vec!["cust-seq"]);
+    let current =
+        "DEFINE VARIABLE i AS INT64 NO-UNDO.\ni = DYNAMIC-CURRENT-VALUE(\"Order-Seq\", \"db\").\n";
+    assert_eq!(sequence_edges(current), vec!["order-seq"]);
+    // Control: a computed operand, in the same file as a literal one, still can
+    // read any sequence.
+    let both = "DEFINE VARIABLE name AS CHARACTER NO-UNDO.\nDEFINE VARIABLE i AS INT64 NO-UNDO.\n\
+                i = DYNAMIC-NEXT-VALUE(\"Cust-Seq\").\ni = DYNAMIC-NEXT-VALUE(name).\n";
+    assert_eq!(sequence_edges(both), vec!["*", "cust-seq"]);
+    // An operand that is no plain string literal is computed.
+    let joined =
+        "DEFINE VARIABLE i AS INT64 NO-UNDO.\ni = DYNAMIC-NEXT-VALUE(\"Cust\" + \"-Seq\").\n";
+    assert_eq!(sequence_edges(joined), vec!["*"]);
+    // A literal names one sequence, also when the schema lacks it: no edge at all.
+    let unknown = "DEFINE VARIABLE i AS INT64 NO-UNDO.\ni = DYNAMIC-NEXT-VALUE(\"Nope-Seq\").\n";
+    assert!(sequence_edges(unknown).is_empty());
+}
+
+#[test]
+fn a_plain_sequence_call_is_no_edge_to_every_sequence() {
+    let source = "DEFINE VARIABLE i AS INT64 NO-UNDO.\ni = NEXT-VALUE(Cust-Seq).\ni = CURRENT-VALUE(Order-Seq).\n";
+    assert!(!sequence_edges(source).contains(&"*".to_string()));
 }

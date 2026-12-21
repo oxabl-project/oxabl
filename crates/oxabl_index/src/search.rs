@@ -281,7 +281,7 @@ pub const BARE_PROGRAM_EXTENSIONS: &[&str] = &["p", "w"];
 /// source is not searched: the runtime runs the r-code, and a build may write
 /// that file at any time, so it is never read as source and its absence is
 /// never a fact of the workspace.
-fn names_rcode(target: &str) -> bool {
+pub(crate) fn names_rcode(target: &str) -> bool {
     target
         .rsplit(['/', '\\'])
         .next()

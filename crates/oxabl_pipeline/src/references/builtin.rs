@@ -292,6 +292,8 @@ impl Navigation<'_, '_> {
                 Some(place) => found.push(Occurrence {
                     place,
                     declaration: false,
+                    abbreviated: false,
+                    write: false,
                     expanded: span,
                 }),
                 None => unplaced += 1,

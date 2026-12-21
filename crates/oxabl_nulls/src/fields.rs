@@ -100,7 +100,7 @@ pub(crate) fn collect(source: &str, input: &FieldSources<'_>) -> FxHashMap<UnitI
         if field.extent.is_some() || field.mandatory || !field.initial_is_unknown() {
             continue;
         }
-        let key = format!("{}\0{}", r.buffer.index(), field.name.as_ref());
+        let key = format!("{}\0{}", r.buffer.index(), field.name.as_str());
         let unit = out.entry(r.unit).or_default();
         if seen.insert((r.unit, key.clone())) {
             let shared =

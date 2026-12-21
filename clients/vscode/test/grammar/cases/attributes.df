@@ -1,0 +1,112 @@
+# SYNTAX TEST "source.df" "attribute keywords, modifiers, constants and numbers"
+
+ADD FIELD "WarehouseNum" OF "Bin" AS integer
+  FORMAT "zzzzzzzzz9"
+# ^^^^^^ source.df entity.other.attribute-name.df
+#        ^^^^^^^^^^^^ source.df string.quoted.double.df
+  POSITION 2
+# ^^^^^^^^ source.df entity.other.attribute-name.df
+#          ^ source.df constant.numeric.df
+  MAX-WIDTH 4
+# ^^^^^^^^^ source.df entity.other.attribute-name.df
+#           ^ source.df constant.numeric.df
+  COLUMN-LABEL-SA "x"
+# ^^^^^^^^^^^^^^^ source.df entity.other.attribute-name.df
+  LABEL-SA "x"
+# ^^^^^^^^ source.df entity.other.attribute-name.df
+  LABEL "x"
+# ^^^^^ source.df entity.other.attribute-name.df
+  DECIMALS 10
+# ^^^^^^^^ source.df entity.other.attribute-name.df
+#          ^^ source.df constant.numeric.df
+  DECIMALS -2
+#          ^^ source.df constant.numeric.df
+  INITIAL 1.5
+#         ^^^ source.df constant.numeric.df
+  LOB-AREA "Lobs"
+# ^^^^^^^^ source.df entity.other.attribute-name.df
+  LOB-SIZE "100M"
+# ^^^^^^^^ source.df entity.other.attribute-name.df
+  CLOB-CODEPAGE "utf-8"
+# ^^^^^^^^^^^^^ source.df entity.other.attribute-name.df
+  MANDATORY
+# ^^^^^^^^^ source.df entity.other.attribute-name.df
+  CASE-SENSITIVE
+# ^^^^^^^^^^^^^^ source.df entity.other.attribute-name.df
+  NOT-CASE-SENSITIVE
+# ^^^^^^^^^^^^^^^^^^ source.df entity.other.attribute-name.df
+  ORDER 20
+# ^^^^^ source.df entity.other.attribute-name.df
+  VALEXP "CAN-FIND(item OF bin)"
+# ^^^^^^ source.df entity.other.attribute-name.df
+  VALMSG "Item must be on file"
+# ^^^^^^ source.df entity.other.attribute-name.df
+  NULL-ALLOWED
+# ^^^^^^^^^^^^ source.df entity.other.attribute-name.df
+  VIEW-AS "x"
+# ^^^^^^^ source.df entity.other.attribute-name.df
+  SQL-WIDTH 8
+# ^^^^^^^^^ source.df entity.other.attribute-name.df
+  LENGTH 0
+# ^^^^^^ source.df entity.other.attribute-name.df
+  EXTENT 3
+# ^^^^^^ source.df entity.other.attribute-name.df
+  FIELD-TRIGGER "ASSIGN" OVERRIDE PROCEDURE "fassign.p" CRC "?"
+# ^^^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#                        ^^^^^^^^ source.df keyword.other.df
+#                                 ^^^^^^^^^ source.df keyword.other.df
+#                                                       ^^^ source.df keyword.other.df
+#                                                           ^^^ source.df string.quoted.double.df
+  TABLE-TRIGGER "DELETE" NO-OVERRIDE PROCEDURE "d.p" CRC "42"
+# ^^^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#                        ^^^^^^^^^^^ source.df keyword.other.df
+  AREA "Order"
+# ^^^^ source.df entity.other.attribute-name.df
+  DUMP-NAME "bin"
+# ^^^^^^^^^ source.df entity.other.attribute-name.df
+  BUFFER-POOL "Alternate"
+# ^^^^^^^^^^^ source.df entity.other.attribute-name.df
+  CATEGORY "x"
+# ^^^^^^^^ source.df entity.other.attribute-name.df
+  MULTITENANT yes
+# ^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#             ^^^ source.df constant.language.df
+  ENCRYPTION no
+# ^^^^^^^^^^ source.df entity.other.attribute-name.df
+#            ^^ source.df constant.language.df
+  CIPHER-NAME AES_CBC_128
+# ^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#             ^^^^^^^^^^^ source.df - constant.numeric.df
+  CYCLE-ON-LIMIT no
+# ^^^^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#                ^^ source.df constant.language.df
+  MIN-VAL 1000
+# ^^^^^^^ source.df entity.other.attribute-name.df
+#         ^^^^ source.df constant.numeric.df
+ADD UNIQUE INDEX "i" ON "t"
+  INACTIVE
+# ^^^^^^^^ source.df keyword.other.df
+  PRIMARY
+# ^^^^^^^ source.df keyword.other.df
+  WORD
+# ^^^^ source.df keyword.other.df
+  IS-LOCAL
+# ^^^^^^^^ source.df entity.other.attribute-name.df
+  INDEX-FIELD "CustNum" ASCENDING
+# ^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#                       ^^^^^^^^^ source.df keyword.other.df
+  INDEX-FIELD "CustNum" DESCENDING ABBREVIATED
+#                       ^^^^^^^^^^ source.df keyword.other.df
+#                                  ^^^^^^^^^^^ source.df keyword.other.df
+  INDEX-FIELD "CustNum" ASCENDING UNSORTED
+#                                 ^^^^^^^^ source.df keyword.other.df
+  INITIAL ?
+#         ^ source.df constant.language.df
+  INITIAL "?"
+#         ^^^ source.df string.quoted.double.df - constant.language.df
+  x-LABEL ORDERED LABELS
+# ^^^^^^^ source.df - entity.other.attribute-name.df
+#         ^^^^^^^ source.df - entity.other.attribute-name.df
+#                 ^^^^^^ source.df - entity.other.attribute-name.df
+  max-width 4
+# ^^^^^^^^^ source.df entity.other.attribute-name.df

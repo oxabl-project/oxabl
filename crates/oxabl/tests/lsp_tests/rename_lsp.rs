@@ -333,15 +333,19 @@ const READS: &str = "DEFINE VARIABLE iNum AS INTEGER NO-UNDO.\n\
     iNum = Item.ItemNum.\n";
 
 #[test]
-fn a_database_table_or_field_is_not_renamed_and_a_clashing_name_is_refused() {
+fn a_database_table_or_field_is_renamed_with_its_schema_and_a_clashing_name_is_refused() {
     let ws = Workspace::configured(SHOP_CONFIG, &[("db/shop.df", SHOP), ("r.p", READS)]);
     let file = ws.path("r.p");
     let mut session = Session::start(&ws.root);
     session.open(&file, READS);
-    let message = refused(&mut session, &file, READS, "Item NO-LOCK", 0, "Thing");
-    assert!(message.contains("database table"), "{message}");
-    let message = refused(&mut session, &file, READS, "ItemNum", 0, "Number");
-    assert!(message.contains("database table or field"), "{message}");
+    // A table or a field of the schema is renamed with its `.df`: the edit is
+    // the one of `schema_rename_lsp`.
+    let files = renamed(&mut session, &file, READS, "Item NO-LOCK", 0, "Thing");
+    assert!(files[&ws.path("db/shop.df")].contains("ADD TABLE \"Thing\""));
+    assert!(files[&file].contains("FIND FIRST Thing NO-LOCK"));
+    let files = renamed(&mut session, &file, READS, "ItemNum", 0, "Number");
+    assert!(files[&ws.path("db/shop.df")].contains("ADD FIELD \"Number\" OF \"Item\""));
+    assert!(files[&file].contains("Item.Number"));
     // A variable may not take the name of a table or of a field.
     let message = refused(&mut session, &file, READS, "iNum =", 0, "Item");
     assert!(message.contains("name of a database table"), "{message}");
@@ -513,6 +517,30 @@ fn a_call_through_a_handle_that_oxabl_cannot_follow_makes_the_rename_refuse() {
     session.open(&lib, LIB);
     let files = renamed(&mut session, &lib, LIB, "helper.", 0, "assist");
     assert!(files[&lib].contains("PROCEDURE assist:"), "{files:?}");
+}
+
+#[test]
+fn a_run_of_r_code_that_sets_a_handle_makes_the_rename_of_its_routines_refuse() {
+    const RCODE_MAIN: &str = "DEFINE VARIABLE hLib AS HANDLE NO-UNDO.\n\
+        RUN lib.r PERSISTENT SET hLib.\n\
+        RUN doWork IN hLib.\n";
+    const ELSEWHERE: &str = "PROCEDURE doIt:\nEND PROCEDURE.\n";
+    let ws = Workspace::new(&[
+        ("lib.p", LIB),
+        ("main.p", RCODE_MAIN),
+        ("elsewhere.p", ELSEWHERE),
+    ]);
+    let lib = ws.path("lib.p");
+    let mut session = Session::start(&ws.root);
+    session.open(&lib, LIB);
+    // The call in `main.p` runs `lib.p` as r-code, and no search reaches it.
+    let message = refused(&mut session, &lib, LIB, "doWork:", 0, "doTask");
+    assert!(message.contains("RUN of r-code"), "{message}");
+    // No `RUN` names r-code of this program: the rename goes through.
+    let other = ws.path("elsewhere.p");
+    session.open(&other, ELSEWHERE);
+    let files = renamed(&mut session, &other, ELSEWHERE, "doIt:", 0, "doThat");
+    assert!(files[&other].contains("PROCEDURE doThat:"), "{files:?}");
 }
 
 const STRINGS: &str = "DEFINE TEMP-TABLE ttEmp NO-UNDO\n\

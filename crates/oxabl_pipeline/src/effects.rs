@@ -14,7 +14,8 @@ use oxabl_index::{
     calls::{CallTarget, Callee, UnknownCall},
 };
 use oxabl_lint::CalleeSummaries;
-use oxabl_semantic::AnalysisContext;
+use oxabl_semantic::{AnalysisContext, SourceContext};
+use oxabl_workspace::is_include_fragment;
 
 use crate::{ExpandedUnit, Expansion, LintPipeline, PipelineConfig, ROOT_FILE_ID};
 
@@ -255,13 +256,20 @@ struct Direct {
     fingerprint: u64,
 }
 
+/// The expansion of a file, with its tokens and tree when the caller has them.
+struct Text<'a> {
+    expansion: &'a Expansion,
+    unit: Option<&'a ExpandedUnit>,
+}
+
 fn direct(
     config: &PipelineConfig,
     path: &Path,
-    expansion: &Expansion,
-    unit: Option<&ExpandedUnit>,
+    text: Text<'_>,
     index: &BatchIndex<'_>,
+    detail: oxabl_effects::Detail,
 ) -> Option<Direct> {
+    let Text { expansion, unit } = text;
     let expanded = expansion.expanded()?;
     let text = expanded.text.as_str();
     let parsed;
@@ -282,7 +290,13 @@ fn direct(
             (parsed.0.as_slice(), &parsed.1)
         }
     };
+    let source_context = if is_include_fragment(path) {
+        SourceContext::IncludeFragment
+    } else {
+        SourceContext::CompilationUnit
+    };
     let mut ctx = AnalysisContext::new(ROOT_FILE_ID, text, &config.schema, &program.pools)
+        .with_source_context(source_context)
         .with_tokens(tokens)
         .with_parse_recovered(!program.errors.is_empty())
         .with_elided(expanded.elided_offsets())
@@ -290,6 +304,7 @@ fn direct(
         .with_index(index);
     ctx.schema_loaded = config.schema_loaded;
     let shared = oxabl_lint::RunShared::default();
+    shared.fields_read(detail == oxabl_effects::Detail::Fields);
     let effects = shared.effects(program.statements, &ctx).clone();
     let root_units: Vec<Option<oxabl_ast::Span>> = effects
         .units()
@@ -375,7 +390,28 @@ impl LintPipeline<'_> {
         expansion: &Expansion,
         known: &[PathBuf],
     ) -> WorkspaceEffects {
-        self.summaries_from(self.file().map(|root| (root, expansion, None)), known, 1)
+        self.summaries_from(
+            self.file().map(|root| (root, expansion, None)),
+            known,
+            1,
+            oxabl_effects::Detail::Fields,
+        )
+    }
+
+    /// [`build_effect_summaries`](Self::build_effect_summaries) for a lint run:
+    /// the table level only, as
+    /// [`build_workspace_effect_summaries`](Self::build_workspace_effect_summaries).
+    pub(crate) fn build_lint_effect_summaries(
+        &self,
+        expansion: &Expansion,
+        known: &[PathBuf],
+    ) -> WorkspaceEffects {
+        self.summaries_from(
+            self.file().map(|root| (root, expansion, None)),
+            known,
+            1,
+            oxabl_effects::Detail::Tables,
+        )
     }
 
     /// [`build_effect_summaries`](Self::build_effect_summaries) that reads the
@@ -388,14 +424,14 @@ impl LintPipeline<'_> {
         known: &[PathBuf],
     ) -> WorkspaceEffects {
         let root = self.file().map(|root| (root, expansion, Some(unit)));
-        self.summaries_from(root, known, 1)
+        self.summaries_from(root, known, 1, oxabl_effects::Detail::Fields)
     }
 
     /// Build the summaries of `known` and the programs they reach, every file
     /// read from disk. A batch run builds this once and hands it to each of its
     /// handles with [`with_effect_summaries`](Self::with_effect_summaries).
     pub fn build_workspace_effect_summaries(&self, known: &[PathBuf]) -> WorkspaceEffects {
-        self.summaries_from(None, known, 1)
+        self.summaries_from(None, known, 1, oxabl_effects::Detail::Fields)
     }
 
     /// [`build_workspace_effect_summaries`](Self::build_workspace_effect_summaries)
@@ -405,7 +441,24 @@ impl LintPipeline<'_> {
         known: &[PathBuf],
         threads: usize,
     ) -> WorkspaceEffects {
-        self.summaries_from(None, known, threads)
+        self.summaries_from(None, known, threads, oxabl_effects::Detail::Fields)
+    }
+
+    /// The summaries that one lint run (`oxabl check`, `oxabl check --watch`)
+    /// hands to each of its files, built on up to `threads` threads. The files
+    /// keep the units and their solved summaries only: the effects are freed
+    /// after the summaries are built ([`oxabl_effects::FileEffects::drop_effects`]).
+    /// The run holds every reachable file for its whole length, and
+    /// [`WorkspaceEffects::file`] answers `callee_summary`, `summaries` and
+    /// `matches`. `effect_lenses` and `routine_markdown` read the effects and
+    /// panic on such a file: hover, lenses and `explain` build the other
+    /// summaries.
+    pub fn build_run_effect_summaries(
+        &self,
+        known: &[PathBuf],
+        threads: usize,
+    ) -> WorkspaceEffects {
+        self.summaries_from(None, known, threads, oxabl_effects::Detail::Tables)
     }
 
     fn summaries_from(
@@ -413,6 +466,7 @@ impl LintPipeline<'_> {
         root: Option<(&Path, &Expansion, Option<&ExpandedUnit>)>,
         known: &[PathBuf],
         threads: usize,
+        detail: oxabl_effects::Detail,
     ) -> WorkspaceEffects {
         let config = self.config();
         let index = BatchIndex::new(self.file_system(), &config.include_paths)
@@ -432,12 +486,17 @@ impl LintPipeline<'_> {
         let load = |path: &PathBuf| {
             oxabl_common::catch_panic(|| {
                 if let Some((_, expansion, unit)) = root.filter(|(r, _, _)| *path == key(r)) {
-                    direct(config, path, expansion, unit, index)
+                    direct(config, path, Text { expansion, unit }, index, detail)
                 } else {
                     fs.read(path).ok().and_then(|text| {
                         let run = LintPipeline::new(config, fs).with_preprocess(preprocess);
                         let handle = run.with_file(path);
-                        direct(config, path, &handle.expand(&text), None, index)
+                        let expansion = handle.expand(&text);
+                        let text = Text {
+                            expansion: &expansion,
+                            unit: None,
+                        };
+                        direct(config, path, text, index, detail)
                     })
                 }
             })
@@ -588,6 +647,13 @@ impl LintPipeline<'_> {
             }
             (nodes, names, callees, remote)
         });
+        if detail == oxabl_effects::Detail::Tables {
+            // The summaries are built: a lint run asks nothing more of the
+            // effects, and holds the file to its end.
+            for f in &mut files {
+                f.effects.drop_effects();
+            }
+        }
         let mut nodes = Vec::with_capacity(size as usize);
         let mut names = Vec::with_capacity(size as usize);
         let mut callees_by_file = Vec::with_capacity(files.len());
@@ -760,6 +826,8 @@ impl Routine {
 
 /// The most table lines a hover lists; the rest are counted.
 const MAX_EFFECT_LINES: usize = 12;
+/// Field names that a routine's hover lists in each of its two field lines.
+const MAX_FIELD_NAMES: usize = 10;
 
 impl WorkspaceEffects {
     /// The database effects of `routine` as Markdown: each table with its
@@ -888,11 +956,38 @@ impl EffectFile {
         if total > MAX_EFFECT_LINES {
             out.push_str(&format!("\n- and {} more", total - MAX_EFFECT_LINES));
         }
+        out.push_str(&self.field_lines(at));
         if !reasons.is_empty() {
             out.push_str(&format!(
                 "\n\n**Incomplete:** effects may be missing: {}.",
                 reasons.join("; ")
             ));
+        }
+        out
+    }
+
+    /// The fields the unit's own statements write and read: `Writes fields:`
+    /// and `Reads fields:` lines, at most [`MAX_FIELD_NAMES`] names each.
+    fn field_lines(&self, at: usize) -> String {
+        let unit = self.effects.units()[at].unit;
+        let mut written = Names::default();
+        let mut read = Names::default();
+        for e in self.effects.unit_effects(unit) {
+            let table = match &e.table {
+                oxabl_scope::Table::Unknown(_) => continue,
+                t => t.name(),
+            };
+            written.add(
+                table,
+                &e.fields.written,
+                e.fields.all_written,
+                &e.fields.except,
+            );
+            read.add(table, &e.fields.read, e.fields.all_read, &[]);
+        }
+        let mut out = String::new();
+        for (label, names) in [("Writes", written), ("Reads", read)] {
+            out.push_str(&names.line(label));
         }
         out
     }
@@ -916,6 +1011,45 @@ impl EffectFile {
         } else {
             format!("{unit} in {file_name}")
         }
+    }
+}
+
+/// The distinct `table.field` names of one hover line, in the order of the
+/// statements. Only the first [`MAX_FIELD_NAMES`] are kept, with the count of
+/// all.
+#[derive(Default)]
+struct Names {
+    shown: Vec<String>,
+    seen: std::collections::HashSet<String>,
+}
+
+impl Names {
+    /// `all` adds `table.*`, or `table.* except a, b` when an `EXCEPT` list
+    /// leaves fields out.
+    fn add(&mut self, table: &str, fields: &[String], all: bool, except: &[String]) {
+        let named = fields.iter().map(|f| format!("{table}.{f}"));
+        let every = match except {
+            [] => format!("{table}.*"),
+            list => format!("{table}.* except {}", list.join(", ")),
+        };
+        for name in named.chain(all.then_some(every)) {
+            if self.seen.insert(name.clone()) && self.shown.len() < MAX_FIELD_NAMES {
+                self.shown.push(name);
+            }
+        }
+    }
+
+    fn line(&self, label: &str) -> String {
+        if self.shown.is_empty() {
+            return String::new();
+        }
+        let more = self.seen.len() - self.shown.len();
+        let more = if more > 0 {
+            format!(", +{more} more")
+        } else {
+            String::new()
+        };
+        format!("\n\n{label} fields: {}{more}", self.shown.join(", "))
     }
 }
 
@@ -944,10 +1078,14 @@ fn partial_text(partial: summary::Partial) -> &'static str {
             EffectUnknown::Dynamic => "a dynamic query or buffer",
             EffectUnknown::SkippedStatement => "a statement oxabl does not read names a table",
             EffectUnknown::UnknownTable => "a read or write of a table the schema does not have",
+            EffectUnknown::UnplacedTable => {
+                "a read or write of a name that may be a table of the schema"
+            }
             EffectUnknown::NoSchema => "no schema is loaded",
             EffectUnknown::UnexpandedInclude => "an include was not expanded",
             EffectUnknown::RecoveredParse => "the parse recovered from an error",
             EffectUnknown::TooComplex => "the analysis reached its work limit",
+            EffectUnknown::DynamicField => "a field named at run time",
         },
         summary::Partial::Call(reason) => match reason {
             UnknownCall::Dynamic => "a dynamic call (`RUN VALUE`, `DYNAMIC-FUNCTION`, ...)",

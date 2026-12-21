@@ -74,6 +74,9 @@ pub(crate) enum Context {
     Where,
     /// After a complete `WHERE` condition: the options of the record phrase.
     PhraseOptions(Phrase),
+    /// Right after the record name of a record phrase, before any option: the
+    /// `OF` phrases that join it with another record.
+    RecordOptions,
     /// The target of `RUN`.
     Run,
     /// A type name, and where it stands.
@@ -132,9 +135,19 @@ pub(crate) struct Found {
     /// The window starts after `THEN`, `ELSE` or `OTHERWISE`: the statement is
     /// the branch of another one.
     pub after_branch: bool,
+    /// The context is a `WHERE` expression and the word is the first thing
+    /// after the keyword: the place of the join conditions.
+    pub after_where: bool,
     /// The index of the first token at or after the word.
     pub before: usize,
     pub context: Context,
+}
+
+impl Found {
+    /// Whether the items of the context read the relations between tables.
+    pub(crate) fn reads_relations(&self) -> bool {
+        self.after_where || self.context == Context::RecordOptions
+    }
 }
 
 /// A character of a word.
@@ -174,6 +187,7 @@ pub(crate) fn find(text: &str, tokens: &TokenStream<'_>, cursor: u32) -> Option<
         reaches_start,
         after_include: false,
         after_branch: false,
+        after_where: false,
         before,
         context,
     };
@@ -278,9 +292,15 @@ pub(crate) fn find(text: &str, tokens: &TokenStream<'_>, cursor: u32) -> Option<
             ..found(context, window_start, reaches_start)
         });
     }
+    let after_where = context == Context::Where
+        && window
+            .tokens
+            .last()
+            .is_some_and(|at| tokens[*at].kind == Kind::KwWhere);
     Some(Found {
         after_branch: window.after_branch && window.tokens.is_empty(),
         after_include: window.after_include,
+        after_where,
         ..found(context, window_start, reaches_start)
     })
 }
@@ -551,6 +571,11 @@ fn classify(
         }
     }
 
+    // The record name of a record phrase, before any option.
+    if record_phrase_name(&kinds) {
+        return Some(Context::RecordOptions);
+    }
+
     // Types.
     let is_word = |at: usize| {
         let part = tokens[window[at]].slice(text);
@@ -582,7 +607,95 @@ fn classify(
             });
         return Some(Context::Values { target });
     }
-    None
+
+    at_item(&kinds).then_some(Context::Values { target: None })
+}
+
+/// Whether the window ends with the name of the record of a record phrase:
+/// `FIND FIRST name`, `EACH name`, `FIRST name` of a query or `CAN-FIND(name`,
+/// with a database qualifier when it has one.
+fn record_phrase_name(kinds: &[Kind]) -> bool {
+    let n = kinds.len();
+    if kinds.last() != Some(&Kind::Identifier) {
+        return false;
+    }
+    let qualified = n >= 3 && kinds[n - 2] == Kind::Period && kinds[n - 3] == Kind::Identifier;
+    let opener = &kinds[..if qualified { n - 3 } else { n - 1 }];
+    let Some(&last) = opener.last() else {
+        return false;
+    };
+    let before = |back: usize| opener.len().checked_sub(back + 1).map(|at| opener[at]);
+    match last {
+        Kind::Find => true,
+        Kind::First | Kind::Last | Kind::Next | Kind::Prev | Kind::Current => {
+            matches!(before(1), Some(Kind::Find | Kind::KwFor | Kind::Preselect))
+                || before(1) == Some(Kind::Comma)
+                    && matches!(
+                        opener[0],
+                        Kind::KwFor | Kind::Open | Kind::Do | Kind::Repeat
+                    )
+                || before(1) == Some(Kind::LeftParen) && before(2) == Some(Kind::CanFind)
+        }
+        Kind::Each => {
+            matches!(before(1), Some(Kind::KwFor | Kind::Preselect))
+                || before(1) == Some(Kind::Comma)
+                    && matches!(
+                        opener[0],
+                        Kind::KwFor | Kind::Open | Kind::Do | Kind::Repeat
+                    )
+        }
+        Kind::LeftParen => before(1) == Some(Kind::CanFind),
+        _ => false,
+    }
+}
+
+/// Whether the word starts an item of a statement whose items are
+/// expressions with no separator (`MESSAGE a b`, `DISPLAY x`,
+/// `PUT UNFORMATTED x`). A word of a phrase (`VIEW-AS`, `WITH`, `FORMAT`) in
+/// the window ends the list, so the tails of these statements stay as they are.
+fn at_item(kinds: &[Kind]) -> bool {
+    if !matches!(
+        kinds[0],
+        Kind::Message
+            | Kind::Display
+            | Kind::Put
+            | Kind::Export
+            | Kind::Update
+            | Kind::Set
+            | Kind::Enable
+            | Kind::Assign
+            | Kind::Form
+    ) {
+        return false;
+    }
+    let mut items = &kinds[1..];
+    if let [Kind::Stream, Kind::Identifier, tail @ ..] = items {
+        items = tail;
+    }
+    if let [Kind::Unformatted, tail @ ..] = items {
+        items = tail;
+    }
+    let Some(last) = items.last() else {
+        return true;
+    };
+    let mut depth = 0u32;
+    for (at, kind) in items.iter().enumerate() {
+        match kind {
+            Kind::LeftParen => depth += 1,
+            Kind::RightParen => {
+                let Some(open) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = open;
+            }
+            Kind::Comma if depth > 0 => {}
+            kind if ends_operand(*kind) || opens_operand(*kind) => {}
+            // A built-in function that a keyword spells (`STRING(x)`).
+            _ if items.get(at + 1) == Some(&Kind::LeftParen) => {}
+            _ => return false,
+        }
+    }
+    depth == 0 && ends_operand(*last)
 }
 
 /// A token that ends an operand.
@@ -983,6 +1096,109 @@ mod tests {
         let text = source.replacen('|', "", 1);
         let tokens = oxabl_lexer::tokenize(&text);
         find(&text, &TokenStream::from_slice(&tokens), at as u32)
+    }
+
+    #[test]
+    fn the_record_name_of_a_phrase_is_followed_by_its_options() {
+        for source in [
+            "FIND FIRST c |",
+            "FIND c |",
+            "FIND LAST shop.c |",
+            "FOR EACH c |",
+            "FOR EACH a NO-LOCK, EACH c |",
+            "FOR EACH a NO-LOCK, FIRST c |",
+            "OPEN QUERY q FOR EACH a NO-LOCK, EACH c |",
+            "DO PRESELECT EACH c |",
+            "IF CAN-FIND(FIRST c |",
+            "IF CAN-FIND(c |",
+        ] {
+            assert_eq!(context(source), Some(Context::RecordOptions), "{source}");
+        }
+    }
+
+    #[test]
+    fn no_option_follows_a_name_that_is_not_the_record_of_a_phrase() {
+        for source in [
+            "FOR EACH c|",
+            "FOR EACH c NO-LOCK |",
+            "FOR EACH c WHERE c.x = 1 |",
+            "DEFINE BUFFER b FOR c |",
+            "BUFFER-COPY c |",
+            "DISPLAY c |",
+            "FIND FIRST |",
+        ] {
+            assert_ne!(context(source), Some(Context::RecordOptions), "{source}");
+        }
+    }
+
+    #[test]
+    fn the_place_of_the_join_conditions_is_the_word_right_after_where() {
+        assert!(found("FOR EACH a, EACH b WHERE |").unwrap().after_where);
+        assert!(found("FIND FIRST b WHERE x|").unwrap().after_where);
+        assert!(!found("FIND FIRST b WHERE b.x = |").unwrap().after_where);
+        assert!(
+            !found("FIND FIRST b WHERE b.x = 1 AND |")
+                .unwrap()
+                .after_where
+        );
+        assert!(!found("FOR EACH a |").unwrap().after_where);
+    }
+
+    #[test]
+    fn the_relations_are_read_at_both_places_and_nowhere_else() {
+        for (source, reads) in [
+            ("FOR EACH a, EACH b WHERE |", true),
+            ("FOR EACH a, EACH b |", true),
+            ("FOR EACH a, EACH b WHERE b.x = |", false),
+            ("DISPLAY |", false),
+        ] {
+            let found = found(source).expect(source);
+            assert_eq!(found.reads_relations(), reads, "{source}");
+        }
+    }
+
+    #[test]
+    fn the_start_of_an_item_is_a_value() {
+        let values = Some(Context::Values { target: None });
+        for source in [
+            "MESSAGE dRu|",
+            "MESSAGE iCount dRu|",
+            "MESSAGE \"a\" dRu|",
+            "MESSAGE STRING(x, 1) dRu|",
+            "DISPLAY dRu|",
+            "DISPLAY STREAM s x dRu|",
+            "DISPLAY x\n  dRu|",
+            "PUT dRu|",
+            "PUT UNFORMATTED x dRu|",
+            "PUT STREAM s dRu|",
+            "EXPORT x dRu|",
+            "UPDATE x dRu|",
+            "SET x dRu|",
+            "ENABLE x dRu|",
+            "FORM x dRu|",
+            "ASSIGN dRu|",
+            "ASSIGN x = 1 dRu|",
+            "IF a THEN MESSAGE dRu|",
+        ] {
+            assert_eq!(context(source), values, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_phrase_of_an_item_statement_ends_the_list_of_items() {
+        for source in [
+            "MESSAGE x VIEW-AS ALERT-BOX dRu|",
+            "MESSAGE x VIEW-AS ALERT-BOX BUTTONS dRu|",
+            "MESSAGE x SKIP dRu|",
+            "DISPLAY x WITH FRAME f dRu|",
+            "DISPLAY x WITH dRu|",
+            "DISPLAY x FORMAT dRu|",
+            "DISPLAY x, dRu|",
+            "DISPLAY STREAM dRu|",
+            "PUBLISH dRu|",
+        ] {
+            assert_eq!(context(source), None, "{source}");
+        }
     }
 
     #[test]

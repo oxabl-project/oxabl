@@ -253,7 +253,7 @@ fn without_fail_fast_every_other_unit_compiles() {
 
     assert_eq!(run.code, 1);
     assert!(workspace.exists("build/r/b.r") && workspace.exists("build/r/c.r"));
-    assert!(run.stdout.contains("failed    src/a.p"), "{}", run.stdout);
+    assert!(run.stdout.contains("failed     src/a.p"), "{}", run.stdout);
     assert!(run.stdout.contains("FAKE-FAIL"), "{}", run.stdout);
 }
 

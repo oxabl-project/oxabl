@@ -6,6 +6,10 @@
 #
 # OXABL_MUSL_CACHE names a directory for the cargo registry and the target
 # directory between runs. It defaults to <out dir>/.cache.
+#
+# OXABL_PROFILE names the cargo profile. It defaults to dist, the profile of a
+# release (fat LTO); the CI check of a pull request builds with release, which
+# links in a fraction of the time.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -15,6 +19,7 @@ out=$(cd "$out" && pwd)
 cache=${OXABL_MUSL_CACHE:-$out/.cache}
 mkdir -p "$cache/registry" "$cache/target"
 name=oxabl-x86_64-unknown-linux-musl
+profile=${OXABL_PROFILE:-dist}
 
 # musl-dev, perl, make and cmake build jemalloc and the crypto crates. The
 # container user is root, so the script gives the files back at the end.
@@ -28,12 +33,13 @@ docker run --rm \
   -e CARGO_TERM_COLOR=always \
   -e "OWNER=$(id -u):$(id -g)" \
   -e "NAME=$name" \
+  -e "PROFILE=$profile" \
   -w /src \
   rust:1-alpine \
   sh -euc '
     apk add --no-cache musl-dev perl make cmake
-    cargo build --release --locked -p oxabl --features remote-cache,self-update
-    cp /target/release/oxabl "/out/$NAME"
+    cargo build --profile "$PROFILE" --locked -p oxabl --features remote-cache,self-update
+    cp "/target/$PROFILE/oxabl" "/out/$NAME"
     chown -R "$OWNER" /out /target /usr/local/cargo/registry
   '
 

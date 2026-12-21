@@ -163,13 +163,18 @@ const GIT: Need = Need::Tool {
     name: "git",
     hint: "Install git.",
 };
+/// The hint names the version that `ci.yml` and `audit.yml` install; a test holds the three in step.
+const CARGO_AUDIT: Need = Need::Tool {
+    name: "cargo-audit",
+    hint: "Install it (`cargo install --locked cargo-audit@0.23.0`) or put `cargo-audit` on PATH.",
+};
 const NEXTEST: Need = Need::Tool {
     name: "cargo-nextest",
     hint: "Install it (`cargo install --locked cargo-nextest`) or put `cargo-nextest` on PATH.",
 };
 
 /// The names of the jobs, in the order of `ci.yml`.
-pub const JOB_NAMES: [&str; 18] = [
+pub const JOB_NAMES: [&str; 19] = [
     "check",
     "test",
     "remote-cache",
@@ -182,6 +187,7 @@ pub const JOB_NAMES: [&str; 18] = [
     "fmt",
     "clippy",
     "fuzz-targets",
+    "audit",
     "wasm",
     "schema-drift",
     "grammar-drift",
@@ -231,6 +237,7 @@ pub fn all(context: &Context, tests: &Tests) -> Vec<Job> {
             ],
         ),
         fuzz_targets(),
+        audit(),
         wasm(),
         schema_drift(),
         grammar_drift(),
@@ -446,7 +453,37 @@ fn test_job(tests: &Tests) -> Job {
     } else {
         test_job_cargo(tests)
     };
-    job("test", steps)
+    job(
+        "test",
+        steps.into_iter().map(without_dlc_environment).collect(),
+    )
+}
+
+/// A path that no machine has. A library reads no environment: only a client's `main` does, and
+/// passes the value in. With the variable set to this path, a library that reads it again gets a
+/// directory that does not exist, and a test of the include paths fails. It also replaces the
+/// value of a developer's own shell, which would fail the same tests for the same cause.
+const ABSENT_DLC_SOURCES: &str = "/nonexistent/oxabl-dlc-sources";
+
+fn runs_tests(command: &Command) -> bool {
+    match command.args.as_slice() {
+        [first, ..] if first == "test" => true,
+        [first, second, ..] => first == "nextest" && second == "run",
+        _ => false,
+    }
+}
+
+/// Set `OXABL_DLC_SOURCES` to `ABSENT_DLC_SOURCES` for each step that runs tests. A test that
+/// needs another value, or none, sets it or removes it on its own child process.
+fn without_dlc_environment(mut step: Step) -> Step {
+    if let Action::Run(command) = &mut step.action
+        && runs_tests(command)
+    {
+        command
+            .env
+            .push(("OXABL_DLC_SOURCES", ABSENT_DLC_SOURCES.to_owned()));
+    }
+    step
 }
 
 fn cargo_owned(args: Vec<String>) -> Command {
@@ -816,10 +853,10 @@ fn modules_of(tests: &UmbrellaTests, target: &str) -> Vec<String> {
 }
 
 /// The modules of the `cli_tests` target that the `windows-build` job runs: the debug adapter
-/// on the fake AVM (`debug_*`).
-pub(crate) fn windows_debug_tests(tests: &UmbrellaTests) -> Vec<String> {
+/// on the fake AVM (`debug_*`) and the `.df` commands.
+pub(crate) fn windows_cli_tests(tests: &UmbrellaTests) -> Vec<String> {
     let mut names = modules_of(tests, CLI_TARGET);
-    names.retain(|name| tests.is_windows_debug_module(name));
+    names.retain(|name| tests.is_windows_cli_module(name));
     names
 }
 
@@ -838,11 +875,11 @@ fn no_build_tests(_: &Context) -> Outcome {
     Err("crates/oxabl/tests lists no test of the build tool, so none would run".into())
 }
 
-fn no_debug_tests(_: &Context) -> Outcome {
-    Err("crates/oxabl/tests lists no test of the debug adapter, so none would run".into())
+fn no_cli_tests(_: &Context) -> Outcome {
+    Err("crates/oxabl/tests lists no test of the debug adapter or the .df commands, so none would run".into())
 }
 
-/// The tests of `oxabl build`, `oxabl run`, the compile views and the debug adapter on
+/// The tests of `oxabl build`, `oxabl run`, the compile views, the debug adapter and the `.df` commands on
 /// Windows, with the fake AVM as the runtime. A real OpenEdge install runs the opt-in suite.
 fn windows_build(context: &Context) -> Job {
     let tests = UmbrellaTests::load(&context.root).unwrap_or_default();
@@ -858,12 +895,12 @@ fn windows_build(context: &Context) -> Job {
             build.push(format!("{name}::"));
         }
     }
-    // The debug adapter modules of `cli_tests`, each by its module path.
-    let debug_names = windows_debug_tests(&tests);
-    let mut debug: Vec<String> = ["-p", "oxabl", "--test", CLI_TARGET, "--"]
+    // The debug adapter and `.df` command modules of `cli_tests`, each by its module path.
+    let cli_names = windows_cli_tests(&tests);
+    let mut cli: Vec<String> = ["-p", "oxabl", "--test", CLI_TARGET, "--"]
         .map(str::to_owned)
         .into();
-    debug.extend(debug_names.iter().map(|name| format!("{name}::")));
+    cli.extend(cli_names.iter().map(|name| format!("{name}::")));
     let test = |what: &[&str]| {
         let mut args = vec!["test", "--locked", "--no-fail-fast"];
         args.extend_from_slice(what);
@@ -896,10 +933,13 @@ fn windows_build(context: &Context) -> Job {
             } else {
                 step("test the build and run commands", test_owned(&build))
             },
-            if debug_names.is_empty() {
-                check("list the debug adapter tests", no_debug_tests)
+            if cli_names.is_empty() {
+                check("list the debug adapter and .df command tests", no_cli_tests)
             } else {
-                step("test the debug adapter command", test_owned(&debug))
+                step(
+                    "test the debug adapter and the .df commands",
+                    test_owned(&cli),
+                )
             },
         ],
     )
@@ -918,8 +958,11 @@ fn musl_binary(context: &Context) -> Job {
         .join("target/xtask-ci/dist")
         .display()
         .to_string();
-    let mut build =
-        Command::new("./scripts/build-musl.sh", &[&dist]).with_env("OXABL_MUSL_CACHE", cache);
+    // The `release` profile: it runs on every pull request, and the fat LTO link of the
+    // release's `dist` profile would add minutes to each. The Windows job builds `dist`.
+    let mut build = Command::new("./scripts/build-musl.sh", &[&dist])
+        .with_env("OXABL_MUSL_CACHE", cache)
+        .with_env("OXABL_PROFILE", "release");
     build.make_directories.push(PathBuf::from(&dist));
     let binary = format!("{dist}/oxabl-x86_64-unknown-linux-musl");
     job(
@@ -963,6 +1006,44 @@ fn fuzz_targets() -> Job {
         ],
     )
     .restoring(&["fuzz/Cargo.lock"])
+}
+
+/// The RustSec advisories of both lock files: the fuzz crate is outside the workspace and has
+/// its own. A vulnerability, an unsound crate and a yanked crate fail the job: cargo-audit
+/// reports the last two only as warnings, and an unsound advisory can be a use-after-free.
+/// `.cargo/audit.toml` names each advisory that is ignored and why.
+fn audit() -> Job {
+    job(
+        "audit",
+        vec![
+            step(
+                "cargo audit Cargo.lock",
+                Command::cargo(&[
+                    "audit",
+                    "--file",
+                    "Cargo.lock",
+                    "--deny",
+                    "yanked",
+                    "--deny",
+                    "unsound",
+                ]),
+            )
+            .needing(CARGO_AUDIT),
+            step(
+                "cargo audit fuzz/Cargo.lock",
+                Command::cargo(&[
+                    "audit",
+                    "--file",
+                    "fuzz/Cargo.lock",
+                    "--deny",
+                    "yanked",
+                    "--deny",
+                    "unsound",
+                ]),
+            )
+            .needing(CARGO_AUDIT),
+        ],
+    )
 }
 
 fn wasm() -> Job {
@@ -1136,6 +1217,7 @@ fn grammar_drift() -> Job {
     let handles = "crates/oxabl_pipeline/src/handle_table.rs";
     let catalog = "crates/oxabl_semantic/src/builtin_catalog.bin";
     let join = "resources/progress_builtin_join.txt";
+    let reserved = "crates/oxabl_lexer/src/reserved.rs";
     let generate = |what: &str| Command::cargo(&["run", "-p", "oxabl_codegen", "--", what]);
     job(
         "grammar-drift",
@@ -1154,9 +1236,14 @@ fn grammar_drift() -> Job {
             ),
             diff("assert no built-in catalog blob drift", catalog),
             diff("assert no built-in join report drift", join),
+            step(
+                "regenerate the reserved keyword table",
+                generate("reserved"),
+            ),
+            diff("assert no reserved keyword table drift", reserved),
         ],
     )
-    .restoring(&[grammar, docs, snippets, handles, catalog, join])
+    .restoring(&[grammar, docs, snippets, handles, catalog, join, reserved])
 }
 
 fn pnpm(name: &'static str, args: &[&str]) -> Step {
@@ -1352,6 +1439,40 @@ mod tests {
         assert_eq!(names, JOB_NAMES);
     }
 
+    /// A test run holds `OXABL_DLC_SOURCES` at a path that does not exist, so that a library that
+    /// reads the variable inside a resolution fails a test (a client reads it once, in `main`).
+    #[test]
+    fn test_runs_set_the_dlc_variable_to_an_absent_path() {
+        let selections = [
+            Tests::Full,
+            Tests::Scoped {
+                packages: ["oxabl_pipeline".to_owned()].into(),
+                umbrella: Umbrella::All,
+            },
+        ];
+        for tests in &selections {
+            let job = test_job(tests);
+            let mut test_steps = 0;
+            for step in &job.steps {
+                let Action::Run(command) = &step.action else {
+                    continue;
+                };
+                if !runs_tests(command) {
+                    continue;
+                }
+                test_steps += 1;
+                assert!(
+                    command
+                        .env
+                        .contains(&("OXABL_DLC_SOURCES", ABSENT_DLC_SOURCES.to_owned())),
+                    "{} sets the variable",
+                    step.name
+                );
+            }
+            assert!(test_steps > 0, "the selection has a test step");
+        }
+    }
+
     fn workflow(name: &str) -> String {
         std::fs::read_to_string(context().root.join(format!(".github/workflows/{name}")))
             .expect("the workflow exists")
@@ -1525,6 +1646,42 @@ mod tests {
             .count();
         // The jobs, the prep jobs, `changes` and `ci`.
         assert_eq!(ids, JOB_NAMES.len() + PREP_JOBS.len() + 2);
+    }
+
+    /// A full run (a merge group, `full-ci`) keeps `audit` only when the changed paths select it,
+    /// so a new advisory does not stop a merge that changes no dependency. A run on request keeps it.
+    #[test]
+    fn a_full_run_keeps_the_advisory_check_only_for_a_dependency_change() {
+        let workflow = workflow("ci.yml");
+        let changes = job_block(&workflow, "changes").join("\n");
+        let full = changes
+            .split("list=$(cargo xtask ci --list)")
+            .nth(1)
+            .expect("the full branch lists every job");
+        let guard = "if [ \"$EVENT\" != workflow_dispatch ]; then\n              changed=$(cargo xtask ci --changed --base \"$base\" --list)\n              if ! grep -qx audit <<<\"$changed\"; then list=$(grep -vx audit <<<\"$list\"); fi\n            fi";
+        let end = full.find("\n          fi").expect("the full branch ends");
+        assert!(full[..end].contains(guard), "{}", &full[..end]);
+    }
+
+    /// The version of cargo-audit that CI installs.
+    const CARGO_AUDIT_VERSION: &str = "0.23.0";
+
+    /// The three places that name the version of cargo-audit agree.
+    #[test]
+    fn the_cargo_audit_version_is_the_same_everywhere() {
+        let wanted = format!("cargo-audit@{CARGO_AUDIT_VERSION}");
+        let Need::Tool { hint, .. } = CARGO_AUDIT else {
+            panic!("cargo-audit is a tool");
+        };
+        assert!(hint.contains(&wanted), "{hint}");
+        for name in ["ci.yml", "audit.yml"] {
+            let text = workflow(name);
+            let pins: Vec<&str> = text
+                .match_indices("cargo-audit@")
+                .map(|(at, _)| text[at..].split_whitespace().next().unwrap_or(""))
+                .collect();
+            assert_eq!(pins, vec![wanted.as_str()], "{name}");
+        }
     }
 
     /// Only a newer push to a pull request may cancel a CI run; master and merge groups keep theirs.
@@ -1735,13 +1892,17 @@ mod tests {
     fn the_windows_build_job_runs_the_fake_avm_tests_only() {
         let tests = UmbrellaTests::load(&context().root).expect("the tests directory is read");
         let mut names = windows_build_tests(&tests);
-        names.extend(windows_debug_tests(&tests));
+        names.extend(windows_cli_tests(&tests));
         for wanted in [
             "build_view_cli",
             "build_run_cli",
             "build_compile_basic",
             "debug_adapter_cli",
             "debug_paths_cli",
+            "format_df_cli",
+            "schema_check_cli",
+            "schema_diff_cli",
+            "schema_rename_cli",
         ] {
             assert!(names.iter().any(|n| n == wanted), "{wanted} is run");
         }
@@ -1780,6 +1941,10 @@ mod tests {
             " debug_adapter_cli::",
             " debug_paths_cli::",
             " debug_variables_cli::",
+            " format_df_cli::",
+            " schema_check_cli::",
+            " schema_diff_cli::",
+            " schema_rename_cli::",
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }
@@ -1789,7 +1954,7 @@ mod tests {
         assert!(!text.contains("format_cli::"), "{text}");
         // The modules of the adapter run on Windows only when `main.rs` compiles them there.
         let portable = portable_modules("cli_tests");
-        for module in windows_debug_tests(&tests) {
+        for module in windows_cli_tests(&tests) {
             assert!(portable.contains(&module), "{module} runs on Windows");
         }
         let portable = portable_modules("build_tests");

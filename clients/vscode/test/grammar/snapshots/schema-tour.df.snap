@@ -1,0 +1,1045 @@
+># A synthetic schema that shows every directive form of the grammar.
+#^ source.df comment.line.number-sign.df punctuation.definition.comment.df
+# ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ source.df comment.line.number-sign.df
+>/* A block comment
+#^^ source.df comment.block.df punctuation.definition.comment.begin.df
+#  ^^^^^^^^^^^^^^^^^ source.df comment.block.df
+>   over two lines. */
+#^^^^^^^^^^^^^^^^^^^ source.df comment.block.df
+#                   ^^ source.df comment.block.df punctuation.definition.comment.end.df
+>@Origin.Tool(name="tour").
+#^^^^^^^^^^^^ source.df entity.name.tag.annotation.df
+#            ^ source.df
+#             ^^^^ source.df
+#                 ^ source.df
+#                  ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                   ^^^^ source.df string.quoted.double.df
+#                       ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                        ^^^ source.df
+>ADD DATABASE "tour" TYPE "OPENEDGE"
+#^^^ source.df keyword.control.directive.df
+#   ^ source.df
+#    ^^^^^^^^ source.df storage.type.df
+#            ^ source.df
+#             ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#              ^^^^ source.df string.quoted.double.df
+#                  ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                   ^ source.df
+#                    ^^^^ source.df keyword.other.df
+#                        ^ source.df
+#                         ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                          ^^^^^^^^ source.df string.quoted.double.df
+#                                  ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>
+>ADD TABLE "Customer"
+#^^^ source.df keyword.control.directive.df
+#   ^ source.df
+#    ^^^^^ source.df storage.type.df
+#         ^ source.df
+#          ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#           ^^^^^^^^ source.df string.quoted.double.df
+#                   ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  AREA "Customer Area"
+#^^ source.df
+#  ^^^^ source.df entity.other.attribute-name.df
+#      ^ source.df
+#       ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#        ^^^^^^^^^^^^^ source.df string.quoted.double.df
+#                     ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  LABEL "Customer"
+#^^ source.df
+#  ^^^^^ source.df entity.other.attribute-name.df
+#       ^ source.df
+#        ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#         ^^^^^^^^ source.df string.quoted.double.df
+#                 ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  DESCRIPTION "A customer with ""quoted"" words
+#^^ source.df
+#  ^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#             ^ source.df
+#              ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#               ^^^^^^^^^^^^^^^^ source.df string.quoted.double.df
+#                               ^^ source.df string.quoted.double.df constant.character.escape.quote.df
+#                                 ^^^^^^ source.df string.quoted.double.df
+#                                       ^^ source.df string.quoted.double.df constant.character.escape.quote.df
+#                                         ^^^^^^^ source.df string.quoted.double.df
+>    and a second line."
+#^^^^^^^^^^^^^^^^^^^^^^ source.df string.quoted.double.df
+#                      ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  VALEXP "CAN-FIND(FIRST region)"
+#^^ source.df
+#  ^^^^^^ source.df entity.other.attribute-name.df
+#        ^ source.df
+#         ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#          ^^^^^^^^^^^^^^^^^^^^^^ source.df string.quoted.double.df
+#                                ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  VALMSG "A region must exist."
+#^^ source.df
+#  ^^^^^^ source.df entity.other.attribute-name.df
+#        ^ source.df
+#         ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#          ^^^^^^^^^^^^^^^^^^^^ source.df string.quoted.double.df
+#                              ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  DUMP-NAME "customer"
+#^^ source.df
+#  ^^^^^^^^^ source.df entity.other.attribute-name.df
+#           ^ source.df
+#            ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#             ^^^^^^^^ source.df string.quoted.double.df
+#                     ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  CATEGORY "Sales"
+#^^ source.df
+#  ^^^^^^^^ source.df entity.other.attribute-name.df
+#          ^ source.df
+#           ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#            ^^^^^ source.df string.quoted.double.df
+#                 ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  MULTITENANT yes
+#^^ source.df
+#  ^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#             ^ source.df
+#              ^^^ source.df constant.language.df
+>  ENCRYPTION yes
+#^^ source.df
+#  ^^^^^^^^^^ source.df entity.other.attribute-name.df
+#            ^ source.df
+#             ^^^ source.df constant.language.df
+>  CIPHER-NAME AES_CBC_128
+#^^ source.df
+#  ^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#             ^ source.df
+#              ^^^^^^^^^^^ source.df
+>  BUFFER-POOL "Alternate"
+#^^ source.df
+#  ^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#             ^ source.df
+#              ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#               ^^^^^^^^^ source.df string.quoted.double.df
+#                        ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  TABLE-TRIGGER "CREATE" NO-OVERRIDE PROCEDURE "triggers/crcust.p" CRC "12345"
+#^^ source.df
+#  ^^^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#               ^ source.df
+#                ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                 ^^^^^^ source.df string.quoted.double.df
+#                       ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                        ^ source.df
+#                         ^^^^^^^^^^^ source.df keyword.other.df
+#                                    ^ source.df
+#                                     ^^^^^^^^^ source.df keyword.other.df
+#                                              ^ source.df
+#                                               ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                                                ^^^^^^^^^^^^^^^^^ source.df string.quoted.double.df
+#                                                                 ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                                                                  ^ source.df
+#                                                                   ^^^ source.df keyword.other.df
+#                                                                      ^ source.df
+#                                                                       ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                                                                        ^^^^^ source.df string.quoted.double.df
+#                                                                             ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  TABLE-TRIGGER "DELETE" OVERRIDE PROCEDURE "triggers/delcust.p" CRC "?"
+#^^ source.df
+#  ^^^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#               ^ source.df
+#                ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                 ^^^^^^ source.df string.quoted.double.df
+#                       ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                        ^ source.df
+#                         ^^^^^^^^ source.df keyword.other.df
+#                                 ^ source.df
+#                                  ^^^^^^^^^ source.df keyword.other.df
+#                                           ^ source.df
+#                                            ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                                             ^^^^^^^^^^^^^^^^^^ source.df string.quoted.double.df
+#                                                               ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                                                                ^ source.df
+#                                                                 ^^^ source.df keyword.other.df
+#                                                                    ^ source.df
+#                                                                     ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                                                                      ^ source.df string.quoted.double.df
+#                                                                       ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>
+>ADD FIELD "CustNum" OF "Customer" AS integer
+#^^^ source.df keyword.control.directive.df
+#   ^ source.df
+#    ^^^^^ source.df storage.type.df
+#         ^ source.df
+#          ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#           ^^^^^^^ source.df string.quoted.double.df
+#                  ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                   ^ source.df
+#                    ^^ source.df keyword.other.df
+#                      ^ source.df
+#                       ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                        ^^^^^^^^ source.df string.quoted.double.df
+#                                ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                                 ^ source.df
+#                                  ^^ source.df keyword.other.df
+#                                    ^ source.df
+#                                     ^^^^^^^ source.df support.type.df
+>  FORMAT ">>>>9"
+#^^ source.df
+#  ^^^^^^ source.df entity.other.attribute-name.df
+#        ^ source.df
+#         ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#          ^^^^^ source.df string.quoted.double.df
+#               ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  INITIAL "0"
+#^^ source.df
+#  ^^^^^^^ source.df entity.other.attribute-name.df
+#         ^ source.df
+#          ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#           ^ source.df string.quoted.double.df
+#            ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  LABEL "Cust Num"
+#^^ source.df
+#  ^^^^^ source.df entity.other.attribute-name.df
+#       ^ source.df
+#        ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#         ^^^^^^^^ source.df string.quoted.double.df
+#                 ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  COLUMN-LABEL "Num"
+#^^ source.df
+#  ^^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#              ^ source.df
+#               ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                ^^^ source.df string.quoted.double.df
+#                   ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  POSITION 2
+#^^ source.df
+#  ^^^^^^^^ source.df entity.other.attribute-name.df
+#          ^ source.df
+#           ^ source.df constant.numeric.df
+>  MAX-WIDTH 4
+#^^ source.df
+#  ^^^^^^^^^ source.df entity.other.attribute-name.df
+#           ^ source.df
+#            ^ source.df constant.numeric.df
+>  MANDATORY
+#^^ source.df
+#  ^^^^^^^^^ source.df entity.other.attribute-name.df
+>  ORDER 10
+#^^ source.df
+#  ^^^^^ source.df entity.other.attribute-name.df
+#       ^ source.df
+#        ^^ source.df constant.numeric.df
+>  FIELD-TRIGGER "ASSIGN" NO-OVERRIDE PROCEDURE "triggers/fassign.p" CRC "?"
+#^^ source.df
+#  ^^^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#               ^ source.df
+#                ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                 ^^^^^^ source.df string.quoted.double.df
+#                       ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                        ^ source.df
+#                         ^^^^^^^^^^^ source.df keyword.other.df
+#                                    ^ source.df
+#                                     ^^^^^^^^^ source.df keyword.other.df
+#                                              ^ source.df
+#                                               ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                                                ^^^^^^^^^^^^^^^^^^ source.df string.quoted.double.df
+#                                                                  ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                                                                   ^ source.df
+#                                                                    ^^^ source.df keyword.other.df
+#                                                                       ^ source.df
+#                                                                        ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                                                                         ^ source.df string.quoted.double.df
+#                                                                          ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>
+>ADD FIELD "Name" OF "Customer" AS character
+#^^^ source.df keyword.control.directive.df
+#   ^ source.df
+#    ^^^^^ source.df storage.type.df
+#         ^ source.df
+#          ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#           ^^^^ source.df string.quoted.double.df
+#               ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                ^ source.df
+#                 ^^ source.df keyword.other.df
+#                   ^ source.df
+#                    ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                     ^^^^^^^^ source.df string.quoted.double.df
+#                             ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                              ^ source.df
+#                               ^^ source.df keyword.other.df
+#                                 ^ source.df
+#                                  ^^^^^^^^^ source.df support.type.df
+>  FORMAT "x(30)"
+#^^ source.df
+#  ^^^^^^ source.df entity.other.attribute-name.df
+#        ^ source.df
+#         ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#          ^^^^^ source.df string.quoted.double.df
+#               ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  INITIAL ""
+#^^ source.df
+#  ^^^^^^^ source.df entity.other.attribute-name.df
+#         ^ source.df
+#          ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#           ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  CASE-SENSITIVE
+#^^ source.df
+#  ^^^^^^^^^^^^^^ source.df entity.other.attribute-name.df
+>  NULL-ALLOWED
+#^^ source.df
+#  ^^^^^^^^^^^^ source.df entity.other.attribute-name.df
+>  POSITION 3
+#^^ source.df
+#  ^^^^^^^^ source.df entity.other.attribute-name.df
+#          ^ source.df
+#           ^ source.df constant.numeric.df
+>  MAX-WIDTH 60
+#^^ source.df
+#  ^^^^^^^^^ source.df entity.other.attribute-name.df
+#           ^ source.df
+#            ^^ source.df constant.numeric.df
+>  ORDER 20
+#^^ source.df
+#  ^^^^^ source.df entity.other.attribute-name.df
+#       ^ source.df
+#        ^^ source.df constant.numeric.df
+>
+>ADD FIELD "Balance" OF "Customer" AS decimal
+#^^^ source.df keyword.control.directive.df
+#   ^ source.df
+#    ^^^^^ source.df storage.type.df
+#         ^ source.df
+#          ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#           ^^^^^^^ source.df string.quoted.double.df
+#                  ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                   ^ source.df
+#                    ^^ source.df keyword.other.df
+#                      ^ source.df
+#                       ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                        ^^^^^^^^ source.df string.quoted.double.df
+#                                ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                                 ^ source.df
+#                                  ^^ source.df keyword.other.df
+#                                    ^ source.df
+#                                     ^^^^^^^ source.df support.type.df
+>  FORMAT "->>,>>9.99"
+#^^ source.df
+#  ^^^^^^ source.df entity.other.attribute-name.df
+#        ^ source.df
+#         ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#          ^^^^^^^^^^ source.df string.quoted.double.df
+#                    ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  INITIAL "0"
+#^^ source.df
+#  ^^^^^^^ source.df entity.other.attribute-name.df
+#         ^ source.df
+#          ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#           ^ source.df string.quoted.double.df
+#            ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  DECIMALS 2
+#^^ source.df
+#  ^^^^^^^^ source.df entity.other.attribute-name.df
+#          ^ source.df
+#           ^ source.df constant.numeric.df
+>  POSITION 4
+#^^ source.df
+#  ^^^^^^^^ source.df entity.other.attribute-name.df
+#          ^ source.df
+#           ^ source.df constant.numeric.df
+>  MAX-WIDTH 17
+#^^ source.df
+#  ^^^^^^^^^ source.df entity.other.attribute-name.df
+#           ^ source.df
+#            ^^ source.df constant.numeric.df
+>  ORDER 30
+#^^ source.df
+#  ^^^^^ source.df entity.other.attribute-name.df
+#       ^ source.df
+#        ^^ source.df constant.numeric.df
+>
+>ADD FIELD "Since" OF "Customer" AS date
+#^^^ source.df keyword.control.directive.df
+#   ^ source.df
+#    ^^^^^ source.df storage.type.df
+#         ^ source.df
+#          ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#           ^^^^^ source.df string.quoted.double.df
+#                ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                 ^ source.df
+#                  ^^ source.df keyword.other.df
+#                    ^ source.df
+#                     ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                      ^^^^^^^^ source.df string.quoted.double.df
+#                              ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                               ^ source.df
+#                                ^^ source.df keyword.other.df
+#                                  ^ source.df
+#                                   ^^^^ source.df support.type.df
+>  FORMAT "99/99/99"
+#^^ source.df
+#  ^^^^^^ source.df entity.other.attribute-name.df
+#        ^ source.df
+#         ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#          ^^^^^^^^ source.df string.quoted.double.df
+#                  ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  INITIAL ?
+#^^ source.df
+#  ^^^^^^^ source.df entity.other.attribute-name.df
+#         ^ source.df
+#          ^ source.df constant.language.df
+>  POSITION 5
+#^^ source.df
+#  ^^^^^^^^ source.df entity.other.attribute-name.df
+#          ^ source.df
+#           ^ source.df constant.numeric.df
+>  MAX-WIDTH 4
+#^^ source.df
+#  ^^^^^^^^^ source.df entity.other.attribute-name.df
+#           ^ source.df
+#            ^ source.df constant.numeric.df
+>  ORDER 40
+#^^ source.df
+#  ^^^^^ source.df entity.other.attribute-name.df
+#       ^ source.df
+#        ^^ source.df constant.numeric.df
+>
+>ADD FIELD "Seen" OF "Customer" AS datetime-tz
+#^^^ source.df keyword.control.directive.df
+#   ^ source.df
+#    ^^^^^ source.df storage.type.df
+#         ^ source.df
+#          ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#           ^^^^ source.df string.quoted.double.df
+#               ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                ^ source.df
+#                 ^^ source.df keyword.other.df
+#                   ^ source.df
+#                    ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                     ^^^^^^^^ source.df string.quoted.double.df
+#                             ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                              ^ source.df
+#                               ^^ source.df keyword.other.df
+#                                 ^ source.df
+#                                  ^^^^^^^^^^^ source.df support.type.df
+>  INITIAL ?
+#^^ source.df
+#  ^^^^^^^ source.df entity.other.attribute-name.df
+#         ^ source.df
+#          ^ source.df constant.language.df
+>  POSITION 6
+#^^ source.df
+#  ^^^^^^^^ source.df entity.other.attribute-name.df
+#          ^ source.df
+#           ^ source.df constant.numeric.df
+>  MAX-WIDTH 12
+#^^ source.df
+#  ^^^^^^^^^ source.df entity.other.attribute-name.df
+#           ^ source.df
+#            ^^ source.df constant.numeric.df
+>  ORDER 50
+#^^ source.df
+#  ^^^^^ source.df entity.other.attribute-name.df
+#       ^ source.df
+#        ^^ source.df constant.numeric.df
+>
+>ADD FIELD "Notes" OF "Customer" AS clob
+#^^^ source.df keyword.control.directive.df
+#   ^ source.df
+#    ^^^^^ source.df storage.type.df
+#         ^ source.df
+#          ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#           ^^^^^ source.df string.quoted.double.df
+#                ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                 ^ source.df
+#                  ^^ source.df keyword.other.df
+#                    ^ source.df
+#                     ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                      ^^^^^^^^ source.df string.quoted.double.df
+#                              ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                               ^ source.df
+#                                ^^ source.df keyword.other.df
+#                                  ^ source.df
+#                                   ^^^^ source.df support.type.df
+>  LOB-AREA "Lob Area"
+#^^ source.df
+#  ^^^^^^^^ source.df entity.other.attribute-name.df
+#          ^ source.df
+#           ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#            ^^^^^^^^ source.df string.quoted.double.df
+#                    ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  LOB-BYTES 100000000
+#^^ source.df
+#  ^^^^^^^^^ source.df entity.other.attribute-name.df
+#           ^ source.df
+#            ^^^^^^^^^ source.df constant.numeric.df
+>  LOB-SIZE "100M"
+#^^ source.df
+#  ^^^^^^^^ source.df entity.other.attribute-name.df
+#          ^ source.df
+#           ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#            ^^^^ source.df string.quoted.double.df
+#                ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  CLOB-CODEPAGE "utf-8"
+#^^ source.df
+#  ^^^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#               ^ source.df
+#                ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                 ^^^^^ source.df string.quoted.double.df
+#                      ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  CLOB-COLLATION "basic"
+#^^ source.df
+#  ^^^^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#                ^ source.df
+#                 ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                  ^^^^^ source.df string.quoted.double.df
+#                       ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  CLOB-TYPE 2
+#^^ source.df
+#  ^^^^^^^^^ source.df entity.other.attribute-name.df
+#           ^ source.df
+#            ^ source.df constant.numeric.df
+>  POSITION 7
+#^^ source.df
+#  ^^^^^^^^ source.df entity.other.attribute-name.df
+#          ^ source.df
+#           ^ source.df constant.numeric.df
+>  ORDER 60
+#^^ source.df
+#  ^^^^^ source.df entity.other.attribute-name.df
+#       ^ source.df
+#        ^^ source.df constant.numeric.df
+>
+>ADD FIELD "Photo" OF "Customer" AS blob
+#^^^ source.df keyword.control.directive.df
+#   ^ source.df
+#    ^^^^^ source.df storage.type.df
+#         ^ source.df
+#          ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#           ^^^^^ source.df string.quoted.double.df
+#                ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                 ^ source.df
+#                  ^^ source.df keyword.other.df
+#                    ^ source.df
+#                     ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                      ^^^^^^^^ source.df string.quoted.double.df
+#                              ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                               ^ source.df
+#                                ^^ source.df keyword.other.df
+#                                  ^ source.df
+#                                   ^^^^ source.df support.type.df
+>  LOB-AREA "Lob Area"
+#^^ source.df
+#  ^^^^^^^^ source.df entity.other.attribute-name.df
+#          ^ source.df
+#           ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#            ^^^^^^^^ source.df string.quoted.double.df
+#                    ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  LOB-SIZE "10M"
+#^^ source.df
+#  ^^^^^^^^ source.df entity.other.attribute-name.df
+#          ^ source.df
+#           ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#            ^^^ source.df string.quoted.double.df
+#               ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  POSITION 8
+#^^ source.df
+#  ^^^^^^^^ source.df entity.other.attribute-name.df
+#          ^ source.df
+#           ^ source.df constant.numeric.df
+>  ORDER 70
+#^^ source.df
+#  ^^^^^ source.df entity.other.attribute-name.df
+#       ^ source.df
+#        ^^ source.df constant.numeric.df
+>
+>ADD FIELD "Phone" OF "Customer" AS character
+#^^^ source.df keyword.control.directive.df
+#   ^ source.df
+#    ^^^^^ source.df storage.type.df
+#         ^ source.df
+#          ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#           ^^^^^ source.df string.quoted.double.df
+#                ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                 ^ source.df
+#                  ^^ source.df keyword.other.df
+#                    ^ source.df
+#                     ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                      ^^^^^^^^ source.df string.quoted.double.df
+#                              ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                               ^ source.df
+#                                ^^ source.df keyword.other.df
+#                                  ^ source.df
+#                                   ^^^^^^^^^ source.df support.type.df
+>  EXTENT 3
+#^^ source.df
+#  ^^^^^^ source.df entity.other.attribute-name.df
+#        ^ source.df
+#         ^ source.df constant.numeric.df
+>  FORMAT "x(12)"
+#^^ source.df
+#  ^^^^^^ source.df entity.other.attribute-name.df
+#        ^ source.df
+#         ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#          ^^^^^ source.df string.quoted.double.df
+#               ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  VIEW-AS "FILL-IN"
+#^^ source.df
+#  ^^^^^^^ source.df entity.other.attribute-name.df
+#         ^ source.df
+#          ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#           ^^^^^^^ source.df string.quoted.double.df
+#                  ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  SQL-WIDTH 40
+#^^ source.df
+#  ^^^^^^^^^ source.df entity.other.attribute-name.df
+#           ^ source.df
+#            ^^ source.df constant.numeric.df
+>  ORDER 80
+#^^ source.df
+#  ^^^^^ source.df entity.other.attribute-name.df
+#       ^ source.df
+#        ^^ source.df constant.numeric.df
+>
+>ADD UNIQUE INDEX "CustNum" ON "Customer"
+#^^^ source.df keyword.control.directive.df
+#   ^ source.df
+#    ^^^^^^ source.df keyword.other.df
+#          ^ source.df
+#           ^^^^^ source.df storage.type.df
+#                ^ source.df
+#                 ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                  ^^^^^^^ source.df string.quoted.double.df
+#                         ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                          ^ source.df
+#                           ^^ source.df keyword.other.df
+#                             ^ source.df
+#                              ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                               ^^^^^^^^ source.df string.quoted.double.df
+#                                       ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  AREA "Customer Index Area"
+#^^ source.df
+#  ^^^^ source.df entity.other.attribute-name.df
+#      ^ source.df
+#       ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#        ^^^^^^^^^^^^^^^^^^^ source.df string.quoted.double.df
+#                           ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  PRIMARY
+#^^ source.df
+#  ^^^^^^^ source.df keyword.other.df
+>  INDEX-FIELD "CustNum" ASCENDING
+#^^ source.df
+#  ^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#             ^ source.df
+#              ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#               ^^^^^^^ source.df string.quoted.double.df
+#                      ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                       ^ source.df
+#                        ^^^^^^^^^ source.df keyword.other.df
+>
+>ADD INDEX "NameIdx" ON "Customer"
+#^^^ source.df keyword.control.directive.df
+#   ^ source.df
+#    ^^^^^ source.df storage.type.df
+#         ^ source.df
+#          ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#           ^^^^^^^ source.df string.quoted.double.df
+#                  ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                   ^ source.df
+#                    ^^ source.df keyword.other.df
+#                      ^ source.df
+#                       ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                        ^^^^^^^^ source.df string.quoted.double.df
+#                                ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  AREA "Customer Index Area"
+#^^ source.df
+#  ^^^^ source.df entity.other.attribute-name.df
+#      ^ source.df
+#       ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#        ^^^^^^^^^^^^^^^^^^^ source.df string.quoted.double.df
+#                           ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  INDEX-FIELD "Name" ASCENDING ABBREVIATED
+#^^ source.df
+#  ^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#             ^ source.df
+#              ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#               ^^^^ source.df string.quoted.double.df
+#                   ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                    ^ source.df
+#                     ^^^^^^^^^ source.df keyword.other.df
+#                              ^ source.df
+#                               ^^^^^^^^^^^ source.df keyword.other.df
+>  INDEX-FIELD "CustNum" DESCENDING
+#^^ source.df
+#  ^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#             ^ source.df
+#              ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#               ^^^^^^^ source.df string.quoted.double.df
+#                      ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                       ^ source.df
+#                        ^^^^^^^^^^ source.df keyword.other.df
+>
+>ADD INDEX "NotesWord" ON "Customer"
+#^^^ source.df keyword.control.directive.df
+#   ^ source.df
+#    ^^^^^ source.df storage.type.df
+#         ^ source.df
+#          ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#           ^^^^^^^^^ source.df string.quoted.double.df
+#                    ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                     ^ source.df
+#                      ^^ source.df keyword.other.df
+#                        ^ source.df
+#                         ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                          ^^^^^^^^ source.df string.quoted.double.df
+#                                  ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  INACTIVE
+#^^ source.df
+#  ^^^^^^^^ source.df keyword.other.df
+>  WORD
+#^^ source.df
+#  ^^^^ source.df keyword.other.df
+>  INDEX-FIELD "Notes" ASCENDING UNSORTED
+#^^ source.df
+#  ^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#             ^ source.df
+#              ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#               ^^^^^ source.df string.quoted.double.df
+#                    ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                     ^ source.df
+#                      ^^^^^^^^^ source.df keyword.other.df
+#                               ^ source.df
+#                                ^^^^^^^^ source.df keyword.other.df
+>
+>ADD INDEX "PerTenant" ON "Customer"
+#^^^ source.df keyword.control.directive.df
+#   ^ source.df
+#    ^^^^^ source.df storage.type.df
+#         ^ source.df
+#          ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#           ^^^^^^^^^ source.df string.quoted.double.df
+#                    ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                     ^ source.df
+#                      ^^ source.df keyword.other.df
+#                        ^ source.df
+#                         ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                          ^^^^^^^^ source.df string.quoted.double.df
+#                                  ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  IS-LOCAL
+#^^ source.df
+#  ^^^^^^^^ source.df entity.other.attribute-name.df
+>  INDEX-FIELD "Since" ASCENDING
+#^^ source.df
+#  ^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#             ^ source.df
+#              ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#               ^^^^^ source.df string.quoted.double.df
+#                    ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                     ^ source.df
+#                      ^^^^^^^^^ source.df keyword.other.df
+>
+>ADD SEQUENCE "NextCust"
+#^^^ source.df keyword.control.directive.df
+#   ^ source.df
+#    ^^^^^^^^ source.df storage.type.df
+#            ^ source.df
+#             ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#              ^^^^^^^^ source.df string.quoted.double.df
+#                      ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  INITIAL 1000
+#^^ source.df
+#  ^^^^^^^ source.df entity.other.attribute-name.df
+#         ^ source.df
+#          ^^^^ source.df constant.numeric.df
+>  INCREMENT 5
+#^^ source.df
+#  ^^^^^^^^^ source.df entity.other.attribute-name.df
+#           ^ source.df
+#            ^ source.df constant.numeric.df
+>  CYCLE-ON-LIMIT no
+#^^ source.df
+#  ^^^^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#                ^ source.df
+#                 ^^ source.df constant.language.df
+>  MIN-VAL 1000
+#^^ source.df
+#  ^^^^^^^ source.df entity.other.attribute-name.df
+#         ^ source.df
+#          ^^^^ source.df constant.numeric.df
+>  MAX-VAL 999999
+#^^ source.df
+#  ^^^^^^^ source.df entity.other.attribute-name.df
+#         ^ source.df
+#          ^^^^^^ source.df constant.numeric.df
+>
+>ADD CONSTRAINT "CustPk" ON "Customer"
+#^^^ source.df keyword.control.directive.df
+#   ^ source.df
+#    ^^^^^^^^^^ source.df storage.type.df
+#              ^ source.df
+#               ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                ^^^^^^ source.df string.quoted.double.df
+#                      ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                       ^ source.df
+#                        ^^ source.df keyword.other.df
+#                          ^ source.df
+#                           ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                            ^^^^^^^^ source.df string.quoted.double.df
+#                                    ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  PRIMARY
+#^^ source.df
+#  ^^^^^^^ source.df keyword.other.df
+>  ACTIVE
+#^^ source.df
+#  ^^^^^^ source.df
+>  CONSTRAINT-INDEX "CustNum"
+#^^ source.df
+#  ^^^^^^^^^^^^^^^^ source.df
+#                  ^ source.df
+#                   ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                    ^^^^^^^ source.df string.quoted.double.df
+#                           ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>
+># Delta directives follow.
+#^ source.df comment.line.number-sign.df punctuation.definition.comment.df
+# ^^^^^^^^^^^^^^^^^^^^^^^^^ source.df comment.line.number-sign.df
+>
+>UPDATE TABLE "Customer"
+#^^^^^^ source.df keyword.control.directive.df
+#      ^ source.df
+#       ^^^^^ source.df storage.type.df
+#            ^ source.df
+#             ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#              ^^^^^^^^ source.df string.quoted.double.df
+#                      ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  LABEL "Client"
+#^^ source.df
+#  ^^^^^ source.df entity.other.attribute-name.df
+#       ^ source.df
+#        ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#         ^^^^^^ source.df string.quoted.double.df
+#               ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  DUMP-NAME "client"
+#^^ source.df
+#  ^^^^^^^^^ source.df entity.other.attribute-name.df
+#           ^ source.df
+#            ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#             ^^^^^^ source.df string.quoted.double.df
+#                   ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>
+>UPDATE FIELD "Name" OF "Customer"
+#^^^^^^ source.df keyword.control.directive.df
+#      ^ source.df
+#       ^^^^^ source.df storage.type.df
+#            ^ source.df
+#             ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#              ^^^^ source.df string.quoted.double.df
+#                  ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                   ^ source.df
+#                    ^^ source.df keyword.other.df
+#                      ^ source.df
+#                       ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                        ^^^^^^^^ source.df string.quoted.double.df
+#                                ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  FORMAT "x(40)"
+#^^ source.df
+#  ^^^^^^ source.df entity.other.attribute-name.df
+#        ^ source.df
+#         ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#          ^^^^^ source.df string.quoted.double.df
+#               ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  MAX-WIDTH 80
+#^^ source.df
+#  ^^^^^^^^^ source.df entity.other.attribute-name.df
+#           ^ source.df
+#            ^^ source.df constant.numeric.df
+>
+>UPDATE PRIMARY INDEX "NameIdx" ON "Customer"
+#^^^^^^ source.df keyword.control.directive.df
+#      ^ source.df
+#       ^^^^^^^ source.df keyword.other.df
+#              ^ source.df
+#               ^^^^^ source.df storage.type.df
+#                    ^ source.df
+#                     ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                      ^^^^^^^ source.df string.quoted.double.df
+#                             ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                              ^ source.df
+#                               ^^ source.df keyword.other.df
+#                                 ^ source.df
+#                                  ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                                   ^^^^^^^^ source.df string.quoted.double.df
+#                                           ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>
+>UPDATE INACTIVE INDEX "NotesWord" OF "Customer"
+#^^^^^^ source.df keyword.control.directive.df
+#      ^ source.df
+#       ^^^^^^^^ source.df keyword.other.df
+#               ^ source.df
+#                ^^^^^ source.df storage.type.df
+#                     ^ source.df
+#                      ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                       ^^^^^^^^^ source.df string.quoted.double.df
+#                                ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                                 ^ source.df
+#                                  ^^ source.df keyword.other.df
+#                                    ^ source.df
+#                                     ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                                      ^^^^^^^^ source.df string.quoted.double.df
+#                                              ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  BUFFER-POOL "Alternate"
+#^^ source.df
+#  ^^^^^^^^^^^ source.df entity.other.attribute-name.df
+#             ^ source.df
+#              ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#               ^^^^^^^^^ source.df string.quoted.double.df
+#                        ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>
+>UPDATE SEQUENCE "NextCust"
+#^^^^^^ source.df keyword.control.directive.df
+#      ^ source.df
+#       ^^^^^^^^ source.df storage.type.df
+#               ^ source.df
+#                ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                 ^^^^^^^^ source.df string.quoted.double.df
+#                         ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  INCREMENT 1
+#^^ source.df
+#  ^^^^^^^^^ source.df entity.other.attribute-name.df
+#           ^ source.df
+#            ^ source.df constant.numeric.df
+>
+>RENAME TABLE "Customer" TO "Client"
+#^^^^^^ source.df keyword.control.directive.df
+#      ^ source.df
+#       ^^^^^ source.df storage.type.df
+#            ^ source.df
+#             ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#              ^^^^^^^^ source.df string.quoted.double.df
+#                      ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                       ^ source.df
+#                        ^^ source.df keyword.other.df
+#                          ^ source.df
+#                           ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                            ^^^^^^ source.df string.quoted.double.df
+#                                  ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>RENAME FIELD "Name" OF "Client" TO "FullName"
+#^^^^^^ source.df keyword.control.directive.df
+#      ^ source.df
+#       ^^^^^ source.df storage.type.df
+#            ^ source.df
+#             ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#              ^^^^ source.df string.quoted.double.df
+#                  ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                   ^ source.df
+#                    ^^ source.df keyword.other.df
+#                      ^ source.df
+#                       ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                        ^^^^^^ source.df string.quoted.double.df
+#                              ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                               ^ source.df
+#                                ^^ source.df keyword.other.df
+#                                  ^ source.df
+#                                   ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                                    ^^^^^^^^ source.df string.quoted.double.df
+#                                            ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>RENAME INDEX "NameIdx" TO "FullNameIdx" ON "Client"
+#^^^^^^ source.df keyword.control.directive.df
+#      ^ source.df
+#       ^^^^^ source.df storage.type.df
+#            ^ source.df
+#             ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#              ^^^^^^^ source.df string.quoted.double.df
+#                     ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                      ^ source.df
+#                       ^^ source.df keyword.other.df
+#                         ^ source.df
+#                          ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                           ^^^^^^^^^^^ source.df string.quoted.double.df
+#                                      ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                                       ^ source.df
+#                                        ^^ source.df keyword.other.df
+#                                          ^ source.df
+#                                           ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                                            ^^^^^^ source.df string.quoted.double.df
+#                                                  ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>RENAME SEQUENCE "NextCust" TO "NextClient"
+#^^^^^^ source.df keyword.control.directive.df
+#      ^ source.df
+#       ^^^^^^^^ source.df storage.type.df
+#               ^ source.df
+#                ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                 ^^^^^^^^ source.df string.quoted.double.df
+#                         ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                          ^ source.df
+#                           ^^ source.df keyword.other.df
+#                             ^ source.df
+#                              ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                               ^^^^^^^^^^ source.df string.quoted.double.df
+#                                         ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>
+>DROP FIELD "Phone" OF "Client"
+#^^^^ source.df keyword.control.directive.df
+#    ^ source.df
+#     ^^^^^ source.df storage.type.df
+#          ^ source.df
+#           ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#            ^^^^^ source.df string.quoted.double.df
+#                 ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                  ^ source.df
+#                   ^^ source.df keyword.other.df
+#                     ^ source.df
+#                      ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                       ^^^^^^ source.df string.quoted.double.df
+#                             ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>DROP INDEX "PerTenant" ON "Client"
+#^^^^ source.df keyword.control.directive.df
+#    ^ source.df
+#     ^^^^^ source.df storage.type.df
+#          ^ source.df
+#           ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#            ^^^^^^^^^ source.df string.quoted.double.df
+#                     ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+#                      ^ source.df
+#                       ^^ source.df keyword.other.df
+#                         ^ source.df
+#                          ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#                           ^^^^^^ source.df string.quoted.double.df
+#                                 ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>DROP SEQUENCE "NextClient"
+#^^^^ source.df keyword.control.directive.df
+#    ^ source.df
+#     ^^^^^^^^ source.df storage.type.df
+#             ^ source.df
+#              ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#               ^^^^^^^^^^ source.df string.quoted.double.df
+#                         ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>DROP TABLE "Old"
+#^^^^ source.df keyword.control.directive.df
+#    ^ source.df
+#     ^^^^^ source.df storage.type.df
+#          ^ source.df
+#           ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#            ^^^ source.df string.quoted.double.df
+#               ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>
+>CHANGE TABLE "Client"
+#^^^^^^ source.df keyword.control.directive.df
+#      ^ source.df
+#       ^^^^^ source.df storage.type.df
+#            ^ source.df
+#             ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#              ^^^^^^ source.df string.quoted.double.df
+#                    ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>  LABEL "Changed"
+#^^ source.df
+#  ^^^^^ source.df entity.other.attribute-name.df
+#       ^ source.df
+#        ^ source.df string.quoted.double.df punctuation.definition.string.begin.df
+#         ^^^^^^^ source.df string.quoted.double.df
+#                ^ source.df string.quoted.double.df punctuation.definition.string.end.df
+>
+>.
+#^ source.df meta.trailer.df punctuation.terminator.trailer.df
+>PSC
+#^^^^ source.df meta.trailer.df
+>cpstream=ISO8859-15
+#^^^^^^^^^^^^^^^^^^^^ source.df meta.trailer.df
+>.
+#^^ source.df meta.trailer.df
+>0000008271
+#^^^^^^^^^^^ source.df meta.trailer.df
+>

@@ -5,8 +5,8 @@ use oxabl_ast::{Span, StmtList};
 use oxabl_common::{Diagnostic, FileId, FileSpan, LintLayer, LintSeverityMap, Severity};
 use oxabl_lexer::tokenize;
 use oxabl_lint::{
-    BUILTIN_GROUPS, FnRule, LINT0002, Registry, RegistryError, Rule, RuleMeta, Stability, groups,
-    lint_file,
+    BUILTIN_GROUPS, FnRule, LINT0002, Registry, RegistryError, Rule, RuleMeta, RuleTarget,
+    Stability, groups, lint_file,
 };
 use oxabl_parser::Parser;
 use oxabl_schema::Schema;
@@ -73,6 +73,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
     let registry = Registry::builtin();
     let rules: Vec<(&str, &str, &str, Severity)> = registry
         .rules()
+        .filter(|r| r.meta().target == RuleTarget::Abl)
         .map(|r| {
             let m = r.meta();
             (m.code, m.name, m.group, m.default_severity)
@@ -94,6 +95,8 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
                 Severity::Info
             ),
             ("LINT0006", "assigned-but-never-read", "default", warning),
+            ("LINT0007", "extent-out-of-range", "default", error),
+            ("LINT0008", "lob-field-misuse", "default", error),
             ("CL001", "run-value", "strict.calls", warning),
             ("CL002", "dynamic-invoke", "strict.calls", warning),
             ("CL003", "signature-mismatch", "strict.calls", warning),
@@ -146,16 +149,37 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ),
             ("TX005", "scope-widened", "strict.transactions", warning),
             ("DB001", "find-in-loop", "strict.access", warning),
+            ("DB002", "whole-index-scan", "strict.access", warning),
+            ("DB005", "find-not-unique", "strict.access", warning),
+            ("DB006", "unknown-use-index", "strict.access", warning),
             ("NL001", "unknown-in-comparison", "strict.nulls", warning),
             ("NL002", "unknown-propagation", "strict.nulls", warning),
             ("NL003", "field-after-failed-find", "strict.nulls", warning),
             ("NL004", "nullable-db-field", "strict.nulls", warning),
             ("NL005", "missing-return", "strict.nulls", warning),
+            (
+                "IG001",
+                "create-misses-mandatory",
+                "strict.integrity",
+                warning
+            ),
+            (
+                "IG002",
+                "create-misses-unique-key",
+                "strict.integrity",
+                warning
+            ),
+            ("IG003", "valexp-bypassed", "strict.integrity", warning),
+            ("ST001", "abbreviated-schema-name", "style", warning),
         ]
     );
-    for rule in registry.rules() {
+    for rule in registry
+        .rules()
+        .filter(|r| r.meta().target == RuleTarget::Abl)
+    {
         let m = rule.meta();
-        let strict = m.group.starts_with("strict.");
+        // The `style` rule is in preview, as the strict rules are.
+        let strict = m.group.starts_with("strict.") || m.group == "style";
         assert!(!m.description.is_empty(), "{}", m.code);
         assert_eq!(m.context_free, strict, "{}", m.code);
         assert_eq!(
@@ -164,6 +188,8 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
                 || m.group == "strict.locks"
                 || m.group == "strict.access"
                 || m.group == "strict.nulls"
+                || m.group == "strict.integrity"
+                || m.group == "style"
                 || (m.group == "strict.transactions" && m.code != "TX006")
                 || matches!(m.code, "CL003" | "CL004"),
             "{}",
@@ -206,7 +232,7 @@ fn the_strict_rules_run_only_when_their_group_or_rule_is_enabled() {
 }
 
 #[test]
-fn the_builtin_groups_are_default_plus_six_opt_in_strict_groups() {
+fn the_builtin_groups_are_default_plus_seven_strict_groups_the_schema_group_and_the_style_group() {
     let names: Vec<_> = BUILTIN_GROUPS.iter().map(|g| g.name).collect();
     assert_eq!(
         names,
@@ -218,6 +244,9 @@ fn the_builtin_groups_are_default_plus_six_opt_in_strict_groups() {
             "strict.handles",
             "strict.nulls",
             "strict.calls",
+            "strict.integrity",
+            "schema",
+            "style",
         ]
     );
     for group in BUILTIN_GROUPS {
@@ -226,7 +255,7 @@ fn the_builtin_groups_are_default_plus_six_opt_in_strict_groups() {
         assert_eq!(group.toggleable, !is_default, "{}", group.name);
     }
     let registry = Registry::empty();
-    assert_eq!(registry.groups_selected_by("strict").len(), 6);
+    assert_eq!(registry.groups_selected_by("strict").len(), 7);
     assert_eq!(registry.groups_selected_by("STRICT.calls").len(), 1);
     assert!(registry.groups_selected_by("stri").is_empty());
 }
@@ -401,4 +430,40 @@ fn a_consumer_rule_can_be_a_stateful_trait_object() {
         run(&registry, UNUSED, LintSeverityMap::new()),
         [("ACME01", Severity::Warning)]
     );
+}
+
+#[test]
+fn a_group_is_found_by_its_name_in_any_case_with_blanks_around_it() {
+    let registry = Registry::builtin();
+    let exact = registry
+        .group(groups::STRICT_LOCKS)
+        .expect("a built-in group");
+    assert_eq!(exact.name, groups::STRICT_LOCKS);
+    for spelled in ["STRICT.LOCKS", "Strict.Locks", "  strict.locks\t"] {
+        let found = registry.group(spelled).expect(spelled);
+        assert_eq!(found.name, groups::STRICT_LOCKS, "{spelled}");
+    }
+    assert!(registry.group("strict.lock").is_none());
+    assert!(registry.group("").is_none());
+}
+
+#[test]
+fn a_group_registered_with_blanks_at_its_ends_is_not_found_by_that_spelling() {
+    // The lookup trims the name it is given and never the name of a group, so
+    // a padded group cannot be reached by its own spelling. The fast path for
+    // an exact name must not change that.
+    let mut registry = Registry::builtin();
+    registry
+        .register_group(oxabl_lint::RuleGroup::opt_in("acme ", "Padded."))
+        .unwrap();
+    assert!(registry.group("acme ").is_none());
+    assert!(registry.group("acme").is_none());
+    let orphan = FnRule::new(
+        RuleMeta::new("X004", "padded", "acme ", "Padded."),
+        flag_file,
+    );
+    assert!(matches!(
+        registry.register(orphan),
+        Err(RegistryError::UnknownGroup { .. })
+    ));
 }

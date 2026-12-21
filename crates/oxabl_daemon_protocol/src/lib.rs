@@ -18,7 +18,7 @@
 //! other, and the refusal names both numbers so the mismatch is diagnosable from
 //! one message. Bump it whenever a type here changes shape.
 //!
-//! The current contract is 7. It is not compatible with 6: there is no
+//! The current contract is 11. It is not compatible with 10: there is no
 //! negotiation step and no window in which the two interoperate, so a client and
 //! a daemon have to be built from the same contract and deployed together. A
 //! client that finds a daemon speaking another contract is refused at the
@@ -48,14 +48,14 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The wire contract's version, compared by value at the handshake.
 ///
 /// Bump on any shape change to a type in this crate. There is no negotiation and
 /// no compatibility window: both products are pre-1.0 and are built together, so a
 /// mismatch means one side is stale and should be told so rather than accommodated.
-pub const CONTRACT_VERSION: u32 = 8;
+pub const CONTRACT_VERSION: u32 = 11;
 
 /// The `oxabl/*` method names, as they travel.
 pub mod method {
@@ -66,6 +66,12 @@ pub mod method {
     pub const REINDEX: &str = "oxabl/reindex";
     pub const TOOLS: &str = "oxabl/tools";
     pub const TOOL: &str = "oxabl/tool";
+    pub const SCHEMA_TREE: &str = "oxabl/schemaTree";
+    pub const TABLE_USAGE: &str = "oxabl/tableUsage";
+    pub const FIELD_USAGE: &str = "oxabl/fieldUsage";
+    pub const INDEX_USAGE: &str = "oxabl/indexUsage";
+    pub const RELATIONS: &str = "oxabl/relations";
+    pub const WHAT_IF: &str = "oxabl/whatIf";
 }
 
 /// A method this crate knows, or one it does not.
@@ -82,6 +88,12 @@ pub enum Method {
     Reindex,
     Tools,
     Tool,
+    SchemaTree,
+    TableUsage,
+    FieldUsage,
+    IndexUsage,
+    Relations,
+    WhatIf,
     Unknown(String),
 }
 
@@ -96,6 +108,12 @@ impl Method {
             method::REINDEX => Method::Reindex,
             method::TOOLS => Method::Tools,
             method::TOOL => Method::Tool,
+            method::SCHEMA_TREE => Method::SchemaTree,
+            method::TABLE_USAGE => Method::TableUsage,
+            method::FIELD_USAGE => Method::FieldUsage,
+            method::INDEX_USAGE => Method::IndexUsage,
+            method::RELATIONS => Method::Relations,
+            method::WHAT_IF => Method::WhatIf,
             other => Method::Unknown(other.to_string()),
         }
     }
@@ -110,6 +128,12 @@ impl Method {
             Method::Reindex => method::REINDEX,
             Method::Tools => method::TOOLS,
             Method::Tool => method::TOOL,
+            Method::SchemaTree => method::SCHEMA_TREE,
+            Method::TableUsage => method::TABLE_USAGE,
+            Method::FieldUsage => method::FIELD_USAGE,
+            Method::IndexUsage => method::INDEX_USAGE,
+            Method::Relations => method::RELATIONS,
+            Method::WhatIf => method::WHAT_IF,
             Method::Unknown(name) => name,
         }
     }
@@ -183,6 +207,10 @@ pub enum Subject {
     /// A schema table, by folded name. It carries no CRC: a CRC needs a compiler,
     /// and a table id means nothing outside the schema that minted it.
     Table { name: String },
+    /// A schema sequence, by folded name. The answer also lists the files that
+    /// call `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE`, which can read any
+    /// sequence.
+    Sequence { name: String },
 }
 
 /// Why one file depends on another — the cause an impact answer groups by.
@@ -199,17 +227,19 @@ pub enum Cause {
     Class,
     Program,
     SharedProducer,
+    SchemaSequence,
 }
 
 impl Cause {
     /// Every cause, in the order an answer renders its groups.
-    pub const ALL: [Cause; 6] = [
+    pub const ALL: [Cause; 7] = [
         Cause::DirectInclude,
         Cause::TransitiveInclude,
         Cause::SchemaTable,
         Cause::Class,
         Cause::Program,
         Cause::SharedProducer,
+        Cause::SchemaSequence,
     ];
 
     /// A short label for a group header.
@@ -221,6 +251,7 @@ impl Cause {
             Cause::Class => "Class reference",
             Cause::Program => "Program reference",
             Cause::SharedProducer => "Shared producer",
+            Cause::SchemaSequence => "Schema sequence",
         }
     }
 }
@@ -253,6 +284,370 @@ pub struct SchemaIdentity {
     pub table_count: u32,
     /// Whether a schema was loaded at all.
     pub loaded: bool,
+}
+
+// ---------------------------------------------------------------------------
+// oxabl/schemaTree
+// ---------------------------------------------------------------------------
+
+/// What a schema tree request asks for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeRequest {
+    /// One table of one configured `.df` file, instead of the whole tree.
+    #[serde(default)]
+    pub table: Option<SchemaTableQuery>,
+    /// Add the `attributes` of each node: the keyword and value spans of the
+    /// directive that declares it, from the lossless tree.
+    #[serde(default)]
+    pub attributes: bool,
+}
+
+/// One table of one configured `.df` file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTableQuery {
+    /// The `path` of a database in the tree answer.
+    pub database: PathBuf,
+    /// A table name, case-insensitive.
+    pub table: String,
+}
+
+/// The schema tree, or one table of it, and the schema the session resolved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeResponse {
+    pub schema: SchemaIdentity,
+    pub answer: SchemaTreeAnswer,
+}
+
+/// The two shapes a request can ask for.
+///
+/// The tag is `kind`, and the fields of the answer sit beside it, as they do in
+/// the pipeline's own serialization of a tree. `Table(None)` is a request for a
+/// table the database does not have: it answers `{"kind":"table","table":null}`.
+// The tree and the table answer are the shapes of the wire contract, so the
+// table is not boxed: a client names `SchemaTableAnswer` with its table inline.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum SchemaTreeAnswer {
+    Tree(SchemaTreeView),
+    Table(Option<SchemaTableAnswer>),
+}
+
+impl Serialize for SchemaTreeAnswer {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Tree<'a> {
+            kind: &'static str,
+            #[serde(flatten)]
+            view: &'a SchemaTreeView,
+        }
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Table<'a> {
+            kind: &'static str,
+            #[serde(flatten)]
+            answer: &'a SchemaTableAnswer,
+        }
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct NoTable {
+            kind: &'static str,
+            table: Option<SchemaTreeTable>,
+        }
+        match self {
+            SchemaTreeAnswer::Tree(view) => Tree { kind: "tree", view }.serialize(serializer),
+            SchemaTreeAnswer::Table(Some(answer)) => Table {
+                kind: "table",
+                answer,
+            }
+            .serialize(serializer),
+            SchemaTreeAnswer::Table(None) => NoTable {
+                kind: "table",
+                table: None,
+            }
+            .serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SchemaTreeAnswer {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "camelCase")]
+        enum Wire {
+            Tree(SchemaTreeView),
+            Table(Box<TableFields>),
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct TableFields {
+            #[serde(default)]
+            database: Option<SchemaTableDatabase>,
+            #[serde(default)]
+            table: Option<SchemaTreeTable>,
+        }
+        Ok(match Wire::deserialize(deserializer)? {
+            Wire::Tree(view) => SchemaTreeAnswer::Tree(view),
+            Wire::Table(fields) => {
+                let TableFields { database, table } = *fields;
+                SchemaTreeAnswer::Table(match (database, table) {
+                    (Some(database), Some(table)) => Some(SchemaTableAnswer { database, table }),
+                    _ => None,
+                })
+            }
+        })
+    }
+}
+
+/// The configured schema, or why there is none. The field names and the skip
+/// rules are those of `oxabl_pipeline::schema_view::SchemaView`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeView {
+    #[serde(default, serialize_with = "path_opt_text")]
+    pub config: Option<PathBuf>,
+    pub databases: Vec<SchemaTreeDatabase>,
+    #[serde(default, serialize_with = "paths_text")]
+    pub directories: Vec<PathBuf>,
+    pub reason: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+/// One `.df` file. `text` is not on the wire: a client reads the file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeDatabase {
+    pub name: String,
+    #[serde(serialize_with = "path_text")]
+    pub path: PathBuf,
+    pub complete: bool,
+    pub problems: Vec<SchemaTreeProblem>,
+    pub tables: Vec<SchemaTreeTable>,
+    pub sequences: Vec<SchemaTreeSequence>,
+}
+
+/// A problem the loader or the parser found in a `.df` file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeProblem {
+    pub severity: String,
+    pub code: String,
+    pub message: String,
+    /// Where the pipeline's `range` is, in bytes.
+    pub span: Option<ByteSpan>,
+}
+
+/// A table as one `.df` file leaves it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeTable {
+    pub name: String,
+    pub declared: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dump_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<String>,
+    pub hidden: bool,
+    pub frozen: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multitenant: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_default_area: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffer_pool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cipher_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<SchemaTreeTrigger>,
+    pub fields: Vec<SchemaTreeField>,
+    pub indexes: Vec<SchemaTreeIndex>,
+    /// The place of the name in the file.
+    pub span: ByteSpan,
+    /// The directive's attributes, when the request asked for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<SchemaAttributeRef>,
+}
+
+/// A field as one `.df` file leaves it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeField {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extent: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial: Option<String>,
+    pub mandatory: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decimals: Option<u32>,
+    pub case_sensitive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lob_area: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lob_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lob_size: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clob_codepage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clob_collation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clob_type: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub triggers: Vec<SchemaTreeTrigger>,
+    pub span: ByteSpan,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<SchemaAttributeRef>,
+}
+
+/// A trigger of a table or a field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeTrigger {
+    pub event: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub procedure: Option<String>,
+    #[serde(rename = "override")]
+    pub overridable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crc: Option<String>,
+}
+
+/// An index as one `.df` file leaves it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeIndex {
+    pub name: String,
+    pub unique: bool,
+    pub primary: bool,
+    pub word: bool,
+    pub inactive: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_local: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub fields: Vec<SchemaTreeIndexField>,
+    pub span: ByteSpan,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<SchemaAttributeRef>,
+}
+
+/// One component of an index.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeIndexField {
+    pub name: String,
+    pub ascending: bool,
+    pub abbreviated: bool,
+}
+
+/// A sequence as one `.df` file leaves it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTreeSequence {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub increment: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_value: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_value: Option<i64>,
+    pub cycle_on_limit: bool,
+    pub span: ByteSpan,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<SchemaAttributeRef>,
+}
+
+/// One attribute of a directive: the keyword token and the token of its value,
+/// when it has one. The text of `keyword` is the attribute name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaAttributeRef {
+    pub name: String,
+    pub keyword: ByteSpan,
+    pub value: Option<ByteSpan>,
+}
+
+/// The answer to a request for one table.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTableAnswer {
+    pub database: SchemaTableDatabase,
+    pub table: SchemaTreeTable,
+}
+
+/// The database a table answer came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaTableDatabase {
+    pub name: String,
+    #[serde(serialize_with = "path_text")]
+    pub path: PathBuf,
+    pub complete: bool,
+}
+
+/// A path as text, with replacement characters where it is not UTF-8, as the
+/// pipeline's schema view writes it.
+fn path_text<S>(path: &Path, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    serializer.serialize_str(&path.to_string_lossy())
+}
+
+fn path_opt_text<S>(path: &Option<PathBuf>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    match path {
+        Some(path) => serializer.serialize_some(&path.to_string_lossy()),
+        None => serializer.serialize_none(),
+    }
+}
+
+fn paths_text<S>(paths: &[PathBuf], serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    use serde::ser::SerializeSeq;
+    let mut seq = serializer.serialize_seq(Some(paths.len()))?;
+    for path in paths {
+        seq.serialize_element(&path.to_string_lossy())?;
+    }
+    seq.end()
 }
 
 /// Why a completed workspace pass never landed as current (R6).
@@ -636,6 +1031,34 @@ pub enum ToolCall {
     Expand { path: String },
     /// The routines of the workspace that read, write or lock a database table.
     Effects { table: String, limit: Option<u32> },
+    /// The statements that touch a database table, unit by unit, and what the
+    /// workspace pass cannot see (`oxabl/tableUsage`).
+    TableUsage { table: String, limit: Option<u32> },
+    /// The statements that name one field of a table, with their places
+    /// (`oxabl/fieldUsage`).
+    FieldUsage {
+        table: String,
+        field: String,
+        limit: Option<u32>,
+    },
+    /// What the searches of the workspace do to each index of a table
+    /// (`oxabl/indexUsage`).
+    IndexUsage { table: String },
+    /// The structural difference of two schemas: each side is a `.df` file or a
+    /// folder of `.df` files below the workspace root. `renames` is a rename
+    /// file in the form of `prodict/dump_inc.p`.
+    SchemaDiff {
+        a: String,
+        b: String,
+        renames: Option<String>,
+    },
+    /// What changes in the findings of the code if the schema changes this way
+    /// (`oxabl/whatIf`): the text of a delta `.df`, and the new texts of
+    /// configured schema files.
+    WhatIf {
+        delta: Option<String>,
+        files: Option<Vec<ProposedFile>>,
+    },
 }
 
 /// The answer to an `oxabl/tool` request.
@@ -649,6 +1072,421 @@ pub struct ToolResult {
     pub text: String,
     pub truncated: bool,
     pub is_error: bool,
+}
+
+// ---------------------------------------------------------------------------
+// oxabl/tableUsage, oxabl/fieldUsage and oxabl/indexUsage
+// ---------------------------------------------------------------------------
+
+/// A span in a file that a usage answer names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsagePlace {
+    #[serde(serialize_with = "path_text")]
+    pub path: PathBuf,
+    pub span: ByteSpan,
+    /// The path is an include file of the root that the row belongs to.
+    pub include: bool,
+}
+
+/// What `oxabl/tableUsage` asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableUsageRequest {
+    /// A table name as the schema resolves it: exact, else a unique prefix.
+    pub table: String,
+    /// The `next` of the answer before, to read the next page of the same pass.
+    #[serde(default)]
+    pub cursor: Option<String>,
+    /// Units a page holds: 200 when absent, at most 1000.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// How a search found its records.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessUsage {
+    /// `index`, `table-scan`, `rowid` or `unknown`.
+    pub kind: String,
+    pub index: Option<String>,
+    /// Why the model chose the index.
+    pub reason: Option<String>,
+    pub tie: Option<String>,
+    /// The search reads the whole index.
+    pub whole: bool,
+    /// Why the model names no index.
+    pub unknown: Option<String>,
+}
+
+/// The fields of the buffer of one statement.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldSetUsage {
+    pub read: Vec<String>,
+    pub written: Vec<String>,
+    pub all_read: bool,
+    pub all_written: bool,
+    /// The fields an `EXCEPT` list leaves out of `all_written`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub except: Vec<String>,
+}
+
+/// One statement that reads or writes the table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EffectUsage {
+    pub operation: String,
+    pub lock: Option<String>,
+    pub read: Option<String>,
+    pub shape: String,
+    pub access: Option<AccessUsage>,
+    pub fields: Option<FieldSetUsage>,
+    pub place: UsagePlace,
+}
+
+/// The statements of one unit of one root file that touch the table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnitUsage {
+    #[serde(serialize_with = "path_text")]
+    pub root: PathBuf,
+    /// `main`, `procedure Recalc`.
+    pub unit: String,
+    pub effects: Vec<EffectUsage>,
+}
+
+/// A unit or file whose rows cannot show everything: it can touch any table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageUnknown {
+    #[serde(serialize_with = "path_text")]
+    pub root: PathBuf,
+    pub unit: Option<String>,
+    /// `dynamic`, `dynamic-field`, `skipped-statement`, `unexpanded-include`,
+    /// `recovered-parse`, `unknown-table`, `too-complex`, `unplaced`,
+    /// `unplaced-name`, `truncated`, or the words of a file that was not
+    /// analysed.
+    pub reason: String,
+    pub place: Option<UsagePlace>,
+}
+
+/// The answer to `oxabl/tableUsage`. Travels as [`Sourced`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableUsageResponse {
+    pub schema: SchemaIdentity,
+    pub freshness: Freshness,
+    pub provenance: Provenance,
+    /// The schema's spelling of the table, or `None` when it has no such table.
+    pub table: Option<String>,
+    pub units: Vec<UnitUsage>,
+    /// Gaps of the workspace, at most 1000. A gap is never a use.
+    pub unknowns: Vec<UsageUnknown>,
+    pub total_unknowns: u32,
+    /// The cursor of the next page, when there is one.
+    pub next: Option<String>,
+    pub total_units: u32,
+}
+
+/// What `oxabl/fieldUsage` asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldUsageRequest {
+    pub table: String,
+    /// A field name as the table resolves it: exact, else a unique prefix.
+    pub field: String,
+    #[serde(default)]
+    pub cursor: Option<String>,
+    /// Rows a page holds: 500 when absent, at most 2000.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// One reference to a field, or a statement that covers it as part of a record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldUseRow {
+    #[serde(serialize_with = "path_text")]
+    pub root: PathBuf,
+    pub unit: String,
+    pub place: UsagePlace,
+    pub write: bool,
+    pub abbreviated: bool,
+    /// The name as written; empty for a whole-record statement.
+    pub written: String,
+    pub whole_record: bool,
+}
+
+/// The answer to `oxabl/fieldUsage`. Travels as [`Sourced`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FieldUsageResponse {
+    pub schema: SchemaIdentity,
+    pub freshness: Freshness,
+    pub provenance: Provenance,
+    pub table: Option<String>,
+    /// The table's spelling of the field, or `None` when it has no such field.
+    pub field: Option<String>,
+    pub rows: Vec<FieldUseRow>,
+    /// What the rows cannot show, one line for each kind of gap.
+    pub gaps: Vec<String>,
+    pub next: Option<String>,
+    pub total_rows: u32,
+}
+
+/// What `oxabl/indexUsage` asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexUsageRequest {
+    pub table: String,
+}
+
+/// What the searches of the workspace do to one index.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexUsageRow {
+    pub name: String,
+    pub unique: bool,
+    pub primary: bool,
+    pub active: bool,
+    pub word: bool,
+    /// Known searches that chose the index.
+    pub searches: u32,
+    /// Of those, searches that read the whole index.
+    pub whole: u32,
+    /// No search chose it, with every search of the workspace known: no unknown
+    /// search of the table and no gap can have chosen it. An unknown search is
+    /// neither a use nor a non-use, so it makes this false.
+    pub unused: bool,
+    /// No known search chose it, but an unknown search or a gap can have: its
+    /// use is not known. False when `unused` is true.
+    #[serde(default)]
+    pub use_unknown: bool,
+    /// The index that makes this one redundant, as the lint rule DF008 decides.
+    pub redundant_to: Option<String>,
+}
+
+/// One search of the table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchUsage {
+    #[serde(serialize_with = "path_text")]
+    pub root: PathBuf,
+    pub unit: String,
+    pub place: UsagePlace,
+    pub access: AccessUsage,
+}
+
+/// The answer to `oxabl/indexUsage`. Travels as [`Sourced`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexUsageResponse {
+    pub schema: SchemaIdentity,
+    pub freshness: Freshness,
+    pub provenance: Provenance,
+    pub table: Option<String>,
+    pub indexes: Vec<IndexUsageRow>,
+    /// Known searches, at most 2000.
+    pub searches: Vec<SearchUsage>,
+    /// Searches of the table whose index the model cannot name, and the gaps
+    /// that can hold a search of any index, at most 2000.
+    pub unknown: Vec<SearchUsage>,
+    /// A list was cut at its bound.
+    pub truncated: bool,
+}
+
+// ---------------------------------------------------------------------------
+// oxabl/relations
+// ---------------------------------------------------------------------------
+
+/// What `oxabl/relations` asks for.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationsRequest {
+    /// Only the relations that have this table on either side, as the schema
+    /// resolves the name: exact, else a unique prefix. Absent: every relation.
+    #[serde(default)]
+    pub table: Option<String>,
+}
+
+/// One pair of fields of a relation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationPair {
+    /// The field of the table the relation goes from.
+    pub from: String,
+    /// The field of the table that holds the key.
+    pub to: String,
+}
+
+/// One piece of evidence of a relation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationEvidence {
+    /// `of`, `join` or `name-match`.
+    pub kind: String,
+    /// The weight in per mille.
+    pub weight: u16,
+    /// The root file whose analysis read the place; absent for a name match.
+    #[serde(default, serialize_with = "path_opt_text")]
+    pub root: Option<PathBuf>,
+    /// Where the join is written; absent for a name match.
+    #[serde(default)]
+    pub place: Option<UsagePlace>,
+}
+
+/// A relation between two tables.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationRow {
+    pub from: String,
+    /// The table that holds the key.
+    pub to: String,
+    /// In the order of the key's fields.
+    pub pairs: Vec<RelationPair>,
+    /// The unique index of `to` that the pairs cover.
+    pub key: String,
+    /// In per mille: 1000 for a confirmed relation, 0 for a rejected one.
+    pub confidence: u16,
+    /// `inferred`, `confirmed` or `rejected`.
+    pub state: String,
+    /// At most 20, the strongest first.
+    pub evidence: Vec<RelationEvidence>,
+    /// All the evidence, kept or not.
+    pub evidence_count: u32,
+}
+
+/// The answer to `oxabl/relations`. Travels as [`Sourced`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationsResponse {
+    pub schema: SchemaIdentity,
+    pub freshness: Freshness,
+    pub provenance: Provenance,
+    /// The schema's spelling of the table that the request named, when it did
+    /// and the schema has it.
+    pub table: Option<String>,
+    /// At most 5000, the most confident first.
+    pub relations: Vec<RelationRow>,
+    /// The relations of the answer before the cut.
+    pub total: u32,
+    /// The relations were cut at a bound: the answer's, or the inference's.
+    pub truncated: bool,
+    /// What the overrides file says that cannot be used.
+    pub warnings: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------
+// oxabl/whatIf
+// ---------------------------------------------------------------------------
+
+/// The new text of a configured schema file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposedFile {
+    /// A file that `[workspace.schema]` names. Any other path is refused.
+    #[serde(serialize_with = "path_text")]
+    pub path: PathBuf,
+    pub text: String,
+}
+
+/// What `oxabl/whatIf` asks for: the findings of the code under a schema that
+/// the request proposes. The texts of `files` replace the configured files of
+/// the same paths, and `delta` (the text of a `.df` of changes) is loaded after
+/// all of them. The texts are at most 64 MiB together.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhatIfRequest {
+    #[serde(default)]
+    pub files: Vec<ProposedFile>,
+    #[serde(default)]
+    pub delta: Option<String>,
+    /// Roots analysed: 500 when absent, at most 5000. A root over the limit is
+    /// listed in `notAnalysed`.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// The schema that the proposal gives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposedSchema {
+    pub tables: u32,
+    pub sequences: u32,
+}
+
+/// One difference between the current schema and the proposed one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaChangeRow {
+    /// `table`, `field`, `index` or `sequence`.
+    pub object: String,
+    /// The name; a field or an index is `table.name`.
+    pub name: String,
+    /// `added`, `removed`, `renamed from <name>`, `changed`.
+    pub change: String,
+    /// The attributes that changed, as `KEYWORD old -> new`.
+    pub attributes: Vec<String>,
+}
+
+/// A finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticRow {
+    pub code: String,
+    /// `error`, `warning`, `info` or `hint`.
+    pub severity: String,
+    pub message: String,
+    /// In the file of the row, or in `path` when that is set.
+    pub span: ByteSpan,
+    /// The include file that holds the finding; absent for the root itself.
+    #[serde(default, serialize_with = "path_opt_text")]
+    pub path: Option<PathBuf>,
+}
+
+/// What one root gives under the two schemas.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhatIfFile {
+    #[serde(serialize_with = "path_text")]
+    pub path: PathBuf,
+    /// Findings under the proposed schema that the current one lacks.
+    pub added: Vec<DiagnosticRow>,
+    /// Findings under the current schema that the proposed one lacks.
+    pub removed: Vec<DiagnosticRow>,
+    /// Why the root could not be compared. `added` and `removed` are then
+    /// empty and mean nothing.
+    pub failed: Option<String>,
+}
+
+/// The answer to `oxabl/whatIf`. Travels as [`Sourced`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhatIfResponse {
+    /// The current schema.
+    pub schema: SchemaIdentity,
+    pub proposed: ProposedSchema,
+    pub freshness: Freshness,
+    pub provenance: Provenance,
+    /// The differences of the two schemas, at most 1000.
+    pub changes: Vec<SchemaChangeRow>,
+    pub changes_truncated: bool,
+    /// The roots that were analysed, in path order.
+    pub files: Vec<WhatIfFile>,
+    /// Files that the pass could not read in full: they can use a changed name
+    /// and no analysis shows it.
+    pub unanalysed: Vec<UsageUnknown>,
+    /// Gaps of the usage rows that can hide a use of a changed table: a
+    /// dynamic query, a field named at run time, a statement that was skipped.
+    pub dynamic: Vec<UsageUnknown>,
+    /// Roots over the request's limit, which no analysis covers.
+    #[serde(default, serialize_with = "paths_text")]
+    pub not_analysed: Vec<PathBuf>,
+    /// The roots that the change affects, with the ones in `notAnalysed`.
+    pub affected: u32,
+    /// The roots in `files`.
+    pub analysed: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -1300,6 +2138,78 @@ mod tests {
         }
     }
 
+    fn tree_table() -> SchemaTreeTable {
+        let span = ByteSpan { start: 4, end: 12 };
+        SchemaTreeTable {
+            name: "Customer".to_string(),
+            declared: true,
+            label: Some("Client".to_string()),
+            description: None,
+            dump_name: Some("cust".to_string()),
+            area: Some("Data".to_string()),
+            hidden: false,
+            frozen: false,
+            category: None,
+            multitenant: false,
+            keep_default_area: false,
+            buffer_pool: None,
+            encryption: None,
+            cipher_name: None,
+            triggers: vec![SchemaTreeTrigger {
+                event: "CREATE".to_string(),
+                procedure: Some("crcust.p".to_string()),
+                overridable: false,
+                crc: None,
+            }],
+            fields: vec![SchemaTreeField {
+                name: "CustNum".to_string(),
+                data_type: Some("integer".to_string()),
+                extent: None,
+                format: Some(">>>>9".to_string()),
+                label: None,
+                initial: Some("0".to_string()),
+                mandatory: true,
+                description: None,
+                decimals: None,
+                case_sensitive: false,
+                help: None,
+                order: Some(10),
+                column_label: None,
+                lob_area: None,
+                lob_bytes: None,
+                lob_size: None,
+                clob_codepage: None,
+                clob_collation: None,
+                clob_type: None,
+                triggers: Vec::new(),
+                span,
+                attributes: vec![SchemaAttributeRef {
+                    name: "FORMAT".to_string(),
+                    keyword: span,
+                    value: Some(ByteSpan { start: 20, end: 28 }),
+                }],
+            }],
+            indexes: vec![SchemaTreeIndex {
+                name: "CustNum".to_string(),
+                unique: true,
+                primary: true,
+                word: false,
+                inactive: false,
+                is_local: false,
+                description: None,
+                fields: vec![SchemaTreeIndexField {
+                    name: "CustNum".to_string(),
+                    ascending: true,
+                    abbreviated: false,
+                }],
+                span,
+                attributes: Vec::new(),
+            }],
+            span,
+            attributes: Vec::new(),
+        }
+    }
+
     fn impact_response() -> ImpactResponse {
         ImpactResponse {
             subject: Subject::File {
@@ -1497,9 +2407,200 @@ mod tests {
             method::REINDEX,
             method::TOOLS,
             method::TOOL,
+            method::SCHEMA_TREE,
+            method::TABLE_USAGE,
+            method::FIELD_USAGE,
+            method::INDEX_USAGE,
+            method::RELATIONS,
+            method::WHAT_IF,
         ] {
+            assert!(Method::from_name(name).is_known(), "{name}");
             assert_eq!(Method::from_name(name).name(), name);
         }
+    }
+
+    #[test]
+    fn a_usage_request_and_place_use_camel_case_names() {
+        let request: TableUsageRequest = serde_json::from_value(
+            serde_json::json!({"table": "customer", "cursor": "3:200", "limit": 5}),
+        )
+        .unwrap();
+        assert_eq!(request.cursor.as_deref(), Some("3:200"));
+        // The cursor and the limit are optional.
+        let bare: FieldUsageRequest =
+            serde_json::from_value(serde_json::json!({"table": "t", "field": "f"})).unwrap();
+        assert_eq!((bare.cursor, bare.limit), (None, None));
+        let place = UsagePlace {
+            path: abs("/w/inc/a.i"),
+            span: ByteSpan { start: 1, end: 4 },
+            include: true,
+        };
+        let row = FieldUseRow {
+            root: abs("/w/a.p"),
+            unit: "main".to_string(),
+            place: place.clone(),
+            write: true,
+            abbreviated: true,
+            written: "Cu".to_string(),
+            whole_record: false,
+        };
+        let json = serde_json::to_value(&row).unwrap();
+        assert_eq!(json["wholeRecord"], serde_json::json!(false));
+        assert_eq!(json["place"]["include"], serde_json::json!(true));
+        assert_eq!(roundtrip(&row), row);
+        let index = IndexUsageRow {
+            name: "x".to_string(),
+            unique: false,
+            primary: false,
+            active: true,
+            word: false,
+            searches: 1,
+            whole: 0,
+            unused: false,
+            use_unknown: true,
+            redundant_to: Some("y".to_string()),
+        };
+        assert_eq!(
+            serde_json::to_value(&index).unwrap()["redundantTo"],
+            serde_json::json!("y")
+        );
+    }
+
+    #[test]
+    fn a_relations_answer_uses_camel_case_names() {
+        let request: RelationsRequest = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(request.table, None);
+        let row = RelationRow {
+            from: "ordhead".to_string(),
+            to: "customer".to_string(),
+            pairs: vec![RelationPair {
+                from: "CustNum".to_string(),
+                to: "CustNum".to_string(),
+            }],
+            key: "CustNum".to_string(),
+            confidence: 800,
+            state: "inferred".to_string(),
+            evidence: vec![
+                RelationEvidence {
+                    kind: "of".to_string(),
+                    weight: 600,
+                    root: Some(abs("/w/a.p")),
+                    place: Some(UsagePlace {
+                        path: abs("/w/a.p"),
+                        span: ByteSpan { start: 1, end: 4 },
+                        include: false,
+                    }),
+                },
+                RelationEvidence {
+                    kind: "name-match".to_string(),
+                    weight: 500,
+                    root: None,
+                    place: None,
+                },
+            ],
+            evidence_count: 2,
+        };
+        let json = serde_json::to_value(&row).unwrap();
+        assert_eq!(json["evidenceCount"], serde_json::json!(2));
+        assert_eq!(json["evidence"][1]["root"], serde_json::Value::Null);
+        assert_eq!(roundtrip(&row), row);
+    }
+
+    #[test]
+    fn a_schema_tree_response_round_trips() {
+        let response = SchemaTreeResponse {
+            schema: schema(),
+            answer: SchemaTreeAnswer::Tree(SchemaTreeView {
+                config: Some(abs("/proj/oxabl.toml")),
+                databases: vec![SchemaTreeDatabase {
+                    name: "sports".to_string(),
+                    path: abs("/proj/db/sports.df"),
+                    complete: true,
+                    problems: vec![SchemaTreeProblem {
+                        severity: "error".to_string(),
+                        code: "SCHEMA0001".to_string(),
+                        message: "bad".to_string(),
+                        span: Some(ByteSpan { start: 1, end: 2 }),
+                    }],
+                    tables: vec![tree_table()],
+                    sequences: vec![SchemaTreeSequence {
+                        name: "NextCust".to_string(),
+                        initial: Some(1),
+                        increment: Some(1),
+                        min_value: Some(1),
+                        max_value: None,
+                        cycle_on_limit: false,
+                        span: ByteSpan { start: 40, end: 48 },
+                        attributes: Vec::new(),
+                    }],
+                }],
+                directories: vec![abs("/proj/db")],
+                reason: None,
+                warnings: Vec::new(),
+            }),
+        };
+        assert_eq!(roundtrip(&response), response);
+        let json = serde_json::to_value(&response).expect("serialises");
+        assert_eq!(json["answer"]["kind"], "tree");
+        assert_eq!(
+            json["answer"]["databases"][0]["tables"][0]["fields"][0]["attributes"][0]["name"],
+            "FORMAT"
+        );
+        assert_eq!(
+            json["answer"]["databases"][0]["tables"][0]["span"],
+            serde_json::json!({"start": 4, "end": 12})
+        );
+        assert!(
+            json["answer"]["databases"][0]["tables"][0]
+                .get("range")
+                .is_none()
+        );
+
+        let one = SchemaTreeResponse {
+            schema: schema(),
+            answer: SchemaTreeAnswer::Table(Some(SchemaTableAnswer {
+                database: SchemaTableDatabase {
+                    name: "sports".to_string(),
+                    path: abs("/proj/db/sports.df"),
+                    complete: true,
+                },
+                table: tree_table(),
+            })),
+        };
+        assert_eq!(roundtrip(&one), one);
+        assert_eq!(
+            serde_json::to_value(&one).expect("serialises")["answer"]["kind"],
+            "table"
+        );
+
+        let missing = SchemaTreeResponse {
+            schema: schema(),
+            answer: SchemaTreeAnswer::Table(None),
+        };
+        assert_eq!(roundtrip(&missing), missing);
+        assert_eq!(
+            serde_json::to_value(&missing).expect("serialises")["answer"]["table"],
+            serde_json::Value::Null
+        );
+    }
+
+    #[test]
+    fn a_schema_tree_request_defaults_to_the_whole_tree_without_attributes() {
+        let request: SchemaTreeRequest =
+            serde_json::from_value(serde_json::json!({})).expect("an empty request");
+        assert_eq!(request, SchemaTreeRequest::default());
+        let one: SchemaTreeRequest = serde_json::from_value(serde_json::json!({
+            "table": {"database": "/proj/db/sports.df", "table": "Customer"}
+        }))
+        .expect("a table request");
+        assert_eq!(
+            one.table,
+            Some(SchemaTableQuery {
+                database: PathBuf::from("/proj/db/sports.df"),
+                table: "Customer".to_string(),
+            })
+        );
+        assert!(!one.attributes);
     }
 
     #[test]

@@ -17,6 +17,10 @@
 //! - Variables passed as a write-back (`OUTPUT` / `INPUT-OUTPUT` / `RETURN`)
 //!   argument to a `RUN` — the callee writes into them, so they are used even
 //!   when the call site never reads the result back.
+//! - A name that an `&IF` branch the preprocessor did not take holds. Another
+//!   compile of the file can take the branch: a class or program that another
+//!   unit includes with a name defined, or a branch on `OPSYS`. The collector
+//!   drops the finding (`Diagnostic::unless_skipped_text_holds`).
 //!
 //! # Fix
 //!
@@ -143,7 +147,8 @@ pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diag
             _ => "symbol",
         };
         let mut diagnostic =
-            Diagnostic::warning(LINT0002, format!("unused {label} `{name}`"), span);
+            Diagnostic::warning(LINT0002, format!("unused {label} `{name}`"), span)
+                .unless_skipped_text_holds(name.clone());
         if sym.kind == SymbolKind::Variable {
             let found = declarations.get_or_insert_with(|| Declarations::find(program, ctx));
             if let Some(fix) = found.removal(ctx, sym.name_span.start, &name) {

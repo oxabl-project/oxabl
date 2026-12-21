@@ -2,7 +2,7 @@
   "name": "oxabl",
   "displayName": "oxabl — ABL tooling",
   "description": "Progress ABL for VS Code: syntax highlighting, plus format-on-save and live diagnostics from the oxabl language server, driven from oxabl.toml.",
-  "version": "0.17.1",
+  "version": "0.19.0",
   "publisher": "oxabl-project",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -38,10 +38,12 @@
   },
   "activationEvents": [
     "onLanguage:abl",
+    "onLanguage:df",
     "workspaceContains:**/oxabl.toml",
     "onCommand:oxabl.restartServer",
     "onCommand:oxabl.installCli",
     "onCommand:oxabl.installSkill",
+    "onCommand:oxabl.init",
     "onCommand:oxabl.run",
     "onCommand:oxabl.debug",
     "onCommand:oxabl.runStartup",
@@ -68,6 +70,11 @@
     "onLanguageModelTool:oxabl_check",
     "onLanguageModelTool:oxabl_explain",
     "onLanguageModelTool:oxabl_effects",
+    "onLanguageModelTool:oxabl_table_usage",
+    "onLanguageModelTool:oxabl_field_usage",
+    "onLanguageModelTool:oxabl_index_usage",
+    "onLanguageModelTool:oxabl_schema_diff",
+    "onLanguageModelTool:oxabl_what_if",
     "onLanguageModelTool:oxabl_expand",
     "onLanguageModelTool:oxabl_references",
     "onLanguageModelTool:oxabl_definition",
@@ -96,6 +103,10 @@
       {
         "command": "oxabl.installSkill",
         "title": "oxabl: Install agent skill"
+      },
+      {
+        "command": "oxabl.init",
+        "title": "oxabl: Initialize Project"
       },
       {
         "command": "oxabl.run",
@@ -220,6 +231,12 @@
         "icon": "$(preview)"
       },
       {
+        "command": "oxabl.schema.fieldUsage",
+        "title": "Show Readers and Writers",
+        "category": "oxabl",
+        "icon": "$(references)"
+      },
+      {
         "command": "oxabl.docs.openAtCursor",
         "title": "oxabl: Open Documentation at Cursor"
       },
@@ -268,6 +285,21 @@
           ".v"
         ],
         "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "df",
+        "aliases": [
+          "OpenEdge schema",
+          "df"
+        ],
+        "extensions": [
+          ".df",
+          ".DF"
+        ],
+        "filenamePatterns": [
+          "*.[dD][fF]"
+        ],
+        "configuration": "./df-language-configuration.json"
       }
     ],
     "grammars": [
@@ -275,6 +307,11 @@
         "language": "abl",
         "scopeName": "source.abl",
         "path": "./syntaxes/abl.tmLanguage.json"
+      },
+      {
+        "language": "df",
+        "scopeName": "source.df",
+        "path": "./syntaxes/df.tmLanguage.json"
       },
       {
         "scopeName": "markdown.abl.codeblock",
@@ -471,6 +508,16 @@
         "id": "tempTableField",
         "superType": "property",
         "description": "A field of a temp-table."
+      },
+      {
+        "id": "index",
+        "superType": "type",
+        "description": "An index of a table in a .df file."
+      },
+      {
+        "id": "sequence",
+        "superType": "variable",
+        "description": "A sequence in a .df file."
       }
     ],
     "configurationDefaults": {
@@ -564,9 +611,14 @@
           "group": "1_open@1"
         },
         {
+          "command": "oxabl.schema.fieldUsage",
+          "when": "view == oxabl.schema && viewItem == field",
+          "group": "1_open@2"
+        },
+        {
           "command": "oxabl.schema.open",
           "when": "view == oxabl.schema && viewItem =~ /^(database|table|field|index|sequence|problem)$/",
-          "group": "1_open@2"
+          "group": "1_open@3"
         },
         {
           "command": "oxabl.schema.copyName",
@@ -594,6 +646,10 @@
         },
         {
           "command": "oxabl.schema.showTable",
+          "when": "false"
+        },
+        {
+          "command": "oxabl.schema.fieldUsage",
           "when": "false"
         },
         {
@@ -693,7 +749,7 @@
         "toolReferenceName": "oxablEffects",
         "displayName": "Effects on a Table",
         "userDescription": "Which routines of the workspace read, write or lock a database table.",
-        "modelDescription": "The routines of the workspace that read, write or lock a database table, with the operations and locks of each. The answer says when the list can miss routines.",
+        "modelDescription": "The routines of the workspace that read, write or lock a database table, with the operations and locks of each, from the usage index of the workspace pass. Needs a loaded schema. The answer says when the list can miss routines. The first call waits for the pass.",
         "canBeReferencedInPrompt": true,
         "icon": "$(symbol-misc)",
         "tags": [
@@ -724,6 +780,218 @@
           "required": [
             "table"
           ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_table_usage",
+        "toolReferenceName": "oxablTableUsage",
+        "displayName": "Usage of a Table",
+        "userDescription": "Every statement of the workspace that reads, writes or locks a database table.",
+        "modelDescription": "Every statement of the workspace that reads, writes or locks a database table, unit by unit, with its operation, lock, index and fields, from the usage index of the workspace pass. Lists what is not known (dynamic queries, statements oxabl does not read, files not analysed): a table is not used only when none of these can hide a use. The first call waits for the pass.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "table": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Table name, as the schema spells it or a unique prefix of it. Case is ignored."
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "description": "Most units to list. Default 50."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [
+            "table"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_field_usage",
+        "toolReferenceName": "oxablFieldUsage",
+        "displayName": "Usage of a Field",
+        "userDescription": "Every reference to one field of a database table, with its file and line.",
+        "modelDescription": "Every reference to one field of a database table, with its file and line, and whether it reads or writes the field, from the usage index of the workspace pass. Lists what is not known: a field is not used only when no gap can hide a use. The first call waits for the pass.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "table": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Table name, as the schema spells it or a unique prefix of it. Case is ignored."
+            },
+            "field": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Field name, or a unique prefix of it. Case is ignored."
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "description": "Most references to list. Default 50."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [
+            "table",
+            "field"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_index_usage",
+        "toolReferenceName": "oxablIndexUsage",
+        "displayName": "Usage of the Indexes of a Table",
+        "userDescription": "What the searches of the workspace do to each index of a database table.",
+        "modelDescription": "What the searches of the workspace do to each index of a database table: how many choose it, how many read the whole index, and which indexes no search uses or are redundant. Says when a dynamic search makes the use of an index not known. The first call waits for the pass.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "table": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Table name, as the schema spells it or a unique prefix of it. Case is ignored."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [
+            "table"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_schema_diff",
+        "toolReferenceName": "oxablSchemaDiff",
+        "displayName": "Diff Two Schemas",
+        "userDescription": "The structural difference of two database schemas given as .df files.",
+        "modelDescription": "The structural difference of two database schemas, as `oxabl db diff` prints it: one line for each added, removed, changed or renamed table, field, index and sequence. Each side is a `.df` file or a folder of `.df` files below the workspace root.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(symbol-misc)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The first schema: a `.df` file or a folder of `.df` files."
+            },
+            "b": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The second schema: a `.df` file or a folder of `.df` files."
+            },
+            "renames": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A rename file in the form of `prodict/dump_inc.p`: `T,old,new`, `F,table,old,new`, `I,table,old,new`, one for each line."
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
+          "required": [
+            "a",
+            "b"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "name": "oxabl_what_if",
+        "toolReferenceName": "oxablWhatIf",
+        "displayName": "What If the Schema Changes",
+        "userDescription": "Which findings of the code change if the database schema changes this way.",
+        "modelDescription": "What changes in the findings of the code if the database schema changes this way: the differences of the two schemas, and for each program that the change can affect, the findings that only the new schema gives and the ones that only the current schema gives. Give a delta (the text of a `.df` of ADD, UPDATE, RENAME and DROP directives) and, or, the new text of a configured schema file. Says what it cannot see: a file it could not read, a dynamic query, an affected file past the limit. The first call waits for the workspace pass.",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(diff)",
+        "tags": [
+          "oxabl",
+          "abl",
+          "openedge"
+        ],
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "delta": {
+              "type": "string",
+              "description": "The text of a `.df` of changes, read after every configured schema file."
+            },
+            "files": {
+              "type": "array",
+              "description": "The new text of configured schema files. A file that `[workspace.schema]` does not name is refused.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "description": "A configured schema file, absolute or relative to the workspace root."
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "The whole new text of the file."
+                  }
+                },
+                "required": [
+                  "path",
+                  "text"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "folder": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Name of the workspace folder, for a window with several folders and a relative path or none."
+            }
+          },
           "additionalProperties": false
         }
       },
@@ -1430,7 +1698,7 @@
     "schema": "cargo run -p oxabl -- schema > schemas/oxabl.schema.json",
     "check": "tsc --noEmit",
     "test": "vitest run",
-    "test:grammar": "vscode-tmgrammar-test \"test/grammar/cases/**/*.p\" && vscode-tmgrammar-snap \"test/grammar/snapshots/**/*.{p,cls,i,w}\"",
+    "test:grammar": "vscode-tmgrammar-test \"test/grammar/cases/**/*.{p,df}\" && vscode-tmgrammar-snap \"test/grammar/snapshots/**/*.{p,cls,i,w,df}\"",
     "test:e2e": "node test/e2e/run.mjs",
     "package": "vsce package --no-dependencies"
   },
@@ -1442,11 +1710,11 @@
     "@types/vscode": "^1.95.0",
     "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "4.1.1",
-    "esbuild": "^0.24.0",
+    "esbuild": "^0.28.2",
     "ovsx": "1.4.0",
     "playwright-core": "^1.65.0",
     "typescript": "^5.5.0",
-    "vitest": "^2.1.0",
+    "vitest": "^4.1.12",
     "vscode-oniguruma": "^2.0.1",
     "vscode-textmate": "^9.3.2",
     "vscode-tmgrammar-test": "^0.1.3"

@@ -89,7 +89,7 @@ fn analyze(source: &str) -> Semantic {
 fn var_type(sem: &Semantic, name: &str) -> ResolvedType {
     sem.symbols
         .iter()
-        .find(|(_, s)| s.kind == SymbolKind::Variable && s.name.as_ref() == name)
+        .find(|(_, s)| s.kind == SymbolKind::Variable && s.name.as_str() == name)
         .and_then(|(_, s)| s.data_type.clone())
         .expect("the variable is declared")
 }
@@ -179,7 +179,7 @@ fn an_answer_that_is_not_sure_still_names_the_built_in_type_for_completion() {
     let decl = sem
         .symbols
         .iter()
-        .find(|(_, s)| s.name.as_ref() == "e")
+        .find(|(_, s)| s.name.as_str() == "e")
         .map(|(sym, _)| sym)
         .expect("the variable is declared");
     let ty = sem.symbols.builtin_type(decl).expect("a built-in type");
@@ -220,7 +220,7 @@ fn a_progress_type_is_the_built_in_one_whatever_the_workspace_holds() {
     let workspace_class = class_of(&sem, "s");
     assert!(sem.symbols.builtin_class(workspace_class).is_none());
     assert_eq!(
-        sem.symbols.get(workspace_class).name.as_ref(),
+        sem.symbols.get(workspace_class).name.as_str(),
         "openedge.core.string"
     );
 }

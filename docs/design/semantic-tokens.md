@@ -73,11 +73,18 @@ position in `SemanticKind::ALL` is the number that the client sees.
 | `dataset` | a dataset | no |
 | `databaseField` | a field of a database table | no |
 | `tempTableField` | a field of a temp-table, also one that copies a database field with `LIKE` | no |
+| `index` | the name of an index in a `.df` document | no |
+| `sequence` | the name of a sequence in a `.df` document | no |
 
 The VS Code extension gives each type that is not a standard one a super type,
 so a theme that knows nothing of oxabl still colours it: `table`, `tempTable`
 and `dataset` are `type`, `buffer` is `variable`, and `databaseField` and
-`tempTableField` are `property`.
+`tempTableField` are `property`. `index` is `type` and `sequence` is `variable`.
+
+The two types `index` and `sequence` are only for a `.df` document
+(`docs/design/df-documents.md`): the analysis of ABL code gives no token of
+these types. A `.df` document also has `table` and `databaseField` tokens, on
+the names in its directives.
 
 A built-in type and a member of a built-in type have tokens like the ones of a workspace class, when the resolve pass resolves the name to one built-in row (`builtin-classes.md`). A static built-in member has the modifier `static`.
 

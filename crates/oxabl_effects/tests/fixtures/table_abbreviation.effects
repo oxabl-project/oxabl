@@ -1,0 +1,6 @@
+unit main
+  @5 read Customer find no-lock once index unknown(unresolved-name)
+  @6 read Customer find no-lock once index SalesRep eq=2 (equality)
+  @7 read Customer find no-lock once index CustNum eq=1 (unique-equality)
+  @8 read Customer find no-lock once index CustNum whole-index (primary)
+  @9 read Order find no-lock once index unknown(unresolved-name)

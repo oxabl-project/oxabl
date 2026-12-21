@@ -9,10 +9,29 @@
 //! matches them with the model's searches by file, line and table, and
 //! reports every disagreement with both sides.
 //!
-//! The test files in `crates/oxabl_effects/tests/xref/` are **synthetic**:
-//! written from this description, not produced by a compiler.
+//! The `search.*` test files in `crates/oxabl_effects/tests/xref/` are
+//! **synthetic**: written from this description, not produced by a compiler.
+//! `fields.p` and `fields.xref` are a program and the compiler's own XREF of
+//! it (OpenEdge 12.8.9).
+//!
+//! [`fields`] keeps the `ACCESS` and `UPDATE` rows, [`model_fields`] lists the
+//! rows the model expects, and [`compare_fields`] matches the two by file,
+//! line, table, field and update flag: the oracle for the field facts. What
+//! the compiler writes, as seen:
+//!
+//! - A field written in full or abbreviated gives one `ACCESS` row with the
+//!   full name.
+//! - An assignment target gives an `ACCESS` row and an `UPDATE` row.
+//! - `BUFFER-COPY a TO b` gives an `ACCESS` row for every field of a database
+//!   source, and an `UPDATE` row for every field of a database target that
+//!   the `EXCEPT` list does not name.
+//! - An `OF` join gives an `ACCESS` row for the key field of each table.
 
-use crate::model::Access;
+use oxabl_ast::Span;
+use oxabl_scope::Table;
+
+use crate::FileEffects;
+use crate::model::{Access, FieldAccess, FieldList, JoinKind, RecordUseKind};
 
 /// One XREF line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,7 +48,7 @@ pub struct Row {
 }
 
 /// Split a line into fields: white space separates, double quotes group.
-fn fields(line: &str) -> Vec<String> {
+fn split_fields(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quoted = false;
@@ -63,7 +82,7 @@ fn fields(line: &str) -> Vec<String> {
 pub fn parse(text: &str) -> Vec<Row> {
     text.lines()
         .filter_map(|l| {
-            let mut f = fields(l).into_iter();
+            let mut f = split_fields(l).into_iter();
             let compiled = f.next()?;
             let source = f.next()?;
             let line = f.next()?.parse().ok()?;
@@ -189,14 +208,31 @@ impl Comparison {
     }
 }
 
-/// Whether two paths name the same file: equal after normalising slashes and
-/// case, or one ends with the other at a `/`.
+/// The join key of a path: slashes are `/`, ASCII case is folded, and every
+/// `.` segment and empty segment is dropped, so `/src/./a.p`, `/src//a.p` and
+/// `./src/a.p` read as `/src/a.p` and `src/a.p`. A leading `/` stays: it tells
+/// an absolute path from a relative one.
+pub fn path_key(path: &str) -> String {
+    let path = path.replace('\\', "/").to_ascii_lowercase();
+    let mut key = String::with_capacity(path.len());
+    if path.starts_with('/') {
+        key.push('/');
+    }
+    let mut first = true;
+    for segment in path.split('/').filter(|s| !s.is_empty() && *s != ".") {
+        if !first {
+            key.push('/');
+        }
+        key.push_str(segment);
+        first = false;
+    }
+    key
+}
+
+/// Whether two paths name the same file: equal as [`path_key`]s, or one ends
+/// with the other at a `/`.
 pub fn same_file(a: &str, b: &str) -> bool {
-    let norm = |s: &str| {
-        let s = s.replace('\\', "/").to_ascii_lowercase();
-        s.trim_start_matches("./").to_string()
-    };
-    let (a, b) = (norm(a), norm(b));
+    let (a, b) = (path_key(a), path_key(b));
     if a == b {
         return true;
     }
@@ -226,7 +262,7 @@ fn render_model(a: &Access) -> String {
         Access::Index(c) if c.whole => format!("{} whole-index", c.name),
         Access::Index(c) => c.name.clone(),
         Access::TableScan => "table-scan".to_string(),
-        Access::Rowid => "rowid".to_string(),
+        Access::Rowid(_) => "rowid".to_string(),
         Access::Unknown(u) => format!("unknown({})", u.as_str()),
     }
 }
@@ -292,7 +328,7 @@ pub fn compare(model: &[ModelSearch], xref: &[XrefSearch]) -> Comparison {
             whole_agrees,
         };
         if xs.is_empty() {
-            if ms.iter().all(|o| o.access == Access::Rowid) {
+            if ms.iter().all(|o| matches!(o.access, Access::Rowid(_))) {
                 c.rowid += 1;
             } else if ms.iter().any(|o| matches!(o.access, Access::Unknown(_))) {
                 c.unknown += 1;
@@ -367,4 +403,206 @@ pub fn compare(model: &[ModelSearch], xref: &[XrefSearch]) -> Comparison {
         });
     }
     c
+}
+
+/// An `ACCESS` or `UPDATE` row: one field of a table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XrefField {
+    pub file: String,
+    pub line: u32,
+    /// The table as written (`db.table`).
+    pub table: String,
+    pub field: String,
+    /// An `UPDATE` row; an `ACCESS` row is `false`.
+    pub update: bool,
+}
+
+/// The `ACCESS` and `UPDATE` rows of an XREF file that name a table and a
+/// field.
+pub fn fields(rows: &[Row]) -> Vec<XrefField> {
+    rows.iter()
+        .filter(|r| r.kind == "ACCESS" || r.kind == "UPDATE")
+        .filter(|r| r.details.len() >= 2)
+        .map(|r| XrefField {
+            file: r.source.clone(),
+            line: r.line,
+            table: r.details[0].clone(),
+            field: r.details[1].clone(),
+            update: r.kind == "UPDATE",
+        })
+        .collect()
+}
+
+/// A field row the model expects, placed in a file and line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelField {
+    pub file: String,
+    pub line: u32,
+    pub table: String,
+    pub field: String,
+    pub update: bool,
+}
+
+/// How the model's field rows compare with the compiler's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FieldComparison {
+    /// Rows both sides have.
+    pub matched: usize,
+    /// Rows of the compiler that the model does not have.
+    pub missed: Vec<XrefField>,
+    /// Rows of the model that the compiler does not have.
+    pub extra: Vec<ModelField>,
+}
+
+impl FieldComparison {
+    /// The share of the compiler's rows the model has; 1 when there are none.
+    pub fn recall(&self) -> f64 {
+        ratio(self.matched, self.matched + self.missed.len())
+    }
+
+    /// The share of the model's rows the compiler has; 1 when there are none.
+    pub fn precision(&self) -> f64 {
+        ratio(self.matched, self.matched + self.extra.len())
+    }
+
+    /// Add another comparison.
+    pub fn add(&mut self, o: &FieldComparison) {
+        self.matched += o.matched;
+        self.missed.extend(o.missed.iter().cloned());
+        self.extra.extend(o.extra.iter().cloned());
+    }
+}
+
+fn ratio(part: usize, whole: usize) -> f64 {
+    if whole == 0 {
+        1.0
+    } else {
+        part as f64 / whole as f64
+    }
+}
+
+/// The part of a row that two rows share when they are the same fact: the
+/// line, the table without its database, the field, and the update flag, in
+/// ASCII lower case.
+type Key = (u32, String, String, bool);
+
+fn key(line: u32, table: &str, field: &str, update: bool) -> Key {
+    (
+        line,
+        last(table).to_ascii_lowercase(),
+        field.to_ascii_lowercase(),
+        update,
+    )
+}
+
+/// Compare the model's field rows with the compiler's, one fact for each
+/// (file, line, table, field, update flag). The compiler's rows of every file
+/// the model does not name are ignored.
+pub fn compare_fields(model: &[ModelField], xref: &[XrefField]) -> FieldComparison {
+    use std::collections::{HashMap, HashSet};
+    let mut by_key: HashMap<Key, Vec<&str>> = HashMap::new();
+    for m in model {
+        by_key
+            .entry(key(m.line, &m.table, &m.field, m.update))
+            .or_default()
+            .push(&m.file);
+    }
+    let files: HashSet<&str> = model.iter().map(|m| m.file.as_str()).collect();
+    let mut c = FieldComparison::default();
+    let mut seen: HashSet<(String, Key)> = HashSet::new();
+    let mut hit: HashSet<(String, Key)> = HashSet::new();
+    for x in xref {
+        if !files.iter().any(|f| same_file(&x.file, f)) {
+            continue;
+        }
+        let k = key(x.line, &x.table, &x.field, x.update);
+        if !seen.insert((path_key(&x.file), k.clone())) {
+            continue;
+        }
+        let found = by_key
+            .get(&k)
+            .and_then(|fs| fs.iter().find(|f| same_file(&x.file, f)));
+        match found {
+            Some(f) => {
+                c.matched += 1;
+                hit.insert((path_key(f), k));
+            }
+            None => c.missed.push(x.clone()),
+        }
+    }
+    let mut counted: HashSet<(String, Key)> = HashSet::new();
+    for m in model {
+        let k = key(m.line, &m.table, &m.field, m.update);
+        let id = (path_key(&m.file), k);
+        if !hit.contains(&id) && counted.insert(id) {
+            c.extra.push(m.clone());
+        }
+    }
+    c
+}
+
+/// The field rows the model expects for a file, from its field uses, its
+/// `BUFFER-COPY` statements and its `OF` joins, for the database tables only.
+/// `place` gives the file and line of a span (`None` leaves the row out) and
+/// `fields_of` the fields of a table, in its spelling.
+pub fn model_fields(
+    effects: &FileEffects,
+    place: &mut dyn FnMut(Span) -> Option<(String, u32)>,
+    fields_of: &dyn Fn(&Table) -> Option<Vec<String>>,
+) -> Vec<ModelField> {
+    let mut out = Vec::new();
+    let mut add = |at: Span, table: &Table, field: &str, update: bool| {
+        if !matches!(table, Table::Database(_)) {
+            return;
+        }
+        if let Some((file, line)) = place(at) {
+            out.push(ModelField {
+                file,
+                line,
+                table: table.name().to_string(),
+                field: field.to_string(),
+                update,
+            });
+        }
+    };
+    for u in effects.field_uses() {
+        add(u.at, &u.table, &u.field, false);
+        if let FieldAccess::Write(_) = u.access {
+            add(u.at, &u.table, &u.field, true);
+        }
+    }
+    for r in effects.record_uses() {
+        let update = match r.kind {
+            // The `ACCESS` rows of a source are its fields that the list
+            // leaves in; the names of the list are `REFERENCE` rows (OpenEdge
+            // 12.8.9, `R4-10` and `R4-11`).
+            RecordUseKind::BufferCopySource => false,
+            RecordUseKind::BufferCopyTarget => true,
+            // The compiler's rows of a comparison are the common fields, on
+            // each side (OpenEdge 12.8.9, `R4-14` to `R4-16`).
+            RecordUseKind::BufferCompare => false,
+            _ => continue,
+        };
+        let Some(all) = fields_of(&r.table) else {
+            continue;
+        };
+        let listed = |f: &str, names: &[String]| names.iter().any(|n| n.eq_ignore_ascii_case(f));
+        for f in &all {
+            let kept = match &r.fields {
+                FieldList::All => true,
+                FieldList::Except(n) => !listed(f, n),
+                FieldList::Only(n) => listed(f, n),
+            };
+            if kept {
+                add(r.statement, &r.table, f, update);
+            }
+        }
+    }
+    for e in effects.effects() {
+        for j in e.joins.iter().filter(|j| j.kind == JoinKind::Of) {
+            add(j.at, &e.table, &j.field, false);
+            add(j.at, &j.other_table, &j.other_field, false);
+        }
+    }
+    out
 }

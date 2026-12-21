@@ -43,7 +43,7 @@ fn main() {
     let lst_dir = std::env::var_os("OXABL_SCOPE_LISTING_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| src.clone());
-    let (config, warnings) = PipelineConfig::resolve(&src, &ConfigOverrides::default());
+    let (config, warnings) = PipelineConfig::resolve(&src, &ConfigOverrides::from_environment());
     for w in &warnings {
         eprintln!("warning: {w}");
     }

@@ -123,15 +123,15 @@ fn parse_of_sp2k_df_stays_in_budget() {
 }
 
 // Measured on 20,311 tokens: one allocation (the token vector) and 15 bytes for
-// each token in the lex, 0.0013 allocations and 39 bytes for each token in the
-// parse. The program keeps 38 bytes for each token.
+// each token in the lex, 0.0013 allocations and 34 bytes for each token in the
+// parse. The program keeps 32 bytes for each token.
 const LEX_ALLOCATIONS: u64 = 1;
 const LEX_BYTES: u64 = 310_284;
 const PARSE_ALLOCATIONS: u64 = 26;
-const PARSE_BYTES: u64 = 798_849;
-const PARSE_RETAINED: u64 = 769_213;
+const PARSE_BYTES: u64 = 687_145;
+const PARSE_RETAINED: u64 = 655_477;
 
 // The parse of `sp2k.df` (the strings the model keeps, and no string for a
 // keyword or an attribute word).
-const DF_ALLOCATIONS: u64 = 1_848;
-const DF_BYTES: u64 = 358_902;
+const DF_ALLOCATIONS: u64 = 1_921;
+const DF_BYTES: u64 = 388_502;

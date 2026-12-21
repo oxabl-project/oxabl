@@ -196,20 +196,22 @@ fn use_index_takes_only_that_index_and_makes_it_primary() {
 }
 
 #[test]
-fn own_fields_and_indexes_come_after_the_inherited_ones() {
+fn an_own_index_without_use_index_replaces_the_inherited_ones() {
     let ws = Workspace::new(CONFIG);
     let main = ws.path("main.p");
     let mut session = Session::start(&ws.root);
     session.open(&main, MAIN);
+    // No USE-INDEX: only the own index, primary because it is the first.
     assert_eq!(
         shape(&mut session, &main, "ttMore"),
-        "Fields: 3 · Indexes: 3\n\nIndexes:\n- `ia` (primary, unique): a\n- `ib`: b\n- `ic`: c"
+        "Fields: 3 · Indexes: 1\n\nIndexes:\n- `ic` (primary): c"
     );
-    // A table has one primary index: the own one replaces the inherited one.
+    // The own primary index is the only index.
     assert_eq!(
         shape(&mut session, &main, "ttNewPrimary"),
-        "Fields: 2 · Indexes: 3\n\nIndexes:\n- `ia` (unique): a\n- `ib`: b\n- `ic` (primary): b"
+        "Fields: 2 · Indexes: 1\n\nIndexes:\n- `ic` (primary): b"
     );
+    // USE-INDEX keeps the named inherited index, and the own one follows it.
     assert_eq!(
         shape(&mut session, &main, "ttMix"),
         "Fields: 3 · Indexes: 2\n\nIndexes:\n- `ia` (primary, unique): a\n- `ic`: c"

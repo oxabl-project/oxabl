@@ -75,6 +75,9 @@ describe("validate", () => {
   it("names a required property that is missing", () => {
     expect(validate(schema("oxabl_expand"), {})).toBe("`path` is required");
     expect(validate(schema("oxabl_effects"), { limit: 5 })).toBe("`table` is required");
+    expect(validate(schema("oxabl_field_usage"), { table: "T" })).toBe("`field` is required");
+    expect(validate(schema("oxabl_schema_diff"), { a: "a.df" })).toBe("`b` is required");
+    expect(validate(schema("oxabl_what_if"), { files: [{ path: "db/a.df" }] })).toBe("each item of `files` needs `text`");
     expect(validate(schema("oxabl_compile"), { path: undefined })).toBe("`path` is required");
   });
 
@@ -89,6 +92,9 @@ describe("validate", () => {
     expect(validate(schema("oxabl_references"), { path: "a.p", line: "3", column: 1 })).toBe("`line` must be a whole number");
     expect(validate(schema("oxabl_references"), { path: "a.p", line: 1.5, column: 1 })).toBe("`line` must be a whole number");
     expect(validate(schema("oxabl_references"), { name: "x", include_declaration: "yes" })).toBe("`include_declaration` must be true or false");
+    expect(validate(schema("oxabl_what_if"), { files: ["db/a.df"] })).toBe("`files` must be a list of objects");
+    expect(validate(schema("oxabl_what_if"), { files: [{ path: "db/a.df", text: 3 }] })).toBe("`text` of an item of `files` must be a string");
+    expect(validate(schema("oxabl_what_if"), { files: [{ path: "db/a.df", text: ".", more: "x" }] })).toBe("`more` is not a property of an item of `files`");
   });
 
   it("refuses an empty string and a number outside its range", () => {
@@ -173,6 +179,21 @@ describe("plan", () => {
     expect(plan("oxabl_explain", { path: "a.p" })).toEqual({ request: { kind: "daemon", call: { tool: "explain", path: "a.p" } } });
     expect(plan("oxabl_effects", { table: "Customer", limit: 5 })).toEqual({
       request: { kind: "daemon", call: { tool: "effects", table: "Customer", limit: 5 } },
+    });
+    expect(plan("oxabl_table_usage", { table: "Customer", limit: 5 })).toEqual({
+      request: { kind: "daemon", call: { tool: "table_usage", table: "Customer", limit: 5 } },
+    });
+    expect(plan("oxabl_field_usage", { table: "Customer", field: "Name" })).toEqual({
+      request: { kind: "daemon", call: { tool: "field_usage", table: "Customer", field: "Name" } },
+    });
+    expect(plan("oxabl_index_usage", { table: "Customer" })).toEqual({
+      request: { kind: "daemon", call: { tool: "index_usage", table: "Customer" } },
+    });
+    expect(plan("oxabl_schema_diff", { a: "old.df", b: "new.df", renames: "r.txt" })).toEqual({
+      request: { kind: "daemon", call: { tool: "schema_diff", a: "old.df", b: "new.df", renames: "r.txt" } },
+    });
+    expect(plan("oxabl_what_if", { delta: "DROP TABLE \"t\"\n.\n", files: [{ path: "db/a.df", text: ".\n" }] })).toEqual({
+      request: { kind: "daemon", call: { tool: "what_if", delta: "DROP TABLE \"t\"\n.\n", files: [{ path: "db/a.df", text: ".\n" }] } },
     });
     expect(plan("oxabl_expand", { path: "a.p" })).toEqual({ request: { kind: "daemon", call: { tool: "expand", path: "a.p" } } });
     expect(plan("oxabl_compile", { path: "a.p" })).toEqual({ request: { kind: "compile", path: "a.p" } });

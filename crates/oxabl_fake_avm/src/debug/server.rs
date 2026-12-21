@@ -69,6 +69,10 @@ struct Avm {
     // `FAKE-SILENT-DISPLAY:<name>` makes `display <name>` give no answer, as the AVM does for a
     // name it fails to read without an error (`display` of a whole array).
     silent_display: Option<String>,
+    // With `OXABL_FAKE_AVM_LATE_PROCESS_ID` set, the wrapper's line with the process id, written
+    // at the first resume and not before the first stop: the adapter has ended its start by
+    // then, as when the thread that reads the output delivers the line late.
+    late_process_id: Option<String>,
 }
 
 // The word after a marker in the text of the program.
@@ -94,7 +98,15 @@ pub fn serve(config: Config) -> Result<(), String> {
         "Use port {} for the Debugger to connect to. (11725)",
         config.port
     ));
-    announce_process_id(&config.wrapper);
+    let process_id = process_id_line(&config.wrapper);
+    let late_process_id = if std::env::var_os("OXABL_FAKE_AVM_LATE_PROCESS_ID").is_some() {
+        process_id
+    } else {
+        if let Some(line) = &process_id {
+            Avm::print(line);
+        }
+        None
+    };
     // The client opens the receiving connection first and the sending one second.
     let (wire, _) = listener.accept().map_err(|e| e.to_string())?;
     let (commands, _) = listener.accept().map_err(|e| e.to_string())?;
@@ -116,6 +128,7 @@ pub fn serve(config: Config) -> Result<(), String> {
         refuse_move: marker_number(&text, "FAKE-REFUSE-MOVE:"),
         refuse_moves_from: marker_number(&text, "FAKE-REFUSE-MOVES-FROM:"),
         silent_display: marker_word(&text, "FAKE-SILENT-DISPLAY:"),
+        late_process_id,
     };
     let result = avm.run();
     // The sockets are shut down, not only dropped: the peer sees the end at once.
@@ -149,7 +162,7 @@ fn program_to_run(config: &Config) -> String {
 // can: from `/proc/self/stat` on Linux, and with `GetCurrentProcessId` of `kernel32.dll` on
 // Windows. The fake runs no ABL, so it writes the line when the part of the wrapper that this
 // system compiles asks for it in that way: a way in the part of another system does not count.
-fn announce_process_id(wrapper: &str) {
+fn process_id_line(wrapper: &str) -> Option<String> {
     let source = std::fs::read_to_string(wrapper).unwrap_or_default();
     let (opsys, ways): (&str, &[&str]) = match (cfg!(windows), cfg!(target_os = "linux")) {
         (true, _) => ("WIN32", &["GetCurrentProcessId"]),
@@ -163,12 +176,10 @@ fn announce_process_id(wrapper: &str) {
         (false, false) => ("UNIX", &[]),
     };
     let block = compiled_block(&source, opsys);
-    if block.contains(PROCESS_ID_MARKER)
+    (block.contains(PROCESS_ID_MARKER)
         && !ways.is_empty()
-        && ways.iter().all(|way| block.contains(way))
-    {
-        Avm::print(&format!("{PROCESS_ID_MARKER}{}", std::process::id()));
-    }
+        && ways.iter().all(|way| block.contains(way)))
+    .then(|| format!("{PROCESS_ID_MARKER}{}", std::process::id()))
 }
 
 // The text of the blocks `&IF "{&OPSYS}" = "<opsys>" &THEN` ... `&ENDIF` of a source.
@@ -348,6 +359,9 @@ impl Avm {
             let Some(mode) = self.stopped_command(&command)? else {
                 continue;
             };
+            if let Some(line) = self.late_process_id.take() {
+                Avm::print(&line);
+            }
             match self.resume(mode)? {
                 Flow::Stopped => {}
                 Flow::Ended | Flow::Disconnected => return Ok(()),

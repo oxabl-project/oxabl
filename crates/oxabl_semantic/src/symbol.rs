@@ -514,8 +514,8 @@ pub struct Symbol {
     pub table_id: Option<oxabl_schema::TableId>,
 }
 
-// Lock the size of a symbol deliberately: a file has one for each declaration.
-// Gated to 64-bit; bump the bound deliberately.
+// The size of a symbol is locked: a file has one for each declaration. The check
+// runs on 64-bit targets only. Raise the bound only on purpose.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Symbol>() <= 64);
 
@@ -982,6 +982,10 @@ struct SymbolSideMaps {
     unusable_class_files: FxHashMap<OxablAtom, IndexedFileId>,
     /// Every `RUN` target that did not link, in walk order.
     unlinked_runs: Vec<UnlinkedRun>,
+    /// Whether the file calls `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE`
+    /// with a name that is not one string literal, so the call can read any
+    /// sequence.
+    computed_sequence_call: bool,
     /// Every place this file names a class whose lookup is in
     /// [`Self::class_lookups`], keyed the same way, in walk order.
     ///
@@ -1147,6 +1151,11 @@ pub struct Site {
     /// the statement creates, changes or deletes.
     pub write: bool,
 }
+
+// The size of a site is locked: the file has one for each name it writes. The
+// check runs on 64-bit targets only. Raise the bound only on purpose.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Site>() <= 32);
 
 /// What a [`Site`] names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1708,6 +1717,21 @@ impl SymbolTable {
         self.side_mut().unlinked_runs.push(run);
     }
 
+    /// Record a call of `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE` that can
+    /// read any sequence.
+    pub fn record_computed_sequence_call(&mut self) {
+        self.side_mut().computed_sequence_call = true;
+    }
+
+    /// Whether the file calls `DYNAMIC-NEXT-VALUE` or `DYNAMIC-CURRENT-VALUE`
+    /// with a name that can be any sequence. A call whose operand is one string
+    /// literal names that sequence and no other.
+    pub fn has_computed_sequence_call(&self) -> bool {
+        self.side
+            .as_deref()
+            .is_some_and(|side| side.computed_sequence_call)
+    }
+
     /// Every `RUN` target that did not link, in walk order.
     pub fn unlinked_runs(&self) -> &[UnlinkedRun] {
         self.side.as_deref().map_or(&[], |side| &side.unlinked_runs)
@@ -2175,7 +2199,7 @@ mod tests {
             }
             let mut rows: Vec<(String, ClassLookup)> = table
                 .class_lookups()
-                .map(|(n, l)| (n.as_ref().to_string(), l))
+                .map(|(n, l)| (n.as_str().to_string(), l))
                 .collect();
             rows.sort_by_key(|(_, l)| format!("{l:?}"));
             results.push(rows);

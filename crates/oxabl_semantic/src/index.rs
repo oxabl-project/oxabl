@@ -615,7 +615,7 @@ impl ImportContext {
     ) -> impl Iterator<Item = &'a (OxablAtom, String, UsingSource)> + 'a {
         self.types
             .iter()
-            .filter(move |(name, ..)| name.as_ref().eq_ignore_ascii_case(raw))
+            .filter(move |(name, ..)| name.as_str().eq_ignore_ascii_case(raw))
     }
 
     /// The spellings `raw` may stand for, in the order the AVM tries them:

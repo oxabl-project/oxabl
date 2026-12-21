@@ -6,7 +6,7 @@ oxabl is high-performance tooling for ABL. Build, check, format and edit with no
 
 ## Install
 
-> Currently, oxabl targets Linux x86_64 and Windows x86_64. On both, every command runs natively: `check`, `format`, `explain`, the daemon, the language server, the MCP server, `build`, `run`, the debug adapter and `dotnet-catalog`. The remote build cache is the one exception: it needs a Unix system for now, so the Windows binary has no `remote-cache` until its client supports Windows. It has not been tested on Mac or any ARM hardware.
+> Currently, oxabl targets Linux x86_64 and Windows x86_64. On both, every command runs natively: `check`, `format`, `explain`, `effects`, `db`, the daemon, the language server, the MCP server, `build`, `run`, the debug adapter and `dotnet-catalog`. The remote build cache is the one exception: it needs a Unix system for now, so the Windows binary has no `remote-cache` until its client supports Windows. It has not been tested on Mac or any ARM hardware.
 
 On Linux x86_64, this installs the release binary in `~/.local/bin`. It updates itself later (oxabl self-update):
 
@@ -30,6 +30,7 @@ Or to build from source (this build doesn't update itself or use the remote cach
 cargo install oxabl
 oxabl check path/to/src     # lint and report formatting drift
 oxabl format path/to/src    # format in place
+oxabl db check --against <base>    # what a schema change breaks in the code
 ```
 
 ### VSCode Extension
@@ -46,7 +47,9 @@ The extension runs natively on Windows x86_64. In a WSL, SSH or container window
 
 ### Agentic Setup
 
-Paste this into your coding agent from the root of your ABL project to have AI set up your project with oxabl:
+To bootstrap a starter `oxabl.toml` directly from an existing `openedge-project.json`, a PDSOE `.propath`, or a directory scan, run `oxabl init` (add `--dry-run` to preview).
+
+Or paste this into your coding agent from the root of your ABL project to have AI set up your project with oxabl:
 
 ```text
 Set up oxabl for this ABL project. Read
@@ -106,6 +109,8 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - unknown-table-or-field
     - type-mismatch-assignment
     - block-var-used-outside
+    - extent-out-of-range
+    - lob-field-misuse
 - Transactions (strict.transactions, TX)
     - implicit-transaction
     - procedure-wide-transaction
@@ -119,6 +124,9 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - lock-upgrade-in-loop
 - Database access (strict.access, DB)
     - find-in-loop
+    - whole-index-scan
+    - find-not-unique
+    - unknown-use-index
 - Handles and memory (strict.handles, HD)
     - handle-not-deleted
     - delete-not-in-finally
@@ -137,8 +145,31 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - run-value and dynamic-invoke
     - shared-state
     - member-call-mismatch and unknown-member (built-in classes)
+- Integrity (strict.integrity, IG)
+    - create-misses-mandatory
+    - create-misses-unique-key
+    - valexp-bypassed
+- Style (style, ST)
+    - abbreviated-schema-name
+- Schema (`.df` files, DF)
+    - Names and values (default, schema)
+        - reserved-schema-name
+        - initial-type-mismatch
+        - format-type-mismatch
+        - sql-width-below-format
+        - mandatory-unknown-initial
+        - missing-trigger-procedure
+        - invalid-valexp
+        - name-shadows-abbreviation
+    - Tables and indexes (default, schema)
+        - invalid-index-definition
+        - redundant-index
+        - table-without-unique-index
+        - duplicate-dump-name
+    - Deltas (schema)
+        - delta-drops-used-object
 
-The strict groups are off by default and in preview. `enable = ["strict"]` in `[workspace.lint]` turns on all six strict groups, or you can toggle each group on its own.
+The strict groups are off by default and in preview. The `style` group is off by default too, and `strict` does not turn it on. `enable = ["strict"]` in `[workspace.lint]` turns on all seven strict groups, or you can toggle each group on its own.
 
 ### Format
 
@@ -232,7 +263,7 @@ files = ["schema"]
 [workspace.lint]
 # Core rules are always on. "strict" turns on every strict.* group,
 # or name groups one at a time: strict.transactions, strict.locks,
-# strict.access, strict.handles, strict.nulls, strict.calls.
+# strict.access, strict.handles, strict.nulls, strict.calls, strict.integrity.
 enable = ["strict.locks", "strict.nulls"]
 unused-variable = "info"      # change one rule's severity, or "off"
 
@@ -242,6 +273,7 @@ disable = ["strict"]
 
 [workspace.style]
 # Formatter settings. Leave out for the safe default (layout only).
+# preset = "oestandards"      # or "consultingwerk"; keys below override it
 keyword_case = "Uppercase"    # Uppercase, Lowercase or Preserve
 indent_size = 4
 

@@ -12,6 +12,13 @@
 //!
 //! `scripts/gen-xref.sh` writes the XREF files on a licensed install.
 //!
+//! With `OXABL_EFFECTS_XREF_FIELDS=1` it also compares the fields: the
+//! `ACCESS` and `UPDATE` rows with the rows the model expects
+//! (`xref::fields`, `xref::model_fields`, `xref::compare_fields`), and prints
+//! the recall (the share of the compiler's rows the model has) and the
+//! precision (the share of the model's rows the compiler has). Every row the
+//! model misses is printed with `OXABL_EFFECTS_XREF_DETAIL`.
+//!
 //! # Usage
 //! ```text
 //! OXABL_EFFECTS_XREF_SRC=<source dir> [OXABL_EFFECTS_XREF_DIR=<xref dir>] \
@@ -25,18 +32,33 @@
 //! name (`phrase`): which line XREF reports for a multi-line statement is not
 //! known on this host, and the harness can try both.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 
 use oxabl_ast::Span;
 use oxabl_effects::EffectOptions;
-use oxabl_effects::xref::{self, Comparison, ModelSearch};
+use oxabl_effects::xref::{self, Comparison, FieldComparison, ModelField, ModelSearch};
+use oxabl_effects::{Access, Op};
 use oxabl_index::calls::FileCalls;
 use oxabl_pipeline::{ConfigOverrides, LintPipeline, PipelineConfig};
-use oxabl_scope::ScopeOptions;
+use oxabl_scope::{ScopeOptions, Table};
 use oxabl_workspace::RealFileSystem;
 use walkdir::WalkDir;
+
+/// The places DB002 would report, and the model's choice at each place.
+type Reported = (
+    HashSet<(String, u32, String)>,
+    HashMap<(String, u32, String), String>,
+);
+
+/// What the model says about one file.
+struct Analysed {
+    searches: Vec<ModelSearch>,
+    fields: Vec<ModelField>,
+    recovered: bool,
+    reported: Reported,
+}
 
 const EXTENSIONS: &[&str] = &["p", "w", "cls"];
 
@@ -49,8 +71,10 @@ fn main() {
     let xref_dir = std::env::var_os("OXABL_EFFECTS_XREF_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| src.clone());
+    let show_detail = std::env::var_os("OXABL_EFFECTS_XREF_DETAIL").is_some();
     let by_phrase = std::env::var("OXABL_EFFECTS_XREF_LINE").is_ok_and(|v| v == "phrase");
-    let (config, warnings) = PipelineConfig::resolve(&src, &ConfigOverrides::default());
+    let with_fields = std::env::var_os("OXABL_EFFECTS_XREF_FIELDS").is_some();
+    let (config, warnings) = PipelineConfig::resolve(&src, &ConfigOverrides::from_environment());
     for w in &warnings {
         eprintln!("warning: {w}");
     }
@@ -59,7 +83,9 @@ fn main() {
     let pipeline = LintPipeline::new(&config, &fs).with_preprocess(true);
 
     let mut total = Comparison::default();
+    let mut total_fields = FieldComparison::default();
     let (mut files, mut without, mut failed, mut disagreeing) = (0, 0, 0, 0);
+    let mut total_reported = 0usize;
     for file in discover(&src) {
         let rel = file.strip_prefix(&src).unwrap_or(&file).to_path_buf();
         let Some(xref_path) = xref_for(&xref_dir, &rel) else {
@@ -75,7 +101,13 @@ fn main() {
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
             model_searches(&pipeline, schema, &file, &rel, &source, by_phrase)
         }));
-        let Ok(Some((model, recovered))) = result else {
+        let Ok(Some(Analysed {
+            searches: model,
+            fields: model_rows,
+            recovered,
+            reported: (reported, detail),
+        })) = result
+        else {
             failed += 1;
             eprintln!("{}: could not be analysed", rel.display());
             continue;
@@ -83,6 +115,29 @@ fn main() {
         let rows = xref::parse(&xref_text);
         let c = xref::compare(&model, &xref::searches(&rows));
         total.add(&c);
+        if with_fields {
+            let f = xref::compare_fields(&model_rows, &xref::fields(&rows));
+            println!(
+                "{}: fields matched {} missed {} extra {}",
+                rel.display(),
+                f.matched,
+                f.missed.len(),
+                f.extra.len()
+            );
+            if show_detail {
+                for m in &f.missed {
+                    println!(
+                        "  missed {}:{} {}.{}{}",
+                        m.file,
+                        m.line,
+                        m.table,
+                        m.field,
+                        if m.update { " (update)" } else { "" }
+                    );
+                }
+            }
+            total_fields.add(&f);
+        }
         println!(
             "{}: places {} matched {} agree {} whole-index agree {}, unknown {}, model only {}, xref only {}{}",
             rel.display(),
@@ -99,8 +154,13 @@ fn main() {
             disagreeing += 1;
         }
         for d in &c.disagreements {
+            let db002 = reported.contains(&(d.file.clone(), d.line, d.table.to_ascii_lowercase()));
+            let key = (d.file.clone(), d.line, d.table.to_ascii_lowercase());
+            if db002 && !d.whole_agrees {
+                total_reported += 1;
+            }
             println!(
-                "  {}:{} {}: model [{}] | xref [{}]{}",
+                "  {}:{} {}: model [{}] | xref [{}]{}{}",
                 d.file,
                 d.line,
                 d.table,
@@ -110,8 +170,12 @@ fn main() {
                     " (whole-index agrees)"
                 } else {
                     ""
-                }
+                },
+                if db002 { " (DB002 reports)" } else { "" }
             );
+            if show_detail && let Some(x) = detail.get(&key) {
+                println!("    {x}");
+            }
         }
     }
     let known = total.matched - total.unknown;
@@ -129,10 +193,21 @@ fn main() {
         "WHOLE-INDEX agrees    {} of {known} known; xref only {}, model only {}",
         total.whole_agree, total.whole_missed, total.whole_extra
     );
+    println!("DB002 would report  {total_reported} of those model-only places");
     println!(
         "unmatched             model only {} (rowid {}), xref only {}",
         total.model_only, total.rowid, total.xref_only
     );
+    if with_fields {
+        println!(
+            "fields                matched {}, missed {}, extra {}",
+            total_fields.matched,
+            total_fields.missed.len(),
+            total_fields.extra.len()
+        );
+        println!("field recall          {:.4}", total_fields.recall());
+        println!("field precision       {:.4}", total_fields.precision());
+    }
 }
 
 fn read(path: &Path) -> std::io::Result<String> {
@@ -181,7 +256,7 @@ fn model_searches(
     rel: &Path,
     source: &str,
     by_phrase: bool,
-) -> Option<(Vec<ModelSearch>, bool)> {
+) -> Option<Analysed> {
     let expansion = pipeline.with_file(file).expand(source);
     let expanded = expansion.expanded()?;
     let text = expanded.text.as_str();
@@ -213,6 +288,7 @@ fn model_searches(
         schema,
         &EffectOptions {
             elided: expanded.elided_offsets(),
+            ..EffectOptions::default()
         },
     );
     let root_name = rel.display().to_string();
@@ -230,6 +306,8 @@ fn model_searches(
         Some((path.display().to_string(), lines.line(real.start)))
     };
     let mut out = Vec::new();
+    let mut reported = HashSet::new();
+    let mut detail = HashMap::new();
     for e in effects.effects() {
         let Some(access) = &e.access else {
             continue;
@@ -245,6 +323,17 @@ fn model_searches(
         let Some((file, line)) = place(at) else {
             continue;
         };
+        detail.insert(
+            (file.clone(), line, e.table.name().to_ascii_lowercase()),
+            format!("{access:?}"),
+        );
+        if let (Op::Read, Table::Database(_), Access::Index(c)) = (e.op, &e.table, access)
+            && e.read.is_some()
+            && c.whole
+            && c.criteria
+        {
+            reported.insert((file.clone(), line, e.table.name().to_ascii_lowercase()));
+        }
         out.push(ModelSearch {
             file,
             line,
@@ -252,7 +341,23 @@ fn model_searches(
             access: access.clone(),
         });
     }
-    Some((out, recovered))
+    let fields_of = |t: &Table| {
+        let table = schema?.table(t.name())?;
+        Some(
+            table
+                .fields
+                .iter()
+                .map(|f| f.display_name.clone())
+                .collect(),
+        )
+    };
+    let fields = xref::model_fields(&effects, &mut place, &fields_of);
+    Some(Analysed {
+        searches: out,
+        fields,
+        recovered,
+        reported: (reported, detail),
+    })
 }
 
 struct Lines(Vec<u32>);

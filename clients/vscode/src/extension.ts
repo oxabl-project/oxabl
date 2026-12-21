@@ -26,6 +26,7 @@ import { Runner, TOOLS, type ToolName } from "./run";
 import { SHOW_REFERENCES, readPlaces } from "./referenceLens";
 import { SchemaBrowser } from "./schemaView";
 import { registerSnippets } from "./snippetCompletion";
+import { initProject, initSummary } from "./init";
 import { installSkill } from "./skill";
 import { goToSuperMethod } from "./superMethod";
 
@@ -137,6 +138,7 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     vscode.commands.registerCommand("oxabl.restartServer", restartServer),
     vscode.commands.registerCommand("oxabl.installCli", () => cli.installOrUpdate()),
     vscode.commands.registerCommand("oxabl.installSkill", installSkillCommand),
+    vscode.commands.registerCommand("oxabl.init", initProjectCommand),
     vscode.commands.registerCommand("oxabl.run", () => runner.runActiveFile()),
     vscode.commands.registerCommand("oxabl.runStartup", () => runner.runStartup()),
     vscode.commands.registerCommand("oxabl.debug", () => debuggerOfAbl.debugActiveFile()),
@@ -195,6 +197,83 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
   await clients.startAll();
   void cli.offerInstall();
   void cli.showNotices();
+}
+
+/**
+ * Command `oxabl.init`: run `oxabl init` with the resolved binary for the
+ * chosen workspace folder, open the generated `oxabl.toml`, and log the full
+ * import report.
+ */
+async function initProjectCommand(): Promise<void> {
+  const found = resolveBinary();
+  if (found.kind !== "found") {
+    void vscode.window.showErrorMessage(
+      'oxabl: the CLI is not installed. Run "oxabl: Install or Update the CLI" first.',
+    );
+    return;
+  }
+  const folder = await pickInitFolder();
+  if (!folder) {
+    return;
+  }
+  let result = await initProject(found.command, folder.uri.fsPath);
+  if (!result.ok && result.kind === "exists") {
+    const choice = await vscode.window.showWarningMessage(
+      `oxabl: oxabl.toml already exists in ${folder.name}.`,
+      "Open Existing",
+      "Replace",
+    );
+    if (choice === "Open Existing") {
+      await openFileInEditor(result.configPath);
+      return;
+    }
+    if (choice !== "Replace") {
+      return;
+    }
+    result = await initProject(found.command, folder.uri.fsPath, { force: true });
+  }
+  if (result.ok) {
+    if (result.lines.length > 0) {
+      log.info(`init (${folder.uri.fsPath}):\n${result.lines.join("\n")}`);
+    } else {
+      log.info(`init (${folder.uri.fsPath}): ${result.outcome}`);
+    }
+    await openFileInEditor(result.configPath);
+    const action = await vscode.window.showInformationMessage(initSummary(result), "Show Log");
+    if (action === "Show Log") {
+      log.show(true);
+    }
+  } else {
+    log.error(`init (${folder.uri.fsPath}): ${result.message}`);
+    void vscode.window.showErrorMessage(`oxabl: could not initialize project: ${result.message}`);
+  }
+}
+
+async function pickInitFolder(): Promise<vscode.WorkspaceFolder | undefined> {
+  const folders = (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === "file");
+  if (folders.length === 0) {
+    void vscode.window.showErrorMessage(
+      'oxabl: open a local folder before running "oxabl: Initialize Project".',
+    );
+    return undefined;
+  }
+  if (folders.length === 1) {
+    return folders[0];
+  }
+  const picked = await vscode.window.showQuickPick(
+    folders.map((folder) => ({
+      label: folder.name,
+      description: folder.uri.fsPath,
+      folder,
+    })),
+    { placeHolder: "Select the workspace folder to initialize with oxabl.toml" },
+  );
+  return picked?.folder;
+}
+
+async function openFileInEditor(filePath: string): Promise<void> {
+  const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
+  await vscode.window.showTextDocument(doc);
 }
 
 /**

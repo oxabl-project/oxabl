@@ -34,7 +34,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use oxabl_ast::{AstPools, Span, StmtList};
 use oxabl_common::{
@@ -2004,6 +2004,7 @@ pub fn collect_from_expanded_with_summaries(
             summaries,
             external_packages: &[],
             workspace_class_listing_opaque: false,
+            sink: None,
         },
     )
 }
@@ -2037,6 +2038,23 @@ pub struct CollectSettings<'a> {
     pub external_packages: &'a [String],
     /// Whether the workspace names .NET assemblies or unlisted include paths.
     pub workspace_class_listing_opaque: bool,
+    /// Reads the run's shared facts once the rules ran, so a client can keep
+    /// what they computed (the database effects) with no second analysis.
+    pub sink: Option<&'a dyn SharedFactsSink>,
+}
+
+/// What a collection hands its shared facts to. The facts are computed on
+/// first use and kept for the run, so a sink that asks for one the rules did
+/// not need pays for it, and one the rules needed pays nothing.
+pub trait SharedFactsSink {
+    /// Called once for each collection, after the rules ran, with the tree and
+    /// the context they read.
+    fn collect(
+        &self,
+        shared: &oxabl_lint::RunShared<'_>,
+        program: StmtList,
+        ctx: &AnalysisContext<'_>,
+    );
 }
 
 /// [`collect_from_expanded_with_summaries`] for a caller that holds the tokens
@@ -2063,6 +2081,7 @@ pub fn collect_from_parsed(
         summaries,
         external_packages,
         workspace_class_listing_opaque,
+        sink,
     } = *settings;
     assert_tokens_end(tokens, expanded);
     let root = expanded.root;
@@ -2128,6 +2147,7 @@ pub fn collect_from_parsed(
     .with_external_packages(external_packages)
     .with_workspace_class_listing_opaque(workspace_class_listing_opaque)
     .with_parse_recovered(out.parse_recovered)
+    .with_unclosed_blocks(&program.unclosed_blocks)
     .with_lint_severities(lint_severities.clone())
     .with_index(index);
     let sem = analyze_file(program.statements, &ctx);
@@ -2163,12 +2183,33 @@ pub fn collect_from_parsed(
         |meta| everything || meta.context_free,
         &shared,
     );
+    if let Some(sink) = sink {
+        sink.collect(&shared, program.statements, &ctx);
+    }
     let registry = oxabl_lint::Registry::builtin_shared();
+    // The registry is shared by the process, so the codes of its use-site
+    // rules are read once: a file with thousands of findings must not walk
+    // every rule for each one.
+    static USE_SITE_CODES: OnceLock<Vec<&'static str>> = OnceLock::new();
     for mut d in linted {
+        // Another compile of the file can take a branch that this one skipped.
+        if d.unless_skipped_text_holds
+            .as_deref()
+            .is_some_and(|word| expanded.skipped_text_may_hold(word))
+        {
+            continue;
+        }
         if everything
-            && registry
-                .rules()
-                .any(|rule| rule.meta().use_site_in_includer && rule.meta().code == d.code.0)
+            && USE_SITE_CODES
+                .get_or_init(|| {
+                    registry
+                        .rules()
+                        .map(|rule| rule.meta())
+                        .filter(|meta| meta.use_site_in_includer)
+                        .map(|meta| meta.code)
+                        .collect()
+                })
+                .contains(&d.code.0)
             && let Some(found) = include_finding(&d, expanded)
         {
             out.include_findings.push(found);
@@ -2295,14 +2336,25 @@ fn lint_context<'a>(
     ctx
 }
 
+/// What the database inlay hints read besides the expanded file: the context
+/// of the lint run.
+pub struct HintSettings<'a> {
+    pub schema: &'a Schema,
+    /// Whether `schema` came from files, so a miss in it is a fact.
+    pub schema_loaded: bool,
+    pub source_context: SourceContext,
+    /// The index the lint run reads: a class whose base class it cannot read
+    /// gets no hint for a table the base class may shadow, as it gets no
+    /// finding.
+    pub index: &'a dyn WorkspaceIndex,
+}
+
 /// The database inlay hints of an expanded file, in its expanded coordinates:
 /// the facts the strict database rules read, selected as they select them
 /// ([`oxabl_lint::hints`]). No lint rule runs.
 pub fn database_hints_from_expanded(
     expanded: &ExpandedFile,
-    schema: &Schema,
-    schema_loaded: bool,
-    source_context: SourceContext,
+    settings: &HintSettings<'_>,
     kinds: oxabl_lint::hints::HintKinds,
 ) -> Vec<oxabl_lint::hints::DatabaseHint> {
     if kinds.none() {
@@ -2318,9 +2370,7 @@ pub fn database_hints_from_expanded(
             tokens: &tokens,
             program: &program,
         },
-        schema,
-        schema_loaded,
-        source_context,
+        settings,
         kinds,
     )
 }
@@ -2329,9 +2379,7 @@ pub fn database_hints_from_expanded(
 /// the tree of `expanded.text`, with the contract of [`collect_from_parsed`].
 pub fn database_hints_from_parsed(
     parsed: ParsedExpanded<'_>,
-    schema: &Schema,
-    schema_loaded: bool,
-    source_context: SourceContext,
+    settings: &HintSettings<'_>,
     kinds: oxabl_lint::hints::HintKinds,
 ) -> Vec<oxabl_lint::hints::DatabaseHint> {
     let ParsedExpanded {
@@ -2339,6 +2387,12 @@ pub fn database_hints_from_parsed(
         tokens,
         program,
     } = parsed;
+    let HintSettings {
+        schema,
+        schema_loaded,
+        source_context,
+        index,
+    } = *settings;
     if kinds.none() {
         return Vec::new();
     }
@@ -2353,6 +2407,7 @@ pub fn database_hints_from_parsed(
         schema_loaded,
         source_context,
     )
+    .with_index(index)
     .with_parse_recovered(!program.errors.is_empty());
     let shared = oxabl_lint::RunShared::default();
     oxabl_lint::hints::database_hints(program.statements, &ctx, &shared, kinds)
@@ -2475,20 +2530,45 @@ pub fn analyze_from_expanded_inspecting<T>(
     source_context: SourceContext,
     inspect: impl FnOnce(StmtList, &AstPools, &str, &[Token]) -> T,
 ) -> ((Semantic, bool), T) {
-    let mut inspect = Some(inspect);
-    let mut inspected = None;
-    let (semantic, first_error) = analyze_expanded(
-        expanded,
+    let env = AnalysisEnv {
         schema,
         schema_loaded,
         index,
         source_context,
+    };
+    analyze_from_expanded_sinking(expanded, env, inspect, None)
+}
+
+/// What an analysis of one expanded file runs against.
+#[derive(Clone, Copy)]
+pub struct AnalysisEnv<'a> {
+    pub schema: &'a Schema,
+    pub schema_loaded: bool,
+    pub index: &'a dyn WorkspaceIndex,
+    pub source_context: SourceContext,
+}
+
+/// [`analyze_from_expanded_inspecting`] that also hands the run's shared facts
+/// to `sink`, with no lint rule run: the sink asks for the facts it wants
+/// (the database effects, say) and nothing else is computed.
+pub fn analyze_from_expanded_sinking<T>(
+    expanded: &ExpandedFile,
+    env: AnalysisEnv<'_>,
+    inspect: impl FnOnce(StmtList, &AstPools, &str, &[Token]) -> T,
+    sink: Option<&dyn SharedFactsSink>,
+) -> ((Semantic, bool), T) {
+    let mut inspect = Some(inspect);
+    let mut inspected = None;
+    let (semantic, first_error) = analyze_expanded(
+        expanded,
+        env,
         false,
         &mut |program, pools, text, tokens| {
             if let Some(inspect) = inspect.take() {
                 inspected = Some(inspect(program, pools, text, tokens));
             }
         },
+        sink,
     );
     (
         (semantic, first_error.is_some()),
@@ -2519,15 +2599,13 @@ pub fn analyze_for_navigation_checked(
     index: &dyn WorkspaceIndex,
     source_context: SourceContext,
 ) -> (Semantic, Option<VirtualSpan>) {
-    analyze_expanded(
-        expanded,
+    let env = AnalysisEnv {
         schema,
         schema_loaded,
         index,
         source_context,
-        true,
-        &mut |_, _, _, _| (),
-    )
+    };
+    analyze_expanded(expanded, env, true, &mut |_, _, _, _| (), None)
 }
 
 /// [`analyze_for_navigation_checked`] for a caller that holds the tokens and
@@ -2560,13 +2638,17 @@ type ParseInspector<'a> = dyn FnMut(StmtList, &AstPools, &str, &[Token]) + 'a;
 
 fn analyze_expanded(
     expanded: &ExpandedFile,
-    schema: &Schema,
-    schema_loaded: bool,
-    index: &dyn WorkspaceIndex,
-    source_context: SourceContext,
+    env: AnalysisEnv<'_>,
     record_sites: bool,
     inspect: &mut ParseInspector<'_>,
+    sink: Option<&dyn SharedFactsSink>,
 ) -> (Semantic, Option<VirtualSpan>) {
+    let AnalysisEnv {
+        schema,
+        schema_loaded,
+        index,
+        source_context,
+    } = env;
     let timing = std::env::var_os("OXABL_EDGE_PROFILE").map(|_| std::time::Instant::now());
     let tokens = tokenize(&expanded.text);
     let lexed = timing.map(|t| t.elapsed());
@@ -2581,6 +2663,20 @@ fn analyze_expanded(
         source_context,
         record_sites,
     );
+    if let Some(sink) = sink {
+        let include_spans = expanded.include_spans();
+        let ctx = lint_context(
+            expanded,
+            &program.pools,
+            &tokens,
+            &include_spans,
+            schema,
+            schema_loaded,
+            source_context,
+        )
+        .with_index(index);
+        sink.collect(&oxabl_lint::RunShared::default(), program.statements, &ctx);
+    }
     let analyzed = timing.map(|t| t.elapsed());
     drop(program);
     drop(tokens);
@@ -3288,11 +3384,12 @@ mod tests {
         );
     }
 
-    // A missing include between statements may write or release the record:
-    // LK001 suggests no lock, and LK002 stays quiet. A file that has no such
-    // include is judged as before.
+    // A missing include anywhere in a file leaves it unjudged by the lock
+    // rules: the text may write or release the record, or hold a block, a
+    // buffer or a transaction. A file that has no such include is judged as
+    // before.
     #[test]
-    fn a_missing_include_between_statements_hides_a_write_from_the_lock_rules() {
+    fn a_missing_include_hides_a_write_from_the_lock_rules() {
         let mut map = LintSeverityMap::new();
         map.base_mut().enable_group("strict.locks");
         let schema = customer_schema();
@@ -3300,25 +3397,20 @@ mod tests {
             let fs = InMemoryFileSystem::new();
             collect_diagnostics(ROOT, src, &fs, &[], &schema, true, &map, true)
         };
-        let lk001_help = |src: &str| {
-            let out = run(src);
-            let d = out.all().find(|d| d.diagnostic.code.0 == "LK001");
-            d.and_then(|d| d.diagnostic.help.clone())
-                .unwrap_or_default()
-        };
+        let lk001 = |src: &str| codes(&run(src)).iter().filter(|c| **c == "LK001").count();
         let lk002 = |src: &str| codes(&run(src)).iter().filter(|c| **c == "LK002").count();
 
         let read = "DO FOR Customer:\n  FIND FIRST Customer WHERE Customer.CustNum = 1.\n";
         let tail = "  MESSAGE Customer.Name.\nEND.\n";
-        assert!(lk001_help(&format!("{read}  MESSAGE \"a\".\n{tail}")).contains("add `NO-LOCK`"));
-        let hidden = lk001_help(&format!("{read}  {{missing.i}}\n{tail}"));
-        assert!(!hidden.contains("NO-LOCK"), "{hidden}");
-        let before = lk001_help(&format!(
-            "DO FOR Customer:\n  {{missing.i}}\n{}{tail}",
-            &read[17..]
-        ));
-        assert!(before.contains("add `NO-LOCK`"), "{before}");
-        assert!(hidden.contains("Write the lock phrase"), "{hidden}");
+        assert_eq!(lk001(&format!("{read}  MESSAGE \"a\".\n{tail}")), 1);
+        assert_eq!(lk001(&format!("{read}  {{missing.i}}\n{tail}")), 0);
+        assert_eq!(
+            lk001(&format!(
+                "DO FOR Customer:\n  {{missing.i}}\n{}{tail}",
+                &read[17..]
+            )),
+            0
+        );
 
         let tx =
             "DO TRANSACTION:\n  FIND FIRST Customer WHERE Customer.CustNum = 1 EXCLUSIVE-LOCK.\n";
@@ -3335,7 +3427,7 @@ mod tests {
                 "DO TRANSACTION:\n  {{missing.i}}\n{}  MESSAGE \"a\".\nEND.\nMESSAGE \"b\".\n",
                 &tx[16..]
             )),
-            1
+            0
         );
     }
 

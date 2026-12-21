@@ -21,15 +21,16 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use oxabl_index::calls::MAX_SITES;
+use oxabl_pipeline::schema_document::{GapSummary, SchemaObject, object_places, use_index_name};
 use oxabl_pipeline::{
     CallItem, Gap, IncomingCall, ItemKey, Occurrence, OutgoingCall, Reach, ReferenceMemo, Referent,
     RenameSubject, ReverseGraph, Search, Target, UnitIncoming, UnitReferences, dedupe_spans,
     fold_gaps, includers_of,
 };
 
-use crate::SessionHost;
 use crate::db::{NavigationUnit, with_navigation};
 use crate::methods::{ReferenceGraph, reference_graph};
+use crate::{SessionHost, canonical_path};
 
 /// The most other units one request analyses.
 pub const MAX_UNITS: usize = 2_000;
@@ -60,6 +61,26 @@ pub enum ReferenceQuery {
         file: PathBuf,
         offset: u32,
         new_name: Option<String>,
+    },
+    /// The places that name a table, a field or an index of the schema, asked
+    /// from a `.df` document: the uses in code, and the places of the
+    /// configured `.df` files that name it. No unit asks, so `root` of
+    /// [`answer_references`] is only the file the request is about.
+    Schema {
+        object: SchemaObject,
+        include_declaration: bool,
+        /// The path and the text of the `.df` document the cursor is in. The
+        /// editor holds the text, and the disk may hold another.
+        document: Option<(PathBuf, Arc<str>)>,
+    },
+    /// What a rename of a database table or field to `new_name` edits in code:
+    /// the places of the uses of the object, and the reasons the new name is
+    /// unsafe in the units that read its table. No unit asks, so `root` of
+    /// [`answer_references`] is only the file the request is about. The edit of
+    /// the `.df` files is made by [`crate::rename`].
+    RenameSchema {
+        object: SchemaObject,
+        new_name: String,
     },
     /// The callers of an item.
     Incoming(CallItem),
@@ -117,6 +138,13 @@ pub struct ReferenceAnswer {
     /// dependency edge of this search, in full, formatted as `<path>:
     /// <reason>`. A rename skips them and names them.
     pub skipped_files: Vec<String>,
+    /// For a rename: the database table or field that the name at the cursor
+    /// is. The rename of it is made by [`crate::rename::rename_schema_object`];
+    /// the answer holds nothing else.
+    pub schema: Option<SchemaObject>,
+    /// For the rename of a database table or field: the places that can name it
+    /// at run time, which the rename does not change.
+    pub dynamic: Vec<oxabl_pipeline::DynamicUse>,
 }
 
 /// The identity of a workspace pass: it holds no part of the pass, and tells
@@ -248,22 +276,70 @@ pub fn answer_batch(
         answers: queries.iter().map(|_| Err(error.clone())).collect(),
         analysed: Vec::new(),
     };
-    let locals = match analyse(host, session_root, root, |unit| {
-        let (mut read, mut memo) = (HashMap::new(), ReferenceMemo::default());
-        let label = || format!("references {}", root.display());
-        let locals = oxabl_common::test_tally::within(label, || {
-            queries
-                .iter()
-                .map(|query| local_answer(unit, query, &mut read, &mut memo))
-                .collect::<Vec<_>>()
-        });
-        report_tally(&label());
-        locals
-    }) {
-        None => return every(ReferenceError::Modified),
-        Some(Err(reason)) => return every(ReferenceError::Failed(reason)),
-        Some(Ok(locals)) => locals,
+    // A query from a `.df` document has no unit to analyse.
+    let from_unit = queries.iter().any(|query| {
+        !matches!(
+            query,
+            ReferenceQuery::Schema { .. } | ReferenceQuery::RenameSchema { .. }
+        )
+    });
+    let mut locals = if from_unit {
+        match analyse(host, session_root, root, |unit| {
+            let (mut read, mut memo) = (HashMap::new(), ReferenceMemo::default());
+            let label = || format!("references {}", root.display());
+            let locals = oxabl_common::test_tally::within(label, || {
+                queries
+                    .iter()
+                    .map(|query| local_answer(unit, query, &mut read, &mut memo))
+                    .collect::<Vec<_>>()
+            });
+            report_tally(&label());
+            locals
+        }) {
+            None => return every(ReferenceError::Modified),
+            Some(Err(reason)) => return every(ReferenceError::Failed(reason)),
+            Some(Ok(locals)) => locals,
+        }
+    } else {
+        queries
+            .iter()
+            .map(|_| Local::Done(ReferenceAnswer::default()))
+            .collect()
     };
+    let mut extras: HashMap<usize, Vec<Target>> = HashMap::new();
+    // The queries whose answer a later request can change with no edit between.
+    let mut unsettled: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for (at, query) in queries.iter().enumerate() {
+        if let ReferenceQuery::RenameSchema { object, new_name } = query {
+            match schema_rename_local(host, session_root, object, new_name) {
+                Ok(local) => locals[at] = local,
+                Err(error) => return every(error),
+            }
+            continue;
+        }
+        if let ReferenceQuery::Schema {
+            object,
+            include_declaration,
+            document,
+        } = query
+        {
+            match schema_local(
+                host,
+                session_root,
+                (object, *include_declaration, document.as_ref()),
+                stop,
+            ) {
+                Ok((local, extra, volatile)) => {
+                    locals[at] = local;
+                    extras.insert(at, extra);
+                    if volatile {
+                        unsettled.insert(at);
+                    }
+                }
+                Err(error) => return every(error),
+            }
+        }
+    }
     let mut answers: Vec<Option<Result<ReferenceAnswer, ReferenceError>>> =
         (0..queries.len()).map(|_| None).collect();
     let mut searches: Vec<Pending> = Vec::new();
@@ -291,11 +367,12 @@ pub fn answer_batch(
                     local: Some(part),
                     texts,
                     units: Vec::new(),
-                    volatile: false,
+                    volatile: unsettled.contains(&at),
                     pass: None,
                     count_reasons: Vec::new(),
                     blocking_files: Vec::new(),
                     skipped_files: Vec::new(),
+                    extra: extras.remove(&at).unwrap_or_default(),
                 });
             }
         }
@@ -327,7 +404,7 @@ pub fn answer_batch(
         {
             match &graph {
                 Ok(Ok(graph)) => {
-                    search.volatile = !graph.gaps.is_empty();
+                    search.volatile |= !graph.gaps.is_empty();
                     search.pass = Some(Pass(Arc::downgrade(&graph.graph)));
                     pass_graph = Some(Arc::clone(&graph.graph));
                     search
@@ -521,7 +598,7 @@ fn builtin_search(
     let mut holders = workspace
         .kept
         .builtin_holders(referent.builtin_type(), referent.builtin_members());
-    let sources = installation_sources(&workspace, session_root);
+    let sources = installation_sources(&workspace);
     holders.retain(|file| !sources.iter().any(|folder| file.starts_with(folder)));
     Ok(referent.search_builtin(
         &graph.graph,
@@ -534,23 +611,71 @@ fn builtin_search(
 /// The folders that hold the sources of the OpenEdge installation: `[workspace.sources].dlc`
 /// (or `OXABL_DLC_SOURCES`), and the include paths that came from a `$DLC` entry. No search
 /// of a built-in name reads a file in them.
-fn installation_sources(
-    workspace: &crate::session::WorkspaceSnapshot,
-    session_root: &Path,
-) -> Vec<PathBuf> {
-    let config_root = workspace
-        .config_stamps
-        .config_root
-        .clone()
-        .unwrap_or_else(|| session_root.to_path_buf());
-    let configured = oxabl_workspace::WorkspaceConfig::from_path(&config_root)
-        .ok()
-        .and_then(|config| config.workspace.sources.dlc);
-    let dlc = oxabl_workspace::dlc_sources(configured.as_deref(), &config_root);
-    dlc.into_iter()
-        .chain(workspace.config.dlc_include_paths.iter().cloned())
-        .map(|folder| oxabl_index::search::normalize_lexically(&folder))
+fn installation_sources(workspace: &crate::session::WorkspaceSnapshot) -> Vec<PathBuf> {
+    workspace
+        .config
+        .dlc_sources
+        .iter()
+        .chain(&workspace.config.dlc_include_paths)
+        .map(|folder| oxabl_index::search::normalize_lexically(folder))
         .collect()
+}
+
+/// The places that name each of the sequences `sequences`, and what can hide
+/// more of them, for a lens: the answer of a references search, the same one,
+/// made for all in one search. One entry for each name, in order; `None` when
+/// the answer is not known yet (the search was stopped, a pass that an edit
+/// dated, an error). It waits for a workspace pass and for the analysis of each
+/// unit, so a thread that serves a request never calls it.
+pub fn sequences_uses(
+    host: &SessionHost,
+    session_root: &Path,
+    sequences: &[String],
+    stop: &dyn Fn() -> bool,
+) -> Vec<Option<SequenceUses>> {
+    let queries: Vec<ReferenceQuery> = sequences
+        .iter()
+        .map(|sequence| ReferenceQuery::Schema {
+            object: SchemaObject::Sequence {
+                sequence: sequence.clone(),
+            },
+            include_declaration: false,
+            document: None,
+        })
+        .collect();
+    answer_batch(host, session_root, session_root, &queries, stop)
+        .answers
+        .into_iter()
+        .map(|answer| {
+            let answer = answer.ok()?;
+            if !answer.resolved || answer.volatile {
+                return None;
+            }
+            let places = answer
+                .locations
+                .iter()
+                .filter_map(|target| {
+                    let span = target.span?;
+                    Some(oxabl_pipeline::usage::PlaceUsage {
+                        path: target.path.clone(),
+                        start: span.start,
+                        end: span.end,
+                        include: oxabl_workspace::is_include_fragment(&target.path),
+                    })
+                })
+                .collect();
+            let incomplete = answer.gaps.iter().map(|gap| gap.reason.clone()).collect();
+            Some(SequenceUses { places, incomplete })
+        })
+        .collect()
+}
+
+/// What [`sequences_uses`] found for one sequence.
+#[derive(Debug, Clone, Default)]
+pub struct SequenceUses {
+    pub places: Vec<oxabl_pipeline::usage::PlaceUsage>,
+    /// Why the places can be short; empty when nothing can hide a use.
+    pub incomplete: Vec<String>,
 }
 
 /// A rename edits a place in an include for each unit that expands it, so
@@ -634,6 +759,8 @@ struct Pending {
     count_reasons: Vec<String>,
     blocking_files: Vec<String>,
     skipped_files: Vec<String>,
+    /// Places that no unit gives: the names in the `.df` files.
+    extra: Vec<Target>,
 }
 
 impl Pending {
@@ -670,6 +797,7 @@ impl Pending {
                     gaps.extend(found.gaps);
                     answer.elsewhere.extend(found.elsewhere);
                     answer.bound_here.extend(found.bound_here);
+                    answer.dynamic.extend(found.dynamic);
                     answer
                         .locations
                         .extend(kept_locations(found.occurrences, include_declaration));
@@ -681,6 +809,7 @@ impl Pending {
                 }
             }
         }
+        answer.locations.append(&mut self.extra);
         if include_declaration && !incoming {
             answer.locations.extend(
                 referent
@@ -774,6 +903,21 @@ fn unit_part(
         Part::Incoming(found)
     } else {
         let found = match rename {
+            Some(rename) if rename.subject.schema.is_some() => {
+                let navigation = unit.navigation;
+                let mut found =
+                    navigation.schema_rename_references(&rename.subject, &rename.new_name, memo);
+                let old = &rename.subject.referent.name;
+                found.gaps.extend(
+                    navigation.rename_definition_gaps(old, &unit.source, &|path| unit.read(path)),
+                );
+                found.gaps.extend(navigation.rename_inactive_gaps(
+                    &[old, &rename.new_name],
+                    &unit.source,
+                    &|path| unit.read(path),
+                ));
+                found
+            }
             Some(rename) => {
                 let navigation = unit.navigation;
                 let mut found =
@@ -800,6 +944,9 @@ fn unit_part(
         };
         for occurrence in &found.occurrences {
             read_into(unit, read, &mut texts, &occurrence.place.path);
+        }
+        for dynamic in &found.dynamic {
+            read_into(unit, read, &mut texts, &dynamic.place.path);
         }
         for declaration in referent.declarations() {
             read_into(unit, read, &mut texts, &declaration.path);
@@ -858,6 +1005,7 @@ fn local_answer(
                 None => Local::Done(answer),
             }
         }
+        ReferenceQuery::Schema { .. } | ReferenceQuery::RenameSchema { .. } => Local::Done(answer),
         ReferenceQuery::Rename {
             file,
             offset,
@@ -878,6 +1026,277 @@ fn local_answer(
             None => Local::Done(answer),
         },
     }
+}
+
+/// The text a search reads of a `.df` file: the document when it is that file.
+fn df_text(
+    fs: &dyn oxabl_workspace::FileSystem,
+    file: &Path,
+    document: Option<&(PathBuf, Arc<str>)>,
+) -> Option<Arc<str>> {
+    match document {
+        Some((path, text)) if *path == canonical_path(file) => Some(Arc::clone(text)),
+        _ => fs.read(file).ok(),
+    }
+}
+
+/// What a search from a `.df` document starts from, in place of the unit that
+/// asks: the referent of a table or a field, searched over the files that read
+/// the table, and the places of the configured `.df` files that name the
+/// object. An index has no key in code, so its places are the `USE-INDEX` names
+/// of the searches that the last workspace pass chose it for.
+fn schema_local(
+    host: &SessionHost,
+    session_root: &Path,
+    (object, include_declaration, document): (&SchemaObject, bool, Option<&(PathBuf, Arc<str>)>),
+    stop: &dyn Fn() -> bool,
+) -> Result<(Local, Vec<Target>, bool), ReferenceError> {
+    let taken = host.with(|sessions| {
+        let session = sessions.get(session_root)?;
+        let config = session.database().config();
+        Some((
+            Arc::clone(&config.pipeline),
+            Arc::clone(&config.fs),
+            session.buffer_overlay(),
+        ))
+    });
+    let Some((pipeline, fs, overlay)) = taken else {
+        return Err(ReferenceError::Failed("no session".to_string()));
+    };
+    let mut texts: HashMap<PathBuf, Arc<str>> = HashMap::new();
+    let mut places = Vec::new();
+    for file in &pipeline.schema_files {
+        let Some(text) = df_text(fs.as_ref(), file, document) else {
+            continue;
+        };
+        let tree = oxabl_pipeline::schema_document::parse(&text);
+        for place in object_places(&tree, object) {
+            if place.declares && !include_declaration {
+                continue;
+            }
+            places.push(Target {
+                path: file.clone(),
+                span: Some(place.span),
+            });
+        }
+        texts.insert(file.clone(), text);
+    }
+    let schema = &pipeline.schema;
+    if let SchemaObject::Index { table, index } = object {
+        let found = schema
+            .table(table)
+            .and_then(|def| def.get_index(&oxabl_schema::fold_atom(index)))
+            .map(|found| (table.clone(), found.display_name.clone()));
+        let Some((table, index)) = found else {
+            return Ok((Local::Done(ReferenceAnswer::default()), Vec::new(), false));
+        };
+        let overlaid = crate::db::OverlayFs {
+            overlay,
+            inner: Arc::clone(&fs),
+        };
+        let mut answer = index_answer(host, session_root, (&table, &index), &overlaid, stop)?;
+        answer.locations.extend(places);
+        for (path, text) in texts {
+            answer.texts.entry(path).or_insert(text);
+        }
+        answer.locations.sort_by(|a, b| {
+            (&a.path, a.span.map(|s| s.start)).cmp(&(&b.path, b.span.map(|s| s.start)))
+        });
+        answer.locations.dedup();
+        return Ok((Local::Done(answer), Vec::new(), false));
+    }
+    let Some(mut referent) = Referent::of_schema(schema, object) else {
+        return Ok((Local::Done(ReferenceAnswer::default()), Vec::new(), false));
+    };
+    let volatile = add_usage_gaps(host, session_root, object, &mut referent, stop)?;
+    let part = Part::References(UnitReferences::default());
+    Ok((Local::Search(referent, part, texts, None), places, volatile))
+}
+
+/// A dynamic query, a field named at run time and the other gaps of the usage
+/// rows can name any table and any field, and the dependency graph does not see
+/// them. They are the same for every request of the workspace. A sequence has no
+/// usage rows: its own gap is the computed name of `DYNAMIC-NEXT-VALUE`, which
+/// the search of its referent reports. Gives `true` when the rows are not
+/// available: a later request can then answer otherwise with no edit between.
+fn add_usage_gaps(
+    host: &SessionHost,
+    session_root: &Path,
+    object: &SchemaObject,
+    referent: &mut Referent,
+    stop: &dyn Fn() -> bool,
+) -> Result<bool, ReferenceError> {
+    if matches!(object, SchemaObject::Sequence { .. }) {
+        return Ok(false);
+    }
+    match crate::usage::prepare_until(host, session_root, stop) {
+        Err(error) => Err(ReferenceError::Failed(format!("{error:?}"))),
+        Ok(crate::usage::Prepared::Stopped) => Err(ReferenceError::Cancelled),
+        Ok(crate::usage::Prepared::Unavailable(reason)) => {
+            // Not used needs no unknown that can reach the object: with no
+            // rows, a dynamic use can be there.
+            referent.gaps.push(usage_unknown(&reason));
+            Ok(true)
+        }
+        Ok(crate::usage::Prepared::Ready(ready)) => {
+            let found = GapSummary::of(&ready.index).code_reasons();
+            referent.gaps.extend(found.into_iter().map(Gap::standing));
+            Ok(false)
+        }
+    }
+}
+
+/// The gap of an answer that could not read the usage rows of the workspace.
+fn usage_unknown(reason: &str) -> Gap {
+    Gap::of_referent(format!(
+        "the uses that the usage rows hold (a dynamic query, a field named at run time) are not \
+         known: {reason}"
+    ))
+}
+
+/// What the rename of a database table or field starts from, in place of the
+/// unit that asks: the referent of the object, searched over the files that
+/// read its table, with the new name that each unit checks. The places in the
+/// `.df` files and the gaps of the usage rows are judged by
+/// [`crate::rename::rename_schema_object`].
+fn schema_rename_local(
+    host: &SessionHost,
+    session_root: &Path,
+    object: &SchemaObject,
+    new_name: &str,
+) -> Result<Local, ReferenceError> {
+    let schema = host.with(|sessions| {
+        let session = sessions.get(session_root)?;
+        Some(Arc::clone(&session.database().config().pipeline))
+    });
+    let Some(pipeline) = schema else {
+        return Err(ReferenceError::Failed("no session".to_string()));
+    };
+    let Some(referent) = Referent::of_schema(&pipeline.schema, object) else {
+        return Ok(Local::Done(ReferenceAnswer::default()));
+    };
+    let kind = match object {
+        SchemaObject::Table { .. } => oxabl_pipeline::OutlineKind::TempTable,
+        _ => oxabl_pipeline::OutlineKind::Field,
+    };
+    let rename = Rename {
+        subject: RenameSubject {
+            referent: referent.clone(),
+            kind,
+            schema: Some(object.clone()),
+        },
+        new_name: new_name.to_string(),
+    };
+    let part = Part::References(UnitReferences::default());
+    Ok(Local::Search(referent, part, HashMap::new(), Some(rename)))
+}
+
+/// The place of the `USE-INDEX` name of each of `searches` that chose `index`
+/// by it, with the text of its file, and how many such searches had no place.
+fn use_index_places(
+    searches: &[oxabl_pipeline::usage::SearchUsage],
+    index: &str,
+    fs: &dyn oxabl_workspace::FileSystem,
+) -> (Vec<(Target, Arc<str>)>, usize) {
+    let mut places = Vec::new();
+    let mut unplaced = 0usize;
+    for search in searches {
+        let access = &search.access;
+        let names_it = access.kind == "index"
+            && access.reason == Some("use-index")
+            && access
+                .index
+                .as_deref()
+                .is_some_and(|chosen| chosen.eq_ignore_ascii_case(index));
+        if !names_it {
+            continue;
+        }
+        let path = &search.place.path;
+        let placed = fs.read(path).ok().and_then(|text| {
+            let span = use_index_name(&text, search.place.start, index)?;
+            Some((span, text))
+        });
+        match placed {
+            Some((span, text)) => {
+                let target = Target {
+                    path: path.clone(),
+                    span: Some(span),
+                };
+                places.push((target, text));
+            }
+            None => unplaced += 1,
+        }
+    }
+    (places, unplaced)
+}
+
+/// The places of an index: the `USE-INDEX` names of the searches that the last
+/// workspace pass says chose it that way, and the gaps that can hide more.
+/// [`oxabl_pipeline::usage::MAX_SEARCHES`] bounds the searches that are read,
+/// and the phrase of each is read for at most a window of text.
+fn index_answer(
+    host: &SessionHost,
+    session_root: &Path,
+    (table, index): (&str, &str),
+    fs: &dyn oxabl_workspace::FileSystem,
+    stop: &dyn Fn() -> bool,
+) -> Result<ReferenceAnswer, ReferenceError> {
+    let mut answer = ReferenceAnswer {
+        resolved: true,
+        name: index.to_string(),
+        ..ReferenceAnswer::default()
+    };
+    let prepared = crate::usage::prepare_until(host, session_root, stop);
+    let ready = match prepared {
+        Err(error) => return Err(ReferenceError::Failed(format!("{error:?}"))),
+        Ok(crate::usage::Prepared::Stopped) => return Err(ReferenceError::Cancelled),
+        Ok(crate::usage::Prepared::Unavailable(reason)) => {
+            answer.volatile = true;
+            answer.gaps.push(Gap::of_referent(format!(
+                "the uses of `{index}` are not known: {reason}"
+            )));
+            return Ok(answer);
+        }
+        Ok(crate::usage::Prepared::Ready(ready)) => ready,
+    };
+    let schema = &ready.workspace.config.schema;
+    let id = schema.table_id(&oxabl_schema::fold_atom(table));
+    let Some((id, usage)) = id.and_then(|id| Some((id, ready.index.index_usage(schema, id)?)))
+    else {
+        answer.gaps.push(Gap::of_referent(format!(
+            "the last workspace pass read a schema without `{table}`: the uses of `{index}` \
+             are not known"
+        )));
+        return Ok(answer);
+    };
+    let (places, unplaced) = use_index_places(&usage.searches, index, fs);
+    for (target, text) in places {
+        answer.texts.entry(target.path.clone()).or_insert(text);
+        answer.locations.push(target);
+    }
+    if unplaced > 0 {
+        answer.gaps.push(Gap::of_referent(format!(
+            "{unplaced} search(es) choose `{index}` by `USE-INDEX`, and oxabl cannot place the \
+             name in the text"
+        )));
+    }
+    if usage.truncated {
+        answer.gaps.push(Gap::of_referent(format!(
+            "the list of the searches of `{table}` stops at {}",
+            oxabl_pipeline::usage::MAX_SEARCHES
+        )));
+    }
+    let undecided = ready
+        .index
+        .index_choice(schema, id, index)
+        .is_none_or(|choice| choice.undecided);
+    if undecided {
+        answer.gaps.push(Gap::of_referent(format!(
+            "a search of `{table}` whose index oxabl cannot name, or code it cannot analyse, can \
+             name `{index}` with `USE-INDEX`"
+        )));
+    }
+    Ok(answer)
 }
 
 /// The answer within the unit for a rename: the references of the name with
@@ -901,6 +1320,37 @@ fn rename_answer(
         });
     }
     match unit.navigation.rename_subject(&unit.spelled(file), offset) {
+        Ok(subject) if subject.schema.is_some() => {
+            let mut answer = ReferenceAnswer {
+                schema: subject.schema.clone(),
+                ..ReferenceAnswer::default()
+            };
+            if new_name.is_none() {
+                // `prepareRename` asks for the name at the cursor only: the
+                // place in this unit, with no other file and no workspace pass.
+                let rename = Rename {
+                    new_name: subject.referent.name.clone(),
+                    subject,
+                };
+                let referent = rename.subject.referent.clone();
+                let (part, texts) = unit_part(unit, (&referent, Some(&rename)), false, read, memo);
+                if let Part::References(found) = part {
+                    answer.locations = found
+                        .occurrences
+                        .into_iter()
+                        .map(|occurrence| occurrence.place)
+                        .filter(|place| {
+                            place.path == file
+                                && place
+                                    .span
+                                    .is_some_and(|span| span.start <= offset && offset <= span.end)
+                        })
+                        .collect();
+                    answer.texts = texts;
+                }
+            }
+            Local::Done(answer)
+        }
         Ok(subject) => {
             let rename = Rename {
                 new_name: new_name.map_or_else(|| subject.referent.name.clone(), str::to_string),
@@ -1010,6 +1460,17 @@ fn graph_or_stop(
     stop: &dyn Fn() -> bool,
     waiting: &dyn Fn(),
 ) -> Result<GraphAnswer, ReferenceError> {
+    pass_or_stop(host, session_root, stop, waiting, reference_graph)
+}
+
+/// [`graph_or_stop`] for another way to ask for the pass.
+pub(crate) fn pass_or_stop(
+    host: &SessionHost,
+    session_root: &Path,
+    stop: &dyn Fn() -> bool,
+    waiting: &dyn Fn(),
+    ask: fn(&SessionHost, &Path) -> GraphAnswer,
+) -> Result<GraphAnswer, ReferenceError> {
     let (sender, receiver) = std::sync::mpsc::channel();
     let spawned = oxabl_common::stack::builder()
         .name("oxabl-reference-graph".to_string())
@@ -1017,7 +1478,7 @@ fn graph_or_stop(
             let host = host.clone();
             let session_root = session_root.to_path_buf();
             move || {
-                let answer = oxabl_common::catch_panic(|| reference_graph(&host, &session_root))
+                let answer = oxabl_common::catch_panic(|| ask(&host, &session_root))
                     .unwrap_or_else(|panic| Ok(Err(format!("the workspace pass failed: {panic}"))));
                 let _ = sender.send(answer);
             }

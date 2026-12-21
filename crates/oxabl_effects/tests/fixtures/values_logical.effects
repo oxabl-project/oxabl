@@ -1,0 +1,6 @@
+unit main
+  @9 read Shipment for no-lock once index Shipped eq=1 (equality)
+  @11 read Shipment for no-lock once index Shipped eq=1 (equality)
+  @13 read Shipment for no-lock once index unknown(logical-field)
+  @15 read Shipment for no-lock once index ShipKey whole-index (primary)
+  @17 read tt:tt for n/a once index iok eq=1 (equality)

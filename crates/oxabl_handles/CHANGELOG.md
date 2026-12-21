@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.5.4](https://github.com/oxabl-project/oxabl/compare/oxabl_handles-v0.5.3...oxabl_handles-v0.5.4) (2026-12-19)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_flow bumped from 0.7.3 to 0.7.4
+    * oxabl_lexer bumped from 5.0.2 to 6.0.0
+  * dev-dependencies
+    * oxabl_parser bumped from 8.0.3 to 9.0.0
+
+## [0.5.3](https://github.com/oxabl-project/oxabl/compare/oxabl_handles-v0.5.2...oxabl_handles-v0.5.3) (2026-12-07)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_flow bumped from 0.7.2 to 0.7.3
+  * dev-dependencies
+    * oxabl_parser bumped from 8.0.2 to 8.0.3
+
+## [0.5.2](https://github.com/oxabl-project/oxabl/compare/oxabl_handles-v0.5.1...oxabl_handles-v0.5.2) (2026-12-06)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_ast bumped from 9.0.0 to 9.0.1
+    * oxabl_flow bumped from 0.7.1 to 0.7.2
+    * oxabl_lexer bumped from 5.0.1 to 5.0.2
+  * dev-dependencies
+    * oxabl_parser bumped from 8.0.1 to 8.0.2
+
 ## [0.5.1](https://github.com/oxabl-project/oxabl/compare/oxabl_handles-v0.5.0...oxabl_handles-v0.5.1) (2026-12-03)
 
 

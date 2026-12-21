@@ -70,8 +70,8 @@ fn resolutions<'s>(sem: &'s Semantic, name: &str) -> Vec<&'s Resolution> {
         .iter()
         .map(|(_, r)| r)
         .filter(|r| match r {
-            Resolution::Resolved(sym) => sem.symbols.get(*sym).name.as_ref() == name,
-            Resolution::Unresolved { name: n, .. } => n.as_ref() == name,
+            Resolution::Resolved(sym) => sem.symbols.get(*sym).name.as_str() == name,
+            Resolution::Unresolved { name: n, .. } => n.as_str() == name,
         })
         .collect()
 }
@@ -168,7 +168,7 @@ END.
     let tt = sem
         .symbols
         .iter()
-        .filter(|(_, s)| s.name.as_ref() == "tt")
+        .filter(|(_, s)| s.name.as_str() == "tt")
         .map(|(_, s)| s)
         .collect::<Vec<_>>();
     assert_eq!(tt.len(), 1, "FOR EACH must not mint a second `tt`");
@@ -375,6 +375,24 @@ DISPLAY gamma.
         field_types(&sem, "gamma"),
         vec![Some(ResolvedType::Primitive(PrimitiveTy::Character))]
     );
+}
+
+#[test]
+fn can_find_of_a_database_qualified_table_is_defined() {
+    let src = "DEFINE VARIABLE c AS CHARACTER NO-UNDO.
+IF CAN-FIND(sports.foo WHERE sports.foo.alpha = c) THEN DISPLAY c.
+IF CAN-FIND(FIRST sports.bar NO-LOCK) THEN DISPLAY c.
+FIND FIRST sports.foo WHERE sports.foo.alpha = c NO-LOCK NO-ERROR.
+";
+    let diags = lint(src);
+    assert_eq!(messages(&diags, LINT0001), Vec::<String>::new());
+    assert_eq!(messages(&diags, LINT0003), Vec::<String>::new());
+}
+
+#[test]
+fn can_find_of_an_unknown_database_qualified_table_is_undefined() {
+    let diags = lint("IF CAN-FIND(sports.nope) THEN MESSAGE 1.\n");
+    assert_eq!(messages(&diags, LINT0001).len(), 1, "{diags:#?}");
 }
 
 #[test]

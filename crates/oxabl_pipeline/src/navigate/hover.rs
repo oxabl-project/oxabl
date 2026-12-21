@@ -52,6 +52,14 @@ pub struct Hover {
 }
 
 impl Hover {
+    /// Add the line about the use of the table or the field that the hover is
+    /// about, from the last workspace pass `index` made with `schema`. A hover
+    /// about something else, and a name that `schema` does not have, get no
+    /// line.
+    pub fn add_usage(&mut self, index: &crate::usage::UsageIndex, schema: &oxabl_schema::Schema) {
+        crate::usage::add_usage_line(&mut self.contents, index, schema);
+    }
+
     /// Add the database effects of the routine the hover names, from
     /// `effects`. Nothing is added when `effects` does not hold the routine.
     /// `unsaved` names the files the summaries read from disk that are open

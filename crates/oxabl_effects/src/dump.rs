@@ -6,9 +6,9 @@ use oxabl_index::calls::{CallKind, CallTarget};
 use oxabl_scope::{Lock, Table};
 
 use crate::FileEffects;
-use crate::model::{Access, Effect};
+use crate::model::{Access, Effect, EffectUnknown};
 
-fn line_of(source: &str, at: u32) -> usize {
+pub(crate) fn line_of(source: &str, at: u32) -> usize {
     let at = (at as usize).min(source.len());
     source.as_bytes()[..at]
         .iter()
@@ -55,7 +55,8 @@ pub fn access(a: &Access) -> String {
             s
         }
         Access::TableScan => "table-scan".to_string(),
-        Access::Rowid => "rowid".to_string(),
+        Access::Rowid(crate::RowidKey::Record) => "rowid".to_string(),
+        Access::Rowid(crate::RowidKey::Field) => "rowid-field".to_string(),
         Access::Unknown(u) => format!("index unknown({})", u.as_str()),
     }
 }
@@ -77,6 +78,11 @@ fn effect(out: &mut String, source: &str, e: &Effect) {
     let _ = write!(out, " {}", e.shape.render());
     if let Some(a) = &e.access {
         let _ = write!(out, " {}", access(a));
+    }
+    if let Some(f) = e.use_index_fault {
+        out.push_str(" use-index-fault(");
+        out.push_str(f.as_str());
+        out.push(')');
     }
     out.push('\n');
 }
@@ -127,7 +133,13 @@ pub(crate) fn dump(fe: &FileEffects, source: &str) -> String {
                 c.shape.render()
             );
         }
-        for (r, at) in &u.unknown {
+        // `dump_fields` shows a dynamic field access; the snapshots of this
+        // text were taken before the model knew it.
+        for (r, at) in u
+            .unknown
+            .iter()
+            .filter(|(r, _)| *r != EffectUnknown::DynamicField)
+        {
             let _ = writeln!(
                 out,
                 "  unknown {} @{}",

@@ -552,6 +552,51 @@ fn a_newer_pass_stops_the_build_of_an_older_one() {
     assert_eq!(built(&session).len(), 2, "{:?}", lines(&session));
 }
 
+#[test]
+fn a_build_that_a_watched_file_event_stopped_is_not_kept() {
+    let ws = Workspace::new(&[
+        ("app/Base.cls", BASE),
+        ("app/Held.cls", &sub("Held", "Base")),
+        ("notes.txt", "notes\n"),
+    ]);
+    let base = ws.path("app/Base.cls");
+    let held = ws.path("app/Held.cls");
+    let mut session = start(&ws.root, json!({}));
+    session.open(&base, BASE);
+    let item = ask_once(&mut session, &ws);
+    // Each build from now on waits 5 s at this class. `Held` is the last class
+    // file, so a build has read every file when its hold ends.
+    std::fs::write(&held, held_sub("Held", 5_000)).unwrap();
+    run_pass(&mut session, &ws);
+    wait_for_lines(&session, "build that waits", |lines| {
+        lines.iter().any(|line| line.ends_with("holds"))
+    });
+
+    // An event for a file that no analysis reads changes no input, so no
+    // write stops the build and the stamp of the pass stays the same. The
+    // event still makes the daemon drop what it built: the build stops, its
+    // hold ends, and it ends with an index that only the stop keeps out.
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+        "params": {"changes": [{"uri": file_uri(&ws.path("notes.txt")), "type": 2}]}
+    }));
+    wait_for_lines(&session, "end of the held build", |lines| {
+        lines.iter().any(|line| {
+            line.ends_with("started by the pass")
+                && (line.contains(" built for ") || line.contains(" stopped for "))
+        })
+    });
+    let next = subtypes(&mut session, &item, None);
+    assert_eq!(names(&next.answer), ["app.Held"]);
+    let built = built(&session);
+    assert_eq!(built.len(), 2, "{:?}", lines(&session));
+    assert!(
+        built[1].ends_with("started by the request"),
+        "{:?}",
+        lines(&session)
+    );
+}
+
 /// A workspace whose index build takes two held class files, so that a request
 /// meets it while it runs.
 fn slow_index() -> (Workspace, String) {

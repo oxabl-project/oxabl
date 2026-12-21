@@ -170,6 +170,23 @@ assert_eq!(StyleGuide::scope("variable_case"), Some(Scope::Diagnostic));
 assert_eq!(StyleGuide::scope("nonexistent"), None);
 ```
 
+## The `preset` key of `[workspace.style]`
+
+`oxabl.toml` can name a preset in the style table:
+
+```toml
+[workspace.style]
+preset = "oestandards"   # or "consultingwerk"
+indent_size = 2          # a field set here overrides the preset
+```
+
+- The preset is the base. A field that the table does not set comes from the preset, not from `default_base()`.
+- With no `preset`, the fields come from `default_base()` as before.
+- An unknown preset name is a config error, as an unknown key is. The message names the valid presets.
+- `oxabl format --style` still replaces the whole table.
+- A style file for `--style <file.toml>` is a plain `StyleGuide`: it takes no `preset` key. Name a preset on the command line instead (`--style oestandards`).
+- The code is `deserialize_style` and `WorkspaceConfig::apply_style_preset` in `crates/oxabl_workspace/src/config.rs`. `deserialize_style` checks the name and every key, at its own line in the file, and reads the table without `preset`. `apply_style_preset` then writes the preset to a table, lays the keys that the file states over it and reads the result as a `StyleGuide`, so `deny_unknown_fields` and the value errors stay those of `StyleGuide`. `WorkspaceConfig::from_toml` and the layered load of `oxabl build` both call it, so `oxabl format`, `oxabl check`, the language server, the daemon and `--config-overlay` read the same style.
+
 ## CLI
 
 ```

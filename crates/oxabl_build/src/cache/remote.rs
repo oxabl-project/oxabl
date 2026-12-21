@@ -9,7 +9,8 @@ use super::seam::ArtifactCache;
 /// Why a remote cache is not open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RemoteError {
-    /// The build must stop: an attempt to replace the root of trust.
+    /// The build must stop (exit 2): an attempt to replace the root of trust,
+    /// or a `.oxabl/cache.toml` that the client cannot read.
     Refused(String),
     /// The build runs without the remote cache and says why.
     Unavailable(String),

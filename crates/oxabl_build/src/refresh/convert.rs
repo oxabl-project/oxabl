@@ -166,7 +166,10 @@ impl Converter<'_> {
                     name: None,
                 });
             }
-            if closure.path.is_none() {
+            // A name that the analysis did not take, in a branch it decided, is
+            // not read by a compile in the same environment, so a file that is
+            // missing there is no unknown input.
+            if closure.path.is_none() && !closure.decided {
                 let computed = closure.name.contains(['{', '&']);
                 analysis.unresolved.push(Unresolved {
                     kind: EdgeKind::ConditionalInclude,
@@ -230,13 +233,13 @@ impl Converter<'_> {
         match target {
             EdgeTarget::IncludePath(path) => Some(path.clone()),
             EdgeTarget::IndexedFile { file, .. } => self.run.indexed_path(*file),
-            EdgeTarget::SchemaTable(_) => None,
+            EdgeTarget::SchemaTable(_) | EdgeTarget::SchemaSequence(_) => None,
         }
     }
 }
 
-/// The stored kind of an index edge kind; a schema table is not stored, the
-/// key covers each database as a whole.
+/// The stored kind of an index edge kind; a schema table or sequence is not
+/// stored, the key covers each database as a whole.
 fn edge_kind(kind: IndexEdgeKind) -> Option<EdgeKind> {
     Some(match kind {
         IndexEdgeKind::DirectInclude => EdgeKind::DirectInclude,
@@ -244,7 +247,7 @@ fn edge_kind(kind: IndexEdgeKind) -> Option<EdgeKind> {
         IndexEdgeKind::ClassReference => EdgeKind::Class,
         IndexEdgeKind::ProgramReference => EdgeKind::Program,
         IndexEdgeKind::SharedProducer => EdgeKind::SharedProducer,
-        IndexEdgeKind::SchemaTable => return None,
+        IndexEdgeKind::SchemaTable | IndexEdgeKind::SchemaSequence => return None,
     })
 }
 

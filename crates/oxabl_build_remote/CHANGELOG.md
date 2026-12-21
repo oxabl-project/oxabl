@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.4.0](https://github.com/oxabl-project/oxabl/compare/oxabl_build_remote-v0.3.5...oxabl_build_remote-v0.4.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **build:** read a cache.toml with the [login] table, and refuse one the client cannot read ([#909](https://github.com/oxabl-project/oxabl/issues/909))
+
+### Bug Fixes
+
+* **build:** read a cache.toml with the [login] table, and refuse one the client cannot read ([#909](https://github.com/oxabl-project/oxabl/issues/909)) ([1173f0a](https://github.com/oxabl-project/oxabl/commit/1173f0a1aff985873c681726db924f21967b6b5f)), closes [#814](https://github.com/oxabl-project/oxabl/issues/814)
+* **deps:** move to oxabl-cache-client 0.6.0 (RUSTSEC-2026-0620, RUSTSEC-2026-0387) ([#937](https://github.com/oxabl-project/oxabl/issues/937)) ([08f3adc](https://github.com/oxabl-project/oxabl/commit/08f3adcf144478be9a142853455341db4ddcf9cf))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_build bumped from 0.12.3 to 0.13.0
+
+## [0.3.5](https://github.com/oxabl-project/oxabl/compare/oxabl_build_remote-v0.3.4...oxabl_build_remote-v0.3.5) (2026-12-07)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_build bumped from 0.12.2 to 0.12.3
+
+## [0.3.4](https://github.com/oxabl-project/oxabl/compare/oxabl_build_remote-v0.3.3...oxabl_build_remote-v0.3.4) (2026-12-06)
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * oxabl_build bumped from 0.12.1 to 0.12.2
+
 ## [0.3.3](https://github.com/oxabl-project/oxabl/compare/oxabl_build_remote-v0.3.2...oxabl_build_remote-v0.3.3) (2026-12-04)
 
 

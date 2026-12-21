@@ -555,18 +555,242 @@ RENAME TABLE "Order" TO "Orders"
 "#;
 
 #[test]
-fn a_directive_the_loader_does_not_apply_makes_the_file_incomplete() {
+fn a_delta_file_is_complete_and_shows_the_tables_it_changes() {
+    const APPLIED: &str = "ADD TABLE \"Customer\"\n  AREA \"Data\"\n\
+        ADD FIELD \"Name\" OF \"Customer\" AS character\n  LABEL \"N\"\n\
+        ADD FIELD \"Old\" OF \"Customer\" AS integer\n\
+        ADD TABLE \"Order\"\n  AREA \"Data\"\n";
+    const DELTA_APPLIED: &str = "UPDATE FIELD \"Name\" OF \"Customer\"\n  LABEL \"Changed\"\n\
+        DROP FIELD \"Old\" OF \"Customer\"\n\
+        ADD FIELD \"Extra\" OF \"Customer\" AS logical\n\
+        RENAME TABLE \"Order\" TO \"Orders\"\n\
+        UPDATE TABLE \"Orders\"\n  LABEL \"Purchases\"\n\
+        ADD TABLE \"Scrap\"\nDROP TABLE \"Scrap\"\n";
+    let dir = workspace(
+        r#"["base.df", "delta.df"]"#,
+        &[("base.df", APPLIED), ("delta.df", DELTA_APPLIED)],
+    );
+    let mut session = Session::start(dir.path());
+    let answer = schema(&mut session);
+    let delta = database(&answer, "delta");
+    assert_eq!(delta["complete"], json!(true), "{delta:#}");
+    assert_eq!(delta["problems"], json!([]), "{delta:#}");
+    // The tables the file changes, as the file leaves them; the table it
+    // renamed under its new name, the table it dropped not at all.
+    assert_eq!(names(&delta["tables"]), ["Customer", "Orders"]);
+    let customer = named(&delta["tables"], "Customer");
+    assert_eq!(customer["declared"], json!(false), "{customer:#}");
+    assert_eq!(
+        customer["range"]["start"]["line"],
+        json!(line_of(DELTA_APPLIED, "UPDATE FIELD")),
+        "at the first directive that names it: {customer:#}"
+    );
+    // Only what the file declares itself: the added field, not the dropped
+    // one, and not the updated one of the earlier file.
+    assert_eq!(names(&customer["fields"]), ["Extra"]);
+    let orders = named(&delta["tables"], "Orders");
+    assert_eq!(orders["label"], json!("Purchases"));
+    assert_eq!(
+        orders["range"]["start"]["line"],
+        json!(line_of(DELTA_APPLIED, "RENAME TABLE")),
+        "{orders:#}"
+    );
+    // The first file is read alone and is unchanged.
+    let base = database(&answer, "base");
+    assert_eq!(base["complete"], json!(true));
+    assert_eq!(
+        names(&named(&base["tables"], "Customer")["fields"]),
+        ["Name", "Old"]
+    );
+    // The detail answer folds the earlier file for the same view.
+    let uri = delta["uri"].clone();
+    let answer = session.request(
+        "oxabl/schemaTable",
+        json!({"database": uri, "table": "orders"}),
+    );
+    assert_eq!(
+        answer["result"]["table"]["label"],
+        json!("Purchases"),
+        "{answer:#}"
+    );
+}
+
+#[test]
+fn a_full_dump_with_an_update_database_header_is_complete() {
+    const DUMP: &str = "UPDATE DATABASE \"?\"\n\n\
+        ADD TABLE \"Customer\"\n  AREA \"Data\"\n\
+        ADD FIELD \"Name\" OF \"Customer\" AS character\n  LABEL \"N\"\n\n.\n";
+    let dir = workspace(r#"["full.df"]"#, &[("full.df", DUMP)]);
+    let mut session = Session::start(dir.path());
+    let answer = schema(&mut session);
+    let full = database(&answer, "full");
+    assert_eq!(full["complete"], json!(true), "{full:#}");
+    assert_eq!(full["problems"], json!([]), "{full:#}");
+    let customer = named(&full["tables"], "Customer");
+    assert_eq!(customer["declared"], json!(true), "{customer:#}");
+    assert_eq!(names(&customer["fields"]), ["Name"]);
+}
+
+#[test]
+fn a_table_a_file_adds_and_renames_is_declared_by_that_file() {
+    const BASE: &str = "ADD TABLE \"Customer\"\n  AREA \"Data\"\n";
+    const LATER: &str = "ADD TABLE \"Draft\"\n  AREA \"Data\"\n\
+        RENAME TABLE \"Draft\" TO \"Final\"\n\
+        RENAME TABLE \"Customer\" TO \"Client\"\n";
+    let dir = workspace(
+        r#"["base.df", "later.df"]"#,
+        &[("base.df", BASE), ("later.df", LATER)],
+    );
+    let mut session = Session::start(dir.path());
+    let answer = schema(&mut session);
+    let later = database(&answer, "later");
+    assert_eq!(later["complete"], json!(true), "{later:#}");
+    let added = named(&later["tables"], "Final");
+    assert_eq!(added["declared"], json!(true), "{added:#}");
+    assert_eq!(
+        added["range"]["start"]["line"],
+        json!(line_of(LATER, "ADD TABLE")),
+        "at its ADD TABLE: {added:#}"
+    );
+    let renamed = named(&later["tables"], "Client");
+    assert_eq!(renamed["declared"], json!(false), "{renamed:#}");
+}
+
+#[test]
+fn a_directive_that_cannot_apply_makes_the_file_incomplete() {
     let dir = workspace(r#"["delta.df"]"#, &[("delta.df", DELTA)]);
     let mut session = Session::start(dir.path());
     let answer = schema(&mut session);
     let delta = database(&answer, "delta");
     assert_eq!(delta["complete"], json!(false), "{delta:#}");
-    for needle in ["DROP TABLE", "UPDATE FIELD", "RENAME TABLE"] {
-        let problem = problem_on(delta, "SCHEMA0020", DELTA, needle);
-        assert_eq!(problem["severity"], json!("warning"), "{problem:#}");
+    // `Customer` is dropped, so the update of its field cannot apply; the
+    // rename of `Order` can.
+    let problem = problem_on(delta, "SCHEMA0020", DELTA, "UPDATE FIELD");
+    assert_eq!(problem["severity"], json!("warning"), "{problem:#}");
+    assert!(
+        problem["message"]
+            .as_str()
+            .unwrap()
+            .contains("no table `Customer`"),
+        "{problem:#}"
+    );
+    let count = delta["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| p["code"] == json!("SCHEMA0020"))
+        .count();
+    assert_eq!(count, 1, "{delta:#}");
+    assert_eq!(names(&delta["tables"]), ["Orders"]);
+
+    // A form the parser does not read is reported the same way.
+    const CHANGED: &str = "ADD TABLE \"T\"\nCHANGE TABLE \"T\"\n  LABEL \"x\"\n";
+    let skipped = workspace(r#"["a.df"]"#, &[("a.df", CHANGED)]);
+    let mut session = Session::start(skipped.path());
+    let answer = schema(&mut session);
+    let a = database(&answer, "a");
+    assert_eq!(a["complete"], json!(false), "{a:#}");
+    problem_on(a, "SCHEMA0020", CHANGED, "CHANGE TABLE");
+}
+
+const RICH: &str = r#"ADD TABLE "Vault"
+  AREA "Data"
+  CATEGORY "Archive"
+  MULTITENANT yes
+  KEEP-DEFAULT-AREA
+  BUFFER-POOL "Alternate"
+  ENCRYPTION yes
+  CIPHER-NAME "AES_CBC_256"
+  TABLE-TRIGGER "CREATE" NO-OVERRIDE PROCEDURE "crvault.p" CRC "?"
+  TABLE-TRIGGER "DELETE" OVERRIDE PROCEDURE "delvault.p" CRC "12"
+
+ADD FIELD "Note" OF "Vault" AS clob
+  COLUMN-LABEL "Nt"
+  LOB-AREA "Lob Area"
+  LOB-BYTES 104857600
+  LOB-SIZE 100M
+  CLOB-CODEPAGE "utf-8"
+  CLOB-COLLATION "basic"
+  CLOB-TYPE 2
+  FIELD-TRIGGER "Assign" OVERRIDE PROCEDURE "asnote.p" CRC "?"
+
+ADD INDEX "NoteIdx" ON "Vault"
+  IS-LOCAL
+  INDEX-FIELD "Note" ASCENDING
+
+ADD TABLE "Plain"
+  AREA "Data"
+
+ADD FIELD "Name" OF "Plain" AS character
+
+ADD INDEX "NameIdx" ON "Plain"
+  INDEX-FIELD "Name" ASCENDING
+"#;
+
+#[test]
+fn the_attributes_few_objects_set_are_in_the_answer_only_when_set() {
+    let dir = workspace(r#"["rich.df"]"#, &[("rich.df", RICH)]);
+    let mut session = Session::start(dir.path());
+    let answer = schema(&mut session);
+    let rich = database(&answer, "rich");
+    assert_eq!(rich["complete"], json!(true), "{rich:#}");
+
+    let vault = named(&rich["tables"], "Vault");
+    assert_eq!(vault["category"], json!("Archive"));
+    assert_eq!(vault["multitenant"], json!(true));
+    assert_eq!(vault["keepDefaultArea"], json!(true));
+    assert_eq!(vault["bufferPool"], json!("Alternate"));
+    assert_eq!(vault["encryption"], json!(true));
+    assert_eq!(vault["cipherName"], json!("AES_CBC_256"));
+    assert_eq!(
+        vault["triggers"],
+        json!([
+            {"event": "CREATE", "procedure": "crvault.p", "override": false},
+            {"event": "DELETE", "procedure": "delvault.p", "override": true, "crc": "12"},
+        ])
+    );
+
+    let note = named(&vault["fields"], "Note");
+    assert_eq!(note["columnLabel"], json!("Nt"));
+    assert_eq!(note["lobArea"], json!("Lob Area"));
+    assert_eq!(note["lobBytes"], json!(104_857_600));
+    assert_eq!(note["lobSize"], json!("100M"));
+    assert_eq!(note["clobCodepage"], json!("utf-8"));
+    assert_eq!(note["clobCollation"], json!("basic"));
+    assert_eq!(note["clobType"], json!(2));
+    assert_eq!(
+        note["triggers"],
+        json!([{"event": "Assign", "procedure": "asnote.p", "override": true}])
+    );
+    assert_eq!(named(&vault["indexes"], "NoteIdx")["isLocal"], json!(true));
+
+    // What a table does not set is not in its node.
+    let plain = named(&rich["tables"], "Plain");
+    for key in [
+        "category",
+        "multitenant",
+        "keepDefaultArea",
+        "bufferPool",
+        "encryption",
+        "cipherName",
+        "triggers",
+    ] {
+        assert!(plain.get(key).is_none(), "`{key}` in {plain:#}");
     }
-    // The tree still shows what the `ADD` directives say.
-    assert_eq!(names(&delta["tables"]), ["Customer", "Order"]);
+    let name = named(&plain["fields"], "Name");
+    for key in [
+        "columnLabel",
+        "lobArea",
+        "lobBytes",
+        "lobSize",
+        "clobCodepage",
+        "clobCollation",
+        "clobType",
+        "triggers",
+    ] {
+        assert!(name.get(key).is_none(), "`{key}` in {name:#}");
+    }
+    assert!(named(&plain["indexes"], "NameIdx").get("isLocal").is_none());
 }
 
 const LATE: &str = "ADD FIELD \"Late\" OF \"Customer\" AS logical\n  ORDER 99\n\

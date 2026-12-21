@@ -188,6 +188,10 @@ pub struct Session {
     subtypes: Arc<crate::subtypes::IndexSlot>,
     /// The configuration the tools installed, when no editor installed one first.
     tool_config: Option<ToolConfig>,
+    /// A client asked for the usage of the schema, so each workspace pass keeps
+    /// the usage rows of its files. Never cleared: a session that asked once
+    /// keeps its passes incremental with usage on.
+    usage_wanted: bool,
 }
 
 /// A configuration that the tools resolved and installed, and what decides when
@@ -364,6 +368,10 @@ pub(crate) struct WorkspaceSnapshot {
     pub kept: Arc<crate::pass::KeptPass>,
     /// The content hash of each buffer the pass read through.
     pub overlay: Arc<crate::pass::OverlayHashes>,
+    /// The usage index of the pass, built on the first request that needs it.
+    /// A snapshot that is carried to newer buffers shares it: the same files
+    /// were read.
+    pub usage: Arc<crate::usage::UsageSlot>,
 }
 
 impl WorkspaceSnapshot {
@@ -438,6 +446,9 @@ pub(crate) struct SessionGenerations {
     pub buffers: u64,
     pub config: u64,
     pub schema: u32,
+    /// Whether a client asked for the usage rows. It only goes from false to
+    /// true, and a pass without them is behind a session that wants them.
+    pub usage: bool,
 }
 
 impl SessionGenerations {
@@ -455,7 +466,10 @@ impl SessionGenerations {
     /// answering `false` for it is the safe reading: the incoming pass missed
     /// something the stored one saw.
     pub(crate) fn is_at_least(&self, other: &SessionGenerations) -> bool {
-        self.buffers >= other.buffers && self.config >= other.config && self.schema >= other.schema
+        self.buffers >= other.buffers
+            && self.config >= other.config
+            && self.schema >= other.schema
+            && self.usage >= other.usage
     }
 }
 
@@ -648,7 +662,14 @@ impl Session {
             completion: Arc::default(),
             subtypes: Arc::default(),
             tool_config: None,
+            usage_wanted: false,
         }
+    }
+
+    /// Ask that each workspace pass keeps the usage rows of its files. The
+    /// stored pass has none, so the next request for a pass runs a full one.
+    pub(crate) fn want_usage(&mut self) {
+        self.usage_wanted = true;
     }
 
     /// The kept subtype index and its build.
@@ -752,6 +773,7 @@ impl Session {
             buffers: self.buffer_generation,
             config: self.config_generation,
             schema: self.schema_revision(),
+            usage: self.usage_wanted,
         }
     }
 

@@ -10,10 +10,22 @@
 //!   same `Kind` and carry no value, so they never trip.
 //! - **literals** → compare `(Kind, TokenValue)`, with the text of a string or
 //!   date literal read from each source, so a changed literal value trips.
-//! - **identifiers and preprocessor/include refs** (no value to compare) →
-//!   compare **source text byte-for-byte**. Without this, identifier corruption
-//!   (`cust-num`→`custnum`, or one identifier swapped for another) would be
-//!   invisible because both sides are `(Identifier, None)` (Fable finding 1).
+//! - **identifiers, preprocessor/include refs and invalid tokens** (no value to
+//!   compare) → compare **source text byte-for-byte**. Without this,
+//!   identifier corruption (`cust-num`→`custnum`, or one identifier swapped for
+//!   another) would be invisible because both sides are `(Identifier, None)`
+//!   (Fable finding 1).
+//! - **`{&name}` references** (`Kind::Preprop`, no value) → compare the text
+//!   ignoring ASCII case when only a name is inside the braces, because the
+//!   keyword case style recases it and a preprocessor name has no case.
+//!   Another name trips. A `Preprop` token with anything else inside (a blank,
+//!   a quote, a line break, no closing brace) is compared byte-for-byte.
+//!
+//! The tokens that can hold a line break are comments, string literals,
+//! include references, `Preprop` references, invalid tokens (an unterminated
+//! comment or string runs to the end of the file) and the one-byte `PreprocEnd`.
+//! Each is compared by value or by text, so a lost or changed `\r` in one of
+//! them trips the guard.
 //! - **`END` ⇔ `END <type>`** → a type keyword inserted immediately after
 //!   `Kind::End` (the legal `end_with_type` transform) is not a mismatch (Fable
 //!   finding 2), so a bare-`END` file under a strict preset does not bail.
@@ -25,7 +37,8 @@
 //!
 //! **Known blind spot (documented):** comment loss/corruption is invisible here
 //! because comments are trivia. U2's no-loss/no-duplication invariant carries
-//! that guarantee instead.
+//! that guarantee instead. An unterminated comment is the exception: the lexer
+//! makes it an invalid token to the end of the file, which is compared by text.
 
 use oxabl_lexer::{Kind, Token, tokenize};
 
@@ -47,11 +60,14 @@ fn is_literal(kind: Kind) -> bool {
 }
 
 /// Value-less kinds whose *spelling* is semantic and therefore compared by
-/// source text: identifiers and preprocessor/include references.
+/// source text: identifiers, preprocessor/include references and invalid
+/// tokens (an unterminated comment or string runs to the end of the file, and
+/// its bytes, line endings included, must stay as they are).
 fn is_text_compared(kind: Kind) -> bool {
     matches!(
         kind,
         Kind::Identifier
+            | Kind::Invalid
             | Kind::IncludeReference
             | Kind::IncludeArgReference
             | Kind::PreprocElse
@@ -66,6 +82,20 @@ fn is_text_compared(kind: Kind) -> bool {
             | Kind::PreprocWebstream
             | Kind::Preprocess
     )
+}
+
+/// Whether `text` is `{&name}` with nothing but a name inside: a preprocessor
+/// name has no case, and the keyword case style recases the whole token. Any
+/// other text inside the braces (a blank, a quote, a line break, no closing
+/// brace) is not a name, so it is compared as it is written.
+fn is_plain_reference(text: &str) -> bool {
+    text.strip_prefix("{&")
+        .and_then(|rest| rest.strip_suffix('}'))
+        .is_some_and(|name| {
+            name.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'#' | b'$' | b'%')
+            })
+        })
 }
 
 /// The block-type keywords `end_with_type` may insert after `END`.
@@ -152,7 +182,11 @@ fn tokens_equal(src_a: &str, a: Token, src_b: &str, b: Token) -> bool {
             }
             _ => true,
         }
-    } else if is_text_compared(a.kind) {
+    } else if a.kind == Kind::Preprop && is_plain_reference(a.slice(src_a)) {
+        // The same name in another case is the same reference: the keyword
+        // case style recases it as it does a keyword. Another name is not.
+        a.slice(src_a).eq_ignore_ascii_case(b.slice(src_b))
+    } else if a.kind == Kind::Preprop || is_text_compared(a.kind) {
         a.slice(src_a) == b.slice(src_b)
     } else {
         // Keyword / operator / punctuation: same kind is enough.
@@ -272,6 +306,37 @@ mod tests {
     fn identifier_corruption_trips() {
         // Same kinds/values on both sides, only the identifier text differs.
         assert!(!preserves("MESSAGE cust-num.", "MESSAGE custnum."));
+    }
+
+    #[test]
+    fn a_changed_reference_trips() {
+        // `{&name}` has the kind `Preprop` and no value: only its text tells
+        // one reference from another.
+        assert!(!preserves("x = {&a}.", "x = {&b}."));
+        assert!(preserves("x = {&a}.", "x   =   {&a}."));
+        // The keyword case style recases a reference.
+        assert!(preserves("x = {&a}.", "x = {&A}."));
+    }
+
+    #[test]
+    fn a_reference_with_more_than_a_name_is_compared_as_written() {
+        // The lexer ends the token at the first `}`, so it can hold text.
+        assert!(!preserves("m {&a \"Hi there\"}.", "m {&A \"HI THERE\"}."));
+        assert!(preserves("m {&a \"Hi\"}.", "m   {&a \"Hi\"}."));
+        // A reference with no closing brace, or one that spans lines.
+        assert!(!preserves("x = {&a\n}.", "x = {&A\n}."));
+        assert!(!preserves("{&a", "{&A"));
+    }
+
+    #[test]
+    fn a_lost_carriage_return_inside_a_token_trips() {
+        // A reference that runs to the end of the file, and one that does not.
+        assert!(!preserves("{&a\r\r\n\n", "{&a\r\n\n"));
+        assert!(!preserves("x = {&a\r\r\n}.", "x = {&a\r\n}."));
+        assert!(preserves("x = {&a\r\r\n}.", "x   = {&a\r\r\n}."));
+        // An include reference and a string.
+        assert!(!preserves("{i.i\r\r\n a}", "{i.i\r\n a}"));
+        assert!(!preserves("x = \"a\r\r\nb\".", "x = \"a\r\nb\"."));
     }
 
     #[test]

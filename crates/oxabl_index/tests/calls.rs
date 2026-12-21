@@ -238,6 +238,28 @@ fn dynamic_calls_are_read_by_kind() {
     assert!(trigger.run_value && !trigger.dynamic_new);
     assert!(dynamic("DEFINE BUTTON b.\nON CHOOSE OF b PERSISTENT RUN helper.\n").is_empty());
 
+    // A static name in a trigger is a call, as a `RUN` is, with its handle.
+    let site = |src: &str| targets(&format!("DEFINE BUTTON b.\n{src}\n"));
+    assert_eq!(
+        site("ON CHOOSE OF b PERSISTENT RUN lib/p.p."),
+        vec![(CallKind::Persistent, CallTarget::Program("lib/p.p".into()))]
+    );
+    assert_eq!(
+        site("ON CHOOSE OF b PERSISTENT RUN go IN h."),
+        vec![(
+            CallKind::Persistent,
+            unknown(Some("go"), UnknownCall::Handle)
+        )]
+    );
+
+    // A `RUN` of r-code names the stem of a program that it can run.
+    let rcode = dynamic(
+        "RUN dir/Prog.R.\nRUN w.r PERSISTENT SET h.\nRUN go IN h.\nRUN a.p.\n\
+         DEFINE BUTTON b.\nON CHOOSE OF b PERSISTENT RUN t.r.\n",
+    );
+    assert!(rcode.runs_rcode_of("PROG") && rcode.runs_rcode_of("w") && rcode.runs_rcode_of("t"));
+    assert!(!rcode.runs_rcode_of("a") && !rcode.runs_rcode_of("go"));
+
     let run_value = dynamic("RUN VALUE(c).\n");
     assert!(run_value.run_value && !run_value.dynamic_new && !run_value.reflection);
 

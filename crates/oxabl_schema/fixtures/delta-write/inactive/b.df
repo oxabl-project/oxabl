@@ -1,0 +1,24 @@
+ADD TABLE "t"
+  AREA "Data"
+
+ADD FIELD "a" OF "t" AS integer
+  FORMAT ">>9"
+
+ADD FIELD "b" OF "t" AS integer
+  FORMAT ">>9"
+
+ADD INDEX "ia" ON "t"
+  AREA "Data"
+  PRIMARY
+  INDEX-FIELD "a" ASCENDING
+
+ADD INDEX "ib" ON "t"
+  AREA "Data"
+  INACTIVE
+  INDEX-FIELD "b" ASCENDING
+
+ADD INDEX "ic" ON "t"
+  AREA "Data"
+  INDEX-FIELD "b" DESCENDING
+
+.

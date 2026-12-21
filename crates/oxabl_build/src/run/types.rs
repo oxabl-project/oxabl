@@ -18,6 +18,10 @@ pub struct UnitInfo {
     pub key: Option<[u8; 32]>,
     pub components: Option<Components>,
     pub expected: Vec<Expected>,
+    /// The artifact path of the compiler messages in the unit's cache set,
+    /// `msg/<output name>.msg`. It has no final path: a build keeps the
+    /// messages in the store.
+    pub messages_artifact: String,
     /// Only oxabl's reading of the unit stands in the way of a key: what its
     /// compile reads is observed.
     pub observable: bool,
@@ -31,6 +35,17 @@ pub struct UnitInfo {
     pub read_set: Option<usize>,
     /// The unit starts after every class unit of the build.
     pub after_classes: bool,
+}
+
+impl UnitInfo {
+    /// The artifact paths of the unit's cache set: its outputs and its
+    /// messages.
+    pub fn artifacts(&self) -> impl Iterator<Item = &str> {
+        self.expected
+            .iter()
+            .map(|expected| expected.artifact.as_str())
+            .chain(std::iter::once(self.messages_artifact.as_str()))
+    }
 }
 
 /// The end of one unit's compile.
@@ -61,6 +76,8 @@ pub struct UnitDone {
 pub struct Hit {
     pub outputs: Vec<OutputRow>,
     pub origin: Origin,
+    /// The messages of the compile that made the set.
+    pub messages: Vec<CompilerMessage>,
 }
 
 /// A message from a worker thread to the coordinating thread.
@@ -96,6 +113,12 @@ pub enum Msg {
     Fetched {
         unit: u32,
         hit: Option<Hit>,
+    },
+    /// A set was installed in the stage and refused: the unit is a miss. `why`
+    /// goes to the notes of the build.
+    FetchRefused {
+        unit: u32,
+        why: String,
     },
     /// The fetch call returned: keys it did not report are misses.
     FetchEnded,

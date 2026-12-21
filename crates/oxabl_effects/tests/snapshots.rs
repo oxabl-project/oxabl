@@ -1,15 +1,18 @@
 //! Snapshot tests: every `fixtures/<name>.p` has its effects dump in
 //! `fixtures/<name>.effects`. Set `OXABL_BLESS=1` to rewrite them. The schema
 //! is `fixtures/schema.df`; a fixture whose first line is `/* no-schema */`
-//! runs without one.
+//! runs without one. A fixture whose first line is `/* fragment */` is read as
+//! an include file on its own.
 
 use std::path::Path;
+
+mod support;
 
 use oxabl_effects::EffectOptions;
 use oxabl_index::calls::FileCalls;
 use oxabl_scope::ScopeOptions;
 
-fn dump(source: &str, schema: Option<&oxabl_schema::Schema>) -> String {
+fn dump(source: &str, schema: Option<&oxabl_schema::Schema>, fragment: bool) -> String {
     let tokens = oxabl_lexer::tokenize(source);
     let mut parser = oxabl_parser::Parser::new(&tokens, source);
     let program = parser.parse_program();
@@ -37,7 +40,10 @@ fn dump(source: &str, schema: Option<&oxabl_schema::Schema>) -> String {
         &scopes,
         &calls,
         schema,
-        &EffectOptions::default(),
+        &EffectOptions {
+            fragment,
+            ..EffectOptions::default()
+        },
     )
     .dump(source)
 }
@@ -59,7 +65,7 @@ fn fixtures_match_their_snapshots() {
     for path in entries {
         let source = std::fs::read_to_string(&path).expect("fixture");
         let schema = (!source.starts_with("/* no-schema */")).then_some(&schema);
-        let actual = dump(&source, schema);
+        let actual = dump(&source, schema, source.starts_with("/* fragment */"));
         let expected_path = path.with_extension("effects");
         if bless {
             std::fs::write(&expected_path, &actual).expect("write snapshot");
@@ -119,4 +125,37 @@ fn truncated_calls_never_produce_a_complete_summary() {
                 oxabl_effects::EffectUnknown::TooComplex
             ))
     );
+}
+
+/// Every `fields/<name>.p` has its field dump in `fields/<name>.fields`; the
+/// schema is `fields/schema.df`. Set `OXABL_BLESS=1` to rewrite them.
+#[test]
+fn field_fixtures_match_their_snapshots() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fields");
+    let bless = std::env::var_os("OXABL_BLESS").is_some();
+    let mut entries: Vec<_> = std::fs::read_dir(&dir)
+        .expect("fields dir")
+        .map(|e| e.expect("entry").path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("p"))
+        .collect();
+    entries.sort();
+    assert!(!entries.is_empty());
+    let mut failures = Vec::new();
+    for path in entries {
+        let source = std::fs::read_to_string(&path).expect("fixture");
+        let actual = support::with_schema(&source).dump_fields(&source);
+        let expected_path = path.with_extension("fields");
+        if bless {
+            std::fs::write(&expected_path, &actual).expect("write snapshot");
+            continue;
+        }
+        let expected = std::fs::read_to_string(&expected_path).unwrap_or_default();
+        if expected != actual {
+            failures.push(format!(
+                "{}: snapshot differs\n--- expected\n{expected}\n--- actual\n{actual}",
+                path.display()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

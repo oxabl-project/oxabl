@@ -149,6 +149,89 @@ pub fn lint0004_without_index(source: &str) -> Vec<Diagnostic> {
 }
 
 // ---------------------------------------------------------------------------
+// Running one rule over a schema
+// ---------------------------------------------------------------------------
+
+/// A database with one table, `lobt`, that holds an integer, a BLOB, a CLOB, a
+/// character field and an `EXTENT 3` integer array: the fields that the
+/// extent and LOB rules judge.
+pub const LOB_DF: &str = "\
+ADD TABLE \"lobt\"
+  AREA \"Schema Area\"
+  DUMP-NAME \"lobt\"
+
+ADD FIELD \"k\" OF \"lobt\" AS integer
+  FORMAT \"->,>>>,>>9\"
+  INITIAL \"0\"
+  POSITION 2
+  ORDER 10
+
+ADD FIELD \"b\" OF \"lobt\" AS blob
+  FORMAT \"x(8)\"
+  INITIAL ?
+  POSITION 3
+  ORDER 20
+
+ADD FIELD \"cl\" OF \"lobt\" AS clob
+  FORMAT \"x(8)\"
+  INITIAL ?
+  POSITION 4
+  ORDER 30
+
+ADD FIELD \"c\" OF \"lobt\" AS character
+  FORMAT \"x(8)\"
+  INITIAL \"\"
+  POSITION 5
+  ORDER 40
+
+ADD FIELD \"arr\" OF \"lobt\" AS integer
+  FORMAT \">9\"
+  INITIAL \"0\"
+  POSITION 6
+  EXTENT 3
+  ORDER 50
+
+ADD INDEX \"k\" ON \"lobt\"
+  AREA \"Schema Area\"
+  UNIQUE
+  PRIMARY
+  INDEX-FIELD \"k\" ASCENDING
+.
+";
+
+/// Findings that `rule` produces for `source` with the schema of `df` loaded
+/// (`None`: no schema), after a clean parse.
+pub fn rule_findings(rule: Rule, source: &str, df: Option<&str>) -> Vec<Diagnostic> {
+    let loaded = df.map(oxabl_schema::test_support::schema_from_df);
+    let empty = Schema::empty();
+    let program = parse(source);
+    let stmts = program.statements;
+    let mut ctx = AnalysisContext::new(
+        FileId::UNKNOWN,
+        source,
+        loaded.as_ref().unwrap_or(&empty),
+        &program.pools,
+    );
+    ctx.schema_loaded = loaded.is_some();
+    let sem = analyze_file(stmts, &ctx);
+    rule(stmts, &sem, &ctx)
+}
+
+/// The 1-based line of each diagnostic of `diags` in `source`.
+pub fn finding_lines(source: &str, diags: &[Diagnostic]) -> Vec<usize> {
+    diags
+        .iter()
+        .map(|d| {
+            source[..d.span.span.start as usize]
+                .bytes()
+                .filter(|&b| b == b'\n')
+                .count()
+                + 1
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
 // Sweeping every rule at once
 // ---------------------------------------------------------------------------
 

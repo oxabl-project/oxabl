@@ -62,7 +62,7 @@ fn flagged_variables(source: &str) -> Vec<String> {
             s.flags
                 .contains(SymbolFlags::TOUCHED_BY_UNMODELLED_STATEMENT)
         })
-        .map(|(_, s)| s.name.as_ref().to_string())
+        .map(|(_, s)| s.name.as_str().to_string())
         .collect()
 }
 
@@ -143,7 +143,7 @@ fn ae3_fixture_is_non_vacuous() {
     let (_, sym) = sem
         .symbols
         .iter()
-        .find(|(_, s)| s.name.as_ref() == "v-choice")
+        .find(|(_, s)| s.name.as_str() == "v-choice")
         .expect("v-choice declared");
 
     assert!(

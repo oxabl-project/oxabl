@@ -1,0 +1,4 @@
+unit main
+  @5 read Branch find no-lock once index Branch whole-index (primary)
+  @6 read Shipment for no-lock once index ShipKey whole-index (primary)
+  @8 read Shipment for no-lock once index ShipKey eq=1 (equality)

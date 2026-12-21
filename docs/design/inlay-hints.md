@@ -22,7 +22,7 @@ are not database facts, and they need no strict rule. See
 | Kind | Label and place | Shown for | Selected by |
 | --- | --- | --- | --- |
 | `locks` | `SHARE-LOCK`, after the buffer name | A `FIND`, a `FOR` or `PRESELECT` phrase, a `CAN-FIND` or an `OPEN QUERY` phrase that reads a database table and names no lock | `default-lock` (LK001) |
-| `index` | `index <name>`, after the buffer name; `index <name>, WHOLE-INDEX` when no condition brackets the index | A search of a database table or a temp-table for which the effects analysis names an index | The effects analysis, the facts `find-in-loop` (DB001) reads. No rule turns it on |
+| `index` | `index <name>`, after the buffer name; `index <name>, WHOLE-INDEX` when no condition brackets the index | A search of a database table or a temp-table for which the effects analysis names an index | The effects analysis, the facts `find-in-loop` (DB001) reads. No rule turns it on. A whole-index search of a database table that has a condition is also what `whole-index-scan` (DB002) reports, and its tooltip says so |
 | `scope` | `<buffer> scope starts` before the block, `<buffer> scope ends` after it | A buffer scope that a reference outside a `FOR` block raises to the procedure | `scope-widened` (TX005) |
 | `transactions` | `transaction starts` before the block, `transaction ends` after it | A block that is a transaction block only because it updates the database, and a main block that is the transaction | `implicit-transaction` (TX001), `procedure-wide-transaction` (TX002) |
 
@@ -51,8 +51,12 @@ Its tooltip says that no lint rule reports it. The tests compare it with
 - Each rule that a kind follows has a selection function: `reported_reads`
   (LK001), `reported_scopes` (TX005), `reported_blocks` (TX001) and
   `reported_main` (TX002). The rule makes its findings from it, and the hints
-  are made from it.
+  are made from it. Each takes the analysis context, because the check that
+  decides whether a file is judged reads it (see "Unknown facts give no hint").
 - The facts come from one `RunShared` (scopes, effects, flow), as in a lint run.
+  The analysis context carries the run's workspace index, as in a lint run: a
+  class whose base class the index cannot read gets the same silence in the
+  hints as in the rules.
 - `oxabl_analyze::database_hints_from_expanded` builds the analysis context
   with the same function as the lint run (`lint_context`).
 
@@ -63,9 +67,17 @@ index choices of `oxabl explain --json`.
 
 ## Unknown facts give no hint
 
-- A file that the scope analysis cannot judge gives no hint of any kind: a
-  recovered parse, an include that did not arrive where it can change the
-  answer, or a file past the work budget. The rules make no finding there.
+- A file that the rules do not judge gives no lock, scope or transaction hint:
+  a recovered parse, an include that did not arrive (anywhere in the file),
+  or a file past the work budget. The rules make no finding there. They all
+  read one check, `lock_support::not_judged`, and so do the selection
+  functions that the hints use, so a hint never says more than its rule. The
+  index hint has no rule and keeps its place before an include that did not
+  arrive (below), but a recovered parse or a file past the work budget gives
+  it none either.
+- A read of a table that a base class the index cannot read may shadow with a
+  temp-table or buffer of the same name gives no lock, transaction or index
+  hint, as it gives no finding.
 - A read whose lock is Unknown (text that the preprocessor did not expand stands
   after the record phrase) gives no lock hint.
 - A search for which the effects analysis names no index (no schema, a table
@@ -74,7 +86,9 @@ index choices of `oxabl explain --json`.
 - A read that follows an include that did not arrive gives no index hint. The
   missing include can define a temp-table or a buffer of the same name, so the
   table of the read is not known. A read that comes before the include keeps
-  its hint, and so does a read in a file where every include arrived.
+  its hint, and so does a read in a file where every include arrived. The
+  tooltip names `whole-index-scan` (DB002) only when that rule reports the
+  search, so a file with an include that did not arrive never says it.
 - A temp-table and a table the schema does not have give no lock, scope or
   transaction hint.
 - A hint whose place is in an include gives no hint in the file that includes

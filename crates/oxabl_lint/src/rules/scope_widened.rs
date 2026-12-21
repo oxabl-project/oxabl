@@ -127,7 +127,7 @@ pub(crate) fn reported_scopes<'s>(
     program: StmtList,
     ctx: &AnalysisContext,
 ) -> Vec<Widened<'s>> {
-    if not_judged(scopes) || is_class(scopes) {
+    if not_judged(scopes, ctx) || is_class(scopes) {
         return Vec::new();
     }
     let skipped = skipped_statements(program, ctx.pools);

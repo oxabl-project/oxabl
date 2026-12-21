@@ -608,6 +608,12 @@ Secret files are mode `0600`. No test links the cache's crypto or format crates.
   `OXABL_CACHE_MIN_ROSTER_VERSION`, `OXABL_CACHE_CACHE`, `OXABL_CACHE_TENANT`), one test
   each: exit code 2 naming the variable, no compile and no cache use.
 - `tenant` in `oxabl.toml` or in the overlay: exit code 2.
+- A `.oxabl/cache.toml` that the client refuses (an unknown key, a `[login]` table with a
+  `client_secret`, a `login.issuer` that is not a URL, a `format` above 1): exit code 2
+  naming the file and the key, no compile and no request to the server. The message names
+  no client crate, and a `format` above 1 says `upgrade oxabl`.
+- A `.oxabl/cache.toml` with the `[login]` table: CI stores every set and a second
+  workspace fetches every unit.
 - A workspace under a symbolically linked directory: uploads succeed (a link above the
   final component is allowed). An output file that is itself a symbolic link: that set is
   `NotStored { Unreadable }`, the build exits 0.
@@ -617,7 +623,7 @@ Secret files are mode `0600`. No test links the cache's crypto or format crates.
   credentials for writing): one warning with the error, every pushed set reported as
   `NotStored { Unavailable }`, the summary does not say `read-only`, and the build exits 0.
 - `owner_keys` or `min_roster_version` in `oxabl.toml`, in the overlay, or as a flag: exit
-  code 2. `OXABL_CACHE_SERVER` changes the server and nothing else.
+  code 2. `OXABL_CACHE_SERVER` changes the server, and with it the login session that the client reads.
 
 ### Slice 9: handover
 

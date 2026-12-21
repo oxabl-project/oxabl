@@ -1,0 +1,50 @@
+# SYNTAX TEST "source.df" "directives, object kinds, prepositions and data types"
+
+ADD TABLE "Customer"
+# <--- source.df keyword.control.directive.df
+#   ^^^^^ source.df storage.type.df
+#         ^^^^^^^^^^ source.df string.quoted.double.df
+ADD FIELD "CustNum" OF "Customer" AS integer
+# <--- source.df keyword.control.directive.df
+#   ^^^^^ source.df storage.type.df
+#                   ^^ source.df keyword.other.df
+#                                 ^^ source.df keyword.other.df
+#                                    ^^^^^^^ source.df support.type.df
+ADD FIELD "Stamp" OF "Customer" AS datetime-tz
+#                                  ^^^^^^^^^^^ source.df support.type.df
+ADD FIELD "Day" OF "Customer" AS date
+#                                ^^^^ source.df support.type.df
+ADD FIELD "Memo" OF "Customer" AS clob
+#                                 ^^^^ source.df support.type.df
+ADD UNIQUE INDEX "CustNum" ON "Customer"
+# <--- source.df keyword.control.directive.df
+#   ^^^^^^ source.df keyword.other.df
+#          ^^^^^ source.df storage.type.df
+#                          ^^ source.df keyword.other.df
+ADD SEQUENCE "NextCust"
+#   ^^^^^^^^ source.df storage.type.df
+ADD DATABASE "db" TYPE "t"
+#   ^^^^^^^^ source.df storage.type.df
+#                 ^^^^ source.df keyword.other.df
+UPDATE PRIMARY INDEX "x" ON "t"
+# <------ source.df keyword.control.directive.df
+#      ^^^^^^^ source.df keyword.other.df
+#              ^^^^^ source.df storage.type.df
+RENAME TABLE "a" TO "b"
+# <------ source.df keyword.control.directive.df
+#                ^^ source.df keyword.other.df
+DROP TABLE "t"
+# <---- source.df keyword.control.directive.df
+CHANGE TABLE "t"
+# <------ source.df keyword.control.directive.df
+add table "lower"
+# <--- source.df keyword.control.directive.df
+#   ^^^^^ source.df storage.type.df
+  UPDATE FIELD "f" OF "t"
+# ^^^^^^ source.df keyword.control.directive.df
+ADD CONSTRAINT "c" ON "t"
+#   ^^^^^^^^^^ source.df storage.type.df
+  ORDER 10 ADD
+#          ^^^ source.df - keyword.control.directive.df
+ADD TABLE "ADD"
+#         ^^^^^ source.df string.quoted.double.df - keyword.control.directive.df

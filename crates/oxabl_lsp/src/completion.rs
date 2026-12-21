@@ -148,6 +148,10 @@ impl Server<'_> {
                 watched: session
                     .files_watched()
                     .then(|| session.root().to_path_buf()),
+                usage: Some(oxabl_daemon::relations::UsageSource {
+                    host: self.host.clone(),
+                    root: self.session_root.clone(),
+                }),
             };
             Some((session.completion_bases(), query))
         }) else {

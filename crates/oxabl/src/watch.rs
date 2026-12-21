@@ -173,6 +173,7 @@ fn cycle(
         include_paths: opts.include_paths.to_vec(),
         schema_path: opts.schema_path.map(Path::to_path_buf),
         style: None,
+        ..ConfigOverrides::from_environment()
     };
     let (config, warnings) = PipelineConfig::resolve(opts.path, &overrides);
     if let Some(msg) = warnings.iter().find_map(|w| match w {
@@ -228,9 +229,8 @@ fn cycle(
     // from the one file it happens to see first. Rebuilt every pass, so the
     // next pass sees the edit.
     let lint_runs = channels.diagnostics && !opts.no_lint;
-    let summaries = (lint_runs && lint.callee_summaries_enabled()).then(|| {
-        std::sync::Arc::new(lint.build_workspace_effect_summaries_parallel(&indexed, opts.jobs))
-    });
+    let summaries = (lint_runs && lint.callee_summaries_enabled())
+        .then(|| std::sync::Arc::new(lint.build_run_effect_summaries(&indexed, opts.jobs)));
     let lint = match &summaries {
         Some(s) => lint.with_effect_summaries(std::sync::Arc::clone(s)),
         None => lint,

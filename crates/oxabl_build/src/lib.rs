@@ -29,6 +29,7 @@ pub mod plan;
 pub mod refresh;
 pub mod run;
 pub mod schedule;
+pub mod scratch;
 pub mod store;
 pub mod verify;
 pub mod view;

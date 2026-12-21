@@ -8,11 +8,11 @@
 
 use oxabl_ast::{
     AccessModifier, Annotation, AnnotationAttribute, AnnotationValue, AssignList, AssignPair,
-    BufferTarget, CloseKind, CreateAssignment, CreateConnect, CreateTarget, CreateTargetKind,
-    DataRelation, DataSourceBuffer, DataSourceKeys, DatasetDef, DbTriggerEvent, DeleteObjectKind,
-    DisplayItem, ExprId, ExprList, ExpressionKind, FileName, FindType, FrameField, HandleParamKind,
-    HandlePassingOptions, Identifier, IndexField, Literal, LockType, NameId, OnAction,
-    OnEventClause, OnKind, ParameterDirection, ParameterType, ParentIdRelation,
+    BufferTarget, CloseKind, CreateAssignment, CreateConnect, CreateHandle, CreateTarget,
+    CreateTargetKind, DataRelation, DataSourceBuffer, DataSourceKeys, DatasetDef, DbTriggerEvent,
+    DeleteObjectKind, DisplayItem, ExprId, ExprList, ExpressionKind, FileName, FindType,
+    FrameField, HandleParamKind, HandlePassingOptions, Identifier, IndexField, Literal, LockType,
+    NameId, OnAction, OnEventClause, OnKind, ParameterDirection, ParameterType, ParentIdRelation,
     PersistentRunTarget, PreprocIf, PropertyDef, RunArgList, RunArgument, RunTarget, SkippedTail,
     SortDirection, Span, StatementKind, StmtId, StmtList, StreamDirection, StreamOperation,
     StreamTarget, StringLiteral, SubscribeTarget, TempTableDef, TempTableField, TempTableIndex,
@@ -102,6 +102,27 @@ struct DoCountingLoop {
     from: ExprId,
     to: ExprId,
     by: Option<ExprId>,
+}
+
+/// What the options of a `DO` header give, read in any order.
+#[derive(Default)]
+struct DoHeader {
+    loop_var: Option<Identifier>,
+    from: Option<ExprId>,
+    to: Option<ExprId>,
+    by: Option<ExprId>,
+    while_condition: Option<ExprId>,
+    transaction: bool,
+    on_actions: SmallVec<[ExprId; 8]>,
+}
+
+impl DoHeader {
+    fn take_counting(&mut self, counting: DoCountingLoop) {
+        self.loop_var = Some(counting.var);
+        self.from = Some(counting.from);
+        self.to = Some(counting.to);
+        self.by = counting.by;
+    }
 }
 
 /// Access, static, abstract, and `SHARED` modifiers parsed after `DEFINE`.
@@ -252,6 +273,18 @@ impl Parser<'_> {
         next == Some(Kind::Period)
     }
 
+    /// Whether the statement at the cursor starts with a keyword that the compiler
+    /// also accepts as a variable name, and an `=` or `[` follows it. No statement
+    /// of that keyword has such a form, so the word is the target of an assignment.
+    /// A reserved word is no name: the compiler refuses `display = 1.` (error 329).
+    fn keyword_names_assignment_target(&self) -> bool {
+        let kind = self.peek().kind;
+        kind != Kind::Identifier
+            && matches!(self.peek_at(1).kind, Kind::Equals | Kind::LeftBracket)
+            && Self::can_be_identifier(kind)
+            && !oxabl_lexer::is_reserved_keyword(self.peek().slice(self.source))
+    }
+
     fn parse_statement_inner(&mut self) -> ParseResult<StmtId> {
         // Skip empty statements
         if self.check(Kind::Period) {
@@ -265,6 +298,10 @@ impl Parser<'_> {
         // A statement keyword directly followed by `(` is a call to a method of that
         // name when the file declares one.
         if self.is_receiverless_method_call() {
+            return self.parse_expression_statement();
+        }
+        // An unreserved statement keyword that names a variable: `empty = true.`
+        if self.keyword_names_assignment_target() {
             return self.parse_expression_statement();
         }
         // CATCH / FINALLY blocks — must be checked before the block-label heuristic because
@@ -313,7 +350,7 @@ impl Parser<'_> {
             && Self::can_be_identifier(self.peek().kind)
             && self.block_keyword_follows_label_colon()
         {
-            let token = *self.advance();
+            let token = self.advance();
             let name = token.slice(self.source).to_string();
             self.advance(); // consume ':'
             let body = self.nested(Self::parse_statement)?;
@@ -330,8 +367,8 @@ impl Parser<'_> {
                 Kind::Do | Kind::Repeat | Kind::KwFor
             )
         {
-            let num_tok = *self.advance();
-            let ident_tok = *self.advance();
+            let num_tok = self.advance();
+            let ident_tok = self.advance();
             let name = format!(
                 "{}{}",
                 num_tok.slice(self.source),
@@ -633,7 +670,7 @@ impl Parser<'_> {
     fn parse_leave_or_next_statement(&mut self, is_leave: bool) -> ParseResult<StmtId> {
         self.advance();
         let label = if Self::can_be_identifier(self.peek().kind) {
-            let token = *self.advance();
+            let token = self.advance();
             Some(token.slice(self.source).to_string())
         } else {
             None
@@ -788,7 +825,7 @@ impl Parser<'_> {
         // Consume the table name
         let mut names = Vec::new();
         if Self::can_be_identifier(self.peek().kind) {
-            let tok = *self.advance();
+            let tok = self.advance();
             names.push(Identifier {
                 name: self.names.intern(tok.slice(self.source)),
                 span: tok_span(&tok),
@@ -915,7 +952,7 @@ impl Parser<'_> {
         }
         self.advance(); // consume [
         let extent = if self.check(Kind::IntegerLiteral) {
-            let tok = *self.advance();
+            let tok = self.advance();
             tok.slice(self.source).parse::<u32>().unwrap_or(0)
         } else {
             if !self.check(Kind::RightBracket) {
@@ -1432,7 +1469,7 @@ impl Parser<'_> {
                     self.advance();
                     // Extent can be followed by number, preprocessor reference, or nothing (dynamic)
                     if self.check(Kind::IntegerLiteral) {
-                        let ext_token = *self.advance();
+                        let ext_token = self.advance();
                         *extent = Some(ext_token.slice(self.source).parse::<u32>().unwrap_or(0));
                     } else if self.check(Kind::Preprop) || self.check(Kind::IncludeArgReference) {
                         // e.g. EXTENT {&DEPTH_MAX} — treat as dynamic extent
@@ -1544,7 +1581,7 @@ impl Parser<'_> {
                 span: self.current_span(),
             });
         }
-        let name_token = *self.advance();
+        let name_token = self.advance();
         let name = Identifier {
             span: tok_span(&name_token),
             name: self.names.intern(name_token.slice(self.source)),
@@ -1805,7 +1842,7 @@ impl Parser<'_> {
     /// Parse a string literal as an Identifier (for XML/serialize option values).
     fn parse_string_as_identifier(&mut self) -> ParseResult<Identifier> {
         if self.check(Kind::StringLiteral) {
-            let token = *self.advance();
+            let token = self.advance();
             let raw = token.slice(self.source);
             // Strip quotes from string literal
             let text = if raw.len() >= 2 {
@@ -1934,7 +1971,7 @@ impl Parser<'_> {
         if self.check(Kind::Extent) {
             self.advance();
             if self.check(Kind::IntegerLiteral) {
-                let ext_token = *self.advance();
+                let ext_token = self.advance();
                 pre_extent = ext_token.slice(self.source).parse::<u32>().ok().or(Some(0));
             }
         }
@@ -2002,7 +2039,7 @@ impl Parser<'_> {
                 Kind::Extent => {
                     self.advance();
                     if self.check(Kind::IntegerLiteral) {
-                        let ext_token = *self.advance();
+                        let ext_token = self.advance();
                         extent = Some(ext_token.slice(self.source).parse::<u32>().unwrap_or(0));
                     }
                 }
@@ -2105,7 +2142,7 @@ impl Parser<'_> {
         // Handle compound names like b-{&preproc} where identifier prefix ends with hyphen
         // and a preprocessor reference follows adjacently (e.g. b-{&line-buffer}).
         if self.check(Kind::Preprop) && self.peek().start == name.span.end {
-            let pp = *self.advance();
+            let pp = self.advance();
             name.span.end = pp.end;
             let combined = format!("{}{}", self.names.get(name.name), pp.slice(self.source));
             name.name = self.names.intern(&combined);
@@ -2117,7 +2154,7 @@ impl Parser<'_> {
             self.advance();
             self.parse_identifier().map(BufferTarget::TempTable)?
         } else if self.check(Kind::Preprop) {
-            let pp = *self.advance();
+            let pp = self.advance();
             BufferTarget::Table(Identifier {
                 span: tok_span(&pp),
                 name: self.names.intern(pp.slice(self.source)),
@@ -2142,7 +2179,7 @@ impl Parser<'_> {
                 Kind::Label => {
                     self.advance();
                     if self.check(Kind::StringLiteral) {
-                        let token = *self.advance();
+                        let token = self.advance();
                         // Strip quotes from string literal
                         let raw = token.slice(self.source);
                         label = Some(raw[1..raw.len() - 1].to_string());
@@ -2164,7 +2201,7 @@ impl Parser<'_> {
             name,
             target,
             preselect,
-            label,
+            label: label.map(String::into_boxed_str),
             access: modifiers.access,
             is_static: modifiers.is_static,
             xml_options,
@@ -2588,19 +2625,14 @@ impl Parser<'_> {
     fn parse_do_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // Consume DO
 
-        let mut loop_var = None;
-        let mut from = None;
-        let mut to = None;
-        let mut by = None;
-        let mut while_condition = None;
+        let mut header = DoHeader::default();
 
         // `DO [FOR b1, b2] [TRANSACTION]`, in either order: strongly scoped
         // buffers and the TRANSACTION keyword.
-        let mut transaction = false;
         loop {
             if self.check(Kind::Transaction) {
                 self.advance();
-                transaction = true;
+                header.transaction = true;
             } else if self.check(Kind::KwFor) {
                 self.skip_strong_scope_buffers();
             } else {
@@ -2611,42 +2643,25 @@ impl Parser<'_> {
         self.skip_do_stop_after();
 
         if let Some(counting) = self.parse_do_counting_loop()? {
-            loop_var = Some(counting.var);
-            from = Some(counting.from);
-            to = Some(counting.to);
-            by = counting.by;
+            header.take_counting(counting);
         }
 
-        // WHILE, TRANSACTION and the ON phrases, in any order:
-        // DO ON ERROR UNDO, LEAVE TRANSACTION WHILE i < 3:
-        // The counting loop may also follow WHILE: DO WHILE more i = 1 TO 10:
-        let mut on_actions: SmallVec<[ExprId; 8]> = SmallVec::new();
-        loop {
-            let before = self.current;
-            if while_condition.is_none() && self.check(Kind::KwWhile) {
-                self.advance();
-                while_condition = Some(self.parse_expression()?);
-                if loop_var.is_none()
-                    && let Some(counting) = self.parse_do_counting_loop()?
-                {
-                    loop_var = Some(counting.var);
-                    from = Some(counting.from);
-                    to = Some(counting.to);
-                    by = counting.by;
+        self.parse_do_options(&mut header)?;
+
+        // The options may follow the clause too: DO PRESELECT EACH t WHILE ok:
+        while self.check(Kind::Preselect) {
+            let mut sorted = self.skip_preselect_clause()?;
+            loop {
+                let before = self.current;
+                self.parse_do_options(&mut header)?;
+                // The compiler takes one sort group for the whole clause.
+                if !sorted {
+                    sorted = self.skip_preselect_sort();
+                }
+                if self.current == before {
+                    break;
                 }
             }
-            if self.check(Kind::Transaction) {
-                self.advance();
-                transaction = true;
-            }
-            on_actions.extend(self.parse_block_on_phrases());
-            if self.current == before {
-                break;
-            }
-        }
-
-        while self.check(Kind::Preselect) {
-            self.skip_preselect_clause()?;
         }
 
         self.skip_with_clause_until_block_open();
@@ -2659,18 +2674,44 @@ impl Parser<'_> {
         }
 
         let body = self.parse_block_body()?;
-        let on_actions = self.push_expr_list(&on_actions);
+        let on_actions = self.push_expr_list(&header.on_actions);
 
         Ok(self.stmt(StatementKind::Do {
-            loop_var,
-            from,
-            to,
-            by,
-            while_condition,
-            transaction,
+            loop_var: header.loop_var,
+            from: header.from,
+            to: header.to,
+            by: header.by,
+            while_condition: header.while_condition,
+            transaction: header.transaction,
             on_actions,
             body,
         }))
+    }
+
+    /// The WHILE, TRANSACTION and ON phrases of a `DO` header, in any order:
+    /// `DO ON ERROR UNDO, LEAVE TRANSACTION WHILE i < 3:`.
+    /// The counting loop may also follow WHILE: `DO WHILE more i = 1 TO 10:`.
+    fn parse_do_options(&mut self, header: &mut DoHeader) -> ParseResult<()> {
+        loop {
+            let before = self.current;
+            if header.while_condition.is_none() && self.check(Kind::KwWhile) {
+                self.advance();
+                header.while_condition = Some(self.parse_expression()?);
+                if header.loop_var.is_none()
+                    && let Some(counting) = self.parse_do_counting_loop()?
+                {
+                    header.take_counting(counting);
+                }
+            }
+            if self.check(Kind::Transaction) {
+                self.advance();
+                header.transaction = true;
+            }
+            header.on_actions.extend(self.parse_block_on_phrases());
+            if self.current == before {
+                return Ok(());
+            }
+        }
     }
 
     /// Consume an optional `STOP-AFTER expr` clause on a `DO` header.
@@ -2714,7 +2755,7 @@ impl Parser<'_> {
         }
         // peek ahead to see if this is 'var = start to end'
         let saved_pos = self.current;
-        let potential_var = *self.advance();
+        let potential_var = self.advance();
         let var_start = potential_var.start;
         let mut var_end = potential_var.end;
 
@@ -2735,7 +2776,7 @@ impl Parser<'_> {
 
         if !self.check(Kind::Equals) {
             // not a counting loop
-            self.current = saved_pos;
+            self.seek(saved_pos);
             return Ok(None);
         }
 
@@ -2834,7 +2875,7 @@ impl Parser<'_> {
                 return true;
             }
         }
-        self.current = saved_pos; // not a counting loop; backtrack
+        self.seek(saved_pos); // not a counting loop; backtrack
         false
     }
 
@@ -2907,7 +2948,7 @@ impl Parser<'_> {
             if !self.check(Kind::KwElse) {
                 // Not an IF placeholder — restore position and let the outer
                 // parser handle the Preprop as its own statement.
-                self.current = saved;
+                self.seek(saved);
             }
         }
 
@@ -2986,8 +3027,28 @@ impl Parser<'_> {
 
         // Optional PRESELECT EACH/FIRST/LAST table [lock] [WHERE cond] [lock]
         // Multiple tables may be comma-joined: PRESELECT EACH t1 NO-LOCK, EACH t2 NO-LOCK
+        // WHILE and the other options may follow it: REPEAT PRESELECT EACH t WHILE ok:
+        let mut while_condition = while_condition;
         while self.check(Kind::Preselect) {
-            self.skip_preselect_clause()?;
+            let mut sorted = self.skip_preselect_clause()?;
+            loop {
+                let before = self.current;
+                if while_condition.is_none() && self.check(Kind::KwWhile) {
+                    self.advance();
+                    while_condition = Some(self.parse_expression()?);
+                }
+                on_actions.extend(self.parse_block_on_phrases());
+                if self.check(Kind::Transaction) {
+                    self.advance();
+                }
+                // The compiler takes one sort group for the whole clause.
+                if !sorted {
+                    sorted = self.skip_preselect_sort();
+                }
+                if self.current == before {
+                    break;
+                }
+            }
         }
 
         // Expect colon (or period for legacy code)
@@ -3008,7 +3069,8 @@ impl Parser<'_> {
     }
 
     /// Skip one `PRESELECT EACH/FIRST/LAST ... [BREAK BY ...]` clause on a `DO` or `REPEAT` header.
-    fn skip_preselect_clause(&mut self) -> ParseResult<()> {
+    /// Returns whether it took the sort group, which the clause has once.
+    fn skip_preselect_clause(&mut self) -> ParseResult<bool> {
         let preselect_start = self.current;
         self.advance(); // consume PRESELECT
         // Inner loop: handle comma-joined table entries
@@ -3046,17 +3108,31 @@ impl Parser<'_> {
             break;
         }
         // optional BREAK BY / BY field [BY field ...] — applies to the whole PRESELECT
+        let sorted = self.skip_preselect_sort();
+        self.note_dropped(preselect_start);
+        Ok(sorted)
+    }
+
+    /// Skip the sort group `[BREAK] BY field [DESCENDING] [BY ...]` of a
+    /// `PRESELECT` clause, which the compiler takes once, before or after the
+    /// `WHILE` of the header. A second group is an error, as the compiler's
+    /// error 277. Returns whether it took a group.
+    fn skip_preselect_sort(&mut self) -> bool {
+        let sort_start = self.current;
         if self.check(Kind::KwBreak) {
             self.advance();
         }
         while self.check(Kind::By) {
             self.advance();
             if Self::can_be_identifier(self.peek().kind) {
-                self.parse_postfix().ok();
+                self.parse_expression_dropped();
+            }
+            if self.check(Kind::Descending) || self.check(Kind::Ascending) {
+                self.advance();
             }
         }
-        self.note_dropped(preselect_start);
-        Ok(())
+        self.note_dropped(sort_start);
+        self.current != sort_start
     }
 
     /// Consume the `ERROR` modifier of `RETURN ERROR`; it lexes as an identifier.
@@ -3158,7 +3234,7 @@ impl Parser<'_> {
                     self.advance();
                     return Ok(self.stmt(StatementKind::Throw(value)));
                 }
-                self.current = after_modifier;
+                self.seek(after_modifier);
             }
             let tail = self.skip_tail_to_statement_end();
             return Ok(self.stmt_with_tail(StatementKind::Return(None), tail));
@@ -3501,7 +3577,7 @@ impl Parser<'_> {
         // Use parse_qualified_identifier to handle db.table dotted forms on the same line.
         let mut buffer = self.parse_qualified_identifier()?;
         if self.check(Kind::Preprop) && self.peek().start == buffer.span.end {
-            let pp = *self.advance();
+            let pp = self.advance();
             buffer.span.end = pp.end;
             let combined = format!("{}{}", self.names.get(buffer.name), pp.slice(self.source));
             buffer.name = self.names.intern(&combined);
@@ -3781,10 +3857,12 @@ impl Parser<'_> {
                 self.advance();
             }
         } else {
-            self.record_error(ParseError {
-                message: "Expected END at end of PROCEDURE body".to_string(),
-                span: self.current_span(),
-            });
+            if !self.text_end_closes_blocks() {
+                self.record_error(ParseError {
+                    message: "Expected END at end of PROCEDURE body".to_string(),
+                    span: self.current_span(),
+                });
+            }
             self.note_unclosed();
         }
 
@@ -3801,7 +3879,7 @@ impl Parser<'_> {
     fn parse_procedure_declared_name(&mut self) -> ParseResult<Identifier> {
         // Procedure names can be quoted strings: PROCEDURE "checkout":
         let mut name = if self.check(Kind::StringLiteral) {
-            let tok = *self.advance();
+            let tok = self.advance();
             Identifier {
                 span: tok_span(&tok),
                 name: self.names.intern(tok.slice(self.source).trim_matches('"')),
@@ -3843,7 +3921,7 @@ impl Parser<'_> {
                     && !self.slice(period_end, next_tok.start).contains('\n')
                 {
                     self.advance(); // consume '.'
-                    let seg = *self.advance();
+                    let seg = self.advance();
                     let suffix = seg.slice(self.source);
                     let combined = format!("{}.{}", self.names.get(name.name), suffix);
                     name.name = self.names.intern(&combined);
@@ -3976,7 +4054,7 @@ impl Parser<'_> {
         }
         if self.check(Kind::StringLiteral) {
             // String literal target: RUN "my-proc.p".
-            let token = *self.advance();
+            let token = self.advance();
             // Take the name from the lexer's parsed payload rather than
             // re-slicing between the quotes: an ABL literal may carry a
             // translation/width suffix (`RUN "my-proc.p":U.`), whose bytes fall
@@ -4229,7 +4307,7 @@ impl Parser<'_> {
         match self.parse_stream_name() {
             Ok(name) => Ok(Some(name)),
             Err(_) => {
-                self.current = mark;
+                self.seek(mark);
                 Err(())
             }
         }
@@ -4246,7 +4324,7 @@ impl Parser<'_> {
         match self.parse_expression() {
             Ok(e) if self.current > mark => Some(e),
             _ => {
-                self.current = mark;
+                self.seek(mark);
                 None
             }
         }
@@ -4269,7 +4347,7 @@ impl Parser<'_> {
                 let mark = self.current;
                 match self.parse_expression() {
                     Ok(e) => delimiter = Some(e),
-                    Err(_) => self.current = mark,
+                    Err(_) => self.seek(mark),
                 }
             } else if import && self.check(Kind::Unformatted) {
                 self.advance();
@@ -4292,7 +4370,7 @@ impl Parser<'_> {
                                 | ExpressionKind::FieldAccess { .. }
                                 | ExpressionKind::ArrayAccess { .. }
                         ) {
-                            self.current = mark;
+                            self.seek(mark);
                             break;
                         }
                         items.push(target);
@@ -4367,7 +4445,7 @@ impl Parser<'_> {
             let events = self.current;
             while !self.check(Kind::Of) {
                 if self.at_end() || self.check(Kind::Period) || self.check(Kind::LeftParen) {
-                    self.current = events;
+                    self.seek(events);
                     break 'lists;
                 }
                 self.advance();
@@ -4381,7 +4459,7 @@ impl Parser<'_> {
                 match self.parse_comparison() {
                     Ok(e) if self.current > mark => widgets.push(e),
                     _ => {
-                        self.current = mark;
+                        self.seek(mark);
                         break 'lists;
                     }
                 }
@@ -4411,7 +4489,7 @@ impl Parser<'_> {
             self.advance();
             target = self.parse_head_item(|k| matches!(k, Kind::Frame | Kind::Browse));
             if target.is_none() {
-                self.current = to;
+                self.seek(to);
             }
         }
         let tail = self.skip_tail_to_statement_end();
@@ -4500,7 +4578,7 @@ impl Parser<'_> {
                         self.advance(); // =
                         self.advance(); // PROC-STATUS
                     }
-                    _ => self.current = mark,
+                    _ => self.seek(mark),
                 }
             }
             if self.check(Kind::KwWhere)
@@ -4513,7 +4591,7 @@ impl Parser<'_> {
                 self.advance();
                 handle = self.parse_head_item(|_| false);
                 if handle.is_none() {
-                    self.current = mark;
+                    self.seek(mark);
                 }
             }
         }
@@ -4593,7 +4671,7 @@ impl Parser<'_> {
             self.advance();
             match self.parse_identifier() {
                 Ok(name) => frame = Some(name),
-                Err(_) => self.current = mark,
+                Err(_) => self.seek(mark),
             }
         }
         let tail = self.skip_tail_to_statement_end();
@@ -4671,7 +4749,7 @@ impl Parser<'_> {
             match self.parse_expression() {
                 Ok(e) if self.current == open => Some(e),
                 _ => {
-                    self.current = start;
+                    self.seek(start);
                     None
                 }
             }
@@ -4761,7 +4839,7 @@ impl Parser<'_> {
                     items.push(e)
                 }
                 _ => {
-                    self.current = mark;
+                    self.seek(mark);
                     break;
                 }
             }
@@ -5075,7 +5153,7 @@ impl Parser<'_> {
                 Some(e) if matches!(self.exprs.get(e).kind, ExpressionKind::Literal(_)) => {}
                 Some(e) => dest.push(e),
                 None => {
-                    self.current = mark;
+                    self.seek(mark);
                     return false;
                 }
             }
@@ -5105,12 +5183,12 @@ impl Parser<'_> {
             let (Some(fields), ExpressionKind::Identifier(name)) =
                 (fields, &self.exprs.get(item).kind)
             else {
-                self.current = mark;
+                self.seek(mark);
                 return false;
             };
             let name = *name;
             let Ok(type_source) = self.parse_type_source() else {
-                self.current = mark;
+                self.seek(mark);
                 return false;
             };
             fields.push(FrameField { name, type_source });
@@ -5125,7 +5203,7 @@ impl Parser<'_> {
                 true
             }
             _ if targets => {
-                self.current = mark;
+                self.seek(mark);
                 false
             }
             _ => {
@@ -5150,7 +5228,7 @@ impl Parser<'_> {
                         // (`LABEL v-name`); keep it as an option.
                         dest.push(e);
                     } else {
-                        self.current = option;
+                        self.seek(option);
                         return false;
                     }
                 }
@@ -5160,7 +5238,7 @@ impl Parser<'_> {
                     let option = self.current;
                     self.advance();
                     if !Self::is_widget_type_kind(self.peek().kind) {
-                        self.current = option;
+                        self.seek(option);
                         return false;
                     }
                     self.advance();
@@ -5178,7 +5256,7 @@ impl Parser<'_> {
                 Kind::Validate | Kind::When => {
                     let option = self.current;
                     if !self.parse_condition_option(dest) {
-                        self.current = option;
+                        self.seek(option);
                         return false;
                     }
                 }
@@ -5195,7 +5273,7 @@ impl Parser<'_> {
                     let option = self.current;
                     self.advance();
                     if !self.consume_number() {
-                        self.current = option;
+                        self.seek(option);
                         return false;
                     }
                 }
@@ -5217,12 +5295,12 @@ impl Parser<'_> {
         let option = self.current;
         self.advance();
         if !self.consume_number() || !self.check(Kind::By) {
-            self.current = option;
+            self.seek(option);
             return false;
         }
         self.advance(); // BY
         if !self.consume_number() {
-            self.current = option;
+            self.seek(option);
             return false;
         }
         true
@@ -5236,7 +5314,7 @@ impl Parser<'_> {
             let option = self.current;
             self.advance();
             if !self.consume_at_offset() {
-                self.current = option;
+                self.seek(option);
                 return false;
             }
             return true;
@@ -5256,7 +5334,7 @@ impl Parser<'_> {
                 true
             }
             None => {
-                self.current = at;
+                self.seek(at);
                 false
             }
         }
@@ -5409,7 +5487,7 @@ impl Parser<'_> {
             match self.parse_stream_name() {
                 Ok(name) => Some(name),
                 Err(_) => {
-                    self.current = stream_mark;
+                    self.seek(stream_mark);
                     let tail = self.skip_tail_to_statement_end();
                     let kind = StatementKind::Put {
                         stream_name: None,
@@ -5434,7 +5512,7 @@ impl Parser<'_> {
                     match self.parse_expression() {
                         Ok(e) => items.push(e),
                         Err(_) => {
-                            self.current = mark;
+                            self.seek(mark);
                             break;
                         }
                     }
@@ -5463,7 +5541,7 @@ impl Parser<'_> {
             match self.parse_expression() {
                 Ok(e) if self.current > mark => items.push(e),
                 _ => {
-                    self.current = mark;
+                    self.seek(mark);
                     break;
                 }
             }
@@ -5477,13 +5555,23 @@ impl Parser<'_> {
     fn parse_display_statement(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume DISPLAY
 
-        // Optional STREAM clause: DISPLAY STREAM stream-name ...
+        // Optional STREAM clause: DISPLAY STREAM stream-name ... A
+        // STREAM-HANDLE names no stream: its expression is dropped, and its
+        // names stay uses of the variables they read.
+        let mut head = None;
         let stream_name = if self.check(Kind::Stream) {
             self.advance();
             Some(self.parse_stream_name()?)
         } else {
+            if self.check(Kind::StreamHandle) {
+                self.advance();
+                head = self.parse_dropped_with_names();
+            }
             None
         };
+        if self.check(Kind::UnlessHidden) {
+            self.advance();
+        }
 
         let items = self.parse_display_items()?;
 
@@ -5491,14 +5579,23 @@ impl Parser<'_> {
         // Parse optional EXCEPT clause
         if self.check(Kind::Except) {
             self.advance();
-            while !self.check(Kind::With) && !self.check(Kind::Period) && !self.at_end() {
-                except.push(self.parse_identifier()?);
+            while !self.at_display_clause() && !self.check(Kind::Period) && !self.at_end() {
+                except.push(self.parse_except_field()?);
             }
         }
 
+        let except = self.push_expr_list(&except);
+
         let mut frame = None;
-        // Parse optional FRAME clause (may appear without WITH)
-        if self.check(Kind::Frame) || self.check(Kind::With) {
+        // Parse optional FRAME clause (may appear without WITH), the window
+        // and NO-ERROR: the tail of the statement.
+        if self.at_display_clause() {
+            if self.check(Kind::KwIn) {
+                self.advance();
+                self.advance(); // WINDOW
+                let window = self.parse_dropped_with_names();
+                head = join_tails(head, window);
+            }
             // Parse optional WITH FRAME clause
             if self.check(Kind::With) {
                 self.advance();
@@ -5511,7 +5608,7 @@ impl Parser<'_> {
             // inside expressions (e.g. title "..." + table.field + "...").
             // Skip all WITH options to statement end (handles field-access dots in
             // expressions like `title "prefix" + table.field + "suffix"`).
-            let tail = self.skip_tail_to_statement_end();
+            let tail = join_tails(head, self.skip_tail_to_statement_end());
             return Ok(self.stmt_with_tail(
                 StatementKind::Display {
                     stream_name,
@@ -5525,20 +5622,75 @@ impl Parser<'_> {
 
         self.expect_period("Expected '.' after DISPLAY statement")?;
 
-        Ok(self.stmt(StatementKind::Display {
-            stream_name,
-            items,
-            except,
-            frame,
-        }))
+        Ok(self.stmt_with_tail(
+            StatementKind::Display {
+                stream_name,
+                items,
+                except,
+                frame,
+            },
+            head,
+        ))
+    }
+
+    /// An expression the statement does not keep, with the names in it as the
+    /// harvested names of a skipped tail: a variable it reads is still read.
+    fn parse_dropped_with_names(&mut self) -> Option<Box<SkippedTail>> {
+        let lo = self.current;
+        self.parse_expression_dropped();
+        let hi = self.current;
+        self.skipped_tail((lo, hi))
+    }
+
+    /// Whether the next token opens a clause that follows the items and the
+    /// `EXCEPT` list of a `DISPLAY`: `WITH`, `FRAME`, `IN WINDOW` or `NO-ERROR`.
+    /// A bare `IN` is not one, because `field IN FRAME f` is part of an item.
+    /// The `IN WINDOW` check is defensive: `parse_expression` takes a bare `IN`
+    /// of an item (`field IN FRAME f`) before the loops ask, and no valid input
+    /// is known that the `WINDOW` check alone decides.
+    fn at_display_clause(&self) -> bool {
+        matches!(self.peek().kind, Kind::With | Kind::Frame | Kind::NoError)
+            || (self.check(Kind::KwIn) && self.check_at(1, Kind::Window))
+    }
+
+    /// One entry of an `EXCEPT` field list: `field`, `table.field` or either with
+    /// a subscript (`table.field[2]`).
+    fn parse_except_field(&mut self) -> ParseResult<ExprId> {
+        let name = self.parse_identifier()?;
+        let mut field = self.spanned_expr(
+            name.span.start,
+            name.span.end,
+            ExpressionKind::Identifier(name),
+        );
+        while self.is_field_access_ahead() {
+            field = self.parse_field_access(field)?;
+        }
+        if self.check(Kind::LeftBracket) {
+            let lo = self.exprs.get(field).span.start;
+            self.advance(); // consume '['
+            let index = self.parse_expression()?;
+            self.expect_kind(
+                Kind::RightBracket,
+                "Expected ']' after field subscript in EXCEPT list",
+            )?;
+            let hi = self.prev_end();
+            field = self.spanned_expr(
+                lo,
+                hi,
+                ExpressionKind::ArrayAccess {
+                    array: field,
+                    index,
+                },
+            );
+        }
+        Ok(field)
     }
 
     /// Parse display items until `WITH`, `EXCEPT`, `FRAME`, or `.`.
     fn parse_display_items(&mut self) -> ParseResult<Vec<DisplayItem>> {
         let mut items = Vec::new();
-        while !self.check(Kind::With)
-            && !self.check(Kind::Except)
-            && !self.check(Kind::Frame)
+        while !self.check(Kind::Except)
+            && !self.at_display_clause()
             && !self.check(Kind::Period)
             && !self.at_end()
         {
@@ -5562,9 +5714,8 @@ impl Parser<'_> {
                 self.parse_expression_dropped();
                 // If we're now at a statement terminator, the WHEN was trailing; restart loop
                 // so the outer while condition can exit cleanly.
-                if self.check(Kind::With)
-                    || self.check(Kind::Except)
-                    || self.check(Kind::Frame)
+                if self.check(Kind::Except)
+                    || self.at_display_clause()
                     || self.check(Kind::Period)
                     || self.at_end()
                 {
@@ -5744,7 +5895,7 @@ impl Parser<'_> {
                 match self.parse_type_source() {
                     Ok(type_source) => fields.push(FrameField { name, type_source }),
                     Err(_) => {
-                        self.current = after_name;
+                        self.seek(after_name);
                         set_targets.push(name);
                     }
                 }
@@ -6441,7 +6592,7 @@ impl Parser<'_> {
 
     /// Parse an include file reference as a statement: {file.i} or {file.i args}
     fn parse_include_reference_statement(&mut self) -> ParseResult<StmtId> {
-        let token = *self.advance();
+        let token = self.advance();
         let text = match token.text(self.source) {
             Some(text) => text,
             None => self.slice(token.start + 1, token.end - 1).trim(),
@@ -6464,9 +6615,9 @@ impl Parser<'_> {
 
     /// Parse an include positional argument reference as a statement: {0}, {1}, {2}
     fn parse_include_arg_reference_statement(&mut self) -> ParseResult<StmtId> {
-        let token = *self.advance();
+        let token = self.advance();
         let span = tok_span(&token);
-        let Some(index) = token.include_arg_index(self.source).map(i64::from) else {
+        let Some(index) = token.include_arg_index(self.source) else {
             return Err(ParseError {
                 message: "Expected integer index in include argument reference".to_string(),
                 span,
@@ -7096,7 +7247,7 @@ impl Parser<'_> {
             });
         }
 
-        let first_token = *self.advance();
+        let first_token = self.advance();
         let mut type_name = first_token.slice(self.source).to_string();
         // Tracks the end of the name itself, so the recorded span stops before
         // any `FROM PROPATH` clause and the statement terminator.
@@ -7123,14 +7274,14 @@ impl Parser<'_> {
                 );
             if is_name_segment {
                 self.advance(); // consume .
-                let seg = *self.advance();
+                let seg = self.advance();
                 type_name.push('.');
                 type_name.push_str(seg.slice(self.source));
                 name_end = seg.end;
                 short_start = seg.start;
             } else if next_kind == Kind::Star {
                 self.advance(); // consume .
-                let star = *self.advance(); // consume *
+                let star = self.advance(); // consume *
                 type_name.push_str(".*");
                 name_end = star.end;
                 break; // wildcard is always last
@@ -7168,7 +7319,7 @@ impl Parser<'_> {
     /// Optional `FROM PROPATH | ASSEMBLY` clause on a `USING` statement.
     fn parse_using_source(&mut self) -> ParseResult<UsingSource> {
         self.advance(); // consume FROM
-        let source_token = *self.advance();
+        let source_token = self.advance();
         let spelling = source_token.slice(self.source);
         if source_token.kind == Kind::Propath {
             Ok(UsingSource::Propath)
@@ -7252,7 +7403,7 @@ impl Parser<'_> {
             && !self.check(Kind::NoError)
             && !self.check(Kind::Period)
         {
-            self.current = resume.0;
+            self.seek(resume.0);
             let (_, hi) = self.skip_to_statement_end_triggers_aware();
             return Ok(self.skipped_stmt(hi));
         }
@@ -7289,7 +7440,7 @@ impl Parser<'_> {
         self.failed_creates.insert(resume, error.clone());
         self.record_error(error);
         self.stmt_start_token = anchor;
-        self.current = resume;
+        self.seek(resume);
         let (_, hi) = self.skip_to_statement_end_triggers_aware();
         self.skipped_stmt(hi)
     }
@@ -7373,7 +7524,7 @@ impl Parser<'_> {
                 self.advance(); // consume ASSIGN
                 self.parse_create_assignments(&mut assignments)?;
             } else if self.check(Kind::BufferName) {
-                let token = *self.advance();
+                let token = self.advance();
                 let attribute = Identifier {
                     span: tok_span(&token),
                     name: self.names.intern(token.slice(self.source)),
@@ -7401,7 +7552,7 @@ impl Parser<'_> {
 
         self.expect_period("Expected '.' after CREATE statement")?;
         Ok(self.stmt(StatementKind::Create {
-            target: CreateTarget::Handle {
+            target: CreateTarget::Handle(Box::new(CreateHandle {
                 kind,
                 handle,
                 widget_pool,
@@ -7410,7 +7561,7 @@ impl Parser<'_> {
                 triggers,
                 connect,
                 for_table,
-            },
+            })),
             no_error,
         }))
     }
@@ -7423,7 +7574,7 @@ impl Parser<'_> {
             || self.check(Kind::KwIn)
             || self.at_end())
         {
-            let token = *self.advance();
+            let token = self.advance();
             let attribute = Identifier {
                 span: tok_span(&token),
                 name: self.names.intern(token.slice(self.source)),
@@ -7534,6 +7685,12 @@ impl Parser<'_> {
             self.expect_period("Expected '.' after DELETE WIDGET-POOL statement")?;
             return Ok(self.stmt(StatementKind::DeleteWidgetPool { name, no_error }));
         }
+        if self.check(Kind::From) {
+            // DELETE FROM table [WHERE cond]. — embedded SQL, skipped like the other SQL
+            // statements; the table stays a candidate for the name harvest.
+            let (_, hi) = self.skip_to_statement_end();
+            return Ok(self.skipped_table_stmt(hi));
+        }
         if self.check(Kind::Alias) {
             // DELETE ALIAS name. — delete a database alias; skip to period.
             let (_, hi) = self.skip_to_statement_end();
@@ -7636,7 +7793,7 @@ impl Parser<'_> {
 
     fn recover_release_as_skipped(&mut self, (resume, error_count): (usize, usize)) -> StmtId {
         self.errors.truncate(error_count);
-        self.current = resume;
+        self.seek(resume);
         let (_, hi) = self.skip_to_statement_end();
         self.skipped_stmt(hi)
     }
@@ -8084,7 +8241,7 @@ impl Parser<'_> {
                     Kind::Period | Kind::Colon | Kind::DoubleColon
                 );
             if declares && !after_access && Self::can_be_identifier(kind) {
-                self.current = i;
+                self.seek(i);
                 if let Ok(name) = self.parse_identifier()
                     && let Ok(type_source) = self.parse_type_source()
                     && self.current <= to
@@ -8096,7 +8253,7 @@ impl Parser<'_> {
             }
             i += 1;
         }
-        self.current = resume;
+        self.seek(resume);
         fields
     }
 
@@ -8116,7 +8273,7 @@ impl Parser<'_> {
             Some(self.parse_stream_name()?)
         } else if self.check(Kind::Preprop) || self.check(Kind::IncludeReference) {
             // {&stream} used directly as stream name — consume and treat like a named stream
-            let tok = *self.advance();
+            let tok = self.advance();
             Some(Identifier {
                 span: tok_span(&tok),
                 name: self.names.intern(tok.slice(self.source)),
@@ -8443,7 +8600,7 @@ impl Parser<'_> {
                 span: self.current_span(),
             });
         }
-        let name_tok = *self.advance();
+        let name_tok = self.advance();
         let name = Identifier {
             span: tok_span(&name_tok),
             name: self.names.intern(name_tok.slice(self.source)),
@@ -8629,7 +8786,7 @@ impl Parser<'_> {
             kind: OnKind::DbEvent {
                 event,
                 target,
-                referencing,
+                referencing: Box::new(referencing),
                 is_override,
                 action,
             },
@@ -8973,7 +9130,7 @@ impl Parser<'_> {
                 span: self.current_span(),
             });
         }
-        let first = *self.advance();
+        let first = self.advance();
         let start = first.start;
         let mut end = first.end;
         while let (Some(dot), Some(next)) = (
@@ -9018,7 +9175,7 @@ impl Parser<'_> {
     /// A record (buffer) name, which may be qualified by its database:
     /// `customer`, `sports.customer`. The parts must touch, so the period
     /// that ends `RELEASE customer.` is not read as a qualifier.
-    fn parse_record_name(&mut self) -> ParseResult<Identifier> {
+    pub(crate) fn parse_record_name(&mut self) -> ParseResult<Identifier> {
         let mut name = self.parse_identifier()?;
         let mut combined: Option<String> = None;
         while self.check(Kind::Period)
@@ -9027,7 +9184,7 @@ impl Parser<'_> {
             && Self::can_be_identifier(self.peek_at(1).kind)
         {
             self.advance(); // consume '.'
-            let next = *self.advance();
+            let next = self.advance();
             let buf = combined.get_or_insert_with(|| self.names.get(name.name).to_string());
             buf.push('.');
             buf.push_str(next.slice(self.source));
@@ -9222,5 +9379,24 @@ impl Parser<'_> {
         self.expect_kind(Kind::KwAs, "Expected AS after parameter name")?;
         let data_type = self.parse_data_type()?;
         Ok(TriggerAssignParam { name, data_type })
+    }
+}
+
+/// The two skipped tails of one statement as one: the names of both and the
+/// bytes from the first to the last.
+fn join_tails(
+    first: Option<Box<SkippedTail>>,
+    second: Option<Box<SkippedTail>>,
+) -> Option<Box<SkippedTail>> {
+    match (first, second) {
+        (Some(mut a), Some(b)) => {
+            a.names.extend(b.names);
+            a.span = Span {
+                start: a.span.start.min(b.span.start),
+                end: a.span.end.max(b.span.end),
+            };
+            Some(a)
+        }
+        (a, b) => a.or(b),
     }
 }

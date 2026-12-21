@@ -21,6 +21,7 @@ import {
   semanticTokenSettings,
 } from "./config";
 import { type Mode, modeOf, ownerOf, owningFolders, toolFolder } from "./folders";
+import { DfDocuments, serverTakesDfDocuments } from "./dfDocuments";
 import { READ_ONLY_METHOD, READ_ONLY_SCHEMES, ReadOnlySync, serverTakesReadOnlyDocuments } from "./readOnly";
 import { isInside } from "./roots";
 
@@ -446,12 +447,16 @@ export class Clients implements vscode.Disposable {
     const holder = folder ?? this.folders()[0];
     const documentSelector = [
       folder ? { scheme: "file", language: "abl", pattern: within(folder) } : { scheme: "file", language: "abl" },
+      // A `.df` document reaches the server only when it takes them (`dfDocuments` below).
+      folder ? { scheme: "file", language: "df", pattern: within(folder) } : { scheme: "file", language: "df" },
       ...(holder ? READ_ONLY_SCHEMES.map((scheme) => ({ scheme, language: "abl", pattern: within(holder) })) : []),
     ];
     // The roots that a read-only document may be in: the server serves nothing outside them.
     const roots = () => (folder ? [folder.fsPath] : this.owning().map((owner) => owner.fsPath));
     let current: LanguageClient | undefined;
     const readOnly = new ReadOnlySync(roots, () => serverTakesReadOnlyDocuments(current?.initializeResult?.capabilities));
+    // An older server takes a `.df` document for ABL text and reports ABL findings for it.
+    const dfDocuments = new DfDocuments(() => serverTakesDfDocuments(current?.initializeResult?.capabilities));
 
     const clientOptions: LanguageClientOptions = {
       documentSelector,
@@ -462,7 +467,7 @@ export class Clients implements vscode.Disposable {
         // root is not sent: the grammar colours it.
         didOpen: (document, next) => {
           if (document.uri.scheme === "file") {
-            return next(document);
+            return dfDocuments.open(document) ? next(document) : Promise.resolve();
           }
           const file = current === undefined ? undefined : readOnly.open(document.uri);
           if (file === undefined || current === undefined) {
@@ -483,7 +488,7 @@ export class Clients implements vscode.Disposable {
         // A request about a document that the server does not have gets no answer: with an old
         // server (or a document it refused) it would fail, and the library shows each failure.
         sendRequest: (type, param, token, next) =>
-          readOnly.takes(param) ? next(type, param, token) : Promise.resolve(null as never),
+          readOnly.takes(param) && dfDocuments.takes(param) ? next(type, param, token) : Promise.resolve(null as never),
         // A hover on a built-in gets one line of description when the page is in the local cache
         // of the documentation view. The page is never fetched for a hover.
         provideHover: async (document, position, token, next) => {
@@ -503,8 +508,11 @@ export class Clients implements vscode.Disposable {
           markdown.isTrusted = part.isTrusted;
           return new vscode.Hover([markdown], hover.range);
         },
-        didChange: (event, next) => (readOnly.sent(event.document.uri) ? next(event) : Promise.resolve()),
-        didClose: (document, next) => (readOnly.close(document.uri) ? next(document) : Promise.resolve()),
+        didChange: (event, next) =>
+          readOnly.sent(event.document.uri) && dfDocuments.sends(event.document) ? next(event) : Promise.resolve(),
+        didSave: (document, next) => (dfDocuments.sends(document) ? next(document) : Promise.resolve()),
+        didClose: (document, next) =>
+          readOnly.close(document.uri) && dfDocuments.close(document) ? next(document) : Promise.resolve(),
       },
       // With a folder, the client sends only that folder as the root, so the
       // server reads that folder's `oxabl.toml`.
@@ -536,6 +544,7 @@ export class Clients implements vscode.Disposable {
     client.onDidChangeState((change) => {
       if (change.newState === State.Stopped) {
         readOnly.reset();
+        dfDocuments.reset();
       }
     });
     const entry: Entry = {

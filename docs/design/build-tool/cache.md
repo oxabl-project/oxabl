@@ -41,6 +41,7 @@ directory per output kind.
 | `xref` / `xref-xml` | `xref/<output name>.xref` or `.xref.xml` | `[build.outputs].xref/...` |
 | `debug-list` | `dbg/<output name>.dbg` | `[build.outputs].debug_list/...` |
 | `listing` | `lst/<output name>.lst` | `[build.outputs].listing/...` |
+| `messages` | `msg/<output name>.msg` | none: the store keeps them ([Messages](#messages)) |
 
 The output name is defined in
 [compile-key.md](compile-key.md#the-unit-propath-and-the-compile-name): with `[build].rcode = "beside-source"`
@@ -53,9 +54,44 @@ a compile.
 The output directories are configuration and are not in the key. So the artifact path is
 relative to the artifact root, not to the workspace root, and two workspaces with different
 output directories share entries. Oxabl creates only canonical relative paths
-([compile-key.md](compile-key.md#canonical-paths)) whose first component is one of the four
+([compile-key.md](compile-key.md#canonical-paths)) whose first component is one of the five
 kinds. The client treats them as opaque relative paths and validates them on its own: no
 `..`, no absolute path, no duplicate.
+
+### Messages
+
+Every set holds the compiler messages of the compile that made it, `msg/<output name>.msg`, in
+the encoding of `results.messages` ([store.md](store.md#blob-encoding)); a compile with no
+message gives a file with a count of 0. So a unit from a cache shows the warnings of its
+compile, as an up-to-date unit does. A build writes the file of each set it offers to
+`<state>/stage/<build-id>/messages/`, and a fetch leaves it in the fetch stage: it has no
+final path, and the store keeps the messages of the result. A fill of the local cache from a
+remote hit reads it there. A messages file that is larger than 16 MiB, or that does not
+decode, makes the set a miss, and the unit compiles. The build adds a note that names the unit
+and tells the cache (`ArtifactCache::reject`): the local cache sets the entry aside, so the
+compile can store a good set under the key and the unit is not a silent miss at every build.
+A remote tier keeps what it has. A build never offers a set whose messages file is larger than
+that bound, so it does not write a set that it would refuse to read.
+
+**File names in a set.** The compiler names a file below the worker's `$DLC`, or in a
+`[build.libraries]` library, by the worker's own path. The messages file of a set holds the
+canonical form instead (`$DLC/<path>`, `$LIB:<name><rest>`), so a set that another machine
+fetches names no directory of the machine that made it. A build that reads a set gives each
+such name back as a path of its own worker. A compile, an up-to-date unit and a fetched unit
+therefore show the same name that the compiler gave: the worker's absolute path. Any other name
+(relative to the root, or outside `$DLC` and the libraries) stays as it is.
+
+**The set key.** A cache files the set of a unit under `derive_key("oxabl 2026-12 artifact
+set with messages v2", compile_key)`, not under the compile key itself. A set of an older
+oxabl has no messages file and is filed under the compile key, so this build never reads
+it: a unit is never fetched without its messages, and the older set cannot hold the key
+that a new set needs (a local entry or a remote set that exists is `AlreadyPresent`, and is
+never replaced). The compile key, the plan and the store do not change. A change of what a
+set holds, or of the encoding of its messages (`MESSAGES_VERSION`, its own byte and not the
+version of the analysis blobs), or of its bounds, needs a new context string. A test of
+`cache/seam.rs` pins the encoding of each context and fails otherwise. The cost is one
+compile of each unit that no new set holds yet; old entries leave the local cache by
+eviction.
 
 ### The trait
 
@@ -269,7 +305,8 @@ A unit's artifact set is written when all of these hold:
 - the unit compiled in this build with status `ok`;
 - the unit is keyable;
 - the unit is not tainted (no unit in its closure failed in this build);
-- the unit passed [verification](#verification).
+- the unit passed [verification](#verification);
+- its messages file could be written to the messages stage (else a note names the unit).
 
 Fetched units are not written again, except the local fill of remote hits in step 4.
 
@@ -463,6 +500,7 @@ otherwise `developer`.
 <dir>/v1/quarantine/
 <dir>/v1/lock
 <dir>/v1/size
+<dir>/v1/index
 ```
 
 The manifest is text:
@@ -485,7 +523,9 @@ end <BLAKE3 hex of all the lines above, each with its LF>
 2. Call `syncfs` on the cache filesystem once per batch of entries, then `rename` each
    directory to `entries/<hh>/<hex>`. When the target exists, another process won; delete
    the temporary directory. An entry is complete or absent; never partial.
-3. Add the entry size to `size` under the lock.
+3. Under the lock, add the size of each entry that this process renamed to `size`, and
+   append a row for it to the [index](#index). The row comes after the rename, so that an
+   eviction in another process never drops the row of an entry that is not there yet.
 
 A hard-linked file shares its inode with the output. A later in-place edit of the output
 would change the entry; the verified read below turns that into a miss, never a wrong
@@ -503,14 +543,81 @@ miss and the quarantine on Windows and the hit on Unix.
 3. On any mismatch or read error, rename the entry to `quarantine/` and report a miss.
    Quarantined entries are deleted at the next eviction.
 4. Set the mtime of `last-used` to now (best effort).
+5. When a `fetch` call has answered all its keys, append one batch of rows to the
+   [index](#index) under the lock: a row with the last use of each entry it installed, and a
+   `gone` row for each entry it set aside and that is still absent. A call that installed
+   nothing and set nothing aside takes no lock.
+
+### Index
+
+The index is one file, `index`, that holds the key, the bytes and the last use of each entry.
+Eviction reads it and does not walk `entries/`, which reads every manifest: that cost grows
+with the number of entries, not with the number that eviction removes. The index is a hint
+about `entries/`. The entries, their manifests and `last-used` are the truth, and the index
+can always be built from them again.
+
+The file is a header and rows, all integers little endian:
+
+```text
+header (40 bytes): "OXLIDX01", rows at the last whole write, evictions since the last
+                   rebuild, rows in the file, check
+row (56 bytes):    key (32 bytes), bytes, last use (ns since the epoch), check
+```
+
+A row with `bytes` of 2^64 - 1 says that its entry is gone. The check of a header or a row is
+a 64-bit hash of the bytes before it. It tells a torn or zeroed block from a written one; it
+authenticates nothing, because every process of the user may write the cache
+([Trust](#trust)).
+
+- **Under the lock.** Every read, append and rewrite of the index takes the exclusive `flock`
+  on `lock`, as `size` does. A store and a fetch take it once for a batch, never for an entry.
+- **Appends.** A store and a fetch append rows ([Write](#write), [Read](#read)); the last row
+  of a key wins. An append writes the rows, then writes the header again with the new count.
+  The cost of an append is the rows of its batch.
+- **Whole writes.** Eviction writes the file whole, with one row for each entry that is left,
+  to a file in `tmp/` and renames it over `index` (`files::rename_replacing`, which retries on
+  Windows). An append that brings the file to more than twice the rows of its last whole write
+  plus 4,096 writes it whole in the same way, so the file never holds more than about twice
+  its entries.
+- **Untrusted on read.** A reader refuses the file, and the cache builds it again, when the
+  header or any row does not check, the length is not a header and whole rows, the file holds
+  more than 2^24 rows or a count other than the header's, or the file is missing. A reader
+  never allocates from a number in the file before it has bounded it by the file length.
+- **Crash safety.** A crash during an append leaves a file whose header does not count its
+  rows; a crash during a whole write leaves the old file or the new one, as the rename is the
+  last step. In both cases the result is a file that checks, or a rebuild. A crash between the
+  rename of an entry and its row leaves an entry that the index does not know. The next
+  rebuild finds it, and the entry takes up room until then.
+- **A missing index.** A store does not make an index: one with only its row would read as
+  complete. The cache makes an empty index when it is opened and `entries/` holds no entry.
+  A cache that holds entries and no index, such as one that an older oxabl wrote, gets its
+  index from its first eviction.
+- **Built from the manifests.** The rebuild is the walk that eviction made before the index
+  existed: each directory of `entries/` named by a key gives its bytes (from its manifest,
+  0 when it does not parse) and its last use (the mtime of `last-used`, else of the
+  directory). A directory with another name is not an entry and is left alone.
+- **Hits keep `last-used`.** A hit still sets the mtime of `last-used`, so that a rebuilt
+  index orders the entries as the index did.
 
 ### Eviction
 
-`[build.cache].local_max_size`, default 20 GiB. At the end of a build, when `size` is over
-the limit, oxabl takes an exclusive `flock` on `lock`, removes entries with the oldest
-`last-used` until the total is under 90 % of the limit (rename to `tmp/` first, then delete),
-and recomputes `size` from the remaining manifests every hundredth eviction. A reader that
-loses an entry during eviction gets a read error, which is a miss.
+`[build.cache].local_max_size`, default 20 GiB. At the end of a build, and after a fill from
+the remote cache, when `size` is over the limit, oxabl takes an exclusive `flock` on `lock`
+and:
+
+1. deletes the quarantine;
+2. reads the [index](#index), or builds it from the manifests when it is missing, does not
+   check, or has been used for 100 evictions since it was built from them (the rebuild also
+   finds entries that the index lost and drops rows of entries that are gone);
+3. sorts its rows by last use (the key breaks a tie) and takes the oldest until the total
+   of the rest is under 90 % of the limit;
+4. renames each of those entries to `tmp/` and deletes it there, one after the other. An entry
+   that is already absent counts as removed; an entry that cannot be renamed stays, with its row;
+5. writes the index with the rows that are left, and `size` with their total.
+
+Eviction costs one read of the index and one write of it, and a constant number of file system
+calls for each entry it removes. A reader that loses an entry during eviction gets a read
+error, which is a miss.
 
 ## Remote cache
 
@@ -552,8 +659,32 @@ unification).
 
 The client owns its configuration. It is one file, **`.oxabl/cache.toml`**, committed in the
 customer's repository, with the keys `server`, `tenant` (the `t_...` id), `cache` (the
-`c_...` id), `owner_keys` and `min_roster_version`. The adapter loads it with
-`Config::from_repo(root)`.
+`c_...` id), `owner_keys` and `min_roster_version`, the optional `[login]` table that
+the oxabl-cache onboarding writes (where people sign in; a build does not sign in) and the
+optional `format` key. The adapter loads it with `Config::from_repo(root)`. The client refuses
+every other key. Oxabl 10.1.0 and older link a client that refuses `[login]` too; the release
+after 10.1.0 links `oxabl-cache-client` 0.6.0, which reads it.
+
+- **`format` is the version of the file.** A file with no `format` key is format 1, and so is
+  `format = 1`; every file that exists today is format 1, so no committed `cache.toml` changes.
+  A client refuses a `format` above the highest it reads (`ConfigError::NewerFormat`) and
+  names the first client release that reads it. Oxabl treats that as a refused file, exit
+  code 2, and writes its own message ("upgrade oxabl"), because the client's message names a
+  crate that an oxabl user does not install. It does the same for `UnknownKey`.
+  Clients before 0.6.0 refuse a file that has a `format` key as an unknown key.
+- **A stored login session belongs to one server and one tenant.** The member command
+  `oxabl-cache login` writes it, and the client reads it when no environment
+  credential (`OXABL_CACHE_TOKEN`, a GitHub Actions or `OXABL_CACHE_ID_TOKEN` ID token) is
+  set. From 0.6.0 the file records its server and tenant, has a name that holds a hash of
+  the server, and is read only for that pair. The server of the pair is the effective one:
+  `OXABL_CACHE_SERVER` wins over `server` of `cache.toml`, so a login and a build must use the
+  same value, and a build with another `OXABL_CACHE_SERVER` finds no session. A session that
+  an older client wrote is not read either. In both cases the build runs without the remote
+  cache and reports `no credentials: set OXABL_CACHE_TOKEN or log in` once, and a developer
+  signs in again with `oxabl-cache login`. Device identities, vaults and rosters that an
+  older client wrote are read as before.
+- An empty `OXABL_CACHE_SERVER` is the same as an unset one. Before 0.6.0 it was an invalid
+  server, which stopped the build with exit code 2.
 
 - `tenant`, `owner_keys` and `min_roster_version` are the root of trust. Nothing in oxabl
   can set or override them: not `oxabl.toml`, not the overlay, not a flag, not an
@@ -563,9 +694,19 @@ customer's repository, with the keys `server`, `tenant` (the `t_...` id), `cache
   `ConfigError::TrustOverride` (the environment sets one of the trust variables that the
   client refuses, such as `OXABL_CACHE_OWNER_KEYS`, `OXABL_CACHE_MIN_ROSTER_VERSION`,
   `OXABL_CACHE_CACHE` or `OXABL_CACHE_TENANT`), `oxabl build` stops with exit code 2 and
-  names the variable. This is the one cache error that is not a miss: an attempt to replace
-  the root of trust must be loud. Every other configuration error of the client is reported
-  once, and the build runs without the remote cache.
+  names the variable. An attempt to replace the root of trust must be loud.
+- **A `cache.toml` that the client refuses is exit 2, not a miss.** When the file is there
+  and `Config::from_repo` fails with `UnknownKey`, `NewerFormat`, `Parse`, `Invalid` or
+  `NotRegularFile`,
+  `oxabl build` stops with exit code 2, and the message names `.oxabl/cache.toml` and the
+  key or the reason. A missing file with `[build.cache].remote = true` is exit code 2 for the
+  same reason: as a warning, the mistake hides in CI, where every unit then compiles and the
+  job passes. These two and `TrustOverride` are the only cache errors that are not misses.
+  A new refused-file variant of a client release needs its own arm in `config_error` (the
+  catch-all is a miss) and a case in `build_remote_trust.rs`.
+  Every other error of the client (a server that cannot be reached, a credential it
+  refuses, an unusable environment variable) is reported once, and the build runs without
+  the remote cache.
 - The OIDC audience is always `oxabl-cache:<tenant id>`, derived by the client from
   `tenant`. The client never takes an audience from the server.
 - `server` may be overridden by `OXABL_CACHE_SERVER`; the client reads that variable. The
