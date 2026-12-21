@@ -1537,7 +1537,7 @@ pub struct TransactionBlock {
     /// The block, from its first to its last token.
     pub span: ByteSpan,
     /// The header of the block: up to its colon. The main block has its first
-    /// line.
+    /// token outside the routines.
     pub head_span: ByteSpan,
     /// The routines written inside `span`, which are not part of the block.
     #[serde(default)]

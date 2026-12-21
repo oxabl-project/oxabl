@@ -426,7 +426,7 @@ impl<'a> Builder<'a> {
         (kind, reason, in_transaction): Verdict,
     ) -> Option<Entry> {
         let block = unit.block(id);
-        let (Span { start, end }, head) = self.placed(block)?;
+        let (Span { start, end }, head) = self.placed(unit, block)?;
         if start >= end {
             return None;
         }
@@ -443,10 +443,7 @@ impl<'a> Builder<'a> {
                 .unwrap_or_default()
         };
         let excluded = self
-            .scopes
-            .units()
-            .iter()
-            .filter(|u| u.parent == Some(unit.unit))
+            .routines_of(unit)
             .filter(|u| block.span.start <= u.span.start && u.span.end <= block.span.end)
             .filter_map(|u| {
                 let inner = self.trim(u.span);
@@ -478,12 +475,20 @@ impl<'a> Builder<'a> {
     /// The range and the header of `block` in the shown file, when its start
     /// and its end are in it. The main block of a shown root is the whole
     /// file, so an include may write its first or its last text.
-    fn placed(&self, block: &BlockScopes) -> Option<(Span, Span)> {
+    fn placed(&self, unit: &UnitScopes, block: &BlockScopes) -> Option<(Span, Span)> {
         let span = self.trim(block.span);
         let main = matches!(block.kind, BlockKind::Routine(UnitKind::Main));
         if main && self.places.site.is_some() {
             let range = self.extent(span)?;
-            let head = self.code(span).find_map(|t| self.shown(t))?;
+            let routine = |t: &Token| {
+                self.routines_of(unit)
+                    .any(|u| u.span.start <= t.start && t.end <= u.span.end)
+            };
+            let head = self
+                .code(span)
+                .filter(|t| !routine(t))
+                .find_map(|t| self.shown(t))
+                .unwrap_or(range);
             return Some((range, head));
         }
         let (start, end) = (self.start_of(span)?, self.end_of(span)?);
@@ -493,6 +498,15 @@ impl<'a> Builder<'a> {
             end: Some(head_end).filter(|&e| e > start && e <= end)?,
         };
         Some((Span { start, end }, head))
+    }
+
+    /// The routines written in `unit`.
+    fn routines_of<'s>(&'s self, unit: &UnitScopes) -> impl Iterator<Item = &'a UnitScopes> + 's {
+        let id = unit.unit;
+        self.scopes
+            .units()
+            .iter()
+            .filter(move |u| u.parent == Some(id))
     }
 
     /// The tokens of `span` that are not comments.

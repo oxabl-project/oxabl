@@ -683,3 +683,14 @@ fn a_file_that_starts_or_ends_with_an_include_keeps_its_procedure_wide_transacti
         assert_eq!(main["range"]["end"]["line"], json!(1), "{name}: {answer:#}");
     }
 }
+
+#[test]
+fn the_main_block_has_its_header_outside_the_routines() {
+    let program = "PROCEDURE helper:\n    DISPLAY 1.\nEND PROCEDURE.\nCREATE customer.\n";
+    let root = workspace("", &[("after.p", program)]);
+    let mut session = Session::start(root.path());
+    open(&mut session, root.path(), "after.p");
+    let answer = result(&mut session, root.path(), "after.p");
+    let main = entry(&answer, "procedureWide", "main block");
+    assert_eq!(main["headRange"]["start"]["line"], json!(3), "{answer:#}");
+}
