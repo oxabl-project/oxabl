@@ -293,18 +293,18 @@ unit. On a copy of a large real-world codebase kept outside the repository, with
 one shared PROPATH id a warm `oxabl build --plan --probe` took about three times as long as
 with one, and most of that time was in that resolution.
 
-**To measure on a real AVM** (not yet run): the class compiles by `Handler.cls` with the
-PROPATH `<out>,api,.` and its r-code and XREF names are as above (A1); the same with the r-code
-beside the source, with and without a stale `api/Handler.r` (A2); the r-code of the same
-compile in two roots is equivalent (A3); a reference `NEW api.Handler()` while
-`api/Handler.r` is on the PROPATH gives which error (A4); two classes of one name in two
-directories in one `MULTI-COMPILE` session each get their own r-code (A5); another class's
-`$OUT/Handler.r` before the own directory on the PROPATH is read or not (A6, the shadow check
-is kept either way); `<out>/api/Handler.r` loads at run time with `<out>/api` on the PROPATH
-(A7); a compile by absolute path puts the r-code where and embeds which path (A8); a
-`USING api.Handler.` that no statement uses makes the compiler open the class or not (A9). The
-analysis records no edge and no unresolved name for such a `USING`, so the checks do not see
-it until A9 says that it matters.
+**Measured on a real AVM** (OpenEdge 12.8.9; `an_entry_class_compiles_from_its_own_directory_and_the_runtime_loads_its_rcode`
+in `crates/oxabl/tests/build_openedge/runtime.rs`): the relative name `api/Handler.cls` of such
+a class is error 12629; the listed class compiles, with its r-code in output mode and beside
+the source; the runtime loads that r-code by the class name with the directory of the r-code
+on its PROPATH; two classes of one name in two directories each get their own r-code. A
+`USING api.Handler.` that no statement uses does not make the compiler open the class (a
+`FileID` log of one compile), so the checks need not see it.
+
+**Not measured:** the r-code of the same compile in two roots is equivalent; which error a
+reference `NEW api.Handler()` gives while `api/Handler.r` is on the PROPATH; whether another
+class's `$OUT/Handler.r` before the own directory is read (the shadow check is kept either
+way).
 
 The worker compiles `COMPILE VALUE(<compile name>)` with the unit PROPATH as worker-side
 paths (`$OUT` is the worker-side output directory, a root-relative entry is relative to the
