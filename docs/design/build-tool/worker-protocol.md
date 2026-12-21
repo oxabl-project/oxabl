@@ -292,6 +292,11 @@ For each `UNIT` of a request, the worker:
    - private XREF (slice 7): `<stage>/verify/<compile name>.xref` (always the text `XREF`);
    - debug list: `<stage>/dbg/<compile name>.dbg`;
    - listing: `<stage>/lst/<compile name>.lst`.
+   A class that `[build].entry_classes` lists compiles by its file name
+   (`Handler.cls`) on a PROPATH that holds its own directory first after `$OUT`
+   ([compile-key.md](compile-key.md#a-class-that-buildentry_classes-lists)), so its
+   stage path is `<stage>/r/Handler.r`. Nothing else in the protocol changes: the worker
+   cannot tell that the PROPATH is the unit's own.
 3. Creates each directory those paths need, with `OS-CREATE-DIR`. `SAVE INTO` creates package
    directories for classes but not directories for procedures.
 4. Compiles the unit through a **generated compile procedure**. The phrases of `COMPILE`

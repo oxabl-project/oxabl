@@ -6,6 +6,7 @@ use super::time::now_rfc3339;
 use crate::key::compute::UnitKey;
 use crate::key::resolution::ClassResolution;
 use crate::key::tree::ReadsKind;
+use crate::paths::propath::CompileMode;
 
 /// The `format` number of the plan document.
 pub const FORMAT: u32 = 1;
@@ -72,6 +73,16 @@ fn unit(plan: &Plan, path: &str, action: &str, reasons: Vec<Value>) -> Value {
         "key": state.and_then(|s| s.key.as_ref()).map(hex),
         "unkeyable": unkeyable,
     });
+    let own = plan.compiles_from_own_directory(path);
+    if own || state.is_some_and(|state| state.compile_name.is_some()) {
+        unit["compile_mode"] = json!(
+            match own {
+                true => CompileMode::OwnDirectory,
+                false => CompileMode::Propath,
+            }
+            .as_str()
+        );
+    }
     if plan.keys.is_some() {
         unit["propath"] = json!(state.and_then(|s| s.propath));
         unit["closure"] =

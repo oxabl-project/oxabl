@@ -26,6 +26,9 @@ pub struct BuildSettings {
     pub source_excludes: Excludes,
     /// The `[build.workers].command`, empty when unset.
     pub worker_command: Vec<String>,
+    /// `[build].entry_classes`, checked for form: unit paths as the graph
+    /// names them.
+    pub entry_classes: Vec<String>,
     /// `[build].encrypted_reads` with every path in its canonical form.
     pub encrypted_reads: BTreeMap<String, Vec<String>>,
 }
@@ -90,6 +93,7 @@ impl BuildSettings {
             excludes,
             source_excludes,
             worker_command: build.workers.command.clone(),
+            entry_classes: entry_classes(&build.entry_classes)?,
             encrypted_reads: declared_reads(&build.encrypted_reads)?,
         })
     }
@@ -171,4 +175,37 @@ fn declared_reads(
         lowered.insert(declared_path(file, file)?, paths);
     }
     Ok(lowered)
+}
+
+/// Checks `[build].entry_classes` for form. A path is exact: relative to the
+/// root, written with `/`, ending in `.cls`, with no glob and no repeat.
+fn entry_classes(listed: &[String]) -> Result<Vec<String>, BuildError> {
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in listed {
+        let refuse =
+            |reason: &str| BuildError::Usage(format!("[build].entry_classes: `{entry}` {reason}"));
+        let parts: Vec<&str> = entry.split('/').collect();
+        if entry.starts_with(['/', '$']) || entry.contains(':') || entry.contains('\\') {
+            return Err(refuse(
+                "must be a path below the workspace root, relative and written with `/`",
+            ));
+        }
+        if parts.iter().any(|part| matches!(*part, "" | "." | "..")) {
+            return Err(refuse(
+                "must be the exact path of the file below the workspace root, with no `.`, `..` or empty part",
+            ));
+        }
+        if entry.contains(['*', '?', '[', '{']) {
+            return Err(refuse(
+                "must be a path and not a glob; list each class by its path",
+            ));
+        }
+        if !entry.ends_with(".cls") {
+            return Err(refuse("is not a class file: the path must end in `.cls`"));
+        }
+        if !seen.insert(entry.as_str()) {
+            return Err(refuse("is listed twice"));
+        }
+    }
+    Ok(listed.to_vec())
 }

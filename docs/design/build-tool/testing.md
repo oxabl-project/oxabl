@@ -435,6 +435,40 @@ Each scenario is one test. "Build" means `oxabl build` with the fake AVM.
 - A class unit `src/x/Foo.cls` that declares `pkg.Foo`: skipped with `package-mismatch`.
   A class unit `a/pkg/Foo.cls` with no `.` in `root_relative_include_paths` and no `a` in
   `include_paths`: skipped with `package-root-not-on-propath: a`.
+- A class that `[build].entry_classes` lists (`build_own_directory.rs`; the fake AVM refuses a
+  class whose written name is not its compile name, error 12629, and logs the PROPATH of each
+  compile with `FAKE_AVM_PROPATH_LOG`): `src/api/Handler.cls` under `include_paths = ["src"]`
+  compiles as `Handler.cls` with `src/api` after `$OUT`, with `compile_mode: "own-directory"`,
+  its r-code at `<out>/src/api/Handler.r` (or beside the source, where a stale `.r` goes before
+  the compile and the r-code of a removed source goes with it), and a second build compiles
+  nothing. Two listed classes of one name in two directories keep their own outputs. A plan
+  with no probe shows the class as compiling from its own directory, and the same plan does not
+  look at references. An unlisted class stays skipped with the reason of `master` (the exact
+  text), has no PROPATH id of its own and moves no other key; an empty list changes nothing.
+  Each refused entry has a test that goes red without its check, and the plan with no probe,
+  the plan with a probe and the build all fail with exit code 2 and the entry in the message:
+  no such file, excluded by `[build].exclude`, excluded by `[workspace.sources].exclude`, a file
+  outside the source directories, not a `.cls` path, a package in the written name, a
+  conditional name, a name from an include, a name that is not the file name (and one that
+  differs in case only), a class that compiles by its path already, a class skipped for another
+  reason, the same path twice, and each form of a path that is not plain (absolute, `..`, `.`,
+  an empty part, a backslash, a glob). Each contradiction fails the plan with a probe and the
+  build, which compiles nothing: a class edge to the class (through a PROPATH that holds the
+  directory), an unresolved bare name (in another case too, from a sibling class, and written
+  with the package of its path), and another unit whose r-code lands at `$OUT/Handler.r` (not
+  with the r-code beside the source). The smallest contradicting file is the one named. A
+  reference that appears after a build stops the next build and keeps the r-code. A file that
+  the analysis could not read, and an encrypted unit, no longer block a class, and the class
+  does not contradict itself by writing its own name. A class that compiles reads other files
+  than the analysis found when its own directory comes first: `{x.i}` in `src/api/x.i` as well
+  as `src/x.i`, and a class that is not a unit of the build: the unit compiles with no key
+  (`class-propath`). The units that do not read the class keep their keys, their `propath`
+  ids and their `class_resolution`, with one shared PROPATH id and with several (a class and an
+  include that its own directory finds first must not turn a user of another class
+  unkeyable). `--print-config` shows the key and its source, an overlay sets it, and a bad
+  entry in an overlay is exit code 2. A `--check-syntax` of an unlisted handler compiles by its
+  path and gets 12629. The golden vector `own-directory-class` pins the key of the mode, and the
+  other vectors are unchanged.
 - An output directory with a foreign file and no marker: exit code 2. A foreign `.r` put
   into a managed output directory: deleted by the next build, and no unit reads it.
 - Version control (`build_gitignore.rs`), in a git repository: with `output = ".oxabl/r"`
@@ -507,8 +541,10 @@ cannot parse (as an encrypted source looks to it) and that the fake compiles:
   of the class it uses, rebuilds it. A new `.cls` gives `observed-classes-changed`, the
   compile records it, and the next build compiles nothing. A degraded workspace class gives
   `observed-class: <class>: degraded...`.
-- Two class units skipped with `package-root-not-on-propath` leave the observed key in
-  place; an edit to one of them still rebuilds the unit.
+- Two class units skipped with `package-root-not-on-propath` (not listed in
+  `[build].entry_classes`) leave the observed key in place; an edit to one of them still
+  rebuilds the unit. A class that compiles from its own directory stays in the observed key
+  too, and an edit to it rebuilds the unit.
 - With two workers, a unit that qualifies starts only after a slow class unit finished
   (`--events`).
 - A compile that reads a file where the host resolves another (`FAKE-RESOLVE-OTHER`) gives

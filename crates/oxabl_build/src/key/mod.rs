@@ -13,6 +13,7 @@ pub mod image_store;
 pub mod keyability;
 pub mod layout;
 pub mod options;
+pub mod own_directory;
 pub mod parameters;
 pub mod predefined;
 pub mod raw_digest;

@@ -108,6 +108,12 @@ impl Compile {
         self.write_config();
     }
 
+    /// Adds a line to `[build]` from now on.
+    pub fn add_build_key(&mut self, line: &str) {
+        self.build_keys = format!("{}\n{line}", self.build_keys);
+        self.write_config();
+    }
+
     /// Starts the workers with the command of `target` from now on.
     pub fn set_command(&mut self, target: &Target) {
         self.target_command = target.command.clone();

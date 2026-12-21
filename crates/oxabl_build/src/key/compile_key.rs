@@ -2,6 +2,7 @@
 
 use super::encode::{Encoder, KEY_CONTEXT, derive};
 use super::options::CompileSettings;
+use crate::paths::propath::CompileMode;
 use crate::store::{Components, SECTIONS};
 
 /// Where the environment identity sits among the sections.
@@ -84,6 +85,7 @@ pub enum ClosureSource<'a> {
 pub struct Material<'a> {
     pub unit_path: &'a str,
     pub compile_name: &'a str,
+    pub mode: CompileMode,
     pub unit_content: [u8; 32],
     pub closure: &'a [ClosureFile<'a>],
     pub source: ClosureSource<'a>,
@@ -96,7 +98,13 @@ pub struct Material<'a> {
 /// The encoded bytes of each section of the key, in order.
 fn sections(material: &Material<'_>) -> [Vec<u8>; SECTIONS] {
     let mut unit = Encoder::new();
-    unit.section("unit")
+    // The mode changes what the output name is, which the key does not hold,
+    // so a unit that compiles from its own directory has a section of its own.
+    let unit_name = match material.mode {
+        CompileMode::Propath => "unit",
+        CompileMode::OwnDirectory => "unit-own-directory",
+    };
+    unit.section(unit_name)
         .str(material.unit_path)
         .str(material.compile_name)
         .hash(&blake3::Hash::from_bytes(material.unit_content));

@@ -13,6 +13,15 @@ fn thousands(count: usize) -> String {
     out
 }
 
+/// The unit path as the plan shows it: a unit that compiles from its own
+/// directory says so.
+fn shown(plan: &Plan, path: &str) -> String {
+    match plan.compiles_from_own_directory(path) {
+        true => format!("{path} (own directory)"),
+        false => path.to_string(),
+    }
+}
+
 /// The plan as text: one line for each unit in the rebuild set, sorted by path
 /// (and, with `all`, one for each other unit), then a summary line.
 pub fn render(plan: &Plan, committed: bool, all: bool) -> String {
@@ -50,6 +59,10 @@ pub fn render(plan: &Plan, committed: bool, all: bool) -> String {
         );
     }
     lines.sort_by(|a, b| a.1.cmp(b.1));
+    let lines: Vec<(&str, String, &String)> = lines
+        .iter()
+        .map(|(action, path, reason)| (*action, shown(plan, path), reason))
+        .collect();
     let width = lines
         .iter()
         .map(|(_, path, _)| path.len())

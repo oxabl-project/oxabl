@@ -9,9 +9,11 @@ use oxabl_workspace::RcodePlace;
 
 use rustc_hash::FxHashMap;
 
-use crate::config::BuildWorkspace;
+use super::own_directory;
+use crate::config::{BuildSettings, BuildWorkspace};
 use crate::paths::propath::{
-    Placement, Search, base_directory, canonical_entry, derive_base, is_class_unit, place,
+    CompileMode, Placement, Search, base_directory, canonical_entry, derive_base, is_class_unit,
+    place,
 };
 use crate::paths::{Declared, PathMap, declared_name};
 use crate::refresh::{Outcome, parallel};
@@ -39,12 +41,33 @@ impl Placed {
     }
 }
 
+impl Placed {
+    fn is_own_directory(&self) -> bool {
+        matches!(
+            self.placement,
+            Placement::Compiles {
+                mode: CompileMode::OwnDirectory,
+                ..
+            }
+        )
+    }
+}
+
 /// The placements of all units, by position in `Outcome::units`.
 #[derive(Debug)]
 pub struct Layout {
-    /// The distinct unit PROPATHs; a PROPATH id is an index into it.
+    /// The distinct unit PROPATHs; a PROPATH id is an index into it. The
+    /// first `shared` are the PROPATHs of the units that compile by their path
+    /// below a PROPATH entry; the rest are the own-directory PROPATHs, each
+    /// used by the classes of one directory only.
     pub propaths: Vec<Vec<String>>,
+    /// How many of `propaths` are shared. A check across PROPATH ids counts
+    /// these only: an own-directory PROPATH adds no unit that a name could
+    /// resolve differently for.
+    pub shared: usize,
     pub units: Vec<Placed>,
+    /// The positions of the units that compile from their own directory.
+    pub own: Vec<usize>,
 }
 
 /// How much of a class unit `declared_of` reads first.
@@ -87,8 +110,9 @@ fn stem(name: &str) -> String {
 }
 
 /// Skips every unit of a group that shares an output with another, except the
-/// one with the smallest path.
-fn skip_collisions(outcome: &Outcome, units: &mut [Placed]) {
+/// one with the smallest path. Fails for a group with a class of
+/// `[build].entry_classes`: listing a class must not take the r-code of a unit.
+fn skip_collisions(outcome: &Outcome, units: &mut [Placed]) -> Result<(), String> {
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (at, placed) in units.iter().enumerate() {
         if let Placement::Compiles { output, .. } = &placed.placement {
@@ -100,15 +124,30 @@ fn skip_collisions(outcome: &Outcome, units: &mut [Placed]) {
             let (a, b) = (outcome.units[*a], outcome.units[*b]);
             outcome.name(a).cmp(outcome.name(b))
         });
+        let listed = group.iter().position(|at| units[*at].is_own_directory());
+        if let Some(listed) = listed {
+            let other = if listed == 0 { group[1] } else { group[0] };
+            return Err(own_directory::shares_output(
+                outcome.name(outcome.units[group[listed]]),
+                outcome.name(outcome.units[other]),
+            ));
+        }
         let winner = outcome.name(outcome.units[group[0]]).to_string();
         for at in &group[1..] {
             units[*at].placement = Placement::Skipped(format!("output-collision: {winner}"));
         }
     }
+    Ok(())
 }
 
-/// Places every unit of `outcome`.
-pub fn lay_out(outcome: &Outcome, paths: &PathMap, search: &Search) -> Layout {
+/// Places every unit of `outcome`. Fails with a message when an entry of
+/// `[build].entry_classes` cannot compile from its own directory.
+pub fn lay_out(
+    outcome: &Outcome,
+    paths: &PathMap,
+    search: &Search,
+    settings: &BuildSettings,
+) -> Result<Layout, String> {
     let declared: Vec<Declared> = parallel::map(&outcome.units, |id| {
         let path = outcome.name(*id);
         if is_class_unit(path) {
@@ -167,10 +206,13 @@ pub fn lay_out(outcome: &Outcome, paths: &PathMap, search: &Search) -> Layout {
             Placement::Compiles { .. } if search.beside_source() && crate::paths::windows::is_library_or_absolute(path) => {
                 Placement::Skipped("outside-root: r-code beside the source needs a source below the workspace root".to_string())
             }
-            Placement::Compiles { name, .. } if search.beside_source() => Placement::Compiles {
-                name,
-                output: path.to_string(),
-            },
+            Placement::Compiles { name, mode, .. } if search.beside_source() => {
+                Placement::Compiles {
+                    name,
+                    output: path.to_string(),
+                    mode,
+                }
+            }
             placement => placement,
         }
     });
@@ -190,8 +232,22 @@ pub fn lay_out(outcome: &Outcome, paths: &PathMap, search: &Search) -> Layout {
             },
         )
         .collect();
-    skip_collisions(outcome, &mut units);
-    Layout { propaths, units }
+    let shared = propaths.len();
+    let context = own_directory::Context {
+        outcome,
+        paths,
+        search,
+        listed: &settings.entry_classes,
+        excludes: &settings.excludes,
+    };
+    let own = own_directory::apply(&context, &mut propaths, &mut units)?;
+    skip_collisions(outcome, &mut units)?;
+    Ok(Layout {
+        propaths,
+        shared,
+        units,
+        own,
+    })
 }
 
 /// The PROPATH search of the workspace, with the worker's DLC default entries
@@ -216,17 +272,29 @@ pub fn search(
     ))
 }
 
-/// Why each unit of `outcome` cannot compile where it is, by position in
-/// `Outcome::units`, from the paths and the configuration alone. The DLC
-/// default entries come after every workspace entry, so they cannot hold or
-/// shadow a unit under the root; a unit outside the root is never judged.
-/// `None` when the include paths are unusable.
-pub fn skips(workspace: &BuildWorkspace, outcome: &Outcome) -> Option<Vec<Option<String>>> {
+/// What the paths and the configuration alone say about each unit.
+pub struct Skips {
+    /// Why each unit cannot compile where it is, by position in
+    /// `Outcome::units`.
+    pub reasons: Vec<Option<String>>,
+    /// The positions of the units that compile from their own directory.
+    pub own: Vec<usize>,
+}
+
+/// Why each unit of `outcome` cannot compile where it is, from the paths and
+/// the configuration alone. The DLC default entries come after every
+/// workspace entry, so they cannot hold or shadow a unit under the root; a
+/// unit outside the root is never judged. `Ok(None)` when the include paths
+/// are unusable, `Err` with the message when an entry of
+/// `[build].entry_classes` cannot compile from its own directory.
+pub fn skips(workspace: &BuildWorkspace, outcome: &Outcome) -> Result<Option<Skips>, String> {
     let settings = &workspace.settings;
     let paths = PathMap::new(&settings.root, settings.dlc.as_deref());
-    let search = search(workspace, &paths, Vec::new()).ok()?;
-    let layout = lay_out(outcome, &paths, &search);
-    let skips = layout
+    let Ok(search) = search(workspace, &paths, Vec::new()) else {
+        return Ok(None);
+    };
+    let layout = lay_out(outcome, &paths, &search, settings)?;
+    let reasons = layout
         .units
         .into_iter()
         .zip(&outcome.units)
@@ -239,7 +307,10 @@ pub fn skips(workspace: &BuildWorkspace, outcome: &Outcome) -> Option<Vec<Option
             _ => None,
         })
         .collect();
-    Some(skips)
+    Ok(Some(Skips {
+        reasons,
+        own: layout.own,
+    }))
 }
 
 #[cfg(test)]

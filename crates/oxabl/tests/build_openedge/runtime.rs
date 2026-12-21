@@ -16,6 +16,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 use crate::class_binding::cycle_class;
+use crate::common::built::unit;
 use crate::common::cache;
 use crate::common::openedge::compile::{Compile, Options, compile_workspace_with};
 use crate::common::openedge::mask::Mask;
@@ -368,6 +369,58 @@ impl Runtime {
                     "DEFINE VARIABLE o AS Progress.Lang.Object NO-UNDO.\no = DYNAMIC-NEW \"{class}\" ().\nPUT UNFORMATTED \"SAYS \" o:ToString() SKIP."
                 ),
             ),
+        }
+    }
+}
+
+/// `[build].entry_classes`: a class with no package below `src/api`, under the PROPATH entry
+/// `src`. The compiler refuses its relative name (error 12629). The build compiles the listed
+/// class by its file name from its own directory, and the runtime loads that r-code by the class
+/// name with the directory of the r-code on its PROPATH. Two classes of one name keep their own
+/// r-code.
+#[test]
+#[ignore = "needs a real AVM; see the module docs"]
+fn an_entry_class_compiles_from_its_own_directory_and_the_runtime_loads_its_rcode() {
+    const CLASSES: [(&str, &str); 2] = [("api", "one"), ("web", "two")];
+    for (beside_source, rcode_root) in [(false, "build/r/src"), (true, "src")] {
+        let mut runtime = Runtime::new();
+        if beside_source {
+            runtime.workspace.beside_source();
+        }
+        for (directory, text) in CLASSES {
+            runtime.workspace.write(
+                &format!("src/{directory}/Handler.cls"),
+                &class_says("Handler", text),
+            );
+        }
+        let printed = runtime.session(&["src"], &runtime.comp("api/Handler.cls", "refused"));
+        assert!(
+            printed.contains("api/Handler.cls ERR") && printed.contains("MSG 12629 "),
+            "{printed}"
+        );
+        runtime
+            .workspace
+            .add_build_key("entry_classes = [\"src/api/Handler.cls\", \"src/web/Handler.cls\"]");
+
+        runtime.workspace.build(&[], 0);
+
+        let plan = runtime.workspace.plan();
+        for (directory, text) in CLASSES {
+            let source = format!("src/{directory}/Handler.cls");
+            let handler = unit(&plan, &source);
+            assert_eq!(handler["compile_mode"], "own-directory", "{plan}");
+            assert_eq!(handler["action"], "up-to-date", "{plan}");
+            assert!(handler["key"].is_string(), "{plan}");
+            let entry = format!("{rcode_root}/{directory}");
+            assert!(runtime.workspace.exists(&format!("{entry}/Handler.r")));
+            if beside_source {
+                runtime.workspace.remove(&source);
+            }
+            let printed = runtime.session(
+                &[&entry],
+                "DEFINE VARIABLE o AS Progress.Lang.Object NO-UNDO.\no = DYNAMIC-NEW \"Handler\" ().\nPUT UNFORMATTED \"SAYS \" o:ToString() SKIP.",
+            );
+            assert_eq!(said(&printed), [text], "{entry}: {printed}");
         }
     }
 }

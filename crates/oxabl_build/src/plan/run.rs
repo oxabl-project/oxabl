@@ -127,7 +127,7 @@ pub fn plan(workspace: &BuildWorkspace, request: &PlanRequest) -> Result<PlanRep
         .and_then(|keyed| keyed.environment_record.clone());
     // The plan judges every unit by its result, and a skipped unit has none.
     let skips = match &keyed {
-        None => crate::key::layout::skips(workspace, &outcome),
+        None => crate::key::layout::skips(workspace, &outcome).map_err(BuildError::Usage)?,
         Some(_) => None,
     };
     let mut plan = decide(

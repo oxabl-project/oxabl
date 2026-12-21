@@ -45,6 +45,9 @@ pub struct Faults {
     pub watch: Vec<PathBuf>,
     /// Receives `<unit> <XREF mode>` for each compiled unit (`FAKE_AVM_XREF_LOG`).
     pub xref_log: Option<PathBuf>,
+    /// Receives `<unit> <PROPATH entry>...` for each compiled unit
+    /// (`FAKE_AVM_PROPATH_LOG`).
+    pub propath_log: Option<PathBuf>,
     /// Time each compile takes (`FAKE_AVM_COMPILE_MS`).
     pub compile_time: Option<Duration>,
     /// Text that changes the raw digest and not the image (`FAKE_AVM_RAW_SALT`).
@@ -110,6 +113,7 @@ impl Faults {
                 .map(|paths| std::env::split_paths(&paths).collect())
                 .unwrap_or_default(),
             xref_log: std::env::var_os("FAKE_AVM_XREF_LOG").map(PathBuf::from),
+            propath_log: std::env::var_os("FAKE_AVM_PROPATH_LOG").map(PathBuf::from),
             compile_time: std::env::var("FAKE_AVM_COMPILE_MS")
                 .ok()
                 .and_then(|ms| ms.parse().ok())

@@ -87,7 +87,7 @@ pub fn environment_identity(
 /// Every section of the key material except the last, `worker`.
 pub fn material_without_worker(expected: &Value, unit: &Value, environment: &[u8; 32]) -> Vec<u8> {
     let mut m = Vec::new();
-    str_(&mut m, "unit");
+    str_(&mut m, unit["section"].as_str().unwrap_or("unit"));
     str_(&mut m, unit["path"].as_str().unwrap());
     str_(&mut m, unit["compile_name"].as_str().unwrap());
     m.extend_from_slice(&unhex(unit["content"].as_str().unwrap()));

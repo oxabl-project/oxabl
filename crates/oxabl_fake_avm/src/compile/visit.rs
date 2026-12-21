@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::outcome::{Outcome, Read};
 use super::resolve::{self, Found};
-use super::scan::{Fault, scan};
+use super::scan::{Fault, Scan, scan};
 use super::{Compiler, output};
 use crate::faults::Faults;
 
@@ -51,6 +51,26 @@ fn sha256_hex(bytes: &[u8]) -> String {
 fn class_of_unit(name: &str) -> Option<String> {
     name.strip_suffix(".cls")
         .map(|stem| stem.replace('/', ".").to_ascii_lowercase())
+}
+
+/// Error 12629: the class a unit writes must be the class its compile name
+/// gives, exact in case. A unit whose text writes no `CLASS` name keeps the
+/// name its compile gives it.
+fn check_class_name(unit: &str, found: &Found, text: &Scan, out: &mut Outcome) {
+    let Some(derived) = unit.strip_suffix(".cls").map(|stem| stem.replace('/', ".")) else {
+        return;
+    };
+    let Some((written, row)) = &text.class_statement else {
+        return;
+    };
+    if *written != derived {
+        out.fail(
+            &found.shown,
+            *row,
+            12629,
+            &format!("Class name {written} does not match the compile name {unit}"),
+        );
+    }
 }
 
 impl Compiler {
@@ -103,10 +123,11 @@ impl Compiler {
             true => bytes.iter().map(|byte| char::from(*byte)).collect(),
             false => String::from_utf8_lossy(&bytes).into_owned(),
         };
+        let found_in_text = scan(&text);
         if is_unit {
             out.source = text.clone();
+            check_class_name(unit, found, &found_in_text, out);
         }
-        let found_in_text = scan(&text);
         for raw in &found_in_text.xref_raw {
             out.xref_raw.extend_from_slice(raw);
         }

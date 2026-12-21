@@ -998,6 +998,109 @@
       "sources": "include_paths = [\"src\"]",
       "unit": "src/a.p",
       "unit_content": "a03f86102c599f6536b9255109836ae9946fadd4f97a5398353f547717b3c7c2"
+    },
+    {
+      "compile_name": "Handler.cls",
+      "dlc_files": {},
+      "env": {
+        "dlc_dir": "dlc",
+        "env": {
+          "dlc": "/usr/dlc",
+          "dlc_version": "OpenEdge Release 12.8.9"
+        },
+        "parameters": [
+          "-cpstream UTF-8"
+        ]
+      },
+      "environment_identity": "9756aae65ac295ac9ae9d284896e7610740056637d9811e9f297284c2ec4b6a3",
+      "expected": {
+        "closure": [],
+        "databases": [],
+        "openedge": [
+          "OpenEdge Release 12.8.9",
+          "12.8"
+        ],
+        "options": [
+          [
+            "attr-space",
+            "false"
+          ],
+          [
+            "generate-md5",
+            "false"
+          ],
+          [
+            "languages",
+            ""
+          ],
+          [
+            "min-size",
+            "false"
+          ],
+          [
+            "options",
+            ""
+          ],
+          [
+            "stream-io",
+            "false"
+          ],
+          [
+            "v6frame",
+            "false"
+          ]
+        ],
+        "outputs": [
+          "rcode"
+        ],
+        "parameters": [
+          [
+            "-cpstream",
+            "UTF-8"
+          ]
+        ],
+        "platform": [
+          "UNIX",
+          "TTY",
+          "yes",
+          "64"
+        ],
+        "propath": [
+          [
+            "$OUT",
+            "dir"
+          ],
+          [
+            "src/api",
+            "dir"
+          ],
+          [
+            "src",
+            "dir"
+          ]
+        ],
+        "session": [
+          "UTF-8",
+          "UTF-8",
+          "BASIC",
+          "BASIC",
+          "mdy",
+          "1950",
+          ".",
+          ","
+        ]
+      },
+      "extra_config": "[build]\nentry_classes = [\"src/api/Handler.cls\"]\n",
+      "files": {
+        "src/api/Handler.cls": "CLASS Handler:\nEND CLASS.\n"
+      },
+      "material_hex": "1200000000000000756e69742d6f776e2d6469726563746f727913000000000000007372632f6170692f48616e646c65722e636c730b0000000000000048616e646c65722e636c732462da82d8926417a4471ba72200101250ea58ea1c8e5aef889d82baec3c7ade0700000000000000636c6f737572650000000000000000070000000000000070726f7061746803000000000000000400000000000000244f5554030000000000000064697207000000000000007372632f6170690300000000000000646972030000000000000073726303000000000000006469720b00000000000000656e7669726f6e6d656e749756aae65ac295ac9ae9d284896e7610740056637d9811e9f297284c2ec4b6a307000000000000006f7074696f6e7307000000000000000a00000000000000617474722d7370616365050000000000000066616c73650c0000000000000067656e65726174652d6d6435050000000000000066616c736509000000000000006c616e677561676573000000000000000008000000000000006d696e2d73697a65050000000000000066616c736507000000000000006f7074696f6e730000000000000000090000000000000073747265616d2d696f050000000000000066616c7365070000000000000076366672616d65050000000000000066616c736507000000000000006f7574707574730100000000000000050000000000000072636f6465",
+      "mode": "own-directory",
+      "name": "own-directory-class",
+      "preprocessor": "databases = []",
+      "sources": "include_paths = [\"src\"]",
+      "unit": "src/api/Handler.cls",
+      "unit_content": "2462da82d8926417a4471ba72200101250ea58ea1c8e5aef889d82baec3c7ade"
     }
   ]
 }
