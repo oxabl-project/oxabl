@@ -101,6 +101,7 @@ mod semantic_tokens_lsp;
 mod signature_help_builtin_lsp;
 mod signature_help_include_lsp;
 mod signature_help_lsp;
+mod string_include_lsp;
 mod style_preset_lsp;
 mod token_cutoff_lsp;
 mod tools_lsp;

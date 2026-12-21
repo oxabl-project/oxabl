@@ -331,7 +331,7 @@ full lex, and counts the bytes that a request lexes; the unit test of
 their context.
 
 - The three `{` contexts (below) are checked first, also inside a string,
-  because the preprocessor expands `{1}` and `{&name}` in strings. Then a
+  because the preprocessor expands `{1}`, `{&name}` and `{file}` in strings. Then a
   cursor inside a `Comment` or `StringLiteral` token gives `null`.
 - A `.` right before the cursor (or before the word) that is joined to a name
   on its left (an identifier, or a keyword that is not reserved) is a

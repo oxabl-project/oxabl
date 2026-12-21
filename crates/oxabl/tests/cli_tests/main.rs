@@ -109,6 +109,7 @@ mod skill_rules;
 mod skill_toml;
 mod source_encoding_cli;
 mod strict_calls_probe_cli;
+mod string_include_cli;
 #[cfg(unix)]
 mod strip_appbuilder_cli;
 #[cfg(unix)]

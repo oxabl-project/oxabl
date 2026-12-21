@@ -95,9 +95,9 @@ fn multi_byte_characters_beside_trigger_bytes() {
 }
 
 #[test]
-fn a_file_include_in_a_string_stays_text_and_one_in_code_expands() {
-    expands_to("\"{in.i}\" {in.i}", "\"{in.i}\" INC");
-    expands_to("'{in.i}' // {in.i}\n{in.i}", "'{in.i}' // {in.i}\nINC");
+fn a_file_include_expands_in_a_string_and_in_code() {
+    expands_to("\"{in.i}\" {in.i}", "\"INC \" INC");
+    expands_to("'{in.i}' // {in.i}\n{in.i}", "'INC ' // {in.i}\nINC");
 }
 
 #[test]
