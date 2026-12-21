@@ -141,3 +141,25 @@ fn system_help_stays_a_name() {
     );
     assert_eq!(found, ["2 LINT0001 undefined symbol `missing`"]);
 }
+
+#[test]
+fn an_abbreviated_lock_mode_is_no_variable() {
+    no_findings(
+        "define variable hQuery as handle no-undo.\n\
+         hQuery:get-first(exclusive).\n\
+         hQuery:get-next(share, no-wait).\n\
+         hQuery:get-prev(EXCLUSIVE-L).\n\
+         hQuery:get-last(share-loc).\n\
+         hQuery:get-current(exclusive-lock).\n",
+    );
+}
+
+/// A word shorter than the shortest abbreviation is an ordinary name.
+#[test]
+fn a_word_short_of_a_lock_mode_is_still_a_name() {
+    let found = findings(
+        "define variable hQuery as handle no-undo.\n\
+         hQuery:get-first(exclusiv).\n",
+    );
+    assert_eq!(found, ["2 LINT0001 undefined symbol `exclusiv`"]);
+}

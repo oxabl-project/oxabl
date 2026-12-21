@@ -286,6 +286,15 @@ pub fn declare_pass(
 /// The `&IF` statement and arm index a declaration sits in, outermost first.
 type ArmPath = Vec<(NodeId, u32)>;
 
+/// True for a lock or wait option word, at any length the language accepts.
+/// `word` is in lower case.
+fn is_lock_option(word: &str) -> bool {
+    let abbreviates = |full: &str, least: &str| word.len() >= least.len() && full.starts_with(word);
+    matches!(word, "no-lock" | "no-wait")
+        || abbreviates("share-lock", "share")
+        || abbreviates("exclusive-lock", "exclusive")
+}
+
 /// Whether two arm paths sit in different arms of one `&IF`, so only one of
 /// them compiles.
 fn exclusive(a: &ArmPath, b: &ArmPath) -> bool {
@@ -5143,16 +5152,12 @@ impl<'a> ResolveWalker<'a> {
         // user variables. Soft-resolve as External so LINT0001 stays silent
         // (#58 second-pass residual).
         // The window states are reserved words too, and built-in values.
-        if matches!(
-            atom.as_ref(),
-            "no-lock"
-                | "share-lock"
-                | "exclusive-lock"
-                | "no-wait"
-                | "window-maximized"
-                | "window-minimized"
-                | "window-normal"
-        ) {
+        if is_lock_option(&atom)
+            || matches!(
+                atom.as_ref(),
+                "window-maximized" | "window-minimized" | "window-normal"
+            )
+        {
             self.references.insert(
                 expr_id,
                 Resolution::Unresolved {
