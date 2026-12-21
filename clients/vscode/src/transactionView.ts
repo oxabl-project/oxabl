@@ -114,7 +114,12 @@ export class TransactionView implements vscode.Disposable, vscode.TreeDataProvid
           this.showStatus();
         }
       }),
-      vscode.workspace.onDidCloseTextDocument((document) => this.forget(document.uri.toString())),
+      vscode.workspace.onDidCloseTextDocument((document) => {
+        this.forget(document.uri.toString());
+        // A change of the language mode closes the document and keeps its editor.
+        this.paintAll();
+        this.showActive();
+      }),
       vscode.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration("oxabl.transactionView")) {
           this.paintAll();
