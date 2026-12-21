@@ -981,3 +981,120 @@ fn the_own_directory_of_a_class_is_not_a_propath_that_other_units_must_resolve_u
         );
     }
 }
+
+#[test]
+fn an_entry_whose_r_code_path_is_the_path_of_another_unit_is_refused() {
+    // The class would take the r-code of the procedure: `.cls` sorts before
+    // `.p`, so the collision rule would skip the unit that is not listed.
+    let workspace = handler();
+    workspace.beside_source();
+    workspace.write("src/api/Handler.p", "MESSAGE \"p\".\n");
+
+    refused_everywhere(
+        &workspace,
+        HANDLER_PATH,
+        "has the r-code path of src/api/Handler.p",
+    );
+}
+
+#[test]
+fn an_entry_that_would_lose_its_r_code_path_to_another_unit_is_refused() {
+    let workspace = Built::with(
+        "directories = [\"lib\", \"src\"]\ninclude_paths = [\"lib\", \"src\"]",
+        "",
+    );
+    workspace.write(HANDLER_PATH, HANDLER);
+    workspace.write("lib/src/api/Handler.p", "MESSAGE \"p\".\n");
+    list(&workspace, &[HANDLER_PATH], "");
+
+    refused_everywhere(
+        &workspace,
+        HANDLER_PATH,
+        "has the r-code path of lib/src/api/Handler.p",
+    );
+}
+
+#[test]
+fn an_entry_written_in_another_case_names_the_unit_that_is_meant() {
+    let workspace = handler();
+    list(&workspace, &["src/api/handler.cls"], "");
+
+    refused_everywhere(
+        &workspace,
+        "src/api/handler.cls",
+        "the unit is `src/api/Handler.cls`; write the path in the letter case on disk",
+    );
+}
+
+#[test]
+fn a_listed_class_in_a_cycle_of_references_is_refused() {
+    let workspace = handler();
+    workspace.write(
+        HANDLER_PATH,
+        "CLASS Handler:\n  DEFINE VARIABLE m AS pkg.Mate NO-UNDO.\nEND CLASS.\n",
+    );
+    workspace.write(
+        "src/pkg/Mate.cls",
+        "CLASS pkg.Mate:\n  DEFINE VARIABLE h AS Handler NO-UNDO.\nEND CLASS.\n",
+    );
+
+    contradicted(
+        &workspace,
+        HANDLER_PATH,
+        "is the class that the unresolved name handler in src/pkg/Mate.cls gives",
+    );
+}
+
+#[test]
+fn a_reference_that_the_store_already_holds_contradicts_an_entry_added_later() {
+    let workspace = Built::new();
+    workspace.write(HANDLER_PATH, HANDLER);
+    workspace.write("src/y.p", "DEFINE VARIABLE h AS Handler NO-UNDO.\n");
+    workspace.build().succeeded();
+    workspace.clear_log();
+
+    list(&workspace, &[HANDLER_PATH], "");
+
+    contradicted(&workspace, HANDLER_PATH, "in src/y.p");
+}
+
+#[test]
+fn a_referencing_unit_that_is_excluded_later_no_longer_contradicts_the_entry() {
+    let workspace = Built::new();
+    workspace.write(HANDLER_PATH, HANDLER);
+    workspace.write("src/y.p", "DEFINE VARIABLE h AS Handler NO-UNDO.\n");
+    workspace.build().succeeded();
+    list(&workspace, &[HANDLER_PATH], "");
+    refused(&workspace.build(), HANDLER_PATH, "in src/y.p");
+
+    list(&workspace, &[HANDLER_PATH], "exclude = [\"src/y.p\"]");
+
+    workspace.build().succeeded();
+    assert!(workspace.exists("build/r/src/api/Handler.r"));
+}
+
+#[test]
+fn the_r_code_of_a_class_that_leaves_the_list_is_removed() {
+    for beside in [false, true] {
+        let workspace = handler();
+        let rcode = match beside {
+            true => {
+                workspace.beside_source();
+                "src/api/Handler.r"
+            }
+            false => "build/r/src/api/Handler.r",
+        };
+        workspace.build().succeeded();
+        assert!(workspace.exists(rcode), "{rcode}");
+
+        list(&workspace, &[], "");
+        workspace.build().succeeded();
+
+        assert!(!workspace.exists(rcode), "{rcode} stays after its entry");
+        let plan = workspace.plan();
+        assert_eq!(
+            skipped_with(&plan, HANDLER_PATH),
+            "package-root-not-on-propath: src/api"
+        );
+    }
+}

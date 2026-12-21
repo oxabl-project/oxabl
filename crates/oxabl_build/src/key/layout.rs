@@ -12,7 +12,8 @@ use rustc_hash::FxHashMap;
 use super::own_directory;
 use crate::config::{BuildSettings, BuildWorkspace};
 use crate::paths::propath::{
-    Placement, Search, base_directory, canonical_entry, derive_base, is_class_unit, place,
+    CompileMode, Placement, Search, base_directory, canonical_entry, derive_base, is_class_unit,
+    place,
 };
 use crate::paths::{Declared, PathMap, declared_name};
 use crate::refresh::{Outcome, parallel};
@@ -37,6 +38,18 @@ impl Placed {
     /// The name the class has: the one its text gives, else the derived one.
     pub fn class_name(&self) -> Option<&str> {
         self.declared.name().or(self.derived.as_deref())
+    }
+}
+
+impl Placed {
+    fn is_own_directory(&self) -> bool {
+        matches!(
+            self.placement,
+            Placement::Compiles {
+                mode: CompileMode::OwnDirectory,
+                ..
+            }
+        )
     }
 }
 
@@ -97,8 +110,9 @@ fn stem(name: &str) -> String {
 }
 
 /// Skips every unit of a group that shares an output with another, except the
-/// one with the smallest path.
-fn skip_collisions(outcome: &Outcome, units: &mut [Placed]) {
+/// one with the smallest path. Fails for a group with a class of
+/// `[build].entry_classes`: listing a class must not take the r-code of a unit.
+fn skip_collisions(outcome: &Outcome, units: &mut [Placed]) -> Result<(), String> {
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (at, placed) in units.iter().enumerate() {
         if let Placement::Compiles { output, .. } = &placed.placement {
@@ -110,11 +124,20 @@ fn skip_collisions(outcome: &Outcome, units: &mut [Placed]) {
             let (a, b) = (outcome.units[*a], outcome.units[*b]);
             outcome.name(a).cmp(outcome.name(b))
         });
+        let listed = group.iter().position(|at| units[*at].is_own_directory());
+        if let Some(listed) = listed {
+            let other = if listed == 0 { group[1] } else { group[0] };
+            return Err(own_directory::shares_output(
+                outcome.name(outcome.units[group[listed]]),
+                outcome.name(outcome.units[other]),
+            ));
+        }
         let winner = outcome.name(outcome.units[group[0]]).to_string();
         for at in &group[1..] {
             units[*at].placement = Placement::Skipped(format!("output-collision: {winner}"));
         }
     }
+    Ok(())
 }
 
 /// Places every unit of `outcome`. Fails with a message when an entry of
@@ -218,7 +241,7 @@ pub fn lay_out(
         excludes: &settings.excludes,
     };
     let own = own_directory::apply(&context, &mut propaths, &mut units)?;
-    skip_collisions(outcome, &mut units);
+    skip_collisions(outcome, &mut units)?;
     Ok(Layout {
         propaths,
         shared,

@@ -227,12 +227,14 @@ with `--probe` and in a build, before any compile:
 | a glob | `must be a path and not a glob; list each class by its path` |
 | not a `.cls` path | ``is not a class file: the path must end in `.cls` `` |
 | the same path twice | `is listed twice` |
+| a unit path in another letter case | ``is no unit of the build: the unit is `<path>`; write the path in the letter case on disk`` |
 | no such file | `is no unit of the build: there is no such file below the workspace root` |
 | excluded | `is excluded by [build].exclude or [workspace.sources].exclude, so it is no unit of the build` |
 | a file outside `[workspace.sources].directories` | `is no unit of the build: it is not below a directory of [workspace.sources].directories` |
 | the name is computed or conditional (an include or a preprocessor branch gives it) | `writes a CLASS name that is computed or conditional (...), so its compile name is not known` |
 | the unit compiles by its path already | `compiles by its path below a PROPATH entry, so it needs no entry; remove it from the list` |
 | the unit is skipped for another reason (`package-mismatch`, ...) | ``is skipped with `<reason>`, which an entry cannot change`` |
+| the r-code path of the class is that of another unit (`api/Handler.p` with the r-code beside the source, or a unit of that output name), ignoring case | `has the r-code path of <unit>, and only one of the two could keep its r-code; change the path of one of them, or remove the entry` |
 | the name has a package | `writes CLASS <name>, which has a package; add its package root to the PROPATH so that its path gives its name` |
 | the name is not the file name (exact case) | `writes CLASS <name>, which is not its file name <stem>; the compiler finds the class by its file name` |
 

@@ -40,6 +40,16 @@ fn refuse(entry: &str, reason: impl std::fmt::Display) -> String {
     format!("[build].entry_classes: `{entry}` {reason}")
 }
 
+/// The message of an entry whose r-code path is also that of `other`.
+pub(crate) fn shares_output(entry: &str, other: &str) -> String {
+    refuse(
+        entry,
+        format!(
+            "has the r-code path of {other}, and only one of the two could keep its r-code; change the path of one of them, or remove the entry"
+        ),
+    )
+}
+
 /// The file name of a unit path.
 fn file_name(unit: &str) -> &str {
     unit.rsplit_once('/').map_or(unit, |(_, name)| name)
@@ -51,6 +61,20 @@ fn not_a_unit(context: &Context<'_>, entry: &str) -> String {
         return refuse(
             entry,
             "is excluded by [build].exclude or [workspace.sources].exclude, so it is no unit of the build",
+        );
+    }
+    let outcome = context.outcome;
+    let other_case = outcome
+        .units
+        .iter()
+        .map(|id| outcome.name(*id))
+        .find(|unit| unit.eq_ignore_ascii_case(entry));
+    if let Some(unit) = other_case {
+        return refuse(
+            entry,
+            format!(
+                "is no unit of the build: the unit is `{unit}`; write the path in the letter case on disk"
+            ),
         );
     }
     let exists = std::fs::metadata(context.paths.absolute(entry)).is_ok_and(|meta| meta.is_file());
