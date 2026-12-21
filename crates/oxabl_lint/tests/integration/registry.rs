@@ -153,6 +153,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("DB002", "whole-index-scan", "strict.access", warning),
             ("DB005", "find-not-unique", "strict.access", warning),
             ("DB006", "unknown-use-index", "strict.access", warning),
+            ("DB007", "break-group-skipped", "strict.access", warning),
             ("NL001", "unknown-in-comparison", "strict.nulls", warning),
             ("NL002", "unknown-propagation", "strict.nulls", warning),
             ("NL003", "field-after-failed-find", "strict.nulls", warning),

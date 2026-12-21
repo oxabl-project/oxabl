@@ -14,11 +14,11 @@ use oxabl_semantic::{AnalysisContext, Semantic};
 
 use crate::df::DfInput;
 use crate::rules::{
-    CL001, CL002, CL003, CL004, CL005, CL006, CL007, DB001, DB002, DB005, DB006, HD001, HD002,
-    HD003, HD004, HD005, IG001, IG002, IG003, LINT0001, LINT0002, LINT0003, LINT0004, LINT0005,
-    LINT0006, LINT0007, LINT0008, LK001, LK002, LK003, LK004, NL001, NL002, NL003, NL004, NL005,
-    ST001, TX001, TX002, TX003, TX004, TX005, TX006, abbreviated_schema_name,
-    assigned_but_never_read, block_var_used_outside, create_misses_mandatory,
+    CL001, CL002, CL003, CL004, CL005, CL006, CL007, DB001, DB002, DB005, DB006, DB007, HD001,
+    HD002, HD003, HD004, HD005, IG001, IG002, IG003, LINT0001, LINT0002, LINT0003, LINT0004,
+    LINT0005, LINT0006, LINT0007, LINT0008, LK001, LK002, LK003, LK004, NL001, NL002, NL003, NL004,
+    NL005, ST001, TX001, TX002, TX003, TX004, TX005, TX006, abbreviated_schema_name,
+    assigned_but_never_read, block_var_used_outside, break_group_skipped, create_misses_mandatory,
     create_misses_unique_key, default_lock, delete_not_in_finally, dynamic_invoke,
     extent_out_of_range, field_after_failed_find, find_in_loop, find_not_unique,
     handle_not_deleted, implicit_transaction, lob_field_misuse, lock_outlives_transaction,
@@ -870,6 +870,19 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         unknown_use_index::DEFAULT_SEVERITY,
         unknown_use_index::check,
     ),
+    FnRule {
+        meta: RuleMeta::new(
+            DB007,
+            break_group_skipped::NAME,
+            break_group_skipped::GROUP,
+            break_group_skipped::DESCRIPTION,
+        )
+        .with_default_severity(break_group_skipped::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .context_free()
+        .reported_at_use_site(),
+        body: Body::Shared(break_group_skipped::check_shared),
+    },
     FnRule::over_null_values(
         RuleMeta::new(
             NL001,

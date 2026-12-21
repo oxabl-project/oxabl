@@ -486,6 +486,7 @@ Lint rules are in groups. The `LINT` rules are in the `default` group, which is 
 | DB002 | `whole-index-scan` | `strict.access` | a search of a database table that has a condition, when no condition brackets the index the compiler is expected to use, so it reads the whole index (a search with no condition is not reported) |
 | DB005 | `find-not-unique` | `strict.access` | a `FIND` of a database table with no `FIRST`, `LAST`, `NEXT` or `PREV` whose condition does not match every component of a unique index, so it can match more than one record |
 | DB006 | `unknown-use-index` | `strict.access` | a `USE-INDEX` that names no index of the table, or an index that is inactive (the compiler refuses an unknown name with error 229; an inactive index compiles and fails at run time with error 995) |
+| DB007 | `break-group-skipped` | `strict.access` | a `FIRST-OF` or `LAST-OF` in a `BREAK BY` loop that a condition on a field of the row can skip, with a `NEXT` or an `IF` around the test |
 | NL001 | `unknown-in-comparison` | `strict.nulls` | a possibly unknown variable used in an ordering comparison or condition |
 | NL002 | `unknown-propagation` | `strict.nulls` | a possibly unknown variable in arithmetic that is stored or displayed |
 | NL003 | `field-after-failed-find` | `strict.nulls` | a buffer field used after a `FIND ... NO-ERROR` that may have failed, with no `AVAILABLE` test |

@@ -6,6 +6,7 @@
 pub mod abbreviated_schema_name;
 pub mod assigned_but_never_read;
 pub mod block_var_used_outside;
+pub mod break_group_skipped;
 pub mod create_misses_mandatory;
 pub mod create_misses_unique_key;
 pub mod default_lock;
@@ -135,6 +136,8 @@ pub const DB002: &str = "DB002";
 pub const DB005: &str = "DB005";
 /// Diagnostic code for `unknown-use-index` (DB006).
 pub const DB006: &str = "DB006";
+/// Diagnostic code for `break-group-skipped` (DB007).
+pub const DB007: &str = "DB007";
 
 /// Diagnostic code for `field-after-failed-find` (NL003).
 pub const NL003: &str = "NL003";

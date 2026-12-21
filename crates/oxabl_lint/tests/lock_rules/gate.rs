@@ -68,6 +68,8 @@ const LK002: &str = "DO TRANSACTION:\n    FIND FIRST Customer EXCLUSIVE-LOCK.\n 
                      Customer.Name = \"x\".\nEND.\nMESSAGE \"done\".\n";
 const LK003: &str = "FOR EACH Customer NO-LOCK:\n    FIND CURRENT Customer EXCLUSIVE-LOCK.\n    \
      Customer.Name = \"x\".\nEND.\n";
+const DB007: &str = "FOR EACH Order NO-LOCK BREAK BY Order.CustNum:\n    \
+                     IF Order.OrderNum = 0 THEN NEXT.\n    IF FIRST-OF(Order.CustNum) THEN.\nEND.\n";
 const LK004: &str = "FIND FIRST Customer EXCLUSIVE-LOCK NO-ERROR.\nIF LOCKED Customer THEN.\n";
 const DB001: &str = "FOR EACH Order NO-LOCK:\n    FIND Customer WHERE Customer.CustNum = \
                      Order.CustNum NO-LOCK NO-ERROR.\nEND.\n";
@@ -148,6 +150,16 @@ fn lk004_after_a_lost_include() {
 #[test]
 fn lk004_with_an_unread_base_class() {
     silent_with_an_unread_base_class(oxabl_lint::locked_never_true::run, LK004);
+}
+
+#[test]
+fn db007_after_a_lost_include() {
+    silent_after_a_lost_include(oxabl_lint::break_group_skipped::run, DB007);
+}
+
+#[test]
+fn db007_with_an_unread_base_class() {
+    silent_with_an_unread_base_class(oxabl_lint::break_group_skipped::run, DB007);
 }
 
 #[test]

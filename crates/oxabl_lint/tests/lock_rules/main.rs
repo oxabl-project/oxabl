@@ -5,7 +5,7 @@
 //! `transaction-spans-ui` (TX003), `transaction-spans-call` (TX004) and
 //! `scope-widened` (TX005), the `strict.access` rules `find-in-loop`
 //! (DB001), `whole-index-scan` (DB002), `find-not-unique` (DB005) and
-//! `unknown-use-index` (DB006) over `oxabl_effects`, and the `strict.nulls` rule
+//! `unknown-use-index` (DB006) over `oxabl_effects`, `break-group-skipped` (DB007), and the `strict.nulls` rule
 //! `field-after-failed-find` (NL003) and `nullable-db-field` (NL004) over
 //! `oxabl_nulls`.
 //!
@@ -16,6 +16,7 @@ mod db001_find_in_loop;
 mod db002_whole_index_scan;
 mod db005_find_not_unique;
 mod db006_unknown_use_index;
+mod db007_break_group_skipped;
 mod doc_examples;
 mod gate;
 mod lk001_default_lock;

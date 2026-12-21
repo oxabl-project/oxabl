@@ -1104,6 +1104,7 @@ analysis the `LK` and `TX` rules use, and only when the rule is enabled. They ar
   name is judged apart from the access (`use-index-fault`), so a `ROWID`, an `OF` join the model
   cannot read, an unresolved name or `NOT f` in the phrase does not hide an unknown or inactive
   index.
+- **DB007** (a lost break group, `break-group-skipped`) does not read the effects: it reads the flow graph of the unit and the scope references. `FIRST-OF(f)` or `LAST-OF(f)` is true on one row of its group, so a condition that skips that row loses the group's work. The rule reports a test when an `IF` or `CASE` of the loop reads a field of the row and one way out of it reaches the end of the iteration without the same test while another reaches the test. The row is that of the last `EACH` phrase. A field named in the `BY` items up to the tested one holds for the whole group. A condition that calls `FIRST-OF`, `LAST-OF`, `FIRST` or `LAST`, or reads anything but a field of the row, is taken to be meant. So is a conjunction with the test in one condition (`IF line.qty > 0 AND FIRST-OF(line.item)`), which can ask about the first row. `LEAVE`, `RETURN` and a raised error end the loop, not the row.
 
 - **Regression run and correctness sample.** `oxabl check` of a copy of a large real-world codebase
   kept outside the repository (`strict.access` on) with the released 0.16.0 binary and with this

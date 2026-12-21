@@ -75,6 +75,7 @@
 //! | DB002 | [`whole_index_scan`]        | `strict.access`       | a search with a condition that brackets no index, so it reads the whole index |
 //! | DB005 | [`find_not_unique`]         | `strict.access`       | a `FIND` with no `FIRST` or `LAST` that does not match a unique index in full |
 //! | DB006 | [`unknown_use_index`]       | `strict.access`       | a `USE-INDEX` that names no index of the table, or an inactive index |
+//! | DB007 | [`break_group_skipped`]     | `strict.access`       | a `FIRST-OF` or `LAST-OF` that a condition on the row can skip |
 //! | NL001 | [`unknown_in_comparison`]   | `strict.nulls`        | a local that may hold `?` in an ordering comparison or as a condition |
 //! | NL002 | [`unknown_propagation`]     | `strict.nulls`        | a local that may hold `?` in arithmetic whose result is stored or displayed |
 //! | NL003 | [`field_after_failed_find`] | `strict.nulls`        | a buffer field used after a `FIND ... NO-ERROR` that may have failed |
@@ -126,11 +127,11 @@ pub use registry::{
     groups,
 };
 pub use rules::{
-    CL001, CL002, CL003, CL004, CL005, CL006, CL007, DB001, DB002, DB005, DB006, HD001, HD002,
-    HD003, HD004, HD005, IG001, IG002, IG003, LINT0001, LINT0002, LINT0003, LINT0004, LINT0005,
-    LINT0006, LINT0007, LINT0008, LK001, LK002, LK003, LK004, NL001, NL002, NL003, NL004, NL005,
-    ST001, TX001, TX002, TX003, TX004, TX005, TX006, abbreviated_schema_name,
-    assigned_but_never_read, block_var_used_outside, create_misses_mandatory,
+    CL001, CL002, CL003, CL004, CL005, CL006, CL007, DB001, DB002, DB005, DB006, DB007, HD001,
+    HD002, HD003, HD004, HD005, IG001, IG002, IG003, LINT0001, LINT0002, LINT0003, LINT0004,
+    LINT0005, LINT0006, LINT0007, LINT0008, LK001, LK002, LK003, LK004, NL001, NL002, NL003, NL004,
+    NL005, ST001, TX001, TX002, TX003, TX004, TX005, TX006, abbreviated_schema_name,
+    assigned_but_never_read, block_var_used_outside, break_group_skipped, create_misses_mandatory,
     create_misses_unique_key, default_lock, delete_not_in_finally, dynamic_invoke,
     extent_out_of_range, field_after_failed_find, find_in_loop, find_not_unique,
     handle_not_deleted, implicit_transaction, lob_field_misuse, lock_outlives_transaction,

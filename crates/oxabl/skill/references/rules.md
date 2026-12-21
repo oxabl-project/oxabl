@@ -55,6 +55,7 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | DB002 | `whole-index-scan` | `strict.access` | A search with a condition that brackets no index, so it reads the whole index. |
 | DB005 | `find-not-unique` | `strict.access` | A FIND with no FIRST, LAST, NEXT or PREV whose condition does not match a unique index in full. |
 | DB006 | `unknown-use-index` | `strict.access` | A USE-INDEX that names no index of the table, or an inactive index. |
+| DB007 | `break-group-skipped` | `strict.access` | A FIRST-OF or LAST-OF test in a BREAK BY loop that a NEXT or a condition on the row can skip, so the group's work never runs. |
 | HD001 | `handle-not-deleted` | `strict.handles` | A dynamic object that some path loses without deleting it. |
 | HD002 | `delete-not-in-finally` | `strict.handles` | A delete that an error between the create and the delete skips. |
 | HD003 | `persistent-procedure-leak` | `strict.handles` | A persistent procedure that nothing deletes, or that a public method runs into the same private field again on every call. |
