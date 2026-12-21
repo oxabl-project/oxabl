@@ -2,8 +2,9 @@
 
 use std::fmt::Write;
 
-use oxabl_effects::{Access, FieldSet, Join, Shape, summary::SummaryLock};
+use oxabl_effects::{Access, FieldSet, Join, Op, Shape, summary::SummaryLock};
 use oxabl_scope::{Lock, Table};
+use rustc_hash::FxHashMap;
 use serde::Serialize;
 
 use crate::EffectFile;
@@ -126,6 +127,23 @@ impl Fields {
         }
     }
 
+    /// Add the fields of another part of the same statement.
+    fn add(&mut self, set: &FieldSet) {
+        for (into, from) in [
+            (&mut self.read, &set.read),
+            (&mut self.written, &set.written),
+            (&mut self.except, &set.except),
+        ] {
+            for field in from {
+                if !into.contains(field) {
+                    into.push(field.clone());
+                }
+            }
+        }
+        self.all_read |= set.all_read;
+        self.all_written |= set.all_written;
+    }
+
     fn is_empty(&self) -> bool {
         self.read.is_empty() && self.written.is_empty() && !self.all_read && !self.all_written
     }
@@ -220,10 +238,20 @@ impl EffectFile {
             .enumerate()
             .filter(|(i, _)| root_offset.is_none() || Some(*i) == selected)
             .map(|(i, u)| {
-                let effects = self
-                    .effects
-                    .unit_effects(u.unit)
-                    .map(|e| {
+                let mut effects: Vec<Effect> = Vec::new();
+                // The row of each statement that assigns into a buffer: an
+                // `ASSIGN` of ten fields is one update.
+                let mut assigned = FxHashMap::default();
+                for e in self.effects.unit_effects(u.unit) {
+                    let key = (e.op == Op::Update).then(|| e.stmt.zip(e.buffer)).flatten();
+                    if let Some(key) = key {
+                        let row = *assigned.entry(key).or_insert(effects.len());
+                        if let Some(fields) = effects.get_mut(row).and_then(|r| r.fields.as_mut()) {
+                            fields.add(&e.fields);
+                            continue;
+                        }
+                    }
+                    effects.push({
                         let (index, reason) = match &e.access {
                             Some(Access::Index(c)) => (
                                 Some(c.name.clone()),
@@ -255,8 +283,8 @@ impl EffectFile {
                             fields: Some(Fields::of(&e.fields)),
                             joins: Some(e.joins.iter().map(|j| join_row(j, &line)).collect()),
                         }
-                    })
-                    .collect();
+                    });
+                }
                 let summary = &self.summaries()[i];
                 let inherited = summary
                     .effects

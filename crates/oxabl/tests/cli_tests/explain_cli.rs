@@ -134,3 +134,62 @@ fn an_include_file_read_alone_does_not_name_an_index_for_a_bare_word() {
     let unit = explain("f.p");
     assert!(unit.contains("index=k"), "{unit}");
 }
+
+#[test]
+fn one_assign_is_one_update_per_buffer() {
+    let tmp = fixture();
+    std::fs::write(
+        tmp.path().join("schema.df"),
+        "ADD TABLE \"Customer\"
+ADD FIELD \"CustNum\" OF \"Customer\" AS integer
+ADD FIELD \"Name\" OF \"Customer\" AS character
+",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("assign.p"),
+        "DEFINE BUFFER bOne FOR Customer.
+DEFINE BUFFER bTwo FOR Customer.
+DO TRANSACTION:
+    CREATE bOne.
+    ASSIGN bOne.CustNum = 1
+           bOne.Name    = \"a\"
+           bTwo.Name    = \"b\"
+           bOne.CustNum = 2.
+    IF bOne.CustNum = 1 THEN ASSIGN bOne.Name = \"c\". ELSE ASSIGN bOne.CustNum = 3.
+    bOne.Name = \"d\".
+END.
+",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+        .current_dir(tmp.path())
+        .args(["explain", "assign.p", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let updates: Vec<(u64, Vec<&str>)> = value["units"][0]["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|effect| effect["operation"] == "update")
+        .map(|effect| {
+            let written = effect["fields"]["written"].as_array().unwrap();
+            (
+                effect["line"].as_u64().unwrap(),
+                written.iter().map(|f| f.as_str().unwrap()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        updates,
+        [
+            (5, vec!["CustNum", "Name"]),
+            (7, vec!["Name"]),
+            (9, vec!["Name"]),
+            (9, vec!["CustNum"]),
+            (10, vec!["Name"]),
+        ]
+    );
+}

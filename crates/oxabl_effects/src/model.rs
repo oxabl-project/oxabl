@@ -1,6 +1,6 @@
 //! The data model: effects, index choices, units and their calls.
 
-use oxabl_ast::Span;
+use oxabl_ast::{NodeId, Span};
 use oxabl_flow::{BlockId, UnitId, UnitKind};
 use oxabl_index::calls::{CallKind, CallTarget};
 use oxabl_scope::{BufferId, Lock, ReadKind, Table, UpdateKind};
@@ -267,6 +267,8 @@ pub struct Effect {
     pub at: Span,
     /// The statement the effect is in (for a write, the same as `at`).
     pub statement: Span,
+    /// The statement's node, which the writes of one `ASSIGN` share.
+    pub stmt: Option<NodeId>,
     pub table: Table,
     pub op: Op,
     /// The statement form of a read; `None` for a write.

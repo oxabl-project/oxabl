@@ -40,6 +40,7 @@ unit procedure bumpBalance @13
 Each line is `<direct|transitive>: <operation> <table> <lock> <shape> [@line] [index=NAME (reason)] [via ROUTINE]`.
 
 - `direct`: what this unit's own statements do. `transitive`: the unit plus everything it calls, merged per table, operation and lock.
+- The `update`s of one statement into one buffer are one line: an `ASSIGN` of ten fields is one update, whose `fields` list the ten and whose line is the first field's. A `CREATE` and the `ASSIGN` after it are two lines.
 - A `direct` line can have two kinds of line under it. `fields: read a, b; written c` lists the fields of the effect's own buffer that the statement shows: the `WHERE`, `BY` and `OF` fields of a read, the field of an assignment. `read all` and `written all` stand for a whole record (`UPDATE b`, `IMPORT b`, `BUFFER-COPY` with no `USING` list). `join: CustNum eq customer.CustNum (where)` lists a comparison of a search with a field of another buffer (`where`, or `of` for an `OF` phrase, with `, or` when the comparison is a branch of an `OR`).
 - `summary: partial` means the transitive list may miss effects; the `unknown:` lines under it say why.
 

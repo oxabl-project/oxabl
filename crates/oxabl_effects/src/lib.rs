@@ -436,6 +436,7 @@ pub fn analyze_file(
             block: read.block,
             at: read.at,
             statement: statement.unwrap_or(read.at),
+            stmt: Some(read.stmt),
             table: read.table.clone(),
             op: Op::Read,
             read: Some(read.kind),
@@ -454,6 +455,11 @@ pub fn analyze_file(
     }
 
     // Writes.
+    let write_stmts: FxHashMap<u32, oxabl_ast::NodeId> = scopes
+        .references()
+        .iter()
+        .filter_map(|r| Some((r.at.start, r.stmt?)))
+        .collect();
     for u in scopes.updates() {
         let op = match u.update.kind {
             UpdateKind::Create => Op::Create,
@@ -472,6 +478,7 @@ pub fn analyze_file(
             block: u.block,
             at: u.update.at,
             statement: u.update.at,
+            stmt: write_stmts.get(&u.update.at.start).copied(),
             table: scopes.buffer(b).table.clone(),
             op,
             read: None,

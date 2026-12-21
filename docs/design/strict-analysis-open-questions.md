@@ -1135,6 +1135,8 @@ What the later slices need:
   `partial`, `recursive`, and `effects`. An effect has `table`, `operation`, `lock`, `shape`,
   `line`, `index`, `reason`, and `via`. Inherited effects have no search site or index;
   `via` names the first callee. Unknown indexes have a null index and an explicit reason.
+  The direct `update`s of one statement into one buffer are one effect, with all their fields;
+  the effects model keeps one for each field.
   Direct temp-table reads use the `tt:` prefix; summaries exclude temp-table effects.
   This new document does not change the existing analyze or check envelopes.
 - **Still needed: summaries in `analyze`.** Add a section from the shared provider, with an
