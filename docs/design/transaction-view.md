@@ -41,7 +41,7 @@ A file that reaches encrypted source has no entry at all, and `incomplete` says 
 
 A call does not make its caller a transaction block, so it gives no `unknown`. A transaction that a caller of the file opened is not in the answer.
 
-In an include file read alone, the main block belongs to the includer, so `incomplete` is set. With a selected include context, the blocks come from the root, as the diagnostics do. A block is in the answer only when its start and its end are both in the file. The main block of a root file is the whole file: an include reference can be its first or its last text.
+In an include file read alone, the main block belongs to the includer, so `incomplete` is set. With a selected include context, the blocks come from the root, as the diagnostics do. A block is in the answer only when its start and its end are both in the file. The main block of a root file is the whole file: an include reference can be its first or its last text. A transaction or unknown block that lines of the file run in, and that has no entry, sets `incomplete`.
 
 ## VS Code
 

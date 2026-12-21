@@ -728,3 +728,60 @@ fn a_header_that_a_preprocessor_name_ends_keeps_its_block() {
     assert_eq!(block["range"]["end"]["line"], json!(3), "{answer:#}");
     assert_eq!(answer["incomplete"], json!(null), "{answer:#}");
 }
+
+#[test]
+fn a_block_that_does_not_start_and_end_in_the_file_is_not_denied() {
+    let root = workspace(
+        INCLUDES,
+        &[
+            ("head.i", "DO TRANSACTION:\n"),
+            ("tail.i", "END.\n"),
+            ("whole.i", "DO TRANSACTION:\n    CREATE customer.\nEND.\n"),
+            ("head.p", "{head.i}\n    CREATE customer.\nEND.\n"),
+            (
+                "tail.p",
+                "DO TRANSACTION:\n    CREATE customer.\n{tail.i}\n",
+            ),
+            ("whole.p", "DISPLAY 1.\n{whole.i}\n"),
+            (
+                "opened.p",
+                "&SCOPED-DEFINE OPEN DO TRANSACTION:\n{&OPEN}\n    CREATE customer.\nEND.\n",
+            ),
+            (
+                "closed.p",
+                "&SCOPED-DEFINE DONE END.\nDO TRANSACTION:\n    CREATE customer.\n{&DONE}\n",
+            ),
+            (
+                "library.i",
+                "PROCEDURE wipe:\n    FOR EACH customer:\n        DELETE customer.\n    END.\n\
+                 END PROCEDURE.\n",
+            ),
+            ("uses.p", "DISPLAY 1.\n{library.i}\n"),
+        ],
+    );
+    let mut session = Session::start(root.path());
+    for name in ["head.p", "tail.p", "whole.p", "opened.p", "closed.p"] {
+        open(&mut session, root.path(), name);
+        let answer = result(&mut session, root.path(), name);
+        let why = answer["incomplete"].as_str().unwrap_or_default();
+        assert!(why.contains("include"), "{name}: {answer:#}");
+    }
+    // A routine that an include holds covers no line of the file.
+    open(&mut session, root.path(), "uses.p");
+    let answer = result(&mut session, root.path(), "uses.p");
+    assert_eq!(answer["incomplete"], json!(null), "{answer:#}");
+}
+
+#[test]
+fn a_can_find_holds_no_lock() {
+    let program = "DO TRANSACTION:\n    IF CAN-FIND(FIRST invoice) THEN CREATE customer.\nEND.\n";
+    let root = workspace("", &[("check.p", program)]);
+    let mut session = Session::start(root.path());
+    open(&mut session, root.path(), "check.p");
+    let answer = result(&mut session, root.path(), "check.p");
+    assert_eq!(
+        entry(&answer, "explicit", "DO TRANSACTION")["locks"],
+        json!([{"table": "customer", "lock": "exclusive-lock"}]),
+        "{answer:#}"
+    );
+}

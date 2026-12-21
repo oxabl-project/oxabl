@@ -244,10 +244,23 @@ impl<'a> Builder<'a> {
 
     fn view(&self) -> TransactionView {
         let mut entries = Vec::new();
+        let mut dropped = None;
         for (ui, unit) in self.scopes.units().iter().enumerate() {
             for block in &unit.blocks {
-                if let Some(found) = self.transaction(unit, block) {
-                    entries.extend(self.entry(ui, unit, block.id, found));
+                let Some(found) = self.transaction(unit, block) else {
+                    continue;
+                };
+                if let Some(entry) = self.entry(ui, unit, block.id, found) {
+                    entries.push(entry);
+                } else if self.places.site.is_some()
+                    && (unit.kind == UnitKind::Main || self.written(unit.span))
+                {
+                    // Lines of a shown root run in it, though it has no entry.
+                    // A shown include says more of its root by itself.
+                    dropped = Some(
+                        "a transaction block, or its start or end, comes from an include or a \
+                         preprocessor name",
+                    );
                 }
             }
         }
@@ -258,7 +271,7 @@ impl<'a> Builder<'a> {
         TransactionView {
             blocks: self.nest(entries),
             unknown_scopes,
-            incomplete: self.unjudged.or(fragment).map(str::to_string),
+            incomplete: self.unjudged.or(fragment).or(dropped).map(str::to_string),
         }
     }
 
