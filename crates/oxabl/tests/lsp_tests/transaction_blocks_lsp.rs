@@ -694,3 +694,24 @@ fn the_main_block_has_its_header_outside_the_routines() {
     let main = entry(&answer, "procedureWide", "main block");
     assert_eq!(main["headRange"]["start"]["line"], json!(3), "{answer:#}");
 }
+
+#[test]
+fn a_routine_whose_header_an_include_writes_is_not_part_of_the_main_block() {
+    let root = workspace(
+        INCLUDES,
+        &[
+            ("open.i", "PROCEDURE {1}:\n"),
+            (
+                "split.p",
+                "CREATE customer.\n{open.i helper}\n    DISPLAY 1.\nEND PROCEDURE.\n",
+            ),
+        ],
+    );
+    let mut session = Session::start(root.path());
+    open(&mut session, root.path(), "split.p");
+    let answer = result(&mut session, root.path(), "split.p");
+    let main = entry(&answer, "procedureWide", "main block");
+    let excluded = &main["excludedRanges"][0];
+    assert_eq!(excluded["start"]["line"], json!(1), "{answer:#}");
+    assert_eq!(excluded["end"]["line"], json!(3), "{answer:#}");
+}

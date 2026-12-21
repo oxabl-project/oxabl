@@ -445,13 +445,7 @@ impl<'a> Builder<'a> {
         let excluded = self
             .routines_of(unit)
             .filter(|u| block.span.start <= u.span.start && u.span.end <= block.span.end)
-            .filter_map(|u| {
-                let inner = self.trim(u.span);
-                Some(Span {
-                    start: self.start_of(inner)?,
-                    end: self.end_of(inner)?,
-                })
-            })
+            .filter_map(|u| self.routine_range(u))
             .collect();
         Some(Entry {
             unit: ui,
@@ -507,6 +501,31 @@ impl<'a> Builder<'a> {
             .units()
             .iter()
             .filter(move |u| u.parent == Some(id))
+    }
+
+    /// The lines of the routine `u` in the shown file. In a shown root, an
+    /// include can write the header or the end of a routine whose other text
+    /// the root wrote; a routine that an include holds has no lines there.
+    fn routine_range(&self, u: &UnitScopes) -> Option<Span> {
+        let span = self.trim(u.span);
+        if self.places.site.is_some() && self.written(span) {
+            return self.extent(span);
+        }
+        Some(Span {
+            start: self.start_of(span)?,
+            end: self.end_of(span)?,
+        })
+    }
+
+    /// Whether the shown file's own bytes wrote a token of `span`.
+    fn written(&self, span: Span) -> bool {
+        self.code(span).any(|t| {
+            let span = Span {
+                start: t.start,
+                end: t.end,
+            };
+            (self.places.own)(span).is_some()
+        })
     }
 
     /// The tokens of `span` that are not comments.
