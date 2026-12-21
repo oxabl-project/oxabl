@@ -236,7 +236,8 @@ pub enum StatementKind {
     /// Items are the expressions in the message body. SET/UPDATE targets are
     /// variables that receive user input (e.g., button responses).
     Message {
-        /// Expressions in the message body.
+        /// The expressions the statement evaluates, in source order: the body,
+        /// the `TITLE` of `VIEW-AS` and the window of `IN WINDOW`.
         items: ExprList,
         /// Variables bound by SET or UPDATE clauses.
         set_targets: Vec<Identifier>,

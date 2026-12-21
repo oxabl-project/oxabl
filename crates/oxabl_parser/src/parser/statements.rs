@@ -5784,6 +5784,7 @@ impl Parser<'_> {
             && !self.check(Kind::Set)
             && !self.check(Kind::Update)
             && !self.check(Kind::Period)
+            && !self.at_in_window()
             && !self.at_end()
         {
             // Recognize SKIP / SKIP(n) as formatting directives — don't treat as identifiers
@@ -5804,16 +5805,21 @@ impl Parser<'_> {
             items.push(self.parse_expression()?);
         }
 
-        // Parse optional VIEW-AS ALERT-BOX clause — skip over without failing
+        // Of VIEW-AS ALERT-BOX only the TITLE expression is read.
         if self.check(Kind::ViewAs) {
             self.advance();
-            // Skip tokens until we hit SET, UPDATE, or period
             while !self.check(Kind::Set)
                 && !self.check(Kind::Update)
                 && !self.check(Kind::Period)
+                && !self.at_in_window()
                 && !self.at_end()
             {
-                self.advance();
+                if self.check(Kind::Title) {
+                    self.advance();
+                    items.push(self.parse_expression()?);
+                } else {
+                    self.advance();
+                }
             }
         }
 
@@ -5822,6 +5828,11 @@ impl Parser<'_> {
         // Parse optional SET or UPDATE variable list
         if self.check(Kind::Set) || self.check(Kind::Update) {
             self.parse_message_set_or_update(&mut set_targets, &mut fields)?;
+        }
+        if self.at_in_window() {
+            self.advance();
+            self.advance();
+            items.push(self.parse_expression()?);
         }
 
         self.expect_period("Expected '.' after MESSAGE statement")?;
@@ -5832,6 +5843,10 @@ impl Parser<'_> {
             set_targets,
             fields,
         }))
+    }
+
+    fn at_in_window(&self) -> bool {
+        self.check(Kind::KwIn) && self.peek_at(1).kind == Kind::Window
     }
 
     /// `SET` / `UPDATE` target list at the end of a `MESSAGE` statement.

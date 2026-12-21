@@ -15,6 +15,7 @@ mod session;
 #[path = "../class_members_ws/mod.rs"]
 mod ws;
 
+mod accepted_forms_cli;
 mod analyze_collector;
 mod baseline_cli;
 mod block_definitions_cli;
