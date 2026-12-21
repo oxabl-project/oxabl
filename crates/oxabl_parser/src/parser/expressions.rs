@@ -688,6 +688,9 @@ impl Parser<'_> {
             | Kind::Yes
             | Kind::No
             | Kind::Question => self.parse_literal_primary(),
+            Kind::WindowMaximized => Ok(self.parse_constant_name("window-maximized")),
+            Kind::WindowMinimized => Ok(self.parse_constant_name("window-minimized")),
+            Kind::WindowNormal => Ok(self.parse_constant_name("window-normal")),
             // Include file reference in expression position: {file.i}
             Kind::IncludeReference => Ok(self.parse_include_ref_primary()),
             // Include positional argument reference in expression position: {1}
@@ -1380,6 +1383,17 @@ impl Parser<'_> {
         }
 
         Ok(self.expr(ExpressionKind::Identifier(identifier)))
+    }
+
+    /// A reserved word that names a built-in value. The name is the full
+    /// word, so an abbreviation needs no table after the parser.
+    fn parse_constant_name(&mut self, name: &str) -> ExprId {
+        let token = self.advance();
+        let identifier = Identifier {
+            span: tok_span(&token),
+            name: self.intern(name),
+        };
+        self.expr(ExpressionKind::Identifier(identifier))
     }
 
     /// One call argument: `[INPUT|OUTPUT|INPUT-OUTPUT] [TABLE|TABLE-HANDLE|DATASET|

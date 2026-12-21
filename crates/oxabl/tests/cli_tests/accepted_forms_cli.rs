@@ -70,3 +70,15 @@ fn message_reads_its_title_and_its_window() {
         ));
     }
 }
+
+#[test]
+fn the_window_state_constants_are_values() {
+    no_findings(
+        "define variable hWin as handle no-undo.\n\
+         hWin = current-window.\n\
+         if hWin:window-state = window-minimized\n\
+         \x20 or hWin:window-state = WINDOW-MAXIM\n\
+         \x20 or hWin:window-state = window-normal then\n\
+         \x20 hWin:window-state = window-maximized.\n",
+    );
+}

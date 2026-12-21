@@ -5143,9 +5143,16 @@ impl<'a> ResolveWalker<'a> {
         // `can_be_identifier`; they are reserved words so they cannot be
         // user variables. Soft-resolve as External so LINT0001 stays silent
         // (#58 second-pass residual).
+        // The window states are reserved words too, and built-in values.
         if matches!(
             atom.as_ref(),
-            "no-lock" | "share-lock" | "exclusive-lock" | "no-wait"
+            "no-lock"
+                | "share-lock"
+                | "exclusive-lock"
+                | "no-wait"
+                | "window-maximized"
+                | "window-minimized"
+                | "window-normal"
         ) {
             self.references.insert(
                 expr_id,
