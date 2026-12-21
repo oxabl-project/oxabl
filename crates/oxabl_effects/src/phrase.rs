@@ -131,18 +131,21 @@ impl<'a> Reader<'a> {
     /// Whether the criteria of `phrase` use the variable `name`: the word on
     /// its own, not as a field of a buffer or an attribute of a handle.
     pub fn names(&self, phrase: &Phrase, name: &str) -> bool {
-        let member = |i: usize| {
-            i > 0
-                && matches!(self.toks[i - 1].kind, Kind::Period | Kind::Colon)
-                && self.touches_next(i - 1)
-                && !self.ends(i - 1)
-        };
-        let qualifier = |i: usize| {
-            self.touches_next(i) && self.toks[i + 1].kind == Kind::Period && !self.ends(i + 1)
-        };
-        phrase.criteria.clone().is_some_and(|mut criteria| {
-            criteria.any(|i| self.text(i).eq_ignore_ascii_case(name) && !member(i) && !qualifier(i))
-        })
+        phrase
+            .criteria
+            .clone()
+            .is_some_and(|mut criteria| criteria.any(|i| self.is_name(i, name)))
+    }
+
+    /// Whether the token at `i` is the word `name` on its own.
+    pub fn is_name(&self, i: usize, name: &str) -> bool {
+        let member = i > 0
+            && matches!(self.toks[i - 1].kind, Kind::Period | Kind::Colon)
+            && self.touches_next(i - 1)
+            && !self.ends(i - 1);
+        let qualifier =
+            self.touches_next(i) && self.toks[i + 1].kind == Kind::Period && !self.ends(i + 1);
+        self.text(i).eq_ignore_ascii_case(name) && !member && !qualifier
     }
 
     /// The end of a possibly dotted name starting at `i`, and its text.

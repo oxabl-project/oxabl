@@ -31,6 +31,7 @@ mod dump;
 mod dump_fields;
 mod fields;
 mod join;
+mod loop_key;
 mod model;
 mod phrase;
 mod select;
@@ -41,8 +42,8 @@ pub mod xref_xml;
 pub use fields::MAX_FIELD_USES;
 pub use model::{
     Access, Effect, EffectUnknown, FieldAccess, FieldList, FieldSet, FieldUse, FindForm,
-    IndexChoice, IndexReason, IndexUnknown, Join, JoinKind, JoinOp, Op, RecordUse, RecordUseKind,
-    RowidKey, Shape, TableNameUse, TieBreak, UnitCall, UnitEffects, UseIndexFault,
+    IndexChoice, IndexReason, IndexUnknown, Join, JoinKind, JoinOp, LoopKey, Op, RecordUse,
+    RecordUseKind, RowidKey, Shape, TableNameUse, TieBreak, UnitCall, UnitEffects, UseIndexFault,
 };
 
 use oxabl_ast::{
@@ -56,6 +57,7 @@ use oxabl_scope::{FileScopes, ReadKind, Table, UnknownReason, UpdateKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
 
+use loop_key::LoopKeys;
 use phrase::Reader;
 use select::{Context, Idx, Search, TableInfo};
 
@@ -290,6 +292,9 @@ pub fn analyze_file(
     // Reads of a table the loaded schema does not have: the table is not
     // known, so the unit's effects are not established, as for a write.
     let mut unknown_reads: Vec<(UnitId, Span, EffectUnknown)> = Vec::new();
+    let dynamic = dynamic_access(&reader);
+    let mut keys =
+        LoopKeys::new(flow, scopes, &reader, calls, &decls.variables).with_dynamic(&dynamic);
     for read in scopes.reads() {
         if schema.is_some() && matches!(read.table, Table::Unknown(_)) {
             let reason = if read.unplaced {
@@ -384,6 +389,23 @@ pub fn analyze_file(
         }
         let per_row_of = per_row_of.filter(|_| depth > 0);
         let shape = Shape::from_depth(depth);
+        let find = find_form(&reader, read, name_tok);
+        let loop_key = match (read.kind, per_row_of, &phrase) {
+            (ReadKind::Find | ReadKind::CanFind, Some(lp), Some(p))
+                if !hidden && matches!(read.table, Table::Database(_)) =>
+            {
+                let info = table_info(&read.table, schema, &decls, &mut tables).ok();
+                keys.of(&loop_key::Search {
+                    read,
+                    phrase: p,
+                    find,
+                    lp,
+                    counter: loops.counter(read.unit, lp),
+                    table: info.as_deref(),
+                })
+            }
+            _ => None,
+        };
         let (fields, joins) = match phrase
             .as_ref()
             .filter(|_| with_fields && searches && !hidden)
@@ -444,8 +466,9 @@ pub fn analyze_file(
             shape,
             per_row_of,
             counted_loop: per_row_of.is_some_and(|b| loops.counter(read.unit, b).is_some()),
+            loop_key,
             access,
-            find: find_form(&reader, read, name_tok),
+            find,
             use_index: phrase.as_ref().and_then(|p| p.use_index.clone()),
             use_index_fault,
             buffer: read.buffer,
@@ -486,6 +509,7 @@ pub fn analyze_file(
             shape: Shape::from_depth(depth),
             per_row_of,
             counted_loop: per_row_of.is_some_and(|b| loops.counter(u.unit, b).is_some()),
+            loop_key: None,
             access: None,
             find: None,
             use_index: None,
@@ -525,7 +549,7 @@ pub fn analyze_file(
             unknown(w.unit, r, w.unknown.at);
         }
     }
-    for (at, unit) in dynamic_access(&reader)
+    for (at, unit) in dynamic
         .into_iter()
         .filter_map(|at| locate(flow, at.start).map(|(u, _)| (at, u)))
     {

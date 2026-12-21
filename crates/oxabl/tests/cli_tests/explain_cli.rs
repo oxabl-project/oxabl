@@ -193,3 +193,49 @@ END.
         ]
     );
 }
+
+#[test]
+fn a_search_in_a_loop_says_what_its_key_depends_on() {
+    let tmp = fixture();
+    std::fs::write(
+        tmp.path().join("schema.df"),
+        "ADD TABLE \"Customer\"
+ADD FIELD \"CustNum\" OF \"Customer\" AS integer
+
+ADD TABLE \"Order\"
+ADD FIELD \"CustNum\" OF \"Order\" AS integer
+",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("loop.p"),
+        "DEFINE BUFFER bCust FOR Customer.
+FOR EACH Order NO-LOCK:
+    FIND Customer WHERE Customer.CustNum = Order.CustNum NO-LOCK NO-ERROR.
+    FIND bCust WHERE bCust.CustNum = 1 NO-LOCK NO-ERROR.
+END.
+",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+        .current_dir(tmp.path())
+        .args(["explain", "loop.p", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let keys: Vec<serde_json::Value> = value["units"][0]["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|effect| effect["loop_key"].clone())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            serde_json::Value::Null,
+            serde_json::json!({"kind": "row", "on": ["Order.CustNum"]}),
+            serde_json::json!({"kind": "invariant"}),
+        ]
+    );
+}

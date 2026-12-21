@@ -30,8 +30,16 @@
 //! END.
 //! ```
 //!
-//! A join drops the rows that have no match; `OUTER-JOIN` keeps them. When the
-//! record does not depend on the row, read it once before the loop.
+//! A join drops the rows that have no match; `OUTER-JOIN` keeps them.
+//!
+//! The finding says which kind of search it is, when `oxabl_effects` can tell
+//! (`Effect::loop_key`), since the two need different fixes:
+//!
+//! - **invariant**: the search names nothing that the loop changes, the loop
+//!   does not write the table or move the buffer, the read takes no lock and
+//!   the loop calls nothing. Read the record once before the loop;
+//! - **keyed on a row**: the key uses a record the loop reads, or the counter.
+//!   The message names it (`` keyed on `OrderLine.ItemNum` ``).
 //!
 //! # What is and is not reported
 //!
@@ -71,7 +79,7 @@
 
 use oxabl_ast::StmtList;
 use oxabl_common::{Diagnostic, Severity};
-use oxabl_effects::{Access, FileEffects, Op, RowidKey};
+use oxabl_effects::{Access, FileEffects, LoopKey, Op, RowidKey};
 use oxabl_scope::{FileScopes, ReadKind, Table};
 use oxabl_semantic::AnalysisContext;
 
@@ -143,31 +151,44 @@ pub fn check(
             ReadKind::CanFind => "an existence check",
             _ => "a database request",
         };
-        let (each, help) = if e.counted_loop {
-            (
-                "iteration",
-                "Read the whole range with one `FOR EACH` before the loop, or load the records \
-                 into a temp-table once and search that.",
-            )
-        } else {
-            (
-                "row",
-                "Join the table into the loop's query (`FOR EACH a NO-LOCK, FIRST b WHERE ... \
-                 NO-LOCK:`; `OUTER-JOIN` keeps rows with no match), or read it once before the \
-                 loop when it does not depend on the row.",
-            )
-        };
-        diags.push(warning(
-            ctx,
-            DB001,
-            format!(
-                "{form} of `{}` runs once per {each} of {}: {what} for every {each} (N+1)",
-                quote(ctx.source, e.at),
-                describe_block(ctx.source, unit, lp),
+        let each = if e.counted_loop { "iteration" } else { "row" };
+        let head = format!(
+            "{form} of `{}` runs once per {each} of {}",
+            quote(ctx.source, e.at),
+            describe_block(ctx.source, unit, lp),
+        );
+        let (message, help) = match &e.loop_key {
+            Some(LoopKey::Invariant) => (
+                format!(
+                    "{head}, but its key does not depend on any {each} of the loop: \
+                     {what} repeated for every {each}"
+                ),
+                "Read the record once before the loop.",
             ),
-            help.to_string(),
-            e.at,
-        ));
+            key => {
+                let keyed = match key {
+                    Some(LoopKey::Row(names)) => format!("keyed on `{}`, ", names.join("`, `")),
+                    _ => String::new(),
+                };
+                let help = if e.counted_loop {
+                    "Read the whole range with one `FOR EACH` before the loop, or load the \
+                     records into a temp-table once and search that."
+                } else if key.is_some() {
+                    "Join the table into the loop's query (`FOR EACH a NO-LOCK, FIRST b \
+                     WHERE ... NO-LOCK:`; `OUTER-JOIN` keeps rows with no match), or load the \
+                     records into a temp-table once and search that."
+                } else {
+                    "Join the table into the loop's query (`FOR EACH a NO-LOCK, FIRST b \
+                     WHERE ... NO-LOCK:`; `OUTER-JOIN` keeps rows with no match), or read it \
+                     once before the loop when it does not depend on the row."
+                };
+                (
+                    format!("{head}: {keyed}{what} for every {each} (N+1)"),
+                    help,
+                )
+            }
+        };
+        diags.push(warning(ctx, DB001, message, help.to_string(), e.at));
     }
     diags
 }

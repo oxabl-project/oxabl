@@ -243,6 +243,17 @@ pub enum RowidKey {
     Field,
 }
 
+/// What the key of a search inside a loop depends on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoopKey {
+    /// The search names nothing that the loop changes, and the loop does not
+    /// write the table: every pass asks for the same record.
+    Invariant,
+    /// The key uses a record that the loop reads, or its counter, under these
+    /// names as written.
+    Row(Vec<String>),
+}
+
 /// The form of a `FIND`: which record of the matches it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FindForm {
@@ -282,6 +293,9 @@ pub struct Effect {
     pub per_row_of: Option<BlockId>,
     /// [`per_row_of`](Self::per_row_of) is a counted loop (`i = a TO b`).
     pub counted_loop: bool,
+    /// For a `FIND` or `CAN-FIND` of a database table in a loop, what its key
+    /// depends on; `None` when that is not established.
+    pub loop_key: Option<LoopKey>,
     /// How a search finds its records. `None` for a write, a `GET`, and
     /// `FIND CURRENT`, which do not search.
     pub access: Option<Access>,

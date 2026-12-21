@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use oxabl_effects::{Access, FieldSet, Join, Op, Shape, summary::SummaryLock};
+use oxabl_effects::{Access, FieldSet, Join, LoopKey, Op, Shape, summary::SummaryLock};
 use oxabl_scope::{Lock, Table};
 use rustc_hash::FxHashMap;
 use serde::Serialize;
@@ -91,6 +91,25 @@ struct Effect {
     /// The comparisons with a field of another buffer; direct effects only.
     #[serde(skip_serializing_if = "Option::is_none")]
     joins: Option<Vec<JoinRow>>,
+    /// What the key of a search in a loop depends on; direct effects only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    loop_key: Option<LoopKeyRow>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+enum LoopKeyRow {
+    Invariant,
+    Row { on: Vec<String> },
+}
+
+impl LoopKeyRow {
+    fn of(key: &LoopKey) -> LoopKeyRow {
+        match key {
+            LoopKey::Invariant => LoopKeyRow::Invariant,
+            LoopKey::Row(names) => LoopKeyRow::Row { on: names.clone() },
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -282,6 +301,7 @@ impl EffectFile {
                             via: None,
                             fields: Some(Fields::of(&e.fields)),
                             joins: Some(e.joins.iter().map(|j| join_row(j, &line)).collect()),
+                            loop_key: e.loop_key.as_ref().map(LoopKeyRow::of),
                         }
                     });
                 }
@@ -305,6 +325,7 @@ impl EffectFile {
                         via: e.via.and_then(|n| self.callee_name(n)).map(str::to_owned),
                         fields: None,
                         joins: None,
+                        loop_key: None,
                     })
                     .collect();
                 Unit {

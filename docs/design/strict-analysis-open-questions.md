@@ -920,6 +920,7 @@ phrase (the parser keeps only the first phrase's `WHERE`).
 | A3 | A statement's shape is **once** with no record loop or counted loop of its unit around it, **per row** with one, **nested(d)** with `d`. A `FOR` phrase does not count its own block; a joined phrase counts the `EACH` phrases before it in the same statement. The statement that drives a query loop does not count that loop. | Inferred. | `shapes.p` |
 | A4 | Shapes stop at the unit: a statement in an internal procedure has the shape it has there. Through a call, the callee's shapes add the depth of the call site (8.6). | Inferred. | `calls.p` |
 | A5 | A `CAN-FIND` in the header of a `FOR` block is placed in the block around it (S8): its shape does not count the loop, though the compiler evaluates it per candidate row. | Inferred; known to under-count. | `shapes.p` |
+| A6 | The **key** of a search in a loop. Keyed on a row: an operand of the `WHERE` or `OF` names a record that a read of the loop positions, or the loop's counter. Invariant: every operand is a literal, a field of the searched table, a record the loop neither reads nor changes, or a variable the loop names only in search criteria; and the read takes no lock, does not move (`NEXT`/`PREV`), shares its buffer with nothing the loop does, and the loop calls nothing, writes no table of that name and reaches none through a handle. A call, attribute, method or any other operand is not followed. Otherwise the search is not classified. | Proposed: an analysis choice, not a language rule. | `db001_find_in_loop.rs` |
 
 ### 8.4 Operations
 
@@ -1042,6 +1043,7 @@ analysis the `LK` and `TX` rules use, and only when the rule is enabled. They ar
   domain; a find whose `RECID` is a field of another database table follows a stored reference and
   is reported: I15), a `CAN-FIND` in a loop's header (A5), a read in a routine the loop calls (A4), temp-tables, no schema, and files with
   a file-level Unknown (section 7.7).
+  The finding classifies the search when it can (A6): the two kinds need different fixes.
 - **DB002** (whole-index scan, `whole-index-scan`) rests on I7 and I18. A search of a table of the
   loaded schema that has a condition (a `WHERE`, an `OF` or a key value) and whose chosen index has
   no bracket. With `USE-INDEX`, the forced index has no bracket. Left out: a search with no condition
