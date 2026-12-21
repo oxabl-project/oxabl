@@ -392,6 +392,8 @@ fn find_or_start_daemon(
     const RESTART_FIRST: Duration = Duration::from_millis(250);
     const RESTART_MAX: Duration = Duration::from_secs(1);
 
+    #[cfg(unix)]
+    oxabl_daemon::registry::check_socket_location(root)?;
     let limit = progress.deadline;
     let mut quiet_until = Instant::now() + START_QUIET;
     let mut restart_interval = RESTART_FIRST;

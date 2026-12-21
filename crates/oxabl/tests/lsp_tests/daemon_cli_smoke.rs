@@ -367,6 +367,37 @@ fn a_daemon_exit_mid_session_is_reported_by_the_editor_shim() {
     );
 }
 
+/// No daemon can bind a socket path over the limit, so a client says so itself, with
+/// the path, its length and what to change, and starts no daemon.
+#[cfg(unix)]
+#[test]
+fn a_socket_path_over_the_limit_ends_the_client_at_once() {
+    let root = tempfile::tempdir().expect("a workspace root");
+    let cache = tempfile::tempdir().expect("a cache root");
+    let base = cache.path().join("d".repeat(120));
+    std::fs::create_dir(&base).expect("a long base directory");
+
+    let mut editor = Editor::start(root.path(), &base);
+    let status = exits_within(&mut editor.child.0, Duration::from_secs(15))
+        .expect("the editor shim gives up");
+    assert!(!status.success());
+    let stderr = editor.stderr(Duration::from_secs(5));
+    let registration = registration_path_in(root.path(), &base);
+    let socket = registration.with_extension("sock");
+    for part in [
+        format!("{} bytes and the limit is 107", socket.as_os_str().len()),
+        socket.display().to_string(),
+        "XDG_RUNTIME_DIR".to_string(),
+        "TMPDIR".to_string(),
+    ] {
+        assert!(stderr.contains(&part), "the error names `{part}`: {stderr}");
+    }
+    assert!(
+        !stderr.contains("oxabl daemon:"),
+        "the client starts no daemon: {stderr}"
+    );
+}
+
 /// An upgrade leaves the old daemon running: the editor's new language server must
 /// stop it and serve the root from a daemon of its own build. The old daemon read
 /// `oxabl.toml` with its own rules, so joining it rejected settings the new build

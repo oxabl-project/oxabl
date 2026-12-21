@@ -1105,6 +1105,16 @@ pub fn remove_stale_socket(socket_path: &Path) -> io::Result<()> {
     ipc::remove_stale(&dir, &ipc::Endpoint::from_path(socket_path))
 }
 
+/// Refuse a root whose socket path does not fit `sun_path`. A client asks before it
+/// looks for a daemon: none can bind that path, so a start and a wait are of no use.
+/// Every other fault of the path is left to discovery, which names it.
+#[cfg(unix)]
+pub fn check_socket_location(
+    workspace_root: &Path,
+) -> Result<(), oxabl_daemon_protocol::PathTooLong> {
+    socket_path_for(workspace_root).map_or(Ok(()), |path| check_socket_path_fits(&path))
+}
+
 /// Write the registration for a daemon now serving `workspace_root`.
 ///
 /// Replaces whatever was there. A client only ever reaches this point after finding
