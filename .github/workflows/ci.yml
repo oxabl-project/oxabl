@@ -147,6 +147,8 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           toolchain: stable
+          # The tigerstyle tests of `xtask` run clippy.
+          components: clippy
           bins: cargo-nextest@0.9.152
       - uses: actions/download-artifact@v4
         if: needs.changes.outputs.scoped != 'true'
