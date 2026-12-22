@@ -89,14 +89,13 @@ impl Navigation<'_, '_> {
                 .any(|(_, table)| table.field(word).is_some())
     }
 
-    /// Whether `word`, which ends at `end` in or with the token at `at`, is a
+    /// Whether `word`, which ends at `end` in or with the first of `tokens`, is a
     /// database that a dot joins to a name, and so no short form of the object
     /// that is renamed: before a field, a table of that database, or a use that
     /// the search found. A keyword splits a dotted name into tokens.
     fn qualifies_database(
         &self,
         tokens: &[Token],
-        at: usize,
         (word, end): (&str, u32),
         field: bool,
         covered: &dyn Fn(u32, u32) -> bool,
@@ -106,7 +105,7 @@ impl Navigation<'_, '_> {
             return false;
         };
         let after = end + 1;
-        let next = tokens[at..]
+        let next = tokens
             .iter()
             .find(|token| token.start <= after && after < token.end)
             .and_then(|token| self.word_of(token).get((after - token.start) as usize..))
@@ -159,7 +158,8 @@ impl Navigation<'_, '_> {
                 }
                 let start = token.start + u32::try_from(here).ok()?;
                 let end = start + u32::try_from(word.len()).ok()?;
-                let qualifier = self.qualifies_database(tokens, at, (word, end), field, &covered);
+                let qualifier =
+                    self.qualifies_database(&tokens[at..], (word, end), field, &covered);
                 if !qualifier
                     && !covered(start, end)
                     && !self.declared_at(start, word)

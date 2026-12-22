@@ -325,17 +325,14 @@ impl Lens {
 
 /// The lens thread: a title for each queued lens, from the index that is built.
 fn serve(queue: &Receiver<Job>, context: &Context, shared: &Arc<Shared>) {
-    // The gaps of the pass the last title read, found once for the pass.
-    let gaps: Mutex<Option<(u64, GapSummary)>> = Mutex::new(None);
-    let databases: Mutex<DocumentDatabases> = Mutex::default();
+    let kept = Kept::default();
     for job in queue {
         let id = job.id.clone();
         let lens = job.lens.clone();
         let answered = oxabl_common::catch_panic(|| {
             let label = || format!("df-lens {}", job.data.uri);
             let title = oxabl_common::test_tally::within(label, || {
-                let kept = (&gaps, &databases);
-                title_for(context, shared, kept, (&job.data.uri, &job.object))
+                title_for(context, shared, &kept, (&job.data.uri, &job.object))
             });
             oxabl_daemon::references::report_tally(&label());
             title.map(|found| (found, job))
@@ -360,6 +357,14 @@ fn serve(queue: &Receiver<Job>, context: &Context, shared: &Arc<Shared>) {
 struct DatabaseUse {
     database: Option<String>,
     found: ObjectUse,
+}
+
+/// What the lens thread keeps between titles.
+#[derive(Default)]
+struct Kept {
+    /// The gaps of the pass the last title read, found once for the pass.
+    gaps: Mutex<Option<(u64, GapSummary)>>,
+    databases: Mutex<DocumentDatabases>,
 }
 
 /// The databases of each `.df` document that a title asked about, for one
@@ -394,7 +399,7 @@ impl DocumentDatabases {
 fn title_for(
     context: &Context,
     shared: &Shared,
-    (gaps, databases): (&Mutex<Option<(u64, GapSummary)>>, &Mutex<DocumentDatabases>),
+    kept: &Kept,
     (uri, object): (&str, &SchemaObject),
 ) -> Option<Vec<DatabaseUse>> {
     let Some(latest) = oxabl_daemon::usage::latest_built(&context.host, &context.root) else {
@@ -408,8 +413,12 @@ fn title_for(
             let config = sessions.get(&context.root)?.database().config();
             Some(Arc::clone(&config.pipeline))
         })?;
-        let mut kept = databases.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.of(&pipeline, uri)?
+        let mut databases = kept
+            .databases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        databases
+            .of(&pipeline, uri)?
             .iter()
             .map(|database| object.in_database(database))
             .collect()
@@ -426,7 +435,7 @@ fn title_for(
                 | SchemaObject::Index { .. } => object_use(
                     latest.index(),
                     latest.schema(),
-                    &summary(gaps, pass, &latest),
+                    &summary(&kept.gaps, pass, &latest),
                     object,
                 ),
             }?;

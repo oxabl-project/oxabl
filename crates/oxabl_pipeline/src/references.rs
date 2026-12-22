@@ -2049,7 +2049,10 @@ impl Navigation<'_, '_> {
         let mut at = span.start;
         let mut places = Vec::new();
         for part in text.split('.') {
-            let end = at + part.len() as u32;
+            let Ok(len) = u32::try_from(part.len()) else {
+                break;
+            };
+            let end = at.saturating_add(len);
             if end < span.end && part.eq_ignore_ascii_case(name) {
                 places.push((at, end));
             }
