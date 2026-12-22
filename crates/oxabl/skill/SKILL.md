@@ -66,6 +66,15 @@ To list the units a change to an include or class reaches (no OpenEdge, no compi
 oxabl build --plan --files src/inc/ledger.i
 ```
 
+To find code that nothing calls (internal procedures, functions, public and protected members):
+
+```sh
+oxabl unused
+oxabl unused src/orders/post.p --json
+```
+
+A row says `nothing calls it`, or that the answer is incomplete and why (`RUN VALUE`, `DYNAMIC-INVOKE`, an override, a `SUBSCRIBE`). Do not delete an incomplete row without reading each reason. No row knows the callers outside the workspace, so ask before you delete anything that another application can call. `[workspace.unused]` (`entry_files`, `entry_names`) leaves known entry points out.
+
 ## With an MCP host
 
 When the host has the oxabl MCP server registered, its tools (`check`, `definition`, `references`, `hover`, `outline`, `workspace_symbols`, `explain`) answer the same questions as the commands above, by file and position, and read the editor's unsaved text. Prefer them to a grep for a name's uses. Register the server (`oxabl mcp`) as `references/mcp.md` shows.

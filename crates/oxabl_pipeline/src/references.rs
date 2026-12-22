@@ -2672,7 +2672,7 @@ pub(crate) fn file_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn virtual_span(span: Span) -> VirtualSpan {
+pub(crate) fn virtual_span(span: Span) -> VirtualSpan {
     VirtualSpan {
         start: span.start,
         end: span.end,

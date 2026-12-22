@@ -132,6 +132,7 @@ mod trigger_buffers_cli;
 mod undefined_macro_expansion;
 mod unjudged_symbols_reporting;
 mod unseen_qualifier_cli;
+mod unused_cli;
 mod unused_in_skipped_branch_cli;
 mod user_text_cli;
 mod var_modifiers_cli;

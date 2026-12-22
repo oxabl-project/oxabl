@@ -85,6 +85,24 @@ pub struct WorkspaceSection {
     /// (`[workspace.baseline]`).
     #[serde(default)]
     pub baseline: BaselineConfig,
+
+    /// What `oxabl unused` leaves out (`[workspace.unused]`).
+    #[serde(default)]
+    pub unused: UnusedConfig,
+}
+
+/// The `[workspace.unused]` table: the entry points that something outside the
+/// workspace calls. `oxabl unused` does not report them. The files that
+/// `[build].entry_classes` lists are entry files too.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct UnusedConfig {
+    /// Files whose routines and members are entry points, as globs relative to
+    /// the workspace root, as `[workspace.sources].exclude`.
+    pub entry_files: Vec<String>,
+    /// Names of routines and members that are entry points, as globs, in any
+    /// case, such as `local-*`.
+    pub entry_names: Vec<String>,
 }
 
 /// The `[workspace.baseline]` table.
@@ -1053,6 +1071,7 @@ impl WorkspaceConfig {
                 preprocessor: PreprocessorConfig::default(),
                 features: FeaturesConfig::default(),
                 baseline: BaselineConfig::default(),
+                unused: UnusedConfig::default(),
             },
             build: BuildConfig::default(),
             run: RunConfig::default(),

@@ -36,6 +36,7 @@ mod navigate;
 mod schema_diff;
 mod text;
 pub(crate) mod unit;
+mod unused;
 mod usage;
 mod what_if;
 
@@ -48,6 +49,7 @@ use serde_json::{Value, json};
 use crate::dispatch::{ClientContext, Dispatch, MethodError};
 use crate::session::SessionHost;
 use unit::Unit;
+pub use unused::{UnusedMember, UnusedQuery, UnusedReport};
 
 /// The bounded text of an answer, for the clients that add tools of their own.
 pub use text::Report;
@@ -225,6 +227,17 @@ pub fn descriptors() -> Value {
 /// What a rename from the command line asks and gets: the edits, or every reason
 /// the rename is refused, with the root of the workspace the paths are under.
 pub type RenameResult = Result<crate::rename::RenameEdits, crate::rename::RenameRefusal>;
+
+/// The routines and members of the workspace of `root` that nothing calls, for
+/// `oxabl unused`.
+pub fn unused_members(
+    host: &SessionHost,
+    root: &std::path::Path,
+    query: &UnusedQuery,
+) -> Result<UnusedReport, String> {
+    let cancel = AtomicBool::new(false);
+    unused::unused(host, root, query, &cancel)
+}
 
 /// Rename the name at `line` and `column` (counted from 1) of `path` to
 /// `new_name`, with no editor attached: the session reads the disk. `path` is

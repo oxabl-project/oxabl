@@ -410,7 +410,26 @@ table in that document): every procedure and function is marked, and a program,
 class or member when such a call can reach it. Find references does not show
 these marks.
 
+## Members that nothing calls
+
+`oxabl unused [FILE]... [--root <dir>] [--json]` reports the internal procedures and functions, and the public and protected methods, properties and variables of classes, that this search gives no use of (`oxabl_daemon::tools::unused_members`). A rule of `oxabl check` cannot say this, because it sees one unit.
+
+A use is any place that find references gives, apart from the declaration and the places inside it: a routine that only calls itself has no caller. Each row has one of two answers. `uncalled`: nothing calls it. `incomplete`: nothing calls it, but the row lists why something can all the same:
+
+- each gap of the references answer and each call of the workspace that no search follows (the two sections above), and an index that is out of date or was not built, such as with no include path;
+- a method or property that overrides or implements a member of a supertype, or that oxabl cannot tell about (`may_override`, the hierarchy search). A property has no super-member lookup, so each property of a class with a parent or an interface has this reason;
+- a method that a class which names its class overrides by name, and an abstract method;
+- an annotation before the declaration, an OCX event procedure, and a procedure or function of an AppBuilder file (`&ANALYZE-SUSPEND`): a framework can run it.
+
+Constructors, destructors, private members and interface members are not reported. A callback that the code gives by its bare name (`SUBSCRIBE(onSaved)`) does not resolve, so the method has the reason that a name did not resolve.
+
+Callers outside the workspace are never known, and the report says so. `[workspace.unused]` names the entry points to leave out: `entry_files` (globs, as `[workspace.sources].exclude`) and `entry_names` (globs over names, in any case). The files of `[build].entry_classes` are entry files too.
+
+The cost is one analysis of each file that declares something, and one more of each file that can name a member which its own unit does not use, whatever the number of members. A file that declares a method or property with no use is analysed once more for the supertype question. `--json` gives `searched_files` and `analyses`.
+
 ## Tests
+
+`crates/oxabl/tests/cli_tests/unused_cli.rs` tests `oxabl unused` through the binary.
 
 `crates/oxabl/tests/lsp_tests/builtin_references_lsp.rs` tests the built-in
 names through `oxabl lsp` on a workspace of four files: the family of a method

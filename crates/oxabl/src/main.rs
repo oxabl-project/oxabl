@@ -36,6 +36,7 @@ mod schema_drift;
 mod schema_inline;
 mod self_update;
 mod skill;
+mod unused_cmd;
 mod usage_walk;
 mod watch;
 
@@ -391,6 +392,17 @@ enum Cli {
     /// one. Exit 0 with a report, 2 for a configuration error, no schema, or a
     /// table the schema does not have.
     Effects(effects_cmd::EffectsArgs),
+    /// The routines and members that nothing in the workspace calls.
+    ///
+    /// Reports the internal procedures and functions, and the public and
+    /// protected methods, properties and variables of classes, that find
+    /// references gives no use of. Each row has one of two answers: nothing
+    /// calls it, or nothing calls it but the answer is incomplete, with the
+    /// reasons (a `RUN VALUE`, a `DYNAMIC-INVOKE`, an override, a
+    /// `SUBSCRIBE`, and so on). Callers outside the workspace are not known.
+    /// `[workspace.unused]` of `oxabl.toml` names the entry points to leave
+    /// out. Exit 0 with a report, 2 for a usage or configuration error.
+    Unused(unused_cmd::UnusedArgs),
     /// Format ABL source: fix layout (indentation, blank-line runs, comment
     /// placement) in place, or check/print without writing.
     ///
@@ -1448,6 +1460,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             schema,
         } => explain::run(&file, json, &include_paths, schema.as_deref()),
         Cli::Effects(args) => effects_cmd::run(&args),
+        Cli::Unused(args) => unused_cmd::run(&args),
         Cli::Format {
             path,
             check,

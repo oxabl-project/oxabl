@@ -1964,6 +1964,29 @@
             }
           },
           "type": "object"
+        },
+        "unused": {
+          "additionalProperties": false,
+          "description": "What `oxabl unused` leaves out (`[workspace.unused]`).",
+          "properties": {
+            "entry_files": {
+              "default": [],
+              "description": "Files whose routines and members are entry points, as globs relative to the workspace root, as `[workspace.sources].exclude`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "entry_names": {
+              "default": [],
+              "description": "Names of routines and members that are entry points, as globs, in any case, such as `local-*`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
         }
       },
       "required": [
