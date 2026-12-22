@@ -236,7 +236,9 @@ fn fix(ctx: &AnalysisContext, declared: &mut Declared<'_>, w: &Written<'_>) -> O
         if !follows_qualifier(ctx, w.at) && declared.has(w.full) {
             return None;
         }
-        debug_assert!(!reads_as_record(ctx, w), "`x.F` names a table of `x`");
+        if reads_as_record(ctx, w) {
+            return None;
+        }
     }
     let edit = Edit {
         span: file_span(ctx, w.at),
@@ -263,9 +265,9 @@ fn may_be_a_record(ctx: &AnalysisContext, at: Span) -> bool {
     qualifying_database(ctx, at).is_some_and(|id| !ctx.schema.databases()[id.index()].has_files)
 }
 
-/// Whether `x.F`, the field fix of `x.y`, would read a record: `x` is a
-/// database that has a table of the name. `x.y` would have read that record
-/// too, so the rule never sees a field there.
+/// Whether `x.F`, the field fix of `x.y`, would name a record: `x` is a
+/// database that has a table of the name. `x.y` can still be a field of a
+/// table `x` when `y` abbreviates several tables of the database.
 fn reads_as_record(ctx: &AnalysisContext, w: &Written<'_>) -> bool {
     qualifying_database(ctx, w.at).is_some_and(|database| {
         let scope = DatabaseScope::In(database);
