@@ -194,6 +194,14 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("ABLSEC017", "triggers-disabled", "security", warning),
             ("ABLSEC018", "metaschema-write", "security", warning),
             ("ABLSEC019", "table-write-policy", "security", warning),
+            ("ABLSEC020", "sensitive-field-logged", "security", warning),
+            (
+                "ABLSEC021",
+                "sensitive-field-serialized",
+                "security",
+                warning
+            ),
+            ("ABLSEC022", "credential-stored-plain", "security", warning),
         ]
     );
     for rule in registry

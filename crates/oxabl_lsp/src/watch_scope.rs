@@ -12,6 +12,91 @@ use std::path::{Component, Path, PathBuf};
 use oxabl_common::path_starts_with_os;
 use oxabl_pipeline::ConfiguredInputs;
 
+/// What the configuration of the session says about watched files.
+pub(crate) struct Watched {
+    scope: WatchScope,
+    /// The file that `[workspace.schema].classes` names.
+    classes_file: Option<Place>,
+}
+
+impl Default for Watched {
+    fn default() -> Self {
+        Watched {
+            scope: WatchScope::All,
+            classes_file: None,
+        }
+    }
+}
+
+impl Watched {
+    /// The arguments of [`WatchScope::new`].
+    pub(crate) fn new(
+        root: Option<&Path>,
+        include_paths: &[PathBuf],
+        inputs: &ConfiguredInputs,
+    ) -> Watched {
+        Watched {
+            scope: WatchScope::new(root, include_paths, inputs),
+            classes_file: inputs.classes_file.as_deref().map(Place::new),
+        }
+    }
+
+    /// Whether a watched file is configuration: `oxabl.toml`, `assemblies.xml`,
+    /// a startup parameter file, or the classes file.
+    pub(crate) fn is_config(&self, path: &Path) -> bool {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        name == "oxabl.toml"
+            || name == "assemblies.xml"
+            || path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("pf"))
+            || self
+                .classes_file
+                .as_ref()
+                .is_some_and(|file| file.is(&Place::new(path)))
+    }
+
+    /// Whether `path` is a `.toml` file that no configuration names. The client
+    /// watches `*.toml` for the configuration, so it sends these too.
+    pub(crate) fn is_unread_toml(&self, path: &Path) -> bool {
+        path.extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("toml"))
+            && !self.is_config(path)
+    }
+}
+
+impl std::ops::Deref for Watched {
+    type Target = WatchScope;
+
+    fn deref(&self) -> &WatchScope {
+        &self.scope
+    }
+}
+
+/// `path` through the symbolic links of the part of it that exists, so that a
+/// file has one spelling before it is made, while it is there and after it is
+/// deleted.
+fn resolved_path(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|ancestor| {
+            let real = oxabl_common::canonical_path(ancestor).ok()?;
+            let rest = path.strip_prefix(ancestor).ok()?;
+            // `join` of an empty path adds a separator.
+            Some(match rest.as_os_str().is_empty() {
+                true => real,
+                false => real.join(rest),
+            })
+        })
+        .unwrap_or_else(|| path.to_path_buf())
+}
+
+/// Whether `a` and `b` name one place, where `under` is the rule of the system
+/// for a path that lies under another.
+fn same_place(a: &Path, b: &Path, under: impl Fn(&Path, &Path) -> bool) -> bool {
+    under(a, b) && under(b, a)
+}
+
 /// A path in its two spellings: normalized without the disk, and resolved through
 /// the symbolic links that exist.
 pub(crate) struct Place {
@@ -22,8 +107,14 @@ pub(crate) struct Place {
 impl Place {
     fn new(path: &Path) -> Place {
         let lexical = normalize(path);
-        let real = oxabl_common::canonical_path(&lexical).unwrap_or_else(|_| lexical.clone());
+        let real = resolved_path(&lexical);
         Place { lexical, real }
+    }
+
+    /// Whether both are one file, in either spelling.
+    fn is(&self, other: &Place) -> bool {
+        same_place(&self.lexical, &other.lexical, path_starts_with_os)
+            || same_place(&self.real, &other.real, path_starts_with_os)
     }
 }
 
@@ -177,7 +268,7 @@ mod tests {
     fn scope(include_paths: &[&str], inputs: &[&str]) -> WatchScope {
         let inputs = ConfiguredInputs {
             paths: inputs.iter().map(|path| abs(path)).collect(),
-            unbounded: false,
+            ..ConfiguredInputs::default()
         };
         let include_paths: Vec<PathBuf> = include_paths.iter().map(|path| abs(path)).collect();
         WatchScope::new(Some(&abs("/w/alpha")), &include_paths, &inputs)
@@ -230,8 +321,8 @@ mod tests {
             Some(&abs("/w/alpha")),
             &[],
             &ConfiguredInputs {
-                paths: Vec::new(),
                 unbounded: true,
+                ..ConfiguredInputs::default()
             },
         );
         assert!(keeps(&unbounded, "/w/beta/x.p"));
@@ -393,6 +484,38 @@ mod tests {
         // A config above the root: the directory of the file holds the root.
         assert!(under(r"C:\Work\app\sub", r"c:\WORK"));
         assert!(!under(r"C:\Work", r"c:\work\app"));
+    }
+
+    #[test]
+    fn a_classes_file_is_one_place_in_any_windows_spelling() {
+        let windows = |a: &Path, b: &Path| {
+            let text = |p: &Path| p.to_str().unwrap().to_string();
+            oxabl_common::path_starts_with_windows_str(&text(a), &text(b))
+        };
+        let file = Path::new(r"c:\work\classes.toml");
+        for same in [
+            r"C:\Work\Classes.TOML",
+            r"\\?\C:\work\classes.toml",
+            r"C:/work/classes.toml",
+        ] {
+            assert!(same_place(file, Path::new(same), windows), "{same}");
+        }
+        for other in [
+            r"C:\work",
+            r"C:\work\classes.toml\x",
+            r"D:\work\classes.toml",
+        ] {
+            assert!(!same_place(file, Path::new(other), windows), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_path_that_does_not_exist_resolves_as_far_as_it_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = oxabl_common::canonical_path(dir.path()).unwrap();
+        let missing = dir.path().join("no/such.toml");
+        assert_eq!(resolved_path(&missing), real.join("no").join("such.toml"));
+        assert_eq!(resolved_path(dir.path()), real);
     }
 
     #[cfg(windows)]

@@ -48,7 +48,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::{SecurityPolicy, Severity};
+use crate::{FieldClasses, SecurityPolicy, Severity};
 
 /// One layer of lint settings: per-rule severities and group toggles.
 ///
@@ -202,6 +202,8 @@ pub struct LintSeverityMap {
     applied: Vec<LintLayer>,
     /// `[workspace.lint.security]`: one for the whole workspace, not layered.
     security: Arc<SecurityPolicy>,
+    /// `[workspace.schema.classes]`, resolved against the loaded schema.
+    classes: Arc<FieldClasses>,
     /// The file [`for_path`](Self::for_path) resolved the map for.
     file: Option<PathBuf>,
 }
@@ -266,6 +268,7 @@ impl LintSeverityMap {
             scopes: Vec::new(),
             applied,
             security: Arc::clone(&self.security),
+            classes: Arc::clone(&self.classes),
             file: Some(path.to_path_buf()),
         }
     }
@@ -280,6 +283,16 @@ impl LintSeverityMap {
         self.security = Arc::new(policy);
     }
 
+    /// The classified fields of the schema, which the security rules read.
+    pub fn field_classes(&self) -> &FieldClasses {
+        &self.classes
+    }
+
+    /// Replace the classified fields.
+    pub fn set_field_classes(&mut self, classes: FieldClasses) {
+        self.classes = Arc::new(classes);
+    }
+
     /// The file [`for_path`](Self::for_path) resolved this map for.
     pub fn file(&self) -> Option<&Path> {
         self.file.as_deref()
@@ -292,6 +305,7 @@ impl LintSeverityMap {
             && self.scopes.is_empty()
             && self.applied.is_empty()
             && self.security.is_empty()
+            && self.classes.is_empty()
     }
 
     /// Look up the base-layer setting for a rule `code` (or name).

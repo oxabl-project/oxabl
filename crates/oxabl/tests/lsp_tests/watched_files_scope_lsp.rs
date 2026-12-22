@@ -253,6 +253,27 @@ fn an_event_for_a_file_of_the_root_asks_for_a_refresh() {
     );
 }
 
+/// The client watches `*.toml` for `oxabl.toml` and the classes file.
+#[test]
+fn an_event_for_a_toml_file_that_the_session_does_not_read_does_nothing() {
+    let folders = Folders::new();
+    folders.write("alpha/oxabl.toml", "[workspace]\nname = \"alpha\"\n");
+    folders.write("alpha/a.p", MAIN);
+    folders.write("alpha/other.toml", "");
+    let a = folders.path("alpha/a.p");
+    let mut session = folders.start("alpha");
+    session.open(&a, MAIN);
+    let _ = next_codes(&session, &a);
+    let _ = drain(&session);
+
+    changed(&mut session, &[&folders.path("alpha/other.toml")]);
+    let messages = drain(&session);
+    let published = publications_in(&messages);
+    assert!(published.is_empty(), "published again: {published:?}");
+    let refreshes = refreshes_in(&messages);
+    assert!(refreshes.is_empty(), "asked for a refresh: {refreshes:?}");
+}
+
 #[test]
 fn an_event_for_a_file_on_an_include_path_outside_the_root_still_reaches_the_session() {
     let folders = Folders::new();

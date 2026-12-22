@@ -109,6 +109,9 @@ These rules compare the fields that a statement reads and writes with the schema
 | ABLSEC017 | `triggers-disabled` | `security` | 5.5 | `DISABLE TRIGGERS FOR LOAD OF` or `FOR DUMP OF` a table with a schema trigger that the statement switches off, in a file that `disable-triggers` does not allow. Silent with no schema or for a table that the schema does not show. Needs a schema. |
 | ABLSEC018 | `metaschema-write` | `security` | 5.5 | A statement that creates, updates or deletes a record of `_User` or another metaschema table, also through a buffer or with a database name. With no schema, some writes of a table that no other statement names are not seen. A write through a dynamic buffer is not seen. |
 | ABLSEC019 | `table-write-policy` | `security` | 5.5 | A statement that creates, updates or deletes a record of a table that `[workspace.lint.security.writers]` lists, in a file that the list does not name. Silent with no list. With no schema, only an entry that names the table applies, not a pattern. |
+| ABLSEC020 | `sensitive-field-logged` | `security` | 5.5 | A classified field (`[workspace.schema].classes`) that `MESSAGE`, `PUT`, `EXPORT`, `LOG-MANAGER:WRITE-MESSAGE`, or a `DISPLAY` to a stream or after an `OUTPUT TO` writes: the field, a part or form of it, or a local variable that holds it on every path. Silent with no classes. A `DISPLAY` to the screen and a value that leaves the routine first are not reported. |
+| ABLSEC021 | `sensitive-field-serialized` | `security` | 5.5 | `WRITE-JSON`, `WRITE-XML` or `SERIALIZE-ROW` of a buffer, temp-table or dataset that holds a classified field, also through a handle variable that holds it on every path. A field that the temp-table hides (`SERIALIZE-HIDDEN`) is left out, and a file that hides fields through a handle is not judged. Which entry point returns the data is not followed. |
+| ABLSEC022 | `credential-stored-plain` | `security` | 8.0 | A `credential` field of the database stored from a literal, a screen value, a parameter or another field, with no digest or encryption function between, also through a built-in function and a local variable. A value from a routine or a method, or one the rule cannot follow, is silent, and so is a field with an `ASSIGN` schema trigger. |
 
 The policy of the group is in `[workspace.lint.security]`. Its paths are globs, relative to the `oxabl.toml` directory. They name the file that holds the statement, which for an include is the include:
 
@@ -126,6 +129,17 @@ AuditLog = []
 ```
 
 A key of `writers` is a table name or a pattern, with no database, and letter case does not matter. An entry that names the table replaces the patterns. Without one, the lists of the patterns that match are joined. An empty list allows no file. A key that matches no table of the schema gives a warning.
+
+`[workspace.schema].classes` names the fields that hold sensitive data, as `pii`, `secret`, `financial` or `credential`. A pattern is `Table.Field`, each part a name or a glob. The key can also name a TOML file with the same keys (`classes = "classes.toml"`). An unknown class is a configuration error, and a pattern that matches no field is a warning. `oxabl db classify` suggests entries from the names and descriptions of the fields; check each one before you add it.
+
+```toml
+[workspace]
+name = "acme"
+
+[workspace.schema.classes]
+pii = ["Customer.Email*"]
+credential = ["*.Password"]
+```
 
 ## Schema rules (.df files)
 

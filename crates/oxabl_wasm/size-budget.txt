@@ -10,4 +10,5 @@
 # The number below also holds the transaction view (112 KB).
 # The number below also holds the security and class contract rules (211 KB).
 # The number below also holds the flow rules and the hints (318 KB).
-9327051
+# The number below also holds the classified field rules (311 KB).
+9655536
