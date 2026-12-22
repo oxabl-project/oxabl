@@ -23,6 +23,7 @@ pub mod remote;
 pub mod remote_double;
 pub mod rule_cases;
 pub mod runtime_cases;
+pub mod two_databases;
 pub mod variable_cases;
 pub mod zip_writer;
 

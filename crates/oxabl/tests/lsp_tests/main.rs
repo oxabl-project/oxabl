@@ -82,6 +82,8 @@ mod inlay_hints_lsp;
 mod lex_parse_counts_lsp;
 mod lsp_stdio_smoke;
 mod mcp_stdio;
+#[cfg(unix)]
+mod multi_database_outputs_lsp;
 mod navigation_sweep_lsp;
 #[cfg(unix)]
 mod one_database_parity_lsp;

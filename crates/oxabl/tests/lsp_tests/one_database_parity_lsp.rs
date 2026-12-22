@@ -100,13 +100,13 @@ const TYPED: &[&str] = &[
 ];
 
 /// One editor session over a project, and the diagnostics it was sent.
-struct Editor {
+pub(crate) struct Editor {
     session: Session,
-    diagnostics: BTreeMap<String, Value>,
+    pub(crate) diagnostics: BTreeMap<String, Value>,
 }
 
 impl Editor {
-    fn open(project: &Project) -> Editor {
+    pub(crate) fn open(root: &Path, multi_database: bool) -> Editor {
         let capabilities = json!({
             "general": {"positionEncodings": ["utf-16"]},
             "textDocument": {
@@ -124,11 +124,7 @@ impl Editor {
             }
         });
         // No installation of the person's machine may add names to an answer.
-        let gate = if project.config.multi_database {
-            "1"
-        } else {
-            ""
-        };
+        let gate = if multi_database { "1" } else { "" };
         let launch = Launch {
             env: &[("DLC", ""), ("PROPATH", ""), (MULTI_DATABASE, gate)],
             ..Launch::default()
@@ -140,7 +136,7 @@ impl Editor {
                 "inlayHints": {"parameters": true}
             }
         });
-        let session = Session::launch_with(project.root(), params, launch, |_| {});
+        let session = Session::launch_with(root, params, launch, |_| {});
         Editor {
             session: session.await_initialize().0,
             diagnostics: BTreeMap::new(),
@@ -159,7 +155,7 @@ impl Editor {
     }
 
     /// The result or the error that `method` answers with.
-    fn ask(&mut self, method: &str, params: Value) -> Value {
+    pub(crate) fn ask(&mut self, method: &str, params: Value) -> Value {
         let id = self.session.next_request_id();
         self.session
             .send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
@@ -177,13 +173,13 @@ impl Editor {
         }
     }
 
-    fn notify(&mut self, method: &str, params: Value) {
+    pub(crate) fn notify(&mut self, method: &str, params: Value) {
         self.session
             .send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
     }
 
     /// Open `path` with `text` and wait for its diagnostics.
-    fn show(&mut self, path: &Path, text: &str) {
+    pub(crate) fn show(&mut self, path: &Path, text: &str) {
         let uri = file_uri(path);
         let language = if uri.ends_with(".df") { "df" } else { "abl" };
         self.notify(
@@ -204,7 +200,7 @@ impl Editor {
     }
 
     /// Read what the server still sends, until it is quiet.
-    fn drain(&mut self) {
+    pub(crate) fn drain(&mut self) {
         while let Some(message) = self.session.try_next(Duration::from_secs(1)) {
             Editor::note(&mut self.diagnostics, &message);
         }
@@ -212,14 +208,14 @@ impl Editor {
 
     /// The answers of the daemon to `oxabl/impact`, which `oxabl lsp` does not
     /// forward.
-    fn impacts(&self, project: &Project, subjects: &[Value]) -> String {
+    pub(crate) fn impacts(&self, root: &Path, subjects: &[Value]) -> String {
         let bytes = std::fs::read(self.session.registration_path()).expect("a registration");
         let registration: Registration = serde_json::from_slice(&bytes).expect("a registration");
         let mut stream = connect(&registration).expect("connect to the daemon");
         stream
             .set_read_timeout(Some(Duration::from_secs(60)))
             .expect("set a bounded read");
-        send_handshake(&mut stream, 0, project.root());
+        send_handshake(&mut stream, 0, root);
         let mut reader = BufReader::new(stream);
         let answer_to = |reader: &mut BufReader<_>, id: usize| -> Value {
             loop {
@@ -246,13 +242,13 @@ impl Editor {
 }
 
 /// One labelled answer of a golden.
-fn entry(transcript: &mut String, label: &str, answer: &Value) {
+pub(crate) fn entry(transcript: &mut String, label: &str, answer: &Value) {
     let pretty = serde_json::to_string_pretty(&stable(answer)).expect("JSON");
     transcript.push_str(&format!("## {label}\n{pretty}\n"));
 }
 
 /// The position `shift` characters into `needle` on line `line` (from 1).
-fn position(text: &str, line: usize, needle: &str, shift: usize) -> Value {
+pub(crate) fn position(text: &str, line: usize, needle: &str, shift: usize) -> Value {
     let content = text.lines().nth(line - 1).expect("the line exists");
     let column = content
         .find(needle)
@@ -261,7 +257,7 @@ fn position(text: &str, line: usize, needle: &str, shift: usize) -> Value {
 }
 
 /// The range of the whole of `text`.
-fn whole(text: &str) -> Value {
+pub(crate) fn whole(text: &str) -> Value {
     json!({
         "start": {"line": 0, "character": 0},
         "end": {"line": text.lines().count(), "character": 0}
@@ -309,7 +305,7 @@ fn usage(editor: &mut Editor, project: &mut Project) {
 }
 
 /// The code lenses of `uri`, resolved, once every usage is known.
-fn lenses(editor: &mut Editor, uri: &str) -> Value {
+pub(crate) fn lenses(editor: &mut Editor, uri: &str) -> Value {
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let listed = editor.ask(
@@ -514,13 +510,13 @@ fn impact(editor: &mut Editor, project: &mut Project) {
     let files = ["src/report.p", "src/post.p", "inc/defs.i", "schema/base.df"]
         .map(|name| json!({"kind": "file", "path": project.path(name).to_string_lossy()}));
     let subjects: Vec<Value> = tables.chain(sequences).chain(files).collect();
-    let transcript = editor.impacts(project, &subjects);
+    let transcript = editor.impacts(project.root(), &subjects);
     project.golden("lsp-impact.txt", &transcript);
 }
 
 fn check(config: Config) {
     let mut project = Project::new(config);
-    let mut editor = Editor::open(&project);
+    let mut editor = Editor::open(project.root(), project.config.multi_database);
     // The first usage request waits for the workspace pass, so every later answer
     // comes from a whole pass.
     usage(&mut editor, &mut project);

@@ -83,6 +83,7 @@ mod integrity_cli;
 mod large_inputs;
 mod lint0004_cli;
 mod missing_return_cli;
+mod multi_database_outputs;
 mod no_schema_records_cli;
 mod one_database_parity;
 #[cfg(unix)]
