@@ -3,6 +3,9 @@
 //! Grouping independent integration test modules into a single test binary
 //! avoids linking dozens of nearly identical executables per test run.
 
+#[path = "../common/mod.rs"]
+mod common;
+
 mod cancellation;
 mod context_canonical;
 #[cfg(windows)]

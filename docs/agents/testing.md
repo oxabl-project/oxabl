@@ -10,7 +10,7 @@ The umbrella crate `oxabl` has three such binaries, one for each area of `xtask/
 
 ## Waits and time
 
-A test checks behaviour and never time (`docs/TIGER_STYLE.md`, "Behaviour, never time"). The wait helper of `oxabl` is `crates/oxabl/tests/common/wait.rs`: `until` and `poll` wait for a condition, `output` for a child process, and `HANG_LIMIT` is their one deadline. To show that something does not wait, make what it must not wait for last far longer than `HANG_LIMIT`, or hold it, and expect the answer.
+A test checks behaviour and never time (`docs/TIGER_STYLE.md`, "Behaviour, never time"). The wait helper of `oxabl` is `crates/oxabl/tests/common/wait.rs`: `until` and `poll` wait for a condition, `output` for a child process, and `HANG_LIMIT` is their one deadline. `oxabl_daemon` has its `until` and `HANG_LIMIT` in `crates/oxabl_daemon/tests/common/wait.rs`, and `oxabl_lsp` its `HANG_LIMIT`, for a wait on a channel, in `crates/oxabl_lsp/tests/support/wait.rs`. To show that something does not wait, make what it must not wait for last far longer than `HANG_LIMIT`, or hold it, and expect the answer.
 
 `cargo xtask ci clippy` compares the clock reads in test code with `test-timing-ratchet.txt` (`xtask/src/test_timing.rs`): a higher count fails, and `cargo xtask test-timing --update` writes a lower one. A `helper` line of that file names a wait helper, which the scan does not count. `cargo xtask ci --changed` does not run this check for a change of TypeScript alone, so run `cargo xtask test-timing` after one.
 

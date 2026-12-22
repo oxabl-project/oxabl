@@ -753,3 +753,36 @@ fn closed_connection() -> (Connection, ClientThreads) {
         },
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The accept loop waits for a client, so a stop that only set its flag would be
+    /// seen at the next poll. The connection that the stop makes wakes the loop.
+    #[test]
+    fn a_stop_wakes_the_accept_with_a_connection() {
+        let directory = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let endpoint = Endpoint::from_path(&directory.path().join("s.sock"));
+        #[cfg(windows)]
+        let endpoint = Endpoint::from_path(Path::new(&format!(
+            r"\\.\pipe\oxabl-stop-test-{}-{}",
+            std::process::id(),
+            directory.path().file_name().unwrap().to_string_lossy()
+        )));
+        let listener = ipc::Listener::bind(&endpoint).unwrap();
+        let stopper = Stopper {
+            stopping: Arc::new(AtomicBool::new(false)),
+            endpoint,
+        };
+
+        stopper.stop();
+
+        assert!(stopper.stopping.load(Ordering::SeqCst));
+        assert!(
+            listener.accept_timeout(Duration::ZERO).unwrap().is_some(),
+            "no connection waits for the accept loop"
+        );
+    }
+}
