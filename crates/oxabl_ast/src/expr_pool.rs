@@ -12,8 +12,8 @@ use std::num::NonZeroU32;
 use std::ops::{Index, IndexMut};
 
 use crate::{
-    AssignList, AssignPair, Expression, Identifier, NameId, NamePool, PreprocIf, RunArgList,
-    RunArgument, Statement, StmtId, StmtList, StmtPool, TypeArguments,
+    AssignList, AssignPair, Expression, Identifier, NameId, NamePool, ParameterDirection,
+    PreprocIf, RunArgList, RunArgument, Statement, StmtId, StmtList, StmtPool, TypeArguments,
 };
 
 /// Compact 4-byte handle into an [`ExprPool`].
@@ -152,6 +152,8 @@ pub struct ExprPool {
     lists: Vec<ExprId>,
     preproc_ifs: Vec<PreprocIf<ExprId>>,
     type_args: Vec<TypeArguments>,
+    /// The mode that a call states for an argument, in the order of the argument ids.
+    argument_modes: Vec<(ExprId, ParameterDirection)>,
 }
 
 impl ExprPool {
@@ -162,6 +164,7 @@ impl ExprPool {
             lists: Vec::new(),
             preproc_ifs: Vec::new(),
             type_args: Vec::new(),
+            argument_modes: Vec::new(),
         }
     }
 
@@ -173,6 +176,7 @@ impl ExprPool {
             lists: Vec::with_capacity(list_cap),
             preproc_ifs: Vec::new(),
             type_args: Vec::new(),
+            argument_modes: Vec::new(),
         }
     }
 
@@ -236,6 +240,27 @@ impl ExprPool {
                 self.type_args.len()
             ),
         }
+    }
+
+    /// Record that a call states `mode` for `argument`. Arguments arrive in the order of their
+    /// ids, which is the order the parser finishes them.
+    pub fn push_argument_mode(&mut self, argument: ExprId, mode: ParameterDirection) {
+        debug_assert!(
+            self.argument_modes
+                .last()
+                .is_none_or(|&(last, _)| last.index() < argument.index()),
+            "argument modes are recorded in the order of the argument ids"
+        );
+        self.argument_modes.push((argument, mode));
+    }
+
+    /// The mode that a call states for `argument`, or `None` when it states none.
+    pub fn argument_mode(&self, argument: ExprId) -> Option<ParameterDirection> {
+        let at = self
+            .argument_modes
+            .binary_search_by_key(&argument.index(), |&(id, _)| id.index())
+            .ok()?;
+        Some(self.argument_modes[at].1)
     }
 
     /// Look up `id`, returning `None` if out of bounds or [`ExprId::DUMMY`].
@@ -408,6 +433,12 @@ impl AstPools {
     #[inline]
     pub fn type_args(&self, id: TypeArgsId) -> &TypeArguments {
         self.exprs.type_args(id)
+    }
+
+    /// The mode that a call states for `argument`, or `None` when it states none.
+    #[inline]
+    pub fn argument_mode(&self, argument: ExprId) -> Option<ParameterDirection> {
+        self.exprs.argument_mode(argument)
     }
 }
 

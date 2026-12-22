@@ -660,6 +660,8 @@ pub enum StatementKind {
         is_abstract: bool,
         /// Whether OVERRIDE was specified.
         is_override: bool,
+        /// Whether FINAL was specified.
+        is_final: bool,
         /// Return type (None = VOID).
         return_type: Option<DataType>,
         /// `EXTENT [n]` after the return type; `None` for a scalar.
@@ -1536,6 +1538,8 @@ pub struct PropertyDef {
     pub access: AccessModifier,
     /// Whether STATIC was specified.
     pub is_static: bool,
+    /// Whether ABSTRACT was specified.
+    pub is_abstract: bool,
     /// Property name.
     pub name: Identifier,
     /// Property data type.

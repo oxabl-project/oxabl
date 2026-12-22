@@ -14,21 +14,22 @@ use oxabl_semantic::{AnalysisContext, Semantic};
 
 use crate::df::DfInput;
 use crate::rules::{
-    CL001, CL002, CL003, CL004, CL005, CL006, CL007, DB001, DB002, DB005, DB006, DB007, HD001,
-    HD002, HD003, HD004, HD005, IG001, IG002, IG003, LINT0001, LINT0002, LINT0003, LINT0004,
-    LINT0005, LINT0006, LINT0007, LINT0008, LINT0009, LINT0010, LK001, LK002, LK003, LK004, NL001,
-    NL002, NL003, NL004, NL005, ST001, TX001, TX002, TX003, TX004, TX005, TX006,
-    abbreviated_schema_name, assigned_but_never_read, block_var_used_outside, break_group_skipped,
-    class_name, create_misses_mandatory, create_misses_unique_key, default_lock,
-    delete_not_in_finally, dynamic_invoke, extent_out_of_range, field_after_failed_find,
-    find_in_loop, find_not_unique, handle_not_deleted, implicit_transaction, lob_field_misuse,
-    lock_outlives_transaction, lock_upgrade_in_loop, locked_never_true, member_call_mismatch,
-    memptr_not_freed, missing_no_undo, missing_return, missing_widget_pool, nullable_db_field,
+    ABLSEC017, ABLSEC018, ABLSEC019, CL001, CL002, CL003, CL004, CL005, CL006, CL007, CL008, CL009,
+    CL010, CL011, DB001, DB002, DB005, DB006, DB007, HD001, HD002, HD003, HD004, HD005, IG001,
+    IG002, IG003, LINT0001, LINT0002, LINT0003, LINT0004, LINT0005, LINT0006, LINT0007, LINT0008,
+    LINT0009, LINT0010, LK001, LK002, LK003, LK004, NL001, NL002, NL003, NL004, NL005, ST001,
+    TX001, TX002, TX003, TX004, TX005, TX006, abbreviated_schema_name, assigned_but_never_read,
+    block_var_used_outside, break_group_skipped, class_contracts, class_name,
+    create_misses_mandatory, create_misses_unique_key, default_lock, delete_not_in_finally,
+    dynamic_invoke, extent_out_of_range, field_after_failed_find, find_in_loop, find_not_unique,
+    handle_not_deleted, implicit_transaction, lob_field_misuse, lock_outlives_transaction,
+    lock_upgrade_in_loop, locked_never_true, member_call_mismatch, memptr_not_freed,
+    metaschema_write, missing_no_undo, missing_return, missing_widget_pool, nullable_db_field,
     persistent_procedure_leak, procedure_wide_transaction, run_value, scope_widened, shared_state,
-    signature_mismatch, transaction_spans_call, transaction_spans_ui, type_mismatch_assignment,
-    undefined_symbol, unknown_in_comparison, unknown_member, unknown_propagation,
-    unknown_table_or_field, unknown_use_index, unresolved_call, unused_variable, valexp_bypassed,
-    whole_index_scan,
+    signature_mismatch, table_write_policy, transaction_spans_call, transaction_spans_ui,
+    triggers_disabled, type_mismatch_assignment, undefined_symbol, unknown_in_comparison,
+    unknown_member, unknown_propagation, unknown_table_or_field, unknown_use_index,
+    unresolved_call, unused_variable, valexp_bypassed, whole_index_scan,
 };
 use crate::shared::RunShared;
 
@@ -54,6 +55,8 @@ pub mod groups {
     pub const STRICT_INTEGRITY: &str = "strict.integrity";
     /// How database names are written (`ST`).
     pub const STYLE: &str = "style";
+    /// What a program may do to the database (`ABLSEC`).
+    pub const SECURITY: &str = "security";
 }
 
 /// How settled a rule is.
@@ -63,6 +66,29 @@ pub enum Stability {
     Stable,
     /// May change behaviour, or false-positive more than a stable rule.
     Preview,
+}
+
+/// How bad a finding of a security rule is, on the scale of the SARIF property
+/// `security-severity`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SecuritySeverity {
+    /// Something for a person to look at.
+    Review,
+    Medium,
+    High,
+    Critical,
+}
+
+impl SecuritySeverity {
+    /// The value of the SARIF property.
+    pub const fn score(self) -> &'static str {
+        match self {
+            SecuritySeverity::Review => "3.0",
+            SecuritySeverity::Medium => "5.5",
+            SecuritySeverity::High => "8.0",
+            SecuritySeverity::Critical => "9.5",
+        }
+    }
 }
 
 /// What a rule reads.
@@ -87,6 +113,11 @@ pub struct RuleMeta {
     pub group: &'static str,
     /// One-line description of what the rule reports.
     pub description: &'static str,
+    /// What the finding means and what to do about it, for a reader of the
+    /// rule's metadata. Every rule of the `security` group has one.
+    pub help: Option<&'static str>,
+    /// The SARIF `security-severity` of a rule of the `security` group.
+    pub security_severity: Option<SecuritySeverity>,
     /// The severity every diagnostic of the rule is reported at when nothing
     /// configures it.
     pub default_severity: Severity,
@@ -126,6 +157,8 @@ impl RuleMeta {
             name,
             group,
             description,
+            help: None,
+            security_severity: None,
             default_severity: Severity::Warning,
             stability: Stability::Stable,
             requires_compilation_unit: false,
@@ -138,6 +171,18 @@ impl RuleMeta {
     /// Set the default severity.
     pub const fn with_default_severity(mut self, severity: Severity) -> Self {
         self.default_severity = severity;
+        self
+    }
+
+    /// Set the help text.
+    pub const fn with_help(mut self, help: &'static str) -> Self {
+        self.help = Some(help);
+        self
+    }
+
+    /// Set the security severity.
+    pub const fn with_security_severity(mut self, severity: SecuritySeverity) -> Self {
+        self.security_severity = Some(severity);
         self
     }
 
@@ -551,6 +596,7 @@ pub const BUILTIN_GROUPS: &[RuleGroup] = &[
     ),
     RuleGroup::opt_in(groups::SCHEMA, "Design rules for .df schema files."),
     RuleGroup::opt_in(groups::STYLE, "How database names are written."),
+    RuleGroup::opt_in(groups::SECURITY, "What a program may do to the database."),
 ];
 
 /// The built-in rules, in run order.
@@ -731,6 +777,30 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         unknown_member::DESCRIPTION,
         unknown_member::DEFAULT_SEVERITY,
         unknown_member::run,
+    ),
+    contract_rule(
+        CL008,
+        class_contracts::MISSING_INTERFACE_MEMBER,
+        "A class that lacks a member of an interface it implements",
+        class_contracts::missing_interface_member,
+    ),
+    contract_rule(
+        CL009,
+        class_contracts::MISSING_ABSTRACT_MEMBER,
+        "A concrete class that lacks an ABSTRACT member of a superclass",
+        class_contracts::missing_abstract_member,
+    ),
+    contract_rule(
+        CL010,
+        class_contracts::MISSING_OVERRIDE,
+        "A method that overrides an inherited one without OVERRIDE",
+        class_contracts::missing_override,
+    ),
+    contract_rule(
+        CL011,
+        class_contracts::OVERRIDE_WITHOUT_BASE,
+        "OVERRIDE on a method that overrides nothing",
+        class_contracts::override_without_base,
     ),
     strict_rule(
         TX006,
@@ -1012,6 +1082,51 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         .reported_at_use_site(),
         abbreviated_schema_name::check,
     ),
+    FnRule::new(
+        RuleMeta::new(
+            ABLSEC017,
+            triggers_disabled::NAME,
+            triggers_disabled::GROUP,
+            triggers_disabled::DESCRIPTION,
+        )
+        .with_default_severity(triggers_disabled::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .with_help(triggers_disabled::HELP)
+        .with_security_severity(SecuritySeverity::Medium)
+        .context_free()
+        .reported_at_use_site(),
+        triggers_disabled::check,
+    ),
+    FnRule::over_effects(
+        RuleMeta::new(
+            ABLSEC018,
+            metaschema_write::NAME,
+            metaschema_write::GROUP,
+            metaschema_write::DESCRIPTION,
+        )
+        .with_default_severity(metaschema_write::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .with_help(metaschema_write::HELP)
+        .with_security_severity(SecuritySeverity::Medium)
+        .context_free()
+        .reported_at_use_site(),
+        metaschema_write::check,
+    ),
+    FnRule::over_effects(
+        RuleMeta::new(
+            ABLSEC019,
+            table_write_policy::NAME,
+            table_write_policy::GROUP,
+            table_write_policy::DESCRIPTION,
+        )
+        .with_default_severity(table_write_policy::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .with_help(table_write_policy::HELP)
+        .with_security_severity(SecuritySeverity::Medium)
+        .context_free()
+        .reported_at_use_site(),
+        table_write_policy::check,
+    ),
 ];
 
 /// A syntactic strict rule: context-free, and in preview until its
@@ -1031,6 +1146,25 @@ const fn strict_rule(
             .context_free(),
         run,
     )
+}
+
+/// A rule over the contracts of a class with its supertypes: in preview, like
+/// [`strict_rule`]. The class that a finding names can get its members from an
+/// include, so the finding is reported where the includer sees it.
+const fn contract_rule(
+    code: &'static str,
+    name: &'static str,
+    description: &'static str,
+    check: fn(StmtList, &AnalysisContext, &RunShared) -> Vec<Diagnostic>,
+) -> FnRule {
+    FnRule {
+        meta: RuleMeta::new(code, name, class_contracts::GROUP, description)
+            .with_default_severity(class_contracts::DEFAULT_SEVERITY)
+            .with_stability(Stability::Preview)
+            .context_free()
+            .reported_at_use_site(),
+        body: Body::Flow(check),
+    }
 }
 
 /// A strict rule over the lifetimes of dynamic objects: context-free and in

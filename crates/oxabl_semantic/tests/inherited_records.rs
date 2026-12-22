@@ -62,6 +62,8 @@ fn member(
         ty: MemberType::Untyped,
         access,
         is_static: false,
+        is_abstract: false,
+        is_final: false,
         record,
     }
 }

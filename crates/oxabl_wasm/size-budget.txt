@@ -8,4 +8,5 @@
 # The gzip size has its own file, size-budget-gzip.txt, with the same band.
 # The number below also holds the strict rules and the class name rules (89 KB).
 # The number below also holds the transaction view (112 KB).
-8798058
+# The number below also holds the security and class contract rules (211 KB).
+9008722

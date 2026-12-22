@@ -7658,6 +7658,7 @@ fn parse_method_public_void_no_params() {
             is_static,
             is_abstract,
             is_override,
+            is_final,
             return_type,
             name,
             parameters,
@@ -7667,6 +7668,7 @@ fn parse_method_public_void_no_params() {
             assert!(!is_static);
             assert!(!is_abstract);
             assert!(!is_override);
+            assert!(!is_final);
             assert!(return_type.is_none()); // VOID
             assert_eq!(parser.name(name.name), "DoSomething");
             assert!(parameters.is_empty());
@@ -8010,6 +8012,27 @@ fn parse_override_method() {
 }
 
 #[test]
+fn parse_abstract_property_and_final_method() {
+    let source = "DEFINE PUBLIC ABSTRACT PROPERTY Name AS CHARACTER NO-UNDO GET. SET.";
+    let tokens = tokenize(source);
+    let mut parser = Parser::new(&tokens, source);
+    let stmt = parse_stmt(&mut parser).unwrap();
+    let StatementKind::Property(def) = stmt.kind else {
+        panic!("Expected Property statement");
+    };
+    assert!(def.is_abstract);
+
+    let source = "METHOD PUBLIC FINAL VOID Run(): END METHOD.";
+    let tokens = tokenize(source);
+    let mut parser = Parser::new(&tokens, source);
+    let stmt = parse_stmt(&mut parser).unwrap();
+    let StatementKind::Method { is_final, .. } = stmt.kind else {
+        panic!("Expected Method statement");
+    };
+    assert!(is_final);
+}
+
+#[test]
 fn parse_property_auto_get_set() {
     let source = "DEFINE PUBLIC PROPERTY Name AS CHARACTER NO-UNDO GET. SET.";
     let tokens = tokenize(source);
@@ -8021,6 +8044,7 @@ fn parse_property_auto_get_set() {
                 extent: _,
                 access,
                 is_static,
+                is_abstract,
                 name,
                 data_type,
                 no_undo,
@@ -8032,6 +8056,7 @@ fn parse_property_auto_get_set() {
             } = *def;
             assert_eq!(access, AccessModifier::Public);
             assert!(!is_static);
+            assert!(!is_abstract);
             assert_eq!(parser.name(name.name), "Name");
             assert_eq!(data_type, DataType::Character);
             assert!(no_undo);

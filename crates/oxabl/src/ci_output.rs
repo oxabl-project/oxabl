@@ -364,14 +364,19 @@ fn rule_descriptor(rule: &dyn Rule) -> Value {
     if meta.stability == oxabl_lint::Stability::Preview {
         tags.push("preview");
     }
-    json!({
+    let mut descriptor = json!({
         "id": meta.code,
         "name": meta.name,
         "shortDescription": { "text": meta.description },
-        "help": { "text": meta.description },
+        "help": { "text": meta.help.unwrap_or(meta.description) },
         "defaultConfiguration": { "level": level(meta.default_severity.as_str()) },
         "properties": { "tags": tags },
-    })
+    });
+    // Code scanning shows a rule as a security alert when it has this property.
+    if let Some(severity) = meta.security_severity {
+        descriptor["properties"]["security-severity"] = json!(severity.score());
+    }
+    descriptor
 }
 
 /// Every rule of the registry, then one bare entry for each other code a

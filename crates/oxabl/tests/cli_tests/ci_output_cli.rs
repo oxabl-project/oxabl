@@ -134,6 +134,17 @@ fn the_sarif_log_is_valid_and_holds_the_run() {
     assert_eq!(cl001["defaultConfiguration"]["level"], "warning");
     assert!(cl001["shortDescription"]["text"].is_string());
     assert!(cl001["help"]["text"].is_string());
+    assert_eq!(cl001["properties"].get("security-severity"), None);
+    let security = rules
+        .iter()
+        .find(|rule| rule["id"] == "ABLSEC019")
+        .expect("a rule of the security group");
+    assert_eq!(security["properties"]["security-severity"], "5.5");
+    assert_eq!(security["properties"]["tags"][0], "security");
+    assert_ne!(
+        security["help"]["text"],
+        security["shortDescription"]["text"]
+    );
     for result in results(&log) {
         let index = result["ruleIndex"].as_u64().unwrap() as usize;
         assert_eq!(rules[index]["id"], result["ruleId"], "{result:#}");

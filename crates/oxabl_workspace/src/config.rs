@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use oxabl_common::{LintLayer, LintSeverityMap, Severity};
+use oxabl_common::{LintLayer, LintSeverityMap, SecurityPolicy, Severity};
 use oxabl_style::StyleGuide;
 use schemars::JsonSchema;
 use schemars::r#gen::SchemaGenerator;
@@ -423,8 +423,9 @@ pub struct LintOverride {
 /// file and is reported as a warning.
 ///
 /// The `default` group (the `LINT` rules) is always on: it cannot be toggled as
-/// a group, but each of its rules can be set to `off`. The `strict.*` groups
-/// are off until enabled.
+/// a group, but each of its rules can be set to `off`. The `strict.*`,
+/// `schema`, `style` and `security` groups are off until enabled. `"strict"`
+/// turns on only the `strict.*` groups.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct LintConfig {
@@ -436,6 +437,32 @@ pub struct LintConfig {
     /// ones.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub overrides: Vec<LintOverride>,
+
+    /// What the rules of the `security` group allow. One table for the whole
+    /// workspace: an override cannot change it.
+    #[serde(skip_serializing_if = "SecurityConfig::is_empty")]
+    pub security: SecurityConfig,
+}
+
+/// The `[workspace.lint.security]` table. A list of files is a list of globs
+/// with the syntax of the `files` of an override.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct SecurityConfig {
+    /// Files that may use `DISABLE TRIGGERS` (`triggers-disabled`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub disable_triggers: Vec<String>,
+    /// For a table name or a pattern such as `Account*`, the files that may
+    /// write it (`table-write-policy`). An empty list allows no file. Name the
+    /// table without its database.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub writers: BTreeMap<String, Vec<String>>,
+}
+
+impl SecurityConfig {
+    fn is_empty(&self) -> bool {
+        self.disable_triggers.is_empty() && self.writers.is_empty()
+    }
 }
 
 /// A problem in the `files` of a `[[workspace.lint.overrides]]` entry that makes
@@ -443,6 +470,9 @@ pub struct LintConfig {
 /// valid glob, or an entry with no pattern at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RejectedLintPattern {
+    /// The `[workspace.lint.security]` key that holds the pattern, or `None`
+    /// for a pattern of an override.
+    pub security_key: Option<&'static str>,
     /// The pattern as written. Empty when the entry has no `files` patterns
     /// or the pattern is itself empty.
     pub pattern: String,
@@ -462,6 +492,7 @@ impl LintConfig {
         for entry in &self.overrides {
             if entry.files.is_empty() {
                 rejected.push(RejectedLintPattern {
+                    security_key: None,
                     pattern: String::new(),
                     reason: "the override has no `files` patterns, so it applies to no file"
                         .to_string(),
@@ -470,8 +501,37 @@ impl LintConfig {
             rejected.extend(
                 map.add_scope(root, &entry.files, entry.settings.to_layer())
                     .into_iter()
-                    .map(|(pattern, reason)| RejectedLintPattern { pattern, reason }),
+                    .map(|(pattern, reason)| RejectedLintPattern {
+                        security_key: None,
+                        pattern,
+                        reason,
+                    }),
             );
+        }
+        let mut policy = SecurityPolicy::new(root);
+        rejected.extend(
+            policy
+                .allow_disable_triggers(&self.security.disable_triggers)
+                .into_iter()
+                .map(|(pattern, reason)| RejectedLintPattern {
+                    security_key: Some("disable-triggers"),
+                    pattern,
+                    reason,
+                }),
+        );
+        for (table, files) in &self.security.writers {
+            rejected.extend(policy.allow_writers(table, files).into_iter().map(
+                |(pattern, reason)| RejectedLintPattern {
+                    security_key: Some("writers"),
+                    pattern,
+                    reason,
+                },
+            ));
+        }
+        // An empty policy stays the default one, so that a configuration with
+        // no security keys is the same value wherever its root is.
+        if !policy.is_empty() {
+            map.set_security_policy(policy);
         }
         (map, rejected)
     }
@@ -1459,6 +1519,36 @@ enable = ["strict.calls"]
         let (_, rejected) = lint.to_severity_map_at(Path::new("/ws"));
         assert_eq!(rejected.len(), 1);
         assert_eq!(rejected[0].pattern, "a/[");
+    }
+
+    #[test]
+    fn the_security_table_becomes_the_policy_anchored_at_the_root() {
+        let lint = lint_of("[workspace.lint.security]\ndisable-triggers = [\"load/**\"]\n");
+        assert!(lint.settings.rules.is_empty(), "not read as a rule setting");
+        let (map, rejected) = lint.to_severity_map_at(Path::new("/ws"));
+        assert!(rejected.is_empty(), "{rejected:?}");
+        assert!(!map.is_empty());
+        let resolved = map.for_path(Path::new("/ws/src/a.p"));
+        let policy = resolved.security_policy();
+        assert!(policy.may_disable_triggers(Some(Path::new("/ws/load/a.p"))));
+        assert!(!policy.may_disable_triggers(Some(Path::new("/ws/src/a.p"))));
+        assert!(!policy.may_disable_triggers(None));
+    }
+
+    #[test]
+    fn an_invalid_security_pattern_is_returned_with_its_key() {
+        let lint = lint_of("[workspace.lint.security]\ndisable-triggers = [\"a/[\"]\n");
+        let (_, rejected) = lint.to_severity_map_at(Path::new("/ws"));
+        assert_eq!(rejected.len(), 1);
+        assert_eq!(rejected[0].pattern, "a/[");
+        assert_eq!(rejected[0].security_key, Some("disable-triggers"));
+    }
+
+    #[test]
+    fn an_unknown_security_key_is_an_error() {
+        let toml = "[workspace]\nname = \"p\"\n[workspace.lint.security]\ndisable-trigger = []\n";
+        let err = WorkspaceConfig::from_toml(toml).unwrap_err();
+        assert!(err.contains("disable-trigger"), "{err}");
     }
 
     #[test]

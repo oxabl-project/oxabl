@@ -348,3 +348,56 @@ fn a13_a_program_that_another_unit_includes_gets_no_fix() {
     let result = fixture.actions("shared.p", range((0, 0), (2, 0)), None);
     assert!(no_undo_actions(&result).is_empty(), "{result}");
 }
+
+// The class contract rules read the other classes through the index of the server.
+#[test]
+fn a14_a_class_contract_finding_has_its_fix() {
+    let mut fixture = Fixture::new(
+        "[workspace]\nname = \"fixes\"\n\n[workspace.sources]\ninclude_paths = [\".\"]\n\n\
+         [workspace.lint]\nenable = [\"strict.calls\"]\n",
+        &[
+            (
+                "Shape.cls",
+                "INTERFACE Shape:\n    METHOD PUBLIC DECIMAL Area().\nEND INTERFACE.\n",
+            ),
+            (
+                "Square.cls",
+                "CLASS Square IMPLEMENTS Shape:\n    METHOD PUBLIC CHARACTER ToString():\n        \
+                 RETURN \"x\".\n    END METHOD.\nEND CLASS.\n",
+            ),
+        ],
+    );
+    let published = fixture.open("Square.cls");
+    let mut codes: Vec<&str> = published
+        .iter()
+        .filter_map(|d| d["code"].as_str())
+        .collect();
+    codes.sort_unstable();
+    assert_eq!(codes, ["CL008", "CL010"], "{published:?}");
+    let result = fixture.actions("Square.cls", range((0, 0), (5, 0)), None);
+    let edits: Vec<(&str, &str, &Value)> = result
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|action| {
+            let edit = &action["edit"]["documentChanges"][0]["edits"][0];
+            (
+                action["title"].as_str().unwrap(),
+                edit["newText"].as_str().unwrap(),
+                &edit["range"]["start"],
+            )
+        })
+        .collect();
+    assert_eq!(
+        edits,
+        [
+            (
+                "Add a stub of method Area",
+                "\n    METHOD PUBLIC DECIMAL Area():\n        RETURN ?.\n    END METHOD.\n",
+                &at(4, 0)
+            ),
+            ("Add OVERRIDE", " OVERRIDE", &at(1, 17)),
+        ],
+        "{result}"
+    );
+}

@@ -226,6 +226,8 @@ fn bench_member(
         ty,
         access: AccessModifier::Public,
         is_static: false,
+        is_abstract: false,
+        is_final: false,
         record: None,
         params: params.map(Into::into),
     }
@@ -290,6 +292,8 @@ fn person_members() -> Arc<ClassMembers> {
         ),
         MemberDescriptor {
             is_static: true,
+            is_abstract: false,
+            is_final: false,
             ..bench_member("count", SymbolKind::Property, prim(Integer), None)
         },
         bench_member("greet", SymbolKind::Function, prim(Character), Some(vec![])),
@@ -538,6 +542,8 @@ impl TwinIndex {
                     ty,
                     access: row.access(),
                     is_static: row.is_static() || row.kind() == BuiltinMemberKind::EnumValue,
+                    is_abstract: false,
+                    is_final: false,
                     record: None,
                     params,
                 })

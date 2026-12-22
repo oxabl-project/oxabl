@@ -936,6 +936,7 @@ mod tests {
             is_static: false,
             is_abstract: false,
             is_override: false,
+            is_final: false,
             return_type: None,
             name: id("m"),
             parameters: StmtList::EMPTY,

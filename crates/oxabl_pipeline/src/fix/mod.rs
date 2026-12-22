@@ -43,7 +43,8 @@ fn in_dotted_name(text: &str, start: usize, end: usize) -> bool {
 
 /// `new_text` with its keywords in `case` and each `\n` as `line_break`.
 /// Names, literals and comments keep their spelling, and so does a word of a
-/// dotted name, because a package can be named like a keyword.
+/// dotted name, because a package can be named like a keyword. A rule writes
+/// keywords in upper case, so a word with a lower-case letter is a name.
 fn render(new_text: &str, case: Case, line_break: &str) -> String {
     let mut out = String::with_capacity(new_text.len());
     let mut at = 0;
@@ -52,7 +53,8 @@ fn render(new_text: &str, case: Case, line_break: &str) -> String {
             continue;
         }
         let (start, end) = (token.start as usize, token.end as usize);
-        if in_dotted_name(new_text, start, end) {
+        let name = new_text[start..end].bytes().any(|b| b.is_ascii_lowercase());
+        if name || in_dotted_name(new_text, start, end) {
             continue;
         }
         out.push_str(&new_text[at..start]);

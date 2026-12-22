@@ -696,6 +696,30 @@
                 "type": "object"
               },
               "type": "array"
+            },
+            "security": {
+              "additionalProperties": false,
+              "description": "What the rules of the `security` group allow. One table for the whole workspace: an override cannot change it.",
+              "properties": {
+                "disable-triggers": {
+                  "description": "Files that may use `DISABLE TRIGGERS` (`triggers-disabled`).",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "writers": {
+                  "additionalProperties": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "description": "For a table name or a pattern such as `Account*`, the files that may write it (`table-write-policy`). An empty list allows no file. Name the table without its database.",
+                  "type": "object"
+                }
+              },
+              "type": "object"
             }
           },
           "type": "object"

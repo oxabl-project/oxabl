@@ -46,6 +46,7 @@ use oxabl_semantic::ClassFile;
 
 use crate::dotnet::DotnetTypes;
 use oxabl_schema::{Schema, SchemaCache, SchemaLoader};
+use oxabl_semantic::builtin::Catalog;
 use oxabl_style::StyleGuide;
 use oxabl_workspace::{
     BaselineConfig, EncodedFileSystem, Excludes, FeaturesConfig, IncludeEntry, LintConfig,
@@ -446,6 +447,12 @@ impl PipelineConfig {
         self.has_assemblies || self.has_unlisted_include_paths
     }
 
+    /// Whether `proversion` names a later OpenEdge than the catalog of built-in types.
+    pub fn builtin_catalog_behind(&self) -> bool {
+        let proversion = self.preprocessor.proversion.as_deref();
+        proversion.is_some_and(|version| Catalog::shipped().is_behind(version))
+    }
+
     /// Resolve configuration for a run anchored at `anchor`, which may be the
     /// file or the directory the client was pointed at — both resolve
     /// identically, since a file anchor starts the ancestor walk at its parent.
@@ -839,10 +846,13 @@ fn derive(
 
     let (lint_severities, rejected_patterns) = config.workspace.lint.to_severity_map_at(root);
     warnings.extend(rejected_patterns.into_iter().map(|r| {
-        ConfigWarning::Lint(if r.pattern.is_empty() {
-            format!("ignoring override: {}", r.reason)
-        } else {
-            format!("ignoring override pattern `{}`: {}", r.pattern, r.reason)
+        ConfigWarning::Lint(match r.security_key {
+            Some(key) => format!(
+                "ignoring `[workspace.lint.security]` `{key}` pattern `{}`: {}",
+                r.pattern, r.reason
+            ),
+            None if r.pattern.is_empty() => format!("ignoring override: {}", r.reason),
+            None => format!("ignoring override pattern `{}`: {}", r.pattern, r.reason),
         })
     }));
     warnings.extend(lint_name_warnings(&config.workspace.lint));
@@ -932,6 +942,10 @@ fn derive(
         decoding,
         &mut warnings,
     );
+
+    if schema_loaded {
+        warnings.extend(unmatched_writer_warnings(&lint_severities, &schema));
+    }
 
     let dotnet = load_dotnet(config, root, &mut warnings);
 
@@ -1301,6 +1315,12 @@ impl PipelineConfig {
         self.schema = schema;
         self.schema_files = files;
         self.schema_loaded = loaded;
+        if loaded {
+            warnings.extend(unmatched_writer_warnings(
+                &self.lint_severities,
+                &self.schema,
+            ));
+        }
         warnings
     }
 
@@ -1347,6 +1367,10 @@ impl PipelineConfig {
         self.schema = schema;
         self.schema_files = files;
         self.schema_loaded = true;
+        warnings.extend(unmatched_writer_warnings(
+            &self.lint_severities,
+            &self.schema,
+        ));
         warnings
     }
 }
@@ -1434,6 +1458,30 @@ fn expand_schema_entry_from_fs(
     }
     // Missing path: let SchemaLoader::load_files emit SCHEMA0001, matching disk.
     vec![normalized]
+}
+
+/// A warning for each key of `[workspace.lint.security.writers]` that names no
+/// table of the loaded schema.
+fn unmatched_writer_warnings(severities: &LintSeverityMap, schema: &Schema) -> Vec<ConfigWarning> {
+    let policy = severities.security_policy();
+    if policy.is_empty() {
+        return Vec::new();
+    }
+    let builtin = oxabl_schema::metaschema();
+    let tables: Vec<&str> = schema
+        .tables()
+        .chain(builtin.tables())
+        .map(|(_, table)| table.name.as_str())
+        .collect();
+    policy
+        .unmatched_writer_keys(&tables)
+        .into_iter()
+        .map(|key| {
+            ConfigWarning::Lint(format!(
+                "`[workspace.lint.security.writers]` `{key}` matches no table of the schema"
+            ))
+        })
+        .collect()
 }
 
 /// A warning for each `[workspace.lint]` name the built-in rule registry does

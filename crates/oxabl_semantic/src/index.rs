@@ -902,6 +902,10 @@ pub struct MemberDescriptor {
     /// instance, so the consumer needs to tell them apart from instance
     /// members.
     pub is_static: bool,
+    /// An `ABSTRACT` method, property or event, which a subclass implements.
+    pub is_abstract: bool,
+    /// A `FINAL` method, which no subclass overrides.
+    pub is_final: bool,
     /// The table a buffer member is `FOR`; `None` for every other member.
     pub record: Option<MemberRecord>,
     /// The parameter list of a method. `None` for every other member, and
@@ -1328,6 +1332,8 @@ mod tests {
             ty: MemberType::Untyped,
             access: AccessModifier::Public,
             is_static: false,
+            is_abstract: false,
+            is_final: false,
             record: None,
         };
         // Many names, so that the order of the hashes is not the order of the rows, and each
@@ -1362,6 +1368,8 @@ mod tests {
             ty: MemberType::Untyped,
             access,
             is_static: false,
+            is_abstract: false,
+            is_final: false,
             record: None,
         };
         assert!(member(AccessModifier::Public).inherited_by_subclass());

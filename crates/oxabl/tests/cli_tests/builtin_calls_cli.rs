@@ -221,3 +221,44 @@ fn a_call_in_an_include_analysed_alone_is_not_judged() {
     assert_findings(&alone, "CL006", vec![]);
     assert_findings(&alone, "CL007", vec![]);
 }
+
+#[test]
+fn a_newer_openedge_than_the_catalog_silences_the_member_rules() {
+    const PROGRAM: &str = "DEFINE VARIABLE oErr AS Progress.Lang.AppError NO-UNDO.\n\
+        MESSAGE oErr:GetMessage().\n\
+        MESSAGE oErr:GetMesage(1).\n";
+    for (proversion, judged) in [
+        (None, true),
+        (Some("11.7"), true),
+        (Some("12.8"), true),
+        (Some("12.8.9"), true),
+        (Some("12.9"), false),
+        (Some("13.0"), false),
+    ] {
+        let config = match proversion {
+            Some(version) => {
+                format!("{CONFIG_STRICT}[workspace.preprocessor]\nproversion = \"{version}\"\n")
+            }
+            None => CONFIG_STRICT.to_string(),
+        };
+        let ws = Workspace::new(Some(&config));
+        ws.write("calls.p", PROGRAM);
+        let report = check(&ws, "calls.p");
+        let cl006 = judged.then(|| {
+            finding(
+                "MESSAGE oErr:GetMessage().",
+                no_overload_count("Progress.Lang.AppError", "GetMessage", 0),
+                "oErr:GetMessage()",
+            )
+        });
+        let cl007 = judged.then(|| {
+            finding(
+                "MESSAGE oErr:GetMesage(1).",
+                no_member("Progress.Lang.AppError", "GetMesage"),
+                "GetMesage",
+            )
+        });
+        assert_findings(&report, "CL006", cl006.into_iter().collect());
+        assert_findings(&report, "CL007", cl007.into_iter().collect());
+    }
+}

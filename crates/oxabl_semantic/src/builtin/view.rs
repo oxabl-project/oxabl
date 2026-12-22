@@ -314,6 +314,18 @@ impl<'a> Catalog<'a> {
         self.version
     }
 
+    /// Whether `proversion` is a later major or minor version than the catalog describes, so a
+    /// built-in type may have members and overloads that the catalog lacks. `false` for text that
+    /// starts with no version number.
+    pub fn is_behind(&self, proversion: &str) -> bool {
+        let mut parts = proversion.trim().split('.');
+        let Some(Ok(major)) = parts.next().map(str::parse::<u16>) else {
+            return false;
+        };
+        let minor = parts.next().and_then(|part| part.parse::<u16>().ok());
+        (major, minor.unwrap_or(0)) > self.version
+    }
+
     pub fn source(&self) -> BlobSource {
         self.source
     }

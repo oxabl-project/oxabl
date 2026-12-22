@@ -991,6 +991,46 @@ fn a_super_method_that_may_be_in_an_unread_class_is_a_gap() {
 }
 
 #[test]
+fn a_super_method_of_a_newer_openedge_may_be_in_a_built_in_class() {
+    // `Describe` overrides nothing in the 12.8 catalog, and a later OpenEdge
+    // can add it to `Progress.Lang.Object`.
+    for (proversion, gaps) in [("12.8", 0), ("13.0", 1)] {
+        let ws = Workspace::with_extras(&[("app/Named.cls", DESCRIBED)]);
+        let config = std::fs::read_to_string(ws.path("oxabl.toml")).unwrap();
+        std::fs::write(
+            ws.path("oxabl.toml"),
+            format!("{config}[workspace.preprocessor]\nproversion = \"{proversion}\"\n"),
+        )
+        .unwrap();
+        let named = ws.path("app/Named.cls");
+        let mut session = Session::start(&ws.root);
+        session.open(&named, DESCRIBED);
+
+        let answer = ask(
+            &mut session,
+            "oxabl/superMethod",
+            position(&named, DESCRIBED, "Describe", 0),
+        );
+        assert_eq!(answer.result["locations"], json!([]), "{proversion}");
+        let found = answer.result["gaps"].as_array().unwrap();
+        assert_eq!(found.len(), gaps, "{proversion}: {found:?}");
+        if let Some(gap) = found.first() {
+            let gap = gap.as_str().unwrap();
+            assert!(
+                gap.contains("`Progress.Lang.Object`") && gap.contains("newer OpenEdge"),
+                "{gap}"
+            );
+        }
+    }
+}
+
+const DESCRIBED: &str = "CLASS app.Named:\n\
+    \x20   METHOD PUBLIC CHARACTER Describe():\n\
+    \x20       RETURN \"n\".\n\
+    \x20   END METHOD.\n\
+    END CLASS.\n";
+
+#[test]
 fn the_server_advertises_the_requests_it_answers() {
     let ws = Workspace::standard();
     let session = Session::start(&ws.root);
