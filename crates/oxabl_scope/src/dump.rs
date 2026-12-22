@@ -151,6 +151,8 @@ fn table(t: &Table) -> String {
             format!("tt:{name}{}", if *no_undo { " no-undo" } else { "" })
         }
         Table::Unknown(n) => format!("unknown:{n}"),
+        Table::Ambiguous { name, .. } => format!("ambiguous:{name}"),
+        Table::NotKnown { name, .. } => format!("not-known:{name}"),
     }
 }
 

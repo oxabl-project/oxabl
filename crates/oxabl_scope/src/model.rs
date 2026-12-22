@@ -5,7 +5,7 @@ use std::hash::{Hash, Hasher};
 
 use oxabl_ast::{NodeId, Span};
 use oxabl_flow::{BlockId, BlockKind, UnitId, UnitKind};
-use oxabl_schema::{LookupKey, TableId};
+use oxabl_schema::{Candidates, LookupKey, NotKnownReason, TableId};
 
 /// A buffer of one file, an index into [`FileScopes::buffers`](crate::FileScopes::buffers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -70,6 +70,25 @@ pub enum Table {
         /// A database with no schema file may hold the same name.
         no_file: bool,
     },
+    /// A name that more than one table answers, which the compiler refuses.
+    /// Only a schema of two or more databases gives one.
+    Ambiguous {
+        /// The name, as the code writes it.
+        name: String,
+        /// The tables, in connection order.
+        candidates: Candidates<TableId>,
+        key: LookupKey,
+    },
+    /// A name whose table is a database table that oxabl cannot name. Only a
+    /// schema of two or more databases gives one.
+    NotKnown {
+        /// The name, as the code writes it.
+        name: String,
+        /// The tables it may be, in connection order.
+        candidates: Candidates<TableId>,
+        reason: NotKnownReason,
+        key: LookupKey,
+    },
     /// A temp-table of the file, or one a superclass defines (`no_undo` is
     /// then `false`: the index does not give it).
     TempTable { name: String, no_undo: bool },
@@ -86,6 +105,48 @@ enum Identity<'a> {
     Joined(TableId),
     TempTable(&'a str, bool),
     Unknown(&'a str),
+    Ambiguous(Caseless<'a>, &'a [TableId]),
+    NotKnown(Caseless<'a>, &'a [TableId]),
+}
+
+/// A written name, compared as ABL compares it: without its case. Two uses of
+/// one name must be one table, however each writes it.
+struct Caseless<'a>(&'a str);
+
+impl Caseless<'_> {
+    fn folded(&self) -> impl Iterator<Item = u8> + '_ {
+        self.0.bytes().map(|b| b.to_ascii_lowercase())
+    }
+}
+
+impl PartialEq for Caseless<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(other.0)
+    }
+}
+
+impl Eq for Caseless<'_> {}
+
+impl PartialOrd for Caseless<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Caseless<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.folded().cmp(other.folded())
+    }
+}
+
+impl Hash for Caseless<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        for byte in self.folded() {
+            state.write_u8(byte);
+        }
+        // No name holds this byte, so no name is the start of another.
+        state.write_u8(0xff);
+    }
 }
 
 impl Table {
@@ -98,6 +159,12 @@ impl Table {
                 ..
             } => Identity::Named(name),
             Table::Database { id, .. } => Identity::Joined(*id),
+            Table::Ambiguous {
+                name, candidates, ..
+            } => Identity::Ambiguous(Caseless(name), candidates),
+            Table::NotKnown {
+                name, candidates, ..
+            } => Identity::NotKnown(Caseless(name), candidates),
             Table::TempTable { name, no_undo } => Identity::TempTable(name, *no_undo),
             Table::Unknown(name) => Identity::Unknown(name),
         }
@@ -134,7 +201,9 @@ impl Table {
     /// The table name, as written at its definition.
     pub fn name(&self) -> &str {
         match self {
-            Table::Database { name, .. } => name,
+            Table::Database { name, .. }
+            | Table::Ambiguous { name, .. }
+            | Table::NotKnown { name, .. } => name,
             Table::Unknown(n) => n,
             Table::TempTable { name, .. } => name,
         }
@@ -665,5 +734,59 @@ mod tests {
             table("acct", "t", Some("a")),
             table("other", "t", Some("b"))
         );
+    }
+
+    /// The values of multi mode that name no one table, with the candidates of
+    /// `names`.
+    fn unnamed(written: &str, names: &[&str]) -> [Table; 2] {
+        let df = "ADD TABLE \"acct\"\nADD TABLE \"other\"\n";
+        let schema = oxabl_schema::test_support::schema_from_df(df);
+        let key = schema
+            .lookup_table(&fold_atom(written), DatabaseScope::Any)
+            .key;
+        let candidates: Candidates<TableId> = names
+            .iter()
+            .map(|n| {
+                let answer = schema.lookup_table(&fold_atom(n), DatabaseScope::Any);
+                let Lookup::One(id) = answer.lookup else {
+                    panic!("{answer:?}")
+                };
+                id
+            })
+            .collect();
+        [
+            Table::Ambiguous {
+                name: written.to_string(),
+                candidates: candidates.clone(),
+                key: key.clone(),
+            },
+            Table::NotKnown {
+                name: written.to_string(),
+                candidates,
+                reason: NotKnownReason::Binding,
+                key,
+            },
+        ]
+    }
+
+    #[test]
+    fn a_table_with_no_one_answer_is_its_name_and_its_candidates() {
+        let [ambiguous, not_known] = unnamed("acct", &["acct", "other"]);
+        let [ambiguous_again, not_known_again] = unnamed("ACCT", &["acct", "other"]);
+        assert_eq!(ambiguous, ambiguous_again);
+        assert_eq!(not_known, not_known_again);
+        let set: std::collections::HashSet<Table> = [
+            ambiguous.clone(),
+            ambiguous_again,
+            not_known.clone(),
+            not_known_again,
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(set.len(), 2);
+        assert_ne!(ambiguous, not_known);
+        assert_ne!(ambiguous, Table::Unknown("acct".to_string()));
+        assert_ne!(ambiguous, unnamed("acct", &["acct"])[0]);
+        assert_ne!(not_known, unnamed("other", &["acct", "other"])[1]);
     }
 }

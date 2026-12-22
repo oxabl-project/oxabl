@@ -358,7 +358,10 @@ impl<'a> Facts<'a> {
             .buffers()
             .iter()
             .find(|b| b.name.eq_ignore_ascii_case(name))
-            && let Table::Database { name: table, .. } | Table::Unknown(table) = &b.table
+            && let Table::Database { name: table, .. }
+            | Table::Unknown(table)
+            | Table::Ambiguous { name: table, .. }
+            | Table::NotKnown { name: table, .. } = &b.table
         {
             name = table;
         }

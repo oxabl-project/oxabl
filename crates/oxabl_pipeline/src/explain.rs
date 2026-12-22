@@ -143,7 +143,9 @@ fn table(t: &Table) -> String {
     match t {
         Table::Database { name, .. } => name.clone(),
         Table::TempTable { name, .. } => format!("tt:{name}"),
-        Table::Unknown(n) => format!("?:{n}"),
+        Table::Unknown(n) | Table::Ambiguous { name: n, .. } | Table::NotKnown { name: n, .. } => {
+            format!("?:{n}")
+        }
     }
 }
 

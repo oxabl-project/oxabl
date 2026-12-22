@@ -96,7 +96,12 @@ pub(crate) fn analyze(
     let tracked: Vec<bool> = scopes
         .buffers()
         .iter()
-        .map(|b| !matches!(b.table, Table::Unknown(_)))
+        .map(|b| {
+            !matches!(
+                b.table,
+                Table::Unknown(_) | Table::Ambiguous { .. } | Table::NotKnown { .. }
+            )
+        })
         .collect();
     let is_tracked = |b: BufferId| tracked[b.index()];
     let finds: Vec<usize> = scopes

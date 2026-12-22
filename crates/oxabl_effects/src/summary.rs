@@ -94,7 +94,9 @@ impl Node {
             .filter_map(|e| {
                 let table = match &e.table {
                     Table::Database { name, .. } => name.clone(),
-                    Table::Unknown(n) => format!("?{n}"),
+                    Table::Unknown(n)
+                    | Table::Ambiguous { name: n, .. }
+                    | Table::NotKnown { name: n, .. } => format!("?{n}"),
                     Table::TempTable { .. } => return None,
                 };
                 let lock = match e.lock {

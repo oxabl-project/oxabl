@@ -254,7 +254,7 @@ fn main() {
             let scope = match &e.table {
                 Table::Database { .. } => "db",
                 Table::TempTable { .. } => "tt",
-                Table::Unknown(_) => "?",
+                Table::Unknown(_) | Table::Ambiguous { .. } | Table::NotKnown { .. } => "?",
             };
             *searches.entry(format!("{scope} {key}")).or_default() += 1;
             if db {

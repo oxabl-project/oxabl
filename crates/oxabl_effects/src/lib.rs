@@ -1094,7 +1094,7 @@ fn table_info(
     let key = match table {
         Table::TempTable { name, .. } => format!("tt:{}", name.to_ascii_lowercase()),
         Table::Database { name, .. } => format!("db:{}", name.to_ascii_lowercase()),
-        Table::Unknown(_) => {
+        Table::Unknown(_) | Table::Ambiguous { .. } | Table::NotKnown { .. } => {
             return Err(if schema.is_none() {
                 IndexUnknown::NoSchema
             } else {
@@ -1125,7 +1125,7 @@ fn table_info(
         Table::Database { name, .. } => schema
             .and_then(|s| s.table(last(name)))
             .map(|t| Rc::new(TableInfo::from_schema(t))),
-        Table::Unknown(_) => None,
+        Table::Unknown(_) | Table::Ambiguous { .. } | Table::NotKnown { .. } => None,
     });
     entry.clone().ok_or(IndexUnknown::UnknownTable)
 }

@@ -86,7 +86,9 @@ impl EffectFile {
                 for e in self.effects.unit_effects(u.unit) {
                     let name = match &e.table {
                         oxabl_scope::Table::Database { name, .. } => name.clone(),
-                        oxabl_scope::Table::Unknown(n) => format!("?{n}"),
+                        oxabl_scope::Table::Unknown(n)
+                        | oxabl_scope::Table::Ambiguous { name: n, .. }
+                        | oxabl_scope::Table::NotKnown { name: n, .. } => format!("?{n}"),
                         oxabl_scope::Table::TempTable { .. } => continue,
                     };
                     if e.op.writes() {
@@ -974,7 +976,9 @@ impl EffectFile {
         let mut read = Names::default();
         for e in self.effects.unit_effects(unit) {
             let table = match &e.table {
-                oxabl_scope::Table::Unknown(_) => continue,
+                oxabl_scope::Table::Unknown(_)
+                | oxabl_scope::Table::Ambiguous { .. }
+                | oxabl_scope::Table::NotKnown { .. } => continue,
                 t => t.name(),
             };
             written.add(

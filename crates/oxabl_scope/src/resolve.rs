@@ -996,7 +996,7 @@ impl<'a> Resolver<'a> {
     fn table_has_field(&self, table: &Table, tt: Option<usize>, word: &str) -> Has {
         match table {
             Table::Database { name, .. } => self.schema_has_field(name, word),
-            Table::Unknown(_) => Has::Maybe,
+            Table::Unknown(_) | Table::Ambiguous { .. } | Table::NotKnown { .. } => Has::Maybe,
             Table::TempTable { name, .. } => {
                 let tt = tt.or_else(|| {
                     self.c
@@ -1049,7 +1049,9 @@ impl<'a> Resolver<'a> {
                 Some(t) => TableSlot::Schema(self.exact.borrow_mut().table_id(t)),
                 None => TableSlot::Unknown,
             },
-            Table::Unknown(_) => TableSlot::Unknown,
+            Table::Unknown(_) | Table::Ambiguous { .. } | Table::NotKnown { .. } => {
+                TableSlot::Unknown
+            }
             Table::TempTable { .. } if self.inherited_tt.contains(&b) => TableSlot::Unknown,
             Table::TempTable { name, .. } => {
                 let tt = self.temp_table_of.get(&b).copied().or_else(|| {
