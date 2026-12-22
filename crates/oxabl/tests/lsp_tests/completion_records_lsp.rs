@@ -612,3 +612,43 @@ fn a_buffer_item_names_the_database_of_its_table() {
         .collect();
     assert_eq!(buffers, pairs(&[("Customer", "Customer")]));
 }
+
+#[test]
+fn a_table_name_that_starts_like_another_table_is_still_qualified() {
+    let table = |name: &str| format!("ADD TABLE \"{name}\"\n  AREA \"Data\"\n\n");
+    let answer = two_copies()
+        .file("db/shop.df", &(table("wzc") + &table("wzd")))
+        .file("db/crm.df", &table("wzc"))
+        .start_multi()
+        .complete("main.p", "FIND FIRST wz|");
+    assert_eq!(
+        tables_named(answer.list(), "wzc"),
+        pairs(&[
+            ("Database table, shop", "shop.wzc"),
+            ("Database table, crm", "crm.wzc"),
+        ])
+    );
+    assert_eq!(
+        tables_named(answer.list(), "wzd"),
+        pairs(&[("Database table, shop", "wzd")])
+    );
+}
+
+/// A database with no file could hold any name, so no plain name is certain.
+#[test]
+fn a_database_with_no_file_makes_every_table_name_qualified() {
+    let answer = two_copies()
+        .file(
+            "oxabl.toml",
+            "[workspace]\nname = \"complete\"\n\
+             [workspace.sources]\ninclude_paths = [\".\"]\n\
+             [workspace.schema]\nfiles = [\"db/shop.df\", \"db/crm.df\"]\n\
+             [workspace.preprocessor]\ndatabases = [\"shop\", \"crm\", \"audit\"]\n",
+        )
+        .start_multi()
+        .complete("main.p", "FIND FIRST Lea|");
+    assert_eq!(
+        tables_named(answer.list(), "Lead"),
+        pairs(&[("Database table, crm", "crm.Lead")])
+    );
+}
