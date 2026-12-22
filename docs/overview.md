@@ -411,6 +411,19 @@ On Windows the same suites run against `_progres.exe`. A worker root with a driv
 
 The compile tests build the fixture in `crates/oxabl/tests/fixtures/openedge/`. They compare r-code with a mask: r-code is not byte-deterministic, so two files are equivalent when they have the same size and differ only where repeated compiles of one unit in one root differ (and two bytes around each such byte). The tests print `EVIDENCE` lines for what the compiler lists in `XREF-XML` and which class a unit is compiled against.
 
+### `oxabl clean`
+
+`oxabl clean` removes r-code that has no source (`docs/design/rcode-hygiene.md`). It needs an `oxabl.toml` and no OpenEdge, and it reads no r-code content.
+
+```sh
+oxabl clean [--stale] [--root <dir>] [--json]    # lists, changes no file of the project
+oxabl clean --remove [--root <dir>] [--json]     # removes files of the last list
+```
+
+The first form lists the `.r` files below the root with no source beside them or on the PROPATH, and with `--stale` also those that are older than their source or an include file. It names the r-code that it cannot judge, with the reason, and writes the list to `<state>/clean.json`. `--remove` judges the project again and removes a file of that list only while its reason, size, time and bytes are the listed ones. It removes no directory. r-code that `oxabl build` owns, r-code below `$DLC` or a directory of `[workspace.sources].rcode_only`, and r-code outside the root are never removed. Both forms take the build lock. Exit codes: `0` for a list or a removal, `2` for a usage or configuration error, `3` when a file cannot be removed or a build holds the workspace.
+
+The same judgment gives the findings of the `rcode` lint rules (below).
+
 ### Feature switches
 
 The `[workspace.features]` table in `oxabl.toml` turns oxabl features on or off for a project. `oxabl.toml` is the one place that decides. In an `oxabl.toml`, both keys default to `true`.

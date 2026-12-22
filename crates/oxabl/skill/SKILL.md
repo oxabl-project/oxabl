@@ -128,7 +128,7 @@ Only update a baseline when the person asks; it hides findings. The one exceptio
 - `references/check.md`: check JSON fields, include files, baselines, format, fix.
 - `references/rules.md`: every rule code, group and severity.
 - `references/explain.md`: the `explain` text and JSON fields.
-- `references/build.md`: build flags, JSON report, events, no-OpenEdge fallback, and `oxabl run` (a session for a person).
+- `references/build.md`: build flags, JSON report, events, no-OpenEdge fallback, `oxabl clean` (r-code with no source) and `oxabl run` (a session for a person).
 - `references/schema.md`: `oxabl db diff`, the changes between two `.df` schemas, and the rename file.
 - `references/mcp.md`: register the MCP server, its tools, bounds and errors.
 - Docs: https://docs.oxabl.org/llms.txt, https://docs.oxabl.org/toolchain/configure/oxabl-toml/, https://docs.oxabl.org/toolchain/commands/check/
