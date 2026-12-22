@@ -3,7 +3,7 @@
 //! stays silent when the commands or the key are missing, clears the breakpoints at its first
 //! stop, and fails a `cont` that comes before that stop.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError, sync_channel};
@@ -93,16 +93,25 @@ fn marker_number(text: &str, marker: &str) -> Option<u32> {
 }
 
 pub fn serve(config: Config) -> Result<(), String> {
-    let listener = TcpListener::bind(("127.0.0.1", config.port)).map_err(|e| e.to_string())?;
+    let listener = TcpListener::bind(("127.0.0.1", config.port));
     // With `OXABL_FAKE_AVM_PID_FILE` set, a test learns the process id of the AVM, which the
     // adapter keeps from the editor.
     if let Some(path) = std::env::var_os("OXABL_FAKE_AVM_PID_FILE") {
         std::fs::write(path, std::process::id().to_string()).map_err(|e| e.to_string())?;
     }
+    let listener = match listener {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == ErrorKind::AddrInUse => {
+            run_without_a_debugger(&config);
+            return Ok(());
+        }
+        Err(error) => return Err(error.to_string()),
+    };
     Avm::print(&format!(
         "Use port {} for the Debugger to connect to. (11725)",
         config.port
     ));
+    let early = client_at_program_start(&listener)?;
     let process_id = process_id_line(&config.wrapper);
     let late_process_id = if std::env::var_os("OXABL_FAKE_AVM_LATE_PROCESS_ID").is_some() {
         process_id
@@ -113,9 +122,19 @@ pub fn serve(config: Config) -> Result<(), String> {
         None
     };
     // The client opens the receiving connection first and the sending one second.
-    let (wire, _) = listener.accept().map_err(|e| e.to_string())?;
+    let debugger_at_start = early.is_some();
+    let wire = match early {
+        Some(wire) => wire,
+        None => listener.accept().map_err(|e| e.to_string())?.0,
+    };
     let (commands, _) = listener.accept().map_err(|e| e.to_string())?;
-    let machine = Machine::start(&program_to_run(&config), config.propath.clone())?;
+    // The AVM serves one client: the port is free for another AVM from here on.
+    drop(listener);
+    let program = match debugger_at_start {
+        true => config.wrapper.clone(),
+        false => program_to_run(&config),
+    };
+    let machine = Machine::start(&program, config.propath.clone())?;
     let text = std::fs::read_to_string(&config.target).unwrap_or_default();
     let (sender, inputs) = sync_channel(INPUT_QUEUE);
     spawn_key_reader(sender.clone());
@@ -141,6 +160,45 @@ pub fn serve(config: Config) -> Result<(), String> {
         // Already closed by the client.
     }
     result
+}
+
+// The real AVM looks for a debugger shortly after it opens its port, as it starts its program:
+// one that is connected then gets the first stop in the startup procedure, which is the wrapper.
+// `OXABL_FAKE_AVM_STARTUP_MS` sets the time from the port line to that look, long enough for a
+// test to see an adapter that connects too early.
+fn client_at_program_start(listener: &TcpListener) -> Result<Option<TcpStream>, String> {
+    let Some(wait) = std::env::var("OXABL_FAKE_AVM_STARTUP_MS")
+        .ok()
+        .and_then(|wait| wait.parse().ok())
+    else {
+        return Ok(None);
+    };
+    std::thread::sleep(Duration::from_millis(wait));
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let found = match listener.accept() {
+        Ok((client, _)) => {
+            client.set_nonblocking(false).map_err(|e| e.to_string())?;
+            Some(client)
+        }
+        Err(error) if error.kind() == ErrorKind::WouldBlock => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    listener.set_nonblocking(false).map_err(|e| e.to_string())?;
+    Ok(found)
+}
+
+// The real AVM on a port that is taken says so, and its program runs with no debugger. The
+// wrapper's `READKEY` returns for a key and for the end of the input alike.
+fn run_without_a_debugger(config: &Config) {
+    Avm::print("The port number you have specified for use with the Debugger is in use. (11653)");
+    if let Some(line) = process_id_line(&config.wrapper) {
+        Avm::print(&line);
+    }
+    let mut byte = [0_u8; 1];
+    if std::io::stdin().read(&mut byte).is_err() {
+        // A closed input releases the program as a key does.
+    }
+    record_end();
 }
 
 // A program that has the text `FAKE-COMPILE-ERROR` does not compile: the AVM prints the errors
@@ -181,10 +239,13 @@ fn process_id_line(wrapper: &str) -> Option<String> {
         (false, false) => ("UNIX", &[]),
     };
     let block = compiled_block(&source, opsys);
-    (block.contains(PROCESS_ID_MARKER)
-        && !ways.is_empty()
-        && ways.iter().all(|way| block.contains(way)))
-    .then(|| format!("{PROCESS_ID_MARKER}{}", std::process::id()))
+    if !block.contains(PROCESS_ID_MARKER) {
+        return None;
+    }
+    // The wrapper writes the marker with no id on a system where it has no way to read one.
+    let known = !ways.is_empty() && ways.iter().all(|way| block.contains(way));
+    let id = known.then(|| std::process::id().to_string());
+    Some(format!("{PROCESS_ID_MARKER}{}", id.unwrap_or_default()))
 }
 
 // The text of the blocks `&IF "{&OPSYS}" = "<opsys>" &THEN` ... `&ENDIF` of a source.

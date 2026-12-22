@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::process::ChildStdin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,6 +23,68 @@ const KEY: &[u8] = b"\r";
 
 const CONNECT_ATTEMPT: Duration = Duration::from_secs(1);
 const CONNECT_RETRY: Duration = Duration::from_millis(50);
+/// The longest wait for the wrapper's line, before the adapter connects anyway. Half of the
+/// start timeout when that is shorter. Short on Windows, where no run has shown that the line
+/// passes a pipe before `READKEY` waits: if it does not, each launch waits this long.
+const WRAPPER_LINE_WAIT_MAX: Duration = Duration::from_secs(if cfg!(windows) { 5 } else { 30 });
+const WRAPPER_LINE_POLL: Duration = Duration::from_millis(5);
+
+const UNSAID: u8 = 0;
+const WRAPPER_RUNS: u8 = 1;
+const PORT_TAKEN: u8 = 2;
+
+/// What the AVM of a launch has said on its standard output before the adapter connects. The
+/// main loop reads the lines, and the start thread waits for them.
+#[derive(Debug)]
+pub struct AvmNotice {
+    port: u16,
+    said: AtomicU8,
+}
+
+impl AvmNotice {
+    #[must_use]
+    pub fn new(port: u16) -> AvmNotice {
+        AvmNotice {
+            port,
+            said: AtomicU8::new(UNSAID),
+        }
+    }
+
+    /// Reads a line of the output: the AVM says before it runs the wrapper that its port is
+    /// taken. A line after the wrapper's is the program's, and changes nothing.
+    pub fn read(&self, line: &str) {
+        // The number of the message, which a translated message keeps.
+        if line.contains("(11653)") {
+            self.say(PORT_TAKEN);
+        }
+    }
+
+    /// The wrapper's line has come. `false` when the port is taken: no connection may be made.
+    #[must_use]
+    pub fn wrapper_runs(&self) -> bool {
+        self.say(WRAPPER_RUNS) != PORT_TAKEN
+    }
+
+    // The first thing said counts. It is returned.
+    fn say(&self, said: u8) -> u8 {
+        match self
+            .said
+            .compare_exchange(UNSAID, said, Ordering::Relaxed, Ordering::Relaxed)
+        {
+            Ok(_) => said,
+            Err(first) => first,
+        }
+    }
+
+    #[must_use]
+    pub fn taken_text(&self) -> String {
+        format!(
+            "another program listens on the debug port {}: the AVM could not open it (11653). \
+             Give the launch another port",
+            self.port
+        )
+    }
+}
 
 pub const START_TIMEOUT_DEFAULT_SECONDS: u32 = 60;
 pub const START_TIMEOUT_MAX_SECONDS: u32 = 3600;
@@ -35,6 +97,8 @@ pub struct StartParams {
     pub timeout: Duration,
     /// The standard input of a launched AVM, for the key. `None` for an attach.
     pub key_to: Option<ChildStdin>,
+    /// What a launched AVM says before the connection. `None` for an attach.
+    pub notice: Option<Arc<AvmNotice>>,
 }
 
 /// The result of a start: the client, stopped at the first stop of the AVM.
@@ -87,6 +151,10 @@ pub fn spawn_start(params: StartParams, cancel: Arc<AtomicBool>, sender: SyncSen
 fn start(params: StartParams, cancel: &AtomicBool) -> Result<Started, String> {
     assert!(!params.timeout.is_zero());
     let deadline = Instant::now() + params.timeout;
+    if let Some(notice) = &params.notice {
+        let line_wait = (params.timeout / 2).min(WRAPPER_LINE_WAIT_MAX);
+        await_wrapper(notice, Instant::now() + line_wait, deadline, cancel)?;
+    }
     let link = connect(&params.host, params.port, deadline, cancel)?;
     let mut config = Config::new(params.encoding);
     config.start_timeout = deadline.saturating_duration_since(Instant::now());
@@ -126,6 +194,33 @@ fn connection_is_gone(error: &io::Error) -> bool {
             | io::ErrorKind::ConnectionReset
             | io::ErrorKind::ConnectionAborted
     )
+}
+
+// An AVM that has a debugger connected as it starts the wrapper gives its first stop in the
+// wrapper, and the launch then fails. It looks for the debugger just after it opens its port. A
+// connection made before the port is open can also reach another program there: the AVM of
+// another launch, which would serve this adapter in place of its own, or a forwarder that
+// accepts and then closes. The wrapper's first line shows that both points are past, and it never
+// comes to a connection when the port is taken (the main loop then ends the launch). A command
+// that hides the output keeps the line from the adapter, which connects at `line_deadline`.
+fn await_wrapper(
+    notice: &AvmNotice,
+    line_deadline: Instant,
+    deadline: Instant,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".to_string());
+        }
+        let now = Instant::now();
+        match notice.said.load(Ordering::Relaxed) {
+            WRAPPER_RUNS => return Ok(()),
+            UNSAID if now >= line_deadline => return Ok(()),
+            PORT_TAKEN if now >= deadline => return Err(notice.taken_text()),
+            _ => thread::sleep(WRAPPER_LINE_POLL),
+        }
+    }
 }
 
 // The AVM listens a moment after it starts, so a refused connection is tried again until the

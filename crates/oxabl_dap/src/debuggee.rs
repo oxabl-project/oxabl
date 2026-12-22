@@ -388,7 +388,7 @@ impl Plan {
         let reservation = ports::reserve_named(self.port)?;
         let warning = (!ports::is_free(&self.host, self.port)).then(|| {
             format!(
-                "Another program listens on the debug port {} of this machine. The debugger connects to it anyway: this is right when the AVM of a container is published on it, and the start fails when it is not.\n",
+                "Another program listens on the debug port {} of this machine. This is right when the AVM of a container is published on it. An AVM of this machine cannot open the port, and the launch then fails.\n",
                 self.port
             )
         });
