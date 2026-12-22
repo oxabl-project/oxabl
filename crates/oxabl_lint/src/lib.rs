@@ -129,6 +129,7 @@ use oxabl_semantic::{AnalysisContext, Semantic};
 mod df;
 pub mod fragment;
 pub mod hints;
+pub mod rcode;
 mod registry;
 mod rules;
 mod shared;

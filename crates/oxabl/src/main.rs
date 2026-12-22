@@ -19,6 +19,7 @@ mod build_run;
 mod build_view;
 mod check_delta;
 mod check_fix;
+mod check_hygiene;
 mod ci_output;
 mod display_path;
 mod dotnet_cmd;
@@ -2930,7 +2931,11 @@ fn run_check(
     } else {
         Vec::new()
     };
-    if files.is_empty() && fragments.is_empty() && df_targets.is_empty() {
+    // A directory of r-code alone has nothing to analyse and much to judge.
+    let hygiene = (channels.diagnostics && !no_lint && fixing.is_none())
+        .then(|| check_hygiene::wanted(path, &config))
+        .flatten();
+    if files.is_empty() && fragments.is_empty() && df_targets.is_empty() && hygiene.is_none() {
         eprintln!("error: no ABL files found in {}", path.display());
         return ExitCode::from(2);
     }
@@ -3069,6 +3074,11 @@ fn run_check(
     // at any thread count. The fix phase has no fix for them and skips them.
     if fixing.is_none() && channels.diagnostics && !no_lint {
         for unit in df_units(&pass, &config, &fs, &df_targets) {
+            totals.absorb(unit);
+        }
+    }
+    if let Some(ask) = hygiene {
+        for unit in check_hygiene::units(&pass, path, &config, ask) {
             totals.absorb(unit);
         }
     }

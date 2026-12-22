@@ -175,6 +175,29 @@ A rule in group `default` is always on and reports what OpenEdge refuses when it
 |---|---|---|---|---|
 | DF013 | `delta-drops-used-object` | `schema` | warning | A `DROP` or `RENAME` of a table, field, index or sequence that the code of the workspace uses (a table by a statement, a field or a table name, a field by a reference or a record statement that covers it, an index by a search that chooses it, a sequence by `NEXT-VALUE` or `CURRENT-VALUE`, counted by file). The finding sits on the name of the object, gives the count of the places and the first three. It needs a workspace pass: it is silent in `oxabl check`, which has none, and in the editor until a pass has run. The editor reports only while the dropped object is still in the schema of the last pass (an unsaved delta, or a delta that is not configured): once a configured delta is saved the next pass loads it and the rule is silent, so use `oxabl db check --against HEAD` for that case. `oxabl db check --against <base>` runs it with the uses of the base schema. The count leaves out what a gap hides (a dynamic query, a skipped statement, an include that did not expand or a file that could not be analysed can use the object), so it can be too low; a `USE-INDEX` that names an index with a field's name counts as a use of that field, so it can be too high. An object with a count of 0 gives no finding. An `ADD` and an `UPDATE` never fire. |
 
+## Project rules (group `rcode`, opt-in, default warning)
+
+| Code | Name | Group | Reports |
+|---|---|---|---|
+| BL001 | `shadowed-file` | `rcode` | A source or include file that a file of an earlier entry of `[workspace.sources].include_paths` hides: the same name, or the r-code of that name. A copy with the same bytes is not reported, and neither is a file that only `root_relative_include_paths` puts first. |
+| BL002 | `orphan-rcode` | `rcode` | A `.r` file with no source of its name, beside it or on the PROPATH. |
+| BL003 | `stale-rcode` | `rcode` | A `.r` file that is older than its source or an include file of it, by modification time. A checkout sets the times of its files, so they can be wrong. |
+
+They judge the files of a project, so only `oxabl check <dir>` runs them, after the files. A check of one file, `--watch`, the editor and the MCP server do not. Each finding is on line 1 of the file that it names. They read no r-code content and need no OpenEdge.
+
+r-code that cannot be judged gives no finding: a source of an unknown extension, a `.r` file below no entry of the PROPATH, an include that is not found, a source that is encrypted or does not parse. `[workspace.sources].rcode_only` names the directories of delivered r-code (r-code with no source by design); `$DLC` is always one. The r-code that `oxabl build` owns is not judged.
+
+```toml
+[workspace]
+name = "acme"
+
+[workspace.sources]
+rcode_only = ["lib/vendor"]
+
+[workspace.lint]
+enable = ["rcode"]
+```
+
 ## Other codes
 
 These are not lint rules: `[workspace.lint]` does not configure them.

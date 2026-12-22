@@ -64,6 +64,8 @@ pub mod groups {
     pub const STYLE: &str = "style";
     /// What a program may do to the database and its sensitive data (`ABLSEC`).
     pub const SECURITY: &str = "security";
+    /// Hidden files, r-code with no source and stale r-code (`BL`).
+    pub const RCODE: &str = "rcode";
 }
 
 /// How settled a rule is.
@@ -106,6 +108,9 @@ pub enum RuleTarget {
     /// A `.df` schema file. [`Registry::run_df`] runs these rules, and
     /// [`Registry::run_where`] never does.
     Df,
+    /// The files of a project. The caller judges them and makes the findings
+    /// ([`rcode`](crate::rcode)); no run of the registry does.
+    Project,
 }
 
 /// A rule's metadata: everything about it except how it runs.
@@ -327,6 +332,7 @@ enum Body {
     Flow(fn(StmtList, &AnalysisContext, &RunShared) -> Vec<Diagnostic>),
     Calls(CallsFn),
     Df(DfFn),
+    Project,
 }
 
 /// A [`Rule`] made of metadata and a plain function — how every built-in rule
@@ -354,6 +360,16 @@ impl FnRule {
         FnRule {
             meta,
             body: Body::Df(check),
+        }
+    }
+
+    /// Make `meta` a [`RuleTarget::Project`] rule, which no run of the
+    /// registry runs.
+    pub const fn over_project(mut meta: RuleMeta) -> Self {
+        meta.target = RuleTarget::Project;
+        FnRule {
+            meta,
+            body: Body::Project,
         }
     }
 
@@ -506,7 +522,7 @@ impl Rule for FnRule {
                 check(program, ctx, shared)
             }
             Body::Calls(check) => check(program, sem, ctx, shared),
-            Body::Df(_) => Vec::new(),
+            Body::Df(_) | Body::Project => Vec::new(),
             Body::Plain(run) => run(program, sem, ctx),
             Body::Handles(check) => check(shared.handles(program, ctx), ctx),
             Body::Scopes(check) => check(shared.scopes(program, ctx), program, ctx),
@@ -618,6 +634,10 @@ pub const BUILTIN_GROUPS: &[RuleGroup] = &[
     RuleGroup::opt_in(
         groups::SECURITY,
         "What a program may do to the database and its sensitive data.",
+    ),
+    RuleGroup::opt_in(
+        groups::RCODE,
+        "Hidden files, r-code with no source and stale r-code.",
     ),
 ];
 
@@ -1457,7 +1477,8 @@ impl Registry {
     /// Every built-in group and rule.
     pub fn builtin() -> Self {
         let mut registry = Self::empty();
-        for rule in BUILTIN_RULES.iter().chain(crate::df::rules()) {
+        let others = crate::df::rules().chain(crate::rcode::rules());
+        for rule in BUILTIN_RULES.iter().chain(others) {
             registry
                 .register(*rule)
                 .expect("built-in rules are unique and name built-in groups");
@@ -1557,15 +1578,25 @@ impl Registry {
 
     /// The severity `rule` reports at under `map`, or `None` when it is off.
     pub fn severity_for(&self, rule: &dyn Rule, map: &LintSeverityMap) -> Option<Severity> {
+        map.severity_for(&self.rule_ref(rule))
+    }
+
+    /// Whether `map` can turn `rule` on for some file, so that a caller can
+    /// skip the work of a rule that is off for every one.
+    pub fn may_enable(&self, rule: &dyn Rule, map: &LintSeverityMap) -> bool {
+        map.may_enable(&self.rule_ref(rule))
+    }
+
+    fn rule_ref<'a>(&'a self, rule: &'a dyn Rule) -> LintRuleRef<'a> {
         let meta = rule.meta();
         let group = self.group(meta.group);
-        map.severity_for(&LintRuleRef {
+        LintRuleRef {
             code: meta.code,
             name: meta.name,
             group: group.filter(|g| g.toggleable).map(|g| g.name),
             enabled_by_default: group.is_none_or(|g| g.enabled_by_default),
             default_severity: meta.default_severity,
-        })
+        }
     }
 
     /// Run every rule that `ctx.lint_severities` enables, in run order.

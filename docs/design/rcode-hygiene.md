@@ -22,7 +22,7 @@ Two names are equal as the project finds files: without case when `case_insensit
 rcode_only = ["lib/vendor", "$DLC"]   # delivered directories; default empty
 ```
 
-An entry is a directory relative to the root. No rule about r-code looks below it, and `clean` removes nothing below it. `$DLC` is always one, also when the list does not say so. The list has no globs.
+An entry is a directory relative to the root. No rule about r-code looks below it, and `clean` removes nothing below it. `$DLC` is always one, also when the list does not say so. The list has no globs. What keeps r-code from removal (a delivered directory, an installed path) is compared without case on every host: keeping one file too many is the safe side.
 
 ## Lint rules
 
@@ -40,7 +40,7 @@ The rules are about the project, not about one file, so they run once in `oxabl 
 
 **BL002.** A `.r` file is an orphan only when all of these are true: it is below an entry, so its name is known; no source for its name is beside it or in an entry; no other file with its stem and an unknown extension is beside it or in an entry at that name; it is not below a delivered directory and not owned. With `root_relative_include_paths`, the entries of every source directory count. A `.r` file below no entry with no source beside it is not judged (`off-propath`): it can be the output of `COMPILE ... SAVE INTO`.
 
-**BL003.** The source of a `.r` file is the one beside it, else the one of the first entry that has the name. Its inputs are the source and the include files that the analysis of the source reads, directly or not. The finding needs one input with a later modification time than the r-code. It is not judged, and gives no finding, when the analysis cannot name all the inputs: a source that is encrypted or cannot be read, a source of an extension that oxabl does not know, two sources that could be the one, an include that is not found or whose name is computed, a recovered parse, or a preprocessing that failed or lost text. The schema and the classes that a unit uses are not inputs here: their times say nothing about the r-code, and the build's keys are the exact answer (`build-tool.md`).
+**BL003.** The source of a `.r` file is the one beside it, else the one of the first entry that has the name. Its inputs are the source and the include files that the analysis of the source reads, directly or not. The finding needs one input with a later modification time than the r-code. It is not judged, and gives no finding, when the analysis cannot name all the inputs: a source that is encrypted or cannot be read, a source of an extension that oxabl does not know, two sources that could be the one, an include that is not found or whose name is computed, a recovered parse, or a preprocessing that failed or lost text, also an analysis that panics. The schema and the classes that a unit uses are not inputs here: their times say nothing about the r-code, and the build's keys are the exact answer (`build-tool.md`).
 
 Modification times are a heuristic. A checkout sets them to the time of the checkout, so committed r-code can read as stale, or stale r-code as current. The finding says "older than", which is what is known.
 

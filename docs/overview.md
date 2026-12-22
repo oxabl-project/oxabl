@@ -571,6 +571,16 @@ The `DF` rules read `.df` files, not ABL (`docs/design/schema-rules.md`). `oxabl
 | DF009 | `table-without-unique-index` | `schema` |
 | DF010 | `duplicate-dump-name` | `schema` |
 
+#### Project rules (PROPATH and r-code)
+
+The `BL` rules judge the files of a project, not one file (`docs/design/rcode-hygiene.md`). Only `oxabl check <dir>` runs them, after the files, and only when the configuration turns one on (`enable = ["rcode"]`). They read no r-code content. `[workspace.sources].rcode_only` names the directories of delivered r-code, which the two r-code rules leave alone.
+
+| Code | Name | Group | Reports |
+|---|---|---|---|
+| BL001 | `shadowed-file` | `rcode` | a source or include file that a file of an earlier PROPATH entry hides |
+| BL002 | `orphan-rcode` | `rcode` | a `.r` file with no source of its name, beside it or on the PROPATH |
+| BL003 | `stale-rcode` | `rcode` | a `.r` file that is older than its source or an include file of it |
+
 Configure lint in `[workspace.lint]` in `oxabl.toml`:
 
 ```toml
