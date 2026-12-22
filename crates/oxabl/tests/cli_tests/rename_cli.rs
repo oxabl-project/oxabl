@@ -444,3 +444,24 @@ fn a_computed_call_in_a_trigger_or_an_editing_block_refuses_a_routine_rename() {
         assert!(err.contains(reason), "{call}: {err}");
     }
 }
+
+#[test]
+fn a_method_call_and_a_superclass_call_leave_a_routine_free_to_rename() {
+    let lib: &[u8] = b"PROCEDURE total:\nEND PROCEDURE.\n";
+    let main: &[u8] = b"DEFINE VARIABLE o AS Base NO-UNDO.\no:total().\n";
+    let base: &[u8] =
+        b"CLASS Base:\n    METHOD PUBLIC VOID total():\n    END METHOD.\nEND CLASS.\n";
+    let child: &[u8] = b"CLASS Child INHERITS Base:\n\
+        \x20   CONSTRUCTOR PUBLIC Child():\n        SUPER().\n    END CONSTRUCTOR.\n\
+        \x20   METHOD PUBLIC VOID again():\n        SUPER:total().\n    END METHOD.\n\
+        END CLASS.\n";
+    let (_dir, root) = project(&[
+        ("lib.p", lib),
+        ("main.p", main),
+        ("Base.cls", base),
+        ("Child.cls", child),
+    ]);
+    let out = rename(&root, "lib.p:1:11", "sum2", &["--check"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+}

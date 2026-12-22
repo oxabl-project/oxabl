@@ -349,7 +349,7 @@ impl FileCalls {
         expression_calls(source, tokens, &decls, &mut out.sites, &mut dynamic);
         note_event_names(source, tokens, &mut dynamic);
         note_name_facts(source, tokens, &mut dynamic);
-        note_site_names(&out.sites, &mut dynamic);
+        note_site_names(&out.sites, decls.class, &mut dynamic);
         out.sites.sort_by_key(|s| (s.at.start, s.at.end));
         if out.sites.len() > MAX_SITES {
             out.sites.truncate(MAX_SITES);
@@ -381,6 +381,8 @@ struct Decls {
     handles: Vec<String>,
     /// Where routine definitions write their names: not calls.
     definitions: Vec<u32>,
+    /// Whether the file declares a class.
+    class: bool,
 }
 
 /// Whether a declared type is a handle.
@@ -418,6 +420,7 @@ impl Decls {
                     self.functions.push(text.to_owned());
                 }
             }
+            StatementKind::Class { .. } => self.class = true,
             StatementKind::Method { name, .. } => {
                 self.methods.push(pools.ident(*name).to_owned());
                 self.definitions.push(name.span.start);
@@ -1013,14 +1016,19 @@ fn argument_is_string(tokens: &[Token], open: usize, index: usize) -> bool {
 }
 
 /// The names that a rename must not change under a call that no search
-/// follows: a call through a handle, a super procedure or an object, and a
-/// `RUN` of a name that no file of the unit declares.
-fn note_site_names(sites: &[CallSite], dynamic: &mut DynamicCalls) {
+/// follows: a call through a handle or a super procedure, and a `RUN` of a
+/// name that no file of the unit declares. A method call runs no procedure and
+/// no function, and `SUPER` in a class (`class`) calls a superclass.
+fn note_site_names(sites: &[CallSite], class: bool, dynamic: &mut DynamicCalls) {
     for site in sites {
         match &site.target {
             CallTarget::Unknown {
+                name: None,
+                reason: UnknownCall::Super,
+            } if class => {}
+            CallTarget::Unknown {
                 name,
-                reason: UnknownCall::Handle | UnknownCall::Super | UnknownCall::Method,
+                reason: UnknownCall::Handle | UnknownCall::Super,
             } => match name {
                 Some(name) => {
                     dynamic
