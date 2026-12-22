@@ -189,8 +189,18 @@ fn preprocessor_benchmarks(c: &mut Criterion) {
         "bench_preprocessor_micro_if_eval.abl",
         true,
     );
-    bench_include_arguments(&mut group, "tracked/include_arguments_deep", (30, 200), false);
-    bench_include_arguments(&mut group, "tracked/include_arguments_wide", (10, 1500), true);
+    bench_include_arguments(
+        &mut group,
+        "tracked/include_arguments_deep",
+        (30, 200),
+        false,
+    );
+    bench_include_arguments(
+        &mut group,
+        "tracked/include_arguments_wide",
+        (10, 1500),
+        true,
+    );
 
     group.finish();
 }

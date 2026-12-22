@@ -916,8 +916,7 @@ const SLOW_START: std::time::Duration = std::time::Duration::from_secs(1);
 /// [`SLOW_START`], or the one that a test build reads from the root's path
 /// (`OXABL-TEST-LIMIT:lsp.slow-start@<ms>`).
 fn slow_start(root: &Path) -> std::time::Duration {
-    oxabl_common::injected_limit_at("lsp.slow-start", &root.to_string_lossy())
-        .unwrap_or(SLOW_START)
+    oxabl_common::injected_limit_at("lsp.slow-start", &root.to_string_lossy()).unwrap_or(SLOW_START)
 }
 
 /// What the editor sees of a slow daemon start: a log message and, when the editor

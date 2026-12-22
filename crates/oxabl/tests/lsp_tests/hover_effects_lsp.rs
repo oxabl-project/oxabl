@@ -344,7 +344,10 @@ fn the_summaries_of_another_file_are_built_once() {
     }
     let stderr = session.stderr();
     let built = stderr.matches("oxabl-test: file summaries built ").count();
-    assert_eq!(built, 1, "a later hover built the summaries again: {stderr}");
+    assert_eq!(
+        built, 1,
+        "a later hover built the summaries again: {stderr}"
+    );
 }
 
 #[test]

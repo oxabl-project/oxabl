@@ -229,10 +229,7 @@ fn ended_job(daemon: &Daemon, root: &Path) -> oxabl_daemon::usage::JobStats {
 
 /// Holds `site` in the workspace at `dir` until the file `release` exists.
 fn hold_until(dir: &Path, site: &str, release: &Path) {
-    let marker = format!(
-        "# OXABL-TEST-HOLD:{site}@120000|{}|\n",
-        release.display()
-    );
+    let marker = format!("# OXABL-TEST-HOLD:{site}@120000|{}|\n", release.display());
     fs::write(dir.join("oxabl-relations.toml"), marker).unwrap();
 }
 

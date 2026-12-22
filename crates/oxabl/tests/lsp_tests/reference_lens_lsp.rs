@@ -1905,7 +1905,9 @@ fn waiting_resolves_and_searches_hold_no_threads_of_their_own() {
     );
     // The threads of the searches end soon after them, and the memory that
     // they freed goes back with them.
-    wait::until("the threads of the searches end", || threads_of(pid) <= idle);
+    wait::until("the threads of the searches end", || {
+        threads_of(pid) <= idle
+    });
 }
 
 /// A class `app.<name>` with a lens for the class, `Size`, `Run` and `Stop`,

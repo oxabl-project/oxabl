@@ -10,7 +10,6 @@
 
 use crate::session;
 
-
 use serde_json::{Value, json};
 use session::{Session, file_uri};
 
@@ -131,7 +130,10 @@ fn assert_built_off_the_loop(session: &Session) {
         } else {
             "oxabl-df-parse"
         };
-        assert!(line.ends_with(&format!(" built on thread {worker}")), "{line}");
+        assert!(
+            line.ends_with(&format!(" built on thread {worker}")),
+            "{line}"
+        );
     }
 }
 

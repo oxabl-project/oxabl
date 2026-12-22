@@ -47,9 +47,17 @@ pub struct Project {
 
 impl Project {
     pub fn new(config: &str) -> Self {
-        let project = Project {
-            dir: TempDir::new().unwrap(),
-        };
+        Project::in_dir(TempDir::new().unwrap(), config)
+    }
+
+    /// A project in a directory whose name starts with `prefix`.
+    pub fn new_under(prefix: &str, config: &str) -> Self {
+        let dir = tempfile::Builder::new().prefix(prefix).tempdir().unwrap();
+        Project::in_dir(dir, config)
+    }
+
+    fn in_dir(dir: TempDir, config: &str) -> Self {
+        let project = Project { dir };
         project.write("oxabl.toml", config);
         project
     }
