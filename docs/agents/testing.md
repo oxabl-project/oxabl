@@ -14,7 +14,7 @@ A test checks behaviour and never time (`docs/TIGER_STYLE.md`, "Behaviour, never
 
 A test build reads two environment variables for this. With `OXABL_TEST_PHASE_CLOCK=requests`, each phase time of `oxabl build` (`oxabl_common::stopwatch`) counts the requests sent to the AVM instead of milliseconds, so a test reads which work a phase covers. With `OXABL_TEST_TALLY`, the binary logs counts of work (`oxabl_common::test_tally`).
 
-`cargo xtask ci clippy` compares the clock reads in test code with `test-timing-ratchet.txt` (`xtask/src/test_timing.rs`): a higher count fails, and `cargo xtask test-timing --update` writes a lower one. A `helper` line of that file names a wait helper, which the scan does not count. `cargo xtask ci --changed` does not run this check for a change of TypeScript alone, so run `cargo xtask test-timing` after one.
+`cargo xtask ci clippy` compares the clock reads in test code with `test-timing-ratchet.txt` (`xtask/src/test_timing.rs`): a higher count fails, and `cargo xtask test-timing --update` writes a lower one. A `helper` line of that file names a wait helper, which the scan does not count, and a file that git ignores, such as the output of an end-to-end run, is not counted either. `cargo xtask ci --changed` does not run this check for a change of TypeScript alone, so run `cargo xtask test-timing` after one.
 
 ## Suites, fuzzing and soak tests
 

@@ -1,12 +1,12 @@
-//! `oxabl/transactionBlocks` (contract 12): the transaction blocks and buffer
+//! `oxabl/transactionBlocks` (contract 12; `causeFile` is 13): the transaction blocks and buffer
 //! scopes of one file (`docs/design/transaction-view.md`).
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use oxabl_daemon_protocol::{
-    ByteSpan, Sourced, TableLock, TransactionBlock, TransactionBlockKind, TransactionBlocksRequest,
-    TransactionBlocksResponse, UnknownScope, method,
+    ByteSpan, FilePlace, Sourced, TableLock, TransactionBlock, TransactionBlockKind,
+    TransactionBlocksRequest, TransactionBlocksResponse, UnknownScope, method,
 };
 use oxabl_pipeline::{HintKinds, TransactionView, ViewKind};
 
@@ -94,6 +94,10 @@ pub fn response(view: &TransactionView) -> TransactionBlocksResponse {
                 reason: b.reason.clone(),
                 in_transaction: b.in_transaction,
                 cause_span: b.cause.map(span),
+                cause_file: b.cause_file.as_ref().map(|place| FilePlace {
+                    path: place.path.clone(),
+                    span: span(place.span),
+                }),
                 parent: b.parent,
                 locks: b
                     .locks

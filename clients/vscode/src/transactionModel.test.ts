@@ -6,6 +6,7 @@ import {
   type Answer,
   type Block,
   barsByLine,
+  destinationAt,
   hoversOf,
   statusAt,
   treeOf,
@@ -110,6 +111,73 @@ describe("statusAt", () => {
   });
 });
 
+describe("destinationAt", () => {
+  const implicit = (more: Partial<Block> = {}) =>
+    block("implicit", 1, 8, { headRange: span(1, 1), causeRange: span(3, 3), ...more });
+  const sub = block("subtransaction", 4, 6, { causeRange: span(5, 5), parent: 0 });
+
+  it("goes to the header of the outermost transaction, or to the update that began it", () => {
+    const value = answer([implicit(), sub]);
+    expect(destinationAt(value, at(5, 1), "start")).toEqual({ at: at(1) });
+    expect(destinationAt(value, at(5, 1), "cause")).toEqual({ at: at(3) });
+  });
+
+  it("takes the header as the cause of an explicit transaction", () => {
+    const value = answer([block("explicit", 1, 8)]);
+    expect(destinationAt(value, at(5), "cause")).toEqual({ at: at(1) });
+  });
+
+  it("names the file of a cause that another file writes", () => {
+    const causeFile = { uri: "file:///upd.i", range: span(7, 7) };
+    const value = answer([implicit({ causeRange: null, causeFile })]);
+    expect(destinationAt(value, at(5), "cause")).toEqual({ at: at(7), uri: "file:///upd.i" });
+    expect(destinationAt(value, at(5), "start")).toEqual({ at: at(1) });
+  });
+
+  const message = (value: Answer, line: number, to: "start" | "cause" = "start") => {
+    const found = destinationAt(value, at(line, 1), to);
+    return "message" in found ? found.message : `went to ${JSON.stringify(found)}`;
+  };
+
+  it("says that there is no transaction", () => {
+    expect(message(answer([implicit()]), 12)).toContain("No transaction at the cursor.");
+  });
+
+  it("says that it does not know, and never that there is none, in an incomplete answer", () => {
+    expect(message(answer([], { incomplete: "an include did not arrive" }), 2)).toBe(
+      "oxabl does not know whether the cursor is in a transaction: an include did not arrive.",
+    );
+  });
+
+  it("does not guess a start inside a block that may have started the transaction", () => {
+    const open = block("unknown", 0, 9, { reason: "Not known: why." });
+    const value = answer([open, block("explicit", 2, 8, { parent: 0 })]);
+    expect(message(value, 3)).toBe("oxabl does not know whether the cursor is in a transaction. Not known: why.");
+    const trigger = answer([block("unknown", 0, 9, { inTransaction: true, reason: "Not known: a trigger." })]);
+    expect(message(trigger, 3, "cause")).toBe(
+      "oxabl does not know where the transaction at the cursor starts. Not known: a trigger.",
+    );
+  });
+
+  it("does not take a subtransaction for the start when the block around it is not listed", () => {
+    expect(message(answer([sub]), 5)).toContain("has no header in this file");
+  });
+
+  it("says when the statement that began it has no place", () => {
+    const value = answer([implicit({ causeRange: null, causeFile: null })]);
+    expect(message(value, 5, "cause")).toContain("no place for the statement");
+    expect(destinationAt(value, at(5), "start")).toEqual({ at: at(1) });
+  });
+
+  it("says that an older server does not know where the statement is", () => {
+    // A server of contract 12 sends no `causeFile` at all.
+    const value = answer([implicit({ causeRange: null })]);
+    const said = message(value, 5, "cause");
+    expect(said).toContain("This oxabl server does not know");
+    expect(said).not.toContain("preprocessor");
+  });
+});
+
 describe("hoversOf", () => {
   it("is on the header and on the update that made the transaction, with the locks", () => {
     const value = answer([
@@ -162,6 +230,12 @@ describe("the manifest", () => {
       enum: ["all", "transactions", "off"],
       default: "all",
     });
+  });
+
+  it("contributes the commands that go to the transaction", () => {
+    const commands = manifest.contributes.commands.map((c: { command: string }) => c.command);
+    expect(commands).toContain("oxabl.goToTransactionStart");
+    expect(commands).toContain("oxabl.goToTransactionCause");
   });
 
   it("contributes the tree to the Explorer", () => {

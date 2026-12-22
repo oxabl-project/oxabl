@@ -626,6 +626,10 @@ a word, or with `Ctrl+Space`, still has one. The end-to-end scenario
 `completion` fails when Enter after `display Customer.` writes a field. A
 person can set the value back in the settings.
 
+### Sticky scroll
+
+The extension sets `editor.stickyScroll.defaultModel` to `foldingProviderModel` for `[abl]`, so that sticky scroll holds the headers of blocks and not only the symbols of the outline. The reason and the test are in `docs/design/transaction-view.md`, "Sticky header and folding".
+
 ## Completion and validation of oxabl.toml
 
 The extension does not read `oxabl.toml` itself. `package.json` has a `contributes.tomlValidation` entry, which Even Better TOML (Taplo) reads from every installed extension: each `oxabl.toml` gets completion, hover and validation from the JSON Schema at the `url`. Without that extension, oxabl reports a bad key when it reads the file.

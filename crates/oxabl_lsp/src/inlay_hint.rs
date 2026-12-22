@@ -55,6 +55,7 @@ use serde_json::Value;
 use crate::Server;
 use crate::navigation::reads_unsaved_include;
 use crate::position::{byte_to_position, position_to_byte};
+use crate::uri::ClientUriMap;
 
 /// What the client said about inlay hints.
 pub(crate) struct Options {
@@ -284,6 +285,7 @@ impl Server<'_> {
             wanted: Wanted::Blocks,
             rope: doc.rope.clone(),
             encoding: self.encoding.clone(),
+            uris: self.client_uris.clone(),
         })
     }
 
@@ -580,6 +582,7 @@ pub(crate) struct Job {
     wanted: Wanted,
     rope: ropey::Rope,
     encoding: PositionEncodingKind,
+    uris: ClientUriMap,
 }
 
 /// What the worker and the server's main loop share.
@@ -811,7 +814,7 @@ fn answer_blocks(shared: &Shared, job: &Job) -> Response {
     match computed {
         Ok(Some(view)) => Response::new_ok(
             id,
-            crate::transaction_blocks::render(&view, &job.rope, &job.encoding),
+            crate::transaction_blocks::render(&view, &job.rope, (&job.encoding, &job.uris)),
         ),
         Ok(None) => Response::new_err(
             id,

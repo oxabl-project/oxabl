@@ -8,6 +8,7 @@
 //! its rule is on.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use oxabl_ast::Span;
 use oxabl_effects::IndexReason;
@@ -16,7 +17,7 @@ pub use oxabl_lint::hints::HintKinds;
 use oxabl_semantic::SourceContext;
 use oxabl_workspace::is_include_fragment;
 
-use crate::transactions::{self, TransactionView};
+use crate::transactions::{self, TransactionView, ViewPlace};
 use crate::{ExpandedUnit, Expansion, LintPipeline};
 
 /// What one analysis of a file is asked for.
@@ -149,6 +150,7 @@ impl LintPipeline<'_> {
         let site = |span| expanded.resolve_include_site(span);
         let places = transactions::Places {
             own: &|span| expanded.resolve_root_span(span),
+            elsewhere: &|span| include_place(expanded, span),
             site: Some(&site),
         };
         let (placed, view) = self.place_hints((expanded, unit), wanted, note, places);
@@ -223,6 +225,7 @@ impl LintPipeline<'_> {
                 let (path, span, _) = expanded.resolve_include_span(span)?;
                 (same_file_key(path) == include).then_some(span)
             },
+            elsewhere: &|span| include_place(expanded, span),
             site: None,
         };
         let (placed, mut view) = self.place_hints((expanded, None), wanted, Some(&note), places);
@@ -490,6 +493,17 @@ impl LintPipeline<'_> {
         }
         (placed, view)
     }
+}
+
+/// Where the include file that wrote `span` of the expansion has it.
+fn include_place(expanded: &oxabl_analyze::ExpandedFile, span: Span) -> Option<ViewPlace> {
+    let (path, at, _) = expanded.resolve_include_span(span)?;
+    let (file, _) = expanded.resolve_offset(span.start)?;
+    Some(ViewPlace {
+        path: path.to_path_buf(),
+        span: at,
+        text: Arc::clone(expanded.source_text(file)?),
+    })
 }
 
 /// The hints in source order. At one offset, start hints come first in
