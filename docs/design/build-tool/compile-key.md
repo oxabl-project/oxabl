@@ -1776,7 +1776,7 @@ A word is a run of ASCII letters, digits and `- _ # $ % &`, from its first lette
 - A word names or abbreviates fields. When the fields are of one table, the unit uses that table. An exact field name does not win: `LIKE zone` is ambiguous (72) when another table has `zonea`.
 - A word that matches more than one table is **ambiguous**. The unit keeps the word and none of the tables: a unit that reads one of them names it too. A schema change can leave one match.
 - A sequence is named by its whole name only.
-- Each database resolves each word on its own.
+- Each database resolves each word on its own, and a qualifier never narrows the answer: `dba.customer.name` uses the `customer` of every database that has one, because `dba` can be an alias.
 - A used table adds the words of its validation expressions and view-as phrases, and so their tables. The compiler puts them into r-code: a table validation for a `DELETE`, a field validation for an `UPDATE`.
 - A `~` or `\` inside a name, also before a line break, joins its parts, so the words are read with and without them.
 
