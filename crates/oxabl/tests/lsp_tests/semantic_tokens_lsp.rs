@@ -1050,6 +1050,7 @@ fn a_cancelled_request_runs_again_behind_the_newer_requests() {
         answer.get("error").is_none(),
         "the retry gives the tokens, not an error: {answer}"
     );
+    assert!(session.stderr().contains(WAITS), "{}", session.stderr());
     let tokens = decode(&session, HELD_SHORT, &answer["result"]["data"]);
     assert_eq!(
         tokens.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
@@ -1057,6 +1058,9 @@ fn a_cancelled_request_runs_again_behind_the_newer_requests() {
         "the tokens of the unchanged text"
     );
 }
+
+/// What the server of a test build logs when a job waits to run again.
+const WAITS: &str = "oxabl-test: a semantic tokens job waits to run again";
 
 /// Requests that come together wait for no delay between them: the delay is
 /// for a job that runs again.
@@ -1073,17 +1077,15 @@ fn requests_that_come_together_are_not_delayed_one_after_another() {
     let params = (0..count)
         .map(|_| json!({"textDocument": {"uri": file_uri(&file)}}))
         .collect();
-    let start = std::time::Instant::now();
     let answers = session.request_all("textDocument/semanticTokens/full", params);
-    let took = start.elapsed();
     assert!(
         answers.iter().all(|a| a.get("error").is_none()),
         "{answers:?}"
     );
     assert!(
-        took < Duration::from_millis(50 * count),
-        "{count} requests together took {took:?}; a delay before each would take over {:?}",
-        Duration::from_millis(100 * (count - 1))
+        !session.stderr().contains(WAITS),
+        "a new request waited: {}",
+        session.stderr()
     );
 }
 
