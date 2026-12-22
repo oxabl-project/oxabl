@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use common::built::{Built, of_kind, unit};
 use common::cache::entries;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 /// The header of the encrypted files seen so far, then bytes with the profile
@@ -196,6 +196,92 @@ fn a_change_of_any_file_below_the_root_compiles_the_unit_again() {
         workspace.compiled().is_empty(),
         "{:?}",
         workspace.compiled()
+    );
+}
+
+/// The reasons of a unit, never a `closure-changed` that names no file.
+fn reasons_of(plan: &Value, path: &str) -> Vec<Value> {
+    let reasons = unit(plan, path)["reasons"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{path} has no reasons: {plan}"));
+    for reason in reasons {
+        if reason["kind"] == "closure-changed" {
+            assert!(!strings(&reason["paths"]).is_empty(), "{path}: {plan}");
+        }
+    }
+    reasons.clone()
+}
+
+#[test]
+fn a_change_below_the_root_that_no_closure_holds_says_so() {
+    let workspace = workspace();
+    workspace.build().succeeded();
+
+    workspace.write("src/other.p", "MESSAGE \"other, edited\".\n");
+    let plan = workspace.plan();
+    assert_eq!(
+        reasons_of(&plan, "src/enc.p"),
+        [json!({
+            "kind": "key-changed",
+            "paths": [],
+            "details": ["a file below the root or a $DLC directory of the PROPATH changed \
+                         (propath-tree key)"]
+        })],
+        "{plan}"
+    );
+}
+
+#[test]
+fn an_edit_of_the_encrypted_unit_itself_is_the_only_reason() {
+    let workspace = workspace();
+    workspace.build().succeeded();
+
+    workspace.write("src/enc.p", &format!("{}\n", encrypted("inc/seen.i")));
+    let plan = workspace.plan();
+    assert_eq!(
+        reasons_of(&plan, "src/enc.p"),
+        [json!({"kind": "source-changed", "paths": []})],
+        "{plan}"
+    );
+}
+
+#[test]
+fn a_closure_change_that_an_earlier_plan_saw_is_not_an_empty_list() {
+    let workspace = quiet(Built::with(
+        "include_paths = [\"first\", \"second\", \"src\"]",
+        "",
+    ));
+    workspace.write("first/x.i", PLAIN_INCLUDE);
+    workspace.write("second/x.i", PLAIN_INCLUDE);
+    workspace.write("src/uses.p", "{x.i}\n");
+    // `second/x.i` is in the graph from the start, so it does not count as
+    // changed when it enters the closure of `uses.p`.
+    workspace.write("src/holder.p", "{../second/x.i}\n");
+    workspace.build().succeeded();
+
+    workspace.remove("first/x.i");
+    let first = workspace.plan();
+    assert_eq!(
+        reasons_of(&first, "src/uses.p"),
+        [json!({
+            "kind": "closure-changed",
+            "gained": ["second/x.i"],
+            "lost": ["first/x.i"],
+            "paths": ["second/x.i", "first/x.i"]
+        })],
+        "{first}"
+    );
+    // The refresh of the first plan committed the change, so this one sees
+    // only that the closure part of the key differs.
+    let second = workspace.plan();
+    assert_eq!(
+        reasons_of(&second, "src/uses.p"),
+        [json!({
+            "kind": "key-changed",
+            "paths": [],
+            "details": ["the closure part of the key changed; no file of the closure changed"]
+        })],
+        "{second}"
     );
 }
 
@@ -880,6 +966,30 @@ fn a_declared_read_set_is_a_key_kind_of_its_own() {
     tree.write("src/inc/other.i", PLAIN_INCLUDE);
     tree.write("src/enc.p", &encrypted("inc/declared.i"));
     assert_ne!(key, key_of(&tree.plan(), "src/enc.p"));
+}
+
+#[test]
+fn a_change_of_a_declared_file_that_no_closure_holds_says_so() {
+    let workspace = declared();
+    workspace.write("src/inc/extra.i", PLAIN_INCLUDE);
+    workspace.reconfigure(
+        "include_paths = [\"src\"]",
+        "[build.encrypted_reads]\n\"src/enc.p\" = [\"src/inc/declared.i\", \"src/inc/extra.i\"]\n",
+    );
+    workspace.build().succeeded();
+
+    workspace.write("src/inc/extra.i", "MESSAGE \"changed\".\n");
+    let plan = workspace.plan();
+    assert_eq!(
+        reasons_of(&plan, "src/enc.p"),
+        [json!({
+            "kind": "key-changed",
+            "paths": [],
+            "details": ["a file of [build].encrypted_reads or the list itself changed \
+                         (declared-reads key)"]
+        })],
+        "{plan}"
+    );
 }
 
 #[test]

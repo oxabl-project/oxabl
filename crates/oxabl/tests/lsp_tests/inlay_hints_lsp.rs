@@ -837,7 +837,6 @@ fn a_burst_of_edits_runs_one_analysis_at_a_time() {
     open(&mut session, root.path(), "big.p");
     // The daemon serves the session once it has registered itself.
     hints_in(&mut session, root.path(), "big.p", 0, 1);
-    let pid = session.daemon_pid().expect("the daemon registered itself");
     let big = root.path().join("big.p");
     let count = 8;
     let send_edit_and_ask = |session: &mut Session, k: usize| {
@@ -865,12 +864,10 @@ fn a_burst_of_edits_runs_one_analysis_at_a_time() {
         send_edit_and_ask(&mut session, k);
     }
     let mut answers = std::collections::BTreeMap::new();
-    let mut most = 0;
     let deadline = std::time::Instant::now() + Duration::from_secs(120);
     while answers.len() < count {
         assert!(std::time::Instant::now() < deadline, "answers: {answers:?}");
-        most = most.max(threads_named(pid, "oxabl-inlay"));
-        if let Some(m) = session.try_next(Duration::from_millis(5))
+        if let Some(m) = session.try_next(Duration::from_millis(100))
             && let Some(id) = m["id"]
                 .as_u64()
                 .filter(|id| (900..900 + count as u64).contains(id))
@@ -879,26 +876,45 @@ fn a_burst_of_edits_runs_one_analysis_at_a_time() {
             answers.insert(id, m);
         }
     }
-    // One worker computes hints, so one analysis runs at a time. A request
-    // whose text was replaced before the worker reached it is answered
-    // with no analysis: only the request that was in its analysis and the
-    // newest one get hints.
-    assert!(most <= 1, "{most} inlay hint threads at once");
-    let (first, last) = (900, 900 + count as u64 - 1);
+    // Which requests an edit supersedes depends on when the server reads each
+    // frame, so only what holds for every timing is asserted.
+    assert_eq!(analyses_at_once(&session), 1, "{}", session.stderr());
+    let mut with_hints = 0;
     for (id, answer) in &answers {
-        if *id == first || *id == last {
-            assert!(answer.get("result").is_some(), "request {id}: {answer}");
-        } else {
-            assert_eq!(
-                answer["error"]["code"],
-                json!(-32801),
-                "request {id} was not cancelled: {answers:?}"
-            );
+        match answer.get("result") {
+            Some(_) => with_hints += 1,
+            None => assert_eq!(answer["error"]["code"], json!(-32801), "request {id}"),
         }
     }
-    // The opening request, the first request of the burst and the last one
-    // are the only analyses.
-    assert_eq!(analyses(&session), 3, "{}", session.stderr());
+    let last = &answers[&(900 + count as u64 - 1)];
+    assert!(
+        last["result"].as_array().is_some_and(|h| !h.is_empty()),
+        "{last}"
+    );
+    // A superseded request is answered with no analysis: the opening request
+    // and each answer with hints are the only ones.
+    assert!(with_hints < count, "{answers:?}");
+    assert_eq!(
+        analyses(&session),
+        1 + with_hints,
+        "{answers:?}\n{}",
+        session.stderr()
+    );
+}
+
+/// The most analyses of hints that were between their two lines of the
+/// daemon's stderr at once.
+fn analyses_at_once(session: &Session) -> usize {
+    let (mut running, mut most) = (0usize, 0);
+    for line in session.stderr().lines() {
+        if line.contains("OXABL-TEST-HOLD started: lsp.inlay-hints") {
+            running += 1;
+            most = most.max(running);
+        } else if line.contains("OXABL-TEST-HOLD ended: lsp.inlay-hints") {
+            running -= 1;
+        }
+    }
+    most
 }
 
 /// How many analyses of hints have started, from the daemon's stderr: each

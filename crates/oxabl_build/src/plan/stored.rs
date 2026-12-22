@@ -5,6 +5,7 @@ use std::path::Path;
 use super::reasons::Reason;
 use crate::graph::{Graph, Scratch};
 use crate::key::compute::UnitKey;
+use crate::key::tree::ReadsKind;
 use crate::output::{OutputLayout, OutputState, check};
 use crate::refresh::Outcome;
 use crate::store::{OutputRow, ResultRow, Results, SUCCESS};
@@ -26,6 +27,20 @@ pub struct Stored<'a> {
 pub struct Verdict {
     pub reasons: Vec<Reason>,
     pub restat: Vec<(u32, OutputRow)>,
+}
+
+/// Why the closure part of a key differs when no file can be named: a key of
+/// encrypted source holds files that are in no closure.
+fn unnamed_change(reads: Option<ReadsKind>) -> &'static str {
+    match reads {
+        Some(ReadsKind::Tree) => {
+            "a file below the root or a $DLC directory of the PROPATH changed (propath-tree key)"
+        }
+        Some(ReadsKind::Declared) => {
+            "a file of [build].encrypted_reads or the list itself changed (declared-reads key)"
+        }
+        None => "the closure part of the key changed; no file of the closure changed",
+    }
 }
 
 fn names(outcome: &Outcome, ids: impl IntoIterator<Item = u32>) -> Vec<String> {
@@ -153,12 +168,16 @@ impl Stored<'_> {
             if named {
                 verdict.reasons.push(Reason::DependencyChanged(files));
             }
+            // An edit of the unit or of its PROPATH changes this part too,
+            // and has a reason of its own.
+            let explained = old[0] != parts[0] || old[2] != parts[2];
             match since_refresh {
                 Some(change) => verdict.reasons.push(change),
-                None if !named => verdict.reasons.push(Reason::ClosureChanged {
-                    gained: Vec::new(),
-                    lost: Vec::new(),
-                }),
+                None if !named && !explained => {
+                    verdict
+                        .reasons
+                        .push(Reason::KeyChanged(unnamed_change(key.reads)));
+                }
                 None => {}
             }
         }

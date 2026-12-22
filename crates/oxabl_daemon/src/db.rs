@@ -2759,9 +2759,14 @@ pub(crate) fn indexed_class_for_test(
 /// Wait at the hold site of the hint analysis, in test builds, after a line on
 /// stderr that tells a test the analysis runs.
 fn hold_hints(site: &str, text: &str) {
+    let mut held = false;
     oxabl_common::hold_if_injected_with(site, text, || {
+        held = true;
         crate::stderr::log(&format!("OXABL-TEST-HOLD started: {site}"));
     });
+    if held {
+        crate::stderr::log(&format!("OXABL-TEST-HOLD ended: {site}"));
+    }
 }
 
 #[cfg(test)]

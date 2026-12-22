@@ -8,9 +8,13 @@
 //! `allow:<lint>`), because such an attribute hides a finding. Any count that
 //! differs from the committed baseline fails the check: a higher count is a
 //! regression, and a lower one must be written down with `--update` in the
-//! same change, so that the next change cannot spend it.
+//! same change, so that the next change cannot spend it. The file also names the clippy release
+//! that counted: an older clippy can neither check nor update it.
 
 mod allows;
+mod release;
+#[cfg(test)]
+mod workspace_tests;
 
 use crate::Context;
 use crate::checks::Outcome;
@@ -87,14 +91,24 @@ fn workspace_root() -> PathBuf {
 }
 
 fn update_ratchet(root: &Path) -> Outcome {
-    let current = collect_counts(root)?;
     let path = root.join(RATCHET_FILE);
-    let rendered = format_ratchet(&current);
+    let running = release::running(root)?;
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            if let Some(recorded) = release::recorded(&text)? {
+                running.require_at_least(recorded)?;
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(format!("cannot read {}: {err}\n", path.display())),
+    }
+    let current = collect_counts(root)?;
+    let rendered = format_ratchet(&current, running);
     std::fs::write(&path, rendered)
         .map_err(|err| format!("failed to write {}: {err}\n", path.display()))?;
     let total: u64 = current.values().sum();
     Ok(format!(
-        "updated {} ({} entries, {total} total findings)\n",
+        "updated {} ({} entries, {total} total findings, clippy {running})\n",
         path.display(),
         current.len()
     ))
@@ -109,8 +123,25 @@ fn check_ratchet_at(root: &Path) -> Outcome {
         )
     })?;
     let baseline = parse_ratchet(&baseline_text)?;
+    let Some(recorded) = release::recorded(&baseline_text)? else {
+        return Err(format!(
+            "cannot establish the counts: {RATCHET_FILE} names no clippy release \
+             (run `cargo xtask tigerstyle --update`)\n"
+        ));
+    };
+    let running = release::running(root)?;
+    running.require_at_least(recorded)?;
     let current = collect_counts(root)?;
-    compare_counts(&baseline, &current)
+    compare_counts(&baseline, &current).map_err(|mut message| {
+        if running != recorded {
+            message.push_str(&format!(
+                "The file was counted with clippy {recorded} and this run with clippy {running}, \
+                 so a difference can come from clippy itself. \
+                 `cargo xtask tigerstyle --update` records {running}.\n"
+            ));
+        }
+        message
+    })
 }
 
 fn collect_counts(root: &Path) -> Result<Counts, String> {
@@ -248,11 +279,12 @@ fn read_json_string_body(rest: &str) -> Option<String> {
     None
 }
 
-fn format_ratchet(counts: &Counts) -> String {
+fn format_ratchet(counts: &Counts, release: release::Release) -> String {
     let mut out = String::from(
         "# TigerStyle lint ratchet (see docs/TIGER_STYLE.md).\n\
          # Regenerate after lowering counts with: cargo xtask tigerstyle --update\n",
     );
+    out.push_str(&release.header());
     for ((package, lint), count) in counts {
         if *count > 0 {
             out.push_str(&format!("{package} {lint} {count}\n"));
@@ -378,7 +410,11 @@ mod tests {
     fn ratchet_roundtrip_and_regression_detection() {
         let mut baseline = Counts::new();
         baseline.insert(("oxabl_parser".into(), "clippy::too_many_lines".into()), 10);
-        let text = format_ratchet(&baseline);
+        let counted = release::recorded("# clippy: 0.1.99\n")
+            .expect("a release")
+            .expect("named");
+        let text = format_ratchet(&baseline, counted);
+        assert_eq!(release::recorded(&text), Ok(Some(counted)));
         let reparsed = parse_ratchet(&text).expect("valid ratchet");
         assert_eq!(reparsed, baseline);
 

@@ -271,7 +271,8 @@ details:
 | `named` | `--files` or `--since` named a file in its closure; the detail names the file and the edge path from the unit to it. |
 | `source-changed` | The unit's own bytes changed. |
 | `dependency-changed` | The files in its closure that changed since its result (by generation, see [store.md](build-tool/store.md#generations)). |
-| `closure-changed` | The closure gained or lost a file, or a name now resolves to a different file. |
+| `closure-changed` | The closure gained or lost a file, or a name now resolves to a different file. It always names a file. |
+| `key-changed` | The closure part of the key differs and no file or closure change can be named; the detail says why. A `propath-tree` key holds files that are in no closure, so the detail is `a file below the root or a $DLC directory of the PROPATH changed (propath-tree key)`. |
 | `environment-changed` | The environment fields that differ: for example `schema: ledger`, `proversion`. |
 | `options-changed` | The compile options or the requested outputs differ. |
 | `propath-changed` | The unit PROPATH differs (an entry, its order, or a library digest). The PROPATH is its own key section. |
@@ -293,7 +294,8 @@ result through generations: the unit and its closure files with `changed_gen >
 compiled_gen` give `source-changed` or `dependency-changed`, and a closure that the refresh
 changed gives `closure-changed`. When the refresh did not see the change itself, the
 closure component only says that it differs: the reason lists the closure files with a newer
-`changed_gen` (a new file counts as changed), or is an empty `closure-changed`.
+`changed_gen` (a new file counts as changed), or is `key-changed` when there is none and the
+keys were made (`--probe`).
 `environment-changed`, `options-changed`, `worker-changed` and `propath-changed` need the keys,
 so they need `--probe`, except where a stored component already differs.
 

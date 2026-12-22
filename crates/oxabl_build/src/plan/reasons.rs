@@ -28,6 +28,9 @@ pub enum Reason {
         gained: Vec<String>,
         lost: Vec<String>,
     },
+    /// The closure part of the key differs and no file or closure change can
+    /// be named, and why.
+    KeyChanged(&'static str),
     /// The unit PROPATH differs from the one of the last compile.
     PropathChanged,
     /// The environment fields that differ from the last compile.
@@ -77,6 +80,7 @@ impl Reason {
             Reason::SourceChanged => "source-changed",
             Reason::DependencyChanged(_) => "dependency-changed",
             Reason::ClosureChanged { .. } => "closure-changed",
+            Reason::KeyChanged(_) => "key-changed",
         }
     }
 
@@ -91,6 +95,7 @@ impl Reason {
             Reason::EnvironmentChanged(fields) | Reason::OptionsChanged(fields) => {
                 format!("{}: {}", self.kind(), list(fields))
             }
+            Reason::KeyChanged(why) => format!("{}: {why}", self.kind()),
             Reason::Unverified(note) => format!("unverified: {note}"),
             Reason::OutputMissing(path) | Reason::OutputChanged(path) => {
                 format!("{}: {path}", self.kind())
