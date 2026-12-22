@@ -1857,6 +1857,8 @@ pub fn resolve_pass(
     // scope, and only for hoisted variables. Skip that work wholesale when the
     // declare pass hoisted none — the common case — in O(1).
     walker.track_block_vars = walker.symbols.has_block_scoped_var();
+    walker.track_default_records = walker.symbols.has_default_record();
+    walker.track_sites = ctx.record_sites || walker.track_default_records;
     // Imports first: the class-type pre-pass immediately below resolves
     // `AS CLASS Foo` through them, so they have to be known before it runs.
     walker.collect_using_imports(program);
@@ -1976,6 +1978,12 @@ struct ResolveWalker<'a> {
     /// of files have none, so callers skip [`Self::note_block_var_use`]
     /// entirely on the resolve hot path.
     track_block_vars: bool,
+    /// True only when the declare pass made the default buffer of a `FOR`
+    /// (`SymbolTable::has_default_record`), so that a name costs no look at its
+    /// symbol in the other files.
+    track_default_records: bool,
+    /// True when a site is recorded or is the use of a default buffer.
+    track_sites: bool,
     /// Dedup cache for synthesized schema-field symbols: one symbol per
     /// distinct `(table, field)` referenced, no matter how many times the
     /// field is accessed.
@@ -2810,6 +2818,8 @@ impl<'a> ResolveWalker<'a> {
             output_args: FxHashSet::default(),
             unmodelled_touch: FxHashSet::default(),
             track_block_vars: false,
+            track_default_records: false,
+            track_sites: false,
             synth_fields: FxHashMap::default(),
             synth_buffers: FxHashMap::default(),
             lazy: None,
@@ -7469,7 +7479,18 @@ impl<'a> ResolveWalker<'a> {
     }
 
     /// [`Self::note_site`] with the access the statement makes.
+    ///
+    /// Every resolved name comes here, and a check of a file keeps no sites, so
+    /// the test is inlined and the record is not.
+    #[inline(always)]
     fn note_site_as(&mut self, span: Span, target: SiteTarget, mode: AccessMode) {
+        if self.track_sites {
+            self.keep_site(span, target, mode);
+        }
+    }
+
+    #[inline(never)]
+    fn keep_site(&mut self, span: Span, target: SiteTarget, mode: AccessMode) {
         if let SiteTarget::Symbol(sym) = target {
             self.note_default_record(sym, span);
         }
@@ -7924,7 +7945,14 @@ impl<'a> ResolveWalker<'a> {
 
     /// Keep the name at `span` as a use of the table when it names the buffer
     /// that a `FOR` statement declared for it.
+    #[inline]
     fn note_default_record(&mut self, sym: SymbolId, span: Span) {
+        if self.track_default_records {
+            self.note_default_record_use(sym, span);
+        }
+    }
+
+    fn note_default_record_use(&mut self, sym: SymbolId, span: Span) {
         let symbol = self.symbols.get(sym);
         if symbol.flags.contains(SymbolFlags::DEFAULT_RECORD)
             && let Some(table) = symbol.table_id
@@ -9027,6 +9055,11 @@ impl<'a> ResolveWalker<'a> {
     /// resolution leaves such a field unresolved, so navigation needs the site,
     /// and the uses of a database field need the copy of it.
     fn note_temp_table_field(&mut self, qsym: SymbolId, field: &Identifier, mode: AccessMode) {
+        // Without sites only the copy of a database field counts, and only a
+        // `LIKE` clause makes one.
+        if !self.ctx.record_sites && !self.symbols.has_temp_table_like() {
+            return;
+        }
         let Some(RecordSource::TempTable(tt)) = self.symbols.record_source(qsym) else {
             return;
         };
