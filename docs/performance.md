@@ -937,6 +937,19 @@ changed by more than the threshold.
 
 The job `codspeed-memory` uses the Memory instrument (see [Memory](#memory)).
 
+### Compare before the merge
+
+CodSpeed runs on master, so it shows a slower benchmark after the merge. To see it before, count the same instructions on your machine:
+
+```sh
+python3 -I scripts/bench/instructions.py                              # the merge base with origin/master against the checkout
+python3 -I scripts/bench/instructions.py --base <commit> oxabl_lint   # another base, and the benches of one crate
+```
+
+The script builds the benches of both sides, runs each one under callgrind and prints each benchmark that changed by 1% or more. It exits with 1 when a benchmark is slower by more than 5% (`--limit`) or is gone. The count does not depend on the load of the machine. The first run takes about four minutes on 24 cores; the counts of the base are kept, so the next one takes half of that. The benches of `oxabl_daemon` are not in the default list.
+
+Run it for a change of the lexer, the parser, a rule, the effects, the navigation or the formatter. A benchmark that is slower because the code does more is a cost to name in the pull request. A benchmark that is slower for a file with nothing to report is a defect.
+
 ## Baseline
 
 x86-64 Linux, rustc 1.100.0. The machine was loaded, so this table has no
