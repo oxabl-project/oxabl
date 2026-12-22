@@ -17,7 +17,7 @@ Status: the code of every part is written and compiles for the target: `oxabl_sy
 
 All calls into the operating system go through one crate: `crates/oxabl_sys`. No other crate has production `unsafe` (only test-only `std::env::set_var` helpers in integration tests), and no other crate depends on `windows-sys`. (`rustix` stays in the crates that use it today. A call moves to `oxabl_sys` when a Windows version of it is needed.)
 
-`oxabl_sys` has safe public functions. On Unix they use `rustix`, which is safe. On Windows they use `windows-sys` 0.61, which is `unsafe` to call. The same function gives the same answer on both systems for the same situation, and the Unix tests state that answer.
+`oxabl_sys` has safe public functions. On Unix they use `rustix`, which is safe. On Windows they use `windows-sys` 0.61, which is `unsafe` to call. The same function gives the same answer on both systems for the same situation, and the Unix tests state that answer. `oxabl_sys::random::fill` reads `/dev/urandom` on Unix and `BCryptGenRandom` on Windows; the names in the temporary directory of the cache and the session tokens of the workers come from it.
 
 Rules for the crate:
 
