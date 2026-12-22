@@ -129,6 +129,8 @@ Every write in the daemon (`didOpen` and `didChange`, a bump, a new configuratio
 - A `check` of the workspace reads each file with its own `settle`, so an editor's edit waits for one file at most, not for the whole call.
 - A call that asks the host for its own snapshot, such as the search of references, runs in `Unit::attempts`, which holds none.
 
+A build with debug assertions checks the rule: a thread is marked (`HeldSnapshot`) while it holds the snapshot of a tool, and while `with_navigation` or `with_hierarchy` reads one, and `SessionHost::with` asserts that its caller is not marked. `every_tool_answers_without_a_lock_under_a_snapshot` calls each tool of the list, so a tool that breaks the rule fails it with no editor and no timing.
+
 The tests `an_edit_during_a_check_of_the_workspace_never_deadlocks_the_daemon` and `an_edit_during_a_search_of_references_never_deadlocks_the_daemon` edit a buffer every 5 ms during the call, on threads of their own, and fail with a message when the call or an edit does not end within 45 s.
 
 ## Bounds and truncation

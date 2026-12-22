@@ -151,6 +151,63 @@ fn the_list_of_tools_names_what_the_call_takes() {
     );
 }
 
+/// A test build asserts that no thread locks the sessions while it holds a
+/// database snapshot, so each call here fails when its tool does that.
+#[test]
+fn every_tool_answers_without_a_lock_under_a_snapshot() {
+    let dir = shop(&[
+        (
+            "Base.cls",
+            "CLASS Base:\n    METHOD PUBLIC VOID Calc():\n        FIND FIRST Customer NO-LOCK NO-ERROR.\n    \
+             END METHOD.\nEND CLASS.\n",
+        ),
+        (
+            "a.p",
+            "DEFINE VARIABLE oBase AS Base NO-UNDO.\noBase = NEW Base().\noBase:Calc().\n",
+        ),
+    ]);
+    let mut daemon = Daemon::start(dir.path());
+    let calls = [
+        json!({"tool": "check"}),
+        json!({"tool": "check", "path": "a.p"}),
+        json!({"tool": "definition", "path": "a.p", "line": 3, "column": 8}),
+        json!({"tool": "references", "path": "Base.cls", "line": 2, "column": 24}),
+        json!({"tool": "references", "path": "a.p", "line": 1, "column": 17}),
+        json!({"tool": "hover", "path": "a.p", "line": 3, "column": 8}),
+        json!({"tool": "outline", "path": "Base.cls"}),
+        json!({"tool": "workspace_symbols", "query": "Calc"}),
+        json!({"tool": "explain", "path": "Base.cls", "line": 3}),
+        json!({"tool": "expand", "path": "a.p"}),
+        json!({"tool": "effects", "table": "customer"}),
+        json!({"tool": "table_usage", "table": "customer"}),
+        json!({"tool": "field_usage", "table": "customer", "field": "name"}),
+        json!({"tool": "index_usage", "table": "customer"}),
+        json!({"tool": "schema_diff", "a": "shop.df", "b": "shop.df"}),
+        json!({"tool": "what_if", "delta": "DROP TABLE \"Order\"\n.\n"}),
+    ];
+    let listed = daemon
+        .dispatch
+        .call(&daemon.host, &mut daemon.client, method::TOOLS, Value::Null)
+        .expect("the list");
+    for tool in listed.as_array().unwrap() {
+        assert!(
+            calls.iter().any(|call| call["tool"] == tool["name"]),
+            "no call of {}",
+            tool["name"]
+        );
+    }
+    for call in calls {
+        let result = daemon.tool(call.clone());
+        assert!(!result.is_error, "{call}: got {}", result.text);
+        // A panic in the unit of one file is contained and named in the answer.
+        assert!(
+            !result.text.contains("database snapshot"),
+            "{call}: got {}",
+            result.text
+        );
+    }
+}
+
 #[test]
 fn a_tool_reads_the_open_buffer_of_an_editor() {
     let dir = workspace(&[(

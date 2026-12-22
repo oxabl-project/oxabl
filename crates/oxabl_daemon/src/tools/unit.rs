@@ -11,7 +11,7 @@ use crate::completion::WalkedCatalog;
 use crate::db::{
     AnalysisConfig, AnalysisDatabase, Buffer, IndexHandle, SchemaHandle, changed_on_disk,
 };
-use crate::session::{ConfigStamps, SessionHost, ToolConfigState, canonical_path};
+use crate::session::{ConfigStamps, HeldSnapshot, SessionHost, ToolConfigState, canonical_path};
 
 /// How often a call reads again after an edit cancelled its analysis.
 const ATTEMPTS: usize = 3;
@@ -50,6 +50,7 @@ pub(super) struct Snapshot {
     pub schema: SchemaHandle,
     /// The open buffers of the editors, by path, as of this snapshot.
     pub overlay: HashMap<PathBuf, Arc<str>>,
+    _held: HeldSnapshot,
 }
 
 impl<'h> Unit<'h> {
@@ -107,6 +108,7 @@ impl<'h> Unit<'h> {
                 db: session.database().clone(),
                 schema: session.schema_handle(),
                 overlay: session.buffer_overlay(),
+                _held: HeldSnapshot::mark(),
             }
         })
     }
@@ -290,6 +292,36 @@ mod tests {
             sender.send(()).ok();
         });
         receiver.recv_timeout(Duration::from_secs(5)).is_ok()
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "while it holds a database snapshot")]
+    fn a_second_snapshot_on_one_thread_is_refused() {
+        let host = SessionHost::new();
+        let cancel = AtomicBool::new(false);
+        let unit = Unit::open(&host, Path::new("/workspace"), &cancel).unwrap();
+        let _first = unit.snapshot();
+        unit.snapshot();
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "while it holds a database snapshot")]
+    fn a_read_of_a_class_hierarchy_cannot_lock_the_sessions() {
+        let host = SessionHost::new();
+        let db = host.with(|sessions| sessions.for_root("/workspace").database().clone());
+        crate::db::with_hierarchy(&db, HashMap::new(), |_| host.with(|_| ()));
+    }
+
+    #[test]
+    fn a_dropped_snapshot_leaves_the_sessions_free() {
+        let host = SessionHost::new();
+        let cancel = AtomicBool::new(false);
+        let unit = Unit::open(&host, Path::new("/workspace"), &cancel).unwrap();
+        drop(unit.snapshot());
+        assert!(lock_is_free(&host));
+        drop(unit.snapshot());
     }
 
     #[test]
