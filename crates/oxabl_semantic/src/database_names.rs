@@ -5,8 +5,8 @@
 use oxabl_ast::Span;
 use oxabl_lexer::oxabl_atom::OxablAtom;
 use oxabl_schema::{
-    Candidates, DatabaseId, DatabaseScope, KeyScope, Lookup, LookupKey, LookupVia, NotKnownReason,
-    Schema, SequenceAnswer, SequenceId, TableAnswer, TableId, fold_atom,
+    Candidates, DatabaseId, DatabaseScope, KeyScope, Lookup, LookupKey, LookupKind, LookupVia,
+    NotKnownReason, Schema, SequenceAnswer, SequenceId, TableAnswer, TableId, fold_atom,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -206,6 +206,47 @@ pub(crate) fn certain_table(schema: &Schema, written: &str) -> Option<TableId> {
         | TableResolution::Ambiguous { .. }
         | TableResolution::NotKnown { .. } => None,
     }
+}
+
+/// The use that a name built at run time makes of `schema`, which has two or
+/// more databases: an exact name, `t` or `db.t`, with no abbreviation and no
+/// bound buffer. `None` for a text that is no such name.
+pub(crate) fn runtime_table_use(schema: &Schema, written: &str) -> Option<TableUse> {
+    let (qualifier, table) = match written.split_once('.') {
+        Some((qualifier, table)) => (Some(qualifier), table),
+        None => (None, written),
+    };
+    if qualifier == Some("") || table.is_empty() || table.contains('.') {
+        return None;
+    }
+    let table = fold_atom(table);
+    let qualifier = qualifier.map(fold_atom);
+    let mut database_key = None;
+    if let Some(qualifier) = &qualifier {
+        let Some(database) = schema.database_named(qualifier) else {
+            let (mut found, mut key) = unknown_qualifier(schema, &table, qualifier.clone());
+            key.kind = LookupKind::Runtime;
+            if let Some(TableResolution::NotKnown {
+                qualifier_key: Some(qualifier_key),
+                ..
+            }) = &mut found
+            {
+                qualifier_key.kind = LookupKind::Runtime;
+            }
+            return Some((found, key));
+        };
+        // The answer keys a qualifier as written; the key names the database.
+        let logical = schema.databases().get(database.index())?.name.clone()?;
+        database_key = Some((KeyScope::In(logical), via(schema, qualifier, database)));
+    }
+    let answer = schema.lookup_runtime_table(written);
+    let mut key = answer.key.clone();
+    let mut reason = NotKnownReason::NoFile;
+    if let Some((scope, via)) = database_key {
+        (key.scope, key.via) = (scope, via);
+        reason = NotKnownReason::NoFileQualifier;
+    }
+    Some((table_resolution(schema, &table, answer, reason), key))
 }
 
 /// Whether `written` could name a table of a schema of two or more databases:

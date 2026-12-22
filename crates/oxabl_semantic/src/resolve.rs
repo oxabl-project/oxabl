@@ -31,10 +31,10 @@ use oxabl_ast::{
     AccessModifier, AstPools, BufferTarget, CreateHandle, CreateTarget, DataRelation,
     DataSourceKeys, DataType, DbTriggerEvent, DisplayItem, ExprId, ExprList, Expression,
     ExpressionKind, FoldedNameId, FoldedNames, FrameField, HandleParamKind, HeaderRecordList,
-    Identifier, NodeId, OnAction, OnKind, ParameterDirection, ParameterExtent, ParameterType,
-    ParentIdRelation, PersistentRunTarget, RunTarget, Span, Statement, StatementKind, StmtId,
-    StmtList, StreamOperation, SubscribeTarget, TempTableIndex, TypeArguments, TypeSource,
-    UsingSource,
+    Identifier, Literal, NodeId, OnAction, OnKind, ParameterDirection, ParameterExtent,
+    ParameterType, ParentIdRelation, PersistentRunTarget, RunTarget, Span, Statement,
+    StatementKind, StmtId, StmtList, StreamOperation, SubscribeTarget, TempTableIndex,
+    TypeArguments, TypeSource, UsingSource,
 };
 use oxabl_common::{Diagnostic, VirtualSpan};
 use oxabl_lexer::is_builtin_function;
@@ -60,7 +60,7 @@ use crate::builtin::{
 };
 use crate::database_names::{
     ResolveRecords, SequenceResolution, TableResolution, abbreviates, certain_table,
-    could_name_a_table, sequence_use, table_use,
+    could_name_a_table, runtime_table_use, sequence_use, table_use,
 };
 use crate::dotnet::{DotnetExpr, DotnetRole, MemberJudgement, judge_member};
 use crate::index::builtin_type_named;
@@ -5289,6 +5289,7 @@ impl<'a> ResolveWalker<'a> {
                     self.walk_expression(*handle, scope, mode);
                     if let Some(t) = *for_table {
                         self.walk_lenient_operand(t, scope);
+                        self.note_runtime_table(t);
                     }
                     for e in [*widget_pool, *class].into_iter().flatten() {
                         self.walk_expression(e, scope, AccessMode::Read);
@@ -7736,6 +7737,34 @@ impl<'a> ResolveWalker<'a> {
                 self.resolve_statement_ident(id, scope, &[NamespaceId::Values], AccessMode::Read);
             }
             _ => self.walk_expression(e_id, scope, AccessMode::Read),
+        }
+    }
+
+    /// The table that the string literal of `CREATE BUFFER ... FOR TABLE`
+    /// names when the program runs, with two or more databases.
+    fn note_runtime_table(&mut self, operand: ExprId) {
+        let schema = self.ctx.schema;
+        if !(self.ctx.schema_loaded && schema.is_multi()) {
+            return;
+        }
+        let ExpressionKind::Literal(Literal::String(literal)) = &self.ctx.pools.expr(operand).kind
+        else {
+            return;
+        };
+        let Some((resolution, key)) = runtime_table_use(schema, self.ctx.pools.name(literal.value))
+        else {
+            return;
+        };
+        let records = self.records();
+        match resolution {
+            Some(resolution) => {
+                records
+                    .table_resolutions
+                    .insert(literal.span, (resolution, key));
+            }
+            None => {
+                records.unanswered_lookups.insert((literal.span, key));
+            }
         }
     }
 

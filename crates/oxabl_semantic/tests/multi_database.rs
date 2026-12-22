@@ -606,6 +606,10 @@ fn one_database_keeps_no_table_resolution() {
             "ka=resolved",
         ],
     );
+    let source = "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nCREATE BUFFER h FOR TABLE \"acct\".";
+    let semantic = analyze(source, &schema);
+    assert!(semantic.table_resolutions.is_empty());
+    assert!(semantic.unanswered_lookups.is_empty());
 }
 
 #[test]
@@ -1473,5 +1477,95 @@ fn a_bare_field_that_no_table_can_hold_is_reported() {
         "FOR EACH acct:\nEND.\nFOR EACH dba.onlya:\nDISPLAY zz.\nEND.",
     ] {
         check_bare(&schema, source, "zz", "unknown");
+    }
+}
+
+/// The records of `source` after the declaration of the handle that it creates.
+#[track_caller]
+fn run_time(schema: &Schema, source: &str) -> Vec<String> {
+    let source = format!("DEFINE VARIABLE h AS HANDLE NO-UNDO.\n{source}");
+    records(&source, &analyze(&source, schema), schema)
+}
+
+#[test]
+fn a_literal_of_create_buffer_is_a_run_time_name() {
+    let schema = tables(false);
+    for (source, expected) in [
+        (
+            "CREATE BUFFER h FOR TABLE \"acct\".",
+            "\"acct\": one dba.acct | runtime acct",
+        ),
+        (
+            "CREATE BUFFER h FOR TABLE \"dbb.acct\".",
+            "\"dbb.acct\": one dbb.acct | in(dbb) acct",
+        ),
+        (
+            "CREATE BUFFER h FOR TABLE 'app.onlyb'.",
+            "'app.onlyb': one dbb.onlyb | in(dbb) onlyb via alias",
+        ),
+        (
+            "CREATE BUFFER h FOR TABLE \"onlyb\".",
+            "\"onlyb\": one dbb.onlyb | runtime onlyb",
+        ),
+        (
+            "CREATE BUFFER h FOR TABLE \"xx.acct\".",
+            "\"xx.acct\": not-known UnknownQualifier [dba.acct,dbb.acct] | any acct + in(xx) acct",
+        ),
+    ] {
+        assert_eq!(run_time(&schema, source), [expected], "{source}");
+        let semantic = analyze(source, &schema);
+        assert!(
+            semantic
+                .table_resolutions
+                .values()
+                .all(|(_, key)| key.kind == LookupKind::Runtime),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_literal_of_create_buffer_takes_no_abbreviation_and_no_binding() {
+    let schema = tables(false);
+    // A run-time name takes no abbreviation: no table, and the key alone.
+    let source = "CREATE BUFFER h FOR TABLE \"onl\".";
+    assert_eq!(run_time(&schema, source), [""; 0]);
+    let source = format!("DEFINE VARIABLE h AS HANDLE NO-UNDO.\n{source}");
+    let semantic = analyze(&source, &schema);
+    assert_eq!(semantic.unanswered_lookups.len(), 1);
+    // The connection order answers, not the buffer that a statement bound.
+    let source = "FIND FIRST dbb.acct.\nCREATE BUFFER h FOR TABLE \"acct\".\nMESSAGE acct.kb.";
+    let semantic = analyze(source, &schema);
+    assert_eq!(
+        records(source, &semantic, &schema)[1],
+        "\"acct\": one dba.acct | runtime acct"
+    );
+    assert_eq!(
+        answers(source, &semantic)
+            .iter()
+            .filter(|a| *a == "kb=resolved")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_database_with_no_file_could_hold_a_run_time_name() {
+    let schema = tables(true);
+    for (source, expected) in [
+        (
+            "CREATE BUFFER h FOR TABLE \"acct\".",
+            "\"acct\": uncertain NoFile dba.acct | runtime acct",
+        ),
+        (
+            "CREATE BUFFER h FOR TABLE \"nosuch\".",
+            "\"nosuch\": not-known NoFile [] | runtime nosuch",
+        ),
+        (
+            "CREATE BUFFER h FOR TABLE \"audit.acct\".",
+            "\"audit.acct\": not-known NoFileQualifier [] | in(audit) acct",
+        ),
+    ] {
+        assert_eq!(run_time(&schema, source), [expected], "{source}");
     }
 }
