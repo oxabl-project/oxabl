@@ -8,7 +8,7 @@ use oxabl_schema::{
 };
 
 use super::{AccessMode, MultiTable, ResolveWalker};
-use crate::database_names::{TableResolution, table_use, via};
+use crate::database_names::{TableResolution, table_use};
 use crate::{NamespaceId, Resolution, ScopeId, SiteTarget};
 
 /// What a database named `x` makes of `x.y`.
@@ -49,7 +49,7 @@ impl ResolveWalker<'_> {
         }
         let mut key = answer.key;
         key.kind = LookupKind::FieldPosition;
-        key.via = via(schema, &qualifier, database);
+        key.via = schema.lookup_via(&qualifier, database);
         if abbreviates_many {
             let (mut candidates, truncated) = schema.table_candidates(&name);
             candidates.retain(|id| schema.database_of(*id) == database);

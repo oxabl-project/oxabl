@@ -14,8 +14,8 @@ use super::{PrefixMatch, Schema, Sequence, SequenceId, Table, TableId, position}
 use crate::atom::fold_atom;
 use crate::database::{
     CANDIDATES_MAX, Candidates, DATABASES_MAX, Database, DatabaseId, DatabaseScope, KeyScope,
-    Lookup, LookupAnswer, LookupKey, LookupKind, LookupSpace, NotKnownReason, SequenceAnswer,
-    TableAnswer,
+    Lookup, LookupAnswer, LookupKey, LookupKind, LookupSpace, LookupVia, NotKnownReason,
+    SequenceAnswer, TableAnswer,
 };
 use crate::metaschema::metaschema;
 
@@ -445,6 +445,18 @@ impl Schema {
     /// alias or `dictdb`. Single mode drops a qualifier, so it knows none.
     pub fn database_named(&self, name: &OxablAtom) -> Option<DatabaseId> {
         self.multi.as_ref()?.database_names.get(name).copied()
+    }
+
+    /// How `qualifier`, which names `database`, differs from its logical name.
+    pub fn lookup_via(&self, qualifier: &OxablAtom, database: DatabaseId) -> Option<LookupVia> {
+        let logical = self.databases().get(database.index())?.name.as_ref();
+        if logical == Some(qualifier) {
+            None
+        } else if qualifier.as_str() == "dictdb" {
+            Some(LookupVia::DictDb)
+        } else {
+            Some(LookupVia::Alias)
+        }
     }
 
     /// Whether `name`, folded, is the leading part of two or more tables of

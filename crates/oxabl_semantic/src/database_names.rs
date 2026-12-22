@@ -5,8 +5,8 @@
 use oxabl_ast::Span;
 use oxabl_lexer::oxabl_atom::OxablAtom;
 use oxabl_schema::{
-    Candidates, DatabaseId, DatabaseScope, KeyScope, Lookup, LookupKey, LookupKind, LookupVia,
-    NotKnownReason, Schema, SequenceAnswer, SequenceId, TableAnswer, TableId, fold_atom,
+    Candidates, DatabaseScope, KeyScope, Lookup, LookupKey, LookupKind, NotKnownReason, Schema,
+    SequenceAnswer, SequenceId, TableAnswer, TableId, fold_atom,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -93,27 +93,11 @@ pub(crate) fn sequence_use(schema: &Schema, op: &SequenceOperand) -> Option<Sequ
             };
             let answer = schema.lookup_sequence(&name, DatabaseScope::In(database));
             let mut key = answer.key.clone();
-            key.via = via(schema, &qualifier, database);
+            key.via = schema.lookup_via(&qualifier, database);
             let resolution = SequenceResolution::of(answer, NotKnownReason::NoFileQualifier);
             Some((resolution, key))
         }
         SequenceDatabase::Computed => Some(unknown_database(schema, &name)),
-    }
-}
-
-/// How `qualifier`, which names `database`, differs from its logical name.
-pub(crate) fn via(
-    schema: &Schema,
-    qualifier: &OxablAtom,
-    database: DatabaseId,
-) -> Option<LookupVia> {
-    let logical = schema.databases().get(database.index())?.name.as_ref();
-    if logical == Some(qualifier) {
-        None
-    } else if qualifier.as_str() == "dictdb" {
-        Some(LookupVia::DictDb)
-    } else {
-        Some(LookupVia::Alias)
     }
 }
 
@@ -193,7 +177,7 @@ pub(crate) fn table_use(schema: &Schema, written: &str) -> Option<TableUse> {
     };
     let answer = schema.lookup_table(&table, DatabaseScope::In(database));
     let mut key = answer.key.clone();
-    key.via = via(schema, &qualifier, database);
+    key.via = schema.lookup_via(&qualifier, database);
     let resolution = table_resolution(schema, &table, answer, NotKnownReason::NoFileQualifier);
     Some((resolution, key))
 }
@@ -237,7 +221,10 @@ pub(crate) fn runtime_table_use(schema: &Schema, written: &str) -> Option<TableU
         };
         // The answer keys a qualifier as written; the key names the database.
         let logical = schema.databases().get(database.index())?.name.clone()?;
-        database_key = Some((KeyScope::In(logical), via(schema, qualifier, database)));
+        database_key = Some((
+            KeyScope::In(logical),
+            schema.lookup_via(qualifier, database),
+        ));
     }
     let answer = schema.lookup_runtime_table(written);
     let mut key = answer.key.clone();

@@ -18,7 +18,7 @@ use crate::{Schema, TableId, fold_atom};
 mod form;
 mod of;
 mod operands;
-pub use form::{Cell, Operand, StatementForm, TriggerEvent, cell};
+pub use form::{Cell, Operand, StatementForm, TriggerEvent, cell, record_function_operand};
 pub use operands::{
     OPERANDS_MAX, StatementOperands, TableOperand, range_operands, range_owner, statement_operands,
 };

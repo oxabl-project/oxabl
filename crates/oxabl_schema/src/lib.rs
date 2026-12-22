@@ -47,7 +47,7 @@ pub use atom::fold_atom;
 pub use bindings::{
     BINDINGS_MAX, Binding, Bindings, BlockKind, BoundName, Buffer, Cell, OPERANDS_MAX, Operand,
     Qualifier, StatementForm, StatementOperands, TableOperand, TaintAt, TriggerEvent, UnitKind,
-    Written, cell, range_operands, range_owner, statement_operands,
+    Written, cell, range_operands, range_owner, record_function_operand, statement_operands,
 };
 pub use database::{
     CANDIDATES_MAX, Candidates, DATABASES_MAX, Database, DatabaseId, DatabaseScope, KeyScope,

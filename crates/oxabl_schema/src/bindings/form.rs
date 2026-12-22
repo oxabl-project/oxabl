@@ -180,6 +180,39 @@ fn event_row(event: TriggerEvent) -> Row {
     }
 }
 
+/// The operand kind of a built-in whose single argument names a record or
+/// buffer; its name may be abbreviated.
+pub fn record_function_operand(name: &str) -> Option<Operand> {
+    use Operand::{Available, BufferGroupFunction, MarkedFunction, RecordFunction};
+    // (keyword, shortest abbreviation, operand kind)
+    const RECORD_FUNCTIONS: &[(&str, usize, Operand)] = &[
+        ("ambiguous", 5, RecordFunction),
+        ("available", 5, Available),
+        ("buffer-group-id", 15, BufferGroupFunction),
+        ("buffer-group-name", 17, BufferGroupFunction),
+        ("buffer-partition-id", 19, BufferGroupFunction),
+        ("buffer-tenant-id", 16, RecordFunction),
+        ("buffer-tenant-name", 18, BufferGroupFunction),
+        ("current-changed", 15, RecordFunction),
+        ("data-source-modified", 20, RecordFunction),
+        ("error", 5, RecordFunction),
+        ("locked", 6, MarkedFunction),
+        ("new", 3, MarkedFunction),
+        ("recid", 5, MarkedFunction),
+        ("record-length", 13, RecordFunction),
+        ("rejected", 8, RecordFunction),
+        ("row-state", 9, RecordFunction),
+        ("rowid", 5, RecordFunction),
+    ];
+    RECORD_FUNCTIONS
+        .iter()
+        .find(|(keyword, shortest, _)| {
+            (*shortest..=keyword.len()).contains(&name.len())
+                && keyword.as_bytes()[..name.len()].eq_ignore_ascii_case(name.as_bytes())
+        })
+        .map(|(_, _, operand)| *operand)
+}
+
 /// The rows that no statement kind limits: a function of an expression, and
 /// the text that the parser does not model.
 fn operand_row(operand: Operand) -> Option<Row> {
