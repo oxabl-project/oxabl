@@ -852,11 +852,17 @@ fn an_edit_during_a_check_of_the_workspace_never_deadlocks_the_daemon() {
     let dir = crowded_workspace(400);
     let result = call_while_an_editor_types(dir.path(), json!({"tool": "check"}));
     assert!(!result.is_error, "got {}", result.text);
-    assert!(
-        result.text.contains("Checked 400 of 400 files"),
-        "got {}",
-        result.text
-    );
+    // The edits can replace the analysis of a file each time, and the answer then names the file.
+    // So each file is either checked or named as not analysed.
+    let count_before = |end: &str| -> usize {
+        let line = result.text.lines().find(|line| line.contains(end));
+        let words = line.and_then(|line| line.split(end).next()?.split(' ').next_back());
+        words.map_or(0, |count| count.parse().unwrap())
+    };
+    let checked = count_before(" of 400 files");
+    let skipped = count_before(" file not analysed") + count_before(" files not analysed");
+    assert!(checked > 0, "got {}", result.text);
+    assert_eq!(checked + skipped, 400, "got {}", result.text);
 }
 
 #[test]
