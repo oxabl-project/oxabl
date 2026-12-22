@@ -502,3 +502,39 @@ fn a_dump_of_one_database_names_no_database() {
     assert!(dump.get("database_resolutions").is_none());
     assert_eq!(symbol_databases(&dump), [""; 0]);
 }
+
+#[test]
+fn no_fixture_fills_a_side_table_with_one_database() {
+    let mut fs = InMemoryFileSystem::new();
+    let path = PathBuf::from("/schema/one.df");
+    fs.insert(
+        path.clone(),
+        "ADD TABLE \"customer\"\n\nADD SEQUENCE \"seqa\"\n\n".to_owned(),
+    );
+    let (schema, diagnostics) = SchemaLoader::load_files(&[path], &fs);
+    assert_eq!(diagnostics, []);
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut read = 0;
+    for entry in std::fs::read_dir(fixtures).unwrap() {
+        let path = entry.unwrap().path();
+        let source = std::fs::read_to_string(&path).unwrap();
+        let tokens = tokenize(&source);
+        let program = Parser::new(&tokens, &source).parse_program();
+        let ctx = AnalysisContext::new(FileId::new(1), &source, &schema, &program.pools)
+            .with_dropped_ranges(&program.dropped_ranges);
+        let semantic = analyze_file(program.statements, &ctx);
+        assert!(semantic.table_resolutions.is_empty(), "{}", path.display());
+        assert!(
+            semantic.operand_resolutions.is_empty(),
+            "{}",
+            path.display()
+        );
+        assert!(
+            semantic.sequence_resolutions.is_empty(),
+            "{}",
+            path.display()
+        );
+        read += 1;
+    }
+    assert!(read > 0);
+}

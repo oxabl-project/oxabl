@@ -15,6 +15,8 @@ use oxabl_semantic::{
 };
 use oxabl_workspace::InMemoryFileSystem;
 
+#[path = "multi_database/cases.rs"]
+mod cases;
 #[path = "multi_database/names.rs"]
 mod names;
 #[path = "multi_database/programs.rs"]
