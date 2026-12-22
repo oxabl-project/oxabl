@@ -1,4 +1,5 @@
-//! `oxabl clean` (`docs/design/rcode-hygiene.md`): what it lists. Every fixture is synthetic and in a
+//! `oxabl clean` (`docs/design/rcode-hygiene.md`): what it lists, what it
+//! removes and, above all, what it keeps. Every fixture is synthetic and in a
 //! temporary directory, and the times of the files are set, so no test waits.
 
 use std::collections::BTreeMap;
@@ -78,6 +79,14 @@ fn rows(report: &serde_json::Value, key: &str) -> Vec<String> {
         .collect()
 }
 
+fn removed(report: &serde_json::Value) -> Vec<String> {
+    let removed = report["removed"].as_array().unwrap();
+    removed
+        .iter()
+        .map(|path| path.as_str().unwrap().to_string())
+        .collect()
+}
+
 /// Every file below `directory` with its bytes, the state directory left out.
 fn files(directory: &Path) -> BTreeMap<String, Vec<u8>> {
     let mut found = BTreeMap::new();
@@ -125,11 +134,95 @@ fn a_list_names_each_file_and_changes_none() {
         "orphan  rcode/gone.r\n\
          stale  rcode/old.r (older than src/old.p)\n\
          not judged  loose/away.r (off-propath)\n\
-         2 to remove, 1 not judged\n"
+         2 to remove, 1 not judged\n\
+         `oxabl clean --remove` removes the files of this list\n"
     );
     assert_eq!(files(dir.path()), before);
     let ignored = fs::read_to_string(ws.join(".oxabl/.gitignore")).unwrap();
     assert!(ignored.ends_with("*\n"), "{ignored}");
+}
+
+#[test]
+fn a_removal_takes_the_files_of_the_list_and_no_other() {
+    let dir = workspace(CONFIG, &["rcode/a/gone.r", "rcode/old.r"]);
+    let ws = dir.path().join("ws");
+    write(&ws.join("src/old.p"), "MESSAGE \"1\".\n", 0);
+    write(&ws.join("rcode/old.r"), "r", 60);
+    report(&dir, &["--stale"]);
+    write(&ws.join("rcode/later.r"), "r", 0);
+
+    let removal = report(&dir, &["--remove"]);
+    assert_eq!(removed(&removal), ["rcode/a/gone.r", "rcode/old.r"]);
+    assert_eq!(rows(&removal, "new"), ["rcode/later.r orphan"]);
+    assert!(!ws.join("rcode/a/gone.r").exists());
+    assert!(!ws.join("rcode/old.r").exists());
+    assert!(ws.join("rcode/a").is_dir(), "no directory is removed");
+    assert!(ws.join("rcode/later.r").exists());
+    assert!(ws.join("src/old.p").exists());
+
+    // The list is used up.
+    let again = clean(&dir, &["--remove"]);
+    assert_eq!(again.code, Some(2), "{}", again.stdout);
+    assert!(again.stderr.contains("no list"), "{}", again.stderr);
+    assert!(ws.join("rcode/later.r").exists());
+}
+
+#[test]
+fn a_file_that_changed_after_the_list_stays() {
+    let names = ["bytes", "time", "source", "deleted", "aged", "kept"];
+    let listed: Vec<String> = names.iter().map(|n| format!("rcode/{n}.r")).collect();
+    let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+    let dir = workspace(CONFIG, &listed);
+    let ws = dir.path().join("ws");
+    write(&ws.join("rcode/aged.r"), "r", 60);
+    assert_eq!(rows(&report(&dir, &["--stale"]), "candidates").len(), 6);
+
+    // Other bytes of the same length and time.
+    write(&ws.join("rcode/bytes.r"), "s", 0);
+    set_time(&ws.join("rcode/time.r"), at(1));
+    write(&ws.join("src/source.p"), "MESSAGE \"1\".\n", 60);
+    fs::remove_file(ws.join("rcode/deleted.r")).unwrap();
+    // No orphan now, and stale: not what the list showed.
+    write(&ws.join("src/aged.p"), "MESSAGE \"1\".\n", 0);
+
+    let removal = report(&dir, &["--remove"]);
+    assert_eq!(removed(&removal), ["rcode/kept.r"]);
+    assert_eq!(
+        rows(&removal, "kept"),
+        [
+            "rcode/aged.r reason-changed",
+            "rcode/bytes.r changed",
+            "rcode/deleted.r gone",
+            "rcode/source.r no-longer-a-candidate",
+            "rcode/time.r changed",
+        ]
+    );
+    for name in ["aged", "bytes", "source", "time"] {
+        assert!(ws.join(format!("rcode/{name}.r")).exists(), "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_or_a_folder_that_became_a_link_stays() {
+    use std::os::unix::fs::symlink;
+
+    let dir = workspace(CONFIG, &["rcode/file.r", "rcode/folder/in.r"]);
+    let ws = dir.path().join("ws");
+    let outside = dir.path().join("outside");
+    write(&outside.join("file.r"), "r", 0);
+    write(&outside.join("in.r"), "r", 0);
+    report(&dir, &[]);
+
+    fs::remove_file(ws.join("rcode/file.r")).unwrap();
+    symlink(outside.join("file.r"), ws.join("rcode/file.r")).unwrap();
+    fs::remove_dir_all(ws.join("rcode/folder")).unwrap();
+    symlink(&outside, ws.join("rcode/folder")).unwrap();
+
+    let removal = report(&dir, &["--remove"]);
+    assert_eq!(removed(&removal), Vec::<String>::new());
+    assert!(ws.join("rcode/file.r").is_symlink());
+    assert!(outside.join("file.r").exists() && outside.join("in.r").exists());
 }
 
 #[test]
@@ -153,10 +246,12 @@ fn what_the_project_delivers_or_oxabl_owns_is_not_listed() {
     let listing = report(&dir, &["--stale"]);
     assert_eq!(rows(&listing, "candidates"), ["rcode/gone.r orphan"]);
     assert_eq!(rows(&listing, "not_judged"), Vec::<String>::new());
+    let removal = report(&dir, &["--remove"]);
+    assert_eq!(removed(&removal), ["rcode/gone.r"]);
 }
 
 #[test]
-fn rcode_outside_the_root_is_named_and_never_listed_to_remove() {
+fn rcode_outside_the_root_is_named_and_never_removed() {
     let config = "[workspace]\nname = \"p\"\n\n\
                   [workspace.sources]\ninclude_paths = [\"../shared\"]\n";
     let dir = workspace(config, &[]);
@@ -169,29 +264,68 @@ fn rcode_outside_the_root_is_named_and_never_listed_to_remove() {
         not_judged.len() == 1 && not_judged[0].ends_with("a.r outside-root"),
         "{not_judged:?}"
     );
+    let removal = report(&dir, &["--remove"]);
+    assert_eq!(removed(&removal), Vec::<String>::new());
+    assert!(dir.path().join("shared/a.r").exists());
 }
 
 #[test]
-fn a_build_that_holds_the_workspace_stops_the_list() {
+fn a_build_that_holds_the_workspace_stops_both_runs() {
     let dir = workspace(CONFIG, &["rcode/gone.r"]);
     let ws = dir.path().join("ws");
+    report(&dir, &[]);
     let held = oxabl_common::lock::try_acquire(&ws.join(STATE));
     assert!(matches!(held, oxabl_common::lock::LockOutcome::Held(_)));
 
-    let run = clean(&dir, &[]);
-    assert_eq!(run.code, Some(3), "{}", run.stderr);
-    assert!(run.stderr.contains("holds"), "{}", run.stderr);
+    for args in [&[][..], &["--remove"]] {
+        let run = clean(&dir, args);
+        assert_eq!(run.code, Some(3), "{args:?}: {}", run.stderr);
+        assert!(run.stderr.contains("holds"), "{}", run.stderr);
+    }
+    assert!(ws.join("rcode/gone.r").exists());
     drop(held);
-    assert_eq!(
-        rows(&report(&dir, &[]), "candidates"),
-        ["rcode/gone.r orphan"]
-    );
+    assert_eq!(removed(&report(&dir, &["--remove"])), ["rcode/gone.r"]);
 }
 
 #[test]
-fn a_directory_with_no_configuration_is_a_usage_error() {
+fn a_usage_error_removes_nothing() {
+    let dir = workspace(CONFIG, &["rcode/gone.r"]);
+    let ws = dir.path().join("ws");
+    report(&dir, &[]);
+
+    let both = clean(&dir, &["--stale", "--remove"]);
+    assert_eq!(both.code, Some(2), "{}", both.stderr);
+
+    fs::write(ws.join(STATE).join("clean.json"), "{}").unwrap();
+    let damaged = clean(&dir, &["--remove"]);
+    assert_eq!(damaged.code, Some(2), "{}", damaged.stderr);
+    assert!(damaged.stderr.contains("not a list"), "{}", damaged.stderr);
+    assert!(ws.join("rcode/gone.r").exists());
+
     let bare = TempDir::new().unwrap();
     fs::create_dir_all(bare.path().join("ws")).unwrap();
     let none = clean(&bare, &[]);
     assert_eq!(none.code, Some(2), "{}", none.stderr);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_removed_ends_with_exit_3() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = workspace(CONFIG, &["rcode/locked/a.r", "rcode/b.r"]);
+    let locked = dir.path().join("ws/rcode/locked");
+    report(&dir, &[]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let run = clean(&dir, &["--remove"]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(run.code, Some(3), "{}\n{}", run.stdout, run.stderr);
+    assert!(
+        run.stdout
+            .contains("removed  rcode/b.r\nfailed  rcode/locked/a.r: "),
+        "{}",
+        run.stdout
+    );
+    assert!(locked.join("a.r").exists());
 }

@@ -1,7 +1,10 @@
-//! `oxabl clean`: the list of r-code to remove
-//! (`docs/design/rcode-hygiene.md`).
+//! `oxabl clean`: the list of r-code to remove, and the removal of the files
+//! of that list (`docs/design/rcode-hygiene.md`).
+//!
+//! A file is removed only when the list names it, a new judgment still gives it
+//! the same reason, and its size, time and bytes are the listed ones.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
@@ -41,7 +44,7 @@ impl Why {
     }
 }
 
-/// R-code to remove. The path is relative to the root, with `/`.
+/// R-code that `--remove` removes. The path is relative to the root, with `/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
     pub path: String,
@@ -54,6 +57,18 @@ pub struct Listing {
     pub candidates: Vec<Candidate>,
     /// The r-code that was not judged, with the reason.
     pub not_judged: Vec<(String, &'static str)>,
+}
+
+/// What `oxabl clean --remove` did.
+#[derive(Debug, Default)]
+pub struct Removal {
+    pub removed: Vec<String>,
+    /// The listed files that stay, with the reason.
+    pub kept: Vec<(String, &'static str)>,
+    /// The candidates that the list does not name. They stay.
+    pub new: Vec<Candidate>,
+    /// The files that could not be removed, with the error.
+    pub failed: Vec<(String, String)>,
 }
 
 /// What a file of the list was when the list was made.
@@ -99,6 +114,21 @@ fn below_root(root: &Path, path: &Path) -> Option<String> {
         })
         .collect();
     Some(parts?.join("/"))
+}
+
+/// Why the listed candidate at `file` stays, although it is still one.
+fn verify(root: &Path, file: &Path, listed: &Stamp) -> Result<(), &'static str> {
+    let metadata = fs::symlink_metadata(file).map_err(|_| "unreadable")?;
+    if !metadata.is_file() {
+        return Err("not-a-regular-file");
+    }
+    if below_root(root, file).is_none() {
+        return Err("outside-root");
+    }
+    if stamp(file).ok().as_ref() != Some(listed) {
+        return Err("changed");
+    }
+    Ok(())
 }
 
 /// The candidates by path, each with its file, and what was not judged.
@@ -178,6 +208,41 @@ fn write_list(file: &Path, list: &List) -> Result<(), BuildError> {
         .map_err(|error| cannot("write", file, error))
 }
 
+fn parse_list(text: &str) -> Option<List> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    if value.get("version")?.as_u64()? != VERSION {
+        return None;
+    }
+    let text = |value: &Value, key: &str| Some(value.get(key)?.as_str()?.to_string());
+    let files = value.get("files")?.as_array()?.iter().map(|file| {
+        let stamp = Stamp {
+            size: file.get("size")?.as_u64()?,
+            modified: text(file, "modified")?,
+            blake3: text(file, "blake3")?,
+        };
+        Some((text(file, "path")?, text(file, "reason")?, stamp))
+    });
+    Some(List {
+        stale: value.get("stale")?.as_bool()?,
+        files: files.collect::<Option<_>>()?,
+    })
+}
+
+fn read_list(file: &Path) -> Result<List, BuildError> {
+    let text = fs::read_to_string(file).map_err(|error| match error.kind() {
+        ErrorKind::NotFound => BuildError::Usage(
+            "there is no list to remove; run `oxabl clean` and read what it shows".to_string(),
+        ),
+        _ => cannot("read", file, error),
+    })?;
+    parse_list(&text).ok_or_else(|| {
+        BuildError::Usage(format!(
+            "{} is not a list of this oxabl; run `oxabl clean` again",
+            file.display()
+        ))
+    })
+}
+
 /// Judge the project and write the list. With `stale`, r-code that is older
 /// than an input is a candidate too. No file of the project changes.
 pub fn list(
@@ -215,3 +280,46 @@ pub fn list(
     write_list(&file, &List { stale, files })?;
     Ok(listing)
 }
+
+/// Remove the files of the last list that are still what it showed, then the
+/// list. No directory is removed.
+pub fn remove(
+    workspace: &BuildWorkspace,
+    pipeline: &PipelineConfig,
+) -> Result<Removal, BuildError> {
+    let _lock = lock(workspace)?;
+    let root = workspace.settings.root.as_path();
+    let file = workspace.settings.state_dir.join(FILE);
+    let list = read_list(&file)?;
+    let (found, _) = candidates(workspace, pipeline, list.stale)?;
+    let mut removal = Removal::default();
+    let mut listed = BTreeSet::new();
+    for (path, reason, stamp) in list.files {
+        listed.insert(path.clone());
+        // Only a file of the new judgment is removed, so no text of the list
+        // names a file by itself.
+        let kept = match found.get(&path) {
+            None if root.join(&path).symlink_metadata().is_err() => Err("gone"),
+            None => Err("no-longer-a-candidate"),
+            Some((why, _)) if why.as_str() != reason => Err("reason-changed"),
+            Some((_, on_disk)) => verify(root, on_disk, &stamp).map(|()| on_disk),
+        };
+        match kept {
+            Err(why) => removal.kept.push((path, why)),
+            Ok(on_disk) => match remove_file_retrying(on_disk) {
+                Ok(()) => removal.removed.push(path),
+                Err(error) => removal.failed.push((path, error.to_string())),
+            },
+        }
+    }
+    removal.new = found
+        .into_iter()
+        .filter(|(path, _)| !listed.contains(path))
+        .map(|(path, (why, _))| Candidate { path, why })
+        .collect();
+    remove_file_retrying(&file).map_err(|error| cannot("remove", &file, error))?;
+    Ok(removal)
+}
+
+#[cfg(test)]
+mod tests;

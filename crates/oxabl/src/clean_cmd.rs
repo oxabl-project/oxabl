@@ -4,7 +4,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
 
-use oxabl_build::clean::{self, Candidate, Listing, Why};
+use oxabl_build::clean::{self, Candidate, Listing, Removal, Why};
 use oxabl_build::config::BuildWorkspace;
 use oxabl_build::error::BuildError;
 use oxabl_pipeline::{ConfigOverrides, PipelineConfig};
@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 pub(crate) struct Options<'a> {
     pub stale: bool,
+    pub remove: bool,
     pub root: Option<&'a Path>,
     pub json: bool,
 }
@@ -39,12 +40,24 @@ fn report(options: &Options<'_>) -> Result<(String, ExitCode), BuildError> {
     if let Some(message) = super::config_error(&warnings) {
         return Err(BuildError::Usage(message.to_string()));
     }
-    let listing = clean::list(&workspace, &config, options.stale)?;
-    let text = match options.json {
-        true => format!("{}\n", listing_json(&listing, options.stale)),
-        false => listing_text(&listing),
+    if !options.remove {
+        let listing = clean::list(&workspace, &config, options.stale)?;
+        let text = match options.json {
+            true => format!("{}\n", listing_json(&listing, options.stale)),
+            false => listing_text(&listing),
+        };
+        return Ok((text, ExitCode::SUCCESS));
+    }
+    let removal = clean::remove(&workspace, &config)?;
+    let code = match removal.failed.is_empty() {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::from(3),
     };
-    Ok((text, ExitCode::SUCCESS))
+    let text = match options.json {
+        true => format!("{}\n", removal_json(&removal)),
+        false => removal_text(&removal),
+    };
+    Ok((text, code))
 }
 
 fn note(why: &Why) -> String {
@@ -66,6 +79,31 @@ fn listing_text(listing: &Listing) -> String {
         "{} to remove, {} not judged\n",
         listing.candidates.len(),
         listing.not_judged.len()
+    );
+    if !listing.candidates.is_empty() {
+        text += "`oxabl clean --remove` removes the files of this list\n";
+    }
+    text
+}
+
+fn removal_text(removal: &Removal) -> String {
+    let mut text = String::new();
+    for path in &removal.removed {
+        text += &format!("removed  {path}\n");
+    }
+    for (path, why) in &removal.kept {
+        text += &format!("kept  {path} ({why})\n");
+    }
+    for (path, error) in &removal.failed {
+        text += &format!("failed  {path}: {error}\n");
+    }
+    for Candidate { path, why } in &removal.new {
+        text += &format!("not in the list  {path} ({})\n", why.as_str());
+    }
+    text += &format!(
+        "{} removed, {} kept\n",
+        removal.removed.len(),
+        removal.kept.len() + removal.failed.len()
     );
     text
 }
@@ -90,5 +128,26 @@ fn listing_json(listing: &Listing, stale: bool) -> Value {
         "stale": stale,
         "candidates": candidates,
         "not_judged": not_judged,
+    })
+}
+
+fn removal_json(removal: &Removal) -> Value {
+    let pairs = |rows: &[(String, &str)]| -> Vec<Value> {
+        rows.iter()
+            .map(|(path, why)| json!({ "path": path, "reason": why }))
+            .collect()
+    };
+    let failed: Vec<Value> = removal
+        .failed
+        .iter()
+        .map(|(path, error)| json!({ "path": path, "error": error }))
+        .collect();
+    let new: Vec<Value> = removal.new.iter().map(candidate_json).collect();
+    json!({
+        "version": 1,
+        "removed": removal.removed,
+        "kept": pairs(&removal.kept),
+        "failed": failed,
+        "new": new,
     })
 }

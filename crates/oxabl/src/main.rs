@@ -875,21 +875,31 @@ enum Cli {
         #[arg(value_name = "PROGRAM")]
         program: Option<String>,
     },
-    /// List the r-code that has no source (docs/design/rcode-hygiene.md). It
-    /// needs an oxabl.toml, and changes no file of the project.
+    /// List the r-code that has no source, and remove the files of that list
+    /// (docs/design/rcode-hygiene.md). It needs an oxabl.toml.
     ///
-    /// The list names each file with its reason, and the r-code that cannot be
-    /// judged. r-code that `oxabl build` owns, r-code below `$DLC` or a
-    /// directory of `[workspace.sources].rcode_only`, and r-code outside the
-    /// root are never listed to remove. No build runs at the same time.
+    /// Without `--remove` it lists and changes no file of the project. The list
+    /// names each file to remove with its reason, and the r-code that cannot be
+    /// judged, which is never removed. `--remove` judges the project again and
+    /// removes a file of the last list only while its reason, size, time and
+    /// bytes are the listed ones. It removes no directory. r-code that
+    /// `oxabl build` owns, r-code below `$DLC` or a directory of
+    /// `[workspace.sources].rcode_only`, and r-code outside the root are never
+    /// removed. No build runs at the same time.
     ///
-    /// Exit codes: `0` for a list, `2` on a usage or configuration error, `3`
-    /// when a build holds the workspace.
+    /// Exit codes: `0` for a list or a removal, `2` on a usage or
+    /// configuration error (`--remove` with no list included), `3` when a file
+    /// cannot be removed or a build holds the workspace.
     Clean {
         /// Also list the r-code that is older than its source or an include.
         /// A checkout sets the times of its files, so they can be wrong.
-        #[arg(long)]
+        /// `--remove` takes this from the list.
+        #[arg(long, conflicts_with = "remove")]
         stale: bool,
+
+        /// Remove the files of the last list that are still what it showed.
+        #[arg(long)]
+        remove: bool,
 
         /// The workspace root; default: the nearest directory above the
         /// current one that holds an oxabl.toml.
@@ -1641,10 +1651,12 @@ fn dispatch(cli: Cli) -> ExitCode {
         }),
         Cli::Clean {
             stale,
+            remove,
             root,
             json,
         } => clean_cmd::run(clean_cmd::Options {
             stale,
+            remove,
             root: root.as_deref(),
             json,
         }),
