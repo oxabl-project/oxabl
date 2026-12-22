@@ -1494,7 +1494,8 @@ impl ProcessContext<'_> {
                     // The compiler reads it whatever the branch.
                     decided: false,
                 });
-                resume = close + 1;
+                // The search never stops at the `}` here.
+                resume = close;
             }
         }
     }

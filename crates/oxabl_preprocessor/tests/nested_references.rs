@@ -318,7 +318,9 @@ fn each_string_include_of_a_branch_that_is_not_taken_has_its_own_place() {
         // A `{` that starts no file name, at the end of the string too.
         ("\"{ } {x.i} {\"", &["{x.i}"]),
         // A brace after the string does not close an include of the string.
-        ("\"{x.i\"}", &[]),
+        ("\"{x.i \"}", &[]),
+        // An include in the arguments of another is not listed by itself.
+        ("\"{x.i {y.i}}\"", &["{x.i {y.i}}"]),
     ] {
         let source = format!("&IF FALSE &THEN\nMESSAGE {string}.\n&ENDIF\n");
         let result = preprocess(&source);
