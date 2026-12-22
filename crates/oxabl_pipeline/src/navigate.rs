@@ -188,6 +188,7 @@ pub struct Navigation<'s, 'a> {
     class_sources: RefCell<HashMap<BuiltinTypeId, Option<Rc<ClassSource>>>>,
     /// The navigation sites, by start.
     site_index: OnceCell<SpanIndex>,
+    declares_class: OnceCell<bool>,
     /// The declared symbols of the unit, and an index of them by the start of
     /// their name.
     declarations: OnceCell<(Vec<SymbolId>, SpanIndex)>,
@@ -412,6 +413,7 @@ impl<'a> LintPipeline<'a> {
             members: RefCell::new(HashMap::new()),
             class_sources: RefCell::new(HashMap::new()),
             site_index: OnceCell::new(),
+            declares_class: OnceCell::new(),
             declarations: OnceCell::new(),
             run_sites: OnceCell::new(),
             methods: OnceCell::new(),

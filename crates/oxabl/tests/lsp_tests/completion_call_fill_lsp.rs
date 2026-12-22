@@ -214,6 +214,28 @@ fn a_callee_with_several_declarations_gets_its_parentheses_and_signature_help() 
 }
 
 #[test]
+fn a_class_gets_the_fill_of_a_reserved_built_in_function_only() {
+    let mut ws = Files::config_n(Case::Upper).start();
+    let class = |typed: &str| {
+        format!(
+            "CLASS Own:\n    METHOD PUBLIC VOID Probe():\n        DEFINE VARIABLE iTotal AS INTEGER NO-UNDO.\n        iTotal = {typed}\n    END METHOD.\nEND CLASS.\n"
+        )
+    };
+    // A parent class may have a method named `ABSOLUTE`; no routine can have
+    // the reserved name `CHR`.
+    let answer = ws.complete("Own.cls", &class("ABS|"));
+    assert_name_only(answer.list(), FUNCTION, "ABSOLUTE");
+    let answer = ws.complete("Own.cls", &class("CH|"));
+    assert_fill(
+        answer.list(),
+        FUNCTION,
+        "CHR",
+        "CHR(${1:expression})$0",
+        Some(HINTS),
+    );
+}
+
+#[test]
 fn a_built_in_function_that_signature_help_does_not_know_gets_no_fill() {
     let mut ws = Files::config_n(Case::Upper).start();
     // `TODAY` is not in the table of syntaxes.

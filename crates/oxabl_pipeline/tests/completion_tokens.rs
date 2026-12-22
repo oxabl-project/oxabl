@@ -208,4 +208,37 @@ fn a_request_answers_as_with_a_full_lex_and_lexes_only_the_edit() {
     assert!(complete(&same, Some(&base)).is_some());
     let (_, after, _) = lex_counts();
     assert_eq!(after - before, 0, "a fresh request lexed");
+
+    // An expression offers built-in functions with their arguments filled,
+    // and neither lexes nor parses the base again to do it.
+    let (text, offset) = typed_at(&source, lines / 2, "  total = ");
+    let expansion = handle.expand(&text);
+    let model = Arc::new(
+        handle
+            .navigation_model(&expansion)
+            .expect("it preprocesses"),
+    );
+    let navigation = handle
+        .navigation_with(&expansion, model, &none)
+        .expect("it preprocesses");
+    let tokens = lex(&text);
+    let base = CompletionBase {
+        navigation: &navigation,
+        text: &text,
+        fragment: false,
+        stale: false,
+        tokens: Some(&tokens),
+        classes: None,
+        callees: None,
+    };
+    let (_, before, _) = lex_counts();
+    let list = complete(&request(&text, offset as u32), Some(&base)).expect("a list");
+    let (_, after, _) = lex_counts();
+    assert!(
+        list.items
+            .iter()
+            .any(|item| item.label.eq_ignore_ascii_case("ABSOLUTE") && item.snippet),
+        "no filled built-in function"
+    );
+    assert_eq!(after - before, 0, "a request for a built-in function lexed");
 }
