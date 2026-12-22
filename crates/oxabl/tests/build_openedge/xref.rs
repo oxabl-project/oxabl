@@ -191,8 +191,8 @@ fn sources_of_xml(target: &crate::common::openedge::Target) -> Vec<String> {
     sources(&workspace.read("build/xref/main.p.xref.xml"))
 }
 
-/// Names that the text format could break: a skipped include (the unit is then
-/// keyed from the text `XREF`, as no include of it has a file), a space in a
+/// Names that the text format could break: a skipped include that has no file
+/// (the branch is never taken, so it is not part of the unit), a space in a
 /// unit name, and an include path of about 200 characters (the compiler
 /// refuses a longer include name). The build is cached with the private text
 /// `XREF`, so the read check read each file back. A Windows AVM opens no file
@@ -243,10 +243,7 @@ fn xref_text_unusual_names() {
         text_sources(&text);
     }
     assert_eq!(report["summary"]["failed"], 0, "{report}");
-    assert_eq!(
-        report["cache"]["stored"], 1,
-        "the unit with a space in its name is stored: {report}"
-    );
+    assert_eq!(report["cache"]["stored"], 2, "{report}");
     let plan = workspace.plan();
     let skip = plan["units"]
         .as_array()
@@ -255,8 +252,8 @@ fn xref_text_unusual_names() {
         .find(|unit| unit["path"] == "src/skip.p")
         .unwrap();
     assert_eq!(
-        skip["closure"], "observed",
-        "an include in a branch that is not taken has no file, so the unit is keyed from the text XREF: {plan}"
+        skip["closure"], "parsed",
+        "an include in a branch that is not taken is not part of the closure: {plan}"
     );
     assert!(skip["key"].is_string(), "{plan}");
     let unit = text_sources(&workspace.read("build/xref/two words.p.xref"));
