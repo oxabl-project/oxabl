@@ -14,6 +14,8 @@ use oxabl_daemon_protocol::{
 };
 use serde_json::{Value, json};
 
+use crate::common::wait;
+
 const DF: &str = "ADD TABLE \"customer\"\n  AREA \"Data\"\n\n\
     ADD FIELD \"CustNum\" OF \"customer\" AS integer\n  ORDER 10\n\n\
     ADD FIELD \"CustName\" OF \"customer\" AS character\n  ORDER 20\n\n\
@@ -696,13 +698,10 @@ fn two_requests_that_race_for_the_index_of_a_pass_collect_its_parts_once() {
     };
     let first = ask();
     // Some thread (the first request, or the job of the pass) is in the build.
-    let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !oxabl_daemon::usage::job_stats(&daemon.host, &daemon.root)
-        .is_some_and(|stats| stats.inputs_collected > 0)
-    {
-        assert!(std::time::Instant::now() < limit, "no build started");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    wait::until("a build starts", || {
+        oxabl_daemon::usage::job_stats(&daemon.host, &daemon.root)
+            .is_some_and(|stats| stats.inputs_collected > 0)
+    });
     let second = ask();
     assert_eq!(available(first.join().unwrap()).total_units, 3);
     assert_eq!(available(second.join().unwrap()).total_units, 3);
@@ -724,11 +723,9 @@ fn a_pass_without_usage_that_ends_after_a_request_asked_for_it_is_not_the_answer
         let (host, root) = (daemon.host.clone(), daemon.root.clone());
         std::thread::spawn(move || oxabl_daemon::methods::reference_graph(&host, &root))
     };
-    let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !oxabl_daemon::usage::pass_running(&daemon.host, &daemon.root) {
-        assert!(std::time::Instant::now() < limit, "no pass started");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    wait::until("a pass starts", || {
+        oxabl_daemon::usage::pass_running(&daemon.host, &daemon.root)
+    });
     // A usage request comes while that pass runs and waits for it.
     let request: TableUsageRequest = serde_json::from_value(json!({"table": "customer"})).unwrap();
     let asking = {
@@ -739,10 +736,9 @@ fn a_pass_without_usage_that_ends_after_a_request_asked_for_it_is_not_the_answer
                 .expect("an answer")
         })
     };
-    while !oxabl_daemon::usage::usage_wanted(&daemon.host, &daemon.root) {
-        assert!(std::time::Instant::now() < limit, "no request asked");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    wait::until("a request asks for usage", || {
+        oxabl_daemon::usage::usage_wanted(&daemon.host, &daemon.root)
+    });
     // The buffers move in a way that the running pass reads the same: an open
     // of a file with its disk text.
     daemon.open("src/d.p", D);
@@ -774,13 +770,10 @@ fn a_cancelled_request_does_not_wait_for_the_build_of_the_index() {
                 .expect("an answer")
         })
     };
-    let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !oxabl_daemon::usage::job_stats(&daemon.host, &daemon.root)
-        .is_some_and(|stats| stats.inputs_collected > 0)
-    {
-        assert!(std::time::Instant::now() < limit, "no build started");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    wait::until("a build starts", || {
+        oxabl_daemon::usage::job_stats(&daemon.host, &daemon.root)
+            .is_some_and(|stats| stats.inputs_collected > 0)
+    });
     let cancel = std::sync::Arc::new(AtomicBool::new(false));
     let second = {
         let (host, root, request) = (daemon.host.clone(), daemon.root.clone(), request.clone());
@@ -788,14 +781,12 @@ fn a_cancelled_request_does_not_wait_for_the_build_of_the_index() {
         std::thread::spawn(move || answer_table_usage(&host, &root, &request, &cancel).unwrap())
     };
     // The second request waits for the build that the first one holds.
-    while oxabl_daemon::usage::job_stats(&daemon.host, &daemon.root)
-        .unwrap()
-        .index_waits
-        == 0
-    {
-        assert!(std::time::Instant::now() < limit, "no request waited");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    wait::until("a request waits for the build", || {
+        oxabl_daemon::usage::job_stats(&daemon.host, &daemon.root)
+            .unwrap()
+            .index_waits
+            > 0
+    });
     cancel.store(true, std::sync::atomic::Ordering::Relaxed);
     // The held build is still on when the cancelled request has ended.
     let answer = second.join().unwrap();

@@ -1,6 +1,8 @@
 //! A daemon with an idle timeout stops serving only when no client is connected and no
 //! background work runs. Over a real Unix socket or named pipe, with the default method table.
 
+mod common;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -297,14 +299,9 @@ fn settled(daemon: &Serving, root: &Path) {
     let (connection, threads) = connect(daemon, root);
     drop(connection);
     threads.shutdown();
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while daemon.host.activity().clients() != 0 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the client of the daemon never left"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    common::wait::until("the client of the daemon leaves", || {
+        daemon.host.activity().clients() == 0
+    });
 }
 
 /// A client that completed the handshake for `root`.
@@ -364,19 +361,12 @@ fn a_removed_workspace_root_ends_the_daemon_with_a_client_connected() {
             // `drop(connection)` closes the client end, so wait briefly for Windows
             // to tear down the named-pipe instance.
             let endpoint = oxabl_daemon::ipc::Endpoint::from_path(&daemon.socket);
-            let deadline = std::time::Instant::now() + Duration::from_secs(2);
-            let mut gone = false;
-            while std::time::Instant::now() < deadline {
-                if matches!(
+            common::wait::until("the pipe of the stopped daemon stops answering", || {
+                matches!(
                     oxabl_daemon::ipc::probe(&endpoint),
                     oxabl_daemon::ipc::ProbeResult::Gone
-                ) {
-                    gone = true;
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            assert!(gone, "the pipe of the stopped daemon still answers");
+                )
+            });
         }
         let left: Vec<_> = std::fs::read_dir(registration.parent().expect("a directory"))
             .expect("the registration directory")

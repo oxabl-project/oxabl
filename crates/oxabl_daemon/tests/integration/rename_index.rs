@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use oxabl_daemon::SessionHost;
 use oxabl_daemon::tools::rename_place;
 
+use crate::common::wait;
+
 const LIB: &str = "PROCEDURE doWork:\n    MESSAGE \"w\".\nEND PROCEDURE.\n";
 const MAIN: &str = "DEFINE VARIABLE hLib AS HANDLE NO-UNDO.\n\
     RUN lib.p PERSISTENT SET hLib.\nRUN doWork IN hLib.\n";
@@ -85,17 +87,19 @@ fn a_rename_refuses_while_the_index_is_out_of_date_and_goes_through_when_it_is_c
     // it dates the index. The writer never stops, but a write misses that
     // window on some attempts, so ask until one is dated.
     let writer = DiskWriter::start(&root.join("widen-0.p"));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let mut refused = None;
-    while refused.is_none() && std::time::Instant::now() < deadline {
-        let host = SessionHost::new();
-        refused = rename_place(&host, &root, ("lib.p", 1, 11), "doTask")
-            .expect("the analysis ran")
-            .err();
-    }
+    wait::until(
+        "a rename over an index that each write dates is refused",
+        || {
+            let host = SessionHost::new();
+            refused = rename_place(&host, &root, ("lib.p", 1, 11), "doTask")
+                .expect("the analysis ran")
+                .err();
+            refused.is_some()
+        },
+    );
     drop(writer);
-    let refused =
-        refused.expect("no rename was refused in 60 s over an index that each write dates");
+    let refused = refused.expect("the wait ended with a refusal");
     assert!(
         refused
             .reasons
