@@ -901,3 +901,30 @@ fn a_variable_after_an_uncertain_record_name_is_not_its_field() {
         program.replace("customer.name", "customer.nickname")
     );
 }
+
+/// The database `ord` holds the table `order`, and `o` is its alias: both
+/// names start the table's name, and neither abbreviates it.
+#[test]
+fn a_qualifier_that_starts_the_table_name_is_no_abbreviation_of_it() {
+    let config = "[workspace]\nname = \"shop\"\n\
+        [workspace.sources]\ninclude_paths = [\".\"]\n\
+        [workspace.schema]\nfiles = [\"db/ord.df\", \"db/dbb.df\"]\n\
+        [workspace.preprocessor]\ndatabases = [\"ord\", \"dbb\"]\naliases = { o = \"ord\" }\n";
+    let ord = dump(&[("order", "ordnum")]);
+    let other = dump(&[("item", "code")]);
+    let program = "FIND FIRST ord.order NO-LOCK.\nDISPLAY ord.order.ordnum.\n\
+        DEFINE BUFFER b FOR o.order.\nDISPLAY o.order.ordnum.\n";
+    let (_dir, root) = project(
+        config,
+        &[("db/ord.df", &ord), ("db/dbb.df", &other), ("a.p", program)],
+    );
+    goes_through(&root, ("db/ord.df", "\"order\""), "purchase");
+    assert_eq!(read(&root, "a.p"), program.replace(".order", ".purchase"));
+    goes_through(&root, ("db/ord.df", "\"ordnum\""), "serial");
+    assert_eq!(
+        read(&root, "a.p"),
+        program
+            .replace(".order", ".purchase")
+            .replace("ordnum", "serial")
+    );
+}
