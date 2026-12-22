@@ -26,19 +26,21 @@ use semantic_fixtures::{Environment, Fixture, fixtures, parse_program};
 
 fn bench_fixture_with(
     group: &mut BenchmarkGroup<'_, criterion::measurement::WallTime>,
-    name: &str,
-    source: &str,
-    index: Option<&dyn WorkspaceIndex>,
+    fixture: &Fixture,
 ) {
+    let (name, source) = (fixture.name, fixture.source.as_str());
     let parsed = parse_program(source);
     let program = parsed.statements;
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::new(1), source, &schema, &parsed.pools);
-    let ctx = match index {
+    let ctx = match fixture.environment.index() {
         Some(index) => ctx.with_index(index),
         None => ctx,
     };
-    if index.is_some() {
+    if matches!(
+        fixture.environment,
+        Environment::Bench(_) | Environment::Twin(_)
+    ) {
         // The fixture measures the surface walk only if the stub answers.
         let sem = analyze_file(program, &ctx);
         assert!(
@@ -124,6 +126,8 @@ impl Chain {
             ty: MemberType::Untyped,
             access: AccessModifier::Protected,
             is_static: false,
+            is_abstract: false,
+            is_final: false,
             record,
         };
         let classes = (1..=levels).map(|level| {
@@ -197,12 +201,7 @@ fn semantic_benchmarks(c: &mut Criterion) {
     let mut group = c.benchmark_group("semantic");
     let all = fixtures();
     for fixture in all.iter().filter(|f| f.group == "semantic") {
-        bench_fixture_with(
-            &mut group,
-            fixture.name,
-            &fixture.source,
-            fixture.environment.index(),
-        );
+        bench_fixture_with(&mut group, fixture);
         // A twin that the index does not serve would measure the unresolved names, not the
         // surface walk. `bench_fixture_with` checked that a member was inherited; this checks
         // that the index was the one that gave it.
