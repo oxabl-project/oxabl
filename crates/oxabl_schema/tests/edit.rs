@@ -2,11 +2,15 @@
 //! a golden for each kind of edit, the errors, the places a rename edits and
 //! the places it only reports, and the trailer count. All inputs are synthetic.
 
+use std::path::PathBuf;
+
 use oxabl_common::FileId;
 use oxabl_schema::{
-    AttrText, DfEdit, EDITS_MAX, EditError, EditPlan, LineEnd, NameProblem, ObjectRef, apply_text,
-    parse_df_tree, plan_edits, trailer, trailer_count,
+    AttrText, DfEdit, EDITS_MAX, EditError, EditPlan, LineEnd, NameProblem, ObjectRef, Schema,
+    SchemaLoader, apply_model, apply_text, parse_df_tree, plan_edits, trailer, trailer_count,
+    untouched_names,
 };
+use oxabl_workspace::InMemoryFileSystem;
 
 /// The schema that most tests edit. Its text before the trailer is `BODY`.
 const BODY: &str = "ADD SEQUENCE \"NextOrder\"
@@ -146,6 +150,13 @@ fn an_added_line_goes_after_a_comment_that_ends_the_last_line() {
         after,
         "ADD TABLE \"t\"\n  AREA \"a\" # the area\n  LABEL \"l\"\n\n"
     );
+}
+
+#[test]
+fn a_first_attribute_goes_on_the_line_after_a_header_that_ends_its_line() {
+    let text = "ADD TABLE \"t\"\n";
+    let after = edited(text, &[set(ObjectRef::table("t"), "LABEL", Some("\"x\""))]);
+    assert_eq!(after, "ADD TABLE \"t\"\n  LABEL \"x\"\n");
 }
 
 #[test]
@@ -356,6 +367,18 @@ fn a_comment_between_directives_stays_when_the_directive_after_it_goes() {
     assert_eq!(after, "ADD TABLE \"a\"\n\n# about b\nADD TABLE \"c\"\n");
 }
 
+#[test]
+fn a_comment_on_the_line_after_a_removed_directive_stays() {
+    let text = "ADD TABLE \"a\"\n\nADD TABLE \"b\"\n# about c\nADD TABLE \"c\"\n";
+    let after = edited(
+        text,
+        &[DfEdit::RemoveDirective {
+            object: ObjectRef::table("b"),
+        }],
+    );
+    assert_eq!(after, "ADD TABLE \"a\"\n\n# about c\nADD TABLE \"c\"\n");
+}
+
 // ---------------------------------------------------------------------------
 // Rename
 // ---------------------------------------------------------------------------
@@ -431,6 +454,53 @@ fn the_to_name_of_a_rename_is_edited_when_it_is_the_name_of_the_object() {
         after,
         "ADD TABLE \"t\"\n\nADD FIELD \"d\" OF \"t\" AS integer \n\nRENAME FIELD \"a\" OF \"t\" TO \"d\"\n"
     );
+}
+
+#[test]
+fn a_rename_changes_the_headers_of_constraints_and_rename_directives() {
+    let text = "ADD TABLE \"t\"\n\nADD CONSTRAINT \"c\" ON \"t\"\n  PRIMARY\n\nRENAME TABLE \"t\" TO \"u\"\n";
+    let after = edited(text, &[rename(ObjectRef::table("t"), "v")]);
+    assert_eq!(after, text.replace("\"t\"", "\"v\""));
+    let text = "ADD TABLE \"t\"\n\nADD FIELD \"f\" OF \"t\" AS integer \n\nADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"f\" ASCENDING \n\nRENAME INDEX \"i\" TO \"j\" ON \"t\"\n";
+    let after = edited(text, &[rename(ObjectRef::index("t", "i"), "k")]);
+    assert_eq!(after, text.replace("\"i\"", "\"k\""));
+    let text = "ADD SEQUENCE \"s\"\n\nRENAME SEQUENCE \"s\" TO \"r\"\n";
+    let after = edited(text, &[rename(ObjectRef::sequence("s"), "q")]);
+    assert_eq!(after, text.replace("\"s\"", "\"q\""));
+}
+
+/// The places of `text` that name `object` and that no edit changes.
+fn listed_places(text: &str, object: ObjectRef) -> Vec<&str> {
+    let tree = parse_df_tree(text, FileId::new(1));
+    untouched_names(&tree, &object)
+        .iter()
+        .map(|u| &text[u.span.start as usize..u.span.end as usize])
+        .collect()
+}
+
+#[test]
+fn a_label_or_a_description_that_holds_the_name_is_not_listed() {
+    let text = "ADD TABLE \"Customer\"\n  LABEL \"Customer\"\n  DESCRIPTION \"Each Customer.\"\n";
+    assert!(listed_places(text, ObjectRef::table("Customer")).is_empty());
+}
+
+#[test]
+fn an_expression_lists_a_shortened_name_and_a_message_does_not() {
+    let text = "ADD TABLE \"Customer\"\n\nADD TABLE \"t\"\n  VALEXP \"CAN-FIND(FIRST Cust)\"\n  VALMSG \"Cust is missing.\"\n";
+    assert_eq!(
+        listed_places(text, ObjectRef::table("Customer")),
+        ["\"CAN-FIND(FIRST Cust)\""]
+    );
+}
+
+#[test]
+fn an_index_field_outside_an_index_of_a_table_names_no_field() {
+    for text in [
+        "ADD TABLE \"t\"\n  INDEX-FIELD \"f\" ASCENDING\n",
+        "ADD INDEX \"i\"\n  INDEX-FIELD \"f\" ASCENDING\n",
+    ] {
+        assert!(listed_places(text, ObjectRef::field("t", "f")).is_empty());
+    }
 }
 
 #[test]
@@ -694,6 +764,15 @@ fn a_keyword_that_repeats_cannot_be_set() {
         result,
         Err(EditError::RepeatedKeyword("INDEX-FIELD".into()))
     );
+    let edit = set(
+        ObjectRef::index("Customer", "ById"),
+        "INDEX-FIELD",
+        Some("\"Name\" ASCENDING"),
+    );
+    assert_eq!(
+        apply_model(&mut load(&text), &[edit]),
+        Err(EditError::RepeatedKeyword("INDEX-FIELD".into()))
+    );
 }
 
 #[test]
@@ -749,11 +828,20 @@ fn a_plan_has_at_most_the_bound_of_edits() {
         .map(|_| set(customer_id(), "FORMAT", Some("\"9\"")))
         .collect();
     assert_eq!(plan(&text, &many), Err(EditError::TooMany));
+    // The bound is on the list too, when its edits change nothing.
+    let mut same = vec![set(customer_id(), "FORMAT", Some("\"->>>9\"")); EDITS_MAX];
+    assert_eq!(plan(&text, &same), Ok(EditPlan::default()));
+    same.push(same[0].clone());
+    assert_eq!(plan(&text, &same), Err(EditError::TooMany));
     // A rename expands to more edits than the list holds.
     let mut big = String::from("ADD TABLE \"t\"\n\n");
-    for n in 0..=EDITS_MAX {
+    for n in 1..EDITS_MAX {
         big.push_str(&format!("ADD FIELD \"f{n}\" OF \"t\" AS integer \n\n"));
     }
+    // The header of the table and of each field: the bound itself is planned.
+    let full = plan(&big, &[rename(ObjectRef::table("t"), "u")]).expect("plans");
+    assert_eq!(full.edits.len(), EDITS_MAX);
+    big.push_str("ADD FIELD \"last\" OF \"t\" AS integer \n\n");
     assert_eq!(
         plan(&big, &[rename(ObjectRef::table("t"), "u")]),
         Err(EditError::TooMany)
@@ -850,4 +938,63 @@ fn a_plan_of_another_text_makes_no_edit_that_does_not_fit_and_never_panics() {
     assert_eq!(apply_text("ADD", &plan), "ADD");
     let multibyte = "é".repeat(400);
     let _ = apply_text(&multibyte, &plan);
+}
+
+// ---------------------------------------------------------------------------
+// The same edits on a loaded model
+// ---------------------------------------------------------------------------
+
+fn load(text: &str) -> Schema {
+    let mut fs = InMemoryFileSystem::new();
+    let path = PathBuf::from("/f.df");
+    fs.insert(path.clone(), text.to_string());
+    SchemaLoader::load_files(&[path], &fs).0
+}
+
+/// The schema that `apply_model` gives, and the one that the edited text loads
+/// to.
+fn both_models(text: &str, edits: &[DfEdit]) -> (Schema, Schema) {
+    let mut model = load(text);
+    apply_model(&mut model, edits).expect("the model edits");
+    (model, load(&edited(text, edits)))
+}
+
+#[test]
+fn a_model_edit_removes_the_triggers_of_a_field_as_the_text_edit_does() {
+    let text = "ADD TABLE \"t\"\n\nADD FIELD \"a\" OF \"t\" AS clob\n  CLOB-CODEPAGE \"utf-8\"\n  FIELD-TRIGGER \"ASSIGN\" NO-OVERRIDE PROCEDURE \"a.p\" CRC \"1\" \n\nADD FIELD \"b\" OF \"t\" AS integer \n  FIELD-TRIGGER \"ASSIGN\" NO-OVERRIDE PROCEDURE \"b.p\" CRC \"1\" \n";
+    let edits = [
+        remove_attribute(ObjectRef::field("t", "a"), "FIELD-TRIGGER"),
+        remove_attribute(ObjectRef::field("t", "b"), "FIELD-TRIGGER"),
+    ];
+    let details = |schema: &Schema| {
+        let (_, table) = schema.tables().next().expect("the table");
+        table
+            .fields
+            .iter()
+            .map(|field| field.details.clone())
+            .collect::<Vec<_>>()
+    };
+    let (model, loaded) = both_models(text, &edits);
+    assert_eq!(details(&model), details(&loaded));
+    assert!(details(&model)[0].is_some(), "the code page stays");
+    assert!(details(&model)[1].is_none());
+}
+
+#[test]
+fn a_model_edit_adds_the_fields_and_indexes_of_an_added_table() {
+    let directive = "ADD TABLE \"n\"\n\nADD TABLE \"m\"\n\nADD FIELD \"f\" OF \"n\" AS integer \n\nADD INDEX \"i\" ON \"n\"\n  INDEX-FIELD \"f\" ASCENDING \n";
+    let edits = [DfEdit::AddDirective {
+        after: None,
+        directive: directive.to_string(),
+    }];
+    let (model, loaded) = both_models(&df(BODY), &edits);
+    let shape = |schema: &Schema| {
+        schema
+            .tables()
+            .map(|(_, t)| (t.display_name.clone(), t.fields.len(), t.indexes.len()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shape(&model), shape(&loaded));
+    assert!(shape(&model).contains(&("n".to_string(), 1, 1)));
+    assert_eq!(model.revision(), loaded.revision());
 }

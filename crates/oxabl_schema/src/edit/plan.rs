@@ -15,7 +15,7 @@ use super::text::{
 use super::{DfEdit, EDITS_MAX, EditError, EditPlan, ObjectRef, TextEdit, Untouched};
 use crate::diagnostics::SCHEMA0001;
 use crate::loader::schema_from_source;
-use crate::names::{SchemaNameKind, check_schema_name};
+use crate::names::check_name;
 use crate::print::{AttrText, trailer_count};
 use crate::token::to_u32;
 use crate::tree::{Attribute, DfTree, Directive, ObjectKind, TreeTokenKind, Verb, parse_df_tree};
@@ -27,13 +27,13 @@ const ALIASES: &[(ObjectKind, &str, &str)] = &[
     (ObjectKind::Field, "CASE-SENSITIVE", "NOT-CASE-SENSITIVE"),
 ];
 
-/// The keywords that may occur many times in one directive.
 /// The ranks of the edits that insert at one place.
 const ATTRIBUTE: u8 = 0;
 const EDIT: u8 = 1;
 const DIRECTIVE: u8 = 2;
 const COUNT: u8 = 3;
 
+/// The keywords that may occur many times in one directive.
 const REPEATING: &[&str] = &["INDEX-FIELD", "TABLE-TRIGGER", "FIELD-TRIGGER"];
 
 /// Plans `edits` over the text of `tree`. See [`DfEdit`] for each edit. The
@@ -295,8 +295,7 @@ impl<'t> Collector<'t> {
 
     fn rename(&mut self, object: &ObjectRef, new_name: &str) -> Result<(), EditError> {
         let (key, _) = self.add_of(object)?;
-        check_schema_name(schema_name_kind(object.kind), new_name)
-            .map_err(EditError::InvalidName)?;
+        check_name(new_name).map_err(EditError::InvalidName)?;
         let new_key = Key {
             name: fold(new_name),
             ..key.clone()
@@ -403,15 +402,6 @@ fn blank_lines_missing(before: &str, nl: &str) -> String {
         (true, _) | (_, 2..) => String::new(),
         (false, 1) => nl.to_string(),
         (false, 0) => format!("{nl}{nl}"),
-    }
-}
-
-fn schema_name_kind(kind: ObjectKind) -> SchemaNameKind {
-    match kind {
-        ObjectKind::Field => SchemaNameKind::Field,
-        ObjectKind::Index => SchemaNameKind::Index,
-        ObjectKind::Sequence => SchemaNameKind::Sequence,
-        _ => SchemaNameKind::Table,
     }
 }
 
