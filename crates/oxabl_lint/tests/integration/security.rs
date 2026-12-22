@@ -119,6 +119,7 @@ fn every_security_rule_has_a_help_text_and_a_security_severity() {
         [
             ("ABLSEC017", "triggers-disabled", medium),
             ("ABLSEC018", "metaschema-write", medium),
+            ("ABLSEC019", "table-write-policy", medium),
         ]
     );
 }
@@ -336,4 +337,223 @@ fn a_schema_table_with_the_name_of_a_metaschema_table_is_the_projects_own() {
     let own = "ADD TABLE \"_User\"\nADD FIELD \"f\" OF \"_User\" AS character\n  INITIAL \"\"\n";
     let found = metaschema_writes(Some(own), "CREATE _User.");
     assert!(found.is_empty(), "{found:?}");
+}
+
+// ----- ABLSEC019 table-write-policy -----
+
+fn writers(entries: &[(&str, &[&str])]) -> SecurityPolicy {
+    let mut policy = SecurityPolicy::new(Path::new("/w"));
+    for (table, files) in entries {
+        let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
+        assert!(policy.allow_writers(table, &files).is_empty(), "{table}");
+    }
+    policy
+}
+
+/// Whether the statement of `src` is an ABLSEC019 finding in `file`.
+fn write_reported(
+    entries: &[(&str, &[&str])],
+    schema: Option<&str>,
+    file: &str,
+    src: &str,
+) -> bool {
+    let setup = Setup {
+        schema,
+        policy: writers(entries),
+        file,
+        ..Setup::new()
+    };
+    !run("ABLSEC019", &setup, src).is_empty()
+}
+
+const LEDGER: &[(&str, &[&str])] = &[("Audited", &["ledger/**"])];
+
+#[test]
+fn a_write_outside_the_listed_files_is_reported() {
+    for src in [
+        "CREATE audited.",
+        "CREATE AUDITED.",
+        "CREATE db.audited.",
+        "CREATE audit.",
+        "FIND FIRST audited.\nDELETE audited.",
+        "FIND FIRST audited.\naudited.f = \"a\".",
+        "DEFINE BUFFER b FOR audited.\nFIND FIRST b.\nASSIGN b.f = \"a\".",
+        "DEFINE TEMP-TABLE tt LIKE audited.\nCREATE tt.\nBUFFER-COPY tt TO audited.",
+        "DEFINE PARAMETER BUFFER b FOR audited.\nb.f = \"a\".",
+        "TRIGGER PROCEDURE FOR WRITE OF audited.\naudited.f = \"a\".",
+    ] {
+        assert!(
+            write_reported(LEDGER, Some(SCHEMA), "/w/src/a.p", src),
+            "{src}"
+        );
+        assert!(
+            !write_reported(LEDGER, Some(SCHEMA), "/w/ledger/a.p", src),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn what_does_not_write_a_listed_table_is_not_reported() {
+    for src in [
+        "FOR EACH audited NO-LOCK:\n  MESSAGE audited.f.\nEND.",
+        "FIND FIRST audited EXCLUSIVE-LOCK.",
+        "CREATE plain.",
+        "DEFINE TEMP-TABLE tt LIKE audited.\nCREATE tt.\ntt.f = \"a\".",
+        "DEFINE TEMP-TABLE audited FIELD f AS CHARACTER.\nCREATE audited.",
+    ] {
+        assert!(
+            !write_reported(LEDGER, Some(SCHEMA), "/w/src/a.p", src),
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn a_field_that_is_read_as_a_table_is_not_a_write() {
+    // `held` is not seen, so `held.plain` reads as the table `plain`.
+    let entries: &[(&str, &[&str])] = &[("plain", &[])];
+    for (src, reported) in [
+        ("ASSIGN held.plain = \"a\".", false),
+        ("held.plain += 1.", false),
+        ("ASSIGN held.plain[1] = 1.", false),
+        ("plain = 1.", false),
+        ("ASSIGN plain.", true),
+        (
+            "DEFINE TEMP-TABLE tt LIKE plain.\nBUFFER-COPY tt TO plain.",
+            true,
+        ),
+        ("plain.f = \"a\".", true),
+    ] {
+        assert_eq!(
+            write_reported(entries, Some(SCHEMA), "/w/src/a.p", src),
+            reported,
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn a_name_beats_the_patterns_and_the_patterns_are_joined() {
+    let entries: &[(&str, &[&str])] = &[
+        ("a*", &["ledger/**"]),
+        ("*ed", &["post/**"]),
+        ("audited", &["audit/**"]),
+        ("plain", &[]),
+    ];
+    for (file, table, reported) in [
+        ("/w/audit/a.p", "audited", false),
+        ("/w/ledger/a.p", "audited", true),
+        ("/w/post/a.p", "audited", true),
+        ("/w/post/a.p", "stamped", false),
+        ("/w/ledger/a.p", "stamped", true),
+        // No entry covers it.
+        ("/w/src/a.p", "removable", false),
+        // An empty list allows no file.
+        ("/w/plain/a.p", "plain", true),
+    ] {
+        let src = format!("CREATE {table}.");
+        assert_eq!(
+            write_reported(entries, Some(SCHEMA), file, &src),
+            reported,
+            "{file} {table}"
+        );
+    }
+    let patterns: &[(&str, &[&str])] = &[("a*", &["ledger/**"]), ("*ed", &["post/**"])];
+    for (file, reported) in [
+        ("/w/ledger/a.p", false),
+        ("/w/post/a.p", false),
+        ("/w/src/a.p", true),
+    ] {
+        assert_eq!(
+            write_reported(patterns, Some(SCHEMA), file, "CREATE audited."),
+            reported,
+            "{file}"
+        );
+    }
+}
+
+#[test]
+fn without_a_schema_only_a_named_table_is_judged() {
+    let src = "CREATE audited.";
+    assert!(write_reported(LEDGER, None, "/w/src/a.p", src));
+    for entries in [&[("aud*", &[] as &[&str])], &[("*", &[] as &[&str])]] {
+        assert!(!write_reported(entries, None, "/w/src/a.p", src));
+        assert!(write_reported(entries, Some(SCHEMA), "/w/src/a.p", src));
+    }
+}
+
+#[test]
+fn a_table_that_the_schema_does_not_have_is_not_judged() {
+    let entries: &[(&str, &[&str])] = &[("absent", &[]), ("*", &[])];
+    assert!(!write_reported(
+        entries,
+        Some(SCHEMA),
+        "/w/src/a.p",
+        "CREATE absent."
+    ));
+}
+
+#[test]
+fn the_file_that_holds_the_write_is_the_one_judged() {
+    let src = "CREATE audited.";
+    let whole = Span {
+        start: 0,
+        end: src.len() as u32,
+    };
+    for (file, include, reported) in [
+        ("/w/ledger/a.p", "/w/inc/add.i", true),
+        ("/w/src/a.p", "/w/ledger/add.i", false),
+    ] {
+        let setup = Setup {
+            policy: writers(LEDGER),
+            file,
+            include: Some(OneInclude(whole, PathBuf::from(include))),
+            ..Setup::new()
+        };
+        let found = run("ABLSEC019", &setup, src);
+        assert_eq!(!found.is_empty(), reported, "{file} {include}");
+    }
+}
+
+#[test]
+fn a_write_finding_covers_the_statement_and_names_the_table() {
+    let src = "FIND FIRST audited.\nASSIGN audited.f = \"a\"\n       audited.f = \"b\".\n";
+    let setup = Setup {
+        policy: writers(LEDGER),
+        ..Setup::new()
+    };
+    let found = run("ABLSEC019", &setup, src);
+    assert_eq!(
+        texts(&found, src),
+        ["ASSIGN audited.f = \"a\"\n       audited.f = \"b\"."]
+    );
+    assert_eq!(
+        found[0].message,
+        "This statement updates `audited`, and `[workspace.lint.security.writers]` does not \
+         allow this file to write that table"
+    );
+}
+
+#[test]
+fn a_key_that_cannot_name_a_table_is_rejected() {
+    let mut policy = SecurityPolicy::new(Path::new("/w"));
+    for key in ["db.audited", "", "a["] {
+        assert_eq!(policy.allow_writers(key, &[]).len(), 1, "{key:?}");
+    }
+    assert!(policy.is_empty());
+    assert_eq!(
+        policy.allow_writers("audited", &["a/[".to_string()]).len(),
+        1
+    );
+    assert!(!policy.is_empty());
+}
+
+#[test]
+fn a_key_that_matches_no_table_is_listed() {
+    let policy = writers(&[("Audited", &[]), ("sta*", &[]), ("audit", &[]), ("x*", &[])]);
+    assert_eq!(
+        policy.unmatched_writer_keys(&["audited", "stamped"]),
+        ["audit", "x*"]
+    );
 }

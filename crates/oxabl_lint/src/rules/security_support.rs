@@ -1,13 +1,75 @@
-//! Shared by the `security` rules that report a database write: the effects
-//! give one write for each field, and the finding is one for each statement.
+//! Shared by the `security` rules.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use oxabl_ast::{Span, Statement, StmtList};
 use oxabl_effects::{Effect, FileEffects, Op};
+use oxabl_scope::Table;
 use oxabl_semantic::AnalysisContext;
 
 use super::syntactic::{Visitor, walk_block};
+
+/// The file that holds `statement`, which a policy judges: the include file
+/// for a statement that an include brought in.
+pub(super) fn file_of<'a>(ctx: &'a AnalysisContext, statement: Span) -> Option<&'a Path> {
+    ctx.included
+        .and_then(|i| i.included_path(statement.start))
+        .or_else(|| ctx.lint_severities.file())
+}
+
+/// Whether the effect is a record written by `name = value`. No statement
+/// assigns a record that way, so the name is a field, of a record that the
+/// analysis did not see, and it was read as the table of the same name.
+fn assigns_a_record(ctx: &AnalysisContext, effect: &Effect) -> bool {
+    let (Op::Update, Table::Database(table) | Table::Unknown(table)) = (effect.op, &effect.table)
+    else {
+        return false;
+    };
+    if !effect.fields.written.is_empty() {
+        return false;
+    }
+    let (start, end) = (effect.at.start as usize, effect.at.end as usize);
+    let name = ctx.source.get(start..end).unwrap_or_default();
+    let name = name.split('[').next().unwrap_or_default().trim_end();
+    let last = name.rsplit('.').next().unwrap_or_default();
+    let table = table.rsplit('.').next().unwrap_or_default();
+    // A name shorter than the table is its abbreviation.
+    let names_the_table = !last.is_empty()
+        && table
+            .get(..last.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(last));
+    let mut after = ctx.source.get(end..).unwrap_or_default().trim_start();
+    if after.starts_with('[') {
+        after = after
+            .split_once(']')
+            .map_or("", |(_, rest)| rest.trim_start());
+    }
+    names_the_table
+        && ["=", "+=", "-=", "*=", "/="]
+            .iter()
+            .any(|op| after.starts_with(op))
+}
+
+/// Whether a `{...}` reference qualifies a `.name` in `statement`, or the `.`
+/// just before it. An include run alone reads `{1}.f` as `.f`, and so does the
+/// compiler for an argument that is empty, so the statement does not say what
+/// it writes. The includer, which has the argument, reports such a write.
+fn lost_qualifier(ctx: &AnalysisContext, statement: Span) -> bool {
+    let source = ctx.source.as_bytes();
+    let from = statement.start.saturating_sub(1) as usize;
+    let text = source.get(from..statement.end as usize).unwrap_or_default();
+    text.iter().enumerate().any(|(i, &byte)| {
+        let at = from + i;
+        let qualifies = byte == b'.'
+            && source
+                .get(at + 1)
+                .is_some_and(|&next| next.is_ascii_alphabetic() || next == b'_');
+        qualifies
+            && (source[..at].ends_with(b"}")
+                || u32::try_from(at).is_ok_and(|at| ctx.elided.binary_search(&at).is_ok()))
+    })
+}
 
 /// The statements of a file, to find the one that holds an offset.
 struct Statements(Vec<Span>);
@@ -28,7 +90,8 @@ impl Statements {
     }
 }
 
-/// One write of a table by a statement.
+/// One write of a table by a statement. The effects give one for each field,
+/// and a finding is one for each statement.
 pub(super) struct Write<'a, T> {
     pub effect: &'a Effect,
     pub statement: Span,
@@ -47,7 +110,7 @@ pub(super) fn writes<'a, T: Ord + Clone>(
     let picked: Vec<(&Effect, T)> = effects
         .effects()
         .iter()
-        .filter(|e| e.op.writes())
+        .filter(|e| e.op.writes() && !assigns_a_record(ctx, e))
         .filter_map(|e| Some((e, select(e)?)))
         .collect();
     if picked.is_empty() {
@@ -64,12 +127,13 @@ pub(super) fn writes<'a, T: Ord + Clone>(
         .into_iter()
         .filter_map(|(effect, what)| {
             let statement = statements.holding(effect.at.start).unwrap_or(effect.at);
-            seen.insert((statement.start, effect.op, what.clone()))
-                .then_some(Write {
-                    effect,
-                    statement,
-                    what,
-                })
+            let new = seen.insert((statement.start, effect.op, what.clone()))
+                && !lost_qualifier(ctx, statement);
+            new.then_some(Write {
+                effect,
+                statement,
+                what,
+            })
         })
         .collect()
 }

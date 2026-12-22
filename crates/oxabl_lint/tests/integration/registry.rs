@@ -177,6 +177,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("ST001", "abbreviated-schema-name", "style", warning),
             ("ABLSEC017", "triggers-disabled", "security", warning),
             ("ABLSEC018", "metaschema-write", "security", warning),
+            ("ABLSEC019", "table-write-policy", "security", warning),
         ]
     );
     for rule in registry

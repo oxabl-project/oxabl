@@ -452,11 +452,16 @@ pub struct SecurityConfig {
     /// Files that may use `DISABLE TRIGGERS` (`triggers-disabled`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub disable_triggers: Vec<String>,
+    /// For a table name or a pattern such as `Account*`, the files that may
+    /// write it (`table-write-policy`). An empty list allows no file. Name the
+    /// table without its database.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub writers: BTreeMap<String, Vec<String>>,
 }
 
 impl SecurityConfig {
     fn is_empty(&self) -> bool {
-        self.disable_triggers.is_empty()
+        self.disable_triggers.is_empty() && self.writers.is_empty()
     }
 }
 
@@ -514,6 +519,15 @@ impl LintConfig {
                     reason,
                 }),
         );
+        for (table, files) in &self.security.writers {
+            rejected.extend(policy.allow_writers(table, files).into_iter().map(
+                |(pattern, reason)| RejectedLintPattern {
+                    security_key: Some("writers"),
+                    pattern,
+                    reason,
+                },
+            ));
+        }
         // An empty policy stays the default one, so that a configuration with
         // no security keys is the same value wherever its root is.
         if !policy.is_empty() {

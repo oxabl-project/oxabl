@@ -167,7 +167,7 @@ pub(crate) fn compile_patterns(patterns: &[String]) -> (Vec<glob::Pattern>, Vec<
 
 /// Case-insensitive because ABL file names are case-insensitive on Windows and
 /// a pattern that silently misses on case would quietly drop the override.
-const MATCH_OPTIONS: glob::MatchOptions = glob::MatchOptions {
+pub(crate) const MATCH_OPTIONS: glob::MatchOptions = glob::MatchOptions {
     case_sensitive: false,
     require_literal_separator: true,
     require_literal_leading_dot: false,

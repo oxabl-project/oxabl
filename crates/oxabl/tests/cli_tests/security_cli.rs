@@ -122,6 +122,70 @@ fn a_metaschema_table_that_only_the_includer_names_is_reported_at_the_include_si
     assert_eq!(found, ["ABLSEC018 a.p"]);
 }
 
+const WRITERS: &str = "enable = [\"security\"]\n\n[workspace.lint.security.writers]\n\
+                       T = [\"ledger/**\"]\n";
+
+#[test]
+fn a_write_in_an_include_is_judged_by_the_include() {
+    let dir = workspace(
+        WRITERS,
+        &[
+            ("inc/add.i", "CREATE t.\n"),
+            ("ledger/add.i", "CREATE t.\n"),
+            ("ledger/a.p", "{inc/add.i}\n"),
+            ("b.p", "{inc/add.i}\n{ledger/add.i}\n"),
+        ],
+    );
+    let (found, stderr) = check(dir.path());
+    assert_eq!(found, ["ABLSEC019 inc/add.i"]);
+    assert!(!stderr.contains("matches no table"), "{stderr}");
+}
+
+/// `{1}.t` with no argument reads as an assignment to the table `t`.
+#[test]
+fn an_argument_that_qualifies_a_name_is_judged_by_the_includer() {
+    let copy = "ASSIGN\n  {1}.f = {2}.f\n  {1}.t = {2}.t.\n";
+    let temp = "DEFINE TEMP-TABLE a NO-UNDO FIELD f AS CHARACTER FIELD t AS CHARACTER.\n\
+                DEFINE TEMP-TABLE b NO-UNDO LIKE a.\n{inc/copy.i a b}\n";
+    let dir = workspace(WRITERS, &[("inc/copy.i", copy), ("a.p", temp)]);
+    let (found, _) = check(dir.path());
+    assert!(found.is_empty(), "{found:?}");
+
+    let dir = workspace(
+        WRITERS,
+        &[("inc/copy.i", copy), ("a.p", "{inc/copy.i t t}\n")],
+    );
+    let (found, _) = check(dir.path());
+    assert_eq!(found, ["ABLSEC019 a.p"]);
+
+    // In a program, a name with no value leaves the same text.
+    let dir = workspace(WRITERS, &[("a.p", "ASSIGN\n  {&q}.f = 1\n  {&q}.t = 2.\n")]);
+    let (found, _) = check(dir.path());
+    assert!(!found.iter().any(|f| f.starts_with("ABLSEC")), "{found:?}");
+}
+
+#[test]
+fn a_writers_key_that_matches_no_table_is_a_warning_once() {
+    let lint = format!("{WRITERS}absent = []\n\"db.t\" = []\n");
+    let dir = workspace(&lint, &[("a.p", "CREATE t.\n"), ("b.p", "CREATE t.\n")]);
+    let (found, stderr) = check(dir.path());
+    assert_eq!(found, ["ABLSEC019 a.p", "ABLSEC019 b.p"]);
+    assert_eq!(
+        stderr
+            .matches("`absent` matches no table of the schema")
+            .count(),
+        1,
+        "{stderr}"
+    );
+    assert_eq!(
+        stderr
+            .matches("`db.t`: name the table without its database")
+            .count(),
+        1,
+        "{stderr}"
+    );
+}
+
 #[test]
 fn the_group_is_off_until_enabled() {
     for lint in ["", "enable = [\"strict\"]"] {

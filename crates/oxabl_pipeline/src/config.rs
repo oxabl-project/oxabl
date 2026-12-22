@@ -936,6 +936,10 @@ fn derive(
         &mut warnings,
     );
 
+    if schema_loaded {
+        warnings.extend(unmatched_writer_warnings(&lint_severities, &schema));
+    }
+
     let dotnet = load_dotnet(config, root, &mut warnings);
 
     (
@@ -1304,6 +1308,12 @@ impl PipelineConfig {
         self.schema = schema;
         self.schema_files = files;
         self.schema_loaded = loaded;
+        if loaded {
+            warnings.extend(unmatched_writer_warnings(
+                &self.lint_severities,
+                &self.schema,
+            ));
+        }
         warnings
     }
 
@@ -1350,6 +1360,10 @@ impl PipelineConfig {
         self.schema = schema;
         self.schema_files = files;
         self.schema_loaded = true;
+        warnings.extend(unmatched_writer_warnings(
+            &self.lint_severities,
+            &self.schema,
+        ));
         warnings
     }
 }
@@ -1437,6 +1451,30 @@ fn expand_schema_entry_from_fs(
     }
     // Missing path: let SchemaLoader::load_files emit SCHEMA0001, matching disk.
     vec![normalized]
+}
+
+/// A warning for each key of `[workspace.lint.security.writers]` that names no
+/// table of the loaded schema.
+fn unmatched_writer_warnings(severities: &LintSeverityMap, schema: &Schema) -> Vec<ConfigWarning> {
+    let policy = severities.security_policy();
+    if policy.is_empty() {
+        return Vec::new();
+    }
+    let builtin = oxabl_schema::metaschema();
+    let tables: Vec<&str> = schema
+        .tables()
+        .chain(builtin.tables())
+        .map(|(_, table)| table.name.as_str())
+        .collect();
+    policy
+        .unmatched_writer_keys(&tables)
+        .into_iter()
+        .map(|key| {
+            ConfigWarning::Lint(format!(
+                "`[workspace.lint.security.writers]` `{key}` matches no table of the schema"
+            ))
+        })
+        .collect()
 }
 
 /// A warning for each `[workspace.lint]` name the built-in rule registry does

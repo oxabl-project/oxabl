@@ -37,6 +37,7 @@ pub mod scope_widened;
 mod security_support;
 pub mod shared_state;
 pub mod signature_mismatch;
+pub mod table_write_policy;
 pub mod transaction_spans_call;
 pub mod transaction_spans_ui;
 pub mod triggers_disabled;
@@ -175,6 +176,9 @@ pub const ABLSEC017: &str = "ABLSEC017";
 
 /// Diagnostic code for `metaschema-write` (ABLSEC018).
 pub const ABLSEC018: &str = "ABLSEC018";
+
+/// Diagnostic code for `table-write-policy` (ABLSEC019).
+pub const ABLSEC019: &str = "ABLSEC019";
 
 /// Diagnostic code for `abbreviated-schema-name` (ST001).
 pub const ST001: &str = "ST001";

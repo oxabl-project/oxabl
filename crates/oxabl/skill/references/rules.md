@@ -97,8 +97,9 @@ These rules compare the fields that a statement reads and writes with the schema
 |---|---|---|---|---|
 | ABLSEC017 | `triggers-disabled` | `security` | 5.5 | `DISABLE TRIGGERS FOR LOAD OF` or `FOR DUMP OF` a table with a schema trigger that the statement switches off, in a file that `disable-triggers` does not allow. Silent with no schema or for a table that the schema does not show. Needs a schema. |
 | ABLSEC018 | `metaschema-write` | `security` | 5.5 | A statement that creates, updates or deletes a record of `_User` or another metaschema table, also through a buffer or with a database name. With no schema, some writes of a table that no other statement names are not seen. A write through a dynamic buffer is not seen. |
+| ABLSEC019 | `table-write-policy` | `security` | 5.5 | A statement that creates, updates or deletes a record of a table that `[workspace.lint.security.writers]` lists, in a file that the list does not name. Silent with no list. With no schema, only an entry that names the table applies, not a pattern. |
 
-The paths that may switch off triggers are globs, relative to the `oxabl.toml` directory. They name the file that holds the statement, which for an include is the include:
+The policy of the group is in `[workspace.lint.security]`. Its paths are globs, relative to the `oxabl.toml` directory. They name the file that holds the statement, which for an include is the include:
 
 ```toml
 [workspace]
@@ -106,7 +107,14 @@ name = "acme"
 
 [workspace.lint.security]
 disable-triggers = ["load/**"]
+
+[workspace.lint.security.writers]
+AccountEntry = ["ledger/**"]
+"Account*" = ["ledger/**", "admin/**"]
+AuditLog = []
 ```
+
+A key of `writers` is a table name or a pattern, with no database, and letter case does not matter. An entry that names the table replaces the patterns. Without one, the lists of the patterns that match are joined. An empty list allows no file. A key that matches no table of the schema gives a warning.
 
 ## Schema rules (.df files)
 

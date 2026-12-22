@@ -17,6 +17,7 @@ The `security` group holds rules about what a program may do to the database: sw
 |---|---|---|
 | ABLSEC017 | `triggers-disabled` | medium |
 | ABLSEC018 | `metaschema-write` | medium |
+| ABLSEC019 | `table-write-policy` | medium |
 
 ## Include files
 
@@ -61,9 +62,47 @@ It needs no schema of the project, because the metaschema is built in. It is sil
 - for a table of the loaded schema that has the name of a metaschema table, which is the project's own table;
 - for a write through a dynamic buffer (`CREATE BUFFER h FOR TABLE "_User"`), also when the name is a literal: the effects do not record the table of a dynamic buffer, and this rule has no analysis of its own;
 - for `RAW-TRANSFER` into a record, which the effects do not model;
-- with no schema, for a write whose table no other statement names, where the effects cannot tell that the name is a table (`IMPORT _User.`, or one assignment to `_User._Userid`).
+- with no schema, for a write whose table no other statement names, where the effects cannot tell that the name is a table (`IMPORT _User.`, or one assignment to `_User._Userid`);
+- for the two misreadings that ABLSEC019 names below: a whole record at `name = value`, and a statement where a `{...}` reference qualifies a name.
 
 The rule has no policy. A project turns it off for the directory of its administration programs with a `[[workspace.lint.overrides]]` entry.
+
+## ABLSEC019 `table-write-policy` (#811)
+
+It reports a statement that creates, updates or deletes a record of a table whose writers the policy lists, in a file that the list does not name. The writes are those of `oxabl_effects`, as for ABLSEC018.
+
+```toml
+[workspace.lint.security.writers]
+AccountEntry = ["ledger/**"]
+"Account*" = ["ledger/**", "admin/**"]
+AuditLog = []
+```
+
+The decisions:
+
+| Case | Decision | Reason |
+|---|---|---|
+| An include file that holds the write | The include is judged, by its own path, not the root that includes it | The statement has one verdict, whichever program includes it. An include alone, in `oxabl check` and `oxabl lsp`, has no root. |
+| A table named with its database (`db.AccountEntry`) | It is the table `AccountEntry`. A key names no database: a key with a `.` is rejected with a warning | The effects give a table with no database, so a key with one could not be judged. Two databases with a table of one name share the entry. |
+| Letter case | It does not matter, in a key, in the code and in a path | ABL names are not case sensitive |
+| A key that matches no table of the schema | One warning when the configuration is loaded with a schema. No warning with no schema | A misspelled name protects nothing, and only a schema can tell |
+| A table with an empty list | No file may write it | It freezes a table. A table with no entry is the one that every file may write |
+| A trigger procedure | It is a file like any other. A write of the trigger's own record is judged too | A trigger that writes is code that writes. A project adds its trigger directory to the list |
+| A table with a name entry and a pattern entry | The name entry replaces the patterns. Without one, the lists of the matching patterns are joined | One table can be closed inside an open family, and the result does not depend on the order of the keys |
+
+It is silent:
+
+- for a table with no entry, so also when there is no `writers` table;
+- for a temp-table;
+- with a schema, for a table that the schema does not show;
+- with no schema, for a table that only a pattern covers: nothing shows that the name is a table. An entry that names the table applies, because the project says there that it is one;
+- for a write that the effects do not show, as ABLSEC018 (a dynamic buffer, `RAW-TRANSFER`, and with no schema a table that only the write names);
+- for a whole record that the effects show at `name = value`. No statement assigns a record that way, so the name is a field of a record that the analysis did not see (an include that did not arrive);
+- for a statement where a `{...}` reference qualifies a name (`{1}.Balance`), when the include is checked alone or the reference gives no text. The statement then reads as `.Balance`. The includer, which has the argument, reports the write at the `{...}` site.
+
+An abbreviated table name in the code is resolved by the schema. With no schema it is not, so an entry does not apply to it. A list whose globs are all invalid allows no file, and each bad glob gives a warning.
+
+An include that takes the table as an argument (`CREATE {1}.`) is judged by its own path too. The finding is then at the `{...}` site, and it is allowed only when the list names the include.
 
 ## Lessons that bind later rules
 

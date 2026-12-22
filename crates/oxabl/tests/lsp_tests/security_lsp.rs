@@ -14,7 +14,8 @@ const CONFIG: &str = "[workspace]\nname = \"p\"\n\n\
     [workspace.sources]\ninclude_paths = [\".\"]\n\n\
     [workspace.schema]\nfiles = [\"schema.df\"]\n\n\
     [workspace.lint]\nenable = [\"security\"]\n\n\
-    [workspace.lint.security]\ndisable-triggers = [\"allowed\"]\n";
+    [workspace.lint.security]\ndisable-triggers = [\"allowed\"]\n\n\
+    [workspace.lint.security.writers]\nt = [\"allowed\"]\n";
 
 const SCHEMA: &str = "ADD TABLE \"t\"\n  AREA \"Schema Area\"\n  \
     TABLE-TRIGGER \"WRITE\" NO-OVERRIDE PROCEDURE \"wr.p\" CRC \"?\"\n\n\
@@ -96,6 +97,38 @@ fn an_include_shows_its_metaschema_write_and_the_includer_does_not() {
     let path = dir.path().join("inc/add.i");
     session.open(&path, include);
     assert_eq!(found(&session, &path, "ABLSEC018", None), [1]);
+}
+
+#[test]
+fn an_include_shows_a_write_that_the_policy_does_not_allow() {
+    let includer = format!("{MARKER}{{inc/add.i}}\n");
+    let include = "/* add */\nCREATE t.\n";
+    let dir = tree(&[
+        ("inc/add.i", include),
+        ("allowed/add.i", include),
+        ("a.p", &includer),
+    ]);
+    let mut session = Session::start(dir.path());
+
+    let root = dir.path().join("a.p");
+    session.open(&root, &includer);
+    assert_eq!(
+        found(&session, &root, "ABLSEC019", Some("LINT0002")),
+        [0u64; 0]
+    );
+
+    let path = dir.path().join("inc/add.i");
+    session.open(&path, include);
+    assert_eq!(found(&session, &path, "ABLSEC019", None), [1]);
+
+    // The metaschema write shows that the security rules ran on the file.
+    let allowed = dir.path().join("allowed/add.i");
+    let marked = format!("{include}CREATE _User.\n");
+    session.open(&allowed, &marked);
+    assert_eq!(
+        found(&session, &allowed, "ABLSEC019", Some("ABLSEC018")),
+        [0u64; 0]
+    );
 }
 
 #[test]

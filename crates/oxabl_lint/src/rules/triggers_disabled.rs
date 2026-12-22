@@ -47,6 +47,7 @@ use oxabl_semantic::{AnalysisContext, Semantic};
 
 use super::ABLSEC017;
 use super::handle_support::warning;
+use super::security_support;
 use crate::groups;
 
 pub const NAME: &str = "triggers-disabled";
@@ -181,10 +182,7 @@ fn judge(ctx: &AnalysisContext, statement: &Disable<'_>) -> Option<Diagnostic> {
     let table = ctx.schema.tables().find(|(at, _)| *at == id)?.1;
     let off = switched_off(table, statement.events);
     let (last, rest) = off.split_last()?;
-    let file = ctx
-        .included
-        .and_then(|i| i.included_path(statement.span.start))
-        .or_else(|| ctx.lint_severities.file());
+    let file = security_support::file_of(ctx, statement.span);
     if ctx
         .lint_severities
         .security_policy()
