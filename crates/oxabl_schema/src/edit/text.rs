@@ -126,7 +126,7 @@ pub(super) fn directive_removal(tree: &DfTree, first: u32, last: u32) -> Span {
             end: tokens[next].span.start,
         };
     }
-    next = skip_blank_lines(tree, next + 1);
+    next = skip_blank_lines(tree, next);
     let end = tokens
         .get(next)
         .map_or(to_offset(tree.text().len()), |token| token.span.start);
@@ -168,7 +168,8 @@ fn skip_space_and_comment(tokens: &[TreeToken], from: usize) -> usize {
         .count()
 }
 
-/// The index of the first token after the blank lines that start at `from`.
+/// The index of the first token after the line end at `from` and the blank
+/// lines that follow it.
 fn skip_blank_lines(tree: &DfTree, from: usize) -> usize {
     let tokens = tree.tokens();
     let mut next = from;
