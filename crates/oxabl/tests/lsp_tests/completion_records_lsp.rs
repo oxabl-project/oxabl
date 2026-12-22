@@ -652,3 +652,51 @@ fn a_database_with_no_file_makes_every_table_name_qualified() {
         pairs(&[("Database table, crm", "crm.Lead")])
     );
 }
+
+/// The base binds `Customer` to the table of `crm`, and an edit before the
+/// cursor binds it to the other one before a new analysis: the plain name
+/// would mean the other table.
+#[test]
+fn an_edit_before_the_cursor_of_a_stale_base_keeps_the_database_of_a_name() {
+    let mut ws = two_copies().start_multi();
+    let cursor = ws.open_marked(
+        "main.p",
+        "/* OXABL-TEST-HOLD:completion.refresh */\n\
+         FIND FIRST crm.Customer.\n\
+         FIND NEXT |.\n",
+    );
+    let first = ws.complete_at("main.p", cursor, None);
+    assert_eq!(
+        tables_named(first.list(), "Customer"),
+        pairs(&[
+            ("Database table, shop", "shop.Customer"),
+            ("Database table, crm", "Customer"),
+        ])
+    );
+
+    // `crm` becomes `shop` on the line before the cursor.
+    ws.change("main.p", 2, (1, 11), (1, 14), "shop");
+    let stale = ws.complete_at("main.p", cursor, None);
+    assert!(stale.list().incomplete, "{}", stale.list().summary());
+    assert_eq!(
+        tables_named(stale.list(), "Customer"),
+        pairs(&[
+            ("Database table, shop", "shop.Customer"),
+            ("Database table, crm", "crm.Customer"),
+        ])
+    );
+    assert_eq!(
+        tables_named(stale.list(), "Lead"),
+        pairs(&[("Database table, crm", "Lead")])
+    );
+
+    // An edit after the cursor alone changes no binding at it.
+    ws.change("main.p", 3, (1, 11), (1, 15), "crm");
+    ws.change("main.p", 4, (3, 0), (3, 0), "MESSAGE 1.\n");
+    let after = ws.complete_at("main.p", cursor, None);
+    assert!(after.list().incomplete, "{}", after.list().summary());
+    assert_eq!(
+        tables_named(after.list(), "Customer"),
+        tables_named(first.list(), "Customer")
+    );
+}

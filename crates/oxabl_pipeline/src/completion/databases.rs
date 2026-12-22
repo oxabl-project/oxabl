@@ -136,6 +136,9 @@ pub(super) struct Speller {
     taken: HashSet<String>,
     /// A base class that was not read can declare a buffer of any name.
     unread_base: bool,
+    /// The base is of an older text that differs before the word at the
+    /// cursor, so its bindings may not be the ones of the current text.
+    stale_bindings: bool,
 }
 
 impl Speller {
@@ -151,13 +154,19 @@ impl Speller {
         } else {
             &self.places
         };
-        let qualified = places.iter().any(|bindings| {
-            let place = Place {
-                bindings,
-                in_scope: &in_scope,
-            };
-            spelling(schema, id, &place) == Spelling::Qualified
-        });
+        let shared = self.stale_bindings
+            && !matches!(
+                schema.lookup_table(&table.name, DatabaseScope::Any).lookup,
+                Lookup::One(_)
+            );
+        let qualified = shared
+            || places.iter().any(|bindings| {
+                let place = Place {
+                    bindings,
+                    in_scope: &in_scope,
+                };
+                spelling(schema, id, &place) == Spelling::Qualified
+            });
         if qualified {
             schema.qualified_name(id)
         } else {
@@ -190,6 +199,9 @@ impl Engine<'_, '_, '_, '_> {
         if !schema.is_multi() {
             return speller;
         }
+        speller.stale_bindings = mapped
+            .changed
+            .is_some_and(|(from, _)| from < self.found.word_start);
         let semantic = &base.navigation.model.semantic;
         for place in &mapped.places {
             speller.places.extend(semantic.bindings_at(schema, *place));
