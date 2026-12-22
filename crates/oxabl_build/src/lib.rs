@@ -15,6 +15,7 @@
 #![cfg_attr(not(test), deny(clippy::print_stderr))]
 
 pub mod cache;
+pub mod clean;
 pub mod config;
 pub mod encode;
 pub mod error;

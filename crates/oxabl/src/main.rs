@@ -21,6 +21,7 @@ mod check_delta;
 mod check_fix;
 mod check_hygiene;
 mod ci_output;
+mod clean_cmd;
 mod display_path;
 mod dotnet_cmd;
 mod effects_cmd;
@@ -874,6 +875,31 @@ enum Cli {
         #[arg(value_name = "PROGRAM")]
         program: Option<String>,
     },
+    /// List the r-code that has no source (docs/design/rcode-hygiene.md). It
+    /// needs an oxabl.toml, and changes no file of the project.
+    ///
+    /// The list names each file with its reason, and the r-code that cannot be
+    /// judged. r-code that `oxabl build` owns, r-code below `$DLC` or a
+    /// directory of `[workspace.sources].rcode_only`, and r-code outside the
+    /// root are never listed to remove. No build runs at the same time.
+    ///
+    /// Exit codes: `0` for a list, `2` on a usage or configuration error, `3`
+    /// when a build holds the workspace.
+    Clean {
+        /// Also list the r-code that is older than its source or an include.
+        /// A checkout sets the times of its files, so they can be wrong.
+        #[arg(long)]
+        stale: bool,
+
+        /// The workspace root; default: the nearest directory above the
+        /// current one that holds an oxabl.toml.
+        #[arg(long, value_name = "DIR")]
+        root: Option<PathBuf>,
+
+        /// Print one JSON document.
+        #[arg(long)]
+        json: bool,
+    },
     /// Build the ABL sources: plan, compile in dependency order, install.
     ///
     /// Refreshes the persisted dependency graph from the working tree (reading
@@ -1294,6 +1320,7 @@ fn main() -> ExitCode {
             | Cli::Fix { .. }
             | Cli::Rename { .. }
             | Cli::Build { .. }
+            | Cli::Clean { .. }
     );
     if matches!(cli, Cli::Lsp) {
         self_update::schedule_if_due();
@@ -1611,6 +1638,15 @@ fn dispatch(cli: Cli) -> ExitCode {
             print_command,
             json,
             program: program.as_deref(),
+        }),
+        Cli::Clean {
+            stale,
+            root,
+            json,
+        } => clean_cmd::run(clean_cmd::Options {
+            stale,
+            root: root.as_deref(),
+            json,
         }),
         Cli::Build {
             plan,

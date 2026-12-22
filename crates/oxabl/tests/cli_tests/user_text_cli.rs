@@ -17,6 +17,7 @@ const COMMANDS: [&str; 22] = [
     "effects",
     "unused",
     "build",
+    "clean",
     "run",
     "skill",
     "skill show",
@@ -74,7 +75,8 @@ fn the_scanner_finds_what_it_is_meant_to_find() {
 fn help_of_every_command_has_no_internal_tags() {
     let top = oxabl(&["--help"]);
     for visible in [
-        "check", "format", "fix", "lsp", "mcp", "schema", "explain", "build", "run", "skill",
+        "check", "format", "fix", "lsp", "mcp", "schema", "explain", "build", "clean", "run",
+        "skill",
     ] {
         assert!(top.contains(visible), "{top}");
     }

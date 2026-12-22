@@ -178,7 +178,7 @@ fn empty_directory_exits_2() {
     assert!(stderr.contains("No ABL files found in"), "got:\n{stderr}");
 }
 
-/// The visible CLI is **exactly** `check`, `explain`, `effects`, `unused`, `format`, `fix`, `lsp`, `mcp`, `debug-adapter`, `dotnet-catalog`, `schema`, `skill`, `run`, `build` (R23), with
+/// The visible CLI is **exactly** `check`, `explain`, `effects`, `unused`, `format`, `fix`, `lsp`, `mcp`, `debug-adapter`, `dotnet-catalog`, `schema`, `skill`, `run`, `clean`, `build` (R23), with
 /// both instruments — `conformance` and `analyze` — reachable but hidden.
 ///
 /// Asserted as an exact set rather than a list of `contains` checks: the point of
@@ -218,6 +218,7 @@ fn the_visible_surface_is_exactly_the_user_facing_commands() {
             "init",
             "skill",
             "run",
+            "clean",
             "build",
             "help"
         ],

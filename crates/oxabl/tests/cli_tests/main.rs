@@ -38,6 +38,7 @@ mod class_contracts_cli;
 #[cfg(unix)]
 mod class_members_cli;
 mod class_name_cli;
+mod clean_cli;
 mod command_text_cli;
 mod condition_cli;
 mod config_schema_cli;
