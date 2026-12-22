@@ -278,6 +278,27 @@ fn a_handle_of_a_qualified_buffer_silences_the_rules_for_that_database() {
     assert!(!all.contains("`dba.acct` is read before"), "{all}");
 }
 
+/// The commands and rule groups that no other test of this file runs. Each one
+/// runs on a test build, which panics on a lookup of one database.
+#[test]
+fn unused_clean_and_every_rule_group_read_both_databases() {
+    let cli = Cli::new();
+    let config = cli.project.read("oxabl.toml");
+    let every = config.replace(
+        r#"enable = ["style", "strict", "schema"]"#,
+        r#"enable = ["style", "strict", "schema", "rename"]"#,
+    );
+    assert_ne!(every, config);
+    cli.project.write("oxabl.toml", &every);
+    cli.project.write("app/Stock.cls", CLASS_BUFFERS);
+    let check = cli.run(1, &["check", "--no-format", "."]);
+    contains(&format!("{}{}", check.out, check.err), "dbb.acct");
+    for args in [&["unused"][..], &["unused", "--json"]] {
+        contains(&cli.run(0, args).out, "released");
+    }
+    cli.run(0, &["clean"]);
+}
+
 /// The scratch databases are for Unix only.
 #[cfg(unix)]
 fn check_delta(cli: &Cli) {
