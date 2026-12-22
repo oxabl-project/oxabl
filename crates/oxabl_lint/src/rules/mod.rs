@@ -11,6 +11,7 @@ pub mod class_buffer_moved;
 pub mod class_buffer_unpositioned;
 pub mod class_contracts;
 pub mod class_name;
+pub mod condition_false;
 pub mod create_misses_mandatory;
 pub mod create_misses_unique_key;
 pub mod default_lock;
@@ -62,7 +63,7 @@ mod call_support;
 // The class default buffers, for DB008 and DB009.
 pub(crate) mod class_buffer;
 // What each CFG node does to the records of the buffers.
-mod record_state;
+pub(crate) mod record_state;
 // Wording and anchoring for the handle rules.
 mod handle_support;
 // Shared queries over the scope analysis for the lock and transaction rules.
@@ -167,6 +168,8 @@ pub const DB007: &str = "DB007";
 pub const DB008: &str = "DB008";
 /// Diagnostic code for `class-buffer-unpositioned` (DB009).
 pub const DB009: &str = "DB009";
+/// Diagnostic code for `condition-always-false` (DB010).
+pub const DB010: &str = "DB010";
 
 /// Diagnostic code for `field-after-failed-find` (NL003).
 pub const NL003: &str = "NL003";

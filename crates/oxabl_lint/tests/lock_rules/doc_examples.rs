@@ -55,7 +55,7 @@ fn examples_in(name: &str, rule: RuleFn, df: Option<&str>, module: &str) {
         "{name}: the bad example gives no finding\n{}",
         blocks[0]
     );
-    let rules: [(&str, RuleFn); 19] = [
+    let rules: [(&str, RuleFn); 20] = [
         ("LK001", default_lock::run),
         ("LK002", lock_outlives_transaction::run),
         ("LK003", lock_upgrade_in_loop::run),
@@ -70,6 +70,7 @@ fn examples_in(name: &str, rule: RuleFn, df: Option<&str>, module: &str) {
         ("DB006", unknown_use_index::run),
         ("DB008", oxabl_lint::class_buffer_moved::run),
         ("DB009", oxabl_lint::class_buffer_unpositioned::run),
+        ("DB010", oxabl_lint::condition_false::run),
         ("NL001", oxabl_lint::unknown_in_comparison::run),
         ("NL002", oxabl_lint::unknown_propagation::run),
         ("NL003", field_after_failed_find::run),
@@ -260,5 +261,15 @@ fn db009_examples() {
         oxabl_lint::class_buffer_unpositioned::run,
         Some(ACCESS_SCHEMA),
         include_str!("../../src/rules/class_buffer_unpositioned.rs"),
+    );
+}
+
+#[test]
+fn db010_examples() {
+    examples_in(
+        "DB010",
+        oxabl_lint::condition_false::run,
+        Some(ACCESS_SCHEMA),
+        include_str!("../../src/rules/condition_false.rs"),
     );
 }

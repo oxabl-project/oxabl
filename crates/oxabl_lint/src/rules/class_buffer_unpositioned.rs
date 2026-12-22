@@ -103,7 +103,7 @@ pub fn check_shared(
     };
     let scopes = shared.scopes(program, ctx);
     class
-        .unpositioned(shared.flow(program, ctx))
+        .unpositioned(shared.flow(program, ctx), shared.statements(program, ctx))
         .into_iter()
         .map(|found| {
             let buffer = &scopes.buffer(found.buffer).name;

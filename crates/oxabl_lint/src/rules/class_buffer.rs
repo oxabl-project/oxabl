@@ -11,12 +11,14 @@ use oxabl_flow::{
 };
 use oxabl_index::calls::{CallTarget, FileCalls};
 use oxabl_lexer::{Kind, Lexer, Token};
-use oxabl_scope::{BufferId, BufferKind, FileScopes, ReadKind, Table};
+use oxabl_scope::{BufferId, BufferKind, FileScopes, Table};
 use oxabl_semantic::AnalysisContext;
 use rustc_hash::FxHashMap;
 
 use super::lock_support::not_judged;
-use super::record_state::{Event, Followed, Shape, Statements, Use, emptied_on, events};
+use super::record_state::{
+    Event, Followed, Shape, Statements, Use, emptied_on, events, moved_elsewhere,
+};
 
 /// Levels of calls that a positioning is followed through.
 const MAX_DEPTH: usize = 16;
@@ -24,7 +26,6 @@ const MAX_DEPTH: usize = 16;
 const MAX_CALLS: usize = 63;
 
 pub(crate) struct ClassBuffers {
-    statements: Statements,
     followed: Followed,
     routines: Vec<Routine>,
     methods: Vec<Method>,
@@ -101,7 +102,7 @@ impl ClassBuffers {
             return None;
         }
         let flow = shared.flow(program, ctx);
-        let statements = Statements::new(program, ctx.pools, scopes);
+        let statements = shared.statements(program, ctx);
         let mut methods: Vec<Method> = Vec::new();
         let mut by_name: FxHashMap<String, usize> = FxHashMap::default();
         let mut routines = Vec::new();
@@ -131,7 +132,7 @@ impl ClassBuffers {
                 kind: unit.kind,
                 method,
                 overrides: header_has(ctx.source, unit.span, Kind::Override),
-                events: events(ctx, scopes, tokens, cfg, &followed, &statements),
+                events: events(ctx, scopes, tokens, cfg, &followed, statements),
                 calls: Vec::new(),
             });
         }
@@ -145,7 +146,6 @@ impl ClassBuffers {
             &mut routines,
         );
         let mut out = ClassBuffers {
-            statements,
             followed,
             routines,
             methods,
@@ -297,7 +297,11 @@ impl ClassBuffers {
 
     /// The reads, in a method, of a record that no path of the method has
     /// positioned, and that another routine of the class positions.
-    pub(crate) fn unpositioned(&self, flow: &oxabl_flow::FileFlow) -> Vec<Unpositioned> {
+    pub(crate) fn unpositioned(
+        &self,
+        flow: &oxabl_flow::FileFlow,
+        statements: &Statements,
+    ) -> Vec<Unpositioned> {
         let mut outside_constructors: FxHashMap<u8, Span> = FxHashMap::default();
         let mut positioned = Vec::with_capacity(self.routines.len());
         for routine in &self.routines {
@@ -334,7 +338,7 @@ impl ClassBuffers {
             let candidates = outside_constructors.keys().fold(0u64, |a, &b| a | (1 << b))
                 & !supplied[m]
                 & !self.called_back
-                & !self.reused(routine, cfg);
+                & !self.reused(routine, cfg, statements);
             if candidates == 0 {
                 continue;
             }
@@ -397,14 +401,14 @@ impl ClassBuffers {
     /// The buffers the routine reads on purpose as an earlier call left them:
     /// a condition tests `AVAILABLE` and its branches position the buffer, or
     /// a `FIND NEXT`, `PREV` or `CURRENT` starts from the record.
-    fn reused(&self, routine: &Routine, cfg: &Cfg) -> u64 {
+    fn reused(&self, routine: &Routine, cfg: &Cfg, statements: &Statements) -> u64 {
         let mut reused = routine.events.iter().fold(0, |a, e| a | e.continues);
         let tests: Vec<(Span, u64)> = cfg
             .nodes()
             .filter(|(n, node)| {
                 routine.events[n.index()].tested != 0 && node.kind == NodeKind::Stmt
             })
-            .filter_map(|(n, node)| match self.statements.shape(node.stmt?) {
+            .filter_map(|(n, node)| match statements.shape(node.stmt?) {
                 Some(Shape::If { whole, .. }) => Some((whole, routine.events[n.index()].tested)),
                 _ => None,
             })
@@ -428,64 +432,14 @@ impl ClassBuffers {
 /// The class default buffers of database tables that only the statements of the
 /// methods move.
 fn followed(ctx: &AnalysisContext, scopes: &FileScopes, tokens: &[Token]) -> Followed {
-    let elsewhere = named_elsewhere(ctx.source, tokens);
-    let mut queried = vec![false; scopes.buffers().len()];
-    for read in scopes.reads() {
-        if let Some(buffer) = read.buffer
-            && (matches!(read.kind, ReadKind::OpenQuery | ReadKind::Get)
-                || matches!(
-                    scopes.unit(read.unit).kind,
-                    UnitKind::Trigger | UnitKind::PropertyGet | UnitKind::PropertySet
-                ))
-        {
-            queried[buffer.index()] = true;
-        }
-    }
+    let elsewhere = moved_elsewhere(ctx.source, tokens, scopes);
     Followed::new(scopes, |id| {
         let buffer = scopes.buffer(id);
         buffer.kind == BufferKind::Default
             && matches!(buffer.table, Table::Database(_))
             && !buffer.unread
-            && !queried[id.index()]
-            && !elsewhere
-                .iter()
-                .any(|n| n.eq_ignore_ascii_case(&buffer.name))
+            && !elsewhere[id.index()]
     })
-}
-
-/// The names that a `DEFINE QUERY`, a `DEFINE DATA-SOURCE` or a `BUFFER b:`
-/// handle gives to code that can move the buffer at any time.
-fn named_elsewhere<'a>(source: &'a str, tokens: &[Token]) -> Vec<&'a str> {
-    let tokens: Vec<&Token> = tokens.iter().filter(|t| t.kind != Kind::Comment).collect();
-    let text = |t: &Token| &source[t.start as usize..t.end as usize];
-    let ends = |t: &Token| {
-        t.kind == Kind::Eof
-            || t.kind == Kind::Period
-                && source[t.end as usize..]
-                    .chars()
-                    .next()
-                    .is_none_or(char::is_whitespace)
-    };
-    let mut names = Vec::new();
-    let mut defining = false;
-    let mut listing = false;
-    for (i, t) in tokens.iter().enumerate() {
-        match t.kind {
-            _ if ends(t) => (defining, listing) = (false, false),
-            Kind::Define => defining = true,
-            Kind::Query | Kind::DataSource if defining => listing = true,
-            Kind::Buffer
-                if tokens
-                    .get(i + 2)
-                    .is_some_and(|colon| colon.kind == Kind::Colon) =>
-            {
-                names.push(text(tokens[i + 1]));
-            }
-            _ if listing => names.push(text(t)),
-            _ => {}
-        }
-    }
-    names
 }
 
 /// Give each call of a method of the class to the node that makes it, and mark

@@ -7,7 +7,7 @@ use oxabl_ast::{
     AstPools, CreateTarget, ExprId, ExpressionKind, FindType, NodeId, Span, Statement,
     StatementKind, StmtList,
 };
-use oxabl_flow::{BlockKind, Cfg, EdgeKind, ForQualifier, NodeIx, NodeKind};
+use oxabl_flow::{BlockKind, Cfg, EdgeKind, ForQualifier, NodeIx, NodeKind, UnitKind};
 use oxabl_lexer::{Kind, Token};
 use oxabl_scope::{BufferId, FileScopes, ReadKind, UpdateKind};
 use oxabl_semantic::AnalysisContext;
@@ -129,7 +129,7 @@ pub(super) fn events(
         }
 
         match facts.shape {
-            Some(Shape::Release(buffer)) => event.drops |= named(buffer),
+            Some(Shape::Release { buffer, .. }) => event.drops |= named(buffer),
             Some(Shape::Delete(buffer)) => {
                 let bit = named(buffer);
                 event.drops |= bit;
@@ -199,9 +199,12 @@ pub(super) fn events(
 
 /// What the analyses read of one statement.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Shape {
+pub(crate) enum Shape {
     Find(FindType),
-    Release(Span),
+    Release {
+        buffer: Span,
+        no_error: bool,
+    },
     Delete(Span),
     Create(Span),
     BufferCopy {
@@ -219,7 +222,7 @@ pub(super) enum Shape {
 
 /// Each statement of a file with the records and references it holds.
 #[derive(Default)]
-pub(super) struct Statements(FxHashMap<NodeId, Facts>);
+pub(crate) struct Statements(FxHashMap<NodeId, Facts>);
 
 #[derive(Default)]
 struct Facts {
@@ -246,13 +249,21 @@ impl Statements {
     pub fn shape(&self, stmt: NodeId) -> Option<Shape> {
         self.0.get(&stmt).and_then(|f| f.shape)
     }
+
+    /// Every statement with a shape, in no order.
+    pub fn shapes(&self) -> impl Iterator<Item = (NodeId, Shape)> + '_ {
+        self.0.iter().filter_map(|(&id, f)| Some((id, f.shape?)))
+    }
 }
 
 impl Visitor for Statements {
     fn statement(&mut self, stmt: &Statement) -> bool {
         let shape = match &stmt.kind {
             StatementKind::Find { find_type, .. } => Shape::Find(*find_type),
-            StatementKind::Release { buffer, .. } => Shape::Release(buffer.span),
+            StatementKind::Release { buffer, no_error } => Shape::Release {
+                buffer: buffer.span,
+                no_error: *no_error,
+            },
             StatementKind::Delete { buffer, .. } => Shape::Delete(buffer.span),
             StatementKind::Create {
                 target: CreateTarget::Name(name),
@@ -282,7 +293,7 @@ impl Visitor for Statements {
 }
 
 /// The buffer named at `start`.
-fn buffer_at(scopes: &FileScopes, start: u32) -> Option<BufferId> {
+pub(super) fn buffer_at(scopes: &FileScopes, start: u32) -> Option<BufferId> {
     let refs = scopes.references();
     let at = refs.partition_point(|r| r.at.start < start);
     refs.get(at)
@@ -300,8 +311,80 @@ pub(super) fn preceding(tokens: &[Token], start: u32) -> Option<Kind> {
         .map(|t| t.kind)
 }
 
+/// The buffers that something other than a statement naming them can move: a
+/// query, a data source, a buffer handle, a trigger or a property accessor.
+/// Indexed by [`BufferId`].
+pub(super) fn moved_elsewhere(source: &str, tokens: &[Token], scopes: &FileScopes) -> Vec<bool> {
+    let named = named_elsewhere(source, tokens);
+    let mut out: Vec<bool> = scopes
+        .buffers()
+        .iter()
+        .map(|b| named.iter().any(|n| n.eq_ignore_ascii_case(&b.name)))
+        .collect();
+    for read in scopes.reads() {
+        if let Some(buffer) = read.buffer
+            && (matches!(read.kind, ReadKind::OpenQuery | ReadKind::Get)
+                || matches!(
+                    scopes.unit(read.unit).kind,
+                    UnitKind::Trigger | UnitKind::PropertyGet | UnitKind::PropertySet
+                ))
+        {
+            out[buffer.index()] = true;
+        }
+    }
+    out
+}
+
+/// The names that a `DEFINE QUERY`, a `DEFINE DATA-SOURCE` or a `BUFFER b:`
+/// handle gives to code that can move the buffer at any time.
+fn named_elsewhere<'a>(source: &'a str, tokens: &[Token]) -> Vec<&'a str> {
+    let tokens: Vec<&Token> = tokens.iter().filter(|t| t.kind != Kind::Comment).collect();
+    let text = |t: &Token| &source[t.start as usize..t.end as usize];
+    let ends = |t: &Token| {
+        t.kind == Kind::Eof
+            || t.kind == Kind::Period
+                && source[t.end as usize..]
+                    .chars()
+                    .next()
+                    .is_none_or(char::is_whitespace)
+    };
+    let mut names = Vec::new();
+    let mut defining = false;
+    let mut listing = false;
+    for (i, t) in tokens.iter().enumerate() {
+        match t.kind {
+            _ if ends(t) => (defining, listing) = (false, false),
+            Kind::Define => defining = true,
+            Kind::Query | Kind::DataSource if defining => listing = true,
+            Kind::Buffer
+                if tokens
+                    .get(i + 2)
+                    .is_some_and(|colon| colon.kind == Kind::Colon) =>
+            {
+                names.push(text(tokens[i + 1]));
+            }
+            _ if listing => names.push(text(t)),
+            _ => {}
+        }
+    }
+    names
+}
+
 /// Operators of one condition that are followed.
-const MAX_CONDITION_DEPTH: u8 = 16;
+pub(super) const MAX_CONDITION_DEPTH: u8 = 16;
+
+/// The argument of an `AVAILABLE` test, when `call` is one.
+pub(super) fn available_argument(pools: &AstPools, condition: ExprId) -> Option<Span> {
+    let ExpressionKind::FunctionCall { name, arguments } = &pools.expr(condition).kind else {
+        return None;
+    };
+    let word = pools.ident(*name);
+    let available = word.len() >= 5 && "available".starts_with(&word.to_ascii_lowercase());
+    match pools.exprs(*arguments) {
+        [argument] if available => Some(pools.expr(*argument).span),
+        _ => None,
+    }
+}
 
 /// The buffers that hold no record when `condition` is true, and those that
 /// hold none when it is false.
@@ -315,13 +398,9 @@ fn absent(
         return (0, 0);
     };
     match &pools.expr(condition).kind {
-        ExpressionKind::FunctionCall { name, arguments } => {
-            let word = pools.ident(*name);
-            let available = word.len() >= 5 && "available".starts_with(&word.to_ascii_lowercase());
-            match pools.exprs(*arguments) {
-                [argument] if available => (0, named(pools.expr(*argument).span)),
-                _ => (0, 0),
-            }
+        ExpressionKind::FunctionCall { .. } => {
+            let buffer = available_argument(pools, condition);
+            (0, buffer.map_or(0, named))
         }
         ExpressionKind::Not(inner) => {
             let (t, f) = absent(pools, *inner, named, depth);

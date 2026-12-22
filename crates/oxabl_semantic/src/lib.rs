@@ -216,8 +216,19 @@ pub struct AnalysisContext<'a> {
     /// Whether the project's OpenEdge is newer than the catalog of built-in types, so that
     /// the absence of a member or an overload there proves nothing.
     pub builtin_catalog_behind: bool,
+    /// Which bytes of [`source`](Self::source) a `{&name}` or `{N}`
+    /// reference gave. `None` when nothing was expanded.
+    pub substitutions: Option<&'a dyn Substitutions>,
     /// Interned names and flat expression arena for the parsed AST.
     pub pools: &'a AstPools,
+}
+
+/// What the preprocessor substituted into an expanded source, asked for one
+/// byte at a time so that a run that never asks pays nothing.
+pub trait Substitutions {
+    /// Whether the byte at `offset` is part of the value of a `{&name}` or an
+    /// include argument.
+    fn substituted(&self, offset: u32) -> bool;
 }
 
 impl<'a> AnalysisContext<'a> {
@@ -253,8 +264,15 @@ impl<'a> AnalysisContext<'a> {
             dotnet: None,
             class_file: None,
             builtin_catalog_behind: false,
+            substitutions: None,
             pools,
         }
+    }
+
+    /// Attach what the preprocessor substituted (builder-style).
+    pub fn with_substitutions(mut self, substitutions: &'a dyn Substitutions) -> Self {
+        self.substitutions = Some(substitutions);
+        self
     }
 
     /// Record the blocks that the end of the text closed (builder-style).

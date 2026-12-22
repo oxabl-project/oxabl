@@ -3,6 +3,7 @@
 use std::cell::{Cell, OnceCell};
 
 use crate::rules::class_buffer::ClassBuffers;
+use crate::rules::record_state::Statements;
 
 use oxabl_ast::StmtList;
 use oxabl_effects::{Detail, EffectOptions, FileEffects};
@@ -37,6 +38,7 @@ pub struct RunShared<'a> {
     skip_fields: Cell<bool>,
     nulls: OnceCell<FileNulls>,
     class_buffers: OnceCell<Option<ClassBuffers>>,
+    statements: OnceCell<Statements>,
     null_values: OnceCell<FileNulls>,
     null_fields: OnceCell<FileNulls>,
 }
@@ -70,6 +72,12 @@ impl<'a> RunShared<'a> {
     /// The complete or partial summary of the callee at this call site.
     pub fn callee_summary(&self, at: u32) -> Option<&oxabl_effects::summary::Summary> {
         self.summaries?.callee_summary(at)
+    }
+
+    /// Each statement with the records and references it holds.
+    pub(crate) fn statements(&self, program: StmtList, ctx: &AnalysisContext) -> &Statements {
+        self.statements
+            .get_or_init(|| Statements::new(program, ctx.pools, self.scopes(program, ctx)))
     }
 
     /// The class default buffers of a class file, analysed once.

@@ -1213,6 +1213,14 @@ A method moves a buffer when it positions or releases it on a path where the buf
 
 DB009 has one known cost. A class that loads a record in one method and reads it in others gives a finding in each reader that some caller in the class does not supply, and in each public reader that the class does not call. That is the order dependence the rule reports, and it can also be the design of the class.
 
+### 8.10 Conditions that are never true (DB010)
+
+A compiler run with OpenEdge 12.8 shows that a buffer is not available after `RELEASE`. The rule follows "every path released this buffer" over the CFG of each routine. Any other statement that names the buffer ends the fact. A buffer that the routine does not define itself also loses the fact at a call, an input statement and an object or handle member, because the code they run can find a record into it.
+
+The fact starts on the normal edge out of the `RELEASE` only. What a `RELEASE` or a `DELETE` that fails leaves in the buffer is not confirmed with a compiler run, so a `RELEASE` that raises an error, `RELEASE ... NO-ERROR` and `DELETE` do not give the fact. The same holds for what an `UNDO` does to a released buffer: an `UNDO` ends the fact.
+
+A literal is read only when the root file or an include wrote it. The preprocessor tells the analysis which bytes a `{&name}` or an include argument gave, and such a literal is unknown. The analysis asks for one byte at a time, so a run without the rule computes nothing for it.
+
 ## 9. Unknown values and records that may be missing
 
 `oxabl_nulls` follows three things through the flow graph of each unit (`oxabl_flow`): the unknown

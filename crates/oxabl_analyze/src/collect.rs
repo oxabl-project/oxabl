@@ -604,6 +604,13 @@ pub struct ExpandedFile {
     identity: bool,
 }
 
+impl oxabl_semantic::Substitutions for ExpandedFile {
+    fn substituted(&self, offset: u32) -> bool {
+        self.chunk_at(offset)
+            .is_some_and(|chunk| matches!(chunk.origin, ChunkOrigin::Substitution))
+    }
+}
+
 impl ExpandedFile {
     /// Whether the expanded text is the text that was expanded, byte for byte.
     /// True when preprocessing was off, and when the expansion found no include,
@@ -2430,7 +2437,8 @@ fn lint_context<'a>(
         .with_source_context(source_context)
         .with_tokens(tokens)
         .with_elided(expanded.elided_offsets())
-        .with_elided_includes(expanded.elided_include_offsets());
+        .with_elided_includes(expanded.elided_include_offsets())
+        .with_substitutions(expanded);
     ctx.schema_loaded = schema_loaded;
     ctx
 }
