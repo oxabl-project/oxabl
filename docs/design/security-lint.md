@@ -36,12 +36,23 @@ credential = ["*.Password"]
 ```
 
 - The classes are `pii`, `secret`, `financial` and `credential`. A field can have more than one. Any other key is a configuration error with its line.
-- A pattern is `Table.Field`, with no database. Each part is a name or a glob, as a key of `writers` is, and letter case does not matter. A pattern of another form gives a warning and is ignored.
+- A pattern is `Table.Field`. Each part is a name or a glob, as a key of `writers` is, and letter case does not matter. A pattern of another form gives a warning and is ignored. With two or more databases a pattern can also be `db.Table.Field`, with a logical name or a declared alias ("Two or more databases" below); with one database that form is ignored with the same warning.
 - A pattern is matched against the fields of the loaded schema and of the metaschema, so `_User._Password` can be named. A pattern that matches no field gives a warning. With no schema nothing is classified, with one warning.
 - The key can instead name a TOML file that holds the same keys at its top: `classes = "classes.toml"`, relative to `oxabl.toml`. A file that is missing, is not valid TOML, or holds an unknown key or a value of the wrong type is a configuration error: the command line stops with exit code 2, and `oxabl lsp` shows a warning, judges no field and applies the rest of the configuration. The message gives the place and the kind of the error and quotes nothing from the file, because the path can name any file. `oxabl lsp` reads the configuration again when the file changes; its client watches `*.toml`, so keep that ending. A client watches the files of its workspace folders only: after a change to a classes file outside them, restart the server.
 - The patterns are resolved once, when the schema is loaded, into one table of field to classes. Every rule reads that table.
 
 `oxabl db classify` prints a `classes` table of the fields whose name or description suggests a class (a `Password`, `CreditCardNo` or `EmailAddr`), leaving out the logical fields, the names that describe a value (`PasswordRequired`, `EmailFormat`) and the fields that already have that class. It writes nothing: a person checks each entry.
+
+### Two or more databases
+
+Each table has its own classes. Two tables of one name in two databases are never one table.
+
+- `Table.Field` classifies the field in each database that has it. `db.Table.Field` classifies it in that database only. Each database has a metaschema, so both forms reach `_User._Password`.
+- A record has the classes of the table that its name resolves to, a default buffer that a statement bound included. A temp-table `LIKE` a table, and a field `LIKE` a field of a table, take the classes of that table.
+- A name that two databases hold and that nothing bound, and a name whose table is not known, have no class.
+- A field trigger of a `credential` field counts for the table that the statement writes.
+- A finding names `db.table.field`.
+- `oxabl db classify` writes `Table.Field` where each table of that name has the field with the class or gets it, and `db.Table.Field` where one of them does not.
 
 ## Include files
 

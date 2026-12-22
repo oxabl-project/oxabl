@@ -39,14 +39,19 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use oxabl_common::{Diagnostic, FieldClasses, FieldPattern, LintSeverityMap, QUALIFIED_WRITER_KEY};
+use oxabl_common::{
+    Diagnostic, FieldClass, FieldClasses, FieldPattern, LintSeverityMap, QUALIFIED_WRITER_KEY,
+};
 use oxabl_dotnet::DotnetCatalog;
 use oxabl_index::search::normalize_lexically;
 use oxabl_semantic::ClassFile;
 
 use crate::dotnet::DotnetTypes;
 use crate::layout::{LayoutInput, SchemaLayout, declared_databases};
-use oxabl_schema::{DatabaseId, MULTI_DATABASE_BUILD, Schema, SchemaCache, SchemaLoader};
+use oxabl_schema::{
+    DatabaseId, DatabaseScope, Lookup, MULTI_DATABASE_BUILD, Schema, SchemaCache, SchemaLoader,
+    Table, TableId,
+};
 use oxabl_semantic::builtin::Catalog;
 use oxabl_style::StyleGuide;
 use oxabl_workspace::{
@@ -1450,7 +1455,7 @@ impl PipelineConfig {
             config,
             root,
             &oxabl_workspace::RealFileSystem,
-            loaded.then_some(&self.schema),
+            self.schema_loaded.then_some(&self.schema),
             &mut warnings,
         ));
         warnings
@@ -1736,20 +1741,16 @@ fn field_classes(
                 continue;
             }
         };
-        let Some(schema) = schema else { continue };
-        let builtin = oxabl_schema::metaschema();
-        let mut matched = false;
-        for (_, table) in schema.tables().chain(builtin.tables()) {
-            if !pattern.matches_table(&table.display_name) {
-                continue;
-            }
-            for field in &table.fields {
-                if pattern.matches_field(&field.display_name) {
-                    classes.insert(&table.display_name, &field.display_name, class);
-                    matched = true;
-                }
-            }
+        if pattern.names_database() && !schema.is_some_and(Schema::is_multi) {
+            warnings.push(ConfigWarning::Lint(format!(
+                "ignoring `[workspace.schema.classes]` `{}` pattern `{written}`: {}",
+                class.name(),
+                FieldPattern::WITHOUT_DATABASE
+            )));
+            continue;
         }
+        let Some(schema) = schema else { continue };
+        let matched = insert_matching(&mut classes, schema, &pattern, class);
         if !matched {
             warnings.push(ConfigWarning::Lint(format!(
                 "`[workspace.schema.classes]` `{}` pattern `{written}` matches no field of the \
@@ -1759,6 +1760,59 @@ fn field_classes(
         }
     }
     classes
+}
+
+/// Give `class` to each field that `pattern` matches, and say whether one did.
+fn insert_matching(
+    classes: &mut FieldClasses,
+    schema: &Schema,
+    pattern: &FieldPattern,
+    class: FieldClass,
+) -> bool {
+    let mut matched = false;
+    let own = schema.tables().map(|(id, table)| (Some(id), table));
+    for (id, table) in own.chain(metaschema_tables(schema)) {
+        let database = id.map_or(DatabaseId::FIRST, |id| schema.database_of(id));
+        if !pattern.matches_table(&table.display_name)
+            || !pattern.matches_database(schema.declared_names(database))
+        {
+            continue;
+        }
+        for field in &table.fields {
+            if pattern.matches_field(&field.display_name) {
+                let name = id.map_or(table.display_name.as_str(), |id| schema.qualified_name(id));
+                classes.insert(name, &field.display_name, class);
+                matched = true;
+            }
+        }
+    }
+    matched
+}
+
+/// The metaschema tables of each database of `schema`, each with its id where
+/// the schema has two or more.
+fn metaschema_tables(schema: &Schema) -> impl Iterator<Item = (Option<TableId>, &Table)> {
+    let catalog = || oxabl_schema::metaschema().tables().map(|(_, table)| table);
+    // With one database the list of names is empty.
+    let databases: Vec<DatabaseId> = schema
+        .databases()
+        .iter()
+        .filter(|_| schema.is_multi())
+        .filter_map(|database| schema.database_named(database.name.as_ref()?))
+        .collect();
+    let single = catalog()
+        .filter(|_| !schema.is_multi())
+        .map(|table| (None, table));
+    let each = databases.into_iter().flat_map(move |database| {
+        let scope = DatabaseScope::In(database);
+        catalog().filter_map(
+            move |table| match schema.lookup_table(&table.name, scope).lookup {
+                Lookup::One(id) => Some((Some(id), table)),
+                _ => None,
+            },
+        )
+    });
+    single.chain(each)
 }
 
 /// A warning for each `[workspace.lint]` name the built-in rule registry does

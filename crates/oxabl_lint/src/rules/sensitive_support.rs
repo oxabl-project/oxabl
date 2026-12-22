@@ -1,6 +1,7 @@
 //! Which values of a file are classified fields, for the `security` rules that
 //! read `[workspace.schema.classes]`.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use oxabl_ast::{
@@ -8,7 +9,8 @@ use oxabl_ast::{
 };
 use oxabl_common::{ClassSet, FieldClasses};
 use oxabl_effects::{FieldAccess, FieldList, FileEffects};
-use oxabl_scope::Table;
+use oxabl_schema::{DatabaseScope, Lookup, Schema, TableId, fold_atom};
+use oxabl_scope::{FileScopes, Table};
 use oxabl_semantic::AnalysisContext;
 use rustc_hash::FxHashMap;
 
@@ -44,9 +46,9 @@ pub(super) fn define_once<T: PartialEq>(
 /// What a temp-table takes from the schema.
 #[derive(Default, PartialEq)]
 struct TempTable {
-    /// `LIKE t`, folded.
+    /// `LIKE t`, folded: a temp-table, or the key of a table in the classes.
     like: Option<String>,
-    /// `FIELD f LIKE t.g`: the field, then `t` and `g`, folded.
+    /// `FIELD f LIKE t.g`: the field, then the key of `t` and `g`, folded.
     fields: Vec<(String, String, String)>,
 }
 
@@ -55,7 +57,26 @@ struct TempTables(FxHashMap<String, Option<TempTable>>);
 
 struct Declarations<'a> {
     pools: &'a AstPools,
+    schema: &'a Schema,
+    scopes: &'a FileScopes,
     tables: TempTables,
+}
+
+impl Declarations<'_> {
+    /// The key of the table that `written` names: its bare name with one
+    /// database. With two or more a temp-table keeps its name, and a name of
+    /// no one table stays as written, which is the key of no table.
+    fn key_of(&self, written: String) -> String {
+        if !self.schema.is_multi() {
+            return bare(&written).to_string();
+        }
+        if self.tables.0.contains_key(&written) {
+            return written;
+        }
+        written_table(self.schema, &written).map_or(written, |id| {
+            self.schema.qualified_name(id).to_ascii_lowercase()
+        })
+    }
 }
 
 impl Visitor for Declarations<'_> {
@@ -63,10 +84,11 @@ impl Visitor for Declarations<'_> {
         if let StatementKind::DefineTempTable(def) = &stmt.kind {
             let name = |id| self.pools.name(id).to_ascii_lowercase();
             let like = def.like_table.as_ref().map(|t| {
-                let written = name(t.name);
-                written
-                    .rsplit_once('.')
-                    .map_or(written.clone(), |(_, t)| t.to_string())
+                // The scopes know the table that a bound default buffer gives.
+                match self.scopes.like_table(t.span.start) {
+                    Some(id) => self.schema.qualified_name(id).to_ascii_lowercase(),
+                    None => self.key_of(name(t.name)),
+                }
             });
             let fields = def
                 .fields
@@ -78,8 +100,8 @@ impl Visitor for Declarations<'_> {
                     let source = name(source.name);
                     // `db.table.field` or `table.field`.
                     let (table, of) = source.rsplit_once('.')?;
-                    let table = table.rsplit_once('.').map_or(table, |(_, t)| t);
-                    Some((name(field.name.name), table.to_string(), of.to_string()))
+                    let table = self.key_of(table.to_string());
+                    Some((name(field.name.name), table, of.to_string()))
                 })
                 .collect();
             let table = TempTable { like, fields };
@@ -91,6 +113,7 @@ impl Visitor for Declarations<'_> {
 
 /// The classified fields that one file reads.
 pub(super) struct Classified<'a> {
+    schema: &'a Schema,
     classes: &'a FieldClasses,
     temp_tables: TempTables,
     /// Each field once; a [`SourceId`] is its place here, from 1.
@@ -103,13 +126,20 @@ pub(super) struct Classified<'a> {
 
 impl<'a> Classified<'a> {
     /// What the schema and the file's temp-tables say, with no reads.
-    pub(super) fn declared(program: StmtList, ctx: &'a AnalysisContext) -> Self {
+    pub(super) fn declared(
+        program: StmtList,
+        ctx: &'a AnalysisContext,
+        scopes: &'a FileScopes,
+    ) -> Self {
         let mut declarations = Declarations {
             pools: ctx.pools,
+            schema: ctx.schema,
+            scopes,
             tables: TempTables::default(),
         };
         walk_block(&mut declarations, ctx.pools, program);
         Classified {
+            schema: ctx.schema,
             classes: ctx.lint_severities.field_classes(),
             temp_tables: declarations.tables,
             fields: Vec::new(),
@@ -118,15 +148,21 @@ impl<'a> Classified<'a> {
         }
     }
 
-    pub(super) fn new(program: StmtList, ctx: &'a AnalysisContext, effects: &FileEffects) -> Self {
-        let mut out = Self::declared(program, ctx);
+    pub(super) fn new(
+        program: StmtList,
+        ctx: &'a AnalysisContext,
+        scopes: &'a FileScopes,
+        effects: &FileEffects,
+    ) -> Self {
+        let mut out = Self::declared(program, ctx, scopes);
         for used in effects.field_uses() {
             if used.access != FieldAccess::Read {
                 continue;
             }
             let classes = out.of(&used.table, &used.field);
             if !classes.is_empty() {
-                let id = out.intern(&used.table, &used.field, classes);
+                let label = out.label(&used.table);
+                let id = out.intern(&label, &used.field, classes);
                 out.reads
                     .insert(used.at.end, (used.at.start, used.statement, id));
             }
@@ -134,12 +170,23 @@ impl<'a> Classified<'a> {
         out
     }
 
+    /// The name of `table` in the classes and in a finding: `database.table`
+    /// for a table of a schema of two or more databases.
+    pub(super) fn label<'t>(&self, table: &'t Table) -> Cow<'t, str>
+    where
+        'a: 't,
+    {
+        label_of(self.schema, table)
+    }
+
     /// The classes of a field of `table`.
     pub(super) fn of(&self, table: &Table, field: &str) -> ClassSet {
         match table {
-            Table::Database(name) => self.classes.of(table_of(name), field),
+            Table::Database { .. } => self.classes.of(&self.label(table), field),
             Table::TempTable { name, .. } => self.of_temp_table(name, field),
-            Table::Unknown(_) => ClassSet::default(),
+            Table::Ambiguous { .. } | Table::NotKnown { .. } | Table::Unknown(_) => {
+                ClassSet::default()
+            }
         }
     }
 
@@ -166,9 +213,33 @@ impl<'a> Classified<'a> {
 
     /// The classified fields that a record of `table` holds, among `list`.
     pub(super) fn of_record(&mut self, table: &Table, list: &FieldList) -> Vec<SourceId> {
-        self.classified_of(table, list)
+        let found = self.classified_of(table, list);
+        let label = self.label(table);
+        found
             .into_iter()
-            .map(|(field, classes)| self.intern(table, &field, classes))
+            .map(|(field, classes)| self.intern(&label, &field, classes))
+            .collect()
+    }
+
+    /// The classified fields of the database table that `written` names.
+    pub(super) fn of_named_record(&mut self, written: &str) -> Vec<SourceId> {
+        if !self.schema.is_multi() {
+            return self.of_labelled_record(bare(written));
+        }
+        written_table(self.schema, written).map_or_else(Vec::new, |id| self.of_table_record(id))
+    }
+
+    /// The classified fields of the table `id`.
+    pub(super) fn of_table_record(&mut self, id: TableId) -> Vec<SourceId> {
+        self.of_labelled_record(self.schema.qualified_name(id))
+    }
+
+    fn of_labelled_record(&mut self, label: &str) -> Vec<SourceId> {
+        let mut found = BTreeMap::new();
+        self.add_table(label, &mut found);
+        found
+            .into_iter()
+            .map(|(field, classes)| self.intern(label, &field, classes))
             .collect()
     }
 
@@ -181,7 +252,7 @@ impl<'a> Classified<'a> {
     fn classified_of(&self, table: &Table, list: &FieldList) -> Vec<(String, ClassSet)> {
         let mut found: BTreeMap<String, ClassSet> = BTreeMap::new();
         match table {
-            Table::Database(name) => self.add_table(table_of(name), &mut found),
+            Table::Database { .. } => self.add_table(&self.label(table), &mut found),
             Table::TempTable { name, .. } => {
                 let mut name = name.to_ascii_lowercase();
                 for _ in 0..LIKE_CHAIN_MAX {
@@ -204,7 +275,7 @@ impl<'a> Classified<'a> {
                     name.clone_from(like);
                 }
             }
-            Table::Unknown(_) => {}
+            Table::Ambiguous { .. } | Table::NotKnown { .. } | Table::Unknown(_) => {}
         }
         let named =
             |names: &[String], field: &str| names.iter().any(|n| n.eq_ignore_ascii_case(field));
@@ -224,8 +295,8 @@ impl<'a> Classified<'a> {
         }
     }
 
-    fn intern(&mut self, table: &Table, field: &str, classes: ClassSet) -> SourceId {
-        let name = format!("{}.{field}", table_of(table.name()));
+    fn intern(&mut self, table: &str, field: &str, classes: ClassSet) -> SourceId {
+        let name = format!("{table}.{field}");
         let next = SourceId::try_from(self.fields.len()).map_or(NOTHING, |n| n + 1);
         let id = *self.ids.entry(name.to_ascii_lowercase()).or_insert(next);
         if id == next {
@@ -359,6 +430,34 @@ pub(super) fn gives_on(function: &str, at: usize) -> bool {
     }
 }
 
-fn table_of(written: &str) -> &str {
+/// The name of `table` in the classes and in a finding: `database.table` for a
+/// table of a schema of two or more databases.
+pub(super) fn label_of<'t>(schema: &'t Schema, table: &'t Table) -> Cow<'t, str> {
+    match table {
+        Table::Database { id, .. } if schema.is_multi() => {
+            Cow::Borrowed(schema.qualified_name(*id))
+        }
+        _ => Cow::Borrowed(bare(table.name())),
+    }
+}
+
+/// A written table name without its database.
+pub(super) fn bare(written: &str) -> &str {
     written.rsplit_once('.').map_or(written, |(_, t)| t)
+}
+
+/// The one table of a schema of two or more databases that `written`,
+/// `[database.]table`, names. An ambiguous or not known name gives none.
+pub(super) fn written_table(schema: &Schema, written: &str) -> Option<TableId> {
+    let (scope, table) = match written.rsplit_once('.') {
+        Some((database, table)) => {
+            let database = schema.database_named(&fold_atom(database))?;
+            (DatabaseScope::In(database), table)
+        }
+        None => (DatabaseScope::Any, written),
+    };
+    match schema.lookup_table(&fold_atom(table), scope).lookup {
+        Lookup::One(id) => Some(id),
+        Lookup::None | Lookup::Ambiguous { .. } | Lookup::NotKnown { .. } => None,
+    }
 }

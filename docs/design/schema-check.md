@@ -47,6 +47,7 @@ A project whose schema files divide into databases (`docs/design/multi-database.
 
 - The base is divided by the `oxabl.toml` at the base revision, with the overrides of the command. A base with no configuration of its own (a file or a folder) is divided as the new schema is. A base file that then maps to no database is exit 2.
 - The two schemas are paired by logical database name and diffed one database at a time. A database with files on one side only adds or removes all its objects. Every object in the report is named `database.name`.
+- The classes of `[workspace.schema].classes` are resolved against each of the two schemas, so a table has the classes of its own database on each side (`docs/design/security-lint.md`, "Field classes").
 - A change of the layout (the databases and their order, the aliases, which databases have files, the database of a file) can change what a name means with no change of an object. Each change is a `note: layout: ...` line. Every name that the layout can move is then `notKnown`, one row for each file with the reason `the database layout changed`, and each of those programs is compared. A name `db.t` is not one of them when `db` has schema files on both sides. A layout row does not fail the run.
 
 See `docs/design/multi-database.md`, "How a schema change reaches a name".

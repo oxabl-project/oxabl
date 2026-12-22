@@ -11,7 +11,7 @@ use oxabl_flow::{
 };
 use oxabl_index::calls::{CallTarget, FileCalls};
 use oxabl_lexer::{Kind, Lexer, Token};
-use oxabl_scope::{BufferId, BufferKind, FileScopes, Table};
+use oxabl_scope::{BufferId, BufferKind, FileScopes};
 use oxabl_semantic::AnalysisContext;
 use rustc_hash::FxHashMap;
 
@@ -462,7 +462,7 @@ fn followed(ctx: &AnalysisContext, scopes: &FileScopes, tokens: &[Token]) -> Fol
     Followed::new(scopes, |id| {
         let buffer = scopes.buffer(id);
         buffer.kind == BufferKind::Default
-            && matches!(buffer.table, Table::Database(_))
+            && buffer.table.is_database()
             && !buffer.unread
             && !elsewhere[id.index()]
     })
