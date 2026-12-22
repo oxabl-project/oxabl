@@ -78,6 +78,13 @@ pub fn statement_operands<'s>(
             if let Some(tail) = stmt.skipped_tail.as_deref() {
                 regions.push(tail.span);
             }
+            // The parser keeps the whole body of the frame as text.
+            if matches!(stmt.kind, StatementKind::DefineFrame { .. }) {
+                places = Places::Frame {
+                    options: false,
+                    depth: 0,
+                };
+            }
         }
     }
     reader.regions(&mut regions, &mut places);
@@ -287,6 +294,12 @@ enum Places {
         keyword: bool,
         listed: bool,
     },
+    /// The items of `DEFINE FRAME`, up to `WITH`. A name inside parentheses is
+    /// that of an option of an item.
+    Frame {
+        options: bool,
+        depth: u32,
+    },
 }
 
 impl Places {
@@ -318,7 +331,10 @@ impl Places {
     }
 
     fn punctuation(&mut self, kind: Kind) {
-        let (Places::DefineQuery { depth, .. } | Places::OpenQuery { depth, .. }) = self else {
+        let (Places::DefineQuery { depth, .. }
+        | Places::OpenQuery { depth, .. }
+        | Places::Frame { depth, .. }) = self
+        else {
             return;
         };
         match kind {
@@ -390,6 +406,14 @@ impl Places {
                 }
                 *listed &= kind != Kind::With;
                 if *listed { Some(Operand::Field) } else { other }
+            }
+            Places::Frame { options, depth } => {
+                *options |= kind == Kind::With;
+                if qualified && !*options && *depth == 0 {
+                    Some(Operand::Field)
+                } else {
+                    Some(Operand::Tail)
+                }
             }
         }
     }
