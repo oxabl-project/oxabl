@@ -103,32 +103,26 @@ impl Engine<'_, '_, '_, '_> {
             return Vec::new();
         };
         let schema = self.schema();
-        let Some(own_table) = schema.get_by_id(own.1) else {
+        if schema.get_by_id(own.1).is_none() {
             return Vec::new();
-        };
+        }
+        let own_name = schema.qualified_name(own.1);
         let mut found: Vec<(u16, String, String)> = Vec::new();
         for (partner, id) in &partners {
-            let Some(other_table) = schema.get_by_id(*id) else {
+            if schema.get_by_id(*id).is_none() {
                 continue;
-            };
-            for relation in relations.between(&own_table.display_name, &other_table.display_name) {
+            }
+            let other_name = schema.qualified_name(*id);
+            for relation in relations.between(own_name, other_name) {
                 if relation.state == RelationState::Rejected || relation.confidence == 0 {
                     continue;
                 }
                 for own_is_from in [true, false] {
-                    let from = if own_is_from {
-                        own_table.display_name.as_str()
-                    } else {
-                        other_table.display_name.as_str()
-                    };
+                    let from = if own_is_from { own_name } else { other_name };
                     if !relation.from.eq_ignore_ascii_case(from) {
                         continue;
                     }
-                    let to = if own_is_from {
-                        &other_table.display_name
-                    } else {
-                        &own_table.display_name
-                    };
+                    let to = if own_is_from { other_name } else { own_name };
                     if !relation.to.eq_ignore_ascii_case(to) {
                         continue;
                     }
@@ -185,7 +179,7 @@ impl Engine<'_, '_, '_, '_> {
                 .relations
                 .map(|relations| {
                     relations
-                        .between(&own_table.display_name, &other_table.display_name)
+                        .between(schema.qualified_name(own.1), schema.qualified_name(*id))
                         .collect()
                 })
                 .unwrap_or_default();

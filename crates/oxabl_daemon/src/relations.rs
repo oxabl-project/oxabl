@@ -285,12 +285,12 @@ pub fn answer_relations(
     let rows: Vec<&Relation> = match &request.table {
         None => relations.all().iter().collect(),
         Some(name) => {
-            let found = resolve_table_name(schema, None, name);
-            let Some(table) = found.and_then(|id| schema.get_by_id(id)) else {
+            let Some(table) = resolve_table_name(schema, None, name) else {
                 return Ok(Some(Sourced::Available { value: response }));
             };
-            response.table = Some(table.display_name.clone());
-            relations.of_table(&table.display_name).collect()
+            let table = schema.qualified_name(table);
+            response.table = Some(table.to_string());
+            relations.of_table(table).collect()
         }
     };
     response.total = clamp_u32(rows.len());

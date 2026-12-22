@@ -103,19 +103,51 @@ impl Shop {
         programs: &[(&str, &str)],
         includes: &[(&str, &str)],
     ) -> Shop {
+        let config = "[workspace]\nname = \"p\"\n[workspace.schema]\nfiles = [\"schema.df\"]\n";
+        let files = [("schema.df".to_string(), df(tables))];
+        Shop::load(
+            &files,
+            config,
+            &ConfigOverrides::default(),
+            programs,
+            includes,
+        )
+    }
+
+    /// The programs over two databases, `dba` and `dbb`.
+    fn databases(dba: &[TableSpec<'_>], dbb: &[TableSpec<'_>], programs: &[(&str, &str)]) -> Shop {
+        let config = "[workspace]\nname = \"p\"\n[workspace.schema]\n\
+                      files = [\"dba.df\", \"dbb.df\"]\n\
+                      [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n";
+        let files = [
+            ("dba.df".to_string(), df(dba)),
+            ("dbb.df".to_string(), df(dbb)),
+        ];
+        let overrides = ConfigOverrides {
+            allow_multi_database: true,
+            ..ConfigOverrides::default()
+        };
+        Shop::load(&files, config, &overrides, programs, &[])
+    }
+
+    fn load(
+        schema_files: &[(String, String)],
+        config_text: &str,
+        config_overrides: &ConfigOverrides,
+        programs: &[(&str, &str)],
+        includes: &[(&str, &str)],
+    ) -> Shop {
         let tmp = tempfile::TempDir::new().unwrap();
         let root = tmp.path().to_path_buf();
-        fs::write(root.join("schema.df"), df(tables)).unwrap();
-        fs::write(
-            root.join("oxabl.toml"),
-            "[workspace]\nname = \"p\"\n[workspace.schema]\nfiles = [\"schema.df\"]\n",
-        )
-        .unwrap();
+        for (name, text) in schema_files {
+            fs::write(root.join(name), text).unwrap();
+        }
+        fs::write(root.join("oxabl.toml"), config_text).unwrap();
         for (name, text) in programs.iter().chain(includes) {
             fs::write(root.join(name), text).unwrap();
         }
         let first = root.join(programs[0].0);
-        let (mut config, warnings) = PipelineConfig::resolve(&first, &ConfigOverrides::default());
+        let (mut config, warnings) = PipelineConfig::resolve(&first, config_overrides);
         assert!(warnings.is_empty(), "{warnings:?}");
         config.include_paths = vec![root.clone()];
         let real = RealFileSystem;
@@ -848,4 +880,111 @@ fn the_joins_of_a_class_with_an_unread_base_class_are_no_evidence() {
         let relations = plain(&[("H.cls", &own)]);
         assert!(has(&relations, kind), "{kind}: {relations:?}");
     }
+}
+
+const CUSTOMER: TableSpec<'static> = (
+    "customer",
+    &["CustNum", "CustName:character"],
+    &[("CustNum", true, &["CustNum"])],
+);
+
+/// `customer` is in both databases and `ordhead` in `dbb` only.
+fn two_databases() -> Shop {
+    Shop::databases(
+        &[CUSTOMER],
+        &[
+            CUSTOMER,
+            (
+                "ordhead",
+                &["OrdNum", "CustNum"],
+                &[("OrdNum", true, &["OrdNum"])],
+            ),
+        ],
+        &[(
+            "join.p",
+            "FOR EACH dbb.ordhead NO-LOCK, EACH dba.customer NO-LOCK\n\
+             WHERE dba.customer.CustNum = dbb.ordhead.CustNum: END.\n",
+        )],
+    )
+}
+
+#[test]
+fn a_join_of_two_databases_is_a_relation_that_names_both() {
+    let relations = two_databases().relations(&RelationOverrides::default());
+    let joined = one(&relations, "dbb.ordhead", "dba.customer");
+    assert_eq!(
+        (joined.from.as_str(), joined.to.as_str()),
+        ("dbb.ordhead", "dba.customer")
+    );
+    assert_eq!(kinds(joined), ["join", "name-match"]);
+    // The table of the same name in the other database has the name match only.
+    let other = one(&relations, "dbb.ordhead", "dbb.customer");
+    assert_eq!(kinds(other), ["name-match"]);
+    // A bare name is no name of a relation.
+    assert_eq!(relations.of_table("customer").count(), 0);
+}
+
+#[test]
+fn an_entry_names_a_table_of_two_databases_with_its_database() {
+    let (overrides, parse) = overrides_in(
+        "/w",
+        "[[confirm]]\nfrom = \"DBB.ordhead\"\nto = \"dba.customer\"\nfields = [[\"CustNum\", \"CustNum\"]]\n\n\
+         [[reject]]\nfrom = \"ordhead\"\nto = \"dbb.customer\"\nfields = [[\"CustNum\", \"CustNum\"]]\n",
+    );
+    assert!(parse.is_empty(), "{parse:?}");
+    let relations = two_databases().relations(&overrides);
+    assert!(
+        relations.warnings().is_empty(),
+        "{:?}",
+        relations.warnings()
+    );
+    let confirmed = one(&relations, "dbb.ordhead", "dba.customer");
+    assert_eq!(confirmed.state, RelationState::Confirmed);
+    // `ordhead` is in one database, so its name alone names it.
+    let rejected = one(&relations, "dbb.ordhead", "dbb.customer");
+    assert_eq!(rejected.state, RelationState::Rejected);
+}
+
+#[test]
+fn an_entry_whose_name_two_databases_hold_is_a_warning_and_ignored() {
+    let (overrides, parse) = overrides_in(
+        "/w",
+        "[[confirm]]\nfrom = \"ordhead\"\nto = \"customer\"\nfields = [[\"CustNum\", \"CustNum\"]]\n\n\
+         [[confirm]]\nfrom = \"xx.ordhead\"\nto = \"dba.customer\"\nfields = [[\"CustNum\", \"CustNum\"]]\n\n\
+         [[confirm]]\nfrom = \"dba.ordhead\"\nto = \"dba.customer\"\nfields = [[\"CustNum\", \"CustNum\"]]\n",
+    );
+    assert!(parse.is_empty(), "{parse:?}");
+    let relations = two_databases().relations(&overrides);
+    let warnings = relations.warnings();
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+    assert!(
+        warnings[0].contains("`customer` is in more than one database; write it as `dba.customer`"),
+        "{warnings:?}"
+    );
+    assert!(warnings[1].contains("unknown table `xx.ordhead`"));
+    assert!(warnings[2].contains("unknown table `dba.ordhead`"));
+    assert!(
+        relations
+            .all()
+            .iter()
+            .all(|relation| relation.state == RelationState::Inferred)
+    );
+}
+
+#[test]
+fn a_report_of_one_table_reads_its_database() {
+    let shop = two_databases();
+    let relations = shop.relations(&RelationOverrides::default());
+    let view = relations.view(&shop.schema, Some("ordhead")).unwrap();
+    assert_eq!(view.table.as_deref(), Some("dbb.ordhead"));
+    assert_eq!(view.rows.len(), 2);
+    let view = relations.view(&shop.schema, Some("dba.customer")).unwrap();
+    assert_eq!(view.table.as_deref(), Some("dba.customer"));
+    assert!(
+        view.rows
+            .iter()
+            .all(|r| r.from == "dba.customer" || r.to == "dba.customer")
+    );
+    // Two databases hold the name, so it means no table.
+    assert!(relations.view(&shop.schema, Some("customer")).is_none());
 }
