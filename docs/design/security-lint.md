@@ -1,6 +1,6 @@
 # Security rules
 
-The `security` group holds rules about what a program may do to the database: switch off its triggers, write a metaschema table, or write a table that the project reserves for some of its programs. Issue #942 is the plan for the whole group, which also has sink, taint and reachability rules. This document records what the group does now.
+The `security` group holds rules about what a program may do to the database and its sensitive data: switch off its triggers, write a metaschema table, write a table that the project reserves for some of its programs, or send a classified field out of the database. Issue #942 is the plan for the whole group, which also has sink, taint and reachability rules. This document records what the group does now.
 
 ## The group
 
@@ -18,6 +18,7 @@ The `security` group holds rules about what a program may do to the database: sw
 | ABLSEC017 | `triggers-disabled` | medium |
 | ABLSEC018 | `metaschema-write` | medium |
 | ABLSEC019 | `table-write-policy` | medium |
+| ABLSEC020 | `sensitive-field-logged` | medium |
 
 ## Field classes
 
@@ -124,6 +125,27 @@ It is silent:
 An abbreviated table name in the code is resolved by the schema. With no schema it is not, so an entry does not apply to it. A list whose globs are all invalid allows no file, and each bad glob gives a warning.
 
 An include that takes the table as an argument (`CREATE {1}.`) is judged by its own path too. The finding is then at the `{...}` site, and it is allowed only when the list names the include.
+
+## ABLSEC020 `sensitive-field-logged` (#808)
+
+It reports a statement that writes a classified field to a log, a message or a file. With no classes it does nothing.
+
+The sinks are `MESSAGE`, `PUT`, `EXPORT`, `LOG-MANAGER:WRITE-MESSAGE`, and a `DISPLAY` that names a stream or follows an `OUTPUT TO` or `OUTPUT THROUGH` on every path of its routine. `OUTPUT TO` itself takes a destination, not data, so it only opens the sink. `PUT SCREEN` and `PUT CURSOR` write the terminal.
+
+What is written is judged by form:
+
+| The value | Reported |
+|---|---|
+| The field, a field of a temp-table that is `LIKE` the table or the field, a whole record at `EXPORT` or `DISPLAY` | Yes |
+| What a built-in function gives of the value: a part (`SUBSTRING`, `ENTRY`), another form (`STRING`, `TRIM`, `CAPS`, `BASE64-ENCODE`), or a concatenation. `ENCODE` and a message digest give no part of the value | Yes, and not for a digest |
+| A comparison, `LENGTH`, `INDEX`, or a call of a routine of the project | No: the result is not the value, and the routine can be the one that masks it |
+| A local variable that holds the field on every path to the sink | Yes, and the message names the variable |
+
+A variable is followed only when the flow facts show what it holds: it is `NO-UNDO`, has no extent, is not shared, and one routine alone names it. A statement that can change it in a way the analysis does not read (an `OUTPUT` argument, `UPDATE`, `IMPORT`, a partial assignment) ends what it holds. A statement that can raise an error gives the value from before it too.
+
+A `RUN` or a call may close an output, so after one a `DISPLAY` with no stream is not reported. A value that leaves the routine first (a parameter, a shared variable, a field of a record) is not followed: that is taint analysis, which #942 plans.
+
+`PUT` options and the items after them are not in the syntax tree, so every classified field that the statement names after its first values is taken as written.
 
 ## Lessons that bind later rules
 

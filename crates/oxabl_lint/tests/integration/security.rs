@@ -120,6 +120,7 @@ fn every_security_rule_has_a_help_text_and_a_security_severity() {
             ("ABLSEC017", "triggers-disabled", medium),
             ("ABLSEC018", "metaschema-write", medium),
             ("ABLSEC019", "table-write-policy", medium),
+            ("ABLSEC020", "sensitive-field-logged", medium),
         ]
     );
 }
