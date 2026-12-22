@@ -22,7 +22,7 @@ use super::multi_database::{
     words,
 };
 use crate::common::openedge::unique_name;
-use crate::common::parity::{MULTI_DATABASE, isolated};
+use crate::common::parity::isolated;
 
 const CASES: &str = "tests/build_openedge/schema/multi_database_changes.cases";
 
@@ -183,7 +183,6 @@ fn db_check(
     let output = isolated(env!("CARGO_BIN_EXE_oxabl"), &repo.host, home)
         .args(["db", "check", "--against", "HEAD~1", "--json"])
         .env("GIT_CEILING_DIRECTORIES", ceiling)
-        .env(MULTI_DATABASE, "1")
         .output()
         .expect("oxabl runs");
     serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
