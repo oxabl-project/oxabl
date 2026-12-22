@@ -60,7 +60,7 @@ fn tables(database: &SchemaDatabase) -> Vec<&str> {
 fn the_tree_of_a_delta_sees_the_tables_of_its_database_only() {
     let (_dir, root) = project();
     let multi = schema_view(&root, &gate(true));
-    let delta = &multi.databases[3];
+    let delta = &multi.databases[4];
     // `both` comes from the file that `dbb` shares with `dba`.
     assert_eq!(tables(delta), ["both"], "{:?}", delta.problems);
     assert!(!delta.complete);
@@ -76,7 +76,7 @@ fn one_table_of_a_delta_is_read_after_the_files_of_its_database() {
     let (_dir, root) = project();
     let delta = root.join("delta.df");
     let found = |multi: bool, name: &str| {
-        schema_view_table(&root, &gate(multi), &delta, name)
+        schema_view_table(&root, &gate(multi), &delta, None, name)
             .unwrap()
             .is_some()
     };
@@ -118,7 +118,7 @@ fn a_schema_path_replaces_the_configured_files() {
     assert!(view.databases.iter().all(|d| d.complete), "{view:?}");
 
     let dbb = other.join("dbb.df");
-    let (_, item) = schema_view_table(&root, &overrides, &dbb, "item")
+    let (_, item) = schema_view_table(&root, &overrides, &dbb, None, "item")
         .unwrap()
         .unwrap();
     let fields: Vec<&str> = item.fields.iter().map(|f| f.name.as_str()).collect();

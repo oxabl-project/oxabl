@@ -127,8 +127,16 @@ range is on that line.
   cannot be used, or one whose `[workspace.schema] files` gives no `.df` file
   (with the warning of each directory that matched none).
 
-`oxabl/schemaTable` takes `{ database, table }`: `database` is the `uri` of a
-database in the answer above, `table` a table name (case-insensitive). It
+With two or more databases (`docs/design/multi-database.md`), the answer has
+one entry for each database of each file, and each entry has `logicalName`, the
+name of that database. A shared file is in the answer once for each of its
+databases, each time read after the earlier files of that database.
+
+`oxabl/schemaTable` takes `{ database, table, logicalName? }`: `database` is
+the `uri` of a database in the answer above, `table` a table name
+(case-insensitive), and `logicalName` that of the same entry, which chooses the
+database of a shared file. Without it the first database of the file reads it,
+and a `logicalName` that does not read the file is an `InvalidParams` error. It
 answers `{ database: { name, path, uri, complete }, table }` with the table
 node, or `null` when the database has no such table. A `database` that is not
 a configured `.df` file is an `InvalidParams` error. It reads only that file,
@@ -147,9 +155,9 @@ The language server forwards both requests to `oxabl/schemaTree` of the
 `oxabl_daemon` session (`crates/oxabl_daemon/src/schema_tree.rs`), which reads
 the configuration above the anchor and calls the same
 `oxabl_pipeline::schema_view_until` and `schema_view_table`. The contract
-version is 10: an older client is refused at the handshake.
+version is 13: an older client is refused at the handshake.
 
-A request is `{ "table": { "database": <path>, "table": <name> },
+A request is `{ "table": { "database": <path>, "table": <name>, "logicalName": <name> },
 "attributes": true }`. Both members are optional: no `table` asks for the
 whole tree, and `attributes` defaults to false. The answer is
 `{ "schema": { revision, tableCount, loaded }, "answer": ... }`, where

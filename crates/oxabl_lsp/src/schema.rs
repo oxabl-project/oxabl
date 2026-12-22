@@ -36,13 +36,20 @@ pub(crate) const TABLE_METHOD: &str = "oxabl/schemaTable";
 struct TableParams {
     /// The `uri` of a database in the `oxabl/schema` answer.
     database: String,
+    /// Its `logicalName` there, which chooses the database of a shared file.
+    #[serde(default, rename = "logicalName")]
+    logical_name: Option<String>,
     table: String,
 }
 
 /// What a request asks for, decided on the main loop.
 enum Query {
     Tree,
-    Table { database: PathBuf, table: String },
+    Table {
+        database: PathBuf,
+        logical_name: Option<String>,
+        table: String,
+    },
 }
 
 /// The session and rendering state of one schema request.
@@ -77,6 +84,7 @@ impl Server<'_> {
             req.id,
             Query::Table {
                 database,
+                logical_name: params.logical_name,
                 table: params.table,
             },
         )
@@ -192,9 +200,14 @@ fn answer(
     };
     let request = match query {
         Query::Tree => SchemaTreeRequest::default(),
-        Query::Table { database, table } => SchemaTreeRequest {
+        Query::Table {
+            database,
+            logical_name,
+            table,
+        } => SchemaTreeRequest {
             table: Some(SchemaTableQuery {
                 database: database.clone(),
+                logical_name: logical_name.clone(),
                 table: table.clone(),
             }),
             attributes: false,

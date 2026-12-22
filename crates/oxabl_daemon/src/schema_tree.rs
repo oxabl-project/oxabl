@@ -54,8 +54,14 @@ pub fn answer(
     let overrides = host.config_overrides();
     let answer = match &request.table {
         Some(query) => {
-            let found = schema_view_table(anchor, &overrides, &query.database, &query.table)
-                .map_err(MethodError::invalid_params)?;
+            let found = schema_view_table(
+                anchor,
+                &overrides,
+                &query.database,
+                query.logical_name.as_deref(),
+                &query.table,
+            )
+            .map_err(MethodError::invalid_params)?;
             SchemaTreeAnswer::Table(
                 found.map(|(database, table)| table_answer(&database, table, request.attributes)),
             )
@@ -149,7 +155,7 @@ fn database_tree(database: SchemaDatabase, attributes: bool) -> SchemaTreeDataba
     let tree = attributes.then(|| parse_df_tree(&database.text, ROOT_FILE_ID));
     SchemaTreeDatabase {
         name: database.name,
-        logical_name: None,
+        logical_name: database.logical_name,
         path: database.path,
         complete: database.complete,
         problems: database.problems.into_iter().map(problem).collect(),
@@ -292,7 +298,7 @@ fn table_answer(
     SchemaTableAnswer {
         database: SchemaTableDatabase {
             name: database.name.clone(),
-            logical_name: None,
+            logical_name: database.logical_name.clone(),
             path: database.path.clone(),
             complete: database.complete,
         },
