@@ -57,7 +57,8 @@
 //! - a name in a file the scope analysis cannot judge (a recovered parse, an
 //!   include that did not arrive: its text may define the name as a
 //!   temp-table);
-//! - a table that the loaded schema does not have, and a file with no schema.
+//! - a table that the loaded schema does not have, and a file with no schema;
+//! - `x.y` where `x` is a database with no file: it may be a record of it.
 //!
 //! # OpenEdge results (12.8.9)
 //!
@@ -86,7 +87,7 @@ use std::collections::HashSet;
 use oxabl_ast::{NodeId, Span, StmtList};
 use oxabl_common::{Diagnostic, Edit, Fix, Severity};
 use oxabl_effects::FileEffects;
-use oxabl_schema::{DatabaseScope, Lookup, Spelling, fold_atom};
+use oxabl_schema::{DatabaseId, DatabaseScope, Lookup, Spelling, fold_atom};
 use oxabl_scope::FileScopes;
 use oxabl_semantic::{AnalysisContext, Semantic, SymbolKind};
 
@@ -191,6 +192,9 @@ fn finding(
     if matches!(w.what, What::Table) && declared.hides_table(w.full) {
         return None;
     }
+    if matches!(w.what, What::Field(_)) && may_be_a_record(ctx, w.at) {
+        return None;
+    }
     let message = match w.what {
         What::Field(table) => format!(
             "`{written}` is an abbreviation of `{table}.{}`: a new field or table can make it \
@@ -242,25 +246,32 @@ fn fix(ctx: &AnalysisContext, declared: &mut Declared<'_>, w: &Written<'_>) -> O
     Some(Fix::new(format!("Write {}", w.new_text), edit, true))
 }
 
+/// The database that `x` names where the name at `at` is written `x.y`.
+fn qualifying_database(ctx: &AnalysisContext, at: Span) -> Option<DatabaseId> {
+    let before = ctx.source.get(..at.start as usize)?.strip_suffix('.')?;
+    let in_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '#' | '$' | '%' | '&');
+    let head = before.trim_end_matches(in_name);
+    // In `db.x.y`, `x` is a table.
+    if head.ends_with('.') {
+        return None;
+    }
+    ctx.schema.database_named(&fold_atom(&before[head.len()..]))
+}
+
+/// Whether `x.y` may be a record: `x` is a database with no file.
+fn may_be_a_record(ctx: &AnalysisContext, at: Span) -> bool {
+    qualifying_database(ctx, at).is_some_and(|id| !ctx.schema.databases()[id.index()].has_files)
+}
+
 /// Whether `x.F`, the field fix of `x.y`, would read a record: `x` is a
 /// database that has a table of the name. `x.y` would have read that record
 /// too, so the rule never sees a field there.
 fn reads_as_record(ctx: &AnalysisContext, w: &Written<'_>) -> bool {
-    let before = ctx.source.get(..w.at.start as usize).unwrap_or_default();
-    let Some(before) = before.strip_suffix('.') else {
-        return false;
-    };
-    let qualifier = before
-        .rsplit(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '#' | '$' | '%' | '&')))
-        .next()
-        .unwrap_or_default();
-    ctx.schema
-        .database_named(&fold_atom(qualifier))
-        .is_some_and(|database| {
-            let scope = DatabaseScope::In(database);
-            let found = ctx.schema.lookup_table(&fold_atom(w.full), scope);
-            !matches!(found.lookup, Lookup::None)
-        })
+    qualifying_database(ctx, w.at).is_some_and(|database| {
+        let scope = DatabaseScope::In(database);
+        let found = ctx.schema.lookup_table(&fold_atom(w.full), scope);
+        !matches!(found.lookup, Lookup::None)
+    })
 }
 
 /// The names that the file declares, found on the first question.

@@ -170,6 +170,28 @@ fn a_field_fix_keeps_a_qualifier_that_names_a_database() {
     );
 }
 
+#[test]
+fn a_field_after_a_database_with_no_file_is_silent() {
+    // `audit` has no file, so `audit.custna` may be a record of it.
+    let databases = [
+        tables("dba", "audit:custname"),
+        tables("dbb", "onlyb:y"),
+        ("audit", None),
+    ];
+    for source in ["DISPLAY audit.custna.\n", "audit.custna = 1.\n"] {
+        assert_eq!(
+            st001_fixed(&databases, source),
+            (0, source.to_owned()),
+            "{source}"
+        );
+    }
+    // After a database, `audit` is the table of `dba`.
+    assert_eq!(
+        st001_fixed(&databases, "DISPLAY dba.audit.custna.\n"),
+        (1, "DISPLAY dba.audit.custname.\n".to_owned())
+    );
+}
+
 /// `acct` with a mandatory field, a unique key and a validated field whose
 /// names end in `end`, and a field `x`.
 fn integrity(name: &str, end: char) -> Database<'_> {
