@@ -1856,6 +1856,21 @@ fn step_three_reads_no_taint_and_a_later_open_ends_one_of_one_level() {
         taint(s, "dba.acct");
         s.repeat().stmt(S::Display, O::Field, "dba.acct").end();
         s.is("acct", "unknown");
+        s.find("dba.acct").is("acct", "unknown");
+    });
+    // A later `taint` of one level does not make one of two levels endable.
+    both(|s| {
+        s.repeat();
+        taint(s, "dba.acct");
+        s.end();
+        taint(s, "dba.acct");
+        s.find("dba.acct").is("acct", "unknown");
+    });
+    // An `open` ends the taint of its own table only.
+    both(|s| {
+        taint(s, "dba.acct");
+        taint(s, "dbb.acct");
+        s.find("dba.acct").is("acct", "unknown");
     });
     // A `taint_written` never ends.
     both(|s| {
@@ -2031,10 +2046,17 @@ fn past_the_bound_every_lookup_is_unknown() {
     }
     s.is("onlyb", "dbb.onlyb");
     s.find(&names[BINDINGS_MAX]).is("onlyb", "unknown");
+    // The nesting of blocks has the same bound.
+    let mut s = Script::new(&schema);
+    for _ in 0..BINDINGS_MAX {
+        s.plain();
+    }
+    s.is("onlyb", "dbb.onlyb");
+    s.plain().is("onlyb", "unknown");
     // And so is a schema that a statement names too many tables of.
     let mut s = Script::new(&schema);
     s.bindings.give_up();
-    s.is("onlyb", "unknown");
+    s.is("onlyb", "unknown").plain().is("onlyb", "unknown");
 }
 
 #[test]
@@ -2045,6 +2067,327 @@ fn a_block_that_ends_leaves_nothing_behind() {
         s.for_each(&["dba.acct"]).end();
     }
     s.is("acct", "425");
+}
+
+/// The mark of the scope that a reference made replaces the weak marks of its
+/// buffer, so they do not fill the bound.
+#[test]
+fn the_mark_of_a_free_scope_replaces_the_weak_marks_of_its_buffer() {
+    let names: Vec<String> = (0..=BINDINGS_MAX / 2).map(|at| format!("t{at}")).collect();
+    let text = names
+        .iter()
+        .map(|name| format!("ADD TABLE \"{name}\"\n\n"))
+        .collect::<String>();
+    let schema = load(
+        &[("dba", Some(text)), ("dbb", Some(df(&[("onlyb", &["y"])])))],
+        &[],
+    );
+    let mut s = Script::new(&schema);
+    for name in &names {
+        s.repeat().for_each(&[name]).end().find(name).end();
+    }
+    s.is("onlyb", "dbb.onlyb");
+}
+
+/// And it replaces no other mark: not a strong one, not the weak one of another
+/// table or of another alias.
+#[test]
+fn the_mark_of_a_free_scope_keeps_every_other_mark() {
+    both(|s| {
+        s.do_for("dba.acct").end().repeat().find("dba.acct").end();
+        s.find("dba.acct").is("acct", "unknown");
+    });
+    both(|s| {
+        s.for_each(&["dbb.acct"]).end();
+        s.repeat().find("dba.acct").end();
+        s.repeat().find("dbb.acct").end();
+        s.is("acct", "dbb.acct");
+    });
+    both(|s| {
+        s.repeat().find("dba.acct");
+        s.for_each(&["app.acct"]).end().end();
+        s.repeat().find("app.acct").end();
+        s.is("acct", "dba.acct");
+    });
+}
+
+/// The routines that reach a buffer of the main block add nothing to it, so any
+/// number of them stays under the bound.
+#[test]
+fn a_reach_to_a_bound_buffer_adds_no_entry() {
+    both(|s| {
+        s.find("dba.acct");
+        for _ in 0..BINDINGS_MAX {
+            s.unit(UnitKind::Procedure).find("dba.acct").leave();
+        }
+        s.is("acct", "dba.acct");
+    });
+}
+
+/// A `taint` of a statement goes to the scoping levels, which a plain block is
+/// not, so it stands at one level and a later `open` ends it.
+#[test]
+fn a_taint_in_a_plain_block_is_of_one_level() {
+    both(|s| {
+        s.plain().stmt(S::Display, O::Tail, "dba.acct").end();
+        s.find("dba.acct").is("acct", "dba.acct");
+    });
+}
+
+/// A `taint` of a header goes to its block, scoping or not.
+#[test]
+fn a_taint_of_a_header_stands_at_its_block() {
+    both(|s| {
+        s.do_for("dba.acct").with(S::DoFor, O::Tail, "dbb.acct");
+        s.is("acct", "unknown");
+    });
+}
+
+#[test]
+fn a_header_in_an_undecided_place_is_a_taint() {
+    both(|s| {
+        s.bindings.enter_preproc_if();
+        s.for_each(&["dba.acct"]).is("acct", "unknown");
+    });
+    both(|s| {
+        s.header(BlockKind::Undecided, S::Expression, &[]);
+        s.for_each(&["dba.acct"]).is("acct", "unknown");
+    });
+    // The `&IF` ends with its `&ENDIF`.
+    both(|s| {
+        s.bindings.enter_preproc_if();
+        s.bindings.leave_preproc_if();
+        s.find("dba.acct").is("acct", "dba.acct");
+    });
+}
+
+/// A `record` cell that would raise the buffer, inside an `&IF`.
+#[test]
+fn a_raise_in_a_preprocessor_branch_is_a_taint() {
+    both(|s| {
+        s.for_each(&["dba.acct"]).end();
+        s.bindings.enter_preproc_if();
+        s.stmt(S::Display, O::Field, "dba.acct")
+            .is("acct", "unknown");
+    });
+}
+
+/// A `taint` of a routine stands in the main block too, which a class body is
+/// not.
+#[test]
+fn a_taint_of_a_routine_reaches_the_main_block_only() {
+    both(|s| {
+        s.unit(UnitKind::Procedure);
+        taint(s, "dba.acct");
+        s.leave().is("acct", "unknown");
+    });
+    let schema = pair(true);
+    let mut s = Script::new(&schema);
+    s.bindings = Bindings::new();
+    s.unit(UnitKind::ClassBody).unit(UnitKind::Method);
+    taint(&mut s, "dba.acct");
+    s.leave().is("acct", "425");
+}
+
+/// A unit other than the main block has one level, its headers included.
+#[test]
+fn a_header_of_a_routine_whose_table_is_not_known_stays_to_its_end() {
+    both(|s| {
+        s.unit(UnitKind::Procedure).for_each(&["xx.acct"]).end();
+        s.is("acct", "unknown");
+    });
+}
+
+/// Only an unqualified name that is a table of its own covers no longer name.
+#[test]
+fn a_qualified_or_abbreviated_written_name_covers_the_longer_names() {
+    let schema = load(
+        &[
+            (
+                "dba",
+                Some(df(&[("order", &["k"]), ("order-line", &["k"])])),
+            ),
+            ("dbb", Some(df(&[("other", &["k"])]))),
+        ],
+        &[],
+    );
+    for (table, qualified) in [("order", true), ("ord", false)] {
+        let mut s = Script::new(&schema);
+        s.bindings.taint_written(
+            &schema,
+            Written {
+                table,
+                qualified,
+                reason: NotKnownReason::UnknownQualifier,
+            },
+            TaintAt::Statement,
+        );
+        assert_eq!(s.means("order-line"), "unknown", "{table} {qualified}");
+    }
+}
+
+/// The mark that a header with an unknown table leaves covers the names that
+/// its entry covered.
+#[test]
+fn an_unknown_mark_covers_what_its_written_name_covered() {
+    let schema = load(
+        &[
+            (
+                "dba",
+                Some(df(&[("order", &["k"]), ("order-line", &["k"])])),
+            ),
+            ("dbb", Some(df(&[("other", &["k"])]))),
+        ],
+        &[],
+    );
+    // What the bound names give for `name` after a header that names `written`.
+    let after = |written: &str, qualified: bool, name: &str| {
+        let mut s = Script::new(&schema);
+        s.header(BlockKind::For, S::ForEach, &[]);
+        s.bindings.taint_written(
+            &schema,
+            Written {
+                table: written,
+                qualified,
+                reason: NotKnownReason::Binding,
+            },
+            TaintAt::Header,
+        );
+        s.end().find(&format!("dba.{name}"));
+        s.bindings.lookup(name, &schema).shadow == Binding::Unknown
+    };
+    assert!(after("ord", true, "order"), "a shorter name");
+    assert!(after("order-line", false, "order"), "a longer name");
+    assert!(!after("order", false, "order-line"), "a narrow name");
+}
+
+/// Step 0: the bound names do not change an exact name of one table, so they
+/// answer as its shadow.
+#[test]
+fn an_exact_name_of_one_table_has_the_bound_names_as_its_shadow() {
+    let check = |s: &Script, name: &str, shadow: Binding| {
+        let bound = s.bindings.lookup(name, s.schema);
+        assert_eq!((bound.binding, bound.shadow), (Binding::None, shadow));
+    };
+    let table = |s: &Script, name: &str| {
+        let answer = s.schema.lookup_table(&fold_atom(name), DatabaseScope::Any);
+        let Lookup::One(id) = answer.lookup else {
+            panic!("{name}: {:?}", answer.lookup);
+        };
+        id
+    };
+    // In a main block that an includer may bind more names for.
+    let schema = pair(true);
+    let mut s = Script::new(&schema);
+    s.bindings = Bindings::new();
+    s.bindings.enter_unit(UnitKind::Main, true);
+    s.find("dba.onlya");
+    check(&s, "onlya", Binding::Bound(table(&s, "onlya")));
+    // Beside a database with no file.
+    let schema = load(&[("dba", Some(df(&dba_tables()))), ("audit", None)], &[]);
+    let mut s = Script::new(&schema);
+    s.find("dba.onlya");
+    let bound = s.bindings.lookup("onlya", &schema);
+    assert_eq!(bound.binding, Binding::None);
+    assert!(matches!(bound.shadow, Binding::Bound(_)), "{bound:?}");
+    // And a binding of a longer name is none of its own.
+    let schema = load(
+        &[
+            (
+                "dba",
+                Some(df(&[("order", &["k"]), ("order-line", &["k"])])),
+            ),
+            ("dbb", Some(df(&[("other", &["k"])]))),
+        ],
+        &[],
+    );
+    let mut s = Script::new(&schema);
+    s.find("dba.order-line");
+    check(&s, "order", Binding::None);
+}
+
+/// MB65: inside the `FOR` header of an alias, an abbreviation means that buffer.
+#[test]
+fn an_abbreviation_of_a_buffer_that_an_alias_bound_is_that_buffer() {
+    both(|s| {
+        s.for_each(&["app.acct"]).find("acc").end();
+        s.is("acct", "425");
+    });
+}
+
+/// MB58: after a strong scope only `DISPLAY` is refused; any other `record`
+/// cell was not run, and neither was a `DISPLAY` in a block after a strong and
+/// a weak scope.
+#[test]
+fn mb58_a_record_cell_after_a_strong_scope() {
+    both(|s| {
+        s.do_for("dba.acct").end();
+        s.stmt(S::Assign, O::Field, "dba.acct")
+            .is("acct", "unknown");
+    });
+    both(|s| {
+        s.do_for("dba.acct").end().repeat();
+        s.stmt(S::Display, O::Field, "dba.acct").end();
+        s.is("acct", "425");
+    });
+    both(|s| {
+        s.do_for("dba.acct").end().for_each(&["dba.acct"]).end();
+        s.repeat().stmt(S::Display, O::Field, "dba.acct").end();
+        s.is("acct", "unknown");
+    });
+}
+
+/// Step 5 for a row that MB57 did not run: at the main block it raises, and
+/// inside a block it is a `taint`.
+#[test]
+fn an_open_that_did_not_run_raises_at_the_main_block_only() {
+    both(|s| {
+        s.for_each(&["dba.acct"]).end();
+        s.stmt(S::Release, O::Record, "dba.acct")
+            .is("acct", "dba.acct");
+    });
+    both(|s| {
+        s.for_each(&["dba.acct"]).end().repeat();
+        s.stmt(S::Release, O::Record, "dba.acct").end();
+        s.is("acct", "unknown");
+    });
+}
+
+/// A `FIND` that the compiler refuses after a strong scope may meet a `taint`
+/// that opened the buffer, so it is a `taint` itself.
+#[test]
+fn a_refused_find_beside_a_live_taint_is_a_taint() {
+    both(|s| {
+        taint(s, "dba.acct");
+        s.repeat().find("dbb.acct").do_for("dba.acct").end();
+        s.find("dba.acct").is("acct", "unknown");
+    });
+}
+
+/// The order of two taints does not matter.
+#[test]
+fn taints_of_two_tables_beside_one_of_them_take_the_answer_away() {
+    for order in [["dba.acct", "dbb.acct"], ["dbb.acct", "dba.acct"]] {
+        both(|s| {
+            s.find("dba.acct");
+            for name in order {
+                taint(s, name);
+            }
+            s.is("acct", "unknown");
+        });
+    }
+}
+
+/// A written name is one entry at each level, beside the entries of a buffer.
+#[test]
+fn a_written_name_stands_at_each_of_its_levels() {
+    both(|s| {
+        s.find("dba.acct").find("dbc.acct").is("acct", "unknown");
+    });
+    both(|s| {
+        s.for_each(&["dba.acct"]).find("dbc.acct");
+        s.is("acct", "unknown");
+    });
 }
 
 // ----- `spelling` -----

@@ -171,7 +171,6 @@ struct Entry {
 enum MarkKind {
     Weak,
     Strong,
-    UnknownTable,
     UnknownWritten { narrow: bool },
 }
 
@@ -382,14 +381,6 @@ fn covering<'a>(names: &'a Names, name: &'a str) -> impl Iterator<Item = (usize,
             _ => None,
         });
     shorter.chain(longer)
-}
-
-fn is_bound_entry(entry: &Entry) -> bool {
-    !matches!(entry.kind, EntryKind::Written { .. })
-}
-
-fn has_bound_entry(entries: &SmallVec<[Entry; 1]>) -> bool {
-    entries.iter().any(is_bound_entry)
 }
 
 /// The tables that an unqualified abbreviation can mean: each database gives
@@ -747,26 +738,24 @@ impl Bindings {
         schema: &Schema,
     ) -> Binding {
         let names = &unit.names;
-        let own = names.get(name).filter(|entries| has_bound_entry(entries));
+        // A written entry of the name is among the covering ones, so an own
+        // level above all of them is that of a bound entry.
+        let own = names.get(name).and_then(|entries| {
+            let level = entries.iter().map(|entry| entry.level).max()?;
+            Some((level, entries))
+        });
         let written_level = covering(names, name).map(|(level, _)| level).max();
-        if own.is_some() || written_level.is_some() {
-            let own_level = own.and_then(|entries| {
-                let bound = entries.iter().filter(|entry| is_bound_entry(entry));
-                bound.map(|entry| entry.level).max()
-            });
-            return match own {
-                Some(entries) if own_level > written_level => {
-                    decide(entries.iter(), own_level.unwrap_or(0), schema)
-                }
-                _ => Binding::Unknown,
-            };
+        match own {
+            Some((level, entries)) if Some(level) > written_level => {
+                return decide(entries.iter(), level, schema);
+            }
+            None if written_level.is_none() => {}
+            _ => return Binding::Unknown,
         }
         if exact > 0 {
             // Step 2. No run has two tables of an exact name beside a binding
             // of a longer one.
-            let mut longer =
-                starting_with(names, name).filter(|(_, entries)| has_bound_entry(entries));
-            return if exact > 1 && longer.next().is_some() {
+            return if exact > 1 && starting_with(names, name).next().is_some() {
                 Binding::Unknown
             } else {
                 Binding::None
@@ -871,11 +860,10 @@ impl Bindings {
     /// The entry that decides `name`: the one of step 1 or step 3.
     fn deciding<'a>(&'a self, name: &str, table: TableId) -> Option<&'a Entry> {
         let names = &self.unit().names;
-        let entries = match names.get(name).filter(|entries| has_bound_entry(entries)) {
+        let entries = match names.get(name) {
             Some(entries) => entries,
             None => {
-                let mut longer =
-                    starting_with(names, name).filter(|(_, entries)| has_bound_entry(entries));
+                let mut longer = starting_with(names, name);
                 match (longer.next(), longer.next()) {
                     (Some((_, entries)), None) => entries,
                     _ => return None,
@@ -963,7 +951,7 @@ impl Bindings {
     }
 
     /// The marks of the buffer: `None` when the reference is a taint, because
-    /// an unknown mark covers its table or another alias has its marks.
+    /// an unknown mark covers its name or another alias has its marks.
     fn marks_of(&self, referenced: &Referenced) -> Option<SmallVec<[&Mark; 2]>> {
         if !self.in_main() {
             return Some(SmallVec::new());
@@ -996,7 +984,6 @@ impl Bindings {
             match mark.kind {
                 MarkKind::UnknownWritten { .. } => return None,
                 _ if mark.table != Some(referenced.table) => {}
-                MarkKind::UnknownTable => return None,
                 _ if mark.via != referenced.via => other_alias = true,
                 _ => own.push(mark),
             }
@@ -1347,13 +1334,9 @@ impl Bindings {
                 },
                 path: path.clone(),
             },
-            EntryKind::Taint { twin: true, .. } => return,
-            EntryKind::Taint { table, .. } => Mark {
-                table: Some(table),
-                via: None,
-                kind: MarkKind::UnknownTable,
-                path: SmallVec::new(),
-            },
+            // A taint of a table stays live at the main level to the end of
+            // the unit, so no mark of it could say more.
+            EntryKind::Taint { .. } => return,
             EntryKind::Written { narrow, .. } => Mark {
                 table: None,
                 via: None,
