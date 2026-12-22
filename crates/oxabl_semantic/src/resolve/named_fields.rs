@@ -21,9 +21,7 @@ pub(super) enum Choice {
 impl ResolveWalker<'_> {
     /// Note the fields that `stmt` names and no reference stands for.
     pub(super) fn note_named_fields(&mut self, stmt: &Statement, scope: ScopeId) {
-        if !self.ctx.schema_loaded {
-            return;
-        }
+        debug_assert!(self.ctx.schema_loaded);
         let names_a_list = matches!(
             stmt.kind,
             StatementKind::Export { .. }

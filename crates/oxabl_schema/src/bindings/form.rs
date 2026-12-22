@@ -193,6 +193,7 @@ fn event_row(event: TriggerEvent) -> Row {
 
 /// The operand kind of a built-in whose single argument names a record or
 /// buffer; its name may be abbreviated.
+#[inline]
 pub fn record_function_operand(name: &str) -> Option<Operand> {
     use Operand::{Available, BufferGroupFunction, MarkedFunction, RecordFunction};
     // (keyword, shortest abbreviation, operand kind)

@@ -2056,6 +2056,8 @@ struct ResolveWalker<'a> {
     /// (`SymbolTable::has_default_record`), so that a name costs no look at its
     /// symbol in the other files.
     track_default_records: bool,
+    /// The `BUFFER t` that [`Self::walk_buffer_phrase`] is in.
+    buffer_phrase: Option<ExprId>,
     /// True when a site is recorded or is the use of a default buffer.
     track_sites: bool,
     /// Dedup cache for synthesized schema-field symbols: one symbol per
@@ -2901,6 +2903,7 @@ impl<'a> ResolveWalker<'a> {
             unmodelled_touch: FxHashSet::default(),
             track_block_vars: false,
             track_default_records: false,
+            buffer_phrase: None,
             track_sites: false,
             synth_fields: FxHashMap::default(),
             synth_buffers: FxHashMap::default(),
@@ -4228,7 +4231,19 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
+    /// Without a schema there is no record to name, so the statement is walked
+    /// at once.
+    #[inline(always)]
     fn walk_statement(&mut self, stmt: &Statement, scope: ScopeId) {
+        if self.ctx.schema_loaded {
+            self.walk_record_statement(stmt, scope);
+        } else {
+            self.walk_statement_parts(stmt, scope);
+        }
+    }
+
+    #[inline(never)]
+    fn walk_record_statement(&mut self, stmt: &Statement, scope: ScopeId) {
         // Before the walk: the records that the statement itself uses do not
         // yet count for a bare name of its frame.
         self.note_named_fields(stmt, scope);
@@ -5677,62 +5692,9 @@ impl<'a> ResolveWalker<'a> {
     }
 
     fn walk_expression(&mut self, expr_id: ExprId, scope: ScopeId, mode: AccessMode) {
-        let is_argument = matches!(
-            self.driver().map(|driver| driver.at.place),
-            Some(Place::Operand(Operand::BufferArgument, _))
-        );
-        if !is_argument && self.ctx.schema.is_multi() && self.is_buffer_phrase(expr_id) {
-            let end = self.ctx.pools.expr(expr_id).span.end as usize;
-            // No run decided a `BUFFER t` that is neither an attribute's
-            // handle nor an argument of `RUN`.
-            let operand = if self.ctx.source[end..].trim_start().starts_with(':') {
-                Operand::BufferAttribute
-            } else {
-                Operand::BufferArgument
-            };
-            return self.at_operand(operand, |walker| {
-                walker.walk_expression_parts(expr_id, scope, mode);
-            });
+        if self.ctx.schema.is_multi() && self.walk_buffer_phrase(expr_id, scope, mode) {
+            return;
         }
-        self.walk_expression_parts(expr_id, scope, mode);
-    }
-
-    /// Walk `BUFFER db.t`, which names a record and no field, if the
-    /// expression is that.
-    fn walk_buffer_record(&mut self, expr_id: ExprId, scope: ScopeId) -> bool {
-        let is_record = self.ctx.schema.is_multi()
-            && matches!(
-                self.ctx.pools.expr(expr_id).kind,
-                ExpressionKind::FieldAccess { .. }
-            )
-            && self.is_buffer_phrase(expr_id);
-        if is_record {
-            let expr = self.ctx.pools.expr(expr_id);
-            let mut taken = false;
-            self.at_operand(Operand::BufferAttribute, |walker| {
-                taken = walker.resolve_db_qualified_record(expr, scope);
-            });
-            return taken;
-        }
-        false
-    }
-
-    /// Whether the expression is `BUFFER t`.
-    fn is_buffer_phrase(&self, expr_id: ExprId) -> bool {
-        let expr = self.ctx.pools.expr(expr_id);
-        if !matches!(
-            expr.kind,
-            ExpressionKind::Identifier(_) | ExpressionKind::FieldAccess { .. }
-        ) {
-            return false;
-        }
-        let text = &self.ctx.source.as_bytes()[expr.span.start as usize..expr.span.end as usize];
-        text.get(..6)
-            .is_some_and(|word| word.eq_ignore_ascii_case(b"buffer"))
-            && text.get(6).is_some_and(u8::is_ascii_whitespace)
-    }
-
-    fn walk_expression_parts(&mut self, expr_id: ExprId, scope: ScopeId, mode: AccessMode) {
         let expr = self.ctx.pools.expr(expr_id);
         self.note_site_as(name_span(expr), SiteTarget::Reference(expr.id), mode);
         match &expr.kind {
@@ -6167,6 +6129,68 @@ impl<'a> ResolveWalker<'a> {
                 }
             }
         }
+    }
+
+    /// Walk `BUFFER t` at the place of an operand, if the expression is that and
+    /// no run placed it, with two or more databases.
+    #[inline(never)]
+    fn walk_buffer_phrase(&mut self, expr_id: ExprId, scope: ScopeId, mode: AccessMode) -> bool {
+        let is_argument = matches!(
+            self.driver().map(|driver| driver.at.place),
+            Some(Place::Operand(Operand::BufferArgument, _))
+        );
+        if is_argument || self.buffer_phrase == Some(expr_id) || !self.is_buffer_phrase(expr_id) {
+            return false;
+        }
+        let end = self.ctx.pools.expr(expr_id).span.end as usize;
+        // No run decided a `BUFFER t` that is neither an attribute's handle nor
+        // an argument of `RUN`.
+        let operand = if self.ctx.source[end..].trim_start().starts_with(':') {
+            Operand::BufferAttribute
+        } else {
+            Operand::BufferArgument
+        };
+        let outer = self.buffer_phrase.replace(expr_id);
+        self.at_operand(operand, |walker| {
+            walker.walk_expression(expr_id, scope, mode)
+        });
+        self.buffer_phrase = outer;
+        true
+    }
+
+    /// Walk `BUFFER db.t`, which names a record and no field, if the
+    /// expression is that.
+    fn walk_buffer_record(&mut self, expr_id: ExprId, scope: ScopeId) -> bool {
+        let is_record = self.ctx.schema.is_multi()
+            && matches!(
+                self.ctx.pools.expr(expr_id).kind,
+                ExpressionKind::FieldAccess { .. }
+            )
+            && self.is_buffer_phrase(expr_id);
+        if is_record {
+            let expr = self.ctx.pools.expr(expr_id);
+            let mut taken = false;
+            self.at_operand(Operand::BufferAttribute, |walker| {
+                taken = walker.resolve_db_qualified_record(expr, scope);
+            });
+            return taken;
+        }
+        false
+    }
+
+    /// Whether the expression is `BUFFER t`.
+    fn is_buffer_phrase(&self, expr_id: ExprId) -> bool {
+        let expr = self.ctx.pools.expr(expr_id);
+        if !matches!(
+            expr.kind,
+            ExpressionKind::Identifier(_) | ExpressionKind::FieldAccess { .. }
+        ) {
+            return false;
+        }
+        let text = &self.ctx.source.as_bytes()[expr.span.start as usize..expr.span.end as usize];
+        text.get(..6)
+            .is_some_and(|word| word.eq_ignore_ascii_case(b"buffer"))
+            && text.get(6).is_some_and(u8::is_ascii_whitespace)
     }
 
     // ------------------------------------------------------------------
@@ -7789,6 +7813,7 @@ impl<'a> ResolveWalker<'a> {
 
     /// What [`Self::leave_record_depth`] takes. Without a schema no set is
     /// kept, so a block allocates nothing.
+    #[inline(always)]
     fn record_depth(&mut self) -> Option<usize> {
         self.ctx
             .schema_loaded
@@ -7796,6 +7821,7 @@ impl<'a> ResolveWalker<'a> {
     }
 
     /// End the records that the blocks entered since `depth` hold.
+    #[inline(always)]
     fn leave_record_depth(&mut self, depth: Option<usize>) {
         if let Some(depth) = depth {
             self.records_in_scope().leave_strong(depth);
@@ -7893,10 +7919,14 @@ impl<'a> ResolveWalker<'a> {
 
     /// The records of a `DO` or `REPEAT` header: `FOR` holds its buffer for the
     /// block, `PRESELECT` does not.
+    #[inline(always)]
     fn scope_header_records(&mut self, records: HeaderRecordList, block: ScopeId) {
-        if !self.ctx.schema_loaded {
-            return;
+        if self.ctx.schema_loaded {
+            self.scope_loaded_header_records(records, block);
         }
+    }
+
+    fn scope_loaded_header_records(&mut self, records: HeaderRecordList, block: ScopeId) {
         for record in self.ctx.pools.stmts.header_records(records) {
             let text = self.ctx.pools.ident(record.name);
             if self.is_local_name(text, block) {
@@ -8612,28 +8642,37 @@ impl<'a> ResolveWalker<'a> {
 
     /// Keep the name at `span` as a use of the table when it names the buffer
     /// that a `FOR` statement declared for it.
-    #[inline]
+    #[inline(always)]
     fn note_default_record(&mut self, sym: SymbolId, span: Span) {
         if self.track_default_records {
             self.note_default_record_use(sym, span);
         }
     }
 
+    #[inline]
     fn note_default_record_use(&mut self, sym: SymbolId, span: Span) {
         let symbol = self.symbols.get(sym);
         if symbol.flags.contains(SymbolFlags::DEFAULT_RECORD)
             && let Some(table) = symbol.table_id
         {
             self.note_written_table(table, span);
-            // A trigger inside the block has buffers of its own.
-            if self.driver().is_some_and(|driver| driver.in_trigger())
-                && let Some(written) = self.ctx.source.get(span.start as usize..span.end as usize)
-            {
-                self.multi_table(written, span);
+            if self.ctx.schema.is_multi() {
+                self.note_trigger_buffer(span);
             }
         }
     }
 
+    /// A trigger inside the block has buffers of its own.
+    #[inline(never)]
+    fn note_trigger_buffer(&mut self, span: Span) {
+        if self.driver().is_some_and(|driver| driver.in_trigger())
+            && let Some(written) = self.ctx.source.get(span.start as usize..span.end as usize)
+        {
+            self.multi_table(written, span);
+        }
+    }
+
+    #[inline]
     fn note_lookup(&mut self, lookup: SemanticLookup) {
         let lazy = self.lazy.get_or_insert_with(Default::default);
         lazy.records.lookups.push(lookup);
@@ -9483,34 +9522,37 @@ impl<'a> ResolveWalker<'a> {
     ) {
         self.note_field_sites(qualifier_id, field, expr_id, mode);
         let qualifier = self.ctx.pools.expr(qualifier_id);
-        let ExpressionKind::Identifier(qid) = &qualifier.kind else {
-            self.resolve_qualified_field(qualifier_id, (expr_id, field), scope, mode);
-            return;
+        // With two or more databases, `x` of `x.y` may be a database.
+        let position = match &qualifier.kind {
+            ExpressionKind::Identifier(qid) if self.ctx.schema.is_multi() => {
+                let x = self.ctx.pools.ident(*qid);
+                let span = Span {
+                    start: qid.span.start,
+                    end: field.span.end,
+                };
+                let step =
+                    self.field_position_database(x, self.ctx.pools.ident(*field), span, scope);
+                if let FieldPosition::Record(table) = step {
+                    self.take_database_record((qualifier.id, qid), (expr_id, field), table);
+                    return;
+                }
+                Some((step, x, qid.span))
+            }
+            _ => None,
         };
-        if !(self.ctx.schema_loaded && self.ctx.schema.is_multi()) {
-            self.resolve_qualified_field(qualifier_id, (expr_id, field), scope, mode);
-            return;
-        }
-        let x = self.ctx.pools.ident(*qid);
-        let span = Span {
-            start: qid.span.start,
-            end: field.span.end,
-        };
-        let step = self.field_position_database(x, self.ctx.pools.ident(*field), span, scope);
-        if let FieldPosition::Record(table) = step {
-            self.take_database_record((qualifier.id, qid), (expr_id, field), table);
-            return;
-        }
+        // One call, so that it is inlined here.
         self.resolve_qualified_field(qualifier_id, (expr_id, field), scope, mode);
-        match step {
-            FieldPosition::Field { no_file } => {
+        match position {
+            Some((FieldPosition::Field { no_file }, ..)) => {
                 self.settle_database_field(qualifier.id, expr_id, no_file);
             }
-            _ => self.note_field_qualifier(x, qid.span, qualifier.id),
+            Some((_, x, span)) => self.note_field_qualifier(x, span, qualifier.id),
+            None => {}
         }
     }
 
     /// The field `field` of the record that `qualifier_id` names.
+    #[inline(always)]
     fn resolve_qualified_field(
         &mut self,
         qualifier_id: ExprId,
@@ -10257,10 +10299,19 @@ impl<'a> ResolveWalker<'a> {
 
     /// The tables that the header of a `DO` or `REPEAT` block names, with two
     /// or more databases.
+    #[inline(always)]
     fn bind_header_records(&mut self, stmt: &Statement, records: HeaderRecordList, scope: ScopeId) {
-        if !self.ctx.schema.is_multi() {
-            return;
+        if self.ctx.schema.is_multi() {
+            self.bind_each_header_record(stmt, records, scope);
         }
+    }
+
+    fn bind_each_header_record(
+        &mut self,
+        stmt: &Statement,
+        records: HeaderRecordList,
+        scope: ScopeId,
+    ) {
         for record in self.ctx.pools.stmts.header_records(records) {
             let form = StatementForm::of_header(&stmt.kind, record.strength);
             self.bind_header_name(form, &record.name, scope);
@@ -10281,10 +10332,14 @@ impl<'a> ResolveWalker<'a> {
 
     /// Read the header of a block statement before its body: the table
     /// operands that no node holds.
+    #[inline(always)]
     fn read_block_header(&mut self, stmt: &Statement, body: StmtList, scope: ScopeId) {
-        if !self.ctx.schema.is_multi() {
-            return;
+        if self.ctx.schema.is_multi() {
+            self.read_header_operands(stmt, body, scope);
         }
+    }
+
+    fn read_header_operands(&mut self, stmt: &Statement, body: StmtList, scope: ScopeId) {
         let first = self.ctx.pools.stmt_iter(body).next();
         let end = first.map_or(stmt.span.end, |first| first.span.start);
         self.read_operands(stmt, end, scope);
