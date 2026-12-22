@@ -6,18 +6,56 @@ use super::*;
 /// The tables of the compiler runs: `acct` in both databases, `onlya` in
 /// `dba`, `onlyb` in `dbb`, and the pairs that the abbreviation runs need.
 fn compiled() -> Schema {
-    let dba = table("acct", &["k", "ka"])
-        + &table("onlya", &["x"])
-        + &table("item", &["k"])
-        + &table("invoice", &["k"])
-        + &table("p", &["c"])
-        + &table("q", &["c"]);
-    let dbb = table("acct", &["k", "kb"])
-        + &table("onlyb", &["y"])
-        + &table("itemx", &["k"])
-        + &table("invline", &["k"])
-        + &table("q", &["c"]);
-    load_texts(&[("dba", Some(dba)), ("dbb", Some(dbb))], &[])
+    connected(&["dba", "dbb"], &[], &[])
+}
+
+/// The databases of the runs in the connection order `order`, with the tables
+/// that a run adds to one of them.
+fn connected(order: &[&str], added: &[(&str, &str)], aliases: &[(&str, &str)]) -> Schema {
+    let databases: Vec<_> = order
+        .iter()
+        .map(|&database| {
+            let tables: &[(&str, &[&str])] = match database {
+                "dba" => &[
+                    ("acct", &["k", "ka"]),
+                    ("onlya", &["x"]),
+                    ("item", &["k"]),
+                    ("invoice", &["k"]),
+                    ("p", &["c"]),
+                    ("q", &["c"]),
+                ],
+                "dbb" => &[
+                    ("acct", &["k", "kb"]),
+                    ("onlyb", &["y"]),
+                    ("itemx", &["k"]),
+                    ("invline", &["k"]),
+                    ("q", &["c"]),
+                ],
+                "dbc" => &[
+                    ("onl", &["x"]),
+                    ("acct", &["x"]),
+                    ("acc", &["x"]),
+                    ("wz", &["x"]),
+                ],
+                _ => &[],
+            };
+            let mut text: String = tables
+                .iter()
+                .map(|(name, fields)| table(name, fields))
+                .collect();
+            for (_, name) in added.iter().filter(|(to, _)| *to == database) {
+                text += &table(name, &["w"]);
+            }
+            // A database that is listed with no tables has no file.
+            (database, (!text.is_empty()).then_some(text))
+        })
+        .collect();
+    load_texts(&databases, aliases)
+}
+
+/// Both connection orders of the runs.
+fn both_orders() -> [Schema; 2] {
+    [compiled(), connected(&["dbb", "dba"], &[], &[])]
 }
 
 fn analyzed(source: &str, schema: &Schema) -> Semantic {
@@ -560,4 +598,481 @@ fn mb29_and_mb32_a_field_reference_raises_the_scope_of_a_block() {
     assert_eq!(last_name(&schema, raised), A, "MB32 raised");
     let strong = "DO FOR dba.acct:\nEND.\nDISPLAY dba.acct.ka.\nFIND FIRST acct.";
     assert_eq!(last_name(&schema, strong), "425", "MB29 do for");
+}
+
+/// `statement` and then `FIND FIRST acct.` in one unit of each kind.
+fn in_units(statement: &str) -> [(&'static str, String); 3] {
+    let body = format!("{statement}\nFIND FIRST acct.");
+    [
+        ("procedure", procedure(&body)),
+        ("trigger", trigger(&body)),
+        (
+            "method",
+            format!("CLASS c:\nMETHOD PUBLIC VOID m():\n{body}\nEND METHOD.\nEND CLASS."),
+        ),
+    ]
+}
+
+fn procedure(body: &str) -> String {
+    format!("PROCEDURE pr:\n{body}\nEND PROCEDURE.")
+}
+
+fn trigger(body: &str) -> String {
+    format!("DEFINE BUTTON bt.\nDEFINE FRAME fr bt.\nON CHOOSE OF bt IN FRAME fr DO:\n{body}\nEND.")
+}
+
+/// Run each program, and report every answer that is not `expected`.
+#[track_caller]
+fn all(schema: &Schema, step: &str, programs: impl IntoIterator<Item = String>, expected: &str) {
+    let programs: Vec<String> = programs.into_iter().collect();
+    let cases: Vec<_> = programs
+        .iter()
+        .map(|source| (step, source.as_str(), expected))
+        .collect();
+    each(schema, &cases);
+}
+
+fn then_find(statements: &[&str]) -> Vec<String> {
+    statements
+        .iter()
+        .map(|statement| format!("{statement}\nFIND FIRST acct."))
+        .collect()
+}
+
+#[test]
+fn mb34_and_mb35_the_buffer_of_an_inner_block() {
+    for schema in both_orders() {
+        let outer = "FIND FIRST dba.acct NO-ERROR.\nFOR EACH dbb.acct NO-LOCK:";
+        let inside = format!("{outer}\nFIND FIRST acct NO-ERROR.\nEND.");
+        all(&schema, "MB34 inside", [inside], "dbb.acct");
+        let kb = format!("{outer}\nDISPLAY acct.kb.\nEND.");
+        assert_eq!(field(&schema, &kb, "kb"), "resolved", "MB34");
+        let ka = format!("{outer}\nDISPLAY acct.ka.\nEND.");
+        assert_eq!(field(&schema, &ka, "ka"), "unknown", "MB34");
+        let after = format!("{outer}\nEND.\nFIND FIRST acct.\nDISPLAY acct.ka.");
+        all(&schema, "MB34 after", [after], A);
+        let repeat =
+            "FIND FIRST dba.acct.\nREPEAT:\nFIND FIRST dbb.acct.\nDISPLAY acct.kb.\nLEAVE.\nEND.";
+        assert_eq!(field(&schema, repeat, "kb"), "resolved", "MB34 repeat");
+        let nested = "FOR EACH dba.acct:\nFOR EACH dbb.acct:\nDISPLAY acct.kb.\nEND.\nDISPLAY acct.ka.\nEND.";
+        assert_eq!(field(&schema, nested, "kb"), "resolved", "MB34 nested");
+        assert_eq!(field(&schema, nested, "ka"), "resolved", "MB34 nested");
+        let plain = "FIND FIRST dba.acct.\nDO:\nFIND FIRST dbb.acct.\nFIND FIRST acct.\nEND.";
+        all(
+            &schema,
+            "MB34 one level",
+            [
+                plain.to_owned(),
+                procedure("FIND FIRST dba.acct.\nFOR EACH dbb.acct:\nDISPLAY acct.kb.\nEND."),
+                procedure("FIND FIRST dba.acct.\nFOR EACH dbb.acct:\nEND.\nFIND FIRST acct."),
+            ],
+            "425",
+        );
+
+        let on = "ON CHOOSE OF bt IN FRAME fr DO:\nFIND FIRST dba.acct.\nEND.";
+        let head = "DEFINE BUTTON bt.\nDEFINE FRAME fr bt.";
+        let found = "FIND FIRST acct.\nDISPLAY acct.ka.";
+        all(
+            &schema,
+            "MB35",
+            [
+                format!("{head}\nFOR EACH dba.onlya:\n{on}\nEND.\n{found}"),
+                format!("{head}\nFOR EACH dba.onlya:\n{on}\n{found}\nEND."),
+                format!("{head}\nDO:\n{on}\nEND.\n{found}"),
+            ],
+            A,
+        );
+        let none = "ON CHOOSE OF bt IN FRAME fr DO:\nFIND FIRST acct.\nEND.";
+        all(
+            &schema,
+            "MB35 no buffer",
+            [format!("{head}\nFOR EACH dba.acct:\n{none}\nEND.")],
+            "425",
+        );
+    }
+}
+
+/// The statements of MB36, which open nothing in the main block.
+const FRAME_STATEMENTS: [&str; 6] = [
+    "ENABLE dba.acct.ka WITH FRAME f.",
+    "DISABLE dba.acct.ka WITH FRAME f.",
+    "UNDERLINE dba.acct.ka.",
+    "COLOR DISPLAY NORMAL dba.acct.ka.",
+    "CHOOSE FIELD dba.acct.ka.",
+    "DEFINE FRAME f dba.acct.ka.\nENABLE dba.acct.ka WITH FRAME f.",
+];
+
+/// The statements of MB37, which open the buffer in every unit.
+const RECORD_OPERANDS: [&str; 17] = [
+    "h = BUFFER dba.acct:HANDLE.",
+    "h:SET-BUFFERS(BUFFER dba.acct:HANDLE).",
+    "DISPLAY BUFFER dba.acct:AVAILABLE.",
+    "v = ROWID(dba.acct).",
+    "v = RECID(dba.acct).",
+    "v = LOCKED(dba.acct).",
+    "v = AMBIGUOUS(dba.acct).",
+    "v = NEW(dba.acct).",
+    "v = CURRENT-CHANGED(dba.acct).",
+    "v = RECORD-LENGTH(dba.acct).",
+    "v = ERROR(dba.acct).",
+    "v = REJECTED(dba.acct).",
+    "v = ROW-STATE(dba.acct).",
+    "v = DATA-SOURCE-MODIFIED(dba.acct).",
+    "v = BUFFER-TENANT-ID(dba.acct).",
+    "BUFFER-COPY dba.acct TO tt.",
+    "RAW-TRANSFER BUFFER dba.acct TO BUFFER tt.",
+];
+
+/// The statements of MB38, which need a record in the main block.
+const FIELD_OPERANDS: [&str; 15] = [
+    "MESSAGE dba.acct.ka.",
+    "IF dba.acct.ka > 0 THEN MESSAGE 1.",
+    "PUT dba.acct.ka.",
+    "SET dba.acct.ka.",
+    "UPDATE dba.acct.ka.",
+    "ASSIGN dba.acct.ka = 1.",
+    "v = dba.acct.ka.",
+    "ACCUMULATE dba.acct.ka (TOTAL).",
+    "HIDE dba.acct.ka.",
+    "VIEW dba.acct.ka.",
+    "RUN pr (OUTPUT dba.acct.ka).",
+    "PUBLISH \"e\" (dba.acct.ka).",
+    "DEFINE FRAME f dba.acct.ka.\nDISPLAY dba.acct.ka WITH FRAME f.",
+    "EXPORT dba.acct.",
+    "DISPLAY dba.acct.",
+];
+
+#[test]
+fn mb36_to_mb38_what_the_main_block_opens() {
+    for schema in both_orders() {
+        all(&schema, "MB36 frame", then_find(&FRAME_STATEMENTS), "425");
+        let others = [
+            "DEFINE INPUT PARAMETER pp LIKE dba.acct.ka.",
+            "DEFINE TEMP-TABLE tt FIELD f LIKE dba.acct.ka.",
+            "ON ASSIGN OF dba.acct.ka DO:\nEND.",
+            "REPEAT FOR dba.acct:\nLEAVE.\nEND.",
+            "SELECT COUNT(*) FROM dba.acct.",
+            "DELETE FROM dba.acct WHERE k = 1.",
+            "INSERT INTO dba.acct (k) VALUES (-99).",
+            "UPDATE dba.acct SET ka = 1 WHERE k = 1.",
+        ];
+        all(&schema, "MB36 other", then_find(&others), "425");
+        all(&schema, "MB37", then_find(&RECORD_OPERANDS), A);
+        all(&schema, "MB38", then_find(&FIELD_OPERANDS), "425");
+    }
+}
+
+#[test]
+fn mb39_to_mb41_what_a_unit_opens() {
+    for schema in both_orders() {
+        let opens = [
+            "CREATE dba.acct.",
+            "DELETE dba.acct.",
+            "v = AVAILABLE(dba.acct).",
+            "BUFFER-COPY tt TO dba.acct.",
+            "RELEASE dba.acct.",
+            "VALIDATE dba.acct.",
+            "RAW-TRANSFER tt TO dba.acct.",
+            "FIND dba.acct WHERE ROWID(dba.acct) = v.",
+            "INSERT dba.acct.",
+            "FIND CURRENT dba.acct.",
+            "BUFFER-COMPARE dba.acct TO tt.",
+            "OPEN QUERY qq FOR EACH dba.acct.",
+            "DEFINE QUERY qq FOR dba.acct.",
+            "FOR EACH dba.acct:\nEND.",
+            "FORM dba.acct.ka.",
+            "PROMPT-FOR dba.acct.ka.",
+            "DEFINE FRAME f dba.acct.ka.",
+            "ON ASSIGN OF dba.onlya.x DO:\nEND.\nDEFINE DATA-SOURCE ds FOR dba.acct.",
+            "REPEAT:\nACCUMULATE dba.acct.ka (TOTAL).\nLEAVE.\nEND.",
+            "HIDE dba.acct.ka IN FRAME f.",
+            "VIEW dba.acct.ka IN FRAME f.",
+        ];
+        // MB40 does not run a `RUN` argument, `PUBLISH` or the frame of
+        // `DISPLAY`.
+        let fields = FIELD_OPERANDS.iter().filter(|statement| {
+            !["RUN", "PUBLISH", "DEFINE FRAME"]
+                .iter()
+                .any(|head| statement.starts_with(head))
+        });
+        for statement in opens
+            .iter()
+            .chain(&FRAME_STATEMENTS)
+            .chain(&RECORD_OPERANDS)
+            .chain(fields)
+        {
+            for (unit, source) in in_units(statement) {
+                // The compiler refuses `CHOOSE` in a class.
+                if unit == "method" && statement.starts_with("CHOOSE") {
+                    continue;
+                }
+                all(&schema, &format!("MB39 to MB41 {unit}"), [source], A);
+            }
+        }
+        let in_a_procedure = [
+            "FIND FIRST dbb.onlyb WHERE dbb.onlyb.y = dba.acct.ka.",
+            "FOR EACH dbb.onlyb WHERE dbb.onlyb.y = dba.acct.ka:\nEND.",
+            "OPEN QUERY qq FOR EACH dbb.onlyb WHERE dbb.onlyb.y = dba.acct.ka.",
+            "BUFFER-COMPARE tt TO dba.acct.",
+            "IMPORT dba.acct.ka.",
+            "IMPORT dba.acct.",
+            "RUN px (OUTPUT dba.acct.ka).",
+        ];
+        for statement in in_a_procedure {
+            let body = format!("{statement}\nFIND FIRST acct.");
+            all(&schema, "MB41 procedure", [procedure(&body)], A);
+        }
+        // The `BY` of `FOR EACH` is text that the parser drops, so the answer
+        // is given up.
+        let by = procedure("FOR EACH dbb.onlyb BY dba.acct.ka:\nEND.\nFIND FIRST acct.");
+        all(&schema, "MB41 by", [by], "binding");
+        let closed = [
+            "DEFINE VARIABLE v LIKE dba.acct.ka.",
+            "v = CAN-FIND(FIRST dba.acct).",
+            "GET FIRST qq.",
+            "SELECT COUNT(*) FROM dba.acct.",
+            "ON ASSIGN OF dba.acct.ka DO:\nEND.",
+        ];
+        for statement in closed {
+            for (unit, source) in in_units(statement) {
+                all(
+                    &schema,
+                    &format!("MB39 to MB41 closed {unit}"),
+                    [source],
+                    "425",
+                );
+            }
+        }
+
+        // MB41 runs these in a procedure, and `DEFINE BUFFER` in a method too.
+        for (unit, source) in in_units("DEFINE BUFFER b FOR dba.acct.") {
+            if unit != "trigger" {
+                all(&schema, &format!("MB41 {unit}"), [source], "425");
+            }
+        }
+        let parameters = [
+            "DEFINE PARAMETER BUFFER pb FOR dba.acct.",
+            "DEFINE INPUT PARAMETER pp LIKE dba.acct.ka.",
+        ];
+        for statement in parameters {
+            let body = format!("{statement}\nFIND FIRST acct.");
+            all(&schema, "MB41 parameters", [procedure(&body)], "425");
+        }
+
+        let reach = |statement: &str| format!("{}\nFIND FIRST acct.", procedure(statement));
+        all(
+            &schema,
+            "MB39 reaches",
+            FRAME_STATEMENTS
+                .iter()
+                .chain(&["CREATE dba.acct."])
+                .map(|statement| reach(statement)),
+            A,
+        );
+        all(
+            &schema,
+            "MB39 function reaches",
+            ["FUNCTION fn RETURNS LOGICAL ():\nDEFINE QUERY qq FOR dba.acct.\nEND FUNCTION.\nFIND FIRST acct.".to_owned()],
+            A,
+        );
+        all(
+            &schema,
+            "MB39 stays",
+            [
+                "v = CAN-FIND(FIRST dba.acct).",
+                "DEFINE BUFFER b FOR dba.acct.",
+                "DEFINE VARIABLE v LIKE dba.acct.ka.",
+                "DEFINE PARAMETER BUFFER pb FOR dba.acct.",
+                "DEFINE INPUT PARAMETER pp LIKE dba.acct.ka.",
+            ]
+            .map(reach),
+            "425",
+        );
+
+        for statement in [
+            "CREATE dba.acct.",
+            "ENABLE dba.acct.ka.",
+            "MESSAGE dba.acct.ka.",
+        ] {
+            let body = format!("{statement}\nFIND FIRST acct.");
+            all(
+                &schema,
+                "MB40 other units",
+                [
+                    format!("FUNCTION fn RETURNS LOGICAL ():\n{body}\nEND FUNCTION."),
+                    format!("CLASS c:\nCONSTRUCTOR c():\n{body}\nEND CONSTRUCTOR.\nEND CLASS."),
+                    format!(
+                        "CLASS c:\nDEFINE PUBLIC PROPERTY pr AS INTEGER\nGET():\n{body}\nRETURN 1.\nEND GET.\nEND CLASS."
+                    ),
+                ],
+                A,
+            );
+            if !statement.starts_with("MESSAGE") {
+                let event = format!("ON WRITE OF dba.onlya DO:\n{body}\nEND.");
+                all(&schema, "MB40 event", [event], A);
+            }
+        }
+        let destructor = |statement: &str| {
+            format!(
+                "CLASS c:\nDESTRUCTOR c():\n{statement}\nFIND FIRST acct.\nEND DESTRUCTOR.\nEND CLASS."
+            )
+        };
+        all(
+            &schema,
+            "MB41 destructor",
+            [
+                "DISPLAY dba.acct.ka.",
+                "CREATE dba.acct.",
+                "FOR EACH dba.acct:\nEND.",
+            ]
+            .map(destructor),
+            A,
+        );
+        all(&schema, "MB41 control", [destructor("")], "425");
+        let main = [
+            "FIND FIRST dbb.onlyb WHERE dbb.onlyb.y = dba.acct.ka.",
+            "FOR EACH dbb.onlyb WHERE dbb.onlyb.y = dba.acct.ka:\nEND.",
+        ];
+        all(&schema, "MB41 main where", then_find(&main), "425");
+        let main = [
+            "BUFFER-COMPARE tt TO dba.acct.",
+            "v = BUFFER-GROUP-ID(dba.acct).",
+            "v = BUFFER-GROUP-NAME(dba.acct).",
+            "v = BUFFER-PARTITION-ID(dba.acct).",
+            "v = BUFFER-TENANT-NAME(dba.acct).",
+        ];
+        all(&schema, "MB41 main opens", then_find(&main), A);
+    }
+}
+
+#[test]
+fn mb42_and_mb43_field_events_and_blocks() {
+    for schema in both_orders() {
+        let body = "FIND FIRST acct.\nDISPLAY acct.ka.";
+        let events = [
+            "ON ASSIGN OF dba.acct.ka",
+            "ON CREATE OF dba.acct",
+            "ON DELETE OF dba.acct",
+            "ON FIND OF dba.acct",
+        ];
+        all(
+            &schema,
+            "MB42",
+            events.map(|event| format!("{event} DO:\n{body}\nEND.")),
+            A,
+        );
+        let alone = "ON ASSIGN OF dba.acct.ka DO:\nDISPLAY acct.ka.\nEND.";
+        assert_eq!(field(&schema, alone, "ka"), "resolved", "MB42");
+        all(
+            &schema,
+            "MB42 procedure",
+            [procedure(&format!(
+                "ON ASSIGN OF dba.acct.ka DO:\n{body}\nEND."
+            ))],
+            A,
+        );
+        let procedures = [
+            "ASSIGN OF dba.acct.ka",
+            "CREATE OF dba.acct",
+            "DELETE OF dba.acct",
+            "FIND OF dba.acct",
+            "REPLICATION-CREATE OF dba.acct",
+        ];
+        all(
+            &schema,
+            "MB42 trigger procedure",
+            procedures.map(|event| format!("TRIGGER PROCEDURE FOR {event}.\n{body}")),
+            A,
+        );
+
+        let find = "FIND FIRST dba.acct.";
+        let blocks = [
+            format!(
+                "DO ON ERROR UNDO, THROW:\nCATCH e AS Progress.Lang.Error:\n{find}\nEND CATCH.\nEND."
+            ),
+            format!("DO ON ERROR UNDO, THROW:\nFINALLY:\n{find}\nEND FINALLY.\nEND."),
+            format!("DO TRANSACTION:\n{find}\nEND."),
+            format!("DO WHILE i < 1:\n{find}\nEND."),
+            format!("DO i = 1 TO 1:\n{find}\nEND."),
+        ];
+        all(
+            &schema,
+            "MB43",
+            blocks.map(|block| format!("{block}\nFIND FIRST acct.")),
+            A,
+        );
+        let inside = format!(
+            "DO ON ERROR UNDO, THROW:\nCATCH e AS Progress.Lang.Error:\n{find}\nFIND FIRST acct.\nEND CATCH.\nEND."
+        );
+        all(&schema, "MB43 inside", [inside], A);
+    }
+}
+
+#[test]
+fn mb44_and_mb45_a_third_database() {
+    let two = "FIND FIRST dba.acct.\nFIND FIRST dbb.acct.";
+    for order in [["dba", "dbb", "dbc"], ["dbc", "dbb", "dba"]] {
+        let schema = connected(&order, &[], &[]);
+        all(
+            &schema,
+            "MB44 exact",
+            [format!("{two}\nFIND FIRST acct.")],
+            "425",
+        );
+        all(
+            &schema,
+            "MB44 abbreviation",
+            [format!("{two}\nFIND FIRST acc.")],
+            "dbc.acc",
+        );
+        let found = "FIND FIRST dbc.acct NO-ERROR.\nFIND FIRST acct NO-ERROR.\nMESSAGE acct.x.";
+        all(&schema, "MB45", [found.to_owned()], "dbc.acct");
+        let header = format!("{two}\nFOR EACH dbc.acct NO-LOCK:\nMESSAGE acct.x.\nEND.");
+        all(&schema, "MB45 header", [header], "dbc.acct");
+        let after = format!("{two}\nFOR EACH dbc.acct NO-LOCK:\nEND.\nMESSAGE acct.x.");
+        all(&schema, "MB45 after", [after], "425");
+    }
+    let onlya = |read: &str| {
+        format!(
+            "FUNCTION fn RETURNS LOGICAL ():\nIF {read} > 0 THEN RETURN FALSE.\nFIND FIRST onlya.\nEND FUNCTION."
+        )
+    };
+    for schema in both_orders() {
+        all(
+            &schema,
+            "MB44 exact",
+            [format!("{two}\nFIND FIRST acct.")],
+            "425",
+        );
+        all(
+            &schema,
+            "MB44 abbreviation",
+            [format!("{two}\nFIND FIRST acc.")],
+            "425",
+        );
+        all(
+            &schema,
+            "MB44 function",
+            [onlya("dba.onlya.x"), onlya("onlya.x")],
+            "dba.onlya",
+        );
+    }
+    for order in [["dba", "dbb"], ["dbb", "dba"]] {
+        let schema = connected(&order, &[], &[("xx", "dbb")]);
+        let exact = "FIND FIRST xx.acct NO-ERROR.\nFIND FIRST acct NO-ERROR.\nMESSAGE acct.kb.";
+        all(&schema, "MB45 alias", [exact.to_owned()], "dbb.acct");
+        let short = "FIND FIRST xx.only NO-ERROR.\nFIND FIRST onl NO-ERROR.\nMESSAGE onl.y.";
+        all(
+            &schema,
+            "MB45 alias abbreviation",
+            [short.to_owned()],
+            "dbb.onlyb",
+        );
+        all(
+            &schema,
+            "MB45 control",
+            ["FIND FIRST onl NO-ERROR.".to_owned()],
+            "425",
+        );
+    }
 }
