@@ -16,7 +16,7 @@ pub(crate) use bind::{Event, Log};
 
 use oxabl_ast::{NodeId, Span};
 use oxabl_flow::{BlockId, FileFlow, UnitId};
-use oxabl_schema::{DatabaseScope, FieldResolution, Lookup, Schema};
+use oxabl_schema::{DatabaseScope, FieldResolution, Lookup, Schema, Spelling, TableId};
 use std::cell::RefCell;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -69,6 +69,8 @@ pub(crate) struct Resolved {
     pub unit_unknowns: Vec<(UnitId, Unknown)>,
     /// Things that make the scopes of every buffer of the file Unknown.
     pub file_unknowns: Vec<Unknown>,
+    /// By the offset of an abbreviated table name.
+    pub spellings: FxHashMap<u32, Spelling>,
 }
 
 /// What a lookup of a field in one buffer's table gives.
@@ -88,6 +90,18 @@ enum Level {
     Ambiguous(SmallVec<[BufferId; 2]>),
     Maybe(SmallVec<[BufferId; 2]>),
     Miss,
+}
+
+/// Whether `table` has the field `word`.
+fn field_of(table: Option<&oxabl_schema::Table>, word: &str) -> Has {
+    let Some(table) = table else {
+        return Has::Maybe;
+    };
+    match table.resolve_field_by_name(word) {
+        FieldResolution::Unique(f) if f.name.as_str() == word => Has::Exact,
+        FieldResolution::Unique(_) => Has::Prefix,
+        FieldResolution::Ambiguous | FieldResolution::NotFound => Has::No,
+    }
 }
 
 /// Values by folded name, each for the unit that defines it.
@@ -202,6 +216,8 @@ struct Resolver<'a> {
     /// The one schema table that a folded name abbreviates, by folded name.
     abbreviations: RefCell<FxHashMap<String, Option<&'a oxabl_schema::Table>>>,
     fields: RefCell<FxHashMap<String, FxHashMap<String, Has>>>,
+    /// The same by table id, in a schema of two or more databases.
+    fields_by_id: RefCell<FxHashMap<TableId, FxHashMap<String, Has>>>,
     /// The exact field names of the schema tables of buffers.
     exact: RefCell<ExactFields<'a>>,
     /// The buffer made for each `DefBuffer`.
@@ -266,6 +282,7 @@ impl<'a> Resolver<'a> {
             tables: RefCell::default(),
             abbreviations: RefCell::default(),
             fields: RefCell::default(),
+            fields_by_id: RefCell::default(),
             exact: RefCell::default(),
             of_def: vec![None; c.buffers.len()],
             defaults: ByName::default(),
@@ -291,6 +308,11 @@ impl<'a> Resolver<'a> {
         let entries = map.0.get(name)?;
         self.chain(unit)
             .find_map(|u| entries.iter().find(|(o, _)| *o == u).map(|(_, v)| *v))
+    }
+
+    /// Whether the schema has two or more databases.
+    fn is_multi(&self) -> bool {
+        self.schema.is_some_and(Schema::is_multi)
     }
 
     fn schema_table(&self, key: &str) -> Option<&'a oxabl_schema::Table> {
@@ -377,6 +399,7 @@ impl<'a> Resolver<'a> {
         }
         self.finish_refs();
         self.reads();
+        self.out.spellings = std::mem::take(&mut self.answers.spellings);
         for at in std::mem::take(&mut self.answers.truncated) {
             self.out.file_unknowns.push(Unknown {
                 reason: UnknownReason::UnplacedTable,
@@ -751,6 +774,35 @@ impl<'a> Resolver<'a> {
             .collect()
     }
 
+    /// Whether `name`, after `database` when that is written, is the buffer of
+    /// a `CAN-FIND` around `r`.
+    fn private_shadows(
+        &self,
+        r: &RawRef,
+        database: Option<&str>,
+        name: &str,
+        answers: &bind::Answers,
+    ) -> bool {
+        let schema = self.schema.filter(|s| s.is_multi());
+        let context = &self.c.contexts[r.context as usize];
+        context.phrase.iter().any(|p| {
+            let Phrase::Private(i) = p else {
+                return false;
+            };
+            let i = *i as usize;
+            if self.c.privates[i].1 != name {
+                return false;
+            }
+            match (schema, database, answers.privates.get(&i)) {
+                (Some(schema), Some(written), Some(Table::Database { id, .. })) => {
+                    let named = schema.database_named(&oxabl_schema::fold_atom(written));
+                    named.is_none_or(|named| named == schema.database_of(*id))
+                }
+                _ => true,
+            }
+        })
+    }
+
     /// The buffer of `b.f`, `db.t.f` or `db.t`, and whether a field of it is
     /// named.
     fn dotted(&mut self, words: &[Folded], r: &RawRef) -> (Option<BufferId>, bool) {
@@ -759,7 +811,8 @@ impl<'a> Resolver<'a> {
             3 => &words[1],
             _ => return (None, false),
         };
-        if self.privates(r).contains(&&**qualifier) {
+        let database = (words.len() == 3).then(|| &*words[0]);
+        if self.private_shadows(r, database, qualifier, &self.answers) {
             return (None, false);
         }
         // `db.t.f` names the table `t` of the database, never a temp-table.
@@ -1023,8 +1076,10 @@ impl<'a> Resolver<'a> {
         }
         // A CAN-FIND's own table, read by name.
         let private_hit = privates.iter().any(|&p| {
-            let name = &self.c.privates[p].1;
-            let (table, inherited_tt) = self.private_table(name, unit);
+            let (table, inherited_tt) = match self.answers.privates.get(&p) {
+                Some(table) => (table.clone(), false),
+                None => self.private_table(&self.c.privates[p].1, unit),
+            };
             if inherited_tt {
                 return true;
             }
@@ -1065,6 +1120,20 @@ impl<'a> Resolver<'a> {
             );
         }
         let def = self.find(&self.defined, name, unit);
+        if self.is_multi()
+            && let Some(b) = def.and_then(|i| self.of_def[i])
+        {
+            return match &self.out.buffers[b.index()].table {
+                Table::TempTable { name, .. } => {
+                    let table = Table::TempTable {
+                        name: name.clone(),
+                        no_undo: true,
+                    };
+                    (table, false)
+                }
+                table => (table.clone(), self.inherited_tt.contains(&b)),
+            };
+        }
         let key = match def {
             Some(i) => fold(last_segment(&self.c.buffers[i].table)),
             None => name.to_string(),
@@ -1094,7 +1163,12 @@ impl<'a> Resolver<'a> {
 
     fn table_has_field(&self, table: &Table, tt: Option<usize>, word: &str) -> Has {
         match table {
-            Table::Database { name, .. } => self.schema_has_field(name, word),
+            Table::Database {
+                name,
+                database: None,
+                ..
+            } => self.schema_has_field(name, word),
+            Table::Database { id, .. } => self.id_has_field(*id, word),
             Table::Unknown(_) | Table::Ambiguous { .. } | Table::NotKnown { .. } => Has::Maybe,
             Table::TempTable { name, .. } => {
                 let tt = tt.or_else(|| {
@@ -1115,17 +1189,28 @@ impl<'a> Resolver<'a> {
         if let Some(h) = self.fields.borrow().get(table).and_then(|m| m.get(word)) {
             return *h;
         }
-        let has = match self.schema_table(&fold(table)) {
-            None => Has::Maybe,
-            Some(t) => match t.resolve_field_by_name(word) {
-                FieldResolution::Unique(f) if f.name.as_str() == word => Has::Exact,
-                FieldResolution::Unique(_) => Has::Prefix,
-                FieldResolution::Ambiguous | FieldResolution::NotFound => Has::No,
-            },
-        };
+        let has = field_of(self.schema_table(&fold(table)), word);
         self.fields
             .borrow_mut()
             .entry(table.to_string())
+            .or_default()
+            .insert(word.to_string(), has);
+        has
+    }
+
+    fn id_has_field(&self, table: TableId, word: &str) -> Has {
+        if let Some(h) = self
+            .fields_by_id
+            .borrow()
+            .get(&table)
+            .and_then(|m| m.get(word))
+        {
+            return *h;
+        }
+        let has = field_of(self.schema.and_then(|s| s.get_by_id(table)), word);
+        self.fields_by_id
+            .borrow_mut()
+            .entry(table)
             .or_default()
             .insert(word.to_string(), has);
         has
@@ -1144,10 +1229,18 @@ impl<'a> Resolver<'a> {
             return;
         }
         let slot = match &self.out.buffers[b.index()].table {
-            Table::Database { name, .. } => match self.schema_table(&fold(name)) {
-                Some(t) => TableSlot::Schema(self.exact.borrow_mut().table_id(t)),
-                None => TableSlot::Unknown,
-            },
+            Table::Database {
+                name, database, id, ..
+            } => {
+                let table = match database {
+                    None => self.schema_table(&fold(name)),
+                    Some(_) => self.schema.and_then(|s| s.get_by_id(*id)),
+                };
+                match table {
+                    Some(t) => TableSlot::Schema(self.exact.borrow_mut().table_id(t)),
+                    None => TableSlot::Unknown,
+                }
+            }
             Table::Unknown(_) | Table::Ambiguous { .. } | Table::NotKnown { .. } => {
                 TableSlot::Unknown
             }
@@ -1201,10 +1294,10 @@ impl<'a> Resolver<'a> {
         if depth > 8 {
             return Has::No;
         }
-        if let Some(other) = self.temp_table_in(like, tt.unit) {
-            return self.temp_table_has_exact(other, word, with, depth + 1);
+        match self.liked(t, like, word) {
+            Ok(other) => self.temp_table_has_exact(other, word, with, depth + 1),
+            Err(has) => has,
         }
-        self.schema_has_field(like, word)
     }
 
     fn temp_table_has_field(&self, t: usize, word: &str, depth: u8) -> Has {
@@ -1218,10 +1311,27 @@ impl<'a> Resolver<'a> {
         if depth > 8 {
             return Has::No;
         }
-        if let Some(other) = self.temp_table_in(like, tt.unit) {
-            return self.temp_table_has_field(other, word, depth + 1);
+        match self.liked(t, like, word) {
+            Ok(other) => self.temp_table_has_field(other, word, depth + 1),
+            Err(has) => has,
         }
-        self.schema_has_field(like, word)
+    }
+
+    /// The temp-table that temp-table `t` is `LIKE`; else whether the database
+    /// table that it is `LIKE` has the field `word`.
+    fn liked(&self, t: usize, like: &str, word: &str) -> Result<usize, Has> {
+        let unit = self.c.temp_tables[t].unit;
+        if !self.is_multi() {
+            let like = last_segment(like);
+            let other = self.temp_table_in(like, unit);
+            return other.ok_or_else(|| self.schema_has_field(like, word));
+        }
+        // `LIKE` the temp-table's own name is the table of the schema.
+        let other = self.temp_table_in(like, unit).filter(|&other| other != t);
+        other.ok_or_else(|| {
+            let table = self.answers.likes.get(&t);
+            table.map_or(Has::Maybe, |table| self.table_has_field(table, None, word))
+        })
     }
 
     // ----- results -----
@@ -1376,13 +1486,20 @@ impl<'a> Resolver<'a> {
                 }
                 ReadTarget::Query(q) => {
                     let (unit, name) = &c.query_uses[q as usize];
-                    let names: SmallVec<[String; 2]> = self
-                        .query(name, *unit)
-                        .map(|d| d.buffers.clone())
-                        .unwrap_or_default();
+                    let query = self.query(name, *unit);
+                    let names = query.map_or(&[][..], |q| c.queries[q].buffers.as_slice());
                     names
                         .iter()
-                        .map(|n| (self.buffer_named(n, read.unit, true), n.clone()))
+                        .enumerate()
+                        .map(|(place, n)| {
+                            // The table that the name meant at the definition.
+                            let table = query.and_then(|q| self.answers.queries.get(&(q, place)));
+                            let b = match table.cloned() {
+                                Some(table) => self.table_default(last_segment(n), table),
+                                None => self.buffer_named(n, read.unit, true),
+                            };
+                            (b, n.clone())
+                        })
                         .collect()
                 }
             };
@@ -1391,7 +1508,7 @@ impl<'a> Resolver<'a> {
                 self.hidden_lock(read, &table);
                 let mut lock = lock_for(&table);
                 if read.kind == ReadKind::Get && lock == Lock::Default {
-                    lock = self.opened_with(read, &name);
+                    lock = self.opened_with(read, &name, b);
                 }
                 let unread = self.unread_base.contains(&b);
                 let unplaced = self.unplaced(&table);
@@ -1475,8 +1592,14 @@ impl<'a> Resolver<'a> {
 
     /// The lock of the last `OPEN QUERY` phrase of the same query and buffer
     /// before a `GET` without a lock phrase.
-    fn opened_with(&self, get: &crate::collect::RawRead, buffer: &str) -> Lock {
-        let buffer = last_segment(buffer);
+    fn opened_with(&self, get: &crate::collect::RawRead, name: &str, buffer: BufferId) -> Lock {
+        let name = last_segment(name);
+        // Two databases may each hold a table of one name.
+        let multi = self.is_multi();
+        let same = |r: &crate::collect::RawRead| match r.target {
+            ReadTarget::Ref(i) if multi => self.raw[i as usize] == Some(buffer),
+            _ => last_segment(&r.name).eq_ignore_ascii_case(name),
+        };
         let open = self
             .c
             .reads
@@ -1485,7 +1608,7 @@ impl<'a> Resolver<'a> {
                 r.kind == ReadKind::OpenQuery
                     && r.query == get.query
                     && r.at.start < get.at.start
-                    && last_segment(&r.name).eq_ignore_ascii_case(buffer)
+                    && same(r)
                     && self.visible(r.unit, get.unit)
             })
             .max_by_key(|r| r.at.start);
@@ -1498,13 +1621,13 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn query(&self, name: &str, unit: UnitId) -> Option<&'a crate::collect::Query> {
+    /// The index of the query `name` that `unit` sees.
+    fn query(&self, name: &str, unit: UnitId) -> Option<usize> {
         let c = self.c;
         self.chain(unit).find_map(|u| {
             c.queries
                 .iter()
-                .rev()
-                .find(|q| q.unit == u && q.name.eq_ignore_ascii_case(name))
+                .rposition(|q| q.unit == u && q.name.eq_ignore_ascii_case(name))
         })
     }
 }

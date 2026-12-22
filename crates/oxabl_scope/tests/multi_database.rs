@@ -5,8 +5,11 @@
 use std::path::PathBuf;
 
 use oxabl_common::FileId;
-use oxabl_schema::{DatabaseFile, DatabaseFiles, DatabaseId, Schema, SchemaLoader};
-use oxabl_scope::{FileScopes, ScopeOptions, Table, UnknownReason};
+use oxabl_schema::{DatabaseFile, DatabaseFiles, DatabaseId, Schema, SchemaLoader, Spelling};
+use oxabl_scope::{
+    FileScopes, Inherited, InheritedKind, InheritedRecord, InheritedTable, Lock, LockMode,
+    ReadKind, ScopeOptions, Table, UnknownReason,
+};
 use oxabl_workspace::InMemoryFileSystem;
 
 fn df(tables: &[(&str, &[&str])]) -> String {
@@ -337,4 +340,237 @@ fn a_trigger_inside_a_do_for_of_its_buffer_reaches_nothing() {
     let source = "DO FOR dbb.acct:\nON CHOOSE OF b DO:\nFIND FIRST dbb.acct.\nEND.\nEND.\n\
                   FIND FIRST acct.\n";
     assert_eq!(reads(source), ["dbb.acct", "ambiguous 2"]);
+}
+
+/// The buffer and table of each field use that the source writes as `written`.
+fn fields(source: &str, written: &str) -> Vec<String> {
+    let scopes = scopes(source);
+    let uses = scopes
+        .references()
+        .iter()
+        .filter(|r| r.field && &source[r.at.start as usize..r.at.end as usize] == written);
+    uses.map(|r| {
+        let buffer = scopes.buffer(r.buffer);
+        format!("{} {}", buffer.name, table(&buffer.table))
+    })
+    .collect()
+}
+
+#[test]
+fn a_field_search_reads_the_table_of_each_database() {
+    let source = "FIND FIRST dbb.acct.\nFIND FIRST onlya.\nDISPLAY kb x ka.\n";
+    assert_eq!(fields(source, "kb"), ["acct dbb.acct"]);
+    assert_eq!(fields(source, "x"), ["onlya dba.onlya"]);
+    // Only `dba.acct` has `ka`, and the file names no buffer of it.
+    assert_eq!(fields(source, "ka"), Vec::<String>::new());
+    assert!(
+        scopes(source)
+            .buffers()
+            .iter()
+            .all(|b| b.unknown.is_empty())
+    );
+}
+
+#[test]
+fn a_temp_table_like_a_table_of_a_database_has_its_fields() {
+    for define in [
+        "DEFINE TEMP-TABLE tt LIKE dbb.acct.\n",
+        "DEFINE WORK-TABLE tt LIKE dbb.acct.\n",
+        // MB12: `LIKE` skips a `DEFINE BUFFER` name.
+        "DEFINE BUFFER onlyb FOR dbb.acct.\nDEFINE TEMP-TABLE tt LIKE onlyb.\n",
+    ] {
+        let source = format!("{define}FIND FIRST tt.\nDISPLAY kb y ka.\n");
+        let held = if define.contains("LIKE onlyb") {
+            "y"
+        } else {
+            "kb"
+        };
+        assert_eq!(fields(&source, held), ["tt temp-table tt"], "{source}");
+        assert_eq!(fields(&source, "ka"), Vec::<String>::new(), "{source}");
+    }
+}
+
+#[test]
+fn a_temp_table_like_a_bound_name_is_like_the_bound_table() {
+    let source = "FIND FIRST dbb.acct.\nDEFINE TEMP-TABLE tt LIKE acct.\n\
+                  FIND FIRST tt.\nDISPLAY kb.\n";
+    let scopes = scopes(source);
+    let buffer = scopes.buffers().iter().find(|b| b.name == "tt");
+    let unknown = &buffer.expect("the temp-table has a buffer").unknown;
+    let reasons: Vec<UnknownReason> = unknown.iter().map(|u| u.reason).collect();
+    // `kb` is a field of `dbb.acct` and of `tt`, so of neither for sure.
+    assert_eq!(reasons, [UnknownReason::AmbiguousField]);
+}
+
+#[test]
+fn a_temp_table_like_the_table_of_its_own_name_has_its_fields() {
+    let source = "DEFINE TEMP-TABLE onlya LIKE onlya.\nFIND FIRST onlya.\nDISPLAY x.\n";
+    assert_eq!(fields(source, "x"), ["onlya temp-table onlya"]);
+}
+
+#[test]
+fn a_can_find_of_a_defined_buffer_reads_its_table() {
+    let source = "DEFINE BUFFER b FOR dbb.acct.\nIF CAN-FIND(FIRST b) THEN MESSAGE 1.\n";
+    assert_eq!(reads(source), ["dbb.acct"]);
+}
+
+#[test]
+fn a_field_that_the_table_of_a_can_find_lacks_is_of_an_outer_buffer() {
+    for record in ["onlyb", "b"] {
+        let source = format!(
+            "DEFINE BUFFER b FOR onlyb.\nFIND FIRST dbb.acct.\n\
+             IF CAN-FIND(FIRST {record} WHERE kb = 1) THEN MESSAGE 1.\n"
+        );
+        assert_eq!(fields(&source, "kb"), ["acct dbb.acct"], "{source}");
+    }
+}
+
+#[test]
+fn the_buffer_of_a_can_find_is_not_that_of_the_other_database() {
+    let other = "FIND FIRST dbb.acct.\n\
+                 IF CAN-FIND(FIRST dba.acct WHERE dba.acct.k = dbb.acct.kb) THEN MESSAGE 1.\n";
+    assert_eq!(fields(other, "dbb.acct.kb"), ["acct dbb.acct"]);
+    assert_eq!(fields(other, "dba.acct.k"), Vec::<String>::new());
+    let own = "IF CAN-FIND(FIRST dbb.acct WHERE dbb.acct.kb = 1) THEN MESSAGE 1.\n";
+    assert_eq!(fields(own, "dbb.acct.kb"), Vec::<String>::new());
+}
+
+#[test]
+fn a_buffer_for_an_inherited_temp_table_is_not_one_for_a_database_table() {
+    let source = "DEFINE BUFFER b FOR acct.\nFIND FIRST b.\n";
+    let inherited = Inherited {
+        records: vec![InheritedRecord {
+            name: "acct".to_owned(),
+            kind: InheritedKind::TempTable,
+            table: InheritedTable::TempTable("acct".to_owned()),
+        }],
+        opaque: false,
+    };
+    let tokens = oxabl_lexer::tokenize(source);
+    let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
+    let options = ScopeOptions {
+        dropped: Some(&program.dropped_ranges),
+        ..ScopeOptions::default()
+    };
+    let scopes = oxabl_scope::analyze_tokens_inherited(
+        oxabl_flow::FileInput::new(program.statements, &program.pools, source, &tokens),
+        Some(&pair()),
+        &options,
+        &inherited,
+    );
+    let read: Vec<String> = scopes.reads().iter().map(|r| table(&r.table)).collect();
+    assert_eq!(read, ["temp-table acct"]);
+}
+
+#[test]
+fn a_query_reads_the_tables_that_its_definition_names() {
+    let source = "FIND FIRST dba.acct.\n\
+                  FOR EACH dbb.acct:\n    DEFINE QUERY q FOR acct.\n    GET FIRST q.\nEND.\n";
+    assert_eq!(reads(source), ["dba.acct", "dbb.acct", "dbb.acct"]);
+}
+
+#[test]
+fn a_get_takes_the_lock_of_its_own_table() {
+    let source = "DEFINE QUERY q FOR dba.acct, dbb.acct.\n\
+                  OPEN QUERY q FOR EACH dba.acct NO-LOCK, EACH dbb.acct EXCLUSIVE-LOCK.\n\
+                  GET FIRST q.\n";
+    let scopes = scopes(source);
+    let gets: Vec<(String, Lock)> = scopes
+        .reads()
+        .iter()
+        .filter(|r| r.kind == ReadKind::Get)
+        .map(|r| (table(&r.table), r.lock))
+        .collect();
+    assert_eq!(
+        gets,
+        [
+            ("dba.acct".to_owned(), Lock::Explicit(LockMode::NoLock)),
+            (
+                "dbb.acct".to_owned(),
+                Lock::Explicit(LockMode::ExclusiveLock)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_abbreviated_use_says_how_to_write_the_full_name() {
+    for (source, written, spelling) in [
+        ("FIND FIRST dba.acc.\n", "acc", Some(Spelling::Qualified)),
+        (
+            "FIND FIRST dbb.acct.\nFIND FIRST acc.\n",
+            "acc",
+            Some(Spelling::Plain),
+        ),
+        ("FIND FIRST dba.onl.\n", "onl", Some(Spelling::Plain)),
+        (
+            "DEFINE BUFFER onlya FOR dbb.acct.\nFIND FIRST dba.onl.\n",
+            "onl",
+            Some(Spelling::Qualified),
+        ),
+        (
+            "DEFINE BUFFER b FOR dba.onl.\n",
+            "onl",
+            Some(Spelling::Plain),
+        ),
+        (
+            "IF CAN-FIND(FIRST dba.onl) THEN MESSAGE 1.\n",
+            "onl",
+            Some(Spelling::Plain),
+        ),
+        ("DISPLAY dba.onl.x.\n", "onl", Some(Spelling::Plain)),
+        ("FIND FIRST onlya.\n", "onlya", None),
+    ] {
+        let at = source.rfind(written).expect("the name is in the source");
+        let at = u32::try_from(at).expect("a short source");
+        assert_eq!(scopes(source).spelling_at(at), spelling, "{source}");
+    }
+}
+
+#[test]
+fn a_use_of_a_table_that_is_not_known_has_a_buffer() {
+    for source in [
+        "DEFINE SHARED BUFFER sb FOR xx.acct.\nDISPLAY sb.kb.\n",
+        "DISPLAY xx.acct.kb.\n",
+        "CREATE xx.acct.\n",
+    ] {
+        let scopes = scopes(source);
+        let tables: Vec<String> = scopes
+            .references()
+            .iter()
+            .map(|r| table(&scopes.buffer(r.buffer).table))
+            .collect();
+        assert_eq!(tables, ["not known UnknownQualifier"], "{source}");
+    }
+}
+
+#[test]
+fn the_buffers_of_a_database_trigger_are_of_the_table_of_its_target() {
+    let source = "ON WRITE OF dba.acct NEW BUFFER nb DO:\n    DISPLAY nb.ka.\nEND.\n";
+    assert_eq!(fields(source, "nb.ka"), ["nb dba.acct"]);
+}
+
+#[test]
+fn the_includer_may_hide_the_full_name_in_a_routine_of_an_include() {
+    let source = "PROCEDURE p:\n    FIND FIRST dba.onl.\nEND.\n";
+    let tokens = oxabl_lexer::tokenize(source);
+    let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
+    let at = u32::try_from(source.find("onl").expect("the name")).expect("a short source");
+    for (fragment, expected) in [(false, Spelling::Plain), (true, Spelling::Qualified)] {
+        let options = ScopeOptions {
+            dropped: Some(&program.dropped_ranges),
+            fragment,
+            ..ScopeOptions::default()
+        };
+        let scopes = oxabl_scope::analyze_tokens(
+            oxabl_flow::FileInput::new(program.statements, &program.pools, source, &tokens),
+            Some(&pair()),
+            &options,
+        );
+        assert_eq!(
+            scopes.spelling_at(at),
+            Some(expected),
+            "fragment {fragment}"
+        );
+    }
 }

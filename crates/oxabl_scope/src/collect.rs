@@ -164,6 +164,7 @@ pub(crate) struct DefBuffer {
     /// `FOR TEMP-TABLE tt`.
     pub temp_table: bool,
     pub at: Span,
+    pub table_at: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -1038,7 +1039,16 @@ impl<'a> Collector<'a> {
                 table: table.to_string(),
                 temp_table: false,
                 at: span,
+                table_at: at,
             });
+        }
+    }
+
+    fn temp_table(&mut self, temp_table: DefTempTable) {
+        let like = temp_table.like.is_some();
+        self.out.temp_tables.push(temp_table);
+        if like {
+            self.log(Event::Like(self.out.temp_tables.len() - 1));
         }
     }
 
@@ -1072,6 +1082,7 @@ impl<'a> Collector<'a> {
                     table: pools.ident(*target).to_string(),
                     temp_table: false,
                     at: name.span,
+                    table_at: target.span,
                 }),
                 ParameterType::Handle { .. } => {}
             },
@@ -1083,10 +1094,11 @@ impl<'a> Collector<'a> {
                 is_new_global_shared,
                 ..
             } => {
-                let (table, temp_table) = match target {
-                    BufferTarget::Table(t) => (pools.ident(*t).to_string(), false),
-                    BufferTarget::TempTable(t) => (pools.ident(*t).to_string(), true),
+                let (table_at, temp_table) = match target {
+                    BufferTarget::Table(t) => (*t, false),
+                    BufferTarget::TempTable(t) => (*t, true),
                 };
+                let table = pools.ident(table_at).to_string();
                 let kind = if *is_new_shared || *is_new_global_shared {
                     BufferKind::NewShared
                 } else if *is_shared {
@@ -1101,9 +1113,10 @@ impl<'a> Collector<'a> {
                     table,
                     temp_table,
                     at: name.span,
+                    table_at: table_at.span,
                 });
             }
-            SK::DefineTempTable(def) => self.out.temp_tables.push(DefTempTable {
+            SK::DefineTempTable(def) => self.temp_table(DefTempTable {
                 name: pools.ident(def.name).to_string(),
                 unit,
                 no_undo: def.no_undo,
@@ -1112,10 +1125,7 @@ impl<'a> Collector<'a> {
                     .iter()
                     .map(|f| fold(pools.ident(f.name)))
                     .collect(),
-                like: def
-                    .like_table
-                    .as_ref()
-                    .map(|l| fold(last_segment(pools.ident(*l)))),
+                like: def.like_table.as_ref().map(|l| fold(pools.ident(*l))),
             }),
             _ => {}
         }
@@ -1712,6 +1722,7 @@ impl<'a> Collector<'a> {
                 name,
                 buffers,
             });
+            self.log(Event::Query(self.out.queries.len() - 1));
             return;
         }
         let mut fields = Vec::new();
@@ -1721,10 +1732,10 @@ impl<'a> Collector<'a> {
                 fields.push(fold(self.text(&toks[j + 1])));
             }
             if t.kind == Kind::Like && j == at + 2 && self.name_at(toks, j + 1) {
-                like = Some(fold(last_segment(&self.name_text(toks, j + 1).0)));
+                like = Some(fold(&self.name_text(toks, j + 1).0));
             }
         }
-        self.out.temp_tables.push(DefTempTable {
+        self.temp_table(DefTempTable {
             name,
             unit,
             no_undo: true,
@@ -1829,6 +1840,7 @@ impl<'a> Collector<'a> {
                 name,
                 buffers,
             });
+            self.log(Event::Query(self.out.queries.len() - 1));
         }
         let scan = Scan {
             unit,
@@ -2177,7 +2189,10 @@ impl<'a> Collector<'a> {
             hidden,
             false,
         );
-        self.log(Event::CanFind(self.out.reads.len()));
+        self.log(Event::CanFind {
+            read: self.out.reads.len(),
+            private: private as usize,
+        });
         self.out.reads.push(RawRead {
             unit: sc.unit,
             block: sc.block,

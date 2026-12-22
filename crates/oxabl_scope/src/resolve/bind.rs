@@ -8,15 +8,16 @@ use oxabl_flow::{FileFlow, UnitId, UnitKind as FlowUnit};
 use oxabl_lexer::Token;
 use oxabl_schema::{
     Binding, Bindings, BlockKind, Buffer, Candidates, DatabaseScope, Lookup, LookupKey,
-    NotKnownReason, Operand, Qualifier, Schema, StatementForm, TableId, TableOperand, TaintAt,
-    TriggerEvent, UnitKind, Written, range_operands, range_owner, statement_operands,
+    NotKnownReason, Operand, Place, Qualifier, Schema, Spelling, StatementForm, TableId,
+    TableOperand, TaintAt, TriggerEvent, UnitKind, Written, range_operands, range_owner, spelling,
+    statement_operands,
 };
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
 use super::Resolver;
 use crate::collect::{RawRef, What, fold, last_segment};
-use crate::model::{BufferKind, Table};
+use crate::model::{BufferKind, InheritedKind, Table};
 
 /// One thing the collector read, in source order.
 pub(crate) enum Event<'a> {
@@ -47,8 +48,15 @@ pub(crate) enum Event<'a> {
     },
     /// The table of a buffer of `Collected::buffers`.
     Definition(usize),
-    /// The table of a `CAN-FIND` of `Collected::reads`.
-    CanFind(usize),
+    /// The `LIKE` of a temp-table of `Collected::temp_tables`.
+    Like(usize),
+    /// The buffers of a query of `Collected::queries`.
+    Query(usize),
+    /// A `CAN-FIND`: its read and its buffer in `Collected::privates`.
+    CanFind {
+        read: usize,
+        private: usize,
+    },
     /// The table of `ON <event> OF t`, after the statement.
     OnTable {
         event: TriggerEvent,
@@ -90,6 +98,14 @@ pub(super) struct Answers {
     pub definitions: FxHashMap<usize, Table>,
     /// By index into `Collected::reads`.
     pub reads: FxHashMap<usize, Table>,
+    /// By index into `Collected::privates`.
+    pub privates: FxHashMap<usize, Table>,
+    /// By index into `Collected::temp_tables`.
+    pub likes: FxHashMap<usize, Table>,
+    /// By index into `Collected::queries`, then by the place of the buffer.
+    pub queries: FxHashMap<(usize, usize), Table>,
+    /// By the offset of an abbreviated table name.
+    pub spellings: FxHashMap<u32, Spelling>,
     /// A statement had more operands than oxabl reads: its span.
     pub truncated: Vec<Span>,
 }
@@ -286,7 +302,9 @@ impl<'a> Walk<'_, 'a> {
                 }
             }
             Event::Definition(index) => self.definition(index),
-            Event::CanFind(index) => self.can_find(index),
+            Event::Like(index) => self.like(index),
+            Event::Query(index) => self.query(index),
+            Event::CanFind { read, private } => self.can_find(read, private),
             Event::OnTable { event, table } => {
                 if let Some(meant) = self.record(table) {
                     self.apply(StatementForm::On, Operand::Event(event), meant.effect);
@@ -486,7 +504,11 @@ impl<'a> Walk<'_, 'a> {
                     3 => &folded[1],
                     _ => return,
                 };
-                if privates.contains(&&**qualifier) {
+                let database = (folded.len() == 3).then(|| &*folded[0]);
+                let private = self
+                    .resolver
+                    .private_shadows(r, database, qualifier, &self.answers);
+                if private {
                     return;
                 }
                 match words[..] {
@@ -506,11 +528,49 @@ impl<'a> Walk<'_, 'a> {
         if form == StatementForm::Run && place == Operand::Field {
             place = Operand::FieldArgument;
         }
+        if let Some(table) = &meant.table {
+            let at = match (&r.what, words.len()) {
+                // A field follows the record.
+                (What::Dotted(_), length) => length - 1 - usize::from(field),
+                _ => words.len() - 1,
+            };
+            let before: usize = words[..at].iter().map(|w| w.len() + 1).sum();
+            self.spell(table, words[at], r.at.start, before);
+        }
         self.apply(form, place, meant.effect);
         if let Some(table) = meant.table {
             let answer = Answer { table, field };
             self.answers.refs.insert(index as usize, answer);
         }
+    }
+
+    /// Note how to write the full name of `table`, which the code abbreviates
+    /// as `written`, `before` bytes after `start`.
+    fn spell(&mut self, table: &Table, written: &str, start: u32, before: usize) {
+        let Table::Database { id, name, .. } = table else {
+            return;
+        };
+        if written.len() >= name.len() {
+            return;
+        }
+        let Ok(before) = u32::try_from(before) else {
+            return;
+        };
+        let (resolver, unit) = (self.resolver, self.unit());
+        let hidden = resolver.opaque || resolver.c.fragment;
+        let in_scope = |name: &str| hidden || in_scope(resolver, name, unit);
+        let place = Place {
+            bindings: &self.bindings,
+            in_scope: &in_scope,
+        };
+        let spelling = spelling(self.schema, *id, &place);
+        self.answers.spellings.insert(start + before, spelling);
+    }
+
+    /// [`spell`](Self::spell) for a name in a record position, at `start`.
+    fn spell_record(&mut self, table: &Table, name: &str, start: u32) {
+        let before = name.rfind('.').map_or(0, |at| at + 1);
+        self.spell(table, &name[before..], start, before);
     }
 
     fn header(&mut self, index: u32, form: StatementForm) {
@@ -520,6 +580,9 @@ impl<'a> Walk<'_, 'a> {
         let Some(meant) = self.record(written) else {
             return;
         };
+        if let Some(table) = &meant.table {
+            self.spell_record(table, written, r.at.start);
+        }
         self.open_header(form, meant.effect);
         if let Some(table) = meant.table {
             let answer = Answer {
@@ -555,13 +618,20 @@ impl<'a> Walk<'_, 'a> {
             return;
         }
         let key = fold(last_segment(&d.table));
-        if !d.table.contains('.') && self.resolver.temp_table_in(&key, d.unit).is_some() {
+        // A temp-table, of the file or of a superclass, takes the name first.
+        let inherited = self.resolver.inherited.get(key.as_str());
+        let temp_table = self.resolver.temp_table_in(&key, d.unit).is_some()
+            || inherited.is_some_and(|r| r.kind == InheritedKind::TempTable);
+        if !d.table.contains('.') && temp_table {
             return;
         }
         let meant = match d.table.split_once('.') {
             Some((q, t)) => qualified(self.schema, q, t),
             None => unbound(self.resolver, self.schema, &self.bindings, &d.table),
         };
+        if let Some(table) = &meant.table {
+            self.spell_record(table, &d.table, d.table_at.start);
+        }
         if d.kind != BufferKind::Trigger {
             self.apply(form, Operand::Record, meant.effect);
         }
@@ -570,7 +640,7 @@ impl<'a> Walk<'_, 'a> {
         }
     }
 
-    fn can_find(&mut self, index: usize) {
+    fn can_find(&mut self, index: usize, private: usize) {
         let read = &self.resolver.c.reads[index];
         self.pending.take(read.at.start);
         let Some(meant) = self.record(&read.name) else {
@@ -578,7 +648,41 @@ impl<'a> Walk<'_, 'a> {
         };
         // `CAN-FIND` binds nothing: its cell is `none` in every unit.
         if let Some(table) = meant.table {
+            self.spell_record(&table, &read.name, read.at.start);
+            self.answers.privates.insert(private, table.clone());
             self.answers.reads.insert(index, table);
+        }
+    }
+
+    /// The `LIKE` of a temp-table, which binds nothing. It skips a
+    /// `DEFINE BUFFER` name and the temp-table that it defines.
+    fn like(&mut self, index: usize) {
+        let temp_table = &self.resolver.c.temp_tables[index];
+        let Some(like) = &temp_table.like else {
+            return;
+        };
+        let other = self.resolver.temp_table_in(like, temp_table.unit);
+        if !like.contains('.') && other.is_some_and(|other| other != index) {
+            return;
+        }
+        let meant = match like.split_once('.') {
+            Some((q, t)) => qualified(self.schema, q, t),
+            None => unbound(self.resolver, self.schema, &self.bindings, like),
+        };
+        if let Some(table) = meant.table {
+            self.answers.likes.insert(index, table);
+        }
+    }
+
+    /// The buffers of `DEFINE QUERY` and `OPEN QUERY`, for the `GET`s that
+    /// read them elsewhere. The operands of the statement bind them.
+    fn query(&mut self, index: usize) {
+        let query = &self.resolver.c.queries[index];
+        for (place, name) in query.buffers.iter().enumerate() {
+            let table = self.record(name).and_then(|meant| meant.table);
+            if let Some(table) = table {
+                self.answers.queries.insert((index, place), table);
+            }
         }
     }
 

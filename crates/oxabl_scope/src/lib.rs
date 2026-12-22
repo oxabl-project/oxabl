@@ -75,7 +75,7 @@ pub use model::{
 
 use oxabl_ast::{AstPools, Span, StmtList};
 use oxabl_flow::{FileInput, FlowOptions, UnitId};
-use oxabl_schema::Schema;
+use oxabl_schema::{Schema, Spelling};
 use rustc_hash::FxHashMap;
 
 /// References past this many in one file make every answer Unknown.
@@ -116,6 +116,7 @@ pub struct FileScopes {
     updates: Vec<BlockUpdate>,
     write_unknowns: Vec<BlockUnknown>,
     unknown: Vec<Unknown>,
+    spellings: FxHashMap<u32, Spelling>,
 }
 
 impl FileScopes {
@@ -137,6 +138,13 @@ impl FileScopes {
     /// One buffer.
     pub fn buffer(&self, id: BufferId) -> &Buffer {
         &self.buffers[id.index()]
+    }
+
+    /// How to write the full name of the table that the abbreviated table
+    /// name at byte offset `at` means, so that it means the same table there.
+    /// `None` for every other offset, and in a schema of one database.
+    pub fn spelling_at(&self, at: u32) -> Option<Spelling> {
+        self.spellings.get(&at).copied()
     }
 
     /// Every record read, in source order.
@@ -552,5 +560,6 @@ pub fn analyze_flow_inherited(
         updates,
         write_unknowns,
         unknown: file_unknown,
+        spellings: res.spellings,
     }
 }
