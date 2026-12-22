@@ -9524,7 +9524,9 @@ impl<'a> ResolveWalker<'a> {
         let qualifier = self.ctx.pools.expr(qualifier_id);
         // With two or more databases, `x` of `x.y` may be a database.
         let position = match &qualifier.kind {
-            ExpressionKind::Identifier(qid) if self.ctx.schema.is_multi() => {
+            ExpressionKind::Identifier(qid)
+                if self.ctx.schema_loaded && self.ctx.schema.is_multi() =>
+            {
                 let x = self.ctx.pools.ident(*qid);
                 let span = Span {
                     start: qid.span.start,
