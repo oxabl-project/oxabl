@@ -437,7 +437,12 @@ fn a_rename_is_refused_while_a_use_names_no_known_database() {
             ("x.p", "FIND FIRST xx.acct NO-LOCK.\n"),
         ],
     );
-    refused(&root, ("db/dba.df", "\"acct\""), "ledger", "x.p");
+    refused(
+        &root,
+        ("db/dba.df", "\"acct\""),
+        "ledger",
+        "could not place",
+    );
     fs::remove_file(root.join("x.p")).unwrap();
     goes_through(&root, ("db/dba.df", "\"acct\""), "ledger");
 }
@@ -454,7 +459,12 @@ fn a_rename_is_refused_while_a_use_is_ambiguous() {
             ("either.p", "FIND FIRST acct NO-LOCK.\n"),
         ],
     );
-    refused(&root, ("db/dba.df", "\"acct\""), "ledger", "either.p");
+    refused(
+        &root,
+        ("db/dba.df", "\"acct\""),
+        "ledger",
+        "can be either table",
+    );
     fs::remove_file(root.join("either.p")).unwrap();
     goes_through(&root, ("db/dba.df", "\"acct\""), "ledger");
 }
@@ -727,7 +737,12 @@ fn an_edited_use_that_a_database_with_no_file_leaves_open_refuses() {
             ("a.p", "FIND FIRST customer NO-LOCK.\n"),
         ],
     );
-    refused(&root, ("db/ledger.df", "\"customer\""), "patron", "a.p");
+    refused(
+        &root,
+        ("db/ledger.df", "\"customer\""),
+        "patron",
+        "are not certain",
+    );
     fs::write(root.join("a.p"), "FIND FIRST ledger.customer NO-LOCK.\n").unwrap();
     goes_through(&root, ("db/ledger.df", "\"customer\""), "patron");
 }
