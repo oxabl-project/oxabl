@@ -243,7 +243,7 @@ pub(crate) fn configured_files(
     let (files, warnings) = configured_schema_files(
         &workspace.config,
         &workspace.settings.root,
-        &ConfigOverrides::default(),
+        &ConfigOverrides::from_environment(),
     );
     for warning in &warnings {
         eprintln!("warning: {warning}");

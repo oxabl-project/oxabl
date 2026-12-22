@@ -94,6 +94,7 @@ mod references_lsp;
 mod related_information_lsp;
 mod rename_lsp;
 mod schema_cache_lsp;
+mod schema_layout_df_lsp;
 mod schema_lsp;
 mod schema_rename_lsp;
 mod schema_usage_hover_lsp;

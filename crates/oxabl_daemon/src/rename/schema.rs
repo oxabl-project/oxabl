@@ -418,13 +418,13 @@ fn df_mode(session_root: &Path, files: &[PathBuf], reasons: &mut Vec<String>) ->
             return DfMode::InPlace;
         }
     };
-    let Some(delta) = configured else {
+    let Some(delta) = configured.as_ref().and_then(|delta| delta.single()) else {
         return DfMode::InPlace;
     };
     let anchored = if delta.is_absolute() {
-        delta.clone()
+        delta.to_path_buf()
     } else {
-        session_root.join(&delta)
+        session_root.join(delta)
     };
     let canonical = crate::canonical_path(&anchored);
     match files

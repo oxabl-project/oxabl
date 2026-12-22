@@ -947,6 +947,7 @@ mod tests {
             root_extensions: None,
             encoding: None,
             schema_files: Vec::new(),
+            schema_databases: Vec::new(),
             preprocessor: Environment::default(),
             build: BuildSuggestion::default(),
             report: Vec::new(),

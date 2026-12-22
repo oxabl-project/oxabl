@@ -578,6 +578,12 @@ pub struct PreprocessorConfig {
     /// `{ ledger = "ORACLE" }`. A database that is not named here is `PROGRESS`.
     pub database_types: BTreeMap<String, String>,
 
+    /// The aliases that a session creates before it compiles, each with the
+    /// logical name of its database, for example `{ app = "ledger" }`.
+    /// `LDBNAME`, `DBTYPE` and `CONNECTED` of an alias answer for its database.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub aliases: BTreeMap<String, String>,
+
     /// Which of the keys with a default the configuration sets. Set when
     /// `oxabl.toml` is read, never from a key of its own.
     #[serde(skip)]
@@ -619,6 +625,7 @@ impl Default for PreprocessorConfig {
             databases: None,
             inferred_databases: None,
             database_types: BTreeMap::new(),
+            aliases: BTreeMap::new(),
             stated: StatedEnvironment::default(),
         }
     }
@@ -857,6 +864,21 @@ impl Default for SourcesConfig {
     }
 }
 
+/// The longest logical name or alias that OpenEdge takes, in characters.
+pub const LOGICAL_NAME_MAX: usize = 32;
+
+/// Whether `name` can be the logical name or an alias of a database. OpenEdge
+/// refuses an empty name, one over [`LOGICAL_NAME_MAX`] characters, one that
+/// does not start with a letter, and `.`, `/`, `{` and `}`. A `\`, white space
+/// or a control character would break a path or a line of the worker protocol.
+pub fn is_logical_name(name: &str) -> bool {
+    name.chars().next().is_some_and(char::is_alphabetic)
+        && name.chars().count() <= LOGICAL_NAME_MAX
+        && !name.chars().any(|c| {
+            matches!(c, '.' | '/' | '\\' | '{' | '}') || c.is_whitespace() || c.is_control()
+        })
+}
+
 /// The `[workspace.schema]` section.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -866,9 +888,59 @@ pub struct SchemaConfig {
     pub files: Vec<PathBuf>,
     /// The delta file that a rename of a table or a field appends its `RENAME`
     /// directive to. It must be one of `files`. Without it, a rename changes the
-    /// `ADD` directives in place.
+    /// `ADD` directives in place. A project with two or more databases may give a
+    /// list with one file for each database.
     #[serde(default)]
-    pub delta: Option<PathBuf>,
+    pub delta: Option<SchemaDelta>,
+    /// The database of a file or folder of `files`, keyed by its path as written
+    /// there, for a file whose name without `.df` is not the logical name of its
+    /// database. A list gives one schema to two or more databases.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub database: BTreeMap<String, DatabaseNames>,
+}
+
+/// `[workspace.schema].delta`: one delta file, or a list of them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum SchemaDelta {
+    One(PathBuf),
+    Many(Vec<PathBuf>),
+}
+
+impl SchemaDelta {
+    pub fn paths(&self) -> &[PathBuf] {
+        match self {
+            SchemaDelta::One(path) => std::slice::from_ref(path),
+            SchemaDelta::Many(paths) => paths,
+        }
+    }
+
+    /// The delta of a project with one name space. A list of two or more names
+    /// none, because a choice among them could be wrong.
+    pub fn single(&self) -> Option<&Path> {
+        match self.paths() {
+            [path] => Some(path),
+            _ => None,
+        }
+    }
+}
+
+/// A value of `[workspace.schema.database]`: a name of
+/// `[workspace.preprocessor] databases`, or a list of them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum DatabaseNames {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl DatabaseNames {
+    pub fn names(&self) -> &[String] {
+        match self {
+            DatabaseNames::One(name) => std::slice::from_ref(name),
+            DatabaseNames::Many(names) => names,
+        }
+    }
 }
 
 impl WorkspaceConfig {
@@ -1112,6 +1184,56 @@ files = ["schema/sports2000.df"]
     }
 
     #[test]
+    fn the_keys_of_two_databases_take_a_name_or_a_list() {
+        let toml = r#"
+[workspace]
+name = "p"
+
+[workspace.schema]
+files = ["db/dba.df", "db/shared.df"]
+delta = ["db/dba-changes.df", "db/dbb-changes.df"]
+
+[workspace.schema.database]
+"db/dba.df" = "dba"
+"db/shared.df" = ["dba", "dbb"]
+
+[workspace.preprocessor]
+databases = ["dba", "dbb"]
+aliases = { app = "dba" }
+"#;
+        let config = WorkspaceConfig::from_toml(toml).unwrap();
+        let schema = &config.workspace.schema;
+        let delta = schema.delta.as_ref().unwrap();
+        assert_eq!(delta.paths().len(), 2);
+        assert_eq!(delta.single(), None);
+        assert_eq!(schema.database["db/dba.df"].names(), ["dba"]);
+        assert_eq!(schema.database["db/shared.df"].names(), ["dba", "dbb"]);
+        assert_eq!(config.workspace.preprocessor.aliases["app"], "dba");
+
+        let one = SchemaDelta::Many(vec![PathBuf::from("d.df")]);
+        assert_eq!(one.single(), Some(Path::new("d.df")));
+    }
+
+    #[test]
+    fn a_project_that_sets_no_new_key_serializes_as_before() {
+        let toml = r#"
+[workspace]
+name = "p"
+
+[workspace.schema]
+files = ["a.df"]
+delta = "a.df"
+"#;
+        let config = WorkspaceConfig::from_toml(toml).unwrap();
+        let schema = toml::Value::try_from(&config.workspace.schema).unwrap();
+        let keys: Vec<&String> = schema.as_table().unwrap().keys().collect();
+        assert_eq!(keys, ["delta", "files"]);
+        assert_eq!(schema["delta"].as_str(), Some("a.df"));
+        let preprocessor = toml::Value::try_from(&config.workspace.preprocessor).unwrap();
+        assert!(!preprocessor.as_table().unwrap().contains_key("aliases"));
+    }
+
+    #[test]
     fn the_delta_of_the_schema_is_a_path_and_is_absent_by_default() {
         let toml = r#"
 [workspace]
@@ -1124,7 +1246,7 @@ delta = "schema/delta.df"
         let config = WorkspaceConfig::from_toml(toml).unwrap();
         assert_eq!(
             config.workspace.schema.delta,
-            Some(PathBuf::from("schema/delta.df"))
+            Some(SchemaDelta::One(PathBuf::from("schema/delta.df")))
         );
         let config = WorkspaceConfig::from_toml("[workspace]\nname = \"p\"\n").unwrap();
         assert_eq!(config.workspace.schema.delta, None);

@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use oxabl_pipeline::SchemaLayout;
 use oxabl_workspace::{WorkspaceConfig, normalize_root_extensions, normalize_run_extensions};
 
 use super::probe::hash_file;
@@ -26,13 +27,14 @@ fn option<T>(encoder: &mut Encoder, value: Option<&T>, each: impl FnOnce(&mut En
 
 /// The hash of everything besides file contents that decides what an analysis
 /// finds: the oxabl version, the hash of the running executable, the source
-/// and preprocessor settings and the schema files. When it changes, every node
-/// is analysed again.
+/// and preprocessor settings, the schema files and their databases. When it
+/// changes, every node is analysed again.
 pub fn analysis_identity(
     binary: &[u8; 32],
     config: &WorkspaceConfig,
     settings: &BuildSettings,
     schema_files: &[PathBuf],
+    layout: &SchemaLayout,
 ) -> [u8; 32] {
     let sources = &config.workspace.sources;
     let preprocessor = &config.workspace.preprocessor;
@@ -78,11 +80,32 @@ pub fn analysis_identity(
         encoder.str(name);
         encoder.str(kind);
     }
+    // No bytes without an alias, so a project that declares none keeps its
+    // identity.
+    if !preprocessor.aliases.is_empty() {
+        encoder.str("aliases");
+        encoder.u64(preprocessor.aliases.len() as u64);
+        for (alias, database) in &preprocessor.aliases {
+            encoder.str(alias);
+            encoder.str(database);
+        }
+    }
 
     encoder.str("schema");
     encoder.list(schema_files, |e, file| {
         e.str(&text(file));
         e.hash(&hash_file(file, false));
     });
+    // No bytes for one database, so such a project keeps its identity.
+    if let SchemaLayout::Multi(multi) = layout {
+        encoder.str("databases");
+        encoder.list(&multi.databases, |e, database| {
+            e.str(&database.name);
+            e.list(&database.files, |e, file| {
+                e.u64(u64::from(file.id.raw()));
+            });
+        });
+        // Each alias is in the preprocessor part above.
+    }
     encoder.finish(CONTEXT)
 }

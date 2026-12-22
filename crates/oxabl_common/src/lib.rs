@@ -11,6 +11,7 @@ mod source_map;
 pub mod stack;
 mod system_handles;
 mod test_counts;
+pub mod test_hooks;
 #[doc(hidden)]
 pub mod test_tally;
 mod virtual_span;

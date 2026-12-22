@@ -110,6 +110,7 @@ mod hierarchy;
 mod hints;
 mod includers;
 mod keyword_docs;
+mod layout;
 mod lint;
 mod navigate;
 mod outline;
@@ -149,6 +150,7 @@ pub use hierarchy::{
 };
 pub use hints::{HintKinds, InlayHint, InlayKind};
 pub use includers::{IncluderPools, PoolVerdict};
+pub use layout::{MultiLayout, SchemaLayout};
 pub use lint::{
     Expansion, LintPipeline, LintResult, NotObserving, ObservedEdges, SharedRun,
     encrypted_root_diagnostics,

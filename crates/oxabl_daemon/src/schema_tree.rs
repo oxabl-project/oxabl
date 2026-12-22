@@ -18,8 +18,8 @@ use oxabl_daemon_protocol::{
     SchemaTreeTrigger, SchemaTreeView, method,
 };
 use oxabl_pipeline::{
-    ROOT_FILE_ID, SchemaDatabase, SchemaField, SchemaIndex, SchemaProblem, SchemaSequence,
-    SchemaTable, SchemaTrigger, SchemaView, schema_view_table, schema_view_until,
+    ConfigOverrides, ROOT_FILE_ID, SchemaDatabase, SchemaField, SchemaIndex, SchemaProblem,
+    SchemaSequence, SchemaTable, SchemaTrigger, SchemaView, schema_view_table, schema_view_until,
 };
 use oxabl_schema::{AttributeValue, DfTree, parse_df_tree};
 use serde_json::Value;
@@ -51,16 +51,17 @@ pub fn answer(
             root.display()
         )));
     }
+    let overrides = ConfigOverrides::from_environment();
     let answer = match &request.table {
         Some(query) => {
-            let found = schema_view_table(anchor, &query.database, &query.table)
+            let found = schema_view_table(anchor, &overrides, &query.database, &query.table)
                 .map_err(MethodError::invalid_params)?;
             SchemaTreeAnswer::Table(
                 found.map(|(database, table)| table_answer(&database, table, request.attributes)),
             )
         }
         None => {
-            let Some(view) = schema_view_until(anchor, stop) else {
+            let Some(view) = schema_view_until(anchor, &overrides, stop) else {
                 return Ok(None);
             };
             // Building the answer of a large schema costs more than reading it.
