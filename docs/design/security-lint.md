@@ -9,6 +9,47 @@ The `security` group holds rules about what a program may do to the database: sw
 - Every rule has a help text and a security severity in its metadata (`RuleMeta::help`, `RuleMeta::security_severity`). The severity is the value of the SARIF property `security-severity`: critical 9.5, high 8.0, medium 5.5, review 3.0. oxabl writes no SARIF yet (#904). `crates/oxabl/skill/references/rules.md` shows the value of each rule.
 - Every rule reports at `warning` until it is measured on real code. A rule that reports at `error` and is often wrong makes every project that adopts it record thousands of findings first.
 
+## Codes
+
+#942 gives the code ABLSEC017 and the name `integrity-bypass` to the two statements of #812 and #813. They are two issues with different facts and silence conditions, so each has its own rule and code: a project can turn one off and keep the other.
+
+| Code | Name | security-severity |
+|---|---|---|
+| ABLSEC017 | `triggers-disabled` | medium |
+
+## Include files
+
+A security rule judges a statement by the file that holds it. For a statement in an include file, that is the include, whichever program includes it: the include is the code that a reviewer changes, and one policy entry then covers every includer. The finding is reported once, in the include.
+
+The include is also checked alone. Where it cannot show the finding alone (the table name is an include argument), `oxabl check` reports it at the `{...}` site of the includer. `oxabl lsp` and the daemon do not run includes, so they do not show that second case. This is the same for every rule that uses this route.
+
+## ABLSEC017 `triggers-disabled` (#812)
+
+`DISABLE TRIGGERS FOR LOAD OF` or `FOR DUMP OF` switches off the schema triggers of a table for the rest of the session's run of the procedure. A check or an audit that lives in a trigger then does not run.
+
+It reports the statement when the loaded schema gives the table a trigger that the statement switches off:
+
+| Statement | Triggers that count |
+|---|---|
+| `FOR DUMP OF` | `FIND` |
+| `FOR LOAD OF` | `CREATE`, `WRITE`, `DELETE`, `ASSIGN` of a field, `REPLICATION-CREATE`, `REPLICATION-WRITE`, `REPLICATION-DELETE` |
+| `FOR LOAD OF ... ALLOW-REPLICATION` | `CREATE`, `WRITE`, `ASSIGN` of a field |
+
+It is silent:
+
+- with no schema, and for a table that the schema does not show;
+- for a table with no trigger that the statement switches off;
+- in a file that the policy allows.
+
+The policy is one list for the workspace. A directory override cannot change it:
+
+```toml
+[workspace.lint.security]
+disable-triggers = ["load/**"]
+```
+
+A glob is relative to the `oxabl.toml` directory, `*` stays in one directory, `**` crosses directories, letter case does not matter, and a directory that matches selects every file below it. Source with no file, or with a file outside the workspace, is not allowed. A pattern that is not a glob gives a warning and is ignored.
+
 ## Lessons that bind later rules
 
 These come from the first attempt at the group (#942).

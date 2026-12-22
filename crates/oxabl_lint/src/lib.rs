@@ -87,6 +87,7 @@
 //! | IG002 | [`create_misses_unique_key`] | `strict.integrity`   | a `CREATE` that leaves every field of a unique index at its initial value (error 132 at the second record) |
 //! | IG003 | [`valexp_bypassed`]         | `strict.integrity`    | an assignment, `BUFFER-COPY` or `IMPORT` of a field with a `VALEXP`, which only `UPDATE`, `SET` and `PROMPT-FOR` run |
 //! | ST001 | [`abbreviated_schema_name`] | `style`               | a table or field name written as a proper prefix of its schema name (it has a fix) |
+//! | ABLSEC017 | [`triggers_disabled`]   | `security`            | `DISABLE TRIGGERS` for a table that has a schema trigger which the statement switches off |
 //!
 //! The `HD` rules read one analysis of the file's dynamic objects
 //! (`oxabl_handles`), the `LK` rules and `TX001`-`TX005` one analysis of
@@ -129,8 +130,8 @@ pub use registry::{
     SecuritySeverity, Stability, groups,
 };
 pub use rules::{
-    CL001, CL002, CL003, CL004, CL005, CL006, CL007, DB001, DB002, DB005, DB006, DB007, HD001,
-    HD002, HD003, HD004, HD005, IG001, IG002, IG003, LINT0001, LINT0002, LINT0003, LINT0004,
+    ABLSEC017, CL001, CL002, CL003, CL004, CL005, CL006, CL007, DB001, DB002, DB005, DB006, DB007,
+    HD001, HD002, HD003, HD004, HD005, IG001, IG002, IG003, LINT0001, LINT0002, LINT0003, LINT0004,
     LINT0005, LINT0006, LINT0007, LINT0008, LINT0009, LINT0010, LK001, LK002, LK003, LK004, NL001,
     NL002, NL003, NL004, NL005, ST001, TX001, TX002, TX003, TX004, TX005, TX006,
     abbreviated_schema_name, assigned_but_never_read, block_var_used_outside, break_group_skipped,
@@ -140,10 +141,10 @@ pub use rules::{
     lock_outlives_transaction, lock_upgrade_in_loop, locked_never_true, member_call_mismatch,
     memptr_not_freed, missing_no_undo, missing_return, missing_widget_pool, nullable_db_field,
     persistent_procedure_leak, procedure_wide_transaction, run_value, scope_widened, shared_state,
-    signature_mismatch, transaction_spans_call, transaction_spans_ui, type_mismatch_assignment,
-    undefined_symbol, unknown_in_comparison, unknown_member, unknown_propagation,
-    unknown_table_or_field, unknown_use_index, unresolved_call, unused_variable, valexp_bypassed,
-    whole_index_scan,
+    signature_mismatch, transaction_spans_call, transaction_spans_ui, triggers_disabled,
+    type_mismatch_assignment, undefined_symbol, unknown_in_comparison, unknown_member,
+    unknown_propagation, unknown_table_or_field, unknown_use_index, unresolved_call,
+    unused_variable, valexp_bypassed, whole_index_scan,
 };
 pub use shared::{CalleeSummaries, RunShared};
 

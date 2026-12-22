@@ -48,8 +48,8 @@ use oxabl_preprocessor::{
 };
 use oxabl_schema::Schema;
 use oxabl_semantic::{
-    AnalysisContext, NullIndex, Semantic, SourceContext, WorkspaceIndex, analyze_file,
-    analyze_file_untyped,
+    AnalysisContext, IncludedSources, NullIndex, Semantic, SourceContext, WorkspaceIndex,
+    analyze_file, analyze_file_untyped,
 };
 use oxabl_workspace::{FileSystem, PreprocessorConfig, is_include_fragment};
 use rustc_hash::FxHashMap;
@@ -364,6 +364,19 @@ struct IncludedFile {
     site: Option<Span>,
     /// The expanded text it and everything it includes became.
     virt: Span,
+}
+
+impl IncludedSources for ExpandedFile {
+    fn included_path(&self, offset: u32) -> Option<&Path> {
+        // An expansion's region holds those of the includes it names, and it
+        // comes before them in the list.
+        self.included
+            .iter()
+            .rev()
+            .filter(|entry| entry.virt.start <= offset && offset < entry.virt.end)
+            .min_by_key(|entry| entry.virt.end - entry.virt.start)
+            .map(|entry| entry.path.as_path())
+    }
 }
 
 /// One expansion of an include file, as [`ExpandedFile::include_expansions`]
@@ -2408,6 +2421,7 @@ fn lint_context<'a>(
 ) -> AnalysisContext<'a> {
     let mut ctx = AnalysisContext::new(expanded.root, &expanded.text, schema, pools)
         .with_include_regions(include_spans)
+        .with_included_sources(expanded)
         .with_source_context(source_context)
         .with_tokens(tokens)
         .with_elided(expanded.elided_offsets())

@@ -89,6 +89,24 @@ These rules compare the fields that a statement reads and writes with the schema
 | IG003 | `valexp-bypassed` | `strict.integrity` | warning | An assignment (`t.f = x`, `ASSIGN`), a `BUFFER-COPY` or `RAW-TRANSFER` into the record, or an `IMPORT` of a field or of a whole record, that writes a field that has a `VALEXP` in the schema. OpenEdge runs a field `VALEXP` only for `UPDATE`, `SET` and `PROMPT-FOR`; the other statements store any value with no message. A later `VALIDATE` does not run it, so it does not silence the finding. Silent for `UPDATE`, `SET` and `PROMPT-FOR`, for the screen form `ASSIGN t.f.` (no `=`; pending OpenEdge confirmation), for the `VALEXP` of a table (the validation of a `DELETE`), and for a temp-table. The finding sits on the field, or on the buffer of a `BUFFER-COPY`, a `RAW-TRANSFER` or an `IMPORT` of a record. |
 | ST001 | `abbreviated-schema-name` | `style` | warning | A database table or field name written as a proper prefix of its schema name (`customer.CustNa` for `CustName`, `FIND FIRST cust` for `customer`). The compiler accepts it while one name has the prefix, and a new field or table with the same prefix makes it ambiguous. Has a preferred fix, `Write CustName`, so `--fix` writes the full name. No fix for a name in an include file or in text that a preprocessor value wrote. Silent for a temp-table and its fields, for a table name when the file declares a temp-table, work-table or buffer with the full name of the table, for a name that the scope analysis does not resolve to one field or table, and for a bare word that is only a prefix of a field. |
 
+## Security rules (opt-in, preview, default warning)
+
+`enable = ["security"]` turns the group on; `enable = ["strict"]` does not. `security-severity` is the SARIF property: 9.5 critical, 8.0 high, 5.5 medium, 3.0 review.
+
+| Code | Name | Group | security-severity | Reports |
+|---|---|---|---|---|
+| ABLSEC017 | `triggers-disabled` | `security` | 5.5 | `DISABLE TRIGGERS FOR LOAD OF` or `FOR DUMP OF` a table with a schema trigger that the statement switches off, in a file that `disable-triggers` does not allow. Silent with no schema or for a table that the schema does not show. Needs a schema. |
+
+The paths that may switch off triggers are globs, relative to the `oxabl.toml` directory. They name the file that holds the statement, which for an include is the include:
+
+```toml
+[workspace]
+name = "acme"
+
+[workspace.lint.security]
+disable-triggers = ["load/**"]
+```
+
 ## Schema rules (.df files)
 
 These rules read a `.df` schema file, not ABL. `oxabl check <dir>` lints the `.df` files that `[workspace.schema].files` names (a directory entry expands to its files) when they are under `<dir>` and no `[workspace.sources].exclude` pattern covers them. `oxabl check <file>.df` lints that file, also when no configuration names it. A `.df` that the walk meets and nothing names is never read: it can be an old dump. Each file is judged as it is after its own directives, on top of the files named before it.

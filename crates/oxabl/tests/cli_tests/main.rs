@@ -109,6 +109,7 @@ mod schema_diff_cli;
 mod schema_named_twice_cli;
 mod schema_rename_cli;
 mod schema_rules_cli;
+mod security_cli;
 mod skill_cli;
 mod skill_drift;
 mod skill_rules;

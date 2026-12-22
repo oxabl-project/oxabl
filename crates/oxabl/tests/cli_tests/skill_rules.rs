@@ -55,6 +55,8 @@ struct Stated {
     name: String,
     group: String,
     severity: String,
+    /// The SARIF `security-severity` value, for a security rule only.
+    security: Option<String>,
 }
 
 /// Problems of `markdown` against the registry, one message each.
@@ -63,7 +65,12 @@ fn problems(markdown: &str) -> Vec<String> {
     let registry = Registry::builtin();
     let mut stated: BTreeMap<String, Stated> = BTreeMap::new();
 
-    for title in ["Core rules", "Strict rules", "Schema rules"] {
+    for title in [
+        "Core rules",
+        "Strict rules",
+        "Security rules",
+        "Schema rules",
+    ] {
         let Some(text) = section(markdown, title) else {
             problems.push(format!("rules.md has no `## {title}` section"));
             continue;
@@ -76,6 +83,7 @@ fn problems(markdown: &str) -> Vec<String> {
                     name,
                     group: "default".into(),
                     severity: cells[2].clone(),
+                    security: None,
                 }
             } else if title == "Schema rules" {
                 // | Code | Name | Group | Default | Reports |
@@ -83,6 +91,16 @@ fn problems(markdown: &str) -> Vec<String> {
                     name,
                     group: cells[2].clone(),
                     severity: cells[3].clone(),
+                    security: None,
+                }
+            } else if title == "Security rules" {
+                // | Code | Name | Group | security-severity | Reports |, all
+                // default to warning
+                Stated {
+                    name,
+                    group: cells[2].clone(),
+                    severity: "warning".into(),
+                    security: Some(cells[3].clone()),
                 }
             } else {
                 // | Code | Name | Group | Reports |, all default to warning
@@ -90,6 +108,7 @@ fn problems(markdown: &str) -> Vec<String> {
                     name,
                     group: cells[2].clone(),
                     severity: "warning".into(),
+                    security: None,
                 }
             };
             if stated.insert(code.clone(), entry).is_some() {
@@ -125,6 +144,13 @@ fn problems(markdown: &str) -> Vec<String> {
                         meta.code,
                         s.severity,
                         meta.default_severity.as_str()
+                    ));
+                }
+                let score = meta.security_severity.map(|s| s.score().to_string());
+                if s.security != score {
+                    problems.push(format!(
+                        "rules.md gives {} the security-severity {:?}, oxabl {score:?}",
+                        meta.code, s.security
                     ));
                 }
                 let strict = meta.group.starts_with("strict.");

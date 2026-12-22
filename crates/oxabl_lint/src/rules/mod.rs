@@ -37,6 +37,7 @@ pub mod shared_state;
 pub mod signature_mismatch;
 pub mod transaction_spans_call;
 pub mod transaction_spans_ui;
+pub mod triggers_disabled;
 pub mod type_mismatch_assignment;
 pub mod undefined_symbol;
 pub mod unknown_in_comparison;
@@ -166,6 +167,9 @@ pub const IG001: &str = "IG001";
 pub const IG002: &str = "IG002";
 /// Diagnostic code for `valexp-bypassed` (IG003).
 pub const IG003: &str = "IG003";
+
+/// Diagnostic code for `triggers-disabled` (ABLSEC017).
+pub const ABLSEC017: &str = "ABLSEC017";
 
 /// Diagnostic code for `abbreviated-schema-name` (ST001).
 pub const ST001: &str = "ST001";

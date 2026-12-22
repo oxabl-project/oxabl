@@ -46,6 +46,7 @@ mod method_call_chain_arguments;
 mod overview_lists_every_rule;
 mod record_field_resolution;
 mod registry;
+mod security;
 mod sequences;
 mod skipped_tail_reads;
 mod stream_io_file_name;

@@ -120,6 +120,14 @@ impl SourceContext {
     }
 }
 
+/// Which include file wrote a part of an expanded source.
+pub trait IncludedSources: std::fmt::Debug + Sync {
+    /// The include file whose expansion holds `offset` of
+    /// [`AnalysisContext::source`], the innermost one, or `None` for the root
+    /// file's own text.
+    fn included_path(&self, offset: u32) -> Option<&std::path::Path>;
+}
+
 /// Input to [`analyze_file`] and the per-pass entry points.
 ///
 /// The context never takes ownership of any data — the caller holds the AST,
@@ -167,6 +175,9 @@ pub struct AnalysisContext<'a> {
     /// and disjoint. Empty when nothing was expanded or the source is the
     /// root's own text.
     pub include_regions: &'a [Span],
+    /// The include file that wrote each part of [`source`](Self::source), for a
+    /// rule that judges a statement by the file that holds it.
+    pub included: Option<&'a dyn IncludedSources>,
     /// Lower-cased class name prefixes from `[build.external_packages]` that
     /// external libraries may supply.
     pub external_packages: &'a [String],
@@ -226,6 +237,7 @@ impl<'a> AnalysisContext<'a> {
             lint_severities: LintSeverityMap::new(),
             source_context: SourceContext::CompilationUnit,
             include_regions: &[],
+            included: None,
             external_packages: &[],
             workspace_class_listing_opaque: false,
             parse_recovered: false,
@@ -289,6 +301,12 @@ impl<'a> AnalysisContext<'a> {
     /// Record which parts of the source an include file wrote (builder-style).
     pub fn with_include_regions(mut self, regions: &'a [Span]) -> Self {
         self.include_regions = regions;
+        self
+    }
+
+    /// Record which include file wrote each part of the source (builder-style).
+    pub fn with_included_sources(mut self, included: &'a dyn IncludedSources) -> Self {
+        self.included = Some(included);
         self
     }
 

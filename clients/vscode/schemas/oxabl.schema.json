@@ -696,6 +696,20 @@
                 "type": "object"
               },
               "type": "array"
+            },
+            "security": {
+              "additionalProperties": false,
+              "description": "What the rules of the `security` group allow. One table for the whole workspace: an override cannot change it.",
+              "properties": {
+                "disable-triggers": {
+                  "description": "Files that may use `DISABLE TRIGGERS` (`triggers-disabled`).",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "type": "object"
             }
           },
           "type": "object"

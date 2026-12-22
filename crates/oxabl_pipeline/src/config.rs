@@ -839,10 +839,13 @@ fn derive(
 
     let (lint_severities, rejected_patterns) = config.workspace.lint.to_severity_map_at(root);
     warnings.extend(rejected_patterns.into_iter().map(|r| {
-        ConfigWarning::Lint(if r.pattern.is_empty() {
-            format!("ignoring override: {}", r.reason)
-        } else {
-            format!("ignoring override pattern `{}`: {}", r.pattern, r.reason)
+        ConfigWarning::Lint(match r.security_key {
+            Some(key) => format!(
+                "ignoring `[workspace.lint.security]` `{key}` pattern `{}`: {}",
+                r.pattern, r.reason
+            ),
+            None if r.pattern.is_empty() => format!("ignoring override: {}", r.reason),
+            None => format!("ignoring override pattern `{}`: {}", r.pattern, r.reason),
         })
     }));
     warnings.extend(lint_name_warnings(&config.workspace.lint));

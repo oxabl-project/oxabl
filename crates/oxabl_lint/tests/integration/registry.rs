@@ -175,6 +175,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ),
             ("IG003", "valexp-bypassed", "strict.integrity", warning),
             ("ST001", "abbreviated-schema-name", "style", warning),
+            ("ABLSEC017", "triggers-disabled", "security", warning),
         ]
     );
     for rule in registry
@@ -182,8 +183,9 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
         .filter(|r| r.meta().target == RuleTarget::Abl)
     {
         let m = rule.meta();
-        // The `style` rule is in preview, as the strict rules are.
-        let strict = m.group.starts_with("strict.") || m.group == "style";
+        // The `style` and `security` rules are in preview, as the strict rules
+        // are.
+        let strict = m.group.starts_with("strict.") || matches!(m.group, "style" | "security");
         assert!(!m.description.is_empty(), "{}", m.code);
         assert_eq!(m.context_free, strict, "{}", m.code);
         assert_eq!(
@@ -194,6 +196,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
                 || m.group == "strict.nulls"
                 || m.group == "strict.integrity"
                 || m.group == "style"
+                || m.group == "security"
                 || (m.group == "strict.transactions" && m.code != "TX006")
                 || matches!(m.code, "CL003" | "CL004"),
             "{}",
