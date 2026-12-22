@@ -93,6 +93,22 @@ pub(crate) struct Log<'a> {
 pub(super) struct Answer {
     pub table: Table,
     pub field: bool,
+    /// More than one table answers a bare word where a field may stand, so a
+    /// field of a record in scope takes it.
+    pub field_first: bool,
+}
+
+impl Answer {
+    /// `bare` is the place of a name that is one word.
+    fn new(table: Table, field: bool, bare: Option<Operand>) -> Self {
+        let field_first =
+            bare.is_some_and(Operand::takes_field) && matches!(table, Table::Ambiguous { .. });
+        Answer {
+            table,
+            field,
+            field_first,
+        }
+    }
 }
 
 /// The tables the log gave. A name of a buffer or temp-table, and a name of no
@@ -582,7 +598,8 @@ impl<'a> Walk<'_, 'a> {
         }
         self.apply(form, place, meant.effect);
         if let Some(table) = meant.table {
-            let answer = Answer { table, field };
+            let bare = matches!(r.what, What::Bare { .. });
+            let answer = Answer::new(table, field, bare.then_some(place));
             self.answers.refs.insert(index as usize, answer);
         }
     }
@@ -602,10 +619,7 @@ impl<'a> Walk<'_, 'a> {
         }
         self.apply(self.form, place.unwrap_or(Operand::Field), meant.effect);
         if let Some(table) = meant.table {
-            let answer = Answer {
-                table,
-                field: false,
-            };
+            let answer = Answer::new(table, false, None);
             self.answers.refs.insert(index as usize, answer);
         }
     }
@@ -687,10 +701,7 @@ impl<'a> Walk<'_, 'a> {
         }
         self.open_header(form, meant.effect);
         if let Some(table) = meant.table {
-            let answer = Answer {
-                table,
-                field: false,
-            };
+            let answer = Answer::new(table, false, None);
             self.answers.refs.insert(index as usize, answer);
         }
     }

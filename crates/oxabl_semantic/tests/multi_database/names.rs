@@ -585,3 +585,61 @@ fn md04_a_dynamic_sequence_function_names_its_database() {
         );
     }
 }
+
+#[test]
+fn mn29_a_bare_name_of_two_tables_is_the_field_of_a_record_in_scope() {
+    let dba =
+        table("item", &["i"]) + &table("orderline", &["n", "item"]) + &table("shipline", &["item"]);
+    let dbb = table("item", &["j"]);
+    let schema = load_texts(&[("dba", Some(dba)), ("dbb", Some(dbb))], &[]);
+    let line: &[&str] = &["orderline: one dba.orderline"];
+    let found = "FIND FIRST orderline NO-ERROR.\n";
+    for statement in [
+        "DISPLAY item.",
+        "ASSIGN item = 1.",
+        "item = 2.",
+        "EXPORT item.",
+        "DO WITH FRAME f: UPDATE item. END.",
+        "FIND FIRST orderline WHERE orderline.n = item NO-ERROR.",
+    ] {
+        let source = format!("{found}{statement}");
+        each(&schema, &[("MN29", &source, line)]);
+        each_field(&schema, &[("MN29", &source, "item", "resolved")]);
+    }
+    // Statements that only the text of their operands reads.
+    let choose = format!("{found}CHOOSE FIELD item.");
+    let by = "FOR EACH orderline BREAK BY item: IF FIRST-OF(item) THEN . END.";
+    each(
+        &schema,
+        &[("MN29 choose", &choose, line), ("MN29 by", by, line)],
+    );
+    for source in [choose.as_str(), by] {
+        let semantic = analyzed(source, &schema);
+        let ambiguous = semantic
+            .operand_resolutions
+            .values()
+            .filter(|(found, _)| matches!(found, TableResolution::Ambiguous { .. }));
+        assert_eq!(ambiguous.count(), 0, "{source}");
+    }
+    // Two records with the field: the compiler refuses the field (72), so no
+    // rule reports the two tables.
+    let two = format!("{found}FIND FIRST shipline NO-ERROR.\nDISPLAY item.");
+    let both: &[&str] = &[line[0], "shipline: one dba.shipline"];
+    each(&schema, &[("MN29 two records", &two, both)]);
+    // With no record that has the field, and in a record position, the name is
+    // the two tables.
+    let ambiguous: &[&str] = &["item: ambiguous dba.item,dbb.item"];
+    each(&schema, &[("MN29 no record", "DISPLAY item.", ambiguous)]);
+    for statement in [
+        "MESSAGE AVAILABLE item.",
+        "MESSAGE CAN-FIND(FIRST item).",
+        "MESSAGE BUFFER item:NAME.",
+        "DISPLAY ROWID(item).",
+    ] {
+        let source = format!("{found}{statement}");
+        each(
+            &schema,
+            &[("MN29 record position", &source, &[line[0], ambiguous[0]])],
+        );
+    }
+}

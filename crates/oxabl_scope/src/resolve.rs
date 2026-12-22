@@ -414,7 +414,7 @@ impl<'a> Resolver<'a> {
         for (i, r) in c.refs.iter().enumerate() {
             if let What::Bare { word, keyword } = &r.what {
                 let (b, field) = match self.answers.refs.get(&i).cloned() {
-                    Some(answer) => (Some(self.table_default(word, answer.table)), false),
+                    Some(answer) => self.bare_answer((word, *keyword), r, answer),
                     None => self.bare(word, *keyword, r),
                 };
                 self.raw[i] = b;
@@ -913,6 +913,20 @@ impl<'a> Resolver<'a> {
         self.out.unit_unknowns.push((r.unit, unknown));
         if r.write.is_some() {
             self.out.tx_unknowns.push((r.unit, r.block, unknown));
+        }
+    }
+
+    /// [`Self::bare`] for a word that a table of the schema answered.
+    fn bare_answer(
+        &mut self,
+        (word, keyword): (&str, bool),
+        r: &RawRef,
+        answer: bind::Answer,
+    ) -> (Option<BufferId>, bool) {
+        let field = answer.field_first;
+        match field.then(|| self.bare_field(word, keyword, r)).flatten() {
+            Some(b) => (Some(b), true),
+            None => (Some(self.table_default(word, answer.table)), false),
         }
     }
 

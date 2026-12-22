@@ -32,6 +32,7 @@ variant mn28 dba dbb +accz(z)
 variant mn28x dba +accx(x) dbb +accz(z)
 variant mn28t dba +accx(x) dbb -acct +accz(z) dbd
 variant mn28q dbe dbf
+variant mn29 dba +orderline(n,item) +shipline(item) +custline(cust-num) +cust(i) dbb +item(j) +cust(j)
 variant ms05 dba +seq:seqlong dbb
 variant dictdbb dba dbb session:dictdb=dbb declare:dictdb=dbb
 variant xx dba dbb session:xx=dbb declare:xx=dbb
@@ -133,6 +134,20 @@ MN28-given mn28t ok FIND FIRST dbb.accz NO-ERROR. FIND FIRST acc NO-ERROR. DISPL
 MN28-bare mn28q ok FIND FIRST acc NO-ERROR.
 MN28-query mn28q ok DEFINE QUERY q FOR dbe.acct. FIND FIRST acc NO-ERROR.
 MN28-bound mn28q ok FIND FIRST dbe.acct NO-ERROR. FIND FIRST acc NO-ERROR.
+MN29-display mn29 ok FIND FIRST orderline NO-ERROR. DISPLAY item.
+MN29-assign mn29 ok FIND FIRST orderline NO-ERROR. ASSIGN item = 1.
+MN29-export mn29 ok FIND FIRST orderline NO-ERROR. EXPORT item.
+MN29-where mn29 ok FIND FIRST orderline NO-ERROR. FIND FIRST onlya WHERE onlya.x = item NO-ERROR.
+MN29-procedure mn29 ok PROCEDURE p: FIND FIRST orderline NO-ERROR. DISPLAY item. END.
+MN29-none mn29 232 DISPLAY item.
+MN29-outer mn29 232 FIND FIRST orderline NO-ERROR. PROCEDURE p: DISPLAY item. END.
+MN29-two mn29 72 FIND FIRST orderline NO-ERROR. FIND FIRST shipline NO-ERROR. DISPLAY item.
+MN29-available mn29 425 FIND FIRST orderline NO-ERROR. MESSAGE AVAILABLE item.
+MN29-rowid mn29 425 FIND FIRST orderline NO-ERROR. MESSAGE ROWID(item).
+MN29-record mn29 425 FIND FIRST orderline NO-ERROR. FIND FIRST item NO-ERROR.
+MN29-choose mn29 ok FIND FIRST orderline NO-ERROR. CHOOSE FIELD item.
+MN29-breakby mn29 ok FOR EACH orderline BREAK BY item: IF FIRST-OF(item) THEN . END.
+MN29-abbrev mn29 ok~ FIND FIRST custline NO-ERROR. DISPLAY cust.
 
 # The default buffer of a qualified name
 MB01 base ok FIND FIRST dba.acct NO-ERROR. DISPLAY acct.k.
