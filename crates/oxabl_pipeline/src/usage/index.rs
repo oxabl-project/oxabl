@@ -8,6 +8,7 @@ use std::sync::{Arc, OnceLock};
 use oxabl_schema::{Schema, TableId, redundant_to};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use super::judge::LookupKeys;
 use super::{AccessRow, Doubt, EffectRow, FileUsage, GapKind, NameHow, UsagePlace};
 
 /// The event of one row that the index reads: a row walked in the build, a use
@@ -350,6 +351,9 @@ pub struct UsageIndex {
     /// first check of a new table name, so that the names of one document cost
     /// one walk over the rows and a lookup each.
     pub(super) table_words: OnceLock<FxHashMap<Box<str>, Vec<RowRef>>>,
+    /// The lookup rows by what they asked, made on the first check of a
+    /// changed name with two or more databases.
+    pub(super) lookup_keys: OnceLock<LookupKeys>,
     /// The gaps as searches of any index, made on the first answer about an
     /// index: every table shares them.
     gap_searches: OnceLock<GapSearches>,
@@ -418,6 +422,7 @@ impl UsageIndex {
             unanalysed,
             tableless_no_file,
             table_words: OnceLock::new(),
+            lookup_keys: OnceLock::new(),
             gap_searches: OnceLock::new(),
         }
     }

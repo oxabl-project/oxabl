@@ -592,6 +592,7 @@ fn conflict_row(conflict: &Conflict, lines: &PlaceLines<'_>, root: &Path) -> Con
             ConflictKind::Ambiguous => "ambiguous",
             ConflictKind::Rebinds => "rebinds",
             ConflictKind::Unsure => "unsure",
+            ConflictKind::Breaks => "breaks",
         },
         place: lines.text(shown, path, conflict.place.start),
         written: conflict.written.clone(),

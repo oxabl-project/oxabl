@@ -30,12 +30,15 @@ use rustc_hash::FxHashMap;
 use super::UsageIndex;
 use super::index::{PlaceUsage, RowRef, count_row};
 
-/// A name a schema change adds.
+/// A name a schema change adds or removes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewName {
+    /// The table, or the sequence: `db.name` with two or more databases.
     pub table: String,
-    /// `None` is a new table.
+    /// `None` is a table or a sequence.
     pub field: Option<String>,
+    /// The name is that of a sequence. One database has no sequence check.
+    pub sequence: bool,
 }
 
 /// What the new name does to a use.
@@ -46,9 +49,10 @@ pub enum ConflictKind {
     Ambiguous,
     /// The written part is the new name: it silently means the new one.
     Rebinds,
-    /// An unqualified use of another table that can see the new name's table:
-    /// the compiler's answer is not known.
+    /// The compiler's answer is not known.
     Unsure,
+    /// The name means nothing after the change: the compiler refuses it.
+    Breaks,
 }
 
 /// One use that a new name changes.
@@ -63,6 +67,41 @@ pub struct Conflict {
     pub written: String,
     /// The name it means now.
     pub resolved: String,
+}
+
+/// The table that `name` names: `db.name` with two or more databases.
+fn field_table(schema: &Schema, name: &str) -> Option<TableId> {
+    if !schema.is_multi() {
+        return schema.table_id(&fold_atom(name));
+    }
+    let (database, table) = name.split_once('.')?;
+    let database = schema.database_named(&fold_atom(database))?;
+    let named = schema.tables_named(&fold_atom(table));
+    named
+        .iter()
+        .copied()
+        .find(|&id| schema.database_of(id) == database)
+}
+
+/// The uses that the removal of names moves, with two or more databases.
+impl UsageIndex {
+    /// The uses that the change from `old` to `new`, which removes the tables
+    /// and sequences of `removed`, moves: a use of a removed name, and a use
+    /// that a removal frees for another object or makes ambiguous. One probe of
+    /// the lookup rows for each name; the rows are made once. Empty with one
+    /// database.
+    pub fn removal_conflicts(
+        &self,
+        old: &Schema,
+        new: &Schema,
+        removed: &[NewName],
+    ) -> Vec<Conflict> {
+        let mut out = Vec::new();
+        if old.is_multi() && new.is_multi() {
+            self.judged(old, new, removed, &mut out);
+        }
+        out
+    }
 }
 
 /// Whether `written` is a prefix of `name`, ASCII case ignored.
@@ -101,13 +140,25 @@ impl UsageIndex {
     /// the files. The work for a new field is one lookup of its table and the
     /// field rows of that table, then the field rows of the units that read
     /// the table; for a new table, the table-name rows.
+    ///
+    /// With two or more databases, the tables and sequences are those that the
+    /// lookup keys of the uses reach, judged under the schema with the new
+    /// names; one use is one row.
     pub fn abbreviation_conflicts(&self, schema: &Schema, new: &[NewName]) -> Vec<Conflict> {
         let mut out = Vec::new();
+        if schema.is_multi()
+            && let Some(after) = self.with_new_names(schema, new)
+        {
+            self.judged(schema, &after, new, &mut out);
+        }
         for name in new {
             let from = out.len();
             match &name.field {
                 Some(field) => self.field_conflicts(schema, name, field, &mut out),
-                None => self.table_conflicts(schema, name, &mut out),
+                None if !schema.is_multi() && !name.sequence => {
+                    self.table_conflicts(schema, name, &mut out);
+                }
+                None => {}
             }
             out[from..].sort_by(|a, b| {
                 (&a.root, &a.place.path, a.place.start).cmp(&(
@@ -129,7 +180,7 @@ impl UsageIndex {
     ) {
         // The table of a new field is named in full: a table that a document
         // adds is no abbreviation of one of the pass.
-        let Some(table) = schema.table_id(&fold_atom(&name.table)) else {
+        let Some(table) = field_table(schema, &name.table) else {
             return;
         };
         let Some(def) = schema.get_by_id(table) else {

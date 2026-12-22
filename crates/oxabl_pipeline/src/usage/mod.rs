@@ -22,6 +22,7 @@
 mod build;
 mod conflicts;
 mod index;
+mod judge;
 mod places;
 mod report;
 mod uses;

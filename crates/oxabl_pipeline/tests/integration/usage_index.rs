@@ -118,6 +118,7 @@ fn new_field(table: &str, field: &str) -> NewName {
     NewName {
         table: table.to_string(),
         field: Some(field.to_string()),
+        sequence: false,
     }
 }
 
@@ -220,6 +221,7 @@ fn a_new_table_makes_a_table_prefix_ambiguous() {
         &[NewName {
             table: "cust".to_string(),
             field: None,
+            sequence: false,
         }],
     );
     let kinds = describe(&ws, &found);
@@ -695,6 +697,7 @@ fn a_new_table_finds_the_abbreviation_in_a_qualifier_and_a_create() {
         &[NewName {
             table: "custom".to_string(),
             field: None,
+            sequence: false,
         }],
     );
     let kinds = describe(&ws, &found);
@@ -733,6 +736,7 @@ fn a_buffer_of_a_temp_table_is_no_table_name_row() {
         &[NewName {
             table: "custom".to_string(),
             field: None,
+            sequence: false,
         }],
     );
     assert!(found.is_empty(), "{found:?}");

@@ -21,9 +21,9 @@ use oxabl_semantic::{AnalysisContext, analyze_file};
 use oxabl_workspace::InMemoryFileSystem;
 
 /// A table and its fields.
-type TableDef<'a> = (&'a str, &'a [&'a str]);
+pub(crate) type TableDef<'a> = (&'a str, &'a [&'a str]);
 
-fn df(tables: &[TableDef<'_>]) -> String {
+pub(crate) fn df(tables: &[TableDef<'_>]) -> String {
     let mut text = String::new();
     for (table, fields) in tables {
         text.push_str(&format!("ADD TABLE \"{table}\"\n\n"));
@@ -57,7 +57,7 @@ fn databases(no_file: &[&str]) -> Schema {
 
 /// The databases of `files`, each with the text of one `.df`, and each of
 /// `no_file` listed with no file.
-fn load(files: &[(&str, &str)], no_file: &[&str]) -> Schema {
+pub(crate) fn load(files: &[(&str, &str)], no_file: &[&str]) -> Schema {
     let mut fs = InMemoryFileSystem::new();
     let mut databases = Vec::new();
     for (at, (name, text)) in files.iter().enumerate() {
@@ -81,8 +81,23 @@ fn load(files: &[(&str, &str)], no_file: &[&str]) -> Schema {
 }
 
 fn usage_inherited(schema: &Schema, source: &str, inherited: &Inherited) -> FileUsage {
-    let fs = InMemoryFileSystem::new();
-    let expanded = oxabl_analyze::expand_source(FileId::new(0), source, &fs, &[], true)
+    usage_of(schema, source, inherited, &[])
+}
+
+/// The rows of `source`, which reads each include of `includes`, by name and
+/// text.
+pub(crate) fn usage_of(
+    schema: &Schema,
+    source: &str,
+    inherited: &Inherited,
+    includes: &[(&str, &str)],
+) -> FileUsage {
+    let mut fs = InMemoryFileSystem::new();
+    for (name, text) in includes {
+        fs.insert(Path::new("/proj").join(name), (*text).to_owned());
+    }
+    let propath = [PathBuf::from("/proj")];
+    let expanded = oxabl_analyze::expand_source(FileId::new(0), source, &fs, &propath, true)
         .expect("the source preprocesses");
     let text = expanded.text.as_str();
     let tokens = oxabl_lexer::tokenize(text);
@@ -122,7 +137,7 @@ fn usage_inherited(schema: &Schema, source: &str, inherited: &Inherited) -> File
     FileUsage::of(root, &expanded, &effects, schema, Some(&semantic))
 }
 
-fn usage(schema: &Schema, source: &str) -> FileUsage {
+pub(crate) fn usage(schema: &Schema, source: &str) -> FileUsage {
     usage_inherited(schema, source, &Inherited::default())
 }
 

@@ -7,11 +7,14 @@ use std::sync::Arc;
 use oxabl_effects::{Op, Shape};
 use oxabl_flow::UnitKind;
 use oxabl_pipeline::usage::{
-    AccessRow, EffectRow, FieldRow, FieldSetRow, FileUsage, GAP_STEP, GapKind, NewName, ROW_STEP,
-    SEARCH_STEP, TableNameRow, UnitRow, UnknownRow, UsageIndex, UsagePlace, index_report,
+    AccessRow, Answered, EffectRow, FieldRow, FieldSetRow, FileUsage, GAP_STEP, GapKind, LookupRow,
+    NewName, ROW_STEP, SEARCH_STEP, SchemaName, TableNameRow, UnitRow, UnknownRow, UsageIndex,
+    UsagePlace, index_report,
 };
 use oxabl_schema::test_support::schema_from_df;
-use oxabl_schema::{Schema, fold_atom};
+use oxabl_schema::{Binding, KeyScope, LookupKey, LookupKind, LookupSpace, Schema, fold_atom};
+
+use crate::usage_multi_database::{TableDef, df, load};
 
 /// Tables of the schema. A workspace of `n` files uses `n / 4` of them, so the
 /// number of tables grows with the number of files.
@@ -138,6 +141,7 @@ fn a_new_field_reads_the_uses_of_its_table_and_no_other() {
     let names = [NewName {
         table: "t3".to_string(),
         field: Some("AlphaX".to_string()),
+        sequence: false,
     }];
     let small = conflict_steps(&schema, &names, 1000, "field");
     let large = conflict_steps(&schema, &names, 4000, "field");
@@ -156,6 +160,7 @@ fn a_new_table_reads_each_table_name_once() {
     let names = [NewName {
         table: "t3x".to_string(),
         field: None,
+        sequence: false,
     }];
     let small = conflict_steps(&schema, &names, 1000, "table");
     let large = conflict_steps(&schema, &names, 4000, "table");
@@ -171,6 +176,7 @@ fn new_tables(count: usize) -> Vec<NewName> {
         .map(|n| NewName {
             table: format!("zz{n}"),
             field: None,
+            sequence: false,
         })
         .collect()
 }
@@ -196,6 +202,7 @@ fn a_new_table_reads_the_rows_that_wrote_a_prefix_of_its_name_and_no_others() {
     let names = [NewName {
         table: "t1x".to_string(),
         field: None,
+        sequence: false,
     }];
     let steps = conflict_steps(&schema, &names, 4000, "prefix");
     assert_eq!(steps, 4000 + 444, "{steps} steps for 4,000 files");
@@ -274,4 +281,60 @@ fn an_index_report_makes_a_row_only_for_a_whole_index_search() {
         assert_eq!(report.clean_tables, 250);
         assert_eq!(count(&held, SEARCH_STEP), 0, "{files} files");
     }
+}
+
+/// `dba` with `tables` tables `t0` .. and a table that stays, and `dbb`.
+fn two_databases(tables: usize) -> Schema {
+    let names: Vec<String> = (0..tables).map(|n| format!("t{n}")).collect();
+    let mut dba: Vec<TableDef<'_>> = names.iter().map(|name| (&**name, &["k"][..])).collect();
+    dba.push(("stays", &["k"]));
+    load(
+        &[("dba", &df(&dba)), ("dbb", &df(&[("onlyb", &["k"])]))],
+        &[],
+    )
+}
+
+/// A file that names table `n` of `dba`, of the `TABLES` tables.
+fn lookup_part(schema: &Schema, n: usize) -> Arc<FileUsage> {
+    let name = format!("t{}", n % TABLES);
+    let id = schema.tables_named(&fold_atom(&name))[0];
+    Arc::new(FileUsage {
+        files: vec![PathBuf::from(format!("/w/{n}.p"))],
+        lookups: vec![LookupRow {
+            unit: 0,
+            place: place(0),
+            key: LookupKey {
+                space: LookupSpace::Table,
+                scope: KeyScope::Any,
+                written: fold_atom(&name),
+                kind: LookupKind::Record,
+                via: None,
+            },
+            answered: Answered::One(SchemaName::Table(id)),
+            binding: Binding::None,
+            written: name.into_boxed_str(),
+        }],
+        ..FileUsage::default()
+    })
+}
+
+#[test]
+fn the_removed_tables_of_one_change_read_each_use_once() {
+    let (old, new) = (two_databases(TABLES), two_databases(0));
+    let removed: Vec<NewName> = (0..TABLES)
+        .map(|n| NewName {
+            table: format!("dba.t{n}"),
+            field: None,
+            sequence: false,
+        })
+        .collect();
+    let parts = (0..4000).map(|n| lookup_part(&old, n)).collect();
+    let index = UsageIndex::build(parts, Vec::new());
+    let found = oxabl_common::test_tally::within(
+        || "removal".to_string(),
+        || index.removal_conflicts(&old, &new, &removed),
+    );
+    assert_eq!(found.len(), 4000, "each use names a removed table");
+    // One walk to group the 4,000 lookup rows, and one read of each.
+    assert_eq!(count("removal", ROW_STEP), 8000);
 }

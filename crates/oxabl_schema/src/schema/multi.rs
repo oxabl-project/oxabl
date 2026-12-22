@@ -6,9 +6,10 @@
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use oxabl_common::FileId;
+use oxabl_ast::Span;
+use oxabl_common::{FileId, FileSpan};
 use oxabl_lexer::oxabl_atom::OxablAtom;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{PrefixMatch, Schema, Sequence, SequenceId, Table, TableId, position};
 use crate::atom::fold_atom;
@@ -416,6 +417,69 @@ impl Schema {
             joined.bump_revision();
         }
         joined
+    }
+
+    /// This schema with an empty table for each of `tables` and a sequence for
+    /// each of `sequences`, each written `db.name`: the schema that a change
+    /// of names is judged against. Every id of this schema keeps its object.
+    /// A name that its database holds, or of no database, is skipped.
+    ///
+    /// The copy is for name lookups only: an added table has no field.
+    pub fn with_names(&self, tables: &[&str], sequences: &[&str]) -> Schema {
+        let mut out = self.clone();
+        let Some(multi) = out.multi.take() else {
+            return out;
+        };
+        let mut databases = multi.databases.clone();
+        let source = FileSpan {
+            file: FileId::new(0),
+            span: Span { start: 0, end: 0 },
+        };
+        let split = |written: &str| {
+            let (database, name) = written.split_once('.')?;
+            let database = multi.database_names.get(&fold_atom(database)).copied()?;
+            (!name.is_empty()).then_some((database, name.to_owned()))
+        };
+        let mut added: FxHashSet<(DatabaseId, OxablAtom)> = FxHashSet::default();
+        for (database, name) in tables.iter().filter_map(|written| split(written)) {
+            let folded = fold_atom(&name);
+            if multi.exact_in(&self.arena, &folded, database).is_none()
+                && added.insert((database, folded))
+            {
+                let mut table = Table::new(name, source);
+                table.database = database;
+                databases[database.index()].has_files = true;
+                out.arena.push(table);
+            }
+        }
+        added.clear();
+        let held = |database: DatabaseId, name: &OxablAtom| {
+            let ids = multi.sequence_names.get(name).into_iter().flatten();
+            ids.into_iter()
+                .any(|id| self.sequences[id.index()].database == database)
+        };
+        for (database, name) in sequences.iter().filter_map(|written| split(written)) {
+            let folded = fold_atom(&name);
+            if !held(database, &folded) && added.insert((database, folded.clone())) {
+                databases[database.index()].has_files = true;
+                out.sequences.push(Sequence {
+                    name: folded,
+                    display_name: name,
+                    initial: None,
+                    increment: None,
+                    min_val: None,
+                    max_val: None,
+                    cycle_on_limit: false,
+                    database,
+                    source,
+                });
+            }
+        }
+        let rebuilt = Multi::build(&out.arena, &out.sequences, databases, multi.aliases.clone());
+        assert!(rebuilt.is_some(), "new names keep the databases distinct");
+        out.multi = rebuilt.map(Box::new);
+        out.bump_revision();
+        out
     }
 
     /// Whether the schema has two or more databases.

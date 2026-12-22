@@ -789,10 +789,12 @@ fn conflict_reasons(
         SchemaObject::Table { .. } => NewName {
             table: names.new.to_string(),
             field: None,
+            sequence: false,
         },
         _ => NewName {
             table: table.to_string(),
             field: Some(names.new.to_string()),
+            sequence: false,
         },
     };
     let conflicts: Vec<_> = ready
@@ -824,6 +826,7 @@ fn conflict_reasons(
                 ConflictKind::Unsure => {
                     "may mean the new name: oxabl cannot tell which".to_string()
                 }
+                ConflictKind::Breaks => "would mean nothing".to_string(),
             };
             format!(
                 "{}:{line} writes `{}` for `{}`, which {meaning}",

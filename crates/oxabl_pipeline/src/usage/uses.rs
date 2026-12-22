@@ -417,11 +417,13 @@ impl SchemaUses for UsageUses<'_> {
             NewName {
                 table: table.to_string(),
                 field: Some(name.to_string()),
+                sequence: false,
             }
         } else {
             NewName {
                 table: name.to_string(),
                 field: None,
+                sequence: false,
             }
         };
         // `Unsure` is a use the compiler's answer is not known for: it is no

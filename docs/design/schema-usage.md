@@ -58,6 +58,8 @@ With two or more databases, a row says how its statement names the table (`how`:
 
 Each name that asks the schema also has a lookup row (`FileUsage::lookups`): its unit, the place of its table or sequence part, the lookup key, what it meant and what the bound buffers gave it. A name that names no database has a row for each of its two keys. A sequence name, a `LIKE`, a run-time literal and a name that nothing holds have a lookup row and no record row. A run-time literal has no table-name row either, so a rename does not edit the string. A schema change reaches a use by these rows ("Lookup keys" in `multi-database.md`).
 
+With two or more databases, `UsageIndex::abbreviation_conflicts` (added names) and `removal_conflicts` (removed tables and sequences) find the uses by these rows and judge each one: the name is looked up again under the schema after the change, with the row's binding, and the two answers are compared (`usage/judge.rs`, "The judge" in `multi-database.md`). For added names that schema is the current one plus the names (`Schema::with_names`). The kinds are `ambiguous`, `rebinds`, `breaks` (the name means nothing after the change) and `unsure`. One place of a program is one conflict.
+
 ## The index
 
 `UsageIndex::build` groups the rows of all files of a workspace pass by table, in one walk over every row. It is built once for each pass, on the first request that needs it. An answer reads the rows of one table: one hash lookup, then those rows. Nothing is quadratic in the number of tables, fields, files or rows. `usage_scaling` counts the rows that the walk and the abbreviation check read (`ROW_STEP`) for 1,000 and for 4,000 files and fails when the second count is more than 4.5 times the first.

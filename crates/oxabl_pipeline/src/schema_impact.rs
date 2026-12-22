@@ -73,12 +73,19 @@ impl ChangedNames {
         let tables = self.new_tables.iter().map(|table| NewName {
             table: table.clone(),
             field: None,
+            sequence: false,
+        });
+        let sequences = self.new_sequences.iter().map(|sequence| NewName {
+            table: sequence.clone(),
+            field: None,
+            sequence: true,
         });
         let fields = self.new_fields.iter().map(|(table, field)| NewName {
             table: table.clone(),
             field: Some(field.clone()),
+            sequence: false,
         });
-        tables.chain(fields).collect()
+        tables.chain(sequences).chain(fields).collect()
     }
 }
 
