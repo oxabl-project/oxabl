@@ -34,6 +34,7 @@ mod check_sem0001;
 mod check_source_maps;
 mod check_summary_cli;
 mod ci_output_cli;
+mod class_contracts_cli;
 #[cfg(unix)]
 mod class_members_cli;
 mod class_name_cli;

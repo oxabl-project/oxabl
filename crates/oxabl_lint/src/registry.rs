@@ -14,22 +14,22 @@ use oxabl_semantic::{AnalysisContext, Semantic};
 
 use crate::df::DfInput;
 use crate::rules::{
-    ABLSEC017, ABLSEC018, ABLSEC019, CL001, CL002, CL003, CL004, CL005, CL006, CL007, DB001, DB002,
-    DB005, DB006, DB007, HD001, HD002, HD003, HD004, HD005, IG001, IG002, IG003, LINT0001,
-    LINT0002, LINT0003, LINT0004, LINT0005, LINT0006, LINT0007, LINT0008, LINT0009, LINT0010,
-    LK001, LK002, LK003, LK004, NL001, NL002, NL003, NL004, NL005, ST001, TX001, TX002, TX003,
-    TX004, TX005, TX006, abbreviated_schema_name, assigned_but_never_read, block_var_used_outside,
-    break_group_skipped, class_name, create_misses_mandatory, create_misses_unique_key,
-    default_lock, delete_not_in_finally, dynamic_invoke, extent_out_of_range,
-    field_after_failed_find, find_in_loop, find_not_unique, handle_not_deleted,
-    implicit_transaction, lob_field_misuse, lock_outlives_transaction, lock_upgrade_in_loop,
-    locked_never_true, member_call_mismatch, memptr_not_freed, metaschema_write, missing_no_undo,
-    missing_return, missing_widget_pool, nullable_db_field, persistent_procedure_leak,
-    procedure_wide_transaction, run_value, scope_widened, shared_state, signature_mismatch,
-    table_write_policy, transaction_spans_call, transaction_spans_ui, triggers_disabled,
-    type_mismatch_assignment, undefined_symbol, unknown_in_comparison, unknown_member,
-    unknown_propagation, unknown_table_or_field, unknown_use_index, unresolved_call,
-    unused_variable, valexp_bypassed, whole_index_scan,
+    ABLSEC017, ABLSEC018, ABLSEC019, CL001, CL002, CL003, CL004, CL005, CL006, CL007, CL008, CL009,
+    CL010, CL011, DB001, DB002, DB005, DB006, DB007, HD001, HD002, HD003, HD004, HD005, IG001,
+    IG002, IG003, LINT0001, LINT0002, LINT0003, LINT0004, LINT0005, LINT0006, LINT0007, LINT0008,
+    LINT0009, LINT0010, LK001, LK002, LK003, LK004, NL001, NL002, NL003, NL004, NL005, ST001,
+    TX001, TX002, TX003, TX004, TX005, TX006, abbreviated_schema_name, assigned_but_never_read,
+    block_var_used_outside, break_group_skipped, class_contracts, class_name,
+    create_misses_mandatory, create_misses_unique_key, default_lock, delete_not_in_finally,
+    dynamic_invoke, extent_out_of_range, field_after_failed_find, find_in_loop, find_not_unique,
+    handle_not_deleted, implicit_transaction, lob_field_misuse, lock_outlives_transaction,
+    lock_upgrade_in_loop, locked_never_true, member_call_mismatch, memptr_not_freed,
+    metaschema_write, missing_no_undo, missing_return, missing_widget_pool, nullable_db_field,
+    persistent_procedure_leak, procedure_wide_transaction, run_value, scope_widened, shared_state,
+    signature_mismatch, table_write_policy, transaction_spans_call, transaction_spans_ui,
+    triggers_disabled, type_mismatch_assignment, undefined_symbol, unknown_in_comparison,
+    unknown_member, unknown_propagation, unknown_table_or_field, unknown_use_index,
+    unresolved_call, unused_variable, valexp_bypassed, whole_index_scan,
 };
 use crate::shared::RunShared;
 
@@ -778,6 +778,30 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         unknown_member::DEFAULT_SEVERITY,
         unknown_member::run,
     ),
+    contract_rule(
+        CL008,
+        class_contracts::MISSING_INTERFACE_MEMBER,
+        "A class that lacks a member of an interface it implements",
+        class_contracts::missing_interface_member,
+    ),
+    contract_rule(
+        CL009,
+        class_contracts::MISSING_ABSTRACT_MEMBER,
+        "A concrete class that lacks an ABSTRACT member of a superclass",
+        class_contracts::missing_abstract_member,
+    ),
+    contract_rule(
+        CL010,
+        class_contracts::MISSING_OVERRIDE,
+        "A method that overrides an inherited one without OVERRIDE",
+        class_contracts::missing_override,
+    ),
+    contract_rule(
+        CL011,
+        class_contracts::OVERRIDE_WITHOUT_BASE,
+        "OVERRIDE on a method that overrides nothing",
+        class_contracts::override_without_base,
+    ),
     strict_rule(
         TX006,
         missing_no_undo::NAME,
@@ -1122,6 +1146,25 @@ const fn strict_rule(
             .context_free(),
         run,
     )
+}
+
+/// A rule over the contracts of a class with its supertypes: in preview, like
+/// [`strict_rule`]. The class that a finding names can get its members from an
+/// include, so the finding is reported where the includer sees it.
+const fn contract_rule(
+    code: &'static str,
+    name: &'static str,
+    description: &'static str,
+    check: fn(StmtList, &AnalysisContext, &RunShared) -> Vec<Diagnostic>,
+) -> FnRule {
+    FnRule {
+        meta: RuleMeta::new(code, name, class_contracts::GROUP, description)
+            .with_default_severity(class_contracts::DEFAULT_SEVERITY)
+            .with_stability(Stability::Preview)
+            .context_free()
+            .reported_at_use_site(),
+        body: Body::Flow(check),
+    }
 }
 
 /// A strict rule over the lifetimes of dynamic objects: context-free and in

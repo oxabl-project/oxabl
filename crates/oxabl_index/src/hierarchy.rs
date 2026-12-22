@@ -262,7 +262,7 @@ fn strongest(a: SameSignature, b: SameSignature) -> SameSignature {
     }
 }
 
-fn same_builtin_signature(
+pub(crate) fn same_builtin_signature(
     method: &MemberDescriptor,
     method_in: &Declaring<'_>,
     row: &MemberView<'_>,
@@ -331,7 +331,7 @@ fn same_extent(user: Option<u32>, builtin: Extent) -> bool {
     }
 }
 
-fn same_builtin_type(
+pub(crate) fn same_builtin_type(
     user: &MemberType,
     within: &Declaring<'_>,
     builtin: CatalogType,

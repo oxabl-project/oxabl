@@ -14,6 +14,8 @@ The first fixes:
 | `unused-variable` (LINT0002) | Remove the `DEFINE VARIABLE` statement |
 | `undefined-symbol` (LINT0001), a class name | Add `USING pkg.Name.` for the one class of that name, in the workspace or the built-in classes |
 | `default-lock` (LK001) | Add `NO-LOCK`, or add `EXCLUSIVE-LOCK` (two fixes) |
+| `missing-override` (CL010) | Add `OVERRIDE` to the method |
+| `missing-interface-member` (CL008), `missing-abstract-member` (CL009) | Add a stub of the member (not preferred) |
 
 ## The rule that decides every case
 
@@ -102,7 +104,8 @@ with the keyword case of the project, so a test and a person can rely on it.
 
 A rule writes each keyword of `new_text` in upper case. The pipeline writes
 them in the keyword case of the project (`[workspace.style] keyword_case`)
-when it places the fix:
+when it places the fix. A word with a lower-case letter is a name, and it
+keeps its spelling, even when it is also a keyword (a method `Delete`):
 
 - `uppercase`: upper case.
 - `lowercase`: lower case.
@@ -607,6 +610,12 @@ The fix is offered only when all of these are true:
 - no edit when an include reference or a preprocessor directive comes before the first statement, or the first statement or the last `USING` is not own text.
 
 All findings of one class name in a file get the same fix, so `--fix` adds one `USING`.
+
+### Class contracts (CL008 to CL010)
+
+`Add OVERRIDE` is preferred. It inserts ` OVERRIDE` after the last access word of the method header, or after `METHOD`.
+
+`Add a stub of <method, property or event> <name>` is not preferred. It inserts the member before the `END` of the class, at the indentation of the first member. `class-members.md`, "Class contracts", says when each fix is offered.
 
 ## Out of scope
 

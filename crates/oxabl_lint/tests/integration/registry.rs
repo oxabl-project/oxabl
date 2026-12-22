@@ -106,6 +106,10 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("CL005", "shared-state", "strict.calls", warning),
             ("CL006", "member-call-mismatch", "strict.calls", warning),
             ("CL007", "unknown-member", "strict.calls", warning),
+            ("CL008", "missing-interface-member", "strict.calls", warning),
+            ("CL009", "missing-abstract-member", "strict.calls", warning),
+            ("CL010", "missing-override", "strict.calls", warning),
+            ("CL011", "override-without-base", "strict.calls", warning),
             ("TX006", "missing-no-undo", "strict.transactions", warning),
             ("HD001", "handle-not-deleted", "strict.handles", warning),
             ("HD002", "delete-not-in-finally", "strict.handles", warning),
@@ -200,7 +204,10 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
                 || m.group == "style"
                 || m.group == "security"
                 || (m.group == "strict.transactions" && m.code != "TX006")
-                || matches!(m.code, "CL003" | "CL004"),
+                || matches!(
+                    m.code,
+                    "CL003" | "CL004" | "CL008" | "CL009" | "CL010" | "CL011"
+                ),
             "{}",
             m.code
         );

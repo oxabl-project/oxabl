@@ -7,6 +7,7 @@ pub mod abbreviated_schema_name;
 pub mod assigned_but_never_read;
 pub mod block_var_used_outside;
 pub mod break_group_skipped;
+pub mod class_contracts;
 pub mod class_name;
 pub mod create_misses_mandatory;
 pub mod create_misses_unique_key;
@@ -105,6 +106,14 @@ pub const CL005: &str = "CL005";
 pub const CL006: &str = "CL006";
 /// Diagnostic code for `unknown-member` (CL007).
 pub const CL007: &str = "CL007";
+/// Diagnostic code for `missing-interface-member` (CL008).
+pub const CL008: &str = "CL008";
+/// Diagnostic code for `missing-abstract-member` (CL009).
+pub const CL009: &str = "CL009";
+/// Diagnostic code for `missing-override` (CL010).
+pub const CL010: &str = "CL010";
+/// Diagnostic code for `override-without-base` (CL011).
+pub const CL011: &str = "CL011";
 /// Diagnostic code for `implicit-transaction` (TX001).
 pub const TX001: &str = "TX001";
 /// Diagnostic code for `procedure-wide-transaction` (TX002).

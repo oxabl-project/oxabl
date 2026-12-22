@@ -3755,6 +3755,99 @@ mod tests {
     }
 
     #[test]
+    fn class_contracts_follow_edits_to_the_supertypes_and_to_nothing_else() {
+        let (base, shape, other, child) = (
+            abs("/src/Base.cls"),
+            abs("/src/Shape.cls"),
+            abs("/src/Other.cls"),
+            abs("/src/Child.cls"),
+        );
+        let fs = EditableFs::new(&[
+            (&base, "CLASS Base ABSTRACT:\nEND CLASS."),
+            (
+                &abs("/src/Mid.cls"),
+                "CLASS Mid ABSTRACT INHERITS Base:\nEND CLASS.",
+            ),
+            (&shape, "INTERFACE Shape:\nEND INTERFACE."),
+            (&other, "CLASS Other:\nEND CLASS."),
+        ]);
+        let executed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut config = calls_config(Arc::clone(&fs) as Arc<dyn FileSystem>);
+        Arc::make_mut(&mut config.pipeline).include_paths = vec![PathBuf::from(abs("/src"))];
+        let mut db = AnalysisDatabase::recording(config, Arc::clone(&executed));
+        let subclass = Buffer::new(
+            &db,
+            "CLASS Child INHERITS Mid IMPLEMENTS Shape:\nEND CLASS.".into(),
+            Some(child.into()),
+        );
+        let apart = Buffer::new(
+            &db,
+            "CLASS Apart:\nEND CLASS.".into(),
+            Some(abs("/src/Apart.cls").into()),
+        );
+        let schema = SchemaHandle::new(&db, 0);
+        let codes = |db: &AnalysisDatabase, buffer: Buffer| -> Vec<String> {
+            let found = compute_diagnostics(db, buffer, schema).unwrap();
+            let codes = found.all().map(|d| d.diagnostic.code.0.to_string());
+            codes.filter(|code| code.starts_with("CL")).collect()
+        };
+        assert_eq!(codes(&db, subclass), [""; 0]);
+        assert_eq!(codes(&db, apart), [""; 0]);
+
+        // A file that neither class reaches: no analysis runs again.
+        assert!(matches!(
+            indexed_members_for_test(&db, "Other"),
+            IndexAnswer::Found(_)
+        ));
+        executed.lock().unwrap().clear();
+        fs.write(
+            &other,
+            "CLASS Other:\nMETHOD PUBLIC VOID m():\nEND.\nEND CLASS.",
+        );
+        assert!(bump(&mut db, &other));
+        assert_eq!(codes(&db, subclass), [""; 0]);
+        assert_eq!(codes(&db, apart), [""; 0]);
+        assert!(
+            !executed
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.contains("diagnostics"))
+        );
+
+        // The superclass of the superclass, then the interface: the subclass
+        // is analysed again and the other class is not.
+        let edits = [
+            (
+                &base,
+                "CLASS Base ABSTRACT:\nMETHOD PUBLIC ABSTRACT VOID Draw().\nEND CLASS.",
+                vec!["CL009"],
+            ),
+            (
+                &shape,
+                "INTERFACE Shape:\nMETHOD PUBLIC VOID Area().\nEND INTERFACE.",
+                vec!["CL008", "CL009"],
+            ),
+        ];
+        for (path, text, expected) in edits {
+            executed.lock().unwrap().clear();
+            fs.write(path, text);
+            assert!(bump(&mut db, path));
+            assert_eq!(codes(&db, apart), [""; 0]);
+            assert!(
+                !executed
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.contains("diagnostics"))
+            );
+            let mut found = codes(&db, subclass);
+            found.sort();
+            assert_eq!(found, expected);
+        }
+    }
+
+    #[test]
     fn parameter_lists_follow_edits_to_the_callee_and_its_includes() {
         let fs = EditableFs::new(&[
             (

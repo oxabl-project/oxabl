@@ -75,6 +75,10 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | CL005 | `shared-state` | `strict.calls` | NEW SHARED and SHARED definitions. |
 | CL006 | `member-call-mismatch` | `strict.calls` | A call of a method of a built-in class, or a NEW of a built-in class, that no overload takes. Only a built-in class that the catalog has whole is judged. |
 | CL007 | `unknown-member` | `strict.calls` | A member name that a built-in class does not have. Only a built-in class that the catalog has whole is judged. `CL006` and `CL007` are silent when `proversion` is later than 12.8. |
+| CL008 | `missing-interface-member` | `strict.calls` | A method, property or event of an interface that the class does not implement. An `ABSTRACT` class needs them too. Has a fix that adds a stub, which `--fix` does not apply. |
+| CL009 | `missing-abstract-member` | `strict.calls` | An `ABSTRACT` member of a superclass that a concrete class does not implement. Has a fix that adds a stub, which `--fix` does not apply. |
+| CL010 | `missing-override` | `strict.calls` | A method with the signature of an inherited method and no `OVERRIDE`. Has a fix that adds `OVERRIDE`. |
+| CL011 | `override-without-base` | `strict.calls` | `OVERRIDE` on a method that no superclass has, with those parameters. |
 
 Rules on database tables skip temp-tables, and skip every table when no schema is loaded (for example LK001, LK002, TX001, DB001, DB002, DB005, DB006, NL003, NL004, IG001, IG002, IG003, ST001). The `strict.transactions`, `strict.locks`, `strict.access` and `strict.integrity` rules also report nothing in a file with a recovered parse or an include that did not expand, because the missing text can hold a block, a buffer, a transaction or a temp-table. In a class whose base class the index cannot read, they report nothing for a table that the base class may shadow with a temp-table.
 
