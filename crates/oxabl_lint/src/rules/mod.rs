@@ -6,6 +6,7 @@
 pub mod abbreviated_schema_name;
 pub mod assigned_but_never_read;
 pub mod block_var_used_outside;
+pub mod break_group_skipped;
 pub mod create_misses_mandatory;
 pub mod create_misses_unique_key;
 pub mod default_lock;
@@ -20,6 +21,7 @@ pub mod implicit_transaction;
 pub mod lob_field_misuse;
 pub mod lock_outlives_transaction;
 pub mod lock_upgrade_in_loop;
+pub mod locked_never_true;
 pub mod member_call_mismatch;
 pub mod memptr_not_freed;
 pub mod missing_no_undo;
@@ -52,6 +54,7 @@ mod call_support;
 // Wording and anchoring for the handle rules.
 mod handle_support;
 // Shared queries over the scope analysis for the lock and transaction rules.
+mod lock_class_buffer;
 pub(crate) mod lock_support;
 // The window of a created record, shared by the integrity rules.
 mod integrity_support;
@@ -123,6 +126,8 @@ pub const LK001: &str = "LK001";
 pub const LK002: &str = "LK002";
 /// Diagnostic code for `lock-upgrade-in-loop` (LK003).
 pub const LK003: &str = "LK003";
+/// Diagnostic code for `locked-never-true` (LK004).
+pub const LK004: &str = "LK004";
 
 /// Diagnostic code for `find-in-loop` (DB001).
 pub const DB001: &str = "DB001";
@@ -132,6 +137,8 @@ pub const DB002: &str = "DB002";
 pub const DB005: &str = "DB005";
 /// Diagnostic code for `unknown-use-index` (DB006).
 pub const DB006: &str = "DB006";
+/// Diagnostic code for `break-group-skipped` (DB007).
+pub const DB007: &str = "DB007";
 
 /// Diagnostic code for `field-after-failed-find` (NL003).
 pub const NL003: &str = "NL003";

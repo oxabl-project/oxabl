@@ -78,6 +78,10 @@
 //! method of the file. A built-in function borrows. Any other callee is
 //! [`OpaqueReason::Callee`].
 //!
+//! A persistent procedure stored in a class member escapes its unit. Where the
+//! file also shows that the next call of a public method overwrites it,
+//! [`Object::overwritten_on_next_call`] is set.
+//!
 //! Each [`Leak`] has its path. A path is *normal* when it raises no condition
 //! and takes no `THROW` or `RETURN ERROR`. An object whose every leak is not
 //! normal is freed on the success path only; that is the case for `FINALLY`.

@@ -32,6 +32,11 @@
 //! MESSAGE "done".
 //! ```
 //!
+//! In a class, a default buffer is scoped to the class, so a method that locks
+//! a record in it leaves the record `SHARE-LOCK`ed until the object is deleted
+//! or the buffer moves. Define the buffer in the method, or `RELEASE` it
+//! before the transaction ends.
+//!
 //! # What is and is not reported
 //!
 //! One diagnostic per buffer and outermost transaction block, on the first
@@ -56,8 +61,12 @@
 //!   shared buffer, a trigger buffer);
 //! - a transaction block inside a block whose transaction status is Unknown;
 //! - an implicit transaction of a function, method, property accessor or
-//!   `ON ... DO` trigger, and any class file: the model's rules for them are
-//!   inferred, not documented;
+//!   `ON ... DO` trigger: the model's rules for them are inferred, not
+//!   documented;
+//! - in a class, anything but a `FIND` of a default buffer in a method or a
+//!   constructor; and such a record that every path out of the method releases,
+//!   reads again with `NO-LOCK`, or hands to a method of the class that does
+//!   (section 7.7 has the list);
 //! - a scope that reaches the read only because an outer free reference
 //!   absorbed the scope of free references in a deeper block (S5's general
 //!   merge, which is inferred). A weak scope raised by a free reference, and a
@@ -91,6 +100,7 @@ use rustc_hash::FxHashMap;
 
 use super::LK002;
 use super::handle_support::warning;
+use super::lock_class_buffer::ClassFile;
 use super::lock_support::{
     block_within, describe_block, is_class, not_judged, same_buffer_name, transaction_documented,
     unit_within,
@@ -117,7 +127,7 @@ pub fn run(
 
 /// The findings over an analysed file.
 pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> Vec<Diagnostic> {
-    if not_judged(scopes, ctx) || is_class(scopes) {
+    if not_judged(scopes, ctx) {
         return Vec::new();
     }
     // Reads into one buffer inside one outermost transaction block.
@@ -140,15 +150,17 @@ pub fn check(scopes: &FileScopes, program: StmtList, ctx: &AnalysisContext) -> V
         group.push(read);
     }
     let skipped = super::scope_widened::skipped_statements(program, ctx.pools);
+    let mut class = is_class(scopes).then(|| ClassFile::new(scopes, program, ctx));
     let mut diags = Vec::new();
     for key in order {
         let (b, unit_id, tx) = key;
         let reads = &groups[&key];
         let buffer = scopes.buffer(b);
         let unit = scopes.unit(unit_id);
-        if let Some(d) = finding(scopes, &skipped, ctx, buffer, unit, tx, reads) {
-            diags.push(d);
-        }
+        diags.extend(match &mut class {
+            Some(class) => class.finding(buffer, unit, tx, reads),
+            None => finding(scopes, &skipped, ctx, buffer, unit, tx, reads),
+        });
     }
     diags
 }
@@ -245,7 +257,7 @@ fn finding(
     ))
 }
 
-fn takes_lock(read: &RecordRead) -> bool {
+pub(super) fn takes_lock(read: &RecordRead) -> bool {
     read.kind != ReadKind::CanFind
         && matches!(
             read.lock.effective(),
@@ -281,7 +293,11 @@ fn outermost_transaction(unit: &UnitScopes, block: BlockId) -> Option<BlockId> {
 }
 
 /// The scope of the buffer that holds `read`.
-fn scope_of<'s>(scopes: &FileScopes, seen: &'s [Scope], read: &RecordRead) -> Option<&'s Scope> {
+pub(super) fn scope_of<'s>(
+    scopes: &FileScopes,
+    seen: &'s [Scope],
+    read: &RecordRead,
+) -> Option<&'s Scope> {
     let unit = scopes.unit(read.unit);
     seen.iter().find(|s| {
         if s.unit == read.unit {
@@ -295,7 +311,12 @@ fn scope_of<'s>(scopes: &FileScopes, seen: &'s [Scope], read: &RecordRead) -> Op
 /// Whether the scope reaches `read` by documented or medium-confidence rules:
 /// the read's own scope (S1, S2, S4), a weak scope raised by a free reference
 /// (S5), or a file's buffer used in an internal procedure (B2).
-fn scope_documented(scopes: &FileScopes, b: BufferId, scope: &Scope, read: &RecordRead) -> bool {
+pub(super) fn scope_documented(
+    scopes: &FileScopes,
+    b: BufferId,
+    scope: &Scope,
+    read: &RecordRead,
+) -> bool {
     let unit = scopes.unit(read.unit);
     let natural = natural_block(unit, scope, read);
     if scope.unit == read.unit && scope.block == natural {
@@ -330,7 +351,7 @@ fn natural_block(unit: &UnitScopes, scope: &Scope, read: &RecordRead) -> BlockId
 
 /// Whether the transaction releases or deletes the buffer's record after
 /// `after`: `RELEASE b` or `DELETE b`.
-fn released_after(source: &str, tx: Span, after: u32, name: &str) -> bool {
+pub(super) fn released_after(source: &str, tx: Span, after: u32, name: &str) -> bool {
     let start = after.max(tx.start) as usize;
     let Some(text) = source.get(start..tx.end as usize) else {
         return false;

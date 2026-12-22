@@ -181,6 +181,16 @@ pub(crate) struct FileIndex<'a> {
     scopes: FxHashMap<NodeId, Scope<'a>>,
     /// Statements that create a tracked object, in source order.
     pub(crate) creating: Vec<NodeId>,
+    /// Public methods: code outside the class may call them again.
+    public_methods: FxHashSet<NodeId>,
+    /// Data members declared as variables that no code outside the class sees.
+    private_fields: FxHashSet<Name<'a>>,
+    /// Constructors and destructors, which run once per instance.
+    once_units: FxHashSet<NodeId>,
+    /// Variable name to the other units that free it, assign it or hand it on.
+    touched: FxHashMap<Name<'a>, SmallVec<[NodeId; 2]>>,
+    /// Some unit that may run again deletes procedures found by a walk.
+    sweeps: bool,
     /// Variable name to the units that free it.
     frees: FxHashMap<Name<'a>, SmallVec<[NodeId; 2]>>,
     /// Procedures, functions and methods the file defines, by name.
@@ -221,6 +231,11 @@ impl<'a> FileIndex<'a> {
             scopes: FxHashMap::default(),
             creating: Vec::new(),
             frees: FxHashMap::default(),
+            public_methods: FxHashSet::default(),
+            private_fields: FxHashSet::default(),
+            once_units: FxHashSet::default(),
+            touched: FxHashMap::default(),
+            sweeps: false,
             callables: FxHashMap::default(),
             params: FxHashMap::default(),
             uses: FxHashMap::default(),
@@ -325,6 +340,21 @@ impl<'a> FileIndex<'a> {
                 .iter()
                 .any(|&u| u != unit && self.defining_unit(u, name) == here)
         })
+    }
+
+    /// Whether the method `unit` may be called again while the field `name`
+    /// holds what an earlier call put there: a public method, a private field,
+    /// and no member but a constructor or destructor manages the field besides.
+    pub(crate) fn field_kept_between_calls(&self, unit: NodeId, name: &str) -> bool {
+        let field = |u| self.defining_unit(u, name) == Some(NodeId::PROGRAM);
+        !self.sweeps
+            && self.public_methods.contains(&unit)
+            && self.private_fields.contains(&Name(name))
+            && field(unit)
+            && self
+                .touched
+                .get(&Name(name))
+                .is_none_or(|units| units.iter().all(|&u| u == unit || !field(u)))
     }
 
     /// What the callee of a call from `unit` does with a handle passed as its
@@ -638,6 +668,7 @@ impl<'a> FileIndex<'a> {
                 name,
                 type_source,
                 extent,
+                access,
                 is_new_shared,
                 is_shared,
                 is_new_global_shared,
@@ -652,6 +683,11 @@ impl<'a> FileIndex<'a> {
                 } else {
                     VarClass::Local
                 };
+                if class == VarClass::Member
+                    && matches!(access, None | Some(AccessModifier::Private))
+                {
+                    self.private_fields.insert(Name(self.pools.ident(*name)));
+                }
                 self.define(unit, self.pools.ident(*name), class, var_type(type_source));
             }
             SK::DefineParameter {
@@ -695,6 +731,7 @@ impl<'a> FileIndex<'a> {
                 self.unit(s.id, unit, |ix| ix.walk(*body, s.id, false, src));
             }
             SK::Destructor { body } => {
+                self.once_units.insert(s.id);
                 self.unit(s.id, unit, |ix| ix.walk(*body, s.id, false, src));
             }
             SK::Function {
@@ -730,6 +767,9 @@ impl<'a> FileIndex<'a> {
                     Runs::Elsewhere
                 };
                 self.callable(name, CallableKind::Method, s.id, runs);
+                if *access == AccessModifier::Public {
+                    self.public_methods.insert(s.id);
+                }
                 self.unit(s.id, unit, |ix| {
                     ix.walk(*parameters, s.id, false, src);
                     ix.walk(*body, s.id, false, src);
@@ -738,6 +778,7 @@ impl<'a> FileIndex<'a> {
             SK::Constructor {
                 parameters, body, ..
             } => {
+                self.once_units.insert(s.id);
                 self.unit(s.id, unit, |ix| {
                     ix.walk(*parameters, s.id, false, src);
                     ix.walk(*body, s.id, false, src);
@@ -830,6 +871,27 @@ impl<'a> FileIndex<'a> {
             self.cur.creates = true;
         }
         for e in effects {
+            if !self.once_units.contains(&unit) {
+                let var = match *e {
+                    Effect::Free { var, .. }
+                    | Effect::Escape { var, .. }
+                    | Effect::Opaque { var, .. }
+                    | Effect::OutputArgument { var }
+                    | Effect::Pass { var, .. }
+                    | Effect::Assign {
+                        to: Place::Var(var),
+                        ..
+                    } => Some(var),
+                    _ => None,
+                };
+                if let Some(var) = var {
+                    let units = self.touched.entry(Name(var)).or_default();
+                    if !units.contains(&unit) {
+                        units.push(unit);
+                    }
+                }
+                self.sweeps |= matches!(e, Effect::ProcedureWalk { .. });
+            }
             match e {
                 Effect::Free { var, .. } => {
                     let units = self.frees.entry(Name(var)).or_default();

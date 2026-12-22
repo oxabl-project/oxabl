@@ -345,10 +345,23 @@ pub fn model_blocks(
                 && scopes.unknown().is_empty()
         })
         .collect();
+    // The listing calls a class file's main block `Class`.
+    let class_file = scopes.units().iter().any(|u| {
+        use oxabl_flow::UnitKind;
+        matches!(
+            u.kind,
+            UnitKind::Method
+                | UnitKind::Constructor
+                | UnitKind::Destructor
+                | UnitKind::PropertyGet
+                | UnitKind::PropertySet
+        )
+    });
     let mut out = Vec::new();
     for u in scopes.units() {
         for b in &u.blocks {
-            let (file, line) = if u.parent.is_none() && b.parent.is_none() {
+            let main = u.parent.is_none() && b.parent.is_none();
+            let (file, line) = if main {
                 (root.to_string(), 0)
             } else {
                 match place(b.span) {
@@ -370,7 +383,11 @@ pub fn model_blocks(
             out.push(ModelBlock {
                 file,
                 line,
-                kind: listing_kind(b.kind),
+                kind: if main && class_file {
+                    "Class"
+                } else {
+                    listing_kind(b.kind)
+                },
                 transaction,
                 outermost,
                 buffers,

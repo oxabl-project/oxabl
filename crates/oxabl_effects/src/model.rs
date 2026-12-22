@@ -1,6 +1,6 @@
 //! The data model: effects, index choices, units and their calls.
 
-use oxabl_ast::Span;
+use oxabl_ast::{NodeId, Span};
 use oxabl_flow::{BlockId, UnitId, UnitKind};
 use oxabl_index::calls::{CallKind, CallTarget};
 use oxabl_scope::{BufferId, Lock, ReadKind, Table, UpdateKind};
@@ -31,8 +31,8 @@ impl Op {
     }
 }
 
-/// How often a statement runs relative to the record loops around it
-/// (section 8.3): once, or once per row of `depth` nested record loops of
+/// How often a statement runs relative to the record loops and counted loops
+/// around it (section 8.3): once, or once per row of `depth` nested loops of
 /// its unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Shape {
@@ -243,6 +243,17 @@ pub enum RowidKey {
     Field,
 }
 
+/// What the key of a search inside a loop depends on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoopKey {
+    /// The search names nothing that the loop changes, and the loop does not
+    /// write the table: every pass asks for the same record.
+    Invariant,
+    /// The key uses a record that the loop reads, or its counter, under these
+    /// names as written.
+    Row(Vec<String>),
+}
+
 /// The form of a `FIND`: which record of the matches it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FindForm {
@@ -267,6 +278,8 @@ pub struct Effect {
     pub at: Span,
     /// The statement the effect is in (for a write, the same as `at`).
     pub statement: Span,
+    /// The statement's node, which the writes of one `ASSIGN` share.
+    pub stmt: Option<NodeId>,
     pub table: Table,
     pub op: Op,
     /// The statement form of a read; `None` for a write.
@@ -274,9 +287,15 @@ pub struct Effect {
     /// The lock of a read; `None` for a write.
     pub lock: Option<Lock>,
     pub shape: Shape,
-    /// The innermost record loop of the unit the statement runs in once per
-    /// row, when [`shape`](Self::shape) is per-row.
+    /// The innermost loop of the unit the statement runs in once per row, when
+    /// [`shape`](Self::shape) is per-row. A read skips a counted loop whose
+    /// counter its search does not use, so it may then be `None`.
     pub per_row_of: Option<BlockId>,
+    /// [`per_row_of`](Self::per_row_of) is a counted loop (`i = a TO b`).
+    pub counted_loop: bool,
+    /// For a `FIND` or `CAN-FIND` of a database table in a loop, what its key
+    /// depends on; `None` when that is not established.
+    pub loop_key: Option<LoopKey>,
     /// How a search finds its records. `None` for a write, a `GET`, and
     /// `FIND CURRENT`, which do not search.
     pub access: Option<Access>,

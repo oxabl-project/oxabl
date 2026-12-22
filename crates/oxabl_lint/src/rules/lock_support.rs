@@ -1,5 +1,5 @@
 //! Queries over the scope analysis shared by the `strict.locks` rules
-//! (LK001-LK003) and the `strict.transactions` rules (TX001-TX005). The rules
+//! (LK001-LK004) and the `strict.transactions` rules (TX001-TX005). The rules
 //! select findings from `oxabl_scope`; the facts themselves are not analysed
 //! here.
 
@@ -60,6 +60,18 @@ impl Unread {
         e.buffer.is_some_and(|b| scopes.buffer(b).unread)
             || (e.op == Op::Read && self.reads.binary_search(&e.at.start).is_ok())
     }
+}
+
+/// Whether the statement at `span` has `NO-WAIT`: it then gives up on a
+/// record that another session holds locked.
+pub(super) fn no_wait(source: &str, span: Span) -> bool {
+    source
+        .get(span.start as usize..span.end as usize)
+        .is_some_and(|text| {
+            Lexer::new(text)
+                .take_while(|t| t.kind != Kind::Eof)
+                .any(|t| t.kind == Kind::NoWait)
+        })
 }
 
 /// The statement form of a read, for a sentence.
@@ -136,7 +148,7 @@ pub(super) fn same_buffer_name(a: &str, b: &str) -> bool {
     last(a).eq_ignore_ascii_case(last(b))
 }
 
-/// A class file: the scope rules for classes (B3) are inferred.
+/// A class file: most scope rules for classes (B3) are inferred.
 pub(super) fn is_class(scopes: &FileScopes) -> bool {
     scopes.units().iter().any(|u| {
         matches!(

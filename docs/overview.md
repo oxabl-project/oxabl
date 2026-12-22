@@ -474,17 +474,19 @@ Lint rules are in groups. The `LINT` rules are in the `default` group, which is 
 | HD004 | `memptr-not-freed` | `strict.handles` | `SET-SIZE(m) = n` with no `SET-SIZE(m) = 0` on a normal path |
 | HD005 | `missing-widget-pool` | `strict.handles` | dynamic objects created with no widget pool scoped to the procedure, once per file |
 | LK001 | `default-lock` | `strict.locks` | a `FIND`, `FOR` or `PRESELECT` phrase, `CAN-FIND` or `OPEN QUERY` phrase on a database table with no lock phrase (it takes `SHARE-LOCK`). It has the fixes `Add NO-LOCK` and `Add EXCLUSIVE-LOCK` (a `CAN-FIND` has the first only) |
-| LK002 | `lock-outlives-transaction` | `strict.locks` | a record still locked after its transaction ends, because the buffer's scope is wider (a `DO TRANSACTION` reading into a procedure-wide buffer, or an internal procedure using the file's buffer) |
+| LK002 | `lock-outlives-transaction` | `strict.locks` | a record still locked after its transaction ends, because the buffer's scope is wider (a `DO TRANSACTION` reading into a procedure-wide buffer, an internal procedure using the file's buffer, or a method reading into the class default buffer) |
 | LK003 | `lock-upgrade-in-loop` | `strict.locks` | a `NO-LOCK` read locked again with `FIND CURRENT ... EXCLUSIVE-LOCK` (or a re-find by `ROWID`) on every iteration of a loop |
+| LK004 | `locked-never-true` | `strict.locks` | a `LOCKED` test where every path last found the record with a lock-taking `FIND` without `NO-WAIT` |
 | TX001 | `implicit-transaction` | `strict.transactions` | a `FOR`, `REPEAT`, `DO ON ERROR` or internal procedure that is a transaction block only because it updates the database, with no `TRANSACTION` keyword |
 | TX002 | `procedure-wide-transaction` | `strict.transactions` | a main block that updates the database directly, so one transaction spans the whole procedure (once per file) |
 | TX003 | `transaction-spans-ui` | `strict.transactions` | `WAIT-FOR`, `UPDATE`, `SET`, `PROMPT-FOR`, `PAUSE` (with no time), `MESSAGE ... VIEW-AS ALERT-BOX` and other input statements inside a transaction |
 | TX004 | `transaction-spans-call` | `strict.transactions` | a `RUN` inside a transaction whose callee is not in the file (another program, `RUN ... IN h`, `RUN VALUE`) |
 | TX005 | `scope-widened` | `strict.transactions` | a reference outside a `FOR` block that raises the block's buffer scope to the procedure |
-| DB001 | `find-in-loop` | `strict.access` | a `FIND` or `CAN-FIND` of a database table that runs once per row of a `FOR EACH` or query loop (N+1) |
+| DB001 | `find-in-loop` | `strict.access` | a `FIND` or `CAN-FIND` of a database table that runs once per row of a `FOR EACH` or query loop, or once per iteration of a counted loop whose counter it searches by (N+1), saying when the key is invariant in the loop or keyed on a row |
 | DB002 | `whole-index-scan` | `strict.access` | a search of a database table that has a condition, when no condition brackets the index the compiler is expected to use, so it reads the whole index (a search with no condition is not reported) |
 | DB005 | `find-not-unique` | `strict.access` | a `FIND` of a database table with no `FIRST`, `LAST`, `NEXT` or `PREV` whose condition does not match every component of a unique index, so it can match more than one record |
 | DB006 | `unknown-use-index` | `strict.access` | a `USE-INDEX` that names no index of the table, or an index that is inactive (the compiler refuses an unknown name with error 229; an inactive index compiles and fails at run time with error 995) |
+| DB007 | `break-group-skipped` | `strict.access` | a `FIRST-OF` or `LAST-OF` in a `BREAK BY` loop that a condition on a field of the row can skip, with a `NEXT` or an `IF` around the test; silent behind an earlier skip on the same test, and for a negated or `OR` test in a compound condition |
 | NL001 | `unknown-in-comparison` | `strict.nulls` | a possibly unknown variable used in an ordering comparison or condition |
 | NL002 | `unknown-propagation` | `strict.nulls` | a possibly unknown variable in arithmetic that is stored or displayed |
 | NL003 | `field-after-failed-find` | `strict.nulls` | a buffer field used after a `FIND ... NO-ERROR` that may have failed, with no `AVAILABLE` test |

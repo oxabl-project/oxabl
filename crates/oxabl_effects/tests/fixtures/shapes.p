@@ -14,7 +14,7 @@ END.
 FOR FIRST Customer NO-LOCK:
     FIND FIRST Order WHERE Order.CustNum = Customer.CustNum NO-LOCK NO-ERROR.
 END.
-/* A DO TO loop is no record loop. */
+/* A counted loop. */
 DO i = 1 TO 10:
     FIND Item WHERE Item.ItemNum = i NO-LOCK NO-ERROR.
 END.
@@ -34,4 +34,14 @@ END.
 /* A write per row. */
 FOR EACH Order EXCLUSIVE-LOCK:
     Order.OrderStatus = "closed".
+END.
+/* A counted REPEAT; a retry loop, per row in shape; one pass is no loop. */
+REPEAT i = 1 TO 5:
+    FIND Item WHERE Item.ItemNum = i NO-LOCK NO-ERROR.
+END.
+DO i = 1 TO 3:
+    FIND Item WHERE Item.ItemNum = 1 NO-LOCK NO-ERROR.
+END.
+DO i = 1 TO 1:
+    FIND Item WHERE Item.ItemNum = i NO-LOCK NO-ERROR.
 END.

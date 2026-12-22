@@ -2,8 +2,9 @@
 
 use std::fmt::Write;
 
-use oxabl_effects::{Access, FieldSet, Join, Shape, summary::SummaryLock};
+use oxabl_effects::{Access, FieldSet, Join, LoopKey, Op, Shape, summary::SummaryLock};
 use oxabl_scope::{Lock, Table};
+use rustc_hash::FxHashMap;
 use serde::Serialize;
 
 use crate::EffectFile;
@@ -90,6 +91,25 @@ struct Effect {
     /// The comparisons with a field of another buffer; direct effects only.
     #[serde(skip_serializing_if = "Option::is_none")]
     joins: Option<Vec<JoinRow>>,
+    /// What the key of a search in a loop depends on; direct effects only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    loop_key: Option<LoopKeyRow>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+enum LoopKeyRow {
+    Invariant,
+    Row { on: Vec<String> },
+}
+
+impl LoopKeyRow {
+    fn of(key: &LoopKey) -> LoopKeyRow {
+        match key {
+            LoopKey::Invariant => LoopKeyRow::Invariant,
+            LoopKey::Row(names) => LoopKeyRow::Row { on: names.clone() },
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -124,6 +144,23 @@ impl Fields {
             all_written: set.all_written,
             except: set.except.clone(),
         }
+    }
+
+    /// Add the fields of another part of the same statement.
+    fn add(&mut self, set: &FieldSet) {
+        for (into, from) in [
+            (&mut self.read, &set.read),
+            (&mut self.written, &set.written),
+            (&mut self.except, &set.except),
+        ] {
+            for field in from {
+                if !into.contains(field) {
+                    into.push(field.clone());
+                }
+            }
+        }
+        self.all_read |= set.all_read;
+        self.all_written |= set.all_written;
     }
 
     fn is_empty(&self) -> bool {
@@ -220,10 +257,20 @@ impl EffectFile {
             .enumerate()
             .filter(|(i, _)| root_offset.is_none() || Some(*i) == selected)
             .map(|(i, u)| {
-                let effects = self
-                    .effects
-                    .unit_effects(u.unit)
-                    .map(|e| {
+                let mut effects: Vec<Effect> = Vec::new();
+                // The row of each statement that assigns into a buffer: an
+                // `ASSIGN` of ten fields is one update.
+                let mut assigned = FxHashMap::default();
+                for e in self.effects.unit_effects(u.unit) {
+                    let key = (e.op == Op::Update).then(|| e.stmt.zip(e.buffer)).flatten();
+                    if let Some(key) = key {
+                        let row = *assigned.entry(key).or_insert(effects.len());
+                        if let Some(fields) = effects.get_mut(row).and_then(|r| r.fields.as_mut()) {
+                            fields.add(&e.fields);
+                            continue;
+                        }
+                    }
+                    effects.push({
                         let (index, reason) = match &e.access {
                             Some(Access::Index(c)) => (
                                 Some(c.name.clone()),
@@ -254,9 +301,10 @@ impl EffectFile {
                             via: None,
                             fields: Some(Fields::of(&e.fields)),
                             joins: Some(e.joins.iter().map(|j| join_row(j, &line)).collect()),
+                            loop_key: e.loop_key.as_ref().map(LoopKeyRow::of),
                         }
-                    })
-                    .collect();
+                    });
+                }
                 let summary = &self.summaries()[i];
                 let inherited = summary
                     .effects
@@ -277,6 +325,7 @@ impl EffectFile {
                         via: e.via.and_then(|n| self.callee_name(n)).map(str::to_owned),
                         fields: None,
                         joins: None,
+                        loop_key: None,
                     })
                     .collect();
                 Unit {
