@@ -232,7 +232,7 @@ fn j1_the_fix_is_in_the_json_row() {
     let run = project.check(&["--json", "--no-format", "main.p"]);
     assert_eq!(run.exit, Some(1), "{}{}", run.stdout, run.stderr);
     let report = run.json();
-    assert_eq!(report["version"], 6);
+    assert_eq!(report["version"], 7);
     let row = only_tx006(&report);
     assert_eq!(row["span"], json!({"start": 16, "end": 22}));
     assert_eq!(

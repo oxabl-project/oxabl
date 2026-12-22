@@ -453,9 +453,15 @@ fn an_edit_on_a_later_line_of_a_finding_makes_it_new() {
         // The second of two spans that share a first line.
         ("\"-second\"", "\"-third\""),
         // After a `{&name}` reference.
-        ("{&folder} +\n          cKind", "{&folder} +\n          cName"),
+        (
+            "{&folder} +\n          cKind",
+            "{&folder} +\n          cName",
+        ),
         // After an include reference.
-        ("{suffix.i} +\n          cKind", "{suffix.i} +\n          cName"),
+        (
+            "{suffix.i} +\n          cKind",
+            "{suffix.i} +\n          cName",
+        ),
     ] {
         let dir = version_2_workspace();
         let root = dir.path();
@@ -470,7 +476,12 @@ fn an_edit_on_a_later_line_of_a_finding_makes_it_new() {
 fn a_partial_update_keeps_the_version_2_entries_of_other_files_matching() {
     let dir = version_2_workspace();
     let root = dir.path();
-    let one = ["src/a.p", "--baseline", "baseline.json", "--update-baseline"];
+    let one = [
+        "src/a.p",
+        "--baseline",
+        "baseline.json",
+        "--update-baseline",
+    ];
     gate(root, &one, 0, "baseline: updated");
     assert_eq!(recorded(root)["version"], 3);
     gate(root, GATE, 0, "baseline: 0 new, 8 baselined, 0 stale");
@@ -520,4 +531,301 @@ fn a_crlf_checkout_matches_spans_over_several_lines() {
         write(&root.join(file), &text.replace('\n', "\r\n"));
     }
     gate(root, GATE, 0, "baseline: 0 new, 8 baselined, 0 stale");
+}
+
+const RATCHET: &[&str] = &["src", "--baseline", "b.json", "--ratchet"];
+const RECORD: &[&str] = &["src", "--baseline", "b.json", "--update-baseline"];
+
+/// [`workspace`] with its two findings recorded in `b.json`.
+fn recorded_workspace() -> TempDir {
+    let dir = workspace();
+    gate(dir.path(), RECORD, 0, "(2 added, 0 removed)");
+    dir
+}
+
+fn entries(root: &Path, file: &str) -> Vec<serde_json::Value> {
+    let doc = json(&fs::read_to_string(root.join(file)).unwrap());
+    doc["entries"].as_array().unwrap().clone()
+}
+
+#[test]
+fn the_ratchet_fails_on_a_fixed_finding_until_the_baseline_drops_it() {
+    let dir = recorded_workspace();
+    let root = dir.path();
+    let (exit, stdout, stderr) = check(root, RATCHET);
+    assert_eq!(exit, Some(0), "{stdout}{stderr}");
+    assert!(!stdout.contains("Stale"), "{stdout}");
+
+    write(&root.join("src/b.p"), "MESSAGE \"fixed\".\n");
+    let hash = entries(root, "b.json")[1]["hash"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (exit, stdout, stderr) = check(root, RATCHET);
+    assert_eq!(exit, Some(1), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("  src/b.p: LINT0002 ") && stdout.contains("v-other"),
+        "{stdout}"
+    );
+    assert!(stdout.contains(&format!("[hash {hash}]")), "{stdout}");
+    assert!(
+        stdout.contains("1 stale entry — run `oxabl check` with --update-baseline"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("no findings"), "not a pass: {stdout}");
+    assert!(
+        stderr.contains("1 stale (fixed; the ratchet fails the run)"),
+        "{stderr}"
+    );
+
+    let (exit, stdout, stderr) = check(
+        root,
+        &["src", "--baseline", "b.json", "--ratchet", "--json"],
+    );
+    assert_eq!(exit, Some(1), "{stderr}");
+    let report = json(&stdout);
+    assert_eq!(report["baseline"]["ratchet"], true);
+    assert_eq!(report["baseline"]["stale_entries"][0]["path"], "src/b.p");
+    assert_eq!(
+        report["baseline"]["stale_entries"][0]["hash"],
+        hash.as_str()
+    );
+
+    // Without the switch the same tree passes, as it did before.
+    let (exit, stdout, stderr) = check(root, &["src", "--baseline", "b.json", "--json"]);
+    assert_eq!(exit, Some(0), "{stderr}");
+    let report = json(&stdout);
+    assert_eq!(report["baseline"]["stale"], 1);
+    assert!(report["baseline"].get("ratchet").is_none(), "{stdout}");
+    assert!(
+        report["baseline"].get("stale_entries").is_none(),
+        "{stdout}"
+    );
+
+    let update = [
+        "src",
+        "--baseline",
+        "b.json",
+        "--ratchet",
+        "--update-baseline",
+    ];
+    gate(root, &update, 0, "(0 added, 1 removed)");
+    gate(root, RATCHET, 0, "baseline: 0 new, 1 baselined, 0 stale");
+}
+
+#[test]
+fn the_ratchet_counts_entries_not_findings_per_rule_and_file() {
+    let dir = recorded_workspace();
+    let root = dir.path();
+    edit(root, "src/b.p", "v-other", "v-swapped");
+    let (exit, stdout, stderr) = check(root, RATCHET);
+    assert_eq!(exit, Some(1), "{stdout}{stderr}");
+    assert!(stdout.contains("v-swapped"), "the new finding: {stdout}");
+    assert!(
+        stdout.contains("src/b.p: LINT0002 "),
+        "the stale one: {stdout}"
+    );
+    assert!(stderr.contains("1 new, 1 baselined, 1 stale"), "{stderr}");
+}
+
+#[test]
+fn the_ratchet_setting_of_oxabl_toml_needs_no_switch() {
+    let dir = recorded_workspace();
+    let root = dir.path();
+    write(
+        &root.join("oxabl.toml"),
+        "[workspace]\nname = \"p\"\n[workspace.baseline]\nratchet = true\n",
+    );
+    write(&root.join("src/b.p"), "MESSAGE \"fixed\".\n");
+    let gated = ["src", "--baseline", "b.json"];
+    let (exit, stdout, stderr) = check(root, &gated);
+    assert_eq!(exit, Some(1), "{stdout}{stderr}");
+    assert!(stdout.contains("src/b.p: LINT0002 "), "{stdout}");
+
+    // The key changes nothing without a baseline, or with lint off.
+    let (exit, stdout, stderr) = check(root, &["src/b.p"]);
+    assert_eq!(exit, Some(0), "{stdout}{stderr}");
+    let (exit, stdout, stderr) = check(root, &["src", "--baseline", "b.json", "--no-lint"]);
+    assert_eq!(exit, Some(0), "{stdout}{stderr}");
+    assert!(stderr.contains("stale not counted"), "{stderr}");
+}
+
+#[test]
+fn the_ratchet_switch_is_refused_when_it_cannot_judge() {
+    let dir = recorded_workspace();
+    let root = dir.path();
+    let (exit, _, stderr) = check(root, &["src", "--ratchet"]);
+    assert_eq!(exit, Some(2), "{stderr}");
+    assert!(stderr.contains("--baseline"), "{stderr}");
+
+    let (exit, _, stderr) = check(
+        root,
+        &["src", "--baseline", "b.json", "--ratchet", "--no-lint"],
+    );
+    assert_eq!(exit, Some(2), "{stderr}");
+
+    write(
+        &root.join("oxabl.toml"),
+        "[workspace]\nname = \"p\"\n[workspace.features]\ndiagnostics = false\n",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+        .current_dir(root)
+        .arg("check")
+        .args(RATCHET)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("--ratchet needs diagnostics"), "{stderr}");
+}
+
+#[test]
+fn an_entry_of_a_deleted_file_is_stale_for_a_run_over_its_directory() {
+    let dir = recorded_workspace();
+    let root = dir.path();
+    fs::remove_file(root.join("src/b.p")).unwrap();
+
+    // A run that does not cover the directory cannot say.
+    let one = ["src/a.p", "--baseline", "b.json", "--ratchet"];
+    gate(root, &one, 0, "baseline: 0 new, 1 baselined, 0 stale");
+    write(&root.join("other/c.p"), "MESSAGE \"c\".\n");
+    let other = ["other", "--baseline", "b.json", "--ratchet"];
+    gate(root, &other, 0, "baseline: 0 new, 0 baselined, 0 stale");
+
+    for target in ["src", "."] {
+        let args = [target, "--baseline", "b.json", "--ratchet"];
+        gate(root, &args, 1, "0 new, 1 baselined, 1 stale");
+    }
+    gate(root, RECORD, 0, "(0 added, 1 removed)");
+    assert_eq!(entries(root, "b.json").len(), 1);
+    gate(root, RATCHET, 0, "0 stale");
+}
+
+/// Give every entry of `path` in `file` the reason `reason`.
+fn explain_entries(root: &Path, file: &str, path: &str, reason: &str) {
+    let mut doc = json(&fs::read_to_string(root.join(file)).unwrap());
+    for entry in doc["entries"].as_array_mut().unwrap() {
+        if entry["path"] == path {
+            entry["reason"] = reason.into();
+        }
+    }
+    write(
+        &root.join(file),
+        &serde_json::to_string_pretty(&doc).unwrap(),
+    );
+}
+
+fn reasons(root: &Path, file: &str) -> Vec<Option<String>> {
+    entries(root, file)
+        .iter()
+        .map(|e| e["reason"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[test]
+fn a_reason_stays_with_its_entry_and_goes_with_it() {
+    let dir = recorded_workspace();
+    let root = dir.path();
+    explain_entries(root, "b.json", "src/a.p", "kept for a caller");
+    explain_entries(root, "b.json", "src/b.p", "to be removed");
+
+    // The finding of a.p moves and a.p gets a new one; b.p's is fixed.
+    write(
+        &root.join("src/a.p"),
+        "MESSAGE \"first\".\nDEFINE VARIABLE v-old AS INTEGER NO-UNDO.\n\
+         DEFINE VARIABLE v-new AS INTEGER NO-UNDO.\n",
+    );
+    write(&root.join("src/b.p"), "MESSAGE \"fixed\".\n");
+    let (_, stdout, _) = check(root, RATCHET);
+    assert!(stdout.contains("(reason: to be removed)"), "{stdout}");
+
+    gate(root, RECORD, 0, "(1 added, 1 removed)");
+    let mut kept = reasons(root, "b.json");
+    kept.sort();
+    assert_eq!(kept, [None, Some("kept for a caller".to_string())]);
+    gate(root, RATCHET, 0, "baseline: 0 new, 2 baselined, 0 stale");
+}
+
+#[test]
+fn a_version_2_file_keeps_its_reasons_and_works_with_the_ratchet() {
+    let dir = version_2_workspace();
+    let root = dir.path();
+    let ratchet = ["src", "--baseline", "baseline.json", "--ratchet"];
+    explain_entries(root, "baseline.json", "src/b.p", "a plugin name");
+    gate(root, &ratchet, 0, "baseline: 0 new, 8 baselined, 0 stale");
+
+    // A partial update leaves b.p's entry as version 2; a full one rewrites it.
+    let one = [
+        "src/a.p",
+        "--baseline",
+        "baseline.json",
+        "--update-baseline",
+    ];
+    let explained = Some("a plugin name".to_string());
+    for update in [&one[..], UPDATE] {
+        gate(root, update, 0, "(0 added, 0 removed)");
+        let kept = reasons(root, "baseline.json");
+        assert_eq!(kept.iter().filter(|r| **r == explained).count(), 1);
+        gate(root, &ratchet, 0, "baseline: 0 new, 8 baselined, 0 stale");
+    }
+
+    write(&root.join("src/b.p"), "MESSAGE \"fixed\".\n");
+    let (exit, stdout, stderr) = check(root, &ratchet);
+    assert_eq!(exit, Some(1), "{stdout}{stderr}");
+    assert!(stdout.contains("src/b.p: CL001 "), "{stdout}");
+    assert!(stdout.contains("(reason: a plugin name)"), "{stdout}");
+}
+
+#[test]
+fn a_summary_counts_the_baselined_findings_by_rule_and_directory() {
+    let dir = recorded_workspace();
+    let root = dir.path();
+    write(
+        &root.join("src/deep/c.p"),
+        "DEFINE VARIABLE v-c AS INTEGER NO-UNDO.\nDEFINE VARIABLE v-d AS INTEGER NO-UNDO.\n",
+    );
+    gate(root, RECORD, 0, "(2 added, 0 removed)");
+    write(
+        &root.join("src/e.p"),
+        "DEFINE VARIABLE v-e AS INTEGER NO-UNDO.\n",
+    );
+
+    let args = ["src", "--baseline", "b.json", "--summary", "--json"];
+    let (exit, stdout, stderr) = check(root, &args);
+    assert_eq!(exit, Some(1), "{stderr}");
+    let report = json(&stdout);
+    assert_eq!(report["summary"]["findings"], 1, "the new one");
+    let baselined = &report["summary"]["baselined"];
+    assert_eq!(baselined["findings"], 4);
+    assert_eq!(baselined["directories"], 2);
+    assert_eq!(
+        baselined["by_rule"],
+        serde_json::json!([{ "code": "LINT0002", "count": 4 }])
+    );
+    assert_eq!(
+        baselined["by_directory"],
+        serde_json::json!([
+            { "path": "src", "count": 2 },
+            { "path": "src/deep", "count": 2 },
+        ])
+    );
+
+    fs::remove_file(root.join("src/e.p")).unwrap();
+    let args = [
+        "src",
+        "--baseline",
+        "b.json",
+        "--summary",
+        "--summary-top",
+        "1",
+    ];
+    let (exit, stdout, stderr) = check(root, &args);
+    assert_eq!(exit, Some(0), "{stdout}{stderr}");
+    let want = "4 baselined findings in 2 directories\n\nbaselined by rule:\n        \
+                4  LINT0002\n\nbaselined by directory (top 1 of 2):\n        2  src\n";
+    assert!(stdout.starts_with(want), "{stdout}");
+
+    // Without a baseline there is nothing of the sort.
+    let (_, stdout, _) = check(root, &["src", "--summary", "--json"]);
+    assert!(json(&stdout)["summary"].get("baselined").is_none());
 }

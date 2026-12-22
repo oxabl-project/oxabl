@@ -19,10 +19,10 @@ oxabl check src --include-findings --json
 - `--fix` writes the preferred quick fixes (see Fix below).
 - Exit: `0` clean; `1` any finding, drift or failed file; `2` usage or `oxabl.toml` error, a missing baseline, or nothing to check (both `[workspace.features]` off, or no ABL files found).
 
-### JSON (`version` 6)
+### JSON (`version` 7)
 
 ```text
-{ "version": 6, "files_checked": 1, "lint_enabled": true,
+{ "version": 7, "files_checked": 1, "lint_enabled": true,
   "diagnostics": [ { "path": "src/update.p", "code": "TX006", "severity": "warning",
       "source": "lint", "message": "variable `iCount` is defined without NO-UNDO",
       "help": "Add `NO-UNDO` to the definition.",
@@ -74,7 +74,11 @@ oxabl check src --baseline oxabl-baseline.json
 ```
 
 - `--update-baseline` writes every current finding (it creates the file), drops fixed ones, keeps entries for files outside this run.
-- A gated run reports only new findings and prints `baseline: N new, N baselined, N stale` on stderr. Stale entries do not fail.
+- A gated run reports only new findings and prints `baseline: N new, N baselined, N stale` on stderr. Stale entries do not fail, unless the ratchet is on.
+- The ratchet (`--ratchet`, or `ratchet = true` in `[workspace.baseline]` of `oxabl.toml`) exits 1 for an entry whose finding is fixed or whose file is gone, and lists each one. Run `--update-baseline` to remove them. `--json` has `baseline.stale_entries`.
+- An entry can hold a `reason` text that a person writes. `--update-baseline` keeps it while the entry matches.
+- `--summary` with `--baseline` also counts the baselined findings by rule and by directory, to choose what to fix next.
+- oxabl has no inline suppression comment (`// lint-ignore`). The baseline is the one list of accepted findings: commit it, and review a change that adds entries.
 - Matching uses rule code, workspace-relative path and a hash of the first flagged line and the whole flagged span, so moving code does not unmatch it and an edit on any line of the span does.
 - A version 2 file is still read. `--update-baseline` writes version 3, which an older oxabl refuses.
 - A missing baseline file is exit 2. Update the baseline only when asked.

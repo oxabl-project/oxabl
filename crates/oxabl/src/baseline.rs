@@ -1,5 +1,6 @@
 //! `oxabl check --baseline`: record existing findings so a gate fails only on
-//! new ones.
+//! new ones. With the ratchet, it also fails on an entry for a fixed finding,
+//! so the file can only get smaller.
 //!
 //! # File format
 //!
@@ -23,7 +24,12 @@
 //!
 //! An entry matches a finding by `path`, `code`, `hash` and `occurrence`;
 //! `message` is only there for a reader. No line number is stored, so an edit
-//! that moves a finding to another line does not unmatch it.
+//! that moves a finding to another line does not unmatch it. An entry may also
+//! hold a `reason`, free text that a person adds; `--update-baseline` keeps it
+//! for as long as the entry matches.
+//!
+//! An entry is stale when its file was checked and no finding matches it, or
+//! when its file is below the checked directory and no longer exists.
 //!
 //! - `path` is relative to the workspace root (the directory holding
 //!   `oxabl.toml`, else the directory holding the baseline file), with `/`.
@@ -72,7 +78,7 @@
 //! and are not read: `check` reports an error that names the fix, which is to
 //! delete the file and record it again with `--update-baseline`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
@@ -99,6 +105,9 @@ pub struct Entry {
     pub first_line_hash: bool,
     #[serde(default)]
     pub message: String,
+    /// Why the finding is accepted. Written by a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl Entry {
@@ -123,10 +132,17 @@ struct BaselineFile {
     entries: Vec<Entry>,
 }
 
-/// A loaded baseline: key → message.
+/// What an entry holds besides its key.
+#[derive(Debug, Clone, Default)]
+struct Note {
+    message: String,
+    reason: Option<String>,
+}
+
+/// A loaded baseline.
 #[derive(Debug, Default)]
 pub struct Baseline {
-    entries: BTreeMap<Key, String>,
+    entries: BTreeMap<Key, Note>,
 }
 
 impl Baseline {
@@ -155,7 +171,12 @@ impl Baseline {
                 .into_iter()
                 .map(|mut e| {
                     e.first_line_hash |= all_first_line;
-                    (e.key(), e.message)
+                    let key = e.key();
+                    let note = Note {
+                        message: e.message,
+                        reason: e.reason,
+                    };
+                    (key, note)
                 })
                 .collect(),
         })
@@ -165,18 +186,7 @@ impl Baseline {
     pub fn render(&self) -> String {
         let file = BaselineFile {
             version: VERSION,
-            entries: self
-                .entries
-                .iter()
-                .map(|((path, code, hash, occurrence, first), message)| Entry {
-                    path: path.clone(),
-                    code: code.clone(),
-                    hash: hash.clone(),
-                    occurrence: *occurrence,
-                    first_line_hash: *first,
-                    message: message.clone(),
-                })
-                .collect(),
+            entries: self.entries.iter().map(entry_of).collect(),
         };
         let mut text = serde_json::to_string_pretty(&file).expect("a baseline serializes");
         text.push('\n');
@@ -193,27 +203,64 @@ impl Baseline {
         self.entries.contains_key(&entry.key())
     }
 
+    /// The reason of the entry that records `entry`, when it has one.
+    fn reason(&self, entry: &Entry) -> Option<&String> {
+        self.entries.get(&entry.key())?.reason.as_ref()
+    }
+
     /// Entries for the paths in `checked` that no finding in `found` matches:
     /// violations that have since been fixed.
-    pub fn stale(&self, checked: &HashSet<String>, found: &HashSet<Key>) -> usize {
+    pub fn stale(&self, checked: &HashSet<String>, found: &HashSet<Key>) -> Vec<Entry> {
         self.entries
-            .keys()
-            .filter(|k| checked.contains(&k.0) && !found.contains(*k))
-            .count()
+            .iter()
+            .filter(|(k, _)| checked.contains(&k.0) && !found.contains(*k))
+            .map(entry_of)
+            .collect()
+    }
+
+    /// The paths below `prefix`, other than those in `checked`, that name no
+    /// file under `root` any more.
+    fn removed_files(&self, root: &Path, prefix: &str, checked: &HashSet<String>) -> Vec<String> {
+        let paths: BTreeSet<&String> = self.entries.keys().map(|k| &k.0).collect();
+        paths
+            .into_iter()
+            .filter(|path| path.starts_with(prefix) && !checked.contains(*path))
+            .filter(|path| matches!(root.join(path).try_exists(), Ok(false)))
+            .cloned()
+            .collect()
     }
 
     /// This baseline with every entry for a path in `checked` replaced by
     /// `current`. Entries for files this run did not check are kept, so a run
     /// over part of a tree does not drop the rest.
     pub fn updated(&self, checked: &HashSet<String>, current: &[Entry]) -> Baseline {
-        let mut entries: BTreeMap<Key, String> = self
+        let mut entries: BTreeMap<Key, Note> = self
             .entries
             .iter()
             .filter(|(k, _)| !checked.contains(&k.0))
-            .map(|(k, m)| (k.clone(), m.clone()))
+            .map(|(k, note)| (k.clone(), note.clone()))
             .collect();
-        entries.extend(current.iter().map(|e| (e.key(), e.message.clone())));
+        entries.extend(current.iter().map(|e| {
+            let note = Note {
+                message: e.message.clone(),
+                reason: e.reason.clone(),
+            };
+            (e.key(), note)
+        }));
         Baseline { entries }
+    }
+}
+
+fn entry_of((key, note): (&Key, &Note)) -> Entry {
+    let (path, code, hash, occurrence, first_line_hash) = key.clone();
+    Entry {
+        path,
+        code,
+        hash,
+        occurrence,
+        first_line_hash,
+        message: note.message.clone(),
+        reason: note.reason.clone(),
     }
 }
 
@@ -231,12 +278,37 @@ pub struct Report {
     /// With `--update-baseline`, the entries removed. `None` under `--no-lint`,
     /// where lint findings are not collected and so cannot be matched.
     pub stale: Option<usize>,
+    /// Whether stale entries fail this run.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ratchet: bool,
+    /// The stale entries that fail a ratcheted run.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stale_entries: Vec<Entry>,
     /// Whether this run rewrote the file.
     pub updated: bool,
     /// Findings in files outside the workspace root. They are reported, never
     /// recorded or matched.
     #[serde(skip_serializing_if = "is_zero")]
     pub outside_root: usize,
+    /// The findings of this run that the file records, counted.
+    #[serde(skip)]
+    pub recorded: Recorded,
+}
+
+/// Recorded findings by rule code and by directory.
+#[derive(Debug, Default)]
+pub struct Recorded {
+    pub by_rule: BTreeMap<String, usize>,
+    /// By the directory of the file, relative to the root; `.` for the root.
+    pub by_directory: BTreeMap<String, usize>,
+}
+
+impl Recorded {
+    fn add(&mut self, entry: &Entry) {
+        let directory = entry.path.rsplit_once('/').map_or(".", |(d, _)| d);
+        *self.by_rule.entry(entry.code.clone()).or_default() += 1;
+        *self.by_directory.entry(directory.to_string()).or_default() += 1;
+    }
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -250,7 +322,11 @@ fn is_zero(n: &usize) -> bool {
 pub struct Run {
     file: PathBuf,
     update: bool,
+    ratchet: bool,
     root: PathBuf,
+    /// The prefix of the recorded paths below the target, when the target is a
+    /// directory in the root.
+    prefix: Option<String>,
     baseline: Baseline,
     /// Whether findings must also be matched by their version 2 hash.
     first_line: bool,
@@ -266,12 +342,13 @@ struct Tally {
     new: usize,
     baselined: usize,
     outside_root: usize,
+    recorded: Recorded,
 }
 
 impl Run {
     /// Load `file` for a run over `target`. With `update`, a missing file is
-    /// an empty baseline.
-    pub fn open(file: &Path, update: bool, target: &Path) -> Result<Run, String> {
+    /// an empty baseline. With `ratchet`, stale entries fail the run.
+    pub fn open(file: &Path, update: bool, ratchet: bool, target: &Path) -> Result<Run, String> {
         let baseline = match std::fs::read_to_string(file) {
             Ok(text) => Baseline::parse(&text)
                 .map_err(|e| format!("cannot use baseline {}: {e}", file.display()))?,
@@ -289,9 +366,15 @@ impl Run {
                 .parent()
                 .map_or_else(|| start.clone(), Path::to_path_buf)
         });
+        let prefix = target
+            .is_dir()
+            .then(|| directory_prefix(&root, &target))
+            .flatten();
         Ok(Run {
             file: file.to_path_buf(),
             update,
+            ratchet,
+            prefix,
             root,
             first_line: baseline.has_first_line_entries(),
             baseline,
@@ -325,12 +408,9 @@ impl Run {
             .first_line
             .then(|| fingerprint(&path, source, &findings, Extent::FirstLine));
         drop(findings);
-        let mut keep = entries.iter().enumerate().map(|(i, entry)| {
-            let by_first_line = |f: &Vec<Entry>| self.baseline.contains(&f[i]);
-            !self.baseline.contains(entry) && !first.as_ref().is_some_and(by_first_line)
-        });
+        let (entries, recorded) = self.matched(entries, first.as_deref());
+        let mut keep = recorded.iter().map(|recorded| !recorded);
         reported.diagnostics.retain(|_| keep.next().unwrap_or(true));
-        drop(keep);
         let new = reported.diagnostics.len();
         {
             let mut tally = self.tally();
@@ -339,12 +419,41 @@ impl Run {
             tally.checked.insert(path);
             tally.found.extend(first.iter().flatten().map(Entry::key));
             tally.found.extend(entries.iter().map(Entry::key));
+            for (entry, recorded) in entries.iter().zip(&recorded) {
+                if *recorded || self.update {
+                    tally.recorded.add(entry);
+                }
+            }
             tally.current.extend(entries);
         }
         if self.update {
             reported.diagnostics.clear();
         }
         reported
+    }
+
+    /// For each entry, whether the baseline records it by this hash or by the
+    /// version 2 one in `first`. A recorded entry takes the reason of the one
+    /// that records it.
+    fn matched(&self, mut entries: Vec<Entry>, first: Option<&[Entry]>) -> (Vec<Entry>, Vec<bool>) {
+        let recorded = entries
+            .iter_mut()
+            .enumerate()
+            .map(|(i, entry)| {
+                let by = if self.baseline.contains(entry) {
+                    Some(&*entry)
+                } else {
+                    first
+                        .map(|first| &first[i])
+                        .filter(|e| self.baseline.contains(e))
+                };
+                let found = by.is_some();
+                let reason = by.and_then(|by| self.baseline.reason(by)).cloned();
+                entry.reason = reason;
+                found
+            })
+            .collect();
+        (entries, recorded)
     }
 
     fn tally(&self) -> std::sync::MutexGuard<'_, Tally> {
@@ -354,8 +463,19 @@ impl Run {
     /// Finish the run: count stale entries and, with `--update-baseline`,
     /// write the file.
     pub fn finish(self, lint_collected: bool) -> Result<Report, String> {
-        let tally = self.tally.into_inner().unwrap_or_else(|e| e.into_inner());
-        let stale = lint_collected.then(|| self.baseline.stale(&tally.checked, &tally.found));
+        let mut tally = self.tally.into_inner().unwrap_or_else(|e| e.into_inner());
+        if let Some(prefix) = &self.prefix {
+            let removed = self
+                .baseline
+                .removed_files(&self.root, prefix, &tally.checked);
+            tally.checked.extend(removed);
+        }
+        let mut stale_entries =
+            lint_collected.then(|| self.baseline.stale(&tally.checked, &tally.found));
+        let stale = stale_entries.as_ref().map(Vec::len);
+        if !self.ratchet || self.update {
+            stale_entries = None;
+        }
         if self.update {
             let updated = self.baseline.updated(&tally.checked, &tally.current);
             std::fs::write(&self.file, updated.render())
@@ -366,8 +486,11 @@ impl Run {
             new: tally.new,
             baselined: tally.baselined,
             stale,
+            ratchet: self.ratchet,
+            stale_entries: stale_entries.unwrap_or_default(),
             updated: self.update,
             outside_root: tally.outside_root,
+            recorded: tally.recorded,
         })
     }
 }
@@ -424,6 +547,7 @@ pub fn fingerprint(path: &str, source: &str, findings: &[Finding], extent: Exten
             occurrence,
             first_line_hash: extent == Extent::FirstLine,
             message: d.message.clone(),
+            reason: None,
         });
     }
     entries
@@ -448,6 +572,15 @@ pub fn relative_path(root: &Path, file: &Path) -> Option<String> {
             .then(|| relative_key(&absolute(root), &absolute(file), fold_case))
             .flatten()
     })
+}
+
+/// The prefix of every recorded path below the directory `dir`, or `None` when
+/// `dir` is not in `root`.
+fn directory_prefix(root: &Path, dir: &Path) -> Option<String> {
+    if canonical(dir) == canonical(root) {
+        return Some(String::new());
+    }
+    relative_path(root, dir).map(|path| path + "/")
 }
 
 fn absolute(path: &Path) -> PathBuf {
@@ -671,11 +804,11 @@ mod tests {
         let checked: HashSet<String> = ["a.p".to_string()].into();
         assert_eq!(
             baseline.stale(&checked, &HashSet::new()),
-            1,
+            a,
             "a.p was fixed"
         );
         let found: HashSet<Key> = a.iter().map(Entry::key).collect();
-        assert_eq!(baseline.stale(&checked, &found), 0);
+        assert!(baseline.stale(&checked, &found).is_empty());
 
         let shrunk = baseline.updated(&checked, &[]);
         assert_eq!(shrunk.entries.len(), 1, "b.p was not checked, so it stays");

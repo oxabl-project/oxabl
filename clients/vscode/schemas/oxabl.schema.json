@@ -10,6 +10,18 @@
       ],
       "type": "string"
     },
+    "BaselineConfig": {
+      "additionalProperties": false,
+      "description": "The `[workspace.baseline]` table.",
+      "properties": {
+        "ratchet": {
+          "default": false,
+          "description": "Fail an `oxabl check --baseline` run when the file holds an entry for a finding that is fixed, as `--ratchet` does. A run without `--baseline` ignores it. Default `false`.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "BufferNaming": {
       "enum": [
         "Unspecified",
@@ -1591,6 +1603,14 @@
       "additionalProperties": false,
       "description": "The `[workspace]` section of `oxabl.toml`.",
       "properties": {
+        "baseline": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/BaselineConfig"
+            }
+          ],
+          "description": "How `oxabl check` treats its `--baseline` file (`[workspace.baseline]`)."
+        },
         "features": {
           "allOf": [
             {
