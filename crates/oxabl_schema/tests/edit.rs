@@ -392,6 +392,18 @@ fn an_indented_directive_goes_with_its_indent() {
 }
 
 #[test]
+fn a_removed_directive_leaves_a_block_comment_that_follows_it_on_its_line() {
+    let text = "ADD TABLE \"a\" /* kept */\nADD TABLE \"b\"\n";
+    let after = edited(
+        text,
+        &[DfEdit::RemoveDirective {
+            object: ObjectRef::table("a"),
+        }],
+    );
+    assert_eq!(after, "/* kept */\nADD TABLE \"b\"\n");
+}
+
+#[test]
 fn a_removed_last_directive_takes_the_white_space_that_ends_the_text() {
     let text = "ADD TABLE \"a\"\n\nADD TABLE \"b\"\n\n   ";
     let after = edited(

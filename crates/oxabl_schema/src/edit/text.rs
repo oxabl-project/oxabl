@@ -123,7 +123,7 @@ pub(super) fn directive_removal(tree: &DfTree, first: u32, last: u32) -> Span {
     if tokens[next].kind != TreeTokenKind::Newline {
         return Span {
             start,
-            end: tokens[next - 1].span.end,
+            end: tokens[next].span.start,
         };
     }
     next = skip_blank_lines(tree, next + 1);
