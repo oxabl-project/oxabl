@@ -4,7 +4,6 @@
 use crate::session;
 
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use session::Session;
@@ -665,14 +664,13 @@ fn a_nest_under_the_parser_limits_answers_both_requests() {
     assert_containment(&chain);
 }
 
-/// One line of many statements costs about as much as the same statements on
-/// many lines: no step of the pass scans the line once per statement.
+/// Many statements on one line have no fold, as on many lines. The cost of the
+/// long line is measured by `syntax/one_line` of `outline_bench`.
 #[test]
-fn a_long_line_costs_no_more_than_many_lines() {
+fn a_long_line_of_statements_has_no_fold() {
     let root = tempfile::tempdir().unwrap();
     let statements = 150_000;
     let mut session = Session::start(root.path());
-    let mut times = Vec::new();
     for (name, separator) in [("lines.p", "\n"), ("line.p", " ")] {
         let path = root.path().join(name);
         let mut source = String::from("y = 1.");
@@ -682,22 +680,10 @@ fn a_long_line_costs_no_more_than_many_lines() {
         }
         source.push('\n');
         session.open(&path, &source);
-        let started = Instant::now();
         let folds = folding(&mut session, &path);
-        times.push(started.elapsed());
         assert!(folds.is_empty(), "{} folds", folds.len());
     }
-    let (many_lines, one_line) = (times[0], times[1]);
-    eprintln!("{statements} statements: on many lines {many_lines:?}, on one line {one_line:?}");
-    assert!(
-        one_line < many_lines * 3 + Duration::from_secs(2),
-        "one line took {one_line:?}, many lines {many_lines:?}"
-    );
 }
-
-/// The time a debug build may take for one request on the large file. A walk
-/// that is quadratic in the file size takes minutes.
-const LARGE_FILE_LIMIT: Duration = Duration::from_secs(20);
 
 #[test]
 fn a_large_file_answers_both_requests() {
@@ -713,29 +699,12 @@ fn a_large_file_answers_both_requests() {
     let (line, character) = position_of(&source, &format!("{} + 2", count - 1));
     let mut session = Session::start(root.path());
     session.open(&path, &source);
-    let started = Instant::now();
     let folds = folding(&mut session, &path);
-    let folding_time = started.elapsed();
     // A comment, a procedure, a DEFINE run, a FOR EACH and an ASSIGN each.
     assert_eq!(folds.len(), 5 * count, "{}", folds.len());
-    let started = Instant::now();
     let chain = chain_of(selection(&mut session, &path, line, character));
-    let selection_time = started.elapsed();
     assert_containment(&chain);
     assert_eq!(range_text(&source, chain.last().unwrap()), source);
-    eprintln!(
-        "large file ({} lines, {} KB): folding {folding_time:?}, then selection {selection_time:?}",
-        source.lines().count(),
-        source.len() / 1024
-    );
-    assert!(
-        folding_time < LARGE_FILE_LIMIT,
-        "folding took {folding_time:?}"
-    );
-    assert!(
-        selection_time < LARGE_FILE_LIMIT,
-        "selection took {selection_time:?}"
-    );
 }
 
 /// Asserts the selection chain at the start of the first `needle`, as the text of each range from

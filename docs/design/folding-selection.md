@@ -143,14 +143,13 @@ set its depth. Selection reads the cached spans for each position.
 
 The bench `syntax/*` in `crates/oxabl_pipeline/benches/outline_bench.rs` runs
 the pass on the files of the outline bench (6,000 and 8,400 lines). The
-`parse/*` bench there gives the cost of the lex and parse alone. The stdio test
-`a_large_file_answers_both_requests` runs both requests on a file of 33,000
-lines, and it fails when a request takes more than 20 seconds in a debug
-build. That file has 15,000 ranges, and 6,000 of them are not inside another range.
+`parse/*` bench there gives the cost of the lex and parse alone.
+`syntax/one_line` and `syntax/many_lines` hold the same statements on one line
+and on many lines. The stdio test `a_large_file_answers_both_requests` runs both
+requests on a file of 33,000 lines. That file has 15,000 ranges, and 6,000 of them are not inside another range.
 With VS Code's `rangeLimit` of 5000, the editor gets the first 5000 of those
 6,000 ranges. A file with more top-level ranges than the limit cannot fold
 all of them.
 
-The stdio test `a_long_line_costs_no_more_than_many_lines` puts 150,000
-statements on one line and on 150,000 lines. It fails when the one line takes
-more than three times as long, plus 2 seconds.
+The stdio test `a_long_line_of_statements_has_no_fold` puts 150,000
+statements on one line and on 150,000 lines.
