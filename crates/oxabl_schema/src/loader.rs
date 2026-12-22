@@ -14,7 +14,10 @@ use crate::diagnostics::{
 use oxabl_lexer::oxabl_atom::OxablAtom;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::parser::{PendingField, PendingIndex, SkippedDirective, parse_df};
+use crate::atom::fold_atom;
+use crate::database::{DATABASES_MAX, Database};
+use crate::layout::{DatabaseFile, DatabaseFiles, DeclaredAliases, SchemaLayoutKey};
+use crate::parser::{ParseOutcome, PendingField, PendingIndex, SkippedDirective, parse_df};
 use crate::schema::{Field, Schema, SchemaType, Sequence, Table, TableId};
 
 mod changes;
@@ -39,10 +42,11 @@ pub struct SchemaSource<'a> {
 /// `None`, and a `store` that fails is silent.
 pub trait SchemaCache: Send + Sync {
     /// The key of a load of `files`, given in load order. It must depend on
-    /// every path and every byte of them, and on whatever else decides what the
-    /// loader makes of them (the build of the program). The loader asks once
-    /// for each load and passes the key to `fetch` and `store`.
-    fn key(&self, files: &[SchemaSource<'_>]) -> String;
+    /// every path and every byte of them, on
+    /// [`layout.bytes()`](SchemaLayoutKey::bytes), and on whatever else decides
+    /// what the loader makes of them (the build of the program). The loader
+    /// asks once for each load and passes the key to `fetch` and `store`.
+    fn key(&self, files: &[SchemaSource<'_>], layout: &SchemaLayoutKey) -> String;
 
     /// The entry that [`store`](Self::store) kept under `key`.
     fn fetch(&self, key: &str) -> Option<Vec<u8>>;
@@ -128,7 +132,7 @@ impl SchemaLoader {
             .collect();
         let keyed = cache
             .filter(|_| texts.is_some())
-            .map(|cache| (cache, cache.key(&inputs)));
+            .map(|cache| (cache, cache.key(&inputs, &SchemaLayoutKey::default())));
         if let Some((cache, key)) = &keyed
             && let Some((schema, diagnostics)) =
                 cache.fetch(key).and_then(|entry| Schema::decode(&entry))
@@ -168,14 +172,7 @@ impl SchemaLoader {
             let source = match source {
                 Ok(s) => s,
                 Err(err) => {
-                    diagnostics.push(Diagnostic::error(
-                        SCHEMA0001,
-                        format!("cannot read schema file `{}`: {err}", path.display()),
-                        FileSpan {
-                            file: file_id,
-                            span: Span { start: 0, end: 0 },
-                        },
-                    ));
+                    diagnostics.push(unreadable(path, file_id, &err));
                     continue;
                 }
             };
@@ -207,6 +204,244 @@ impl SchemaLoader {
         }
         (schema, diagnostics)
     }
+}
+
+impl SchemaLoader {
+    /// Load two or more databases, in connection order, into one `Schema`.
+    ///
+    /// Each database is loaded on its own with the rules of
+    /// [`load_files`](Self::load_files), so two databases that declare one
+    /// table are no conflict. A file of two databases is read and parsed once.
+    /// [`LOAD_TABLE_CAP`] counts the tables of all databases together.
+    ///
+    /// # Panics
+    /// When there are fewer than two or more than
+    /// [`DATABASES_MAX`](crate::DATABASES_MAX) databases, two names or aliases
+    /// are equal, or an alias names no database of the list.
+    pub fn load_databases(
+        databases: &[DatabaseFiles],
+        aliases: &DeclaredAliases,
+        fs: &dyn FileSystem,
+    ) -> (Schema, Vec<Diagnostic>) {
+        Self::load_databases_cached(databases, aliases, fs, None)
+    }
+
+    /// As [`load_databases`](Self::load_databases), with the cache of
+    /// [`load_files_cached`](Self::load_files_cached).
+    pub fn load_databases_cached(
+        databases: &[DatabaseFiles],
+        aliases: &DeclaredAliases,
+        fs: &dyn FileSystem,
+        cache: Option<&dyn SchemaCache>,
+    ) -> (Schema, Vec<Diagnostic>) {
+        assert!(
+            (2..=DATABASES_MAX).contains(&databases.len()),
+            "a load of databases takes two or more, at most DATABASES_MAX"
+        );
+        // Every file once, in the order of the ids.
+        let mut files: Vec<DatabaseFile> = databases
+            .iter()
+            .flat_map(|database| database.files.iter().cloned())
+            .collect();
+        files.sort_by_key(|file| file.id.raw());
+        files.dedup();
+        assert!(
+            files.windows(2).all(|pair| pair[0].id != pair[1].id),
+            "one file id must not name two paths"
+        );
+        let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
+
+        let layout = SchemaLayoutKey::new(databases, aliases);
+        let texts = cache.and_then(|_| read_all(&paths, fs));
+        let inputs: Vec<SchemaSource<'_>> = texts
+            .iter()
+            .flatten()
+            .zip(&paths)
+            .map(|(text, path)| SchemaSource { path, text })
+            .collect();
+        let keyed = cache
+            .filter(|_| texts.is_some())
+            .map(|cache| (cache, cache.key(&inputs, &layout)));
+        if let Some((cache, key)) = &keyed
+            && let Some((schema, diagnostics)) =
+                cache.fetch(key).and_then(|entry| Schema::decode(&entry))
+            && schema.has_layout(&layout, &files)
+        {
+            return (schema, diagnostics);
+        }
+
+        let mut parsed = ParsedFiles::new(&files, databases, texts, fs);
+        let mut diagnostics = Vec::new();
+        let mut parts = Vec::with_capacity(databases.len());
+        let mut before = Counts::default();
+        for database in databases {
+            let mut part = Schema::empty();
+            let mut read = Vec::with_capacity(database.files.len());
+            for file in &database.files {
+                let Some(outcome) = parsed.take(file, &mut diagnostics) else {
+                    continue;
+                };
+                fold_outcome(&mut part, outcome, &mut diagnostics, None, before);
+                read.push(file.id);
+            }
+            before.tables += part.len();
+            before.sequences += part.sequence_count();
+            let joined = Database {
+                name: Some(fold_atom(&database.name)),
+                display_name: database.name.clone(),
+                has_files: !read.is_empty(),
+                files: read,
+            };
+            parts.push((joined, part));
+        }
+        if parsed.shares_a_file {
+            drop_repeats(&mut diagnostics);
+        }
+
+        let mut aliases = aliases.to_vec();
+        aliases.sort_by(|a, b| a.0.cmp(&b.0));
+        let schema = Schema::join(parts, aliases, parsed.source_files());
+        if let Some((cache, key)) = &keyed
+            && let Some(entry) = schema.encode(&diagnostics)
+        {
+            cache.store(key, &entry);
+        }
+        (schema, diagnostics)
+    }
+}
+
+/// The tables and sequences of the databases loaded before the one in hand.
+#[derive(Debug, Clone, Copy, Default)]
+struct Counts {
+    tables: usize,
+    sequences: usize,
+}
+
+/// One file of a load of databases.
+struct ParsedFile {
+    file: DatabaseFile,
+    /// The databases that have yet to take the file.
+    uses: usize,
+    text: Option<Arc<str>>,
+    /// `None` before the first use and for a file that cannot be read.
+    outcome: Option<ParseOutcome>,
+    tried: bool,
+    read: bool,
+}
+
+/// The files of a load of databases, each read and parsed once, at its first
+/// use.
+struct ParsedFiles<'a> {
+    /// In the order of the ids.
+    files: Vec<ParsedFile>,
+    fs: &'a dyn FileSystem,
+    shares_a_file: bool,
+}
+
+impl<'a> ParsedFiles<'a> {
+    fn new(
+        files: &[DatabaseFile],
+        databases: &[DatabaseFiles],
+        texts: Option<Vec<Arc<str>>>,
+        fs: &'a dyn FileSystem,
+    ) -> Self {
+        let mut texts = texts.map(Vec::into_iter);
+        let mut files: Vec<ParsedFile> = files
+            .iter()
+            .map(|file| ParsedFile {
+                file: file.clone(),
+                uses: 0,
+                text: texts.as_mut().and_then(Iterator::next),
+                outcome: None,
+                tried: false,
+                read: false,
+            })
+            .collect();
+        for file in databases.iter().flat_map(|database| &database.files) {
+            if let Ok(at) = files.binary_search_by_key(&file.id.raw(), |f| f.file.id.raw()) {
+                files[at].uses += 1;
+            }
+        }
+        ParsedFiles {
+            shares_a_file: files.iter().any(|file| file.uses > 1),
+            files,
+            fs,
+        }
+    }
+
+    /// The records of `file`. The diagnostics of reading and parsing it go to
+    /// `diagnostics` at the first use only.
+    fn take(
+        &mut self,
+        file: &DatabaseFile,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Option<ParseOutcome> {
+        let found = self
+            .files
+            .binary_search_by_key(&file.id.raw(), |f| f.file.id.raw());
+        let Ok(at) = found else {
+            unreachable!("the files are those of the databases");
+        };
+        let known = &mut self.files[at];
+        known.uses -= 1;
+        if !known.tried {
+            known.tried = true;
+            let text = match known.text.take() {
+                Some(text) => Ok(text),
+                None => self.fs.read(&known.file.path),
+            };
+            match text {
+                Ok(text) => {
+                    oxabl_common::schema_file_parsed();
+                    let mut outcome = parse_df(&text, file.id);
+                    diagnostics.append(&mut outcome.diagnostics);
+                    known.outcome = Some(outcome);
+                    known.read = true;
+                }
+                Err(error) => diagnostics.push(unreadable(&known.file.path, file.id, &error)),
+            }
+        }
+        if known.uses == 0 {
+            known.outcome.take()
+        } else {
+            known.outcome.clone()
+        }
+    }
+
+    /// The files that were read, in the order of their ids.
+    fn source_files(self) -> Vec<(FileId, PathBuf)> {
+        self.files
+            .into_iter()
+            .filter(|file| file.read)
+            .map(|file| (file.file.id, file.file.path))
+            .collect()
+    }
+}
+
+/// Keep the first of equal diagnostics: a file of two databases gives what it
+/// says of itself once for each.
+fn drop_repeats(diagnostics: &mut Vec<Diagnostic>) {
+    let mut seen = FxHashSet::default();
+    diagnostics.retain(|d| {
+        seen.insert((
+            d.code.0,
+            d.span.file.raw(),
+            d.span.span.start,
+            d.span.span.end,
+            d.message.clone(),
+        ))
+    });
+}
+
+fn unreadable(path: &Path, file: FileId, error: &std::io::Error) -> Diagnostic {
+    Diagnostic::error(
+        SCHEMA0001,
+        format!("cannot read schema file `{}`: {error}", path.display()),
+        FileSpan {
+            file,
+            span: Span { start: 0, end: 0 },
+        },
+    )
 }
 
 /// The text of every path, or `None` when one cannot be read. Only a load with
@@ -381,6 +616,7 @@ struct Fold<'a> {
     skipped: Vec<SkippedDirective>,
     tables_capped: bool,
     orphans: bool,
+    before: Counts,
 }
 
 impl Fold<'_> {
@@ -493,6 +729,17 @@ fn ingest(
 ) -> Ingested {
     let mut outcome = parse_df(source, file_id);
     diagnostics.append(&mut outcome.diagnostics);
+    fold_outcome(schema, outcome, diagnostics, view, Counts::default())
+}
+
+/// [`ingest`] of a file that is parsed.
+fn fold_outcome(
+    schema: &mut Schema,
+    outcome: ParseOutcome,
+    diagnostics: &mut Vec<Diagnostic>,
+    view: Option<ViewFold>,
+    before: Counts,
+) -> Ingested {
     let has_changes = !outcome.changes.is_empty() || !outcome.skipped.is_empty();
     let declared_here = (!outcome.changes.is_empty())
         .then(|| outcome.tables.iter().map(|t| t.name.clone()).collect());
@@ -505,6 +752,7 @@ fn ingest(
         skipped: Vec::new(),
         tables_capped: false,
         orphans: false,
+        before,
     };
     for skipped in outcome.skipped {
         fold.diagnostics.push(Diagnostic::warning(
@@ -549,7 +797,7 @@ fn merge_table(fold: &mut Fold<'_>, schema: &mut Schema, table: Table) {
     if fold.tables_capped {
         return;
     }
-    if schema.len() >= LOAD_TABLE_CAP {
+    if fold.before.tables + schema.len() >= LOAD_TABLE_CAP {
         fold.tables_capped = true;
         fold.diagnostics.push(Diagnostic::error(
             SCHEMA0031,
@@ -589,7 +837,7 @@ fn merge_table(fold: &mut Fold<'_>, schema: &mut Schema, table: Table) {
 }
 
 fn merge_sequence(fold: &mut Fold<'_>, schema: &mut Schema, sequence: Sequence) {
-    if schema.sequence_count() >= LOAD_TABLE_CAP {
+    if fold.before.sequences + schema.sequence_count() >= LOAD_TABLE_CAP {
         fold.diagnostics.push(Diagnostic::error(
             SCHEMA0031,
             format!(
@@ -832,7 +1080,6 @@ impl Schema {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::atom::fold_atom;
     use oxabl_workspace::InMemoryFileSystem;
 
     fn fs(files: &[(&str, &str)]) -> (InMemoryFileSystem, Vec<PathBuf>) {

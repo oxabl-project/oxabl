@@ -18,18 +18,20 @@ use oxabl_ast::Span;
 use oxabl_common::{Diagnostic, DiagnosticCode, FileId, FileSpan, Label, Severity};
 use oxabl_lexer::oxabl_atom::OxablAtom;
 
+use super::multi::Multi;
 use super::{
     Field, FieldDetails, Index, IndexField, Schema, SchemaRevision, SchemaType, Sequence, Table,
-    Trigger,
+    Trigger, position,
 };
 use crate::atom::fold_atom;
+use crate::database::{DATABASES_MAX, Database, DatabaseId};
 use crate::diagnostics::{
     SCHEMA0001, SCHEMA0010, SCHEMA0011, SCHEMA0012, SCHEMA0020, SCHEMA0021, SCHEMA0030, SCHEMA0031,
 };
 
 const MAGIC: &[u8; 8] = b"OXSCHEMA";
 /// Raise it with any change of the layout below.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 const CODES: [&str; 8] = [
     SCHEMA0001, SCHEMA0010, SCHEMA0011, SCHEMA0012, SCHEMA0020, SCHEMA0021, SCHEMA0030, SCHEMA0031,
@@ -44,6 +46,7 @@ pub(crate) fn encode(schema: &Schema, diagnostics: &[Diagnostic]) -> Option<Vec<
     };
     w.u32(schema.revision.raw());
     w.u8(u8::from(schema.metaschema));
+    w.databases(schema)?;
     w.len(schema.arena.len());
     for table in &schema.arena {
         w.table(table)?;
@@ -89,39 +92,26 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(Schema, Vec<Diagnostic>)> {
         1 => true,
         _ => return None,
     };
-    let tables = r.count(MIN_TABLE)?;
-    schema.arena.reserve_exact(tables);
-    schema.tables.reserve(tables);
-    for at in 0..tables {
-        let table = r.table()?;
-        if schema
-            .tables
-            .insert(table.name.clone(), super::TableId::new(at as u32))
-            .is_some()
-        {
-            return None;
-        }
-        schema.arena.push(table);
+    let (databases, aliases) = r.databases()?;
+    let single = databases.is_empty();
+    if single && !aliases.is_empty() {
+        return None;
     }
-    schema.by_name = (0..tables as u32).map(super::TableId::new).collect();
-    let arena = &schema.arena;
-    schema.by_name.sort_unstable_by(|a, b| {
-        arena[a.index()]
-            .name
-            .as_str()
-            .cmp(arena[b.index()].name.as_str())
-    });
-    let sequences = r.count(MIN_SEQUENCE)?;
-    for _ in 0..sequences {
-        let sequence = r.sequence()?;
-        if schema.insert_sequence(sequence).is_some() {
-            return None;
-        }
-    }
+    r.tables(&mut schema, single)?;
+    r.sequences(&mut schema, single)?;
     let files = r.count(8)?;
     for _ in 0..files {
         let file = FileId::new(r.u32()?);
-        schema.record_source_file(file, PathBuf::from(r.str()?));
+        let path = PathBuf::from(r.str()?);
+        if single {
+            schema.record_source_file(file, path);
+        } else {
+            schema.source_files.push((file, path));
+        }
+    }
+    if !single {
+        let multi = Multi::build(&schema.arena, &schema.sequences, databases, aliases)?;
+        schema.multi = Some(Box::new(multi));
     }
     let count = r.count(MIN_DIAGNOSTIC)?;
     let mut diagnostics = Vec::with_capacity(count);
@@ -136,20 +126,24 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<(Schema, Vec<Diagnostic>)> {
 // of the sizes of the fixed parts of its record, as `Writer` writes them: a
 // bound that is too small only refuses later, and one that is too large
 // refuses a good entry.
-const MIN_TABLE: usize = 30;
+const MIN_DATABASE: usize = 8;
+const MIN_ALIAS: usize = 5;
+const MIN_TABLE: usize = 31;
 const MIN_FIELD: usize = 25;
 const MIN_INDEX: usize = 21;
 const MIN_TRIGGER: usize = 5;
-const MIN_SEQUENCE: usize = 17;
+const MIN_SEQUENCE: usize = 18;
 const MIN_DIAGNOSTIC: usize = 26;
 
 // The breakdown of each bound, as `Writer` writes the fixed parts of a record.
 const _: () = {
-    assert!(MIN_TABLE == 4 + 2 + 12 + 4 + 4 + 4);
+    assert!(MIN_DATABASE == 4 + 4);
+    assert!(MIN_ALIAS == 4 + 1);
+    assert!(MIN_TABLE == 4 + 1 + 2 + 12 + 4 + 4 + 4);
     assert!(MIN_FIELD == 4 + 1 + 4 + 4 + 12);
     assert!(MIN_INDEX == 4 + 1 + 4 + 12);
     assert!(MIN_TRIGGER == 4 + 1);
-    assert!(MIN_SEQUENCE == 4 + 1 + 12);
+    assert!(MIN_SEQUENCE == 4 + 1 + 1 + 12);
     assert!(MIN_DIAGNOSTIC == 1 + 4 + 4 + 12 + 4 + 1);
 };
 
@@ -311,8 +305,33 @@ impl Writer {
             .then(|| self.str(shown))
     }
 
+    /// The databases and aliases of two or more databases. Single mode writes
+    /// two empty lists: its one database is the list of source files.
+    fn databases(&mut self, schema: &Schema) -> Option<()> {
+        let Some(multi) = &schema.multi else {
+            self.len(0);
+            self.len(0);
+            return Some(());
+        };
+        self.len(multi.databases.len());
+        for database in &multi.databases {
+            self.name(database.name.as_ref()?, &database.display_name)?;
+            self.len(database.files.len());
+            for file in &database.files {
+                self.u32(file.raw());
+            }
+        }
+        self.len(multi.aliases.len());
+        for (alias, database) in &multi.aliases {
+            self.str(alias);
+            self.u8(database.raw());
+        }
+        Some(())
+    }
+
     fn table(&mut self, t: &Table) -> Option<()> {
         self.name(&t.name, &t.display_name)?;
+        self.u8(t.database.raw());
         let mut bits = 0u16;
         for (set, bit) in [
             (t.frozen, T_FROZEN),
@@ -523,6 +542,7 @@ impl Writer {
 
     fn sequence(&mut self, s: &Sequence) -> Option<()> {
         self.name(&s.name, &s.display_name)?;
+        self.u8(s.database.raw());
         let mut bits = 0u8;
         for (set, bit) in [
             (s.cycle_on_limit, S_CYCLE),
@@ -571,6 +591,9 @@ impl Writer {
         Some(())
     }
 }
+
+/// The databases of a schema and its aliases.
+type DatabaseLists = (Vec<Database>, Vec<(String, DatabaseId)>);
 
 struct Reader<'a> {
     /// The text of the strings not read yet.
@@ -649,8 +672,85 @@ impl<'a> Reader<'a> {
         })
     }
 
+    /// The tables, with the name maps of single mode.
+    fn tables(&mut self, schema: &mut Schema, single: bool) -> Option<()> {
+        let tables = self.count(MIN_TABLE)?;
+        schema.arena.reserve_exact(tables);
+        if single {
+            schema.tables.reserve(tables);
+        }
+        for at in 0..tables {
+            let table = self.table()?;
+            if single
+                && (table.database != DatabaseId::FIRST
+                    || schema
+                        .tables
+                        .insert(table.name.clone(), super::TableId::new(position(at)))
+                        .is_some())
+            {
+                return None;
+            }
+            schema.arena.push(table);
+        }
+        if single {
+            schema.by_name = (0..position(tables)).map(super::TableId::new).collect();
+            let arena = &schema.arena;
+            schema.by_name.sort_unstable_by(|a, b| {
+                arena[a.index()]
+                    .name
+                    .as_str()
+                    .cmp(arena[b.index()].name.as_str())
+            });
+        }
+        Some(())
+    }
+
+    fn sequences(&mut self, schema: &mut Schema, single: bool) -> Option<()> {
+        let sequences = self.count(MIN_SEQUENCE)?;
+        for _ in 0..sequences {
+            let sequence = self.sequence()?;
+            if !single {
+                schema.sequences.push(sequence);
+            } else if sequence.database != DatabaseId::FIRST
+                || schema.insert_sequence(sequence).is_some()
+            {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    fn databases(&mut self) -> Option<DatabaseLists> {
+        let count = self.count(MIN_DATABASE)?;
+        if count > DATABASES_MAX {
+            return None;
+        }
+        let mut databases = Vec::with_capacity(count);
+        for _ in 0..count {
+            let display_name = self.string()?;
+            let files = self.count(4)?;
+            let files = (0..files)
+                .map(|_| self.u32().map(FileId::new))
+                .collect::<Option<Vec<_>>>()?;
+            databases.push(Database {
+                name: Some(fold_atom(&display_name)),
+                display_name,
+                has_files: !files.is_empty(),
+                files,
+            });
+        }
+        let count = self.count(MIN_ALIAS)?;
+        let mut aliases = Vec::with_capacity(count);
+        for _ in 0..count {
+            let alias = self.string()?;
+            aliases.push((alias, DatabaseId::new(self.u8()?)));
+        }
+        Some((databases, aliases))
+    }
+
     fn table(&mut self) -> Option<Table> {
         let display_name = self.string()?;
+        let database = DatabaseId::new(self.u8()?);
         let bits = self.u16()?;
         let has = |bit: u16| bits & bit != 0;
         if bits & !T_KNOWN != 0 || (has(T_ENCRYPTION_ON) && !has(T_ENCRYPTION_SET)) {
@@ -697,6 +797,7 @@ impl<'a> Reader<'a> {
             buffer_pool,
             encryption: has(T_ENCRYPTION_SET).then(|| has(T_ENCRYPTION_ON)),
             cipher_name,
+            database,
             source,
         })
     }
@@ -863,6 +964,7 @@ impl<'a> Reader<'a> {
 
     fn sequence(&mut self) -> Option<Sequence> {
         let display_name = self.string()?;
+        let database = DatabaseId::new(self.u8()?);
         let bits = self.u8()?;
         let mut value = |bit: u8| -> Option<Option<i64>> {
             if bits & bit != 0 {
@@ -884,6 +986,7 @@ impl<'a> Reader<'a> {
             min_val,
             max_val,
             cycle_on_limit: bits & S_CYCLE != 0,
+            database,
             source,
         })
     }

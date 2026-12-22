@@ -24,9 +24,11 @@
 //! ```
 
 mod atom;
+mod database;
 mod diagnostics;
 mod grammar;
 mod index_rules;
+mod layout;
 mod like;
 mod loader;
 mod metaschema;
@@ -40,10 +42,16 @@ mod token;
 mod tree;
 
 pub use atom::fold_atom;
+pub use database::{
+    CANDIDATES_MAX, Candidates, DATABASES_MAX, Database, DatabaseId, DatabaseScope, KeyScope,
+    Lookup, LookupAnswer, LookupKey, LookupKind, LookupSpace, LookupVia, NotKnownReason,
+    SequenceAnswer, SequenceLookup, TableAnswer, TableLookup,
+};
 pub use diagnostics::{
     SCHEMA0001, SCHEMA0010, SCHEMA0011, SCHEMA0012, SCHEMA0020, SCHEMA0021, SCHEMA0030, SCHEMA0031,
 };
 pub use grammar::attribute_keywords;
+pub use layout::{DatabaseFile, DatabaseFiles, DeclaredAliases, SchemaLayoutKey};
 pub use like::{EffectiveIndex, EffectiveTable, of_join_fields};
 pub use loader::{
     FileSchema, LOAD_FIELD_CAP, LOAD_TABLE_CAP, SchemaCache, SchemaLoader, SchemaSource,
@@ -53,7 +61,7 @@ pub use metaschema::{METASCHEMA_DF, metaschema};
 pub use parser::{ParseOutcome, SkippedDirective, parse_df};
 pub use schema::{
     Field, FieldDetails, FieldResolution, Index, IndexField, Schema, SchemaRevision, SchemaType,
-    Sequence, Table, TableId, Trigger,
+    Sequence, SequenceId, Table, TableId, Trigger,
 };
 pub use tree::{
     Attribute, AttributeValue, DfTree, Directive, IndexFieldTokens, Inventory, ObjectKind, Trailer,
@@ -65,9 +73,9 @@ pub use names::{NameProblem, SCHEMA_NAME_LENGTH_MAX, SchemaNameKind, check_schem
 
 mod diff;
 pub use diff::{
-    AttrChange, AttrClass, Delta, DeltaError, DeltaOptions, FieldDiff, IndexDiff, MAX_HINT_LINES,
-    NameHint, ObjectChange, RenameHints, SchemaDiff, SequenceDiff, TableDiff, diff,
-    read_rename_hints, write_delta, write_delta_with,
+    AttrChange, AttrClass, DatabaseDiff, Delta, DeltaError, DeltaOptions, FieldDiff, IndexDiff,
+    MAX_HINT_LINES, NameHint, ObjectChange, RenameHints, SchemaDiff, SequenceDiff, TableDiff, diff,
+    diff_databases, read_rename_hints, write_delta, write_delta_with,
 };
 
 mod display_format;

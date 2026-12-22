@@ -22,6 +22,10 @@ pub const OUTGOING_STEP: &str = "references.outgoing_step";
 /// counted for the canonical path of the node.
 pub const BUILD_ANALYSIS: &str = "build.analysis";
 
+/// The event of one table name that a search of a name index of `oxabl_schema`
+/// reads.
+pub const SCHEMA_NAME_READ: &str = "schema.name-read";
+
 #[cfg(feature = "test-panics")]
 mod armed {
     use std::cell::RefCell;

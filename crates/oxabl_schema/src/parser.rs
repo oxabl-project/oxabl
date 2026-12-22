@@ -22,6 +22,7 @@ use oxabl_common::{Diagnostic, FileId, FileSpan};
 use oxabl_lexer::oxabl_atom::OxablAtom;
 
 use crate::atom::fold_atom;
+use crate::database::DatabaseId;
 use crate::diagnostics::SCHEMA0001;
 use crate::grammar::starts_directive;
 use crate::patch::{
@@ -57,7 +58,7 @@ pub fn parse_df(source: &str, file_id: FileId) -> ParseOutcome {
 /// stitching fields and indexes into their parent tables (they may appear in
 /// the file before the parent `ADD TABLE` directive only via `UPDATE`, which
 /// v1 skips).
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ParseOutcome {
     pub tables: Vec<Table>,
     /// Field entries associated with the quoted table name they declare
@@ -87,14 +88,14 @@ pub struct SkippedDirective {
     pub source: FileSpan,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PendingField {
     pub table: OxablAtom,
     pub table_display: Arc<str>,
     pub field: Field,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PendingIndex {
     pub table: OxablAtom,
     pub table_display: Arc<str>,
@@ -486,6 +487,7 @@ impl<'a> Parser<'a> {
                 min_val: None,
                 max_val: None,
                 cycle_on_limit: false,
+                database: DatabaseId::FIRST,
                 source,
             },
             set: AttributeSet::default(),

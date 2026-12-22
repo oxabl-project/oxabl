@@ -4,7 +4,10 @@ use std::sync::Mutex;
 
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use oxabl_common::FileId;
-use oxabl_schema::{SchemaCache, SchemaLoader, SchemaSource, parse_df, parse_df_tree};
+use oxabl_schema::{
+    DatabaseFile, DatabaseFiles, DatabaseScope, Schema, SchemaCache, SchemaLayoutKey, SchemaLoader,
+    SchemaSource, fold_atom, parse_df, parse_df_tree,
+};
 use oxabl_workspace::InMemoryFileSystem;
 
 const SP2K: &str = include_str!("../fixtures/sp2k.df");
@@ -44,7 +47,7 @@ fn load_sp2k(c: &mut Criterion) {
 struct Memory(Mutex<HashMap<String, Vec<u8>>>);
 
 impl SchemaCache for Memory {
-    fn key(&self, _: &[SchemaSource<'_>]) -> String {
+    fn key(&self, _: &[SchemaSource<'_>], _: &SchemaLayoutKey) -> String {
         String::new()
     }
 
@@ -105,12 +108,53 @@ fn load_large_merged(c: &mut Criterion) {
     });
 }
 
+/// A schema of `databases` databases of `tables` tables each, under one name
+/// space for each database.
+fn databases(databases: usize, tables: usize) -> Schema {
+    let text: String = (0..tables)
+        .map(|i| format!("ADD TABLE \"table-{i:05}\"\n\n"))
+        .collect();
+    let mut fs = InMemoryFileSystem::new();
+    let path = PathBuf::from("/all.df");
+    fs.insert(path.clone(), text);
+    let file = DatabaseFile {
+        id: FileId::new(1),
+        path: path.clone(),
+    };
+    if databases == 1 {
+        return SchemaLoader::load_files(&[path], &fs).0;
+    }
+    let databases: Vec<DatabaseFiles> = (0..databases)
+        .map(|at| DatabaseFiles {
+            name: format!("db{at:03}"),
+            files: vec![file.clone()],
+        })
+        .collect();
+    SchemaLoader::load_databases(&databases, &[], &fs).0
+}
+
+/// An exact name and an abbreviation that one table of each database matches.
+/// 240 databases hold 100 tables each, to stay under the table cap.
+fn lookup_table(c: &mut Criterion) {
+    let exact = fold_atom("table-00042");
+    let short = fold_atom("table-0004");
+    for count in [1, 2, 240] {
+        let schema = databases(count, 100);
+        for (kind, name) in [("exact", &exact), ("abbreviation", &short)] {
+            c.bench_function(&format!("lookup_table:{kind}:{count}"), |b| {
+                b.iter(|| black_box(schema.lookup_table(black_box(name), DatabaseScope::Any)));
+            });
+        }
+    }
+}
+
 criterion_group!(
     benches,
     parse_sp2k,
     parse_tree_sp2k,
     load_sp2k,
     load_sp2k_cached,
-    load_large_merged
+    load_large_merged,
+    lookup_table
 );
 criterion_main!(benches);

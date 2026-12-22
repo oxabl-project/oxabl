@@ -13,6 +13,7 @@ use super::{DfEdit, EditError, ObjectRef};
 use oxabl_lexer::oxabl_atom::OxablAtom;
 
 use crate::atom::fold_atom;
+use crate::database::DatabaseId;
 use crate::parser::parse_df;
 use crate::patch::{ChangeAction, FieldPatch, IndexPatch, Patch, SequencePatch, TablePatch};
 use crate::print::{AttrText, AttrValue, attribute_text};
@@ -464,6 +465,7 @@ fn defaults(patch: Patch) -> Patch {
                 min_val: None,
                 max_val: None,
                 cycle_on_limit: false,
+                database: DatabaseId::FIRST,
                 source: zero(),
             },
             set: p.set,

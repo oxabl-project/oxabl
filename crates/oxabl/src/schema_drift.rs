@@ -32,16 +32,12 @@ use oxabl_build::worker::{Cancel, DfError, Pool, PoolSpec, SchemaDir, WorkerErro
 use oxabl_common::Severity;
 use oxabl_pipeline::{ConfigOverrides, configured_schema_files};
 use oxabl_schema::{
-    ObjectChange, RenameHints, SCHEMA0010, SCHEMA0011, SCHEMA0020, Schema, SchemaDiff,
-    SchemaLoader, SchemaType, diff,
+    DATABASES_MAX, ObjectChange, RenameHints, SCHEMA0010, SCHEMA0011, SCHEMA0020, Schema,
+    SchemaDiff, SchemaLoader, SchemaType, diff,
 };
 use oxabl_workspace::{EncodedFileSystem, FileSystem, RealFileSystem};
 
 use crate::build_probe;
-
-/// The most databases one worker connects, as OpenEdge allows. A handshake
-/// that names more is not trusted.
-const DATABASES_MAX: usize = 240;
 
 /// What the command line asked of the comparison.
 pub struct Options {

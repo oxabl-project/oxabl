@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use oxabl_schema::{SchemaCache, SchemaSource};
+use oxabl_schema::{SchemaCache, SchemaLayoutKey, SchemaSource};
 
 /// Entries kept in the directory. The oldest go first.
 const MAX_ENTRIES: usize = 16;
@@ -82,7 +82,7 @@ impl DiskCache {
 }
 
 impl SchemaCache for DiskCache {
-    fn key(&self, files: &[SchemaSource<'_>]) -> String {
+    fn key(&self, files: &[SchemaSource<'_>], layout: &SchemaLayoutKey) -> String {
         let Some(build) = self.build.identity() else {
             return String::new();
         };
@@ -96,6 +96,8 @@ impl SchemaCache for DiskCache {
             hasher.update(&(file.text.len() as u64).to_le_bytes());
             hasher.update(file.text.as_bytes());
         }
+        // Empty for one database, so that its key is that of its files.
+        hasher.update(&layout.bytes());
         hasher.finalize().to_hex().to_string()
     }
 
