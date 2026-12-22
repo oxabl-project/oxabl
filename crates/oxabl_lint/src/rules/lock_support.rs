@@ -7,7 +7,7 @@ use oxabl_ast::Span;
 use oxabl_effects::{Effect, Op};
 use oxabl_flow::{BlockId, BlockKind, UnitId, UnitKind};
 use oxabl_lexer::{Kind, Lexer};
-use oxabl_scope::{FileScopes, ReadKind, Table, TxKind, UnitScopes, Update, UpdateKind};
+use oxabl_scope::{FileScopes, ReadKind, TxKind, UnitScopes, Update, UpdateKind};
 use oxabl_semantic::AnalysisContext;
 
 use super::handle_support::quote;
@@ -185,7 +185,7 @@ pub(super) fn known_transaction(
                 && update
                     .buffer
                     .map(|b| scopes.buffer(b))
-                    .is_some_and(|b| matches!(b.table, Table::Database(_)) && !b.unread)
+                    .is_some_and(|b| b.table.is_database() && !b.unread)
         }
         kind => kind == TxKind::Explicit,
     }

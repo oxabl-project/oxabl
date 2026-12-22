@@ -327,7 +327,7 @@ fn model_searches(
             (file.clone(), line, e.table.name().to_ascii_lowercase()),
             format!("{access:?}"),
         );
-        if let (Op::Read, Table::Database(_), Access::Index(c)) = (e.op, &e.table, access)
+        if let (Op::Read, Table::Database { .. }, Access::Index(c)) = (e.op, &e.table, access)
             && e.read.is_some()
             && c.whole
             && c.criteria

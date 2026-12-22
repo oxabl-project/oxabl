@@ -74,7 +74,7 @@ use oxabl_ast::{AstPools, Span, Statement, StatementKind, StmtList};
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_flow::{BlockId, UnitId};
 use oxabl_scope::{
-    Buffer, BufferKind, FileScopes, ReadKind, RecordRead, Scope, ScopeKind, Table, UnitScopes,
+    Buffer, BufferKind, FileScopes, ReadKind, RecordRead, Scope, ScopeKind, UnitScopes,
 };
 use oxabl_semantic::AnalysisContext;
 
@@ -164,8 +164,7 @@ pub(crate) fn reports(
 }
 
 fn judged_buffer(buffer: &Buffer) -> bool {
-    matches!(buffer.table, Table::Database(_))
-        && matches!(buffer.kind, BufferKind::Default | BufferKind::Defined)
+    buffer.table.is_database() && matches!(buffer.kind, BufferKind::Default | BufferKind::Defined)
 }
 
 fn in_skipped(skipped: &[Span], scope: &Scope) -> bool {

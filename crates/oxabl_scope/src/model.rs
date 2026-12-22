@@ -1,7 +1,11 @@
 //! The data model: buffers and their scopes, transaction blocks, record reads.
 
+use std::cmp::Ordering;
+use std::hash::{Hash, Hasher};
+
 use oxabl_ast::{NodeId, Span};
 use oxabl_flow::{BlockId, BlockKind, UnitId, UnitKind};
+use oxabl_schema::{LookupKey, TableId};
 
 /// A buffer of one file, an index into [`FileScopes::buffers`](crate::FileScopes::buffers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -48,10 +52,24 @@ impl BufferKind {
 }
 
 /// The table behind a buffer.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+///
+/// Two values are equal when they are one table. What one use wrote is not part
+/// of the identity, so two uses of one table compare equal.
+#[derive(Debug, Clone)]
 pub enum Table {
     /// A table of the loaded schema.
-    Database(String),
+    Database {
+        /// The name, as written at its definition.
+        name: String,
+        /// The display name of its database, in a schema of two or more
+        /// databases.
+        database: Option<String>,
+        id: TableId,
+        /// The lookup that gave the table. Nothing in single mode reads it.
+        key: LookupKey,
+        /// A database with no schema file may hold the same name.
+        no_file: bool,
+    },
     /// A temp-table of the file, or one a superclass defines (`no_undo` is
     /// then `false`: the index does not give it).
     TempTable { name: String, no_undo: bool },
@@ -60,13 +78,71 @@ pub enum Table {
     Unknown(String),
 }
 
+/// What makes two tables one table. The order of the variants is that of
+/// [`Table`].
+#[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Identity<'a> {
+    Named(&'a str),
+    Joined(TableId),
+    TempTable(&'a str, bool),
+    Unknown(&'a str),
+}
+
+impl Table {
+    fn identity(&self) -> Identity<'_> {
+        match self {
+            // A schema of one database keeps the order of the names.
+            Table::Database {
+                name,
+                database: None,
+                ..
+            } => Identity::Named(name),
+            Table::Database { id, .. } => Identity::Joined(*id),
+            Table::TempTable { name, no_undo } => Identity::TempTable(name, *no_undo),
+            Table::Unknown(name) => Identity::Unknown(name),
+        }
+    }
+}
+
+impl PartialEq for Table {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity() == other.identity()
+    }
+}
+
+impl Eq for Table {}
+
+impl PartialOrd for Table {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Table {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.identity().cmp(&other.identity())
+    }
+}
+
+impl Hash for Table {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.identity().hash(state);
+    }
+}
+
 impl Table {
     /// The table name, as written at its definition.
     pub fn name(&self) -> &str {
         match self {
-            Table::Database(n) | Table::Unknown(n) => n,
+            Table::Database { name, .. } => name,
+            Table::Unknown(n) => n,
             Table::TempTable { name, .. } => name,
         }
+    }
+
+    /// Whether the table is one of the loaded schema.
+    pub fn is_database(&self) -> bool {
+        matches!(self, Table::Database { .. })
     }
 
     /// Whether the table is a temp-table.
@@ -541,4 +617,53 @@ pub enum Written {
     /// does not read may ([`UnknownReason::SkippedStatement`]), or another
     /// routine of the scope writes it ([`UnknownReason::UnitOrder`]).
     Unknown(UnknownReason),
+}
+
+#[cfg(test)]
+mod tests {
+    use oxabl_schema::{DatabaseScope, Lookup, fold_atom};
+
+    use super::*;
+
+    /// A `Database` value of the table `written`, as a use of `written` gives it.
+    fn table(written: &str, name: &str, database: Option<&str>) -> Table {
+        let df = "ADD TABLE \"acct\"\nADD TABLE \"other\"\n";
+        let schema = oxabl_schema::test_support::schema_from_df(df);
+        let answer = schema.lookup_table(&fold_atom(written), DatabaseScope::Any);
+        let Lookup::One(id) = answer.lookup else {
+            panic!("{answer:?}")
+        };
+        Table::Database {
+            name: name.to_string(),
+            database: database.map(str::to_string),
+            id,
+            key: answer.key,
+            no_file: written != name,
+        }
+    }
+
+    #[test]
+    fn what_a_use_wrote_is_no_part_of_a_table() {
+        for database in [None, Some("dba")] {
+            let exact = table("acct", "acct", database);
+            let abbreviated = table("acc", "acct", database);
+            assert_eq!(exact, abbreviated);
+            assert_eq!(exact.cmp(&abbreviated), Ordering::Equal);
+            let mut set = std::collections::HashSet::new();
+            set.insert(exact);
+            set.insert(abbreviated);
+            assert_eq!(set.len(), 1);
+        }
+    }
+
+    #[test]
+    fn two_tables_of_one_name_are_two_only_in_two_databases() {
+        // One database: the name decides, as the order of its output does.
+        assert_eq!(table("acct", "t", None), table("other", "t", None));
+        // Two or more: the id decides.
+        assert_ne!(
+            table("acct", "t", Some("a")),
+            table("other", "t", Some("b"))
+        );
+    }
 }

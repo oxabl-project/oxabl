@@ -173,7 +173,7 @@ pub(crate) fn analyze(
         .iter()
         .zip(&ref_owner)
         .map(|(r, o)| {
-            let database = matches!(scopes.buffer(r.buffer).table, Table::Database(_));
+            let database = scopes.buffer(r.buffer).table.is_database();
             r.field && widget(source, &toks, &intervals, *o, r, database)
         })
         .collect();

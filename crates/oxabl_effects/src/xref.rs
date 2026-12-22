@@ -552,7 +552,7 @@ pub fn model_fields(
 ) -> Vec<ModelField> {
     let mut out = Vec::new();
     let mut add = |at: Span, table: &Table, field: &str, update: bool| {
-        if !matches!(table, Table::Database(_)) {
+        if !table.is_database() {
             return;
         }
         if let Some((file, line)) = place(at) {

@@ -85,7 +85,7 @@ impl EffectFile {
                 // Keep direct facts even when a bounded summary drops an effect.
                 for e in self.effects.unit_effects(u.unit) {
                     let name = match &e.table {
-                        oxabl_scope::Table::Database(n) => n.clone(),
+                        oxabl_scope::Table::Database { name, .. } => name.clone(),
                         oxabl_scope::Table::Unknown(n) => format!("?{n}"),
                         oxabl_scope::Table::TempTable { .. } => continue,
                     };

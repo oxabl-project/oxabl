@@ -104,7 +104,7 @@ pub fn run(
 /// choice. The inlay hints use it too, so a hint that names this rule and a
 /// finding never disagree.
 pub(crate) fn whole_scan(e: &Effect) -> Option<(ReadKind, &str, &IndexChoice)> {
-    let (Op::Read, Some(kind), Table::Database(table), Some(Access::Index(c))) =
+    let (Op::Read, Some(kind), Table::Database { name: table, .. }, Some(Access::Index(c))) =
         (e.op, e.read, &e.table, &e.access)
     else {
         return None;

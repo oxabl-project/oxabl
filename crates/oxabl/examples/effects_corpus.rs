@@ -243,7 +243,7 @@ fn main() {
             let Some(a) = &e.access else {
                 continue;
             };
-            let db = matches!(e.table, Table::Database(_));
+            let db = e.table.is_database();
             let key = match a {
                 Access::Index(c) if c.whole => format!("index whole ({})", c.reason.as_str()),
                 Access::Index(c) => format!("index bracketed ({})", c.reason.as_str()),
@@ -252,7 +252,7 @@ fn main() {
                 Access::Unknown(u) => format!("unknown {}", u.as_str()),
             };
             let scope = match &e.table {
-                Table::Database(_) => "db",
+                Table::Database { .. } => "db",
                 Table::TempTable { .. } => "tt",
                 Table::Unknown(_) => "?",
             };

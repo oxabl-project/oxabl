@@ -9,7 +9,7 @@
 
 use oxabl_ast::{NodeId, Span};
 use oxabl_flow::{BlockId, FileFlow, UnitId};
-use oxabl_schema::{FieldResolution, Schema};
+use oxabl_schema::{DatabaseScope, FieldResolution, Lookup, Schema};
 use std::cell::RefCell;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -431,10 +431,26 @@ impl<'a> Resolver<'a> {
     }
 
     fn db_table(&self, key: &str, written: &str) -> Table {
-        match self.schema_table(key) {
-            Some(t) => Table::Database(t.display_name.clone()),
-            None => Table::Unknown(written.to_string()),
-        }
+        self.schema_table(key)
+            .and_then(|t| self.database_table(t, key))
+            .unwrap_or_else(|| Table::Unknown(written.to_string()))
+    }
+
+    /// The value of the schema table `t` that the folded name `key` gave.
+    fn database_table(&self, t: &oxabl_schema::Table, key: &str) -> Option<Table> {
+        let answer = self
+            .schema?
+            .lookup_table(&oxabl_schema::fold_atom(key), DatabaseScope::Any);
+        let Lookup::One(id) = answer.lookup else {
+            return None;
+        };
+        Some(Table::Database {
+            name: t.display_name.clone(),
+            database: None,
+            id,
+            key: answer.key,
+            no_file: false,
+        })
     }
 
     /// What an inherited record stands for, and whether it is a temp-table.
@@ -461,12 +477,12 @@ impl<'a> Resolver<'a> {
         if self.opaque {
             // The schema has the name: it is that table unless the unread
             // class defines a record of the name (see `unread_base`).
-            match self.schema_table(key) {
-                Some(t) => Table::Database(t.display_name.clone()),
-                None => Table::Unknown(written.to_string()),
-            }
-        } else if let Some(t) = self.abbreviated_table(key) {
-            Table::Database(t.display_name.clone())
+            self.db_table(key, written)
+        } else if let Some(table) = self
+            .abbreviated_table(key)
+            .and_then(|t| self.database_table(t, key))
+        {
+            table
         } else {
             self.db_table(key, written)
         }
@@ -477,7 +493,7 @@ impl<'a> Resolver<'a> {
     /// file inherits explains the name.
     fn may_be_unread(&self, key: &str, table: &Table) -> bool {
         self.opaque
-            && matches!(table, Table::Database(_))
+            && table.is_database()
             && !self
                 .inherited
                 .get(key)
@@ -979,7 +995,7 @@ impl<'a> Resolver<'a> {
 
     fn table_has_field(&self, table: &Table, tt: Option<usize>, word: &str) -> Has {
         match table {
-            Table::Database(name) => self.schema_has_field(name, word),
+            Table::Database { name, .. } => self.schema_has_field(name, word),
             Table::Unknown(_) => Has::Maybe,
             Table::TempTable { name, .. } => {
                 let tt = tt.or_else(|| {
@@ -1029,7 +1045,7 @@ impl<'a> Resolver<'a> {
             return;
         }
         let slot = match &self.out.buffers[b.index()].table {
-            Table::Database(name) => match self.schema_table(&fold(name)) {
+            Table::Database { name, .. } => match self.schema_table(&fold(name)) {
                 Some(t) => TableSlot::Schema(self.exact.borrow_mut().table_id(t)),
                 None => TableSlot::Unknown,
             },

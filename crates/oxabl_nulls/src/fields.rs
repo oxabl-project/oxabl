@@ -78,7 +78,7 @@ pub(crate) fn collect(source: &str, input: &FieldSources<'_>) -> FxHashMap<UnitI
             continue;
         }
         let buffer = scopes.buffer(r.buffer);
-        let Table::Database(table) = &buffer.table else {
+        let Table::Database { name: table, .. } = &buffer.table else {
             continue;
         };
         if !buffer.unknown.is_empty() {

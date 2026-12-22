@@ -146,7 +146,7 @@ fn unknown(u: &Unknown, lines: &LineIndex) -> String {
 
 fn table(t: &Table) -> String {
     match t {
-        Table::Database(n) => format!("db:{n}"),
+        Table::Database { name, .. } => format!("db:{name}"),
         Table::TempTable { name, no_undo } => {
             format!("tt:{name}{}", if *no_undo { " no-undo" } else { "" })
         }

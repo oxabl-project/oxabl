@@ -141,7 +141,7 @@ struct Transitive {
 
 fn table(t: &Table) -> String {
     match t {
-        Table::Database(n) => n.clone(),
+        Table::Database { name, .. } => name.clone(),
         Table::TempTable { name, .. } => format!("tt:{name}"),
         Table::Unknown(n) => format!("?:{n}"),
     }

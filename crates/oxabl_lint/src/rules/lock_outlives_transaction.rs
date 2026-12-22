@@ -83,8 +83,8 @@ use oxabl_common::{Diagnostic, Severity};
 use oxabl_flow::{BlockId, BlockKind, ForQualifier};
 use oxabl_lexer::{Kind, Lexer};
 use oxabl_scope::{
-    Buffer, BufferId, FileScopes, Lock, LockMode, ReadKind, RecordRead, Scope, ScopeKind, Table,
-    TxKind, UnitScopes,
+    Buffer, BufferId, FileScopes, Lock, LockMode, ReadKind, RecordRead, Scope, ScopeKind, TxKind,
+    UnitScopes,
 };
 use oxabl_semantic::AnalysisContext;
 use rustc_hash::FxHashMap;
@@ -162,7 +162,7 @@ fn finding(
     tx: BlockId,
     reads: &[&RecordRead],
 ) -> Option<Diagnostic> {
-    if !matches!(buffer.table, Table::Database(_)) || !transaction_documented(unit, tx) {
+    if !buffer.table.is_database() || !transaction_documented(unit, tx) {
         return None;
     }
     let buffer_scopes = buffer.scopes()?;

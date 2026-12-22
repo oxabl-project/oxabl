@@ -98,7 +98,7 @@ impl<'a> Builder<'a> {
     /// The id of a database table, by its name as the effects give it. A
     /// temp-table, and a table the schema does not have, have none.
     fn table_id(&mut self, table: &Table) -> Option<TableId> {
-        let Table::Database(name) = table else {
+        let Table::Database { name, .. } = table else {
             return None;
         };
         self.named_table(name)

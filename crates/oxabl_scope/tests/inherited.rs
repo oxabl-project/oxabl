@@ -29,6 +29,24 @@ fn scopes(source: &str, inherited: &Inherited) -> oxabl_scope::FileScopes {
     )
 }
 
+/// A table of the schema, to compare with.
+fn database(name: &str) -> Table {
+    let schema = oxabl_schema::test_support::schema_from_df("ADD TABLE \"any\"\n");
+    let any = oxabl_schema::fold_atom("any");
+    let answer = schema.lookup_table(&any, oxabl_schema::DatabaseScope::Any);
+    let oxabl_schema::Lookup::One(id) = answer.lookup else {
+        panic!("{answer:?}")
+    };
+    // Two tables of one database are equal when their names are.
+    Table::Database {
+        name: name.to_string(),
+        database: None,
+        id,
+        key: answer.key,
+        no_file: false,
+    }
+}
+
 fn tables_of_reads(scopes: &oxabl_scope::FileScopes) -> Vec<Table> {
     scopes.reads().iter().map(|r| r.table.clone()).collect()
 }
@@ -57,7 +75,7 @@ fn an_inherited_temp_table_has_no_fields_of_a_local_one_with_its_name() {
 fn a_name_no_record_has_is_a_schema_table_unless_a_class_was_not_read() {
     let source = "FIND FIRST customer NO-LOCK.\n";
     let read = scopes(source, &Inherited::default());
-    assert_eq!(tables_of_reads(&read), [Table::Database("customer".into())]);
+    assert_eq!(tables_of_reads(&read), [database("customer")]);
     let opaque = Inherited {
         records: Vec::new(),
         opaque: true,
@@ -66,10 +84,7 @@ fn a_name_no_record_has_is_a_schema_table_unless_a_class_was_not_read() {
     // certain, because an unread class can only add a temp-table or a buffer
     // of that name.
     let blind = scopes(source, &opaque);
-    assert_eq!(
-        tables_of_reads(&blind),
-        [Table::Database("customer".into())]
-    );
+    assert_eq!(tables_of_reads(&blind), [database("customer")]);
     assert!(
         blind
             .write_unknowns()
@@ -106,19 +121,13 @@ fn a_can_find_and_a_define_buffer_in_a_class_with_an_unread_base_are_not_certain
         "DEFINE VARIABLE ok AS LOGICAL NO-UNDO.\nok = CAN-FIND(FIRST customer).\n",
         &opaque,
     );
-    assert_eq!(
-        tables_of_reads(&can_find),
-        [Table::Database("customer".into())]
-    );
+    assert_eq!(tables_of_reads(&can_find), [database("customer")]);
     assert!(!can_find.write_unknowns().is_empty());
     let buffer = scopes(
         "DEFINE BUFFER b FOR customer.\nFIND FIRST b NO-LOCK.\n",
         &opaque,
     );
-    assert_eq!(
-        tables_of_reads(&buffer),
-        [Table::Database("customer".into())]
-    );
+    assert_eq!(tables_of_reads(&buffer), [database("customer")]);
     assert!(!buffer.write_unknowns().is_empty());
     assert!(buffer.buffers().iter().all(|b| !b.unknown.is_empty()));
 }
@@ -130,7 +139,7 @@ fn an_exclusive_read_in_a_class_with_an_unread_base_is_an_unknown_write() {
         opaque: true,
     };
     let s = scopes("FIND FIRST customer EXCLUSIVE-LOCK.\n", &opaque);
-    assert_eq!(tables_of_reads(&s), [Table::Database("customer".into())]);
+    assert_eq!(tables_of_reads(&s), [database("customer")]);
     assert!(!s.write_unknowns().is_empty());
 }
 
@@ -161,10 +170,7 @@ fn a_buffer_for_a_name_is_bound_to_a_schema_table_only_when_nothing_hides_it() {
         opaque: false,
     };
     let bound = scopes(source, &buffer);
-    assert_eq!(
-        tables_of_reads(&bound),
-        [Table::Database("customer".into())]
-    );
+    assert_eq!(tables_of_reads(&bound), [database("customer")]);
 }
 
 fn scopes_with(
@@ -197,7 +203,7 @@ fn a_table_name_abbreviation_is_the_one_table_it_abbreviates() {
         &ScopeOptions::default(),
         &Inherited::default(),
     );
-    let customer = Table::Database("customer".into());
+    let customer = database("customer");
     assert_eq!(tables_of_reads(&scopes), [customer.clone(), customer]);
     // One buffer for the two names.
     let buffers: Vec<_> = scopes.reads().iter().map(|r| r.buffer).collect();
@@ -308,5 +314,32 @@ fn no_abbreviation_where_an_include_did_not_arrive() {
         &lost,
         &Inherited::default(),
     );
-    assert_eq!(tables_of_reads(&full), [Table::Database("customer".into())]);
+    assert_eq!(tables_of_reads(&full), [database("customer")]);
+}
+
+#[test]
+fn two_uses_of_one_table_are_one_table_with_its_id() {
+    let scopes = scopes_with(
+        "FIND FIRST custo EXCLUSIVE-LOCK.\nFIND FIRST customer EXCLUSIVE-LOCK.\n",
+        TWO_TABLES,
+        &ScopeOptions::default(),
+        &Inherited::default(),
+    );
+    let schema = oxabl_schema::test_support::schema_from_df(TWO_TABLES);
+    let customer = schema.table_id(&oxabl_schema::fold_atom("customer"));
+    let tables = tables_of_reads(&scopes);
+    assert_eq!(tables.len(), 2);
+    assert_eq!(tables[0], tables[1]);
+    for table in &tables {
+        let Table::Database {
+            database,
+            id,
+            no_file,
+            ..
+        } = table
+        else {
+            panic!("{table:?}")
+        };
+        assert_eq!((database, Some(*id), *no_file), (&None, customer, false));
+    }
 }

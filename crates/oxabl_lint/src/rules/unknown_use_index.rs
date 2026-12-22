@@ -101,7 +101,7 @@ pub fn check(
         if unread.effect(scopes, e) {
             continue;
         }
-        let (Op::Read, Table::Database(table), Some(problem), Some(name)) =
+        let (Op::Read, Table::Database { name: table, .. }, Some(problem), Some(name)) =
             (e.op, &e.table, e.use_index_fault, &e.use_index)
         else {
             continue;

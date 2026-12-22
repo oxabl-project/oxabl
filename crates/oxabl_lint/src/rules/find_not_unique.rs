@@ -101,7 +101,7 @@ pub fn check(
             Op::Read,
             Some(ReadKind::Find),
             Some(FindForm::Unique),
-            Table::Database(table),
+            Table::Database { name: table, .. },
             Some(Access::Index(c)),
         ) = (e.op, e.read, e.find, &e.table, &e.access)
         else {

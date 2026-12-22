@@ -804,7 +804,7 @@ fn table_name_use(
 /// ambiguous, or not in the schema, or may be defined in a part of the file
 /// that is not shown: it is no table name of the schema.
 fn names_database_table(table: &Table) -> bool {
-    matches!(table, Table::Database(_))
+    table.is_database()
 }
 
 /// A written name that is a name of the table of its buffer: letters, digits

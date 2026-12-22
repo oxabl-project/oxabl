@@ -93,7 +93,7 @@ impl Node {
             .unit_effects(unit.unit)
             .filter_map(|e| {
                 let table = match &e.table {
-                    Table::Database(n) => n.clone(),
+                    Table::Database { name, .. } => name.clone(),
                     Table::Unknown(n) => format!("?{n}"),
                     Table::TempTable { .. } => return None,
                 };

@@ -906,13 +906,13 @@ fn database_buffers(scopes: &FileScopes) -> FxHashSet<String> {
     let other: FxHashSet<String> = scopes
         .buffers()
         .iter()
-        .filter(|b| !matches!(b.table, Table::Database(_)))
+        .filter(|b| !b.table.is_database())
         .map(name)
         .collect();
     scopes
         .buffers()
         .iter()
-        .filter(|b| matches!(b.table, Table::Database(_)))
+        .filter(|b| b.table.is_database())
         .map(name)
         .filter(|n| !other.contains(n))
         .collect()
@@ -1093,7 +1093,7 @@ fn table_info(
 ) -> Result<Rc<TableInfo>, IndexUnknown> {
     let key = match table {
         Table::TempTable { name, .. } => format!("tt:{}", name.to_ascii_lowercase()),
-        Table::Database(name) => format!("db:{}", name.to_ascii_lowercase()),
+        Table::Database { name, .. } => format!("db:{}", name.to_ascii_lowercase()),
         Table::Unknown(_) => {
             return Err(if schema.is_none() {
                 IndexUnknown::NoSchema
@@ -1122,7 +1122,7 @@ fn table_info(
                 }
                 Rc::new(info)
             }),
-        Table::Database(name) => schema
+        Table::Database { name, .. } => schema
             .and_then(|s| s.table(last(name)))
             .map(|t| Rc::new(TableInfo::from_schema(t))),
         Table::Unknown(_) => None,
@@ -1190,11 +1190,10 @@ fn abbreviated_buffer<'a>(
     }
     let schema = schema?;
     let id = schema.resolve_table(&oxabl_schema::fold_atom(name))?;
-    let table = Table::Database(schema.get_by_id(id)?.display_name.clone());
-    scopes
-        .buffers()
-        .iter()
-        .find(|b| b.kind == oxabl_scope::BufferKind::Default && b.table == table)
+    scopes.buffers().iter().find(|b| {
+        let is_table = matches!(b.table, Table::Database { id: found, .. } if found == id);
+        b.kind == oxabl_scope::BufferKind::Default && is_table
+    })
 }
 
 /// The common fields of an `OF` join, folded; `None` when the compiler has

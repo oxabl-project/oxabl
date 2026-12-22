@@ -358,7 +358,7 @@ impl<'a> Facts<'a> {
             .buffers()
             .iter()
             .find(|b| b.name.eq_ignore_ascii_case(name))
-            && let Table::Database(table) | Table::Unknown(table) = &b.table
+            && let Table::Database { name: table, .. } | Table::Unknown(table) = &b.table
         {
             name = table;
         }
@@ -575,7 +575,7 @@ impl Visitor for Checks<'_> {
 /// The table of the effect when it is a database table the schema has.
 pub(super) fn schema_table<'s>(ctx: &'s AnalysisContext, table: &Table) -> Option<&'s SchemaTable> {
     match table {
-        Table::Database(name) if ctx.schema_loaded => ctx.schema.table(name),
+        Table::Database { name, .. } if ctx.schema_loaded => ctx.schema.table(name),
         _ => None,
     }
 }
