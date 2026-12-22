@@ -20,7 +20,7 @@ use crate::layout::earlier_files_of;
 use crate::navigate::{SemanticKind, SemanticModifiers, SemanticToken};
 use crate::outline_marker::LIMIT_REACHED;
 use crate::schema_hover::{code, field_markdown, inline, table_markdown};
-use crate::usage::{GapKind, PlaceUsage, UsageIndex, Window};
+use crate::usage::{GapKind, PlaceUsage, UsageIndex, Window, usage_line};
 use crate::{MAX_INCLUDED_SYMBOLS, PipelineConfig, ROOT_FILE_ID};
 
 pub use oxabl_schema::{DfFormat, DfTree, format_df};
@@ -516,6 +516,35 @@ pub fn written_in(
         .then_some(written)
 }
 
+/// [`crate::usage::add_usage_line`] for `object`, a name of the `.df` document
+/// at `path`, with two or more databases: a line for the object of each
+/// database of the document. `schema` is the one the pass `index` was made
+/// with.
+pub fn add_document_usage_lines(
+    markdown: &mut String,
+    (config, path, object): (&PipelineConfig, &Path, &SchemaObject),
+    index: &UsageIndex,
+    schema: &Schema,
+) {
+    let objects = document_objects(config, path, object);
+    for object in &objects {
+        let (table, field) = match object {
+            SchemaObject::Table { table } => (table, None),
+            SchemaObject::Field { table, field } => (table, Some(field.as_str())),
+            SchemaObject::Index { .. } | SchemaObject::Sequence { .. } => continue,
+        };
+        let line = object_table(schema, table).and_then(|id| usage_line(index, schema, id, field));
+        let Some(line) = line else { continue };
+        markdown.push_str("\n\n");
+        if objects.len() > 1
+            && let Some(database) = object.apart().0
+        {
+            markdown.push_str(&format!("`{database}`: "));
+        }
+        markdown.push_str(&line);
+    }
+}
+
 /// A name token of a `.df` document, the object it stands for, and whether it
 /// declares that object: it is the name that a directive gives its own object
 /// (`ADD FIELD "f"`, `DROP TABLE "t"`, `RENAME INDEX "a" TO "b"`). The table
@@ -893,7 +922,7 @@ pub fn object_use(
     gaps: &GapSummary,
     object: &SchemaObject,
 ) -> Option<ObjectUse> {
-    let id = schema.table_id(&fold_atom(object.table()?))?;
+    let id = object_table(schema, object.table()?)?;
     let def = schema.get_by_id(id)?;
     match object {
         SchemaObject::Table { .. } => table_use(index, schema, id, gaps),
@@ -910,6 +939,20 @@ pub fn object_use(
         ),
         SchemaObject::Sequence { .. } => None,
     }
+}
+
+/// The name of each sequence of `schema` as a [`SchemaObject`] holds it for a
+/// search: `db.name` with two or more databases.
+#[must_use]
+pub fn sequence_names(schema: &Schema) -> Vec<String> {
+    (0..)
+        .zip(schema.sequences())
+        .map(|(at, _)| {
+            schema
+                .qualified_sequence_name(SequenceId::new(at))
+                .to_string()
+        })
+        .collect()
 }
 
 /// What the references search of a sequence found, for its lens. The usage

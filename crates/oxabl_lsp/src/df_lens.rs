@@ -25,10 +25,12 @@ use crossbeam_channel::{Receiver, Sender};
 use lsp_server::{ErrorCode, Message, Request, RequestId, Response};
 use lsp_types::{CodeLens, Command, Position, PositionEncodingKind, Range, Uri};
 use oxabl_daemon::references::SequenceUses;
+use oxabl_daemon::usage::Latest;
 use oxabl_daemon::{SessionHost, canonical_path};
 use oxabl_pipeline::Span;
 use oxabl_pipeline::schema_document::{
-    GapSummary, ObjectUse, ObjectUseKind, SchemaObject, lens_sites, object_use, sequence_use,
+    GapSummary, ObjectUse, ObjectUseKind, SchemaObject, document_objects, lens_sites, object_use,
+    sequence_names, sequence_use,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -329,7 +331,7 @@ fn serve(queue: &Receiver<Job>, context: &Context, shared: &Arc<Shared>) {
         let id = job.id.clone();
         let lens = job.lens.clone();
         let answered = oxabl_common::catch_panic(|| {
-            let title = title_for(context, shared, &gaps, &job.object);
+            let title = title_for(context, shared, &gaps, (&job.data.uri, &job.object));
             title.map(|found| (found, job))
         });
         let response = match answered {
@@ -347,53 +349,98 @@ fn serve(queue: &Receiver<Job>, context: &Context, shared: &Arc<Shared>) {
     }
 }
 
-/// What a lens shows for an object: the count of the last built pass, or
-/// nothing when no index is built or the pass does not have the object.
+/// The use of the object of one database, with the name of the database when
+/// the schema has two or more.
+struct DatabaseUse {
+    database: Option<String>,
+    found: ObjectUse,
+}
+
+/// What a lens shows for an object: the count of the last built pass, one for
+/// each database of the document that holds it, or nothing when no index is
+/// built or the pass does not have the object.
 fn title_for(
     context: &Context,
     shared: &Shared,
     gaps: &Mutex<Option<(u64, GapSummary)>>,
-    object: &SchemaObject,
-) -> Option<ObjectUse> {
+    (uri, object): (&str, &SchemaObject),
+) -> Option<Vec<DatabaseUse>> {
     let Some(latest) = oxabl_daemon::usage::latest_built(&context.host, &context.root) else {
         shared.answered.store(0, Ordering::Relaxed);
         return None;
     };
     let pass = latest.pass_id();
     shared.answered.store(pass, Ordering::Relaxed);
-    if let SchemaObject::Sequence { sequence } = object {
-        // The index has no rows for a sequence: the other thread counts their
-        // places for each pass. Until it has, ask the client again when it has.
-        let counts = shared
-            .sequences
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let Some(counts) = counts.as_ref().filter(|counts| counts.pass == pass) else {
-            shared.waiting_for_sequences.store(true, Ordering::Release);
-            return None;
-        };
-        let found = counts
-            .by_name
-            .get(&sequence.to_ascii_lowercase())?
-            .as_ref()?;
-        return Some(sequence_use(found.places.clone(), found.incomplete.clone()));
-    }
+    let objects = if latest.schema().is_multi() {
+        let pipeline = context.host.with(|sessions| {
+            let config = sessions.get(&context.root)?.database().config();
+            Some(Arc::clone(&config.pipeline))
+        })?;
+        let path = canonical_path(&uri_to_path(&uri.parse().ok()?)?);
+        document_objects(&pipeline, &path, object)
+    } else {
+        vec![object.clone()]
+    };
+    let found: Vec<DatabaseUse> = objects
+        .iter()
+        .filter_map(|object| {
+            let found = match object {
+                SchemaObject::Sequence { sequence } => sequence_count(shared, pass, sequence),
+                SchemaObject::Table { .. }
+                | SchemaObject::Field { .. }
+                | SchemaObject::Index { .. } => object_use(
+                    latest.index(),
+                    latest.schema(),
+                    &summary(gaps, pass, &latest),
+                    object,
+                ),
+            }?;
+            let database = object.apart().0.map(str::to_string);
+            Some(DatabaseUse { database, found })
+        })
+        .collect();
+    (!found.is_empty()).then_some(found)
+}
+
+/// The gaps of the pass `latest`, kept for the next title of the same pass.
+fn summary(gaps: &Mutex<Option<(u64, GapSummary)>>, pass: u64, latest: &Latest) -> GapSummary {
     let mut kept = gaps.lock().unwrap_or_else(PoisonError::into_inner);
-    let summary = match kept.as_ref() {
+    match kept.as_ref() {
         Some((made_for, summary)) if *made_for == pass => summary.clone(),
         _ => {
             let summary = GapSummary::of(latest.index());
             *kept = Some((pass, summary.clone()));
             summary
         }
+    }
+}
+
+/// The count of the sequence `sequence`. The index has no rows for a sequence:
+/// the other thread counts their places for each pass. Until it has, ask the
+/// client again when it has.
+fn sequence_count(shared: &Shared, pass: u64, sequence: &str) -> Option<ObjectUse> {
+    let counts = shared
+        .sequences
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let Some(counts) = counts.as_ref().filter(|counts| counts.pass == pass) else {
+        shared.waiting_for_sequences.store(true, Ordering::Release);
+        return None;
     };
-    drop(kept);
-    object_use(latest.index(), latest.schema(), &summary, object)
+    let found = counts
+        .by_name
+        .get(&sequence.to_ascii_lowercase())?
+        .as_ref()?;
+    Some(sequence_use(found.places.clone(), found.incomplete.clone()))
 }
 
 /// The lens with its title and, when the count has places, the command that
 /// shows them.
-fn resolved(context: &Context, mut lens: CodeLens, found: Option<(ObjectUse, Job)>) -> CodeLens {
+fn resolved(
+    context: &Context,
+    mut lens: CodeLens,
+    found: Option<(Vec<DatabaseUse>, Job)>,
+) -> CodeLens {
     let Some((found, job)) = found else {
         lens.command = Some(Command {
             title: "usage not known yet".to_string(),
@@ -402,8 +449,24 @@ fn resolved(context: &Context, mut lens: CodeLens, found: Option<(ObjectUse, Job
         });
         return lens;
     };
-    let title = title_text(&found);
-    let places = locations_of(context, &found);
+    // A file that two databases share counts each on its own: a unit that uses
+    // both copies is one unit of each.
+    let shared = found.len() > 1;
+    let mut titles = Vec::with_capacity(found.len());
+    let mut places: Vec<lsp_types::Location> = Vec::new();
+    for DatabaseUse { database, found } in &found {
+        let title = title_text(found);
+        titles.push(match database {
+            Some(database) if shared => format!("{database}: {title}"),
+            _ => title,
+        });
+        for place in locations_of(context, found) {
+            if !places.contains(&place) {
+                places.push(place);
+            }
+        }
+    }
+    let title = titles.join("; ");
     let opens = !places.is_empty();
     lens.command = Some(Command {
         title,
@@ -571,11 +634,7 @@ fn count_sequences(
     if latest.pass_id() != pass {
         return;
     }
-    let names: Vec<String> = latest
-        .schema()
-        .sequences()
-        .map(|sequence| sequence.display_name.clone())
-        .collect();
+    let names = sequence_names(latest.schema());
     drop(latest);
     if names.is_empty() {
         let mut counts = shared

@@ -34,8 +34,9 @@ use lsp_types::{PositionEncodingKind, Uri};
 use oxabl_analyze::{CollectedDiagnostic, CollectedDiagnostics, DiagnosticSource};
 use oxabl_pipeline::PipelineConfig;
 use oxabl_pipeline::schema_document::{
-    DfCompletionKind, DfFormat, DfSymbol, DfSymbolKind, DfTree, completion, folding, format_df,
-    hover, outline, parse, tokens,
+    DfCompletionKind, DfFormat, DfSymbol, DfSymbolKind, DfTree, SchemaObject,
+    add_document_usage_lines, completion, folding, format_df, hover, object_at, outline, parse,
+    tokens,
 };
 use oxabl_pipeline::schema_lint::{DfLint, FoldCache, LintAids, SchemaUses, lint_df_text_with};
 use oxabl_pipeline::usage::UsageUses;
@@ -732,7 +733,10 @@ impl Server<'_> {
         };
         match hover(&lint.tree, &lint.file.folded, offset) {
             Some(found) => json!({
-                "contents": { "kind": "markdown", "value": self.with_usage(found.markdown) },
+                "contents": {
+                    "kind": "markdown",
+                    "value": self.with_usage(found.markdown, uri, object_at(&lint.tree, offset)),
+                },
                 "range": range_of(rope, found.span.start, found.span.end, &self.encoding),
             }),
             None => Value::Null,
@@ -742,9 +746,27 @@ impl Server<'_> {
     /// `markdown`, the hover of a table or a field, with how the last workspace
     /// pass uses it. The loop never builds the index of a pass, so a pass whose
     /// index no request built gives no line.
-    fn with_usage(&self, mut markdown: String) -> String {
-        if let Some(latest) = oxabl_daemon::usage::latest_built(&self.host, &self.session_root) {
+    fn with_usage(&self, mut markdown: String, uri: &Uri, object: Option<SchemaObject>) -> String {
+        let Some(latest) = oxabl_daemon::usage::latest_built(&self.host, &self.session_root) else {
+            return markdown;
+        };
+        if !latest.schema().is_multi() {
             oxabl_pipeline::usage::add_usage_line(&mut markdown, latest.index(), latest.schema());
+            return markdown;
+        }
+        // The title of a hover names no database: the document says which.
+        let pipeline = self.host.with(|sessions| {
+            let config = sessions.get(&self.session_root)?.database().config();
+            Some(Arc::clone(&config.pipeline))
+        });
+        let path = uri_to_path(uri).map(|path| oxabl_daemon::canonical_path(&path));
+        if let (Some(pipeline), Some(path), Some(object)) = (pipeline, path, object) {
+            add_document_usage_lines(
+                &mut markdown,
+                (&pipeline, &path, &object),
+                latest.index(),
+                latest.schema(),
+            );
         }
         markdown
     }
