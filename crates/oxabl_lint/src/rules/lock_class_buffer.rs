@@ -17,7 +17,7 @@ use oxabl_semantic::AnalysisContext;
 use super::LK002;
 use super::handle_support::warning;
 use super::lock_outlives_transaction::{released_after, scope_documented, scope_of, takes_lock};
-use super::lock_support::{describe_block, names_buffer};
+use super::lock_support::{buffer_label, describe_block, names_buffer, table_label};
 
 /// The class file under judgement.
 pub(super) struct ClassFile<'a> {
@@ -189,20 +189,20 @@ impl<'a> ClassFile<'a> {
         } else {
             "until the object is deleted or the buffer moves"
         };
+        let label = buffer_label(buffer);
         warning(
             self.ctx,
             LK002,
             format!(
-                "`{}` is the class default buffer: its record stays SHARE-LOCKed after the \
+                "`{label}` is the class default buffer: its record stays SHARE-LOCKed after the \
                  transaction of {} ends, {until}",
-                buffer.name,
                 describe_block(source, unit, tx),
             ),
             format!(
                 "Define a buffer in the {routine} (`DEFINE BUFFER {name} FOR {table}.`), or \
-                 `RELEASE {name}` before the transaction ends.",
+                 `RELEASE {label}` before the transaction ends.",
                 name = buffer.name,
-                table = buffer.table.name(),
+                table = table_label(&buffer.table),
             ),
             first.at,
         )

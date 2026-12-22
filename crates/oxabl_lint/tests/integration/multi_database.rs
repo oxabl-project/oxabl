@@ -54,6 +54,7 @@ fn schema(databases: &[&str]) -> Schema {
 enum Rule {
     Lk002,
     Lk003,
+    Lk004,
     Tx005,
     Db002,
     Db005,
@@ -67,8 +68,9 @@ fn findings(rule: Rule, databases: &[&str], source: &str) -> Vec<Diagnostic> {
     let tokens = oxabl_lexer::tokenize(source);
     let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
     assert!(program.errors.is_empty(), "{:?}", program.errors);
-    let mut ctx =
-        AnalysisContext::new(FileId::new(0), source, &schema, &program.pools).with_tokens(&tokens);
+    let mut ctx = AnalysisContext::new(FileId::new(0), source, &schema, &program.pools)
+        .with_tokens(&tokens)
+        .with_dropped_ranges(&program.dropped_ranges);
     ctx.schema_loaded = true;
     let options = ScopeOptions {
         dropped: Some(&program.dropped_ranges),
@@ -106,6 +108,11 @@ fn findings(rule: Rule, databases: &[&str], source: &str) -> Vec<Diagnostic> {
             oxabl_lint::lock_outlives_transaction::check(&scopes, program.statements, &ctx)
         }
         Rule::Lk003 => oxabl_lint::lock_upgrade_in_loop::check(&scopes, program.statements, &ctx),
+        Rule::Lk004 => oxabl_lint::locked_never_true::run(
+            program.statements,
+            &analyze_file(program.statements, &ctx),
+            &ctx,
+        ),
         Rule::Tx005 => oxabl_lint::scope_widened::check(&scopes, program.statements, &ctx),
         Rule::Db002 => {
             oxabl_lint::whole_index_scan::check(&effects(), &scopes, program.statements, &ctx)
@@ -243,6 +250,21 @@ fn the_rules_name_the_table_with_its_database() {
              FIND FIRST dbb.acct EXCLUSIVE-LOCK.\n\
              END.\n\
              MESSAGE dbb.acct.k.\n",
+        ),
+        (
+            Rule::Lk002,
+            "CLASS C:\n\
+             METHOD PUBLIC VOID m():\n\
+             DO TRANSACTION:\n\
+             FIND FIRST dbb.acct EXCLUSIVE-LOCK.\n\
+             END.\n\
+             END METHOD.\n\
+             END CLASS.\n",
+        ),
+        (
+            Rule::Lk004,
+            "FIND FIRST dbb.acct EXCLUSIVE-LOCK.\n\
+             IF LOCKED dbb.acct THEN MESSAGE 1.\n",
         ),
         (
             Rule::Nl003,
