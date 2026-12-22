@@ -884,5 +884,7 @@ fn a_cause_that_a_preprocessor_name_writes_has_no_place() {
     let answer = result(&mut session, root.path(), "named.p");
     let block = entry(&answer, "implicit", "FOR EACH customer");
     assert_eq!(block["causeRange"], Value::Null, "{answer:#}");
-    assert_eq!(block["causeFile"], Value::Null, "{answer:#}");
+    // The field is there and null: an absent one is an older server.
+    let fields = block.as_object().unwrap();
+    assert_eq!(fields.get("causeFile"), Some(&Value::Null), "{answer:#}");
 }
