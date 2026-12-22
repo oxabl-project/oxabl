@@ -684,7 +684,7 @@ fn find_or_start_daemon(
         let now = Instant::now();
         if now >= quiet_until || now >= limit {
             if oxabl_common::INJECTION_ENABLED {
-                eprintln!("{WAIT_RAN_OUT_LOG}");
+                oxabl_daemon::stderr::log(WAIT_RAN_OUT_LOG);
             }
             break;
         }
