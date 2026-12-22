@@ -5,7 +5,7 @@
 //! else, so another request that shows a table (a schema browser) can use the
 //! same text.
 
-use oxabl_schema::{EffectiveIndex, Field, Index, SchemaType, Table, Trigger};
+use oxabl_schema::{EffectiveIndex, Field, Index, Schema, SchemaType, Table, TableId, Trigger};
 
 /// The most indexes a hover lists; the rest are counted.
 const MAX_INDEXES: usize = 8;
@@ -13,8 +13,34 @@ const MAX_INDEXES: usize = 8;
 /// A table: its name, label and description, how many fields it has, and its
 /// indexes with their fields.
 pub fn table_markdown(table: &Table) -> String {
-    let mut out = code(&format!("TABLE {}", table.display_name));
+    table_titled(table, &table.display_name, None)
+}
+
+/// [`table_markdown`] of table `id` of `schema`. With two or more databases
+/// the title is `db.table` and the facts name the database.
+pub fn table_in(schema: &Schema, id: TableId) -> Option<String> {
+    let table = schema.get_by_id(id)?;
+    let database = schema.is_multi().then(|| {
+        schema.databases()[schema.database_of(id).index()]
+            .display_name
+            .as_str()
+    });
+    Some(table_titled(table, schema.qualified_name(id), database))
+}
+
+/// [`field_markdown`] of `field`, a field of table `id` of `schema`. With two
+/// or more databases the title is `db.table.field`.
+pub fn field_in(schema: &Schema, id: TableId, field: &Field) -> Option<String> {
+    let table = schema.get_by_id(id)?;
+    Some(field_titled(table, schema.qualified_name(id), field))
+}
+
+fn table_titled(table: &Table, name: &str, database: Option<&str>) -> String {
+    let mut out = code(&format!("TABLE {name}"));
     let mut facts = Vec::new();
+    if let Some(database) = database {
+        facts.push(format!("Database table, {database}"));
+    }
     if let Some(label) = non_empty(&table.label) {
         facts.push(format!("Label: {}", inline(label)));
     }
@@ -58,7 +84,11 @@ pub fn table_markdown(table: &Table) -> String {
 /// A field of `table`: its type, format, label, initial value and
 /// description, and the indexes of `table` it takes part in.
 pub fn field_markdown(table: &Table, field: &Field) -> String {
-    let mut line = format!("FIELD {}.{}", table.display_name, field.display_name);
+    field_titled(table, &table.display_name, field)
+}
+
+fn field_titled(table: &Table, table_name: &str, field: &Field) -> String {
+    let mut line = format!("FIELD {table_name}.{}", field.display_name);
     let typed = type_name(&field.data_type);
     if let Some(type_name) = &typed {
         line.push_str(&format!(" AS {type_name}"));

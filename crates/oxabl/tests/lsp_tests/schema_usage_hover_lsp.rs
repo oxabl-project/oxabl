@@ -10,7 +10,7 @@ use crate::session;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use session::{Session, file_uri};
+use session::{Launch, Session, file_uri};
 
 const DF: &str = "ADD TABLE \"customer\"\n  AREA \"Data\"\n\n\
     ADD FIELD \"CustNum\" OF \"customer\" AS integer\n  ORDER 10\n\n\
@@ -277,4 +277,132 @@ fn a_hover_of_a_df_document_never_waits_for_the_build_of_the_usage_index() {
     assert!(answer.get("error").is_none(), "{answer}");
     let text = hover(&mut session, &df_uri, position(DF, "\"CustName\"", 2));
     assert!(text.ends_with(FIELD_LINE), "{text}");
+}
+
+/// `acct` is in `dba` and in `dbb`, `onlya` in `dba` only, and `dba` has a
+/// table with the name of the other database.
+const TWO_CONFIG: &str = "[workspace]\nname = \"p\"\n\
+    [workspace.sources]\ninclude_paths = [\".\"]\n\
+    [workspace.schema]\nfiles = [\"db/dba.df\", \"db/dbb.df\"]\n\
+    [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n";
+
+const TWO_DBA: &str = "ADD TABLE \"acct\"\n  AREA \"Data\"\n\n\
+    ADD FIELD \"kb\" OF \"acct\" AS integer\n\n\
+    ADD TABLE \"onlya\"\n  AREA \"Data\"\n\n\
+    ADD FIELD \"ka\" OF \"onlya\" AS integer\n\n\
+    ADD TABLE \"dbb\"\n  AREA \"Data\"\n\n\
+    ADD FIELD \"acct\" OF \"dbb\" AS integer\n\n";
+
+const TWO_DBB: &str = "ADD TABLE \"acct\"\n  AREA \"Data\"\n\n\
+    ADD FIELD \"kb\" OF \"acct\" AS integer\n\n";
+
+/// One unit reads `dba.acct`, and two units use `dbb.acct`.
+const IN_DBA: &str = "DEFINE BUFFER bOne FOR dba.acct.\n\
+    FIND FIRST dba.acct NO-LOCK.\nDISPLAY dba.acct.kb bOne.kb.\n";
+const IN_DBB: &str = "DEFINE BUFFER bTwo FOR dbb.acct.\n\
+    FIND FIRST dbb.acct NO-LOCK.\nDISPLAY dbb.acct.kb bTwo.kb.\n";
+const WRITES_DBB: &str = "FIND FIRST dbb.acct EXCLUSIVE-LOCK.\ndbb.acct.kb = 1.\n";
+
+fn two_databases(config: &str, units: &[(&str, &str)]) -> (Session, Workspace) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = oxabl_common::canonical_path(dir.path()).unwrap();
+    let files = [
+        ("oxabl.toml", config),
+        ("db/dba.df", TWO_DBA),
+        ("db/dbb.df", TWO_DBB),
+    ];
+    for (name, text) in files.iter().chain(units) {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let launch = Launch {
+        env: &[("OXABL_TEST_MULTI_DATABASE", "1")],
+        ..Launch::default()
+    };
+    let params = json!({"capabilities": {}});
+    let (session, _) = Session::launch_with(&root, params, launch, |_| {}).await_initialize();
+    (session, Workspace { _dir: dir, root })
+}
+
+/// The hover `shift` columns into the first `needle` of the unit `name`.
+fn hover_in(
+    session: &mut Session,
+    ws: &Workspace,
+    name: &str,
+    text: &str,
+    needle: &str,
+    shift: usize,
+) -> String {
+    let uri = open(session, &ws.root.join(name), "abl", text);
+    hover(session, &uri, position(text, needle, shift))
+}
+
+#[test]
+fn a_hover_counts_the_use_of_the_table_of_its_database() {
+    let units = [("a.p", IN_DBA), ("b.p", IN_DBB), ("c.p", WRITES_DBB)];
+    let (mut session, ws) = two_databases(TWO_CONFIG, &units);
+    let answer = session.request("oxabl/tableUsage", json!({"table": "dbb.acct"}));
+    assert!(answer.get("error").is_none(), "{answer}");
+
+    // The field, through the table and through a buffer of it.
+    for (needle, shift) in [("dbb.acct.kb", 9), ("bTwo.kb", 5)] {
+        let text = hover_in(&mut session, &ws, "b.p", IN_DBB, needle, shift);
+        assert!(text.contains("FIELD dbb.acct.kb"), "`{needle}`: {text}");
+        assert!(
+            text.ends_with("Used in 2 units: 1 read, 1 write (last workspace pass)"),
+            "`{needle}`: {text}"
+        );
+    }
+    let text = hover_in(&mut session, &ws, "b.p", IN_DBB, "dbb.acct NO-LOCK", 4);
+    assert!(text.contains("TABLE dbb.acct"), "{text}");
+    assert!(text.contains("Database table, dbb"), "{text}");
+    assert!(
+        text.ends_with("Used in 2 units: 2 read, 1 write (last workspace pass)"),
+        "{text}"
+    );
+
+    for (needle, shift, title) in [
+        ("dba.acct NO-LOCK", 4, "TABLE dba.acct"),
+        ("dba.acct.kb", 9, "FIELD dba.acct.kb"),
+    ] {
+        let text = hover_in(&mut session, &ws, "a.p", IN_DBA, needle, shift);
+        assert!(text.contains(title), "`{needle}`: {text}");
+        assert!(
+            text.ends_with("Used in 1 unit: 1 read, 0 write (last workspace pass)"),
+            "`{needle}`: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_hover_of_an_ambiguous_name_shows_each_candidate() {
+    let text = "FIND FIRST acct NO-LOCK.\nDISPLAY acct.kb.\n";
+    let (mut session, ws) = two_databases(TWO_CONFIG, &[("both.p", text)]);
+    let table = hover_in(&mut session, &ws, "both.p", text, "acct", 1);
+    let field = hover_in(&mut session, &ws, "both.p", text, "kb", 0);
+    for (found, titles) in [
+        (&table, ["TABLE dba.acct", "TABLE dbb.acct"]),
+        (&field, ["FIELD dba.acct.kb", "FIELD dbb.acct.kb"]),
+    ] {
+        for title in titles {
+            assert!(found.contains(title), "no {title}: {found}");
+        }
+        assert!(found.ends_with("ambiguous: compile error 425"), "{found}");
+    }
+}
+
+#[test]
+fn a_hover_of_a_name_that_an_unknown_database_could_hold_says_so() {
+    let text = "FIND FIRST onlya NO-LOCK.\nDISPLAY onlya.ka.\n";
+    let config = TWO_CONFIG.replace("\"dbb\"]\n", "\"dbb\", \"audit\"]\n");
+    let (mut session, ws) = two_databases(&config, &[("one.p", text)]);
+    for (needle, shift, title) in [
+        ("onlya", 1, "TABLE dba.onlya"),
+        ("ka", 0, "FIELD dba.onlya.ka"),
+    ] {
+        let found = hover_in(&mut session, &ws, "one.p", text, needle, shift);
+        assert!(found.contains(title), "`{needle}`: {found}");
+        assert!(found.contains("Not certain"), "`{needle}`: {found}");
+    }
 }

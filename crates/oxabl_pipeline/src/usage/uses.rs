@@ -47,7 +47,7 @@ pub fn resolve_table_name(schema: &Schema, database: Option<&str>, name: &str) -
 }
 
 /// [`resolve_table_name`] of a name written in full: no abbreviation.
-fn exact_table(schema: &Schema, database: Option<&str>, name: &str) -> Option<TableId> {
+pub(crate) fn exact_table(schema: &Schema, database: Option<&str>, name: &str) -> Option<TableId> {
     let id = resolve_table_name(schema, database, name)?;
     let (_, table) = scoped(schema, database, name)?;
     (schema.get_by_id(id)?.name == fold_atom(table)).then_some(id)

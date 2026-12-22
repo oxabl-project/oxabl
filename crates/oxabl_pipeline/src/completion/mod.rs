@@ -356,11 +356,14 @@ pub fn table_documentation(
     table: u32,
     field: Option<u32>,
 ) -> Option<String> {
-    let table = schema.get_by_id(oxabl_schema::TableId::new(table))?;
-    Some(match field {
-        None => crate::schema_hover::table_markdown(table),
-        Some(at) => crate::schema_hover::field_markdown(table, table.fields.get(at as usize)?),
-    })
+    let id = oxabl_schema::TableId::new(table);
+    match field {
+        None => crate::schema_hover::table_in(schema, id),
+        Some(at) => {
+            let field = schema.get_by_id(id)?.fields.get(at as usize)?;
+            crate::schema_hover::field_in(schema, id, field)
+        }
+    }
 }
 
 /// The documentation of a program or include file: its path relative to the

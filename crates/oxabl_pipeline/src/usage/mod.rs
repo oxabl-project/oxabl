@@ -44,6 +44,7 @@ pub use index::{
 };
 pub use places::PlaceLines;
 pub use report::{IndexReport, TableIndexReport, WholeSearch, index_report};
+pub(crate) use uses::exact_table;
 pub use uses::{
     ObjectUses, ReadFile, ShownUses, UsageUses, add_usage_line, resolve_table_name, usage_line,
 };

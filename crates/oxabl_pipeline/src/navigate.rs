@@ -458,56 +458,61 @@ impl Navigation<'_, '_> {
             let Some(virt) = self.expanded_at(&file, at) else {
                 continue;
             };
-            if let Some(tables) =
-                self.unsettled_tables(|span| span.start <= virt && virt < span.end)
-            {
-                return dedupe(
-                    tables
-                        .into_iter()
-                        .filter_map(|table| self.table_target(table))
-                        .collect(),
-                );
+            let Some((resolution, field)) = self.unsettled_at(virt) else {
+                continue;
+            };
+            let tables: &[oxabl_schema::TableId] = match resolution {
+                TableResolution::Uncertain { best, .. } => std::slice::from_ref(best),
+                TableResolution::Ambiguous { candidates, .. } => candidates,
+                TableResolution::One(_) | TableResolution::NotKnown { .. } => &[],
+            };
+            let mut targets = Vec::new();
+            for &table in tables {
+                match field {
+                    None => targets.extend(self.table_target(table)),
+                    Some(name) => targets.extend(self.field_target(table, name)),
+                }
             }
-            let sites = self.model.semantic.symbols.sites();
-            for site in self.site_index().holding(virt).map(|at| &sites[at]) {
-                // `record.field`: the record name ends just before the dot.
-                let Some(dot) = site.span.start.checked_sub(1) else {
-                    continue;
-                };
-                let (Some(name), Some(tables)) = (
-                    self.text(site.span),
-                    self.unsettled_tables(|span| span.end == dot),
-                ) else {
-                    continue;
-                };
-                return dedupe(
-                    tables
-                        .into_iter()
-                        .flat_map(|table| self.field_target(table, name))
-                        .collect(),
-                );
-            }
+            return dedupe(targets);
         }
         Vec::new()
     }
 
-    /// The tables of the record name whose span `is_wanted`, when the name is
-    /// ambiguous or uncertain.
-    fn unsettled_tables(
-        &self,
-        is_wanted: impl Fn(&Span) -> bool,
-    ) -> Option<Vec<oxabl_schema::TableId>> {
-        let (_, (resolution, _)) = self
-            .model
+    /// The answer of the record name at expanded offset `virt` that no one
+    /// table answers, and the field when `virt` is on a field read through it.
+    /// `None` elsewhere, and with one database.
+    pub(crate) fn unsettled_at(&self, virt: u32) -> Option<(&TableResolution, Option<&str>)> {
+        if let Some(found) = self.unsettled_name(|span| span.start <= virt && virt < span.end) {
+            return Some((found, None));
+        }
+        let sites = self.model.semantic.symbols.sites();
+        self.site_index()
+            .holding(virt)
+            .map(|at| &sites[at])
+            .find_map(|site| {
+                // `record.field`: the record name ends just before the dot.
+                let dot = site.span.start.checked_sub(1)?;
+                let found = self.unsettled_name(|span| span.end == dot)?;
+                Some((found, Some(self.text(site.span)?)))
+            })
+    }
+
+    /// The answer of the ambiguous or uncertain record name whose span
+    /// `is_wanted`.
+    fn unsettled_name(&self, is_wanted: impl Fn(&Span) -> bool) -> Option<&TableResolution> {
+        // Filled with two or more databases only.
+        self.model
             .semantic
             .table_resolutions
             .iter()
-            .find(|(span, _)| is_wanted(span))?;
-        match resolution {
-            TableResolution::Uncertain { best, .. } => Some(vec![*best]),
-            TableResolution::Ambiguous { candidates, .. } => Some(candidates.to_vec()),
-            TableResolution::One(_) | TableResolution::NotKnown { .. } => None,
-        }
+            .filter(|(span, _)| is_wanted(span))
+            .map(|(_, (resolution, _))| resolution)
+            .find(|resolution| {
+                matches!(
+                    resolution,
+                    TableResolution::Uncertain { .. } | TableResolution::Ambiguous { .. }
+                )
+            })
     }
 
     /// [`definitions`](Self::definitions), and for a built-in `OpenEdge.*` or `Ccs.*` type or

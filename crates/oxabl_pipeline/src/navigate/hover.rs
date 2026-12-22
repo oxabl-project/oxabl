@@ -22,7 +22,8 @@ use oxabl_common::VirtualSpan;
 use oxabl_flow::UnitKind;
 use oxabl_lexer::{Kind, Token, tokenize};
 use oxabl_semantic::{
-    IndexedFileId, Resolution, ResolvedType, SiteTarget, SymbolId, SymbolKind, UnresolvedReason,
+    IndexedFileId, Resolution, ResolvedType, SiteTarget, SymbolId, SymbolKind, TableResolution,
+    UnresolvedReason,
 };
 
 use oxabl_workspace::is_include_fragment;
@@ -35,7 +36,7 @@ use super::{Navigation, Parsed, Target, search};
 use crate::effects::{Elsewhere, Routine};
 use crate::keyword_docs::{DocKind, FUNCTION_ABBREVIATIONS, KEYWORD_DOCS, KeywordDoc};
 use crate::outline::{access_name, children, data_type_name, direction_name};
-use crate::schema_hover::{code, field_markdown, inline, plain, table_markdown};
+use crate::schema_hover::{code, field_in, inline, plain, table_in};
 
 /// The answer to a hover request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +50,24 @@ pub struct Hover {
     /// database effects a client can add
     /// ([`WorkspaceEffects::routine_markdown`](crate::WorkspaceEffects::routine_markdown)).
     pub routine: Option<Routine>,
+    /// The table or the field of the schema that the hover is about.
+    subject: Option<Subject>,
+}
+
+/// A table of the schema, or one field of it, by name: the workspace pass that
+/// counts its use reads a schema of its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Subject {
+    /// `db.table` with two or more databases.
+    table: String,
+    field: Option<String>,
+}
+
+/// What a hover says at one name, before it is placed in a file.
+struct Answer {
+    contents: String,
+    routine: Option<Routine>,
+    subject: Option<Subject>,
 }
 
 impl Hover {
@@ -57,7 +76,15 @@ impl Hover {
     /// about something else, and a name that `schema` does not have, get no
     /// line.
     pub fn add_usage(&mut self, index: &crate::usage::UsageIndex, schema: &oxabl_schema::Schema) {
-        crate::usage::add_usage_line(&mut self.contents, index, schema);
+        let Some(subject) = &self.subject else {
+            return;
+        };
+        let line = crate::usage::exact_table(schema, None, &subject.table)
+            .and_then(|id| crate::usage::usage_line(index, schema, id, subject.field.as_deref()));
+        if let Some(line) = line {
+            self.contents.push_str("\n\n");
+            self.contents.push_str(&line);
+        }
     }
 
     /// Add the database effects of the routine the hover names, from
@@ -141,11 +168,13 @@ impl Navigation<'_, '_> {
             else {
                 continue;
             };
-            if let Some(answer) = self.hover_at(virt) {
-                return answer.map(|(contents, routine)| Hover {
-                    contents,
+            let unsettled = self.unsettled_hover(virt).map(Some);
+            if let Some(answer) = unsettled.or_else(|| self.hover_at(virt)) {
+                return answer.map(|answer| Hover {
+                    contents: answer.contents,
                     span: self.word_span(&file, virt),
-                    routine,
+                    routine: answer.routine,
+                    subject: answer.subject,
                 });
             }
         }
@@ -154,16 +183,24 @@ impl Navigation<'_, '_> {
 
     /// `None` when nothing at expanded offset `virt` has an answer,
     /// `Some(None)` when what is there has no hover.
-    fn hover_at(&self, virt: u32) -> Option<Option<(String, Option<Routine>)>> {
+    fn hover_at(&self, virt: u32) -> Option<Option<Answer>> {
         let answer = self.innermost(
             virt,
             &|sym| {
-                self.symbol_hover(sym)
-                    .map(|contents| (contents, self.symbol_routine(sym)))
+                self.symbol_hover(sym).map(|contents| Answer {
+                    contents,
+                    routine: self.symbol_routine(sym),
+                    subject: self.symbol_subject(sym),
+                })
             },
             &|target, span| {
-                self.site_hover(target, span, virt)
-                    .map(|hover| hover.map(|contents| (contents, self.site_routine(target, span))))
+                self.site_hover(target, span, virt).map(|hover| {
+                    hover.map(|contents| Answer {
+                        contents,
+                        routine: self.site_routine(target, span),
+                        subject: self.site_subject(target, span),
+                    })
+                })
             },
             &Option::is_some,
             || None,
@@ -171,8 +208,102 @@ impl Navigation<'_, '_> {
         if answer.is_some() {
             return answer;
         }
-        self.statement_hover(virt)
-            .map(|contents| Some((contents, None)))
+        self.statement_hover(virt).map(|contents| {
+            Some(Answer {
+                contents,
+                routine: None,
+                subject: None,
+            })
+        })
+    }
+
+    /// The hover of a record name that no one table answers, or of a field
+    /// read through it: each candidate of an ambiguous name, and the table of
+    /// the known databases for an uncertain one.
+    fn unsettled_hover(&self, virt: u32) -> Option<Answer> {
+        let (resolution, field) = self.unsettled_at(virt)?;
+        let schema = &self.run.config().schema;
+        let shown = |table| match field {
+            None => table_in(schema, table),
+            Some(name) => self.field_hover(table, name),
+        };
+        match resolution {
+            TableResolution::Uncertain { best, .. } => Some(Answer {
+                contents: format!(
+                    "{}\n\nNot certain: a database that oxabl does not know could hold this name.",
+                    shown(*best)?
+                ),
+                routine: None,
+                subject: self.subject_of(*best, field),
+            }),
+            TableResolution::Ambiguous {
+                candidates,
+                truncated,
+            } => {
+                let mut parts: Vec<String> = candidates
+                    .iter()
+                    .filter_map(|table| shown(*table))
+                    .collect();
+                if parts.is_empty() {
+                    return None;
+                }
+                if *truncated {
+                    parts.push("There are more candidates.".to_string());
+                }
+                parts.push("ambiguous: compile error 425".to_string());
+                Some(Answer {
+                    contents: parts.join("\n\n---\n\n"),
+                    routine: None,
+                    subject: None,
+                })
+            }
+            TableResolution::One(_) | TableResolution::NotKnown { .. } => None,
+        }
+    }
+
+    fn subject_of(&self, table: oxabl_schema::TableId, field: Option<&str>) -> Option<Subject> {
+        let schema = &self.run.config().schema;
+        let def = schema.get_by_id(table)?;
+        let field = match field {
+            None => None,
+            Some(name) => match def.resolve_field_by_name(name) {
+                oxabl_schema::FieldResolution::Unique(found) => Some(found.display_name.clone()),
+                _ => return None,
+            },
+        };
+        Some(Subject {
+            table: schema.qualified_name(table).to_string(),
+            field,
+        })
+    }
+
+    /// The subject of [`Self::symbol_hover`].
+    fn symbol_subject(&self, sym: SymbolId) -> Option<Subject> {
+        let symbols = &self.model.semantic.symbols;
+        let symbol = symbols.get(sym);
+        match symbols.field_table(sym) {
+            Some(table) => self.subject_of(table, Some(symbol.name.as_ref())),
+            None => self.subject_of(self.table_of(symbol)?, None),
+        }
+    }
+
+    /// The subject of [`Self::site_hover`].
+    fn site_subject(&self, target: &SiteTarget, span: VirtualSpan) -> Option<Subject> {
+        let sym = match target {
+            SiteTarget::Reference(node) | SiteTarget::Run(node) | SiteTarget::Using(node) => {
+                match self.model.semantic.references.get(*node)? {
+                    Resolution::Resolved(sym) => *sym,
+                    Resolution::Unresolved { .. } => return None,
+                }
+            }
+            SiteTarget::Symbol(sym) => *sym,
+            SiteTarget::Table(table) => return self.subject_of(*table, None),
+            SiteTarget::SchemaField(table) => {
+                return self.subject_of(*table, Some(self.text(span)?));
+            }
+            SiteTarget::Type(_) => return None,
+        };
+        self.symbol_subject(sym)
     }
 
     /// The routine a site names, as [`Self::site_hover`] reads the site.
@@ -730,14 +861,13 @@ impl Navigation<'_, '_> {
     }
 
     fn table_hover(&self, table: oxabl_schema::TableId) -> Option<String> {
-        let table = self.run.config().schema.get_by_id(table)?;
-        Some(table_markdown(table))
+        table_in(&self.run.config().schema, table)
     }
 
     fn field_hover(&self, table: oxabl_schema::TableId, name: &str) -> Option<String> {
-        let table = self.run.config().schema.get_by_id(table)?;
-        match table.resolve_field_by_name(name) {
-            oxabl_schema::FieldResolution::Unique(field) => Some(field_markdown(table, field)),
+        let schema = &self.run.config().schema;
+        match schema.get_by_id(table)?.resolve_field_by_name(name) {
+            oxabl_schema::FieldResolution::Unique(field) => field_in(schema, table, field),
             _ => None,
         }
     }
