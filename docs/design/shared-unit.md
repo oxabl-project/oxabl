@@ -134,7 +134,8 @@ may cancel makes its unit with `RawUnit::parse_between` or
 `ExpandedUnit::parse_between`. They call a checkpoint after the lex, before each
 top-level statement and after the parse, as `collect_from_expanded_with_summaries`
 does with `WorkspaceIndex::checkpoint`. The daemon must use them (slice 5):
-`edit_waits_lsp.rs` fails when a large root cannot be stopped.
+`an_analysis_checks_for_a_pending_write_at_each_statement_of_each_walk`
+(`crates/oxabl_daemon/src/db.rs`) fails when a parse or a walk does not check.
 
 `LazyRawUnit` holds the text of a root and the `RawUnit` that a stage may make
 for it. See the next section for why the unit is not made up front.
@@ -288,7 +289,7 @@ fn raw_unit(db, buffer) -> Option<Arc<RawUnit>>            // reads buffer.text
   `unit.rs` fails the build when a field of a unit stops being so.
 - Each query makes its unit with `parse_between` and the checkpoint
   `unwind_if_revision_cancelled`, so an edit stops a long parse at the next
-  statement (`crates/oxabl/tests/lsp_tests/edit_waits_lsp.rs`). A lex or a parse that
+  statement (the checks that `crates/oxabl_daemon/src/db.rs` counts). A lex or a parse that
   panics gives `None`; the reader then runs on the text alone, and its own
   guard reports the panic as before. `catch_panic` lets salsa's `Cancelled`
   unwind pass, because its payload is not a message.
