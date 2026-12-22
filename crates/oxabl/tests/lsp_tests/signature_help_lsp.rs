@@ -7,7 +7,7 @@
 
 use crate::session;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use session::{Session, file_uri};
@@ -1599,4 +1599,244 @@ fn the_server_advertises_signature_help() {
     let session = session_for(&ws);
     let provider = &session.initialized["result"]["capabilities"]["signatureHelpProvider"];
     assert_eq!(provider["triggerCharacters"], json!(["(", ","]));
+}
+
+// ---------------------------------------------------------------------------
+// The refresh of the hints of the other open files
+// ---------------------------------------------------------------------------
+
+const CALLEE: &str = "DEFINE INPUT PARAMETER pcName AS CHARACTER NO-UNDO.\nMESSAGE pcName.\n";
+
+const SIG_INCLUDE: &str = "FUNCTION twice RETURNS INTEGER (INPUT piCount AS INTEGER):\n\
+    \x20   RETURN piCount * 2.\nEND FUNCTION.\n";
+
+const CALLER: &str = "{sig.i}\n\
+    DEFINE VARIABLE oScorer AS app.Scorer NO-UNDO.\n\
+    oScorer = NEW app.Scorer().\n\
+    RUN callee.p (\"a\").\n\
+    MESSAGE twice(1) oScorer:Total(2).\n";
+
+fn parameter_labels(session: &mut Session, path: &Path) -> Vec<String> {
+    let answer = session.request("textDocument/inlayHint", whole_file(path));
+    answer["result"]
+        .as_array()
+        .unwrap_or_else(|| panic!("inlayHint gave no list: {answer}"))
+        .iter()
+        .map(|hint| hint["label"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn whole_file(path: &Path) -> Value {
+    json!({
+        "textDocument": {"uri": file_uri(path)},
+        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 100, "character": 0}},
+    })
+}
+
+fn change(session: &mut Session, path: &Path, version: i32, text: &str) {
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "textDocument/didChange",
+        "params": {
+            "textDocument": {"uri": file_uri(path), "version": version},
+            "contentChanges": [{"text": text}],
+        }
+    }));
+}
+
+/// The inlay hint refresh requests of the server for what was just sent about
+/// `changed`. The server publishes the diagnostics of `version` once the edit
+/// has settled, and the hint request of `caller` after them is answered behind
+/// the check of the declarations, so no refresh is still on its way.
+fn refreshes(session: &mut Session, caller: &Path, changed: &Path, version: Option<i32>) -> usize {
+    let uri = file_uri(changed);
+    let mut count = 0;
+    let mut counted = |m: &Value| {
+        count += usize::from(m["method"] == "workspace/inlayHint/refresh");
+    };
+    session.wait_for(|m| {
+        counted(m);
+        m["method"] == "textDocument/publishDiagnostics"
+            && m["params"]["uri"] == json!(uri)
+            && m["params"]["version"].as_i64() == version.map(i64::from)
+    });
+    let id = session.next_request_id();
+    session.send(json!({
+        "jsonrpc": "2.0", "id": id, "method": "textDocument/inlayHint",
+        "params": whole_file(caller),
+    }));
+    session.wait_for(|m| {
+        counted(m);
+        m["id"] == json!(id) && m.get("method").is_none()
+    });
+    count
+}
+
+#[test]
+fn an_edit_refreshes_the_hints_of_other_files_when_it_changes_a_parameter_list() {
+    let ws = Workspace::new();
+    ws.write("callee.p", CALLEE);
+    ws.write("sig.i", SIG_INCLUDE);
+    ws.write("caller.p", CALLER);
+    ws.write("other.p", CALLEE);
+    let mut session = Session::start_with_options(
+        ws.root.path(),
+        json!({
+            "textDocument": {"inlayHint": {}},
+            "workspace": {"inlayHint": {"refreshSupport": true}},
+        }),
+        json!({"inlayHints": {"parameters": true}}),
+    );
+    let caller = ws.path("caller.p");
+    let callee = ws.path("callee.p");
+    let include = ws.path("sig.i");
+    let class = ws.path("app/Scorer.cls");
+    let other = ws.path("other.p");
+    session.open(&caller, CALLER);
+    assert_eq!(
+        parameter_labels(&mut session, &caller),
+        ["pcName:", "{sig.i}:", "x:"]
+    );
+
+    // Open and edit each file that the caller reads, and keep its parameter
+    // lists: no refresh.
+    session.open(&callee, CALLEE);
+    assert_eq!(refreshes(&mut session, &caller, &callee, Some(1)), 0);
+    let kept = [
+        (&callee, format!("{CALLEE}MESSAGE \"more\".\n")),
+        (&callee, format!("/* a note */\n\n{CALLEE}")),
+        (&callee, format!("{CALLEE}DEFINE VARIABLE i AS\n")),
+    ];
+    for (version, (path, text)) in (2..).zip(&kept) {
+        change(&mut session, path, version, text);
+        assert_eq!(
+            refreshes(&mut session, &caller, path, Some(version)),
+            0,
+            "{text}"
+        );
+    }
+    session.open(&include, SIG_INCLUDE);
+    assert_eq!(refreshes(&mut session, &caller, &include, Some(1)), 0);
+    change(
+        &mut session,
+        &include,
+        2,
+        &SIG_INCLUDE.replace("* 2", "* 3"),
+    );
+    assert_eq!(refreshes(&mut session, &caller, &include, Some(2)), 0);
+    session.open(&class, SCORER);
+    assert_eq!(refreshes(&mut session, &caller, &class, Some(1)), 0);
+    change(&mut session, &class, 2, &SCORER.replace("\"x\"", "\"y\""));
+    assert_eq!(refreshes(&mut session, &caller, &class, Some(2)), 0);
+
+    // A parameter list of a file that no hint was read from.
+    session.open(&other, CALLEE);
+    assert_eq!(refreshes(&mut session, &caller, &other, Some(1)), 0);
+    change(&mut session, &other, 2, &CALLEE.replace("pcName", "pcElse"));
+    assert_eq!(refreshes(&mut session, &caller, &other, Some(2)), 0);
+
+    // A parameter list changes: one refresh each, and the next hints show it.
+    change(
+        &mut session,
+        &callee,
+        5,
+        &CALLEE.replace("pcName", "pcTitle"),
+    );
+    assert_eq!(refreshes(&mut session, &caller, &callee, Some(5)), 1);
+    change(
+        &mut session,
+        &include,
+        3,
+        &SIG_INCLUDE.replace("piCount", "piTimes"),
+    );
+    assert_eq!(refreshes(&mut session, &caller, &include, Some(3)), 1);
+    let renamed = SCORER.replace("Total(INPUT x ", "Total(INPUT amount ");
+    change(&mut session, &class, 3, &renamed);
+    assert_eq!(refreshes(&mut session, &caller, &class, Some(3)), 1);
+    assert_eq!(
+        parameter_labels(&mut session, &caller),
+        ["pcTitle:", "{sig.i}:", "amount:"]
+    );
+
+    // A close that discards a changed parameter list is such a change too.
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "textDocument/didClose",
+        "params": {"textDocument": {"uri": file_uri(&callee)}},
+    }));
+    assert_eq!(refreshes(&mut session, &caller, &callee, None), 1);
+    assert_eq!(
+        parameter_labels(&mut session, &caller),
+        ["pcName:", "{sig.i}:", "amount:"]
+    );
+}
+
+#[test]
+fn a_cancelled_hint_request_that_waits_in_the_queue_is_not_answered_with_hints() {
+    let ws = Workspace::new();
+    ws.write("callee.p", CALLEE);
+    let held = "/* OXABL-TEST-HOLD:lsp.parameter-hints */\nRUN callee.p (\"a\").\n";
+    ws.write("held.p", held);
+    ws.write("waits.p", "RUN callee.p (\"b\").\n");
+    let mut session = hint_session(&ws, Value::Null);
+    session.open(&ws.path("held.p"), held);
+    session.open(&ws.path("waits.p"), "RUN callee.p (\"b\").\n");
+
+    let first = session.next_request_id();
+    session.send(json!({
+        "jsonrpc": "2.0", "id": first, "method": "textDocument/inlayHint",
+        "params": whole_file(&ws.path("held.p")),
+    }));
+    session.wait_for(|m| {
+        m["params"]["message"] == json!("OXABL-TEST-HOLD started: lsp.parameter-hints")
+    });
+    let second = session.next_request_id();
+    session.send(json!({
+        "jsonrpc": "2.0", "id": second, "method": "textDocument/inlayHint",
+        "params": whole_file(&ws.path("waits.p")),
+    }));
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": second},
+    }));
+    let answer = session.wait_for(|m| m["id"] == json!(second) && m.get("method").is_none());
+    assert_eq!(answer["error"]["code"], json!(-32800), "{answer}");
+}
+
+#[test]
+fn a_request_behind_a_changed_parameter_list_does_not_answer_from_the_kept_hints() {
+    let ws = Workspace::new();
+    ws.write("callee.p", CALLEE);
+    let call = "RUN callee.p (\"a\").\n";
+    let held = format!("/* OXABL-TEST-HOLD:lsp.parameter-hints */\n{call}");
+    ws.write("caller.p", call);
+    ws.write("held.p", &held);
+    let mut session = hint_session(&ws, Value::Null);
+    let caller = ws.path("caller.p");
+    let callee = ws.path("callee.p");
+    session.open(&caller, call);
+    session.open(&callee, CALLEE);
+    assert_eq!(parameter_labels(&mut session, &caller), ["pcName:"]);
+
+    // The worker is busy while the edit settles, so the check of the
+    // declarations and the request after it are both in its queue.
+    session.open(&ws.path("held.p"), &held);
+    let first = session.next_request_id();
+    session.send(json!({
+        "jsonrpc": "2.0", "id": first, "method": "textDocument/inlayHint",
+        "params": whole_file(&ws.path("held.p")),
+    }));
+    session.wait_for(|m| {
+        m["params"]["message"] == json!("OXABL-TEST-HOLD started: lsp.parameter-hints")
+    });
+    change(
+        &mut session,
+        &callee,
+        2,
+        &CALLEE.replace("pcName", "pcTitle"),
+    );
+    let uri = file_uri(&callee);
+    session.wait_for(|m| {
+        m["method"] == "textDocument/publishDiagnostics"
+            && m["params"]["uri"] == json!(uri)
+            && m["params"]["version"] == json!(2)
+    });
+    assert_eq!(parameter_labels(&mut session, &caller), ["pcTitle:"]);
 }

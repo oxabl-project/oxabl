@@ -2164,6 +2164,33 @@ fn navigate(
     .map(|result| result.and_then(|answer| answer))
 }
 
+/// The parameter-name hints of a file, and the other files they were read
+/// from with the text that was read.
+#[derive(Default)]
+pub struct ParameterHints {
+    pub hints: Vec<oxabl_pipeline::InlayHint>,
+    pub reads: Vec<(PathBuf, Arc<str>)>,
+}
+
+/// `paths` and their texts through the open buffers over the disk, each file
+/// once, without `file` itself. A path that cannot be read is left out.
+fn read_texts(mut paths: Vec<PathBuf>, file: &Path, fs: &OverlayFs) -> Vec<(PathBuf, Arc<str>)> {
+    for path in &mut paths {
+        *path = crate::session::canonical_path(path);
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    let file = crate::session::canonical_path(file);
+    paths
+        .into_iter()
+        .filter(|path| *path != file)
+        .filter_map(|path| {
+            let text = fs.read(&path).ok()?;
+            Some((path, text))
+        })
+        .collect()
+}
+
 /// The parameter-name hints of `file`, which is `root` or an include its
 /// expansion reads, in the bytes of `file`. `Ok(Err(reason))` when the root
 /// cannot be read or its preprocessing failed. `None` when a concurrent write
@@ -2174,9 +2201,16 @@ pub fn compute_parameter_hints(
     root: &Path,
     file: &Path,
     overlay: HashMap<PathBuf, Arc<str>>,
-) -> Option<Result<Vec<oxabl_pipeline::InlayHint>, String>> {
+) -> Option<Result<ParameterHints, String>> {
     with_navigation(snapshot, schema, root, overlay, |unit| {
-        unit.navigation.parameter_hints(&unit.spelled(file))
+        let (hints, mut read) = unit
+            .navigation
+            .parameter_hints_with_reads(&unit.spelled(file));
+        read.extend_from_slice(unit.expansion.dependency_paths());
+        ParameterHints {
+            hints,
+            reads: read_texts(read, file, unit.fs),
+        }
     })
 }
 
@@ -2187,19 +2221,31 @@ pub fn compute_buffer_parameter_hints(
     buffer: Buffer,
     schema: SchemaHandle,
     overlay: HashMap<PathBuf, Arc<str>>,
-) -> Option<Result<Vec<oxabl_pipeline::InlayHint>, String>> {
+) -> Option<Result<ParameterHints, String>> {
     let mut hints = Vec::new();
+    let mut read = buffer_dependencies(snapshot, buffer)?;
+    let mut file = PathBuf::new();
+    let fs = OverlayFs {
+        overlay: overlay.clone(),
+        inner: Arc::clone(&snapshot.config().fs),
+    };
     let answer = cached_navigation(
         snapshot,
         buffer,
         schema,
         Some(overlay),
         |navigation, root| {
-            hints = navigation.parameter_hints(root);
+            let (found, called) = navigation.parameter_hints_with_reads(root);
+            hints = found;
+            read.extend(called);
+            file = root.to_path_buf();
             NavigationAnswer::default()
         },
     )?;
-    Some(answer.map(|_| hints))
+    Some(answer.map(|_| ParameterHints {
+        hints,
+        reads: read_texts(read, &file, &fs),
+    }))
 }
 
 /// One compilation unit analysed for navigation, as [`with_navigation`] hands

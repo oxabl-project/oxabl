@@ -487,7 +487,7 @@ mod tests {
     #[test]
     fn a_pause_that_is_lost_in_the_wrapper_does_not_stay_requested() {
         let (address, avm) = scripted_avm();
-        let link = TcpLink::connect(address, Duration::from_secs(5)).unwrap();
+        let link = TcpLink::connect(address, Duration::from_secs(5), || false).unwrap();
         let mut client = Client::new(link, Config::new(Encoding::Utf8));
         let stop = client.start(|| Ok(())).unwrap();
         let (sender, receiver) = sync_channel(4);
@@ -522,7 +522,7 @@ mod tests {
     #[test]
     fn a_stack_that_cannot_be_read_at_a_stop_in_rcode_ends_the_session() {
         let (address, avm) = scripted_avm();
-        let link = TcpLink::connect(address, Duration::from_secs(5)).unwrap();
+        let link = TcpLink::connect(address, Duration::from_secs(5), || false).unwrap();
         let mut config = Config::new(Encoding::Utf8);
         config.reply_timeout = Duration::from_millis(200);
         let mut client = Client::new(link, config);

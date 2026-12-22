@@ -801,25 +801,53 @@ fn a_second_newer_client_joins_when_the_older_daemon_is_already_replaced() {
 
 /// A released client tries three times in one process, and its editor starts it four
 /// more times. So one old window can start thirteen daemons while the newer client
-/// takes over, and the newer client outlasts all of them.
+/// takes over, and the newer client outlasts all of them. The newer client
+/// starts its own daemon only after this test has seen the registration of the older one,
+/// so the older daemon wins the root on a slow machine too.
 #[test]
 fn a_newer_build_outlasts_every_daemon_one_older_window_can_start() {
-    let builds = TwoBuilds::new("lsp.takeover@1500");
+    let builds = TwoBuilds::new("lsp.takeover@30000");
+    // The hold ends when the file names the registered daemon.
+    let end_hold = |text: &str| {
+        let written = builds.root.join("takeover-hold.new");
+        std::fs::write(&written, text).expect("write the file that ends the hold");
+        std::fs::rename(&written, builds.root.join("takeover-hold")).expect("end the hold");
+    };
     let start_old = || {
-        let daemon = ChildGuard(launch_daemon_from(
-            &builds.old_binary,
-            &builds.root,
-            builds.cache.path(),
-        ));
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let launch = || {
+            ChildGuard(launch_daemon_from(
+                &builds.old_binary,
+                &builds.root,
+                builds.cache.path(),
+            ))
+        };
+        let mut daemon = launch();
+        let deadline = Instant::now() + Duration::from_secs(30);
         while std::fs::read(&builds.registration_path)
             .ok()
             .and_then(|body| serde_json::from_slice::<Registration>(&body).ok())
             .is_none_or(|registration| registration.pid != daemon.0.id())
         {
             assert!(Instant::now() < deadline, "the older daemon registers");
+            if let Some(status) = daemon.0.try_wait().expect("the state of the daemon") {
+                match status.code() {
+                    // Windows can release the lock of the daemon before it only after its
+                    // end. A client starts its daemon again then.
+                    Some(code)
+                        if code == i32::from(oxabl_daemon::listener::EXIT_START_LOCK_HELD) =>
+                    {
+                        daemon = launch();
+                    }
+                    // The newer client found this daemon while it still waited for the one
+                    // before, and stopped it at once. A stop ends the process with code 0
+                    // on Windows, where the registration goes too, and with a signal on Unix.
+                    Some(0) | None => return daemon,
+                    Some(code) => panic!("the older daemon ends with {code}"),
+                }
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
+        end_hold(&daemon.0.id().to_string());
         daemon
     };
     let mut old = start_old();
@@ -835,6 +863,7 @@ fn a_newer_build_outlasts_every_daemon_one_older_window_can_start() {
         exits_within(&mut old.0, Duration::from_secs(15)).is_some(),
         "the last older daemon is stopped"
     );
+    end_hold("");
     let answer = newer.answer();
     assert!(answer["result"]["capabilities"].is_object(), "{answer}");
     let replacement = wait_for_registration(&builds.registration_path);

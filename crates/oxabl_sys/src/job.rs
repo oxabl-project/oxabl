@@ -1,7 +1,8 @@
 //! A job object that ends its processes when the last handle to it closes.
 //!
-//! `oxabl build` and `oxabl run` put the AVM they start in a job, so the AVM and
-//! everything it started die with the tool, also when the tool itself is killed.
+//! `oxabl build`, `oxabl run` and `oxabl debug-adapter` put the AVM they start in a
+//! job, so the AVM and everything it started die with the tool, also when the tool
+//! itself is killed.
 
 use crate::win::owned_or_last_error;
 use std::io;
@@ -55,17 +56,32 @@ impl JobObject {
         let raw = unsafe { CreateJobObjectW(null(), null()) };
         // SAFETY: a non-null `raw` is a new handle that only this value closes.
         let handle = unsafe { owned_or_last_error(raw)? };
+        let job = Self { handle };
+        job.set_limits(flags)?;
+        Ok(job)
+    }
+
+    /// Lifts every limit of the job, so that the processes in it outlive its last handle.
+    ///
+    /// # Errors
+    ///
+    /// The operating system's error. The job keeps its limits then.
+    pub fn release(&self) -> io::Result<()> {
+        self.set_limits(0)
+    }
+
+    fn set_limits(&self, flags: JOB_OBJECT_LIMIT) -> io::Result<()> {
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = flags;
         let size = u32::try_from(size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
             .map_err(|_| io::ErrorKind::InvalidInput)?;
         assert!(size > 0);
-        // SAFETY: `handle` is an open job object, `limits` is a valid
+        // SAFETY: `self.handle` is an open job object, `limits` is a valid
         // `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` of `size` bytes, as the information
         // class `JobObjectExtendedLimitInformation` wants.
         let ok = unsafe {
             SetInformationJobObject(
-                handle.as_raw_handle(),
+                self.handle.as_raw_handle(),
                 JobObjectExtendedLimitInformation,
                 (&raw const limits).cast(),
                 size,
@@ -74,7 +90,7 @@ impl JobObject {
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self { handle })
+        Ok(())
     }
 
     /// Puts a child process in the job. A process that the child started before this
@@ -211,6 +227,21 @@ mod tests {
             child.try_wait().unwrap().is_none(),
             "the child outlives the job"
         );
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_released_job_leaves_its_process_running_when_it_closes() {
+        let job = JobObject::new_kill_on_close().unwrap();
+        let mut child = sleeper();
+        job.assign_process(&child).unwrap();
+        job.release().unwrap();
+        assert_eq!(limit_flags(&job), 0);
+        drop(job);
+        // A job that ends its processes does so within this time.
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        assert!(child.try_wait().unwrap().is_none(), "the child runs on");
         child.kill().unwrap();
         child.wait().unwrap();
     }

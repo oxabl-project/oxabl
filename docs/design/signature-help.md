@@ -381,8 +381,9 @@ The hints share the rules of the database inlay hints (`inlay-hints.md`):
 - The same worker thread answers, in order. A request whose file changed
   before the worker reached it answers `ContentModified` with no analysis.
 - Unlike the database hints, they read other files (class files, programs), so
-  the cached hints of a file are kept only while no open buffer, no file on
-  disk, the configuration and the schema change. The worker takes its snapshot
+  the cached hints of a file are kept only while no file on disk, the
+  configuration and the schema change, and while each open buffer that they
+  were read from declares the same parameter lists (above). The worker takes its snapshot
   of the session when it reaches the request, because a snapshot that waits in
   the queue would make an edit wait for it.
 - The analysis holds that snapshot, so a write to the database waits for it
@@ -394,15 +395,11 @@ The hints share the rules of the database inlay hints (`inlay-hints.md`):
   the analysis ran, the request answers `ContentModified` and the client asks
   again.
 
-**Known limit.** A hint of a call depends on a declaration in another file. An
-edit of an open file, or the close of a buffer that has unsaved edits, does not
-make the server send `workspace/inlayHint/refresh`. So the hints in another
-open file can be stale until that file changes or the client asks again (a
-scroll, a new window). The refresh would make the client ask for every visible
-file after each edit, and each request is a new analysis of that file on the one
-worker: with several large files, the hints of the edited file came seconds
-late. A file on disk that changes, the configuration and the settings do send
-the refresh.
+A hint of a call depends on a declaration in another file. The server keeps, with the hints of each open file, the text of each other file they were read from: the class files, the programs and the includes, read through the open buffers over the disk. Once an edit or an open of a file settles (the debounce of the diagnostics), or the file closes, the hint worker compares the parameter lists of that text and of the new one (`oxabl_pipeline::same_declarations`). When they differ, it drops the kept hints of the files that read it and sends one `workspace/inlayHint/refresh`. No other edit of an open file sends a refresh, so an edit of a routine body costs no analysis of another file.
+
+What is compared is the routine, class and interface headers, the `DEFINE ... PARAMETER` and `DEFINE EVENT` statements, the preprocessor directives and the include references, without comments and whitespace. A program or class file that does not parse gives no signature, so nothing is compared until it parses again. An include that never parses alone, such as a part of a parameter list, is compared token by token.
+
+**Known limit.** The comparison covers the files that the hints were read from. An unsaved declaration that makes a file resolve a call that it did not resolve before is in no such file, so the hints show it when the calling file changes or the client asks again. A file on disk that changes, the configuration and the settings send the refresh always.
 
 The setting is `inlayHints.parameters` (a boolean, off at the start), in the
 initialization options and in `workspace/didChangeConfiguration`. The VS Code

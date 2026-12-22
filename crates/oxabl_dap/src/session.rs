@@ -129,7 +129,7 @@ fn connection_is_gone(error: &io::Error) -> bool {
 }
 
 // The AVM listens a moment after it starts, so a refused connection is tried again until the
-// deadline.
+// deadline. After the first connection is made, only the second is tried again (`TcpLink::connect`).
 fn connect(
     host: &str,
     port: u16,
@@ -142,7 +142,11 @@ fn connect(
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".to_string());
         }
-        match TcpLink::connect(address, CONNECT_ATTEMPT) {
+        let again = || {
+            thread::sleep(CONNECT_RETRY);
+            Instant::now() < deadline && !cancel.load(Ordering::Relaxed)
+        };
+        match TcpLink::connect(address, CONNECT_ATTEMPT, again) {
             Ok(link) => return Ok(link),
             Err(error) => last = error,
         }

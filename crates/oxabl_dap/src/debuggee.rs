@@ -7,7 +7,7 @@
 //! writes the key (`docs/design/debugger.md`, "Launch").
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, PipeReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Arc;
@@ -27,6 +27,12 @@ pub const WRAPPER_FILE_NAME: &str = "oxabl_debug_wrapper.p";
 
 /// The target of a class is passed as `class:<type name>`.
 pub const CLASS_PREFIX: &str = "class:";
+
+/// The arguments that make this executable read its standard input to the end and drop it.
+pub const DISCARD_OUTPUT_ARGUMENTS: [&str; 2] = ["debug-adapter", "--discard-output"];
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// The first line that the wrapper writes to its standard output: the process id of the AVM, as
 /// the AVM sees it. The adapter reads it and does not show it to the editor. It is what a kill of
@@ -892,6 +898,13 @@ pub enum Ended {
 #[derive(Debug)]
 pub struct Debuggee {
     child: Child,
+    /// A second read end of each output pipe of the process, for `keep`: the reader of the
+    /// adapter ends with the adapter.
+    outputs: Vec<PipeReader>,
+    /// Ends the process, and each process that it started, when the adapter ends for any reason.
+    /// `None` when the process had ended before it could join.
+    #[cfg(windows)]
+    job: Option<oxabl_sys::job::JobObject>,
     wrapper_file: PathBuf,
     wrapper_dir_made: Option<PathBuf>,
     /// The ini file that gives the AVM its PROPATH, written beside the wrapper.
@@ -936,31 +949,38 @@ fn start_process(
         .argv
         .split_first()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "an empty command"))?;
+    let (stdout, stdout_end) = io::pipe()?;
+    let (stderr, stderr_end) = io::pipe()?;
+    let outputs = vec![stdout.try_clone()?, stderr.try_clone()?];
     let mut command = Command::new(program);
     command
         .args(arguments)
         .envs(plan.env.iter().map(|(name, value)| (name, value)))
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdout(stdout_end)
+        .stderr(stderr_end);
     if let Some(cwd) = &plan.cwd {
         command.current_dir(cwd);
     }
     let mut child = command.spawn().map_err(|error| {
         io::Error::new(error.kind(), format!("cannot start {program}: {error}"))
     })?;
+    // The command holds the write ends: with them open, the output would never end.
+    drop(command);
+    // Right after the spawn: a process that the child starts before it joins is not in the job.
+    #[cfg(windows)]
+    let job = hold_in_job(&mut child, program)?;
     let stdin = child
         .stdin
         .take()
         .ok_or_else(|| io::Error::other("the process has no standard input"))?;
-    if let Some(stdout) = child.stdout.take() {
-        forward_output(stdout, "stdout", encoding, output.clone());
-    }
-    if let Some(stderr) = child.stderr.take() {
-        forward_output(stderr, "stderr", encoding, output.clone());
-    }
+    forward_output(stdout, "stdout", encoding, output.clone());
+    forward_output(stderr, "stderr", encoding, output.clone());
     let debuggee = Debuggee {
         child,
+        outputs,
+        #[cfg(windows)]
+        job,
         wrapper_file: plan.wrapper_file.clone(),
         wrapper_dir_made: plan.wrapper_dir_made.clone(),
         propath_ini: plan.propath_ini.as_ref().map(|ini| ini.file.clone()),
@@ -972,7 +992,70 @@ fn start_process(
     Ok((debuggee, stdin))
 }
 
+// Puts the started process in a job that ends with the adapter. A process that no job holds would
+// run on after a killed adapter, so it is stopped and the launch fails.
+#[cfg(windows)]
+fn hold_in_job(child: &mut Child, program: &str) -> io::Result<Option<oxabl_sys::job::JobObject>> {
+    let held = oxabl_sys::job::JobObject::new_kill_on_close()
+        .and_then(|job| job.assign_process(child).map(|()| job));
+    let error = match held {
+        Ok(job) => return Ok(Some(job)),
+        Err(error) => error,
+    };
+    // A process that has ended cannot join a job, and its output says why it ended.
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return Ok(None);
+    }
+    if child.kill().is_err() {
+        // Ended meanwhile.
+    }
+    if child.wait().is_err() {
+        // Nothing more to do.
+    }
+    Err(io::Error::new(
+        error.kind(),
+        format!("cannot put {program} in a job that ends with the adapter: {error}"),
+    ))
+}
+
 impl Debuggee {
+    /// Lets the AVM run on after the adapter has ended. It removes the wrapper.
+    ///
+    /// # Errors
+    ///
+    /// No process can be started to read the output of the AVM, or, on Windows, the job of the
+    /// process keeps its limit: the AVM then ends with the adapter or at its next output.
+    pub fn keep(&mut self) -> io::Result<()> {
+        self.remove_wrapper();
+        self.discard_outputs_after_the_adapter()?;
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.release()?;
+        }
+        Ok(())
+    }
+
+    // The AVM ends at its first write to a pipe that nobody reads, and it writes when its debugger
+    // leaves. So each output pipe gets a reader that outlives the adapter and ends with the pipe.
+    fn discard_outputs_after_the_adapter(&mut self) -> io::Result<()> {
+        if self.outputs.is_empty() {
+            return Ok(());
+        }
+        let executable = std::env::current_exe()?;
+        for output in self.outputs.drain(..) {
+            let mut command = Command::new(&executable);
+            command
+                .args(DISCARD_OUTPUT_ARGUMENTS)
+                .stdin(output)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
+            command.spawn()?;
+        }
+        Ok(())
+    }
+
     /// The debug port that this session claimed on this machine, if it did.
     #[must_use]
     pub fn claimed_port(&self) -> Option<u16> {

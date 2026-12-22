@@ -63,14 +63,12 @@ pub(crate) struct Options {
     pub kinds: HintKinds,
     /// The client wants the parameter-name hints. Off until it says so.
     pub parameters: bool,
-    /// Refresh requests sent, for their ids.
-    refreshes: u64,
     shared: Arc<Shared>,
     /// The canonical path of each open file, resolved once when it opens:
     /// resolving is a file system call, and an edit asks for it on every key.
     canonical: HashMap<Uri, PathBuf>,
     /// The worker's queue, once started.
-    jobs: Option<crossbeam_channel::Sender<Job>>,
+    jobs: Option<crossbeam_channel::Sender<Work>>,
 }
 
 impl Options {
@@ -95,7 +93,6 @@ impl Options {
             parameters: initialization
                 .and_then(|o| o.get("inlayHints"))
                 .is_some_and(|v| parameters_from(v, false)),
-            refreshes: 0,
             shared: Arc::default(),
             canonical: HashMap::new(),
             jobs: None,
@@ -154,13 +151,46 @@ impl Server<'_> {
 
     fn send_inlay_refresh(&mut self) {
         if self.inlay.supported && self.inlay.refresh {
-            self.inlay.refreshes += 1;
-            let id = format!("oxabl-inlay-refresh-{}", self.inlay.refreshes);
-            let _ = self.connection.sender.send(Message::Request(Request::new(
-                id.into(),
-                "workspace/inlayHint/refresh".into(),
-                Value::Null,
-            )));
+            request_refresh(&self.inlay.shared, &self.connection.sender);
+        }
+    }
+
+    /// The open files `uris` settled after an edit or an open, or closed: ask
+    /// the worker whether that changed a parameter list that the hints of
+    /// another file were read from. The worker answers after the requests
+    /// queued before this, so it sees what they read.
+    pub(crate) fn note_declarations_changed(&mut self, uris: &[Uri]) {
+        if self.inlay.jobs.is_none() {
+            return;
+        }
+        let paths: Vec<PathBuf> = uris.iter().filter_map(|uri| self.inlay_path(uri)).collect();
+        let Some((files, fs)) = self.host.with(|sessions| {
+            let session = sessions.get(&self.session_root)?;
+            let files: Vec<Changed> = paths
+                .into_iter()
+                .map(|path| Changed {
+                    text: session
+                        .buffer_for_path(&path)
+                        .map(|buffer| Arc::from(buffer.text(session.database()).as_str())),
+                    path,
+                })
+                .collect();
+            Some((files, Arc::clone(&session.database().config().fs)))
+        }) else {
+            return;
+        };
+        let refresh = self.inlay.supported && self.inlay.refresh;
+        if let Some(jobs) = &self.inlay.jobs
+            && jobs.send(Work::Changed { files, fs, refresh }).is_err()
+        {
+            self.inlay.jobs = None;
+        }
+    }
+
+    /// The client cancelled a request: a queued one is dropped.
+    pub(crate) fn cancel_inlay(&mut self, id: &RequestId) {
+        if let Some(cancelled) = lock(&self.inlay.shared.queued).get_mut(id) {
+            *cancelled = true;
         }
     }
 
@@ -193,7 +223,7 @@ impl Server<'_> {
         let root_version = root.as_ref().and_then(|r| self.inlay.shared.version_of(r));
         let shared = Arc::clone(&self.inlay.shared);
         let version = doc.version;
-        let Some((config, generations, overlay, parameter_work, buffer)) =
+        let Some((config, generations, overlay, parameter_source, buffer)) =
             self.host.with(|sessions| {
                 let session = sessions.get(&self.session_root)?;
                 let generations = (session.config_generation(), session.schema_revision());
@@ -202,39 +232,30 @@ impl Server<'_> {
                     .is_none()
                     .then(|| session.buffer(uri.as_str()))
                     .flatten();
-                let parameter_work = parameters.then(|| {
-                    let key = ParameterKey {
-                        version,
-                        root: root.clone(),
-                        root_version,
-                        config: generations.0,
-                        schema: generations.1,
-                        buffers: session.buffer_generation(),
-                        disk: shared.disk.load(Ordering::SeqCst),
-                    };
-                    let kept = lock(&shared.parameters)
-                        .get(&uri)
-                        .filter(|(kept, _)| *kept == key)
-                        .map(|(_, hints)| Arc::clone(hints));
-                    match kept {
-                        Some(hints) => ParameterWork::Ready(hints),
-                        None => ParameterWork::Compute(Box::new(ParameterSource {
-                            key,
-                            host: self.host.clone(),
-                            session_root: self.session_root.clone(),
-                            root: root
-                                .clone()
-                                .unwrap_or_else(|| oxabl_daemon::canonical_path(&path)),
-                            file: oxabl_daemon::canonical_path(&path),
-                            buffer,
-                        })),
-                    }
+                let parameter_source = parameters.then(|| {
+                    Box::new(ParameterSource {
+                        key: ParameterKey {
+                            version,
+                            root: root.clone(),
+                            root_version,
+                            config: generations.0,
+                            schema: generations.1,
+                            disk: shared.disk.load(Ordering::SeqCst),
+                        },
+                        host: self.host.clone(),
+                        session_root: self.session_root.clone(),
+                        root: root
+                            .clone()
+                            .unwrap_or_else(|| oxabl_daemon::canonical_path(&path)),
+                        file: oxabl_daemon::canonical_path(&path),
+                        buffer,
+                    })
                 });
                 Some((
                     session.database().config().clone(),
                     generations,
                     root.as_ref().map(|_| session.buffer_overlay()),
-                    parameter_work,
+                    parameter_source,
                     buffer,
                 ))
             })
@@ -271,14 +292,15 @@ impl Server<'_> {
                 config_generation: generations.0,
             }),
             key,
-            parameters: parameter_work,
+            parameters: parameter_source,
             range: from..=to,
             rope,
             encoding,
         };
         match self.inlay.worker(&self.connection.sender) {
             Ok(worker) => {
-                if worker.send(job).is_ok() {
+                lock(&self.inlay.shared.queued).insert(job.id.clone(), false);
+                if worker.send(Work::Answer(Box::new(job))).is_ok() {
                     return Ok(());
                 }
                 self.inlay.jobs = None;
@@ -339,7 +361,7 @@ impl Server<'_> {
     }
 
     /// The canonical path of an open file, resolved on its first use.
-    fn inlay_path(&mut self, uri: &Uri) -> Option<PathBuf> {
+    pub(crate) fn inlay_path(&mut self, uri: &Uri) -> Option<PathBuf> {
         if let Some(path) = self.inlay.canonical.get(uri) {
             return Some(path.clone());
         }
@@ -397,9 +419,8 @@ struct Key {
 /// The hints of a whole file.
 type Hints = Arc<Vec<oxabl_pipeline::InlayHint>>;
 
-/// What a file's parameter-name hints were computed from. They read the
-/// signatures in other files, so any change of an open buffer or of a file on
-/// disk makes them stale.
+/// What a file's parameter-name hints were computed from, apart from the other
+/// files they read ([`KeptParameters::reads`]).
 #[derive(Clone, PartialEq, Eq)]
 struct ParameterKey {
     version: i32,
@@ -407,17 +428,40 @@ struct ParameterKey {
     root_version: Option<i32>,
     config: u64,
     schema: u32,
-    buffers: u64,
     disk: u64,
 }
 
-/// The parameter-name hints of one request: kept from an earlier one, or
-/// computed over a snapshot of the session.
-enum ParameterWork {
-    Ready(Hints),
-    Compute(Box<ParameterSource>),
+/// One file's kept parameter-name hints.
+struct KeptParameters {
+    key: ParameterKey,
+    hints: Hints,
+    /// The other files the hints were read from, by canonical path, with the
+    /// text that was read. The entry is dropped when a parameter list of one
+    /// of them changes.
+    reads: Vec<(PathBuf, Arc<str>)>,
 }
 
+/// One entry of the worker's queue.
+enum Work {
+    Answer(Box<Job>),
+    /// Open files settled after an edit or an open, or closed.
+    Changed {
+        files: Vec<Changed>,
+        fs: Arc<dyn oxabl_workspace::FileSystem>,
+        /// The client takes `workspace/inlayHint/refresh`.
+        refresh: bool,
+    },
+}
+
+struct Changed {
+    /// Canonical.
+    path: PathBuf,
+    /// The text of the open buffer; `None` for the file on disk.
+    text: Option<Arc<str>>,
+}
+
+/// What one request's parameter-name hints are computed from, when none are
+/// kept for its key.
 struct ParameterSource {
     key: ParameterKey,
     /// The session's snapshot is taken when the worker reaches the request,
@@ -502,7 +546,7 @@ struct Job {
     unit: Option<UnitSource>,
     key: Key,
     /// The parameter-name hints, when the client wants them.
-    parameters: Option<ParameterWork>,
+    parameters: Option<Box<ParameterSource>>,
     range: RangeInclusive<u32>,
     rope: ropey::Rope,
     encoding: PositionEncodingKind,
@@ -518,7 +562,11 @@ pub(crate) struct Shared {
     /// The last hints of each open file, for the whole file.
     cache: Mutex<HashMap<Uri, Cached>>,
     /// The last parameter-name hints of each open file, for the whole file.
-    parameters: Mutex<HashMap<Uri, (ParameterKey, Hints)>>,
+    parameters: Mutex<HashMap<Uri, KeptParameters>>,
+    /// The requests in the worker's queue, and whether each was cancelled.
+    queued: Mutex<HashMap<RequestId, bool>>,
+    /// Refresh requests sent, for their ids.
+    refreshes: AtomicU64,
     /// Bumped on each watched-file change.
     disk: AtomicU64,
 }
@@ -530,24 +578,99 @@ impl Options {
     fn worker(
         &mut self,
         sender: &crossbeam_channel::Sender<Message>,
-    ) -> std::io::Result<crossbeam_channel::Sender<Job>> {
+    ) -> std::io::Result<crossbeam_channel::Sender<Work>> {
         if let Some(jobs) = &self.jobs {
             return Ok(jobs.clone());
         }
-        let (jobs, queue) = crossbeam_channel::unbounded::<Job>();
+        let (jobs, queue) = crossbeam_channel::unbounded::<Work>();
         let shared = Arc::clone(&self.shared);
         let sender = sender.clone();
         oxabl_common::stack::builder()
             .name("oxabl-inlay-hints".to_string())
             .spawn(move || {
-                for job in queue {
-                    let response = answer(&shared, &sender, job);
-                    let _ = sender.send(Message::Response(response));
+                for work in queue {
+                    match work {
+                        Work::Answer(job) => {
+                            let cancelled = lock(&shared.queued).remove(&job.id) == Some(true);
+                            let response = if cancelled {
+                                Response::new_err(
+                                    job.id,
+                                    ErrorCode::RequestCanceled as i32,
+                                    "oxabl-lsp: the request was cancelled".to_string(),
+                                )
+                            } else {
+                                answer(&shared, &sender, *job)
+                            };
+                            let _ = sender.send(Message::Response(response));
+                        }
+                        Work::Changed { files, fs, refresh } => {
+                            if drop_stale_parameters(&shared, &files, fs.as_ref()) && refresh {
+                                request_refresh(&shared, &sender);
+                            }
+                        }
+                    }
                 }
             })?;
         self.jobs = Some(jobs.clone());
         Ok(jobs)
     }
+}
+
+fn request_refresh(shared: &Shared, sender: &crossbeam_channel::Sender<Message>) {
+    let number = shared.refreshes.fetch_add(1, Ordering::SeqCst) + 1;
+    let id = format!("oxabl-inlay-refresh-{number}");
+    let _ = sender.send(Message::Request(Request::new(
+        id.into(),
+        "workspace/inlayHint/refresh".into(),
+        Value::Null,
+    )));
+}
+
+/// Drop the kept parameter-name hints that were read from another text of one
+/// of `files`, when the two texts declare other parameter lists. Whether any
+/// entry was dropped.
+fn drop_stale_parameters(
+    shared: &Shared,
+    files: &[Changed],
+    fs: &dyn oxabl_workspace::FileSystem,
+) -> bool {
+    let mut stale = Vec::new();
+    for changed in files {
+        let readers: Vec<(Uri, Arc<str>)> = lock(&shared.parameters)
+            .iter()
+            .filter_map(|(uri, kept)| {
+                let read = kept.reads.iter().find(|(path, _)| *path == changed.path)?;
+                Some((uri.clone(), Arc::clone(&read.1)))
+            })
+            .collect();
+        if readers.is_empty() {
+            continue;
+        }
+        // A file that is gone now declares nothing.
+        let now = match &changed.text {
+            Some(text) => Arc::clone(text),
+            None => fs.read(&changed.path).unwrap_or_else(|_| Arc::from("")),
+        };
+        let fragment = !oxabl_workspace::is_root_file(&changed.path);
+        // Most readers read the same text, so it is compared once.
+        let mut last: Option<(Arc<str>, bool)> = None;
+        for (uri, read) in readers {
+            let same = match &last {
+                Some((text, same)) if *text == read => *same,
+                _ => oxabl_pipeline::same_declarations(&read, &now, fragment),
+            };
+            if !same {
+                stale.push(uri);
+            }
+            last = Some((read, same));
+        }
+    }
+    let mut kept = lock(&shared.parameters);
+    let before = kept.len();
+    for uri in &stale {
+        kept.remove(uri);
+    }
+    kept.len() != before
 }
 
 fn answer(shared: &Shared, sender: &crossbeam_channel::Sender<Message>, job: Job) -> Response {
@@ -586,11 +709,11 @@ fn answer(shared: &Shared, sender: &crossbeam_channel::Sender<Message>, job: Job
                 .cloned()
                 .collect()
         };
-        if let Some(work) = &job.parameters {
+        if let Some(source) = &job.parameters {
             let mut attempts = 0;
             let kept = loop {
                 attempts += 1;
-                let kept = parameter_hints(shared, sender, &job, work);
+                let kept = parameter_hints(shared, sender, &job, source);
                 // A write to another file cancels the analysis. The text of
                 // this file is the same, and the client does not ask again
                 // after `ContentModified`, so it runs again.
@@ -674,22 +797,25 @@ fn parameter_hints(
     shared: &Shared,
     sender: &crossbeam_channel::Sender<Message>,
     job: &Job,
-    work: &ParameterWork,
+    source: &ParameterSource,
 ) -> Option<Hints> {
     let uri = &job.uri;
-    let source = match work {
-        ParameterWork::Ready(hints) => return Some(Arc::clone(hints)),
-        ParameterWork::Compute(source) => source,
-    };
+    // Looked up here and not with the request, so that the checks of the
+    // declarations queued before it have dropped what is stale.
+    if let Some(kept) = lock(&shared.parameters)
+        .get(uri)
+        .filter(|kept| kept.key == source.key)
+    {
+        return Some(Arc::clone(&kept.hints));
+    }
     // The open buffers are read with the snapshot, on each attempt: an edit
     // that cancelled an earlier one is in them.
-    let (snapshot, schema, overlay, buffers) = source.host.with(|sessions| {
+    let (snapshot, schema, overlay) = source.host.with(|sessions| {
         let session = sessions.get(&source.session_root)?;
         Some((
             session.database().clone(),
             session.schema_handle(),
             session.buffer_overlay(),
-            session.buffer_generation(),
         ))
     })?;
     oxabl_common::hold_if_injected_with(
@@ -704,12 +830,16 @@ fn parameter_hints(
         Some(buffer) => compute_buffer_parameter_hints(&snapshot, buffer, schema, overlay)?,
         None => compute_parameter_hints(&snapshot, schema, &source.root, &source.file, overlay)?,
     };
-    let hints = Arc::new(hints.unwrap_or_default());
-    let key = ParameterKey {
-        buffers,
-        ..source.key.clone()
-    };
-    lock(&shared.parameters).insert(uri.clone(), (key, Arc::clone(&hints)));
+    let found = hints.unwrap_or_default();
+    let hints = Arc::new(found.hints);
+    lock(&shared.parameters).insert(
+        uri.clone(),
+        KeptParameters {
+            key: source.key.clone(),
+            hints: Arc::clone(&hints),
+            reads: found.reads,
+        },
+    );
     Some(hints)
 }
 

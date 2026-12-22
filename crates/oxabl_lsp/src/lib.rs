@@ -647,15 +647,29 @@ fn find_or_start_daemon(
             }
             refuse_if_claimed(root)?;
             if stopping.is_some() {
-                oxabl_common::hold_if_injected(
+                oxabl_common::hold_if_injected_unless(
                     oxabl_common::panic_sites::LSP_TAKEOVER,
                     &root.to_string_lossy(),
+                    || {},
+                    || takeover_hold_ended(root),
                 );
             }
-            child = Some(spawn_daemon(root, started, progress.client)?);
-            started = true;
-            starts += 1;
-            last_start = Some(Instant::now());
+            // After a take-over a client of the older build can start its daemon again. A
+            // daemon that has the root is stopped first: one started beside it would only
+            // race it for the start lock.
+            if stopping.is_some()
+                && !matches!(
+                    oxabl_daemon::discover(root),
+                    oxabl_daemon::Discovery::Absent
+                )
+            {
+                quiet_until = Instant::now() + START_QUIET;
+            } else {
+                child = Some(spawn_daemon(root, started, progress.client)?);
+                started = true;
+                starts += 1;
+                last_start = Some(Instant::now());
+            }
         }
         let running = child
             .as_mut()
@@ -822,6 +836,21 @@ pub fn locate_daemon(
         oxabl_daemon::stderr::log(&format!("{client}: {notice}"));
     }
     registration
+}
+
+/// Whether a test ends the hold of a take-over: the file `takeover-hold` in the root names
+/// the process id of the daemon that is registered now, or is empty.
+fn takeover_hold_ended(root: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(root.join("takeover-hold")) else {
+        return false;
+    };
+    match oxabl_daemon::discover(root) {
+        oxabl_daemon::Discovery::Live(registration)
+        | oxabl_daemon::Discovery::VersionMismatch(registration) => {
+            text == registration.pid.to_string()
+        }
+        oxabl_daemon::Discovery::Absent | oxabl_daemon::Discovery::Undecided(_) => text.is_empty(),
+    }
 }
 
 /// Whether a daemon exited because another process holds the start lock of its root.
@@ -2191,7 +2220,11 @@ impl<'c> Server<'c> {
         let now = std::time::Instant::now();
         let mut context_due = false;
         let mut include_due = false;
-        for uri in self.debouncer.take_due(now) {
+        let due = self.debouncer.take_due(now);
+        if !due.is_empty() {
+            self.note_declarations_changed(&due);
+        }
+        for uri in due {
             let Some(doc) = self.documents.get(&uri) else {
                 continue;
             };
@@ -2375,6 +2408,7 @@ impl<'c> Server<'c> {
                     };
                     self.hovers.cancel(&id);
                     self.cancel_completion(&id);
+                    self.cancel_inlay(&id);
                     self.references.cancel(&id);
                     self.cancel_reference_lens(&id);
                     self.outlines.requests.cancel(&id);
@@ -2499,6 +2533,8 @@ impl<'c> Server<'c> {
                 if let Ok(params) = serde_json::from_value::<DidCloseTextDocumentParams>(not.params)
                 {
                     let uri = params.text_document.uri;
+                    // Resolved before the version note forgets the path.
+                    let closed = self.inlay_path(&uri);
                     self.documents.close(&uri);
                     self.client_uris.close(&uri);
                     self.quick_fixes.forget(&uri);
@@ -2514,6 +2550,9 @@ impl<'c> Server<'c> {
                             .close_buffer(uri.as_str());
                     });
                     self.dependencies.remove(&uri);
+                    if closed.is_some() {
+                        self.note_declarations_changed(std::slice::from_ref(&uri));
+                    }
                     self.note_inlay_version(&uri, None);
                     self.note_semantic_version(&uri, None);
                     self.debouncer.cancel(&uri);
