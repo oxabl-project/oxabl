@@ -755,6 +755,35 @@ fn an_includer_may_bind_a_name_of_its_include_file() {
 }
 
 #[test]
+fn two_buffers_of_one_name_follow_the_doubt_of_the_name() {
+    let two = "FIND FIRST dba.acct.\nFIND FIRST dbb.acct.";
+    let last = |context, schema: &Schema, written: &str| {
+        let source = format!("{two}\nFIND FIRST {written}.");
+        let semantic = analyze_as(context, &source, schema);
+        records(&source, &semantic, schema).pop().expect("a record")
+    };
+    let unit = SourceContext::CompilationUnit;
+    assert_eq!(
+        last(SourceContext::IncludeFragment, &tables(false), "acct"),
+        "acct: not-known Fragment [dba.acct,dbb.acct] | any acct"
+    );
+    // Two buffers of an exact name are refused whatever a database with no
+    // file holds (MB44). It may hold the name of an abbreviation.
+    assert_eq!(
+        last(unit, &tables(true), "acct"),
+        "acct: ambiguous dba.acct,dbb.acct | any acct"
+    );
+    assert_eq!(
+        last(unit, &tables(true), "acc"),
+        "acc: not-known NoFile [dba.acct,dbb.acct] | any acc"
+    );
+    assert_eq!(
+        last(unit, &tables(false), "acc"),
+        "acc: ambiguous dba.acct,dbb.acct | any acc"
+    );
+}
+
+#[test]
 fn an_unread_base_class_may_bind_an_ambiguous_name() {
     let schema = tables(false);
     check_records(

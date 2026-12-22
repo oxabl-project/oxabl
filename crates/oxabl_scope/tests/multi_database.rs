@@ -580,6 +580,20 @@ fn the_buffers_of_a_database_trigger_are_of_the_table_of_its_target() {
 }
 
 #[test]
+fn two_buffers_of_an_exact_name_stay_ambiguous_beside_a_database_with_no_file() {
+    let last = |schema: &Schema, written: &str| {
+        let source = format!("FIND FIRST dba.acct.\nFIND FIRST dbb.acct.\nFIND FIRST {written}.\n");
+        let scopes = scopes_in(schema, &source);
+        table(&scopes.reads().last().expect("a read").table)
+    };
+    let audit = databases(&["audit"]);
+    assert_eq!(last(&audit, "acct"), "ambiguous 2");
+    // The database with no file may hold the name of an abbreviation.
+    assert_eq!(last(&audit, "acc"), "not known NoFile");
+    assert_eq!(last(&pair(), "acc"), "ambiguous 2");
+}
+
+#[test]
 fn the_includer_may_hide_the_full_name_in_a_routine_of_an_include() {
     let source = "PROCEDURE p:\n    FIND FIRST dba.onl.\nEND.\n";
     let tokens = oxabl_lexer::tokenize(source);

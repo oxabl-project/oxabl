@@ -752,7 +752,11 @@ fn unbound<'n>(
             };
             one(schema, buffer, answer.key, false)
         }
-        Binding::Many(candidates) => match hidden {
+        Binding::Many(candidates) => match hidden.or_else(|| {
+            // The database with no file may hold the name of an abbreviation.
+            (schema.a_database_has_no_file() && schema.tables_named(&atom).len() < 2)
+                .then_some(NotKnownReason::NoFile)
+        }) {
             Some(reason) => {
                 let written = unqualified(name, reason);
                 not_known(schema, written, candidates, answer.key)

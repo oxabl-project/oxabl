@@ -9449,6 +9449,9 @@ impl<'a> ResolveWalker<'a> {
                 reason: NotKnownReason::Fragment,
                 qualifier_key,
             },
+            // A buffer of an includer or of a base class hides both default
+            // buffers of the name.
+            Some(bound @ TableResolution::Ambiguous { .. }) => self.doubt_unread(written, bound),
             Some(bound) => bound,
             None => {
                 let Some(found) = found else {
