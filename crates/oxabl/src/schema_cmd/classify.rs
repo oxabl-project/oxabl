@@ -72,7 +72,11 @@ const SIGNS: [(FieldClass, &[&str]); 4] = [
             "cvc",
             "cvv",
             "iban",
-            "routing",
+            // `routing` alone is a step of manufacturing as often as a bank.
+            "bankrouting",
+            "routingno",
+            "routingnum",
+            "routingnumber",
             "salary",
             "wage",
             "wages",

@@ -17,6 +17,8 @@ const SCHEMA: &str = "ADD TABLE \"AppUser\"\n\n\
     ADD FIELD \"RefText\" OF \"Customer\" AS character\n  \
     DESCRIPTION \"The social security number of the owner\"\n\n\
     ADD FIELD \"Balance\" OF \"Customer\" AS decimal\n\n\
+    ADD FIELD \"BankRoutingNumber\" OF \"Customer\" AS character\n\n\
+    ADD FIELD \"RoutingStepCode\" OF \"Customer\" AS character\n\n\
     ADD FIELD \"EmailOptOut\" OF \"Customer\" AS logical\n\n.\n";
 
 /// `schema` follows the `[workspace.schema]` header.
@@ -134,7 +136,8 @@ fn classify_suggests_from_names_and_descriptions_and_writes_nothing() {
          \"Customer.RefText\",  # description\n\
          ]\n\
          financial = [\n  \
-         \"Customer.CreditCardNo\",  # name\n\
+         \"Customer.CreditCardNo\",  # name\n  \
+         \"Customer.BankRoutingNumber\",  # name\n\
          ]\n\
          credential = [\n  \
          \"AppUser.Password\",  # name\n\
