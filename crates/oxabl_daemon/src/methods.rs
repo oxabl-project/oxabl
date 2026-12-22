@@ -113,31 +113,8 @@ fn impact(
         _ => workspace.graph.dependents(&subject),
     };
 
-    let groups = dependents
-        .kinds()
-        .into_iter()
-        .map(|kind| AffectedGroup {
-            cause: cause(kind),
-            files: dependents
-                .of_kind(kind)
-                .map(|row| AffectedFile {
-                    path: row.file.to_string_lossy().into_owned(),
-                    span: row.span.map(span),
-                })
-                .collect(),
-        })
-        .collect();
-    let unresolved = dependents
-        .unresolved()
-        .iter()
-        .map(|row| oxabl_daemon_protocol::UnresolvedReference {
-            file: row.file.to_string_lossy().into_owned(),
-            cause: cause(row.reference.kind),
-            name: row.reference.name.clone(),
-            reason: unresolved_reason_str(row.reference.reason).to_string(),
-            span: row.reference.span.map(span),
-        })
-        .collect();
+    let groups = affected_groups(&dependents);
+    let unresolved = unresolved_references(&dependents);
     let mut rebuild_paths = workspace.graph.rebuild_set(&subject);
     if matches!(subject, oxabl_pipeline::Subject::Sequence(_)) {
         // A dynamic call can read this sequence too.
@@ -167,6 +144,44 @@ fn impact(
         query_millis: started.elapsed().as_millis() as u64,
     };
     serde_json::to_value(Sourced::Available { value: response }).map_err(MethodError::internal)
+}
+
+fn affected_groups(dependents: &oxabl_pipeline::Dependents) -> Vec<AffectedGroup> {
+    dependents
+        .kinds()
+        .into_iter()
+        .filter_map(|kind| {
+            let files = dependents
+                .of_kind(kind)
+                .map(|row| AffectedFile {
+                    path: row.file.to_string_lossy().into_owned(),
+                    span: row.span.map(span),
+                })
+                .collect();
+            Some(AffectedGroup {
+                cause: cause(kind)?,
+                files,
+            })
+        })
+        .collect()
+}
+
+fn unresolved_references(
+    dependents: &oxabl_pipeline::Dependents,
+) -> Vec<oxabl_daemon_protocol::UnresolvedReference> {
+    dependents
+        .unresolved()
+        .iter()
+        .filter_map(|row| {
+            Some(oxabl_daemon_protocol::UnresolvedReference {
+                file: row.file.to_string_lossy().into_owned(),
+                cause: cause(row.reference.kind)?,
+                name: row.reference.name.clone(),
+                reason: unresolved_reason_str(row.reference.reason).to_string(),
+                span: row.reference.span.map(span),
+            })
+        })
+        .collect()
 }
 
 /// Why this workspace cannot answer a cross-file question, if it cannot (R22).
@@ -1731,8 +1746,10 @@ fn pipeline_subject(subject: &Subject) -> oxabl_pipeline::Subject {
     }
 }
 
-fn cause(kind: EdgeKind) -> Cause {
-    match kind {
+/// The group of an edge kind. A lookup key is no cause of a dependency.
+fn cause(kind: EdgeKind) -> Option<Cause> {
+    Some(match kind {
+        EdgeKind::SchemaLookup => return None,
         EdgeKind::DirectInclude => Cause::DirectInclude,
         EdgeKind::TransitiveInclude => Cause::TransitiveInclude,
         EdgeKind::SchemaTable => Cause::SchemaTable,
@@ -1740,7 +1757,7 @@ fn cause(kind: EdgeKind) -> Cause {
         EdgeKind::ProgramReference => Cause::Program,
         EdgeKind::SharedProducer => Cause::SharedProducer,
         EdgeKind::SchemaSequence => Cause::SchemaSequence,
-    }
+    })
 }
 
 fn span(value: oxabl_ast::Span) -> ByteSpan {

@@ -72,15 +72,17 @@ use crate::written::ReferenceSyntax;
 use oxabl_ast::Span;
 use oxabl_common::VirtualSpan;
 use oxabl_lexer::oxabl_atom::OxablAtom;
-use oxabl_schema::Schema;
+use oxabl_schema::{KeyScope, LookupKey, LookupSpace, Schema, SequenceId, TableId};
 use oxabl_semantic::{
-    ClassLookup, IndexName, IndexedFileId, Semantic, SymbolKind, UnresolvedReason,
+    ClassLookup, IndexName, IndexedFileId, Semantic, SequenceResolution, SymbolKind,
+    TableResolution, UnresolvedReason,
 };
 
 /// Why one file depends on another.
 ///
-/// The seven kinds are the vocabulary a consumer groups an impact answer by, so it
-/// never has to re-derive the reason from the shape of the answer.
+/// The kinds but [`EdgeKind::SchemaLookup`] are the vocabulary a consumer groups
+/// an impact answer by, so it never has to re-derive the reason from the shape
+/// of the answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum EdgeKind {
     /// The dependent file writes `{that.i}` itself.
@@ -98,6 +100,10 @@ pub enum EdgeKind {
     SharedProducer,
     /// The dependent file reads a schema sequence (`NEXT-VALUE`, `CURRENT-VALUE`).
     SchemaSequence,
+    /// A name that the dependent file asks a schema of two or more databases
+    /// about, whatever the answer was. A schema change finds the file by it; it
+    /// is no cause of a dependency by itself.
+    SchemaLookup,
 }
 
 impl EdgeKind {
@@ -111,6 +117,7 @@ impl EdgeKind {
             EdgeKind::ProgramReference => "program",
             EdgeKind::SharedProducer => "shared_producer",
             EdgeKind::SchemaSequence => "schema_sequence",
+            EdgeKind::SchemaLookup => "schema_lookup",
         }
     }
 
@@ -142,7 +149,7 @@ pub enum EdgeTarget {
         file: IndexedFileId,
         name: IndexName,
     },
-    /// A schema table, by folded name.
+    /// A schema table, by folded name: `db.table` with two or more databases.
     ///
     /// No file and no CRC. A CRC needs a compiler, and `TableId` is a dense index
     /// into one `Schema` arena rather than a workspace-stable identity (KTD14), so
@@ -153,12 +160,41 @@ pub enum EdgeTarget {
     /// [`EdgeTarget::any_sequence`] is the one name that is no sequence: a
     /// dynamic call that can read any of them.
     SchemaSequence(IndexName),
+    /// A lookup key of a schema of two or more databases ([`lookup_target`]),
+    /// or the qualifier of a field-position `x.y` ([`qualifier_target`]).
+    SchemaLookup(IndexName),
+}
+
+/// The text of the lookup key `(space, scope, written)`, which is folded. A
+/// logical database name holds no `/`, so each text is one key.
+pub fn lookup_target(space: LookupSpace, scope: &KeyScope, written: &str) -> String {
+    let space = match space {
+        LookupSpace::Table => 't',
+        LookupSpace::Sequence => 's',
+    };
+    match scope {
+        KeyScope::Any => format!("{space}*:{written}"),
+        KeyScope::In(database) => format!("{space}:{database}/{written}"),
+        KeyScope::Runtime => format!("{space}r:{written}"),
+    }
+}
+
+/// The text of the qualifier edge of a field-position `x.y` where `x` is a
+/// record: no lookup key, because `x` was no database.
+pub fn qualifier_target(qualifier: &str) -> String {
+    format!("q:{qualifier}")
 }
 
 impl EdgeTarget {
     /// The folded name of the target of a dynamic sequence call. No sequence
     /// has it: a schema name has no `*`.
     pub const ANY_SEQUENCE: &'static str = "*";
+
+    /// The target of a name whose candidate tables were cut: any table. No
+    /// table has the name `*`.
+    pub fn any_table() -> Self {
+        EdgeTarget::SchemaTable(IndexName::new("*"))
+    }
 
     /// The target of a call that can read any sequence.
     pub fn any_sequence() -> Self {
@@ -172,7 +208,8 @@ impl EdgeTarget {
             EdgeTarget::IncludePath(path) => path.to_str().unwrap_or_default(),
             EdgeTarget::IndexedFile { name, .. }
             | EdgeTarget::SchemaTable(name)
-            | EdgeTarget::SchemaSequence(name) => name.as_str(),
+            | EdgeTarget::SchemaSequence(name)
+            | EdgeTarget::SchemaLookup(name) => name.as_str(),
         }
     }
 }
@@ -298,6 +335,9 @@ pub enum DegradedReason {
     /// member access (`PUT`, `EXPORT`, ...), and no class could be attributed to
     /// it. A reference in it may have produced no edge.
     UnmodelledStatement,
+    /// A statement names more tables than oxabl reads, so a use of a table of
+    /// one of several databases may have produced no edge.
+    TooManyOperands,
 }
 
 impl DegradedReason {
@@ -309,6 +349,7 @@ impl DegradedReason {
             DegradedReason::UnreadableInclude => "unreadable_include",
             DegradedReason::PreprocessorLoss => "preprocessor_loss",
             DegradedReason::UnmodelledStatement => "unmodelled_statement",
+            DegradedReason::TooManyOperands => "too_many_operands",
         }
     }
 }
@@ -903,6 +944,9 @@ fn completeness(inputs: &EdgeInputs<'_>) -> Completeness {
     if !inputs.unreadable_includes.is_empty() {
         reasons.push(DegradedReason::UnreadableInclude);
     }
+    if inputs.semantic.operands_truncated {
+        reasons.push(DegradedReason::TooManyOperands);
+    }
     Completeness::from_reasons(reasons)
 }
 
@@ -1165,8 +1209,11 @@ fn class_edges(
 /// read any sequence. A literal names its sequence and has the named edge only.
 /// `NEXT-VALUE` and `CURRENT-VALUE` always name their sequence.
 fn sequence_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
+    // With two or more databases two sequences share a name, so the edges come
+    // from the answers, which have ids.
+    let by_name = !inputs.schema.is_multi();
     for (_id, symbol) in inputs.semantic.symbols.iter() {
-        if symbol.kind != SymbolKind::Sequence {
+        if !by_name || symbol.kind != SymbolKind::Sequence {
             continue;
         }
         let (span, include_site) = sites_of(inputs, symbol.name_span);
@@ -1264,7 +1311,8 @@ fn unlinked_run_rows(
     }
 }
 
-/// Schema edges, keyed by folded table name (KTD14).
+/// Schema edges, keyed by folded table name (KTD14): `db.table` with two or
+/// more databases.
 ///
 /// A `TableId` is only meaningful under the `Schema` that minted it, so a revision
 /// mismatch yields no schema edges at all. Naming the table a stale id happens to
@@ -1277,17 +1325,128 @@ fn schema_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
         let Some(table_id) = symbol.table_id else {
             continue;
         };
-        let Some(table) = inputs.schema.get_by_id(table_id) else {
+        if inputs.schema.get_by_id(table_id).is_none() {
             continue;
+        }
+        let sites = sites_of(inputs, symbol.name_span);
+        out.push(table_edge(inputs.schema, table_id, sites));
+    }
+    if inputs.schema.is_multi() {
+        table_name_edges(inputs, out);
+        sequence_name_edges(inputs, out);
+    }
+}
+
+/// `(span, include_site)`, as [`sites_of`] gives them.
+type Sites = (Option<Span>, Option<Span>);
+
+fn edge(kind: EdgeKind, target: EdgeTarget, (span, include_site): Sites) -> DependencyEdge {
+    DependencyEdge {
+        kind,
+        target,
+        span,
+        include_site,
+    }
+}
+
+fn table_edge(schema: &Schema, id: TableId, sites: Sites) -> DependencyEdge {
+    // Already folded by the schema, so two spellings of one table name arrive
+    // here as one key and dedup to one edge.
+    let target = EdgeTarget::SchemaTable(IndexName::new(schema.qualified_key(id).as_str()));
+    edge(EdgeKind::SchemaTable, target, sites)
+}
+
+fn lookup_edge(key: &LookupKey, sites: Sites) -> DependencyEdge {
+    let text = lookup_target(key.space, &key.scope, key.written.as_str());
+    let target = EdgeTarget::SchemaLookup(IndexName::new(&text));
+    edge(EdgeKind::SchemaLookup, target, sites)
+}
+
+/// The edges of the table names of a schema of two or more databases: one to
+/// each table that the name could mean, so that a change of any of them reaches
+/// the file, and one for the lookup key, so that a change of which tables it
+/// could mean does too.
+fn table_name_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
+    let semantic = inputs.semantic;
+    let answers = semantic
+        .table_resolutions
+        .iter()
+        .chain(&semantic.operand_resolutions);
+    for (span, (resolution, key)) in answers {
+        let sites = sites_of(inputs, VirtualSpan::new(span.start, span.end));
+        out.push(lookup_edge(key, sites));
+        let (tables, truncated): (&[TableId], bool) = match resolution {
+            TableResolution::One(id) | TableResolution::Uncertain { best: id, .. } => {
+                (std::slice::from_ref(id), false)
+            }
+            TableResolution::Ambiguous {
+                candidates,
+                truncated,
+            } => (candidates, *truncated),
+            TableResolution::NotKnown {
+                candidates,
+                truncated,
+                reason: _,
+                qualifier_key,
+            } => {
+                out.extend(qualifier_key.iter().map(|key| lookup_edge(key, sites)));
+                (candidates, *truncated)
+            }
         };
-        let (span, include_site) = sites_of(inputs, symbol.name_span);
-        out.push(DependencyEdge {
-            kind: EdgeKind::SchemaTable,
-            // Already folded by the schema, so two spellings of one table name
-            // arrive here as one key and dedup to one edge.
-            target: EdgeTarget::SchemaTable(IndexName::new(table.name.as_str())),
-            span,
-            include_site,
-        });
+        if truncated {
+            let target = EdgeTarget::any_table();
+            out.push(edge(EdgeKind::SchemaTable, target, sites));
+        } else {
+            out.extend(
+                tables
+                    .iter()
+                    .map(|&id| table_edge(inputs.schema, id, sites)),
+            );
+        }
+    }
+    for (span, key) in &semantic.unanswered_lookups {
+        let sites = sites_of(inputs, VirtualSpan::new(span.start, span.end));
+        out.push(lookup_edge(key, sites));
+    }
+    for qualifier in &semantic.field_qualifiers {
+        let text = qualifier_target(qualifier.as_str());
+        let target = EdgeTarget::SchemaLookup(IndexName::new(&text));
+        out.push(edge(EdgeKind::SchemaLookup, target, (None, None)));
+    }
+    if semantic.operands_truncated {
+        let target = EdgeTarget::any_table();
+        out.push(edge(EdgeKind::SchemaTable, target, (None, None)));
+    }
+}
+
+/// [`table_name_edges`] for the sequence names.
+fn sequence_name_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
+    for (span, (resolution, key)) in &inputs.semantic.sequence_resolutions {
+        let sites = sites_of(inputs, VirtualSpan::new(span.start, span.end));
+        out.push(lookup_edge(key, sites));
+        let (sequences, truncated): (&[SequenceId], bool) = match resolution {
+            SequenceResolution::One(id) | SequenceResolution::Uncertain { best: id, .. } => {
+                (std::slice::from_ref(id), false)
+            }
+            SequenceResolution::Ambiguous {
+                candidates,
+                truncated,
+            }
+            | SequenceResolution::NotKnown {
+                candidates,
+                truncated,
+                reason: _,
+            } => (candidates, *truncated),
+        };
+        if truncated {
+            let target = EdgeTarget::any_sequence();
+            out.push(edge(EdgeKind::SchemaSequence, target, sites));
+        } else {
+            out.extend(sequences.iter().map(|&id| {
+                let name = inputs.schema.qualified_sequence_key(id).as_str();
+                let target = EdgeTarget::SchemaSequence(IndexName::new(name));
+                edge(EdgeKind::SchemaSequence, target, sites)
+            }));
+        }
     }
 }

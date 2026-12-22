@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use oxabl_common::FileId;
 use oxabl_pipeline::schema_valexp::check_valexp;
-use oxabl_pipeline::{LintPipeline, PipelineConfig, ReferenceMemo};
+use oxabl_pipeline::{LintPipeline, PipelineConfig, ReferenceMemo, ReverseGraph, Subject};
 use oxabl_schema::{DatabaseFile, DatabaseFiles, Schema, SchemaLoader, fold_atom};
 use oxabl_workspace::InMemoryFileSystem;
 
@@ -71,4 +71,160 @@ fn a_variable_may_not_take_the_name_of_a_table_of_two_databases() {
     assert!(reasons.contains("name of a database table"), "{reasons}");
     let reasons = reasons_against("iTotal");
     assert!(!reasons.contains("database"), "{reasons}");
+}
+
+/// `dba` has `acct`, `wza`, `wzb` and `order`; `dbb` has `acct`, `wzc` and
+/// `order-line`. Both have the sequence `seqab`.
+fn graph_schema() -> Schema {
+    let tables = |names: &[&str]| -> String {
+        let tables: String = names
+            .iter()
+            .map(|name| {
+                format!("ADD TABLE \"{name}\"\n\nADD FIELD \"k\" OF \"{name}\" AS integer\n\n")
+            })
+            .collect();
+        format!("{tables}ADD SEQUENCE \"seqab\"\n\n")
+    };
+    let mut fs = InMemoryFileSystem::new();
+    let databases: Vec<DatabaseFiles> = [
+        ("dba", tables(&["acct", "wza", "wzb", "order"])),
+        ("dbb", tables(&["acct", "wzc", "order-line"])),
+    ]
+    .into_iter()
+    .zip([FileId::new(1), FileId::new(2)])
+    .map(|((name, text), id)| {
+        let path = PathBuf::from(format!("/{name}.df"));
+        fs.insert(path.clone(), text);
+        DatabaseFiles {
+            name: name.to_string(),
+            files: vec![DatabaseFile { id, path }],
+        }
+    })
+    .collect();
+    let (schema, diagnostics) = SchemaLoader::load_databases(&databases, &[], &fs);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    schema
+}
+
+/// The graph of `programs`, each a name and its text, against [`graph_schema`].
+fn graph_of(programs: &[(&str, &str)]) -> ReverseGraph {
+    let mut fs = InMemoryFileSystem::new();
+    let files: Vec<PathBuf> = programs
+        .iter()
+        .map(|(name, text)| {
+            let path = PathBuf::from(format!("/proj/{name}"));
+            fs.insert(path.clone(), *text);
+            path
+        })
+        .collect();
+    let config = PipelineConfig {
+        schema: graph_schema(),
+        schema_loaded: true,
+        include_paths: vec![PathBuf::from("/proj")],
+        ..PipelineConfig::default()
+    };
+    let pipeline = LintPipeline::new(&config, &fs).with_known_files(&files);
+    ReverseGraph::build(&pipeline, &files)
+}
+
+/// The names of the files that depend on `subject`, and the kinds of their
+/// edges.
+fn found(graph: &ReverseGraph, subject: &Subject) -> Vec<String> {
+    graph
+        .dependents(subject)
+        .all()
+        .iter()
+        .map(|row| {
+            let name = row.file.file_name().unwrap().to_string_lossy();
+            format!("{name} {}", row.kind.as_str())
+        })
+        .collect()
+}
+
+// `dba` has two tables that `wz` abbreviates, so `wz` is `dbb.wzc` today. A
+// drop of `dba.wzb` makes it ambiguous, though no edge of the file names it.
+#[test]
+fn a_table_has_the_files_that_a_change_of_its_name_can_reach() {
+    let graph = graph_of(&[
+        (
+            "wz.p",
+            "FIND FIRST wz.
+",
+        ),
+        (
+            "dbb.p",
+            "FIND FIRST dbb.wz.
+",
+        ),
+        (
+            "other.p",
+            "FIND FIRST dba.acct.
+",
+        ),
+    ]);
+    assert_eq!(
+        found(&graph, &Subject::table("dbb.wzc")),
+        ["dbb.p schema_table", "wz.p schema_table"]
+    );
+    assert_eq!(
+        found(&graph, &Subject::table("dba.wzb")),
+        ["wz.p schema_table"]
+    );
+    assert_eq!(
+        graph.rebuild_set(&Subject::table("dba.wzb")),
+        [PathBuf::from("/proj/wz.p")]
+    );
+}
+
+#[test]
+fn an_exact_name_is_no_abbreviation_of_a_longer_one() {
+    let graph = graph_of(&[("order.p", "FIND FIRST order.\n")]);
+    assert_eq!(
+        found(&graph, &Subject::table("dbb.order-line")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        found(&graph, &Subject::table("dba.order")),
+        ["order.p schema_table"]
+    );
+}
+
+#[test]
+fn a_sequence_has_the_files_of_its_lookup_keys() {
+    let graph = graph_of(&[
+        ("new.p", "MESSAGE NEXT-VALUE(seqnew).\n"),
+        ("any.p", "MESSAGE NEXT-VALUE(seqab).\n"),
+        ("dba.p", "MESSAGE NEXT-VALUE(seqab, dba).\n"),
+    ]);
+    let files = |name: &str| -> Vec<PathBuf> {
+        graph
+            .sequence_dependents(name)
+            .files()
+            .into_iter()
+            .map(Path::to_path_buf)
+            .collect()
+    };
+    let any = PathBuf::from("/proj/any.p");
+    let dba = PathBuf::from("/proj/dba.p");
+    assert_eq!(files("dbb.seqab"), std::slice::from_ref(&any));
+    assert_eq!(files("dba.seqab"), [any, dba]);
+    // A sequence that no database has yet: only the key of the name knows.
+    assert_eq!(files("dbb.seqnew"), [PathBuf::from("/proj/new.p")]);
+}
+
+#[test]
+fn a_file_cut_at_the_operand_cap_depends_on_every_table() {
+    let columns = "dba.order.k ".repeat(oxabl_schema::OPERANDS_MAX);
+    let cut = format!("DISPLAY 1 WITH FRAME f {columns}dbb.acct.k.\n");
+    let graph = graph_of(&[("cut.p", &cut)]);
+    assert_eq!(
+        found(&graph, &Subject::table("dbb.acct")),
+        ["cut.p schema_table"]
+    );
+    assert_eq!(
+        found(&graph, &Subject::table("dbb.wzc")),
+        ["cut.p schema_table"]
+    );
+    let hidden: Vec<bool> = graph.degraded().iter().map(|f| f.can_hide_uses()).collect();
+    assert_eq!(hidden, [true]);
 }

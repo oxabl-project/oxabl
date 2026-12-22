@@ -384,6 +384,8 @@ impl QualifiedKeys {
 /// The side tables that the resolve pass fills beside its per-node tables.
 #[derive(Debug, Default)]
 pub struct ResolveRecords {
+    /// [`Semantic::operands_truncated`](crate::Semantic::operands_truncated).
+    pub operands_truncated: bool,
     /// [`Semantic::lookups`](crate::Semantic::lookups).
     pub lookups: Vec<SemanticLookup>,
     /// [`Semantic::table_resolutions`](crate::Semantic::table_resolutions).

@@ -169,7 +169,7 @@ fn check_edge_input(
                 ));
             }
         }
-        EdgeKind::SchemaTable | EdgeKind::SchemaSequence => {}
+        EdgeKind::SchemaTable | EdgeKind::SchemaSequence | EdgeKind::SchemaLookup => {}
     }
     Ok(())
 }

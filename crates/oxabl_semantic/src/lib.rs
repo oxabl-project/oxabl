@@ -405,6 +405,9 @@ pub struct Semantic {
     /// no database: a database or an alias `x` that a later layout adds could
     /// take the name. Empty with one database.
     pub field_qualifiers: rustc_hash::FxHashSet<oxabl_lexer::oxabl_atom::OxablAtom>,
+    /// A statement names more tables than oxabl reads, so the tables above are
+    /// not all that the file names. `false` with one database.
+    pub operands_truncated: bool,
     /// The `db.name` of each id of the tables above and of the symbols. Empty
     /// with one database.
     pub qualified_keys: QualifiedKeys,
@@ -492,6 +495,7 @@ fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool
         table_bindings: records.table_bindings,
         unanswered_lookups: records.unanswered_lookups,
         field_qualifiers: records.field_qualifiers,
+        operands_truncated: records.operands_truncated,
     }
 }
 

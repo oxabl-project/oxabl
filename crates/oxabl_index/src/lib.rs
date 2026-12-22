@@ -79,6 +79,7 @@ pub use deps::{
     DependencyEdges, DirectIncludeInput, EdgeInputs, EdgeKind, EdgeTarget, IncludeName,
     IncludeOriginInput, MAX_UNMODELLED_SITES, NestedUnresolvedIncludeInput, UnmodelledSite,
     UnreadableIncludeInput, UnresolvedIncludeInput, UnresolvedReference, build_edge_set,
+    lookup_target, qualifier_target,
 };
 pub use facts::{ClassFacts, FileFacts};
 pub use producers::{DeferredProducers, FileScan, SharedProducers, definitions_in};

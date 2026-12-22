@@ -9582,7 +9582,8 @@ impl<'a> ResolveWalker<'a> {
         };
         let claimed = driver.claim(ranges, stmt.span.start, end);
         let operands = statement_operands(stmt, &pools.stmts, &claimed, &driver.tokens, source);
-        if operands.truncated {
+        let truncated = operands.truncated;
+        if truncated {
             driver.give_up();
         }
         let (form, at) = match &stmt.kind {
@@ -9600,6 +9601,9 @@ impl<'a> ResolveWalker<'a> {
         for operand in &operands.operands {
             self.read_operand(operand, form, at, scope);
         }
+        if truncated {
+            self.records().operands_truncated = true;
+        }
     }
 
     /// Read the dropped ranges of `span`, up to `end`, that no statement has read.
@@ -9614,12 +9618,16 @@ impl<'a> ResolveWalker<'a> {
                 return;
             };
             let operands = range_operands(range, &driver.tokens, source);
-            if operands.truncated {
+            let truncated = operands.truncated;
+            if truncated {
                 driver.give_up();
             }
             let form = driver.at.form;
             for operand in &operands.operands {
                 self.read_operand(operand, form, TaintAt::Statement, scope);
+            }
+            if truncated {
+                self.records().operands_truncated = true;
             }
         }
     }

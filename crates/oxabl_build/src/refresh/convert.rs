@@ -72,7 +72,7 @@ impl Converter<'_> {
             .completeness()
             .reasons()
             .iter()
-            .map(|reason| degraded_code(*reason))
+            .filter_map(|reason| degraded_code(*reason))
             .collect();
         analysis.unmodelled_sites = self.unmodelled_sites(edges);
         let mut include_names: FxHashMap<&Path, Vec<&str>> = FxHashMap::default();
@@ -233,7 +233,9 @@ impl Converter<'_> {
         match target {
             EdgeTarget::IncludePath(path) => Some(path.clone()),
             EdgeTarget::IndexedFile { file, .. } => self.run.indexed_path(*file),
-            EdgeTarget::SchemaTable(_) | EdgeTarget::SchemaSequence(_) => None,
+            EdgeTarget::SchemaTable(_)
+            | EdgeTarget::SchemaSequence(_)
+            | EdgeTarget::SchemaLookup(_) => None,
         }
     }
 }
@@ -247,20 +249,27 @@ fn edge_kind(kind: IndexEdgeKind) -> Option<EdgeKind> {
         IndexEdgeKind::ClassReference => EdgeKind::Class,
         IndexEdgeKind::ProgramReference => EdgeKind::Program,
         IndexEdgeKind::SharedProducer => EdgeKind::SharedProducer,
-        IndexEdgeKind::SchemaTable | IndexEdgeKind::SchemaSequence => return None,
+        IndexEdgeKind::SchemaTable
+        | IndexEdgeKind::SchemaSequence
+        | IndexEdgeKind::SchemaLookup => return None,
     })
 }
 
-/// A degraded reason this version does not know counts as a failed analysis.
-fn degraded_code(reason: DegradedReason) -> u8 {
-    match reason {
+/// The stored code of a degraded reason, or `None` for one that says nothing
+/// about what the store keeps. A reason this version does not know counts as a
+/// failed analysis.
+fn degraded_code(reason: DegradedReason) -> Option<u8> {
+    Some(match reason {
+        // Table operands were not read: the store keeps no table edge, and the
+        // compile key reads no table operand.
+        DegradedReason::TooManyOperands => return None,
         DegradedReason::ParseRecovered => degraded_reason::PARSE_RECOVERED,
         DegradedReason::UnresolvedInclude => degraded_reason::UNRESOLVED_INCLUDE,
         DegradedReason::UnreadableInclude => degraded_reason::UNREADABLE_INCLUDE,
         DegradedReason::PreprocessorLoss => degraded_reason::PREPROCESSOR_LOSS,
         DegradedReason::UnmodelledStatement => degraded_reason::UNMODELLED_STATEMENT,
         _ => degraded_reason::ANALYSIS_FAILED,
-    }
+    })
 }
 
 /// A reason that is not an answer about the workspace counts as unknowable.

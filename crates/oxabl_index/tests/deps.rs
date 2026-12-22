@@ -16,8 +16,10 @@ use oxabl_index::{
     NestedUnresolvedIncludeInput, UnreadableIncludeInput, UnresolvedIncludeInput, build_edge_set,
 };
 use oxabl_parser::Parser;
-use oxabl_schema::Schema;
 use oxabl_schema::test_support::{customer_schema, schema_from_df};
+use oxabl_schema::{
+    CANDIDATES_MAX, DatabaseFile, DatabaseFiles, DatabaseId, OPERANDS_MAX, Schema, SchemaLoader,
+};
 use oxabl_semantic::{AnalysisContext, NullIndex, Semantic, UnresolvedReason, analyze_file};
 use oxabl_workspace::InMemoryFileSystem;
 
@@ -60,7 +62,9 @@ const CHILD_WITH_BUFFER: &str = "CLASS orders.child INHERITS orders.calc-base:\n
 fn analyse(source: &str, schema: &Schema, index: &dyn oxabl_semantic::WorkspaceIndex) -> Semantic {
     let tokens = oxabl_lexer::tokenize(source);
     let program = Parser::new(&tokens, source).parse_program();
-    let mut ctx = AnalysisContext::new(ANALYSED, source, schema, &program.pools).with_index(index);
+    let mut ctx = AnalysisContext::new(ANALYSED, source, schema, &program.pools)
+        .with_dropped_ranges(&program.dropped_ranges)
+        .with_index(index);
     ctx.schema_loaded = !schema.is_empty();
     analyze_file(program.statements, &ctx)
 }
@@ -1045,4 +1049,311 @@ fn a_dynamic_call_with_a_literal_name_is_an_edge_to_that_sequence_only() {
 fn a_plain_sequence_call_is_no_edge_to_every_sequence() {
     let source = "DEFINE VARIABLE i AS INT64 NO-UNDO.\ni = NEXT-VALUE(Cust-Seq).\ni = CURRENT-VALUE(Order-Seq).\n";
     assert!(!sequence_edges(source).contains(&"*".to_string()));
+}
+
+// ----- Two or more databases -----
+
+fn table_df(name: &str, field: &str) -> String {
+    format!("ADD TABLE \"{name}\"\n\nADD FIELD \"{field}\" OF \"{name}\" AS integer\n\n")
+}
+
+/// Each database with the text of its schema file.
+fn databases(databases: &[(&str, String)], aliases: &[(&str, &str)]) -> Schema {
+    let mut fs = InMemoryFileSystem::new();
+    let files: Vec<DatabaseFiles> = databases
+        .iter()
+        .zip(1u32..)
+        .map(|((name, text), id)| {
+            let path = PathBuf::from(format!("/schema/{name}.df"));
+            fs.insert(path.clone(), text.clone());
+            DatabaseFiles {
+                name: (*name).to_owned(),
+                files: vec![DatabaseFile {
+                    id: FileId::new(id),
+                    path,
+                }],
+            }
+        })
+        .collect();
+    let aliases: Vec<(String, DatabaseId)> = aliases
+        .iter()
+        .map(|(alias, database)| {
+            let at = databases.iter().position(|(name, _)| name == database);
+            let at = u8::try_from(at.unwrap()).unwrap();
+            ((*alias).to_owned(), DatabaseId::new(at))
+        })
+        .collect();
+    let (schema, diagnostics) = SchemaLoader::load_databases(&files, &aliases, &fs);
+    assert_eq!(diagnostics, []);
+    schema
+}
+
+/// `dba` and `dbb` both hold `acct` and the sequence `seqab`.
+fn two_databases() -> Schema {
+    let sequence = "ADD SEQUENCE \"seqab\"\n\n";
+    let dba = table_df("acct", "ka")
+        + &table_df("onlya", "x")
+        + &table_df("customer", "name")
+        + &table_df("cust", "c")
+        + sequence;
+    let dbb = table_df("acct", "kb") + &table_df("fab", "f") + sequence;
+    databases(&[("dba", dba), ("dbb", dbb)], &[("app", "dbb")])
+}
+
+fn schema_edges_of(source: &str, schema: &Schema) -> DependencyEdges {
+    let semantic = analyse(source, schema, &NullIndex);
+    build_edge_set(&inputs(&semantic, schema, &[], &[], &[]))
+}
+
+/// The lookup keys and the tables of the edges of `source`.
+fn keys_and_tables(source: &str, schema: &Schema) -> (Vec<String>, Vec<String>) {
+    let edges = schema_edges_of(source, schema);
+    (
+        targets(EdgeKind::SchemaLookup, &edges),
+        targets(EdgeKind::SchemaTable, &edges),
+    )
+}
+
+#[track_caller]
+fn assert_edges(source: &str, schema: &Schema, keys: &[&str], tables: &[&str]) {
+    let (found_keys, found_tables) = keys_and_tables(source, schema);
+    assert_eq!(found_keys, keys, "keys of {source}");
+    assert_eq!(found_tables, tables, "tables of {source}");
+}
+
+#[test]
+fn a_table_edge_names_the_database_of_the_table() {
+    let schema = two_databases();
+    assert_edges(
+        "FIND FIRST dba.acct.",
+        &schema,
+        &["t:dba/acct"],
+        &["dba.acct"],
+    );
+    assert_edges(
+        "DEFINE BUFFER b FOR dbb.acct.",
+        &schema,
+        &["t:dbb/acct"],
+        &["dbb.acct"],
+    );
+}
+
+// A change of either table can change what the name means.
+#[test]
+fn a_name_with_two_answers_has_an_edge_to_each() {
+    let schema = two_databases();
+    assert_edges(
+        "FIND FIRST acct.",
+        &schema,
+        &["t*:acct"],
+        &["dba.acct", "dbb.acct"],
+    );
+    assert_edges(
+        "FIND FIRST xx.acct.",
+        &schema,
+        &["t*:acct", "t:xx/acct"],
+        &["dba.acct", "dbb.acct"],
+    );
+}
+
+#[test]
+fn a_field_position_keeps_the_qualifier_or_the_database_key() {
+    let schema = two_databases();
+    assert_edges(
+        "DISPLAY customer.name.",
+        &schema,
+        &["q:customer", "t*:customer"],
+        &["dba.customer"],
+    );
+    assert_edges("DISPLAY dbb.fa.", &schema, &["t:dbb/fa"], &["dbb.fab"]);
+    // `dbb` is a database and a table of `dba` with the field `fa`, so both
+    // readings have their key.
+    let dba = table_df("dbb", "fa");
+    let with_a_table_dbb = databases(&[("dba", dba), ("dbb", table_df("acct", "k"))], &[]);
+    assert_edges(
+        "DISPLAY dbb.fa.",
+        &with_a_table_dbb,
+        &["t*:dbb", "t:dbb/fa"],
+        &["dba.dbb"],
+    );
+    assert_edges(
+        "IF AVAILABLE dictdb.cust THEN MESSAGE 1.",
+        &schema,
+        &["t:dba/cust"],
+        &["dba.cust"],
+    );
+    assert_edges("DISPLAY app.acct.", &schema, &["t:dbb/acct"], &["dbb.acct"]);
+    assert_edges(
+        "DISPLAY zz.acct.",
+        &schema,
+        &["t*:acct", "t:zz/acct"],
+        &["dba.acct", "dbb.acct"],
+    );
+}
+
+#[test]
+fn a_name_past_the_candidate_cap_has_the_edge_to_any_table() {
+    let many: String = (0..=CANDIDATES_MAX)
+        .map(|n| table_df(&format!("acc{n:02}"), "k"))
+        .collect();
+    let schema = databases(&[("dba", many), ("dbb", table_df("onlyb", "y"))], &[]);
+    assert_edges(
+        "FIND FIRST xx.acc.",
+        &schema,
+        &["t*:acc", "t:xx/acc"],
+        &["*"],
+    );
+}
+
+/// [`assert_edges`] with keys that may stand beside others: the reader of a
+/// statement that the AST does not model looks each of its names up.
+#[track_caller]
+fn assert_operand_edges(source: &str, schema: &Schema, keys: &[&str], tables: &[&str]) {
+    let (found_keys, found_tables) = keys_and_tables(source, schema);
+    for key in keys {
+        assert!(
+            found_keys.iter().any(|found| found == key),
+            "{key} of {source}: {found_keys:?}"
+        );
+    }
+    assert_eq!(found_tables, tables, "tables of {source}");
+}
+
+// Each of these names `dbb.acct` in a place that the AST holds as no record.
+#[test]
+fn a_table_operand_has_its_key_and_its_edge() {
+    let schema = two_databases();
+    assert_operand_edges(
+        "DEFINE NEW SHARED QUERY q FOR dbb.acct.",
+        &schema,
+        &["t:dbb/acct"],
+        &["dbb.acct"],
+    );
+    assert_operand_edges(
+        "FOR EACH dba.onlya BY dbb.acct.kb:\nEND.",
+        &schema,
+        &["t:dba/onlya", "t:dbb/acct"],
+        &["dba.onlya", "dbb.acct"],
+    );
+    assert_operand_edges(
+        "PROCEDURE p:\n  REPEAT i = 1 TO EXTENT(dbb.acct.kb):\n    LEAVE.\n  END.\n\
+         END PROCEDURE.",
+        &schema,
+        &["t:dbb/acct"],
+        &["dbb.acct"],
+    );
+}
+
+#[test]
+fn an_of_operand_has_its_key_and_its_edge() {
+    let dba = table_df("p", "c");
+    let dbb = table_df("q", "c");
+    let schema = databases(&[("dba", dba), ("dbb", dbb)], &[]);
+    for then in [
+        "MESSAGE 1.",
+        "UPDATE v WITH FRAME f EDITING: READKEY. APPLY LASTKEY. END.",
+    ] {
+        let source = format!(
+            "PROCEDURE pr:\n  IF CAN-FIND(FIRST dba.p OF dbb.q) THEN {then}\nEND PROCEDURE."
+        );
+        assert_operand_edges(
+            &source,
+            &schema,
+            &["t:dba/p", "t:dbb/q"],
+            &["dba.p", "dbb.q"],
+        );
+    }
+}
+
+#[test]
+fn a_statement_past_the_operand_cap_has_the_edge_to_any_table() {
+    let schema = two_databases();
+    let source = |columns: usize| {
+        let columns = "dba.onlya.x ".repeat(columns);
+        format!("DISPLAY 1 WITH FRAME f {columns}dbb.acct.kb.")
+    };
+    let under = schema_edges_of(&source(1), &schema);
+    assert_eq!(
+        targets(EdgeKind::SchemaTable, &under),
+        ["dba.onlya", "dbb.acct"]
+    );
+    assert!(under.completeness().is_complete());
+
+    let past = schema_edges_of(&source(OPERANDS_MAX), &schema);
+    assert_eq!(targets(EdgeKind::SchemaTable, &past), ["*", "dba.onlya"]);
+    assert_eq!(
+        past.completeness().reasons(),
+        [DegradedReason::TooManyOperands]
+    );
+}
+
+#[test]
+fn a_sequence_edge_names_the_database_of_the_sequence() {
+    let schema = two_databases();
+    let edges = |source: &str| {
+        let edges = schema_edges_of(source, &schema);
+        (
+            targets(EdgeKind::SchemaLookup, &edges),
+            targets(EdgeKind::SchemaSequence, &edges),
+        )
+    };
+    let (keys, sequences) = edges("MESSAGE NEXT-VALUE(seqab).");
+    assert_eq!(keys, ["s*:seqab"]);
+    assert_eq!(sequences, ["dba.seqab", "dbb.seqab"]);
+    let (keys, sequences) = edges("MESSAGE NEXT-VALUE(seqab, dbb).");
+    assert_eq!(keys, ["s:dbb/seqab"]);
+    assert_eq!(sequences, ["dbb.seqab"]);
+}
+
+#[test]
+fn a_run_time_literal_has_the_run_time_key() {
+    let schema = two_databases();
+    assert_edges(
+        "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nCREATE BUFFER h FOR TABLE \"acct\".",
+        &schema,
+        &["tr:acct"],
+        // The first database that holds the name, as the run-time takes it.
+        &["dba.acct"],
+    );
+}
+
+#[test]
+fn one_database_has_no_lookup_edge() {
+    let schema = customer_schema();
+    let edges = schema_edges_of("FIND FIRST customer.\nDISPLAY zz.customer.", &schema);
+    assert!(targets(EdgeKind::SchemaLookup, &edges).is_empty());
+    assert_eq!(targets(EdgeKind::SchemaTable, &edges), ["customer"]);
+}
+
+// The statements of the compiler runs that name a table (MB04 to MB06). A
+// form that records no key would hide the use from a schema change.
+#[test]
+fn each_statement_form_records_the_key_of_its_table() {
+    let schema = two_databases();
+    let forms = [
+        "CREATE dba.acct.",
+        "DEFINE QUERY q FOR dba.acct.",
+        "OPEN QUERY q FOR EACH dba.acct.",
+        "DELETE dba.acct.",
+        "IF AVAILABLE dba.acct THEN MESSAGE 1.",
+        "DEFINE TEMP-TABLE tt FIELD ka AS INTEGER.\nBUFFER-COPY tt TO dba.acct.",
+        "RELEASE dba.acct.",
+        "VALIDATE dba.acct.",
+        "DEFINE VARIABLE r AS RAW NO-UNDO.\nRAW-TRANSFER r TO dba.acct.",
+        "TRIGGER PROCEDURE FOR WRITE OF dba.acct.",
+        "IF CAN-FIND(FIRST dba.acct) THEN MESSAGE 1.",
+        "DEFINE NEW SHARED BUFFER x FOR dba.acct.",
+        "DEFINE VARIABLE v LIKE dba.acct.ka.",
+        "DEFINE TEMP-TABLE tt LIKE dba.acct.",
+        "ON WRITE OF dba.acct DO:\nEND.",
+        "DEFINE FRAME f dba.acct.ka.",
+        "PROMPT-FOR dba.acct.ka.",
+        "PROCEDURE pr:\nDEFINE PARAMETER BUFFER pb FOR dba.acct.\nEND PROCEDURE.",
+        "DO FOR dba.acct:\nEND.",
+        "FOR EACH dba.acct:\nEND.",
+        "REPEAT FOR dba.acct:\nLEAVE.\nEND.",
+    ];
+    for source in forms {
+        assert_operand_edges(source, &schema, &["t:dba/acct"], &["dba.acct"]);
+    }
 }
