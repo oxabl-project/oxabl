@@ -51,6 +51,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::ABLSEC022;
 use super::handle_support::warning;
 use super::local_values::{Entries, Locals, NOTHING, Solved, SourceId};
+use super::security_support::is_misread_record;
 use super::sensitive_support::{Classified, gives_on};
 use super::syntactic::{Visitor, walk_block};
 use crate::groups;
@@ -636,7 +637,10 @@ fn whole_records(
 ) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for used in effects.record_uses() {
-        if used.kind != RecordUseKind::Input || !matches!(used.table, Table::Database(_)) {
+        if used.kind != RecordUseKind::Input
+            || !matches!(used.table, Table::Database(_))
+            || is_misread_record(ctx, &used.table, used.at, used.statement)
+        {
             continue;
         }
         for field in data.fields_of(&used.table, &used.fields) {

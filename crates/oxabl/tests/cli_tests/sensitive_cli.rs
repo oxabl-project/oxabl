@@ -656,3 +656,25 @@ fn an_input_temp_table_is_a_source_and_a_temp_table_stores_nothing() {
     );
     assert_eq!(stored(&found), ["9: `account.pwd` gets a parameter"]);
 }
+
+/// A table and a variable can have one name, and an include that is checked
+/// alone does not have the declaration of the variable.
+#[test]
+fn an_assignment_to_a_name_of_a_table_stores_no_record() {
+    let set = "ASSIGN account = \"x\"\n  print-q.account = \"\".\naccount = \"y\".\n";
+    let copy = "ASSIGN\n  {1}.f = {2}.f\n  {1}.account = {2}.account.\nSET {1}.account.\n";
+    let temp = "DEFINE TEMP-TABLE a NO-UNDO FIELD f AS CHARACTER FIELD account AS CHARACTER.\n\
+                DEFINE TEMP-TABLE b NO-UNDO LIKE a.\n{copy.i a b}\n";
+    let dir = workspace(
+        CREDENTIALS,
+        &[
+            ("set.i", set),
+            ("copy.i", copy),
+            ("a.p", temp),
+            ("b.p", "ASSIGN account.\n"),
+        ],
+    );
+    let found = check(&dir, STORED);
+    let files: Vec<&str> = found.iter().map(|f| f.split_once(' ').unwrap().0).collect();
+    assert_eq!(files, ["b.p:1"; 3], "{found:?}");
+}

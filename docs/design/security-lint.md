@@ -184,6 +184,7 @@ Every other value is silent. The rule keeps no list of digest and encryption fun
 It is also silent:
 
 - for a temp-table target, which stores nothing;
+- for a whole record that the effects show at `name = value`, and for a statement where a `{...}` reference qualifies a name, as ABLSEC019: a variable or a field can have the name of a table, and an include that is checked alone does not have its declaration;
 - for a source field that is a `credential` itself: it is stored already, as in a password history;
 - for a source field that the same file fills with a value that the rule does not know;
 - for a field with an `ASSIGN` schema trigger, which can change the value before it is stored. A `WRITE` trigger is not read;
