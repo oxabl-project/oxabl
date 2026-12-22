@@ -8,9 +8,10 @@ const state = vi.hoisted(() => ({
   closed: [] as ((document: unknown) => void)[],
   editors: [] as unknown[],
   status: false,
-  commands: new Map<string, () => Promise<void>>(),
+  commands: new Map<string, (...args: unknown[]) => Promise<void>>(),
   messages: [] as string[],
   shown: [] as [string, { line: number; character: number }][],
+  documents: [] as unknown[],
   diagnostics: [] as ((event: unknown) => void)[],
   selections: [] as ((event: unknown) => void)[],
   edits: [] as ((event: unknown) => void)[],
@@ -51,7 +52,7 @@ vi.mock("vscode", () => {
     OverviewRulerLane: { Left: 1 },
     TreeItemCollapsibleState: {},
     commands: {
-      registerCommand: (name: string, run: () => Promise<void>) => {
+      registerCommand: (name: string, run: (...args: unknown[]) => Promise<void>) => {
         state.commands.set(name, run);
         return disposable;
       },
@@ -86,6 +87,9 @@ vi.mock("vscode", () => {
       onDidChangeTextEditorSelection: heard(state.selections),
     },
     workspace: {
+      get textDocuments() {
+        return state.documents;
+      },
       getConfiguration: () => ({ get: (_: string, fallback: unknown) => fallback }),
       onDidChangeConfiguration: ignored,
       onDidChangeTextDocument: heard(state.edits),
@@ -140,6 +144,7 @@ function harness(count = 1) {
   }
   state.messages.length = 0;
   state.shown.length = 0;
+  state.documents = [];
   const uri = { scheme: "file", toString: () => "file:///a.p" };
   const document = { languageId: "abl", uri, version: 1 };
   const editors = Array.from({ length: count }, () => {
@@ -179,6 +184,7 @@ function harness(count = 1) {
   };
   return {
     view,
+    uri,
     server,
     editors,
     analysed,
@@ -323,6 +329,53 @@ describe("TransactionView", () => {
     // An auto save is not the person's.
     await updateThenSave(2);
     expect(t.marked()).toHaveLength(1);
+    t.view.dispose();
+  });
+
+  it("goes nowhere by the ranges of a text that an edit replaced", async () => {
+    const t = harness();
+    t.server.blocks = answer.blocks;
+    await t.analysed();
+    const toStart = () => state.commands.get("oxabl.goToTransactionStart")!();
+    // The status bar and the tree go through this command.
+    const toHeader = () => state.commands.get("oxabl.transactions.reveal")!(t.uri, at(0, 0));
+
+    t.type(0, "\n\n");
+    await toStart();
+    await toHeader();
+    expect(state.shown).toEqual([]);
+    expect(state.messages).toHaveLength(2);
+    expect(state.messages[0]).toContain("has not analysed the last edit");
+
+    await t.analysed();
+    await toStart();
+    await toHeader();
+    expect(state.shown).toHaveLength(2);
+
+    // An answer that an edit overtook is of an older text too.
+    t.server.overtaken = true;
+    await t.analysed();
+    await toStart();
+    expect(state.shown).toHaveLength(2);
+    t.view.dispose();
+  });
+
+  it("goes into no include that has unsaved changes", async () => {
+    const t = harness();
+    const causeFile = { uri: "file:///upd.i", range: { start: at(4, 2), end: at(4, 6) } };
+    t.server.blocks = [{ ...answer.blocks[0], kind: "implicit", causeFile }];
+    await t.analysed();
+    const include = { uri: { toString: () => "file:///upd.i" }, isDirty: true };
+    state.documents = [include];
+    const toCause = () => state.commands.get("oxabl.goToTransactionCause")!();
+
+    await toCause();
+    expect(state.shown).toEqual([]);
+    expect(state.messages.at(-1)).toContain("upd.i has unsaved changes");
+
+    include.isDirty = false;
+    await toCause();
+    expect(state.shown).toEqual([["file:///upd.i", at(4, 2)]]);
     t.view.dispose();
   });
 });

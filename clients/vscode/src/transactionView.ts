@@ -17,6 +17,7 @@ import {
 } from "./transactionModel";
 
 const METHOD = "oxabl/transactionBlocks";
+const NOT_YET = "oxabl has not analysed the last edit of this file. Run the command again in a moment.";
 const VIEW = "oxabl.transactions";
 const REVEAL = "oxabl.transactions.reveal";
 const GO_TO: Record<Destination, string> = {
@@ -71,6 +72,8 @@ function barsIcon(bars: BarColor[], colors: Record<BarColor, string>): vscode.Ur
 export class TransactionView implements vscode.Disposable, vscode.TreeDataProvider<TreeNode> {
   /** The last answer of each open file, by URI. */
   private readonly answers = new Map<string, Answer>();
+  /** The files whose last answer is of the text as it is now. */
+  private readonly current = new Set<string>();
   /** The newest request of each URI: an older answer that arrives late is dropped. */
   private readonly requested = new Map<string, number>();
   private requests = 0;
@@ -111,7 +114,10 @@ export class TransactionView implements vscode.Disposable, vscode.TreeDataProvid
       this.status,
       this.changed,
       this.tree,
-      vscode.commands.registerCommand(REVEAL, (uri: vscode.Uri, at: Pos) => this.reveal(uri, at)),
+      // The status bar and the tree.
+      vscode.commands.registerCommand(REVEAL, (uri: vscode.Uri, at: Pos) =>
+        this.current.has(uri.toString()) ? this.reveal(uri, at) : void vscode.window.showInformationMessage(NOT_YET),
+      ),
       vscode.commands.registerCommand(GO_TO.start, () => this.goTo("start")),
       vscode.commands.registerCommand(GO_TO.cause, () => this.goTo("cause")),
       vscode.languages.onDidChangeDiagnostics((event) => {
@@ -139,8 +145,10 @@ export class TransactionView implements vscode.Disposable, vscode.TreeDataProvid
       }),
       vscode.workspace.onDidChangeTextDocument(({ document, contentChanges, reason }) => {
         if (contentChanges.length > 0) {
+          const key = document.uri.toString();
+          this.current.delete(key);
           // A reason is an undo or a redo.
-          this.news.get(document.uri.toString())?.edit({ changes: contentChanges, reverts: reason !== undefined });
+          this.news.get(key)?.edit({ changes: contentChanges, reverts: reason !== undefined });
         }
       }),
       vscode.workspace.onWillSaveTextDocument(({ document, reason }) => {
@@ -209,6 +217,7 @@ export class TransactionView implements vscode.Disposable, vscode.TreeDataProvid
 
   private forget(key: string): void {
     this.answers.delete(key);
+    this.current.delete(key);
     this.requested.delete(key);
     this.news.delete(key);
   }
@@ -251,9 +260,12 @@ export class TransactionView implements vscode.Disposable, vscode.TreeDataProvid
     }
     if (answer) {
       this.answers.set(key, answer);
-      // An answer for an older text cannot be compared: another request follows the edit.
+      // An answer for an older text places nothing and cannot be compared: another request follows the edit.
       if (document.version === version) {
+        this.current.add(key);
         this.compare(document, answer);
+      } else {
+        this.current.delete(key);
       }
       void vscode.commands.executeCommand("setContext", "oxabl.transactions.available", true);
     } else {
@@ -324,15 +336,30 @@ export class TransactionView implements vscode.Disposable, vscode.TreeDataProvid
   private async goTo(to: Destination): Promise<void> {
     const editor = vscode.window.activeTextEditor;
     const answer = this.activeAnswer();
-    const found =
-      editor && answer
-        ? destinationAt(answer, editor.selection.active, to)
-        : { message: "oxabl has no transaction view of this file." };
+    if (!editor || !answer) {
+      void vscode.window.showInformationMessage("oxabl has no transaction view of this file.");
+      return;
+    }
+    if (!this.current.has(editor.document.uri.toString())) {
+      void vscode.window.showInformationMessage(NOT_YET);
+      return;
+    }
+    const found = destinationAt(answer, editor.selection.active, to);
     if ("message" in found) {
       void vscode.window.showInformationMessage(found.message);
-    } else if (editor) {
-      await this.reveal(found.uri ? vscode.Uri.parse(found.uri) : editor.document.uri, found.at);
+      return;
     }
+    const uri = found.uri ? vscode.Uri.parse(found.uri) : editor.document.uri;
+    // The place is one of the saved include.
+    const other = found.uri && vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uri.toString());
+    if (other && other.isDirty) {
+      const name = uri.toString().split("/").pop();
+      void vscode.window.showInformationMessage(
+        `${name} has unsaved changes, so the line of the statement is not certain. Save it and run the command again.`,
+      );
+      return;
+    }
+    await this.reveal(uri, found.at);
   }
 
   private async reveal(uri: vscode.Uri, at: Pos): Promise<void> {

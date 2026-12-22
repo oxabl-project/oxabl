@@ -72,7 +72,10 @@ Every other answer is a message and the cursor stays:
 - No place for the cause: a preprocessor name or an include argument wrote it.
 - No answer for the file (diagnostics are off, the server is older, or none arrived yet).
 
-The commands read the last answer of the file. They start no analysis.
+The commands read the last answer of the file. They start no analysis. They never go by the lines of an older text:
+
+- After an edit, and until the answer for the new text is there, a command says that oxabl has not analysed the last edit. So does a click on the status bar or on a row of the tree. The ranges are not carried over the edit, as the marks are: an edit can also change which block the cursor is in.
+- When the cause is in an include that has unsaved changes, the command asks for a save.
 
 ## The moment a transaction begins
 
