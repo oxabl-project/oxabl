@@ -9,7 +9,9 @@ server sets `documentRangeFormattingProvider` to `{ "rangesSupport": true }`.
 ## What a selection formats
 
 The formatter works per source line. It sets the indentation of each line from
-the blocks around the line, and it keeps the text of the line. So the server
+the blocks around the line, and it keeps the text of the line apart from small
+edits inside it (keyword case, the space before a period, a comma and a block
+colon: `docs/design/style-guide.md`). So the server
 does not format a selection alone. It formats the whole file and keeps the
 output of some lines. This is what `oxabl_formatter::format_ranges` does. The
 shared `FormatPipeline::format_ranges` calls it.

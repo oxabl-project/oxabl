@@ -7,9 +7,9 @@
 //! ## Emit mechanism (Fable finding 4, generalized)
 //!
 //! Rather than reconstruct each statement token-by-token, the printer works at
-//! **line granularity**: every physical source line is preserved and only its
-//! *leading whitespace* is rewritten. A line's indentation comes from the
-//! innermost AST node governing it:
+//! **line granularity**: every physical source line is preserved, its *leading
+//! whitespace* is rewritten and its content takes the in-place token rules. A
+//! line's indentation comes from the innermost AST node governing it:
 //!
 //! - a line on which a statement **starts** takes that statement's block depth
 //!   (the shallowest, if several start there — the leading token belongs to the
@@ -41,6 +41,7 @@ use oxabl_style::StyleGuide;
 use crate::attach::CommentMap;
 use crate::ir::LineBuf;
 use crate::keywords;
+use crate::punctuation;
 use crate::tree::{children_with_deltas, is_prefix_wrapper, property_accessors, typed_end_keyword};
 
 /// A physical source line with its measured leading indent and content
@@ -158,6 +159,8 @@ fn collect(
     block_ends: &mut Vec<(usize, usize)>,
     head_depth: &mut HashMap<NodeId, usize>,
     accessors: &mut Vec<AccessorLines>,
+    colons: &mut Vec<usize>,
+    source: &str,
     toks: &[Token],
 ) {
     let fl = line_index(line_starts, stmt.span.start as usize);
@@ -170,10 +173,12 @@ fn collect(
             _ => *slot = Some((depth, fl)),
         }
     }
+    colons.extend(punctuation::header_colon(pools, stmt, source, toks));
     if let Some(ty) = typed_end_keyword(&stmt.kind) {
         typed_ends.push((ll, ty));
     }
     for a in property_accessors(pools, stmt, toks) {
+        colons.push(a.colon);
         accessors.push(AccessorLines {
             head: a.head,
             head_line: line_index(line_starts, a.head),
@@ -233,6 +238,8 @@ fn collect(
                 block_ends,
                 head_depth,
                 accessors,
+                colons,
+                source,
                 toks,
             );
         }
@@ -300,6 +307,7 @@ pub(crate) fn print(
     let mut block_ends: Vec<(usize, usize)> = Vec::new();
     let mut head_depth: HashMap<NodeId, usize> = HashMap::new();
     let mut accessors: Vec<AccessorLines> = Vec::new();
+    let mut colons: Vec<usize> = Vec::new();
 
     for stmt in program.top_level() {
         collect(
@@ -314,6 +322,8 @@ pub(crate) fn print(
             &mut block_ends,
             &mut head_depth,
             &mut accessors,
+            &mut colons,
+            source,
             toks,
         );
     }
@@ -625,12 +635,37 @@ pub(crate) fn print(
     // multi-line tokens (strings, includes, block comments) intact as one token
     // each.
 
-    // Keyword recasing/abbreviation (U5) — driven by the whole-source
-    // tokenization so multi-line block comments stay a single comment token and
-    // their interior is never mistaken for keywords. No-op under a preserving
-    // style. Edits are applied per line, right-to-left, to keep offsets valid.
+    // In-place token edits, per line: the white space before punctuation, and
+    // keyword recasing/abbreviation (U5). Both read the whole-source
+    // tokenization, so a multi-line block comment stays a single comment token
+    // and its interior is never mistaken for code.
+    let mut edits: Vec<Vec<(usize, usize, String)>> = vec![Vec::new(); n];
+    let mut edit = |start: usize, end: usize, new_text: String| {
+        let li = line_index(&line_starts, start);
+        let cs = content_starts[li];
+        // Leading white space is the indent's, also before a `.` or `,` that
+        // follows a line comment's line feed.
+        if start < cs {
+            return;
+        }
+        let len = end - start;
+        // A change of width before a tab in a string changes the string.
+        if new_text.len() != len && tab_at[li].is_some_and(|tab| start < tab) {
+            return;
+        }
+        let col = start - cs;
+        if col + len <= content[li].len() {
+            edits[li].push((col, len, new_text));
+        }
+    };
+
+    colons.sort_unstable();
+    for gap in punctuation::joins(source, toks, &colons) {
+        edit(gap.start, gap.end, String::new());
+    }
+
+    // Recasing is a no-op under a preserving style.
     if keywords::wants_transform(style) {
-        let mut edits: Vec<Vec<(usize, usize, String)>> = vec![Vec::new(); n];
         let is_name = keywords::name_uses(source, toks, program);
         let var_heads = keywords::var_statements(source, toks);
         for (ti, t) in toks.iter().enumerate() {
@@ -642,30 +677,17 @@ pub(crate) fn print(
             }
             let raw = t.slice(source);
             let new_text = keywords::transform_token(raw, t.kind, !var_heads[ti], style);
-            if new_text == raw {
-                continue;
-            }
-            let start = t.start as usize;
-            let end = t.end as usize;
-            let li = line_index(&line_starts, start);
-            let cs = content_starts[li];
-            if start < cs {
-                continue;
-            }
-            if new_text.len() != raw.len() && tab_at[li].is_some_and(|tab| start < tab) {
-                continue;
-            }
-            let col = start - cs;
-            let len = end - start;
-            if col + len <= content[li].len() {
-                edits[li].push((col, len, new_text));
+            if new_text != raw {
+                edit(t.start as usize, t.end as usize, new_text);
             }
         }
-        for (li, es) in edits.iter_mut().enumerate() {
-            es.sort_by_key(|e| e.0);
-            for (col, len, new_text) in es.iter().rev() {
-                content[li].replace_range(*col..*col + *len, new_text);
-            }
+    }
+
+    // Applied right-to-left, to keep the offsets of a line valid.
+    for (li, es) in edits.iter_mut().enumerate() {
+        es.sort_by_key(|e| e.0);
+        for (col, len, new_text) in es.iter().rev() {
+            content[li].replace_range(*col..*col + *len, new_text);
         }
     }
 
