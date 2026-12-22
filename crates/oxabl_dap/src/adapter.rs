@@ -125,7 +125,10 @@ impl<W: Write> Adapter<W> {
             if !self.take_items() {
                 break;
             }
-            self.tick();
+            // A disconnect ends the program, and nothing is left to read from the session.
+            if !self.done {
+                self.tick();
+            }
         }
         self.shut_down();
     }
