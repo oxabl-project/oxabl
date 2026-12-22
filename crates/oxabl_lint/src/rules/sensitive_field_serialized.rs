@@ -38,7 +38,7 @@ use rustc_hash::FxHashMap;
 
 use super::ABLSEC021;
 use super::handle_support::warning;
-use super::local_values::{Locals, NOTHING, Solved, SourceId};
+use super::local_values::{Entries, Locals, NOTHING, Solved, SourceId};
 use super::sensitive_support::{Classified, LIKE_CHAIN_MAX};
 use super::syntactic::{Visitor, walk_block};
 use crate::groups;
@@ -434,7 +434,7 @@ pub fn check_shared(
     }
     let mut data = Classified::declared(program, ctx);
     let flow = shared.flow(program, ctx);
-    let locals = Locals::new(program, ctx, flow, tokens);
+    let locals = Locals::new(program, ctx, flow, tokens, Entries::default());
     // A handle of data with no classified field gives nothing, so that a join
     // with such a path holds nothing.
     let fields: Vec<BTreeSet<SourceId>> = found

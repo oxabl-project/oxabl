@@ -1,6 +1,6 @@
 # Security rules
 
-The `security` group holds rules about what a program may do to the database and its sensitive data: switch off its triggers, write a metaschema table, write a table that the project reserves for some of its programs, or send a classified field out of the database. Issue #942 is the plan for the whole group, which also has sink, taint and reachability rules. This document records what the group does now.
+The `security` group holds rules about what a program may do to the database and its sensitive data: switch off its triggers, write a metaschema table, write a table that the project reserves for some of its programs, send a classified field out of the database, or store a credential as it is given. Issue #942 is the plan for the whole group, which also has sink, taint and reachability rules. This document records what the group does now.
 
 ## The group
 
@@ -20,6 +20,7 @@ The `security` group holds rules about what a program may do to the database and
 | ABLSEC019 | `table-write-policy` | medium |
 | ABLSEC020 | `sensitive-field-logged` | medium |
 | ABLSEC021 | `sensitive-field-serialized` | medium |
+| ABLSEC022 | `credential-stored-plain` | high |
 
 ## Field classes
 
@@ -162,6 +163,34 @@ It is silent:
 - for a JSON or XML object of the program, whose `WRITE-JSON` writes what the program put there.
 
 The issue also asks which entry point returns the data. That needs reachability across files, which the group does not have yet (#942), so a record that an entry point returns as an `OUTPUT` parameter is not reported.
+
+## ABLSEC022 `credential-stored-plain` (#810)
+
+It reports a statement that stores a value in a field of the database that has the class `credential`, where the source of the value is known and no digest or encryption function made it. The severity is high: who reads the database, a dump or a backup then has the credential. With no `credential` field it does nothing.
+
+The rule reports only a source that it knows:
+
+| Source | Forms |
+|---|---|
+| A literal | A string or a number. `""`, `?` and zero clear the field and are not reported |
+| A value from the screen | `UPDATE` and `SET` of the field, `UPDATE`, `SET`, `INSERT` and `ASSIGN` of a whole record that holds it, `ASSIGN field.`, `INPUT name`, `SCREEN-VALUE` and `INPUT-VALUE` |
+| A parameter | An `INPUT` or `INPUT-OUTPUT` parameter of the routine, and a field of a temp-table that is an input parameter |
+| Another field | A field of the database that is not a `credential`, and a temp-table field that the file fills with one of the sources above |
+
+The source stays the source through a built-in function that gives a part or another form of it (as for ABLSEC020, so also `HEX-ENCODE` and `BASE64-ENCODE`), through a concatenation and `IF ... THEN ... ELSE`, and through a local variable or parameter that holds it on every path. A screen `UPDATE`, `SET` or `ASSIGN` of a variable makes the variable a screen value.
+
+Every other value is silent. The rule keeps no list of digest and encryption functions: what `ENCODE`, `MESSAGE-DIGEST`, `SHA1-DIGEST`, `ENCRYPT`, a function or a method of the project, or any other call returns is a value that the rule does not know. A concatenation or an `IF` with one such part is silent too.
+
+It is also silent:
+
+- for a temp-table target, which stores nothing;
+- for a source field that is a `credential` itself: it is stored already, as in a password history;
+- for a source field that the same file fills with a value that the rule does not know;
+- for a field with an `ASSIGN` schema trigger, which can change the value before it is stored. A `WRITE` trigger is not read;
+- for `IMPORT`, `BUFFER-COPY` without an `ASSIGN` clause, and a dynamic write;
+- for `INPUT FRAME f name`, which the parser does not read yet.
+
+A screen value and a parameter are reported although a trigger of the widget, or the caller, can have changed them: the file does not show that. A project turns the rule off for a directory with a `[[workspace.lint.overrides]]` entry.
 
 ## Lessons that bind later rules
 

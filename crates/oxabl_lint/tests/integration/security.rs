@@ -114,6 +114,7 @@ fn every_security_rule_has_a_help_text_and_a_security_severity() {
         })
         .collect();
     let medium = Some(SecuritySeverity::Medium);
+    let high = Some(SecuritySeverity::High);
     assert_eq!(
         rules,
         [
@@ -122,6 +123,7 @@ fn every_security_rule_has_a_help_text_and_a_security_severity() {
             ("ABLSEC019", "table-write-policy", medium),
             ("ABLSEC020", "sensitive-field-logged", medium),
             ("ABLSEC021", "sensitive-field-serialized", medium),
+            ("ABLSEC022", "credential-stored-plain", high),
         ]
     );
 }

@@ -40,7 +40,7 @@ use rustc_hash::FxHashMap;
 
 use super::ABLSEC020;
 use super::handle_support::warning;
-use super::local_values::{Locals, NOTHING, Solved, SourceId};
+use super::local_values::{Entries, Locals, NOTHING, Solved, SourceId};
 use super::sensitive_support::Classified;
 use super::syntactic::{Visitor, walk_block};
 use crate::groups;
@@ -182,7 +182,7 @@ pub fn check_shared(
         return Vec::new();
     }
     let flow = shared.flow(program, ctx);
-    let locals = Locals::new(program, ctx, flow, tokens);
+    let locals = Locals::new(program, ctx, flow, tokens, Entries::default());
     let value_of = |expr: ExprId, held: &dyn Fn(&str) -> SourceId| {
         let mut out = BTreeMap::new();
         data.carried(ctx.pools, expr, held, &mut out);

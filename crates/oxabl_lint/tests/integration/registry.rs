@@ -201,6 +201,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
                 "security",
                 warning
             ),
+            ("ABLSEC022", "credential-stored-plain", "security", warning),
         ]
     );
     for rule in registry

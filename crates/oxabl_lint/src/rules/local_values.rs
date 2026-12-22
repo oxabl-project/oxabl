@@ -5,12 +5,16 @@
 //! one, so a finding through a variable is no guess. Where paths give two
 //! sources, the first of them is kept: both are sources.
 //!
-//! A variable is followed when the routine declares it, no other routine names
-//! it, it is `NO-UNDO`, and it is no array and not shared. Any statement that
-//! names it and is not known to only read it ends what it holds.
+//! A variable is followed when the routine declares it, every other routine
+//! that names it declares its own, it is `NO-UNDO`, and it is no array and not
+//! shared. Any statement that names it and is not known to only read it ends
+//! what it holds. A rule can also name a source for a parameter at the start of
+//! its routine, and for a variable that the screen fills ([`Entries`]).
 
-use oxabl_ast::{ExprId, ExpressionKind, NodeId, Span, Statement, StatementKind, StreamDirection};
-use oxabl_ast::{StmtList, StreamOperation, StreamTarget};
+use oxabl_ast::{
+    ExprId, ExprList, ExpressionKind, NodeId, Span, Statement, StatementKind, StreamDirection,
+};
+use oxabl_ast::{ParameterDirection, ParameterType, StmtList, StreamOperation, StreamTarget};
 use oxabl_flow::dataflow::{Analysis, Direction, Limits, Solution, default_budget, solve_bounded};
 use oxabl_flow::{Cfg, Edge, EdgeKind, FileFlow, NodeIx, NodeKind, UnitId};
 use oxabl_lexer::{Kind, Token};
@@ -35,10 +39,24 @@ const SOLVE_WORK_MAX: usize = 1 << 22;
 /// variable by its name.
 pub(super) type ValueOf<'a> = dyn Fn(ExprId, &dyn Fn(&str) -> SourceId) -> SourceId + 'a;
 
+/// The sources that no expression shows. [`NOTHING`] for one that the rule
+/// does not count.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Entries {
+    /// What an `INPUT` or `INPUT-OUTPUT` parameter holds at the start.
+    pub parameter: SourceId,
+    /// What `UPDATE`, `SET` and `ASSIGN name.` give a variable.
+    pub screen: SourceId,
+}
+
 /// What a statement does to the variables it names.
 #[derive(Debug)]
 enum Shape {
     Assign(Vec<(ExprId, ExprId)>),
+    /// `UPDATE` or `SET`: the screen fills these.
+    Input(Vec<String>),
+    /// `ASSIGN name.`: the screen fills each variable that it names.
+    ScreenAssign,
     /// It reads the variables it names, other than these.
     Reads(Vec<String>),
     /// `OUTPUT TO` or `OUTPUT CLOSE` of the unnamed stream: whether the output
@@ -59,13 +77,78 @@ struct Stmt {
 struct Collect {
     statements: FxHashMap<NodeId, Stmt>,
     starts: Vec<u32>,
-    /// The name and statement of each variable that can be followed.
-    declared: Vec<(String, Span)>,
+    /// The variables and parameters that can be followed.
+    declared: Vec<Declared>,
+}
+
+struct Declared {
+    name: String,
+    at: Span,
+    parameter: bool,
 }
 
 struct Walk<'a, 'c> {
     ctx: &'a AnalysisContext<'c>,
+    /// Whether a parameter is followed.
+    parameters: bool,
     out: Collect,
+}
+
+impl Walk<'_, '_> {
+    fn variable(&mut self, stmt: &Statement) {
+        let StatementKind::VariableDeclaration {
+            name,
+            no_undo,
+            extent,
+            is_new_shared,
+            is_shared,
+            is_new_global_shared,
+            ..
+        } = &stmt.kind
+        else {
+            return;
+        };
+        let shared = *is_new_shared || *is_shared || *is_new_global_shared;
+        if *no_undo && extent.is_none() && !shared {
+            let name = self.ctx.pools.name(name.name).to_ascii_lowercase();
+            self.out.declared.push(Declared {
+                name,
+                at: stmt.span,
+                parameter: false,
+            });
+        }
+    }
+
+    /// The names among `targets` that stand alone.
+    fn variables_of(&self, targets: ExprList) -> Vec<String> {
+        let pools = self.ctx.pools;
+        pools
+            .exprs(targets)
+            .iter()
+            .filter_map(|&target| match &pools.expr(target).kind {
+                ExpressionKind::Identifier(i) => Some(pools.name(i.name).to_ascii_lowercase()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn parameter(&mut self, stmt: &Statement) {
+        let StatementKind::DefineParameter {
+            direction: ParameterDirection::Input | ParameterDirection::InputOutput,
+            param_type: ParameterType::Variable { name, extent, .. },
+        } = &stmt.kind
+        else {
+            return;
+        };
+        if self.parameters && extent.is_none() {
+            let name = self.ctx.pools.name(name.name).to_ascii_lowercase();
+            self.out.declared.push(Declared {
+                name,
+                at: stmt.span,
+                parameter: true,
+            });
+        }
+    }
 }
 
 impl Visitor for Walk<'_, '_> {
@@ -74,22 +157,29 @@ impl Visitor for Walk<'_, '_> {
         let name = |id| pools.name(id).to_ascii_lowercase();
         self.out.starts.push(stmt.span.start);
         let shape = match &stmt.kind {
-            StatementKind::VariableDeclaration {
-                name: variable,
-                no_undo,
-                extent,
-                is_new_shared,
-                is_shared,
-                is_new_global_shared,
-                ..
-            } => {
-                let shared = *is_new_shared || *is_shared || *is_new_global_shared;
-                if *no_undo && extent.is_none() && !shared {
-                    self.out.declared.push((name(variable.name), stmt.span));
-                }
+            StatementKind::VariableDeclaration { .. } => {
+                self.variable(stmt);
                 Shape::Reads(Vec::new())
             }
+            StatementKind::DefineParameter { .. } => {
+                self.parameter(stmt);
+                Shape::Reads(Vec::new())
+            }
+            StatementKind::Method { parameters, .. }
+            | StatementKind::Constructor { parameters, .. } => {
+                // The walk does not visit the parameters of a signature.
+                for parameter in pools.stmt_iter(*parameters) {
+                    self.parameter(parameter);
+                }
+                Shape::Other
+            }
+            StatementKind::Update { targets, .. } | StatementKind::Set { targets, .. } => {
+                Shape::Input(self.variables_of(*targets))
+            }
             StatementKind::Assignment { target, value } => Shape::Assign(vec![(*target, *value)]),
+            StatementKind::Assign { assignments } if pools.assigns(*assignments).is_empty() => {
+                Shape::ScreenAssign
+            }
             StatementKind::Assign { assignments } => Shape::Assign(
                 pools
                     .assigns(*assignments)
@@ -147,7 +237,13 @@ pub(super) struct Locals<'a, 'c> {
     tokens: &'a [Token],
     collect: Collect,
     /// The followed variables of each routine.
-    units: FxHashMap<UnitId, Vec<String>>,
+    units: FxHashMap<UnitId, Vec<Followed>>,
+    entries: Entries,
+}
+
+struct Followed {
+    name: String,
+    parameter: bool,
 }
 
 impl<'a, 'c> Locals<'a, 'c> {
@@ -156,9 +252,11 @@ impl<'a, 'c> Locals<'a, 'c> {
         ctx: &'a AnalysisContext<'c>,
         flow: &FileFlow,
         tokens: &'a [Token],
+        entries: Entries,
     ) -> Self {
         let mut walk = Walk {
             ctx,
+            parameters: entries.parameter != NOTHING,
             out: Collect::default(),
         };
         walk_block(&mut walk, ctx.pools, program);
@@ -170,6 +268,7 @@ impl<'a, 'c> Locals<'a, 'c> {
             tokens,
             collect,
             units,
+            entries,
         }
     }
 
@@ -184,12 +283,25 @@ impl<'a, 'c> Locals<'a, 'c> {
         let index: FxHashMap<&str, usize> = names
             .iter()
             .enumerate()
-            .map(|(i, name)| (name.as_str(), i))
+            .map(|(i, local)| (local.name.as_str(), i))
             .collect();
+        let mut start: Vec<SourceId> = names
+            .iter()
+            .map(|local| {
+                if local.parameter {
+                    self.entries.parameter
+                } else {
+                    NOTHING
+                }
+            })
+            .collect();
+        // The output goes to the terminal at the start.
+        start.push(NOTHING);
         let problem = Problem {
             locals: self,
             value_of,
             index,
+            start,
         };
         let limits = Limits {
             visits: default_budget(cfg),
@@ -213,13 +325,14 @@ impl<'a, 'c> Locals<'a, 'c> {
     }
 }
 
-/// The variables that each routine declares and no other routine names.
+/// The variables that each routine declares, where every routine that names
+/// one declares its own.
 fn followed(
     ctx: &AnalysisContext,
     flow: &FileFlow,
     tokens: &[Token],
-    declared: &[(String, Span)],
-) -> FxHashMap<UnitId, Vec<String>> {
+    declared: &[Declared],
+) -> FxHashMap<UnitId, Vec<Followed>> {
     // Routines nest, so the innermost one is the last to start.
     let mut spans: Vec<(Span, UnitId)> = flow
         .units()
@@ -235,10 +348,13 @@ fn followed(
             .find(|(span, _)| at < span.end)
             .map(|(_, unit)| *unit)
     };
-    let mut owners: FxHashMap<&str, FxHashSet<Option<UnitId>>> = declared
-        .iter()
-        .map(|(name, span)| (name.as_str(), FxHashSet::from_iter([unit_at(span.start)])))
-        .collect();
+    // For each name: the routines that declare it, and whether as a parameter.
+    let mut owners: FxHashMap<&str, FxHashMap<Option<UnitId>, bool>> = FxHashMap::default();
+    for one in declared {
+        let units = owners.entry(one.name.as_str()).or_default();
+        units.insert(unit_at(one.at.start), one.parameter);
+    }
+    let mut shared: FxHashSet<&str> = FxHashSet::default();
     let mut folded = String::new();
     for token in tokens {
         if matches!(token.kind, Kind::Comment | Kind::StringLiteral) {
@@ -251,17 +367,24 @@ fn followed(
                 .unwrap_or_default(),
         );
         folded.make_ascii_lowercase();
-        if let Some(units) = owners.get_mut(folded.as_str()) {
-            units.insert(unit_at(token.start));
+        if let Some((name, units)) = owners.get_key_value(folded.as_str())
+            && !units.contains_key(&unit_at(token.start))
+        {
+            shared.insert(name);
         }
     }
-    let mut out: FxHashMap<UnitId, Vec<String>> = FxHashMap::default();
-    for (name, units) in owners {
-        let mut units = units.into_iter();
-        if let (Some(Some(unit)), None) = (units.next(), units.next()) {
-            let names = out.entry(unit).or_default();
+    let mut out: FxHashMap<UnitId, Vec<Followed>> = FxHashMap::default();
+    for (name, units) in owners.iter().filter(|(name, _)| !shared.contains(*name)) {
+        for (unit, &parameter) in units {
+            let Some(unit) = unit else {
+                continue;
+            };
+            let names = out.entry(*unit).or_default();
             if names.len() < LOCALS_PER_UNIT_MAX {
-                names.push(name.to_string());
+                names.push(Followed {
+                    name: name.to_string(),
+                    parameter,
+                });
             }
         }
     }
@@ -273,6 +396,8 @@ struct Problem<'s, 'a, 'c> {
     locals: &'s Locals<'a, 'c>,
     value_of: &'s ValueOf<'s>,
     index: FxHashMap<&'s str, usize>,
+    /// The facts at the start of the routine.
+    start: Vec<SourceId>,
 }
 
 /// The facts before each node of one routine.
@@ -340,6 +465,15 @@ impl Problem<'_, '_, '_> {
         }
     }
 
+    /// End what each variable that `tokens` name holds.
+    fn end_named(&self, tokens: &[Token], fact: &mut [SourceId]) {
+        for token in tokens {
+            if let Some(i) = self.slot(token) {
+                fact[i] = NOTHING;
+            }
+        }
+    }
+
     fn step(&self, stmt: &Stmt, is_end: bool, fact: &mut [SourceId]) {
         if is_end {
             return;
@@ -361,15 +495,24 @@ impl Problem<'_, '_, '_> {
                     }
                 }
             }
-            Shape::Redirect(on) => fact[output] = SourceId::from(*on),
-            Shape::Call => fact[output] = NOTHING,
-            Shape::Other => {
-                for token in head {
-                    if let Some(i) = self.slot(token) {
-                        fact[i] = NOTHING;
+            Shape::Input(targets) => {
+                self.end_named(head, fact);
+                for name in targets {
+                    if let Some(i) = self.slot_of(name) {
+                        fact[i] = self.locals.entries.screen;
                     }
                 }
             }
+            Shape::ScreenAssign => {
+                for token in head {
+                    if let Some(i) = self.slot(token) {
+                        fact[i] = self.locals.entries.screen;
+                    }
+                }
+            }
+            Shape::Redirect(on) => fact[output] = SourceId::from(*on),
+            Shape::Call => fact[output] = NOTHING,
+            Shape::Other => self.end_named(head, fact),
         }
         // An `OUTPUT` argument of any call writes the variable.
         let mut passes = false;
@@ -394,7 +537,7 @@ impl Analysis for Problem<'_, '_, '_> {
     }
 
     fn boundary(&self, _cfg: &Cfg) -> Self::Fact {
-        vec![NOTHING; self.index.len() + 1]
+        self.start.clone()
     }
 
     fn join(&self, acc: &mut Self::Fact, other: &Self::Fact) {

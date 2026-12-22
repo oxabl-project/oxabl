@@ -151,6 +151,19 @@ impl<'a> Classified<'a> {
 
     /// The classified fields that a record of `table` holds, among `list`.
     pub(super) fn of_record(&mut self, table: &Table, list: &FieldList) -> Vec<SourceId> {
+        self.classified_of(table, list)
+            .into_iter()
+            .map(|(field, classes)| self.intern(table, &field, classes))
+            .collect()
+    }
+
+    /// The names of those fields, folded.
+    pub(super) fn fields_of(&self, table: &Table, list: &FieldList) -> Vec<String> {
+        let found = self.classified_of(table, list);
+        found.into_iter().map(|(field, _)| field).collect()
+    }
+
+    fn classified_of(&self, table: &Table, list: &FieldList) -> Vec<(String, ClassSet)> {
         let mut found: BTreeMap<String, ClassSet> = BTreeMap::new();
         match table {
             Table::Database(name) => self.add_table(table_of(name), &mut found),
@@ -187,7 +200,6 @@ impl<'a> Classified<'a> {
                 FieldList::Except(names) => !named(names, field),
                 FieldList::Only(names) => named(names, field),
             })
-            .map(|(field, classes)| self.intern(table, &field, classes))
             .collect()
     }
 
@@ -287,7 +299,7 @@ impl<'a> Classified<'a> {
 
 /// Whether a built-in function returns the value of its argument `at`, or a
 /// part or another form of it.
-fn gives_on(function: &str, at: usize) -> bool {
+pub(super) fn gives_on(function: &str, at: usize) -> bool {
     const FIRST: &[&str] = &[
         "absolute",
         "add-interval",

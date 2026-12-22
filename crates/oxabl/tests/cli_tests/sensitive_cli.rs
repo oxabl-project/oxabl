@@ -25,6 +25,30 @@ ADD FIELD "city" OF "person" AS character
   POSITION 5
   ORDER 40
 
+ADD TABLE "account"
+  AREA "Schema Area"
+
+ADD FIELD "name" OF "account" AS character
+  POSITION 2
+  ORDER 10
+
+ADD FIELD "pwd" OF "account" AS character
+  POSITION 3
+  ORDER 20
+
+ADD FIELD "pin" OF "account" AS integer
+  POSITION 4
+  ORDER 30
+
+ADD FIELD "oldpwd" OF "account" AS character
+  POSITION 5
+  ORDER 40
+
+ADD FIELD "apikey" OF "account" AS character
+  POSITION 6
+  ORDER 50
+  FIELD-TRIGGER "ASSIGN" NO-OVERRIDE PROCEDURE "trig/apikey.p" CRC "?"
+
 .
 "#;
 
@@ -245,6 +269,38 @@ fn a_variable_that_the_routine_does_not_own_alone_is_not_followed() {
 }
 
 #[test]
+fn a_screen_assign_ends_what_a_variable_holds() {
+    let found = program(
+        LOGGED,
+        "DEFINE VARIABLE typed AS CHARACTER NO-UNDO.\n\
+         typed = person.ssn.\n\
+         ASSIGN typed.\n\
+         MESSAGE typed.\n",
+    );
+    assert_eq!(found, [] as [&str; 0]);
+}
+
+#[test]
+fn each_routine_that_declares_a_name_has_its_own_variable() {
+    let found = program(
+        LOGGED,
+        "PROCEDURE one:\n\
+           DEFINE VARIABLE held AS CHARACTER NO-UNDO.\n\
+           held = person.ssn.\n\
+           MESSAGE held.\n\
+         END PROCEDURE.\n\
+         PROCEDURE two:\n\
+           DEFINE VARIABLE held AS CHARACTER NO-UNDO.\n\
+           MESSAGE held.\n\
+         END PROCEDURE.\n",
+    );
+    assert_eq!(
+        found,
+        ["a.p:5 This `MESSAGE` writes the classified field `person.ssn` (pii, held by `held`)"]
+    );
+}
+
+#[test]
 fn a_temp_table_like_the_table_holds_its_classes() {
     let found = program(
         LOGGED,
@@ -402,4 +458,201 @@ fn a_file_that_hides_a_field_through_a_handle_is_not_judged() {
          TEMP-TABLE tt:WRITE-JSON(\"file\", \"a\").\n",
     );
     assert_eq!(found, [] as [&str; 0]);
+}
+
+const STORED: &str = "ABLSEC022";
+
+const CREDENTIALS: &str =
+    "credential = [\"account.pwd\", \"account.pin\", \"account.oldpwd\", \"account.apikey\"]\n";
+
+/// The findings about one program that holds an `account` record.
+fn storing(body: &str) -> Vec<String> {
+    let text = format!("FIND FIRST account EXCLUSIVE-LOCK.\n{body}");
+    check(&workspace(CREDENTIALS, &[("a.p", &text)]), STORED)
+}
+
+/// `line: what the field gets` of each finding.
+fn stored(found: &[String]) -> Vec<String> {
+    found
+        .iter()
+        .map(|f| {
+            let (at, message) = f.split_once(' ').unwrap();
+            let line = at.split_once(':').unwrap().1;
+            let message = message.replace("The credential field ", "");
+            let message = message.replace(" with no digest or encryption function", "");
+            format!("{line}: {}", message.trim_end_matches(','))
+        })
+        .collect()
+}
+
+#[test]
+fn a_credential_stored_from_a_known_source_is_reported() {
+    let found = storing(
+        "DEFINE INPUT PARAMETER pPwd AS CHARACTER NO-UNDO.\n\
+         DEFINE VARIABLE w AS HANDLE NO-UNDO.\n\
+         DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
+         account.pwd = \"changeme\".\n\
+         account.pin = 1234.\n\
+         ASSIGN account.pwd = TRIM(pPwd) account.oldpwd = account.name.\n\
+         account.pwd = INPUT c.\n\
+         account.pwd = w:SCREEN-VALUE.\n\
+         account.pwd = \"x-\" + HEX-ENCODE(pPwd).\n\
+         c = w:SCREEN-VALUE.\n\
+         account.pwd = CAPS(c).\n\
+         UPDATE account.pwd.\n\
+         SET account.name account.pwd.\n\
+         UPDATE account.\n\
+         UPDATE c.\n\
+         account.pwd = c.\n\
+         PROMPT-FOR c.\n\
+         ASSIGN c.\n\
+         account.pwd = c.\n\
+         ASSIGN account.pwd.\n",
+    );
+    assert_eq!(
+        stored(&found),
+        [
+            "5: `account.pwd` gets a literal",
+            "6: `account.pin` gets a literal",
+            "7: `account.oldpwd` gets another field",
+            "7: `account.pwd` gets `pPwd`, which holds a parameter",
+            "8: `account.pwd` gets a value from the screen",
+            "9: `account.pwd` gets a value from the screen",
+            "10: `account.pwd` gets `pPwd`, which holds a parameter",
+            "12: `account.pwd` gets `c`, which holds a value from the screen",
+            "13: `account.pwd` gets a value from the screen",
+            "14: `account.pwd` gets a value from the screen",
+            "15: `account.oldpwd` gets a value from the screen",
+            "15: `account.pin` gets a value from the screen",
+            "15: `account.pwd` gets a value from the screen",
+            "17: `account.pwd` gets `c`, which holds a value from the screen",
+            "20: `account.pwd` gets `c`, which holds a value from the screen",
+            "21: `account.pwd` gets a value from the screen",
+        ]
+    );
+}
+
+#[test]
+fn a_parameter_of_a_function_a_method_and_a_buffer_copy_clause_are_sources() {
+    let procedure = "PROCEDURE save:\n\
+                     DEFINE INPUT-OUTPUT PARAMETER pPwd AS CHARACTER.\n\
+                     FIND FIRST account EXCLUSIVE-LOCK.\n\
+                     account.pwd = pPwd.\n\
+                     END PROCEDURE.\n\
+                     FUNCTION keep RETURNS LOGICAL (INPUT pNew AS CHARACTER):\n\
+                     FIND FIRST account EXCLUSIVE-LOCK.\n\
+                     account.pwd = pNew.\n\
+                     RETURN TRUE.\n\
+                     END FUNCTION.\n\
+                     DEFINE TEMP-TABLE ttIn FIELD name AS CHARACTER.\n\
+                     BUFFER-COPY ttIn TO account ASSIGN account.pwd = \"start\".\n";
+    let class = "CLASS Keeper:\n\
+                 METHOD PUBLIC VOID Keep(INPUT pNew AS CHARACTER):\n\
+                 FIND FIRST account EXCLUSIVE-LOCK.\n\
+                 account.pwd = pNew.\n\
+                 END METHOD.\n\
+                 METHOD PUBLIC VOID Change(INPUT pNew AS CHARACTER):\n\
+                 FIND FIRST account EXCLUSIVE-LOCK.\n\
+                 account.oldpwd = pNew.\n\
+                 END METHOD.\n\
+                 END CLASS.\n";
+    let dir = workspace(CREDENTIALS, &[("a.p", procedure), ("Keeper.cls", class)]);
+    assert_eq!(
+        check(&dir, STORED)
+            .iter()
+            .map(|f| f.split_once(' ').unwrap().0)
+            .collect::<Vec<_>>(),
+        ["Keeper.cls:4", "Keeper.cls:8", "a.p:4", "a.p:8", "a.p:12"]
+    );
+}
+
+#[test]
+fn a_digest_an_unjudged_call_and_an_unknown_value_are_not_reported() {
+    let found = storing(
+        "DEFINE INPUT PARAMETER pPwd AS CHARACTER NO-UNDO.\n\
+         DEFINE INPUT PARAMETER pNew AS CHARACTER NO-UNDO.\n\
+         DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
+         DEFINE VARIABLE cUndo AS CHARACTER.\n\
+         account.pwd = ENCODE(pPwd).\n\
+         account.pwd = HEX-ENCODE(MESSAGE-DIGEST(\"SHA-512\", pPwd)).\n\
+         account.pwd = BASE64-ENCODE(ENCRYPT(pPwd)).\n\
+         account.pwd = \"v1$\" + hash(pPwd).\n\
+         account.pwd = SUBSTITUTE(\"&1\", ENCODE(pPwd)).\n\
+         account.pwd = IF pPwd = \"\" THEN \"\" ELSE ENCODE(pPwd).\n\
+         account.pwd = \"\".\n\
+         account.pwd = ?.\n\
+         account.pin = 0.\n\
+         account.oldpwd = account.pwd.\n\
+         c = pPwd.\n\
+         IF pNew <> \"\" THEN c = ENCODE(c).\n\
+         account.pwd = c.\n\
+         RUN hash.p (OUTPUT c).\n\
+         account.pwd = c.\n\
+         pNew = ENCODE(pNew).\n\
+         account.pwd = pNew.\n\
+         c = \"plain\".\n\
+         ASSIGN c = ENCODE(c) account.pwd = c.\n\
+         cUndo = \"plain\".\n\
+         account.pwd = cUndo.\n\
+         account.apikey = \"abc\".\n\
+         UPDATE account.name.\n\
+         UPDATE account EXCEPT pwd pin oldpwd apikey.\n\
+         account.name = \"plain\".\n\
+         DEFINE OUTPUT PARAMETER pOut AS CHARACTER NO-UNDO.\n\
+         account.pwd = pOut.\n\
+         FUNCTION hash RETURNS CHARACTER (INPUT p AS CHARACTER):\n\
+           RETURN ENCODE(p).\n\
+         END FUNCTION.\n",
+    );
+    assert_eq!(found, [] as [&str; 0]);
+}
+
+#[test]
+fn a_credential_copied_to_another_credential_is_not_reported() {
+    let found = storing("account.oldpwd = account.pwd.\n");
+    assert_eq!(found, [] as [&str; 0]);
+}
+
+#[test]
+fn a_field_is_a_source_only_when_the_file_gives_it_nothing_unknown() {
+    let found = storing(
+        "DEFINE INPUT PARAMETER pPwd AS CHARACTER NO-UNDO.\n\
+         DEFINE TEMP-TABLE ttNew FIELD a AS CHARACTER FIELD b AS CHARACTER \
+           FIELD d AS CHARACTER.\n\
+         CREATE ttNew.\n\
+         ttNew.a = pPwd.\n\
+         ttNew.b = ENCODE(pPwd).\n\
+         account.name = ENCODE(pPwd).\n\
+         account.pwd = ttNew.a.\n\
+         account.pwd = ttNew.b.\n\
+         account.pwd = ttNew.d.\n\
+         account.pwd = account.name.\n\
+         ttNew.a = \"abc\".\n\
+         DEFINE TEMP-TABLE ttGot FIELD a AS CHARACTER.\n\
+         DEFINE TEMP-TABLE ttCopied FIELD a AS CHARACTER.\n\
+         RUN fill.p (OUTPUT TABLE ttGot).\n\
+         BUFFER-COPY account TO ttCopied.\n\
+         ttGot.a = \"abc\".\n\
+         ttCopied.a = \"abc\".\n\
+         account.pwd = ttGot.a.\n\
+         account.pwd = ttCopied.a.\n",
+    );
+    assert_eq!(stored(&found), ["8: `account.pwd` gets another field"]);
+}
+
+#[test]
+fn an_input_temp_table_is_a_source_and_a_temp_table_stores_nothing() {
+    let found = storing(
+        "DEFINE TEMP-TABLE ttIn FIELD a AS CHARACTER.\n\
+         DEFINE TEMP-TABLE ttOut FIELD a AS CHARACTER.\n\
+         DEFINE TEMP-TABLE ttCopy LIKE account.\n\
+         DEFINE INPUT PARAMETER TABLE FOR ttIn.\n\
+         FIND FIRST ttIn.\n\
+         CREATE ttCopy.\n\
+         ttCopy.pwd = \"abc\".\n\
+         account.pwd = ttIn.a.\n\
+         FIND FIRST ttOut.\n\
+         account.pwd = ttOut.a.\n",
+    );
+    assert_eq!(stored(&found), ["9: `account.pwd` gets a parameter"]);
 }

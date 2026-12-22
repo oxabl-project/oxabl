@@ -15,6 +15,7 @@ pub mod computed_event_name;
 pub mod condition_false;
 pub mod create_misses_mandatory;
 pub mod create_misses_unique_key;
+pub mod credential_stored_plain;
 pub mod default_lock;
 pub mod delete_not_in_finally;
 pub mod dynamic_invoke;
@@ -227,6 +228,9 @@ pub const ABLSEC020: &str = "ABLSEC020";
 
 /// Diagnostic code for `sensitive-field-serialized` (ABLSEC021).
 pub const ABLSEC021: &str = "ABLSEC021";
+
+/// Diagnostic code for `credential-stored-plain` (ABLSEC022).
+pub const ABLSEC022: &str = "ABLSEC022";
 
 /// Diagnostic code for `abbreviated-schema-name` (ST001).
 pub const ST001: &str = "ST001";
