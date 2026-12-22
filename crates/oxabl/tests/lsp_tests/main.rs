@@ -21,6 +21,7 @@ mod builtin_navigation_lsp;
 mod builtin_references_lsp;
 mod builtin_sources_lsp;
 mod class_members_lsp;
+mod class_name_lsp;
 mod code_actions_lsp;
 mod compile_view_lsp;
 #[cfg(unix)]

@@ -1,5 +1,7 @@
 //! The name a class source declares.
 
+use std::ops::Range;
+
 use oxabl_lexer::{Kind, Lexer, Token};
 
 const MODIFIERS: [&str; 3] = ["final", "abstract", "serializable"];
@@ -61,8 +63,33 @@ impl Tokens<'_> {
     }
 }
 
+/// The name of the first `CLASS`, `INTERFACE` or `ENUM` statement of a source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Header {
+    /// [`Kind::Class`], [`Kind::Interface`] or [`Kind::KwEnum`].
+    pub keyword: Kind,
+    /// The name as written.
+    pub name: String,
+    /// The bytes of the name in the source.
+    pub span: Range<u32>,
+}
+
 /// The name in the first `CLASS`, `INTERFACE` or `ENUM` statement of `source`.
 pub fn declared_name(source: &str) -> Declared {
+    match scan(source) {
+        Ok(header) => Declared::Name(header.name),
+        Err(declared) => declared,
+    }
+}
+
+/// [`declared_name`] with the statement's keyword and the place of the name, or
+/// `None` when the source writes no such name outright.
+pub fn declared_header(source: &str) -> Option<Header> {
+    scan(source).ok()
+}
+
+/// The header, or what the source says in place of one.
+fn scan(source: &str) -> Result<Header, Declared> {
     // A lexer that starts at 0 counts the bytes it read, not the whole source,
     // in a build with the test-only `test-counters` feature.
     let mut tokens = Tokens {
@@ -115,17 +142,19 @@ pub fn declared_name(source: &str) -> Declared {
             continue;
         }
         if depth > 0 {
-            return Declared::Conditional;
+            return Err(Declared::Conditional);
         }
         let Some(first) = tokens.get(at + 1) else {
-            return Declared::Absent;
+            return Err(Declared::Absent);
         };
         if is_directive(first.kind) {
-            return Declared::Conditional;
+            return Err(Declared::Conditional);
         }
         if !is_word(text(first)) {
-            return Declared::Absent;
+            return Err(Declared::Absent);
         }
+        let keyword = token.kind;
+        let start = first.start;
         let first = text(first);
         let mut name = first.to_string();
         let mut next = at + 2;
@@ -151,10 +180,14 @@ pub fn declared_name(source: &str) -> Declared {
                         && is_directive(word.kind)
                 });
         return if cut_by_directive {
-            Declared::Conditional
+            Err(Declared::Conditional)
         } else {
-            Declared::Name(name)
+            Ok(Header {
+                keyword,
+                name,
+                span: start..tokens.seen[next - 1].end,
+            })
         };
     }
-    Declared::Absent
+    Err(Declared::Absent)
 }

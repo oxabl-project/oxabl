@@ -7,6 +7,7 @@ pub mod abbreviated_schema_name;
 pub mod assigned_but_never_read;
 pub mod block_var_used_outside;
 pub mod break_group_skipped;
+pub mod class_name;
 pub mod create_misses_mandatory;
 pub mod create_misses_unique_key;
 pub mod default_lock;
@@ -81,6 +82,10 @@ pub const LINT0006: &str = "LINT0006";
 pub const LINT0007: &str = "LINT0007";
 /// Diagnostic code for `lob-field-misuse` (LINT0008).
 pub const LINT0008: &str = "LINT0008";
+/// Diagnostic code for `class-name-mismatch` (LINT0009).
+pub const LINT0009: &str = "LINT0009";
+/// Diagnostic code for `class-name-short-of-path` (LINT0010).
+pub const LINT0010: &str = "LINT0010";
 
 /// Diagnostic code for `run-value` (CL001).
 pub const CL001: &str = "CL001";

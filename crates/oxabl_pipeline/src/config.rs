@@ -40,6 +40,8 @@ use std::sync::{Arc, OnceLock};
 
 use oxabl_common::{Diagnostic, LintSeverityMap};
 use oxabl_dotnet::DotnetCatalog;
+use oxabl_index::search::normalize_lexically;
+use oxabl_semantic::ClassFile;
 
 use crate::dotnet::DotnetTypes;
 use oxabl_schema::{Schema, SchemaCache, SchemaLoader};
@@ -403,6 +405,22 @@ impl PipelineConfig {
             }
             _ => Cow::Borrowed(&self.include_paths),
         }
+    }
+
+    /// Where the class file at `file` sits on [`include_paths`](Self::include_paths);
+    /// see [`ClassFile::new`]. The root-relative paths do not count: they
+    /// follow the file, so they would hold every file at its own name.
+    pub fn class_file(&self, file: &Path) -> Option<ClassFile> {
+        if self.include_paths.is_empty() {
+            return None;
+        }
+        let file = normalize_lexically(&std::path::absolute(file).ok()?);
+        let entries: Vec<PathBuf> = self
+            .include_paths
+            .iter()
+            .map(|entry| normalize_lexically(entry))
+            .collect();
+        ClassFile::new(&file, &entries)
     }
 
     /// Whether any file has a search path: an include path or a root-relative

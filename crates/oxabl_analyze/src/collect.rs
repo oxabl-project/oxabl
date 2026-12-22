@@ -2062,6 +2062,7 @@ pub fn collect_from_expanded_with_summaries(
             external_packages: &[],
             workspace_class_listing_opaque: false,
             sink: None,
+            class_file: None,
         },
     )
 }
@@ -2098,6 +2099,8 @@ pub struct CollectSettings<'a> {
     /// Reads the run's shared facts once the rules ran, so a client can keep
     /// what they computed (the database effects) with no second analysis.
     pub sink: Option<&'a dyn SharedFactsSink>,
+    /// Where the root class file sits on the include paths.
+    pub class_file: Option<&'a oxabl_semantic::ClassFile>,
 }
 
 /// What a collection hands its shared facts to. The facts are computed on
@@ -2140,6 +2143,7 @@ pub fn collect_from_parsed(
         external_packages,
         workspace_class_listing_opaque,
         sink,
+        class_file,
     } = *settings;
     assert_tokens_end(tokens, expanded);
     let root = expanded.root;
@@ -2205,6 +2209,7 @@ pub fn collect_from_parsed(
         source_context,
     )
     .with_external_packages(external_packages)
+    .with_class_file(class_file)
     .with_workspace_class_listing_opaque(workspace_class_listing_opaque)
     .with_parse_recovered(out.parse_recovered)
     .with_unclosed_blocks(&program.unclosed_blocks)
@@ -2259,6 +2264,17 @@ pub fn collect_from_parsed(
             .as_deref()
             .is_some_and(|word| expanded.skipped_text_may_hold(word))
         {
+            continue;
+        }
+        // The class name findings are about the file that is compiled, so a
+        // name that an include wrote is reported where the file includes it.
+        if matches!(d.code.0, oxabl_lint::LINT0009 | oxabl_lint::LINT0010)
+            && let Some(found) = include_finding(&d, expanded)
+        {
+            out.diagnostics.push(CollectedDiagnostic {
+                diagnostic: found.diagnostic,
+                source: DiagnosticSource::Lint,
+            });
             continue;
         }
         if everything

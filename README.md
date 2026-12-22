@@ -111,6 +111,8 @@ oxabl is shipped with a small set of essential lint rules baked in. We have seve
     - block-var-used-outside
     - extent-out-of-range
     - lob-field-misuse
+    - class-name-mismatch
+    - class-missing-package
 - Transactions (strict.transactions, TX)
     - implicit-transaction
     - procedure-wide-transaction

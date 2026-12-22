@@ -35,6 +35,7 @@ mod check_summary_cli;
 mod ci_output_cli;
 #[cfg(unix)]
 mod class_members_cli;
+mod class_name_cli;
 mod command_text_cli;
 mod conformance_cli;
 #[cfg(unix)]
