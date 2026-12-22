@@ -143,13 +143,25 @@ impl FileNulls {
     /// Add local variable dataflow over the same program and flow graphs.
     /// `tokens` are the lexer's tokens of `source`.
     pub fn with_values(
-        mut self,
+        self,
         input: FileInput<'_>,
         flow: &FileFlow,
         options: &NullOptions<'_>,
     ) -> Self {
+        self.values_of(input, flow, None, options)
+    }
+
+    /// [`with_values`](Self::with_values), with the scope analysis that says
+    /// which buffer `AVAILABLE` tests where two databases have one name.
+    fn values_of(
+        mut self,
+        input: FileInput<'_>,
+        flow: &FileFlow,
+        scopes: Option<&FileScopes>,
+        options: &NullOptions<'_>,
+    ) -> Self {
         if self.unknown.is_empty() {
-            (self.values, self.value_facts) = values::analyze(input, flow, options.elided);
+            (self.values, self.value_facts) = values::analyze(input, flow, options.elided, scopes);
             self.exhausted.extend(
                 self.value_facts
                     .iter()
@@ -230,7 +242,7 @@ pub fn analyze_values(
         unknown: scopes.unknown().to_vec(),
         ..FileNulls::default()
     }
-    .with_values(input, flow, options)
+    .values_of(input, flow, Some(scopes), options)
 }
 
 /// The nullable database field uses alone, without the local value facts
