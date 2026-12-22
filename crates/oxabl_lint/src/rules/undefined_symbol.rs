@@ -33,7 +33,9 @@ use oxabl_ast::{
     StreamOperation, SubscribeTarget,
 };
 use oxabl_common::{Deferred, Diagnostic, FileSpan, Fix, FixCondition};
-use oxabl_semantic::{AnalysisContext, Resolution, Semantic, UnresolvedReason, sequence_operand};
+use oxabl_semantic::{
+    AnalysisContext, Resolution, Semantic, UnresolvedReason, sequence_operand, type_operand,
+};
 
 use super::LINT0001;
 
@@ -530,7 +532,19 @@ impl Visitor<'_> {
                 if sequence_operand(name, *arguments, pools).is_some_and(|op| op.is_static) {
                     return;
                 }
-                self.walk_exprs(*arguments);
+                // A call that reached a function of the file passes values only.
+                let type_name = match self.sem.references.get(expr.id) {
+                    Some(Resolution::Resolved(_)) => None,
+                    _ => type_operand(name, *arguments, pools),
+                };
+                for &argument in pools.exprs(*arguments) {
+                    match &type_name {
+                        Some((operand, raw)) if operand.id == pools.expr(argument).id => {
+                            self.check_class(operand.id, raw, operand.span);
+                        }
+                        _ => self.walk_expression(argument),
+                    }
+                }
             }
             ExpressionKind::New {
                 class_name,
@@ -620,7 +634,8 @@ impl Visitor<'_> {
         self.report(expr_id, name, span, ClassSite::None);
     }
 
-    /// [`check`](Self::check) for the class of a `NEW`. A class that no file of
+    /// [`check`](Self::check) for the class of a `NEW`, or the type that a
+    /// `CAST`, `TYPE-OF` or `GET-CLASS` names. A class that no file of
     /// the search paths declares, written by its simple name, may be a class of
     /// a package that the file does not import: the finding then gets a
     /// `USING` fix, which the pipeline fills from the classes it can list.
@@ -630,7 +645,8 @@ impl Visitor<'_> {
 
     /// Report unresolved class names in declared types (`DEFINE ... AS <name>`,
     /// `VAR <name>`, `RETURNS <name>`, `METHOD ... <name>`, `CATCH ... AS
-    /// <name>`, generic type arguments).
+    /// <name>`, generic type arguments) and in the `INHERITS` and `IMPLEMENTS`
+    /// of a header.
     fn check_unresolved_types(&mut self) {
         for entry in self.sem.symbols.unresolved_types() {
             if entry.reason != UnresolvedReason::AbsentFromWorkspace {

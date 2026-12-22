@@ -67,7 +67,7 @@ pub use operators::{binary_op_result, unary_negate_result, unary_not_result};
 pub use overload::{CallReach, reachable_overloads};
 pub use resolve::{
     Resolution, UnresolvedReason, declare_pass, resolve_pass, run_miss_is_reported,
-    run_target_climbs_out,
+    run_target_climbs_out, type_operand,
 };
 pub use row_types::{RowParams, RowRef};
 pub use scope::{BindingIter, BindingMap, Scope, ScopeBindings, ScopeId, ScopeKind, ScopeTree};

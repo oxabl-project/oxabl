@@ -2878,9 +2878,9 @@ impl<'a> ResolveWalker<'a> {
         for (class, scope, authored) in classes {
             let mut resolved = Vec::new();
             for parent in authored {
-                let lookup =
-                    self.resolve_type_name(parent.name.as_written(), scope, parent.name_span);
-                self.note_class_site(parent.name.as_written(), lookup, parent.name_span);
+                let authored_name = parent.name.as_written();
+                let lookup = self.resolve_type_name(authored_name, scope, parent.name_span);
+                self.note_class_site(authored_name, lookup, parent.name_span);
                 match lookup {
                     TypeLookup::Local(parent)
                     | TypeLookup::Indexed(parent)
@@ -2893,7 +2893,15 @@ impl<'a> ResolveWalker<'a> {
                     // may not be the one meant leaves the chain open.
                     TypeLookup::Builtin(_) => self.symbols.record_incomplete_chain(class),
                     TypeLookup::Dotnet(_) | TypeLookup::External => {}
-                    TypeLookup::NotFound | TypeLookup::Unusable | TypeLookup::Unknowable => {
+                    TypeLookup::NotFound => {
+                        self.symbols.record_incomplete_chain(class);
+                        self.record_unresolved_declared_type(
+                            authored_name,
+                            parent.name_span,
+                            TypeSearch::Exact,
+                        );
+                    }
+                    TypeLookup::Unusable | TypeLookup::Unknowable => {
                         self.symbols.record_incomplete_chain(class)
                     }
                     // No index: nothing was searched, and a single-file
@@ -5390,9 +5398,8 @@ impl<'a> ResolveWalker<'a> {
                     if matches!(self.references.get(expr.id), Some(Resolution::Resolved(_))) {
                         None
                     } else {
-                        type_operand(name, *arguments, self.ctx.pools).and_then(|operand| {
-                            Some((operand.id, dotted_name(operand, self.ctx.pools)?))
-                        })
+                        type_operand(name, *arguments, self.ctx.pools)
+                            .map(|(operand, raw)| (operand.id, raw))
                     };
                 // The operand of `AVAILABLE` and its siblings is a record.
                 let takes_record = args.len() == 1
@@ -10914,23 +10921,26 @@ fn is_stream_operand_function(name: &str) -> bool {
         .any(|f| name.eq_ignore_ascii_case(f))
 }
 
-/// The argument of a `CAST`, `TYPE-OF` or `GET-CLASS` call that names a type.
-/// The parser models all three as ordinary calls, so the operand arrives as a
-/// value expression.
-fn type_operand<'e>(
+/// The argument of a `CAST`, `TYPE-OF` or `GET-CLASS` call that names a type,
+/// with the name as written. The parser models all three as ordinary calls, so
+/// the operand arrives as a value expression. `None` for another call, and for
+/// an operand that is not a name.
+pub fn type_operand<'e>(
     name: &Identifier,
     arguments: ExprList,
     pools: &'e AstPools,
-) -> Option<&'e Expression> {
+) -> Option<(&'e Expression, String)> {
     let callee = pools.ident(*name);
     let args = pools.exprs(arguments);
-    if callee.eq_ignore_ascii_case("cast") || callee.eq_ignore_ascii_case("type-of") {
-        args.get(1).map(|&id| pools.expr(id))
+    let operand = if callee.eq_ignore_ascii_case("cast") || callee.eq_ignore_ascii_case("type-of") {
+        pools.expr(*args.get(1)?)
     } else if callee.eq_ignore_ascii_case("get-class") {
-        args.first().map(|&id| pools.expr(id))
+        pools.expr(*args.first()?)
     } else {
-        None
-    }
+        return None;
+    };
+    let raw = dotted_name(operand, pools)?;
+    Some((operand, raw))
 }
 
 /// Project one header identifier into a [`SupertypeRef`](crate::SupertypeRef).
