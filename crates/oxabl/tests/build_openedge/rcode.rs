@@ -1,9 +1,8 @@
-//! What r-code depends on, compared with the r-code oracle: two files are
-//! equivalent when they have the same size and differ only where two compiles
-//! of one unit in one root differ.
+//! What r-code depends on, compared with the r-code oracle
+//! (`common::openedge::oracle`).
 
 use crate::common::built::unit;
-use crate::common::openedge::mask::Masks;
+use crate::common::openedge::oracle::{Oracles, Verdict};
 use std::sync::OnceLock;
 
 use crate::common::openedge::Target;
@@ -11,60 +10,55 @@ use crate::common::openedge::compile::compile_workspace;
 use crate::compile::run_from_rcode;
 use crate::setup;
 
-const SAMPLES: usize = 8;
+const SAMPLES: usize = 4;
 
-/// The masks of the fixture, recorded once in a root of their own.
-fn fixture_masks(target: &Target) -> &'static Masks {
-    static MASKS: OnceLock<Masks> = OnceLock::new();
-    MASKS.get_or_init(|| {
+/// The oracles of the fixture, recorded once in a root of their own.
+fn fixture_oracles(target: &Target) -> &'static Oracles {
+    static ORACLES: OnceLock<Oracles> = OnceLock::new();
+    ORACLES.get_or_init(|| {
         let workspace = compile_workspace(target);
         workspace.copy_fixture();
-        Masks::record(&workspace, SAMPLES)
+        Oracles::record(&workspace, SAMPLES)
     })
 }
 
-/// The fixture copied to two roots gives equivalent r-code for every unit.
+/// The fixture copied to two roots gives equal r-code for every unit.
 #[test]
 #[ignore = "needs a real AVM; see the module docs"]
 fn portable_rcode() {
     let target = setup();
-    let masks = fixture_masks(&target);
-    masks.assert_small();
+    let oracles = fixture_oracles(&target);
+    oracles.assert_small();
 
     let second = compile_workspace(&target);
     second.copy_fixture();
     second.build(&["--json"], 0);
 
-    masks.assert_equivalent(&second.rcode(), "another root");
-    let tampered = {
-        let mut bytes = second.rcode()["main.r"].clone();
-        let at = masks.masks["main.r"].unmasked_offset();
-        bytes[at] ^= 0xff;
-        bytes
-    };
+    oracles.assert_equal(&second.rcode(), "another root");
+    let main = &oracles.units["main.r"];
+    let mut tampered = second.rcode()["main.r"].clone();
+    tampered[main.checked_offset()] ^= 0xff;
     assert!(
-        masks.masks["main.r"]
-            .equivalent(&masks.first["main.r"], &tampered)
-            .is_err(),
+        matches!(main.verdict(&tampered), Verdict::Different(_)),
         "the oracle accepts a changed byte"
     );
 }
 
-/// With and without `XREF`, in either form, the r-code is equivalent.
+/// With and without `XREF`, in either form, the r-code is equal.
 #[test]
 #[ignore = "needs a real AVM; see the module docs"]
 fn xref_does_not_change_rcode() {
     let target = setup();
-    let masks = fixture_masks(&target);
+    let oracles = fixture_oracles(&target);
     let mut workspace = compile_workspace(&target);
     workspace.copy_fixture();
     workspace.build(&["--json"], 0);
-    masks.assert_equivalent(&workspace.rcode(), "XML XREF");
+    oracles.assert_equal(&workspace.rcode(), "XML XREF");
 
     workspace.set_outputs("xref = \"build/xref\"\nxref_format = \"text\"");
     workspace.drop_rcode();
     workspace.build(&["--json"], 0);
-    masks.assert_equivalent(&workspace.rcode(), "text XREF");
+    oracles.assert_equal(&workspace.rcode(), "text XREF");
     assert!(
         workspace.exists("build/xref/main.p.xref"),
         "no text XREF written"
@@ -73,16 +67,16 @@ fn xref_does_not_change_rcode() {
     workspace.without_xref_output();
     workspace.drop_rcode();
     workspace.build(&["--json"], 0);
-    masks.assert_equivalent(&workspace.rcode(), "no XREF");
+    oracles.assert_equal(&workspace.rcode(), "no XREF");
 }
 
 /// Editing the target of a `RUN` leaves the caller out of the rebuild set, and
-/// its r-code stays equivalent when it compiles again.
+/// its r-code stays equal when it compiles again.
 #[test]
 #[ignore = "needs a real AVM; see the module docs"]
 fn run_target_not_read() {
     let target = setup();
-    let masks = fixture_masks(&target);
+    let oracles = fixture_oracles(&target);
     let workspace = compile_workspace(&target);
     workspace.copy_fixture();
     workspace.build(&["--json"], 0);
@@ -100,11 +94,13 @@ fn run_target_not_read() {
     workspace.build(&["--json"], 0);
 
     let rcode = workspace.rcode();
-    masks.masks["main.r"]
-        .equivalent(&masks.first["main.r"], &rcode["main.r"])
-        .unwrap_or_else(|why| panic!("main.r changed with its RUN target: {why}"));
+    assert_eq!(
+        oracles.units["main.r"].verdict(&rcode["main.r"]),
+        Verdict::Equal,
+        "main.r changed with its RUN target"
+    );
     assert_ne!(
-        masks.first["helper.r"].len(),
+        oracles.units["helper.r"].reference().len(),
         rcode["helper.r"].len(),
         "the edit did not reach helper.r"
     );

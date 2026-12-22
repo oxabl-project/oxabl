@@ -9,7 +9,7 @@ use oxabl_daemon_protocol::ToolResult;
 use oxabl_pipeline::completion::ClassCatalog;
 
 use super::text::{Lines, Report};
-use super::unit::Unit;
+use super::unit::{ATTEMPTS, Unit, edited};
 use super::{CANCELLED, workspace_budget};
 use crate::db::{ExpansionInspection, compute_expansion_inspection};
 
@@ -104,6 +104,7 @@ fn check_workspace(unit: &Unit<'_>) -> Result<ToolResult, String> {
     let mut tally = Tally::default();
     let (mut checked, mut with_findings) = (0, 0);
     let mut unreadable: Vec<String> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
     let mut body = Vec::new();
     for file in &files {
         if unit.cancelled() {
@@ -112,17 +113,18 @@ fn check_workspace(unit: &Unit<'_>) -> Result<ToolResult, String> {
         if started.elapsed() >= budget {
             break;
         }
-        match inspect(unit, file) {
-            Ok(inspected) => {
+        match inspect_unless_edited(unit, file) {
+            Some(Ok(inspected)) => {
                 checked += 1;
                 let lines = findings(unit, &inspected, &mut tally);
                 with_findings += usize::from(!lines.is_empty());
                 body.extend(lines);
             }
-            Err(reason) => {
+            Some(Err(reason)) => {
                 checked += 1;
                 unreadable.push(format!("{}: {reason}", unit.display(file)));
             }
+            None => skipped.push(unit.display(file)),
         }
         // Past the report's size, more analysis cannot add a line to it.
         if body.len() > ENOUGH_LINES {
@@ -138,25 +140,57 @@ fn check_workspace(unit: &Unit<'_>) -> Result<ToolResult, String> {
         tally.describe(),
         plural(with_findings)
     ));
-    if checked < files.len() {
+    let reached = checked + skipped.len();
+    if reached < files.len() {
         report.push(&format!(
-            "Stopped after {checked} files (a limit of {} s or of the answer's size). Check a \
+            "Stopped after {reached} files (a limit of {} s or of the answer's size). Check a \
              subfolder's files one at a time for the rest.",
             budget.as_secs()
         ));
         report.mark_limited();
     }
+    report_skipped(&mut report, &skipped);
     for line in unreadable.iter().chain(&body) {
         report.push(line);
     }
     Ok(report.finish("Check one file at a time."))
 }
 
+/// The files of the workspace that edits kept a check from analysing.
+fn report_skipped(report: &mut Report, skipped: &[String]) {
+    if skipped.is_empty() {
+        return;
+    }
+    report.push(&format!(
+        "{} file{} not analysed, because edits replaced the analysis {ATTEMPTS} times in a row:",
+        skipped.len(),
+        plural(skipped.len())
+    ));
+    for name in skipped {
+        report.push(name);
+    }
+    report.mark_limited();
+}
+
 /// One file analysed as its own root, over the open buffers. A finding that
 /// needs a whole class listing stays only when the listing of the include paths
 /// is whole.
 pub(super) fn inspect(unit: &Unit<'_>, file: &Path) -> Result<ExpansionInspection, String> {
-    let mut inspected = unit.settle(|snapshot| {
+    inspect_unless_edited(unit, file).unwrap_or_else(|| Err(edited()))
+}
+
+/// [`inspect`], with `None` when edits cancelled each read.
+fn inspect_unless_edited(
+    unit: &Unit<'_>,
+    file: &Path,
+) -> Option<Result<ExpansionInspection, String>> {
+    let inspected = unit.settle_unless_edited(|snapshot| {
+        let site = oxabl_common::panic_sites::DAEMON_TOOL_READ;
+        if oxabl_common::INJECTION_ENABLED
+            && oxabl_common::fault_injected(site, &file.to_string_lossy())
+        {
+            return None;
+        }
         compute_expansion_inspection(
             &snapshot.db,
             snapshot.schema,
@@ -167,6 +201,15 @@ pub(super) fn inspect(unit: &Unit<'_>, file: &Path) -> Result<ExpansionInspectio
             answer.map_err(|reason| format!("cannot check {}: {reason}", unit.display(file)))
         })
     })?;
+    Some(inspected.map(|inspected| whole_listing_only(unit, file, inspected)))
+}
+
+/// Drops the findings that need a class listing when it is not whole.
+fn whole_listing_only(
+    unit: &Unit<'_>,
+    file: &Path,
+    mut inspected: ExpansionInspection,
+) -> ExpansionInspection {
     if inspected.diagnostics.needs_class_listing() {
         // The entries come from the text of the root. With no text they are
         // unknown, and so is the listing: the findings go.
@@ -181,7 +224,7 @@ pub(super) fn inspect(unit: &Unit<'_>, file: &Path) -> Result<ExpansionInspectio
             inspected.diagnostics.drop_class_listing_findings();
         }
     }
-    Ok(inspected)
+    inspected
 }
 
 /// The findings of one analysis, one line each (a second line for its help), in

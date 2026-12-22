@@ -36,6 +36,7 @@ impl WorkspaceIndex for Workspace {
             implements: Vec::new(),
             imports: Arc::new(ImportContext::default()),
             members_complete: true,
+            other_names: Vec::new(),
             is_abstract: false,
         }))
     }

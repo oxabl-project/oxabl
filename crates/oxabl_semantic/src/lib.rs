@@ -64,7 +64,7 @@ pub use inherited::{
 };
 pub use misfit::{
     CallMisfit, MisfitKind, TypeStop, UnknownBuiltinMember, builtin_call_misfit,
-    unknown_builtin_member,
+    unknown_builtin_member, unreached_member,
 };
 pub use namespace::{NUM_NAMESPACES, NamespaceId};
 pub use operators::{binary_op_result, unary_negate_result, unary_not_result};
@@ -585,6 +585,7 @@ mod tests {
                 IndexAnswer::Found(Arc::new(ClassDescriptor {
                     name: name.clone(),
                     members_complete: true,
+                    other_names: Vec::new(),
                     is_abstract: false,
                     file: IndexedFileId::new(3),
                     kind: ClassKind::Class,

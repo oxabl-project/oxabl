@@ -204,3 +204,20 @@ fn positional_arguments_cross_the_limit_where_their_bytes_pass_it() {
     assert_eq!(limit_diagnostics(&result), 0, "{:?}", codes(&result));
     assert_eq!((in_condition(31), in_condition(32)), (0, 1));
 }
+
+#[test]
+fn the_limit_that_a_built_name_passes_is_reported_at_its_reference() {
+    let define = format!("&GLOBAL-DEFINE big {}\n", "x".repeat(LONG));
+    // Each name reads the long value, and the uses pass the limit together.
+    let source = format!("{define}{}", "{&n-{&big}}".repeat(300));
+    let fs = InMemoryFileSystem::new();
+    let errors = Preprocessor::new(&fs, &[])
+        .process_named(FileId::new(1), "main.p", &source)
+        .expect_err("the limit is an error of the run");
+    let reported: Vec<&str> = errors
+        .iter()
+        .filter(|d| d.code.0 == "PREPROC011")
+        .map(|d| &source[d.span.span.start as usize..d.span.span.end as usize])
+        .collect();
+    assert_eq!(reported, ["{"]);
+}

@@ -429,6 +429,28 @@ fn cleared_attributes_are_written_as_the_dump_clears_them() {
 }
 
 #[test]
+fn a_yes_or_no_attribute_that_goes_away_is_written_as_no() {
+    let a = "ADD TABLE \"t\"\n  MULTITENANT yes\n";
+    let b = "ADD TABLE \"t\"\n";
+    let text = delta_text(a, b, "");
+    assert!(
+        text.starts_with("UPDATE TABLE \"t\"\n  MULTITENANT no\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_field_attribute_whose_name_is_not_a_keyword_is_refused() {
+    let a = "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS integer\n  X?Y 1\n";
+    let b = "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS integer\n  X?Y 2\n";
+    let lines = refused(a, b, "");
+    assert!(
+        lines.iter().any(|l| l.contains("has no directive")),
+        "{lines:?}"
+    );
+}
+
+#[test]
 fn an_index_is_made_inactive_with_an_update_and_made_active_with_a_new_index() {
     let a = include_str!("../fixtures/delta-write/inactive/a.df");
     let b = include_str!("../fixtures/delta-write/inactive/b.df");
@@ -919,4 +941,81 @@ fn an_area_that_goes_away_is_never_written_as_a_cleared_area() {
             .any(|l| l.contains("clears a physical attribute")),
         "{lines:?}"
     );
+}
+
+#[test]
+fn an_update_writes_a_field_attribute_that_the_grammar_does_not_know() {
+    let field = |attributes: &str| {
+        format!("ADD TABLE \"t\"\n\nADD FIELD \"f\" OF \"t\" AS integer\n{attributes}")
+    };
+    let a = field("  X-TEXT \"a\"\n  X-NUMBER 1\n");
+    let b = field("  X-TEXT \"b\"\n  X-NUMBER 2\n  X-FLAG\n");
+    let delta = delta_text(&a, &b, "");
+    for line in ["\n  X-TEXT \"b\"\n", "\n  X-NUMBER 2\n", "\n  X-FLAG\n"] {
+        assert!(delta.contains(line), "{line:?} in:\n{delta}");
+    }
+    assert_applies(&a, &delta, &b);
+}
+
+#[test]
+fn an_update_writes_no_for_a_yes_or_no_attribute_that_is_gone() {
+    let a = "ADD SEQUENCE \"s\"\n  CYCLE-ON-LIMIT yes\n";
+    let b = "ADD SEQUENCE \"s\"\n";
+    let delta = delta_text(a, b, "");
+    assert!(delta.contains("\n  CYCLE-ON-LIMIT no\n"), "{delta}");
+    assert_applies(a, &delta, b);
+}
+
+#[test]
+fn a_start_value_of_a_sequence_that_is_gone_has_no_directive() {
+    for keyword in ["INITIAL", "INCREMENT"] {
+        let a = format!("ADD SEQUENCE \"s\"\n  {keyword} 5\n");
+        let Err(DeltaError::NotWritable(lines)) = delta_of(&a, "ADD SEQUENCE \"s\"\n", "") else {
+            panic!("{keyword} was written");
+        };
+        assert!(lines.iter().any(|l| l.contains(keyword)), "{lines:?}");
+    }
+}
+
+#[test]
+fn a_sequence_whose_name_stays_is_updated_and_not_renamed() {
+    let a = "ADD SEQUENCE \"seq\"\n  INCREMENT 1\n";
+    let b = "ADD SEQUENCE \"seq\"\n  INCREMENT 2\n";
+    let delta = delta_text(a, b, "");
+    assert!(!delta.contains("RENAME"), "{delta}");
+    assert_applies(a, &delta, b);
+}
+
+#[test]
+fn a_case_rename_goes_through_the_first_temp_name_that_is_free() {
+    for (a, b, step) in [
+        (
+            "ADD TABLE \"temp-1\"\n",
+            "ADD TABLE \"Temp-1\"\n",
+            "RENAME TABLE \"temp-1\" TO \"temp-2\"",
+        ),
+        (
+            "ADD TABLE \"t\"\nADD TABLE \"temp-1\"\nADD TABLE \"temp-2\"\n",
+            "ADD TABLE \"T\"\nADD TABLE \"temp-1\"\nADD TABLE \"temp-2\"\n",
+            "RENAME TABLE \"t\" TO \"temp-3\"",
+        ),
+    ] {
+        let delta = delta_text(a, b, "");
+        assert!(delta.contains(step), "{step} in:\n{delta}");
+        assert_applies(a, &delta, b);
+    }
+}
+
+#[test]
+fn an_index_flag_that_goes_to_no_does_not_count_as_a_cleared_primary_index() {
+    // A table with word indexes only has no primary index.
+    let schema = |flag: &str| {
+        format!(
+            "ADD TABLE \"t\"\n\nADD FIELD \"f\" OF \"t\" AS character\n\n\
+             ADD INDEX \"i\" ON \"t\"\n  WORD\n{flag}  INDEX-FIELD \"f\" ASCENDING\n"
+        )
+    };
+    let (a, b) = (schema("  INACTIVE\n"), schema(""));
+    let delta = delta_text(&a, &b, "");
+    assert_applies(&a, &delta, &b);
 }

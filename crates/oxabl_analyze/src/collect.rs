@@ -645,6 +645,29 @@ impl ExpandedFile {
         self.identity
     }
 
+    /// Whether a `{&name}` or an include argument wrote a byte of `span`, which
+    /// is a span of the expanded text.
+    pub fn is_substituted(&self, span: Span) -> bool {
+        let first = self
+            .chunks
+            .partition_point(|chunk| chunk.virt_start + chunk.len <= span.start);
+        self.chunks[first..]
+            .iter()
+            .take_while(|chunk| chunk.virt_start < span.end)
+            .any(|chunk| matches!(chunk.origin, ChunkOrigin::Substitution))
+    }
+
+    /// Whether the expansion may have chosen a branch: it met an `&IF` chain, or
+    /// it did not record them ([`PreprocessMode::TrackBranches`]).
+    pub fn may_have_conditionals(&self) -> bool {
+        !self.branches_tracked || !self.conditional_chains.is_empty()
+    }
+
+    /// Whether an include the compiler may expand was not expanded.
+    pub fn missed_expansion(&self) -> bool {
+        self.missed_expansion
+    }
+
     /// Transitively included files this expansion read (R17 watcher input).
     pub fn dependencies(&self) -> &[FileId] {
         &self.dependencies

@@ -18,10 +18,12 @@ use std::path::{Path, PathBuf};
 use oxabl_common::VirtualSpan;
 use oxabl_index::search;
 use oxabl_semantic::builtin::{BuiltinMemberId, BuiltinTypeId, Catalog, Tail};
-use oxabl_semantic::{Resolution, SiteTarget, SymbolFlags, SymbolId, SymbolTable};
+use oxabl_semantic::{Resolution, Site, SiteTarget, SymbolFlags, SymbolId, SymbolTable};
 use oxabl_workspace::is_include_fragment;
 
-use super::{Gap, Occurrence, Referent, ReverseGraph, Search, contains_folded};
+use super::{
+    BlockerGaps, Gap, Occurrence, ReferenceMemo, Referent, ReverseGraph, Search, contains_folded,
+};
 use crate::Navigation;
 
 /// What a built-in referent is.
@@ -167,8 +169,11 @@ impl Referent {
                 self.name
             )));
         }
-        let (workspace_gaps, blocking_files, skipped) =
-            self.workspace_search_gaps(graph, &[], 0, workspace_root);
+        let BlockerGaps {
+            gaps: workspace_gaps,
+            blocking_files,
+            skipped,
+        } = BlockerGaps::of(graph, false, workspace_root);
         gaps.extend(workspace_gaps);
         Search {
             units,
@@ -315,23 +320,36 @@ impl Navigation<'_, '_> {
     /// oxabl does not know. For a built-in referent that is any symbol that no occurrence
     /// covers; for any other referent it is a built-in type or member, which has no key and so
     /// no other answer.
-    pub(super) fn resolved_to_other_symbol(&self, referent: &Referent) -> Vec<(u32, u32)> {
-        let mut spans = Vec::new();
-        for site in self.model.semantic.symbols.sites() {
-            if !self.spells(site.span, &referent.name) {
-                continue;
-            }
-            let resolved = if referent.is_builtin() {
-                self.site_symbol(&site.target).is_some()
-            } else {
-                self.resolves_to_builtin(&site.target)
-            };
-            if resolved {
-                let span = self.narrow(site.span, &referent.name);
-                spans.push((span.start, span.end));
-            }
+    pub(super) fn resolved_to_other_symbol(
+        &self,
+        referent: &Referent,
+        memo: &mut ReferenceMemo,
+    ) -> Vec<(u32, u32)> {
+        let sites = self.model.semantic.symbols.sites().iter();
+        let place = |site: &Site| {
+            let span = self.narrow(site.span, &referent.name);
+            (span.start, span.end)
+        };
+        if referent.is_builtin() {
+            return sites
+                .filter(|site| self.spells(site.span, &referent.name))
+                .filter(|site| self.site_symbol(&site.target).is_some())
+                .map(place)
+                .collect();
         }
-        spans
+        // Few sites are of a built-in type, and they are the same for each
+        // referent of the unit.
+        memo.builtin_sites
+            .get_or_insert_with(|| {
+                sites
+                    .filter(|site| self.resolves_to_builtin(&site.target))
+                    .cloned()
+                    .collect()
+            })
+            .iter()
+            .filter(|site| self.spells(site.span, &referent.name))
+            .map(place)
+            .collect()
     }
 
     /// Whether a statement that oxabl recognizes and does not model touched a symbol that is

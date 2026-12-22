@@ -19,9 +19,6 @@ use crate::print::{AttrText, AttrValue, attribute_text};
 use crate::schema::{Field, FieldDetails, Index, Schema, SchemaType, Sequence, Table};
 use crate::tree::ObjectKind;
 
-/// The keywords that a field keeps as text in its extras.
-const EXTRA_KEYWORDS: &[&str] = &["SQL-WIDTH", "VIEW-AS", "LENGTH", "CAN-READ", "CAN-WRITE"];
-
 /// Makes `edits` on `schema`. The objects are the ones that `schema` has
 /// before any edit. The result keeps the model and drops what is not part of
 /// it (the files the sources came from).
@@ -36,9 +33,6 @@ pub fn apply_model(schema: &mut Schema, edits: &[DfEdit]) -> Result<(), EditErro
         tables: schema.tables().map(|(_, table)| table.clone()).collect(),
         sequences: schema.sequences().cloned().collect(),
     };
-    for object in edits.iter().flat_map(objects_of) {
-        model.find(object)?;
-    }
     let mut additions = Vec::new();
     for (seq, edit) in edits.iter().enumerate() {
         match edit {
@@ -73,17 +67,6 @@ pub fn apply_model(schema: &mut Schema, edits: &[DfEdit]) -> Result<(), EditErro
     }
     *schema = model.build(schema);
     Ok(())
-}
-
-/// The objects that an edit names.
-fn objects_of(edit: &DfEdit) -> Vec<&ObjectRef> {
-    match edit {
-        DfEdit::SetAttribute { object, .. }
-        | DfEdit::RemoveAttribute { object, .. }
-        | DfEdit::RemoveDirective { object }
-        | DfEdit::Rename { object, .. } => vec![object],
-        DfEdit::AddDirective { after, .. } => after.iter().collect(),
-    }
 }
 
 /// An object that a directive text adds, and where its directive goes.
@@ -194,6 +177,7 @@ impl Model {
 
     fn set(&mut self, object: &ObjectRef, attribute: &AttrText) -> Result<(), EditError> {
         let invalid = || EditError::InvalidAttribute(attribute.keyword.clone());
+        let at = self.find(object)?;
         if is_repeating(&attribute.keyword) {
             return Err(EditError::RepeatedKeyword(attribute.keyword.clone()));
         }
@@ -202,7 +186,7 @@ impl Model {
             None => attribute.keyword.clone(),
         };
         let patch = update_patch(object.kind, &line).ok_or_else(invalid)?;
-        self.apply(self.find(object)?, &patch);
+        self.apply(at, &patch);
         Ok(())
     }
 
@@ -238,7 +222,6 @@ impl Model {
                     }
                 }
             }
-            (At::Field(_, _), word) if EXTRA_KEYWORDS.contains(&word) => {}
             _ => {
                 // An attribute that the model does not keep has no value to
                 // give back, and no patch.

@@ -377,6 +377,7 @@ impl crate::WorkspaceIndex for Base {
             implements: Vec::new(),
             imports: Default::default(),
             members_complete: true,
+            other_names: Vec::new(),
             is_abstract: false,
         }))
     }
@@ -454,6 +455,7 @@ impl crate::ClassSource for Everything {
             implements: Vec::new(),
             imports: Default::default(),
             members_complete: true,
+            other_names: Vec::new(),
             is_abstract: false,
         }))
     }

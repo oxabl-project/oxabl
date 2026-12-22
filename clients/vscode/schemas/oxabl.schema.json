@@ -801,6 +801,58 @@
           },
           "description": "Optional schema (`.df`) file declarations.",
           "properties": {
+            "classes": {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "description": "A TOML file with the keys of the table, relative to `oxabl.toml`.",
+                      "type": "string"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "For each class, the `Table.Field` patterns of its fields. Each part is a name or a pattern such as `*Card*`, and letter case does not matter.",
+                      "properties": {
+                        "credential": {
+                          "description": "Values that sign someone in, such as passwords.",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "financial": {
+                          "description": "Money, accounts and payment cards.",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "pii": {
+                          "description": "Data about a person.",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "secret": {
+                          "description": "Values that must stay secret, such as keys and tokens.",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ],
+                  "description": "`[workspace.schema].classes`."
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The fields that hold sensitive data, for the rules of the `security` group: a table of classes, or the path of a TOML file that holds one."
+            },
             "delta": {
               "default": null,
               "description": "The delta file that a rename of a table or a field appends its `RENAME` directive to. It must be one of `files`. Without it, a rename changes the `ADD` directives in place.",
@@ -830,6 +882,7 @@
             "exclude": [],
             "fallback_encoding": null,
             "include_paths": [],
+            "rcode_only": [],
             "root_extensions": [
               "p",
               "w",
@@ -1523,6 +1576,14 @@
               },
               "type": "array"
             },
+            "rcode_only": {
+              "default": [],
+              "description": "Directories that hold delivered r-code: r-code with no source by design. Relative to the directory holding `oxabl.toml`, with no globs; `$DLC` and `$DLC/...` name directories under [`dlc`](Self::dlc). Default empty.\n\nThe lint rules of the group `rcode` judge no r-code below them, and `oxabl clean` removes nothing below them. The directory of `dlc` is always one.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "root_extensions": {
               "default": [
                 "p",
@@ -1909,6 +1970,29 @@
             "wrap_long_lines": {
               "default": true,
               "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "unused": {
+          "additionalProperties": false,
+          "description": "What `oxabl unused` leaves out (`[workspace.unused]`).",
+          "properties": {
+            "entry_files": {
+              "default": [],
+              "description": "Files whose routines and members are entry points, as globs relative to the workspace root, as `[workspace.sources].exclude`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "entry_names": {
+              "default": [],
+              "description": "Names of routines and members that are entry points, as globs, in any case, such as `local-*`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
             }
           },
           "type": "object"

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use oxabl_ast::Span;
-use oxabl_common::{Diagnostic, FileId, LintSeverityMap, SecurityPolicy};
+use oxabl_common::{Diagnostic, FieldClass, FieldClasses, FileId, LintSeverityMap, SecurityPolicy};
 use oxabl_lexer::tokenize;
 use oxabl_lint::{Registry, SecuritySeverity, groups};
 use oxabl_parser::Parser;
@@ -55,6 +55,7 @@ struct Setup<'a> {
     policy: SecurityPolicy,
     file: &'a str,
     include: Option<OneInclude>,
+    classes: FieldClasses,
 }
 
 impl Setup<'_> {
@@ -64,6 +65,7 @@ impl Setup<'_> {
             policy: SecurityPolicy::new(Path::new("/w")),
             file: "/w/src/a.p",
             include: None,
+            classes: FieldClasses::default(),
         }
     }
 }
@@ -76,6 +78,7 @@ fn run(code: &str, setup: &Setup<'_>, src: &str) -> Vec<Diagnostic> {
     let mut map = LintSeverityMap::new();
     map.base_mut().enable_group(groups::SECURITY);
     map.set_security_policy(setup.policy.clone());
+    map.set_field_classes(setup.classes.clone());
     let mut ctx = AnalysisContext::new(
         FileId::UNKNOWN,
         src,
@@ -114,12 +117,16 @@ fn every_security_rule_has_a_help_text_and_a_security_severity() {
         })
         .collect();
     let medium = Some(SecuritySeverity::Medium);
+    let high = Some(SecuritySeverity::High);
     assert_eq!(
         rules,
         [
             ("ABLSEC017", "triggers-disabled", medium),
             ("ABLSEC018", "metaschema-write", medium),
             ("ABLSEC019", "table-write-policy", medium),
+            ("ABLSEC020", "sensitive-field-logged", medium),
+            ("ABLSEC021", "sensitive-field-serialized", medium),
+            ("ABLSEC022", "credential-stored-plain", high),
         ]
     );
 }
@@ -555,5 +562,43 @@ fn a_key_that_matches_no_table_is_listed() {
     assert_eq!(
         policy.unmatched_writer_keys(&["audited", "stamped"]),
         ["audit", "x*"]
+    );
+}
+
+// ----- the classified field rules -----
+
+/// The steps that the searches for the routine of a name take, when a file has
+/// `routines` routines and then names one variable 500 times in its main block.
+fn routine_search_steps(routines: usize) -> usize {
+    let mut src = String::from("DEFINE VARIABLE v AS CHARACTER NO-UNDO.\nFIND FIRST plain.\n");
+    for at in 0..routines {
+        src.push_str(&format!("PROCEDURE p{at}:\nEND PROCEDURE.\n"));
+    }
+    for _ in 0..500 {
+        src.push_str("v = plain.f.\n");
+    }
+    src.push_str("MESSAGE v.\n");
+    let mut setup = Setup::new();
+    setup.classes.insert("plain", "f", FieldClass::Pii);
+    let label = format!("routines-{routines}");
+    let found =
+        oxabl_common::test_tally::within(|| label.clone(), || run("ABLSEC020", &setup, &src));
+    assert_eq!(found.len(), 1, "the rule followed the variable");
+    oxabl_common::test_tally::counts()
+        .expect("a test build counts")
+        .into_iter()
+        .filter(|(of, event, _)| *of == label && *event == "local_values.unit_search")
+        .map(|(.., n)| n)
+        .sum()
+}
+
+#[test]
+fn the_routine_of_a_name_is_not_searched_one_routine_after_the_other() {
+    let few = routine_search_steps(100);
+    let many = routine_search_steps(800);
+    assert!(few > 0, "the search is counted");
+    assert!(
+        many < 2 * few,
+        "{few} steps for 100 routines, {many} for 800"
     );
 }

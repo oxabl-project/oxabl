@@ -1707,14 +1707,168 @@ will do the same, as a `v2` key, only with this proof:
    compiles a user of it: the header, `USING`, every non-private member and its full
    declaration, temp-table and dataset definitions of any access, members from includes,
    preprocessor text, and any text the parser could not structure. It errs towards keeping
-   text.
+   text. It exists ([The signature extractor](#the-signature-extractor)); no key reads it.
 2. **An r-code equivalence oracle.** A normaliser that removes the known non-deterministic
    fields from r-code, proven on the corpus: compiling one source twice gives equal
-   normalised r-code for every unit.
+   normalised r-code for every unit. It exists (`docs/overview.md`, "Testing against a real
+   AVM"): the compile time and the memory addresses that a compiler process writes are
+   the only bytes that vary, measured on OpenEdge 12.8.9 on Linux x86-64.
 3. **A mutation campaign.** For a sample of at least 1,000 class edits that leave the
-   signature unchanged (body edits, private member edits, comment edits), recompile every
-   dependent with a real AVM and show equal normalised r-code. Zero counterexamples.
+   signature unchanged (body, comment and white space edits), recompile every dependent
+   with a real AVM and show equal normalised r-code. Zero counterexamples. It exists
+   ([The mutation campaign](#the-mutation-campaign)).
 4. **Order still holds.** Dependents compile against the class's new r-code, so the
    scheduler order does not change.
 
 Until all four exist, the closure counts each class by its full bytes.
+
+### The signature extractor
+
+`oxabl_build::signature::signature` reads one expanded and parsed class, interface or enum (`oxabl_pipeline::ExpandedUnit`, expanded with `PreprocessMode::TrackBranches`) and gives its signature as text, or the reason it has none. No compile key reads it yet. It is in `oxabl_build` because only the compile key will read it, and `oxabl_index` is below the pipeline and part of the WASM bundle.
+
+**What the signature holds.** The tokens of the expanded text in order, with one space where the source does not write two tokens together. It leaves out only comments, the amount of white space and the statements of each method, constructor, destructor, `GET` and `SET` body. The header, the `END` and the accessor with its access mode stay.
+
+Every declaration stays, also a private one, and every text the extractor does not know. An edit of a private member therefore rebuilds the users of the class. An interface and an enum keep their whole text.
+
+A first version left out private members. A mutation campaign and probes on 12.8.9 showed that each kind can change the r-code of a dependent:
+
+- A `PRIVATE STATIC` method that overloads a public method of a superclass changes the r-code of a caller. A private overload can also stop a subclass of the class from compiling (`Could not locate element`, 12927). One class does not show what its superclasses declare.
+- A private static variable or property changes the r-code of a subclass, and the first static member of a class also changes the r-code of its callers.
+- A subclass that has data members of its own holds the number of the data members of its superclasses, private ones included. One added or removed private variable changes one byte of it.
+
+**No signature.** The class is then keyed by its full bytes.
+
+| Reason | Condition |
+| --- | --- |
+| `LostText` | An include did not expand or a part of it was not read, or the preprocessor dropped text or has a diagnostic. |
+| `Conditional` | The class or an include of it has an `&IF`. The preprocessor of oxabl can choose another branch than the AVM. |
+| `Substitution` | A `{&name}` or an include argument writes text that the signature keeps, or writes no text outside a body. |
+| `NotText` | A control byte or a character that did not decode. |
+| `Unparsed` | A parse error, an unclosed block or a skipped statement in the main block. |
+| `NotAClass` | The text is not one class, interface or enum. |
+| `Body` | A body holds `METHOD`, `CONSTRUCTOR`, `DESTRUCTOR` or an access mode, so the parser may have read past its `END`. |
+
+### The mutation campaign
+
+`crates/oxabl/tests/build_openedge/signature_campaign.rs` (opt-in) edits one class of the corpus `crates/oxabl/tests/fixtures/signature`, compiles every unit and compares the r-code of the other units with the oracle. An edit that keeps the signature must leave each of them equal and able to compile. One edit in five changes a declaration; its signature must differ.
+
+One AVM process compiles the corpus, and the r-code of a unit can depend on what that process compiled before it: a generic type that an unrelated class declares is enough. The campaign therefore compiles a unit that differs again, alone, and counts it only when it still differs. A test of a key must do the same, or compile each dependent in a new process.
+
+Result on OpenEdge 12.8.9, Linux x86-64, seed 1:
+
+- 1,001 edits keep the signature and compile: no counterexample. 4 units differed from the compile history alone.
+- 257 edits change the signature, and another unit saw 121 of them: a declaration changed (46 of 66), a visible member added (56 of 56), a private method added (9 of 46), a private member removed (4 of 18), a private variable or property added (6 of 28). No unit saw a changed type, a `VAR` statement or a new order of private members (43 edits), which is not a proof that none can.
+
+The corpus is synthetic: interfaces, enums, three levels of inheritance, properties, overloads, events, static members, temp-tables, datasets, a generic type and an include file. ABL 12.8.9 has no class constant and no parameter default value. The result says nothing about another OpenEdge version, Windows, .NET types or a change of the database schema.
+
+
+## Follow-up: a schema key per unit
+
+Every compile key holds the whole schema identity, so any change of the schema rebuilds every unit. A key could hold only the part of the schema that a unit can read. As for signatures, a key changes only with the proof. The function and its campaign exist; no key reads them.
+
+### The schema that a unit uses
+
+`oxabl_build::schema_use::schema_use` reads the source files of the closure of a unit, as they are on disk, and the names of each connected database. It gives the tables and sequences that the files can name, or the reason the unit needs the whole schema. It reads words and not what oxabl resolved (`oxabl_effects`, `oxabl_semantic`), so a construct that oxabl does not understand cannot hide a table.
+
+A word is a run of ASCII letters, digits and `- _ # $ % &`, from its first letter, without case. Every word of every file counts: code, comments, strings, both branches of an `&IF` and include arguments. The rules are what OpenEdge 12.8.9 showed:
+
+- A word names the table of that name, else the only table that it abbreviates.
+- A word names or abbreviates fields. When the fields are of one table, the unit uses that table. An exact field name does not win: `LIKE zone` is ambiguous (72) when another table has `zonea`.
+- A word that matches more than one table is **ambiguous**. The unit keeps the word and none of the tables: a unit that reads one of them names it too. A schema change can leave one match.
+- A sequence is named by its whole name only.
+- Each database resolves each word on its own.
+- A used table adds the words of its validation expressions and view-as phrases, and so their tables. The compiler puts them into r-code: a table validation for a `DELETE`, a field validation for an `UPDATE`.
+- A `~` or `\` inside a name, also before a line break, joins its parts, so the words are read with and without them.
+
+| Whole schema | Condition |
+| --- | --- |
+| `NotText` | A control byte: encrypted or UTF-16 text. |
+| `JoinedName` | A preprocessor reference touches a part of a schema name, or two references touch. |
+| `NotAscii` | A schema name is not ASCII, so the code page decides what matches it. |
+| `Expression` | An expression of the schema holds `{`. |
+
+A key that uses the answer must also hold the `db` and `system` entries of the schema image (r-code holds the CRC of a metaschema table that the unit reads) and the ambiguous words. It must hold the whole identity for a unit whose closure is not complete or that is degraded.
+
+Limit: the value of a built-in preprocessor name (`{&OPSYS}`, `{&FILE-NAME}`) is in no file. A table that such a value spells is not found.
+
+### The schema campaign
+
+`crates/oxabl/tests/build_openedge_scratch/schema_campaign.rs` (opt-in) loads an edit of one to three `.df` directives into a copy of a scratch database, compiles every unit and compares the r-code with the oracle. The part of a unit is the dump of each table and sequence that `schema_use` gives, with the ambiguous words. A unit whose part did not change must give equal r-code.
+
+R-code holds the time stamp (`_File._Last-change`) of each table it reads. The schema identity leaves it out, and r-code runs against a database that was loaded later from the same `.df`, so the campaign blanks those bytes before it compares.
+
+`OXABL_SCHEMA_EDITS` is the number of edits that must load and change the schema (default 100), `OXABL_SCHEMA_SEED` chooses them (1) and `OXABL_SCHEMA_SLOTS` is the number of compiler sessions (2).
+
+Result on OpenEdge 12.8.9, Linux x86-64:
+
+| Seed | Edits | Unit answers with the same part | Counterexamples | Unit answers with another part | Of those, another r-code or compile |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 3,001 | 49,265 | 0 | 31,762 | 7,994 |
+| 2 | 1,001 | 16,380 | 0 | 10,647 | 2,758 |
+
+The campaign fails when `schema_use` is broken: without the expressions of a table, and without the field rule, it reports counterexamples.
+
+The corpus is synthetic: 9 tables, one database, 27 units with full and abbreviated names, `LIKE`, buffers, queries, classes, sequences and preprocessor names. The edits add, drop and rename tables, fields, indexes and sequences and change formats, texts, orders, validations, triggers and view-as phrases. The result says nothing about another OpenEdge version, Windows, two databases, aliases, SQL DDL or `proutil`.
+
+## Design: the compile key v2
+
+**Proposed. Not implemented: the key is v1.** It has two independent parts, a class entry by signature and a schema section per unit. Each can ship alone. A part that ships later changes the context strings again.
+
+### Contexts and sharing
+
+The key context is `oxabl 2026-12 compile key v2`. The environment identity no longer holds the schema identity, so it gets a `v2` context too. A `v1` key and a `v2` key are never equal, so no cache entry is shared across the change and a cache needs no new layout: old entries age out. A wrong-key bug is retired the same way, by a new context string.
+
+### The class entry
+
+The closure section keeps its form, `str(path) str(algorithm) hash`. A class source gets the algorithm `signature` and the hash of its [signature](#the-signature-extractor) when all of these hold; otherwise it keeps its bytes:
+
+- The file is not the unit, and every edge of the unit's closure that reaches it is a class edge. A `.cls` that a file includes is text.
+- The class has a signature.
+- The closure of the unit is not observed.
+
+Include files keep their bytes, also those of a class. The order of the compiles does not change.
+
+A signature entry saves the compile of a user after a body, comment or layout edit of a class. It saves nothing after an edit of a declaration, also a private one.
+
+### The schema section
+
+```text
+section("schema")        list(database, in logical-name order)
+                         database = str(logical_name) hash(db entry) hash(system entry)
+                                    list(table, sorted)    str(name) hash(entry)
+                                    list(sequence, sorted) str(name) hash(entry)
+                                    list(word, sorted)     str(namespace) str(word)   # ambiguous
+section("schema-whole")  hash(schema_identity)
+```
+
+The entries are those of the [schema image](#schema-identity). A unit has `schema-whole`, and not `schema`, when any of these holds:
+
+- [`schema_use`](#the-schema-that-a-unit-uses) gives a reason.
+- The closure of the unit is observed, or is keyed by the PROPATH tree or by declared reads: a file that no list names can hold a table name.
+- The unit reaches class r-code or a class of an external package: the source that names its tables is not read.
+- The worker gave no names for a database.
+
+A table that a unit does not use can then change, appear or go with no compile of the unit. A new table or field that makes a word of the unit resolve, or makes it ambiguous, changes the section.
+
+The worker protocol changes: a schema image reports, for each table, its field names and the texts of its validation expressions and view-as phrases, and the names of the sequences. `schema-images.json` keeps them with the image.
+
+### The store
+
+`STORE_FORMAT` goes up by one, so a store of the old format is replaced and the next refresh analyses every file. `analyses` gains:
+
+- for a class source, the signature hash or the reason for none, from an expansion that tracks its branches;
+- for every file, what `schema_use` reads: the words, the runs that touch a preprocessor reference, and whether the file has no readable text or two references that touch. The check that a run is a part of a schema name moves to the plan, which has the names.
+
+`results.components` gains the digest of the schema section.
+
+### Verification
+
+V1 does not change: it compares the bytes of every closure file, also of a class that the key holds by its signature, with the bytes that the refresh read.
+
+`[build.verify].sample` (proposed, default `0.02`, at least 20 units) checks the new key against the compiler. The candidates are the units that `v2` calls unchanged and that `v1` would compile. A build compiles a sample of them into a scratch directory, each twice in two AVM processes, and compares the kept r-code with the r-code oracle, which moves from the tests to `oxabl_build`. The time stamps of the tables are blanked, as in [the schema campaign](#the-schema-campaign). A unit that differs is compiled once more alone, because r-code can depend on what its process compiled before. A unit that still differs fails the build, names itself and its saved entries, and gets its new r-code. A `ci` build may raise the sample and may not lower it.
+
+### Before a key changes
+
+The words of comments count today. A comment is not compiled, so leaving comments out makes the part of a unit much smaller. It needs the comment rules of the compiler (the oxabl lexer), probes and a new campaign run with table names in comments.
+
+No proof covers another OpenEdge version, Windows, two connected databases, aliases, SQL DDL or `proutil`. Until it does, the sample is the guard.

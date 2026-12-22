@@ -15,7 +15,7 @@ use super::text::{
 use super::{DfEdit, EDITS_MAX, EditError, EditPlan, ObjectRef, TextEdit, Untouched};
 use crate::diagnostics::SCHEMA0001;
 use crate::loader::schema_from_source;
-use crate::names::{SchemaNameKind, check_schema_name};
+use crate::names::check_name;
 use crate::print::{AttrText, trailer_count};
 use crate::token::to_u32;
 use crate::tree::{Attribute, DfTree, Directive, ObjectKind, TreeTokenKind, Verb, parse_df_tree};
@@ -27,13 +27,13 @@ const ALIASES: &[(ObjectKind, &str, &str)] = &[
     (ObjectKind::Field, "CASE-SENSITIVE", "NOT-CASE-SENSITIVE"),
 ];
 
-/// The keywords that may occur many times in one directive.
 /// The ranks of the edits that insert at one place.
 const ATTRIBUTE: u8 = 0;
 const EDIT: u8 = 1;
 const DIRECTIVE: u8 = 2;
 const COUNT: u8 = 3;
 
+/// The keywords that may occur many times in one directive.
 const REPEATING: &[&str] = &["INDEX-FIELD", "TABLE-TRIGGER", "FIELD-TRIGGER"];
 
 /// Plans `edits` over the text of `tree`. See [`DfEdit`] for each edit. The
@@ -295,8 +295,7 @@ impl<'t> Collector<'t> {
 
     fn rename(&mut self, object: &ObjectRef, new_name: &str) -> Result<(), EditError> {
         let (key, _) = self.add_of(object)?;
-        check_schema_name(schema_name_kind(object.kind), new_name)
-            .map_err(EditError::InvalidName)?;
+        check_name(new_name).map_err(EditError::InvalidName)?;
         let new_key = Key {
             name: fold(new_name),
             ..key.clone()
@@ -406,15 +405,6 @@ fn blank_lines_missing(before: &str, nl: &str) -> String {
     }
 }
 
-fn schema_name_kind(kind: ObjectKind) -> SchemaNameKind {
-    match kind {
-        ObjectKind::Field => SchemaNameKind::Field,
-        ObjectKind::Index => SchemaNameKind::Index,
-        ObjectKind::Sequence => SchemaNameKind::Sequence,
-        _ => SchemaNameKind::Table,
-    }
-}
-
 /// Whether `written` and `wanted` are one attribute of `kind`: the same
 /// keyword in any case, or the two keywords of one of the `ALIASES`.
 fn same_attribute(kind: ObjectKind, written: &str, wanted: &str) -> bool {
@@ -484,19 +474,10 @@ fn check_directives(text: &str) -> Result<(), EditError> {
     if !clean {
         return Err(EditError::InvalidDirective("the text has a parse error"));
     }
-    if tree.directives().is_empty() || tree.trailer().is_some() {
-        return Err(EditError::InvalidDirective(
-            "the text is not whole directives",
-        ));
-    }
-    let first = tree.directives()[0].span.start as usize;
-    let only_trivia = tree
-        .tokens()
-        .iter()
-        .take_while(|token| (token.span.start as usize) < first)
-        .all(|token| token.kind.is_trivia());
-    let known = tree.directives().iter().all(has_header);
-    if only_trivia && known {
+    let whole = !tree.directives().is_empty()
+        && tree.trailer().is_none()
+        && tree.directives().iter().all(has_header);
+    if whole {
         Ok(())
     } else {
         Err(EditError::InvalidDirective(
@@ -508,11 +489,10 @@ fn check_directives(text: &str) -> Result<(), EditError> {
 /// Whether a directive is an annotation, or has a verb, an object and the names
 /// that its form needs.
 fn has_header(directive: &Directive) -> bool {
+    // The tree reads no name of an unknown verb or object, so neither passes.
     let needed = match (directive.verb, directive.object) {
         (Verb::Annotation, _) => 0,
-        (Verb::Unknown, _) | (_, ObjectKind::Unknown) => return false,
-        (Verb::Rename, _) => 2,
-        (_, ObjectKind::Field | ObjectKind::Index) => 2,
+        (Verb::Rename, _) | (_, ObjectKind::Field | ObjectKind::Index) => 2,
         _ => 1,
     };
     directive.names.len() >= needed

@@ -54,7 +54,9 @@
 //! extraction: two copies of this reasoning would drift, and the failure mode of
 //! drifting is publishing a stale answer.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
@@ -1308,11 +1310,38 @@ impl SessionHost {
     /// has already had its request failed, and the sessions behind it are a cache of
     /// per-root state that a partial update leaves usable.
     pub fn with<T>(&self, body: impl FnOnce(&mut Sessions) -> T) -> T {
+        debug_assert!(
+            SNAPSHOTS_HELD.get() == 0,
+            "a thread locks the sessions while it holds a database snapshot: \
+             a write that waits for the snapshot holds that lock"
+        );
         let mut sessions = self
             .sessions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         body(&mut sessions)
+    }
+}
+
+thread_local! {
+    static SNAPSHOTS_HELD: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Marks its thread as one that reads a database snapshot, while it lives.
+/// [`SessionHost::with`] asserts that its caller has none: a write waits under
+/// the lock of the host until every snapshot drops.
+pub(crate) struct HeldSnapshot(PhantomData<*const ()>);
+
+impl HeldSnapshot {
+    pub(crate) fn mark() -> HeldSnapshot {
+        SNAPSHOTS_HELD.set(SNAPSHOTS_HELD.get() + 1);
+        HeldSnapshot(PhantomData)
+    }
+}
+
+impl Drop for HeldSnapshot {
+    fn drop(&mut self) {
+        SNAPSHOTS_HELD.set(SNAPSHOTS_HELD.get() - 1);
     }
 }
 

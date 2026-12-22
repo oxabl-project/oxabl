@@ -1,6 +1,7 @@
 //! Which names are clearly near a misspelled one, and the bounded search for them
 //! (`docs/design/finding-hints.md`).
 
+use std::collections::VecDeque;
 use std::hash::Hash;
 use std::rc::Rc;
 
@@ -13,6 +14,8 @@ const NAME_CHARS_MAX: usize = 64;
 const SET_NAMES_MAX: usize = 5_000;
 /// The names that one run of a rule compares, over all its findings.
 const COMPARISONS_MAX: u32 = 500_000;
+/// The sets of candidates that one run of a rule keeps.
+const SETS_MAX: usize = 4;
 
 /// The names that are clearly meant by a misspelled one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,9 +34,59 @@ struct Match {
     distance: u8,
 }
 
+struct Candidate {
+    /// The end of the name in the texts: it starts where the one before ends.
+    end: u32,
+    /// The offset from which the name is visible.
+    from: u32,
+    /// The first two bytes in lower case, 0 for one that is not there.
+    head: [u8; 2],
+}
+
+/// The names of one set of candidates, copied once so that each misspelled name
+/// compares bytes and folds nothing.
+#[derive(Default)]
+struct Candidates {
+    /// The names as written, one after the other.
+    written: String,
+    /// The same text in ASCII lower case, so the offsets are the same.
+    folded: String,
+    names: Vec<Candidate>,
+    /// The set has more names than one search reads.
+    too_large: bool,
+}
+
+impl Candidates {
+    fn read<'a>(names: impl Iterator<Item = (&'a str, u32)>) -> Self {
+        let mut set = Candidates::default();
+        for (name, from) in names {
+            let Ok(end) = u32::try_from(set.written.len() + name.len()) else {
+                set.too_large = true;
+                break;
+            };
+            if set.names.len() == SET_NAMES_MAX {
+                set.too_large = true;
+                break;
+            }
+            set.written.push_str(name);
+            let byte = |at| name.as_bytes().get(at).map_or(0, u8::to_ascii_lowercase);
+            set.names.push(Candidate {
+                end,
+                from,
+                head: [byte(0), byte(1)],
+            });
+        }
+        set.folded = set.written.to_ascii_lowercase();
+        set
+    }
+}
+
 /// The searches of one run of a rule. `K` names a set of candidates.
 pub(crate) struct Speller<K> {
     searched: FxHashMap<(K, Box<str>), Rc<[Match]>>,
+    /// The sets of the last searches, the oldest first. The findings of a rule
+    /// come in source order, so neighbours search one set.
+    sets: VecDeque<(K, Candidates)>,
     compared: u32,
 }
 
@@ -41,15 +94,16 @@ impl<K> Default for Speller<K> {
     fn default() -> Self {
         Speller {
             searched: FxHashMap::default(),
+            sets: VecDeque::new(),
             compared: 0,
         }
     }
 }
 
-impl<K: Eq + Hash> Speller<K> {
+impl<K: Clone + Eq + Hash> Speller<K> {
     /// The near names of `written` at offset `at` among the candidates of `set`,
-    /// each with the offset from which it is visible. `candidates` is read once
-    /// for each set and spelling.
+    /// each with the offset from which it is visible. `candidates` is read
+    /// again only for a set that is not one of the last [`SETS_MAX`].
     pub(crate) fn near<'a, I>(
         &mut self,
         set: K,
@@ -71,46 +125,68 @@ impl<K: Eq + Hash> Speller<K> {
         if self.compared == COMPARISONS_MAX {
             return Near::None;
         }
-        let found: Rc<[Match]> = self.search(&key.1, candidates()).into();
+        let at_set = self.sets.iter().position(|(kept, _)| *kept == key.0);
+        let at_set = at_set.unwrap_or_else(|| {
+            if self.sets.len() == SETS_MAX {
+                self.sets.pop_front();
+            }
+            let read = Candidates::read(candidates());
+            self.sets.push_back((key.0.clone(), read));
+            self.sets.len() - 1
+        });
+        let names = &self.sets[at_set].1;
+        let found: Rc<[Match]> = search(&key.1, names, &mut self.compared).into();
         let near = nearest(&found, at);
         self.searched.insert(key, found);
         near
     }
+}
 
-    /// Every near candidate. Empty when the set is too large to read whole, when
-    /// the run has no comparisons left, and when `written` starts two or more
-    /// candidates: then it is an ambiguous abbreviation and no typing error.
-    fn search<'a>(
-        &mut self,
-        written: &str,
-        candidates: impl Iterator<Item = (&'a str, u32)>,
-    ) -> Vec<Match> {
-        let mut found: Vec<Match> = Vec::new();
-        let mut abbreviated: Option<String> = None;
-        for (index, (name, from)) in candidates.enumerate() {
-            if index == SET_NAMES_MAX || self.compared == COMPARISONS_MAX {
-                return Vec::new();
-            }
-            self.compared += 1;
-            let folded = name.to_ascii_lowercase();
-            if folded.len() > written.len() && folded.starts_with(written) {
-                match &abbreviated {
-                    Some(first) if *first != folded => return Vec::new(),
-                    _ => abbreviated = Some(folded.clone()),
-                }
-            }
-            if let Some(distance) = distance(written, &folded) {
-                found.push(Match {
-                    name: name.into(),
-                    folded: folded.into_boxed_str(),
-                    from,
-                    distance,
-                });
+/// Every near candidate. Empty when the set is too large to read whole, when
+/// the run has no comparisons left, and when `written` starts two or more
+/// candidates: then it is an ambiguous abbreviation and no typing error.
+fn search(written: &str, set: &Candidates, compared: &mut u32) -> Vec<Match> {
+    let left = COMPARISONS_MAX - *compared;
+    let count = u32::try_from(set.names.len()).unwrap_or(u32::MAX);
+    *compared += count.min(left);
+    if set.too_large || count > left {
+        return Vec::new();
+    }
+    let mut found: Vec<Match> = Vec::new();
+    let mut abbreviated: Option<&str> = None;
+    let head = [0, 1].map(|at| written.as_bytes().get(at).copied().unwrap_or(0));
+    for (at, candidate) in set.names.iter().enumerate() {
+        if starts_apart(head, candidate.head) {
+            continue;
+        }
+        let start = at.checked_sub(1).map_or(0, |at| set.names[at].end);
+        let range = start as usize..candidate.end as usize;
+        let folded = &set.folded[range.clone()];
+        if folded.len() > written.len() && folded.starts_with(written) {
+            match abbreviated {
+                Some(first) if first != folded => return Vec::new(),
+                _ => abbreviated = Some(folded),
             }
         }
-        found.sort_by(|a, b| (a.distance, &a.folded, a.from).cmp(&(b.distance, &b.folded, b.from)));
-        found
+        if let Some(distance) = distance(written, folded) {
+            found.push(Match {
+                name: set.written[range].into(),
+                folded: folded.into(),
+                from: candidate.from,
+                distance,
+            });
+        }
     }
+    found.sort_by(|a, b| (a.distance, &a.folded, a.from).cmp(&(b.distance, &b.folded, b.from)));
+    found
+}
+
+/// Whether the first two bytes alone show that two folded names are not near:
+/// the first characters differ and are not swapped. A byte that is not ASCII
+/// is a part of a character, so it shows nothing.
+fn starts_apart(written: [u8; 2], candidate: [u8; 2]) -> bool {
+    let ([a, b], [c, d]) = (written, candidate);
+    a != c && (a, b) != (d, c) && (a | b | c | d).is_ascii()
 }
 
 /// The visible matches at the smallest distance: one or two names, else none.
@@ -312,6 +388,64 @@ mod tests {
             speller.near((), "feild007", 0, || names.iter().map(|n| (n.as_str(), 0)));
         }
         assert_eq!(speller.compared, 100);
+    }
+
+    /// Every word of four and five characters over a few letters, one of them
+    /// not ASCII, against each other: a pair that the first bytes rule out is
+    /// never near.
+    #[test]
+    fn the_first_bytes_rule_out_no_near_name() {
+        let mut words = vec![String::new()];
+        let mut all = Vec::new();
+        for length in 1..=5 {
+            words = words
+                .iter()
+                .flat_map(|word| ['a', 'b', 'é', '-'].map(|c| format!("{word}{c}")))
+                .collect();
+            if length >= 4 {
+                all.extend(words.iter().step_by(length - 3).cloned());
+            }
+        }
+        let head = |word: &str| [word.as_bytes()[0], word.as_bytes()[1]];
+        let mut apart = 0;
+        for a in &all {
+            for b in &all {
+                if starts_apart(head(a), head(b)) {
+                    apart += 1;
+                    assert_eq!(distance(a, b), None, "{a} and {b}");
+                }
+            }
+        }
+        assert!(apart > 10_000, "the test compares pairs: {apart}");
+    }
+
+    #[test]
+    fn a_set_is_read_once_and_again_after_it_was_dropped() {
+        let mut speller = Speller::default();
+        let mut reads = 0;
+        let sets = SETS_MAX + 1;
+        let mut ask = |set: usize, written: &str| {
+            let name = format!("total{set}x");
+            speller.near(set, written, 0, || {
+                reads += 1;
+                std::iter::once((name.as_str(), 0))
+                    .collect::<Vec<_>>()
+                    .into_iter()
+            })
+        };
+        for set in 0..sets {
+            assert_eq!(
+                ask(set, &format!("tutal{set}x")),
+                one(&format!("total{set}x"))
+            );
+            assert_eq!(
+                ask(set, &format!("totel{set}x")),
+                one(&format!("total{set}x"))
+            );
+        }
+        // The first set was dropped for the last one.
+        assert_eq!(ask(0, "totla0x"), one("total0x"));
+        assert_eq!(reads, sets + 1);
     }
 
     #[test]

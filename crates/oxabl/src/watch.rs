@@ -14,8 +14,7 @@ use std::time::Duration;
 use notify::RecursiveMode;
 use notify_debouncer_full::new_debouncer;
 use oxabl_pipeline::{
-    ConfigOverrides, ConfigWarning, FormatPipeline, LintPipeline, PipelineConfig, ReverseGraph,
-    Subject,
+    ConfigOverrides, FormatPipeline, LintPipeline, PipelineConfig, ReverseGraph, Subject,
 };
 use oxabl_workspace::{discover_path_in_excluding, walk_include_fragments_excluding};
 
@@ -176,11 +175,8 @@ fn cycle(
         ..ConfigOverrides::from_environment()
     };
     let (config, warnings) = PipelineConfig::resolve(opts.path, &overrides);
-    if let Some(msg) = warnings.iter().find_map(|w| match w {
-        ConfigWarning::Config(msg) => Some(msg),
-        _ => None,
-    }) {
-        return Err(msg.clone());
+    if let Some(msg) = crate::config_error(&warnings) {
+        return Err(msg.to_string());
     }
     let channels = crate::check_channels(config.features, opts.no_format)?;
 

@@ -353,7 +353,7 @@ fn a_name_that_does_not_resolve_has_no_token() {
 }
 
 #[test]
-fn a_span_with_a_keyword_in_it_has_no_token() {
+fn a_token_holds_the_name_and_not_its_keyword() {
     let ws = Workspace::new();
     let file = ws.path("arguments.p");
     std::fs::write(&file, ARGUMENTS).unwrap();
@@ -368,8 +368,7 @@ fn a_span_with_a_keyword_in_it_has_no_token() {
             token.text
         );
     }
-    // `BUFFER bCust` is spanned whole, with its keyword, and the name in it has
-    // no token; `iA` in `INPUT iA` has its own span.
+    // The token of `BUFFER bCust` is on `bCust`, as that of `INPUT iA` is on `iA`.
     let d = &["declaration"][..];
     let none = &[][..];
     assert_eq!(
@@ -382,6 +381,7 @@ fn a_span_with_a_keyword_in_it_has_no_token() {
             token(3, "pbCust", "buffer", d),
             token(3, "Customer", "table", none),
             token(5, "Fill", "function", none),
+            token(5, "bCust", "buffer", none),
             token(6, "Fill", "function", none),
             token(6, "iA", "variable", none),
         ]

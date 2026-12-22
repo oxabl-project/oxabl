@@ -38,7 +38,7 @@ Among the near candidates only those at the smallest distance count. One gives "
 
 A hint is made by the rule that makes the finding, so a rule that is off costs nothing.
 
-A search compares at most 5,000 names. A larger set of candidates gives no hint, because a search that stops early can miss a second name at the same distance. One run of a rule compares at most 500,000 names; findings after that have no hint. The answer of a search is kept, so a name that a file misspells a thousand times is searched once. No search reads another file.
+A search compares at most 5,000 names. A larger set of candidates gives no hint, because a search that stops early can miss a second name at the same distance. One run of a rule compares at most 500,000 names; findings after that have no hint. The answer of a search is kept, so a name that a file misspells a thousand times is searched once. The names of the last four sets are kept too, folded, so findings that see the same names read them once. No search reads another file.
 
 ## The hints
 
@@ -68,7 +68,7 @@ A table name that only a record phrase writes (`FIND FIRST custmer`) has no find
 
 The members of the built-in type and of its supertypes of the same kind: a method for a call with parentheses, else a property, event or enum member. A near member that is `PROTECTED` is named with that word and gets no fix, because the use cannot reach it.
 
-The rule judges no class of the workspace, so those members get no hint.
+For a class of the workspace, the near name is one of the members of the chain, of any kind and access.
 
 ### `signature-mismatch` (CL003)
 

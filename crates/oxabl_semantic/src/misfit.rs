@@ -8,6 +8,7 @@
 //! resolve. They add the one reading of the catalog that the passes do not make: whether the
 //! type is complete.
 
+use crate::surface::ClassRef;
 use oxabl_ast::{Expression, ExpressionKind, Identifier, Span};
 
 use crate::builtin::{
@@ -230,6 +231,56 @@ pub fn unknown_builtin_member(
         span: member.span,
         call,
         by_type_name,
+    })
+}
+
+/// A member that the resolve pass did not reach on a class of the workspace
+/// or of this file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreachedMember {
+    /// The receiver's class: [`ClassRef::Local`] or [`ClassRef::Named`].
+    pub class: ClassRef,
+    /// The member name in the source.
+    pub span: Span,
+}
+
+/// The member name that `expr` writes after a colon, when the resolve pass knew the class of
+/// the receiver and reached no member of the name. It may be there and be hidden by its
+/// access: whether a class has it is for the caller to read.
+pub fn unreached_member(
+    sem: &Semantic,
+    ctx: &AnalysisContext,
+    expr: &Expression,
+) -> Option<UnreachedMember> {
+    let (object, member): (_, Identifier) = match expr.kind {
+        ExpressionKind::MemberAccess { object, member } => (object, member),
+        ExpressionKind::MethodCall { object, method, .. } => (object, method),
+        _ => return None,
+    };
+    if ctx.parse_recovered || ctx.source_context.is_include_fragment() {
+        return None;
+    }
+    let Some(Resolution::Unresolved {
+        reason: UnresolvedReason::PresentButUnusable,
+        ..
+    }) = sem.references.get(expr.id)
+    else {
+        return None;
+    };
+    // A removed reference may be a part of the name.
+    let start = ctx.elided.partition_point(|&o| o < expr.span.start);
+    if ctx.elided.get(start).is_some_and(|&o| o <= expr.span.end) {
+        return None;
+    }
+    let object = ctx.pools.expr(object);
+    let class = match (sem.types.get(object.id), sem.references.get(object.id)) {
+        (Some(ResolvedType::Class(class)), _) => ClassRef::of(&sem.symbols, *class)?,
+        (_, Some(Resolution::Resolved(sym))) => ClassRef::of(&sem.symbols, *sym)?,
+        _ => return None,
+    };
+    (!matches!(class, ClassRef::Builtin(_))).then_some(UnreachedMember {
+        class,
+        span: member.span,
     })
 }
 

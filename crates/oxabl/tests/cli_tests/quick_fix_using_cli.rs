@@ -1240,11 +1240,25 @@ fn published_without_finding(m: &Value, uri: &str) -> bool {
 
 const MAIN_WITH_A_CLASS: &str = "DEFINE VARIABLE a AS A NO-UNDO.\nDEFINE VARIABLE n AS Nope NO-UNDO.\nMESSAGE STRING(n) STRING(a).\n";
 
-// A class file that is saved makes its listing stale and starts a walk. The
+/// Report a change of `class` and of more class files beside it than the server
+/// reads one by one, as a branch switch does: the listing goes stale.
+fn change_many_class_files(session: &mut Session, class: &std::path::Path) {
+    let mut changes = vec![json!({"uri": file_uri(class), "type": 2})];
+    changes.extend((0..32).map(|k| {
+        let other = class.with_file_name(format!("Other{k}.cls"));
+        json!({"uri": file_uri(&other), "type": 2})
+    }));
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+        "params": {"changes": changes}
+    }));
+}
+
+// Many class files that change make their listing stale and start a walk. The
 // finding goes while the walk runs, and comes back when it ends, with nothing
 // else from the person: the server analyses the buffer again.
 #[test]
-fn a_finding_comes_back_when_a_changed_class_file_is_listed_again() {
+fn a_finding_comes_back_when_changed_class_files_are_listed_again() {
     let dir = "OXABL-TEST-HOLD:daemon.class-listing-walk@2500";
     let config = format!(
         "[workspace]\nname = \"fixes\"\n\n[workspace.sources]\ninclude_paths = [\"{dir}\"]\n"
@@ -1257,11 +1271,7 @@ fn a_finding_comes_back_when_a_changed_class_file_is_listed_again() {
     let uri = file_uri(&path);
     session.open(&path, MAIN_WITH_A_CLASS);
     session.wait_for(|m| published_finding(m, &uri));
-    let class = project.root().join(dir).join("A.cls");
-    session.send(json!({
-        "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
-        "params": {"changes": [{"uri": file_uri(&class), "type": 2}]}
-    }));
+    change_many_class_files(&mut session, &project.root().join(dir).join("A.cls"));
     // The listing is stale and its walk is held: the finding is dropped for now.
     session.wait_for(|m| published_without_finding(m, &uri));
     // The walk ends and the finding returns.
@@ -1378,10 +1388,7 @@ fn a_code_action_does_not_wait_for_a_stale_class_listing() {
     session.wait_for(|m| published_finding(m, &uri));
     assert_eq!(using_actions(&mut session, &uri, 1).len(), 1);
     let class = project.root().join(dir).join("app/util/Helper.cls");
-    session.send(json!({
-        "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
-        "params": {"changes": [{"uri": file_uri(&class), "type": 2}]}
-    }));
+    change_many_class_files(&mut session, &class);
     let actions = using_actions(&mut session, &uri, 1);
     assert!(actions.is_empty(), "{actions:?}");
 }

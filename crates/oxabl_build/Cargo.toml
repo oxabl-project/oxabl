@@ -7,9 +7,12 @@ description = "The oxabl build tool: graph store, incremental refresh, planner, 
 repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_build"
 
 [dependencies]
+oxabl_ast = { path = "../oxabl_ast", version = "9.0.1" }
 oxabl_common = { path = "../oxabl_common", version = "5.0.0" }
 oxabl_effects = { path = "../oxabl_effects", version = "0.6.0" }
 oxabl_index = { path = "../oxabl_index", version = "11.0.0" }
+oxabl_lexer = { path = "../oxabl_lexer", version = "6.0.0" }
+oxabl_parser = { path = "../oxabl_parser", version = "9.0.0" }
 oxabl_pipeline = { path = "../oxabl_pipeline", version = "9.0.0" }
 oxabl_semantic = { path = "../oxabl_semantic", version = "11.0.0" }
 oxabl_sys = { path = "../oxabl_sys", version = "0.2.0" }
@@ -31,7 +34,7 @@ rustix = { version = "1", features = ["fs", "process"] }
 oxabl_common = { path = "../oxabl_common", version = "5.0.0", features = [
     "test-panics",
 ] }
-oxabl_lexer = { path = "../oxabl_lexer", version = "6.0.0" }
+oxabl_analyze = { path = "../oxabl_analyze", version = "9.0.0" }
 tempfile = "3"
 
 # Not on the workspace lints yet: its counts are in tigerstyle-ratchet.txt

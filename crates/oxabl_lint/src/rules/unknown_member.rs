@@ -1,7 +1,8 @@
 //! `unknown-member` lint (CL007), group `strict.calls`.
 //!
-//! Fires on a member name that a built-in type does not have: no method,
-//! property, event or enum member of the type or of its supertypes has it.
+//! Fires on a member name that the type of the receiver does not have: no
+//! method, property, event or enum member of the type or of its supertypes has
+//! it. The type is a built-in type, or a class or interface of the workspace.
 //!
 //! # Why
 //!
@@ -23,25 +24,33 @@
 //!
 //! # What is and is not reported
 //!
-//! The members come from the catalog of the built-in classes
+//! The members of a built-in type come from the catalog of the built-in classes
 //! (`docs/design/builtin-classes.md`). The catalog can lack a member, so the
 //! rule judges only a type that the catalog has whole: a type with a member
 //! that the catalog could not read, a type that does not load, a generic type
-//! and an enum whose members the catalog does not list are not judged. Only a
-//! receiver whose type is the built-in type is judged, not a user class that
-//! inherits one. A name that the type has in another namespace (a property
-//! called as a method) or that its access hides is a name the type has, so it
-//! is no finding of this rule. Nothing in an include analysed alone is
-//! reported.
+//! and an enum whose members the catalog does not list are not judged.
+//!
+//! A class of the workspace is judged only when oxabl read every class and
+//! interface of its chain whole (`docs/design/class-members.md`, "Unknown
+//! members"). A name that any of them has, with any access, is no finding.
+//!
+//! A name that the type has in another namespace (a property called as a
+//! method) or that its access hides is a name the type has, so it is no finding
+//! of this rule. Nothing in an include analysed alone is reported.
 //!
 //! The finding names a clearly near member (`docs/design/finding-hints.md`).
 
+use std::cell::OnceCell;
+
 use oxabl_ast::StmtList;
 use oxabl_common::{Diagnostic, FileSpan, Severity};
+use oxabl_index::absent_member::{Receiver, absent_member};
+use oxabl_index::contracts::ContractInput;
+use oxabl_lexer::Token;
 use oxabl_semantic::{
-    AnalysisContext, ClassKind, Semantic, UnknownBuiltinMember,
+    AnalysisContext, ClassKind, ClassRef, Semantic, UnknownBuiltinMember,
     builtin::{AccessModifier, BuiltinMemberKind, BuiltinTypeId, Catalog, MemberView, Tail},
-    unknown_builtin_member,
+    unknown_builtin_member, unreached_member,
 };
 
 use super::CL007;
@@ -55,13 +64,13 @@ pub const GROUP: &str = "strict.calls";
 /// Severity when the config does not set one.
 pub const DEFAULT_SEVERITY: Severity = Severity::Warning;
 /// One-line description for listings.
-pub const DESCRIPTION: &str = "A member name that a built-in type does not have";
+pub const DESCRIPTION: &str = "A member name that the type of the receiver does not have";
 
 /// Entry point.
 ///
 /// Reads every expression of the parse, not a walk of the statements: a member name that no pass
 /// reached has no reference, and so no finding.
-pub fn run(_program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     let mut speller = Speller::default();
     let mut diags: Vec<Diagnostic> = ctx
         .pools
@@ -81,7 +90,58 @@ pub fn run(_program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Dia
             hint(diagnostic, &mut speller, &found, name, spans)
         })
         .collect();
+    diags.extend(workspace_findings(program, sem, ctx));
     diags.sort_by_key(|d| d.span.span.start);
+    diags
+}
+
+/// The members that no class of the chain of a workspace receiver has.
+fn workspace_findings(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
+    let tokens: OnceCell<Vec<Token>> = OnceCell::new();
+    let mut speller: Speller<String> = Speller::default();
+    let mut diags = Vec::new();
+    for expr in ctx.pools.exprs.iter() {
+        let Some(unreached) = unreached_member(sem, ctx, expr) else {
+            continue;
+        };
+        let receiver = match &unreached.class {
+            ClassRef::Local(sym) => Receiver::Local(sem.symbols.get(*sym).declaration),
+            ClassRef::Named(name) => Receiver::Named(name),
+            ClassRef::Builtin(_) => continue,
+        };
+        let tokens = match ctx.tokens.is_empty() {
+            false => ctx.tokens,
+            true => tokens.get_or_init(|| oxabl_lexer::tokenize(ctx.source)),
+        };
+        let input = ContractInput {
+            statements: program,
+            pools: ctx.pools,
+            tokens,
+            source: ctx.source,
+            elided: ctx.elided,
+            elided_includes: ctx.elided_includes,
+            index: ctx.index,
+            builtin_catalog_behind: ctx.builtin_catalog_behind,
+        };
+        let at = unreached.span;
+        let name = &ctx.source[at.start as usize..at.end as usize];
+        let Some(absent) = absent_member(&input, receiver, name) else {
+            continue;
+        };
+        let diagnostic = Diagnostic::warning(
+            CL007,
+            format!("class `{}` has no member `{name}`", absent.class),
+            file_span(ctx, at),
+        )
+        .with_help(
+            "No class or interface that it inherits or implements declares the name.".to_string(),
+        );
+        let near = speller.near(absent.class.clone(), name, 0, || {
+            absent.members.iter().map(|member| (member.as_str(), 0))
+        });
+        let spans = [file_span(ctx, at), file_span(ctx, expr.span)];
+        diags.push(suggest(diagnostic, near, spans[0], spans[1]));
+    }
     diags
 }
 

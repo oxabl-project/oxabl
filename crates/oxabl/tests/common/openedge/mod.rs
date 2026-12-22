@@ -1,7 +1,7 @@
 //! Probing and compiling on a real AVM from the opt-in OpenEdge tests.
 
 pub mod compile;
-pub mod mask;
+pub mod oracle;
 pub mod worker;
 
 use std::fs;

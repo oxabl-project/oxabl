@@ -11,10 +11,10 @@ use crate::completion::WalkedCatalog;
 use crate::db::{
     AnalysisConfig, AnalysisDatabase, Buffer, IndexHandle, SchemaHandle, changed_on_disk,
 };
-use crate::session::{ConfigStamps, SessionHost, ToolConfigState, canonical_path};
+use crate::session::{ConfigStamps, HeldSnapshot, SessionHost, ToolConfigState, canonical_path};
 
 /// How often a call reads again after an edit cancelled its analysis.
-const ATTEMPTS: usize = 3;
+pub(super) const ATTEMPTS: usize = 3;
 
 /// What one tool call knows about the session, with no database handle in it.
 ///
@@ -50,6 +50,7 @@ pub(super) struct Snapshot {
     pub schema: SchemaHandle,
     /// The open buffers of the editors, by path, as of this snapshot.
     pub overlay: HashMap<PathBuf, Arc<str>>,
+    _held: HeldSnapshot,
 }
 
 impl<'h> Unit<'h> {
@@ -107,6 +108,7 @@ impl<'h> Unit<'h> {
                 db: session.database().clone(),
                 schema: session.schema_handle(),
                 overlay: session.buffer_overlay(),
+                _held: HeldSnapshot::mark(),
             }
         })
     }
@@ -117,19 +119,26 @@ impl<'h> Unit<'h> {
     /// does, runs here.
     pub(super) fn attempts<T>(
         &self,
-        mut run: impl FnMut() -> Option<Result<T, String>>,
+        run: impl FnMut() -> Option<Result<T, String>>,
     ) -> Result<T, String> {
+        self.attempts_unless_edited(run)
+            .unwrap_or_else(|| Err(edited()))
+    }
+
+    /// [`attempts`](Self::attempts), with `None` when edits cancelled each one.
+    fn attempts_unless_edited<T>(
+        &self,
+        mut run: impl FnMut() -> Option<Result<T, String>>,
+    ) -> Option<Result<T, String>> {
         for attempt in 0..ATTEMPTS {
             if attempt > 0 {
                 prepare(self.host, &self.root);
             }
             if let Some(answer) = run() {
-                return answer;
+                return Some(answer);
             }
         }
-        Err(format!(
-            "an edit replaced the analysis {ATTEMPTS} times in a row; ask again"
-        ))
+        None
     }
 
     /// Run `read` on a snapshot, and on a new one each time an edit cancels the
@@ -137,9 +146,18 @@ impl<'h> Unit<'h> {
     /// `read` returns.
     pub(super) fn settle<T>(
         &self,
-        mut read: impl FnMut(&Snapshot) -> Option<Result<T, String>>,
+        read: impl FnMut(&Snapshot) -> Option<Result<T, String>>,
     ) -> Result<T, String> {
-        self.attempts(|| {
+        self.settle_unless_edited(read)
+            .unwrap_or_else(|| Err(edited()))
+    }
+
+    /// [`settle`](Self::settle), with `None` when edits cancelled each read.
+    pub(super) fn settle_unless_edited<T>(
+        &self,
+        mut read: impl FnMut(&Snapshot) -> Option<Result<T, String>>,
+    ) -> Option<Result<T, String>> {
+        self.attempts_unless_edited(|| {
             let snapshot = self.snapshot();
             read(&snapshot)
         })
@@ -184,17 +202,13 @@ impl<'h> Unit<'h> {
 
     /// Whether `file`, which [`canonical_path`] resolved, is below the workspace
     /// root or one of the include paths of its configuration. The tools read no
-    /// other file: the daemon serves one root.
+    /// other file: the daemon serves one root. `root_relative_include_paths` do
+    /// not count: they are resolved against the folder of each file that is
+    /// analysed, so they name no one directory.
     fn inside_workspace(&self, file: &Path) -> bool {
-        let pipeline = &self.config.pipeline;
-        let relative = pipeline
-            .root_relative_include_paths
-            .iter()
-            .map(|path| self.root.join(path));
-        std::iter::once(self.root.clone())
-            .chain(pipeline.include_paths.iter().cloned())
-            .chain(relative)
-            .any(|dir| file.starts_with(canonical_path(&dir)))
+        std::iter::once(&self.root)
+            .chain(&self.config.pipeline.include_paths)
+            .any(|dir| file.starts_with(canonical_path(dir)))
     }
 
     /// The text of `file` as the analysis reads it: the open buffer, else the disk.
@@ -227,6 +241,11 @@ impl<'h> Unit<'h> {
         self.host
             .with(|sessions| sessions.get(&self.root)?.buffer_for_path(file))
     }
+}
+
+/// The answer of a call that edits cancelled each time.
+pub(super) fn edited() -> String {
+    format!("an edit replaced the analysis {ATTEMPTS} times in a row; ask again")
 }
 
 /// Make the session ready for a tool: install the configuration the tools own
@@ -290,6 +309,36 @@ mod tests {
             sender.send(()).ok();
         });
         receiver.recv_timeout(Duration::from_secs(5)).is_ok()
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "while it holds a database snapshot")]
+    fn a_second_snapshot_on_one_thread_is_refused() {
+        let host = SessionHost::new();
+        let cancel = AtomicBool::new(false);
+        let unit = Unit::open(&host, Path::new("/workspace"), &cancel).unwrap();
+        let _first = unit.snapshot();
+        unit.snapshot();
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "while it holds a database snapshot")]
+    fn a_read_of_a_class_hierarchy_cannot_lock_the_sessions() {
+        let host = SessionHost::new();
+        let db = host.with(|sessions| sessions.for_root("/workspace").database().clone());
+        crate::db::with_hierarchy(&db, HashMap::new(), |_| host.with(|_| ()));
+    }
+
+    #[test]
+    fn a_dropped_snapshot_leaves_the_sessions_free() {
+        let host = SessionHost::new();
+        let cancel = AtomicBool::new(false);
+        let unit = Unit::open(&host, Path::new("/workspace"), &cancel).unwrap();
+        drop(unit.snapshot());
+        assert!(lock_is_free(&host));
+        drop(unit.snapshot());
     }
 
     #[test]

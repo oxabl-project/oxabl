@@ -13,6 +13,7 @@ use session::{Session, file_uri};
 const CONFIG: &str = "[workspace]\nname = \"p\"\n\n\
     [workspace.sources]\ninclude_paths = [\".\"]\n\n\
     [workspace.schema]\nfiles = [\"schema.df\"]\n\n\
+    [workspace.schema.classes]\npii = [\"t.f\"]\n\n\
     [workspace.lint]\nenable = [\"security\"]\n\n\
     [workspace.lint.security]\ndisable-triggers = [\"allowed\"]\n\n\
     [workspace.lint.security.writers]\nt = [\"allowed\"]\n";
@@ -129,6 +130,25 @@ fn an_include_shows_a_write_that_the_policy_does_not_allow() {
         found(&session, &allowed, "ABLSEC019", Some("ABLSEC018")),
         [0u64; 0]
     );
+}
+
+#[test]
+fn an_include_shows_a_classified_field_that_it_writes_out() {
+    let includer = format!("{MARKER}{{inc/show.i}}\n");
+    let include = "/* show */\nFIND FIRST t NO-LOCK.\nMESSAGE t.f.\n";
+    let dir = tree(&[("inc/show.i", include), ("a.p", &includer)]);
+    let mut session = Session::start(dir.path());
+
+    let root = dir.path().join("a.p");
+    session.open(&root, &includer);
+    assert_eq!(
+        found(&session, &root, "ABLSEC020", Some("LINT0002")),
+        [0u64; 0]
+    );
+
+    let path = dir.path().join("inc/show.i");
+    session.open(&path, include);
+    assert_eq!(found(&session, &path, "ABLSEC020", None), [2]);
 }
 
 #[test]

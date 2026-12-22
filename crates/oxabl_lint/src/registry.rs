@@ -14,20 +14,21 @@ use oxabl_semantic::{AnalysisContext, Semantic};
 
 use crate::df::DfInput;
 use crate::rules::{
-    ABLSEC017, ABLSEC018, ABLSEC019, CL001, CL002, CL003, CL004, CL005, CL006, CL007, CL008, CL009,
-    CL010, CL011, CL012, CL013, CL014, CL015, DB001, DB002, DB005, DB006, DB007, DB008, DB009,
-    DB010, HD001, HD002, HD003, HD004, HD005, IG001, IG002, IG003, LINT0001, LINT0002, LINT0003,
-    LINT0004, LINT0005, LINT0006, LINT0007, LINT0008, LINT0009, LINT0010, LK001, LK002, LK003,
-    LK004, NL001, NL002, NL003, NL004, NL005, ST001, TX001, TX002, TX003, TX004, TX005, TX006,
-    abbreviated_schema_name, assigned_but_never_read, block_var_used_outside, break_group_skipped,
-    class_buffer_moved, class_buffer_unpositioned, class_contracts, class_name,
-    computed_event_name, condition_false, create_misses_mandatory, create_misses_unique_key,
-    default_lock, delete_not_in_finally, dynamic_invoke, extent_out_of_range,
-    field_after_failed_find, find_in_loop, find_not_unique, handle_not_deleted,
-    implicit_transaction, lob_field_misuse, lock_outlives_transaction, lock_upgrade_in_loop,
-    locked_never_true, member_call_mismatch, memptr_not_freed, metaschema_write, missing_no_undo,
-    missing_return, missing_widget_pool, nullable_db_field, output_overwritten,
-    persistent_procedure_leak, procedure_wide_transaction, run_value, scope_widened, shared_state,
+    ABLSEC017, ABLSEC018, ABLSEC019, ABLSEC020, ABLSEC021, ABLSEC022, CL001, CL002, CL003, CL004,
+    CL005, CL006, CL007, CL008, CL009, CL010, CL011, CL012, CL013, CL014, CL015, DB001, DB002,
+    DB005, DB006, DB007, DB008, DB009, DB010, HD001, HD002, HD003, HD004, HD005, IG001, IG002,
+    IG003, LINT0001, LINT0002, LINT0003, LINT0004, LINT0005, LINT0006, LINT0007, LINT0008,
+    LINT0009, LINT0010, LK001, LK002, LK003, LK004, NL001, NL002, NL003, NL004, NL005, ST001,
+    TX001, TX002, TX003, TX004, TX005, TX006, abbreviated_schema_name, assigned_but_never_read,
+    block_var_used_outside, break_group_skipped, class_buffer_moved, class_buffer_unpositioned,
+    class_contracts, class_name, computed_event_name, condition_false, create_misses_mandatory,
+    create_misses_unique_key, credential_stored_plain, default_lock, delete_not_in_finally,
+    dynamic_invoke, extent_out_of_range, field_after_failed_find, find_in_loop, find_not_unique,
+    handle_not_deleted, implicit_transaction, lob_field_misuse, lock_outlives_transaction,
+    lock_upgrade_in_loop, locked_never_true, member_call_mismatch, memptr_not_freed,
+    metaschema_write, missing_no_undo, missing_return, missing_widget_pool, nullable_db_field,
+    output_overwritten, persistent_procedure_leak, procedure_wide_transaction, run_value,
+    scope_widened, sensitive_field_logged, sensitive_field_serialized, shared_state,
     signature_mismatch, super_procedure, table_write_policy, transaction_spans_call,
     transaction_spans_ui, triggers_disabled, type_mismatch_assignment, undefined_symbol,
     unfollowed_handle_call, unknown_in_comparison, unknown_member, unknown_propagation,
@@ -61,8 +62,10 @@ pub mod groups {
     pub const STRICT_INTEGRITY: &str = "strict.integrity";
     /// How database names are written (`ST`).
     pub const STYLE: &str = "style";
-    /// What a program may do to the database (`ABLSEC`).
+    /// What a program may do to the database and its sensitive data (`ABLSEC`).
     pub const SECURITY: &str = "security";
+    /// Hidden files, r-code with no source and stale r-code (`BL`).
+    pub const RCODE: &str = "rcode";
 }
 
 /// How settled a rule is.
@@ -105,6 +108,9 @@ pub enum RuleTarget {
     /// A `.df` schema file. [`Registry::run_df`] runs these rules, and
     /// [`Registry::run_where`] never does.
     Df,
+    /// The files of a project. The caller judges them and makes the findings
+    /// ([`rcode`](crate::rcode)); no run of the registry does.
+    Project,
 }
 
 /// A rule's metadata: everything about it except how it runs.
@@ -321,9 +327,12 @@ enum Body {
     NullValues(NullsFn),
     NullFields(NullsFn),
     Shared(fn(StmtList, &AnalysisContext, &RunShared) -> Vec<Diagnostic>),
+    /// [`Body::Shared`] for a rule that reads the field facts of the effects.
+    FieldShared(fn(StmtList, &AnalysisContext, &RunShared) -> Vec<Diagnostic>),
     Flow(fn(StmtList, &AnalysisContext, &RunShared) -> Vec<Diagnostic>),
     Calls(CallsFn),
     Df(DfFn),
+    Project,
 }
 
 /// A [`Rule`] made of metadata and a plain function — how every built-in rule
@@ -351,6 +360,16 @@ impl FnRule {
         FnRule {
             meta,
             body: Body::Df(check),
+        }
+    }
+
+    /// Make `meta` a [`RuleTarget::Project`] rule, which no run of the
+    /// registry runs.
+    pub const fn over_project(mut meta: RuleMeta) -> Self {
+        meta.target = RuleTarget::Project;
+        FnRule {
+            meta,
+            body: Body::Project,
         }
     }
 
@@ -471,7 +490,7 @@ impl Rule for FnRule {
     fn reads_fields(&self) -> bool {
         matches!(
             self.body,
-            Body::FieldEffects(_) | Body::FieldEffectsSemantic(_)
+            Body::FieldEffects(_) | Body::FieldEffectsSemantic(_) | Body::FieldShared(_)
         )
     }
 
@@ -487,6 +506,7 @@ impl Rule for FnRule {
                 | Body::NullValues(_)
                 | Body::NullFields(_)
                 | Body::Shared(_)
+                | Body::FieldShared(_)
         )
     }
 
@@ -498,9 +518,11 @@ impl Rule for FnRule {
         shared: &RunShared,
     ) -> Vec<Diagnostic> {
         match self.body {
-            Body::Shared(check) | Body::Flow(check) => check(program, ctx, shared),
+            Body::Shared(check) | Body::FieldShared(check) | Body::Flow(check) => {
+                check(program, ctx, shared)
+            }
             Body::Calls(check) => check(program, sem, ctx, shared),
-            Body::Df(_) => Vec::new(),
+            Body::Df(_) | Body::Project => Vec::new(),
             Body::Plain(run) => run(program, sem, ctx),
             Body::Handles(check) => check(shared.handles(program, ctx), ctx),
             Body::Scopes(check) => check(shared.scopes(program, ctx), program, ctx),
@@ -609,7 +631,14 @@ pub const BUILTIN_GROUPS: &[RuleGroup] = &[
         groups::RENAME,
         "Calls that make the rename of a procedure or a function refuse.",
     ),
-    RuleGroup::opt_in(groups::SECURITY, "What a program may do to the database."),
+    RuleGroup::opt_in(
+        groups::SECURITY,
+        "What a program may do to the database and its sensitive data.",
+    ),
+    RuleGroup::opt_in(
+        groups::RCODE,
+        "Hidden files, r-code with no source and stale r-code.",
+    ),
 ];
 
 /// The built-in rules, in run order.
@@ -1230,6 +1259,51 @@ pub const BUILTIN_RULES: &[FnRule] = &[
         .reported_at_use_site(),
         table_write_policy::check,
     ),
+    FnRule {
+        meta: RuleMeta::new(
+            ABLSEC020,
+            sensitive_field_logged::NAME,
+            sensitive_field_logged::GROUP,
+            sensitive_field_logged::DESCRIPTION,
+        )
+        .with_default_severity(sensitive_field_logged::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .with_help(sensitive_field_logged::HELP)
+        .with_security_severity(SecuritySeverity::Medium)
+        .context_free()
+        .reported_at_use_site(),
+        body: Body::FieldShared(sensitive_field_logged::check_shared),
+    },
+    FnRule {
+        meta: RuleMeta::new(
+            ABLSEC021,
+            sensitive_field_serialized::NAME,
+            sensitive_field_serialized::GROUP,
+            sensitive_field_serialized::DESCRIPTION,
+        )
+        .with_default_severity(sensitive_field_serialized::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .with_help(sensitive_field_serialized::HELP)
+        .with_security_severity(SecuritySeverity::Medium)
+        .context_free()
+        .reported_at_use_site(),
+        body: Body::Shared(sensitive_field_serialized::check_shared),
+    },
+    FnRule {
+        meta: RuleMeta::new(
+            ABLSEC022,
+            credential_stored_plain::NAME,
+            credential_stored_plain::GROUP,
+            credential_stored_plain::DESCRIPTION,
+        )
+        .with_default_severity(credential_stored_plain::DEFAULT_SEVERITY)
+        .with_stability(Stability::Preview)
+        .with_help(credential_stored_plain::HELP)
+        .with_security_severity(SecuritySeverity::High)
+        .context_free()
+        .reported_at_use_site(),
+        body: Body::FieldShared(credential_stored_plain::check_shared),
+    },
 ];
 
 /// A syntactic strict rule: context-free, and in preview until its
@@ -1391,6 +1465,17 @@ impl fmt::Debug for Registry {
     }
 }
 
+/// The rule as the severity map names it, with its group already found.
+fn rule_ref_in<'a>(meta: &'a RuleMeta, group: Option<&'a RuleGroup>) -> LintRuleRef<'a> {
+    LintRuleRef {
+        code: meta.code,
+        name: meta.name,
+        group: group.filter(|g| g.toggleable).map(|g| g.name),
+        enabled_by_default: group.is_none_or(|g| g.enabled_by_default),
+        default_severity: meta.default_severity,
+    }
+}
+
 impl Registry {
     /// The built-in groups and no rules.
     pub fn empty() -> Self {
@@ -1403,7 +1488,8 @@ impl Registry {
     /// Every built-in group and rule.
     pub fn builtin() -> Self {
         let mut registry = Self::empty();
-        for rule in BUILTIN_RULES.iter().chain(crate::df::rules()) {
+        let others = crate::df::rules().chain(crate::rcode::rules());
+        for rule in BUILTIN_RULES.iter().chain(others) {
             registry
                 .register(*rule)
                 .expect("built-in rules are unique and name built-in groups");
@@ -1503,15 +1589,18 @@ impl Registry {
 
     /// The severity `rule` reports at under `map`, or `None` when it is off.
     pub fn severity_for(&self, rule: &dyn Rule, map: &LintSeverityMap) -> Option<Severity> {
+        map.severity_for(&self.rule_ref(rule))
+    }
+
+    /// Whether `map` can turn `rule` on for some file, so that a caller can
+    /// skip the work of a rule that is off for every one.
+    pub fn may_enable(&self, rule: &dyn Rule, map: &LintSeverityMap) -> bool {
+        map.may_enable(&self.rule_ref(rule))
+    }
+
+    fn rule_ref<'a>(&'a self, rule: &'a dyn Rule) -> LintRuleRef<'a> {
         let meta = rule.meta();
-        let group = self.group(meta.group);
-        map.severity_for(&LintRuleRef {
-            code: meta.code,
-            name: meta.name,
-            group: group.filter(|g| g.toggleable).map(|g| g.name),
-            enabled_by_default: group.is_none_or(|g| g.enabled_by_default),
-            default_severity: meta.default_severity,
-        })
+        rule_ref_in(meta, self.group(meta.group))
     }
 
     /// Run every rule that `ctx.lint_severities` enables, in run order.
@@ -1546,6 +1635,9 @@ impl Registry {
         let fragment = ctx.source_context.is_include_fragment();
         // Resolve each rule's severity once: the two look-aheads below and the
         // run loop all read it, and a lookup walks the severity layers.
+        // The rules of a group stand together, so a group is looked up once for
+        // a run of them.
+        let mut last: Option<(&str, Option<&RuleGroup>)> = None;
         let severities: Vec<Option<Severity>> = self
             .rules()
             .map(|rule| {
@@ -1556,7 +1648,12 @@ impl Registry {
                 {
                     return None;
                 }
-                self.severity_for(rule, &ctx.lint_severities)
+                let group = match last {
+                    Some((name, group)) if std::ptr::eq(name, meta.group) => group,
+                    _ => self.group(meta.group),
+                };
+                last = Some((meta.group, group));
+                ctx.lint_severities.severity_for(&rule_ref_in(meta, group))
             })
             .collect();
         shared.fields_read(

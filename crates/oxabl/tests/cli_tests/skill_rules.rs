@@ -70,6 +70,7 @@ fn problems(markdown: &str) -> Vec<String> {
         "Strict rules",
         "Security rules",
         "Schema rules",
+        "Project rules",
     ] {
         let Some(text) = section(markdown, title) else {
             problems.push(format!("rules.md has no `## {title}` section"));

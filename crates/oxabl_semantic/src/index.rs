@@ -810,6 +810,9 @@ pub struct ClassDescriptor {
     /// every member declaration or in a member name: another compile may
     /// declare more members, or name one differently.
     pub members_complete: bool,
+    /// Names that the class body declares and that are no member: those of its
+    /// queries, streams, frames and widgets.
+    pub other_names: Vec<IndexName>,
     /// Whether the header says `ABSTRACT`. An abstract class need not declare
     /// the methods of its interfaces.
     pub is_abstract: bool,

@@ -761,6 +761,47 @@ fn a_changed_class_file_refreshes_the_list_under_a_watched_client() {
     });
 }
 
+/// T27b: a save reads the one file and patches the list: the entry is not
+/// walked again, so the answer stays whole while a second walk would be held.
+#[test]
+fn a_saved_class_file_patches_the_list_and_walks_nothing() {
+    let dir = "OXABL-TEST-HOLD=daemon.class-listing-rewalk@600000";
+    let config = format!(
+        "[workspace]\nname = \"saved\"\n[workspace.sources]\ninclude_paths = [\"{dir}\"]\n"
+    );
+    let file = format!("{dir}/app/Fresh.cls");
+    let mut ws = Files::config_n(Case::Upper)
+        .file("oxabl.toml", &config)
+        .file(&file, "CLASS app.Fresh:\nEND CLASS.\n")
+        .start_watching();
+    wait_for_whole_listing(&mut ws);
+    let marked = "x = NEW Fre|";
+    assert!(has(ws.complete("a.p", marked).list(), "Fresh"));
+    let saved = |ws: &mut Ws, text: &str| {
+        std::fs::write(ws.path(&file), text).unwrap();
+        file_event(ws, &file, 2);
+    };
+    let whole = |ws: &mut Ws| {
+        let answer = ws.complete_trigger("whole.p", "x = NEW nopackage.|", ".");
+        assert!(matches!(answer, Answer::Null), "{}", answer.summary());
+    };
+    // The same header.
+    saved(&mut ws, "CLASS app.Fresh:\n// saved\nEND CLASS.\n");
+    whole(&mut ws);
+    assert!(has(ws.complete("a.p", marked).list(), "Fresh"));
+    // Another header: the first answer after the event has it.
+    saved(&mut ws, "CLASS app.Fresh ABSTRACT:\nEND CLASS.\n");
+    assert!(!has(ws.complete("a.p", marked).list(), "Fresh"));
+    whole(&mut ws);
+    // No header, so no class; and the class again.
+    saved(&mut ws, "");
+    let typed = "DEFINE VARIABLE o AS Fre|";
+    assert!(!has(ws.complete("b.p", typed).list(), "Fresh"));
+    saved(&mut ws, "CLASS app.Fresh:\nEND CLASS.\n");
+    assert!(has(ws.complete("b.p", typed).list(), "Fresh"));
+    whole(&mut ws);
+}
+
 /// T28: a client that reports only the folder of a deleted folder.
 #[test]
 fn a_deleted_folder_takes_its_classes_out_of_the_list() {
@@ -777,6 +818,29 @@ fn a_deleted_folder_takes_its_classes_out_of_the_list() {
             Answer::Null => true,
         }
     });
+}
+
+/// T28b: a client that reports only a folder above an include path entry, for
+/// a folder that was deleted or moved.
+#[test]
+fn a_deleted_folder_above_an_include_path_takes_its_classes_out_of_the_list() {
+    let config =
+        "[workspace]\nname = \"above\"\n[workspace.sources]\ninclude_paths = [\"deps/lib\"]\n";
+    let mut ws = Files::config_n(Case::Upper)
+        .file("oxabl.toml", config)
+        .file("deps/lib/app/Gone.cls", "CLASS app.Gone:\nEND CLASS.\n")
+        .start_watching();
+    wait_for_whole_listing(&mut ws);
+    let marked = "x = NEW app.Go|";
+    let answer = ws.complete("a.p", marked);
+    assert!(has(answer.list(), "app.Gone"), "{}", answer.summary());
+    std::fs::remove_dir_all(ws.path("deps")).unwrap();
+    file_event(&mut ws, "deps", 3);
+    // The event dropped the list, so the first answer after it has no class.
+    match ws.complete("a.p", marked) {
+        Answer::List(list) => assert!(!has(&list, "app.Gone"), "{}", list.summary()),
+        Answer::Null => {}
+    }
 }
 
 /// The documented built-in classes are offered where the position takes them.

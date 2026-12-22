@@ -37,3 +37,24 @@ impl Progress {
         self.last = Some(position);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Progress;
+
+    #[test]
+    #[should_panic(expected = "the scan made no progress at 3")]
+    fn a_round_that_stands_still_panics() {
+        let mut progress = Progress::new();
+        progress.at(3);
+        progress.at(3);
+    }
+
+    #[test]
+    #[should_panic(expected = "the scan passed its end at 2 of 2")]
+    fn a_round_past_the_last_item_panics() {
+        let mut progress = Progress::within(2);
+        progress.at(1);
+        progress.at(2);
+    }
+}

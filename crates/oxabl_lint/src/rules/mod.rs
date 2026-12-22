@@ -15,6 +15,7 @@ pub mod computed_event_name;
 pub mod condition_false;
 pub mod create_misses_mandatory;
 pub mod create_misses_unique_key;
+pub mod credential_stored_plain;
 pub mod default_lock;
 pub mod delete_not_in_finally;
 pub mod dynamic_invoke;
@@ -41,10 +42,15 @@ pub mod procedure_wide_transaction;
 pub mod run_value;
 pub mod scope_widened;
 mod security_support;
+pub mod sensitive_field_logged;
+pub mod sensitive_field_serialized;
 pub mod shared_state;
 pub mod signature_mismatch;
 pub mod super_procedure;
 pub mod table_write_policy;
+// Facts shared by the security rules about classified fields.
+mod local_values;
+mod sensitive_support;
 pub mod transaction_spans_call;
 pub mod transaction_spans_ui;
 pub mod triggers_disabled;
@@ -216,6 +222,15 @@ pub const ABLSEC018: &str = "ABLSEC018";
 
 /// Diagnostic code for `table-write-policy` (ABLSEC019).
 pub const ABLSEC019: &str = "ABLSEC019";
+
+/// Diagnostic code for `sensitive-field-logged` (ABLSEC020).
+pub const ABLSEC020: &str = "ABLSEC020";
+
+/// Diagnostic code for `sensitive-field-serialized` (ABLSEC021).
+pub const ABLSEC021: &str = "ABLSEC021";
+
+/// Diagnostic code for `credential-stored-plain` (ABLSEC022).
+pub const ABLSEC022: &str = "ABLSEC022";
 
 /// Diagnostic code for `abbreviated-schema-name` (ST001).
 pub const ST001: &str = "ST001";

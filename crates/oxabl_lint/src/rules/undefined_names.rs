@@ -63,11 +63,21 @@ pub(super) fn add_hints(
         facts: FxHashMap::default(),
         speller: Speller::default(),
     };
-    for (_, symbol) in sem.symbols.iter() {
+    // Only a declaration of a reported name is asked for, and the length and
+    // the first letter rule out most of the others.
+    let mut wanted = [0u64; 128];
+    for use_ in unresolved {
+        let (first, length) = name_mask(&use_.name);
+        wanted[first] |= length;
+    }
+    for (_, symbol) in sem.symbols.file_symbols() {
         if symbol.declaration == NodeId::DUMMY {
             continue;
         }
-        file.declared.entry(&symbol.name).or_default().push(symbol);
+        let (first, length) = name_mask(&symbol.name);
+        if wanted[first] & length != 0 {
+            file.declared.entry(&symbol.name).or_default().push(symbol);
+        }
         if symbol.namespace == NamespaceId::Functions {
             file.functions.push(symbol);
         }
@@ -78,6 +88,16 @@ pub(super) fn add_hints(
             *diagnostic = hinted;
         }
     }
+}
+
+/// The first letter of a name in lower case as an index, and its length as a
+/// bit: two names that differ in one of them are not the same name.
+fn name_mask(name: &str) -> (usize, u64) {
+    let first = name.as_bytes().first().copied().unwrap_or(0);
+    (
+        usize::from(first.to_ascii_lowercase() & 127),
+        1 << name.len().min(63),
+    )
 }
 
 /// The innermost scope of each use, in one sweep over the scopes and the uses.
@@ -116,7 +136,8 @@ fn scopes_at(sem: &Semantic, unresolved: &[Unresolved]) -> Vec<ScopeId> {
 struct File<'a> {
     sem: &'a Semantic,
     ctx: &'a AnalysisContext<'a>,
-    /// The symbols that a declaration of the file made, by their folded name.
+    /// The symbols that a declaration of the file made, by their folded name:
+    /// at least every one with the name of a finding.
     declared: FxHashMap<&'a str, Vec<&'a Symbol>>,
     functions: Vec<&'a Symbol>,
     routines: FxHashMap<NodeId, NameId>,
