@@ -434,6 +434,12 @@ fn a_value_that_is_not_one_attribute_of_its_object_is_refused() {
     refused(None);
     // A comment after the value is not part of the attribute.
     refused(Some("\"x(2)\" # short"));
+    // The same for the `AREA` of an index.
+    let index = ObjectRef::index("Order", "ById");
+    assert_eq!(
+        plan(&text, &[set(index, "AREA", None)]),
+        Err(EditError::InvalidAttribute("AREA".to_string()))
+    );
 }
 
 // ---------------------------------------------------------------------------
