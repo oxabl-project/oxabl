@@ -115,11 +115,15 @@ jobs:
         env:
           OXABL_MUSL_CACHE: ${{ runner.temp }}/oxabl-musl
       - run: ./scripts/check-musl.sh dist/oxabl-x86_64-unknown-linux-musl
+      # The schema of oxabl.toml as this binary reads it. The tomlValidation
+      # entry of the VS Code extension names this asset.
+      - run: dist/oxabl-x86_64-unknown-linux-musl schema >dist/oxabl.schema.json
       - name: Upload to the release
         run: |
           gh release upload "$TAG" \
             dist/oxabl-x86_64-unknown-linux-musl \
             dist/oxabl-x86_64-unknown-linux-musl.sha256 \
+            dist/oxabl.schema.json \
             --clobber
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

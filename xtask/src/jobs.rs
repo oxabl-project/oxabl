@@ -2256,6 +2256,42 @@ mod tests {
         }
     }
 
+    /// The `tomlValidation` entry of the extension names `oxabl.schema.json` of a crate release:
+    /// the `binary` job uploads it, and Release Please keeps the version in the URL.
+    #[test]
+    fn the_release_uploads_the_schema_that_the_extension_names() {
+        let workflow = workflow("release.yml");
+        let code: Vec<&str> = job_block(&workflow, "binary")
+            .into_iter()
+            .map(str::trim)
+            .filter(|line| !line.starts_with('#'))
+            .collect();
+        assert!(
+            code.contains(
+                &"- run: dist/oxabl-x86_64-unknown-linux-musl schema >dist/oxabl.schema.json"
+            ),
+            "the job writes the schema from the binary it uploads"
+        );
+        assert!(
+            code.contains(&"dist/oxabl.schema.json \\"),
+            "the upload lacks the schema"
+        );
+
+        let config = std::fs::read_to_string(context().root.join("release-please-config.json"))
+            .expect("the config exists");
+        let oxabl = config
+            .split("\"crates/oxabl\":")
+            .nth(1)
+            .and_then(|rest| rest.split("\"crates/oxabl_lexer\":").next())
+            .expect("the config has the oxabl crate");
+        for text in [
+            "/clients/vscode/package.json",
+            "$.contributes.tomlValidation[0].url",
+        ] {
+            assert!(oxabl.contains(text), "crates/oxabl lacks {text}");
+        }
+    }
+
     /// The `stores` job publishes the four VSIXs of the release to the Visual Studio Marketplace
     /// and to Open VSX after the `vsix` job uploaded them, through Trusted Publishing only: an
     /// OIDC token in the environment `stores` that both registrations name, and no store token.

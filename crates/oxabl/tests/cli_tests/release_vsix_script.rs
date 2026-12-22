@@ -12,11 +12,13 @@ use tempfile::TempDir;
 
 const LINUX_BODY: &[u8] = b"linux binary";
 const WINDOWS_BODY: &[u8] = b"windows zip";
-const ALL_ASSETS: [&str; 4] = [
+const SCHEMA_ASSET: &str = "oxabl.schema.json";
+const ALL_ASSETS: [&str; 5] = [
     ASSET,
     "oxabl-x86_64-unknown-linux-musl.sha256",
     WINDOWS_ASSET,
     "oxabl-x86_64-pc-windows-msvc.zip.sha256",
+    SCHEMA_ASSET,
 ];
 
 fn scripts_dir() -> PathBuf {
@@ -349,6 +351,37 @@ fn a_missing_release_stops_the_script() {
         &output,
         &format!("cannot read the release oxabl-v{INSTALLED}"),
     );
+}
+
+/// The extension offers the schema of the release whose binary it carries.
+#[cfg(unix)]
+#[test]
+fn a_schema_url_of_another_release_stops_the_script_before_any_request() {
+    let release = Release::new();
+    release.publish();
+    let root = release.dir.path().join("checkout");
+    let scripts = root.join("clients/vscode/scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::create_dir_all(root.join("crates/oxabl")).unwrap();
+    std::fs::copy(
+        scripts_dir().join("release-vsix.sh"),
+        scripts.join("release-vsix.sh"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("crates/oxabl/Cargo.toml"),
+        format!("[package]\nname = \"oxabl\"\nversion = \"{INSTALLED}\"\n"),
+    )
+    .unwrap();
+    let package = std::fs::read_to_string(scripts_dir().join("../package.json")).unwrap();
+    let stale = package.replace(&format!("/oxabl-v{INSTALLED}/"), "/oxabl-v0.0.1/");
+    assert_ne!(stale, package);
+    std::fs::write(root.join("clients/vscode/package.json"), stale).unwrap();
+
+    let output = release.run_script(&scripts.join("release-vsix.sh"));
+
+    release.assert_refused(&output, "no tomlValidation url");
+    assert_eq!(release.server.requests(), Vec::<String>::new());
 }
 
 #[cfg(unix)]

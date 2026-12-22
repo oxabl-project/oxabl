@@ -16,9 +16,12 @@
 # with their .sha256 files, and stops unless each digest matches and each
 # .sha256 names its own asset. The binary is never built here.
 #
+# The release must also have oxabl.schema.json, and the tomlValidation entry of
+# package.json must name that asset of that release.
+#
 # The script stops, and leaves nothing in <out-dir>, when the release is
-# missing, a draft or a pre-release, when an asset is missing, or when a
-# checksum differs. Each message names the asset.
+# missing, a draft or a pre-release, when an asset is missing, when package.json
+# names another schema, or when a checksum differs. Each message names the asset.
 #
 # GH_TOKEN, when set, is sent to the GitHub API (not to the asset downloads).
 # OXABL_UPDATE_API_URL replaces the GitHub API for a test, as in
@@ -33,6 +36,7 @@ TAG_PREFIX=oxabl-v
 API=https://api.github.com
 LINUX_ASSET=oxabl-x86_64-unknown-linux-musl
 WINDOWS_ASSET=oxabl-x86_64-pc-windows-msvc.zip
+SCHEMA_ASSET=oxabl.schema.json
 
 die() {
   printf 'error: %s\n' "$*" >&2
@@ -78,6 +82,10 @@ if [[ ! "$line" =~ ^version\ =\ \"([0-9]+\.[0-9]+\.[0-9]+)\"$ ]]; then
 fi
 VERSION="${BASH_REMATCH[1]}"
 TAG="$TAG_PREFIX$VERSION"
+
+SCHEMA_URL="https://github.com/$REPO/releases/download/$TAG/$SCHEMA_ASSET"
+grep -qF "\"url\": \"$SCHEMA_URL\"" "$SCRIPT_DIR/../package.json" ||
+  die "package.json has no tomlValidation url $SCHEMA_URL"
 
 mkdir -p "$OUT_ARG"
 OUT_DIR="$(cd "$OUT_ARG" && pwd)"
@@ -136,6 +144,7 @@ download() {
   echo "==> verified $name"
 }
 
+[[ -n "$(asset_url "$SCHEMA_ASSET")" ]] || die "the release $TAG has no asset $SCHEMA_ASSET"
 download "$LINUX_ASSET"
 download "$WINDOWS_ASSET"
 

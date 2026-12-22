@@ -525,11 +525,14 @@
         "editor.formatOnSave": true,
         "editor.defaultFormatter": "oxabl-project.oxabl",
         "editor.suggest.selectionMode": "whenQuickSuggestion"
-      },
-      "evenBetterToml.schema.associations": {
-        "**/oxabl.toml": "./schemas/oxabl.schema.json"
       }
     },
+    "tomlValidation": [
+      {
+        "fileMatch": "oxabl.toml",
+        "url": "https://github.com/oxabl-project/oxabl/releases/download/oxabl-v11.0.0/oxabl.schema.json"
+      }
+    ],
     "views": {
       "explorer": [
         {

@@ -3,7 +3,11 @@
   "plugins": ["cargo-workspace"],
   "bump-minor-pre-major": true,
   "packages": {
-    "crates/oxabl": { "release-type": "rust", "changelog-path": "CHANGELOG.md" },
+    "crates/oxabl": {
+      "release-type": "rust",
+      "changelog-path": "CHANGELOG.md",
+      "extra-files": [{ "type": "json", "path": "/clients/vscode/package.json", "jsonpath": "$.contributes.tomlValidation[0].url" }]
+    },
     "crates/oxabl_lexer": { "release-type": "rust", "changelog-path": "CHANGELOG.md" },
     "crates/oxabl_parser": { "release-type": "rust", "changelog-path": "CHANGELOG.md" },
     "crates/oxabl_ast": { "release-type": "rust", "changelog-path": "CHANGELOG.md" },
