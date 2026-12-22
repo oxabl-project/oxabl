@@ -1050,9 +1050,9 @@ fn an_index_or_a_sequence_is_not_renamed() {
 
 #[test]
 fn an_unqualified_abbreviation_that_the_search_does_not_place_refuses_the_rename() {
-    // `CustNa` of a `WHERE` is a start of `CustName` that no search resolves: a
-    // rename would leave it and the compiler would refuse it.
-    const WHERE_SHORT: &str = "FIND FIRST customer NO-LOCK WHERE CustNa = \"x\".\n";
+    // `CustNa` before any record is in scope is a start of `CustName` that no
+    // search resolves: a rename would leave it behind.
+    const WHERE_SHORT: &str = "DISPLAY CustNa.\nFIND FIRST customer NO-LOCK.\n";
     // A name that is no start of `CustName` makes no such reason.
     const WHERE_OTHER: &str = "FIND FIRST customer NO-LOCK WHERE CustNum = 1.\n";
     let ws = Workspace::new(&[("where.p", WHERE_SHORT)]);
@@ -1104,7 +1104,7 @@ fn a_field_rename_edits_the_name_that_a_trigger_statement_writes() {
 /// the field, so the rename changes it.
 #[test]
 fn a_bare_field_is_renamed_with_its_field() {
-    let bare = "FIND FIRST customer NO-LOCK.\nDISPLAY CustName.\n\
+    let bare = "FIND FIRST customer NO-LOCK WHERE CustNa = \"x\".\nDISPLAY CustName.\n\
         FOR EACH ordhead NO-LOCK, EACH customer NO-LOCK:\nEND.\nDISPLAY CustName.\n";
     let ws = Workspace::new(&[("bare.p", bare)]);
     let mut session = start(&ws);
@@ -1112,7 +1112,9 @@ fn a_bare_field_is_renamed_with_its_field() {
     session.open(&path, bare);
 
     let at = position(bare, "CustName", 0, 1);
+    // The abbreviated use gets the whole new name.
+    let renamed = bare.replace("CustNa =", "FullName =");
     let answered = rename(&mut session, &file_uri(&path), at, "FullName");
     let (files, _) = apply(&answered.answer);
-    assert_eq!(files[&path], bare.replace("CustName", "FullName"));
+    assert_eq!(files[&path], renamed.replace("CustName", "FullName"));
 }
