@@ -496,6 +496,39 @@ fn j14_not_offered_for_a_p_file_another_checked_file_includes() {
     assert!(row.get("fixes").is_none(), "{row}");
 }
 
+// J17: a root checked before the included file has two rows, the first with a
+// fix. The run must still give each file its own rows.
+#[test]
+fn j17_not_offered_when_an_earlier_file_has_more_rows_after_its_fix() {
+    let project = Project::new(CONF_TX_INCLUDE);
+    let shared = "DEFINE VARIABLE iShared AS INTEGER.\nDISPLAY iShared.\n";
+    project.write(
+        "first.p",
+        "DEFINE VARIABLE iOne AS INTEGER.\nDEFINE NEW SHARED VARIABLE iTwo AS INTEGER.\n\
+         DISPLAY iOne iTwo.\n",
+    );
+    project.write("shared.p", shared);
+    project.write("third.p", "{shared.p}\n");
+    let report = project.check_json(&["."]);
+    let rows = tx006(&report);
+    let first: Vec<bool> = rows
+        .iter()
+        .filter(|row| row["path"].as_str().is_some_and(|p| p.ends_with("first.p")))
+        .map(|row| row.get("fixes").is_some())
+        .collect();
+    assert_eq!(first, [true, false], "{report}");
+    let row = row_for_path(&rows, "shared.p");
+    assert!(row.get("fixes").is_none(), "{row}");
+
+    let run = project.run_raw(&["--no-format", "--fix", "."]);
+    assert!(
+        project.read("first.p").contains("iOne AS INTEGER NO-UNDO"),
+        "the run fixed nothing: {}",
+        run.stderr
+    );
+    assert_eq!(project.read("shared.p"), shared, "{}", run.stderr);
+}
+
 // J15
 #[test]
 fn j15_other_rows_keep_their_shape() {

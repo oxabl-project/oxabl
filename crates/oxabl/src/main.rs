@@ -3465,7 +3465,11 @@ fn included_roots(totals: &Totals) -> HashSet<PathBuf> {
         .row_files
         .iter()
         .filter_map(|(file, count)| {
-            let has_fixes = rows.by_ref().take(*count).any(|row| !row.fixes.is_empty());
+            // `fold` takes every row of the file; `any` would leave the rest to the next one.
+            let has_fixes = rows
+                .by_ref()
+                .take(*count)
+                .fold(false, |found, row| found | !row.fixes.is_empty());
             file.as_deref().filter(|_| has_fixes).map(canonical)
         })
         .collect();
