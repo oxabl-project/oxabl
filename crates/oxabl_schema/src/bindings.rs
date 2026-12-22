@@ -14,6 +14,7 @@ use oxabl_lexer::oxabl_atom::OxablAtom;
 use smallvec::SmallVec;
 
 use crate::database::{Candidates, DatabaseScope, Lookup, NotKnownReason};
+use crate::schema::sort_table_ids;
 use crate::{Schema, TableId, fold_atom};
 
 mod form;
@@ -434,7 +435,9 @@ fn decide<'a>(entries: impl Iterator<Item = &'a Entry>, level: usize, schema: &S
         (1, None) => Binding::Bound(tables[0]),
         (1, Some(table)) if table == tables[0] && !taints_differ => Binding::Bound(table),
         (_, None) => {
-            tables.sort_by_key(|&table| schema.database_of(table));
+            sort_table_ids(&mut tables, &|a, b| {
+                schema.database_of(a).cmp(&schema.database_of(b))
+            });
             Binding::Many(tables)
         }
         (_, Some(_)) => Binding::Unknown,

@@ -21,7 +21,7 @@ use oxabl_lexer::oxabl_atom::OxablAtom;
 use super::multi::Multi;
 use super::{
     Field, FieldDetails, Index, IndexField, Schema, SchemaRevision, SchemaType, Sequence, Table,
-    Trigger, position,
+    Trigger, position, sort_table_ids,
 };
 use crate::atom::fold_atom;
 use crate::database::{DATABASES_MAX, Database, DatabaseId};
@@ -695,7 +695,7 @@ impl<'a> Reader<'a> {
         if single {
             schema.by_name = (0..position(tables)).map(super::TableId::new).collect();
             let arena = &schema.arena;
-            schema.by_name.sort_unstable_by(|a, b| {
+            sort_table_ids(&mut schema.by_name, &|a, b| {
                 arena[a.index()]
                     .name
                     .as_str()

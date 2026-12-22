@@ -17,7 +17,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::atom::fold_atom;
 use crate::database::{DATABASES_MAX, Database};
-use crate::layout::{DatabaseFile, DatabaseFiles, DeclaredAliases, SchemaLayoutKey};
+use crate::layout::{DatabaseFile, DatabaseFiles, DeclaredAliases, SchemaLayoutKey, sort_aliases};
 use crate::parser::{ParseOutcome, PendingField, PendingIndex, SkippedDirective, parse_df};
 use crate::schema::{Field, Schema, SchemaType, Sequence, Table, TableId};
 
@@ -300,7 +300,7 @@ impl SchemaLoader {
         }
 
         let mut aliases = aliases.to_vec();
-        aliases.sort_by(|a, b| a.0.cmp(&b.0));
+        sort_aliases(&mut aliases);
         let schema = Schema::join(parts, aliases, parsed.source_files());
         if let Some((cache, key)) = &keyed
             && let Some(entry) = schema.encode(&diagnostics)

@@ -8,6 +8,12 @@ use oxabl_common::FileId;
 use crate::database::DatabaseId;
 use crate::schema::Multi;
 
+/// The declared aliases in the order of their names, the one sort of them.
+#[inline(never)]
+pub(crate) fn sort_aliases(aliases: &mut [(String, DatabaseId)]) {
+    aliases.sort_by(|a, b| a.0.cmp(&b.0));
+}
+
 /// One schema file of a database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DatabaseFile {
@@ -43,7 +49,7 @@ pub struct SchemaLayoutKey {
 impl SchemaLayoutKey {
     pub fn new(databases: &[DatabaseFiles], aliases: &DeclaredAliases) -> Self {
         let mut aliases = aliases.to_vec();
-        aliases.sort_by(|a, b| a.0.cmp(&b.0));
+        sort_aliases(&mut aliases);
         SchemaLayoutKey {
             databases: databases
                 .iter()

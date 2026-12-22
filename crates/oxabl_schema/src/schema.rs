@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 
 use oxabl_common::test_hooks::refuse_multi;
@@ -472,6 +473,13 @@ pub enum FieldResolution<'a> {
     Ambiguous,
     /// No field matched, by full name or prefix.
     NotFound,
+}
+
+/// The one sort of table ids. An order with a closure of its own would add a copy of the
+/// whole sort to each binary, and the browser module has a size budget.
+#[inline(never)]
+pub(crate) fn sort_table_ids(ids: &mut [TableId], order: &dyn Fn(TableId, TableId) -> Ordering) {
+    ids.sort_by(|&a, &b| order(a, b));
 }
 
 /// The order in which OpenEdge sorts names: ASCII letters fold to upper case,

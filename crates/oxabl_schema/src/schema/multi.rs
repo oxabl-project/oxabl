@@ -11,13 +11,14 @@ use oxabl_common::{FileId, FileSpan};
 use oxabl_lexer::oxabl_atom::OxablAtom;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{PrefixMatch, Schema, Sequence, SequenceId, Table, TableId, position};
+use super::{PrefixMatch, Schema, Sequence, SequenceId, Table, TableId, position, sort_table_ids};
 use crate::atom::fold_atom;
 use crate::database::{
     CANDIDATES_MAX, Candidates, DATABASES_MAX, Database, DatabaseId, DatabaseScope, KeyScope,
     Lookup, LookupAnswer, LookupKey, LookupKind, LookupSpace, LookupVia, MULTI_DATABASE_BUILD,
     NotKnownReason, SequenceAnswer, TableAnswer,
 };
+use crate::layout::sort_aliases;
 use crate::metaschema::metaschema;
 
 /// The ids of the catalog tables of the first database, by catalog position.
@@ -96,7 +97,7 @@ impl Multi {
         if !(2..=DATABASES_MAX).contains(&databases.len()) {
             return None;
         }
-        aliases.sort_by(|a, b| a.0.cmp(&b.0));
+        sort_aliases(&mut aliases);
         let mut database_names = database_names(&databases, &aliases)?;
         let dictdb = *database_names
             .entry(fold_atom("dictdb"))
@@ -262,14 +263,14 @@ struct TableOrders {
 fn table_orders(arena: &[Table], databases: usize) -> TableOrders {
     let table = |id: &TableId| &arena[id.index()];
     let mut by_database: Vec<TableId> = (0..position(arena.len())).map(TableId::new).collect();
-    by_database.sort_by(|a, b| {
-        (table(a).database, table(a).name.as_str())
-            .cmp(&(table(b).database, table(b).name.as_str()))
+    sort_table_ids(&mut by_database, &|a, b| {
+        let (a, b) = (table(&a), table(&b));
+        (a.database, a.name.as_str()).cmp(&(b.database, b.name.as_str()))
     });
     let mut by_name = by_database.clone();
-    by_name.sort_by(|a, b| {
-        (table(a).name.as_str(), table(a).database)
-            .cmp(&(table(b).name.as_str(), table(b).database))
+    sort_table_ids(&mut by_name, &|a, b| {
+        let (a, b) = (table(&a), table(&b));
+        (a.name.as_str(), a.database).cmp(&(b.name.as_str(), b.database))
     });
     let runs = (0..=databases)
         .map(|at| position(by_database.partition_point(|id| table(id).database.index() < at)))
@@ -322,10 +323,8 @@ fn sequence_names(sequences: &[Sequence]) -> Option<FxHashMap<OxablAtom, Candida
         {
             return None;
         }
-        ids.push(SequenceId::new(position(at)));
-    }
-    for ids in names.values_mut() {
-        ids.sort_by_key(|id| sequences[id.index()].database);
+        let before = ids.partition_point(|id| sequences[id.index()].database < sequence.database);
+        ids.insert(before, SequenceId::new(position(at)));
     }
     Some(names)
 }
