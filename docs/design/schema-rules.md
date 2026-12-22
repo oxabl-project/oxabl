@@ -313,12 +313,12 @@ The rule reads the directives of the file, and asks `DfInput::uses` for the uses
 
 `SchemaUses::object_uses(object, limit)` has a provided body that answers `None`, so an implementation that predates it compiles and the rule stays silent. `None` is "not known": no pass has run, or the pass does not have the object. A `Some` with a count of 0 gives no finding either: a count of 0 with a gap in the pass is "not known", and a count of 0 without one is "not used", and the rule has nothing to say about either. The count leaves out the uses that a gap can hide (a dynamic query, a skipped statement, an include that did not expand, a file that could not be analysed), so it can be too low. It can be too high too: a `USE-INDEX` operand that has the name of a field is counted as a use of that field. For a sequence the calls `DYNAMIC-NEXT-VALUE` and `DYNAMIC-CURRENT-VALUE` with a computed name are such a gap and are not counted.
 
-What a use is has one source, `UsageIndex::object_uses` (`oxabl_pipeline::usage`), so `oxabl db check` (`docs/design/schema-check.md`) and the rule list the same places:
+What a use is has one source, `UsageUses` (`oxabl_pipeline::usage`), so `oxabl db check` (`docs/design/schema-check.md`) and the rule list the same places:
 
 | Object | A use |
 |---|---|
 | table | a statement on it, a field of it, a statement on a record of it, a table name that stands for it (`DEFINE BUFFER b FOR t`, `FIND t`) |
-| field | a reference to it, a statement that covers it as part of a record (`BUFFER-COPY`, `EXPORT`) |
+| field | a reference to it, a statement that covers it as part of a record (`BUFFER-COPY`, `EXPORT`), a name of it in an `EXCEPT` list, a `FORM`, a frame or a browse, and a name of it through a temp-table that copies it with `LIKE` |
 | index | a search that chooses it, `USE-INDEX` included |
 | sequence | a `NEXT-VALUE` or `CURRENT-VALUE` that names it: an edge of the dependency graph of the same pass |
 

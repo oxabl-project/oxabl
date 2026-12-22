@@ -2786,11 +2786,14 @@ fn analyze_program(
     source_context: SourceContext,
     record_sites: bool,
 ) -> (Semantic, Option<VirtualSpan>) {
+    let elided_includes = expanded.elided_include_offsets();
     let mut ctx = AnalysisContext::new(expanded.root, &expanded.text, schema, &program.pools)
         .with_index(index)
         .with_source_context(source_context)
         .with_sites(record_sites)
-        .with_unclosed_blocks(&program.unclosed_blocks);
+        .with_unclosed_blocks(&program.unclosed_blocks)
+        .with_elided_includes(elided_includes)
+        .with_parse_recovered(!program.errors.is_empty());
     ctx.schema_loaded = schema_loaded;
     let sem = analyze_file_untyped(program.statements, &ctx);
     let recovered = program

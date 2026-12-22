@@ -1088,11 +1088,14 @@ fn load_schema(
     if preprocessor.databases.is_none() {
         preprocessor.inferred_databases = Some(logical_database_names(&files));
     }
-    let (schema, diags) = SchemaLoader::load_files_cached(
+    let (mut schema, diags) = SchemaLoader::load_files_cached(
         &files,
         &EncodedFileSystem::new(decoding),
         SCHEMA_CACHE.get().map(|cache| &**cache),
     );
+    if let Some(stated) = &preprocessor.databases {
+        schema.state_databases(stated);
+    }
     warnings.extend(diags.into_iter().map(ConfigWarning::Schema));
     (schema, true, files)
 }
@@ -1336,8 +1339,11 @@ impl PipelineConfig {
         if self.preprocessor.databases.is_none() {
             self.preprocessor.inferred_databases = Some(logical_database_names(&files));
         }
-        let (schema, diags) = SchemaLoader::load_files(&files, fs);
+        let (mut schema, diags) = SchemaLoader::load_files(&files, fs);
         warnings.extend(diags.into_iter().map(ConfigWarning::Schema));
+        if let Some(stated) = &self.preprocessor.databases {
+            schema.state_databases(stated);
+        }
         self.schema = schema;
         self.schema_files = files;
         self.schema_loaded = true;

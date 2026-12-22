@@ -23,6 +23,8 @@
 //! - `SEM0002` — SHARED / NEW SHARED boundary mismatch (declare pass)
 //! - `SEM0003` — BLOB/CLOB used as a local variable type
 
+mod named_fields;
+
 use std::sync::Arc;
 
 use oxabl_ast::{
@@ -1995,6 +1997,13 @@ struct LazyWalkerState {
     var_list: Option<u32>,
     /// [`Semantic::lookups`](crate::Semantic::lookups) as the walk makes them.
     lookups: Vec<SemanticLookup>,
+    /// The records of each `DEFINE QUERY`, for the columns of a browse.
+    queries: FxHashMap<OxablAtom, SmallVec<[RecordSource; 4]>>,
+    /// The tables with a field of each bare name of a frame that no record the
+    /// code used has.
+    tables_with: FxHashMap<OxablAtom, SmallVec<[RecordSource; 4]>>,
+    /// Whether the source writes `EXCEPT`.
+    has_except: Option<bool>,
 }
 
 /// Cached entry for a temp-table field name visible in one scope.
@@ -4083,6 +4092,9 @@ impl<'a> ResolveWalker<'a> {
     }
 
     fn walk_statement(&mut self, stmt: &Statement, scope: ScopeId) {
+        // Before the walk: the records that the statement itself uses do not
+        // yet count for a bare name of its frame.
+        self.note_named_fields(stmt, scope);
         if let Some(tail) = &stmt.skipped_tail {
             self.credit_unmodelled_names(&tail.names, scope);
             if self.ctx.schema_loaded {
@@ -4792,7 +4804,9 @@ impl<'a> ResolveWalker<'a> {
             }
             StatementKind::Form { items, fields } => {
                 for &e in self.ctx.pools.exprs(*items) {
-                    self.walk_expression(e, scope, AccessMode::Read);
+                    if !self.walk_frame_item(e, scope) {
+                        self.walk_expression(e, scope, AccessMode::Read);
+                    }
                 }
                 self.note_statement_fields(stmt.span, scope);
                 self.note_frame_field_sources(fields, scope);
@@ -7199,11 +7213,13 @@ impl<'a> ResolveWalker<'a> {
                     let sym = self.field_hit_symbol(hit.clone(), atom, id);
                     // A temp-table's copy of a database field is not the
                     // database field: navigation needs the temp-table.
-                    if let (RecordSource::TempTable(tt), FieldHit::Schema(..)) = (record, hit)
-                        && self.ctx.record_sites
+                    if let (RecordSource::TempTable(tt), FieldHit::Schema(table, _)) = (record, hit)
                     {
-                        self.symbols
-                            .record_like_field_owner(identifier_span(id), tt);
+                        self.note_copied_field(table, self.ctx.pools.ident(*id), id.span);
+                        if self.ctx.record_sites {
+                            self.symbols
+                                .record_like_field_owner(identifier_span(id), tt);
+                        }
                     }
                     return BareField::Field(sym);
                 }
@@ -7824,14 +7840,7 @@ impl<'a> ResolveWalker<'a> {
     }
 
     fn note_written_field(&mut self, table: TableId, name: &str, span: Span) {
-        let Some(row) = self.ctx.schema.get_by_id(table) else {
-            return;
-        };
-        let FieldResolution::Unique(found) = row.resolve_field(&fold_atom(name)) else {
-            return;
-        };
-        let position = row.fields.iter().position(|f| std::ptr::eq(f, found));
-        if let Some(position) = position.and_then(|p| u16::try_from(p).ok()) {
+        if let Some(position) = self.schema_field(table, name, false) {
             self.note_lookup(SemanticLookup {
                 span,
                 table,
@@ -8005,24 +8014,13 @@ impl<'a> ResolveWalker<'a> {
             let Some((table, field)) = text[name.clone()].rsplit_once('.') else {
                 continue;
             };
-            let records = [NamespaceId::Buffers, NamespaceId::Tables];
-            let id = match self.lookup_name(table, scope, &records) {
-                Some(record) => match self.symbols.record_source(record) {
-                    Some(RecordSource::Schema(id)) => Some(id),
-                    _ => None,
-                },
-                None => [Some(table), strip_db_qualifier(table)]
-                    .into_iter()
-                    .flatten()
-                    .find_map(|name| self.ctx.schema.resolve_table(&fold_atom(name))),
-            };
-            if let Some(id) = id {
+            if let Some(record) = self.record_named(table, scope) {
                 let end = span.start + byte_count(name.end);
                 let field_span = Span {
                     start: end - byte_count(field.len()),
                     end,
                 };
-                self.note_written_field(id, field, field_span);
+                self.note_field_of(record, field, field_span);
             }
         }
     }
@@ -8172,12 +8170,44 @@ impl<'a> ResolveWalker<'a> {
         else {
             return;
         };
-        let records = match opener.kind {
-            Kind::Preselect => RecordNames::Qualified(Some(Kind::Preselect)),
-            _ => RecordNames::Bare,
-        };
+        if opener.kind == Kind::KwFor {
+            self.note_strong_buffers(tokens, text, span.start, scope);
+            return;
+        }
+        let records = RecordNames::Qualified(Some(Kind::Preselect));
         for (name, name_span) in header_names(tokens, text, span.start, records) {
             self.note_unmodelled_schema_table(name, name_span, scope);
+        }
+    }
+
+    /// The buffers of `FOR b1, b2` in a `DO` or `REPEAT` header, each a record
+    /// and nothing else.
+    fn note_strong_buffers(
+        &mut self,
+        mut tokens: std::iter::Peekable<oxabl_lexer::Lexer<'_>>,
+        text: &str,
+        base: u32,
+        scope: ScopeId,
+    ) {
+        while let Some(name) = next_name(&mut tokens, text) {
+            let span = Span {
+                start: base + byte_count(name.start),
+                end: base + byte_count(name.end),
+            };
+            let written = &text[name];
+            let records = [NamespaceId::Buffers, NamespaceId::Tables];
+            match self.lookup_name(written, scope, &records) {
+                Some(sym) => self.note_default_record(sym, span),
+                None => {
+                    self.schema_default_buffer_named(written, span, AccessMode::Read);
+                }
+            }
+            if tokens
+                .next_if(|t| t.kind == oxabl_lexer::Kind::Comma)
+                .is_none()
+            {
+                break;
+            }
         }
     }
 
@@ -8284,13 +8314,21 @@ impl<'a> ResolveWalker<'a> {
             }
             Some(Kind::Define) => {
                 // `QUERY` follows at most the sharing and access modifiers.
-                if !tokens.by_ref().take(5).any(|t| t.kind == Kind::Query)
-                    || next_name(&mut tokens, text).is_none()
-                    || tokens.next_if(|t| t.kind == Kind::KwFor).is_none()
-                {
+                if !tokens.by_ref().take(5).any(|t| t.kind == Kind::Query) {
+                    return false;
+                }
+                let Some(query) = next_name(&mut tokens, text) else {
+                    return false;
+                };
+                let query = fold_atom(&text[query]);
+                if tokens.next_if(|t| t.kind == Kind::KwFor).is_none() {
                     return false;
                 }
                 while let Some(record) = next_name(&mut tokens, text) {
+                    if let Some(source) = self.record_named(&text[record.clone()], scope) {
+                        let lazy = self.lazy.get_or_insert_with(Default::default);
+                        lazy.queries.entry(query.clone()).or_default().push(source);
+                    }
                     let table = self.note_record_name(text, record, span.start, scope);
                     let mut depth = 0u32;
                     for token in tokens.by_ref() {
@@ -8655,11 +8693,38 @@ impl<'a> ResolveWalker<'a> {
                     // `BUFFER db.table`: the whole is the table.
                     let written = fold_atom(self.ctx.pools.ident(*field));
                     if let Some(table) = self.ctx.schema.resolve_table(&written) {
-                        self.note_written_table(table, field.span);
+                        if self.may_be_a_field_of_a_hidden_record(qid) {
+                            self.note_lookup(SemanticLookup {
+                                span: field.span,
+                                table,
+                                named: Named::UnplacedTable,
+                            });
+                        } else {
+                            self.note_written_table(table, field.span);
+                        }
                     }
                 }
             }
         }
+    }
+
+    /// `held.plain` where the file does not show what `held` is: it is a field
+    /// of a record as likely as the table of a database.
+    fn may_be_a_field_of_a_hidden_record(&mut self, qualifier: &Identifier) -> bool {
+        let before = self.ctx.source[..qualifier.span.start as usize].trim_end();
+        let record_position = before
+            .rsplit(|c: char| !c.is_ascii_alphabetic())
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("buffer"));
+        !record_position
+            && !self
+                .ctx
+                .schema
+                .names_database(self.ctx.pools.ident(*qualifier))
+            && (!self.ctx.elided_includes.is_empty()
+                || self.ctx.source_context.is_include_fragment()
+                || self.ctx.parse_recovered
+                || self.in_opaque_class())
     }
 
     /// Resolve the `database.table.field` shape, e.g. `dictdb._file._File-Name`.
@@ -8853,21 +8918,26 @@ impl<'a> ResolveWalker<'a> {
         mode: AccessMode,
     ) -> Resolution {
         let resolution = self.record_field_resolution(qsym, field, mode);
-        if self.ctx.record_sites && matches!(resolution, Resolution::Unresolved { .. }) {
-            self.note_temp_table_field_site(qsym, field, mode);
+        if matches!(resolution, Resolution::Unresolved { .. }) {
+            self.note_temp_table_field(qsym, field, mode);
         }
         resolution
     }
 
     /// Record where a field of a temp-table is named through a qualifier. The
-    /// resolution leaves such a field unresolved, so navigation needs the site.
-    fn note_temp_table_field_site(&mut self, qsym: SymbolId, field: &Identifier, mode: AccessMode) {
+    /// resolution leaves such a field unresolved, so navigation needs the site,
+    /// and the uses of a database field need the copy of it.
+    fn note_temp_table_field(&mut self, qsym: SymbolId, field: &Identifier, mode: AccessMode) {
         let Some(RecordSource::TempTable(tt)) = self.symbols.record_source(qsym) else {
             return;
         };
-        let target = match self.temp_table_field(tt, self.ctx.pools.ident(*field), 0) {
+        let written = self.ctx.pools.ident(*field);
+        let target = match self.temp_table_field(tt, written, 0) {
             Some(FieldHit::Declared(sym)) => SiteTarget::Symbol(sym),
-            Some(FieldHit::Schema(tid, _)) => SiteTarget::SchemaField(tid),
+            Some(FieldHit::Schema(tid, _)) => {
+                self.note_copied_field(tid, written, field.span);
+                SiteTarget::SchemaField(tid)
+            }
             None => return,
         };
         self.note_site_as(field.span, target, mode);

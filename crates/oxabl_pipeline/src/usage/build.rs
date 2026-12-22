@@ -16,8 +16,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
     AccessRow, EffectRow, FieldListRow, FieldRow, FieldSetRow, FileUsage, GapKind, JoinRow,
-    MAX_FILES_PER_ROOT, MAX_ROWS_PER_FILE, RecordRow, Spelling, TableNameRow, UnitRow, UnknownRow,
-    UsagePlace, row_id,
+    MAX_FILES_PER_ROOT, MAX_ROWS_PER_FILE, NameRow, RecordRow, Spelling, TableNameRow, UnitRow,
+    UnknownRow, UsagePlace, row_id,
 };
 
 impl FileUsage {
@@ -52,6 +52,7 @@ impl FileUsage {
         builder.fields(effects, lookups);
         builder.records(effects);
         builder.table_names(effects, lookups);
+        builder.name_rows(effects, lookups);
         builder.skipped_names(effects, lookups);
         builder.out
     }
@@ -547,6 +548,14 @@ impl<'a> Builder<'a> {
             .collect();
         let schema = self.schema;
         for lookup in lookups {
+            if lookup.named == Named::UnplacedTable && self.room() {
+                let place = self.place(lookup.span).unwrap_or(UsagePlace::NONE);
+                self.out.unknowns.push(UnknownRow {
+                    unit: unit_at(effects, lookup.span),
+                    kind: GapKind::UnknownTable,
+                    place,
+                });
+            }
             let Named::Table = lookup.named else {
                 continue;
             };
@@ -593,6 +602,29 @@ impl<'a> Builder<'a> {
         });
     }
 
+    fn name_rows(&mut self, effects: &FileEffects, lookups: &[SemanticLookup]) {
+        for lookup in lookups {
+            let (field, copy) = match lookup.named {
+                Named::CopiedField(field) => (field, true),
+                Named::ExceptedField(field) => (field, false),
+                _ => continue,
+            };
+            if !self.room() {
+                return;
+            }
+            let unit = unit_at(effects, lookup.span);
+            let Some(place) = self.place_or_gap(unit, lookup.span, GapKind::UnplacedName) else {
+                continue;
+            };
+            self.out.names.push(NameRow {
+                table: lookup.table,
+                field,
+                place,
+                copy,
+            });
+        }
+    }
+
     /// A gap for each table that only skipped text names and no row places
     /// there: the rows cannot say how the table is used. A row of the part
     /// after the `.` places `table.field` and `db.table`.
@@ -605,8 +637,10 @@ impl<'a> Builder<'a> {
             let seen = seen.get_or_insert_with(|| {
                 let tables = self.out.tables.iter().map(|row| row.place);
                 let fields = self.out.fields.iter().map(|row| row.place);
+                let names = self.out.names.iter().map(|row| row.place);
                 tables
                     .chain(fields)
+                    .chain(names)
                     .map(|place| (place.file.into(), place.start))
                     .collect()
             });

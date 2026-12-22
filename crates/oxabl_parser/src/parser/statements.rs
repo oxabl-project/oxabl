@@ -3890,23 +3890,15 @@ impl Parser<'_> {
         }
 
         // Dotted method-name suffix: e.g. "Procedure Dataset.Fill:" where Dataset is a keyword.
-        // Only consume if the next token is a plain identifier or can_be_identifier, and it's on
-        // the same line. Block keywords like END/WHEN/THEN must not be consumed here.
-        if self.check(Kind::Period) {
-            let period_end = self.token_at(self.current).end;
-            if let Some(next_tok) = self.tokens.get(self.current + 1) {
-                let nk = next_tok.kind;
-                if (nk == Kind::Identifier || Self::can_be_identifier(nk))
-                    && !self.slice(period_end, next_tok.start).contains('\n')
-                {
-                    self.advance(); // consume '.'
-                    let seg = self.advance();
-                    let suffix = seg.slice(self.source);
-                    let combined = format!("{}.{}", self.names.get(name.name), suffix);
-                    name.name = self.names.intern(&combined);
-                    name.span.end = seg.end;
-                }
-            }
+        // Only consume a plain identifier or can_be_identifier that touches the period. Block
+        // keywords like END/WHEN/THEN must not be consumed here.
+        if self.check(Kind::Period) && self.period_is_field_access() {
+            self.advance(); // consume '.'
+            let seg = self.advance();
+            let suffix = seg.slice(self.source);
+            let combined = format!("{}.{}", self.names.get(name.name), suffix);
+            name.name = self.names.intern(&combined);
+            name.span.end = seg.end;
         }
         Ok(name)
     }
@@ -7258,14 +7250,9 @@ impl Parser<'_> {
             // Peek past period: identifier or * continues the name, anything else is terminator.
             // Exclude preprocessor tokens — they are never part of a dotted type name.
             let next_kind = self.peek_at(1).kind;
-            // A period is a name separator only if the next token is on the same line
-            // (no newline in the source between the period end and the next token start).
-            // This distinguishes "Progress.Lang.Class." (Class on same line = name segment)
-            // from "LabelFinder.\nclass" (class on next line = statement terminator).
-            let period_end = self.token_at(self.current).end;
-            let next_token_start = self.peek_at(1).start;
-            let same_line = !self.slice(period_end, next_token_start).contains('\n');
-            let is_name_segment = same_line
+            // A period is a name separator only if the next token touches it: a period
+            // followed by white space ends the statement.
+            let is_name_segment = self.peek_at(1).start == self.token_at(self.current).end
                 && Self::can_be_identifier(next_kind)
                 && !matches!(
                     next_kind,

@@ -21,6 +21,8 @@ pub struct UseRow {
     pub change: String,
     /// The first places, as `path:line`.
     pub places: Vec<String>,
+    /// The places that name the field through a temp-table that copies it.
+    pub copies: Vec<String>,
     /// How many places use the object (files, for a sequence). A gap of the pass
     /// can hide a use, so the count can be too low.
     pub count: usize,
@@ -145,6 +147,7 @@ impl Report {
                 "state": u.state(),
                 "count": u.count,
                 "places": u.places,
+                "copies": u.copies,
             })).collect::<Vec<_>>(),
             "conflicts": self.conflicts.iter().map(|c| json!({
                 "name": c.name,
@@ -239,8 +242,14 @@ impl Report {
             for place in &row.places {
                 out.push_str(&format!("    {place}\n"));
             }
-            if row.count > row.places.len() {
-                out.push_str(&format!("    and {} more\n", row.count - row.places.len()));
+            for place in &row.copies {
+                out.push_str(&format!(
+                    "    {place} (a field that the temp-table copies)\n"
+                ));
+            }
+            let shown = row.places.len() + row.copies.len();
+            if row.count > shown {
+                out.push_str(&format!("    and {} more\n", row.count - shown));
             }
         }
     }

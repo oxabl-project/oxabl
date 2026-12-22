@@ -1680,7 +1680,7 @@ fn an_unqualified_field_of_a_like_temp_table_is_not_the_database_field() {
 const UNMODELLED: &str = "DEFINE VARIABLE gcName AS CHARACTER NO-UNDO.\ngcName = \"a\".\n\
     FOO BAR ((( gcName +++ .\ngcName = \"b\".\nDISPLAY gcName.\n";
 const DAMAGED: &str = "DEFINE VARIABLE gcName AS CHARACTER NO-UNDO.\n\
-    FIND FIRST Item. Item.ItemNum = 2. gcName = \"a\".\nDISPLAY gcName.\n";
+    FIND FIRST Item. Item.ItemNum = (2. gcName = \"a\".\nDISPLAY gcName.\n";
 
 #[test]
 fn a_unit_the_search_cannot_read_whole_says_it_can_miss_uses() {

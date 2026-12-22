@@ -105,6 +105,8 @@ pub(crate) struct RawRef {
     pub write: Option<UpdateKind>,
     /// `BUFFER b` passed to a call, which may change the record.
     pub passed: bool,
+    /// The position takes a record and no field, as after `BUFFER`.
+    pub record: bool,
     pub form: Form,
     /// Where the statement starts.
     pub origin: u32,
@@ -209,6 +211,8 @@ pub(crate) struct Collected {
     /// An include did not arrive: the text it held may define a temp-table or
     /// buffer of any name.
     pub lost_include: bool,
+    /// The parser recovered from an error, so a definition may be skipped.
+    pub recovered: bool,
 }
 
 /// A token without its value: what the scans need, cheap to copy.
@@ -259,6 +263,7 @@ pub(crate) fn collect(
         out: Collected {
             fragment: options.fragment,
             lost_include: !options.elided_includes.is_empty(),
+            recovered: options.parse_recovered,
             ..Collected::default()
         },
     };
@@ -1078,6 +1083,7 @@ impl<'a> Collector<'a> {
             what: What::Buffer(self.pools.ident(*name).to_string()),
             write,
             passed: false,
+            record: true,
             origin: name.span.start,
             form: Form::Known,
             context,
@@ -1332,6 +1338,7 @@ impl<'a> Collector<'a> {
                 what: What::Buffer(name),
                 write: None,
                 passed: false,
+                record: true,
                 origin: s.span.start,
                 form: Form::Known,
                 context,
@@ -1352,6 +1359,7 @@ impl<'a> Collector<'a> {
                 what: What::Buffer(name.clone()),
                 write: None,
                 passed: false,
+                record: true,
                 origin: s.span.start,
                 form: Form::Known,
                 context,
@@ -1672,6 +1680,7 @@ impl<'a> Collector<'a> {
                 what: What::Buffer(name.clone()),
                 write: None,
                 passed: false,
+                record: true,
                 origin: s.span.start,
                 form: Form::Known,
                 context,
@@ -1925,6 +1934,24 @@ impl<'a> Collector<'a> {
             };
             let passed = prev == Some(Kind::Buffer)
                 && self.tokens.get(end).map(|t| t.kind) != Some(Kind::Colon);
+            // `AVAILABLE(db.t)` as much as `AVAILABLE db.t`.
+            let taker = match prev {
+                Some(Kind::LeftParen) => i.checked_sub(2).map(|at| self.tokens[at].kind),
+                _ => prev,
+            };
+            let record = matches!(
+                taker,
+                Some(
+                    Kind::Buffer
+                        | Kind::Available
+                        | Kind::Locked
+                        | Kind::Ambiguous
+                        | Kind::CurrentChanged
+                        | Kind::New
+                        | Kind::Recid
+                        | Kind::Rowid
+                )
+            );
             self.out.refs.push(RawRef {
                 unit: sc.unit,
                 block: sc.block,
@@ -1934,6 +1961,7 @@ impl<'a> Collector<'a> {
                 what,
                 write,
                 passed,
+                record,
                 origin: sc.origin,
                 form: sc.form,
                 context: sc.context,

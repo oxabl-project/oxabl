@@ -39,6 +39,21 @@ pub struct Base {
 /// a load error, or a directive that the loader does not apply, can hide a
 /// difference, so no check of it is true.
 pub fn load(spec: &str, root: &Path, config: &PipelineConfig) -> Result<Base, String> {
+    let mut base = read(spec, root, config)?;
+    // The base files may have other names than the configured ones, and the
+    // databases of the code are those of the project.
+    let preprocessor = &config.preprocessor;
+    if let Some(names) = preprocessor
+        .databases
+        .as_ref()
+        .or(preprocessor.inferred_databases.as_ref())
+    {
+        base.schema.state_databases(names);
+    }
+    Ok(base)
+}
+
+fn read(spec: &str, root: &Path, config: &PipelineConfig) -> Result<Base, String> {
     let path = Path::new(spec);
     if path.is_dir() {
         let files = df_files_in_dir(path)

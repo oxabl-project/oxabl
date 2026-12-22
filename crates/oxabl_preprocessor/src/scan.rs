@@ -84,8 +84,8 @@ pub(crate) fn next_string_trigger(bytes: &[u8], from: usize, quote: u8, emitting
 }
 
 /// The offsets of the `{` in `string`, a quoted string with its quotes, that
-/// the body scan may read as the start of a reference: `{&name}`, `{N}` and
-/// `{file}`. A `~` escapes the byte after it, so `~{` is text and `~~{` is a
+/// the body scan may read as the start of a reference: `{&name}`, `{N}`,
+/// `{*}` and `{file}`. A `~` escapes the byte after it, so `~{` is text and `~~{` is a
 /// reference. The body scan expands a `{file}` only when it names a file, which
 /// the text alone does not say, so each one that could is listed.
 pub fn string_references(string: &str) -> impl Iterator<Item = usize> + '_ {
@@ -103,7 +103,7 @@ pub fn string_references(string: &str) -> impl Iterator<Item = usize> + '_ {
                     from = at + 1;
                     if bytes
                         .get(at + 1)
-                        .is_some_and(|b| *b == b'&' || b.is_ascii_digit())
+                        .is_some_and(|b| *b == b'&' || *b == b'*' || b.is_ascii_digit())
                         || include_ref_start(bytes, at)
                     {
                         return Some(at);
@@ -341,7 +341,7 @@ mod tests {
         fs.insert("/inc/a".into(), "A");
         fs.insert("/inc/x".into(), "X");
         let include_paths = ["/inc".into()];
-        let alphabet = ["{", "&", "~", "1", "a", "}", "x"];
+        let alphabet = ["{", "&", "~", "1", "a", "}", "x", "*"];
         for_each_text(&alphabet, 5, &mut |text| {
             let source = format!("&SCOPED-DEFINE x Q\nMESSAGE \"{text}\".\n");
             let string = format!("\"{text}\"");

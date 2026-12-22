@@ -42,7 +42,7 @@ pub use index::{
 };
 pub use places::PlaceLines;
 pub use report::{IndexReport, TableIndexReport, WholeSearch, index_report};
-pub use uses::{ObjectUses, ReadFile, UsageUses, add_usage_line, usage_line};
+pub use uses::{ObjectUses, ReadFile, ShownUses, UsageUses, add_usage_line, usage_line};
 
 /// Rows a file keeps at most. Past it the file keeps no more rows and says so
 /// with [`GapKind::Truncated`].
@@ -212,6 +212,18 @@ pub struct JoinRow {
     pub place: UsagePlace,
 }
 
+/// A name of a field that is no access of it, so no field row: only a change of
+/// the schema reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NameRow {
+    pub table: TableId,
+    pub field: u16,
+    pub place: UsagePlace,
+    /// Named through a temp-table that copies the field with `LIKE`; else in
+    /// an `EXCEPT` list.
+    pub copy: bool,
+}
+
 /// Why a unit's rows can be incomplete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum GapKind {
@@ -282,6 +294,7 @@ pub struct FileUsage {
     pub records: Vec<RecordRow>,
     pub tables: Vec<TableNameRow>,
     pub joins: Vec<JoinRow>,
+    pub names: Vec<NameRow>,
     pub unknowns: Vec<UnknownRow>,
     /// The written text of the field rows and table rows whose bytes are not
     /// the schema's spelling, by `(kind, row)`: the rows are read back with
@@ -311,6 +324,7 @@ impl FileUsage {
             + self.records.len()
             + self.tables.len()
             + self.joins.len()
+            + self.names.len()
             + self.unknowns.len()
     }
 
@@ -327,6 +341,7 @@ impl FileUsage {
             + self.records.len() * size_of::<RecordRow>()
             + self.tables.len() * size_of::<TableNameRow>()
             + self.joins.len() * size_of::<JoinRow>()
+            + self.names.len() * size_of::<NameRow>()
             + self.unknowns.len() * size_of::<UnknownRow>()
             + self
                 .spellings

@@ -135,18 +135,17 @@ pub fn evaluate(condition: &str, env: &Environment<'_>) -> Evaluation {
 
 /// Expand `{&name}` references in the condition string.
 fn expand_refs<'a>(input: &'a str, vars: &PreprocVarTable) -> Cow<'a, str> {
-    expand_refs_with(input, vars, |_| {})
+    expand_refs_with(input, |name| vars.get(name))
 }
 
-/// Expand `{&name}` references in `input`, calling `visit` with each name
-/// looked up. A reference whose name holds another (`{&a-{&b}}`) is expanded
+/// Expand `{&name}` references in `input` with `value`, which gives the value
+/// of each name. A reference whose name holds another (`{&a-{&b}}`) is expanded
 /// from the inside out, as the AVM does: the inner value becomes part of the
 /// outer name. An undefined name expands to nothing. A value is not scanned
 /// again, so a value that holds a reference stays as text.
-pub(crate) fn expand_refs_with<'a>(
+pub(crate) fn expand_refs_with<'a, V: AsRef<str>>(
     input: &'a str,
-    vars: &PreprocVarTable,
-    mut visit: impl FnMut(&str),
+    mut value: impl FnMut(&str) -> Option<V>,
 ) -> Cow<'a, str> {
     if find_var_ref(input).is_none() {
         return Cow::Borrowed(input);
@@ -167,9 +166,8 @@ pub(crate) fn expand_refs_with<'a>(
             break;
         }
         result.push_str(&rest[..open]);
-        visit(name);
-        if let Some(val) = vars.get(name) {
-            result.push_str(val);
+        if let Some(val) = value(name) {
+            result.push_str(val.as_ref());
         }
         rest = &rest[open + close + 1..];
     }
@@ -204,9 +202,9 @@ pub(crate) fn expand_refs_with<'a>(
             names.push(String::new());
             rest = &rest[at + 2..];
         } else if let Some(name) = names.pop() {
-            visit(&name);
-            let value = vars.get(&name).map_or("", |v| &**v);
-            names.last_mut().unwrap_or(&mut out).push_str(value);
+            if let Some(val) = value(&name) {
+                names.last_mut().unwrap_or(&mut out).push_str(val.as_ref());
+            }
             rest = &rest[at + 1..];
         }
     }
@@ -235,7 +233,10 @@ pub(crate) fn visit_ref_names(input: &str, vars: &PreprocVarTable, mut visit: im
         };
         let name = &rest[open + 2..open + close];
         if find_var_ref(name).is_some() || count == names.len() {
-            expand_refs_with(input, vars, visit);
+            expand_refs_with(input, |name| {
+                visit(name);
+                vars.get(name)
+            });
             return;
         }
         names[count] = name;

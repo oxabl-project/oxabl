@@ -401,6 +401,15 @@ pub enum Named {
     /// The table, in text that no statement model reads: it is a use that the
     /// rows of a reader cannot hold.
     SkippedTable,
+    /// `held.table` where `held` may be a record that the file does not show,
+    /// so the name may be a field: no use of the table is established.
+    UnplacedTable,
+    /// The field at this position of `Table::fields`, in an `EXCEPT` list:
+    /// the program names it and does not access it.
+    ExceptedField(u16),
+    /// The field at this position of `Table::fields`, named through a
+    /// temp-table that copies it with `LIKE`: no access of the database field.
+    CopiedField(u16),
 }
 
 impl Semantic {
