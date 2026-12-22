@@ -14,7 +14,7 @@ A name that is a file or a folder on disk is a path. Anything else is a revision
 
 The base is the configured schema of the base, not the files of today's configuration. A delta file that the change adds to `[workspace.schema].files` is not in the base, and its directives are the change. A folder in `files` is read at the revision too: its `.df` files at the revision, in the order of their names.
 
-These are exit 2, each with its reason on stderr: a root that is not in a git work tree, a revision that git does not know, a revision with no `oxabl.toml`, a schema file that the `oxabl.toml` at the revision names and the revision does not hold, a base that did not load whole (a load error, or a directive that the loader does not apply, can hide a difference), and a configured schema that did not load whole.
+These are exit 2, each with its reason on stderr: a root that is not in a git work tree, a revision that git does not know, a revision with no `oxabl.toml`, a schema file that the `oxabl.toml` at the revision names and the revision does not hold, a base that did not load whole (a load error, or a directive that the loader does not apply, can hide a difference), a base of two or more databases that the check reads as one (the new schema has one) and whose files add a table, a sequence or a field twice (`SCHEMA0010`, `SCHEMA0011`: the last one would replace the others), and a configured schema that did not load whole.
 
 ## What it reads
 

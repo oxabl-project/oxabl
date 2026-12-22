@@ -727,3 +727,55 @@ fn the_uses_of_dropped_tables_are_those_that_break_when_all_are_gone() {
         assert_eq!(uses(&report, object)["state"], "used", "{report:#}");
     }
 }
+
+/// Read as one database, the `acct` of `dbb` replaces that of `dba`, and the
+/// field that only `dba` had is in no schema that the check compares.
+#[test]
+fn a_base_of_two_databases_that_cannot_be_read_as_one_is_refused() {
+    let shared_sequence = |name: &str| sequence("seqone") + &table(name, &["ka"], &[]);
+    let cases = [
+        // A table of one name, and `ka` is lost.
+        (two(), "SCHEMA0010"),
+        // A sequence of one name.
+        (
+            Side::new(
+                &["dba", "dbb"],
+                &[
+                    ("dba.df", &shared_sequence("one")),
+                    ("dbb.df", &shared_sequence("two")),
+                ],
+            ),
+            "SCHEMA0010",
+        ),
+    ];
+    let kept = dbb() + &table("customer", &["region", "id"], &["regionidx"]);
+    let head = Side::new(&[], &[("shop.df", &kept)]);
+    for (base, code) in cases {
+        let ws = Workspace::new(&base, &head, &[("a.p", "FIND FIRST customer.\n")]);
+        let output = ws.check("HEAD~1", &[]);
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{said}");
+        assert!(
+            said.contains(code)
+                && said.contains("two or more databases and the new schema has one"),
+            "{said}"
+        );
+    }
+
+    // With no object of one name the two databases are read as one.
+    let base = Side::new(
+        &["dba", "dbb"],
+        &[
+            ("dba.df", &table("one", &["ka"], &[])),
+            ("dbb.df", &table("two", &["kb"], &[])),
+        ],
+    );
+    let head = Side::new(&[], &[("shop.df", &table("one", &["ka"], &[]))]);
+    let ws = Workspace::new(&base, &head, &[("a.p", "FIND FIRST two.\n")]);
+    let (code, report) = ws.json();
+    assert_eq!(code, Some(1), "{report:#}");
+    assert!(
+        notes(&report)[0].starts_with("the base has two or more databases"),
+        "{report:#}"
+    );
+}
