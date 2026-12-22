@@ -1,0 +1,9 @@
+$ oxabl build --config-overlay build.toml --check-delta delta/change.df
+exit: 2
+--- stdout
+
+--- stderr
+error: --check-delta loads the .df files into one scratch database, and [workspace.preprocessor].databases names 2 (ledger, audit): it checks a project of one database
+
+--- fake AVM
+

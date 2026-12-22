@@ -111,9 +111,11 @@ const WINDOWS_BUILD_CRATES: [&str; 7] = [
 
 /// Modules of `cli_tests` besides the debug adapter ones (`debug_*`) that the `windows-build`
 /// job runs: the `.df` commands, which read a CRLF file, run `git` for `--against` and write
-/// delta text. The crate `oxabl_schema` is in [`WINDOWS_BUILD_CRATES`] for them.
-const WINDOWS_CLI_MODULES: [&str; 4] = [
+/// delta text (the crate `oxabl_schema` is in [`WINDOWS_BUILD_CRATES`] for them), and the
+/// one-database goldens, which hold paths.
+const WINDOWS_CLI_MODULES: [&str; 5] = [
     "format_df_cli",
+    "one_database_parity",
     "schema_check_cli",
     "schema_diff_cli",
     "schema_rename_cli",

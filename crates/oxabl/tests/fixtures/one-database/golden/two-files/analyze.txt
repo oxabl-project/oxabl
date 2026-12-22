@@ -1,0 +1,4269 @@
+$ oxabl analyze --preprocess src/names.p
+exit: 0
+--- stdout
+{
+  "coverage": {
+    "unjudged_symbols": 0
+  },
+  "dependencies": {
+    "edges": [
+      {
+        "file": null,
+        "include_site": null,
+        "span": {
+          "end": 64,
+          "start": 52
+        },
+        "target": "{root}/inc/defs.i",
+        "via": "direct_include"
+      },
+      {
+        "file": null,
+        "include_site": null,
+        "span": {
+          "end": 446,
+          "start": 434
+        },
+        "target": "_file",
+        "via": "schema_table"
+      },
+      {
+        "file": null,
+        "include_site": {
+          "end": 64,
+          "start": 52
+        },
+        "span": {
+          "end": 173,
+          "start": 165
+        },
+        "target": "customer",
+        "via": "schema_table"
+      },
+      {
+        "file": null,
+        "include_site": {
+          "end": 64,
+          "start": 52
+        },
+        "span": null,
+        "target": "invoice",
+        "via": "schema_table"
+      },
+      {
+        "file": null,
+        "include_site": null,
+        "span": {
+          "end": 741,
+          "start": 732
+        },
+        "target": "warehouse",
+        "via": "schema_table"
+      },
+      {
+        "file": null,
+        "include_site": null,
+        "span": {
+          "end": 856,
+          "start": 849
+        },
+        "target": "seqcust",
+        "via": "schema_sequence"
+      },
+      {
+        "file": null,
+        "include_site": null,
+        "span": {
+          "end": 884,
+          "start": 878
+        },
+        "target": "seqinv",
+        "via": "schema_sequence"
+      }
+    ],
+    "index_revision": 1,
+    "unresolved": [
+      {
+        "include_site": null,
+        "name": "cust.tools",
+        "reason": "absent_from_workspace",
+        "span": {
+          "end": 945,
+          "start": 935
+        },
+        "via": "class"
+      },
+      {
+        "include_site": null,
+        "name": "inv.tools",
+        "reason": "absent_from_workspace",
+        "span": {
+          "end": 961,
+          "start": 952
+        },
+        "via": "class"
+      },
+      {
+        "include_site": null,
+        "name": "ledger.cust.tools",
+        "reason": "absent_from_workspace",
+        "span": {
+          "end": 985,
+          "start": 968
+        },
+        "via": "class"
+      },
+      {
+        "include_site": null,
+        "name": "ledger.inv.tools",
+        "reason": "absent_from_workspace",
+        "span": {
+          "end": 1008,
+          "start": 992
+        },
+        "via": "class"
+      }
+    ]
+  },
+  "diagnostics": [
+    {
+      "code": "LINT0001",
+      "message": "undefined symbol `inv`",
+      "severity": "error",
+      "source": "lint",
+      "span": {
+        "end": 714,
+        "file": 1,
+        "start": 711
+      }
+    },
+    {
+      "code": "LINT0001",
+      "message": "undefined symbol `inv`",
+      "severity": "error",
+      "source": "lint",
+      "span": {
+        "end": 783,
+        "file": 1,
+        "start": 780
+      }
+    },
+    {
+      "code": "LINT0003",
+      "message": "unknown field `amount`",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 721,
+        "file": 1,
+        "start": 715
+      }
+    },
+    {
+      "code": "LINT0003",
+      "message": "unknown field `total`",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 789,
+        "file": 1,
+        "start": 784
+      }
+    },
+    {
+      "code": "TX005",
+      "message": "`customer` scopes `customer` to the main block, outside `FOR EACH cust NO-LOCK WHERE cust.Reg = cRegion`: the scope of that block is raised to it",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 173,
+        "file": 1,
+        "start": 165
+      }
+    },
+    {
+      "code": "ST001",
+      "message": "`Reg` is an abbreviation of `customer.Region`: a new field or table can make it ambiguous",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 613,
+        "file": 1,
+        "start": 610
+      }
+    },
+    {
+      "code": "ST001",
+      "message": "`CustNam` is an abbreviation of `customer.CustName`: a new field or table can make it ambiguous",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 649,
+        "file": 1,
+        "start": 642
+      }
+    },
+    {
+      "code": "ST001",
+      "message": "`cust` is an abbreviation of the table `customer`: a new table can make it ambiguous",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 590,
+        "file": 1,
+        "start": 586
+      }
+    },
+    {
+      "code": "ST001",
+      "message": "`cust` is an abbreviation of the table `customer`: a new table can make it ambiguous",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 609,
+        "file": 1,
+        "start": 605
+      }
+    },
+    {
+      "code": "ST001",
+      "message": "`cust` is an abbreviation of the table `customer`: a new table can make it ambiguous",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 641,
+        "file": 1,
+        "start": 637
+      }
+    },
+    {
+      "code": "ST001",
+      "message": "`cust` is an abbreviation of the table `customer`: a new table can make it ambiguous",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 654,
+        "file": 1,
+        "start": 650
+      }
+    }
+  ],
+  "envelope": 1,
+  "preproc": [],
+  "references": [
+    {
+      "name": "ledger",
+      "node": 7,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": null,
+      "node": 8,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 56
+    },
+    {
+      "name": "available",
+      "node": 9,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": null,
+      "node": 10,
+      "origin": "declared",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 52
+    },
+    {
+      "name": "ledger",
+      "node": 11,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": null,
+      "node": 12,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 56
+    },
+    {
+      "name": null,
+      "node": 13,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 57
+    },
+    {
+      "name": "other",
+      "node": 17,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": null,
+      "node": 18,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 56
+    },
+    {
+      "name": "available",
+      "node": 19,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": "other",
+      "node": 20,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": null,
+      "node": 21,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 56
+    },
+    {
+      "name": null,
+      "node": 22,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 58
+    },
+    {
+      "name": "dictdb",
+      "node": 25,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": null,
+      "node": 26,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 59
+    },
+    {
+      "name": null,
+      "node": 27,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 60
+    },
+    {
+      "name": "dictdb",
+      "node": 31,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": null,
+      "node": 32,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 59
+    },
+    {
+      "name": "available",
+      "node": 33,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": "dictdb",
+      "node": 34,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": null,
+      "node": 35,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 59
+    },
+    {
+      "name": null,
+      "node": 36,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 60
+    },
+    {
+      "name": null,
+      "node": 39,
+      "origin": "declared",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 53
+    },
+    {
+      "name": null,
+      "node": 40,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 61
+    },
+    {
+      "name": null,
+      "node": 41,
+      "origin": "declared",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 52
+    },
+    {
+      "name": null,
+      "node": 43,
+      "origin": "declared",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 53
+    },
+    {
+      "name": null,
+      "node": 44,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 62
+    },
+    {
+      "name": null,
+      "node": 45,
+      "origin": "declared",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 53
+    },
+    {
+      "name": null,
+      "node": 46,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 63
+    },
+    {
+      "name": "inv",
+      "node": 50,
+      "origin": null,
+      "reason": "not_in_scope",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": "amount",
+      "node": 51,
+      "origin": null,
+      "reason": "not_in_scope",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": null,
+      "node": 53,
+      "origin": "declared",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 54
+    },
+    {
+      "name": null,
+      "node": 54,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 64
+    },
+    {
+      "name": "inv",
+      "node": 55,
+      "origin": null,
+      "reason": "not_in_scope",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": "total",
+      "node": 56,
+      "origin": null,
+      "reason": "not_in_scope",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": null,
+      "node": 60,
+      "origin": "declared",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 51
+    },
+    {
+      "name": null,
+      "node": 61,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 65
+    },
+    {
+      "name": "next-value",
+      "node": 62,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": null,
+      "node": 64,
+      "origin": "declared",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 51
+    },
+    {
+      "name": null,
+      "node": 65,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 66
+    },
+    {
+      "name": "next-value",
+      "node": 67,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": null,
+      "node": 69,
+      "origin": "declared",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 51
+    },
+    {
+      "name": null,
+      "node": 70,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 65
+    },
+    {
+      "name": "current-value",
+      "node": 72,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": null,
+      "node": 74,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 56
+    },
+    {
+      "name": "tools",
+      "node": 75,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": "inv",
+      "node": 78,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": "tools",
+      "node": 79,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": "ledger",
+      "node": 82,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": "cust",
+      "node": 83,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": "ledger",
+      "node": 87,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": "inv",
+      "node": 88,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": null,
+      "node": 92,
+      "origin": "declared",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 51
+    },
+    {
+      "name": null,
+      "node": 93,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 56
+    },
+    {
+      "name": null,
+      "node": 94,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 67
+    }
+  ],
+  "schema_revision": 1,
+  "scopes": [
+    {
+      "bindings": [
+        {
+          "name": "this-object",
+          "namespace": "values",
+          "symbol": 0
+        },
+        {
+          "name": "super",
+          "namespace": "values",
+          "symbol": 1
+        },
+        {
+          "name": "self",
+          "namespace": "values",
+          "symbol": 2
+        },
+        {
+          "name": "session",
+          "namespace": "values",
+          "symbol": 3
+        },
+        {
+          "name": "error-status",
+          "namespace": "values",
+          "symbol": 4
+        },
+        {
+          "name": "error-stat",
+          "namespace": "values",
+          "symbol": 5
+        },
+        {
+          "name": "error-statu",
+          "namespace": "values",
+          "symbol": 6
+        },
+        {
+          "name": "this-procedure",
+          "namespace": "values",
+          "symbol": 7
+        },
+        {
+          "name": "source-procedure",
+          "namespace": "values",
+          "symbol": 8
+        },
+        {
+          "name": "target-procedure",
+          "namespace": "values",
+          "symbol": 9
+        },
+        {
+          "name": "current-window",
+          "namespace": "values",
+          "symbol": 10
+        },
+        {
+          "name": "active-window",
+          "namespace": "values",
+          "symbol": 11
+        },
+        {
+          "name": "default-window",
+          "namespace": "values",
+          "symbol": 12
+        },
+        {
+          "name": "active-form",
+          "namespace": "values",
+          "symbol": 13
+        },
+        {
+          "name": "focus",
+          "namespace": "values",
+          "symbol": 14
+        },
+        {
+          "name": "clipboard",
+          "namespace": "values",
+          "symbol": 15
+        },
+        {
+          "name": "file-info",
+          "namespace": "values",
+          "symbol": 16
+        },
+        {
+          "name": "file-information",
+          "namespace": "values",
+          "symbol": 17
+        },
+        {
+          "name": "last-event",
+          "namespace": "values",
+          "symbol": 18
+        },
+        {
+          "name": "last-even",
+          "namespace": "values",
+          "symbol": 19
+        },
+        {
+          "name": "log-manager",
+          "namespace": "values",
+          "symbol": 20
+        },
+        {
+          "name": "dslog-manager",
+          "namespace": "values",
+          "symbol": 21
+        },
+        {
+          "name": "terminal",
+          "namespace": "values",
+          "symbol": 22
+        },
+        {
+          "name": "term",
+          "namespace": "values",
+          "symbol": 23
+        },
+        {
+          "name": "termi",
+          "namespace": "values",
+          "symbol": 24
+        },
+        {
+          "name": "termin",
+          "namespace": "values",
+          "symbol": 25
+        },
+        {
+          "name": "termina",
+          "namespace": "values",
+          "symbol": 26
+        },
+        {
+          "name": "web-context",
+          "namespace": "values",
+          "symbol": 27
+        },
+        {
+          "name": "com-self",
+          "namespace": "values",
+          "symbol": 28
+        },
+        {
+          "name": "debugger",
+          "namespace": "values",
+          "symbol": 29
+        },
+        {
+          "name": "profiler",
+          "namespace": "values",
+          "symbol": 30
+        },
+        {
+          "name": "compiler",
+          "namespace": "values",
+          "symbol": 31
+        },
+        {
+          "name": "codebase-locator",
+          "namespace": "values",
+          "symbol": 32
+        },
+        {
+          "name": "color-table",
+          "namespace": "values",
+          "symbol": 33
+        },
+        {
+          "name": "font-table",
+          "namespace": "values",
+          "symbol": 34
+        },
+        {
+          "name": "rcode-info",
+          "namespace": "values",
+          "symbol": 35
+        },
+        {
+          "name": "rcode-infor",
+          "namespace": "values",
+          "symbol": 36
+        },
+        {
+          "name": "rcode-inform",
+          "namespace": "values",
+          "symbol": 37
+        },
+        {
+          "name": "rcode-informa",
+          "namespace": "values",
+          "symbol": 38
+        },
+        {
+          "name": "rcode-informat",
+          "namespace": "values",
+          "symbol": 39
+        },
+        {
+          "name": "rcode-informati",
+          "namespace": "values",
+          "symbol": 40
+        },
+        {
+          "name": "rcode-informatio",
+          "namespace": "values",
+          "symbol": 41
+        },
+        {
+          "name": "rcode-information",
+          "namespace": "values",
+          "symbol": 42
+        },
+        {
+          "name": "first-object",
+          "namespace": "values",
+          "symbol": 43
+        },
+        {
+          "name": "last-object",
+          "namespace": "values",
+          "symbol": 44
+        },
+        {
+          "name": "audit-control",
+          "namespace": "values",
+          "symbol": 45
+        },
+        {
+          "name": "audit-policy",
+          "namespace": "values",
+          "symbol": 46
+        },
+        {
+          "name": "security-policy",
+          "namespace": "values",
+          "symbol": 47
+        },
+        {
+          "name": "codepage-table",
+          "namespace": "values",
+          "symbol": 48
+        },
+        {
+          "name": "inext",
+          "namespace": "values",
+          "symbol": 51
+        },
+        {
+          "name": "cregion",
+          "namespace": "values",
+          "symbol": 52
+        },
+        {
+          "name": "ttinvoice",
+          "namespace": "buffers",
+          "symbol": 49
+        },
+        {
+          "name": "bcust",
+          "namespace": "buffers",
+          "symbol": 50
+        }
+      ],
+      "id": 0,
+      "kind": "file",
+      "owner_node": 0,
+      "parent": null
+    },
+    {
+      "bindings": [],
+      "id": 1,
+      "kind": "temp_table",
+      "owner_node": 1,
+      "parent": 0
+    },
+    {
+      "bindings": [
+        {
+          "name": "cust",
+          "namespace": "buffers",
+          "symbol": 53
+        }
+      ],
+      "id": 2,
+      "kind": "block",
+      "owner_node": 48,
+      "parent": 0
+    },
+    {
+      "bindings": [
+        {
+          "name": "warehouse",
+          "namespace": "buffers",
+          "symbol": 54
+        }
+      ],
+      "id": 3,
+      "kind": "block",
+      "owner_node": 58,
+      "parent": 0
+    }
+  ],
+  "sections": {
+    "coverage": 2,
+    "dependencies": 5,
+    "diagnostics": 1,
+    "preproc": 1,
+    "references": 2,
+    "scopes": 1,
+    "symbols": 4,
+    "types": 1
+  },
+  "symbols": [
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 0,
+      "kind": "builtin",
+      "name": "this-object",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 1,
+      "kind": "builtin",
+      "name": "super",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 2,
+      "kind": "builtin",
+      "name": "self",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 3,
+      "kind": "builtin",
+      "name": "session",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 4,
+      "kind": "builtin",
+      "name": "error-status",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 5,
+      "kind": "builtin",
+      "name": "error-stat",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 6,
+      "kind": "builtin",
+      "name": "error-statu",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 7,
+      "kind": "builtin",
+      "name": "this-procedure",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 8,
+      "kind": "builtin",
+      "name": "source-procedure",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 9,
+      "kind": "builtin",
+      "name": "target-procedure",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 10,
+      "kind": "builtin",
+      "name": "current-window",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 11,
+      "kind": "builtin",
+      "name": "active-window",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 12,
+      "kind": "builtin",
+      "name": "default-window",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 13,
+      "kind": "builtin",
+      "name": "active-form",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 14,
+      "kind": "builtin",
+      "name": "focus",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 15,
+      "kind": "builtin",
+      "name": "clipboard",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 16,
+      "kind": "builtin",
+      "name": "file-info",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 17,
+      "kind": "builtin",
+      "name": "file-information",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 18,
+      "kind": "builtin",
+      "name": "last-event",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 19,
+      "kind": "builtin",
+      "name": "last-even",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 20,
+      "kind": "builtin",
+      "name": "log-manager",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 21,
+      "kind": "builtin",
+      "name": "dslog-manager",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 22,
+      "kind": "builtin",
+      "name": "terminal",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 23,
+      "kind": "builtin",
+      "name": "term",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 24,
+      "kind": "builtin",
+      "name": "termi",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 25,
+      "kind": "builtin",
+      "name": "termin",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 26,
+      "kind": "builtin",
+      "name": "termina",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 27,
+      "kind": "builtin",
+      "name": "web-context",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 28,
+      "kind": "builtin",
+      "name": "com-self",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 29,
+      "kind": "builtin",
+      "name": "debugger",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 30,
+      "kind": "builtin",
+      "name": "profiler",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 31,
+      "kind": "builtin",
+      "name": "compiler",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 32,
+      "kind": "builtin",
+      "name": "codebase-locator",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 33,
+      "kind": "builtin",
+      "name": "color-table",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 34,
+      "kind": "builtin",
+      "name": "font-table",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 35,
+      "kind": "builtin",
+      "name": "rcode-info",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 36,
+      "kind": "builtin",
+      "name": "rcode-infor",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 37,
+      "kind": "builtin",
+      "name": "rcode-inform",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 38,
+      "kind": "builtin",
+      "name": "rcode-informa",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 39,
+      "kind": "builtin",
+      "name": "rcode-informat",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 40,
+      "kind": "builtin",
+      "name": "rcode-informati",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 41,
+      "kind": "builtin",
+      "name": "rcode-informatio",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 42,
+      "kind": "builtin",
+      "name": "rcode-information",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 43,
+      "kind": "builtin",
+      "name": "first-object",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 44,
+      "kind": "builtin",
+      "name": "last-object",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 45,
+      "kind": "builtin",
+      "name": "audit-control",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 46,
+      "kind": "builtin",
+      "name": "audit-policy",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 47,
+      "kind": "builtin",
+      "name": "security-policy",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 48,
+      "kind": "builtin",
+      "name": "codepage-table",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 1,
+      "declared_in": 0,
+      "flags": [],
+      "id": 49,
+      "kind": "temp_table",
+      "name": "ttinvoice",
+      "namespace": "buffers",
+      "origin": "declared",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 2,
+      "declared_in": 0,
+      "flags": [],
+      "id": 50,
+      "kind": "buffer",
+      "name": "bcust",
+      "namespace": "buffers",
+      "origin": "declared",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": "integer",
+      "data_type_source": "declared",
+      "declaration": 3,
+      "declared_in": 0,
+      "flags": [],
+      "id": 51,
+      "kind": "variable",
+      "name": "inext",
+      "namespace": "values",
+      "origin": "declared",
+      "read_count": 1,
+      "write_count": 3
+    },
+    {
+      "data_type": "character",
+      "data_type_source": "declared",
+      "declaration": 4,
+      "declared_in": 0,
+      "flags": [],
+      "id": 52,
+      "kind": "variable",
+      "name": "cregion",
+      "namespace": "values",
+      "origin": "declared",
+      "read_count": 1,
+      "write_count": 1
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 48,
+      "declared_in": 2,
+      "flags": [],
+      "id": 53,
+      "kind": "buffer",
+      "name": "cust",
+      "namespace": "buffers",
+      "origin": "declared",
+      "read_count": 4,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 58,
+      "declared_in": 3,
+      "flags": [],
+      "id": 54,
+      "kind": "buffer",
+      "name": "warehouse",
+      "namespace": "buffers",
+      "origin": "declared",
+      "read_count": 2,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 55,
+      "kind": "buffer",
+      "name": "invoice",
+      "namespace": "buffers",
+      "origin": "schema",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 56,
+      "kind": "buffer",
+      "name": "customer",
+      "namespace": "buffers",
+      "origin": "schema",
+      "read_count": 9,
+      "write_count": 0
+    },
+    {
+      "data_type": "character",
+      "data_type_source": "declared",
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 57,
+      "kind": "field",
+      "name": "region",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 1,
+      "write_count": 0
+    },
+    {
+      "data_type": "character",
+      "data_type_source": "declared",
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 58,
+      "kind": "field",
+      "name": "custname",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 1,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 59,
+      "kind": "buffer",
+      "name": "_file",
+      "namespace": "buffers",
+      "origin": "schema",
+      "read_count": 4,
+      "write_count": 0
+    },
+    {
+      "data_type": "character",
+      "data_type_source": "declared",
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 60,
+      "kind": "field",
+      "name": "_file-name",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 2,
+      "write_count": 0
+    },
+    {
+      "data_type": "character",
+      "data_type_source": "declared",
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 61,
+      "kind": "field",
+      "name": "reg",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 1,
+      "write_count": 0
+    },
+    {
+      "data_type": "character",
+      "data_type_source": "declared",
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 62,
+      "kind": "field",
+      "name": "custnam",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 1,
+      "write_count": 0
+    },
+    {
+      "data_type": "decimal",
+      "data_type_source": "declared",
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 63,
+      "kind": "field",
+      "name": "balance",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 1,
+      "write_count": 0
+    },
+    {
+      "data_type": "character",
+      "data_type_source": "declared",
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 64,
+      "kind": "field",
+      "name": "whcode",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 1,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 65,
+      "kind": "sequence",
+      "name": "seqcust",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 2,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 66,
+      "kind": "sequence",
+      "name": "seqinv",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 1,
+      "write_count": 0
+    },
+    {
+      "data_type": "character",
+      "data_type_source": "declared",
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 67,
+      "kind": "field",
+      "name": "phone",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 1,
+      "write_count": 0
+    }
+  ],
+  "types": [
+    {
+      "node": 3,
+      "type": "integer"
+    },
+    {
+      "node": 4,
+      "type": "character"
+    },
+    {
+      "node": 7,
+      "type": "unknown"
+    },
+    {
+      "node": 8,
+      "type": "buffer#56"
+    },
+    {
+      "node": 9,
+      "type": "unknown"
+    },
+    {
+      "node": 10,
+      "type": "character"
+    },
+    {
+      "node": 11,
+      "type": "unknown"
+    },
+    {
+      "node": 12,
+      "type": "buffer#56"
+    },
+    {
+      "node": 13,
+      "type": "character"
+    },
+    {
+      "node": 17,
+      "type": "unknown"
+    },
+    {
+      "node": 18,
+      "type": "buffer#56"
+    },
+    {
+      "node": 19,
+      "type": "unknown"
+    },
+    {
+      "node": 20,
+      "type": "unknown"
+    },
+    {
+      "node": 21,
+      "type": "buffer#56"
+    },
+    {
+      "node": 22,
+      "type": "character"
+    },
+    {
+      "node": 25,
+      "type": "unknown"
+    },
+    {
+      "node": 26,
+      "type": "buffer#59"
+    },
+    {
+      "node": 27,
+      "type": "character"
+    },
+    {
+      "node": 28,
+      "type": "character"
+    },
+    {
+      "node": 29,
+      "type": "logical"
+    },
+    {
+      "node": 31,
+      "type": "unknown"
+    },
+    {
+      "node": 32,
+      "type": "buffer#59"
+    },
+    {
+      "node": 33,
+      "type": "unknown"
+    },
+    {
+      "node": 34,
+      "type": "unknown"
+    },
+    {
+      "node": 35,
+      "type": "buffer#59"
+    },
+    {
+      "node": 36,
+      "type": "character"
+    },
+    {
+      "node": 39,
+      "type": "buffer#53"
+    },
+    {
+      "node": 40,
+      "type": "character"
+    },
+    {
+      "node": 41,
+      "type": "character"
+    },
+    {
+      "node": 42,
+      "type": "logical"
+    },
+    {
+      "node": 43,
+      "type": "buffer#53"
+    },
+    {
+      "node": 44,
+      "type": "character"
+    },
+    {
+      "node": 45,
+      "type": "buffer#53"
+    },
+    {
+      "node": 46,
+      "type": "decimal"
+    },
+    {
+      "node": 50,
+      "type": "unknown"
+    },
+    {
+      "node": 51,
+      "type": "unknown"
+    },
+    {
+      "node": 53,
+      "type": "buffer#54"
+    },
+    {
+      "node": 54,
+      "type": "character"
+    },
+    {
+      "node": 55,
+      "type": "unknown"
+    },
+    {
+      "node": 56,
+      "type": "unknown"
+    },
+    {
+      "node": 60,
+      "type": "integer"
+    },
+    {
+      "node": 61,
+      "type": "unknown"
+    },
+    {
+      "node": 62,
+      "type": "unknown"
+    },
+    {
+      "node": 64,
+      "type": "integer"
+    },
+    {
+      "node": 65,
+      "type": "unknown"
+    },
+    {
+      "node": 66,
+      "type": "unknown"
+    },
+    {
+      "node": 67,
+      "type": "unknown"
+    },
+    {
+      "node": 69,
+      "type": "integer"
+    },
+    {
+      "node": 70,
+      "type": "unknown"
+    },
+    {
+      "node": 71,
+      "type": "unknown"
+    },
+    {
+      "node": 72,
+      "type": "unknown"
+    },
+    {
+      "node": 74,
+      "type": "buffer#56"
+    },
+    {
+      "node": 75,
+      "type": "unknown"
+    },
+    {
+      "node": 76,
+      "type": "unknown"
+    },
+    {
+      "node": 78,
+      "type": "unknown"
+    },
+    {
+      "node": 79,
+      "type": "unknown"
+    },
+    {
+      "node": 80,
+      "type": "unknown"
+    },
+    {
+      "node": 82,
+      "type": "unknown"
+    },
+    {
+      "node": 83,
+      "type": "unknown"
+    },
+    {
+      "node": 84,
+      "type": "unknown"
+    },
+    {
+      "node": 85,
+      "type": "unknown"
+    },
+    {
+      "node": 87,
+      "type": "unknown"
+    },
+    {
+      "node": 88,
+      "type": "unknown"
+    },
+    {
+      "node": 89,
+      "type": "unknown"
+    },
+    {
+      "node": 90,
+      "type": "unknown"
+    },
+    {
+      "node": 92,
+      "type": "integer"
+    },
+    {
+      "node": 93,
+      "type": "buffer#56"
+    },
+    {
+      "node": 94,
+      "type": "character"
+    }
+  ]
+}
+
+--- stderr
+
+$ oxabl analyze --preprocess src/post.p
+exit: 0
+--- stdout
+{
+  "coverage": {
+    "unjudged_symbols": 0
+  },
+  "dependencies": {
+    "edges": [
+      {
+        "file": null,
+        "include_site": null,
+        "span": {
+          "end": 123,
+          "start": 115
+        },
+        "target": "customer",
+        "via": "schema_table"
+      },
+      {
+        "file": null,
+        "include_site": null,
+        "span": {
+          "end": 615,
+          "start": 608
+        },
+        "target": "invline",
+        "via": "schema_table"
+      },
+      {
+        "file": null,
+        "include_site": null,
+        "span": {
+          "end": 494,
+          "start": 487
+        },
+        "target": "invoice",
+        "via": "schema_table"
+      },
+      {
+        "file": 1,
+        "include_site": null,
+        "span": {
+          "end": 963,
+          "start": 951
+        },
+        "target": "src/report.p",
+        "via": "program"
+      },
+      {
+        "file": null,
+        "include_site": null,
+        "span": {
+          "end": 944,
+          "start": 938
+        },
+        "target": "seqinv",
+        "via": "schema_sequence"
+      }
+    ],
+    "index_revision": 1,
+    "unresolved": []
+  },
+  "diagnostics": [
+    {
+      "code": "LINT0006",
+      "message": "value assigned to variable `cName` is never read",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 890,
+        "file": 1,
+        "start": 885
+      }
+    },
+    {
+      "code": "LINT0006",
+      "message": "value assigned to variable `iTotal` is never read",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 924,
+        "file": 1,
+        "start": 918
+      }
+    },
+    {
+      "code": "TX006",
+      "message": "variable `iTotal` is defined without NO-UNDO",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 164,
+        "file": 1,
+        "start": 158
+      }
+    },
+    {
+      "code": "TX002",
+      "message": "The main block is a transaction block, because it creates a record of `invoice` directly in it: the transaction spans the whole procedure",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 494,
+        "file": 1,
+        "start": 487
+      }
+    },
+    {
+      "code": "TX003",
+      "message": "`MESSAGE customer.CustName VIEW-AS ALERT-BOX` waits for the user inside the transaction of the main block",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 761,
+        "file": 1,
+        "start": 717
+      }
+    },
+    {
+      "code": "TX004",
+      "message": "`RUN src/report.p (piCust)` runs `src/report.p`, which is not in this file inside the transaction of the main block: what it updates, and how long it takes, is not known here",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 973,
+        "file": 1,
+        "start": 947
+      }
+    },
+    {
+      "code": "TX005",
+      "message": "`customer` scopes `customer` to the main block, outside `FOR EACH invoice EXCLUSIVE-LOCK, FIRST customer OF invoice NO-LOCK`: the scope of that block and of one other block is raised to it",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 287,
+        "file": 1,
+        "start": 279
+      }
+    },
+    {
+      "code": "TX005",
+      "message": "`invoice` scopes `invoice` to the main block, outside `FOR EACH invoice EXCLUSIVE-LOCK, FIRST customer OF invoice NO-LOCK`: the scope of that block is raised to it",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 494,
+        "file": 1,
+        "start": 487
+      }
+    },
+    {
+      "code": "DB001",
+      "message": "`FIND` of `invline` runs once per row of `FOR EACH invoice EXCLUSIVE-LOCK, FIRST customer OF invoice NO-LOCK`: a database request for every row (N+1)",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 615,
+        "file": 1,
+        "start": 608
+      }
+    },
+    {
+      "code": "DB001",
+      "message": "`FIND` of `invoice` runs once per row of `FOR EACH customer NO-LOCK BY customer.Region`: a database request for every row (N+1)",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 830,
+        "file": 1,
+        "start": 823
+      }
+    },
+    {
+      "code": "DB005",
+      "message": "`FIND` of `invoice` can match more than one record: no unique index of `invoice` has an equality match on all its fields",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 830,
+        "file": 1,
+        "start": 823
+      }
+    },
+    {
+      "code": "IG003",
+      "message": "an assignment does not run the validation of `customer.Balance` (`Balance >= 0`): only a statement that reads user input, such as `UPDATE` or `SET`, does",
+      "severity": "warning",
+      "source": "lint",
+      "span": {
+        "end": 407,
+        "file": 1,
+        "start": 400
+      }
+    }
+  ],
+  "envelope": 1,
+  "preproc": [],
+  "references": [
+    {
+      "name": null,
+      "node": 4,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 54
+    },
+    {
+      "name": null,
+      "node": 5,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 55
+    },
+    {
+      "name": null,
+      "node": 9,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 54
+    },
+    {
+      "name": null,
+      "node": 10,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 56
+    },
+    {
+      "name": null,
+      "node": 11,
+      "origin": "declared",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 49
+    },
+    {
+      "name": null,
+      "node": 14,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 54
+    },
+    {
+      "name": "available",
+      "node": 15,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": null,
+      "node": 16,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 54
+    },
+    {
+      "name": null,
+      "node": 17,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 55
+    },
+    {
+      "name": null,
+      "node": 18,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 54
+    },
+    {
+      "name": null,
+      "node": 19,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 55
+    },
+    {
+      "name": null,
+      "node": 22,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 54
+    },
+    {
+      "name": null,
+      "node": 23,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 57
+    },
+    {
+      "name": null,
+      "node": 29,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 58
+    },
+    {
+      "name": null,
+      "node": 30,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 59
+    },
+    {
+      "name": null,
+      "node": 33,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 60
+    },
+    {
+      "name": null,
+      "node": 34,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 61
+    },
+    {
+      "name": null,
+      "node": 35,
+      "origin": "declared",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 52
+    },
+    {
+      "name": null,
+      "node": 36,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 62
+    },
+    {
+      "name": null,
+      "node": 39,
+      "origin": "declared",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 52
+    },
+    {
+      "name": null,
+      "node": 40,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 63
+    },
+    {
+      "name": null,
+      "node": 41,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 60
+    },
+    {
+      "name": null,
+      "node": 42,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 64
+    },
+    {
+      "name": null,
+      "node": 43,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 60
+    },
+    {
+      "name": null,
+      "node": 44,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 65
+    },
+    {
+      "name": null,
+      "node": 47,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 54
+    },
+    {
+      "name": null,
+      "node": 48,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 66
+    },
+    {
+      "name": null,
+      "node": 53,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 58
+    },
+    {
+      "name": null,
+      "node": 54,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 67
+    },
+    {
+      "name": null,
+      "node": 55,
+      "origin": "declared",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 53
+    },
+    {
+      "name": null,
+      "node": 56,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 56
+    },
+    {
+      "name": null,
+      "node": 59,
+      "origin": "declared",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 50
+    },
+    {
+      "name": null,
+      "node": 60,
+      "origin": "declared",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 53
+    },
+    {
+      "name": null,
+      "node": 61,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 66
+    },
+    {
+      "name": null,
+      "node": 64,
+      "origin": "declared",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 51
+    },
+    {
+      "name": null,
+      "node": 65,
+      "origin": "schema",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 68
+    },
+    {
+      "name": "next-value",
+      "node": 66,
+      "origin": null,
+      "reason": "external",
+      "resolution": "unresolved",
+      "symbol": null
+    },
+    {
+      "name": null,
+      "node": 68,
+      "origin": "cross_file",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 69
+    },
+    {
+      "name": null,
+      "node": 69,
+      "origin": "declared",
+      "reason": null,
+      "resolution": "resolved",
+      "symbol": 49
+    }
+  ],
+  "schema_revision": 1,
+  "scopes": [
+    {
+      "bindings": [
+        {
+          "name": "this-object",
+          "namespace": "values",
+          "symbol": 0
+        },
+        {
+          "name": "super",
+          "namespace": "values",
+          "symbol": 1
+        },
+        {
+          "name": "self",
+          "namespace": "values",
+          "symbol": 2
+        },
+        {
+          "name": "session",
+          "namespace": "values",
+          "symbol": 3
+        },
+        {
+          "name": "error-status",
+          "namespace": "values",
+          "symbol": 4
+        },
+        {
+          "name": "error-stat",
+          "namespace": "values",
+          "symbol": 5
+        },
+        {
+          "name": "error-statu",
+          "namespace": "values",
+          "symbol": 6
+        },
+        {
+          "name": "this-procedure",
+          "namespace": "values",
+          "symbol": 7
+        },
+        {
+          "name": "source-procedure",
+          "namespace": "values",
+          "symbol": 8
+        },
+        {
+          "name": "target-procedure",
+          "namespace": "values",
+          "symbol": 9
+        },
+        {
+          "name": "current-window",
+          "namespace": "values",
+          "symbol": 10
+        },
+        {
+          "name": "active-window",
+          "namespace": "values",
+          "symbol": 11
+        },
+        {
+          "name": "default-window",
+          "namespace": "values",
+          "symbol": 12
+        },
+        {
+          "name": "active-form",
+          "namespace": "values",
+          "symbol": 13
+        },
+        {
+          "name": "focus",
+          "namespace": "values",
+          "symbol": 14
+        },
+        {
+          "name": "clipboard",
+          "namespace": "values",
+          "symbol": 15
+        },
+        {
+          "name": "file-info",
+          "namespace": "values",
+          "symbol": 16
+        },
+        {
+          "name": "file-information",
+          "namespace": "values",
+          "symbol": 17
+        },
+        {
+          "name": "last-event",
+          "namespace": "values",
+          "symbol": 18
+        },
+        {
+          "name": "last-even",
+          "namespace": "values",
+          "symbol": 19
+        },
+        {
+          "name": "log-manager",
+          "namespace": "values",
+          "symbol": 20
+        },
+        {
+          "name": "dslog-manager",
+          "namespace": "values",
+          "symbol": 21
+        },
+        {
+          "name": "terminal",
+          "namespace": "values",
+          "symbol": 22
+        },
+        {
+          "name": "term",
+          "namespace": "values",
+          "symbol": 23
+        },
+        {
+          "name": "termi",
+          "namespace": "values",
+          "symbol": 24
+        },
+        {
+          "name": "termin",
+          "namespace": "values",
+          "symbol": 25
+        },
+        {
+          "name": "termina",
+          "namespace": "values",
+          "symbol": 26
+        },
+        {
+          "name": "web-context",
+          "namespace": "values",
+          "symbol": 27
+        },
+        {
+          "name": "com-self",
+          "namespace": "values",
+          "symbol": 28
+        },
+        {
+          "name": "debugger",
+          "namespace": "values",
+          "symbol": 29
+        },
+        {
+          "name": "profiler",
+          "namespace": "values",
+          "symbol": 30
+        },
+        {
+          "name": "compiler",
+          "namespace": "values",
+          "symbol": 31
+        },
+        {
+          "name": "codebase-locator",
+          "namespace": "values",
+          "symbol": 32
+        },
+        {
+          "name": "color-table",
+          "namespace": "values",
+          "symbol": 33
+        },
+        {
+          "name": "font-table",
+          "namespace": "values",
+          "symbol": 34
+        },
+        {
+          "name": "rcode-info",
+          "namespace": "values",
+          "symbol": 35
+        },
+        {
+          "name": "rcode-infor",
+          "namespace": "values",
+          "symbol": 36
+        },
+        {
+          "name": "rcode-inform",
+          "namespace": "values",
+          "symbol": 37
+        },
+        {
+          "name": "rcode-informa",
+          "namespace": "values",
+          "symbol": 38
+        },
+        {
+          "name": "rcode-informat",
+          "namespace": "values",
+          "symbol": 39
+        },
+        {
+          "name": "rcode-informati",
+          "namespace": "values",
+          "symbol": 40
+        },
+        {
+          "name": "rcode-informatio",
+          "namespace": "values",
+          "symbol": 41
+        },
+        {
+          "name": "rcode-information",
+          "namespace": "values",
+          "symbol": 42
+        },
+        {
+          "name": "first-object",
+          "namespace": "values",
+          "symbol": 43
+        },
+        {
+          "name": "last-object",
+          "namespace": "values",
+          "symbol": 44
+        },
+        {
+          "name": "audit-control",
+          "namespace": "values",
+          "symbol": 45
+        },
+        {
+          "name": "audit-policy",
+          "namespace": "values",
+          "symbol": 46
+        },
+        {
+          "name": "security-policy",
+          "namespace": "values",
+          "symbol": 47
+        },
+        {
+          "name": "codepage-table",
+          "namespace": "values",
+          "symbol": 48
+        },
+        {
+          "name": "picust",
+          "namespace": "values",
+          "symbol": 49
+        },
+        {
+          "name": "cname",
+          "namespace": "values",
+          "symbol": 50
+        },
+        {
+          "name": "itotal",
+          "namespace": "values",
+          "symbol": 51
+        }
+      ],
+      "id": 0,
+      "kind": "file",
+      "owner_node": 0,
+      "parent": null
+    },
+    {
+      "bindings": [],
+      "id": 1,
+      "kind": "trigger",
+      "owner_node": 8,
+      "parent": 0
+    },
+    {
+      "bindings": [],
+      "id": 2,
+      "kind": "block",
+      "owner_node": 7,
+      "parent": 1
+    },
+    {
+      "bindings": [],
+      "id": 3,
+      "kind": "block",
+      "owner_node": 27,
+      "parent": 0
+    },
+    {
+      "bindings": [
+        {
+          "name": "invoice",
+          "namespace": "buffers",
+          "symbol": 52
+        }
+      ],
+      "id": 4,
+      "kind": "block",
+      "owner_node": 50,
+      "parent": 0
+    },
+    {
+      "bindings": [
+        {
+          "name": "customer",
+          "namespace": "buffers",
+          "symbol": 53
+        }
+      ],
+      "id": 5,
+      "kind": "block",
+      "owner_node": 63,
+      "parent": 0
+    }
+  ],
+  "sections": {
+    "coverage": 2,
+    "dependencies": 5,
+    "diagnostics": 1,
+    "preproc": 1,
+    "references": 2,
+    "scopes": 1,
+    "symbols": 4,
+    "types": 1
+  },
+  "symbols": [
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 0,
+      "kind": "builtin",
+      "name": "this-object",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 1,
+      "kind": "builtin",
+      "name": "super",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 2,
+      "kind": "builtin",
+      "name": "self",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 3,
+      "kind": "builtin",
+      "name": "session",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 4,
+      "kind": "builtin",
+      "name": "error-status",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 5,
+      "kind": "builtin",
+      "name": "error-stat",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 6,
+      "kind": "builtin",
+      "name": "error-statu",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 7,
+      "kind": "builtin",
+      "name": "this-procedure",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 8,
+      "kind": "builtin",
+      "name": "source-procedure",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 9,
+      "kind": "builtin",
+      "name": "target-procedure",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 10,
+      "kind": "builtin",
+      "name": "current-window",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 11,
+      "kind": "builtin",
+      "name": "active-window",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 12,
+      "kind": "builtin",
+      "name": "default-window",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 13,
+      "kind": "builtin",
+      "name": "active-form",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 14,
+      "kind": "builtin",
+      "name": "focus",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 15,
+      "kind": "builtin",
+      "name": "clipboard",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 16,
+      "kind": "builtin",
+      "name": "file-info",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 17,
+      "kind": "builtin",
+      "name": "file-information",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 18,
+      "kind": "builtin",
+      "name": "last-event",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 19,
+      "kind": "builtin",
+      "name": "last-even",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 20,
+      "kind": "builtin",
+      "name": "log-manager",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 21,
+      "kind": "builtin",
+      "name": "dslog-manager",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 22,
+      "kind": "builtin",
+      "name": "terminal",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 23,
+      "kind": "builtin",
+      "name": "term",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 24,
+      "kind": "builtin",
+      "name": "termi",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 25,
+      "kind": "builtin",
+      "name": "termin",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 26,
+      "kind": "builtin",
+      "name": "termina",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 27,
+      "kind": "builtin",
+      "name": "web-context",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 28,
+      "kind": "builtin",
+      "name": "com-self",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 29,
+      "kind": "builtin",
+      "name": "debugger",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 30,
+      "kind": "builtin",
+      "name": "profiler",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 31,
+      "kind": "builtin",
+      "name": "compiler",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 32,
+      "kind": "builtin",
+      "name": "codebase-locator",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 33,
+      "kind": "builtin",
+      "name": "color-table",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 34,
+      "kind": "builtin",
+      "name": "font-table",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 35,
+      "kind": "builtin",
+      "name": "rcode-info",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 36,
+      "kind": "builtin",
+      "name": "rcode-infor",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 37,
+      "kind": "builtin",
+      "name": "rcode-inform",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 38,
+      "kind": "builtin",
+      "name": "rcode-informa",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 39,
+      "kind": "builtin",
+      "name": "rcode-informat",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 40,
+      "kind": "builtin",
+      "name": "rcode-informati",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 41,
+      "kind": "builtin",
+      "name": "rcode-informatio",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 42,
+      "kind": "builtin",
+      "name": "rcode-information",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 43,
+      "kind": "builtin",
+      "name": "first-object",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 44,
+      "kind": "builtin",
+      "name": "last-object",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 45,
+      "kind": "builtin",
+      "name": "audit-control",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 46,
+      "kind": "builtin",
+      "name": "audit-policy",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 47,
+      "kind": "builtin",
+      "name": "security-policy",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 48,
+      "kind": "builtin",
+      "name": "codepage-table",
+      "namespace": "values",
+      "origin": "builtin",
+      "read_count": 0,
+      "write_count": 0
+    },
+    {
+      "data_type": "integer",
+      "data_type_source": "declared",
+      "declaration": 1,
+      "declared_in": 0,
+      "flags": [
+        "no_undo",
+        "param_input"
+      ],
+      "id": 49,
+      "kind": "parameter",
+      "name": "picust",
+      "namespace": "values",
+      "origin": "declared",
+      "read_count": 2,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 2,
+      "declared_in": 0,
+      "flags": [],
+      "id": 50,
+      "kind": "variable",
+      "name": "cname",
+      "namespace": "values",
+      "origin": "declared",
+      "read_count": 0,
+      "write_count": 1
+    },
+    {
+      "data_type": "integer",
+      "data_type_source": "declared",
+      "declaration": 3,
+      "declared_in": 0,
+      "flags": [],
+      "id": 51,
+      "kind": "variable",
+      "name": "itotal",
+      "namespace": "values",
+      "origin": "declared",
+      "read_count": 0,
+      "write_count": 1
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 50,
+      "declared_in": 4,
+      "flags": [],
+      "id": 52,
+      "kind": "buffer",
+      "name": "invoice",
+      "namespace": "buffers",
+      "origin": "declared",
+      "read_count": 3,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 63,
+      "declared_in": 5,
+      "flags": [],
+      "id": 53,
+      "kind": "buffer",
+      "name": "customer",
+      "namespace": "buffers",
+      "origin": "declared",
+      "read_count": 3,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 54,
+      "kind": "buffer",
+      "name": "customer",
+      "namespace": "buffers",
+      "origin": "schema",
+      "read_count": 8,
+      "write_count": 0
+    },
+    {
+      "data_type": "decimal",
+      "data_type_source": "declared",
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 55,
+      "kind": "field",
+      "name": "balance",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 2,
+      "write_count": 1
+    },
+    {
+      "data_type": "integer",
+      "data_type_source": "declared",
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 56,
+      "kind": "field",
+      "name": "custnum",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 2,
+      "write_count": 0
+    },
+    {
+      "data_type": "character",
+      "data_type_source": "declared",
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 57,
+      "kind": "field",
+      "name": "region",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 0,
+      "write_count": 1
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 58,
+      "kind": "buffer",
+      "name": "invoice",
+      "namespace": "buffers",
+      "origin": "schema",
+      "read_count": 3,
+      "write_count": 1
+    },
+    {
+      "data_type": "decimal",
+      "data_type_source": "declared",
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 59,
+      "kind": "field",
+      "name": "amount",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 0,
+      "write_count": 1
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 60,
+      "kind": "buffer",
+      "name": "invline",
+      "namespace": "buffers",
+      "origin": "schema",
+      "read_count": 4,
+      "write_count": 0
+    },
+    {
+      "data_type": "integer",
+      "data_type_source": "declared",
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 61,
+      "kind": "field",
+      "name": "invnum",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 1,
+      "write_count": 0
+    },
+    {
+      "data_type": "integer",
+      "data_type_source": "declared",
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 62,
+      "kind": "field",
+      "name": "invnum",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 1,
+      "write_count": 0
+    },
+    {
+      "data_type": "decimal",
+      "data_type_source": "declared",
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 63,
+      "kind": "field",
+      "name": "total",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 0,
+      "write_count": 1
+    },
+    {
+      "data_type": "decimal",
+      "data_type_source": "declared",
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 64,
+      "kind": "field",
+      "name": "amount",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 1,
+      "write_count": 0
+    },
+    {
+      "data_type": "integer",
+      "data_type_source": "declared",
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 65,
+      "kind": "field",
+      "name": "qty",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 1,
+      "write_count": 0
+    },
+    {
+      "data_type": "character",
+      "data_type_source": "declared",
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 66,
+      "kind": "field",
+      "name": "custname",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 2,
+      "write_count": 0
+    },
+    {
+      "data_type": "integer",
+      "data_type_source": "declared",
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 67,
+      "kind": "field",
+      "name": "custnum",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 1,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 68,
+      "kind": "sequence",
+      "name": "seqinv",
+      "namespace": "values",
+      "origin": "schema",
+      "read_count": 1,
+      "write_count": 0
+    },
+    {
+      "data_type": null,
+      "data_type_source": null,
+      "declaration": 4294967295,
+      "declared_in": 0,
+      "flags": [],
+      "id": 69,
+      "kind": "procedure",
+      "name": "src/report.p",
+      "namespace": "procedures",
+      "origin": "cross_file",
+      "read_count": 0,
+      "write_count": 0
+    }
+  ],
+  "types": [
+    {
+      "node": 1,
+      "type": "integer"
+    },
+    {
+      "node": 3,
+      "type": "integer"
+    },
+    {
+      "node": 4,
+      "type": "buffer#54"
+    },
+    {
+      "node": 5,
+      "type": "decimal"
+    },
+    {
+      "node": 9,
+      "type": "buffer#54"
+    },
+    {
+      "node": 10,
+      "type": "integer"
+    },
+    {
+      "node": 11,
+      "type": "integer"
+    },
+    {
+      "node": 12,
+      "type": "logical"
+    },
+    {
+      "node": 14,
+      "type": "buffer#54"
+    },
+    {
+      "node": 15,
+      "type": "unknown"
+    },
+    {
+      "node": 16,
+      "type": "buffer#54"
+    },
+    {
+      "node": 17,
+      "type": "decimal"
+    },
+    {
+      "node": 18,
+      "type": "buffer#54"
+    },
+    {
+      "node": 19,
+      "type": "decimal"
+    },
+    {
+      "node": 20,
+      "type": "integer"
+    },
+    {
+      "node": 21,
+      "type": "decimal"
+    },
+    {
+      "node": 22,
+      "type": "buffer#54"
+    },
+    {
+      "node": 23,
+      "type": "character"
+    },
+    {
+      "node": 24,
+      "type": "character"
+    },
+    {
+      "node": 29,
+      "type": "buffer#58"
+    },
+    {
+      "node": 30,
+      "type": "decimal"
+    },
+    {
+      "node": 31,
+      "type": "integer"
+    },
+    {
+      "node": 33,
+      "type": "buffer#60"
+    },
+    {
+      "node": 34,
+      "type": "integer"
+    },
+    {
+      "node": 35,
+      "type": "buffer#52"
+    },
+    {
+      "node": 36,
+      "type": "integer"
+    },
+    {
+      "node": 37,
+      "type": "logical"
+    },
+    {
+      "node": 39,
+      "type": "buffer#52"
+    },
+    {
+      "node": 40,
+      "type": "decimal"
+    },
+    {
+      "node": 41,
+      "type": "buffer#60"
+    },
+    {
+      "node": 42,
+      "type": "decimal"
+    },
+    {
+      "node": 43,
+      "type": "buffer#60"
+    },
+    {
+      "node": 44,
+      "type": "integer"
+    },
+    {
+      "node": 45,
+      "type": "decimal"
+    },
+    {
+      "node": 47,
+      "type": "buffer#54"
+    },
+    {
+      "node": 48,
+      "type": "character"
+    },
+    {
+      "node": 53,
+      "type": "buffer#58"
+    },
+    {
+      "node": 54,
+      "type": "integer"
+    },
+    {
+      "node": 55,
+      "type": "buffer#53"
+    },
+    {
+      "node": 56,
+      "type": "integer"
+    },
+    {
+      "node": 57,
+      "type": "logical"
+    },
+    {
+      "node": 59,
+      "type": "unknown"
+    },
+    {
+      "node": 60,
+      "type": "buffer#53"
+    },
+    {
+      "node": 61,
+      "type": "character"
+    },
+    {
+      "node": 64,
+      "type": "integer"
+    },
+    {
+      "node": 65,
+      "type": "unknown"
+    },
+    {
+      "node": 66,
+      "type": "unknown"
+    },
+    {
+      "node": 69,
+      "type": "integer"
+    }
+  ]
+}
+
+--- stderr
+

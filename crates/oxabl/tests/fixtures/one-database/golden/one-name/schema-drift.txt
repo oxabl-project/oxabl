@@ -1,0 +1,27 @@
+$ oxabl build --config-overlay build.toml --schema-drift
+exit: 1
+--- stdout
++ table custhist
+- field customer.Phone
+- field invline.amount
++ field invline.lineamount
+~ field invline.qty: AS integer -> decimal
+~ field invline.qty: FORMAT ">>9" -> ">>9.99"
+- table warehouse
+- sequence seqinv
+databases
+  table custhist: ledger
+  table customer: ledger
+  table invline: ledger
+  table warehouse: configured files only
+  sequence seqinv: configured files only
+
+--- stderr
+
+$ oxabl build --config-overlay build.toml --schema-drift --json
+exit: 1
+--- stdout
+{"a":["{root}/schema/ledger.df"],"b":["database ledger"],"databases":["database ledger"],"hintProblems":[],"mode":"logical","origin":{"sequence seqinv":[],"table custhist":["ledger"],"table customer":["ledger"],"table invline":["ledger"],"table warehouse":[]},"sequences":[{"attributes":[],"change":"removed","name":"seqinv"}],"tables":[{"attributes":[],"change":"added","fields":[],"indexes":[],"name":"custhist"},{"attributes":[],"change":"same","fields":[{"attributes":[],"change":"removed","name":"Phone"}],"indexes":[],"name":"customer"},{"attributes":[],"change":"same","fields":[{"attributes":[],"change":"removed","name":"amount"},{"attributes":[],"change":"added","name":"lineamount"},{"attributes":[{"class":"logical","keyword":"AS","new":"decimal","old":"integer"},{"class":"logical","keyword":"FORMAT","new":"\">>9.99\"","old":"\">>9\""}],"change":"changed","name":"qty"}],"indexes":[],"name":"invline"},{"attributes":[],"change":"removed","fields":[],"indexes":[],"name":"warehouse"}],"version":1}
+
+--- stderr
+

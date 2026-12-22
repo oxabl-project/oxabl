@@ -1,0 +1,578 @@
+$ oxabl build --print-config --json
+exit: 0
+--- stdout
+{
+  "format": 1,
+  "overlay": null,
+  "oxabl_toml": true,
+  "root": "{root}",
+  "settings": {
+    "build.cache.enabled": {
+      "source": "default",
+      "value": true
+    },
+    "build.cache.idle_timeout": {
+      "source": "default",
+      "value": "30s"
+    },
+    "build.cache.local": {
+      "source": "default",
+      "value": ""
+    },
+    "build.cache.local_job_dir": {
+      "source": "default",
+      "value": ""
+    },
+    "build.cache.local_max_size": {
+      "source": "default",
+      "value": "20GiB"
+    },
+    "build.cache.remote": {
+      "source": "default",
+      "value": null
+    },
+    "build.compile.attr_space": {
+      "source": "default",
+      "value": false
+    },
+    "build.compile.generate_md5": {
+      "source": "default",
+      "value": false
+    },
+    "build.compile.languages": {
+      "source": "default",
+      "value": []
+    },
+    "build.compile.min_size": {
+      "source": "default",
+      "value": false
+    },
+    "build.compile.options": {
+      "source": "default",
+      "value": []
+    },
+    "build.compile.stream_io": {
+      "source": "default",
+      "value": false
+    },
+    "build.compile.v6frame": {
+      "source": "default",
+      "value": false
+    },
+    "build.encrypted_reads": {
+      "source": "default",
+      "value": {}
+    },
+    "build.entry_classes": {
+      "source": "default",
+      "value": []
+    },
+    "build.exclude": {
+      "source": "default",
+      "value": []
+    },
+    "build.external_packages.\"OpenEdge.\"": {
+      "source": "default",
+      "value": [
+        "$DLC"
+      ]
+    },
+    "build.external_packages.\"Progress.\"": {
+      "source": "default",
+      "value": [
+        "$DLC"
+      ]
+    },
+    "build.libraries": {
+      "source": "default",
+      "value": {}
+    },
+    "build.output": {
+      "source": "default",
+      "value": ""
+    },
+    "build.outputs.debug_list": {
+      "source": "default",
+      "value": ""
+    },
+    "build.outputs.listing": {
+      "source": "default",
+      "value": ""
+    },
+    "build.outputs.xref": {
+      "source": "default",
+      "value": ""
+    },
+    "build.outputs.xref_format": {
+      "source": "default",
+      "value": "xml"
+    },
+    "build.rcode": {
+      "source": "default",
+      "value": "directory"
+    },
+    "build.scratch.command": {
+      "source": "default",
+      "value": []
+    },
+    "build.scratch.create": {
+      "source": "default",
+      "value": []
+    },
+    "build.state": {
+      "source": "default",
+      "value": ".oxabl/build"
+    },
+    "build.store": {
+      "source": "default",
+      "value": ""
+    },
+    "build.verify.batch_interval": {
+      "source": "default",
+      "value": null
+    },
+    "build.verify.batch_units": {
+      "source": "default",
+      "value": null
+    },
+    "build.verify.imaging_budget": {
+      "source": "default",
+      "value": 30
+    },
+    "build.verify.reads": {
+      "source": "default",
+      "value": true
+    },
+    "build.workers.cancel_grace": {
+      "source": "default",
+      "value": "30s"
+    },
+    "build.workers.command": {
+      "source": "default",
+      "value": []
+    },
+    "build.workers.count": {
+      "source": "default",
+      "value": null
+    },
+    "build.workers.env": {
+      "source": "default",
+      "value": {}
+    },
+    "build.workers.root": {
+      "source": "default",
+      "value": null
+    },
+    "build.workers.start_timeout": {
+      "source": "default",
+      "value": "1m"
+    },
+    "build.workers.startup": {
+      "source": "default",
+      "value": null
+    },
+    "build.workers.unit_timeout": {
+      "source": "default",
+      "value": "10m"
+    },
+    "verification.mode": {
+      "source": "default",
+      "value": "developer"
+    },
+    "workspace.name": {
+      "source": "oxabl.toml",
+      "value": "one-database"
+    },
+    "workspace.preprocessor.batch-mode": {
+      "source": "default",
+      "value": true
+    },
+    "workspace.preprocessor.database-types": {
+      "source": "default",
+      "value": {}
+    },
+    "workspace.preprocessor.databases": {
+      "source": "oxabl.toml",
+      "value": [
+        "ledger",
+        "audit"
+      ]
+    },
+    "workspace.preprocessor.opsys": {
+      "source": "oxabl.toml",
+      "value": "UNIX"
+    },
+    "workspace.preprocessor.process-architecture": {
+      "source": "default",
+      "value": 64
+    },
+    "workspace.preprocessor.proversion": {
+      "source": "oxabl.toml",
+      "value": "12.8"
+    },
+    "workspace.preprocessor.window-system": {
+      "source": "oxabl.toml",
+      "value": "TTY"
+    },
+    "workspace.schema.delta": {
+      "source": "default",
+      "value": null
+    },
+    "workspace.schema.files": {
+      "source": "oxabl.toml",
+      "value": [
+        "schema/ledger.df"
+      ]
+    },
+    "workspace.sources.case_insensitive_lookup": {
+      "source": "default",
+      "value": false
+    },
+    "workspace.sources.directories": {
+      "source": "default",
+      "value": []
+    },
+    "workspace.sources.dlc": {
+      "source": "default",
+      "value": null
+    },
+    "workspace.sources.encoding": {
+      "source": "default",
+      "value": "utf-8"
+    },
+    "workspace.sources.exclude": {
+      "source": "default",
+      "value": []
+    },
+    "workspace.sources.fallback_encoding": {
+      "source": "default",
+      "value": null
+    },
+    "workspace.sources.include_paths": {
+      "source": "oxabl.toml",
+      "value": [
+        "."
+      ]
+    },
+    "workspace.sources.root_extensions": {
+      "source": "default",
+      "value": [
+        "p",
+        "w",
+        "cls",
+        "v"
+      ]
+    },
+    "workspace.sources.root_relative_include_paths": {
+      "source": "default",
+      "value": []
+    },
+    "workspace.sources.run_extensions": {
+      "source": "default",
+      "value": [
+        "p",
+        "w"
+      ]
+    }
+  }
+}
+
+--- stderr
+
+$ oxabl build --config-overlay build.toml --print-config --json
+exit: 0
+--- stdout
+{
+  "format": 1,
+  "overlay": "build.toml",
+  "oxabl_toml": true,
+  "root": "{root}",
+  "settings": {
+    "build.cache.enabled": {
+      "source": "default",
+      "value": true
+    },
+    "build.cache.idle_timeout": {
+      "source": "default",
+      "value": "30s"
+    },
+    "build.cache.local": {
+      "source": "default",
+      "value": ""
+    },
+    "build.cache.local_job_dir": {
+      "source": "default",
+      "value": ""
+    },
+    "build.cache.local_max_size": {
+      "source": "default",
+      "value": "20GiB"
+    },
+    "build.cache.remote": {
+      "source": "default",
+      "value": null
+    },
+    "build.compile.attr_space": {
+      "source": "default",
+      "value": false
+    },
+    "build.compile.generate_md5": {
+      "source": "default",
+      "value": false
+    },
+    "build.compile.languages": {
+      "source": "default",
+      "value": []
+    },
+    "build.compile.min_size": {
+      "source": "default",
+      "value": false
+    },
+    "build.compile.options": {
+      "source": "default",
+      "value": []
+    },
+    "build.compile.stream_io": {
+      "source": "default",
+      "value": false
+    },
+    "build.compile.v6frame": {
+      "source": "default",
+      "value": false
+    },
+    "build.encrypted_reads": {
+      "source": "default",
+      "value": {}
+    },
+    "build.entry_classes": {
+      "source": "default",
+      "value": []
+    },
+    "build.exclude": {
+      "source": "default",
+      "value": []
+    },
+    "build.external_packages.\"OpenEdge.\"": {
+      "source": "default",
+      "value": [
+        "$DLC"
+      ]
+    },
+    "build.external_packages.\"Progress.\"": {
+      "source": "default",
+      "value": [
+        "$DLC"
+      ]
+    },
+    "build.libraries": {
+      "source": "default",
+      "value": {}
+    },
+    "build.output": {
+      "source": "default",
+      "value": ""
+    },
+    "build.outputs.debug_list": {
+      "source": "default",
+      "value": ""
+    },
+    "build.outputs.listing": {
+      "source": "default",
+      "value": ""
+    },
+    "build.outputs.xref": {
+      "source": "default",
+      "value": ""
+    },
+    "build.outputs.xref_format": {
+      "source": "default",
+      "value": "xml"
+    },
+    "build.rcode": {
+      "source": "default",
+      "value": "directory"
+    },
+    "build.scratch.command": {
+      "source": "overlay",
+      "value": [
+        "{fake-avm}",
+        "{program}",
+        "--env",
+        "{root}/env.json",
+        "--db",
+        "{db}"
+      ]
+    },
+    "build.scratch.create": {
+      "source": "overlay",
+      "value": [
+        "{fake-avm}",
+        "--create-db",
+        "{db}"
+      ]
+    },
+    "build.state": {
+      "source": "default",
+      "value": ".oxabl/build"
+    },
+    "build.store": {
+      "source": "default",
+      "value": ""
+    },
+    "build.verify.batch_interval": {
+      "source": "default",
+      "value": null
+    },
+    "build.verify.batch_units": {
+      "source": "default",
+      "value": null
+    },
+    "build.verify.imaging_budget": {
+      "source": "default",
+      "value": 30
+    },
+    "build.verify.reads": {
+      "source": "default",
+      "value": true
+    },
+    "build.workers.cancel_grace": {
+      "source": "default",
+      "value": "30s"
+    },
+    "build.workers.command": {
+      "source": "overlay",
+      "value": [
+        "{fake-avm}",
+        "{program}",
+        "--env",
+        "{root}/env.json"
+      ]
+    },
+    "build.workers.count": {
+      "source": "overlay",
+      "value": 1
+    },
+    "build.workers.env.FAKE_AVM_LOG": {
+      "source": "overlay",
+      "value": "fake-avm.log"
+    },
+    "build.workers.root": {
+      "source": "default",
+      "value": null
+    },
+    "build.workers.start_timeout": {
+      "source": "default",
+      "value": "1m"
+    },
+    "build.workers.startup": {
+      "source": "default",
+      "value": null
+    },
+    "build.workers.unit_timeout": {
+      "source": "default",
+      "value": "10m"
+    },
+    "verification.mode": {
+      "source": "default",
+      "value": "developer"
+    },
+    "workspace.name": {
+      "source": "oxabl.toml",
+      "value": "one-database"
+    },
+    "workspace.preprocessor.batch-mode": {
+      "source": "default",
+      "value": true
+    },
+    "workspace.preprocessor.database-types": {
+      "source": "default",
+      "value": {}
+    },
+    "workspace.preprocessor.databases": {
+      "source": "oxabl.toml",
+      "value": [
+        "ledger",
+        "audit"
+      ]
+    },
+    "workspace.preprocessor.opsys": {
+      "source": "oxabl.toml",
+      "value": "UNIX"
+    },
+    "workspace.preprocessor.process-architecture": {
+      "source": "default",
+      "value": 64
+    },
+    "workspace.preprocessor.proversion": {
+      "source": "oxabl.toml",
+      "value": "12.8"
+    },
+    "workspace.preprocessor.window-system": {
+      "source": "oxabl.toml",
+      "value": "TTY"
+    },
+    "workspace.schema.delta": {
+      "source": "default",
+      "value": null
+    },
+    "workspace.schema.files": {
+      "source": "oxabl.toml",
+      "value": [
+        "schema/ledger.df"
+      ]
+    },
+    "workspace.sources.case_insensitive_lookup": {
+      "source": "default",
+      "value": false
+    },
+    "workspace.sources.directories": {
+      "source": "default",
+      "value": []
+    },
+    "workspace.sources.dlc": {
+      "source": "default",
+      "value": null
+    },
+    "workspace.sources.encoding": {
+      "source": "default",
+      "value": "utf-8"
+    },
+    "workspace.sources.exclude": {
+      "source": "default",
+      "value": []
+    },
+    "workspace.sources.fallback_encoding": {
+      "source": "default",
+      "value": null
+    },
+    "workspace.sources.include_paths": {
+      "source": "oxabl.toml",
+      "value": [
+        "."
+      ]
+    },
+    "workspace.sources.root_extensions": {
+      "source": "default",
+      "value": [
+        "p",
+        "w",
+        "cls",
+        "v"
+      ]
+    },
+    "workspace.sources.root_relative_include_paths": {
+      "source": "default",
+      "value": []
+    },
+    "workspace.sources.run_extensions": {
+      "source": "default",
+      "value": [
+        "p",
+        "w"
+      ]
+    }
+  }
+}
+
+--- stderr
+

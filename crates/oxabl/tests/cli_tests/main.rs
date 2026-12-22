@@ -78,6 +78,7 @@ mod large_inputs;
 mod lint0004_cli;
 mod missing_return_cli;
 mod no_schema_records_cli;
+mod one_database_parity;
 #[cfg(unix)]
 mod organize_usings_cli;
 mod panic_containment_cli;

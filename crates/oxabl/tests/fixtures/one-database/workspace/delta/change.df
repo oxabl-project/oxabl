@@ -1,0 +1,21 @@
+ADD TABLE "custhist"
+  AREA "Data"
+  DUMP-NAME "custhist"
+
+ADD FIELD "CustNum" OF "custhist" AS integer
+  FORMAT ">>>>9"
+  ORDER 10
+
+DROP FIELD "Phone" OF "customer"
+
+RENAME FIELD "amount" OF "invline" TO "lineamount"
+
+DROP FIELD "qty" OF "invline"
+
+ADD FIELD "qty" OF "invline" AS decimal
+  FORMAT ">>9.99"
+  ORDER 40
+
+DROP SEQUENCE "seqinv"
+
+DROP TABLE "warehouse"

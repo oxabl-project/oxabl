@@ -1,0 +1,1707 @@
+$ oxabl explain --json src/names.p
+exit: 0
+--- stdout
+{
+  "version": 1,
+  "file": "src/names.p",
+  "coordinates": "expanded-lines",
+  "units": [
+    {
+      "kind": "main",
+      "name": null,
+      "line": 1,
+      "effects": [
+        {
+          "table": "customer",
+          "operation": "read",
+          "lock": "no-lock",
+          "shape": "once",
+          "line": 8,
+          "index": "CustNum",
+          "reason": "primary; tie=none; whole=true; equality=0; range=false",
+          "via": null,
+          "fields": {
+            "read": [],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        },
+        {
+          "table": "customer",
+          "operation": "read",
+          "lock": "no-lock",
+          "shape": "once",
+          "line": 9,
+          "index": "CustNum",
+          "reason": "primary; tie=none; whole=true; equality=0; range=false",
+          "via": null,
+          "fields": {
+            "read": [],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        },
+        {
+          "table": "customer",
+          "operation": "read",
+          "lock": "no-lock",
+          "shape": "once",
+          "line": 12,
+          "index": "CustNum",
+          "reason": "primary; tie=none; whole=true; equality=0; range=false",
+          "via": null,
+          "fields": {
+            "read": [],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        },
+        {
+          "table": "_File",
+          "operation": "read",
+          "lock": "no-lock",
+          "shape": "once",
+          "line": 15,
+          "index": "_File-Name",
+          "reason": "equality; tie=none; whole=false; equality=1; range=false",
+          "via": null,
+          "fields": {
+            "read": [
+              "_File-Name"
+            ],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        },
+        {
+          "table": "customer",
+          "operation": "read",
+          "lock": "no-lock",
+          "shape": "once",
+          "line": 19,
+          "index": "Region",
+          "reason": "equality; tie=alphabetical; whole=false; equality=1; range=false",
+          "via": null,
+          "fields": {
+            "read": [
+              "Region"
+            ],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        },
+        {
+          "table": "?:inv",
+          "operation": "read",
+          "lock": "no-lock",
+          "shape": "once",
+          "line": 23,
+          "index": null,
+          "reason": "unknown:unknown-table",
+          "via": null,
+          "fields": {
+            "read": [],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        },
+        {
+          "table": "warehouse",
+          "operation": "read",
+          "lock": "no-lock",
+          "shape": "once",
+          "line": 25,
+          "index": null,
+          "reason": "unknown:unknown-table",
+          "via": null,
+          "fields": {
+            "read": [],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        },
+        {
+          "table": "?:zzz",
+          "operation": "read",
+          "lock": "no-lock",
+          "shape": "once",
+          "line": 28,
+          "index": null,
+          "reason": "unknown:unknown-table",
+          "via": null,
+          "fields": {
+            "read": [],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        }
+      ],
+      "summary": {
+        "complete": false,
+        "partial": [
+          "unit:unknown-table",
+          "unit:unplaced-table",
+          "call:method"
+        ],
+        "recursive": false,
+        "effects": [
+          {
+            "table": "?inv",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "?zzz",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "_File",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "customer",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "warehouse",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          }
+        ]
+      }
+    }
+  ],
+  "relations": {
+    "scope": "file",
+    "relations": [
+      {
+        "confidence": 500,
+        "evidence": [
+          {
+            "end": null,
+            "include": null,
+            "kind": "name-match",
+            "path": null,
+            "root": null,
+            "start": null,
+            "weight": 500
+          }
+        ],
+        "evidenceCount": 1,
+        "from": "invoice",
+        "key": "CustNum",
+        "pairs": [
+          {
+            "from": "CustNum",
+            "to": "CustNum"
+          }
+        ],
+        "state": "inferred",
+        "to": "customer"
+      }
+    ],
+    "warnings": []
+  }
+}
+
+--- stderr
+
+$ oxabl explain src/names.p
+exit: 0
+--- stdout
+src/names.p (expanded lines)
+unit main <main> @1
+  direct: read customer no-lock once @8 index=CustNum (primary; tie=none; whole=true; equality=0; range=false)
+  direct: read customer no-lock once @9 index=CustNum (primary; tie=none; whole=true; equality=0; range=false)
+  direct: read customer no-lock once @12 index=CustNum (primary; tie=none; whole=true; equality=0; range=false)
+  direct: read _File no-lock once @15 index=_File-Name (equality; tie=none; whole=false; equality=1; range=false)
+    fields: read _File-Name
+  direct: read customer no-lock once @19 index=Region (equality; tie=alphabetical; whole=false; equality=1; range=false)
+    fields: read Region
+  direct: read ?:inv no-lock once @23 (unknown:unknown-table)
+  direct: read warehouse no-lock once @25 (unknown:unknown-table)
+  direct: read ?:zzz no-lock once @28 (unknown:unknown-table)
+  summary: partial
+    unknown: unit:unknown-table
+    unknown: unit:unplaced-table
+    unknown: call:method
+  transitive: read ?inv no-lock once
+  transitive: read ?zzz no-lock once
+  transitive: read _File no-lock once
+  transitive: read customer no-lock once
+  transitive: read warehouse no-lock once
+relations:
+  invoice -> customer 50% inferred (CustNum = CustNum; key CustNum): name-match
+
+--- stderr
+
+$ oxabl explain --json src/post.p
+exit: 0
+--- stdout
+{
+  "version": 1,
+  "file": "src/post.p",
+  "coordinates": "expanded-lines",
+  "units": [
+    {
+      "kind": "main",
+      "name": null,
+      "line": 1,
+      "effects": [
+        {
+          "table": "customer",
+          "operation": "read",
+          "lock": "exclusive-lock",
+          "shape": "once",
+          "line": 11,
+          "index": "CustNum",
+          "reason": "unique-equality; tie=none; whole=false; equality=1; range=false",
+          "via": null,
+          "fields": {
+            "read": [
+              "CustNum"
+            ],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        },
+        {
+          "table": "customer",
+          "operation": "update",
+          "lock": "n/a",
+          "shape": "once",
+          "line": 13,
+          "index": null,
+          "reason": null,
+          "via": null,
+          "fields": {
+            "read": [],
+            "written": [
+              "Balance"
+            ],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        },
+        {
+          "table": "customer",
+          "operation": "update",
+          "lock": "n/a",
+          "shape": "once",
+          "line": 14,
+          "index": null,
+          "reason": null,
+          "via": null,
+          "fields": {
+            "read": [],
+            "written": [
+              "Region"
+            ],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        },
+        {
+          "table": "invoice",
+          "operation": "create",
+          "lock": "n/a",
+          "shape": "once",
+          "line": 17,
+          "index": null,
+          "reason": null,
+          "via": null,
+          "fields": {
+            "read": [],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        },
+        {
+          "table": "invoice",
+          "operation": "update",
+          "lock": "n/a",
+          "shape": "once",
+          "line": 18,
+          "index": null,
+          "reason": null,
+          "via": null,
+          "fields": {
+            "read": [],
+            "written": [
+              "amount"
+            ],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        },
+        {
+          "table": "invoice",
+          "operation": "read",
+          "lock": "exclusive-lock",
+          "shape": "once",
+          "line": 20,
+          "index": "InvNum",
+          "reason": "primary; tie=none; whole=true; equality=0; range=false",
+          "via": null,
+          "fields": {
+            "read": [],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        },
+        {
+          "table": "customer",
+          "operation": "read",
+          "lock": "no-lock",
+          "shape": "per-row",
+          "line": 20,
+          "index": "CustNum",
+          "reason": "unique-equality; tie=none; whole=false; equality=1; range=false",
+          "via": null,
+          "fields": {
+            "read": [
+              "CustNum"
+            ],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": [
+            {
+              "field": "CustNum",
+              "other_buffer": "invoice",
+              "other_table": "invoice",
+              "other_field": "CustNum",
+              "op": "eq",
+              "kind": "of",
+              "line": 20,
+              "conjunct": true
+            }
+          ]
+        },
+        {
+          "table": "invline",
+          "operation": "read",
+          "lock": "no-lock",
+          "shape": "per-row",
+          "line": 21,
+          "index": "InvLine",
+          "reason": "equality; tie=none; whole=false; equality=1; range=false",
+          "via": null,
+          "fields": {
+            "read": [
+              "InvNum"
+            ],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": [
+            {
+              "field": "InvNum",
+              "other_buffer": "invoice",
+              "other_table": "invoice",
+              "other_field": "InvNum",
+              "op": "eq",
+              "kind": "where",
+              "line": 21,
+              "conjunct": true
+            }
+          ]
+        },
+        {
+          "table": "invoice",
+          "operation": "update",
+          "lock": "n/a",
+          "shape": "per-row",
+          "line": 22,
+          "index": null,
+          "reason": null,
+          "via": null,
+          "fields": {
+            "read": [],
+            "written": [
+              "total"
+            ],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        },
+        {
+          "table": "customer",
+          "operation": "read",
+          "lock": "no-lock",
+          "shape": "once",
+          "line": 26,
+          "index": "Region",
+          "reason": "sort; tie=alphabetical; whole=true; equality=0; range=false",
+          "via": null,
+          "fields": {
+            "read": [
+              "Region"
+            ],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        },
+        {
+          "table": "invoice",
+          "operation": "read",
+          "lock": "no-lock",
+          "shape": "per-row",
+          "line": 27,
+          "index": "CustNum",
+          "reason": "equality; tie=none; whole=false; equality=1; range=false",
+          "via": null,
+          "fields": {
+            "read": [
+              "CustNum"
+            ],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": [
+            {
+              "field": "CustNum",
+              "other_buffer": "customer",
+              "other_table": "customer",
+              "other_field": "CustNum",
+              "op": "eq",
+              "kind": "where",
+              "line": 27,
+              "conjunct": true
+            }
+          ]
+        }
+      ],
+      "summary": {
+        "complete": false,
+        "partial": [
+          "unit:dynamic"
+        ],
+        "recursive": false,
+        "effects": [
+          {
+            "table": "customer",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "customer",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "per-row",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "customer",
+            "operation": "read",
+            "lock": "exclusive-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "customer",
+            "operation": "update",
+            "lock": "n/a",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "invline",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/report.p::main"
+          },
+          {
+            "table": "invline",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "per-row",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "invoice",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "per-row",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "invoice",
+            "operation": "read",
+            "lock": "exclusive-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "invoice",
+            "operation": "create",
+            "lock": "n/a",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "invoice",
+            "operation": "update",
+            "lock": "n/a",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "invoice",
+            "operation": "update",
+            "lock": "n/a",
+            "shape": "per-row",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "stockitem",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/report.p::main"
+          },
+          {
+            "table": "stockitem",
+            "operation": "create",
+            "lock": "n/a",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/report.p::main"
+          },
+          {
+            "table": "warehouse",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "nested(2)",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/report.p::main"
+          },
+          {
+            "table": "warehouse",
+            "operation": "read",
+            "lock": "share-lock(default)",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/report.p::main"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "trigger",
+      "name": null,
+      "line": 6,
+      "effects": [],
+      "summary": {
+        "complete": true,
+        "partial": [],
+        "recursive": false,
+        "effects": []
+      }
+    }
+  ],
+  "relations": {
+    "scope": "file",
+    "relations": [
+      {
+        "confidence": 800,
+        "evidence": [
+          {
+            "end": 583,
+            "include": false,
+            "kind": "of",
+            "path": "src/post.p",
+            "root": "src/post.p",
+            "start": 573,
+            "weight": 600
+          },
+          {
+            "end": null,
+            "include": null,
+            "kind": "name-match",
+            "path": null,
+            "root": null,
+            "start": null,
+            "weight": 500
+          }
+        ],
+        "evidenceCount": 2,
+        "from": "invoice",
+        "key": "CustNum",
+        "pairs": [
+          {
+            "from": "CustNum",
+            "to": "CustNum"
+          }
+        ],
+        "state": "inferred",
+        "to": "customer"
+      },
+      {
+        "confidence": 650,
+        "evidence": [
+          {
+            "end": 653,
+            "include": false,
+            "kind": "join",
+            "path": "src/post.p",
+            "root": "src/post.p",
+            "start": 622,
+            "weight": 300
+          },
+          {
+            "end": null,
+            "include": null,
+            "kind": "name-match",
+            "path": null,
+            "root": null,
+            "start": null,
+            "weight": 500
+          }
+        ],
+        "evidenceCount": 2,
+        "from": "invline",
+        "key": "InvNum",
+        "pairs": [
+          {
+            "from": "InvNum",
+            "to": "InvNum"
+          }
+        ],
+        "state": "inferred",
+        "to": "invoice"
+      }
+    ],
+    "warnings": []
+  }
+}
+
+--- stderr
+
+$ oxabl explain src/post.p
+exit: 0
+--- stdout
+src/post.p (expanded lines)
+unit main <main> @1
+  direct: read customer exclusive-lock once @11 index=CustNum (unique-equality; tie=none; whole=false; equality=1; range=false)
+    fields: read CustNum
+  direct: update customer n/a once @13
+    fields: written Balance
+  direct: update customer n/a once @14
+    fields: written Region
+  direct: create invoice n/a once @17
+  direct: update invoice n/a once @18
+    fields: written amount
+  direct: read invoice exclusive-lock once @20 index=InvNum (primary; tie=none; whole=true; equality=0; range=false)
+  direct: read customer no-lock per-row @20 index=CustNum (unique-equality; tie=none; whole=false; equality=1; range=false)
+    fields: read CustNum
+    join: CustNum eq invoice.CustNum (of)
+  direct: read invline no-lock per-row @21 index=InvLine (equality; tie=none; whole=false; equality=1; range=false)
+    fields: read InvNum
+    join: InvNum eq invoice.InvNum (where)
+  direct: update invoice n/a per-row @22
+    fields: written total
+  direct: read customer no-lock once @26 index=Region (sort; tie=alphabetical; whole=true; equality=0; range=false)
+    fields: read Region
+  direct: read invoice no-lock per-row @27 index=CustNum (equality; tie=none; whole=false; equality=1; range=false)
+    fields: read CustNum
+    join: CustNum eq customer.CustNum (where)
+  summary: partial
+    unknown: unit:dynamic
+  transitive: read customer no-lock once
+  transitive: read customer no-lock per-row
+  transitive: read customer exclusive-lock once
+  transitive: update customer n/a once
+  transitive: read invline no-lock once via {root}/src/report.p::main
+  transitive: read invline no-lock per-row
+  transitive: read invoice no-lock per-row
+  transitive: read invoice exclusive-lock once
+  transitive: create invoice n/a once
+  transitive: update invoice n/a once
+  transitive: update invoice n/a per-row
+  transitive: read stockitem no-lock once via {root}/src/report.p::main
+  transitive: create stockitem n/a once via {root}/src/report.p::main
+  transitive: read warehouse no-lock nested(2) via {root}/src/report.p::main
+  transitive: read warehouse share-lock(default) once via {root}/src/report.p::main
+unit trigger <main> @6
+  direct: none
+  summary: complete
+relations:
+  invoice -> customer 80% inferred (CustNum = CustNum; key CustNum): of, name-match
+  invline -> invoice 65% inferred (InvNum = InvNum; key InvNum): join, name-match
+
+--- stderr
+
+$ oxabl explain --json src/report.p
+exit: 0
+--- stdout
+{
+  "version": 1,
+  "file": "src/report.p",
+  "coordinates": "expanded-lines",
+  "units": [
+    {
+      "kind": "main",
+      "name": null,
+      "line": 1,
+      "effects": [
+        {
+          "table": "warehouse",
+          "operation": "read",
+          "lock": "share-lock(default)",
+          "shape": "once",
+          "line": 13,
+          "index": null,
+          "reason": "unknown:unknown-table",
+          "via": null,
+          "fields": {
+            "read": [],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        },
+        {
+          "table": "invline",
+          "operation": "read",
+          "lock": "no-lock",
+          "shape": "once",
+          "line": 15,
+          "index": "InvLine",
+          "reason": "primary; tie=none; whole=true; equality=0; range=false",
+          "via": null,
+          "fields": {
+            "read": [],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        },
+        {
+          "table": "customer",
+          "operation": "read",
+          "lock": "no-lock",
+          "shape": "once",
+          "line": 22,
+          "index": "Region",
+          "reason": "use-index; tie=none; whole=true; equality=0; range=false",
+          "via": null,
+          "fields": {
+            "read": [
+              "Region"
+            ],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        },
+        {
+          "table": "stockitem",
+          "operation": "read",
+          "lock": "no-lock",
+          "shape": "once",
+          "line": 23,
+          "index": "ItemNum",
+          "reason": "primary; tie=none; whole=true; equality=0; range=false",
+          "via": null,
+          "fields": {
+            "read": [],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        },
+        {
+          "table": "invline",
+          "operation": "read",
+          "lock": "no-lock",
+          "shape": "per-row",
+          "line": 24,
+          "index": "InvLine",
+          "reason": "primary; tie=none; whole=true; equality=0; range=false",
+          "via": null,
+          "fields": {
+            "read": [
+              "LineNum"
+            ],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": [
+            {
+              "field": "LineNum",
+              "other_buffer": "stockitem",
+              "other_table": "stockitem",
+              "other_field": "ItemNum",
+              "op": "eq",
+              "kind": "where",
+              "line": 24,
+              "conjunct": true
+            }
+          ]
+        },
+        {
+          "table": "warehouse",
+          "operation": "read",
+          "lock": "no-lock",
+          "shape": "nested(2)",
+          "line": 25,
+          "index": null,
+          "reason": "unknown:unknown-table",
+          "via": null,
+          "fields": {
+            "read": [
+              "WhCode"
+            ],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": [
+            {
+              "field": "WhCode",
+              "other_buffer": "stockitem",
+              "other_table": "stockitem",
+              "other_field": "WhCode",
+              "op": "eq",
+              "kind": "where",
+              "line": 25,
+              "conjunct": true
+            }
+          ]
+        },
+        {
+          "table": "stockitem",
+          "operation": "create",
+          "lock": "n/a",
+          "shape": "once",
+          "line": 28,
+          "index": null,
+          "reason": null,
+          "via": null,
+          "fields": {
+            "read": [],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        }
+      ],
+      "summary": {
+        "complete": false,
+        "partial": [
+          "unit:dynamic"
+        ],
+        "recursive": false,
+        "effects": [
+          {
+            "table": "customer",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "invline",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "invline",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "per-row",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "stockitem",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "stockitem",
+            "operation": "create",
+            "lock": "n/a",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "warehouse",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "nested(2)",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "warehouse",
+            "operation": "read",
+            "lock": "share-lock(default)",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          }
+        ]
+      }
+    },
+    {
+      "kind": "procedure",
+      "name": "show",
+      "line": 8,
+      "effects": [],
+      "summary": {
+        "complete": true,
+        "partial": [],
+        "recursive": false,
+        "effects": []
+      }
+    }
+  ],
+  "relations": {
+    "scope": "file",
+    "relations": [
+      {
+        "confidence": 500,
+        "evidence": [
+          {
+            "end": null,
+            "include": null,
+            "kind": "name-match",
+            "path": null,
+            "root": null,
+            "start": null,
+            "weight": 500
+          }
+        ],
+        "evidenceCount": 1,
+        "from": "invline",
+        "key": "InvNum",
+        "pairs": [
+          {
+            "from": "InvNum",
+            "to": "InvNum"
+          }
+        ],
+        "state": "inferred",
+        "to": "invoice"
+      },
+      {
+        "confidence": 500,
+        "evidence": [
+          {
+            "end": null,
+            "include": null,
+            "kind": "name-match",
+            "path": null,
+            "root": null,
+            "start": null,
+            "weight": 500
+          }
+        ],
+        "evidenceCount": 1,
+        "from": "invoice",
+        "key": "CustNum",
+        "pairs": [
+          {
+            "from": "CustNum",
+            "to": "CustNum"
+          }
+        ],
+        "state": "inferred",
+        "to": "customer"
+      },
+      {
+        "confidence": 300,
+        "evidence": [
+          {
+            "end": 725,
+            "include": false,
+            "kind": "join",
+            "path": "src/report.p",
+            "root": "src/report.p",
+            "start": 690,
+            "weight": 300
+          }
+        ],
+        "evidenceCount": 1,
+        "from": "invline",
+        "key": "ItemNum",
+        "pairs": [
+          {
+            "from": "LineNum",
+            "to": "ItemNum"
+          }
+        ],
+        "state": "inferred",
+        "to": "stockitem"
+      }
+    ],
+    "warnings": []
+  }
+}
+
+--- stderr
+
+$ oxabl explain src/report.p
+exit: 0
+--- stdout
+src/report.p (expanded lines)
+unit main <main> @1
+  direct: read warehouse share-lock(default) once @13 (unknown:unknown-table)
+  direct: read invline no-lock once @15 index=InvLine (primary; tie=none; whole=true; equality=0; range=false)
+  direct: read customer no-lock once @22 index=Region (use-index; tie=none; whole=true; equality=0; range=false)
+    fields: read Region
+  direct: read stockitem no-lock once @23 index=ItemNum (primary; tie=none; whole=true; equality=0; range=false)
+  direct: read invline no-lock per-row @24 index=InvLine (primary; tie=none; whole=true; equality=0; range=false)
+    fields: read LineNum
+    join: LineNum eq stockitem.ItemNum (where)
+  direct: read warehouse no-lock nested(2) @25 (unknown:unknown-table)
+    fields: read WhCode
+    join: WhCode eq stockitem.WhCode (where)
+  direct: create stockitem n/a once @28
+  summary: partial
+    unknown: unit:dynamic
+  transitive: read customer no-lock once
+  transitive: read invline no-lock once
+  transitive: read invline no-lock per-row
+  transitive: read stockitem no-lock once
+  transitive: create stockitem n/a once
+  transitive: read warehouse no-lock nested(2)
+  transitive: read warehouse share-lock(default) once
+unit procedure show @8
+  direct: none
+  summary: complete
+relations:
+  invline -> invoice 50% inferred (InvNum = InvNum; key InvNum): name-match
+  invoice -> customer 50% inferred (CustNum = CustNum; key CustNum): name-match
+  invline -> stockitem 30% inferred (LineNum = ItemNum; key ItemNum): join
+
+--- stderr
+
+$ oxabl explain --json src/rename.p
+exit: 0
+--- stdout
+{
+  "version": 1,
+  "file": "src/rename.p",
+  "coordinates": "expanded-lines",
+  "units": [
+    {
+      "kind": "main",
+      "name": null,
+      "line": 1,
+      "effects": [],
+      "summary": {
+        "complete": true,
+        "partial": [],
+        "recursive": false,
+        "effects": []
+      }
+    }
+  ],
+  "relations": {
+    "scope": "file",
+    "relations": [],
+    "warnings": []
+  }
+}
+
+--- stderr
+
+$ oxabl explain src/rename.p
+exit: 0
+--- stdout
+src/rename.p (expanded lines)
+unit main <main> @1
+  direct: none
+  summary: complete
+
+--- stderr
+
+$ oxabl explain --json app/Orders.cls
+exit: 0
+--- stdout
+{
+  "version": 1,
+  "file": "app/Orders.cls",
+  "coordinates": "expanded-lines",
+  "units": [
+    {
+      "kind": "main",
+      "name": null,
+      "line": 1,
+      "effects": [],
+      "summary": {
+        "complete": true,
+        "partial": [],
+        "recursive": false,
+        "effects": []
+      }
+    },
+    {
+      "kind": "method",
+      "name": "Post",
+      "line": 5,
+      "effects": [],
+      "summary": {
+        "complete": false,
+        "partial": [
+          "unit:dynamic"
+        ],
+        "recursive": false,
+        "effects": [
+          {
+            "table": "customer",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/post.p::main"
+          },
+          {
+            "table": "customer",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "per-row",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/post.p::main"
+          },
+          {
+            "table": "customer",
+            "operation": "read",
+            "lock": "exclusive-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/post.p::main"
+          },
+          {
+            "table": "customer",
+            "operation": "update",
+            "lock": "n/a",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/post.p::main"
+          },
+          {
+            "table": "invline",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/post.p::main"
+          },
+          {
+            "table": "invline",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "per-row",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/post.p::main"
+          },
+          {
+            "table": "invoice",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "per-row",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/post.p::main"
+          },
+          {
+            "table": "invoice",
+            "operation": "read",
+            "lock": "exclusive-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/post.p::main"
+          },
+          {
+            "table": "invoice",
+            "operation": "create",
+            "lock": "n/a",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/post.p::main"
+          },
+          {
+            "table": "invoice",
+            "operation": "update",
+            "lock": "n/a",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/post.p::main"
+          },
+          {
+            "table": "invoice",
+            "operation": "update",
+            "lock": "n/a",
+            "shape": "per-row",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/post.p::main"
+          },
+          {
+            "table": "stockitem",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/post.p::main"
+          },
+          {
+            "table": "stockitem",
+            "operation": "create",
+            "lock": "n/a",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/post.p::main"
+          },
+          {
+            "table": "warehouse",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "nested(2)",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/post.p::main"
+          },
+          {
+            "table": "warehouse",
+            "operation": "read",
+            "lock": "share-lock(default)",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/src/post.p::main"
+          }
+        ]
+      }
+    },
+    {
+      "kind": "method",
+      "name": "PostFirst",
+      "line": 10,
+      "effects": [
+        {
+          "table": "customer",
+          "operation": "read",
+          "lock": "no-lock",
+          "shape": "once",
+          "line": 11,
+          "index": "CustNum",
+          "reason": "primary; tie=none; whole=true; equality=0; range=false",
+          "via": null,
+          "fields": {
+            "read": [],
+            "written": [],
+            "all_read": false,
+            "all_written": false
+          },
+          "joins": []
+        }
+      ],
+      "summary": {
+        "complete": false,
+        "partial": [
+          "unit:dynamic"
+        ],
+        "recursive": false,
+        "effects": [
+          {
+            "table": "customer",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": null
+          },
+          {
+            "table": "customer",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "per-row",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/app/Orders.cls::Post"
+          },
+          {
+            "table": "customer",
+            "operation": "read",
+            "lock": "exclusive-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/app/Orders.cls::Post"
+          },
+          {
+            "table": "customer",
+            "operation": "update",
+            "lock": "n/a",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/app/Orders.cls::Post"
+          },
+          {
+            "table": "invline",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/app/Orders.cls::Post"
+          },
+          {
+            "table": "invline",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "per-row",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/app/Orders.cls::Post"
+          },
+          {
+            "table": "invoice",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "per-row",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/app/Orders.cls::Post"
+          },
+          {
+            "table": "invoice",
+            "operation": "read",
+            "lock": "exclusive-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/app/Orders.cls::Post"
+          },
+          {
+            "table": "invoice",
+            "operation": "create",
+            "lock": "n/a",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/app/Orders.cls::Post"
+          },
+          {
+            "table": "invoice",
+            "operation": "update",
+            "lock": "n/a",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/app/Orders.cls::Post"
+          },
+          {
+            "table": "invoice",
+            "operation": "update",
+            "lock": "n/a",
+            "shape": "per-row",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/app/Orders.cls::Post"
+          },
+          {
+            "table": "stockitem",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/app/Orders.cls::Post"
+          },
+          {
+            "table": "stockitem",
+            "operation": "create",
+            "lock": "n/a",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/app/Orders.cls::Post"
+          },
+          {
+            "table": "warehouse",
+            "operation": "read",
+            "lock": "no-lock",
+            "shape": "nested(2)",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/app/Orders.cls::Post"
+          },
+          {
+            "table": "warehouse",
+            "operation": "read",
+            "lock": "share-lock(default)",
+            "shape": "once",
+            "line": null,
+            "index": null,
+            "reason": null,
+            "via": "{root}/app/Orders.cls::Post"
+          }
+        ]
+      }
+    }
+  ],
+  "relations": {
+    "scope": "file",
+    "relations": [
+      {
+        "confidence": 500,
+        "evidence": [
+          {
+            "end": null,
+            "include": null,
+            "kind": "name-match",
+            "path": null,
+            "root": null,
+            "start": null,
+            "weight": 500
+          }
+        ],
+        "evidenceCount": 1,
+        "from": "invoice",
+        "key": "CustNum",
+        "pairs": [
+          {
+            "from": "CustNum",
+            "to": "CustNum"
+          }
+        ],
+        "state": "inferred",
+        "to": "customer"
+      }
+    ],
+    "warnings": []
+  }
+}
+
+--- stderr
+
+$ oxabl explain app/Orders.cls
+exit: 0
+--- stdout
+app/Orders.cls (expanded lines)
+unit main <main> @1
+  direct: none
+  summary: complete
+unit method Post @5
+  direct: none
+  summary: partial
+    unknown: unit:dynamic
+  transitive: read customer no-lock once via {root}/src/post.p::main
+  transitive: read customer no-lock per-row via {root}/src/post.p::main
+  transitive: read customer exclusive-lock once via {root}/src/post.p::main
+  transitive: update customer n/a once via {root}/src/post.p::main
+  transitive: read invline no-lock once via {root}/src/post.p::main
+  transitive: read invline no-lock per-row via {root}/src/post.p::main
+  transitive: read invoice no-lock per-row via {root}/src/post.p::main
+  transitive: read invoice exclusive-lock once via {root}/src/post.p::main
+  transitive: create invoice n/a once via {root}/src/post.p::main
+  transitive: update invoice n/a once via {root}/src/post.p::main
+  transitive: update invoice n/a per-row via {root}/src/post.p::main
+  transitive: read stockitem no-lock once via {root}/src/post.p::main
+  transitive: create stockitem n/a once via {root}/src/post.p::main
+  transitive: read warehouse no-lock nested(2) via {root}/src/post.p::main
+  transitive: read warehouse share-lock(default) once via {root}/src/post.p::main
+unit method PostFirst @10
+  direct: read customer no-lock once @11 index=CustNum (primary; tie=none; whole=true; equality=0; range=false)
+  summary: partial
+    unknown: unit:dynamic
+  transitive: read customer no-lock once
+  transitive: read customer no-lock per-row via {root}/app/Orders.cls::Post
+  transitive: read customer exclusive-lock once via {root}/app/Orders.cls::Post
+  transitive: update customer n/a once via {root}/app/Orders.cls::Post
+  transitive: read invline no-lock once via {root}/app/Orders.cls::Post
+  transitive: read invline no-lock per-row via {root}/app/Orders.cls::Post
+  transitive: read invoice no-lock per-row via {root}/app/Orders.cls::Post
+  transitive: read invoice exclusive-lock once via {root}/app/Orders.cls::Post
+  transitive: create invoice n/a once via {root}/app/Orders.cls::Post
+  transitive: update invoice n/a once via {root}/app/Orders.cls::Post
+  transitive: update invoice n/a per-row via {root}/app/Orders.cls::Post
+  transitive: read stockitem no-lock once via {root}/app/Orders.cls::Post
+  transitive: create stockitem n/a once via {root}/app/Orders.cls::Post
+  transitive: read warehouse no-lock nested(2) via {root}/app/Orders.cls::Post
+  transitive: read warehouse share-lock(default) once via {root}/app/Orders.cls::Post
+relations:
+  invoice -> customer 50% inferred (CustNum = CustNum; key CustNum): name-match
+
+--- stderr
+
