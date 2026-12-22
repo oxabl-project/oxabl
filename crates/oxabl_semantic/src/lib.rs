@@ -49,7 +49,7 @@ pub use check::check_pass;
 pub use coercion::{
     ClassLattice, Reach, assignable, assignable_strict, is_narrowing_warning, widen_primitive,
 };
-pub use database_names::{ResolveRecords, SequenceResolution};
+pub use database_names::{ResolveRecords, SequenceResolution, TableResolution};
 pub use diagnostics::{SEM0001, SEM0002, SEM0003, SEM0004};
 pub use dotnet::{DotnetExpr, DotnetMemberRef, DotnetRole};
 pub use index::{
@@ -369,6 +369,10 @@ pub struct Semantic {
     /// The names that the source writes for tables and fields of the schema,
     /// in walk order; a name that is walked twice is listed twice.
     pub lookups: Vec<SemanticLookup>,
+    /// What each table name means in a schema of two or more databases, by the
+    /// span of the written name, with the key that a schema change reaches it
+    /// by. Empty with one database.
+    pub table_resolutions: rustc_hash::FxHashMap<Span, (TableResolution, LookupKey)>,
     /// What each sequence use means in a schema of two or more databases, by
     /// the span of the written name, with the key that a schema change reaches
     /// it by. Empty with one database.
@@ -449,6 +453,7 @@ fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool
         diagnostics,
         source_context: ctx.source_context,
         lookups: records.lookups,
+        table_resolutions: records.table_resolutions,
         sequence_resolutions: records.sequence_resolutions,
     }
 }

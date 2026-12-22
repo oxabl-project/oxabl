@@ -6,11 +6,11 @@ use std::path::PathBuf;
 use oxabl_common::FileId;
 use oxabl_schema::{
     DatabaseFile, DatabaseFiles, DatabaseId, KeyScope, LookupKey, LookupSpace, LookupVia, Schema,
-    SchemaLoader, SequenceId,
+    SchemaLoader, SequenceId, TableId,
 };
 use oxabl_semantic::{
-    AnalysisContext, Resolution, Semantic, SequenceResolution, SymbolKind, UnresolvedReason,
-    analyze_file,
+    AnalysisContext, Resolution, Semantic, SequenceResolution, SymbolKind, TableResolution,
+    UnresolvedReason, analyze_file,
 };
 use oxabl_workspace::InMemoryFileSystem;
 
@@ -18,23 +18,45 @@ use oxabl_workspace::InMemoryFileSystem;
 type Spec<'a> = (&'a str, Option<&'a [&'a str]>);
 
 fn load(databases: &[Spec], aliases: &[(&str, &str)]) -> Schema {
+    let texts: Vec<_> = databases
+        .iter()
+        .zip(1u32..)
+        .map(|((name, sequences), id)| {
+            let text = sequences.map(|sequences| {
+                let sequences: String = sequences
+                    .iter()
+                    .map(|sequence| format!("ADD SEQUENCE \"{sequence}\"\n\n"))
+                    .collect();
+                format!("{}{sequences}", table(&format!("t{id}"), &["k"]))
+            });
+            (*name, text)
+        })
+        .collect();
+    load_texts(&texts, aliases)
+}
+
+/// The `.df` text of a table and its integer fields.
+fn table(name: &str, fields: &[&str]) -> String {
+    let fields: String = fields
+        .iter()
+        .map(|field| format!("ADD FIELD \"{field}\" OF \"{name}\" AS integer\n\n"))
+        .collect();
+    format!("ADD TABLE \"{name}\"\n\n{fields}")
+}
+
+/// Each database with the text of its schema file, if it has one.
+fn load_texts(databases: &[(&str, Option<String>)], aliases: &[(&str, &str)]) -> Schema {
     let mut fs = InMemoryFileSystem::new();
     let databases: Vec<DatabaseFiles> = databases
         .iter()
         .zip(1u32..)
-        .map(|((name, sequences), id)| DatabaseFiles {
+        .map(|((name, text), id)| DatabaseFiles {
             name: (*name).to_owned(),
-            files: sequences
-                .map(|sequences| {
+            files: text
+                .as_ref()
+                .map(|text| {
                     let path = PathBuf::from(format!("/schema/{name}.df"));
-                    let text: String = sequences
-                        .iter()
-                        .map(|sequence| format!("ADD SEQUENCE \"{sequence}\"\n\n"))
-                        .collect();
-                    fs.insert(
-                        path.clone(),
-                        format!("ADD TABLE \"t{id}\"\n\nADD FIELD \"k\" OF \"t{id}\" AS integer\n\n{text}"),
-                    );
+                    fs.insert(path.clone(), text.clone());
                     DatabaseFile {
                         id: FileId::new(id),
                         path,
@@ -55,6 +77,18 @@ fn load(databases: &[Spec], aliases: &[(&str, &str)]) -> Schema {
     let (schema, diagnostics) = SchemaLoader::load_databases(&databases, &aliases, &fs);
     assert_eq!(diagnostics, [], "the fixture loads cleanly");
     schema
+}
+
+/// `dba` holds `acct` and `onlya`, `dbb` holds `acct` and `onlyb`. With
+/// `audit`, a third database has no file.
+fn tables(audit: bool) -> Schema {
+    let dba = table("acct", &["ka"]) + &table("onlya", &["x"]);
+    let dbb = table("acct", &["kb"]) + &table("onlyb", &["y"]);
+    let mut databases = vec![("dba", Some(dba)), ("dbb", Some(dbb))];
+    if audit {
+        databases.push(("audit", None));
+    }
+    load_texts(&databases, &[("app", "dbb")])
 }
 
 /// `seqab` in both, `seqa` in `dba`, `seqb` in `dbb`.
@@ -79,7 +113,6 @@ fn names(schema: &Schema, ids: &[SequenceId]) -> String {
 }
 
 fn key_text(key: &LookupKey) -> String {
-    assert_eq!(key.space, LookupSpace::Sequence);
     let scope = match &key.scope {
         KeyScope::Any => "any".to_owned(),
         KeyScope::In(database) => format!("in({})", database.as_str()),
@@ -117,6 +150,7 @@ fn sequences(source: &str, semantic: &Semantic, schema: &Schema) -> Vec<String> 
                 other => panic!("unexpected truncation: {other:?}"),
             };
             let written = &source[span.start as usize..span.end as usize];
+            assert_eq!(key.space, LookupSpace::Sequence);
             format!("{written}: {answer} | {}", key_text(key))
         })
         .collect()
@@ -304,5 +338,271 @@ fn one_database_has_no_side_table() {
         "MESSAGE NEXT-VALUE(dictdb.seqa).",
         &[],
         &["resolved"],
+    );
+}
+
+fn table_names(schema: &Schema, ids: &[TableId]) -> String {
+    let names: Vec<&str> = ids.iter().map(|&id| schema.qualified_name(id)).collect();
+    names.join(",")
+}
+
+/// Each table resolution as `written: answer | key`, in source order.
+fn records(source: &str, semantic: &Semantic, schema: &Schema) -> Vec<String> {
+    let mut entries: Vec<_> = semantic.table_resolutions.iter().collect();
+    entries.sort_by_key(|(span, _)| span.start);
+    entries
+        .into_iter()
+        .map(|(span, (resolution, key))| {
+            let mut key_of = key_text(key);
+            assert_eq!(key.space, LookupSpace::Table);
+            let answer = match resolution {
+                TableResolution::One(id) => format!("one {}", schema.qualified_name(*id)),
+                TableResolution::Uncertain { best, reason } => {
+                    format!("uncertain {reason:?} {}", schema.qualified_name(*best))
+                }
+                TableResolution::Ambiguous {
+                    candidates,
+                    truncated: false,
+                } => format!("ambiguous {}", table_names(schema, candidates)),
+                TableResolution::NotKnown {
+                    candidates,
+                    truncated: false,
+                    reason,
+                    qualifier_key,
+                } => {
+                    if let Some(other) = qualifier_key {
+                        key_of = format!("{key_of} + {}", key_text(other));
+                    }
+                    format!("not-known {reason:?} [{}]", table_names(schema, candidates))
+                }
+                other => panic!("unexpected truncation: {other:?}"),
+            };
+            let written = &source[span.start as usize..span.end as usize];
+            format!("{written}: {answer} | {key_of}")
+        })
+        .collect()
+}
+
+/// What `references` says of each name of the source, in source order:
+/// `text=resolved`, `text=external` or `text=unknown`.
+fn answers(source: &str, semantic: &Semantic) -> Vec<String> {
+    let mut answers: Vec<String> = semantic
+        .references
+        .iter()
+        .map(|(_, resolution)| match resolution {
+            Resolution::Resolved(symbol) => {
+                let name = semantic.symbols.get(*symbol).name.as_str();
+                format!("{name}=resolved")
+            }
+            Resolution::Unresolved { name, reason } => {
+                let reason = match reason {
+                    UnresolvedReason::External => "external",
+                    UnresolvedReason::NotInScope => "unknown",
+                    other => panic!("unexpected reason {other:?} in {source}"),
+                };
+                format!("{}={reason}", name.as_str())
+            }
+        })
+        .collect();
+    answers.sort();
+    answers
+}
+
+#[track_caller]
+fn check_records(schema: &Schema, source: &str, expected: &[&str], names: &[&str]) {
+    let semantic = analyze(source, schema);
+    assert_eq!(records(source, &semantic, schema), expected, "{source}");
+    assert_eq!(answers(source, &semantic), names, "{source}");
+}
+
+#[test]
+fn a_record_name_is_looked_up_in_every_database() {
+    let schema = tables(false);
+    check_records(
+        &schema,
+        "FIND FIRST onlya.",
+        &["onlya: one dba.onlya | any onlya"],
+        &[],
+    );
+    check_records(
+        &schema,
+        "FIND FIRST acct.",
+        &["acct: ambiguous dba.acct,dbb.acct | any acct"],
+        &[],
+    );
+    check_records(&schema, "FIND FIRST nope.", &[], &[]);
+}
+
+#[test]
+fn a_qualifier_names_the_database_of_a_record() {
+    let schema = tables(false);
+    check_records(
+        &schema,
+        "FIND FIRST dbb.acct.\nFIND FIRST DICTDB.acc.\nFIND FIRST app.acct.",
+        &[
+            "dbb.acct: one dbb.acct | in(dbb) acct",
+            "DICTDB.acc: one dba.acct | in(dba) acc via dictdb",
+            "app.acct: one dbb.acct | in(dbb) acct via alias",
+        ],
+        &[],
+    );
+    check_records(&schema, "FIND FIRST dbb.onlya.", &[], &[]);
+    check_records(
+        &schema,
+        "FIND FIRST xx.acct.",
+        &["xx.acct: not-known UnknownQualifier [dba.acct,dbb.acct] | any acct + in(xx) acct"],
+        &[],
+    );
+}
+
+#[test]
+fn a_field_of_an_ambiguous_record_is_silent() {
+    let schema = tables(false);
+    check_records(
+        &schema,
+        "MESSAGE acct.ka.",
+        &["acct: ambiguous dba.acct,dbb.acct | any acct"],
+        &["acct=external", "ka=external"],
+    );
+    check_records(
+        &schema,
+        "MESSAGE AVAILABLE(acct).",
+        &["acct: ambiguous dba.acct,dbb.acct | any acct"],
+        &["acct=external", "available=external"],
+    );
+    check_records(
+        &schema,
+        "MESSAGE onlya.x onlya.nope.",
+        &[
+            "onlya: one dba.onlya | any onlya",
+            "onlya: one dba.onlya | any onlya",
+        ],
+        &[
+            "nope=unknown",
+            "onlya=resolved",
+            "onlya=resolved",
+            "x=resolved",
+        ],
+    );
+}
+
+#[test]
+fn a_three_part_name_is_a_field_of_that_database() {
+    let schema = tables(false);
+    check_records(
+        &schema,
+        "MESSAGE dbb.acct.kb dbb.acct.ka.",
+        &[
+            "dbb.acct: one dbb.acct | in(dbb) acct",
+            "dbb.acct: one dbb.acct | in(dbb) acct",
+        ],
+        &[
+            "acct=resolved",
+            "acct=resolved",
+            "dbb=external",
+            "dbb=external",
+            "ka=unknown",
+            "kb=resolved",
+        ],
+    );
+    check_records(
+        &schema,
+        "MESSAGE xx.acct.kb.",
+        &["xx.acct: not-known UnknownQualifier [dba.acct,dbb.acct] | any acct + in(xx) acct"],
+        &["acct=external", "kb=external", "xx=external"],
+    );
+}
+
+#[test]
+fn a_database_wins_over_a_name_in_scope() {
+    let schema = tables(false);
+    check_records(
+        &schema,
+        "DEFINE BUFFER dbb FOR onlya.\nMESSAGE dbb.acct.kb.",
+        &[
+            "onlya: one dba.onlya | any onlya",
+            "dbb.acct: one dbb.acct | in(dbb) acct",
+        ],
+        &["acct=resolved", "dbb=external", "kb=resolved"],
+    );
+}
+
+#[test]
+fn a_chain_with_no_field_of_the_table_is_no_record() {
+    let schema = tables(false);
+    check_records(
+        &schema,
+        "MESSAGE xx.acct.nope.",
+        &[],
+        &["acct=unknown", "xx=unknown"],
+    );
+}
+
+/// The operands of such a statement are read from its tokens, never from the
+/// words that one database harvests.
+#[test]
+fn a_word_of_skipped_text_is_no_record_position() {
+    let schema = tables(false);
+    check_records(&schema, "DEFINE QUERY q FOR dbb.acct.", &[], &[]);
+}
+
+#[test]
+fn the_default_buffers_of_two_tables_are_two_symbols() {
+    let schema = tables(false);
+    let semantic = analyze("MESSAGE dba.acct.ka dbb.acct.kb.", &schema);
+    let buffers: std::collections::BTreeSet<_> = semantic
+        .references
+        .iter()
+        .filter_map(|(_, resolution)| match resolution {
+            Resolution::Resolved(symbol) => {
+                let symbol_of = semantic.symbols.get(*symbol);
+                (symbol_of.kind == SymbolKind::Buffer).then_some(format!("{symbol:?}"))
+            }
+            Resolution::Unresolved { .. } => None,
+        })
+        .collect();
+    assert_eq!(buffers.len(), 2);
+}
+
+#[test]
+fn a_database_with_no_file_could_hold_the_table() {
+    let schema = tables(true);
+    check_records(
+        &schema,
+        "FIND FIRST audit.acct.\nFIND FIRST onlya.\nFIND FIRST nope.\nFIND FIRST onl.\nFIND FIRST acct.",
+        &[
+            "audit.acct: not-known NoFileQualifier [] | in(audit) acct",
+            "onlya: uncertain NoFile dba.onlya | any onlya",
+            "nope: not-known NoFile [] | any nope",
+            "onl: not-known NoFile [dba.onlya,dbb.onlyb] | any onl",
+            "acct: ambiguous dba.acct,dbb.acct | any acct",
+        ],
+        &[],
+    );
+    check_records(
+        &schema,
+        "MESSAGE onlya.x.",
+        &["onlya: uncertain NoFile dba.onlya | any onlya"],
+        &["onlya=external", "x=external"],
+    );
+}
+
+#[test]
+fn one_database_keeps_no_table_resolution() {
+    let mut fs = InMemoryFileSystem::new();
+    let path = PathBuf::from("/schema/one.df");
+    fs.insert(path.clone(), table("acct", &["ka"]));
+    let (schema, _) = SchemaLoader::load_files(&[path], &fs);
+    check_records(
+        &schema,
+        "FIND FIRST acct.\nMESSAGE dictdb.acct.ka acc.ka.",
+        &[],
+        &[
+            "acct=resolved",
+            "acct=resolved",
+            "dictdb=external",
+            "ka=resolved",
+            "ka=resolved",
+        ],
     );
 }

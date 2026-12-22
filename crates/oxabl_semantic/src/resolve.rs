@@ -46,7 +46,9 @@ use crate::builtin::{
     BuiltinType, BuiltinTypeId, Catalog, Extent, MemberView, Tail, hash_member_name,
     may_be_object_member,
 };
-use crate::database_names::{ResolveRecords, SequenceResolution, sequence_use};
+use crate::database_names::{
+    ResolveRecords, SequenceResolution, TableResolution, sequence_use, table_use,
+};
 use crate::dotnet::{DotnetExpr, DotnetRole, MemberJudgement, judge_member};
 use crate::index::builtin_type_named;
 use crate::index::{ImportCandidate, Spelling};
@@ -5781,6 +5783,15 @@ impl<'a> ResolveWalker<'a> {
         // Function calls (Functions/Procedures) never reach this fallback —
         // a call named like a table stays `NotInScope`.
         // The name may carry its database: `CAN-FIND(sports.customer ...)`.
+        let is_multi = self.ctx.schema.is_multi();
+        if self.ctx.schema_loaded
+            && namespaces.contains(&NamespaceId::Buffers)
+            && is_multi
+            && (atom.contains('.') || !self.ctx.schema.tables_named(&atom).is_empty())
+            && self.resolve_multi_name(&atom, id, expr_id, mode)
+        {
+            return;
+        }
         if self.ctx.schema_loaded
             && namespaces.contains(&NamespaceId::Buffers)
             && let Some((tid, table_atom)) = self.schema_table_of(&atom)
@@ -5820,6 +5831,12 @@ impl<'a> ResolveWalker<'a> {
             }
             // An abbreviated table name, tried last so that any field of a
             // record in scope wins over it.
+            if self.ctx.schema_loaded
+                && is_multi
+                && self.resolve_multi_name(&atom, id, expr_id, mode)
+            {
+                return;
+            }
             if self.ctx.schema_loaded
                 && let Some(tid) = self.ctx.schema.resolve_table(&atom)
             {
@@ -7725,11 +7742,15 @@ impl<'a> ResolveWalker<'a> {
             return None;
         }
         let schema = self.ctx.schema;
-        let (tid, atom) = [Some(raw), strip_db_qualifier(raw)]
-            .into_iter()
-            .flatten()
-            .map(fold_atom)
-            .find_map(|atom| Some((schema.resolve_table(&atom)?, atom)))?;
+        let (tid, atom) = if schema.is_multi() {
+            (self.record_table(raw, span)?, fold_atom(raw))
+        } else {
+            [Some(raw), strip_db_qualifier(raw)]
+                .into_iter()
+                .flatten()
+                .map(fold_atom)
+                .find_map(|atom| Some((schema.resolve_table(&atom)?, atom)))?
+        };
         let sym =
             self.synth_table_buffer_symbol_at(tid, &atom, VirtualSpan::new(span.start, span.end));
         self.note_site_as(span, SiteTarget::Symbol(sym), mode);
@@ -7742,10 +7763,14 @@ impl<'a> ResolveWalker<'a> {
             return None;
         }
         let schema = self.ctx.schema;
-        let table = [Some(written), strip_db_qualifier(written)]
-            .into_iter()
-            .flatten()
-            .find_map(|name| schema.resolve_table(&fold_atom(name)))?;
+        let table = if schema.is_multi() {
+            self.record_table(written, span)?
+        } else {
+            [Some(written), strip_db_qualifier(written)]
+                .into_iter()
+                .flatten()
+                .find_map(|name| schema.resolve_table(&fold_atom(name)))?
+        };
         self.note_written_table(table, span);
         Some(table)
     }
@@ -7968,6 +7993,13 @@ impl<'a> ResolveWalker<'a> {
                     Some(RecordSource::Schema(id)) => Some(id),
                     _ => None,
                 },
+                None if self.ctx.schema.is_multi() => {
+                    let table_span = Span {
+                        start: span.start + byte_count(name.start),
+                        end: span.start + byte_count(name.start + table.len()),
+                    };
+                    self.record_table(table, table_span)
+                }
                 None => [Some(table), strip_db_qualifier(table)]
                     .into_iter()
                     .flatten()
@@ -8024,7 +8056,7 @@ impl<'a> ResolveWalker<'a> {
                 Some(RecordSource::Schema(table)) => Some(table),
                 _ => None,
             },
-            None => self.ctx.schema.resolve_table(&fold_atom(written)),
+            None => self.record_table(written, buffer.span),
         };
         let Some(table) = table else {
             return;
@@ -8081,10 +8113,17 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
+    /// Whether the table names that only a word of the text gives are read.
+    /// One database reads them; with more, the operands of a statement are read
+    /// from its tokens instead.
+    fn reads_table_words(&self) -> bool {
+        self.ctx.schema_loaded && !self.ctx.schema.is_multi()
+    }
+
     /// [`Self::note_unmodelled_schema_tables`] over the names in source text
     /// the parser passed over. See [`unmodelled_names`].
     fn note_unmodelled_text(&mut self, span: Span, scope: ScopeId) {
-        if !self.ctx.schema_loaded {
+        if !self.reads_table_words() {
             return;
         }
         for (name, name_span) in unmodelled_names(self.ctx.source, span) {
@@ -8095,7 +8134,7 @@ impl<'a> ResolveWalker<'a> {
     /// [`Self::note_unmodelled_text`] for the rest of a `FOR EACH` header,
     /// whose joins name records that may be `db.table`.
     fn note_record_text(&mut self, span: Span, scope: ScopeId) {
-        if !self.ctx.schema_loaded {
+        if !self.reads_table_words() {
             return;
         }
         let Some(text) = self.ctx.source.get(span.start as usize..span.end as usize) else {
@@ -8116,7 +8155,7 @@ impl<'a> ResolveWalker<'a> {
     /// keyword is followed by `FOR` or `PRESELECT` is lexed past that token.
     fn note_block_records(&mut self, span: Span, scope: ScopeId) {
         use oxabl_lexer::Kind;
-        if !self.ctx.schema_loaded {
+        if !self.reads_table_words() {
             return;
         }
         let Some(text) = self.ctx.source.get(span.start as usize..span.end as usize) else {
@@ -8145,7 +8184,7 @@ impl<'a> ResolveWalker<'a> {
     /// record (`UPDATE customer`) and a field (`PUT customer.name`). No read
     /// is credited: the statement is not modelled, so neither is its access.
     fn note_unmodelled_schema_tables(&mut self, names: &[Identifier], scope: ScopeId) {
-        if !self.ctx.schema_loaded {
+        if !self.reads_table_words() {
             return;
         }
         for id in names {
@@ -8156,7 +8195,7 @@ impl<'a> ResolveWalker<'a> {
     /// [`Self::note_unmodelled_schema_tables`] for a statement whose records
     /// [`Self::note_skipped_records`] read: the other names are no use.
     fn note_unmodelled_schema_buffers(&mut self, names: &[Identifier], scope: ScopeId) {
-        if !self.ctx.schema_loaded {
+        if !self.reads_table_words() {
             return;
         }
         for id in names {
@@ -8218,7 +8257,7 @@ impl<'a> ResolveWalker<'a> {
     /// statement can use no other table.
     fn note_skipped_records(&mut self, span: Span, scope: ScopeId) -> bool {
         use oxabl_lexer::Kind;
-        if !self.ctx.schema_loaded {
+        if !self.reads_table_words() {
             return false;
         }
         let source = self.ctx.source;
@@ -8571,6 +8610,25 @@ impl<'a> ResolveWalker<'a> {
                 // resolved-qualifier arm. Without this, bare table.field
                 // references were a double false positive (LINT0001 on the
                 // qualifier *and* LINT0003 on the field).
+                if self.ctx.schema_loaded && self.ctx.schema.is_multi() {
+                    match self.multi_table(&qatom, qid.span) {
+                        MultiTable::One(tid) => {
+                            let bsym = self.synth_table_buffer_symbol(tid, &qatom, qid);
+                            self.references
+                                .insert(qualifier.id, Resolution::Resolved(bsym));
+                            self.bump_count(bsym, AccessMode::Read);
+                            let resolution = self.field_resolution(bsym, field, mode);
+                            self.references.insert(expr_id, resolution);
+                            return;
+                        }
+                        MultiTable::NotKnown => {
+                            let field_atom = self.atom_of(field);
+                            self.suppress([(qualifier.id, qatom), (expr_id, field_atom)]);
+                            return;
+                        }
+                        MultiTable::Absent => {}
+                    }
+                }
                 if self.ctx.schema_loaded
                     && let Some(tid) = self.ctx.schema.resolve_table(&qatom)
                 {
@@ -8658,6 +8716,11 @@ impl<'a> ResolveWalker<'a> {
         let ExpressionKind::Identifier(db) = &db_expr.kind else {
             return false;
         };
+        let is_database = self
+            .ctx
+            .schema
+            .database_named(&fold_atom(self.ctx.pools.ident(*db)))
+            .is_some();
 
         // Someone has already answered for this node, so this is not a fresh
         // `database.table.field`: it is the tail of a walk that has its own
@@ -8676,20 +8739,20 @@ impl<'a> ResolveWalker<'a> {
         // A name that is bound in this scope is a real symbol, not a
         // database: `b.field.attribute` must keep its current meaning.
         let db_name = self.fid(db);
-        let bound = db_name.is_some_and(|db_name| {
-            [
-                NamespaceId::Buffers,
-                NamespaceId::Tables,
-                NamespaceId::Values,
-            ]
-            .iter()
-            .any(|ns| self.tree.resolve(scope, *ns, db_name).is_some())
-        });
-        if bound {
+        // A database wins over a name in scope (`database.table.field`).
+        if !is_database && db_name.is_some_and(|name| self.is_bound(name, scope)) {
             return false;
         }
 
         let table_atom = self.atom_of(table);
+        if self.ctx.schema.is_multi() {
+            return self.resolve_multi_field_access(
+                (db_expr.id, db),
+                (qualifier.id, table),
+                (expr_id, field),
+                mode,
+            );
+        }
         let Some(tid) = self.ctx.schema.resolve_table(&table_atom) else {
             return false;
         };
@@ -8741,6 +8804,139 @@ impl<'a> ResolveWalker<'a> {
         let resolution = self.field_resolution(bsym, field, mode);
         self.references.insert(expr_id, resolution);
         true
+    }
+
+    /// Whether `name` is a record or a value in `scope`.
+    fn is_bound(&self, name: FoldedNameId, scope: ScopeId) -> bool {
+        [
+            NamespaceId::Buffers,
+            NamespaceId::Tables,
+            NamespaceId::Values,
+        ]
+        .iter()
+        .any(|ns| self.tree.resolve(scope, *ns, name).is_some())
+    }
+
+    /// [`Self::resolve_db_qualified_field_access`] with two or more databases.
+    /// Under a qualifier that names a database, `q.t` is the record whatever
+    /// its fields are. Any other qualifier takes the chain only when a table
+    /// that `t` may be has the field, or may have it: a package-qualified type
+    /// has the same shape.
+    fn resolve_multi_field_access(
+        &mut self,
+        (db_node, db): (NodeId, &Identifier),
+        (record_node, table): (NodeId, &Identifier),
+        (expr_id, field): (NodeId, &Identifier),
+        mode: AccessMode,
+    ) -> bool {
+        let schema = self.ctx.schema;
+        let db_atom = self.atom_of(db);
+        let table_atom = self.atom_of(table);
+        let field_atom = self.atom_of(field);
+        if schema.database_named(&db_atom).is_none() {
+            let (candidates, _) = schema.table_candidates(&table_atom);
+            let has_field = candidates.iter().any(|&id| {
+                schema.get_by_id(id).is_some_and(|row| {
+                    matches!(row.resolve_field(&field_atom), FieldResolution::Unique(_))
+                })
+            });
+            if !has_field {
+                return false;
+            }
+        }
+        let written = [db_atom.as_ref(), table_atom.as_ref()].join(".");
+        let span = Span {
+            start: db.span.start,
+            end: table.span.end,
+        };
+        match self.multi_table(&written, span) {
+            MultiTable::One(tid) => {
+                self.suppress([(db_node, db_atom)]);
+                let bsym = self.synth_table_buffer_symbol(tid, &table_atom, table);
+                self.references
+                    .insert(record_node, Resolution::Resolved(bsym));
+                self.bump_count(bsym, AccessMode::Read);
+                let resolution = self.field_resolution(bsym, field, mode);
+                self.references.insert(expr_id, resolution);
+                true
+            }
+            MultiTable::NotKnown => {
+                self.suppress([
+                    (db_node, db_atom),
+                    (record_node, table_atom),
+                    (expr_id, field_atom),
+                ]);
+                true
+            }
+            MultiTable::Absent => false,
+        }
+    }
+
+    /// Resolve the bare name `atom` as a record of a schema of two or more
+    /// databases. `false` when no database holds it and none could.
+    fn resolve_multi_name(
+        &mut self,
+        atom: &OxablAtom,
+        id: &Identifier,
+        expr_id: NodeId,
+        mode: AccessMode,
+    ) -> bool {
+        match self.multi_table(atom, id.span) {
+            MultiTable::One(tid) => {
+                let bsym = self.synth_table_buffer_symbol(tid, atom, id);
+                self.references.insert(expr_id, Resolution::Resolved(bsym));
+                self.bump_count(bsym, mode);
+            }
+            MultiTable::NotKnown => self.suppress([(expr_id, atom.clone())]),
+            MultiTable::Absent => return false,
+        }
+        true
+    }
+
+    /// Record each node as `External`, the state that no rule reports.
+    fn suppress<const N: usize>(&mut self, nodes: [(NodeId, OxablAtom); N]) {
+        for (node, name) in nodes {
+            self.references.insert(
+                node,
+                Resolution::Unresolved {
+                    name,
+                    reason: UnresolvedReason::External,
+                },
+            );
+        }
+    }
+
+    /// The record that `written` at `span` names in a schema of two or more
+    /// databases, kept in [`Semantic::table_resolutions`](crate::Semantic).
+    fn multi_table(&mut self, written: &str, span: Span) -> MultiTable {
+        debug_assert!(self.ctx.schema.is_multi());
+        let Some((Some(resolution), key)) = table_use(self.ctx.schema, written) else {
+            return MultiTable::Absent;
+        };
+        let found = match resolution {
+            TableResolution::One(id) => MultiTable::One(id),
+            TableResolution::Uncertain { .. }
+            | TableResolution::Ambiguous { .. }
+            | TableResolution::NotKnown { .. } => MultiTable::NotKnown,
+        };
+        self.lazy
+            .get_or_insert_with(Default::default)
+            .records
+            .table_resolutions
+            .insert(span, (resolution, key));
+        found
+    }
+
+    /// The table of the record name `written` at `span`, when one is certain.
+    /// One database takes the name or an abbreviation of it.
+    fn record_table(&mut self, written: &str, span: Span) -> Option<TableId> {
+        if !self.ctx.schema.is_multi() {
+            return self.ctx.schema.resolve_table(&fold_atom(written));
+        }
+        match self.multi_table(written, span) {
+            MultiTable::One(id) => Some(id),
+            MultiTable::NotKnown | MultiTable::Absent => None,
+        }
     }
 
     /// Resolve `database.table` where only a record can stand, as in
@@ -10361,6 +10557,16 @@ fn schema_table_named(schema: &oxabl_schema::Schema, atom: &OxablAtom) -> Option
         let bare = strip_db_qualifier(atom)?;
         schema.resolve_table_with_metaschema(&fold_atom(bare))
     })
+}
+
+/// What a record name of a schema of two or more databases is to the walk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MultiTable {
+    One(TableId),
+    /// No finding may rest on the name or on a field read through it.
+    NotKnown,
+    /// No database holds it, and none could.
+    Absent,
 }
 
 /// Strip a leading database qualifier from a dotted table name, returning the

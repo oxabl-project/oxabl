@@ -5,8 +5,8 @@
 use oxabl_ast::Span;
 use oxabl_lexer::oxabl_atom::OxablAtom;
 use oxabl_schema::{
-    Candidates, DatabaseId, DatabaseScope, Lookup, LookupKey, LookupVia, NotKnownReason, Schema,
-    SequenceAnswer, SequenceId, fold_atom,
+    Candidates, DatabaseId, DatabaseScope, KeyScope, Lookup, LookupKey, LookupVia, NotKnownReason,
+    Schema, SequenceAnswer, SequenceId, TableAnswer, TableId, fold_atom,
 };
 use rustc_hash::FxHashMap;
 
@@ -138,11 +138,131 @@ fn unknown_database(schema: &Schema, name: &OxablAtom) -> SequenceUse {
     (Some(resolution), answer.key)
 }
 
+/// What one use of a table name means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TableResolution {
+    One(TableId),
+    /// The known databases give `best`, and the answer is not certain.
+    Uncertain {
+        best: TableId,
+        reason: NotKnownReason,
+    },
+    /// The compiler refuses the name (425).
+    Ambiguous {
+        candidates: Candidates<TableId>,
+        truncated: bool,
+    },
+    NotKnown {
+        candidates: Candidates<TableId>,
+        truncated: bool,
+        reason: NotKnownReason,
+        /// The key of the database that a later layout may add, for a
+        /// qualifier that names none. It goes with the key of the entry.
+        qualifier_key: Option<Box<LookupKey>>,
+    },
+}
+
+/// A use of a table name: what it means, if anything does, and its key.
+pub(crate) type TableUse = (Option<TableResolution>, LookupKey);
+
+/// The use that the record name `written`, `t` or `db.t`, makes of `schema`,
+/// which has two or more databases. `None` for a text that is no such name.
+pub(crate) fn table_use(schema: &Schema, written: &str) -> Option<TableUse> {
+    let (qualifier, table) = match written.split_once('.') {
+        Some((qualifier, table)) => (Some(qualifier), table),
+        None => (None, written),
+    };
+    if qualifier == Some("") || table.is_empty() || table.contains('.') {
+        return None;
+    }
+    let table = fold_atom(table);
+    let Some(qualifier) = qualifier.map(fold_atom) else {
+        let answer = schema.lookup_table(&table, DatabaseScope::Any);
+        let key = answer.key.clone();
+        return Some((
+            table_resolution(schema, &table, answer, NotKnownReason::NoFile),
+            key,
+        ));
+    };
+    let Some(database) = schema.database_named(&qualifier) else {
+        return Some(unknown_qualifier(schema, &table, qualifier));
+    };
+    let answer = schema.lookup_table(&table, DatabaseScope::In(database));
+    let mut key = answer.key.clone();
+    key.via = via(schema, &qualifier, database);
+    let resolution = table_resolution(schema, &table, answer, NotKnownReason::NoFileQualifier);
+    Some((resolution, key))
+}
+
+/// A qualifier that names no database may be an alias of any of them.
+fn unknown_qualifier(schema: &Schema, table: &OxablAtom, qualifier: OxablAtom) -> TableUse {
+    let key = schema.lookup_table(table, DatabaseScope::Any).key;
+    let qualifier_key = LookupKey {
+        scope: KeyScope::In(qualifier),
+        ..key.clone()
+    };
+    let (candidates, truncated) = schema.table_candidates(table);
+    let resolution = TableResolution::NotKnown {
+        candidates,
+        truncated,
+        reason: NotKnownReason::UnknownQualifier,
+        qualifier_key: Some(Box::new(qualifier_key)),
+    };
+    (Some(resolution), key)
+}
+
+/// `None` when no database holds the name and none could.
+fn table_resolution(
+    schema: &Schema,
+    name: &OxablAtom,
+    answer: TableAnswer,
+    unknown: NotKnownReason,
+) -> Option<TableResolution> {
+    let not_known = |candidates, truncated, reason| TableResolution::NotKnown {
+        candidates,
+        truncated,
+        reason,
+        qualifier_key: None,
+    };
+    match answer.lookup {
+        Lookup::One(best) if answer.no_file => Some(TableResolution::Uncertain {
+            best,
+            reason: NotKnownReason::NoFile,
+        }),
+        Lookup::One(id) => Some(TableResolution::One(id)),
+        // Two exact names are refused whatever a database with no file holds.
+        // An abbreviation may be the exact name of a table of that database.
+        Lookup::Ambiguous {
+            candidates,
+            truncated,
+        } if answer.no_file && schema.tables_named(name).len() < 2 => {
+            Some(not_known(candidates, truncated, NotKnownReason::NoFile))
+        }
+        Lookup::Ambiguous {
+            candidates,
+            truncated,
+        } => Some(TableResolution::Ambiguous {
+            candidates,
+            truncated,
+        }),
+        Lookup::NotKnown {
+            candidates,
+            truncated,
+            reason,
+        } => Some(not_known(candidates, truncated, reason)),
+        Lookup::None => answer
+            .no_file
+            .then(|| not_known(Candidates::new(), false, unknown)),
+    }
+}
+
 /// The side tables that the resolve pass fills beside its per-node tables.
 #[derive(Debug, Default)]
 pub struct ResolveRecords {
     /// [`Semantic::lookups`](crate::Semantic::lookups).
     pub lookups: Vec<SemanticLookup>,
+    /// [`Semantic::table_resolutions`](crate::Semantic::table_resolutions).
+    pub table_resolutions: FxHashMap<Span, (TableResolution, LookupKey)>,
     /// [`Semantic::sequence_resolutions`](crate::Semantic::sequence_resolutions).
     pub sequence_resolutions: FxHashMap<Span, (SequenceResolution, LookupKey)>,
 }
