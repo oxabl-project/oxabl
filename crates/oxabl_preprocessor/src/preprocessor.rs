@@ -4096,14 +4096,12 @@ fn arg_ref(bytes: &[u8], open: usize) -> Option<(ArgRef, usize)> {
         return None;
     }
     // An index past `usize::MAX` names no argument, as `usize::MAX` does.
-    let mut index = 0usize;
-    let mut close = open + 1;
-    while let Some(digit) = bytes.get(close).filter(|b| b.is_ascii_digit()) {
-        index = index
+    let close = scan::skip_while(bytes, open + 1, |b| b.is_ascii_digit());
+    let index = bytes[open + 1..close].iter().fold(0usize, |index, digit| {
+        index
             .saturating_mul(10)
-            .saturating_add(usize::from(digit - b'0'));
-        close += 1;
-    }
+            .saturating_add(usize::from(digit - b'0'))
+    });
     (bytes.get(close) == Some(&b'}')).then_some((ArgRef::At(index), close + 1))
 }
 

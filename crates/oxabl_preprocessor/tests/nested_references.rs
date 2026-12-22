@@ -29,6 +29,7 @@ const FILES: &[(&str, &str)] = &[
     ("noarg.i", "nothing"),
     ("l2.i", "second"),
     ("remark.i", "text /* {x.i} */"),
+    ("star.i", "MESSAGE \"{{*}}\"."),
 ];
 
 const NAMES: &str = "&SCOPED-DEFINE b br1\n&SCOPED-DEFINE f-br1 x y\n";
@@ -282,4 +283,16 @@ fn a_comment_of_an_include_inside_a_reference_stays_a_comment() {
         .collect();
     names.sort_unstable();
     assert_eq!(names, ["noarg.i", "remark.i"]);
+}
+
+#[test]
+fn the_length_of_a_string_include_name_counts_the_space_between_arguments() {
+    // A name from `{*}` longer than 4096 bytes names no file, and stays text.
+    let longest = "a".repeat(4096 - "x.i ".len());
+    assert_text(&format!("{{star.i x.i {longest}}}"), "MESSAGE \"xval \".");
+    let longer = format!("{longest}a");
+    assert_text(
+        &format!("{{star.i x.i {longer}}}"),
+        &format!("MESSAGE \"{{x.i {longer}}}\"."),
+    );
 }
