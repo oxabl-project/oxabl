@@ -312,8 +312,8 @@ impl Touch {
         if declared && !self.declared {
             self.first = first;
             self.declared = true;
-        } else if !self.declared && first.span.start < self.first.span.start {
-            self.first = first;
+        } else if !self.declared {
+            self.first = std::cmp::min_by_key(self.first, first, |place| place.span.start);
         }
     }
 }
@@ -461,16 +461,18 @@ impl Items {
     /// tables, then the sequences, the fields and the indexes, as a file with
     /// no change merges all of them.
     fn merge_before(&mut self, fold: &mut Fold<'_>, schema: &mut Schema, before: u32) {
-        while let Some(table) = self.tables.next_if(|t| t.source.span.start < before) {
+        let run = ..before;
+        let in_run = |source: FileSpan| run.contains(&source.span.start);
+        while let Some(table) = self.tables.next_if(|t| in_run(t.source)) {
             merge_table(fold, schema, table);
         }
-        while let Some(sequence) = self.sequences.next_if(|s| s.source.span.start < before) {
+        while let Some(sequence) = self.sequences.next_if(|s| in_run(s.source)) {
             merge_sequence(fold, schema, sequence);
         }
-        while let Some(pending) = self.fields.next_if(|p| p.field.source.span.start < before) {
+        while let Some(pending) = self.fields.next_if(|p| in_run(p.field.source)) {
             merge_field(fold, schema, pending);
         }
-        while let Some(pending) = self.indexes.next_if(|p| p.index.source.span.start < before) {
+        while let Some(pending) = self.indexes.next_if(|p| in_run(p.index.source)) {
             merge_index(fold, schema, pending);
         }
     }

@@ -190,3 +190,19 @@ fn a_renamed_table_is_declared_by_the_file_only_when_the_file_declares_what_it_r
     assert_eq!(extended(&view), Vec::<String>::new());
     assert_eq!(tables(&view), [table("z", &[], &[], 10)]);
 }
+
+#[test]
+fn an_extended_table_is_where_the_file_names_it_first() {
+    // The index is folded after the field, and is written before it.
+    let view = after(&[
+        A,
+        "ADD INDEX \"ix\" ON \"t\"\n  INDEX-FIELD \"a\"\nADD FIELD \"x\" OF \"t\" AS integer\n",
+    ]);
+    assert_eq!(tables(&view), [table("t", &["x"], &["ix"], 10)]);
+}
+
+#[test]
+fn a_declared_table_is_where_its_add_table_is() {
+    let view = after(&["ADD FIELD \"x\" OF \"t\" AS integer\nADD TABLE \"t\"\n"]);
+    assert_eq!(tables(&view), [table("t", &["x"], &[], 42)]);
+}
