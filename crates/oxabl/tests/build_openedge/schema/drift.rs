@@ -17,6 +17,7 @@ use oxabl::build::worker::random::build_id;
 use oxabl::build::worker::{Cancel, Pool, PoolSpec, SchemaDir};
 
 use crate::common::openedge::compile::{Options, compile_workspace_with};
+use crate::common::parity::MULTI_DATABASE;
 use crate::setup;
 
 /// Long enough for a dump of a real database.
@@ -86,16 +87,22 @@ fn the_databases_match_their_own_dump_and_a_changed_file_is_drift() {
         .expect("the dump ends with a trailer");
     let (tables, end) = text.split_at(trailer);
     workspace.write(&first, &format!("{tables}{PROBE_TABLE}{end}"));
+    // A project of two databases names the table with the database of its file.
+    let multi = target.databases.len() > 1 && std::env::var_os(MULTI_DATABASE).is_some();
+    let probe = match multi {
+        true => format!("{}.oxabl_drift_probe", target.databases[0]),
+        false => "oxabl_drift_probe".to_string(),
+    };
     let drift = workspace.build(&["--schema-drift"], 1);
     let out = String::from_utf8_lossy(&drift.stdout);
     assert!(
-        out.contains("- table oxabl_drift_probe"),
+        out.contains(&format!("- table {probe}")),
         "the table that only the file has is reported:\n{out}"
     );
     assert!(
-        out.contains("oxabl_drift_probe: configured files only"),
+        out.contains(&format!("{probe}: configured files only")),
         "and no database holds it:\n{out}"
     );
     let physical = workspace.build(&["--schema-drift", "--physical"], 1);
-    assert!(String::from_utf8_lossy(&physical.stdout).contains("- table oxabl_drift_probe"));
+    assert!(String::from_utf8_lossy(&physical.stdout).contains(&format!("- table {probe}")));
 }
