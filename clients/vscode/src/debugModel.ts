@@ -291,6 +291,7 @@ export function derivedFields(
   const env = agentPropath ? withoutStartup : environment;
   // With an agent, the PROPATH is the agent's: the PROPATH of oxabl.toml is not part of the session.
   const fields: DebugConfig = agentPropath ? { command, cwd: launch.cwd, env } : { command, cwd: launch.cwd, env, propath: launch.propath };
+  Object.assign(fields, containerMap(launch));
   if ("class" in target) {
     fields.class = target.class;
   } else if (launch.program === null) {
@@ -299,6 +300,12 @@ export function derivedFields(
     fields.program = launch.program;
   }
   return propathWordAt === undefined ? { fields, dropped } : { fields, propathWordAt, dropped };
+}
+
+/** The path map of a session whose AVM names the project directory as another one: none for a root that the adapter cannot map. */
+function containerMap({ cwd, workerRoot }: Launch): DebugConfig {
+  const absolute = workerRoot !== null && (path.posix.isAbsolute(workerRoot) || path.win32.isAbsolute(workerRoot));
+  return absolute && workerRoot !== cwd ? { root: workerRoot, pathMappings: [{ localRoot: cwd, remoteRoot: workerRoot }] } : {};
 }
 
 /** The words that open a connection and take a value or not, as the AVM reads them after `-db`. */
@@ -455,7 +462,10 @@ export function withoutConnections(command: string[]): { command: string[]; drop
 export function merge(config: DebugConfig, derived: DebugConfig): DebugConfig {
   const { program: _program, env, ...own } = config;
   const set = Object.fromEntries(Object.entries(own).filter(([, value]) => value !== undefined && value !== null));
-  return { ...derived, ...set, env: { ...(derived.env as Record<string, string> | undefined), ...(isStringMap(env) ? env : {}) } };
+  // A pair of the person is their whole map: a derived pair beside it could name another root for the same directory.
+  const { pathMappings, ...rest } = derived;
+  const base = "localRoot" in set || "remoteRoot" in set || pathMappings === undefined ? rest : derived;
+  return { ...base, ...set, env: { ...(derived.env as Record<string, string> | undefined), ...(isStringMap(env) ? env : {}) } };
 }
 
 /**

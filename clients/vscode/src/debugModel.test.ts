@@ -44,6 +44,7 @@ const launch: Launch = {
   program: "a.p",
   tool: null,
   propath: ["/w/build/r", "/w/src"],
+  workerRoot: null,
   programAt: [5],
   parameterFiles: ["/w/db.pf"],
   warnings: [],
@@ -67,6 +68,29 @@ describe("derivedFields", () => {
       propath: ["/w/build/r", "/w/src"],
       program: "a.p",
     });
+  });
+
+  it("maps the project directory to the worker root of a session in a container", () => {
+    const inContainer = { ...launch, workerRoot: "/work" };
+    expect(fieldsOf(derivedFields(inContainer, { program: "a.p" }))).toMatchObject({
+      root: "/work",
+      pathMappings: [{ localRoot: "/w", remoteRoot: "/work" }],
+    });
+    // No map when the AVM names the files as this machine does, or when the root is no absolute path.
+    for (const workerRoot of [null, "/w", "work"]) {
+      const fields = fieldsOf(derivedFields({ ...launch, workerRoot }, { program: "a.p" }));
+      expect(fields, String(workerRoot)).not.toHaveProperty("pathMappings");
+      expect(fields, String(workerRoot)).not.toHaveProperty("root");
+    }
+  });
+
+  it("leaves the path map to a launch configuration that has one", () => {
+    const derived = fieldsOf(derivedFields({ ...launch, workerRoot: "/work" }, { program: "a.p" }));
+    const own = [{ localRoot: "/w/src", remoteRoot: "/other" }];
+    expect(merge({ pathMappings: own }, derived).pathMappings).toEqual(own);
+    const pair = merge({ localRoot: "/w", remoteRoot: "/other" }, derived);
+    expect(pair).not.toHaveProperty("pathMappings");
+    expect(pair).toMatchObject({ localRoot: "/w", remoteRoot: "/other" });
   });
 
   it("names the class, not the placeholder program, for a class", () => {

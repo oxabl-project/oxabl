@@ -931,7 +931,7 @@ provider runs `oxabl run --root <root> --print-command --json --mode batch [--co
 the adapter keeps the standard input of the AVM for its start key, so a character session cannot
 be debugged. It replaces the word that `oxabl run` placed after `-p` (`program_at`) by `{wrapper}`
 and gives the adapter `command`, `cwd`, `propath`, `env` (without `PROPATH`, which the adapter sets
-from `propath`) and `program` (the name as the AVM sees it). A command in which the program is not
+from `propath`) and `program` (the name as the AVM sees it). When `oxabl run` reports a `worker_root` that is an absolute path and is not `cwd`, the provider also gives `root` (that path) and `pathMappings` (the project directory to it), so the editor's files and the AVM's files match with no hand-written map. A configuration with its own `localRoot` and `remoteRoot` gets no derived `pathMappings`. A command in which the program is not
 a single word after `-p` (a `[run].command` in another form) gives an error that asks for a
 `command` in `launch.json`, so a wrong word is never replaced. For `docker exec` and `podman exec`
 the provider adds `-e PROPATH={propath}` after `exec`: the variable of the process does not reach
@@ -970,10 +970,10 @@ After the person agrees, the extension gives the adapter the hash of the instanc
 **The path map.** `pathMappings` (a list of `{localRoot, remoteRoot}`), or one pair as `localRoot` and
 `remoteRoot`, maps the paths of this machine to the paths of the AVM for a launch and an attach; with
 none, the editor names the files as the AVM sees them, and `cwd` and `root` make no pair. The derived
-configuration adds no map, so a project whose AVM runs in a container (the paths differ) needs
-`pathMappings` in `launch.json`: the snippet **oxabl: Launch in a container** has
-`[{"localRoot": "${workspaceFolder}", "remoteRoot": "<root>"}]`. A derived map, from a container worker
-root that `oxabl run` reports, is not done.
+configuration has the map when `oxabl.toml` sets `[build.workers].root` ("The CLI resolves the command,
+the adapter starts it"), so a container needs no hand-written map. The snippet **oxabl: Launch in a
+container** writes its own `command`, so it has `[{"localRoot": "${workspaceFolder}", "remoteRoot":
+"<root>"}]` itself.
 
 **A derived container command.** A command from `oxabl.toml` that is `docker exec` or `podman exec`
 has no `wrapperPath`: the adapter would write the wrapper in a temporary directory of this machine,

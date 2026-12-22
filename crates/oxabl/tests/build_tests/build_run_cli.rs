@@ -634,6 +634,24 @@ fn the_parameter_files_are_reported_as_paths_on_this_host() {
 }
 
 #[test]
+fn the_worker_root_is_reported_only_when_the_project_sets_one() {
+    let workspace = project("");
+    let worker_root = || {
+        let output = run(oxabl(&workspace, &["--print-command", "--json", "src/a.p"]));
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        let launch: Value = serde_json::from_str(&stdout(&output)).unwrap();
+        launch["worker_root"].clone()
+    };
+    assert_eq!(worker_root(), Value::Null);
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    workspace.write(
+        "oxabl.toml",
+        &config.replace("[build.workers]\n", "[build.workers]\nroot = \"/work\"\n"),
+    );
+    assert_eq!(worker_root(), Value::from("/work"));
+}
+
+#[test]
 fn control_and_direction_characters_are_written_out_in_the_printed_command() {
     let workspace = project("");
     let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();

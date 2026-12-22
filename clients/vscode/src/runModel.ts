@@ -20,6 +20,8 @@ export interface Launch {
   program: string | null;
   tool: string | null;
   propath: string[];
+  /** The workspace root as the AVM sees it, when `oxabl.toml` sets one: the AVM runs in a container or on another machine. */
+  workerRoot: string | null;
   /** The indexes in `command` of the program name, where `oxabl run` put it. */
   programAt: number[];
   /** The files that `-pf` names, on this host: what they hold is part of what runs. */
@@ -42,7 +44,7 @@ export function parseLaunch(stdout: string): Launch | undefined {
   } catch {
     return undefined;
   }
-  const { command, env, cwd, mode, program, tool, propath, program_at, parameter_files, warnings } = value ?? {};
+  const { command, env, cwd, mode, program, tool, propath, worker_root, program_at, parameter_files, warnings } = value ?? {};
   if (!isStrings(command) || command.length === 0 || !isStringMap(env) || typeof cwd !== "string" || typeof mode !== "string" || !isStrings(propath)) {
     return undefined;
   }
@@ -54,6 +56,7 @@ export function parseLaunch(stdout: string): Launch | undefined {
     program: typeof program === "string" ? program : null,
     tool: typeof tool === "string" ? tool : null,
     propath,
+    workerRoot: typeof worker_root === "string" ? worker_root : null,
     programAt: Array.isArray(program_at) ? program_at.filter((at): at is number => Number.isInteger(at)) : [],
     parameterFiles: isStrings(parameter_files) ? parameter_files : [],
     warnings: isStrings(warnings) ? warnings : [],
