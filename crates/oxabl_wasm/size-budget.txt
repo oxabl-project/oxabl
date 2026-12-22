@@ -6,4 +6,5 @@
 # table that the catalog replaced. With the catalog it is 8,597,003 bytes, 304,062 under master's
 # 8,901,065: met (`docs/design/builtin-data-layout.md`, "Cost").
 # The gzip size has its own file, size-budget-gzip.txt, with the same band.
-8597003
+# The number below also holds the strict rules and the class name rules (89 KB).
+8685976
