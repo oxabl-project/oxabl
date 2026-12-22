@@ -15,7 +15,7 @@
 
 use std::path::PathBuf;
 
-use oxabl_bench::alloc::{Counting, measure};
+use oxabl_bench::alloc::{Counting, measure_here};
 use oxabl_pipeline::{LintPipeline, PipelineConfig};
 use oxabl_workspace::InMemoryFileSystem;
 
@@ -59,7 +59,7 @@ fn run(findings: usize, procedures: usize) -> (u64, usize, usize) {
     let root = root_of(procedures);
     // One run first, so the lazy statics and the rule registry are not counted.
     let _ = pipeline.run(&root);
-    let (result, usage) = measure(|| pipeline.run(&root));
+    let (result, usage) = measure_here(|| pipeline.run(&root));
     let rows = result.include_origin();
     let expansions = rows.iter().map(|row| row.expansions.len()).sum();
     (usage.allocations, rows.len(), expansions)
