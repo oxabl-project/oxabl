@@ -13,6 +13,8 @@ use oxabl_ast::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
+use oxabl_common::test_tally;
+
 use crate::events::{self, Callee, Effect, Effects, Guards, Place, PoolRef, Receiver};
 use crate::model::{EscapeKind, ObjectKind};
 
@@ -456,6 +458,7 @@ impl<'a> FileIndex<'a> {
             return Passed::Unknown;
         };
         self.budget.set(left);
+        test_tally::count(test_tally::CALLEE_READ);
         self.reading.borrow_mut().push((unit, pos));
         let fate = self.read_fate(unit, pos, depth);
         self.reading.borrow_mut().pop();

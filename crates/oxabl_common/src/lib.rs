@@ -11,6 +11,7 @@ mod security_policy;
 mod source_map;
 pub mod stack;
 mod stderr;
+pub mod stopwatch;
 mod system_handles;
 mod test_counts;
 #[doc(hidden)]

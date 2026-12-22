@@ -2,8 +2,9 @@
 //! database, whether the image that the last build stored still holds; the
 //! databases whose image does not are imaged.
 
+use oxabl_common::stopwatch::Stopwatch;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::error::WorkerError;
 use super::imaging::{image_databases, raw_digests};
@@ -110,7 +111,7 @@ pub fn start(
         .collect();
     if !need.is_empty() {
         let names: Vec<String> = need.iter().map(|at| databases[*at].clone()).collect();
-        let imaging = Instant::now();
+        let imaging = Stopwatch::start();
         let made = {
             let mut alive = subset(sessions, &live);
             if alive.is_empty() {
@@ -120,7 +121,7 @@ pub fn start(
             }
             image_databases(&mut alive, &names, timeout)?
         };
-        schemas.imaging_ms = imaging.elapsed().as_millis() as u64;
+        schemas.imaging_ms = imaging.elapsed_ms();
         let after = pass(sessions, &mut live, &names, restart, timeout, &mut schemas)?.ok();
         for ((at, ldb), image) in need.iter().zip(&names).zip(made) {
             let pinned = before
@@ -177,12 +178,12 @@ fn pass(
     timeout: Duration,
     schemas: &mut Schemas,
 ) -> Result<Result<Vec<RawDigest>, String>, WorkerError> {
-    let passing = Instant::now();
+    let passing = Stopwatch::start();
     let (digests, failed) = {
         let mut alive = subset(sessions, live);
         raw_digests(&mut alive, databases, timeout)
     };
-    schemas.raw_ms += passing.elapsed().as_millis() as u64;
+    schemas.raw_ms += passing.elapsed_ms();
     let mut gone = Vec::new();
     for (at, error) in failed {
         if matches!(error, WorkerError::Cancelled) {

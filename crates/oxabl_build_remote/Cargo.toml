@@ -8,6 +8,7 @@ repository = "https://github.com/oxabl-project/oxabl/crates/oxabl_build_remote"
 
 [dependencies]
 oxabl_build = { path = "../oxabl_build", version = "0.13.0" }
+oxabl_common = { path = "../oxabl_common", version = "5.0.0" }
 base64 = "0.22"
 oxabl-cache-client.workspace = true
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }

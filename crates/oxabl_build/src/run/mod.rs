@@ -20,10 +20,11 @@ mod types;
 mod upload;
 mod yielding;
 
+use oxabl_common::stopwatch::Stopwatch;
 use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use oxabl_common::catch_panic;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -66,7 +67,7 @@ pub fn build(
     workspace: &BuildWorkspace,
     request: BuildRequest<'_>,
 ) -> Result<BuildReport, BuildError> {
-    let started_at = Instant::now();
+    let started_at = Stopwatch::start();
     let started_ns = crate::refresh::now_ns();
     let options = compile_options(&workspace.config.build)?;
     let policy = Policy::resolve(request.mode, &workspace.config.build.verify)?;
@@ -106,7 +107,7 @@ pub fn build(
     let paths = PathMap::new(root, settings.dlc.as_deref());
     let keys = plan.keys.as_ref().expect("a build computes keys");
 
-    let pruning = Instant::now();
+    let pruning = Stopwatch::start();
     let mut recorder = Recorder::new(store, root);
     // The plan's identity holds the files the startup program reads.
     let identity = keys
@@ -157,7 +158,7 @@ pub fn build(
         pool.shutdown();
         return Err(error);
     }
-    setup.prune_ms = ms(pruning);
+    setup.prune_ms = pruning.elapsed_ms();
 
     let mut infos: FxHashMap<u32, UnitInfo> = FxHashMap::default();
     for entry in &plan.rebuild {
@@ -314,7 +315,7 @@ pub fn build(
         fatal: None,
         scratch: Scratch::new(outcome.names.len()),
     };
-    let setup_ms = started_at.elapsed().as_millis() as u64;
+    let setup_ms = started_at.elapsed_ms();
     state.emit(&Event::BuildStarted {
         build: &spec.build_id,
         units: outcome.units.len(),
@@ -395,7 +396,7 @@ pub fn build(
             environment: identity.to_hex().to_string(),
             setup_ms,
             setup,
-            elapsed_ms: started_at.elapsed().as_millis() as u64,
+            elapsed_ms: started_at.elapsed_ms(),
         },
     );
     report.cache = cache_report;
@@ -443,10 +444,6 @@ fn kept_messages(
             (!row.messages.is_empty()).then(|| (path.clone(), row.messages.clone()))
         })
         .collect()
-}
-
-pub(crate) fn ms(since: Instant) -> u64 {
-    since.elapsed().as_millis() as u64
 }
 
 /// The `[build.compile]` pairs for the worker. The worker writes `languages`
