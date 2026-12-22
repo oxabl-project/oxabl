@@ -21,6 +21,12 @@ use super::names::Wanted;
 use super::rank::{fit, nearness};
 use super::{Candidate, CompletionBase, Engine, ItemData, ItemKind, base};
 
+/// The count of one table name that completion spells, in test builds.
+pub const SPELLED: &str = "completion.spelled";
+
+/// The count of one replay of the bindings to the cursor, in test builds.
+pub const REPLAYED: &str = "completion.replayed";
+
 /// One database of a schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DatabaseRef<'s> {
@@ -136,11 +142,15 @@ pub(super) struct Speller {
     taken: HashSet<String>,
     /// A base class that was not read can declare a buffer of any name.
     unread_base: bool,
+    /// The base is of an older text that differs before the word at the
+    /// cursor, so its bindings may not be the ones of the current text.
+    stale_bindings: bool,
 }
 
 impl Speller {
     /// How to write table `id` at the cursor so that it means this table.
     pub(super) fn write<'s>(&self, schema: &'s Schema, id: TableId) -> &'s str {
+        oxabl_common::test_tally::count(SPELLED);
         let Some(table) = schema.get_by_id(id) else {
             return "";
         };
@@ -151,13 +161,19 @@ impl Speller {
         } else {
             &self.places
         };
-        let qualified = places.iter().any(|bindings| {
-            let place = Place {
-                bindings,
-                in_scope: &in_scope,
-            };
-            spelling(schema, id, &place) == Spelling::Qualified
-        });
+        let shared = self.stale_bindings
+            && !matches!(
+                schema.lookup_table(&table.name, DatabaseScope::Any).lookup,
+                Lookup::One(_)
+            );
+        let qualified = shared
+            || places.iter().any(|bindings| {
+                let place = Place {
+                    bindings,
+                    in_scope: &in_scope,
+                };
+                spelling(schema, id, &place) == Spelling::Qualified
+            });
         if qualified {
             schema.qualified_name(id)
         } else {
@@ -181,7 +197,11 @@ impl Speller {
 }
 
 impl Engine<'_, '_, '_, '_> {
-    pub(super) fn speller(&self) -> Speller {
+    pub(super) fn speller(&self) -> &Speller {
+        self.speller.get_or_init(|| self.new_speller())
+    }
+
+    fn new_speller(&self) -> Speller {
         let mut speller = Speller::default();
         let Some((base, mapped)) = self.based() else {
             return speller;
@@ -190,9 +210,22 @@ impl Engine<'_, '_, '_, '_> {
         if !schema.is_multi() {
             return speller;
         }
+        speller.stale_bindings = mapped
+            .changed
+            .is_some_and(|(from, _)| from < self.found.word_start);
         let semantic = &base.navigation.model.semantic;
-        for place in &mapped.places {
+        // The bindings stop before the word, which the base can hold in part:
+        // it must not bind a table for its own spelling.
+        let before = if mapped.word_places.is_empty() {
+            &mapped.places
+        } else {
+            &mapped.word_places
+        };
+        for place in before {
+            oxabl_common::test_tally::count(REPLAYED);
             speller.places.extend(semantic.bindings_at(schema, *place));
+        }
+        for place in &mapped.places {
             self.take_names(base, *place, &mut speller);
         }
         speller
@@ -201,12 +234,7 @@ impl Engine<'_, '_, '_, '_> {
     /// The default buffers among `names`, with two or more databases: the one
     /// that a `FOR` block declares is written as its table, and two or more of
     /// one name, which no symbol holds, are one item each.
-    pub(super) fn default_buffers(
-        &self,
-        wanted: Wanted,
-        speller: &Speller,
-        names: &mut Vec<Candidate>,
-    ) {
+    pub(super) fn default_buffers(&self, wanted: Wanted, names: &mut Vec<Candidate>) {
         let schema = self.schema();
         let Some((base, _)) = self.based() else {
             return;
@@ -226,7 +254,11 @@ impl Engine<'_, '_, '_, '_> {
                 && let Some(table) = schema.get_by_id(id)
             {
                 item.label = table.display_name.clone();
-                item.insert = speller.write(schema, id).to_string();
+                item.insert = String::new();
+                item.data = ItemData::Spelled {
+                    table: id.raw(),
+                    symbol: Some(raw),
+                };
             }
         }
         // A default buffer is no table of `FOR`, and a `LIKE` reads a table.
@@ -237,13 +269,16 @@ impl Engine<'_, '_, '_, '_> {
         if !takes {
             return;
         }
-        names.extend(speller.many(schema).map(|(id, table)| Candidate {
+        names.extend(self.speller().many(schema).map(|(id, table)| Candidate {
             label: table.display_name.clone(),
-            insert: speller.write(schema, id).to_string(),
+            insert: String::new(),
             kind: ItemKind::Struct,
             detail: Some(format!("Buffer for {}", schema.qualified_name(id))),
             snippet: false,
-            data: ItemData::Table(id.raw()),
+            data: ItemData::Spelled {
+                table: id.raw(),
+                symbol: None,
+            },
             fit: fit::OTHER,
             nearness: nearness::SCOPE,
         }));

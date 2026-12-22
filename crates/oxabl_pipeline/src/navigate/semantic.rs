@@ -10,7 +10,7 @@ use std::path::Path;
 
 use oxabl_common::VirtualSpan;
 use oxabl_index::search;
-use oxabl_schema::fold_atom;
+use oxabl_schema::{DatabaseScope, Lookup, fold_atom};
 use oxabl_semantic::{Resolution, ScopeKind, SiteTarget, SymbolFlags, SymbolId, SymbolKind};
 
 use oxabl_ast::NodeId;
@@ -295,13 +295,26 @@ impl Navigation<'_, '_> {
         let names = semantic
             .table_resolutions
             .keys()
-            .chain(semantic.unanswered_lookups.iter().map(|(span, _)| span));
+            .map(|span| (span, true))
+            .chain(
+                semantic
+                    .unanswered_lookups
+                    .iter()
+                    .map(|(span, _)| (span, false)),
+            );
         // Each name that has a qualifier, with the length of the qualifier.
         let qualified: FxHashMap<VirtualSpan, u32> = names
-            .filter_map(|span| {
+            .filter_map(|(span, resolved)| {
                 let span = VirtualSpan::new(span.start, span.end);
                 let (database, _) = self.text(span)?.split_once('.')?;
-                schema.database_named(&fold_atom(database))?;
+                let database_name = fold_atom(database);
+                schema.database_named(&database_name)?;
+                // A name that did not resolve through the qualifier can be a
+                // field of a table that has the name of the database.
+                let table = || schema.lookup_table(&database_name, DatabaseScope::Any);
+                if !resolved && !matches!(table().lookup, Lookup::None) {
+                    return None;
+                }
                 Some((span, u32::try_from(database.len()).ok()?))
             })
             .collect();

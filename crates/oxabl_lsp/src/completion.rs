@@ -431,7 +431,7 @@ fn render(
                     "member": data.name,
                 })),
                 // The answer moved it to `additional_edits`.
-                ItemData::Using(_) => None,
+                ItemData::Using(_) | ItemData::Spelled { .. } => None,
             };
             let additional = item
                 .additional_edits

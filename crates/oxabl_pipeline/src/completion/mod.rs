@@ -29,6 +29,7 @@ mod snippets;
 pub(crate) mod tokens;
 pub(crate) mod types;
 
+use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -40,6 +41,7 @@ use oxabl_workspace::{DirEntry, FileSystem};
 pub use call_fill::{
     CallArguments, CallFillRequest, DeclaredCallees, ItemAction, OpenedCall, fill_call, open_call,
 };
+pub use databases::{REPLAYED, SPELLED};
 pub use handles::{STORED_AT, reference_documentation};
 pub use header::{ClassHeader, class_header};
 pub use listing_cache::{CachedListing, LISTING_TTL, ListingCache, MAX_LISTINGS};
@@ -268,6 +270,13 @@ pub enum ItemData {
     /// insertion to [`CompletionItem::additional_edits`]; resolve reads no
     /// data of it.
     Using(Box<Insertion>),
+    /// A table name that is not written yet: the answer spells it for the
+    /// items that it keeps, and gives each the data of `symbol`, or else of
+    /// `table`. No item of an answer has it.
+    Spelled {
+        table: u32,
+        symbol: Option<u32>,
+    },
     /// An attribute or a method of a handle type, or a member of a built-in
     /// class, by a key that [`reference_documentation`] reads. It needs no
     /// base: the tables are static.
@@ -407,7 +416,7 @@ pub fn complete(
             text,
             &tokens,
             at,
-            found.window_start,
+            &found,
             reference,
         )?),
         None => None,
@@ -419,6 +428,8 @@ pub fn complete(
         tokens: &tokens,
         found: &found,
         case,
+        speller: OnceCell::new(),
+        table_choice: OnceCell::new(),
     };
     let (candidates, incomplete) = engine.collect()?;
     Some(engine.finish(candidates, incomplete, word, cursor))
@@ -537,6 +548,10 @@ struct Engine<'e, 'b, 's, 'a> {
     tokens: &'e tokens::TokenStream<'e>,
     found: &'e Found,
     case: Case,
+    /// Made once, as it replays the bindings to the cursor.
+    speller: OnceCell<databases::Speller>,
+    /// The choice of tables that the snippets share.
+    table_choice: OnceCell<Option<String>>,
 }
 
 impl Engine<'_, '_, '_, '_> {
@@ -808,16 +823,22 @@ impl Engine<'_, '_, '_, '_> {
             items: ranked
                 .into_iter()
                 .map(|(sort_text, candidate)| {
-                    let (data, additional_edits) = match candidate.data {
-                        ItemData::Using(edit) => (ItemData::None, vec![*edit]),
-                        data => (data, Vec::new()),
+                    let (data, insert, additional_edits) = match candidate.data {
+                        ItemData::Using(edit) => (ItemData::None, candidate.insert, vec![*edit]),
+                        ItemData::Spelled { table, symbol } => {
+                            let id = oxabl_schema::TableId::new(table);
+                            let insert = self.speller().write(self.schema(), id).to_string();
+                            let data = symbol.map_or(ItemData::Table(table), ItemData::Symbol);
+                            (data, insert, Vec::new())
+                        }
+                        data => (data, candidate.insert, Vec::new()),
                     };
                     let mut item = CompletionItem {
                         label: candidate.label,
                         kind: candidate.kind,
                         detail: candidate.detail,
                         sort_text,
-                        insert: candidate.insert,
+                        insert,
                         snippet: candidate.snippet,
                         data,
                         action: ItemAction::None,

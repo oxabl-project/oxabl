@@ -422,6 +422,7 @@ impl UsageIndex {
                 .filter(move |name| name.field.is_none() && name.sequence == sequence);
             listed.map(|name| name.table.as_str()).collect::<Vec<_>>()
         };
+        oxabl_common::test_tally::count(oxabl_common::test_tally::SCHEMA_WITH_NAMES);
         Some(schema.with_names(&of(false), &of(true)))
     }
 }

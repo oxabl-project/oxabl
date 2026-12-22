@@ -652,3 +652,138 @@ fn a_database_with_no_file_makes_every_table_name_qualified() {
         pairs(&[("Database table, crm", "crm.Lead")])
     );
 }
+
+/// The base binds `Customer` to the table of `crm`, and an edit before the
+/// cursor binds it to the other one before a new analysis: the plain name
+/// would mean the other table.
+#[test]
+fn an_edit_before_the_cursor_of_a_stale_base_keeps_the_database_of_a_name() {
+    let mut ws = two_copies().start_multi();
+    let cursor = ws.open_marked(
+        "main.p",
+        "/* OXABL-TEST-HOLD:completion.refresh */\n\
+         FIND FIRST crm.Customer.\n\
+         FIND NEXT |.\n",
+    );
+    let first = ws.complete_at("main.p", cursor, None);
+    assert_eq!(
+        tables_named(first.list(), "Customer"),
+        pairs(&[
+            ("Database table, shop", "shop.Customer"),
+            ("Database table, crm", "Customer"),
+        ])
+    );
+
+    // `crm` becomes `shop` on the line before the cursor.
+    ws.change("main.p", 2, (1, 11), (1, 14), "shop");
+    let stale = ws.complete_at("main.p", cursor, None);
+    assert!(stale.list().incomplete, "{}", stale.list().summary());
+    assert_eq!(
+        tables_named(stale.list(), "Customer"),
+        pairs(&[
+            ("Database table, shop", "shop.Customer"),
+            ("Database table, crm", "crm.Customer"),
+        ])
+    );
+    assert_eq!(
+        tables_named(stale.list(), "Lead"),
+        pairs(&[("Database table, crm", "Lead")])
+    );
+
+    // An edit after the cursor alone changes no binding at it.
+    ws.change("main.p", 3, (1, 11), (1, 15), "crm");
+    ws.change("main.p", 4, (3, 0), (3, 0), "MESSAGE 1.\n");
+    let after = ws.complete_at("main.p", cursor, None);
+    assert!(after.list().incomplete, "{}", after.list().summary());
+    assert_eq!(
+        tables_named(after.list(), "Customer"),
+        tables_named(first.list(), "Customer")
+    );
+}
+
+/// `cust` abbreviates one table of `dbb` and two of `dba`, so the analysis of
+/// the partial word binds the table of `dbb`. The word does not bind for its
+/// own spelling: with the whole name written, `Customer` is of two databases.
+#[test]
+fn the_word_under_the_cursor_binds_no_table_for_its_own_spelling() {
+    const DBA: &str = "ADD TABLE \"Customer\"\nADD FIELD \"a\" OF \"Customer\" AS integer\n\
+                       ADD TABLE \"CustOrder\"\nADD FIELD \"a\" OF \"CustOrder\" AS integer\n";
+    const DBB: &str = "ADD TABLE \"Customer\"\nADD FIELD \"b\" OF \"Customer\" AS integer\n";
+    let files = || {
+        Files::config_a(Case::Upper)
+            .file(
+                "oxabl.toml",
+                "[workspace]\nname = \"complete\"\n\
+                 [workspace.sources]\ninclude_paths = [\".\"]\n\
+                 [workspace.schema]\nfiles = [\"db/dba.df\", \"db/dbb.df\"]\n\
+                 [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n\
+                 [workspace.style]\nkeyword_case = \"Uppercase\"\n",
+            )
+            .file("db/dba.df", DBA)
+            .file("db/dbb.df", DBB)
+    };
+    let both = pairs(&[
+        ("Database table, dba", "dba.Customer"),
+        ("Database table, dbb", "dbb.Customer"),
+    ]);
+    for marked in [
+        "FIND FIRST cust|.\n",
+        "FIND FIRST cu|st.\n",
+        "FOR EACH cust|:\nEND.\n",
+    ] {
+        let answer = files().start_multi().complete("main.p", marked);
+        // A `FOR` header also lists the buffer that it declares.
+        let (tables, buffers): (BTreeSet<_>, BTreeSet<_>) = tables_named(answer.list(), "Customer")
+            .into_iter()
+            .partition(|(detail, _)| detail.starts_with("Database table"));
+        assert_eq!(tables, both, "{marked}");
+        assert!(
+            buffers.iter().all(|(_, insert)| insert != "Customer"),
+            "{marked}: {buffers:?}"
+        );
+    }
+
+    // An earlier statement does bind it.
+    let answer = files()
+        .start_multi()
+        .complete("main.p", "FIND FIRST cust.\nFIND NEXT cust|.\n");
+    assert_eq!(
+        tables_named(answer.list(), "Customer"),
+        pairs(&[
+            ("Database table, dba", "dba.Customer"),
+            ("Database table, dbb", "Customer"),
+        ])
+    );
+}
+
+/// `Cust` abbreviates a table of each database. The default buffer that the
+/// first statement binds decides it, for every definition that names it.
+#[test]
+fn an_abbreviation_after_a_default_buffer_names_one_table_in_each_definition() {
+    let cases = [
+        "DEFINE BUFFER b FOR Cust.\nDISPLAY b.|\n",
+        "DEFINE TEMP-TABLE tt LIKE Cust.\nDISPLAY tt.|\n",
+        "PROCEDURE p:\nFIND FIRST crm.Customer.\n\
+         DEFINE PARAMETER BUFFER pb FOR Cust.\nDISPLAY pb.|\nEND PROCEDURE.\n",
+    ];
+    for case in cases {
+        let marked = match case.starts_with("PROCEDURE") {
+            true => case.to_string(),
+            false => format!("FIND FIRST crm.Customer.\n{case}"),
+        };
+        let answer = two_copies()
+            .file(
+                "db/shop.df",
+                "ADD TABLE \"Customer\"\nADD FIELD \"ShopOnly\" OF \"Customer\" AS integer\n",
+            )
+            .file(
+                "db/crm.df",
+                "ADD TABLE \"Customer\"\nADD FIELD \"CrmOnly\" OF \"Customer\" AS integer\n",
+            )
+            .start_multi()
+            .complete("main.p", &marked);
+        let list = answer.list();
+        list.contains(FIELD, &["CrmOnly"]);
+        list.lacks(&["ShopOnly"]);
+    }
+}

@@ -27,6 +27,7 @@ import {
   databaseTitle,
   fileKey,
   logicalDatabases,
+  pageDatabase,
 } from "./schemaModel";
 import { LatestRender, isCancelledCode } from "./latestRender";
 import {
@@ -132,12 +133,12 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
   private readonly subscriptions: vscode.Disposable[];
   private readonly panels = new Map<
     string,
-    { panel: vscode.WebviewPanel; scope: string; db: string; logicalName?: string; table: string; requested: number; renders: LatestRender<vscode.CancellationTokenSource> }
+    { key: string; panel: vscode.WebviewPanel; scope: string; db: string; logicalName?: string; table: string; requested: number; renders: LatestRender<vscode.CancellationTokenSource> }
   >();
   /** The pages of `oxabl/fieldUsage`, by scope, database, table and field. */
   private readonly fieldPanels = new Map<
     string,
-    { panel: vscode.WebviewPanel; scope: string; logicalName?: string; table: string; field: string; requested: number; renders: LatestRender<vscode.CancellationTokenSource> }
+    { key: string; panel: vscode.WebviewPanel; scope: string; db: string; logicalName?: string; table: string; field: string; requested: number; renders: LatestRender<vscode.CancellationTokenSource> }
   >();
   /** Watchers outside the workspace folders, by directory and glob. */
   private readonly outside = new Map<string, vscode.FileSystemWatcher>();
@@ -316,16 +317,72 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
     scope.loaded = true;
     this.install(scope, answer);
     this.watchOutside();
-    for (const [panelKey, panel] of this.panels) {
-      if (panel.scope === key) {
-        void this.renderPanel(panelKey);
+    this.renderPages(key, answer.databases);
+  }
+
+  /** Ask again for each open page of `scope`, in the database that answers for it now. */
+  private renderPages(scope: string, databases: SchemaDatabase[]): void {
+    for (const entry of [...this.panels.values()]) {
+      if (entry.scope !== scope) {
+        continue;
+      }
+      const found = pageDatabase(databases, entry.db, entry.logicalName);
+      if (found === "stays") {
+        void this.renderPanel(entry.key);
+      } else if (found && this.movePage(this.panels, entry, found, tableKey(scope, found, entry.table))) {
+        entry.panel.title = `${entry.table} (${databaseTitle(found)})`;
+        void this.renderPanel(entry.key);
+      } else {
+        this.strandPage(entry);
       }
     }
-    for (const [panelKey, panel] of this.fieldPanels) {
-      if (panel.scope === key) {
-        void this.renderFieldUsage(panelKey);
+    for (const entry of [...this.fieldPanels.values()]) {
+      if (entry.scope !== scope) {
+        continue;
+      }
+      const found = pageDatabase(databases, entry.db, entry.logicalName);
+      if (found === "stays") {
+        void this.renderFieldUsage(entry.key);
+      } else if (found && this.movePage(this.fieldPanels, entry, found, fieldKey(scope, found, entry.table, entry.field))) {
+        entry.panel.title = `${entry.table}.${entry.field} (${found.logicalName ?? found.name})`;
+        void this.renderFieldUsage(entry.key);
+      } else {
+        this.strandPage(entry);
       }
     }
+  }
+
+  /** Keep a page under `key`, as a page of `database`. Not when another page is there. */
+  private movePage<E extends { key: string; logicalName?: string }>(
+    pages: Map<string, E>,
+    entry: E,
+    database: SchemaDatabase,
+    key: string,
+  ): boolean {
+    if (pages.has(key)) {
+      return false;
+    }
+    pages.delete(entry.key);
+    entry.key = key;
+    entry.logicalName = database.logicalName ?? undefined;
+    pages.set(key, entry);
+    return true;
+  }
+
+  /** No one database answers for this page: say so, and let no render that runs overwrite it. */
+  private strandPage(entry: {
+    panel: vscode.WebviewPanel;
+    logicalName?: string;
+    requested: number;
+    renders: LatestRender<vscode.CancellationTokenSource>;
+  }): void {
+    entry.requested++;
+    entry.renders.cancel();
+    const gone = entry.logicalName ? `${entry.logicalName} is no longer a database of the schema.` : "The schema has several databases now.";
+    entry.panel.webview.html = notice(
+      `${gone} Open the page again from the ABL Schema view.`,
+      `default-src 'none'; style-src ${entry.panel.webview.cspSource} 'unsafe-inline';`,
+    );
   }
 
   private install(scope: Scope, answer: SchemaAnswer | undefined, failure?: string): void {
@@ -715,7 +772,7 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
     if (!node || (node.kind !== "table" && node.kind !== "field" && node.kind !== "index") || !node.db.uri) {
       return;
     }
-    const key = [node.scope, ...fileKey(node.db), node.table.name.toLowerCase()].join("\u0000");
+    const key = tableKey(node.scope, node.db, node.table.name);
     const open = this.panels.get(key);
     if (open) {
       open.panel.reveal();
@@ -728,6 +785,7 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
       { enableScripts: false, enableCommandUris: ["oxabl.schema.open"], localResourceRoots: [] },
     );
     const entry = {
+      key,
       panel,
       scope: node.scope,
       db: node.db.uri,
@@ -739,7 +797,7 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
     this.panels.set(key, entry);
     panel.onDidDispose(() => {
       entry.renders.cancel();
-      this.panels.delete(key);
+      this.panels.delete(entry.key);
     });
     await this.renderPanel(key);
   }
@@ -809,8 +867,7 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
       return;
     }
     const logicalName = node.db.logicalName ?? undefined;
-    // One page for a field of a database: two files of it can hold the same field.
-    const key = [node.scope, logicalName ?? node.db.uri, node.table.name.toLowerCase(), node.field.name.toLowerCase()].join("\u0000");
+    const key = fieldKey(node.scope, node.db, node.table.name, node.field.name);
     const open = this.fieldPanels.get(key);
     if (open) {
       open.panel.reveal();
@@ -823,8 +880,10 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
       { enableScripts: false, enableCommandUris: ["oxabl.schema.open"], localResourceRoots: [] },
     );
     const entry = {
+      key,
       panel,
       scope: node.scope,
+      db: node.db.uri,
       logicalName,
       table: node.table.name,
       field: node.field.name,
@@ -834,7 +893,7 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
     this.fieldPanels.set(key, entry);
     panel.onDidDispose(() => {
       entry.renders.cancel();
-      this.fieldPanels.delete(key);
+      this.fieldPanels.delete(entry.key);
     });
     await this.renderFieldUsage(key);
   }
@@ -894,6 +953,13 @@ export class SchemaBrowser implements vscode.TreeDataProvider<Node>, vscode.Disp
     }
   }
 }
+
+const tableKey = (scope: string, database: SchemaDatabase, table: string): string =>
+  [scope, ...fileKey(database), table.toLowerCase()].join("\u0000");
+
+/** One page for a field of a database: two files of it can hold the same field. */
+const fieldKey = (scope: string, database: SchemaDatabase, table: string, field: string): string =>
+  [scope, database.logicalName ?? database.uri, table.toLowerCase(), field.toLowerCase()].join("\u0000");
 
 const notice = (text: string, csp: string) =>
   `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="${csp}"></head><body><p>${text

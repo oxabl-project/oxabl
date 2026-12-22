@@ -68,9 +68,8 @@ impl Engine<'_, '_, '_, '_> {
         if !matches!(wanted, Wanted::Records(_)) {
             names.extend(self.value_keywords(base, mapped.places[0], wanted));
         }
-        let speller = self.speller();
-        self.default_buffers(wanted, &speller, &mut names);
-        names.extend(self.tables(wanted, &speller));
+        self.default_buffers(wanted, &mut names);
+        names.extend(self.tables(wanted));
         if wanted != Wanted::StatementStart && !base.navigation.run.config().schema_loaded {
             incomplete |= matches!(wanted, Wanted::Records(_));
         }

@@ -491,7 +491,12 @@ impl Navigation<'_, '_> {
             .map(|at| &sites[at])
             .find_map(|site| {
                 // `record.field`: the record name ends just before the dot.
+                // After a `:` the name is a member of the record's handle.
                 let dot = site.span.start.checked_sub(1)?;
+                let before = VirtualSpan::new(dot, site.span.start);
+                if self.text(before) != Some(".") {
+                    return None;
+                }
                 let found = self.unsettled_name(|span| span.end == dot)?;
                 Some((found, Some(self.text(site.span)?)))
             })

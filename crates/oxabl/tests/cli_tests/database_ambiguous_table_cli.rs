@@ -181,3 +181,37 @@ fn check_fix_leaves_the_table_of_every_name_unchanged() {
     // The choice of a database is the person's.
     assert_eq!(project.ambiguous().len(), ambiguous);
 }
+
+/// `dbb.f` in a frame trigger is the field `fa` of the table `dbb`, while
+/// `dbb.fa` names a table of the database `dbb`: the abbreviation has no fix.
+#[test]
+fn a_field_fix_that_would_name_a_table_is_not_given() {
+    const PROGRAM: &str = "DEFINE FRAME fr WITH 5 DOWN.\n\
+                           FIND FIRST dba.dbb NO-LOCK.\n\
+                           ON LEAVE OF dbb.f IN FRAME fr DO: END.\n";
+    let project = Project::new();
+    for (name, text) in [
+        (
+            "schema/dba.df",
+            "ADD TABLE \"dbb\"\nADD FIELD \"fa\" OF \"dbb\" AS integer\n",
+        ),
+        (
+            "schema/dbb.df",
+            "ADD TABLE \"fa\"\nADD FIELD \"a\" OF \"fa\" AS integer\n\
+             ADD TABLE \"fb\"\nADD FIELD \"b\" OF \"fb\" AS integer\n",
+        ),
+        ("main.p", PROGRAM),
+        ("other.p", ""),
+    ] {
+        std::fs::write(project.root().join(name), text).expect("a file");
+    }
+    let report = project.json(&["check", "--fix", "--json", "--no-format", "."]);
+    let rows = report["diagnostics"].as_array().expect("the diagnostics");
+    let found = rows.iter().find(|row| row["code"] == "ST001");
+    let found = found.unwrap_or_else(|| panic!("no ST001: {report}"));
+    assert!(
+        found["fixes"].as_array().is_none_or(Vec::is_empty),
+        "{found}"
+    );
+    assert_eq!(project.read("main.p"), PROGRAM);
+}

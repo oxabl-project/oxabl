@@ -114,8 +114,7 @@ enum Kind<'a> {
 
 fn check(input: &DfInput<'_>) -> Vec<Diagnostic> {
     let (fields, tables) = touched_names(input);
-    let mut out = Vec::new();
-    let mut uses = UsesCache::new(input.uses, input.database);
+    let mut pairs = Vec::new();
     for (table, touched) in &fields {
         let items: Vec<Item<'_>> = table
             .fields
@@ -126,13 +125,7 @@ fn check(input: &DfInput<'_>) -> Vec<Diagnostic> {
                 touched: touched.get(&f.display_name.to_ascii_lowercase()).copied(),
             })
             .collect();
-        out.extend(pairs_of(
-            input,
-            items,
-            Kind::Field(&table.display_name),
-            &table.display_name,
-            &mut uses,
-        ));
+        pairs_of(items, Kind::Field(&table.display_name), &mut pairs);
     }
     if !tables.is_empty() {
         let mut items: Vec<Item<'_>> = considered_tables(input)
@@ -144,8 +137,9 @@ fn check(input: &DfInput<'_>) -> Vec<Diagnostic> {
             })
             .collect();
         items.extend(other_database_tables(input, &items));
-        out.extend(pairs_of(input, items, Kind::Table, "", &mut uses));
+        pairs_of(items, Kind::Table, &mut pairs);
     }
+    let mut out = report(input, &pairs);
     out.sort_by_key(|d| (d.span.span.start, d.span.span.end));
     out
 }
@@ -246,6 +240,28 @@ fn other_database_tables<'a>(input: &DfInput<'a>, own: &[Item<'a>]) -> Vec<Item<
         .collect()
 }
 
+/// A pair of names to report, on the name that the file touched.
+struct Pair<'a> {
+    kind: Kind<'a>,
+    place: Span,
+    new: &'a str,
+    other: &'a str,
+    new_is_short: bool,
+}
+
+impl<'a> Pair<'a> {
+    /// The new name, as the workspace is asked for the uses that it breaks.
+    fn object(&self) -> SchemaObject<'a> {
+        match self.kind {
+            Kind::Field(table) => SchemaObject::Field {
+                table,
+                name: self.new,
+            },
+            Kind::Table => SchemaObject::Table(self.new),
+        }
+    }
+}
+
 /// The pairs of one scope in which one name is a proper prefix of the other and
 /// the file touched one of them.
 ///
@@ -253,15 +269,9 @@ fn other_database_tables<'a>(input: &DfInput<'a>, own: &[Item<'a>]) -> Vec<Item<
 /// name scans the names after it while they start with it. A name has at most
 /// 32 characters, so a name has at most 31 shorter prefixes among the others,
 /// and the scan costs the names plus the pairs.
-fn pairs_of(
-    input: &DfInput<'_>,
-    mut items: Vec<Item<'_>>,
-    kind: Kind<'_>,
-    table: &str,
-    uses: &mut UsesCache<'_>,
-) -> Vec<Diagnostic> {
+fn pairs_of<'a>(mut items: Vec<Item<'a>>, kind: Kind<'a>, out: &mut Vec<Pair<'a>>) {
     items.sort_by(|a, b| a.folded.cmp(&b.folded));
-    let mut out = Vec::new();
+    let before = out.len();
     for (i, short) in items.iter().enumerate() {
         for long in &items[i + 1..] {
             if !follows(&short.folded, &long.folded) {
@@ -275,15 +285,75 @@ fn pairs_of(
             }) else {
                 continue;
             };
-            if out.len() >= PAIRS_MAX {
-                return out;
+            if out.len() - before >= PAIRS_MAX {
+                return;
             }
-            let places = uses.breaking(table, new, kind != Kind::Table);
-            let message = message(kind, new, other, new_is_short, &places);
-            out.push(input.finding(DF012, message, place).with_help(help(kind)));
+            out.push(Pair {
+                kind,
+                place,
+                new,
+                other,
+                new_is_short,
+            });
         }
     }
-    out
+}
+
+/// The findings of `pairs`. The workspace is asked once, for all the new names
+/// of the file together.
+fn report(input: &DfInput<'_>, pairs: &[Pair<'_>]) -> Vec<Diagnostic> {
+    let places = match input.uses {
+        Some(uses) => breaking(uses, input.database, pairs),
+        None => Vec::new(),
+    };
+    let none = (Vec::new(), 0);
+    pairs
+        .iter()
+        .enumerate()
+        .map(|(at, pair)| {
+            let message = message(
+                pair.kind,
+                pair.new,
+                pair.other,
+                pair.new_is_short,
+                places.get(at).unwrap_or(&none),
+            );
+            input
+                .finding(DF012, message, pair.place)
+                .with_help(help(pair.kind))
+        })
+        .collect()
+}
+
+/// The uses that the new name of each pair would break, one answer a pair.
+fn breaking(
+    uses: &dyn SchemaUses,
+    database: Option<&str>,
+    pairs: &[Pair<'_>],
+) -> Vec<(Vec<String>, usize)> {
+    // A name of several pairs is asked once.
+    let mut asked: HashMap<(Option<&str>, &str), usize> = HashMap::new();
+    let mut objects = Vec::new();
+    let at: Vec<usize> = pairs
+        .iter()
+        .map(|pair| {
+            let table = match pair.kind {
+                Kind::Field(table) => Some(table),
+                Kind::Table => None,
+            };
+            *asked.entry((table, pair.new)).or_insert_with(|| {
+                objects.push(pair.object());
+                objects.len() - 1
+            })
+        })
+        .collect();
+    if objects.is_empty() {
+        return Vec::new();
+    }
+    let answers = uses.breaking_uses_of_each(database, &objects, USES_SHOWN);
+    at.into_iter()
+        .map(|at| answers.get(at).cloned().unwrap_or_default())
+        .collect()
 }
 
 /// Whether `long` starts with `short` and is longer. Every comparison of the
@@ -336,38 +406,4 @@ fn help(kind: Kind<'_>) -> String {
         "OpenEdge loads the file and keeps the name. Give the {word} a name that is not a prefix of \
          another, or check the programs that write the shorter name."
     )
-}
-
-/// The uses that a name would break, asked once for each name.
-struct UsesCache<'u> {
-    uses: Option<&'u dyn SchemaUses>,
-    database: Option<&'u str>,
-    asked: HashMap<(String, String, bool), (Vec<String>, usize)>,
-}
-
-impl<'u> UsesCache<'u> {
-    fn new(uses: Option<&'u dyn SchemaUses>, database: Option<&'u str>) -> Self {
-        UsesCache {
-            uses,
-            database,
-            asked: HashMap::new(),
-        }
-    }
-
-    fn breaking(&mut self, table: &str, name: &str, field: bool) -> (Vec<String>, usize) {
-        let Some(uses) = self.uses else {
-            return (Vec::new(), 0);
-        };
-        self.asked
-            .entry((table.to_string(), name.to_string(), field))
-            .or_insert_with(|| {
-                let new = if field {
-                    SchemaObject::Field { table, name }
-                } else {
-                    SchemaObject::Table(name)
-                };
-                uses.breaking_uses(self.database, &new, USES_SHOWN)
-            })
-            .clone()
-    }
 }

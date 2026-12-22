@@ -193,11 +193,36 @@ impl UsageIndex {
     /// lookup keys of the uses reach, judged under the schema with the new
     /// names; one use is one row.
     pub fn abbreviation_conflicts(&self, schema: &Schema, new: &[NewName]) -> Vec<Conflict> {
+        let after = self.after_new_names(schema, new);
+        self.conflicts_under(schema, after.as_ref(), new)
+    }
+
+    /// The [`Self::abbreviation_conflicts`] of each name of `new`, in order. A
+    /// use that two names reach is listed for both, and every name is judged
+    /// under one schema, which holds all of them.
+    pub fn conflicts_of_each(&self, schema: &Schema, new: &[NewName]) -> Vec<Vec<Conflict>> {
+        let after = self.after_new_names(schema, new);
+        let each = new.iter().map(std::slice::from_ref);
+        each.map(|name| self.conflicts_under(schema, after.as_ref(), name))
+            .collect()
+    }
+
+    fn after_new_names(&self, schema: &Schema, new: &[NewName]) -> Option<Schema> {
+        schema
+            .is_multi()
+            .then(|| self.with_new_names(schema, new))
+            .flatten()
+    }
+
+    fn conflicts_under(
+        &self,
+        schema: &Schema,
+        after: Option<&Schema>,
+        new: &[NewName],
+    ) -> Vec<Conflict> {
         let mut out = Vec::new();
-        if schema.is_multi()
-            && let Some(after) = self.with_new_names(schema, new)
-        {
-            self.judged(schema, &after, new, &mut out);
+        if let Some(after) = after {
+            self.judged(schema, after, new, &mut out);
         }
         for name in new {
             let from = out.len();

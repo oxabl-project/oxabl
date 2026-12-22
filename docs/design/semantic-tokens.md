@@ -75,7 +75,7 @@ position in `SemanticKind::ALL` is the number that the client sees.
 | `tempTableField` | a field of a temp-table, also one that copies a database field with `LIKE` | no |
 | `index` | the name of an index in a `.df` document | no |
 | `sequence` | the name of a sequence in a `.df` document | no |
-| `namespace` | the database of `db.table`, in a schema of two or more databases. The table after the dot has its own token. A name that is no known database has none. | yes |
+| `namespace` | the database of `db.table`, in a schema of two or more databases. The table after the dot has its own token. A name that is no known database has none. A name that did not resolve through its qualifier has none when a table has that name: `db.name` is then a field of the table `db`. | yes |
 
 The VS Code extension gives each type that is not a standard one a super type,
 so a theme that knows nothing of oxabl still colours it: `table`, `tempTable`
