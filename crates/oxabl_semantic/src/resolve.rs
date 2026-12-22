@@ -8655,11 +8655,38 @@ impl<'a> ResolveWalker<'a> {
                     // `BUFFER db.table`: the whole is the table.
                     let written = fold_atom(self.ctx.pools.ident(*field));
                     if let Some(table) = self.ctx.schema.resolve_table(&written) {
-                        self.note_written_table(table, field.span);
+                        if self.may_be_a_field_of_a_hidden_record(qid) {
+                            self.note_lookup(SemanticLookup {
+                                span: field.span,
+                                table,
+                                named: Named::UnplacedTable,
+                            });
+                        } else {
+                            self.note_written_table(table, field.span);
+                        }
                     }
                 }
             }
         }
+    }
+
+    /// `held.plain` where the file does not show what `held` is: it is a field
+    /// of a record as likely as the table of a database.
+    fn may_be_a_field_of_a_hidden_record(&mut self, qualifier: &Identifier) -> bool {
+        let before = self.ctx.source[..qualifier.span.start as usize].trim_end();
+        let record_position = before
+            .rsplit(|c: char| !c.is_ascii_alphabetic())
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("buffer"));
+        !record_position
+            && !self
+                .ctx
+                .schema
+                .names_database(self.ctx.pools.ident(*qualifier))
+            && (!self.ctx.elided_includes.is_empty()
+                || self.ctx.source_context.is_include_fragment()
+                || self.ctx.parse_recovered
+                || self.in_opaque_class())
     }
 
     /// Resolve the `database.table.field` shape, e.g. `dictdb._file._File-Name`.

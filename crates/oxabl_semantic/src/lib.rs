@@ -401,6 +401,9 @@ pub enum Named {
     /// The table, in text that no statement model reads: it is a use that the
     /// rows of a reader cannot hold.
     SkippedTable,
+    /// `held.table` where `held` may be a record that the file does not show,
+    /// so the name may be a field: no use of the table is established.
+    UnplacedTable,
 }
 
 impl Semantic {

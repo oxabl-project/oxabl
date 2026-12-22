@@ -547,6 +547,14 @@ impl<'a> Builder<'a> {
             .collect();
         let schema = self.schema;
         for lookup in lookups {
+            if lookup.named == Named::UnplacedTable && self.room() {
+                let place = self.place(lookup.span).unwrap_or(UsagePlace::NONE);
+                self.out.unknowns.push(UnknownRow {
+                    unit: unit_at(effects, lookup.span),
+                    kind: GapKind::UnknownTable,
+                    place,
+                });
+            }
             let Named::Table = lookup.named else {
                 continue;
             };

@@ -658,7 +658,22 @@ impl<'a> Resolver<'a> {
             return (Some(b), true);
         }
         if words.len() == 2 {
-            // `db.table` in an expression.
+            // `db.table` in an expression, unless it may be a field of a record
+            // that the file does not show.
+            if !r.record
+                && self.may_hide_the_record(qualifier)
+                && self.schema_table(&words[1]).is_some()
+            {
+                // A write of a record that is not known; a read changes nothing.
+                if r.write.is_some() {
+                    let unknown = Unknown {
+                        reason: UnknownReason::UnplacedTable,
+                        at: r.at,
+                    };
+                    self.out.tx_unknowns.push((r.unit, r.block, unknown));
+                }
+                return (None, false);
+            }
             if let Some(b) = self.lookup(&format!("{}.{}", &*words[0], &*words[1]), r.unit, false) {
                 return (Some(b), false);
             }
@@ -682,6 +697,13 @@ impl<'a> Resolver<'a> {
             return None;
         }
         self.qualified_default(&full, &display, true)
+    }
+
+    /// Whether a definition that the file does not show may bind `qualifier`
+    /// to a record. A logical database name is none.
+    fn may_hide_the_record(&self, qualifier: &str) -> bool {
+        (self.opaque || self.c.fragment || self.c.lost_include || self.c.recovered)
+            && self.schema.is_some_and(|s| !s.names_database(qualifier))
     }
 
     fn no_schema(&mut self, r: &RawRef) {
