@@ -6,6 +6,7 @@
 //!
 //! All fixtures are synthetic.
 
+use crate::common::wait;
 use crate::session;
 
 use std::path::{Path, PathBuf};
@@ -840,16 +841,12 @@ fn log_lines(session: &Session, needle: &str) -> Vec<String> {
 /// Wait until the server has logged `count` lines with `needle`.
 #[track_caller]
 fn wait_for_lines(session: &Session, needle: &str, count: usize) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while log_lines(session, needle).len() < count {
-        assert!(
-            std::time::Instant::now() < end,
-            "the server logged {} of {count} lines `{needle}`: {}",
-            log_lines(session, needle).len(),
-            session.stderr()
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+    assert!(
+        wait::poll(|| log_lines(session, needle).len() >= count),
+        "the server logged {} of {count} lines `{needle}`: {}",
+        log_lines(session, needle).len(),
+        session.stderr()
+    );
 }
 
 /// The versions of every publication for `uri` that arrive within `quiet` of the
@@ -1024,8 +1021,13 @@ fn a_lint_that_panics_publishes_an_empty_list_with_its_version_and_says_so() {
 fn a_request_for_an_abl_document_is_answered_while_a_df_parse_is_held() {
     let ws = Workspace::new();
     let mut session = Session::start_with(&ws.root, capabilities());
-    let hold = "OXABL-TEST-HOLD:lsp.df-parse@4000 OXABL-TEST-COUNT:lsp.df-parse";
-    let uri = open_df(&mut session, &ws.path("other/big.df"), 1, &marked(hold, 1));
+    // The hold outlasts the wait for an answer, and ends when the test makes `release`.
+    let release = ws.path("release");
+    let hold = format!(
+        "OXABL-TEST-HOLD:lsp.df-parse@120000|{}| OXABL-TEST-COUNT:lsp.df-parse",
+        release.display()
+    );
+    let uri = open_df(&mut session, &ws.path("other/big.df"), 1, &marked(&hold, 1));
     wait_for_lines(&session, PARSE_HELD, 1);
 
     // The document has no parse yet: its request waits for it.
@@ -1037,18 +1039,13 @@ fn a_request_for_an_abl_document_is_answered_while_a_df_parse_is_held() {
 
     let program = ws.path("a.p");
     session.open(&program, "PROCEDURE p:\nEND PROCEDURE.\n");
-    let started = std::time::Instant::now();
     let symbols = answer(
         &mut session,
         "textDocument/documentSymbol",
         json!({"textDocument": at(&file_uri(&program))}),
     );
-    assert!(
-        started.elapsed() < std::time::Duration::from_millis(2500),
-        "the request waited for the parse: {:?}",
-        started.elapsed()
-    );
     assert!(symbols.is_array(), "{symbols}");
+    std::fs::write(&release, "").unwrap();
 
     // When the parse ends, the waiting request is answered with the outline.
     let late = session.wait_for(|m| m["id"] == json!(waiting));
@@ -1074,10 +1071,13 @@ fn while_a_new_text_is_parsed_a_request_is_answered_from_the_last_parsed_text() 
     );
     assert_eq!(first[0]["name"], json!("before"), "{first}");
 
-    let hold = "OXABL-TEST-HOLD:lsp.df-parse@4000 OXABL-TEST-COUNT:lsp.df-parse";
-    change(&mut session, &uri, 2, &marked(hold, 2));
+    let release = ws.path("release");
+    let hold = format!(
+        "OXABL-TEST-HOLD:lsp.df-parse@120000|{}| OXABL-TEST-COUNT:lsp.df-parse",
+        release.display()
+    );
+    change(&mut session, &uri, 2, &marked(&hold, 2));
     wait_for_lines(&session, PARSE_HELD, 1);
-    let started = std::time::Instant::now();
     let stale = answer(
         &mut session,
         "textDocument/documentSymbol",
@@ -1094,11 +1094,7 @@ fn while_a_new_text_is_parsed_a_request_is_answered_from_the_last_parsed_text() 
         json!({"textDocument": at(&uri)}),
     );
     assert!(tokens["data"].is_array(), "{tokens}");
-    assert!(
-        started.elapsed() < std::time::Duration::from_millis(2500),
-        "a request waited for the parse: {:?}",
-        started.elapsed()
-    );
+    std::fs::write(&release, "").unwrap();
 
     // The tokens that the client was given are of the old text: it must ask again.
     session.wait_for(|m| m["method"] == "workspace/semanticTokens/refresh");
@@ -1717,22 +1713,16 @@ fn a_saved_delta_that_is_configured_no_longer_names_its_uses() {
         "params": {"changes": [{"uri": uri, "type": 2}]}
     }));
     // The pass has loaded the delta when the field is no longer in its schema.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    loop {
-        let usage = answer(
+    let mut usage = Value::Null;
+    let loaded = wait::poll(|| {
+        usage = answer(
             &mut session,
             "oxabl/fieldUsage",
             json!({"table": "customer", "field": "Region"}),
         );
-        if usage["field"].is_null() {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the pass did not load the delta: {usage}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+        usage["field"].is_null()
+    });
+    assert!(loaded, "the pass did not load the delta: {usage}");
     change(&mut session, &uri, 3, delta);
     let saved = published(&session, &uri, Some(3));
     assert_eq!(

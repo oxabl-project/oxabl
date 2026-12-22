@@ -1,6 +1,5 @@
 //! The first base of a document, made in the background when it opens: the
-//! first completion request in a file of 10,000 lines answers within 100 ms,
-//! a request does not wait for a held job, at most two jobs run at once, an
+//! completion requests after it parse nothing, a request does not wait for a held job, at most two jobs run at once, an
 //! edit or a close drops a job that waits, a panic of a job leaves the document
 //! free to refresh, a job of a closed document keeps nothing in the document
 //! that opens again, a running job does not stop a refresh, a change of the
@@ -21,18 +20,19 @@
 //!
 //! All fixtures are synthetic ABL.
 
+use crate::common::wait;
+use crate::lex_parse_counts_lsp::counts;
 use crate::session;
 
 use crate::completion;
 
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use completion::{Case, Cursor, Files, KEYWORD, Ws};
 use serde_json::json;
 use session::file_uri;
 
-const LIMIT: Duration = Duration::from_millis(100);
 const COUNT: &str = "/* OXABL-TEST-COUNT:completion.prewarm */\n";
 const MADE: &str = "oxabl-test: completion base prewarm made";
 const NOT_NEEDED: &str = "oxabl-test: completion base prewarm not needed";
@@ -71,43 +71,19 @@ fn lines_with(ws: &Ws, needle: &str) -> usize {
         .count()
 }
 
-/// Wait until the daemon has logged `count` lines with `needle`, at most
-/// `seconds`. `false` when it did not.
-fn wait_within(ws: &Ws, needle: &str, count: usize, seconds: u64) -> bool {
-    let end = Instant::now() + Duration::from_secs(seconds);
-    while lines_with(ws, needle) < count {
-        if Instant::now() >= end {
-            return false;
-        }
-        sleep(Duration::from_millis(50));
-    }
-    true
-}
-
 /// Wait until the daemon has logged `count` lines with `needle`.
 #[track_caller]
 fn wait_for_lines(ws: &Ws, needle: &str, count: usize) {
     assert!(
-        wait_within(ws, needle, count, 60),
+        wait::poll(|| lines_with(ws, needle) >= count),
         "the daemon logged {} of {count} lines `{needle}`: {}",
         lines_with(ws, needle),
         ws.session.stderr()
     );
 }
 
-fn ask(
-    ws: &mut Ws,
-    rel: &str,
-    cursor: Cursor,
-    trigger: Option<&str>,
-) -> (Duration, completion::Answer) {
-    let sent = Instant::now();
-    let answer = ws.complete_at(rel, cursor, trigger);
-    (sent.elapsed(), answer)
-}
-
 #[test]
-fn the_first_request_after_an_open_answers_within_100_ms() {
+fn the_requests_after_an_open_parse_nothing() {
     let mut ws = Files::config_a(Case::Upper).start();
     let cases = [
         ("a.p", "FI"),
@@ -119,58 +95,64 @@ fn the_first_request_after_an_open_answers_within_100_ms() {
         .iter()
         .map(|(rel, last)| open(&mut ws, rel, &large(COUNT, last)))
         .collect();
+    // The counts are of the whole daemon, so the diagnostics of each file and its first
+    // base end before the probe.
+    let mut left: Vec<String> = cases
+        .iter()
+        .map(|(rel, _)| file_uri(&ws.path(rel)))
+        .collect();
+    while !left.is_empty() {
+        let published = ws
+            .session
+            .wait_for(|m| m["method"] == json!("textDocument/publishDiagnostics"));
+        left.retain(|uri| published["params"]["uri"] != json!(uri));
+    }
     wait_for_lines(&ws, MADE, cases.len());
 
-    let mut times = Vec::new();
+    let before = counts(&mut ws.session);
     for ((rel, last), cursor) in cases.iter().zip(cursors) {
-        let (took, answer) = ask(&mut ws, rel, cursor, None);
-        assert!(
-            !answer.list().items.is_empty(),
-            "`{last}` gave no item: {}",
-            answer.summary()
-        );
-        eprintln!("`{last}`: the first request took {took:?}");
-        times.push(took);
+        for _ in 0..3 {
+            let answer = ws.complete_at(rel, cursor, None);
+            assert!(
+                !answer.list().items.is_empty(),
+                "`{last}` gave no item: {}",
+                answer.summary()
+            );
+        }
     }
-    times.sort();
-    let middle = times[times.len() / 2];
-    assert!(
-        middle < LIMIT,
-        "the first request after the open took {middle:?} at the median ({times:?}); \
-         it analysed the file"
+    let spent = counts(&mut ws.session).since(before);
+    assert_eq!(
+        (spent.parses, spent.parsed),
+        (0, 0),
+        "a request with a base of its text analysed the file: {spent:?}"
     );
 }
 
 #[test]
 fn a_request_does_not_wait_for_a_held_job() {
     let mut ws = Files::config_a(Case::Upper).start();
-    let held = "/* OXABL-TEST-HOLD:completion.prewarm@3000 */\n";
-    let marker = format!("{held}{COUNT}");
+    let marker = format!("{}{COUNT}", gated_file());
     let statement = open(&mut ws, "a.p", &large(&marker, "DE"));
     let period = open(
         &mut ws,
         "b.p",
         &large(&marker, "DEFINE VARIABLE x AS INTEGER NO-UNDO.\nx = 1."),
     );
+    wait_for_document(&ws, HELD, "a.p");
+    wait_for_document(&ws, HELD, "b.p");
 
     // A `.` that ends a statement needs no base.
-    let (took, answer) = ask(&mut ws, "b.p", period, Some("."));
-    assert!(
-        took < Duration::from_millis(1500),
-        "a request that needs no base waited {took:?} for the held job"
-    );
-    answer.assert_null();
+    ws.complete_at("b.p", period, Some(".")).assert_null();
 
     // A request that needs a base makes its own, and does not wait for the job.
-    let (took, answer) = ask(&mut ws, "a.p", statement, None);
-    assert!(
-        took < Duration::from_millis(1500),
-        "a request waited {took:?} for the held job"
-    );
+    let answer = ws.complete_at("a.p", statement, None);
     answer.list().contains(KEYWORD, &["DEFINE"]);
+    assert_eq!(outcomes(&ws), 0, "{}", ws.session.stderr());
 
     // A job that ends after the request made the base makes nothing more; the
     // other one makes the base of its document.
+    release(&ws, "a.p");
+    release(&ws, "b.p");
     wait_for_lines(&ws, NOT_NEEDED, 1);
     wait_for_lines(&ws, MADE, 1);
     assert_eq!(lines_with(&ws, MADE), 1, "{}", ws.session.stderr());
@@ -184,9 +166,10 @@ fn held_file(ms: u32) -> String {
 }
 
 /// A tiny file that logs its progress, with a job that waits until the test
-/// calls [`release`] (or a minute passes, so a failed test leaves no thread).
+/// calls [`release`]. The bound is above the wait for an answer, so a request that
+/// waits for the job fails.
 fn gated_file() -> String {
-    format!("{EVENTS}{}", held_file(60_000))
+    format!("{EVENTS}{}", held_file(600_000))
 }
 
 /// A tiny file that logs its progress, with a job that does not wait.
@@ -237,20 +220,20 @@ fn wait_for_outcomes(ws: &Ws, count: usize) {
 
 #[track_caller]
 fn wait_until(ws: &Ws, what: &str, done: impl Fn() -> bool) {
-    let end = Instant::now() + Duration::from_secs(60);
-    while !done() {
+    let finished = wait::poll(|| {
+        let ready = done();
         let stderr = ws.session.stderr();
         assert!(
-            !stderr.contains("prewarm failed") && !stderr.contains("refresh failed"),
+            ready || !stderr.contains("prewarm failed") && !stderr.contains("refresh failed"),
             "a job failed before the daemon logged {what}: {stderr}"
         );
-        assert!(
-            Instant::now() < end,
-            "the daemon never logged {what}: {}",
-            ws.session.stderr()
-        );
-        sleep(Duration::from_millis(20));
-    }
+        ready
+    });
+    assert!(
+        finished,
+        "the daemon never logged {what}: {}",
+        ws.session.stderr()
+    );
 }
 
 fn change(ws: &mut Ws, rel: &str) {
@@ -328,25 +311,18 @@ fn close(ws: &mut Ws, rel: &str) {
     }));
 }
 
-/// The answer for `rel` at `cursor`, asked again until it is complete or
-/// `seconds` pass. `None` when it stayed incomplete.
-fn settled_within(
-    ws: &mut Ws,
-    rel: &str,
-    cursor: Cursor,
-    seconds: u64,
-) -> Option<completion::Answer> {
-    let end = Instant::now() + Duration::from_secs(seconds);
-    loop {
+/// The answer for `rel` at `cursor`, asked again until it is complete. `None`
+/// when it stayed incomplete for as long as a wait lasts.
+fn settled(ws: &mut Ws, rel: &str, cursor: Cursor) -> Option<completion::Answer> {
+    let mut settled = None;
+    wait::poll(|| {
         let answer = ws.complete_at(rel, cursor, None);
         if !answer.list().incomplete {
-            return Some(answer);
+            settled = Some(answer);
         }
-        if Instant::now() >= end {
-            return None;
-        }
-        sleep(Duration::from_millis(100));
-    }
+        settled.is_some()
+    });
+    settled
 }
 
 #[test]
@@ -360,7 +336,7 @@ fn a_job_that_panics_ends_no_worker() {
     wait_for_lines(&ws, "a completion prewarm failed", 2);
     open(&mut ws, "ok.p", &held_file(0));
     assert!(
-        wait_within(&ws, MADE, 1, 10),
+        wait::poll(|| lines_with(&ws, MADE) >= 1),
         "no job ran after two panics: {}",
         ws.session.stderr()
     );
@@ -391,7 +367,7 @@ fn a_refresh_that_panics_leaves_the_document_free_to_refresh() {
         (1, 0),
         "DEFINE VARIABLE iTwo AS INTEGER NO-UNDO.\n",
     );
-    let answer = settled_within(&mut ws, "a.p", after, 10);
+    let answer = settled(&mut ws, "a.p", after);
     let answer = answer.expect("the document never refreshed: the panic kept its claim");
     answer.list().contains(completion::VARIABLE, &["iTwo"]);
 }
@@ -432,7 +408,7 @@ fn a_running_job_does_not_stop_the_refresh_of_a_request() {
     let mut ws = Files::config_a(Case::Upper).start();
     // The job holds its claim until the test lets it go.
     let text = format!(
-        "{EVENTS}/* OXABL-TEST-HOLD:completion.prewarm@60000 */\n{COUNT}DEFINE VARIABLE iOne AS INTEGER NO-UNDO.\ni"
+        "{EVENTS}/* OXABL-TEST-HOLD:completion.prewarm@600000 */\n{COUNT}DEFINE VARIABLE iOne AS INTEGER NO-UNDO.\ni"
     );
     let cursor = open(&mut ws, "a.p", &text);
     wait_for_document(&ws, HELD, "a.p");
@@ -449,7 +425,7 @@ fn a_running_job_does_not_stop_the_refresh_of_a_request() {
         line: cursor.line + 1,
         ..cursor
     };
-    let answer = settled_within(&mut ws, "a.p", after, 30);
+    let answer = settled(&mut ws, "a.p", after);
     assert!(
         answer.is_some(),
         "no refresh ran while the job held its claim: {}",
@@ -485,7 +461,7 @@ fn a_change_of_the_configuration_queues_the_open_documents_again() {
 
     change_configuration(&mut ws, "Uppercase", "Lowercase");
     assert!(
-        wait_within(&ws, MADE, 2, 10),
+        wait::poll(|| lines_with(&ws, MADE) >= 2),
         "the open document got no base after the configuration changed: {}",
         ws.session.stderr()
     );

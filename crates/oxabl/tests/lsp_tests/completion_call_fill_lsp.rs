@@ -5,11 +5,10 @@
 //!
 //! All fixtures are synthetic ABL.
 
+use crate::common::wait;
 use crate::session;
 
 use crate::completion;
-
-use std::time::{Duration, Instant};
 
 use completion::{
     Answer, CLASS, Case, FUNCTION, Files, List, METHOD, Ws, capabilities, label, new_text,
@@ -481,18 +480,18 @@ fn classes(case: Case) -> Files {
 #[track_caller]
 fn until(ws: &mut Ws, file: &str, marked: &str, wanted: &str) -> (completion::Cursor, Answer) {
     let cursor = ws.open_marked(file, marked);
-    let limit = Instant::now() + Duration::from_secs(20);
-    loop {
+    // The last answer goes back also when `wanted` never comes, for the caller to show.
+    let mut last = None;
+    wait::poll(|| {
         let answer = ws.complete_at(file, cursor, None);
         let found = match &answer {
             Answer::List(list) => list.items.iter().any(|item| label(item) == wanted),
             Answer::Null => false,
         };
-        if found || Instant::now() > limit {
-            return (cursor, answer);
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+        last = Some(answer);
+        found
+    });
+    (cursor, last.expect("the wait asks at least once"))
 }
 
 #[test]

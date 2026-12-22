@@ -3,6 +3,7 @@
 
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -33,6 +34,8 @@ pub enum Mode {
 struct Shared {
     mode: Mutex<Mode>,
     requests: Mutex<Vec<String>>,
+    /// The pieces that the slow answers have sent.
+    pieces: AtomicU32,
     upstream: String,
 }
 
@@ -90,6 +93,7 @@ fn forward(shared: &Shared, mut client: TcpStream) -> std::io::Result<()> {
             for part in body.chunks(piece) {
                 client.write_all(part)?;
                 client.flush()?;
+                shared.pieces.fetch_add(1, Ordering::SeqCst);
                 std::thread::sleep(gap);
             }
             return Ok(());
@@ -115,6 +119,7 @@ impl Proxy {
         let shared = Arc::new(Shared {
             mode: Mutex::new(Mode::Pass),
             requests: Mutex::new(Vec::new()),
+            pieces: AtomicU32::new(0),
             upstream: upstream.to_string(),
         });
         let serving = shared.clone();
@@ -135,6 +140,11 @@ impl Proxy {
 
     pub fn set(&self, mode: Mode) {
         *self.shared.mode.lock().unwrap() = mode;
+    }
+
+    /// How many pieces the slow answers have sent, each with its gap after it.
+    pub fn pieces(&self) -> u32 {
+        self.shared.pieces.load(Ordering::SeqCst)
     }
 
     /// `METHOD /path` of every request so far.

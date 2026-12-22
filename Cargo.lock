@@ -2963,6 +2963,7 @@ dependencies = [
  "base64 0.22.1",
  "oxabl-cache-client",
  "oxabl_build",
+ "oxabl_common",
  "tokio",
 ]
 
@@ -3112,6 +3113,7 @@ name = "oxabl_handles"
 version = "0.5.4"
 dependencies = [
  "oxabl_ast",
+ "oxabl_common",
  "oxabl_flow",
  "oxabl_lexer",
  "oxabl_parser",
@@ -3198,6 +3200,7 @@ dependencies = [
 name = "oxabl_nulls"
 version = "0.6.0"
 dependencies = [
+ "codspeed-criterion-compat",
  "oxabl_ast",
  "oxabl_flow",
  "oxabl_lexer",

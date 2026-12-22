@@ -43,7 +43,6 @@ mod completion_review_lsp;
 mod completion_run_include_lsp;
 mod completion_snippets_lsp;
 #[cfg(unix)]
-mod completion_speed_lsp;
 mod completion_types_lsp;
 mod connection_queue_daemon;
 mod daemon_cli_smoke;

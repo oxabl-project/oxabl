@@ -2,6 +2,7 @@
 //! publish reflecting the final text; no stale intermediate publishes.
 
 use crate::support;
+use crate::wait::{Deadline, HANG_LIMIT};
 
 use std::str::FromStr;
 use std::thread;
@@ -58,13 +59,9 @@ fn notify(client: &Connection, method: &str, params: serde_json::Value) {
 }
 
 fn recv_publish(client: &Connection, timeout: Duration) -> Option<PublishDiagnosticsParams> {
-    let deadline = std::time::Instant::now() + timeout;
+    let deadline = Deadline::after(timeout);
     loop {
-        let now = std::time::Instant::now();
-        if now >= deadline {
-            return None;
-        }
-        match client.receiver.recv_timeout(deadline - now) {
+        match client.receiver.recv_timeout(deadline.left()?) {
             Ok(Message::Notification(n)) if n.method == "textDocument/publishDiagnostics" => {
                 return Some(serde_json::from_value(n.params).unwrap());
             }
@@ -104,7 +101,7 @@ fn edit_burst_collapses_to_single_final_publish() {
         })
         .unwrap(),
     );
-    let open_pub = recv_publish(&client, Duration::from_secs(2)).expect("open publishes");
+    let open_pub = recv_publish(&client, HANG_LIMIT).expect("open publishes");
     assert!(
         open_pub
             .diagnostics
@@ -137,7 +134,7 @@ fn edit_burst_collapses_to_single_final_publish() {
     }
 
     // Exactly one debounced publish should arrive, reflecting the final text.
-    let debounced = recv_publish(&client, Duration::from_secs(2)).expect("debounced publish");
+    let debounced = recv_publish(&client, HANG_LIMIT).expect("debounced publish");
     assert_eq!(
         debounced.version,
         Some(5),

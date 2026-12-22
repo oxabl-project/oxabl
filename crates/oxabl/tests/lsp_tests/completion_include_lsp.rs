@@ -5,13 +5,12 @@
 //!
 //! All fixtures are synthetic ABL.
 
+use crate::common::wait;
 use crate::session;
 
 use crate::completion;
 
 use std::path::Path;
-use std::thread::sleep;
-use std::time::{Duration, Instant};
 
 use completion::{Case, Files, KEYWORD, SNIPPET, STRUCT, VARIABLE, Ws};
 use serde_json::json;
@@ -260,18 +259,17 @@ const PREWARM_COUNT: &str = "/* OXABL-TEST-COUNT:completion.prewarm */\n";
 /// it.
 fn open_and_wait_for_the_job(ws: &mut Ws, rel: &str, marked: &str) -> completion::Cursor {
     let cursor = ws.open_marked(rel, &format!("{PREWARM_COUNT}{marked}"));
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !ws.session.stderr().lines().any(|line| {
-        line.contains("oxabl-test: completion base prewarm made")
-            || line.contains("oxabl-test: completion base prewarm not needed")
-    }) {
-        assert!(
-            Instant::now() < deadline,
-            "the prewarm job did not end: {}",
-            ws.session.stderr()
-        );
-        sleep(Duration::from_millis(20));
-    }
+    let ended = wait::poll(|| {
+        ws.session.stderr().lines().any(|line| {
+            line.contains("oxabl-test: completion base prewarm made")
+                || line.contains("oxabl-test: completion base prewarm not needed")
+        })
+    });
+    assert!(
+        ended,
+        "the prewarm job did not end: {}",
+        ws.session.stderr()
+    );
     cursor
 }
 
@@ -306,20 +304,17 @@ fn an_include_that_changed_on_disk_shows_after_its_watched_change() {
     let stale = ws.complete_at("main.p", cursor, None);
     let stale = stale.list();
     assert!(stale.incomplete, "{}", stale.summary());
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
+    let mut stale = String::new();
+    let fresh = wait::poll(|| {
         let answer = ws.complete_at("main.p", cursor, None);
         let list = answer.list();
-        if !list.incomplete {
-            list.contains(VARIABLE, &["iNew"]);
-            list.lacks(&["iOld"]);
-            break;
+        if list.incomplete {
+            stale = list.summary();
+            return false;
         }
-        assert!(
-            Instant::now() < deadline,
-            "no fresh base after the refresh: {}",
-            list.summary()
-        );
-        sleep(Duration::from_millis(20));
-    }
+        list.contains(VARIABLE, &["iNew"]);
+        list.lacks(&["iOld"]);
+        true
+    });
+    assert!(fresh, "no fresh base after the refresh: {stale}");
 }

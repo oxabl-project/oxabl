@@ -1736,9 +1736,11 @@ fn analyse_unit<T>(
             (0..ATTEMPTS)
                 .find_map(|_| {
                     analyse(host, session_root, unit, |unit| {
-                        oxabl_common::hold_if_injected(
+                        oxabl_common::test_tally::count("daemon.reference-unit");
+                        oxabl_common::hold_if_injected_with(
                             oxabl_common::panic_sites::REFERENCE_UNIT,
                             &unit.source,
+                            || crate::stderr::log("oxabl-test: reference unit held"),
                         );
                         answer(unit, at)
                     })

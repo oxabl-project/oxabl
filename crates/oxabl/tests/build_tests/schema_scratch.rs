@@ -7,9 +7,9 @@
 //! and the worker refuses unless `SCRATCH` named the one connected database.
 //! The tests show each check alone, and what happens when both are gone.
 
+use crate::common::wait::Deadline;
 use std::collections::BTreeMap;
 use std::fs;
-use std::time::Instant;
 
 use oxabl::build::config::BuildWorkspace;
 use oxabl::build::scratch::{ScratchDb, ScratchError};
@@ -154,7 +154,7 @@ fn raw_worker(
             startup: None,
         })
         .unwrap();
-    let deadline = Instant::now() + TIMEOUT;
+    let deadline = Deadline::after(TIMEOUT).at();
     while !matches!(session.recv(deadline).unwrap(), Reply::EnvEnd { .. }) {}
     Raw {
         session,
@@ -174,14 +174,14 @@ impl Raw {
                 file: &file,
             })
             .unwrap();
-        self.session.recv(Instant::now() + TIMEOUT).unwrap()
+        self.session.recv(Deadline::after(TIMEOUT).at()).unwrap()
     }
 
     fn name_scratch(&mut self, path: &str) {
         self.session
             .send(&Request::Scratch { id: 5, path })
             .unwrap();
-        let reply = self.session.recv(Instant::now() + TIMEOUT).unwrap();
+        let reply = self.session.recv(Deadline::after(TIMEOUT).at()).unwrap();
         assert!(matches!(reply, Reply::Ok { .. }), "{reply:?}");
     }
 }

@@ -8,13 +8,11 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tempfile::TempDir;
 
-/// Without the limit, every bomb here runs for hours or exhausts memory.
-const DEADLINE: Duration = Duration::from_secs(60);
+use crate::common::wait;
 
 /// Declared after the bomb and never read: the LINT0002 that proves the rest of
 /// the file was still analysed.
@@ -25,6 +23,7 @@ fn check_json(dir: &Path, file: &str) -> Value {
     // child while this side waits for it to exit.
     let out_path = dir.join("report.out");
     let err_path = dir.join("report.err");
+    // Without the limit, every bomb here runs for hours or exhausts memory.
     let mut child = Command::new(env!("CARGO_BIN_EXE_oxabl"))
         .current_dir(dir)
         .args(["check", "--json", "-I", ".", file])
@@ -32,17 +31,15 @@ fn check_json(dir: &Path, file: &str) -> Value {
         .stderr(fs::File::create(&err_path).unwrap())
         .spawn()
         .unwrap();
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if started.elapsed() > DEADLINE {
-            child.kill().unwrap();
-            panic!("oxabl check {file} did not finish within {DEADLINE:?}");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
+    let mut status = None;
+    let ended = wait::poll(|| {
+        status = child.try_wait().unwrap();
+        status.is_some()
+    });
+    if !ended {
+        child.kill().unwrap();
+        panic!("oxabl check {file} did not finish");
+    }
     serde_json::from_slice(&fs::read(&out_path).unwrap()).unwrap_or_else(|e| {
         panic!(
             "no JSON report ({e}); status {status:?}, stderr:\n{}",

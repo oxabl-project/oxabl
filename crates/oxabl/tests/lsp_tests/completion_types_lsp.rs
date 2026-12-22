@@ -10,7 +10,7 @@ use crate::session;
 
 use crate::completion;
 
-use std::time::{Duration, Instant};
+use crate::common::wait;
 
 use completion::{Answer, CLASS, Case, Files, KEYWORD, List, Ws, label, new_text};
 use serde_json::{Value, json};
@@ -53,33 +53,27 @@ fn files(case: Case) -> Files {
 #[track_caller]
 fn until(ws: &mut Ws, file: &str, marked: &str, trigger: Option<&str>, wanted: &str) -> Answer {
     let cursor = ws.open_marked(file, marked);
-    let limit = Instant::now() + Duration::from_secs(20);
-    loop {
+    let mut last = None;
+    wait::poll(|| {
         let answer = ws.complete_at(file, cursor, trigger);
         let found = match &answer {
             Answer::List(list) => list.items.iter().any(|item| label(item) == wanted),
             Answer::Null => false,
         };
-        if found || Instant::now() > limit {
-            return answer;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+        last = Some(answer);
+        found
+    });
+    last.expect("one answer")
 }
 
 /// Ask until the listing of the include paths is whole: a dotted word that no
 /// package has gives `null` then, and an incomplete empty list before.
 #[track_caller]
 fn wait_for_whole_listing(ws: &mut Ws) {
-    let limit = Instant::now() + Duration::from_secs(20);
-    loop {
+    wait::until("the listing is whole", || {
         let answer = ws.complete_trigger("whole.p", "x = NEW nopackage.|", ".");
-        if matches!(answer, Answer::Null) {
-            return;
-        }
-        assert!(Instant::now() < limit, "the listing is never whole");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+        matches!(answer, Answer::Null)
+    });
 }
 
 fn has(list: &List, name: &str) -> bool {
@@ -595,15 +589,12 @@ fn a_created_or_deleted_class_file_changes_the_list() {
     assert!(has(answer.list(), "Parcel"), "{}", answer.summary());
     std::fs::remove_file(&path).unwrap();
     file_event(&mut ws, "lib/app/Parcel.cls", 3);
-    let limit = Instant::now() + Duration::from_secs(20);
-    loop {
-        let answer = ws.complete("t.p", "DEFINE VARIABLE o AS Pa|");
-        if !has(answer.list(), "Parcel") {
-            break;
-        }
-        assert!(Instant::now() < limit, "Parcel is still listed");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait::until("Parcel is no longer listed", || {
+        !has(
+            ws.complete("t.p", "DEFINE VARIABLE o AS Pa|").list(),
+            "Parcel",
+        )
+    });
 }
 
 fn file_event(ws: &mut Ws, rel: &str, kind: u8) {
@@ -765,18 +756,9 @@ fn a_changed_class_file_refreshes_the_list_under_a_watched_client() {
     )
     .unwrap();
     file_event(&mut ws, "lib/app/Fresh.cls", 2);
-    let limit = Instant::now() + Duration::from_secs(20);
-    loop {
-        let answer = ws.complete("c.p", marked);
-        if !has(answer.list(), "Fresh") {
-            break;
-        }
-        assert!(
-            Instant::now() < limit,
-            "the abstract class is still offered"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait::until("the abstract class is no longer offered", || {
+        !has(ws.complete("c.p", marked).list(), "Fresh")
+    });
 }
 
 /// T28: a client that reports only the folder of a deleted folder.
@@ -789,19 +771,12 @@ fn a_deleted_folder_takes_its_classes_out_of_the_list() {
     assert!(has(answer.list(), "app.sub.Gone"), "{}", answer.summary());
     std::fs::remove_dir_all(ws.path("lib/app/sub")).unwrap();
     file_event(&mut ws, "lib/app/sub", 3);
-    let limit = Instant::now() + Duration::from_secs(20);
-    loop {
-        let answer = ws.complete("a.p", "x = NEW app.sub.Go|");
-        let still = match &answer {
-            Answer::List(list) => has(list, "app.sub.Gone"),
-            Answer::Null => false,
-        };
-        if !still {
-            break;
+    wait::until("Gone is no longer listed", || {
+        match ws.complete("a.p", "x = NEW app.sub.Go|") {
+            Answer::List(list) => !has(&list, "app.sub.Gone"),
+            Answer::Null => true,
         }
-        assert!(Instant::now() < limit, "Gone is still listed");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    });
 }
 
 /// The documented built-in classes are offered where the position takes them.

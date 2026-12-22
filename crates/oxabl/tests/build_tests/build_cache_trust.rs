@@ -1,6 +1,7 @@
 //! Which processes the local cache trusts, and where it lives.
 
 use crate::common;
+use crate::common::wait;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -285,10 +286,7 @@ fn waiting_for_the_lock_lets_a_second_build_follow_the_first() {
     let workspace = project();
     workspace.write("src/slow.p", "/* FAKE-SLOW */\nMESSAGE \"s\".\n");
     let child = workspace.spawn(&[]);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !workspace.log().exists() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    wait::until("the first build compiles", || workspace.log().exists());
     let refused = workspace.build();
     assert_eq!(refused.code, 3, "{}", refused.stderr);
     assert!(

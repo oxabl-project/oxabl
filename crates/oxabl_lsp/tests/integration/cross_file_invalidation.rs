@@ -28,6 +28,8 @@ use lsp_types::{
     PublishDiagnosticsParams, TextDocumentItem, Uri,
 };
 
+use crate::wait::HANG_LIMIT;
+
 const WINDOW: Duration = Duration::from_millis(40);
 
 /// A parent class with one public method. Synthetic.
@@ -119,14 +121,9 @@ fn notify(client: &Connection, method: &str, params: serde_json::Value) {
         .unwrap();
 }
 
-fn recv_publish(client: &Connection, timeout: Duration) -> Option<PublishDiagnosticsParams> {
-    let deadline = std::time::Instant::now() + timeout;
+fn recv_publish(client: &Connection, quiet: Duration) -> Option<PublishDiagnosticsParams> {
     loop {
-        let now = std::time::Instant::now();
-        if now >= deadline {
-            return None;
-        }
-        match client.receiver.recv_timeout(deadline - now) {
+        match client.receiver.recv_timeout(quiet) {
             Ok(Message::Notification(n)) if n.method == "textDocument/publishDiagnostics" => {
                 return Some(serde_json::from_value(n.params).unwrap());
             }
@@ -140,15 +137,10 @@ fn recv_publish(client: &Connection, timeout: Duration) -> Option<PublishDiagnos
 fn recv_publish_for(
     client: &Connection,
     uri: &Uri,
-    timeout: Duration,
+    quiet: Duration,
 ) -> Option<PublishDiagnosticsParams> {
-    let deadline = std::time::Instant::now() + timeout;
     loop {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        if remaining.is_zero() {
-            return None;
-        }
-        match recv_publish(client, remaining) {
+        match recv_publish(client, quiet) {
             Some(p) if p.uri == *uri => return Some(p),
             Some(_) => continue,
             None => return None,
@@ -258,7 +250,7 @@ fn a_parent_change_on_disk_recomputes_the_open_child() {
 
     let uri = file_uri(&root.join("orders/child.cls"));
     open(&client, &uri, CHILD);
-    let first = recv_publish(&client, Duration::from_secs(2)).unwrap();
+    let first = recv_publish(&client, HANG_LIMIT).unwrap();
     assert!(
         !has_lint(&first, "LINT0001"),
         "the inherited call resolves through the workspace index: {:?}",
@@ -269,7 +261,7 @@ fn a_parent_change_on_disk_recomputes_the_open_child() {
     std::fs::write(&parent, PARENT_WITHOUT_MEMBER).unwrap();
     watched_change(&client, &parent);
 
-    let after = recv_publish_for(&client, &uri, Duration::from_secs(2))
+    let after = recv_publish_for(&client, &uri, HANG_LIMIT)
         .expect("a dependency edit must recompute the dependent buffer");
     assert!(
         has_lint(&after, "LINT0001"),
@@ -305,7 +297,7 @@ fn an_include_the_parent_is_built_from_recomputes_the_open_child() {
 
     let uri = file_uri(&root.join("orders/child.cls"));
     open(&client, &uri, CHILD);
-    let first = recv_publish(&client, Duration::from_secs(2)).unwrap();
+    let first = recv_publish(&client, HANG_LIMIT).unwrap();
     assert!(
         !has_lint(&first, "LINT0001"),
         "the inherited call resolves through the parent's include: {:?}",
@@ -315,7 +307,7 @@ fn an_include_the_parent_is_built_from_recomputes_the_open_child() {
     std::fs::write(&body, "").unwrap();
     watched_change(&client, &body);
 
-    let after = recv_publish_for(&client, &uri, Duration::from_secs(2))
+    let after = recv_publish_for(&client, &uri, HANG_LIMIT)
         .expect("an edit to the include must recompute the dependent buffer");
     assert!(
         has_lint(&after, "LINT0001"),
@@ -347,12 +339,12 @@ fn two_buffers_sharing_a_parent_are_both_recomputed() {
     let second_uri = file_uri(&root.join("orders/other-child.cls"));
     open(&client, &first_uri, CHILD);
     assert!(!has_lint(
-        &recv_publish_for(&client, &first_uri, Duration::from_secs(2)).unwrap(),
+        &recv_publish_for(&client, &first_uri, HANG_LIMIT).unwrap(),
         "LINT0001"
     ));
     open(&client, &second_uri, SECOND_CHILD);
     assert!(!has_lint(
-        &recv_publish_for(&client, &second_uri, Duration::from_secs(2)).unwrap(),
+        &recv_publish_for(&client, &second_uri, HANG_LIMIT).unwrap(),
         "LINT0001"
     ));
 
@@ -363,10 +355,8 @@ fn two_buffers_sharing_a_parent_are_both_recomputed() {
     // collect until each URI has been seen rather than waiting on one and then the
     // other, which would drop whichever arrived first.
     let mut seen: Vec<Uri> = Vec::new();
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while seen.len() < 2 {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-        let publish = recv_publish(&client, remaining)
+        let publish = recv_publish(&client, HANG_LIMIT)
             .unwrap_or_else(|| panic!("both dependents must recompute; saw only {seen:?}"));
         assert!(
             has_lint(&publish, "LINT0001"),
@@ -404,12 +394,12 @@ fn closing_the_child_and_changing_the_parent_recomputes_nothing() {
 
     let uri = file_uri(&root.join("orders/child.cls"));
     open(&client, &uri, CHILD);
-    assert!(recv_publish(&client, Duration::from_secs(2)).is_some());
+    assert!(recv_publish(&client, HANG_LIMIT).is_some());
 
     // Closing publishes one empty set to clear the client's squiggles; drain it so
     // the assertion below is about the watcher and not about the close.
     close(&client, &uri);
-    let cleared = recv_publish_for(&client, &uri, Duration::from_secs(2)).unwrap();
+    let cleared = recv_publish_for(&client, &uri, HANG_LIMIT).unwrap();
     assert!(cleared.diagnostics.is_empty(), "close clears diagnostics");
 
     std::fs::write(&parent, PARENT_WITHOUT_MEMBER).unwrap();
@@ -443,7 +433,7 @@ fn a_change_to_an_unreferenced_source_file_publishes_nothing() {
     let uri = file_uri(&root.join("orders/child.cls"));
     open(&client, &uri, CHILD);
     assert!(!has_lint(
-        &recv_publish(&client, Duration::from_secs(2)).unwrap(),
+        &recv_publish(&client, HANG_LIMIT).unwrap(),
         "LINT0001"
     ));
 
@@ -458,7 +448,7 @@ fn a_change_to_an_unreferenced_source_file_publishes_nothing() {
     // silence above is a filter rather than a broken dispatch.
     std::fs::write(root.join("orders/calc-base.cls"), PARENT_WITHOUT_MEMBER).unwrap();
     watched_change(&client, &root.join("orders/calc-base.cls"));
-    let after = recv_publish_for(&client, &uri, Duration::from_secs(2))
+    let after = recv_publish_for(&client, &uri, HANG_LIMIT)
         .expect("the referenced parent still invalidates");
     assert!(has_lint(&after, "LINT0001"), "{:?}", after.diagnostics);
 

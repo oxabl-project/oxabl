@@ -44,6 +44,8 @@ Integration tests of most crates are modules of one test binary (`tests/integrat
 
 Test builds understand `OXABL-TEST-HOLD`, `-PANIC`, `-COUNT`, `-LIMIT`, `-BOUND`, `-ABORT` and `-FAULT` markers in sources and paths. They let a test hold, break or count one step without sleeping; `docs/agents/testing.md` names each one. LSP tests need `TMPDIR` set to a short directory.
 
+A test checks behaviour and never time: no test compares a measured time with a limit or with another time. Speed belongs to the benchmarks (`docs/performance.md`), a test that guards a cost counts the work, and a wait uses the `until` helper of its test tree (`docs/TIGER_STYLE.md`, "Behaviour, never time").
+
 ## Checks before a pull request
 
 Run `cargo xtask ci --changed` and put its summary in your report. It runs the lint jobs and the tests of the area your branch changed; the heavy jobs (`musl-binary`, `vscode-e2e`, the Windows jobs) and the full suite run on CI, in the merge queue. On a shared machine set `CARGO_BUILD_JOBS=8`. To reproduce one CI failure, run that job: `cargo xtask ci <job>`.

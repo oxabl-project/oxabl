@@ -483,19 +483,13 @@ fn a_root_that_computes_a_name_for_an_unseen_includer_keeps_the_note() {
     assert_kept(dir.path(), "a computed name passed by an unseen includer");
 }
 
-/// The scan of a file reads each reference once: a long run of `{` costs no
-/// more than a file of its size.
+/// The scan of the files reads a long run of `{`. Its cost is counted by a test
+/// of `oxabl_pipeline`.
 #[test]
-fn a_long_run_of_braces_is_read_in_linear_time() {
+fn a_long_run_of_braces_keeps_the_note() {
     let braces = "{".repeat(200_000);
     let dir = tree(&[("search.p", POOLED), ("big.txt", &braces)]);
-    let started = std::time::Instant::now();
     let found = hd005(dir.path(), ".");
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed < std::time::Duration::from_secs(20),
-        "took {elapsed:?}"
-    );
     // A token that long is no file name: the run keeps the note.
     assert_eq!(found.len(), 1, "{found:?}");
 }

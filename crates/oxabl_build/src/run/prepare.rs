@@ -1,11 +1,12 @@
 //! The start of a build: locks, output directories, refresh, workers, keys and
 //! the plan.
 
+use oxabl_common::stopwatch::Stopwatch;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::yielding::{self, Watch};
-use super::{BuildRequest, Setup, ms};
+use super::{BuildRequest, Setup};
 use crate::config::BuildWorkspace;
 use crate::error::BuildError;
 use crate::key::compute::compute;
@@ -189,9 +190,9 @@ pub fn prepare(
     let mut setup = Setup::default();
     let (committed, started) = thread::scope(|scope| {
         let starting = scope.spawn(|| Pool::start(&spec, cancel));
-        let refreshing = Instant::now();
+        let refreshing = Stopwatch::start();
         let committed = refresh_and_commit(workspace, refresh_request);
-        setup.refresh_ms = ms(refreshing);
+        setup.refresh_ms = refreshing.elapsed_ms();
         (committed, starting.join().expect("the pool start panicked"))
     });
     let committed = match committed {
@@ -207,7 +208,7 @@ pub fn prepare(
     setup.workers_ms = started.timing.workers_ms;
     setup.imaging_ms = started.timing.imaging_ms;
     setup.raw_digest_ms = started.timing.raw_ms;
-    let keying = Instant::now();
+    let keying = Stopwatch::start();
     let keyed = match compute(
         workspace,
         &committed.outcome,
@@ -220,9 +221,9 @@ pub fn prepare(
             return Err(error.into());
         }
     };
-    setup.keys_ms = ms(keying);
+    setup.keys_ms = keying.elapsed_ms();
     setup.dlc_hash_ms = started.pool.dlc_hash_ms();
-    let planning = Instant::now();
+    let planning = Stopwatch::start();
     let mut notes = committed.notes.clone();
     notes.extend(ignored);
     notes.extend(started.warnings.iter().cloned());
@@ -242,7 +243,7 @@ pub fn prepare(
             environment: environment.as_deref(),
         }),
     );
-    setup.plan_ms = ms(planning);
+    setup.plan_ms = planning.elapsed_ms();
     // A named file that is no node of the graph changes nothing, so say so: a
     // misspelt name must not read as a build that found nothing to do.
     notes.extend(

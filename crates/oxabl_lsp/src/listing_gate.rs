@@ -22,7 +22,7 @@ use oxabl_daemon::completion::{Bases, WaitingCatalog};
 use oxabl_daemon::db::{AnalysisDatabase, Buffer, ContextDiagnostics};
 use oxabl_workspace::FileSystem;
 
-use crate::code_action::USING_WAIT;
+use crate::code_action::{USING_WAIT, using_wait};
 
 /// What the session's listing says about the entries of one file.
 #[derive(Clone, PartialEq, Eq)]
@@ -83,7 +83,10 @@ fn wait(fs: &Arc<dyn FileSystem>, entries: &[PathBuf], session: &Session<'_>) ->
             bases: session.bases,
             fs,
             watched: session.watched,
-            deadline: Instant::now() + USING_WAIT,
+            deadline: Instant::now()
+                + entries
+                    .first()
+                    .map_or(USING_WAIT, |first| using_wait(first)),
             wait_for_stale: true,
         };
         let (listed, awaiting) = catalog.listed(entries);
@@ -395,14 +398,10 @@ mod tests {
         let entries: Vec<PathBuf> = (0..oxabl_daemon::completion::MAX_CLASS_LISTING_ENTRIES + 6)
             .map(|k| PathBuf::from(format!("/d{k}")))
             .collect();
-        let started = Instant::now();
+        // A wait for a walk that cannot be kept runs to its limit, and then
+        // the answer is `Pending`.
         let first = wait(&fs, &entries, &session);
         assert!(first == Listing::Short);
-        assert!(
-            started.elapsed() < USING_WAIT,
-            "the gate waited for walks that cannot be kept: {:?}",
-            started.elapsed()
-        );
         let ended = bases.class_walks_ended();
         let again = wait(&fs, &entries, &session);
         assert_eq!(bases.class_walks_ended(), ended, "no walk started again");

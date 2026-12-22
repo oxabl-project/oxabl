@@ -250,16 +250,19 @@ From `clients/vscode`:
 - `pnpm test` — includes `test/grammar/nesting.test.ts`: nested comments
   and include references keep their scopes up to the limit of 50 levels, and
   the rule stack stops at it. It also includes `test/grammar/corpus.test.ts`: every regex
-  compiles, and every ABL file in the repository tokenizes within a time
-  budget, on vscode-textmate 9 and vscode-oniguruma 2, the engine VS Code
-  uses, and no `match` or `begin` regex starts with a look-behind. It also includes `test/grammar/fuzz.test.ts`: pathological shapes,
-  random token runs and mutated corpus files must stay inside a time budget
-  per line and per file and a rule-stack depth of 64. Every shape runs at
-  sizes up to 10,000 (`OXABL_FUZZ_SCALE`), the deep shapes (`/*`, `{` and
-  `&SCOPED-DEFINE a ~` many times) too. The time budgets grow on a
-  slow machine: a calibration scan that does not use the grammar sets the
-  factor. `OXABL_FUZZ_SECONDS` makes a longer run, `OXABL_FUZZ_SEED` replays
-  one.
+  compiles, and every ABL file in the repository tokenizes, on vscode-textmate 9
+  and vscode-oniguruma 2, the engine VS Code uses, and no `match` or `begin`
+  regex starts with a look-behind. It also includes `test/grammar/fuzz.test.ts`:
+  pathological shapes, random token runs and mutated corpus files must tokenize
+  and stay inside a rule-stack depth of 64. Every shape runs at sizes up to
+  10,000 (`OXABL_FUZZ_SCALE`), the deep shapes (`/*`, `{` and
+  `&SCOPED-DEFINE a ~` many times) too. `OXABL_FUZZ_SECONDS` makes a longer
+  run, `OXABL_FUZZ_SEED` replays one. No grammar test checks a time.
+- `pnpm bench` — `test/grammar/grammar.bench.ts`: the time of the grammars
+  over the ABL and `.df` files of the repository and over each pathological
+  shape of size 10,000, with lines cut at the 20,000 characters the editor
+  tokenizes. A slow pattern shows as one slow input. CI does not run it, so
+  run it for a change of a grammar regex.
 - `node test/grammar/compare.mjs <old.json> <new.json> [dir ...]` — tokenizes
   the repository's ABL files (or the given files and directories) with two
   grammars, counts the lines whose tokens differ and times both. Use it for a
@@ -435,7 +438,7 @@ strings and comments, the trailer), `test/grammar/snapshots/schema-tour.df` is a
 synthetic schema that has every directive form, and
 `test/grammar/dfCorpus.test.ts` checks that every regex of the grammar compiles,
 that none starts with a look-behind, and that every `.df` file under `crates/`
-tokenizes within the time budget of the ABL corpus test. A unit test of the
+tokenizes. A unit test of the
 generator (`cargo test -p oxabl_codegen`) holds the strict reader.
 
 ## Workspace folders and language servers

@@ -1,16 +1,14 @@
 //! End-to-end tests for `oxabl check --watch`: edit a file in a temp tree and
 //! wait for the new finding on the running process's stdout.
 
+use crate::common::wait::{self, Deadline};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
-
-const TIMEOUT: Duration = Duration::from_secs(30);
 
 struct Watch {
     child: Child,
@@ -41,11 +39,10 @@ impl Watch {
 
     /// Read lines until one contains `needle`, returning every line read.
     fn wait_for(&self, needle: &str) -> Vec<String> {
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = Deadline::after(wait::HANG_LIMIT);
         let mut seen = Vec::new();
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.lines.recv_timeout(left) {
+            match self.lines.recv_timeout(deadline.left()) {
                 Ok(line) => {
                     let hit = line.contains(needle);
                     seen.push(line);
@@ -151,15 +148,8 @@ fn ctrl_c_exits_cleanly() {
             .unwrap()
             .success()
     );
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
-        if let Some(status) = watch.child.try_wait().unwrap() {
-            assert!(status.success(), "{status:?}");
-            break;
-        }
-        assert!(Instant::now() < deadline, "did not exit on SIGINT");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let status = wait::exited_within(&mut watch.child, wait::HANG_LIMIT).expect("exits on SIGINT");
+    assert!(status.success(), "{status:?}");
 }
 
 /// A producer with a `TRIGGERS` phrase holds a `DEFINE` of its own. The first

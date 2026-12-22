@@ -367,6 +367,9 @@ impl Options {
                         .iter()
                         .position(|job| closed || job.not_before.is_none_or(|at| at <= now));
                     let Some(due) = due else {
+                        if oxabl_common::INJECTION_ENABLED {
+                            oxabl_daemon::stderr::log(WAITS_LOG);
+                        }
                         let until = pending.iter().filter_map(|job| job.not_before).min();
                         match until.map(|at| queue.recv_deadline(at)) {
                             Some(Ok(job)) => pending.push_back(job),
@@ -415,6 +418,9 @@ fn modified(id: RequestId) -> Response {
 
 /// How often a cancelled analysis of an unchanged text runs again.
 const MAX_ATTEMPTS: u32 = 16;
+
+/// What a test build logs when every job waits for its time to run again.
+const WAITS_LOG: &str = "oxabl-test: a semantic tokens job waits to run again";
 
 /// How long a job to run again waits for the writes to settle.
 const RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
@@ -552,7 +558,10 @@ fn tokens_of(shared: &Shared, job: &Job, marked: &str) -> Computed {
     if job.read_only {
         overlay.insert(job.path.clone(), Arc::from(rope.to_string()));
     }
-    oxabl_common::hold_if_injected(oxabl_common::panic_sites::SEMANTIC_SNAPSHOT, marked);
+    let site = oxabl_common::panic_sites::SEMANTIC_SNAPSHOT;
+    oxabl_common::hold_if_injected_with(site, marked, || {
+        oxabl_daemon::stderr::log(&format!("OXABL-TEST-HOLD started: {site}"));
+    });
     let dependencies = buffer.and_then(|buffer| buffer_dependencies(&snapshot, buffer));
     let cached = match buffer {
         Some(buffer) if !unsaved_among(dependencies.clone(), &job.root, &overlay) => {

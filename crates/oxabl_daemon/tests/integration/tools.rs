@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use oxabl_daemon::{ClientContext, Dispatch, SessionHost, default_dispatch};
 use oxabl_daemon_protocol::{ClientKind, HandshakeRequest, ToolResult, method};
@@ -678,7 +678,7 @@ fn crowded_workspace(classes: usize) -> tempfile::TempDir {
 /// milliseconds, as an editor does while its user types. Fails, and does not
 /// hang, when the call or an edit does not end: both run on threads of their own
 /// and the test waits on them with a limit.
-fn call_while_an_editor_types(root: &Path, tool: Value) -> (ToolResult, Duration) {
+fn call_while_an_editor_types(root: &Path, tool: Value) -> ToolResult {
     let dispatch = Arc::new(default_dispatch());
     let daemon = Daemon::start(root);
     let host = daemon.host.clone();
@@ -690,11 +690,9 @@ fn call_while_an_editor_types(root: &Path, tool: Value) -> (ToolResult, Duration
         let (host, done, calling) = (host.clone(), Arc::clone(&done), Arc::clone(&calling));
         let root = session_root.clone();
         thread::spawn(move || {
-            let mut slowest = Duration::ZERO;
             let (mut count, mut during) = (0_u32, 0_u32);
             while !done.load(Ordering::Relaxed) {
                 count += 1;
-                let started = Instant::now();
                 host.with(|sessions| {
                     sessions.for_root(&root).set_buffer(
                         "p1.p",
@@ -702,12 +700,11 @@ fn call_while_an_editor_types(root: &Path, tool: Value) -> (ToolResult, Duration
                         Some(root.join("p1.p")),
                     );
                 });
-                slowest = slowest.max(started.elapsed());
                 during +=
                     u32::from(calling.load(Ordering::Relaxed) && !done.load(Ordering::Relaxed));
                 thread::sleep(Duration::from_millis(5));
             }
-            edits_tx.send((during, slowest)).ok();
+            edits_tx.send(during).ok();
         })
     };
     let (answer_tx, answer_rx) = mpsc::channel();
@@ -725,7 +722,7 @@ fn call_while_an_editor_types(root: &Path, tool: Value) -> (ToolResult, Duration
     let answer = answer.unwrap_or_else(|_| {
         panic!("the tool call did not end within {DEADLOCK_LIMIT:?} while an editor typed: the daemon is deadlocked")
     });
-    let (during, slowest) = edits_rx.recv_timeout(DEADLOCK_LIMIT).unwrap_or_else(|_| {
+    let during = edits_rx.recv_timeout(DEADLOCK_LIMIT).unwrap_or_else(|_| {
         panic!(
             "an edit of the editor did not end within {DEADLOCK_LIMIT:?}: the daemon is deadlocked"
         )
@@ -736,29 +733,25 @@ fn call_while_an_editor_types(root: &Path, tool: Value) -> (ToolResult, Duration
         "only {during} edits ended during the call: the test did not overlap them"
     );
     let result: ToolResult = serde_json::from_value(answer.expect("the tool")).unwrap();
-    (result, slowest)
+    result
 }
 
 #[test]
 fn an_edit_during_a_check_of_the_workspace_never_deadlocks_the_daemon() {
     let dir = crowded_workspace(400);
-    let (result, slowest) = call_while_an_editor_types(dir.path(), json!({"tool": "check"}));
+    let result = call_while_an_editor_types(dir.path(), json!({"tool": "check"}));
     assert!(!result.is_error, "got {}", result.text);
     assert!(
         result.text.contains("Checked 400 of 400 files"),
         "got {}",
         result.text
     );
-    assert!(
-        slowest < Duration::from_secs(10),
-        "an edit waited {slowest:?} for the tool: it must wait for one file at most"
-    );
 }
 
 #[test]
 fn an_edit_during_a_search_of_references_never_deadlocks_the_daemon() {
     let dir = crowded_workspace(400);
-    let (result, slowest) = call_while_an_editor_types(
+    let result = call_while_an_editor_types(
         dir.path(),
         json!({"tool": "references", "path": "Base.cls", "line": 2, "column": 24}),
     );
@@ -767,10 +760,6 @@ fn an_edit_during_a_search_of_references_never_deadlocks_the_daemon() {
         result.text.contains("oBase:Calc()"),
         "the search did not reach the other files: {}",
         &result.text[..result.text.len().min(300)]
-    );
-    assert!(
-        slowest < Duration::from_secs(10),
-        "an edit waited {slowest:?} for the tool"
     );
 }
 
@@ -1026,7 +1015,7 @@ fn an_edit_during_a_usage_call_never_deadlocks_the_daemon() {
     for (name, text) in &files {
         fs::write(dir.path().join(name), text).unwrap();
     }
-    let (result, slowest) = call_while_an_editor_types(
+    let result = call_while_an_editor_types(
         dir.path(),
         json!({"tool": "table_usage", "table": "customer"}),
     );
@@ -1035,10 +1024,6 @@ fn an_edit_during_a_usage_call_never_deadlocks_the_daemon() {
         result.text.contains("touch `Customer`"),
         "got {}",
         &result.text[..result.text.len().min(300)]
-    );
-    assert!(
-        slowest < Duration::from_secs(10),
-        "an edit waited {slowest:?} for the tool"
     );
 }
 

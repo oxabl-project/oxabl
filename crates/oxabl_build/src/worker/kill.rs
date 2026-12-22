@@ -136,8 +136,10 @@ pub fn terminate(child: &mut Child, group: &Group, grace: Duration) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::process::{Command, ExitStatus, Stdio};
+    use std::sync::mpsc;
 
     fn leader(script: &str) -> Child {
         Command::new("sh")
@@ -149,16 +151,49 @@ mod tests {
             .expect("sh starts")
     }
 
+    /// A shell that leads its own group, sets `trap` and then waits. It
+    /// returns when the trap is in place.
+    fn trapping(trap: &str) -> Child {
+        // The loop ends by itself, so a failed test leaves no shell for long.
+        let script =
+            format!("{trap}; echo ready; i=0; while [ $i -lt 120 ]; do sleep 1; i=$((i+1)); done");
+        let mut child = Command::new("sh")
+            .args(["-c", &script])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("sh starts");
+        let mut line = String::new();
+        let stdout = child.stdout.take().expect("stdout is piped");
+        BufReader::new(stdout).read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "ready");
+        child
+    }
+
+    fn status_of(child: &mut Child) -> ExitStatus {
+        child.try_wait().unwrap().expect("the child ended")
+    }
+
     #[test]
-    fn a_group_that_ignores_the_ask_ends_after_the_grace() {
-        let mut child = leader("trap '' TERM; while true; do sleep 1; done");
+    fn a_group_that_ignores_the_ask_is_forced() {
+        let mut child = trapping("trap '' TERM");
         let group = Group::of(&child).expect("a group");
-        // Give the shell time to install its trap.
-        std::thread::sleep(Duration::from_millis(300));
-        let started = Instant::now();
         terminate(&mut child, &group, Duration::from_millis(300));
-        assert!(started.elapsed() >= Duration::from_millis(300));
-        assert!(matches!(child.try_wait(), Ok(Some(_))));
+        assert_eq!(
+            status_of(&mut child).signal(),
+            Some(RustixSignal::KILL.as_raw())
+        );
+    }
+
+    /// The group has its grace: a worker that takes a while to end after the
+    /// ask ends by itself.
+    #[test]
+    fn a_group_that_takes_a_while_to_obey_the_ask_is_not_forced() {
+        let mut child = trapping("trap 'sleep 0.2; exit 7' TERM");
+        let group = Group::of(&child).expect("a group");
+        terminate(&mut child, &group, Duration::from_secs(60));
+        assert_eq!(status_of(&mut child).code(), Some(7));
     }
 
     /// The leader ignores the ask, and so does a process that it started. Only
@@ -196,11 +231,16 @@ mod tests {
     #[test]
     fn a_group_that_obeys_the_ask_ends_before_the_grace() {
         let mut child = leader("sleep 30");
-        let group = Group::of(&child).expect("a group");
-        let started = Instant::now();
-        terminate(&mut child, &group, Duration::from_secs(20));
-        assert!(started.elapsed() < Duration::from_secs(10));
-        assert!(matches!(child.try_wait(), Ok(Some(_))));
+        let (ended, waited) = mpsc::channel();
+        std::thread::spawn(move || {
+            let group = Group::of(&child).expect("a group");
+            terminate(&mut child, &group, Duration::from_secs(3600));
+            let _ = ended.send(status_of(&mut child));
+        });
+        let status = waited
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the end of the group waited out the grace");
+        assert_eq!(status.signal(), Some(RustixSignal::TERM.as_raw()));
     }
 }
 
@@ -222,12 +262,18 @@ mod windows_tests {
     #[test]
     fn the_job_ends_the_worker_and_what_it_started_at_once() {
         let mut child = waiting();
-        let group = Group::of(&child).expect("a job");
-        std::thread::sleep(Duration::from_millis(500));
-        let started = Instant::now();
-        terminate(&mut child, &group, Duration::from_secs(20));
-        assert!(started.elapsed() < Duration::from_secs(10));
-        assert!(matches!(child.try_wait(), Ok(Some(_))));
+        let (ended, waited) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let group = Group::of(&child).expect("a job");
+            std::thread::sleep(Duration::from_millis(500));
+            terminate(&mut child, &group, Duration::from_secs(3600));
+            let _ = ended.send(matches!(child.try_wait(), Ok(Some(_))));
+        });
+        // Shorter than the `ping` runs for, so that its own end is no pass.
+        let ended = waited
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the end of the job waited out the grace");
+        assert!(ended);
     }
 
     #[test]

@@ -365,6 +365,19 @@ jobs:
           targets: wasm32-unknown-unknown
       - run: cargo xtask ci wasm
 
+  benches:
+    name: Benchmarks run
+    needs: changes
+    if: github.event.action != 'closed' && (contains(fromJSON(needs.changes.outputs.jobs), 'benches'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+      - run: cargo xtask ci benches
+
   schema-drift:
     name: Schema drift
     needs: changes
@@ -543,7 +556,7 @@ jobs:
   ci:
     name: CI
     if: always() && github.event.action != 'closed'
-    needs: [changes, check, test-archive, test, remote-cache, self-update, install-script, musl-binary, windows-binary, windows-lsp, windows-build, fmt, clippy, fuzz-targets, audit, wasm, schema-drift, grammar-drift, vscode-client, vscode-e2e-build, vscode-e2e, vscode-e2e-windows]
+    needs: [changes, check, test-archive, test, remote-cache, self-update, install-script, musl-binary, windows-binary, windows-lsp, windows-build, fmt, clippy, fuzz-targets, audit, wasm, benches, schema-drift, grammar-drift, vscode-client, vscode-e2e-build, vscode-e2e, vscode-e2e-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

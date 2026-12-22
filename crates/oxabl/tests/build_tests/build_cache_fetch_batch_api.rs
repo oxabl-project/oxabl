@@ -5,11 +5,11 @@
 //! trusts without a record.
 
 use crate::common;
+use crate::common::wait;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
 
 use common::built::Built;
 use common::cache::tree;
@@ -119,11 +119,9 @@ impl ArtifactCache for CancelAfter {
         self.remote.fetch(requests, stage, &mut |outcome| {
             on(outcome);
             if self.answered.fetch_add(1, Ordering::SeqCst) + 1 == self.after {
-                let deadline = Instant::now() + Duration::from_secs(30);
-                while !tree(&self.outputs).keys().any(|path| path.ends_with(".r")) {
-                    assert!(Instant::now() < deadline, "no set was ever installed");
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                wait::until("a set is installed", || {
+                    tree(&self.outputs).keys().any(|path| path.ends_with(".r"))
+                });
                 self.cancel.cancel();
             }
         });

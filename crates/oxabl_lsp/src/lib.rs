@@ -683,6 +683,9 @@ fn find_or_start_daemon(
         // for.
         let now = Instant::now();
         if now >= quiet_until || now >= limit {
+            if oxabl_common::INJECTION_ENABLED {
+                oxabl_daemon::stderr::log(WAIT_RAN_OUT_LOG);
+            }
             break;
         }
         std::thread::sleep(INTERVAL);
@@ -900,11 +903,21 @@ fn initialize_limit(root: &Path) -> std::time::Duration {
     .unwrap_or(INITIALIZE_LIMIT)
 }
 
+/// What a test build logs when the wait for a daemon ends by its time, not by the
+/// exit of the daemon.
+const WAIT_RAN_OUT_LOG: &str = "oxabl-test: the wait for the daemon ran out";
+
 /// How long the wait goes on after the last sign that a daemon is starting.
 const START_QUIET: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// A start that takes longer than this is shown to the editor.
 const SLOW_START: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// [`SLOW_START`], or the one that a test build reads from the root's path
+/// (`OXABL-TEST-LIMIT:lsp.slow-start@<ms>`).
+fn slow_start(root: &Path) -> std::time::Duration {
+    oxabl_common::injected_limit_at("lsp.slow-start", &root.to_string_lossy()).unwrap_or(SLOW_START)
+}
 
 /// What the editor sees of a slow daemon start: a log message and, when the editor
 /// sent a `workDoneToken` with `initialize`, a progress report on it. Both are among
@@ -956,7 +969,7 @@ impl<'a> StartProgress<'a> {
 
     /// Called on each poll: shows the start once it has taken [`SLOW_START`].
     fn waiting(&mut self, root: &Path) {
-        if self.shown || self.since.elapsed() < SLOW_START {
+        if self.shown || self.since.elapsed() < slow_start(root) {
             return;
         }
         self.shown = true;
