@@ -42,7 +42,7 @@ const THEME_COLORS: Record<BarColor, string> = {
 };
 
 const settings = () => vscode.workspace.getConfiguration("oxabl.transactionView");
-const marks = () => settings().get<Marks>("marks", "all");
+const marks = () => settings().get<Marks>("marks", "off");
 const marksNew = () => marks() !== "off" && settings().get("markNewTransactions", true);
 
 const shows = (document: vscode.TextDocument) => document.languageId === "abl" && document.uri.scheme === "file";
