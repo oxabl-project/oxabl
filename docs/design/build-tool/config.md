@@ -269,6 +269,18 @@ The worker's logical name for the database is the one its command gives it: the 
 `.df` file loads, and it refuses unless it is the scratch worker that oxabl started
 ([worker-protocol.md](worker-protocol.md#dump-and-load)).
 
+A project whose schema files map to two or more databases ([multi-database.md](../multi-database.md#the-mode)) has a scratch database for each one. `create` runs once for each, with `{db}` = `<state>/scratch/<id>/db<i>` (`i` is the position of the database in `[workspace.preprocessor] databases`, never its name) and `{ldb}` = its logical name. `command` starts one worker that connects all of them in the order of `databases`, each with `{db:<name>}` and `-ld <name>`. `<name>` matches a name of `databases` with ASCII case ignored, and a `{db:<name>}` that names no database is a configuration error. `{ldb}` and `{db:<name>}` are placeholders only when `databases` lists two or more names.
+
+```toml
+[workspace.preprocessor]
+databases = ["ledger", "audit"]
+
+[build.scratch]
+create = ["prodb", "{db}", "empty"]
+command = ["_progres", "-b", "-q", "-db", "{db:ledger}", "-ld", "ledger", "-1",
+           "-db", "{db:audit}", "-ld", "audit", "-1", "-p", "{program}"]
+```
+
 An overlay may set `[build.scratch]`, as it may set the rest of `[build]`.
 
 ### `[run]`

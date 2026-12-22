@@ -9,9 +9,11 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::PathBuf;
 use std::time::Instant;
 
 use oxabl::build::config::BuildWorkspace;
+use oxabl::build::error::BuildError;
 use oxabl::build::scratch::{ScratchDb, ScratchError};
 use oxabl::build::worker::frame::{Reply, Request};
 use oxabl::build::worker::program;
@@ -551,4 +553,54 @@ fn a_create_command_that_fails_is_reported_and_leaves_nothing() {
         .filter(|entry| entry.path().is_dir())
         .count();
     assert_eq!(left, 0, "no run directory is left");
+}
+
+/// Replaces `"--db", "{db}"` of `[build.scratch].command` with `connect`.
+fn scratch_command_connects(workspace: &Workspace, connect: &str) {
+    let config = fs::read_to_string(workspace.path("oxabl.toml")).unwrap();
+    let one = "\"--db\", \"{db}\"]";
+    assert!(config.contains(one), "{config}");
+    workspace.write("oxabl.toml", &config.replace(one, &format!("{connect}]")));
+}
+
+#[test]
+fn each_named_database_is_made_at_db_and_its_index_whatever_its_name() {
+    let workspace = workspace("");
+    scratch_command_connects(
+        &workspace,
+        r#""--db", "{db:Ledger}", "--ld", "ledger", "--db", "{db:stock}", "--ld", "stock""#,
+    );
+    let (config, spec) = open(&workspace);
+    let names = ["ledger".to_string(), "stock".to_string()];
+
+    let scratch = ScratchDb::create_named(&config, &names, &Cancel::new()).unwrap();
+
+    let paths: Vec<PathBuf> = scratch.target().paths().iter().map(PathBuf::from).collect();
+    assert_eq!(
+        paths,
+        [scratch.dir().join("db0"), scratch.dir().join("db1")]
+    );
+    for path in &paths {
+        assert!(path.with_extension("db").is_file(), "create made {path:?}");
+    }
+    let (mut pool, _, _) = scratch
+        .start_worker(&spec, &Cancel::new())
+        .expect("a worker of both");
+    assert_eq!(pool.workers_mut()[0].scratch_ldb(), Some("ledger"));
+    pool.shutdown();
+}
+
+#[test]
+fn a_placeholder_of_a_database_that_is_not_listed_is_a_configuration_error() {
+    let workspace = workspace("");
+    scratch_command_connects(&workspace, r#""--db", "{db:other}""#);
+
+    let error =
+        BuildWorkspace::open(Some(workspace.root())).expect_err("{db:other} names no database");
+
+    assert!(matches!(error, BuildError::Usage(_)), "{error:?}");
+    let error = error.to_string();
+    assert!(error.contains("[build.scratch].command"), "{error}");
+    assert!(error.contains("`{db:other}`"), "{error}");
+    assert!(error.contains("{db:ledger}"), "{error}");
 }

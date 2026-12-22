@@ -456,6 +456,12 @@ fn position_of(names: &[String], wanted: &str) -> Option<usize> {
         .position(|name| name.eq_ignore_ascii_case(wanted))
 }
 
+/// The names of `[workspace.preprocessor] databases` that the layout keeps, in
+/// connection order.
+pub fn database_names(preprocessor: &PreprocessorConfig) -> Vec<String> {
+    declared_databases(preprocessor).0.names
+}
+
 /// The usable names of `preprocessor`, and one diagnostic for each entry that
 /// is dropped.
 pub(crate) fn declared_databases(
