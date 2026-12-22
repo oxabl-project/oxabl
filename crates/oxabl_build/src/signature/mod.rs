@@ -2,9 +2,10 @@
 //! reads (`docs/design/build-tool/compile-key.md`, "The signature extractor").
 //!
 //! The signature is the expanded text of the class, token by token, without the
-//! statements of its method, constructor, destructor and accessor bodies and
-//! without its private variables, methods and properties. Comments and the
-//! amount of white space are not in it.
+//! statements of its method, constructor, destructor and accessor bodies.
+//! Comments and the amount of white space are not in it. Every declaration
+//! stays, also a private one: a dependent compiles to other r-code when a
+//! private member comes or goes.
 //!
 //! No compile key reads it yet. It errs towards keeping text: where the
 //! extractor cannot be sure of the text, there is no signature, and the user of
@@ -18,8 +19,6 @@ use oxabl_pipeline::ExpandedUnit;
 mod members;
 #[cfg(test)]
 mod tests;
-
-use members::{Members, Private};
 
 /// The signature of one class, interface or enum.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,16 +60,15 @@ pub enum NoSignature {
 /// track its branches (`PreprocessMode::TrackBranches`).
 pub fn signature(unit: &ExpandedUnit) -> Result<Signature, NoSignature> {
     check_text(unit)?;
-    let members = Members::of(unit)?;
+    let bodies = members::bodies(unit)?;
     let tokens: Vec<Token> = unit
         .tokens()
         .iter()
         .filter(|token| token.kind != Kind::Comment && token.start < token.end)
         .copied()
         .collect();
-    check_bodies(&tokens, &members.bodies)?;
-    let private = members::referenced(unit.expanded().text.as_str(), &tokens, &members);
-    let text = write(unit, &tokens, &members.bodies, &private)?;
+    check_bodies(&tokens, &bodies)?;
+    let text = write(unit, &tokens, &bodies)?;
     Ok(Signature { text })
 }
 
@@ -137,19 +135,12 @@ fn write(
     unit: &ExpandedUnit,
     tokens: &[Token],
     bodies: &[Range<u32>],
-    private: &[Private],
 ) -> Result<String, NoSignature> {
     let expanded = unit.expanded();
-    let removed: Vec<Range<u32>> = private
-        .iter()
-        .filter(|member| !member.kept)
-        .map(|member| member.span.clone())
-        .collect();
-    let dropped = |token: &Token| covers(bodies, token) || covers(&removed, token);
 
     let mut out = String::new();
     let mut end = 0;
-    for token in tokens.iter().filter(|token| !dropped(token)) {
+    for token in tokens.iter().filter(|token| !covers(bodies, token)) {
         let span = oxabl_pipeline::Span {
             start: token.start,
             end: token.end,
@@ -164,16 +155,8 @@ fn write(
         end = token.end;
     }
     // A reference that wrote no text leaves no token to ask.
-    let inside = |ranges: &[Range<u32>], at: u32| {
-        ranges
-            .iter()
-            .any(|range| range.start < at && at < range.end)
-    };
-    if expanded
-        .elided_offsets()
-        .iter()
-        .any(|&at| !inside(bodies, at) && !inside(&removed, at))
-    {
+    let in_a_body = |at: u32| bodies.iter().any(|body| body.start < at && at < body.end);
+    if expanded.elided_offsets().iter().any(|&at| !in_a_body(at)) {
         return Err(NoSignature::Substitution);
     }
     Ok(out)

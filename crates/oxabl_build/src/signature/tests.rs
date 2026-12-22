@@ -90,22 +90,25 @@ fn changes(from: &str, to: &str) {
 }
 
 #[test]
-fn a_signature_is_the_declarations_without_bodies_and_private_members() {
+fn a_signature_is_the_declarations_without_bodies() {
     assert_eq!(
         of(CLASS).expect("a signature"),
         "USING Progress.Lang.*. CLASS pkg.Thing INHERITS pkg.Base IMPLEMENTS pkg.IThing: \
          DEFINE PUBLIC VARIABLE Seen AS INTEGER NO-UNDO INITIAL 7. \
+         DEFINE PRIVATE VARIABLE hidden AS CHARACTER NO-UNDO. \
+         DEFINE VARIABLE alsoHidden AS CHARACTER NO-UNDO. \
          DEFINE PRIVATE TEMP-TABLE ttRow FIELD RowNum AS INTEGER. \
          DEFINE PUBLIC EVENT Changed SIGNATURE VOID (INPUT what AS CHARACTER). \
          DEFINE PUBLIC PROPERTY Label AS CHARACTER NO-UNDO GET: END GET. PRIVATE SET. \
          CONSTRUCTOR PUBLIC Thing(INPUT n AS INTEGER): END CONSTRUCTOR. \
          METHOD PUBLIC INTEGER Total(INPUT a AS INTEGER): END METHOD. \
+         METHOD PRIVATE VOID Helper(): END METHOD. \
          DESTRUCTOR PUBLIC Thing(): END DESTRUCTOR. END CLASS."
     );
 }
 
 #[test]
-fn a_body_a_comment_and_a_private_member_keep_the_signature() {
+fn a_body_and_a_comment_keep_the_signature() {
     keeps(
         "RETURN a + Seen.",
         "DEFINE VARIABLE b AS INTEGER.\n RETURN a * 2.",
@@ -117,23 +120,30 @@ fn a_body_a_comment_and_a_private_member_keep_the_signature() {
         "    DEFINE PRIVATE VARIABLE hidden",
         "\n\n    /* note */ // more\n    DEFINE PRIVATE VARIABLE hidden",
     );
-    keeps("hidden AS CHARACTER", "hidden AS INTEGER");
-    keeps(
+}
+
+// A user of a class reads more than its visible members. A private method can
+// overload an inherited public one, a static member changes a subclass and a
+// caller, and a subclass with data members of its own holds the number of the
+// data members above it.
+#[test]
+fn a_private_member_is_in_the_signature() {
+    for member in [
+        "DEFINE PRIVATE VARIABLE one AS INTEGER NO-UNDO.",
+        "DEFINE VARIABLE one AS INTEGER NO-UNDO.",
+        "DEFINE PRIVATE PROPERTY one AS INTEGER NO-UNDO GET. SET.",
+        "VAR PRIVATE INTEGER one, two.",
+        "DEFINE PRIVATE STATIC VARIABLE one AS INTEGER NO-UNDO.",
+        "METHOD PRIVATE VOID Extra(INPUT x AS DATE): END METHOD.",
+    ] {
+        changes("    CONSTRUCTOR", &format!("    {member}\n    CONSTRUCTOR"));
+    }
+    changes("hidden AS CHARACTER", "hidden AS INTEGER");
+    changes(
         "METHOD PRIVATE VOID Helper():",
-        "METHOD PRIVATE INTEGER Helper(INPUT x AS DATE):",
+        "METHOD PRIVATE VOID Helper(INPUT x AS DATE):",
     );
-    keeps(
-        "    DEFINE PRIVATE VARIABLE hidden AS CHARACTER NO-UNDO.\n    DEFINE VARIABLE alsoHidden AS CHARACTER NO-UNDO.\n",
-        "    DEFINE VARIABLE alsoHidden AS CHARACTER NO-UNDO.\n    DEFINE PRIVATE VARIABLE hidden AS CHARACTER NO-UNDO.\n",
-    );
-    keeps(
-        "    CONSTRUCTOR",
-        "    DEFINE PRIVATE PROPERTY Own AS INTEGER NO-UNDO GET. SET.\n    CONSTRUCTOR",
-    );
-    keeps(
-        "    CONSTRUCTOR",
-        "    VAR PRIVATE INTEGER one, two.\n    CONSTRUCTOR",
-    );
+    changes("    DEFINE VARIABLE alsoHidden AS CHARACTER NO-UNDO.\n", "");
 }
 
 #[test]
@@ -167,40 +177,6 @@ fn a_change_that_a_user_reads_changes_the_signature() {
 }
 
 #[test]
-fn a_private_member_that_kept_text_names_stays() {
-    let source = r#"
-CLASS pkg.Thing:
-    DEFINE PRIVATE VARIABLE model AS DECIMAL NO-UNDO.
-    DEFINE PRIVATE VARIABLE unused AS DECIMAL NO-UNDO.
-    DEFINE PRIVATE VARIABLE second LIKE model.
-    DEFINE PUBLIC VARIABLE Seen LIKE Second.
-END CLASS.
-"#;
-    let signed = of(source).expect("a signature");
-    assert!(signed.contains("model AS DECIMAL"), "{signed}");
-    assert!(signed.contains("second LIKE model"), "{signed}");
-    assert!(!signed.contains("unused"), "{signed}");
-}
-
-#[test]
-fn an_overload_of_a_public_name_stays_without_its_body() {
-    let source = r#"
-CLASS pkg.Thing:
-    METHOD PUBLIC VOID Put(INPUT a AS DECIMAL):
-    END METHOD.
-    METHOD PRIVATE VOID put(INPUT a AS INTEGER):
-        a = 1.
-    END METHOD.
-END CLASS.
-"#;
-    let signed = of(source).expect("a signature");
-    assert!(
-        signed.contains("PRIVATE VOID put(INPUT a AS INTEGER): END METHOD."),
-        "{signed}"
-    );
-}
-
-#[test]
 fn an_interface_and_an_enum_are_their_whole_text() {
     assert_eq!(
         of("INTERFACE pkg.IThing:\n  METHOD PUBLIC VOID Run(). /* c */\nEND INTERFACE.")
@@ -221,7 +197,7 @@ fn an_include_is_part_of_the_signature() {
         signed("DEFINE PUBLIC VARIABLE A AS INTEGER. DEFINE PRIVATE VARIABLE b AS INTEGER.");
     let second = signed("DEFINE PUBLIC VARIABLE A AS INT64. DEFINE PRIVATE VARIABLE b AS INTEGER.");
     assert_ne!(first, second);
-    assert!(!first.contains("VARIABLE b"), "{first}");
+    assert!(first.contains("VARIABLE b"), "{first}");
 }
 
 #[test]

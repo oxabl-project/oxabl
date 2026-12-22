@@ -1725,12 +1725,15 @@ Until all four exist, the closure counts each class by its full bytes.
 
 `oxabl_build::signature::signature` reads one expanded and parsed class, interface or enum (`oxabl_pipeline::ExpandedUnit`, expanded with `PreprocessMode::TrackBranches`) and gives its signature as text, or the reason it has none. No compile key reads it yet. It is in `oxabl_build` because only the compile key will read it, and `oxabl_index` is below the pipeline and part of the WASM bundle.
 
-**What the signature holds.** The tokens of the expanded text in order, with one space where the source does not write two tokens together. Comments and the amount of white space are not in it. It leaves out only:
+**What the signature holds.** The tokens of the expanded text in order, with one space where the source does not write two tokens together. It leaves out only comments, the amount of white space and the statements of each method, constructor, destructor, `GET` and `SET` body. The header, the `END` and the accessor with its access mode stay.
 
-- the statements of each method, constructor, destructor, `GET` and `SET` body. The header, the `END` and the accessor with its access mode stay;
-- each private variable, `VAR` statement, method and property (a variable with no access mode is private), unless text that stays names it. `DEFINE PUBLIC VARIABLE a LIKE b` reads the type of a private `b`, and a private overload has the name of a public method. The match is by name and is wider than the compiler's rules.
+Every declaration stays, also a private one, and every text the extractor does not know. An edit of a private member therefore rebuilds the users of the class. An interface and an enum keep their whole text.
 
-Everything else stays: the header, `USING`, each non-private member, each temp-table, dataset, buffer, query and data-source of any access, each event, each constructor header, and every text the extractor does not know. An interface and an enum keep their whole text.
+A first version left out private members. A mutation campaign and probes on 12.8.9 showed that each kind can change the r-code of a dependent:
+
+- A `PRIVATE STATIC` method that overloads a public method of a superclass changes the r-code of a caller. A private overload can also stop a subclass of the class from compiling (`Could not locate element`, 12927). One class does not show what its superclasses declare.
+- A private static variable or property changes the r-code of a subclass, and the first static member of a class also changes the r-code of its callers.
+- A subclass that has data members of its own holds the number of the data members of its superclasses, private ones included. One added or removed private variable changes one byte of it.
 
 **No signature.** The class is then keyed by its full bytes.
 
