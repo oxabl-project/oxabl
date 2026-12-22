@@ -132,9 +132,37 @@ These are pure semantic conventions with no layout component. They map to
 | delete_dynamic_objects | true | true |
 | memptr_deallocate | true | true |
 
+## Formatter: white space before punctuation
+
+`oxabl format` removes the white space before a period that ends a statement, before a comma and before the colon of a block header or a label: `NO-UNDO .` becomes `NO-UNDO.`. It is not a setting: no style keeps the space. Runs of spaces at other places stay, so aligned columns stay.
+
+The change is inside one line. A period, comma or colon on a line of its own stays there. `oxabl_formatter::format_ranges` removes the space inside the lines of the selection only. The code is `crates/oxabl_formatter/src/punctuation.rs`.
+
+A colon is a block colon when the tree shows it as the end of a header: the first colon that white space follows between the start of a block or label and the first statement of its body, and the colon of a property `GET` or `SET`. `ENUM` headers count too.
+
+OpenEdge 12.8.9 reads the joined form as it reads the spaced form:
+
+- A period after a name, a number (`1 .`, `1.5 .`, a date), a string (`"a" .`, `"a":U .`), `?`, `)`, a comment, or an include reference (`{x.i} .`, also when the include ends in a period, `~` or a `//` comment).
+- A comma after the same, and after a `{&name}` reference.
+- A block colon after a name, a number, a comment or a `{&name}` reference.
+
+These stay spaced, because the join changes the text or is not established:
+
+- A period after `{&name}` or `{1}`. The value can end in a period, and then `{&name} .` compiles and `{&name}.` does not (error 247).
+- A period after a period: `. .` compiles and `..` does not.
+- A period or colon that no white space follows. It ends no statement: `.field` reads a field, `h :NAME` reads an attribute.
+- A period or comma after `~` or a `\` escape, and a period after a preprocessor directive such as `&THEN`.
+- The text of `&SCOPED-DEFINE`, `&GLOBAL-DEFINE`, `&MESSAGE` and `&UNDEFINE`, which a program can read.
+- A comma in `OS-COMMAND`, `UNIX`, `DOS` and `INPUT`/`OUTPUT THROUGH`. The command gets the text as written: `echo a , b` prints `a , b`. The period that ends the statement is not part of the command and joins.
+- A space before a TAB inside a string on the same line, because the value of the string depends on the column of the TAB.
+
+The guard of the formatter compares the tokens before and after, so a join that made one token of two would leave the file unchanged.
+
 ## Formatter: known limits
 
-`oxabl format` changes only indentation and blank lines. These layouts stay as they are, or get a wrong indent:
+`oxabl format` changes indentation, blank lines and the white space above. These layouts stay as they are, or get a wrong indent:
+
+- **`EDITING :` and `TRIGGERS :`.** The tree has no block for these phrases, so their colon keeps its space.
 
 - **Property accessors inside a preprocessor conditional.** The formatter reads the source with no preprocessing, and the parser keeps only one accessor of a `&IF ... &THEN ... &ELSE ... &ENDIF` in a `DEFINE PROPERTY`. The formatter does not align the accessors of such a property: their bodies and `END GET.` / `END SET.` can stay at the wrong column. The output is stable. Example:
 

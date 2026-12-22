@@ -10,6 +10,7 @@ mod idempotency;
 mod keyword_fix;
 mod keyword_names;
 mod layout_indent;
+mod punctuation;
 mod range;
 mod safe_default;
 mod signature_params;
