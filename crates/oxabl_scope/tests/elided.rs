@@ -22,6 +22,7 @@ fn locks(source: &str, fragment: bool) -> Vec<Lock> {
     let program = oxabl_parser::Parser::new(&tokens, &text).parse_program();
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     let options = ScopeOptions {
+        dropped: Some(&program.dropped_ranges),
         elided: &elided,
         fragment,
         ..ScopeOptions::default()
@@ -88,6 +89,7 @@ fn written(source: &str) -> Vec<Written> {
     let program = oxabl_parser::Parser::new(&tokens, &text).parse_program();
     assert!(program.errors.is_empty(), "{:?}", program.errors);
     let options = ScopeOptions {
+        dropped: Some(&program.dropped_ranges),
         elided: &includes,
         elided_includes: &includes,
         ..ScopeOptions::default()

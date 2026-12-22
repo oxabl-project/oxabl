@@ -3283,10 +3283,12 @@ name = "oxabl_scope"
 version = "0.6.0"
 dependencies = [
  "oxabl_ast",
+ "oxabl_common",
  "oxabl_flow",
  "oxabl_lexer",
  "oxabl_parser",
  "oxabl_schema",
+ "oxabl_workspace",
  "rustc-hash",
  "smallvec",
 ]

@@ -1,0 +1,813 @@
+//! The default buffers of a schema of two or more databases: the collector
+//! logs what it reads in source order, and the log drives [`Bindings`], which
+//! gives the table of each record name at its place
+//! (`docs/design/multi-database.md`, "Name resolution").
+
+use oxabl_ast::{AstPools, Span, Statement, StatementKind as SK};
+use oxabl_flow::{FileFlow, UnitId, UnitKind as FlowUnit};
+use oxabl_lexer::Token;
+use oxabl_schema::{
+    Binding, Bindings, BlockKind, Buffer, Candidates, DatabaseScope, Lookup, LookupKey,
+    NotKnownReason, Operand, Qualifier, Schema, StatementForm, TableId, TableOperand, TaintAt,
+    TriggerEvent, UnitKind, Written, range_operands, range_owner, statement_operands,
+};
+use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
+
+use super::Resolver;
+use crate::collect::{RawRef, What, fold, last_segment};
+use crate::model::{BufferKind, Table};
+
+/// One thing the collector read, in source order.
+pub(crate) enum Event<'a> {
+    Statement(&'a Statement),
+    EnterUnit(UnitId),
+    /// The unit of the block of `ON <event> OF t`.
+    EnterTrigger(UnitId, TriggerEvent),
+    LeaveUnit,
+    EnterBlock(BlockKind),
+    LeaveBlock,
+    EnterPreprocIf,
+    LeavePreprocIf,
+    /// A header record that has no reference: the `DO` of an `ON` statement.
+    HeaderName {
+        name: &'a str,
+        form: StatementForm,
+    },
+    /// A name of `Collected::refs`. `place` is set where the collector knows
+    /// the position and the AST or the operand reader does not.
+    Reference {
+        index: u32,
+        place: Option<Operand>,
+    },
+    /// A record of `Collected::refs` that a block header names.
+    Header {
+        index: u32,
+        form: StatementForm,
+    },
+    /// The table of a buffer of `Collected::buffers`.
+    Definition(usize),
+    /// The table of a `CAN-FIND` of `Collected::reads`.
+    CanFind(usize),
+    /// The table of `ON <event> OF t`, after the statement.
+    OnTable {
+        event: TriggerEvent,
+        table: &'a str,
+    },
+    /// The table of a trigger, at the start of its block.
+    OpenTrigger {
+        event: TriggerEvent,
+        table: &'a str,
+    },
+}
+
+/// What the collector logs for the driver.
+pub(crate) struct Log<'a> {
+    pub events: Vec<Event<'a>>,
+    pub pools: &'a AstPools,
+    pub source: &'a str,
+    pub tokens: &'a [Token],
+    /// The ranges the parser dropped, sorted by start.
+    pub dropped: &'a [Span],
+    /// The parse failed somewhere.
+    pub recovered: bool,
+}
+
+/// The table a reference means, and whether it names a field of it.
+#[derive(Clone)]
+pub(super) struct Answer {
+    pub table: Table,
+    pub field: bool,
+}
+
+/// The tables the log gave. A name of a buffer or temp-table, and a name of no
+/// table, has no entry.
+#[derive(Default)]
+pub(super) struct Answers {
+    /// By index into `Collected::refs`.
+    pub refs: FxHashMap<usize, Answer>,
+    /// By index into `Collected::buffers`.
+    pub definitions: FxHashMap<usize, Table>,
+    /// By index into `Collected::reads`.
+    pub reads: FxHashMap<usize, Table>,
+    /// A statement had more operands than oxabl reads: its span.
+    pub truncated: Vec<Span>,
+}
+
+struct Meant<'n> {
+    table: Option<Table>,
+    effect: Effect<'n>,
+}
+
+/// What a name does to the bindings.
+enum Effect<'n> {
+    Opens(Buffer<'n>),
+    NotKnown(Written<'n>),
+    Nothing,
+}
+
+/// The operands of the current statement that no reference has taken yet.
+#[derive(Default)]
+struct Pending<'a> {
+    operands: SmallVec<[Option<TableOperand<'a>>; 4]>,
+    by_start: FxHashMap<u32, usize>,
+}
+
+impl<'a> Pending<'a> {
+    fn add(&mut self, operand: TableOperand<'a>) {
+        self.by_start
+            .insert(operand.span.start, self.operands.len());
+        self.operands.push(Some(operand));
+    }
+
+    fn take(&mut self, start: u32) -> Option<Operand> {
+        let at = self.by_start.remove(&start)?;
+        self.operands[at].take().map(|o| o.place)
+    }
+}
+
+struct Walk<'r, 'a> {
+    resolver: &'r Resolver<'a>,
+    schema: &'a Schema,
+    log: &'r Log<'a>,
+    flow: &'r FileFlow,
+    bindings: Bindings,
+    answers: Answers,
+    units: SmallVec<[UnitId; 4]>,
+    pending: Pending<'a>,
+    /// The form of the current statement.
+    form: StatementForm,
+    /// The dropped ranges read so far.
+    read: Vec<Span>,
+}
+
+/// Replay `log`. `schema` has two or more databases.
+pub(super) fn bind<'a>(
+    resolver: &Resolver<'a>,
+    schema: &'a Schema,
+    log: &Log<'a>,
+    flow: &FileFlow,
+) -> Answers {
+    assert!(schema.is_multi(), "one database binds by name");
+    let mut walk = Walk {
+        resolver,
+        schema,
+        log,
+        flow,
+        bindings: Bindings::new(),
+        answers: Answers::default(),
+        units: SmallVec::new(),
+        pending: Pending::default(),
+        form: StatementForm::Unmodelled,
+        read: Vec::new(),
+    };
+    let ranges = walk.ranges();
+    let class = log.events.iter().any(|e| {
+        matches!(e, Event::Statement(s) if matches!(s.kind, SK::Class { .. } | SK::Interface { .. }))
+    });
+    let kind = if class {
+        UnitKind::ClassBody
+    } else {
+        UnitKind::Main
+    };
+    walk.units.push(UnitId::from_index(0));
+    walk.bindings.enter_unit(kind, resolver.c.fragment);
+    // A range that no statement holds: a parse that failed may leave one.
+    debug_assert!(
+        log.recovered || ranges.unowned.is_empty(),
+        "a statement holds each dropped range of a whole parse"
+    );
+    for &range in &ranges.unowned {
+        walk.read.push(range);
+        for operand in range_operands(range, log.tokens, log.source).operands {
+            walk.operand(StatementForm::Unmodelled, &operand);
+        }
+    }
+    let mut statement = 0;
+    for event in &log.events {
+        walk.event(event, &ranges, &mut statement);
+    }
+    walk.flush();
+    walk.bindings.leave_unit();
+    walk.read.sort_unstable_by_key(|range| range.start);
+    debug_assert_eq!(walk.read, log.dropped, "each dropped range is read once");
+    walk.answers
+}
+
+/// The dropped ranges by the statement that reads them.
+#[derive(Default)]
+struct Ranges {
+    /// By the number of the statement in the log.
+    owned: FxHashMap<usize, SmallVec<[Span; 2]>>,
+    unowned: Vec<Span>,
+}
+
+impl<'a> Walk<'_, 'a> {
+    fn ranges(&self) -> Ranges {
+        let mut out = Ranges::default();
+        if self.log.dropped.is_empty() {
+            return out;
+        }
+        let mut spans: Vec<(Span, usize)> = self
+            .log
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Statement(s) => Some(s.span),
+                _ => None,
+            })
+            .enumerate()
+            .map(|(number, span)| (span, number))
+            .collect();
+        spans.sort_by_key(|(span, _)| (span.start, std::cmp::Reverse(span.end)));
+        let mut tree: Vec<(Span, Option<usize>)> = Vec::with_capacity(spans.len());
+        let mut open: Vec<usize> = Vec::new();
+        for (at, (span, _)) in spans.iter().enumerate() {
+            while open.last().is_some_and(|&p| spans[p].0.end < span.end) {
+                open.pop();
+            }
+            tree.push((*span, open.last().copied()));
+            open.push(at);
+        }
+        for &range in self.log.dropped {
+            match range_owner(&tree, range) {
+                Some(at) => out.owned.entry(spans[at].1).or_default().push(range),
+                None => out.unowned.push(range),
+            }
+        }
+        out
+    }
+
+    fn unit(&self) -> UnitId {
+        self.units[self.units.len() - 1]
+    }
+
+    fn event(&mut self, event: &Event<'a>, ranges: &Ranges, statement: &mut usize) {
+        match *event {
+            Event::Statement(s) => {
+                self.flush();
+                let number = *statement;
+                *statement += 1;
+                let owned = ranges.owned.get(&number).map_or(&[][..], |r| r.as_slice());
+                self.statement(s, owned);
+            }
+            Event::EnterUnit(unit) => self.enter(unit, self.kind_of(unit)),
+            Event::EnterTrigger(unit, event) => {
+                let kind = match event {
+                    TriggerEvent::Assign => UnitKind::FieldTrigger,
+                    _ => UnitKind::TableTrigger,
+                };
+                self.enter(unit, kind);
+            }
+            Event::LeaveUnit => {
+                self.flush();
+                self.units.pop();
+                self.bindings.leave_unit();
+            }
+            // The operands of the block statement follow its header records.
+            Event::EnterBlock(kind) => self.bindings.enter_block(kind),
+            Event::LeaveBlock => {
+                self.flush();
+                self.bindings.leave_block();
+            }
+            Event::EnterPreprocIf => {
+                self.flush();
+                self.bindings.enter_preproc_if();
+            }
+            Event::LeavePreprocIf => {
+                self.flush();
+                self.bindings.leave_preproc_if();
+            }
+            Event::Reference { index, place } => self.reference(index, place),
+            Event::Header { index, form } => self.header(index, form),
+            Event::HeaderName { name, form } => {
+                if let Some(meant) = self.record(name) {
+                    self.open_header(form, meant.effect);
+                }
+            }
+            Event::Definition(index) => self.definition(index),
+            Event::CanFind(index) => self.can_find(index),
+            Event::OnTable { event, table } => {
+                if let Some(meant) = self.record(table) {
+                    self.apply(StatementForm::On, Operand::Event(event), meant.effect);
+                }
+            }
+            Event::OpenTrigger { event, table } => {
+                let Some(meant) = self.record(table) else {
+                    return;
+                };
+                match meant.effect {
+                    Effect::Opens(buffer) => {
+                        self.bindings.open_event_table(self.schema, event, buffer);
+                    }
+                    effect => self.apply(StatementForm::On, Operand::Tail, effect),
+                }
+            }
+        }
+    }
+
+    fn enter(&mut self, unit: UnitId, kind: UnitKind) {
+        self.flush();
+        self.units.push(unit);
+        self.bindings.enter_unit(kind, false);
+    }
+
+    fn statement(&mut self, s: &'a Statement, ranges: &[Span]) {
+        self.bindings.begin_statement();
+        debug_assert!(
+            ranges
+                .iter()
+                .all(|r| s.span.start <= r.start && r.end <= s.span.end),
+            "a statement reads the dropped ranges inside it"
+        );
+        self.read.extend_from_slice(ranges);
+        let log = self.log;
+        let form = StatementForm::of(s, log.tokens);
+        self.form = form;
+        let read = statement_operands(s, &log.pools.stmts, ranges, log.tokens, log.source);
+        if read.truncated {
+            self.bindings.give_up();
+            self.answers.truncated.push(s.span);
+        }
+        for operand in read.operands {
+            self.pending.add(operand);
+        }
+    }
+
+    /// Read the operands that no reference took.
+    fn flush(&mut self) {
+        if self.pending.operands.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending);
+        let form = self.form;
+        for operand in pending.operands.into_iter().flatten() {
+            self.operand(form, &operand);
+        }
+    }
+
+    fn operand(&mut self, form: StatementForm, operand: &TableOperand<'_>) {
+        let words: SmallVec<[&str; 3]> = operand.written.split('.').collect();
+        let meant = match (operand.place, words.len()) {
+            (Operand::Record, 1 | 2) => self.record(&operand.written),
+            (_, 1) => self.word(&operand.written),
+            (_, 2) => self.two_part(words[0], words[1]).map(|(meant, _)| meant),
+            (_, 3) => operand
+                .written
+                .rsplit_once('.')
+                .and_then(|(table, _)| self.record(table)),
+            _ => None,
+        };
+        if let Some(meant) = meant {
+            self.apply(form, operand.place, meant.effect);
+        }
+    }
+
+    fn apply(&mut self, form: StatementForm, place: Operand, effect: Effect<'_>) {
+        match effect {
+            Effect::Opens(buffer) => {
+                self.bindings.reference(self.schema, form, place, buffer);
+            }
+            Effect::NotKnown(written) => {
+                self.bindings
+                    .taint_written(self.schema, written, TaintAt::Statement);
+            }
+            Effect::Nothing => {}
+        }
+    }
+
+    /// The name in a record position.
+    fn record<'n>(&self, name: &'n str) -> Option<Meant<'n>> {
+        meant(
+            self.resolver,
+            self.schema,
+            &self.bindings,
+            name,
+            self.unit(),
+        )
+    }
+
+    /// One word where a field may stand: a record only if a table answers it.
+    fn word<'n>(&self, name: &'n str) -> Option<Meant<'n>> {
+        let atom = oxabl_schema::fold_atom(name);
+        let bound = self.bindings.lookup(name, self.schema).binding != Binding::None;
+        let answer = self.schema.lookup_table(&atom, DatabaseScope::Any);
+        if !bound && answer.lookup == Lookup::None {
+            return None;
+        }
+        self.record(name)
+    }
+
+    /// `x.y` where a field may stand ("A two-part name in a field position"):
+    /// the record it means, and whether it is a field of that record.
+    fn two_part<'n>(&self, x: &'n str, y: &'n str) -> Option<(Meant<'n>, bool)> {
+        let schema = self.schema;
+        let atom = oxabl_schema::fold_atom(y);
+        if let Some(database) = schema.database_named(&oxabl_schema::fold_atom(x)) {
+            if schema
+                .lookup_table(&atom, DatabaseScope::In(database))
+                .lookup
+                != Lookup::None
+            {
+                return Some((qualified(schema, x, y), false));
+            }
+            let (candidates, _) = schema.table_candidates(&atom);
+            let here: Candidates<TableId> = candidates
+                .iter()
+                .copied()
+                .filter(|&id| schema.database_of(id) == database)
+                .collect();
+            if here.len() > 1 {
+                let key = schema.lookup_table(&atom, DatabaseScope::In(database)).key;
+                let reason = NotKnownReason::FieldPositionAbbreviation;
+                let written = after_qualifier(y, reason);
+                return Some((not_known(schema, written, here, key), false));
+            }
+        }
+        if self.resolver.privates_name(x) {
+            return None;
+        }
+        if self.in_scope(x) {
+            return None;
+        }
+        if let Some(meant) = self.word(x) {
+            return Some((meant, true));
+        }
+        // `x` may be an alias of a database that nothing declares.
+        if schema.database_named(&oxabl_schema::fold_atom(x)).is_none()
+            && !self.resolver.is_variable(&fold(x), self.unit())
+        {
+            let answer = schema.lookup_table(&atom, DatabaseScope::Any);
+            let (candidates, _) = schema.table_candidates(&atom);
+            // A database with no file may hold a table of any name.
+            if !candidates.is_empty() || answer.no_file {
+                let reason = NotKnownReason::UnknownQualifier;
+                let written = after_qualifier(y, reason);
+                let meant = not_known(schema, written, candidates, answer.key);
+                return Some((meant, false));
+            }
+        }
+        None
+    }
+
+    fn in_scope(&self, name: &str) -> bool {
+        in_scope(self.resolver, &fold(name), self.unit())
+    }
+
+    /// The text of a reference as written, and its place in the statement.
+    fn name_of(&self, r: &'a RawRef) -> &'a str {
+        match &r.what {
+            What::Buffer(name) => name,
+            What::Dotted(_) | What::Bare { .. } => {
+                &self.log.source[r.at.start as usize..r.at.end as usize]
+            }
+        }
+    }
+
+    fn reference(&mut self, index: u32, place: Option<Operand>) {
+        let r = &self.resolver.c.refs[index as usize];
+        let read = self.pending.take(r.at.start);
+        let form = self.form;
+        let written = self.name_of(r);
+        let unit = self.unit();
+        let privates = self.resolver.privates(r);
+        let words: SmallVec<[&str; 3]> = written.split('.').collect();
+        let (meant, field, default_place) = match &r.what {
+            What::Buffer(_) => (self.record(written), false, Operand::Record),
+            What::Bare { word, .. } => {
+                if privates.contains(&&**word) || self.resolver.is_variable(word, unit) {
+                    return;
+                }
+                (self.word(written), false, Operand::Field)
+            }
+            What::Dotted(folded) => {
+                let qualifier = match folded.len() {
+                    2 => &folded[0],
+                    3 => &folded[1],
+                    _ => return,
+                };
+                if privates.contains(&&**qualifier) {
+                    return;
+                }
+                match words[..] {
+                    [x, y] => match self.two_part(x, y) {
+                        Some((meant, field)) => (Some(meant), field, Operand::Field),
+                        None => return,
+                    },
+                    [q, t, _] => (Some(qualified(self.schema, q, t)), true, Operand::Field),
+                    _ => return,
+                }
+            }
+        };
+        let Some(meant) = meant else {
+            return;
+        };
+        let mut place = read.or(place).unwrap_or(default_place);
+        if form == StatementForm::Run && place == Operand::Field {
+            place = Operand::FieldArgument;
+        }
+        self.apply(form, place, meant.effect);
+        if let Some(table) = meant.table {
+            let answer = Answer { table, field };
+            self.answers.refs.insert(index as usize, answer);
+        }
+    }
+
+    fn header(&mut self, index: u32, form: StatementForm) {
+        let r = &self.resolver.c.refs[index as usize];
+        self.pending.take(r.at.start);
+        let written = self.name_of(r);
+        let Some(meant) = self.record(written) else {
+            return;
+        };
+        self.open_header(form, meant.effect);
+        if let Some(table) = meant.table {
+            let answer = Answer {
+                table,
+                field: false,
+            };
+            self.answers.refs.insert(index as usize, answer);
+        }
+    }
+
+    fn open_header(&mut self, form: StatementForm, effect: Effect<'_>) {
+        match effect {
+            Effect::Opens(buffer) => self.bindings.header(self.schema, form, buffer),
+            Effect::NotKnown(written) => {
+                self.bindings
+                    .taint_written(self.schema, written, TaintAt::Header);
+            }
+            Effect::Nothing => {}
+        }
+    }
+
+    /// `DEFINE BUFFER b FOR t`, and the buffers of a trigger. `t` is a table,
+    /// never a buffer.
+    fn definition(&mut self, index: usize) {
+        let d = &self.resolver.c.buffers[index];
+        // A header parameter has no statement of its own.
+        let form = match d.kind {
+            BufferKind::Parameter => StatementForm::DefineParameter,
+            _ => StatementForm::DefineBuffer,
+        };
+        self.pending.take(d.at.start);
+        if d.temp_table {
+            return;
+        }
+        let key = fold(last_segment(&d.table));
+        if !d.table.contains('.') && self.resolver.temp_table_in(&key, d.unit).is_some() {
+            return;
+        }
+        let meant = match d.table.split_once('.') {
+            Some((q, t)) => qualified(self.schema, q, t),
+            None => unbound(self.resolver, self.schema, &self.bindings, &d.table),
+        };
+        if d.kind != BufferKind::Trigger {
+            self.apply(form, Operand::Record, meant.effect);
+        }
+        if let Some(table) = meant.table {
+            self.answers.definitions.insert(index, table);
+        }
+    }
+
+    fn can_find(&mut self, index: usize) {
+        let read = &self.resolver.c.reads[index];
+        self.pending.take(read.at.start);
+        let Some(meant) = self.record(&read.name) else {
+            return;
+        };
+        // `CAN-FIND` binds nothing: its cell is `none` in every unit.
+        if let Some(table) = meant.table {
+            self.answers.reads.insert(index, table);
+        }
+    }
+
+    fn kind_of(&self, unit: UnitId) -> UnitKind {
+        let cfg = self.flow.unit(unit);
+        match cfg.unit().kind {
+            FlowUnit::Main | FlowUnit::DbTrigger => UnitKind::Main,
+            FlowUnit::Procedure => UnitKind::Procedure,
+            FlowUnit::Function => UnitKind::Function,
+            FlowUnit::Method => UnitKind::Method,
+            FlowUnit::Constructor => UnitKind::Constructor,
+            FlowUnit::Destructor => UnitKind::Destructor,
+            FlowUnit::PropertyGet => UnitKind::GetAccessor,
+            FlowUnit::PropertySet => UnitKind::SetAccessor,
+            FlowUnit::Trigger => UnitKind::UiTrigger,
+        }
+    }
+}
+
+fn in_scope(resolver: &Resolver, key: &str, unit: UnitId) -> bool {
+    resolver.find(&resolver.defined, key, unit).is_some()
+        || resolver.temp_table_in(key, unit).is_some()
+        || resolver.inherited.contains_key(key)
+}
+
+/// What the record name `name` means in `unit`; `None` when a buffer or
+/// temp-table of the file or of a superclass has the name.
+fn meant<'n>(
+    resolver: &Resolver,
+    schema: &Schema,
+    bindings: &Bindings,
+    name: &'n str,
+    unit: UnitId,
+) -> Option<Meant<'n>> {
+    if let Some((qualifier, table)) = name.split_once('.') {
+        return Some(qualified(schema, qualifier, table));
+    }
+    if in_scope(resolver, &fold(name), unit) {
+        return None;
+    }
+    Some(unbound(resolver, schema, bindings, name))
+}
+
+/// Steps 3 and 4 for an unqualified name that no buffer or temp-table has.
+fn unbound<'n>(
+    resolver: &Resolver,
+    schema: &Schema,
+    bindings: &Bindings,
+    name: &'n str,
+) -> Meant<'n> {
+    let atom = oxabl_schema::fold_atom(name);
+    let answer = schema.lookup_table(&atom, DatabaseScope::Any);
+    // What may hide a buffer of the name that two tables answer (MB17).
+    let hidden = if resolver.opaque {
+        Some(NotKnownReason::UnreadBase)
+    } else if resolver.c.fragment {
+        Some(NotKnownReason::Fragment)
+    } else {
+        None
+    };
+    match bindings.lookup(name, schema).binding {
+        Binding::Bound(id) => {
+            let buffer = Buffer {
+                table: id,
+                written: name,
+                qualifier: Qualifier::None,
+            };
+            one(schema, buffer, answer.key, false)
+        }
+        Binding::Many(candidates) => match hidden {
+            Some(reason) => {
+                let written = unqualified(name, reason);
+                not_known(schema, written, candidates, answer.key)
+            }
+            None => ambiguous(name, candidates, answer.key),
+        },
+        Binding::Unknown => {
+            let (candidates, _) = schema.table_candidates(&atom);
+            let written = unqualified(name, NotKnownReason::Binding);
+            not_known(schema, written, candidates, answer.key)
+        }
+        Binding::None => by_schema(schema, name, answer, hidden),
+    }
+}
+
+/// The table of a name where no binding state applies: step 1, or step 4.
+pub(super) fn schema_answer(schema: &Schema, name: &str) -> Option<Table> {
+    match name.split_once('.') {
+        Some((qualifier, table)) => qualified(schema, qualifier, table).table,
+        None => {
+            let atom = oxabl_schema::fold_atom(name);
+            let answer = schema.lookup_table(&atom, DatabaseScope::Any);
+            by_schema(schema, name, answer, None).table
+        }
+    }
+}
+
+/// The name that no buffer binds (step 4).
+fn by_schema<'n>(
+    schema: &Schema,
+    name: &'n str,
+    answer: oxabl_schema::TableAnswer,
+    hidden: Option<NotKnownReason>,
+) -> Meant<'n> {
+    let key = answer.key;
+    let exact = !schema
+        .tables_named(&oxabl_schema::fold_atom(name))
+        .is_empty();
+    match answer.lookup {
+        Lookup::One(id) if answer.no_file && !exact => {
+            let candidates = Candidates::from_slice(&[id]);
+            let written = unqualified(name, NotKnownReason::NoFile);
+            not_known(schema, written, candidates, key)
+        }
+        Lookup::One(id) => {
+            let buffer = Buffer {
+                table: id,
+                written: name,
+                qualifier: Qualifier::None,
+            };
+            one(schema, buffer, key, answer.no_file)
+        }
+        Lookup::Ambiguous { candidates, .. } => match hidden {
+            Some(reason) => not_known(schema, unqualified(name, reason), candidates, key),
+            None => ambiguous(name, candidates, key),
+        },
+        Lookup::NotKnown {
+            candidates, reason, ..
+        } => not_known(schema, unqualified(name, reason), candidates, key),
+        Lookup::None if answer.no_file => {
+            let written = unqualified(name, NotKnownReason::NoFile);
+            not_known(schema, written, Candidates::new(), key)
+        }
+        Lookup::None => Meant {
+            table: None,
+            effect: Effect::Nothing,
+        },
+    }
+}
+
+/// `qualifier.table` in a record position (step 1).
+fn qualified<'n>(schema: &Schema, qualifier: &str, table: &'n str) -> Meant<'n> {
+    let atom = oxabl_schema::fold_atom(table);
+    let database = schema.database_named(&oxabl_schema::fold_atom(qualifier));
+    let scope = database.map_or(DatabaseScope::Any, DatabaseScope::In);
+    let answer = schema.lookup_table(&atom, scope);
+    if database.is_none() {
+        let (candidates, _) = schema.table_candidates(&atom);
+        let written = after_qualifier(table, NotKnownReason::UnknownQualifier);
+        return not_known(schema, written, candidates, answer.key);
+    }
+    match answer.lookup {
+        Lookup::One(id) if !answer.no_file => {
+            let buffer = Buffer {
+                table: id,
+                written: table,
+                qualifier: Qualifier::Logical,
+            };
+            one(schema, buffer, answer.key, false)
+        }
+        _ if answer.no_file => {
+            let written = after_qualifier(table, NotKnownReason::NoFileQualifier);
+            not_known(schema, written, Candidates::new(), answer.key)
+        }
+        _ => Meant {
+            table: Some(Table::Unknown(table.to_string())),
+            effect: Effect::Nothing,
+        },
+    }
+}
+
+fn one<'n>(schema: &Schema, buffer: Buffer<'n>, key: LookupKey, no_file: bool) -> Meant<'n> {
+    let id = buffer.table;
+    let database = &schema.databases()[schema.database_of(id).index()];
+    let table = schema.get_by_id(id).map(|t| Table::Database {
+        name: t.display_name.clone(),
+        database: Some(database.display_name.clone()),
+        id,
+        key,
+        no_file,
+    });
+    Meant {
+        table,
+        effect: Effect::Opens(buffer),
+    }
+}
+
+/// The compiler refuses the statement, so it binds nothing.
+fn ambiguous<'n>(name: &str, candidates: Candidates<TableId>, key: LookupKey) -> Meant<'n> {
+    Meant {
+        table: Some(Table::Ambiguous {
+            name: name.to_string(),
+            candidates,
+            key,
+        }),
+        effect: Effect::Nothing,
+    }
+}
+
+fn unqualified(table: &str, reason: NotKnownReason) -> Written<'_> {
+    Written {
+        table,
+        qualified: false,
+        reason,
+    }
+}
+
+fn after_qualifier(table: &str, reason: NotKnownReason) -> Written<'_> {
+    Written {
+        table,
+        qualified: true,
+        reason,
+    }
+}
+
+fn not_known<'n>(
+    schema: &Schema,
+    written: Written<'n>,
+    candidates: Candidates<TableId>,
+    key: LookupKey,
+) -> Meant<'n> {
+    assert!(schema.is_multi(), "one database gives an unknown table");
+    Meant {
+        table: Some(Table::NotKnown {
+            name: written.table.to_string(),
+            candidates,
+            reason: written.reason,
+            key,
+        }),
+        effect: Effect::NotKnown(written),
+    }
+}

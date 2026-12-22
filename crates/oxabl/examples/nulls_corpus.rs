@@ -211,6 +211,7 @@ fn count_fallbacks(
         let tokens = oxabl_lexer::tokenize(text);
         let program = oxabl_parser::Parser::new(&tokens, text).parse_program();
         let options = oxabl_scope::ScopeOptions {
+            dropped: Some(&program.dropped_ranges),
             parse_recovered: !program.errors.is_empty(),
             ..Default::default()
         };

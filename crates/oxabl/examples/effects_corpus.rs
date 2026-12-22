@@ -428,6 +428,7 @@ fn analyse(
     let elided = expanded.elided_offsets();
     let elided_includes = expanded.elided_include_offsets();
     let options = ScopeOptions {
+        dropped: Some(&program.dropped_ranges),
         parse_recovered: recovered,
         elided,
         elided_includes,

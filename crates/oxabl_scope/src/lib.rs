@@ -101,6 +101,9 @@ pub struct ScopeOptions<'a> {
     /// anywhere in a read makes its lock Unknown, because the includer's
     /// definitions are missing.
     pub fragment: bool,
+    /// The ranges the parser dropped (`Program::dropped_ranges`). A schema of
+    /// two or more databases reads them, and a debug build asserts they are set.
+    pub dropped: Option<&'a [Span]>,
 }
 
 /// The scopes, transaction blocks and record reads of one file.
@@ -316,7 +319,35 @@ pub fn analyze_flow_inherited(
         source,
         tokens,
     } = input;
-    let collected = collect::collect(program, pools, source, tokens, flow, options);
+    let mut events = Vec::new();
+    let multi = schema.is_some_and(|s| s.is_multi());
+    let collected = collect::collect(
+        program,
+        pools,
+        source,
+        tokens,
+        flow,
+        options,
+        multi.then_some(&mut events),
+    );
+    // The operand reader takes the tokens without the comments.
+    let comment_free: Vec<oxabl_lexer::Token> = if multi {
+        debug_assert!(options.dropped.is_some(), "set `ScopeOptions::dropped`");
+        let significant = tokens
+            .iter()
+            .filter(|t| t.kind != oxabl_lexer::Kind::Comment);
+        significant.copied().collect()
+    } else {
+        Vec::new()
+    };
+    let log = multi.then(|| resolve::Log {
+        events,
+        pools,
+        source,
+        tokens: &comment_free,
+        dropped: options.dropped.unwrap_or_default(),
+        recovered: options.parse_recovered,
+    });
     let mut file_unknown: Vec<Unknown> = Vec::new();
     if options.parse_recovered {
         file_unknown.push(Unknown {
@@ -330,8 +361,9 @@ pub fn analyze_flow_inherited(
             at: Span::DUMMY,
         });
     }
-    let mut res = resolve::resolve(&collected, flow, schema, inherited);
+    let mut res = resolve::resolve(log.as_ref(), &collected, flow, schema, inherited);
     let scope_of = scopes::assign(&mut res, flow);
+    file_unknown.append(&mut res.file_unknowns);
 
     // Unknowns: per buffer, per unit (every buffer the unit can see), file.
     for (b, u) in std::mem::take(&mut res.buffer_unknowns) {

@@ -6,6 +6,13 @@
 //! does not know is a default buffer of an unknown table. A name in an
 //! expression gives a buffer only when one is known by then. A bare word is a
 //! variable first, then a buffer, then a field (section 7.2, S11).
+//!
+//! In a schema of two or more databases, [`bind`] first walks the statements
+//! in source order and gives the table of each record name.
+
+mod bind;
+
+pub(crate) use bind::{Event, Log};
 
 use oxabl_ast::{NodeId, Span};
 use oxabl_flow::{BlockId, FileFlow, UnitId};
@@ -60,6 +67,8 @@ pub(crate) struct Resolved {
     /// Things that make the scopes of every buffer visible in a unit Unknown,
     /// with the tables that may be affected: all (`None`), or database ones.
     pub unit_unknowns: Vec<(UnitId, Unknown)>,
+    /// Things that make the scopes of every buffer of the file Unknown.
+    pub file_unknowns: Vec<Unknown>,
 }
 
 /// What a lookup of a field in one buffer's table gives.
@@ -156,12 +165,16 @@ impl<'a> ExactFields<'a> {
 }
 
 pub(crate) fn resolve(
+    log: Option<&Log<'_>>,
     c: &Collected,
     flow: &FileFlow,
     schema: Option<&Schema>,
     inherited: &Inherited,
 ) -> Resolved {
     let mut r = Resolver::new(c, flow, schema, inherited);
+    if let (Some(schema), Some(log)) = (schema, log) {
+        r.answers = bind::bind(&r, schema, log, flow);
+    }
     r.run();
     r.out
 }
@@ -195,6 +208,12 @@ struct Resolver<'a> {
     of_def: Vec<Option<BufferId>>,
     /// Default buffers by folded table name and owner.
     defaults: ByName<BufferId>,
+    /// The table of each record name in a schema of two or more databases.
+    answers: bind::Answers,
+    /// The default buffers of those names, one for each table, and the first
+    /// one of each written name.
+    by_table: FxHashMap<Table, BufferId>,
+    by_written: FxHashMap<String, BufferId>,
     /// The temp-table of each temp-table buffer (index into `c.temp_tables`).
     temp_table_of: FxHashMap<BufferId, usize>,
     /// The resolved buffer of each raw reference (`None`: not a buffer).
@@ -250,6 +269,9 @@ impl<'a> Resolver<'a> {
             exact: RefCell::default(),
             of_def: vec![None; c.buffers.len()],
             defaults: ByName::default(),
+            answers: bind::Answers::default(),
+            by_table: FxHashMap::default(),
+            by_written: FxHashMap::default(),
             temp_table_of: FxHashMap::default(),
             raw: vec![None; c.refs.len()],
             field: vec![false; c.refs.len()],
@@ -319,12 +341,22 @@ impl<'a> Resolver<'a> {
         // expressions may then name.
         for (i, r) in c.refs.iter().enumerate() {
             if let What::Buffer(name) = &r.what {
-                self.raw[i] = Some(self.buffer_named(name, r.unit, true));
+                self.raw[i] = Some(match self.answers.refs.get(&i).cloned() {
+                    Some(answer) => self.table_default(last_segment(name), answer.table),
+                    None => self.buffer_named(name, r.unit, true),
+                });
             }
         }
         for (i, r) in c.refs.iter().enumerate() {
             if let What::Dotted(words) = &r.what {
-                let (b, field) = self.dotted(words, r);
+                let (b, field) = match self.answers.refs.get(&i).cloned() {
+                    Some(answer) => {
+                        let at = words.len() - 1 - usize::from(answer.field);
+                        let b = self.table_default(&words[at], answer.table);
+                        (Some(b), answer.field)
+                    }
+                    None => self.dotted(words, r),
+                };
                 self.raw[i] = b;
                 self.field[i] = field;
             }
@@ -335,13 +367,22 @@ impl<'a> Resolver<'a> {
         self.named = named;
         for (i, r) in c.refs.iter().enumerate() {
             if let What::Bare { word, keyword } = &r.what {
-                let (b, field) = self.bare(word, *keyword, r);
+                let (b, field) = match self.answers.refs.get(&i).cloned() {
+                    Some(answer) => (Some(self.table_default(word, answer.table)), false),
+                    None => self.bare(word, *keyword, r),
+                };
                 self.raw[i] = b;
                 self.field[i] = field;
             }
         }
         self.finish_refs();
         self.reads();
+        for at in std::mem::take(&mut self.answers.truncated) {
+            self.out.file_unknowns.push(Unknown {
+                reason: UnknownReason::UnplacedTable,
+                at,
+            });
+        }
         self.out.runs = c.runs.clone();
         for u in &c.unknowns {
             let unknown = Unknown {
@@ -392,20 +433,25 @@ impl<'a> Resolver<'a> {
         let tt = self.temp_table_in(&key, d.unit).filter(|_| !qualified);
         let mut inherited_tt = false;
         let mut from_schema = false;
-        let table = match tt {
-            None if qualified => self.db_table(&key, last_segment(&d.table)),
-            Some(t) => {
+        let answer = self.answers.definitions.get(&i).cloned();
+        let table = match (tt, answer) {
+            (None, Some(answer)) => {
+                from_schema = true;
+                answer
+            }
+            (None, None) if qualified => self.db_table(&key, last_segment(&d.table)),
+            (Some(t), _) => {
                 let t = &self.c.temp_tables[t];
                 Table::TempTable {
                     name: t.name.clone(),
                     no_undo: t.no_undo,
                 }
             }
-            None if d.temp_table => Table::TempTable {
+            (None, None) if d.temp_table => Table::TempTable {
                 name: d.table.clone(),
                 no_undo: false,
             },
-            None => {
+            (None, None) => {
                 let (table, inherited) = self.for_table(&key, last_segment(&d.table));
                 inherited_tt = inherited;
                 from_schema = true;
@@ -465,7 +511,12 @@ impl<'a> Resolver<'a> {
             ),
             InheritedTable::Named(name) => {
                 let written = last_segment(name);
-                (self.db_table(&fold(written), written), false)
+                let table = match self.schema.filter(|s| s.is_multi()) {
+                    Some(schema) => bind::schema_answer(schema, name)
+                        .unwrap_or_else(|| Table::Unknown(written.to_string())),
+                    None => self.db_table(&fold(written), written),
+                };
+                (table, false)
             }
             InheritedTable::Unknown(name) => (Table::Unknown(name.clone()), false),
         }
@@ -556,8 +607,14 @@ impl<'a> Resolver<'a> {
         };
         // A database qualifier names a database table: no buffer, temp-table or
         // inherited record has one.
+        let multi = self.schema.filter(|s| s.is_multi());
         if name.contains('.') {
-            return self.qualified_default(key, written, create);
+            return match multi {
+                Some(schema) => bind::schema_answer(schema, name)
+                    .or_else(|| create.then(|| Table::Unknown(written.to_string())))
+                    .map(|table| self.table_default(written, table)),
+                None => self.qualified_default(key, written, create),
+            };
         }
         if let Some(i) = self.find(&self.defined, key, unit) {
             return Some(self.def_buffer(i));
@@ -589,6 +646,9 @@ impl<'a> Resolver<'a> {
             }
             self.defaults.insert_first(key, main, id);
             return Some(id);
+        }
+        if let Some(schema) = multi {
+            return self.multi_default(schema, name, create);
         }
         let known = self.schema_table(key).is_some();
         if !known && !create {
@@ -631,6 +691,35 @@ impl<'a> Resolver<'a> {
         Some(id)
     }
 
+    /// The default buffer of a record name whose table is `table`.
+    fn table_default(&mut self, written: &str, table: Table) -> BufferId {
+        let key = fold(written);
+        let id = match self.by_table.get(&table) {
+            Some(&id) => id,
+            None => {
+                let main = UnitId::from_index(0);
+                let id = self.new_buffer(written, BufferKind::Default, table.clone(), main, None);
+                self.note_unread(&key, id);
+                self.by_table.insert(table, id);
+                id
+            }
+        };
+        self.by_written.entry(key).or_insert(id);
+        id
+    }
+
+    /// The default buffer of `name`, which no buffer or temp-table has, in a
+    /// schema of two or more databases.
+    fn multi_default(&mut self, schema: &Schema, name: &str, create: bool) -> Option<BufferId> {
+        if let Some(&id) = self.by_written.get(&fold(last_segment(name))) {
+            return Some(id);
+        }
+        let written = last_segment(name);
+        let table = bind::schema_answer(schema, name)
+            .or_else(|| create.then(|| Table::Unknown(written.to_string())))?;
+        Some(self.table_default(written, table))
+    }
+
     fn buffer_named(&mut self, name: &str, unit: UnitId, create: bool) -> BufferId {
         self.lookup(name, unit, create)
             .expect("a buffer position always gives a buffer")
@@ -640,6 +729,14 @@ impl<'a> Resolver<'a> {
 
     fn is_variable(&self, word: &str, unit: UnitId) -> bool {
         self.find(&self.variables, word, unit).is_some()
+    }
+
+    /// Whether `name` is the buffer of a `CAN-FIND` of the file.
+    fn privates_name(&self, name: &str) -> bool {
+        self.c
+            .privates
+            .iter()
+            .any(|(_, private)| private.eq_ignore_ascii_case(name))
     }
 
     /// The private `CAN-FIND` buffers of a reference's context.
@@ -673,7 +770,9 @@ impl<'a> Resolver<'a> {
         if let Some(b) = self.lookup(&record, r.unit, false) {
             return (Some(b), true);
         }
-        if words.len() == 2 {
+        // In a schema of two or more databases the driver read `x.y` both ways.
+        let multi = self.schema.is_some_and(Schema::is_multi);
+        if words.len() == 2 && !multi {
             // `db.table` in an expression.
             if let Some(b) = self.lookup(&format!("{}.{}", &*words[0], &*words[1]), r.unit, false) {
                 return (Some(b), false);
@@ -1226,7 +1325,7 @@ impl<'a> Resolver<'a> {
 
     fn reads(&mut self) {
         let c = self.c;
-        for read in &c.reads {
+        for (at, read) in c.reads.iter().enumerate() {
             let lock_for = |table: &Table| match (table, read.lock) {
                 (Table::TempTable { .. }, _) => Lock::TempTable,
                 (_, Some(m)) => Lock::Explicit(m),
@@ -1244,7 +1343,10 @@ impl<'a> Resolver<'a> {
                 // counts.
                 ReadTarget::Private => {
                     let key = Folded::new(last_segment(&read.name));
-                    let (table, _) = self.private_table(&key, read.unit);
+                    let table = match self.answers.reads.get(&at) {
+                        Some(table) => table.clone(),
+                        None => self.private_table(&key, read.unit).0,
+                    };
                     self.hidden_lock(read, &table);
                     let mut lock = lock_for(&table);
                     let unread = self.may_be_unread(&key, &table);

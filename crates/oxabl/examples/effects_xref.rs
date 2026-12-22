@@ -264,6 +264,7 @@ fn model_searches(
     let program = oxabl_parser::Parser::new(&tokens, text).parse_program();
     let recovered = !program.errors.is_empty();
     let options = ScopeOptions {
+        dropped: Some(&program.dropped_ranges),
         parse_recovered: recovered,
         elided: expanded.elided_offsets(),
         elided_includes: expanded.elided_include_offsets(),
