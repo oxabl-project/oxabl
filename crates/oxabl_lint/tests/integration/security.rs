@@ -113,13 +113,13 @@ fn every_security_rule_has_a_help_text_and_a_security_severity() {
             (m.code, m.name, m.security_severity)
         })
         .collect();
+    let medium = Some(SecuritySeverity::Medium);
     assert_eq!(
         rules,
-        [(
-            "ABLSEC017",
-            "triggers-disabled",
-            Some(SecuritySeverity::Medium)
-        )]
+        [
+            ("ABLSEC017", "triggers-disabled", medium),
+            ("ABLSEC018", "metaschema-write", medium),
+        ]
     );
 }
 
@@ -240,4 +240,100 @@ fn the_file_that_holds_the_statement_is_the_one_judged() {
         let found = run("ABLSEC017", &setup, src);
         assert_eq!(!found.is_empty(), reported, "{file} {include}");
     }
+}
+
+// ----- ABLSEC018 metaschema-write -----
+
+/// The source text of each ABLSEC018 finding, with and without a schema.
+fn metaschema_writes(schema: Option<&str>, src: &str) -> Vec<String> {
+    let setup = Setup {
+        schema,
+        ..Setup::new()
+    };
+    let found = run("ABLSEC018", &setup, src);
+    texts(&found, src).into_iter().map(String::from).collect()
+}
+
+#[test]
+fn a_write_of_a_metaschema_table_is_reported_with_and_without_a_schema() {
+    for schema in [Some(SCHEMA), None] {
+        for (src, statements) in [
+            ("CREATE _User.", 1),
+            ("create _USER NO-ERROR.", 1),
+            ("CREATE db._User.", 1),
+            ("DELETE _User.", 1),
+            ("CREATE _MyConn.", 1),
+            (
+                "FIND FIRST _User.\nASSIGN _User._Userid = \"a\" _User._User-Name = \"b\".",
+                1,
+            ),
+            ("FIND FIRST _User.\n_User._Password = ENCODE(\"a\").", 1),
+            (
+                "DEFINE BUFFER bu FOR _User.\nCREATE bu.\nbu._Userid = \"a\".",
+                2,
+            ),
+            (
+                "DEFINE BUFFER bu FOR db._User.\nFIND FIRST bu.\nDELETE bu.",
+                1,
+            ),
+            (
+                "DEFINE TEMP-TABLE tt LIKE _User.\nCREATE tt.\nBUFFER-COPY tt TO _User.",
+                1,
+            ),
+            ("FOR EACH _File: _File._Desc = \"\". END.", 1),
+            ("FIND FIRST _Field.\nUPDATE _Field._Label.", 1),
+            ("PROCEDURE p: CREATE _User. END PROCEDURE.", 1),
+        ] {
+            let found = metaschema_writes(schema, src);
+            assert_eq!(found.len(), statements, "{schema:?} {src}: {found:?}");
+        }
+    }
+}
+
+#[test]
+fn without_a_schema_a_table_that_only_the_write_names_is_not_an_effect() {
+    for src in ["IMPORT _User.", "ASSIGN _User._Userid = \"a\"."] {
+        assert_eq!(metaschema_writes(Some(SCHEMA), src).len(), 1, "{src}");
+        assert!(metaschema_writes(None, src).is_empty(), "{src}");
+    }
+}
+
+#[test]
+fn a_metaschema_finding_covers_the_statement_and_says_what_it_does() {
+    let src = "FIND FIRST _User.\nASSIGN _User._Userid = \"a\"\n       _User._User-Name = \"b\".\n";
+    let found = run("ABLSEC018", &Setup::new(), src);
+    assert_eq!(
+        texts(&found, src),
+        ["ASSIGN _User._Userid = \"a\"\n       _User._User-Name = \"b\"."]
+    );
+    assert_eq!(
+        found[0].message,
+        "This statement updates the metaschema table `_User`"
+    );
+}
+
+#[test]
+fn what_does_not_write_a_metaschema_table_is_not_reported() {
+    for src in [
+        "FOR EACH _User NO-LOCK:\n  MESSAGE _User._Userid.\nEND.",
+        "FIND FIRST _File EXCLUSIVE-LOCK.",
+        "DEFINE TEMP-TABLE tt LIKE _User.\nCREATE tt.\ntt._Userid = \"a\".",
+        "DEFINE TEMP-TABLE _User FIELD x AS INTEGER.\nCREATE _User.",
+        "DEFINE TEMP-TABLE tt LIKE _User.\nFIND FIRST _User.\nBUFFER-COPY _User TO tt.",
+        "CREATE audited.",
+        // The effects do not show a write through a dynamic buffer.
+        "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nCREATE BUFFER h FOR TABLE \"_User\".\nh:BUFFER-CREATE().",
+    ] {
+        for schema in [Some(SCHEMA), None] {
+            let found = metaschema_writes(schema, src);
+            assert!(found.is_empty(), "{schema:?} {src}: {found:?}");
+        }
+    }
+}
+
+#[test]
+fn a_schema_table_with_the_name_of_a_metaschema_table_is_the_projects_own() {
+    let own = "ADD TABLE \"_User\"\nADD FIELD \"f\" OF \"_User\" AS character\n  INITIAL \"\"\n";
+    let found = metaschema_writes(Some(own), "CREATE _User.");
+    assert!(found.is_empty(), "{found:?}");
 }

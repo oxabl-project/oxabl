@@ -38,12 +38,12 @@ fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
     dir
 }
 
-/// The 0-based lines of the ABLSEC017 findings of `path` once a publish holds
-/// `marker`, or any ABLSEC017 finding when `marker` is `None`.
+/// The 0-based lines of the findings `code` of `path` once a publish holds
+/// `marker`, or `code` itself when `marker` is `None`.
 #[track_caller]
-fn found(session: &Session, path: &Path, marker: Option<&str>) -> Vec<u64> {
+fn found(session: &Session, path: &Path, code: &str, marker: Option<&str>) -> Vec<u64> {
     let uri = json!(file_uri(path));
-    let wanted = json!(marker.unwrap_or("ABLSEC017"));
+    let wanted = json!(marker.unwrap_or(code));
     let published = session.wait_for(|m| {
         m["method"] == json!("textDocument/publishDiagnostics")
             && m["params"]["uri"] == uri
@@ -55,7 +55,7 @@ fn found(session: &Session, path: &Path, marker: Option<&str>) -> Vec<u64> {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|d| d["code"] == json!("ABLSEC017"))
+        .filter(|d| d["code"] == json!(code))
         .map(|d: &Value| d["range"]["start"]["line"].as_u64().unwrap())
         .collect()
 }
@@ -69,11 +69,33 @@ fn an_include_shows_its_own_finding_and_the_includer_does_not() {
 
     let root = dir.path().join("a.p");
     session.open(&root, &includer);
-    assert_eq!(found(&session, &root, Some("LINT0002")), [0u64; 0]);
+    assert_eq!(
+        found(&session, &root, "ABLSEC017", Some("LINT0002")),
+        [0u64; 0]
+    );
 
     let path = dir.path().join("inc/off.i");
     session.open(&path, &include);
-    assert_eq!(found(&session, &path, None), [1]);
+    assert_eq!(found(&session, &path, "ABLSEC017", None), [1]);
+}
+
+#[test]
+fn an_include_shows_its_metaschema_write_and_the_includer_does_not() {
+    let includer = format!("{MARKER}{{inc/add.i}}\n");
+    let include = "/* add */\nCREATE _User.\n";
+    let dir = tree(&[("inc/add.i", include), ("a.p", &includer)]);
+    let mut session = Session::start(dir.path());
+
+    let root = dir.path().join("a.p");
+    session.open(&root, &includer);
+    assert_eq!(
+        found(&session, &root, "ABLSEC018", Some("LINT0002")),
+        [0u64; 0]
+    );
+
+    let path = dir.path().join("inc/add.i");
+    session.open(&path, include);
+    assert_eq!(found(&session, &path, "ABLSEC018", None), [1]);
 }
 
 #[test]
@@ -84,9 +106,12 @@ fn an_allowed_file_is_silent() {
 
     let path = dir.path().join("b.p");
     session.open(&path, &allowed);
-    assert_eq!(found(&session, &path, None), [1]);
+    assert_eq!(found(&session, &path, "ABLSEC017", None), [1]);
 
     let path = dir.path().join("allowed/a.p");
     session.open(&path, &allowed);
-    assert_eq!(found(&session, &path, Some("LINT0002")), [0u64; 0]);
+    assert_eq!(
+        found(&session, &path, "ABLSEC017", Some("LINT0002")),
+        [0u64; 0]
+    );
 }

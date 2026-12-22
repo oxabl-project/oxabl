@@ -96,6 +96,33 @@ fn a_table_that_only_the_includer_names_is_reported_at_the_include_site() {
 }
 
 #[test]
+fn a_metaschema_write_in_an_include_is_reported_once_in_the_include() {
+    let dir = workspace(
+        ENABLE,
+        &[
+            ("inc/add.i", "CREATE _User.\n"),
+            ("a.p", "{inc/add.i}\n"),
+            ("b.p", "{inc/add.i}\n"),
+        ],
+    );
+    let (found, _) = check(dir.path());
+    assert_eq!(found, ["ABLSEC018 inc/add.i"]);
+}
+
+#[test]
+fn a_metaschema_table_that_only_the_includer_names_is_reported_at_the_include_site() {
+    let dir = workspace(
+        ENABLE,
+        &[
+            ("inc/add.i", "CREATE {1}.\n"),
+            ("a.p", "{inc/add.i _User}\n"),
+        ],
+    );
+    let (found, _) = check(dir.path());
+    assert_eq!(found, ["ABLSEC018 a.p"]);
+}
+
+#[test]
 fn the_group_is_off_until_enabled() {
     for lint in ["", "enable = [\"strict\"]"] {
         let dir = workspace(lint, &[("a.p", OFF)]);

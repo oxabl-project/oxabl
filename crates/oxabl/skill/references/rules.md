@@ -96,6 +96,7 @@ These rules compare the fields that a statement reads and writes with the schema
 | Code | Name | Group | security-severity | Reports |
 |---|---|---|---|---|
 | ABLSEC017 | `triggers-disabled` | `security` | 5.5 | `DISABLE TRIGGERS FOR LOAD OF` or `FOR DUMP OF` a table with a schema trigger that the statement switches off, in a file that `disable-triggers` does not allow. Silent with no schema or for a table that the schema does not show. Needs a schema. |
+| ABLSEC018 | `metaschema-write` | `security` | 5.5 | A statement that creates, updates or deletes a record of `_User` or another metaschema table, also through a buffer or with a database name. With no schema, some writes of a table that no other statement names are not seen. A write through a dynamic buffer is not seen. |
 
 The paths that may switch off triggers are globs, relative to the `oxabl.toml` directory. They name the file that holds the statement, which for an include is the include:
 

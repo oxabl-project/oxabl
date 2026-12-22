@@ -16,6 +16,7 @@ The `security` group holds rules about what a program may do to the database: sw
 | Code | Name | security-severity |
 |---|---|---|
 | ABLSEC017 | `triggers-disabled` | medium |
+| ABLSEC018 | `metaschema-write` | medium |
 
 ## Include files
 
@@ -49,6 +50,20 @@ disable-triggers = ["load/**"]
 ```
 
 A glob is relative to the `oxabl.toml` directory, `*` stays in one directory, `**` crosses directories, letter case does not matter, and a directory that matches selects every file below it. Source with no file, or with a file outside the workspace, is not allowed. A pattern that is not a glob gives a warning and is ignored.
+
+## ABLSEC018 `metaschema-write` (#813)
+
+It reports a statement that creates, updates or deletes a record of a table of the OpenEdge metaschema (`crates/oxabl_schema/METASCHEMA.md`), such as `_User` or `_File`. The writes come from `oxabl_effects`, so a buffer, a `db._User` name, `BUFFER-COPY`, `IMPORT` and field assignment are all covered by one analysis. The finding is on the statement, one for each statement, operation and table.
+
+It needs no schema of the project, because the metaschema is built in. It is silent:
+
+- for a temp-table, also one that is `LIKE _User`;
+- for a table of the loaded schema that has the name of a metaschema table, which is the project's own table;
+- for a write through a dynamic buffer (`CREATE BUFFER h FOR TABLE "_User"`), also when the name is a literal: the effects do not record the table of a dynamic buffer, and this rule has no analysis of its own;
+- for `RAW-TRANSFER` into a record, which the effects do not model;
+- with no schema, for a write whose table no other statement names, where the effects cannot tell that the name is a table (`IMPORT _User.`, or one assignment to `_User._Userid`).
+
+The rule has no policy. A project turns it off for the directory of its administration programs with a `[[workspace.lint.overrides]]` entry.
 
 ## Lessons that bind later rules
 

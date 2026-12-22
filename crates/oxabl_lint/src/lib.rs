@@ -88,6 +88,7 @@
 //! | IG003 | [`valexp_bypassed`]         | `strict.integrity`    | an assignment, `BUFFER-COPY` or `IMPORT` of a field with a `VALEXP`, which only `UPDATE`, `SET` and `PROMPT-FOR` run |
 //! | ST001 | [`abbreviated_schema_name`] | `style`               | a table or field name written as a proper prefix of its schema name (it has a fix) |
 //! | ABLSEC017 | [`triggers_disabled`]   | `security`            | `DISABLE TRIGGERS` for a table that has a schema trigger which the statement switches off |
+//! | ABLSEC018 | [`metaschema_write`]    | `security`            | a create, update or delete of a record of `_User` or another metaschema table |
 //!
 //! The `HD` rules read one analysis of the file's dynamic objects
 //! (`oxabl_handles`), the `LK` rules and `TX001`-`TX005` one analysis of
@@ -139,12 +140,12 @@ pub use rules::{
     delete_not_in_finally, dynamic_invoke, extent_out_of_range, field_after_failed_find,
     find_in_loop, find_not_unique, handle_not_deleted, implicit_transaction, lob_field_misuse,
     lock_outlives_transaction, lock_upgrade_in_loop, locked_never_true, member_call_mismatch,
-    memptr_not_freed, missing_no_undo, missing_return, missing_widget_pool, nullable_db_field,
-    persistent_procedure_leak, procedure_wide_transaction, run_value, scope_widened, shared_state,
-    signature_mismatch, transaction_spans_call, transaction_spans_ui, triggers_disabled,
-    type_mismatch_assignment, undefined_symbol, unknown_in_comparison, unknown_member,
-    unknown_propagation, unknown_table_or_field, unknown_use_index, unresolved_call,
-    unused_variable, valexp_bypassed, whole_index_scan,
+    memptr_not_freed, metaschema_write, missing_no_undo, missing_return, missing_widget_pool,
+    nullable_db_field, persistent_procedure_leak, procedure_wide_transaction, run_value,
+    scope_widened, shared_state, signature_mismatch, transaction_spans_call, transaction_spans_ui,
+    triggers_disabled, type_mismatch_assignment, undefined_symbol, unknown_in_comparison,
+    unknown_member, unknown_propagation, unknown_table_or_field, unknown_use_index,
+    unresolved_call, unused_variable, valexp_bypassed, whole_index_scan,
 };
 pub use shared::{CalleeSummaries, RunShared};
 

@@ -176,6 +176,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("IG003", "valexp-bypassed", "strict.integrity", warning),
             ("ST001", "abbreviated-schema-name", "style", warning),
             ("ABLSEC017", "triggers-disabled", "security", warning),
+            ("ABLSEC018", "metaschema-write", "security", warning),
         ]
     );
     for rule in registry

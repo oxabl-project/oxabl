@@ -25,6 +25,7 @@ pub mod lock_upgrade_in_loop;
 pub mod locked_never_true;
 pub mod member_call_mismatch;
 pub mod memptr_not_freed;
+pub mod metaschema_write;
 pub mod missing_no_undo;
 pub mod missing_return;
 pub mod missing_widget_pool;
@@ -33,6 +34,7 @@ pub mod persistent_procedure_leak;
 pub mod procedure_wide_transaction;
 pub mod run_value;
 pub mod scope_widened;
+mod security_support;
 pub mod shared_state;
 pub mod signature_mismatch;
 pub mod transaction_spans_call;
@@ -170,6 +172,9 @@ pub const IG003: &str = "IG003";
 
 /// Diagnostic code for `triggers-disabled` (ABLSEC017).
 pub const ABLSEC017: &str = "ABLSEC017";
+
+/// Diagnostic code for `metaschema-write` (ABLSEC018).
+pub const ABLSEC018: &str = "ABLSEC018";
 
 /// Diagnostic code for `abbreviated-schema-name` (ST001).
 pub const ST001: &str = "ST001";
