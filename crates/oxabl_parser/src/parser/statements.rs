@@ -2651,7 +2651,7 @@ impl Parser<'_> {
             }
         }
 
-        self.skip_do_stop_after();
+        self.skip_stop_after();
 
         if let Some(counting) = self.parse_do_counting_loop()? {
             header.take_counting(counting);
@@ -2727,9 +2727,9 @@ impl Parser<'_> {
         }
     }
 
-    /// Consume an optional `STOP-AFTER expr` clause on a `DO` header.
-    fn skip_do_stop_after(&mut self) {
-        // DO STOP-AFTER expr: — consume STOP-AFTER and its duration argument
+    /// Consume an optional `STOP-AFTER expr` clause on a `DO` or `REPEAT` header.
+    fn skip_stop_after(&mut self) {
+        // STOP-AFTER expr: — consume STOP-AFTER and its duration argument
         // STOP-AFTER is an identifier token (not a reserved keyword)
         if self.check(Kind::Identifier) {
             let tok = *self.peek();
@@ -3038,6 +3038,8 @@ impl Parser<'_> {
             self.advance();
             on_actions.extend(self.parse_block_on_phrases());
         }
+        self.skip_stop_after();
+        on_actions.extend(self.parse_block_on_phrases());
 
         // Optional PRESELECT EACH/FIRST/LAST table [lock] [WHERE cond] [lock]
         // Multiple tables may be comma-joined: PRESELECT EACH t1 NO-LOCK, EACH t2 NO-LOCK
