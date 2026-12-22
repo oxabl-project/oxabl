@@ -16123,6 +16123,7 @@ mod tests {
             IndexAnswer::Found(std::sync::Arc::new(ClassDescriptor {
                 name: name.clone(),
                 members_complete: true,
+                other_names: Vec::new(),
                 is_abstract: false,
                 file: IndexedFileId::new(1),
                 kind: ClassKind::Class,

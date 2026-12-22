@@ -57,7 +57,7 @@
 //! | CL004 | [`unresolved_call`]         | `strict.calls`        | a static `RUN` of a name that is neither a procedure of the file nor a program on the search paths |
 //! | CL005 | [`shared_state`]            | `strict.calls`        | `NEW SHARED`, `NEW GLOBAL SHARED` and `SHARED` definitions |
 //! | CL006 | [`member_call_mismatch`]    | `strict.calls`        | a call of a built-in method, or a `NEW` of a built-in class, that no overload takes |
-//! | CL007 | [`unknown_member`]          | `strict.calls`        | a member name that a built-in type does not have |
+//! | CL007 | [`unknown_member`]          | `strict.calls`        | a member name that the type of the receiver does not have |
 //! | CL008 | [`class_contracts`]         | `strict.calls`        | a class that lacks a member of an interface it implements |
 //! | CL009 | [`class_contracts`]         | `strict.calls`        | a concrete class that lacks an `ABSTRACT` member of a superclass |
 //! | CL010 | [`class_contracts`]         | `strict.calls`        | a method that overrides an inherited one without `OVERRIDE` |

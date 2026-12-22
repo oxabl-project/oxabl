@@ -64,7 +64,7 @@ Reflection gives modes, access, extents and every overload, so this design has n
 
 One table: OpenEdge 12.8, the version that was reflected. A project on an older OpenEdge can use a member that 12.8 has and its version does not have. oxabl then types a call that does not compile there, which adds no finding to correct code.
 
-A project on a newer OpenEdge can use a member, or an overload, that a later version added, so the absence of one in the table proves nothing. When `[workspace.preprocessor].proversion` has a later major or minor version than `Catalog::version()` (`Catalog::is_behind`), `CL006` and `CL007` report nothing, and go to super method gives a gap where a complete built-in type declares no match. With no `proversion`, or with one that is not later, nothing changes. A workspace class that inherits a built-in class is not judged by either rule at any version. The other analyses read the table at every version: a member that it has stays valid. When the `OpenEdge.*` source on the PROPATH of the project is of another version, oxabl still reads the 12.8 table for it.
+A project on a newer OpenEdge can use a member, or an overload, that a later version added, so the absence of one in the table proves nothing. When `[workspace.preprocessor].proversion` has a later major or minor version than `Catalog::version()` (`Catalog::is_behind`), `CL006` and `CL007` report nothing, and go to super method gives a gap where a complete built-in type declares no match. With no `proversion`, or with one that is not later, nothing changes. A workspace class that inherits a built-in class is not judged by `CL006` at any version; `CL007` judges it (`class-members.md`, "Unknown members"). With a table that is behind, it judges such a class only when its one built-in ancestor is `Progress.Lang.Object`. The other analyses read the table at every version: a member that it has stays valid. When the `OpenEdge.*` source on the PROPATH of the project is of another version, oxabl still reads the 12.8 table for it.
 
 ## Name resolution
 
@@ -216,14 +216,14 @@ A generic target (`List<X>`) has the type `Unknown`, so no assignment to it is j
 | Code | Name | Reports |
 | --- | --- | --- |
 | `CL006` | `member-call-mismatch` | A call of a method, or a `NEW`, of a built-in class that no overload takes: no candidate has the number of arguments, or each candidate with that number has an argument whose type never converts to its parameter, or whose mode a constant cannot meet. |
-| `CL007` | `unknown-member` | A member name that a built-in class does not have. |
+| `CL007` | `unknown-member` | A member name that a built-in class, or a class of the workspace, does not have. |
 
 Messages (the class is the documented name of the receiver's type):
 
 - `CL006`, count: ``no overload of `Progress.Lang.AppError:GetMessage` takes 2 arguments``; for `NEW`: ``no constructor of `Progress.Lang.AppError` takes 3 arguments``. "1 argument" for one.
 - `CL006`, types: ``no overload of `Progress.Lang.AppError:GetMessage` takes arguments of these types: `CHARACTER` ``, each argument type as `LINT0004` writes it, `?` for a type oxabl does not know, joined with `, `. The `NEW` form starts ``no constructor of `C` ``.
 - `CL006`, mode: a constant at an `OUTPUT` or `INPUT-OUTPUT` position. The text names the member and the position.
-- `CL007`: ``built-in type `Progress.Lang.AppError` has no member `GetMesage` ``.
+- `CL007`: ``built-in type `Progress.Lang.AppError` has no member `GetMesage` ``, or ``class `app.Order` has no member `Totl` `` for a class of the workspace.
 
 The span of `CL006` is the whole call or `NEW` expression. The span of `CL007` is the member name.
 
@@ -231,7 +231,7 @@ The span of `CL006` is the whole call or `NEW` expression. The span of `CL007` i
 
 A finding needs every one of these facts. One missing fact gives no finding:
 
-- The receiver's type is a built-in type (not a user class, also not one that inherits a built-in class), and the answer that named it was sure. For `NEW`, the named class is a built-in class.
+- The receiver's type is a built-in type, and the answer that named it was sure. For `NEW`, the named class is a built-in class. `CL007` also judges a class of the workspace, by the rules of `class-members.md`, "Unknown members".
 - The built-in type is complete (`TypeView::is_complete()`: every verdict of both rules reads it). For `CL006` on `NEW`, the table lists at least one constructor of the class, and `can_new()` is true (the compiler reports the other case).
 - The receiver role reaches the name with no static mismatch on the anchor. A set with both static and instance candidates is judged by count over all candidates (the compiler takes no call whose count fits none of them).
 - `CL007`: the name is in no namespace of the surface (method, property, event, enum member), with any role. A property used as a method is no `CL007`.
@@ -415,7 +415,7 @@ Benches (`AGENTS.md`, "Benchmarks"):
 | .NET types (`System.*`, `Telerik.*`, `FROM ASSEMBLY`) | #465 | A .NET supertype or type is outside the table; the lookup gives `Unknown`, and a level with a .NET supertype is opaque. An assembly catalog is a further level source of the walk. |
 | Generic types (`List<T>` with type arguments) | none | `Unknown` for a type parameter and a generic instance; the table keeps the type parameter names. |
 | A catalog for each OpenEdge version | none | One table today, with documentation-only rows for the members that the documentation has and 12.8 lacks; a second table needs a rule that picks it from `proversion`. Today `proversion` only tells that the table is behind. |
-| Member checks on user classes (`CL006`, `CL007` for a workspace or local receiver) | none | One condition in each rule (the receiver origin); needs a dogfood pass first. |
+| `CL006` for a workspace or local receiver | none | One condition in the rule (the receiver origin); needs a dogfood pass first. |
 | One-line descriptions in the hover | #473 | The row has the page link. |
 | A `.pl` reader for class sources | none | The source folder of "Class sources from the installation". |
 

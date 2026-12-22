@@ -136,6 +136,7 @@ mod substitution_includes;
 mod trigger_buffers_cli;
 mod undefined_macro_expansion;
 mod unjudged_symbols_reporting;
+mod unknown_member_cli;
 mod unseen_qualifier_cli;
 mod unused_cli;
 mod unused_in_skipped_branch_cli;
