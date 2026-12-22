@@ -3948,6 +3948,7 @@ fn parse_simple_for_each_no_lock_space() {
             where_clause: None,
             lock_type: LockType::NoLock,
             on_actions: ExprList::EMPTY,
+            joins: Default::default(),
             body: StmtList::EMPTY
         }
     );
@@ -3972,6 +3973,7 @@ fn parse_simple_for_each_share_lock_space() {
             where_clause: None,
             lock_type: LockType::ShareLock,
             on_actions: ExprList::EMPTY,
+            joins: Default::default(),
             body: StmtList::EMPTY
         }
     );
@@ -3996,6 +3998,7 @@ fn parse_simple_for_each_exclusive_lock_space() {
             where_clause: None,
             lock_type: LockType::ExclusiveLock,
             on_actions: ExprList::EMPTY,
+            joins: Default::default(),
             body: StmtList::EMPTY
         }
     );
@@ -8436,6 +8439,7 @@ fn compile_is_a_skipped_node_with_no_harvested_names() {
         StatementKind::Skipped {
             names,
             may_reference_tables,
+            ..
         } => {
             assert!(names.is_empty(), "harvested {names:?}");
             assert!(!*may_reference_tables);

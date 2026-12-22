@@ -1,6 +1,6 @@
 use crate::{
-    Annotation, AssignList, ExprId, ExprList, Identifier, NameId, NodeId, RunArgList, Span, StmtId,
-    StmtList,
+    Annotation, AssignList, ExprId, ExprList, HeaderRecordList, Identifier, JoinRecordList, NameId,
+    NodeId, RunArgList, Span, StmtId, StmtList,
 };
 
 /// Preprocessor conditional block, generic over the content type.
@@ -112,6 +112,8 @@ pub enum StatementKind {
         transaction: bool,
         /// Expressions of `RETURN`/`THROW` actions in the header's `ON` phrases
         on_actions: ExprList,
+        /// The records that `FOR` and `PRESELECT` of the header name.
+        records: HeaderRecordList,
         body: StmtList,
     },
 
@@ -127,6 +129,8 @@ pub enum StatementKind {
         while_condition: Option<ExprId>,
         /// Expressions of `RETURN`/`THROW` actions in the header's `ON` phrases
         on_actions: ExprList,
+        /// The records that `FOR` and `PRESELECT` of the header name.
+        records: HeaderRecordList,
         body: StmtList,
     },
 
@@ -139,6 +143,8 @@ pub enum StatementKind {
         lock_type: LockType,
         /// Expressions of `RETURN`/`THROW` actions in the header's `ON` phrases
         on_actions: ExprList,
+        /// The records after the first one: `, EACH t2 ...`.
+        joins: JoinRecordList,
         body: StmtList,
     },
 
@@ -981,6 +987,8 @@ pub enum StatementKind {
     Skipped {
         names: Vec<Identifier>,
         may_reference_tables: bool,
+        /// The first two words of the statement, which tell its form.
+        lead: [Lead; 2],
     },
 
     /// An annotation: `@Name.` or `@Name(attr="value").`
@@ -1628,6 +1636,54 @@ pub enum DataSourceKeys {
 // CREATE target types
 // =============================================================================
 
+/// One of the first two words of a statement that the parser does not model
+/// ([`StatementKind::Skipped`]). A word that no form needs is [`Lead::Other`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Lead {
+    Define,
+    Query,
+    Open,
+    Insert,
+    Into,
+    Delete,
+    From,
+    Update,
+    RawTransfer,
+    Select,
+    Underline,
+    Choose,
+    #[default]
+    Other,
+}
+
+/// How the header of a `DO` or `REPEAT` block names a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HeaderStrength {
+    /// `DO FOR` or `REPEAT FOR`: a strong buffer scope.
+    Strong,
+    /// A `PRESELECT` phrase.
+    Preselect,
+}
+
+/// A record that the header of a `DO` or `REPEAT` block names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeaderRecord {
+    /// The name whole, with the span of its text: `acct` or `dba.acct`.
+    pub name: Identifier,
+    pub strength: HeaderStrength,
+    /// The record phrase. After `FOR` it is the name.
+    pub phrase: Span,
+}
+
+/// A record that a `FOR` header joins to the first one: `, EACH t2 ...`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JoinRecord {
+    /// The name whole, with the span of its text.
+    pub name: Identifier,
+    /// The record phrase, from its `EACH`, `FIRST` or `LAST`.
+    pub phrase: Span,
+}
+
 /// Target of a CREATE statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CreateTarget {
@@ -1960,6 +2016,7 @@ mod skipped_tests {
                 })
                 .collect(),
             may_reference_tables: false,
+            lead: Default::default(),
         });
         s.span = Span {
             start: span_start,
@@ -1975,10 +2032,12 @@ mod skipped_tests {
         let mut a = Statement::new(StatementKind::Skipped {
             names: Vec::new(),
             may_reference_tables: false,
+            lead: Default::default(),
         });
         let mut b = Statement::new(StatementKind::Skipped {
             names: Vec::new(),
             may_reference_tables: false,
+            lead: Default::default(),
         });
         a.id = NodeId::from_u32(7);
         a.span = Span { start: 0, end: 4 };
@@ -1995,6 +2054,7 @@ mod skipped_tests {
         let a = Statement::new(StatementKind::Skipped {
             names: Vec::new(),
             may_reference_tables: false,
+            lead: Default::default(),
         });
         let b = Statement::new(StatementKind::Empty);
         assert_ne!(a, b);
@@ -2016,6 +2076,7 @@ mod skipped_tests {
                 span: Span { start: 0, end: 7 },
             }],
             may_reference_tables: false,
+            lead: Default::default(),
         });
         let a2 = Statement::new(StatementKind::Skipped {
             names: vec![crate::Identifier {
@@ -2023,6 +2084,7 @@ mod skipped_tests {
                 span: Span { start: 0, end: 7 },
             }],
             may_reference_tables: false,
+            lead: Default::default(),
         });
         let b = Statement::new(StatementKind::Skipped {
             names: vec![crate::Identifier {
@@ -2030,6 +2092,7 @@ mod skipped_tests {
                 span: Span { start: 0, end: 7 },
             }],
             may_reference_tables: false,
+            lead: Default::default(),
         });
         assert_ne!(a1, b);
         assert_eq!(a1, a2);
@@ -2045,10 +2108,12 @@ mod skipped_tests {
         let unmarked = Statement::new(StatementKind::Skipped {
             names: Vec::new(),
             may_reference_tables: false,
+            lead: Default::default(),
         });
         let marked = Statement::new(StatementKind::Skipped {
             names: Vec::new(),
             may_reference_tables: true,
+            lead: Default::default(),
         });
         assert_ne!(unmarked, marked);
     }

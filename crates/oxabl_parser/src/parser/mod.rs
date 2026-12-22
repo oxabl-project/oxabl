@@ -15,7 +15,7 @@ mod tests;
 use oxabl_ast::{
     AccessModifier, AssignList, AssignPair, AstPools, Comment, CommentKind, DataType, ExprId,
     ExprList, ExprPool, Expression, ExpressionKind, GenericClass, HandleParamKind,
-    HandlePassingOptions, Identifier, NameId, NameInterner, NodeId, NodeIdAllocator,
+    HandlePassingOptions, Identifier, Lead, NameId, NameInterner, NodeId, NodeIdAllocator,
     ParameterDirection, ParameterExtent, ParameterType, RunArgList, RunArgument, SkippedTail, Span,
     Statement, StatementKind, StmtId, StmtList, StmtPool, TypeArgument, TypeArguments, TypeSource,
 };
@@ -65,6 +65,38 @@ impl From<ParseError> for oxabl_common::Diagnostic {
 
 /// Convert a token's `[start, end)` byte offsets into a [`Span`].
 #[inline]
+/// Sort `ranges` by start and make one range of those that overlap.
+fn merge_overlapping(mut ranges: Vec<Span>) -> Vec<Span> {
+    ranges.sort_unstable_by_key(|range| (range.start, range.end));
+    ranges.dedup_by(|next, kept| {
+        let overlaps = next.start < kept.end;
+        if overlaps {
+            kept.end = kept.end.max(next.end);
+        }
+        overlaps
+    });
+    ranges
+}
+
+/// The word of `kind` that tells the form of a statement the parser skips.
+fn lead_of(kind: Kind) -> Lead {
+    match kind {
+        Kind::Define => Lead::Define,
+        Kind::Query => Lead::Query,
+        Kind::Open => Lead::Open,
+        Kind::Insert => Lead::Insert,
+        Kind::Into => Lead::Into,
+        Kind::Delete => Lead::Delete,
+        Kind::From => Lead::From,
+        Kind::Update => Lead::Update,
+        Kind::RawTransfer => Lead::RawTransfer,
+        Kind::Select => Lead::Select,
+        Kind::Underline => Lead::Underline,
+        Kind::Choose => Lead::Choose,
+        _ => Lead::Other,
+    }
+}
+
 pub(crate) fn tok_span(token: &Token) -> Span {
     Span {
         start: token.start,
@@ -140,6 +172,10 @@ pub struct Program {
     /// The block statements that the end of the text closed: their `END` is
     /// missing. Their body runs to the end of the text.
     pub unclosed_blocks: Vec<NodeId>,
+    /// The ranges of expressions and phrases that the parser read and kept in
+    /// no node, sorted by start, with no overlap. A range on a statement that
+    /// the parser then discarded is here too.
+    pub dropped_ranges: Vec<Span>,
 }
 
 /// The result of parsing one ABL expression from a text.
@@ -370,6 +406,8 @@ pub struct Parser<'a> {
     /// Token ranges read and dropped since the last statement was built; the
     /// next [`stmt`](Self::stmt) takes them into its [`SkippedTail`].
     dropped: Vec<(usize, usize)>,
+    /// Every range of `dropped` of the file, for [`Program::dropped_ranges`].
+    dropped_ranges: Vec<Span>,
     /// Token indexes after a `CREATE` whose parse failed and was skipped, with
     /// the error of the failure. A failed CREATE is parsed again when a block
     /// around it rewinds, and its trigger blocks hold the CREATEs after it, so
@@ -504,6 +542,7 @@ impl<'a> Parser<'a> {
             limit_error: None,
             in_interface: false,
             dropped: Vec::new(),
+            dropped_ranges: Vec::new(),
             failed_creates: HashMap::new(),
             #[cfg(test)]
             reread_failed_creates: false,
@@ -686,6 +725,9 @@ impl<'a> Parser<'a> {
         let hi = self.current;
         if hi <= lo {
             return;
+        }
+        if let Some(range) = self.token_span(lo, hi) {
+            self.dropped_ranges.push(range);
         }
         match self.dropped.last_mut() {
             Some(last) if last.1 >= lo => last.1 = last.1.max(hi),
@@ -977,6 +1019,7 @@ impl<'a> Parser<'a> {
             errors: std::mem::take(&mut self.errors),
             comments,
             unclosed_blocks: std::mem::take(&mut self.unclosed_blocks),
+            dropped_ranges: merge_overlapping(std::mem::take(&mut self.dropped_ranges)),
         }
     }
 
@@ -1477,7 +1520,20 @@ impl<'a> Parser<'a> {
         self.stmt(StatementKind::Skipped {
             names,
             may_reference_tables: false,
+            lead: self.statement_leads(),
         })
+    }
+
+    /// The first two words of the statement that is being read.
+    fn statement_leads(&self) -> [Lead; 2] {
+        let from = self.stmt_start_token.min(self.tokens.len());
+        let mut words = self.tokens[from..]
+            .iter()
+            .filter(|token| token.kind != Kind::Comment)
+            .map(|token| lead_of(token.kind));
+        let first = words.next().unwrap_or_default();
+        let second = words.next().unwrap_or_default();
+        [first, second]
     }
 
     /// [`skipped_stmt`](Self::skipped_stmt) for a form whose operands are **not
@@ -1504,6 +1560,7 @@ impl<'a> Parser<'a> {
         self.stmt(StatementKind::Skipped {
             names: Vec::new(),
             may_reference_tables: false,
+            lead: self.statement_leads(),
         })
     }
 
@@ -1541,6 +1598,7 @@ impl<'a> Parser<'a> {
         self.stmt(StatementKind::Skipped {
             names,
             may_reference_tables: false,
+            lead: self.statement_leads(),
         })
     }
 
@@ -1564,6 +1622,7 @@ impl<'a> Parser<'a> {
         self.stmt(StatementKind::Skipped {
             names,
             may_reference_tables: true,
+            lead: self.statement_leads(),
         })
     }
 
@@ -1577,6 +1636,7 @@ impl<'a> Parser<'a> {
         self.stmt(StatementKind::Skipped {
             names,
             may_reference_tables: true,
+            lead: self.statement_leads(),
         })
     }
 

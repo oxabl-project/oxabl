@@ -1204,6 +1204,7 @@ mod tests {
             Statement::new(StatementKind::Skipped {
                 names: vec![ident("x")],
                 may_reference_tables: false,
+                lead: Default::default(),
             }),
         ]);
         let x = v["symbols"]

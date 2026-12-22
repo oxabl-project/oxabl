@@ -16,6 +16,7 @@ use crate::database::{Candidates, DatabaseScope, Lookup, NotKnownReason};
 use crate::{Schema, TableId, fold_atom};
 
 mod form;
+mod of;
 pub use form::{Cell, Operand, StatementForm, TriggerEvent, cell};
 
 /// The most names that one unit binds, levels that one unit nests, entries of

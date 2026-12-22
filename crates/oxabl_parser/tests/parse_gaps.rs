@@ -1191,6 +1191,7 @@ fn a_statement_keyword_still_starts_its_statement() {
         let StatementKind::Skipped {
             names,
             may_reference_tables: true,
+            ..
         } = &stmt.kind
         else {
             panic!("expected EMPTY TEMP-TABLE, got {:?}", stmt.kind);
@@ -1245,6 +1246,7 @@ fn delete_from_is_a_skipped_sql_statement_that_names_its_table() {
         let StatementKind::Skipped {
             names,
             may_reference_tables: true,
+            ..
         } = &top[0].kind
         else {
             panic!("expected a skipped statement, got {:?}", top[0].kind);

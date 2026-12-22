@@ -87,6 +87,7 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, stmt: &Statement) {
             while_condition,
             on_actions,
             body,
+            ..
         } => {
             walk_opt(v, p, *while_condition);
             walk_list(v, p, *on_actions);

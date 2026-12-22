@@ -4435,6 +4435,7 @@ impl<'a> ResolveWalker<'a> {
                 while_condition,
                 on_actions,
                 body,
+                ..
             } => {
                 let bs = self
                     .find_child_scope(scope, stmt.id, ScopeKind::Block)
@@ -5245,6 +5246,7 @@ impl<'a> ResolveWalker<'a> {
             StatementKind::Skipped {
                 names,
                 may_reference_tables,
+                ..
             } => {
                 self.credit_unmodelled_names(names, scope);
                 if *may_reference_tables {
@@ -12309,6 +12311,7 @@ mod tests {
             while_condition: None,
             transaction: false,
             on_actions: ExprList::EMPTY,
+            records: Default::default(),
             body: list(vec![]),
         })]);
         // Counter must not leak into file scope.
@@ -12353,6 +12356,7 @@ mod tests {
                 while_condition: None,
                 transaction: false,
                 on_actions: ExprList::EMPTY,
+                records: Default::default(),
                 body: list(vec![]),
             }),
         ];
@@ -12394,6 +12398,7 @@ mod tests {
             where_clause: None,
             lock_type: LockType::NoLock,
             on_actions: ExprList::EMPTY,
+            joins: Default::default(),
             body: list(vec![]),
         })]);
         assert!(find_symbol(&tree, &symbols, NamespaceId::Buffers, "Customer").is_none());
@@ -12424,6 +12429,7 @@ mod tests {
                 while_condition: None,
                 transaction: false,
                 on_actions: ExprList::EMPTY,
+                records: Default::default(),
                 body: list(vec![var_stmt("x", DataType::Character)]),
             }),
         ]);
@@ -12474,6 +12480,7 @@ mod tests {
             while_condition: None,
             transaction: false,
             on_actions: ExprList::EMPTY,
+            records: Default::default(),
             body: list(vec![var_stmt("x", DataType::Integer)]),
         });
         let b_block = stmt(StatementKind::Do {
@@ -12484,6 +12491,7 @@ mod tests {
             while_condition: None,
             transaction: false,
             on_actions: ExprList::EMPTY,
+            records: Default::default(),
             body: list(vec![var_stmt("x", DataType::Integer)]),
         });
         let (_tree, _symbols, diags) = run(vec![
@@ -13684,6 +13692,7 @@ mod tests {
             while_condition: None,
             transaction: false,
             on_actions: ExprList::EMPTY,
+            records: Default::default(),
             body: list(vec![stmt_n(StatementKind::ExpressionStatement(inner_use))]),
         });
         let stmts = vec![var_stmt_n("outer", DataType::Integer), do_block];
@@ -13715,6 +13724,7 @@ mod tests {
             while_condition: None,
             transaction: false,
             on_actions: ExprList::EMPTY,
+            records: Default::default(),
             body: list(vec![stmt_n(StatementKind::ExpressionStatement(block_use))]),
         });
         let stmts = vec![var_stmt_n("x", DataType::Character), do_block];
@@ -14166,6 +14176,7 @@ mod tests {
             where_clause: None,
             lock_type: LockType::NoLock,
             on_actions: ExprList::EMPTY,
+            joins: Default::default(),
             body: list(vec![]),
         })];
         let program = prog(&stmts);
@@ -14732,6 +14743,7 @@ mod tests {
         stmt_n(StatementKind::Skipped {
             names: names.iter().copied().map(id).collect(),
             may_reference_tables: false,
+            lead: Default::default(),
         })
     }
 
@@ -14926,6 +14938,7 @@ mod tests {
             where_clause: None,
             lock_type: LockType::NoLock,
             on_actions: ExprList::EMPTY,
+            joins: Default::default(),
             body: list(vec![]),
         })];
         let (_t, symbols, _r, _) = run_full(&stmts);
@@ -15515,6 +15528,7 @@ mod tests {
         stmt_n(StatementKind::Skipped {
             names: names.iter().copied().map(id).collect(),
             may_reference_tables: true,
+            lead: Default::default(),
         })
     }
 

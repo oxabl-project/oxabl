@@ -20,6 +20,7 @@ test-support = []
 
 [dev-dependencies]
 oxabl_common = { path = "../oxabl_common", features = ["test-panics"] }
+oxabl_parser = { path = "../oxabl_parser" }
 criterion = { version = "4.3.0", package = "codspeed-criterion-compat" }
 tempfile = "3"
 

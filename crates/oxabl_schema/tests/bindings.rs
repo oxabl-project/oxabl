@@ -1885,3 +1885,73 @@ fn spelling_is_qualified_beside_a_database_with_no_file_and_plain_with_one_datab
     let id = one.table_id(&fold_atom("onlya")).unwrap();
     assert_eq!(spelling(&one, id, &place), Spelling::Plain);
 }
+
+/// The form of each top-level statement of `source`.
+#[track_caller]
+fn forms(source: &str) -> Vec<S> {
+    let program = oxabl_parser::try_parse(source).expect("the parser returns a program");
+    assert!(program.errors.is_empty(), "{source}: {:?}", program.errors);
+    let tokens = oxabl_lexer::tokenize(source);
+    program
+        .top_level()
+        .map(|stmt| S::of(stmt, &tokens))
+        .collect()
+}
+
+#[test]
+fn a_statement_takes_the_form_of_its_row() {
+    for (source, form) in [
+        ("FIND FIRST acct.", S::Find),
+        ("FOR EACH acct: END.", S::ForEach),
+        ("CREATE acct.", S::Create),
+        ("CREATE BUTTON h.", S::CreateHandle),
+        ("DELETE acct.", S::Delete),
+        ("INSERT acct.", S::Insert),
+        ("INSERT INTO acct (ka) VALUES (1).", S::SqlDml),
+        ("DELETE FROM acct.", S::SqlDml),
+        ("UPDATE dba.acct.", S::Update),
+        ("UPDATE dba.acct.ka.", S::Update),
+        (
+            "UPDATE dba.acct SET ka = 1 WHERE dba.acct.ka = 0.",
+            S::SqlDml,
+        ),
+        ("UPDATE dba.acct /* c */ SET ka = 1.", S::SqlDml),
+        ("DEFINE QUERY q FOR acct.", S::DefineQuery),
+        ("DEFINE NEW SHARED QUERY q FOR acct.", S::Unmodelled),
+        ("DEFINE BUFFER b FOR acct.", S::DefineBuffer),
+        ("OPEN QUERY q FOR EACH acct.", S::OpenQuery),
+        ("RAW-TRANSFER acct TO r.", S::RawTransfer),
+        ("SELECT * FROM acct.", S::Select),
+        ("DISPLAY acct.ka.", S::Display),
+        ("x = acct.ka.", S::Assignment),
+        ("DO FOR acct: END.", S::Expression),
+        ("LEAVE.", S::Expression),
+    ] {
+        assert_eq!(forms(source), [form], "{source}");
+    }
+}
+
+#[test]
+fn a_header_record_takes_the_form_of_its_block_and_strength() {
+    for (source, form) in [
+        ("DO FOR acct: END.", S::DoFor),
+        ("DO PRESELECT EACH acct: END.", S::DoPreselect),
+        ("REPEAT FOR acct: END.", S::RepeatFor),
+        ("REPEAT PRESELECT EACH acct: END.", S::RepeatPreselect),
+    ] {
+        let program = oxabl_parser::try_parse(source).expect("the parser returns a program");
+        let stmt = program.top_level().next().expect("a statement");
+        let records = match &stmt.kind {
+            oxabl_ast::StatementKind::Do { records, .. }
+            | oxabl_ast::StatementKind::Repeat { records, .. } => *records,
+            other => panic!("{source}: {other:?}"),
+        };
+        let records = program.pools.stmts.header_records(records);
+        assert_eq!(records.len(), 1, "{source}");
+        assert_eq!(
+            S::of_header(&stmt.kind, records[0].strength),
+            form,
+            "{source}"
+        );
+    }
+}

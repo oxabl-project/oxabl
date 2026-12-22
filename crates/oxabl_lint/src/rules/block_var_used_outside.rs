@@ -460,6 +460,7 @@ mod paths {
                     while_condition,
                     on_actions,
                     body,
+                    ..
                 } => {
                     if let Some(e) = while_condition {
                         read(self, *e);
@@ -1012,6 +1013,7 @@ mod tests {
             while_condition: None,
             transaction: false,
             on_actions: oxabl_ast::ExprList::EMPTY,
+            records: Default::default(),
             body,
         })
     }

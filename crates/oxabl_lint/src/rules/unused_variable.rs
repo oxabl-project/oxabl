@@ -644,6 +644,7 @@ mod tests {
                 while_condition: None,
                 transaction: false,
                 on_actions: oxabl_ast::ExprList::EMPTY,
+                records: Default::default(),
                 body: StmtList::EMPTY,
             }),
         ];

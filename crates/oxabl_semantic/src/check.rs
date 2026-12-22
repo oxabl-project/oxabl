@@ -201,6 +201,7 @@ impl<'a> CheckWalker<'a> {
                 while_condition,
                 on_actions,
                 body,
+                ..
             } => {
                 let bs = self
                     .find_child_scope(scope, stmt, ScopeKind::Block)
