@@ -406,7 +406,9 @@ impl Server<'_> {
                         }
                     };
                     if sender.send(Message::Response(response)).is_err() {
-                        eprintln!("oxabl-lsp: the client left before the compile ended");
+                        oxabl_daemon::stderr::log(
+                            "oxabl-lsp: the client left before the compile ended",
+                        );
                     }
                     oxabl_common::hold_if_injected(
                         "lsp.compile-view-answered",

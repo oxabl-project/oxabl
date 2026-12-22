@@ -5,7 +5,12 @@
 //! with `EPIPE`, and `eprintln!` panics on a failed write: a log line in a shared
 //! path would then end the session of every other client. [`watch`] starts a thread
 //! that waits until the reader has gone (`POLLERR` or `POLLHUP` on stderr) and then
-//! points stderr at `/dev/null`, so later writes cannot fail.
+//! points stderr at the log of the daemon ([`crate::exit_log`]), or at `/dev/null`
+//! when it has none, so later writes cannot fail.
+//!
+//! [`log`] also writes each line to that log, so that a client of the daemon can
+//! read it. On Windows the log gets those lines and the panics, and stderr goes to
+//! `NUL`.
 //!
 //! Until then, stderr stays the original descriptor and every write is synchronous,
 //! so the last message of a daemon that aborts (a stack overflow, a failed
@@ -35,6 +40,7 @@ use std::os::fd::{AsFd, OwnedFd};
 /// reader has gone, and a log line must not end a thread for that.
 pub fn log(message: &str) {
     use std::io::Write;
+    crate::exit_log::record(message);
     if let Err(error) = writeln!(io::stderr(), "{message}") {
         reader_failed(&error);
     }
@@ -97,9 +103,12 @@ pub fn watch() -> io::Result<()> {
         .name("oxabl-stderr".to_string())
         .spawn(move || {
             if reader_gone(&original) {
-                // `/dev/null` is opened only now, so the watcher holds no other
-                // descriptor while it waits.
-                if let Ok(null) = std::fs::File::open("/dev/null") {
+                // The log of the daemon takes over, when it has one. `/dev/null` is
+                // opened only now, so the watcher holds no other descriptor while
+                // it waits.
+                if !crate::exit_log::take_stderr()
+                    && let Ok(null) = std::fs::File::open("/dev/null")
+                {
                     let _ = rustix::stdio::dup2_stderr(&null);
                 }
             }

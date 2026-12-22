@@ -1783,7 +1783,10 @@ fn run_daemon(
         }
     };
     // From here the daemon may outlive the process that started it and reads its
-    // stderr.
+    // stderr. It holds the start lock, so the log of the root is its own.
+    if let Err(error) = oxabl_daemon::exit_log::start(listener.workspace_root()) {
+        eprintln!("oxabl daemon: it keeps no log: {error}");
+    }
     if let Err(error) = oxabl_daemon::stderr::watch() {
         eprintln!("oxabl daemon: stderr is not watched for a closed reader: {error}");
     }
@@ -1803,12 +1806,10 @@ fn run_daemon(
                         request,
                         host.clone(),
                     ) {
-                        use std::io::Write as _;
                         // A closed stderr must not end the other clients' sessions.
-                        let _ = writeln!(
-                            std::io::stderr(),
+                        oxabl_daemon::stderr::log(&format!(
                             "oxabl daemon: LSP client failed: {error}"
-                        );
+                        ));
                     }
                 }
                 first => {
@@ -1820,7 +1821,7 @@ fn run_daemon(
     match listener.accept_loop_with(serve, host) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("oxabl daemon: {error}");
+            oxabl_daemon::stderr::log(&format!("oxabl daemon: {error}"));
             ExitCode::FAILURE
         }
     }

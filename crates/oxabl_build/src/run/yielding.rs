@@ -52,9 +52,9 @@ impl Watch {
         let event = match oxabl_sys::named_event::NamedEvent::create(&name) {
             Ok(event) => Arc::new(event),
             Err(error) => {
-                eprintln!(
+                oxabl_common::stderr_line(format_args!(
                     "warning: cannot make {name}; a newer build cannot stop this one: {error}"
-                );
+                ));
                 return None;
             }
         };

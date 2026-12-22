@@ -5,6 +5,8 @@
 
 import * as vscode from "vscode";
 import {
+  CloseAction,
+  type ErrorHandler,
   LanguageClient,
   type LanguageClientOptions,
   type ServerOptions,
@@ -22,6 +24,7 @@ import {
 } from "./config";
 import { type Mode, modeOf, ownerOf, owningFolders, toolFolder } from "./folders";
 import { DfDocuments, serverTakesDfDocuments } from "./dfDocuments";
+import { newerBuildMessage, Refusal, ReloadNotice } from "./newerBuild";
 import { READ_ONLY_METHOD, READ_ONLY_SCHEMES, ReadOnlySync, serverTakesReadOnlyDocuments } from "./readOnly";
 import { isInside } from "./roots";
 
@@ -112,12 +115,28 @@ function readOutline(): { includes: boolean } {
 
 const enabled = () => vscode.workspace.getConfiguration("oxabl").get<boolean>("enable", true);
 
+/** The library shows its own message for each error it logs; the refusal has one already. */
+class ServerClient extends LanguageClient {
+  override error(message: string, data?: unknown, showNotification?: boolean | "force"): void {
+    super.error(message, data, newerBuildMessage(data) === undefined ? showNotification : false);
+  }
+}
+
+function showReload(message: string): void {
+  void vscode.window.showWarningMessage(message, "Reload Window").then((choice) => {
+    if (choice !== undefined) {
+      void vscode.commands.executeCommand("workbench.action.reloadWindow");
+    }
+  });
+}
+
 export class Clients implements vscode.Disposable {
   private readonly entries = new Map<string, Entry>();
   private readonly starting = new Map<string, Promise<void>>();
   /** Folders whose client failed to start; a restart or an explicit start tries again. */
   private readonly failed = new Set<string>();
   private readonly outside = new Set<string>();
+  private readonly reloadNotice = new ReloadNotice(showReload);
   private currentMode: Mode = "single";
   /** Counts stops of every client, so a start that a stop overtook ends quietly. */
   private epoch = 0;
@@ -260,6 +279,7 @@ export class Clients implements vscode.Disposable {
   restart(): Promise<void> {
     return this.serial(async () => {
       await this.stopAll();
+      this.reloadNotice.reset();
       if (!enabled()) {
         void vscode.window.showInformationMessage(
           "oxabl is disabled (`oxabl.enable` is false); the language server was not started.",
@@ -458,8 +478,29 @@ export class Clients implements vscode.Disposable {
     // An older server takes a `.df` document for ABL text and reports ABL findings for it.
     const dfDocuments = new DfDocuments(() => serverTakesDfDocuments(current?.initializeResult?.capabilities));
 
+    const refusal = new Refusal(this.reloadNotice);
+    let defaultHandler: ErrorHandler | undefined;
+    const handler = () => (defaultHandler ??= current!.createDefaultErrorHandler());
+
     const clientOptions: LanguageClientOptions = {
       documentSelector,
+      // Without this handler the library shows the error and logs it; the refusal for a newer
+      // build is shown here instead, also when a running server is started again.
+      initializationFailedHandler: (error) => {
+        if (!refusal.take(error)) {
+          const { message } = error as { message?: string };
+          if (message) {
+            void vscode.window.showErrorMessage(message);
+          }
+          current!.error("Server initialization failed.", error);
+        }
+        return false;
+      },
+      // A refused server exits, and the library would start it again.
+      errorHandler: {
+        error: (error, message, count) => handler().error(error, message, count),
+        closed: () => (refusal.refused ? { action: CloseAction.DoNotRestart, handled: true } : handler().closed()),
+      },
       middleware: {
         // The old side of a diff is a document of another scheme. The server takes it only when
         // the client has named the file it shows, so that message goes first, and only a server
@@ -527,6 +568,8 @@ export class Clients implements vscode.Disposable {
         referenceLenses: readReferenceLenses(),
         outline: readOutline(),
         completion: readCompletion(),
+        // The extension shows the refusal for a newer build itself.
+        showsNewerBuild: true,
       },
       synchronize: { fileEvents },
     };
@@ -537,7 +580,7 @@ export class Clients implements vscode.Disposable {
     // Every client has the id `oxabl`: the id names the setting `<id>.trace.server`, which each client
     // reads itself. Clients share no command or collection through the id.
     const name = folder ? `oxabl (${folder.name})` : "oxabl language server";
-    const client = new LanguageClient("oxabl", name, serverOptions, clientOptions);
+    const client = new ServerClient("oxabl", name, serverOptions, clientOptions);
     current = client;
     // The library sends the open documents again after a restart, and a document that closes while
     // the client is stopped sends no event: start from an empty set.
@@ -566,9 +609,11 @@ export class Clients implements vscode.Disposable {
     } catch (err) {
       // A spawn/handshake failure surfaces as a clear message, not a crash.
       const detail = err instanceof Error ? err.message : String(err);
-      void vscode.window.showErrorMessage(
-        `oxabl: failed to start the language server (\`${discovery.command} lsp\`): ${detail}`,
-      );
+      if (!refusal.take(err)) {
+        void vscode.window.showErrorMessage(
+          `oxabl: failed to start the language server (\`${discovery.command} lsp\`): ${detail}`,
+        );
+      }
       if (this.entries.get(key) === entry) {
         this.entries.delete(key);
         this.failed.add(key);

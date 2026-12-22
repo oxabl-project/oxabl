@@ -108,13 +108,19 @@ fn remove_finished_view(directory: &Path) {
         LockOutcome::Held(held) => drop(held),
         LockOutcome::Busy(_) => return,
         LockOutcome::Unavailable(error) => {
-            eprintln!("warning: cannot lock {}: {error}", directory.display());
+            oxabl_common::stderr_line(format_args!(
+                "warning: cannot lock {}: {error}",
+                directory.display()
+            ));
             return;
         }
     }
     match fs::remove_dir_all(directory) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            eprintln!("warning: cannot remove {}: {error}", directory.display());
+            oxabl_common::stderr_line(format_args!(
+                "warning: cannot remove {}: {error}",
+                directory.display()
+            ));
         }
         _ => {}
     }

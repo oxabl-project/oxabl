@@ -252,6 +252,8 @@ impl Listener {
             listener.socket_path(),
             std::process::id(),
         )?;
+        // After the registration, so that an older client finds one of the two.
+        crate::marker::release(listener.workspace_root());
 
         Ok(listener)
     }
@@ -343,6 +345,10 @@ impl Listener {
                         .name("oxabl-idle".to_string())
                         .spawn(move || {
                             if activity.wait_until_idle(timeout) {
+                                crate::stderr::log(&format!(
+                                    "oxabl daemon: no client and no background work for \
+                                     {timeout:?}, so this daemon exits"
+                                ));
                                 stopper.stop();
                             }
                         })?,
@@ -373,6 +379,13 @@ impl Listener {
             // The daemon has decided to exit. The stream closes unread, which its
             // client reads as "no daemon here" and looks again.
             let Some(busy) = activity.admit() else {
+                // The wake-up connection of a stop is no client.
+                if !self.stopping.load(Ordering::SeqCst) {
+                    crate::stderr::log(
+                        "oxabl daemon: a client arrived while this daemon was exiting; \
+                         it was not served",
+                    );
+                }
                 break;
             };
             // Every liveness probe is a real accepted connection that disconnects at
@@ -458,6 +471,7 @@ impl RootThread {
                 let mut reported_replaced = false;
                 while !flag.load(Ordering::SeqCst) {
                     thread::park_timeout(root_watch::CHECK_INTERVAL);
+                    crate::exit_log::trim();
                     if flag.load(Ordering::SeqCst) {
                         break;
                     }

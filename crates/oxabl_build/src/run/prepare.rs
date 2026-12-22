@@ -94,10 +94,10 @@ fn stop_yielding_holder(
         return None;
     }
     *sent = true;
-    eprintln!(
+    oxabl_common::stderr_line(format_args!(
         "stopping the build (pid {}) that yields to a newer one",
         holder.pid
-    );
+    ));
     Some(grace + YIELD_MARGIN)
 }
 

@@ -110,7 +110,10 @@ impl StartupSpec {
                     .and_then(|meta| meta.modified())
                     .is_ok_and(|time| now.duration_since(time).is_ok_and(|age| age > limit));
             if stale && let Err(error) = fs::remove_file(entry.path()) {
-                eprintln!("warning: cannot remove {}: {error}", entry.path().display());
+                oxabl_common::stderr_line(format_args!(
+                    "warning: cannot remove {}: {error}",
+                    entry.path().display()
+                ));
             }
         }
         Ok(())

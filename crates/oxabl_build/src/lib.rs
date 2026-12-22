@@ -11,6 +11,9 @@
 //! of each unit with the rules that withhold it; [`paths`] holds the canonical
 //! paths, the unit PROPATH and the compile name.
 
+// The daemon's stderr can be a file on a full disk, where `eprintln!` panics.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 pub mod cache;
 pub mod config;
 pub mod encode;

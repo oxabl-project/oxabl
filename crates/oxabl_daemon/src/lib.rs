@@ -45,15 +45,20 @@
 //! cancelled request re-arms; a genuine panic fails one request and is never
 //! retried.
 
+// The daemon's stderr can be a file on a full disk, where `eprintln!` panics.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 pub mod completion;
 pub mod db;
 pub mod dispatch;
+pub mod exit_log;
 pub mod handshake;
 pub mod hierarchy;
 pub mod idle;
 pub mod invariants;
 pub mod ipc;
 pub mod listener;
+pub mod marker;
 pub mod methods;
 mod pass;
 pub mod references;

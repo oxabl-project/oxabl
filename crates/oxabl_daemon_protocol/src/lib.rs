@@ -1949,8 +1949,8 @@ impl std::fmt::Display for PathTooLong {
             PathOverflow::Directory { bytes } => write!(
                 f,
                 "Its directory alone consumes {bytes} bytes, so no registration name \
-                 fits under it — point XDG_RUNTIME_DIR, or whichever base directory \
-                 variable is in use, at a shorter path."
+                 fits under it — use a shorter XDG_RUNTIME_DIR, or, when that is not \
+                 set, a shorter TMPDIR or other base directory."
             ),
             PathOverflow::WorkspaceName { bytes } => write!(
                 f,

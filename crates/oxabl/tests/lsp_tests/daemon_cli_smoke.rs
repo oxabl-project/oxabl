@@ -365,6 +365,42 @@ fn a_daemon_exit_mid_session_is_reported_by_the_editor_shim() {
         stderr.contains("daemon exited during the editor session"),
         "the failure names the daemon exit: {stderr}"
     );
+    // A killed daemon wrote nothing about it, and the report says where it looked.
+    assert!(
+        stderr.contains("It wrote no reason to") && stderr.contains(".log"),
+        "the report names the empty log: {stderr}"
+    );
+}
+
+/// No daemon can bind a socket path over the limit, so a client says so itself, with
+/// the path, its length and what to change, and starts no daemon.
+#[cfg(unix)]
+#[test]
+fn a_socket_path_over_the_limit_ends_the_client_at_once() {
+    let root = tempfile::tempdir().expect("a workspace root");
+    let cache = tempfile::tempdir().expect("a cache root");
+    let base = cache.path().join("d".repeat(120));
+    std::fs::create_dir(&base).expect("a long base directory");
+
+    let mut editor = Editor::start(root.path(), &base);
+    let status = exits_within(&mut editor.child.0, Duration::from_secs(15))
+        .expect("the editor shim gives up");
+    assert!(!status.success());
+    let stderr = editor.stderr(Duration::from_secs(5));
+    let registration = registration_path_in(root.path(), &base);
+    let socket = registration.with_extension("sock");
+    for part in [
+        format!("{} bytes and the limit is 107", socket.as_os_str().len()),
+        socket.display().to_string(),
+        "XDG_RUNTIME_DIR".to_string(),
+        "TMPDIR".to_string(),
+    ] {
+        assert!(stderr.contains(&part), "the error names `{part}`: {stderr}");
+    }
+    assert!(
+        !stderr.contains("oxabl daemon:"),
+        "the client starts no daemon: {stderr}"
+    );
 }
 
 /// An upgrade leaves the old daemon running: the editor's new language server must
@@ -549,6 +585,13 @@ fn an_editor_replaces_a_daemon_of_another_build_of_the_same_version() {
         exits_within(&mut old.0, Duration::from_secs(5)).is_some(),
         "the daemon of the old build must be stopped"
     );
+    // The old daemon's other clients read why it ended: a signal left it no line.
+    let log = std::fs::read_to_string(registration_path.with_extension("log"))
+        .expect("the daemon keeps a log");
+    assert!(
+        log.contains("stopped this daemon"),
+        "the log names who stopped the daemon: {log}"
+    );
 
     let mut stale_editor = Editor::start_binary(&old_binary, root.path(), cache.path(), &[]);
     let status = exits_within(&mut stale_editor.child.0, Duration::from_secs(15))
@@ -563,6 +606,292 @@ fn an_editor_replaces_a_daemon_of_another_build_of_the_same_version() {
         wait_for_registration(&registration_path).pid,
         replacement.pid,
         "the daemon of the newer build stays"
+    );
+}
+
+/// Two builds of the `oxabl` binary and one root whose path holds the client of the
+/// newer build for some seconds at one step of a take-over.
+struct TwoBuilds {
+    _parent: tempfile::TempDir,
+    cache: tempfile::TempDir,
+    root: std::path::PathBuf,
+    old_binary: std::path::PathBuf,
+    new_binary: std::path::PathBuf,
+    registration_path: std::path::PathBuf,
+}
+
+impl TwoBuilds {
+    /// `hold` is the site and the time, such as `lsp.takeover@5000`.
+    fn new(hold: &str) -> Self {
+        let parent = tempfile::tempdir().expect("a parent directory");
+        let cache = tempfile::tempdir().expect("a cache root");
+        // A Windows file name cannot hold `:`.
+        let separator = if cfg!(windows) { '=' } else { ':' };
+        let root = parent
+            .path()
+            .join(format!("ws-OXABL-TEST-HOLD{separator}{hold}"));
+        std::fs::create_dir(&root).expect("create the workspace root");
+        let age = Duration::from_secs;
+        let old_binary = binary_copy(parent.path(), "oxabl-old", b"old", age(7200));
+        let new_binary = binary_copy(parent.path(), "oxabl-new", b"new", age(60));
+        let registration_path = registration_path_in(&root, cache.path());
+        TwoBuilds {
+            _parent: parent,
+            cache,
+            root,
+            old_binary,
+            new_binary,
+            registration_path,
+        }
+    }
+
+    fn editor(&self, binary: &std::path::Path) -> Editor {
+        Editor::start_binary(binary, &self.root, self.cache.path(), &[])
+    }
+
+    /// An editor of the older build with its session, then one of the newer build.
+    /// Returns once the older one has ended, because its daemon was stopped.
+    fn take_over(&self) -> (Registration, Editor) {
+        let mut old = self.editor(&self.old_binary);
+        assert!(old.answer()["result"]["capabilities"].is_object());
+        let old_daemon = wait_for_registration(&self.registration_path);
+        let newer = self.editor(&self.new_binary);
+        assert!(
+            exits_within(&mut old.child.0, Duration::from_secs(15)).is_some(),
+            "the newer build stops the older daemon"
+        );
+        let said = old.stderr(Duration::from_secs(5));
+        assert!(
+            said.contains("reload the window"),
+            "the running older client says to reload: {said}"
+        );
+        (old_daemon, newer)
+    }
+}
+
+/// An update leaves one window on the old build and one on the new, on one root. The
+/// old window's editor starts its server again as soon as its daemon is stopped. The
+/// newer build keeps the root, and the older client says to reload.
+#[test]
+fn a_newer_build_keeps_the_root_when_the_older_client_restarts() {
+    let builds = TwoBuilds::new("lsp.takeover@5000");
+    let (old_daemon, newer) = builds.take_over();
+
+    let mut restarted = builds.editor(&builds.old_binary);
+    let (notifications, response) = restarted.frames(Duration::from_secs(15));
+    let response = response.expect("the older client answers initialize");
+    assert_eq!(
+        response["error"]["data"]["oxablReason"], "newerBuild",
+        "the older client is told of the newer build: {response}"
+    );
+    let message = response["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("reload the window") && message.contains("(build "),
+        "{message}"
+    );
+    assert!(
+        notifications
+            .iter()
+            .any(|notification| notification["method"] == "window/showMessage"),
+        "an editor that does not show the error itself gets a message: {notifications:?}"
+    );
+    let status = exits_within(&mut restarted.child.0, Duration::from_secs(15))
+        .expect("the older client ends");
+    assert!(!status.success());
+
+    let answer = newer.answer();
+    assert!(
+        answer["result"]["capabilities"].is_object(),
+        "the newer client has its session: {answer}"
+    );
+    let replacement = wait_for_registration(&builds.registration_path);
+    let _replacement = PidGuard(replacement.pid);
+    assert_ne!(replacement.build, old_daemon.build);
+    assert!(
+        !builds.registration_path.with_extension("marker").exists(),
+        "the daemon of the newer build removes the marker"
+    );
+
+    // Later, against the registered daemon, and from an editor that shows the error
+    // itself: the same answer, and no second message.
+    let shows = Editor::initializing(
+        &builds.old_binary,
+        &builds.root,
+        builds.cache.path(),
+        &[],
+        serde_json::json!({"showsNewerBuild": true}),
+    );
+    let (notifications, response) = shows.frames(Duration::from_secs(15));
+    let response = response.expect("the older client answers initialize");
+    assert_eq!(response["error"]["data"]["oxablReason"], "newerBuild");
+    assert!(
+        !notifications
+            .iter()
+            .any(|notification| notification["method"] == "window/showMessage"),
+        "one message, shown by the editor: {notifications:?}"
+    );
+}
+
+/// A released older build reads no marker, so its restarted client can start its
+/// daemon first. The newer client stops that one too and keeps the root.
+#[test]
+fn a_newer_build_takes_over_again_from_a_client_that_knows_no_marker() {
+    let builds = TwoBuilds::new("lsp.takeover@5000");
+    let (old_daemon, newer) = builds.take_over();
+    // What such a client sees: no marker.
+    let _ = std::fs::remove_file(builds.registration_path.with_extension("marker"));
+    let mut restarted = builds.editor(&builds.old_binary);
+    assert!(
+        restarted.answer()["result"]["capabilities"].is_object(),
+        "a client that knows no marker takes the start lock first"
+    );
+
+    let answer = newer.answer();
+    assert!(
+        answer["result"]["capabilities"].is_object(),
+        "the newer client has its session: {answer}"
+    );
+    let replacement = wait_for_registration(&builds.registration_path);
+    let _replacement = PidGuard(replacement.pid);
+    assert_ne!(replacement.build, old_daemon.build);
+    assert!(
+        exits_within(&mut restarted.child.0, Duration::from_secs(15)).is_some(),
+        "the second older daemon is stopped"
+    );
+}
+
+/// Two windows reload after an update, so two clients of the newer build find the
+/// older daemon. One replaces it before the other signals it: the other joins the new
+/// daemon and does not report the old one as one that it could not stop.
+#[test]
+fn a_second_newer_client_joins_when_the_older_daemon_is_already_replaced() {
+    let builds = TwoBuilds::new("lsp.stop@5000");
+    let mut old = builds.editor(&builds.old_binary);
+    assert!(old.answer()["result"]["capabilities"].is_object());
+    let old_daemon = wait_for_registration(&builds.registration_path);
+
+    let first = builds.editor(&builds.new_binary);
+    // The first client claims the root just before it holds.
+    let marker = builds.registration_path.with_extension("marker");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !marker.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the newer client claims the root"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let second = builds.editor(&builds.new_binary);
+
+    let answer = first.answer();
+    assert!(answer["result"]["capabilities"].is_object(), "{answer}");
+    let replacement = wait_for_registration(&builds.registration_path);
+    let _replacement = PidGuard(replacement.pid);
+    assert_ne!(replacement.build, old_daemon.build);
+    let (_, response) = second.frames(Duration::from_secs(15));
+    let response = response.unwrap_or_else(|| {
+        panic!(
+            "the second client has no session: {}",
+            second.stderr(Duration::from_secs(5))
+        )
+    });
+    assert!(response["result"]["capabilities"].is_object(), "{response}");
+    assert!(exits_within(&mut old.child.0, Duration::from_secs(15)).is_some());
+}
+
+/// A released client tries three times in one process, and its editor starts it four
+/// more times. So one old window can start thirteen daemons while the newer client
+/// takes over, and the newer client outlasts all of them.
+#[test]
+fn a_newer_build_outlasts_every_daemon_one_older_window_can_start() {
+    let builds = TwoBuilds::new("lsp.takeover@1500");
+    let start_old = || {
+        let daemon = ChildGuard(launch_daemon_from(
+            &builds.old_binary,
+            &builds.root,
+            builds.cache.path(),
+        ));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::fs::read(&builds.registration_path)
+            .ok()
+            .and_then(|body| serde_json::from_slice::<Registration>(&body).ok())
+            .is_none_or(|registration| registration.pid != daemon.0.id())
+        {
+            assert!(Instant::now() < deadline, "the older daemon registers");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        daemon
+    };
+    let mut old = start_old();
+    let newer = builds.editor(&builds.new_binary);
+    for count in 1..13 {
+        assert!(
+            exits_within(&mut old.0, Duration::from_secs(15)).is_some(),
+            "older daemon {count} is stopped"
+        );
+        old = start_old();
+    }
+    assert!(
+        exits_within(&mut old.0, Duration::from_secs(15)).is_some(),
+        "the last older daemon is stopped"
+    );
+    let answer = newer.answer();
+    assert!(answer["result"]["capabilities"].is_object(), "{answer}");
+    let replacement = wait_for_registration(&builds.registration_path);
+    let _replacement = PidGuard(replacement.pid);
+}
+
+/// A marker of a newer build holds a start back only while its writer lives, so a
+/// take-over that ended half way never locks a root.
+#[test]
+fn only_a_marker_with_a_live_writer_holds_a_start_back() {
+    let root = tempfile::tempdir().expect("a workspace root");
+    let cache = tempfile::tempdir().expect("a cache root");
+    // Leaves the registration directory as a daemon makes it.
+    let registration_path = registration_path_in(root.path(), cache.path());
+    let first = ChildGuard(launch_daemon(root.path(), cache.path()));
+    wait_for_registration(&registration_path);
+    drop(first);
+    let marker = registration_path.with_extension("marker");
+    let write_marker = |pid: u32| {
+        let written_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a time after 1970")
+            .as_millis();
+        let body = serde_json::json!({
+            "daemon_version": "999.0.0",
+            "contract_version": 1,
+            "build": "a-newer-build",
+            "build_modified_ms": 0,
+            "pid": pid,
+            "written_ms": u64::try_from(written_ms).expect("milliseconds"),
+        });
+        std::fs::write(&marker, body.to_string()).expect("write the marker");
+    };
+
+    write_marker(std::process::id());
+    let held = Editor::start(root.path(), cache.path());
+    let (_, response) = held.frames(Duration::from_secs(15));
+    let response = response.expect("an answer to initialize");
+    assert_eq!(
+        response["error"]["data"]["oxablReason"], "newerBuild",
+        "a live claim is honoured: {response}"
+    );
+
+    let mut ended = Command::new(OXABL_BIN)
+        .arg("--version")
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("start a process");
+    ended.wait().expect("it ends");
+    write_marker(ended.id());
+    let editor = Editor::start(root.path(), cache.path());
+    let answer = editor.answer();
+    let started = wait_for_registration(&registration_path);
+    let _started = PidGuard(started.pid);
+    assert!(
+        answer["result"]["capabilities"].is_object(),
+        "a claim of an ended process is not: {answer}"
     );
 }
 
@@ -676,7 +1005,11 @@ fn an_editor_leaves_a_newer_daemon_alone() {
     let _started = (registered.pid != newer_pid).then(|| PidGuard(registered.pid));
     let status = exited.expect("the editor shim must give up");
     let (notifications, response) = editor.frames(Duration::from_secs(5));
-    assert!(response.is_none(), "the shim does not answer: {response:?}");
+    let response = response.expect("the shim answers initialize with an error");
+    assert_eq!(
+        response["error"]["data"]["oxablReason"], "newerBuild",
+        "{response}"
+    );
     let shown = notifications
         .iter()
         .find(|notification| notification["method"] == "window/showMessage")
@@ -1393,6 +1726,16 @@ impl Editor {
         base: &std::path::Path,
         environment: &[(&str, &str)],
     ) -> Self {
+        Editor::initializing(binary, root, base, environment, serde_json::Value::Null)
+    }
+
+    fn initializing(
+        binary: &std::path::Path,
+        root: &std::path::Path,
+        base: &std::path::Path,
+        environment: &[(&str, &str)],
+        options: serde_json::Value,
+    ) -> Self {
         let mut child = Command::new(binary)
             .arg("lsp")
             .envs(isolated_base(base))
@@ -1418,7 +1761,8 @@ impl Editor {
             "params": {
                 "processId": null,
                 "rootUri": session::file_uri(root),
-                "capabilities": {}
+                "capabilities": {},
+                "initializationOptions": options
             }
         });
         write_frame(&mut input, &initialize.to_string());

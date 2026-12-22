@@ -1105,6 +1105,16 @@ pub fn remove_stale_socket(socket_path: &Path) -> io::Result<()> {
     ipc::remove_stale(&dir, &ipc::Endpoint::from_path(socket_path))
 }
 
+/// Refuse a root whose socket path does not fit `sun_path`. A client asks before it
+/// looks for a daemon: none can bind that path, so a start and a wait are of no use.
+/// Every other fault of the path is left to discovery, which names it.
+#[cfg(unix)]
+pub fn check_socket_location(
+    workspace_root: &Path,
+) -> Result<(), oxabl_daemon_protocol::PathTooLong> {
+    socket_path_for(workspace_root).map_or(Ok(()), |path| check_socket_path_fits(&path))
+}
+
 /// Write the registration for a daemon now serving `workspace_root`.
 ///
 /// Replaces whatever was there. A client only ever reaches this point after finding
@@ -1519,6 +1529,15 @@ pub fn stop_daemon(registration: &Registration, force: bool) -> io::Result<()> {
         }
         ProbeResult::Undecided(error) => return Err(error),
     }
+    crate::exit_log::note(
+        Path::new(&registration.workspace_root),
+        &format!(
+            "oxabl daemon: an oxabl {} (pid {}) stopped this daemon, which is another \
+             build than its own",
+            crate::build_version(),
+            std::process::id()
+        ),
+    );
     end_process(pid, force)
 }
 
@@ -1604,6 +1623,25 @@ pub fn process_is_alive(pid: u32) -> bool {
 /// one root.
 pub fn lock_path_for(workspace_root: &Path) -> io::Result<PathBuf> {
     sibling_of_registration(&registration_path_for(workspace_root)?, ".lock")
+}
+
+/// The log of the daemon of `workspace_root` ([`crate::exit_log`]).
+pub fn log_path_for(workspace_root: &Path) -> io::Result<PathBuf> {
+    sibling_of_registration(&registration_path_for(workspace_root)?, ".log")
+}
+
+/// The marker of a newer build for `workspace_root` ([`crate::marker`]).
+pub(crate) fn marker_path_for(workspace_root: &Path) -> io::Result<PathBuf> {
+    sibling_of_registration(&registration_path_for(workspace_root)?, ".marker")
+}
+
+/// Check the registration directory that holds `path`, and create nothing.
+pub(crate) fn verify_registration_dir_of(path: &Path) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    verify_existing_dir(dir)?;
+    Ok(())
 }
 
 /// Exclusive ownership of one workspace root, held for a daemon's lifetime.
