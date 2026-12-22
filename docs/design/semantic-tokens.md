@@ -24,10 +24,10 @@ This rule holds for the whole feature:
   function and a system handle have no token. The grammar knows them.
 - A wildcard `USING app.*.` has no token. A program named in `RUN x.p` has no
   token. `RUN p IN h` has none either: the handle supplies `p`, not this file.
-- A span that holds more than one name, or a keyword, has no token. The
-  analysis spans some arguments with their keyword (`BUFFER b` in
-  `RUN p (BUFFER b)`). A token must be one name: it holds no space, bracket,
-  quote or operator, it is on one line, and it is at most 255 bytes long.
+- A span that holds more than one name, or a keyword, has no token. A token
+  must be one name: it holds no space, bracket, quote or operator, it is on
+  one line, and it is at most 255 bytes long. The token of `BUFFER b` in
+  `RUN p (BUFFER b)` is on `b`.
 - A span that two sites name as two different kinds has no token. This holds
   for an include that the root reads more than once: when two expansions give
   the same bytes of the include two different meanings (a variable in one, a

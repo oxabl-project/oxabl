@@ -518,9 +518,44 @@ impl Parser<'_> {
         Some(mode)
     }
 
+    /// Consume the `FRAME f` or `BROWSE b` of `INPUT FRAME f name`: the screen
+    /// value of `name` in that widget, which is no name to resolve. With no
+    /// field name after it the words stay: they are a handle
+    /// (`INPUT FRAME f:HANDLE`), or `name` follows a frame name that a
+    /// preprocessor reference wrote as nothing.
+    pub(super) fn skip_screen_frame(&mut self) {
+        if !matches!(self.peek().kind, Kind::Frame | Kind::Browse) {
+            return;
+        }
+        let widget = self.current;
+        self.advance();
+        if self.is_name_part() {
+            self.consume_widget_name();
+            if self.is_name_part() {
+                let field = self.peek();
+                // A reserved word there goes on with the expression, and `+`
+                // has the kind of the `ADD` keyword.
+                let reserved = oxabl_lexer::is_reserved_keyword(field.slice(self.source));
+                if field.kind != Kind::Add && !reserved {
+                    return;
+                }
+            }
+        }
+        self.seek(widget);
+    }
+
+    /// Whether the token at the cursor can be a name or a part of one.
+    fn is_name_part(&self) -> bool {
+        let kind = self.peek().kind;
+        Self::can_be_identifier(kind) || matches!(kind, Kind::Preprop | Kind::IncludeArgReference)
+    }
+
     /// The mode that the argument states, after consuming it and any handle keyword.
     fn parse_call_arg_prefixes(&mut self) -> Option<ParameterDirection> {
         let mode = self.parse_call_arg_mode();
+        if mode == Some(ParameterDirection::Input) {
+            self.skip_screen_frame();
+        }
         // Skip optional TABLE/TABLE-HANDLE/DATASET/DATASET-HANDLE/DATA-SOURCE for handle args
         if matches!(
             self.peek().kind,
@@ -763,7 +798,9 @@ impl Parser<'_> {
             // then parse the actual operand.
             Kind::Input | Kind::Output | Kind::InputOutput => {
                 // consume the direction qualifier
-                self.advance();
+                if self.advance().kind == Kind::Input {
+                    self.skip_screen_frame();
+                }
                 self.nested(Self::parse_primary)
             }
             // Identifiers and callable keywords (built-in functions like NOW, TRIM, etc.)

@@ -603,6 +603,29 @@ fn a_credential_stored_from_a_known_source_is_reported() {
 }
 
 #[test]
+fn a_credential_from_an_input_frame_value_is_a_screen_value() {
+    let found = storing(
+        "DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
+         account.pwd = INPUT FRAME f c.\n\
+         account.pwd = INPUT BROWSE b c.\n\
+         account.pwd = TRIM(INPUT FRAME {&FRAME-NAME} c).\n\
+         account.pwd = CAPS(INPUT c).\n\
+         account.oldpwd = INPUT FRAME f account.name.\n\
+         account.pwd = INPUT FRAME f c + ENCODE(c).\n",
+    );
+    assert_eq!(
+        stored(&found),
+        [
+            "3: `account.pwd` gets a value from the screen",
+            "4: `account.pwd` gets a value from the screen",
+            "5: `account.pwd` gets a value from the screen",
+            "6: `account.pwd` gets a value from the screen",
+            "7: `account.oldpwd` gets a value from the screen",
+        ]
+    );
+}
+
+#[test]
 fn a_parameter_of_a_function_a_method_and_a_buffer_copy_clause_are_sources() {
     let procedure = "PROCEDURE save:\n\
                      DEFINE INPUT-OUTPUT PARAMETER pPwd AS CHARACTER.\n\

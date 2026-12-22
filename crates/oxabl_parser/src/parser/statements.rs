@@ -4062,6 +4062,7 @@ impl Parser<'_> {
                 let direction = match self.peek().kind {
                     Kind::Input => {
                         self.advance();
+                        self.skip_screen_frame();
                         ParameterDirection::Input
                     }
                     Kind::Output => {
@@ -7964,6 +7965,7 @@ impl Parser<'_> {
                 let direction = match self.peek().kind {
                     Kind::Input => {
                         self.advance();
+                        self.skip_screen_frame();
                         ParameterDirection::Input
                     }
                     Kind::Output => {

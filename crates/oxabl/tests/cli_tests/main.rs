@@ -82,6 +82,7 @@ mod include_reference_end_cli;
 mod include_strict_cli;
 mod include_widget_pool_cli;
 mod init_cli;
+mod input_frame_cli;
 mod integrity_cli;
 #[cfg(unix)]
 mod large_inputs;

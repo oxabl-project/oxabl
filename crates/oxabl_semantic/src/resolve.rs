@@ -5397,7 +5397,7 @@ impl<'a> ResolveWalker<'a> {
 
     fn walk_expression(&mut self, expr_id: ExprId, scope: ScopeId, mode: AccessMode) {
         let expr = self.ctx.pools.expr(expr_id);
-        self.note_site_as(expr.span, SiteTarget::Reference(expr.id), mode);
+        self.note_site_as(name_span(expr), SiteTarget::Reference(expr.id), mode);
         match &expr.kind {
             ExpressionKind::Literal(_) => {}
 
@@ -7497,7 +7497,7 @@ impl<'a> ResolveWalker<'a> {
         self.note_site_as(field.span, SiteTarget::Reference(expr_id), mode);
         let mut next = Some(self.ctx.pools.expr(qualifier));
         while let Some(expr) = next {
-            self.note_site(expr.span, SiteTarget::Reference(expr.id));
+            self.note_site(name_span(expr), SiteTarget::Reference(expr.id));
             next = match &expr.kind {
                 ExpressionKind::FieldAccess { qualifier, field } => {
                     self.note_site(field.span, SiteTarget::Reference(expr.id));
@@ -10727,6 +10727,15 @@ fn after(span: Span, start: u32) -> Span {
     Span {
         start: start.clamp(span.start, span.end),
         end: span.end,
+    }
+}
+
+/// The place of the name that `expr` is: its span can also hold the `INPUT`,
+/// the frame and the parentheses written around a name.
+fn name_span(expr: &Expression) -> Span {
+    match &expr.kind {
+        ExpressionKind::Identifier(id) => id.span,
+        _ => expr.span,
     }
 }
 
