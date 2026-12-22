@@ -1317,23 +1317,18 @@ It is measured in two ways:
   9.0 ms to 0.04 ms and 0.8 ms.
 - A black-box test over stdio (`crates/oxabl/tests/lsp_tests/completion_budget_lsp.rs`)
   shows that the request path does not wait for an analysis: the refresh of a
-  source with the marker `OXABL-TEST-HOLD:completion.refresh` waits three
-  seconds before it analyses, in test builds only
-  (`oxabl_common::hold_if_injected`). A completion after an edit answers
-  before the hold ends, from the stale base, with `isIncomplete: true`.
+  source with the marker `OXABL-TEST-HOLD:completion.refresh` waits before it
+  analyses, in test builds only (`oxabl_common::hold_if_injected`). A completion
+  after an edit answers while the refresh is held, from the stale base, with
+  `isIncomplete: true`; the test then releases the hold.
 - A second black-box test (`crates/oxabl/tests/lsp_tests/completion_review_lsp.rs`)
   uses the marker `OXABL-TEST-HOLD:completion.base@<ms>`: the first base of
-  the document waits that long, in test builds only. A `.` at the end of a
-  statement answers before the hold ends, and a request that needs a base
-  waits for it.
-
-- A third black-box test (`crates/oxabl/tests/lsp_tests/completion_speed_lsp.rs`) holds
-  the limit itself. It opens four files of 10,000 lines, asks once (the base),
-  then asks nine times at the same text and nine times after a one-character
-  edit above the cursor, and fails when the median of a series is 100 ms or
-  more. A request that analyses the file takes over 200 ms in a test build, so
-  it fails the test; the contexts are the ones that a test build answers in
-  under 30 ms. The release numbers of the other contexts are in the benches.
+  the document waits, in test builds only. A `.` at the end of a statement
+  answers while the hold lasts, and a request that needs a base has no answer
+  until the test releases it.
+- No test checks the limit of 100 ms itself: a test checks behaviour and never
+  time. The benches of `completion_bench` (CodSpeed) and
+  `scripts/bench/lsp-completion.py` measure it.
 - `scripts/bench/lsp-completion.py <oxabl> <workspace> <runtime dir> [<file>]`
   measures the same through `oxabl lsp` on a file of the `erp` workspace of
   `scripts/bench/gen-workspace`, for eight contexts. Release build, 9,414 lines
@@ -1365,10 +1360,10 @@ older than the analysis (80 to 110 ms for 9,400 lines in a release build). A
 request that comes earlier than that makes its own base and takes as long as
 the analysis (`COMPLETION_SETTLE=0` of the script).
 `crates/oxabl/tests/lsp_tests/completion_prewarm_lsp.rs` asks the first request of four
-files of 10,000 lines after their jobs ended and wants a median under 100 ms
-(a request that analyses takes over 200 ms in a test build); a second test
-holds the job with `OXABL-TEST-HOLD:completion.prewarm@<ms>` and shows that a
-request does not wait for it, a third that at most two jobs run, and that an
+files of 10,000 lines after their jobs ended, and more requests after it, and
+the daemon must parse nothing for them (`oxabl/testLexParseCounts`); a second
+test holds the jobs with `OXABL-TEST-HOLD:completion.prewarm@<ms>` and shows
+that a request does not wait for them, a third that at most two jobs run, and that an
 edit or a close drops one that waits, a fourth that a client with no
 `textDocument.completion` capability gets no job. Further tests show that a
 panic of a job ends no worker and a panic of a refresh leaves the document free
@@ -1397,12 +1392,10 @@ test that counts bases asserts the bound (never more than 4 unread, the newest
 workers run. `lex_parse_counts_lsp.rs`, `edit_waits_lsp.rs` and
 `open_burst_lsp.rs` also run with a client that declares completion.
 
-The budget is held in CI for the cheap contexts only (`completion_speed_lsp.rs`:
-a statement start, `DEFINE `, `FIND FIRST` and a qualified field). The
-expression and `WHERE` contexts take 40 to 90 ms in a test build and would need
-a looser limit, which would not catch a request that analyses; the release
-numbers of the table above hold them, and only a manual run of
-`scripts/bench/lsp-completion.py` on a release build checks them.
+CI holds no time limit for the budget. It holds what makes the budget: a request
+with a base parses nothing, and a request never waits for an analysis that runs
+in the background. The release numbers of the table above need a manual run of
+`scripts/bench/lsp-completion.py` on a release build.
 
 ## Out of scope, and the seams left
 

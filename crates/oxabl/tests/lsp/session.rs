@@ -50,6 +50,15 @@ pub fn uri_path(uri: &str) -> PathBuf {
     )
 }
 
+/// A marker that holds `site` in a test build until the test makes the file `release`. The
+/// bound is far above the wait for an answer, so a request that waits for the held step fails.
+pub fn hold_marker(site: &str, release: &Path) -> String {
+    format!(
+        "/* OXABL-TEST-HOLD:{site}@600000|{}| */\n",
+        release.display()
+    )
+}
+
 /// One `oxabl lsp` session over pipes, with its daemon under a private runtime
 /// directory.
 pub struct Session {

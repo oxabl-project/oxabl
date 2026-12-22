@@ -270,6 +270,18 @@ impl Ws {
         cursor
     }
 
+    /// As [`Ws::open_marked`], with `first` as the lines before the text. They may
+    /// hold a `|`, as a hold marker with a release file does.
+    pub fn open_after(&mut self, rel: &str, first: &str, marked: &str) -> Cursor {
+        let (text, mut cursor) = split_cursor(marked);
+        cursor.line += first.matches('\n').count() as u32;
+        let text = format!("{first}{text}");
+        let path = self.path(rel);
+        write(&path, &text);
+        self.session.open(&path, &text);
+        cursor
+    }
+
     /// The answer to a completion request at `cursor`.
     #[track_caller]
     pub fn complete_at(&mut self, rel: &str, cursor: Cursor, trigger: Option<&str>) -> Answer {
