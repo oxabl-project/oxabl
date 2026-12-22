@@ -298,6 +298,12 @@ pub fn declare_pass(
 /// The `&IF` statement and arm index a declaration sits in, outermost first.
 type ArmPath = Vec<(NodeId, u32)>;
 
+/// Whether `method` is one of the two methods of an ABL or .NET class event
+/// that take a handler.
+fn is_event_subscription(method: &str) -> bool {
+    method.eq_ignore_ascii_case("subscribe") || method.eq_ignore_ascii_case("unsubscribe")
+}
+
 /// True for a lock or wait option word, at any length the language accepts.
 /// `word` is in lower case.
 fn is_lock_option(word: &str) -> bool {
@@ -5395,6 +5401,48 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
+    /// Resolve the handler of a subscription when it names a method: a bare
+    /// name in a class, or `subscriber:name`. A value of the name comes first.
+    /// `false` leaves every other argument, such as the character expression
+    /// that names an internal procedure, to the ordinary walk.
+    fn walk_event_handler(&mut self, expr_id: ExprId, scope: ScopeId) -> bool {
+        let expr = self.ctx.pools.expr(expr_id);
+        let namespaces = &[
+            NamespaceId::Values,
+            NamespaceId::Buffers,
+            NamespaceId::Functions,
+        ];
+        match &expr.kind {
+            ExpressionKind::Identifier(id) if self.current_class.is_some() => {
+                self.note_site_as(
+                    name_span(expr),
+                    SiteTarget::Reference(expr.id),
+                    AccessMode::Read,
+                );
+                self.resolve_expr_ident(id, expr.id, scope, namespaces, AccessMode::Read);
+                self.note_method_call(expr.id, id);
+                true
+            }
+            ExpressionKind::MemberAccess { object, member } => {
+                self.walk_receiver(*object, scope);
+                self.note_site_as(
+                    member.span,
+                    SiteTarget::Reference(expr.id),
+                    AccessMode::Read,
+                );
+                self.resolve_member_reference(
+                    *object,
+                    member,
+                    expr.id,
+                    namespaces,
+                    AccessMode::Read,
+                );
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn walk_expression(&mut self, expr_id: ExprId, scope: ScopeId, mode: AccessMode) {
         let expr = self.ctx.pools.expr(expr_id);
         self.note_site_as(name_span(expr), SiteTarget::Reference(expr.id), mode);
@@ -5610,8 +5658,17 @@ impl<'a> ResolveWalker<'a> {
                     &[NamespaceId::Functions],
                     AccessMode::Read,
                 );
+                // The one argument of a class event's `Subscribe` or
+                // `Unsubscribe` is the name of a handler method. A method of a
+                // class that has one of these names takes a value.
+                let subscription = self.ctx.pools.exprs(*arguments).len() == 1
+                    && is_event_subscription(self.ctx.pools.ident(*method))
+                    && !matches!(self.references.get(expr.id), Some(Resolution::Resolved(_)));
                 let mut open = false;
                 for &a in self.ctx.pools.exprs(*arguments) {
+                    if subscription && self.walk_event_handler(a, scope) {
+                        continue;
+                    }
                     open |= self.walk_argument(a, scope, AccessMode::Read);
                 }
                 if open {

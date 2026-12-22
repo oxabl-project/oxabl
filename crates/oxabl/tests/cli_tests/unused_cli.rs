@@ -251,8 +251,9 @@ fn a_member_that_a_call_can_reach_unseen_has_the_reason() {
     incomplete(&report, "plain", "DYNAMIC-INVOKE");
 }
 
-/// A procedure that an `ON` trigger runs is used. An event handler and a
-/// routine that only a `SUBSCRIBE` string names have the reason.
+/// A procedure that an `ON` trigger runs and a method that an event
+/// subscribes are used. A routine that only a `SUBSCRIBE` string names has the
+/// reason.
 #[test]
 fn a_handler_is_a_use_or_has_the_reason() {
     let dir = workspace(&[
@@ -271,12 +272,7 @@ fn a_handler_is_a_use_or_has_the_reason() {
         ),
     ]);
     let report = report(dir.path(), &[]);
-    assert_eq!(
-        rows(&report),
-        ["app/A.cls:method:app.A.onSaved", "ui.p:procedure:published"],
-        "{report:#}"
-    );
-    incomplete(&report, "onSaved", "did not resolve");
+    assert_eq!(rows(&report), ["ui.p:procedure:published"], "{report:#}");
     incomplete(&report, "published", "string");
 }
 

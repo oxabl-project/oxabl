@@ -423,7 +423,7 @@ A use is any place that find references gives, apart from the declaration and th
 
 A file that oxabl cannot analyse, or that has an include that does not resolve or cannot be read, a parse error, or text that the preprocessor drops without the facts to decide, can call any routine or member. In a large workspace such a file almost always exists, and a reason on every row would say nothing about a row. So the report says it once: a note gives the count of these files and the first of them in path order, and `--json` also gives them as `unread_files` (`count`, `first`; `null` when there is none). A row with no other reason is `uncalled`. A gap that names the row's own name, such as a name that did not resolve, stays on the row.
 
-Constructors, destructors, private members and interface members are not reported. A callback that the code gives by its bare name (`SUBSCRIBE(onSaved)`) does not resolve, so the method has the reason that a name did not resolve.
+Constructors, destructors, private members and interface members are not reported. A class event method `Subscribe` or `Unsubscribe` that names its handler by the method name (`SUBSCRIBE(onSaved)`, `SUBSCRIBE(oOther:onSaved)`) is a use of the method, so find references, rename and this report count it. A method of a class that has one of these names takes a value, and its argument is read as one.
 
 Callers outside the workspace are never known, and the report says so. `[workspace.unused]` names the entry points to leave out: `entry_files` (globs, as `[workspace.sources].exclude`) and `entry_names` (globs over names, in any case). The files of `[build].entry_classes` are entry files too.
 

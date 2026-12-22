@@ -1551,7 +1551,7 @@ fn subscriber(subscribe: &str) -> String {
 }
 
 #[test]
-fn a_method_that_a_class_event_subscribes_by_name_never_has_an_exact_count() {
+fn a_method_that_a_class_event_subscribes_by_a_string_never_has_an_exact_count() {
     // The lenses of `Sub`: the class, then `OnChanged`, `OnSym` and `Quiet`.
     let titles_for = |subscribe: &str| {
         let sub = subscriber(subscribe);
@@ -1574,12 +1574,10 @@ fn a_method_that_a_class_event_subscribes_by_name_never_has_an_exact_count() {
     for method in &titles[1..] {
         assert_eq!(method, &short(0, SUBSCRIBE), "{titles:?}");
     }
-    // The symbolic form: the method is marked by its unresolved name.
+    // The symbolic form names the method, so it is a reference like any other.
     let titles = titles_for("p:Changed:Subscribe(OnSym).");
-    assert!(
-        titles[2].starts_with("0+ references · incomplete:"),
-        "{titles:?}"
-    );
+    assert_eq!(titles[2], exact(1), "{titles:?}");
+    assert_eq!(titles[1], exact(0), "{titles:?}");
     // No Subscribe: all exact.
     let titles = titles_for("MESSAGE 1.");
     for method in &titles[1..] {
