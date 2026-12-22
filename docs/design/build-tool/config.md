@@ -480,13 +480,20 @@ and compares the dumps with the configured `[workspace.schema]` files. It loads 
 no scratch database and needs no `[build.scratch]`. It runs in the umbrella crate
 (`crates/oxabl/src/schema_drift.rs`), because `oxabl_build` does not depend on `oxabl_schema`.
 
-- **Two unions.** The dumps, in connection order, are one schema; the configured files, in
+- **By database.** When the schema files divide into databases
+  ([multi-database.md](../multi-database.md#the-mode)), the dump of each database is compared
+  with the files of that database, and the report names each table and sequence
+  `database.name`. A table of the same name in two databases is two tables. A database with no
+  file is not compared, which is a `note:` line on standard error. The handshake of the worker
+  refuses (exit 2) a worker whose databases are not the listed ones, so no database with files
+  goes uncompared.
+- **Two unions.** Otherwise the dumps, in connection order, are one schema; the configured files, in
   their order, are another. `[workspace.schema]` lists files and does not say which database
   each one describes, so the databases are not compared one by one. A table or sequence of the
   same name in two databases cannot be compared through a union, which keeps one definition of it
   (a drift in the other database would be hidden, or the order of the files would make a false
   one). That is exit 2: the message names the object and its databases, and nothing is compared.
-  A definition that two configured files both hold is the same refusal.
+  A definition that two configured files of one comparison both hold is the same refusal.
 - **The comparison** is `oxabl_schema::diff` with no rename hints, configured files first, and
   its output is that of `oxabl db diff` (`docs/design/schema-diff.md`) followed by a block that
   names the database of each reported table and sequence (`configured files only` for an object
@@ -508,7 +515,7 @@ no scratch database and needs no `[build.scratch]`. It runs in the umbrella crat
   does not apply, `SCHEMA0020`, or a duplicate definition in the configured files) makes no comparison: exit 2 for a configured file and exit 3
   for a dump. A dump that fails or a worker that ends is exit 3, and nothing is printed.
 - **Exit codes.** 0 the same, 1 a difference, 2 no `[workspace.schema]` file, a configured file
-  that did not load whole, an object that two databases both have, or no connected database, 3 a worker that did not start or a dump
+  that did not load whole, an object that two databases both have (in the comparison of two unions), or no connected database, 3 a worker that did not start or a dump
   that failed, 130 cancelled.
 - The dumps are written to `<state>/schema/<id>/` (private, removed when the command ends).
 
