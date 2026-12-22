@@ -483,10 +483,15 @@ impl ClassListings {
     }
 
     /// Drop the listings that a class file or folder at one of `paths`,
-    /// created or deleted, makes wrong: those of the entries the path is under.
+    /// created or deleted, makes wrong: those of the entries the path is under,
+    /// and those of the entries under it, which a moved or deleted folder takes
+    /// with it.
     pub fn forget(&self, paths: &[PathBuf]) {
         for (entry, slot) in &mut lock(&self.state).entries {
-            if paths.iter().any(|path| path.starts_with(entry)) {
+            if paths
+                .iter()
+                .any(|path| path.starts_with(entry) || entry.starts_with(path))
+            {
                 slot.generation += 1;
                 slot.built = None;
             }

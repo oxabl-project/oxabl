@@ -820,6 +820,29 @@ fn a_deleted_folder_takes_its_classes_out_of_the_list() {
     });
 }
 
+/// T28b: a client that reports only a folder above an include path entry, for
+/// a folder that was deleted or moved.
+#[test]
+fn a_deleted_folder_above_an_include_path_takes_its_classes_out_of_the_list() {
+    let config =
+        "[workspace]\nname = \"above\"\n[workspace.sources]\ninclude_paths = [\"deps/lib\"]\n";
+    let mut ws = Files::config_n(Case::Upper)
+        .file("oxabl.toml", config)
+        .file("deps/lib/app/Gone.cls", "CLASS app.Gone:\nEND CLASS.\n")
+        .start_watching();
+    wait_for_whole_listing(&mut ws);
+    let marked = "x = NEW app.Go|";
+    let answer = ws.complete("a.p", marked);
+    assert!(has(answer.list(), "app.Gone"), "{}", answer.summary());
+    std::fs::remove_dir_all(ws.path("deps")).unwrap();
+    file_event(&mut ws, "deps", 3);
+    // The event dropped the list, so the first answer after it has no class.
+    match ws.complete("a.p", marked) {
+        Answer::List(list) => assert!(!has(&list, "app.Gone"), "{}", list.summary()),
+        Answer::Null => {}
+    }
+}
+
 /// The documented built-in classes are offered where the position takes them.
 /// `Progress.Lang` is imported by every file, so its classes keep their
 /// simple name; any other package adds its `USING`.
