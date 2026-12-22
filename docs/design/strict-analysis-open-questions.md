@@ -1219,7 +1219,9 @@ A compiler run with OpenEdge 12.8 shows that a buffer is not available after `RE
 
 The fact starts on the normal edge out of the `RELEASE` only. What a `RELEASE` or a `DELETE` that fails leaves in the buffer is not confirmed with a compiler run, so a `RELEASE` that raises an error, `RELEASE ... NO-ERROR` and `DELETE` do not give the fact. The same holds for what an `UNDO` does to a released buffer: an `UNDO` ends the fact.
 
-A literal is read only when the root file or an include wrote it. The preprocessor tells the analysis which bytes a `{&name}` or an include argument gave, and such a literal is unknown. The analysis asks for one byte at a time, so a run without the rule computes nothing for it.
+A literal is read only when the root file or an include wrote it outside every `&IF` chain. A literal that a `{&name}` or an include argument gave, or that stands in a branch of an `&IF`, is a build choice and is unknown. A condition is not reported when a chain starts or ends inside it or between it and the words around it, because another build can have other text there. The decision uses the places of the directives, which the preprocessor records, and not the text of a skipped branch. The analysis asks for one byte at a time, so a run without the rule only records the places of the chains.
+
+A literal in the plain text of an include that a branch names is reported: the include wrote it outside every chain.
 
 ## 9. Unknown values and records that may be missing
 

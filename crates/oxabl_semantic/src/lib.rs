@@ -216,19 +216,23 @@ pub struct AnalysisContext<'a> {
     /// Whether the project's OpenEdge is newer than the catalog of built-in types, so that
     /// the absence of a member or an overload there proves nothing.
     pub builtin_catalog_behind: bool,
-    /// Which bytes of [`source`](Self::source) a `{&name}` or `{N}`
-    /// reference gave. `None` when nothing was expanded.
-    pub substitutions: Option<&'a dyn Substitutions>,
+    /// What the preprocessor chose of [`source`](Self::source). `None` when
+    /// nothing was expanded.
+    pub build_choices: Option<&'a dyn BuildChoices>,
     /// Interned names and flat expression arena for the parsed AST.
     pub pools: &'a AstPools,
 }
 
-/// What the preprocessor substituted into an expanded source, asked for one
-/// byte at a time so that a run that never asks pays nothing.
-pub trait Substitutions {
+/// What the preprocessor chose of an expanded source, asked for one byte at a
+/// time so that a run that never asks pays nothing.
+pub trait BuildChoices {
     /// Whether the byte at `offset` is part of the value of a `{&name}` or an
-    /// include argument.
-    fn substituted(&self, offset: u32) -> bool;
+    /// include argument, or stands in a branch of an `&IF`.
+    fn chosen(&self, offset: u32) -> bool;
+
+    /// Whether an `&IF` chain starts or ends between the bytes at `after` and
+    /// `before`, so that another build can have other text there.
+    fn chain_between(&self, after: u32, before: u32) -> bool;
 }
 
 impl<'a> AnalysisContext<'a> {
@@ -264,14 +268,14 @@ impl<'a> AnalysisContext<'a> {
             dotnet: None,
             class_file: None,
             builtin_catalog_behind: false,
-            substitutions: None,
+            build_choices: None,
             pools,
         }
     }
 
-    /// Attach what the preprocessor substituted (builder-style).
-    pub fn with_substitutions(mut self, substitutions: &'a dyn Substitutions) -> Self {
-        self.substitutions = Some(substitutions);
+    /// Attach what the preprocessor chose (builder-style).
+    pub fn with_build_choices(mut self, choices: &'a dyn BuildChoices) -> Self {
+        self.build_choices = Some(choices);
         self
     }
 

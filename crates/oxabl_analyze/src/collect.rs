@@ -566,6 +566,8 @@ pub struct ExpandedFile {
     skipped_includes: Vec<SkippedInclude>,
     /// Stretches of text, at any depth, in a branch that was not taken.
     skipped_text: Vec<SkippedText>,
+    /// Every `&IF` chain of every processed source.
+    conditional_chains: Vec<FileSpan>,
     /// The text of each file that holds a stretch of `skipped_text`.
     skipped_sources: Vec<(FileId, Arc<str>)>,
     /// Every branch of every `&IF` chain, at any depth.
@@ -604,10 +606,33 @@ pub struct ExpandedFile {
     identity: bool,
 }
 
-impl oxabl_semantic::Substitutions for ExpandedFile {
-    fn substituted(&self, offset: u32) -> bool {
-        self.chunk_at(offset)
-            .is_some_and(|chunk| matches!(chunk.origin, ChunkOrigin::Substitution))
+impl oxabl_semantic::BuildChoices for ExpandedFile {
+    fn chosen(&self, offset: u32) -> bool {
+        self.chunk_at(offset).is_some_and(|chunk| {
+            if matches!(chunk.origin, ChunkOrigin::Substitution) {
+                return true;
+            }
+            let at = chunk.real_start + (offset - chunk.virt_start);
+            self.conditional_chains.iter().any(|chain| {
+                chain.file.raw() == chunk.file && chain.span.start <= at && at < chain.span.end
+            })
+        })
+    }
+
+    fn chain_between(&self, after: u32, before: u32) -> bool {
+        let written = |offset: u32| {
+            let chunk = self.chunk_at(offset)?;
+            (!matches!(chunk.origin, ChunkOrigin::Substitution))
+                .then(|| (chunk.file, chunk.real_start + (offset - chunk.virt_start)))
+        };
+        let (Some((file, from)), Some((other, to))) = (written(after), written(before)) else {
+            return false;
+        };
+        let between = |boundary: u32| from < boundary && boundary <= to;
+        file == other
+            && self.conditional_chains.iter().any(|chain| {
+                chain.file.raw() == file && (between(chain.span.start) || between(chain.span.end))
+            })
     }
 }
 
@@ -1357,6 +1382,7 @@ pub fn expand_source_recording(
             resolved_includes: Vec::new(),
             skipped_includes: Vec::new(),
             skipped_text: Vec::new(),
+            conditional_chains: Vec::new(),
             skipped_sources: Vec::new(),
             branches: Vec::new(),
             include_files: Vec::new(),
@@ -1549,6 +1575,7 @@ pub fn expand_source_recording(
                 resolved_includes: pf.resolved_includes.clone(),
                 skipped_includes: pf.skipped_includes.clone(),
                 skipped_text: pf.skipped_text.clone(),
+                conditional_chains: pf.conditional_chains.clone(),
                 skipped_sources,
                 branches: pf.branches.clone(),
                 include_files: pf.include_files.clone(),
@@ -2438,7 +2465,7 @@ fn lint_context<'a>(
         .with_tokens(tokens)
         .with_elided(expanded.elided_offsets())
         .with_elided_includes(expanded.elided_include_offsets())
-        .with_substitutions(expanded);
+        .with_build_choices(expanded);
     ctx.schema_loaded = schema_loaded;
     ctx
 }
@@ -3091,6 +3118,7 @@ mod tests {
             resolved_includes: Vec::new(),
             skipped_includes: Vec::new(),
             skipped_text: Vec::new(),
+            conditional_chains: Vec::new(),
             skipped_sources: Vec::new(),
             branches: Vec::new(),
             include_files: Vec::new(),

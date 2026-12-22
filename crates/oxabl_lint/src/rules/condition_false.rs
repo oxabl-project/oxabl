@@ -45,9 +45,10 @@
 //!
 //! - a condition that is always true;
 //! - a `TRUE`, `FALSE`, `YES` or `NO` that a `{&name}` or an include argument
-//!   gives: it is configuration, not a defect;
-//! - a condition that holds a reference with no value, and a literal in a file
-//!   whose skipped `&IF` branches hold `TRUE`: the preprocessor chose the text;
+//!   gives, or that stands in a branch of an `&IF`: it is a build choice, not a
+//!   defect;
+//! - a condition that holds a reference with no value, or an `&IF` or `&ENDIF`:
+//!   another build can have other text there;
 //! - `AVAILABLE` after `RELEASE ... NO-ERROR` or `DELETE`, which can fail;
 //! - a buffer that some path to the test did not release, or names again after
 //!   the release (a `FIND`, a `FOR`, `CREATE`, an argument, any field);
@@ -142,7 +143,7 @@ fn literal(
         .filter_map(|condition| {
             let span = ctx.pools.expr(condition).span;
             let false_alone = value(ctx, condition, &|_| false) == Some(false);
-            (false_alone && !holds_nothing(ctx, shared.tokens(ctx), span)).then(|| {
+            (false_alone && !cut_by_preprocessor(ctx, shared.tokens(ctx), span)).then(|| {
                 warning(
                     ctx,
                     DB010,
@@ -152,22 +153,25 @@ fn literal(
                         .to_string(),
                     span,
                 )
-                .unless_skipped_text_holds("true")
             })
         })
         .collect()
 }
 
-/// Whether a reference that gave no text sits in the condition at `span`, or
-/// between it and the words around it.
-fn holds_nothing(ctx: &AnalysisContext, tokens: &[Token], span: Span) -> bool {
-    if ctx.elided.is_empty() && ctx.elided_includes.is_empty() {
-        return false;
-    }
+/// Whether the condition at `span` may not be all that was written: a reference
+/// that gave no text, or an `&IF` chain, stands in it or between it and the
+/// words around it.
+fn cut_by_preprocessor(ctx: &AnalysisContext, tokens: &[Token], span: Span) -> bool {
     let before = tokens.partition_point(|t| t.start < span.start);
     let after = tokens.partition_point(|t| t.start < span.end);
     let from = before.checked_sub(1).map_or(0, |i| tokens[i].end);
     let to = tokens.get(after).map_or(u32::MAX, |t| t.start);
+    if ctx
+        .build_choices
+        .is_some_and(|c| c.chain_between(from.saturating_sub(1), to))
+    {
+        return true;
+    }
     [ctx.elided, ctx.elided_includes].iter().any(|offsets| {
         let at = offsets.partition_point(|&o| o < from);
         offsets.get(at).is_some_and(|&o| o <= to)
@@ -189,10 +193,8 @@ fn value(ctx: &AnalysisContext, condition: ExprId, absent: &dyn Fn(Span) -> bool
         let sub = |e| of(ctx, pools, e, absent, depth);
         match &expr.kind {
             ExpressionKind::Literal(Literal::Boolean(b)) => {
-                let given = ctx
-                    .substitutions
-                    .is_some_and(|s| s.substituted(expr.span.start));
-                (!given).then_some(b.value)
+                let chosen = ctx.build_choices.is_some_and(|c| c.chosen(expr.span.start));
+                (!chosen).then_some(b.value)
             }
             ExpressionKind::Not(inner) => sub(*inner).map(|v| !v),
             ExpressionKind::And(l, r) => match (sub(*l), sub(*r)) {
@@ -334,7 +336,7 @@ impl File<'_> {
     ) -> Option<Diagnostic> {
         let (ctx, scopes) = (self.ctx, self.scopes);
         let span = ctx.pools.expr(condition).span;
-        if holds_nothing(ctx, self.tokens, span) {
+        if cut_by_preprocessor(ctx, self.tokens, span) {
             return None;
         }
         let name = &scopes.buffer(buffer).name;
