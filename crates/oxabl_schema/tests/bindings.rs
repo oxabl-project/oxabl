@@ -644,6 +644,46 @@ fn mb16_mb25_an_exact_name_wins_over_a_binding_that_it_abbreviates() {
 }
 
 #[test]
+fn an_abbreviation_takes_a_bound_name_only_among_the_tables_that_the_schema_gives() {
+    let schema = load(
+        &[
+            ("dba", Some(df(&[("acct", &["k"])]))),
+            ("dbb", Some(df(&[("acct", &["k"]), ("accz", &["k"])]))),
+        ],
+        &[],
+    );
+    // The schema gives one table, whatever is bound.
+    Script::new(&schema)
+        .find("dbb.acct")
+        .is("acc", "dba.acct")
+        .find("dbb.accz")
+        .is("acc", "dba.acct");
+    let schema = load(
+        &[
+            ("dba", Some(df(&[("acct", &["k"]), ("accx", &["k"])]))),
+            ("dbb", Some(df(&[("accz", &["k"])]))),
+            ("dbc", Some(df(&[("accq", &["k"])]))),
+        ],
+        &[],
+    );
+    // Two tables of `dba` start with `acc`, so the bound one breaks no tie.
+    Script::new(&schema)
+        .find("dba.acct")
+        .is("acc", "425")
+        .find("dbb.accz")
+        .is("acc", "dbb.accz");
+    let schema = load(
+        &[
+            ("dba", Some(df(&[("acct", &["k"]), ("accx", &["k"])]))),
+            ("dbb", Some(df(&[("acct", &["k"]), ("accz", &["k"])]))),
+        ],
+        &[],
+    );
+    // No database gives a table.
+    Script::new(&schema).find("dba.acct").is("acc", "no table");
+}
+
+#[test]
 fn an_exact_name_of_two_databases_beside_a_longer_binding_is_unknown() {
     let schema = load(
         &[

@@ -10,6 +10,9 @@
 db dba acct(k,ka) onlya(x) invoice(n) item(i) p(c!) q(c) seq:seqab seq:seqa
 db dbb acct(k,kb) onlyb(y) invline(n) itemx(i) q(c) seq:seqab seq:seqb
 db dbc onl(x) acct(x) acc(x) wz(x)
+db dbd accq(q)
+db dbe acct(x) accx(x)
+db dbf accz(x)
 
 variant base dba dbb
 variant kb dba dbb
@@ -25,6 +28,10 @@ variant mn26 dba dbb dbc
 variant mn27 dba +wza(x) +wzb(x) dbb +wzc(w) dbc
 variant mb25a dba dbb +acc(z)
 variant mb25b dba +acc(z) dbb
+variant mn28 dba dbb +accz(z)
+variant mn28x dba +accx(x) dbb +accz(z)
+variant mn28t dba +accx(x) dbb -acct +accz(z) dbd
+variant mn28q dbe dbf
 variant ms05 dba +seq:seqlong dbb
 variant dictdbb dba dbb session:dictdb=dbb declare:dictdb=dbb
 variant xx dba dbb session:xx=dbb declare:xx=dbb
@@ -112,6 +119,20 @@ MN26-wz mn26 run:dbc/wz FIND FIRST wz NO-ERROR. PUT UNFORMATTED BUFFER wz:DBNAME
 MN26-acct mn26 425 FIND FIRST acct.
 MN27-x mn27 ok FIND FIRST wz NO-ERROR. MESSAGE wz.x.
 MN27-w mn27 201 FIND FIRST wz NO-ERROR. MESSAGE wz.w.
+MN28-acct mn28 ok FIND FIRST dbb.acct NO-ERROR. FIND FIRST acc NO-ERROR. DISPLAY acc.ka.
+MN28-accz mn28 ok FIND FIRST dbb.accz NO-ERROR. FIND FIRST acc NO-ERROR. DISPLAY acc.ka.
+MN28-kb mn28 201 FIND FIRST dbb.acct NO-ERROR. FIND FIRST acc NO-ERROR. DISPLAY acc.kb.
+MN28-both mn28 ok FIND FIRST dba.acct NO-ERROR. FIND FIRST dbb.acct NO-ERROR. FIND FIRST acc NO-ERROR.
+MN28-for mn28 ok FOR EACH dbb.acct: FIND FIRST acc NO-ERROR. DISPLAY acc.ka. END.
+MN28-dofor mn28 ok DO FOR dbb.acct: FIND FIRST acc NO-ERROR. DISPLAY acc.ka. END.
+MN28-named mn28 ok DEFINE BUFFER acct FOR dbb.acct. FIND FIRST acc NO-ERROR. DISPLAY acc.ka.
+MN28-none mn28x 725 FIND FIRST dba.acct NO-ERROR. FIND FIRST acc NO-ERROR.
+MN28-disable mn28x 725 FIND FIRST dba.acct NO-ERROR. DISABLE TRIGGERS FOR LOAD OF acc.
+MN28-three mn28t 425 FIND FIRST dba.acct NO-ERROR. FIND FIRST acc NO-ERROR.
+MN28-given mn28t ok FIND FIRST dbb.accz NO-ERROR. FIND FIRST acc NO-ERROR. DISPLAY acc.z.
+MN28-bare mn28q ok FIND FIRST acc NO-ERROR.
+MN28-query mn28q ok DEFINE QUERY q FOR dbe.acct. FIND FIRST acc NO-ERROR.
+MN28-bound mn28q ok FIND FIRST dbe.acct NO-ERROR. FIND FIRST acc NO-ERROR.
 
 # The default buffer of a qualified name
 MB01 base ok FIND FIRST dba.acct NO-ERROR. DISPLAY acct.k.

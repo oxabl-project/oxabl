@@ -693,16 +693,16 @@ fn a_use_that_may_be_of_either_table_is_a_gap_for_what_one_of_them_has() {
     }
 }
 
-/// A name that a skipped statement leaves open is every table that starts with
-/// it, not the one that a lookup would give.
+/// A name that a skipped statement leaves open, and that two databases give a
+/// table for, may be each of them.
 #[test]
 fn an_abbreviation_that_is_not_known_may_be_each_table_that_starts_with_it() {
-    let dba = df(&[("acct", &["k"]), ("accx", &["k"])]);
+    let dba = df(&[("acct", &["k"])]);
     let dbb = df(&[("accz", &["k"])]);
     let schema = load(&[("dba", &dba), ("dbb", &dbb)], &[]);
     let source = "DEFINE NEW SHARED QUERY q FOR dba.acct.\nFIND FIRST acc.\n";
     let found = usage(&schema, source);
-    let expected = [("dba", "acct"), ("dba", "accx"), ("dbb", "accz")].map(|(database, name)| {
+    let expected = [("dba", "acct"), ("dbb", "accz")].map(|(database, name)| {
         let id = table(&schema, database, name);
         (Doubt::NotCertain, Some(id), "acc".to_owned(), true)
     });

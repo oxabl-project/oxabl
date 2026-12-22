@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
+use oxabl_lexer::oxabl_atom::OxablAtom;
 use smallvec::SmallVec;
 
 use crate::database::{Candidates, DatabaseScope, Lookup, NotKnownReason};
@@ -390,12 +391,31 @@ fn has_bound_entry(entries: &SmallVec<[Entry; 1]>) -> bool {
     entries.iter().any(is_bound_entry)
 }
 
+/// The tables that an unqualified abbreviation can mean: each database gives
+/// the one table of it that starts with `name`, or nothing. `None` when that
+/// list is not complete, so no bound name can be left out.
+fn abbreviated_tables(schema: &Schema, name: &OxablAtom) -> Option<Candidates<TableId>> {
+    let answer = schema.lookup_table(name, DatabaseScope::Any);
+    if answer.no_file {
+        return None;
+    }
+    match answer.lookup {
+        Lookup::None => Some(Candidates::new()),
+        Lookup::One(table) => Some(std::iter::once(table).collect()),
+        Lookup::Ambiguous {
+            candidates,
+            truncated: false,
+        } => Some(candidates.into_iter().collect()),
+        Lookup::Ambiguous { .. } | Lookup::NotKnown { .. } => None,
+    }
+}
+
 /// What the entries of `level` give for their name.
-fn decide(entries: &[Entry], level: usize, schema: &Schema) -> Binding {
+fn decide<'a>(entries: impl Iterator<Item = &'a Entry>, level: usize, schema: &Schema) -> Binding {
     let mut tables: Candidates<TableId> = Candidates::new();
     let mut tainted: Option<TableId> = None;
     let mut taints_differ = false;
-    for entry in entries.iter().filter(|entry| entry.level == level) {
+    for entry in entries.filter(|entry| entry.level == level) {
         match entry.kind {
             EntryKind::Real { table, .. } => {
                 if !tables.contains(&table) {
@@ -694,7 +714,7 @@ impl Bindings {
         let tables = schema.tables_named(&atom);
         let one_user_table = tables.len() == 1 && !tables[0].is_builtin();
         let no_file = schema.a_database_has_no_file();
-        let bound = self.bound_names(unit, &name, tables.len(), schema);
+        let bound = self.bound_names(unit, (&name, &atom), tables.len(), schema);
         // Step 0: an exact name of one table, which a binding cannot change.
         if one_user_table
             && !(unit.opaque && no_file)
@@ -716,7 +736,13 @@ impl Bindings {
     }
 
     /// Steps 1 to 4 of the lookup. `exact` is how many tables have the name.
-    fn bound_names(&self, unit: &Unit, name: &str, exact: usize, schema: &Schema) -> Binding {
+    fn bound_names(
+        &self,
+        unit: &Unit,
+        (name, atom): (&str, &OxablAtom),
+        exact: usize,
+        schema: &Schema,
+    ) -> Binding {
         let names = &unit.names;
         let own = names.get(name).filter(|entries| has_bound_entry(entries));
         let written_level = covering(names, name).map(|(level, _)| level).max();
@@ -727,26 +753,37 @@ impl Bindings {
             });
             return match own {
                 Some(entries) if own_level > written_level => {
-                    decide(entries, own_level.unwrap_or(0), schema)
+                    decide(entries.iter(), own_level.unwrap_or(0), schema)
                 }
                 _ => Binding::Unknown,
             };
         }
-        let mut longer = starting_with(names, name).filter(|(_, entries)| has_bound_entry(entries));
         if exact > 0 {
             // Step 2. No run has two tables of an exact name beside a binding
             // of a longer one.
+            let mut longer =
+                starting_with(names, name).filter(|(_, entries)| has_bound_entry(entries));
             return if exact > 1 && longer.next().is_some() {
                 Binding::Unknown
             } else {
                 Binding::None
             };
         }
+        // Step 3. A bound name only chooses among the tables that the schema
+        // gives for the abbreviation.
+        let tables = abbreviated_tables(schema, atom);
+        let counts = |entry: &&Entry| match entry.kind {
+            EntryKind::Real { table, .. } | EntryKind::Taint { table, .. } => {
+                tables.as_ref().is_none_or(|tables| tables.contains(&table))
+            }
+            EntryKind::Written { .. } => false,
+        };
+        let mut longer =
+            starting_with(names, name).filter(|(_, entries)| entries.iter().any(|e| counts(&e)));
         match (longer.next(), longer.next()) {
             (Some((_, entries)), None) => {
-                let bound = entries.iter().filter(|entry| is_bound_entry(entry));
-                let level = bound.map(|entry| entry.level).max().unwrap_or(0);
-                decide(entries, level, schema)
+                let level = entries.iter().filter(counts).map(|entry| entry.level).max();
+                decide(entries.iter().filter(counts), level.unwrap_or(0), schema)
             }
             (Some(_), Some(_)) => Binding::Unknown,
             (None, _) => Binding::None,
