@@ -3278,6 +3278,7 @@ dependencies = [
  "oxabl_ast",
  "oxabl_common",
  "oxabl_lexer",
+ "oxabl_parser",
  "oxabl_workspace",
  "rustc-hash",
  "tempfile",
