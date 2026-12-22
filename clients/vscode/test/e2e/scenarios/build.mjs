@@ -183,8 +183,8 @@ export async function buildBurstSave(ctx) {
 }
 
 /**
- * The watcher event of a save follows the save. It must neither cancel the build of
- * that save nor push the build back by its own wait.
+ * The watcher event of a save follows the save. It must not cancel the build of that
+ * save. That it adds no wait is a case of `builds.test.ts`, which measures no time.
  */
 export async function buildSaveKeepsItsBuild(ctx) {
   const name = "build-save-keeps-its-build";
@@ -194,12 +194,9 @@ export async function buildSaveKeepsItsBuild(ctx) {
     await waitForExits(`${name}: the build at open`, log, 1);
     await sleep(1_000);
     await focusEditor(page);
-    const saved = Date.now();
     await editAndSave(page);
     await waitForExits(`${name}: the build of the save to end`, log, 2, 30_000);
     await sleep(2_000);
-    const lag = buildStarts(log())[1].t - saved;
-    check(`${name}: the build starts within 600 ms of a save with a debounce of 100 ms`, lag < 600, `${lag} ms`);
     const exits = buildExits(log());
     check(`${name}: the build of the save ran to its end`, exits[1]?.code === 0, JSON.stringify(exits));
     check(`${name}: no signal was sent and no second build started`, signals(log()).length === 0 && buildStarts(log()).length === 2, `${signals(log()).length} signals, ${buildStarts(log()).length} builds`);

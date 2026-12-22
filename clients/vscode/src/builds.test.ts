@@ -21,6 +21,10 @@ const state = vi.hoisted(() => ({
   diagnostics: new Map<string, { message: string; severity: number }[]>(),
   /** How many times the controller called `diagnostics.set`. */
   diagnosticSets: 0,
+  /** What the controller does when the editor saves a document. */
+  onSave: undefined as ((doc: { uri: { fsPath: string; scheme: string } }) => void) | undefined,
+  /** What the controller does when a file changes on disk, one entry for each watcher. */
+  onDiskChange: [] as ((uri: { fsPath: string }) => void)[],
 }));
 
 vi.mock("node:child_process", async () => {
@@ -101,14 +105,21 @@ vi.mock("vscode", () => ({
     createFileSystemWatcher: () => ({
       dispose() {},
       onDidCreate: disposable,
-      onDidChange: disposable,
+      onDidChange: (handler: (uri: { fsPath: string }) => void) => {
+        state.onDiskChange.push(handler);
+        return disposable();
+      },
       onDidDelete: disposable,
     }),
-    onDidSaveTextDocument: disposable,
+    onDidSaveTextDocument: (handler: typeof state.onSave) => {
+      state.onSave = handler;
+      return disposable();
+    },
   },
 }));
 
 import { BuildController, type ToolBuild } from "./builds";
+import { Scheduler } from "./scheduler";
 
 interface Child extends EventEmitter {
   signals: string[];
@@ -173,6 +184,8 @@ beforeEach(() => {
   state.warnings = [];
   state.diagnostics.clear();
   state.diagnosticSets = 0;
+  state.onSave = undefined;
+  state.onDiskChange = [];
   state.config = config;
 });
 
@@ -415,5 +428,44 @@ describe("the compiler messages in the Problems panel", () => {
     await secondBuild([started, warning, { event: "unit-fetched", path: "w.p", cache: "local" }], 0);
 
     expect(shown()).toEqual([{ message: "nested", severity: 1 }]);
+  });
+});
+
+// A disk change waits longer than a save, because a tool writes many files. The
+// watcher event of a save must not bring that wait to the build of the save.
+describe("a save and the watcher event it causes", () => {
+  /** The added wait of each request that the controller made, for a file that `first` and `then` touch. */
+  async function requestsOf(
+    first: (uri: { fsPath: string; scheme: string }) => void,
+    then?: (uri: { fsPath: string }) => void,
+  ): Promise<number[]> {
+    const { loop } = await waitingCall();
+    const requested = vi.spyOn(Scheduler.prototype, "request");
+    try {
+      const uri = { fsPath: path.join(state.folder, "a.p"), scheme: "file" };
+      fs.writeFileSync(uri.fsPath, "/* a */\n");
+      first(uri);
+      await vi.waitFor(() => expect(requested).toHaveBeenCalled());
+      then?.(uri);
+      await settle();
+      return requested.mock.calls.map(([slackMs]) => slackMs ?? 0);
+    } finally {
+      requested.mockRestore();
+      loop.end(130);
+    }
+  }
+
+  it("ask for one build, with no wait but the debounce", async () => {
+    const slacks = await requestsOf(
+      (uri) => state.onSave?.({ uri }),
+      (uri) => state.onDiskChange[0]?.(uri),
+    );
+    expect(slacks).toEqual([0]);
+  });
+
+  it("differ from a change on disk alone, which waits longer", async () => {
+    const slacks = await requestsOf((uri) => state.onDiskChange[0]?.(uri));
+    expect(slacks).toHaveLength(1);
+    expect(slacks[0]).toBeGreaterThan(0);
   });
 });
