@@ -14,6 +14,10 @@ memchr = "2"
 rustc-hash = "2"
 
 [dev-dependencies]
+# Arms `test_tally`, so a test counts the work of a run.
+oxabl_common = { path = "../oxabl_common", version = "5.0.0", features = [
+    "test-panics",
+] }
 criterion = { version = "4.3.0", package = "codspeed-criterion-compat" }
 
 [[bench]]

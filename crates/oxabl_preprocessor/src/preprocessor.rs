@@ -1536,6 +1536,7 @@ impl ProcessContext<'_> {
                     .line_starts
                     .entry((source.as_ptr() as usize, source.len()))
                     .or_insert_with(|| {
+                        oxabl_common::test_tally::count("preprocessor.line-index");
                         std::iter::once(0)
                             .chain(
                                 source
@@ -3605,6 +3606,7 @@ impl Knowledge {
             return;
         };
         for &(include, at) in places {
+            oxabl_common::test_tally::count("preprocessor.argument-walk");
             self.arguments[include][at].before = state;
         }
     }
@@ -3714,6 +3716,7 @@ impl Knowledge {
         };
         let list = std::mem::take(&mut self.arguments[around]);
         for argument in &list {
+            oxabl_common::test_tally::count("preprocessor.argument-walk");
             if hidden(&argument.name) {
                 // Saved also when the state does not change, so that the end
                 // of this include restores it after a define below.
