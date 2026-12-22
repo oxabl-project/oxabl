@@ -13,7 +13,7 @@
 //! complete answer.
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use rustc_hash::FxHashSet;
@@ -364,18 +364,20 @@ pub(crate) fn is_abbreviation(text: &str, name: &str) -> bool {
             .is_some_and(|head| head.eq_ignore_ascii_case(written.as_bytes()))
 }
 
-/// Where the last segment of the qualified name `text` (`table.field`) starts,
-/// and its length, when that segment is a proper prefix of `name`, ASCII case
-/// ignored: the field or table that a written abbreviation stands for. `None`
-/// for any other text, a call or a member access among them.
-fn abbreviated_segment(text: &str, name: &str) -> Option<(u32, u32)> {
-    if text.contains([':', '(', '[', ' ']) {
+/// Where the last part of the dotted name `text` (`table.field`, `db.table`)
+/// starts, and its length, when that part is `name` in full or a proper prefix
+/// of it, ASCII case ignored. The parts before it are qualifiers, whatever they
+/// spell. `None` for any other text, a call or a member access among them, and
+/// for a `name` that is qualified itself (a class of a package).
+fn last_segment(text: &str, name: &str) -> Option<(u32, u32)> {
+    if name.contains('.') || text.contains([':', '(', '[', ' ']) {
         return None;
     }
     let at = text.rfind('.')? + 1;
     let written = &text[at..];
-    (is_abbreviation(text, name) && !written.is_empty())
-        .then(|| Some((u32::try_from(at).ok()?, u32::try_from(written.len()).ok()?)))?
+    let names_it =
+        written.eq_ignore_ascii_case(name) || (!written.is_empty() && is_abbreviation(text, name));
+    names_it.then(|| Some((u32::try_from(at).ok()?, u32::try_from(written.len()).ok()?)))?
 }
 
 /// The references one unit holds.
@@ -1136,6 +1138,8 @@ pub struct ReferenceMemo {
     pub(crate) site_keys: Vec<Option<Option<Vec<Key>>>>,
     /// The place of each declared symbol that has one, with its name.
     declared: Option<Vec<(Target, VirtualSpan)>>,
+    /// [`Navigation::unsettled_fields`], once a name that follows a dot asked.
+    unsettled: Option<HashMap<u32, (Vec<Key>, bool)>>,
     /// Set by a rename: [`Navigation::occurrences`] keeps the places that it
     /// finds written like the referent and bound to another declaration.
     pub(crate) track_elsewhere: bool,
@@ -1704,8 +1708,7 @@ impl Navigation<'_, '_> {
         // resolved site and an unresolved one for one place.
         let mut spelled: HashMap<(u32, u32), bool> = HashMap::new();
         // The places of the sites whose answer is not certain.
-        let mut doubted: Vec<(u32, u32)> = Vec::new();
-        let unsettled = self.unsettled_fields(memo.track_elsewhere);
+        let mut doubted: HashSet<(u32, u32)> = HashSet::new();
         for (at, site) in symbols.sites().iter().enumerate() {
             // A site whose text does not hold the name cannot name a referent
             // that is always written whole: no resolution needed.
@@ -1716,13 +1719,13 @@ impl Navigation<'_, '_> {
             {
                 continue;
             }
-            let named = memo.site_keys[at]
-                .get_or_insert_with(|| match self.of_databases(site.span, &unsettled) {
+            if memo.site_keys[at].is_none() {
+                memo.site_keys[at] = Some(match self.of_databases(site.span, memo) {
                     Some((keys, _)) => Some(keys),
                     None => self.site_keys(&site.target, site.span),
-                })
-                .as_ref();
-            let resolved = named.as_ref().is_some_and(|keys| !keys.is_empty());
+                });
+            }
+            let resolved = matches!(&memo.site_keys[at], Some(Some(keys)) if !keys.is_empty());
             // A resolved site of any kind marks its place; only a reference
             // that did not resolve can leave one unresolved. A built-in name
             // has no key, and it is resolved: it is another referent.
@@ -1733,10 +1736,15 @@ impl Navigation<'_, '_> {
                 let span = self.narrow(site.span, &referent.name);
                 *spelled.entry((span.start, span.end)).or_default() |= known;
             }
+            if known {
+                for place in self.qualifiers_named(site.span, &referent.name) {
+                    spelled.insert(place, true);
+                }
+            }
             if !resolved {
                 continue;
             }
-            let Some(named) = named else {
+            let Some(Some(named)) = &memo.site_keys[at] else {
                 continue;
             };
             if !named.iter().any(|key| keys.contains(key)) {
@@ -1757,10 +1765,10 @@ impl Navigation<'_, '_> {
                 self.narrow(site.span, &referent.name)
             };
             if self
-                .of_databases(site.span, &unsettled)
+                .of_databases(site.span, memo)
                 .is_some_and(|(_, certain)| !certain)
             {
-                doubted.push((span.start, span.end));
+                doubted.insert((span.start, span.end));
             }
             match self.place_or_site(span) {
                 Some(place) => {
@@ -1791,7 +1799,12 @@ impl Navigation<'_, '_> {
                 |o: &Occurrence| (o.place.path.clone(), o.place.span.map(|s| (s.start, s.end)));
             key(a).cmp(&key(b)).then(b.declaration.cmp(&a.declaration))
         });
-        found.dedup_by(|later, kept| later.place == kept.place);
+        // One place of an include can be certain in one expansion and not in another.
+        found.dedup_by(|later, kept| {
+            let same = later.place == kept.place;
+            kept.uncertain |= same && later.uncertain;
+            same
+        });
         let unresolved = spelled.values().filter(|resolved| !**resolved).count();
         (found, unplaced, unresolved)
     }
@@ -1838,10 +1851,19 @@ impl Navigation<'_, '_> {
     fn of_databases(
         &self,
         span: VirtualSpan,
-        unsettled: &HashMap<u32, (Vec<Key>, bool)>,
+        memo: &mut ReferenceMemo,
     ) -> Option<(Vec<Key>, bool)> {
-        self.sequence_of_databases(span)
-            .or_else(|| unsettled.get(&span.start).cloned())
+        self.sequence_of_databases(span).or_else(|| {
+            let before = VirtualSpan::new(span.start.checked_sub(1)?, span.start);
+            if self.text(before)? != "." {
+                return None;
+            }
+            let for_rename = memo.track_elsewhere;
+            let unsettled = memo
+                .unsettled
+                .get_or_insert_with(|| self.unsettled_fields(for_rename));
+            unsettled.get(&span.start).cloned()
+        })
     }
 
     /// Add to `found` the table names that can mean `referent` and that no site
@@ -1907,6 +1929,7 @@ impl Navigation<'_, '_> {
         if !schema.is_multi() {
             return HashMap::new();
         }
+        oxabl_common::test_tally::count(oxabl_common::test_tally::UNSETTLED_WALK);
         let semantic = &self.model.semantic;
         let records: HashMap<u32, (TableId, bool)> = semantic
             .table_resolutions
@@ -1921,8 +1944,9 @@ impl Navigation<'_, '_> {
                 let certain = for_rename
                     && *reason == NotKnownReason::NoFile
                     && table.display_name.eq_ignore_ascii_case(name);
-                // The field name starts after the dot that follows the record.
-                Some((span.end + 1, (*best, certain)))
+                // A field name starts after a dot that touches the record.
+                let dot = self.text(VirtualSpan::new(span.end, span.end + 1))?;
+                (dot == ".").then_some((span.end + 1, (*best, certain)))
             })
             .collect();
         if records.is_empty() {
@@ -2012,6 +2036,31 @@ impl Navigation<'_, '_> {
         tail.eq_ignore_ascii_case(name) && (head.is_empty() || head.ends_with(['.', ':']))
     }
 
+    /// The qualifiers of the dotted name at `span` that are written like
+    /// `name`, as expanded offsets. In a name that resolved they are
+    /// understood, although no lookup of their own answers for a database name.
+    fn qualifiers_named(&self, span: VirtualSpan, name: &str) -> Vec<(u32, u32)> {
+        let Some(text) = self.text(span) else {
+            return Vec::new();
+        };
+        if text.contains([':', '(', '[', ' ']) {
+            return Vec::new();
+        }
+        let mut at = span.start;
+        let mut places = Vec::new();
+        for part in text.split('.') {
+            let Ok(len) = u32::try_from(part.len()) else {
+                break;
+            };
+            let end = at.saturating_add(len);
+            if end < span.end && part.eq_ignore_ascii_case(name) {
+                places.push((at, end));
+            }
+            at = end + 1;
+        }
+        places
+    }
+
     /// A span of the expanded text in the file that wrote it, or for text a
     /// `{&name}` substitution spliced in, the reference in the root that brought
     /// it in.
@@ -2040,6 +2089,13 @@ impl Navigation<'_, '_> {
         if name.is_empty() || !text.contains([':', '(', '.']) {
             return span;
         }
+        let part = |at: u32, len: u32| VirtualSpan {
+            start: span.start.saturating_add(at),
+            end: span.start.saturating_add(at).saturating_add(len),
+        };
+        if let Some((at, len)) = last_segment(text, name) {
+            return part(at, len);
+        }
         let bytes = text.as_bytes();
         let word = |at: usize| {
             bytes.get(at).is_some_and(|b| {
@@ -2063,16 +2119,9 @@ impl Navigation<'_, '_> {
             }
             at += 1;
         }
-        match after_colon.or(first) {
-            Some(at) => VirtualSpan {
-                start: span.start + at as u32,
-                end: span.start + (at + name.len()) as u32,
-            },
-            None => abbreviated_segment(text, name).map_or(span, |(at, len)| VirtualSpan {
-                start: span.start.saturating_add(at),
-                end: span.start.saturating_add(at).saturating_add(len),
-            }),
-        }
+        after_colon
+            .or(first)
+            .map_or(span, |at| part(at as u32, name.len() as u32))
     }
 
     /// The calls in this unit of a routine named like `referent` whose target

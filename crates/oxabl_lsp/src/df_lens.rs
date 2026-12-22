@@ -27,11 +27,11 @@ use lsp_types::{CodeLens, Command, Position, PositionEncodingKind, Range, Uri};
 use oxabl_daemon::references::SequenceUses;
 use oxabl_daemon::usage::Latest;
 use oxabl_daemon::{SessionHost, canonical_path};
-use oxabl_pipeline::Span;
 use oxabl_pipeline::schema_document::{
-    GapSummary, ObjectUse, ObjectUseKind, SchemaObject, document_objects, lens_sites, object_use,
+    GapSummary, ObjectUse, ObjectUseKind, SchemaObject, document_databases, lens_sites, object_use,
     sequence_names, sequence_use,
 };
+use oxabl_pipeline::{PipelineConfig, Span};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -325,13 +325,16 @@ impl Lens {
 
 /// The lens thread: a title for each queued lens, from the index that is built.
 fn serve(queue: &Receiver<Job>, context: &Context, shared: &Arc<Shared>) {
-    // The gaps of the pass the last title read, found once for the pass.
-    let gaps: Mutex<Option<(u64, GapSummary)>> = Mutex::new(None);
+    let kept = Kept::default();
     for job in queue {
         let id = job.id.clone();
         let lens = job.lens.clone();
         let answered = oxabl_common::catch_panic(|| {
-            let title = title_for(context, shared, &gaps, (&job.data.uri, &job.object));
+            let label = || format!("df-lens {}", job.data.uri);
+            let title = oxabl_common::test_tally::within(label, || {
+                title_for(context, shared, &kept, (&job.data.uri, &job.object))
+            });
+            oxabl_daemon::references::report_tally(&label());
             title.map(|found| (found, job))
         });
         let response = match answered {
@@ -356,13 +359,47 @@ struct DatabaseUse {
     found: ObjectUse,
 }
 
+/// What the lens thread keeps between titles.
+#[derive(Default)]
+struct Kept {
+    /// The gaps of the pass the last title read, found once for the pass.
+    gaps: Mutex<Option<(u64, GapSummary)>>,
+    databases: Mutex<DocumentDatabases>,
+}
+
+/// The databases of each `.df` document that a title asked about, for one
+/// configuration. A document has many lenses, and each look reads the path of
+/// each schema file.
+#[derive(Default)]
+struct DocumentDatabases {
+    config: Option<Arc<PipelineConfig>>,
+    of_uri: HashMap<String, Vec<String>>,
+}
+
+impl DocumentDatabases {
+    fn of(&mut self, config: &Arc<PipelineConfig>, uri: &str) -> Option<&[String]> {
+        let current = self.config.as_ref();
+        if !current.is_some_and(|made_for| Arc::ptr_eq(made_for, config)) {
+            self.config = Some(Arc::clone(config));
+            self.of_uri.clear();
+        }
+        if !self.of_uri.contains_key(uri) {
+            let path = canonical_path(&uri_to_path(&uri.parse().ok()?)?);
+            let found = document_databases(config, &path);
+            let found = found.into_iter().map(str::to_string).collect();
+            self.of_uri.insert(uri.to_string(), found);
+        }
+        self.of_uri.get(uri).map(Vec::as_slice)
+    }
+}
+
 /// What a lens shows for an object: the count of the last built pass, one for
 /// each database of the document that holds it, or nothing when no index is
 /// built or the pass does not have the object.
 fn title_for(
     context: &Context,
     shared: &Shared,
-    gaps: &Mutex<Option<(u64, GapSummary)>>,
+    kept: &Kept,
     (uri, object): (&str, &SchemaObject),
 ) -> Option<Vec<DatabaseUse>> {
     let Some(latest) = oxabl_daemon::usage::latest_built(&context.host, &context.root) else {
@@ -376,8 +413,15 @@ fn title_for(
             let config = sessions.get(&context.root)?.database().config();
             Some(Arc::clone(&config.pipeline))
         })?;
-        let path = canonical_path(&uri_to_path(&uri.parse().ok()?)?);
-        document_objects(&pipeline, &path, object)
+        let mut databases = kept
+            .databases
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        databases
+            .of(&pipeline, uri)?
+            .iter()
+            .map(|database| object.in_database(database))
+            .collect()
     } else {
         vec![object.clone()]
     };
@@ -391,7 +435,7 @@ fn title_for(
                 | SchemaObject::Index { .. } => object_use(
                     latest.index(),
                     latest.schema(),
-                    &summary(gaps, pass, &latest),
+                    &summary(&kept.gaps, pass, &latest),
                     object,
                 ),
             }?;

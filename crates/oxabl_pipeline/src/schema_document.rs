@@ -472,13 +472,24 @@ pub fn document_objects(
     if !config.schema.is_multi() {
         return vec![object.clone()];
     }
+    document_databases(config, path)
+        .into_iter()
+        .map(|database| object.in_database(database))
+        .collect()
+}
+
+/// The databases that load the schema file at `path`, none when it is no schema
+/// file of the workspace. It reads the path of each schema file, so a caller
+/// with many objects of one document asks once.
+#[must_use]
+pub fn document_databases<'c>(config: &'c PipelineConfig, path: &Path) -> Vec<&'c str> {
+    oxabl_common::test_tally::count(oxabl_common::test_tally::DOCUMENT_DATABASES);
     let histories = crate::schema_lint::place_of(config, path)
         .map(|place| earlier_files_of(place, &config.schema_files, &config.schema_layout));
     histories
         .into_iter()
         .flatten()
         .filter_map(|history| history.database)
-        .map(|database| object.in_database(database))
         .collect()
 }
 

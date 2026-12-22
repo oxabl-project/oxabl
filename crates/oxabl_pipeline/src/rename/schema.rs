@@ -10,7 +10,8 @@
 //! schema. Text that can name the object at run time is not a reason: it is
 //! listed ([`DynamicUse`]) and left as it is. See `docs/design/rename.md`.
 
-use oxabl_lexer::Kind;
+use oxabl_common::VirtualSpan;
+use oxabl_lexer::{Kind, Token};
 use oxabl_schema::fold_atom;
 
 use super::holds_word;
@@ -88,6 +89,40 @@ impl Navigation<'_, '_> {
                 .any(|(_, table)| table.field(word).is_some())
     }
 
+    /// Whether `word`, which ends at `end` in or with the first of `tokens`, is a
+    /// database that a dot joins to a name, and so no short form of the object
+    /// that is renamed: before a field, a table of that database, or a use that
+    /// the search found. A keyword splits a dotted name into tokens.
+    fn qualifies_database(
+        &self,
+        tokens: &[Token],
+        (word, end): (&str, u32),
+        field: bool,
+        covered: &dyn Fn(u32, u32) -> bool,
+    ) -> bool {
+        let schema = &self.run.config().schema;
+        let Some(database) = schema.database_named(&fold_atom(word)) else {
+            return false;
+        };
+        let after = end + 1;
+        let next = tokens
+            .iter()
+            .find(|token| token.start <= after && after < token.end)
+            .and_then(|token| self.word_of(token).get((after - token.start) as usize..))
+            .and_then(|rest| rest.split('.').next());
+        let Some(next) = next.filter(|_| self.text(VirtualSpan::new(end, after)) == Some("."))
+        else {
+            return false;
+        };
+        // A field is the last part of a dotted name.
+        field
+            || covered(after, after + 1)
+            || schema
+                .tables_named(&fold_atom(next))
+                .iter()
+                .any(|&id| schema.database_of(id) == database)
+    }
+
     /// A name of the expanded text that is a proper start of `old` and that no
     /// occurrence covers: an abbreviation that the search did not resolve (an
     /// unqualified field of a `WHERE`, say). A segment of a qualified name counts
@@ -123,7 +158,10 @@ impl Navigation<'_, '_> {
                 }
                 let start = token.start + u32::try_from(here).ok()?;
                 let end = start + u32::try_from(word.len()).ok()?;
-                if !covered(start, end)
+                let qualifier =
+                    self.qualifies_database(&tokens[at..], (word, end), field, &covered);
+                if !qualifier
+                    && !covered(start, end)
                     && !self.declared_at(start, word)
                     && !self.is_schema_name(word)
                 {
@@ -178,7 +216,7 @@ impl Navigation<'_, '_> {
                     .is_some_and(|content| holds_word(content, name))
             })
             .filter_map(|token| {
-                let span = oxabl_common::VirtualSpan {
+                let span = VirtualSpan {
                     start: token.start,
                     end: token.end,
                 };

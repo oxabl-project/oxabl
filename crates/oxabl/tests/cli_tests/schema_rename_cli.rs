@@ -437,7 +437,12 @@ fn a_rename_is_refused_while_a_use_names_no_known_database() {
             ("x.p", "FIND FIRST xx.acct NO-LOCK.\n"),
         ],
     );
-    refused(&root, ("db/dba.df", "\"acct\""), "ledger", "x.p");
+    refused(
+        &root,
+        ("db/dba.df", "\"acct\""),
+        "ledger",
+        "could not place",
+    );
     fs::remove_file(root.join("x.p")).unwrap();
     goes_through(&root, ("db/dba.df", "\"acct\""), "ledger");
 }
@@ -454,7 +459,12 @@ fn a_rename_is_refused_while_a_use_is_ambiguous() {
             ("either.p", "FIND FIRST acct NO-LOCK.\n"),
         ],
     );
-    refused(&root, ("db/dba.df", "\"acct\""), "ledger", "either.p");
+    refused(
+        &root,
+        ("db/dba.df", "\"acct\""),
+        "ledger",
+        "can be either table",
+    );
     fs::remove_file(root.join("either.p")).unwrap();
     goes_through(&root, ("db/dba.df", "\"acct\""), "ledger");
 }
@@ -727,7 +737,209 @@ fn an_edited_use_that_a_database_with_no_file_leaves_open_refuses() {
             ("a.p", "FIND FIRST customer NO-LOCK.\n"),
         ],
     );
-    refused(&root, ("db/ledger.df", "\"customer\""), "patron", "a.p");
+    refused(
+        &root,
+        ("db/ledger.df", "\"customer\""),
+        "patron",
+        "are not certain",
+    );
     fs::write(root.join("a.p"), "FIND FIRST ledger.customer NO-LOCK.\n").unwrap();
     goes_through(&root, ("db/ledger.df", "\"customer\""), "patron");
+}
+
+/// A table named as its database: `acct.acct` writes both, and the first part
+/// of `acct.code` is the table.
+#[test]
+fn a_table_named_as_its_database_is_renamed_after_the_qualifier() {
+    let config = TWO.replace("\"db/dba.df\"", "\"db/acct.df\"").replace(
+        "databases = [\"dba\", \"dbb\"]",
+        "databases = [\"acct\", \"dbb\"]",
+    );
+    let acct = dump(&[("acct", "code")]);
+    let other = dump(&[("other", "num")]);
+    let program = "FIND FIRST acct.acct NO-LOCK.\nDISPLAY acct.acct.code acct.code.\n\
+        FIND FIRST acct.acc NO-LOCK.\n";
+    let (_dir, root) = project(
+        &config,
+        &[
+            ("db/acct.df", &acct),
+            ("db/dbb.df", &other),
+            ("a.p", program),
+            ("t.p", "TRIGGER PROCEDURE FOR WRITE OF acct.acct.\n"),
+        ],
+    );
+    goes_through(&root, ("db/acct.df", "\"acct\""), "ledger");
+    assert_eq!(
+        read(&root, "a.p"),
+        "FIND FIRST acct.ledger NO-LOCK.\nDISPLAY acct.ledger.code ledger.code.\n\
+         FIND FIRST acct.ledger NO-LOCK.\n"
+    );
+    assert_eq!(
+        read(&root, "t.p"),
+        "TRIGGER PROCEDURE FOR WRITE OF acct.ledger.\n"
+    );
+}
+
+#[test]
+fn a_table_named_as_an_alias_of_its_database_is_renamed_after_the_qualifier() {
+    let config = format!("{TWO}aliases = {{ acct = \"dba\" }}\n");
+    let dba = dump(&[("acct", "code")]);
+    let dbb = dump(&[("other", "num")]);
+    let program = "FIND FIRST acct.acct NO-LOCK.\nDISPLAY acct.acct.code.\n\
+        FIND FIRST acct.acc NO-LOCK.\n";
+    let (_dir, root) = project(
+        &config,
+        &[
+            ("db/dba.df", &dba),
+            ("db/dbb.df", &dbb),
+            ("a.p", program),
+            ("t.p", "TRIGGER PROCEDURE FOR WRITE OF acct.acct.\n"),
+        ],
+    );
+    goes_through(&root, ("db/dba.df", "\"acct\""), "ledger");
+    assert_eq!(
+        read(&root, "a.p"),
+        "FIND FIRST acct.ledger NO-LOCK.\nDISPLAY acct.ledger.code.\n\
+         FIND FIRST acct.ledger NO-LOCK.\n"
+    );
+    assert_eq!(
+        read(&root, "t.p"),
+        "TRIGGER PROCEDURE FOR WRITE OF acct.ledger.\n"
+    );
+}
+
+/// `stamp.stamp` is the table and then its field, in every form.
+#[test]
+fn a_field_with_the_name_of_its_table_is_told_apart_from_it() {
+    let shop = dump(&[("stamp", "stamp")]);
+    let program = "FOR EACH stamp:\n  DISPLAY stamp.stamp shop.stamp.stamp.\nEND.\n\
+        DEFINE VARIABLE v LIKE stamp.stamp.\nDEFINE VARIABLE w LIKE shop.stamp.stamp.\n";
+    let (_dir, root) = project(CONFIG, &[("db/shop.df", &shop), ("a.p", program)]);
+    let out = rename(
+        &root,
+        &place("db/shop.df", &shop, "\"stamp\"", 0),
+        "seal",
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        read(&root, "a.p"),
+        "FOR EACH seal:\n  DISPLAY seal.stamp shop.seal.stamp.\nEND.\n\
+         DEFINE VARIABLE v LIKE seal.stamp.\nDEFINE VARIABLE w LIKE shop.seal.stamp.\n"
+    );
+
+    let (_dir, root) = project(CONFIG, &[("db/shop.df", &shop), ("a.p", program)]);
+    let out = rename(
+        &root,
+        &place("db/shop.df", &shop, "\"stamp\"", 1),
+        "mark",
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        read(&root, "a.p"),
+        "FOR EACH stamp:\n  DISPLAY stamp.mark shop.stamp.mark.\nEND.\n\
+         DEFINE VARIABLE v LIKE stamp.mark.\nDEFINE VARIABLE w LIKE shop.stamp.mark.\n"
+    );
+}
+
+/// An alias and `DICTDB` name a database in a validation expression as they do
+/// in code. Each database has the table, so only the qualifier says which one.
+#[test]
+fn a_validation_expression_that_writes_an_alias_of_the_database_refuses() {
+    let config = format!("{TWO}aliases = {{ app = \"dba\" }}\n");
+    let dba = dump(&[("acct", "code")]);
+    let with_expression = |expression: &str| {
+        dump(&[("acct", "num")]).replace(
+            "  ORDER 10\n",
+            &format!("  ORDER 10\n  VALEXP \"{expression}\"\n"),
+        )
+    };
+    for expression in [
+        "CAN-FIND(FIRST app.acct)",
+        "CAN-FIND(FIRST dictdb.acct)",
+        "CAN-FIND(FIRST APP.acct WHERE app.acct.code = '')",
+    ] {
+        let dbb = with_expression(expression);
+        let files = [
+            ("db/dba.df", dba.as_str()),
+            ("db/dbb.df", &dbb),
+            ("a.p", "FIND FIRST dba.acct NO-LOCK.\n"),
+        ];
+        let (_dir, root) = project(&config, &files);
+        refused(&root, ("a.p", "acct"), "ledger", "of another database");
+    }
+    let dbb = with_expression("CAN-FIND(FIRST dbb.acct)");
+    let files = [
+        ("db/dba.df", dba.as_str()),
+        ("db/dbb.df", &dbb),
+        ("a.p", "FIND FIRST dba.acct NO-LOCK.\n"),
+    ];
+    let (_dir, root) = project(&config, &files);
+    goes_through(&root, ("a.p", "acct"), "ledger");
+    assert_eq!(read(&root, "db/dbb.df"), dbb);
+}
+
+#[test]
+fn with_two_databases_a_field_with_no_label_gets_the_note_about_it() {
+    let dba = dump(&[("acct", "code")]);
+    let dbb = dump(&[("acct", "code")]).replace("  ORDER 10\n", "  LABEL \"Code\"\n  ORDER 10\n");
+    let (_dir, root) = project(TWO, &[("db/dba.df", &dba), ("db/dbb.df", &dbb)]);
+    let note = "the field has no label, so a widget shows `kind` as its label";
+    let out = rename_in(&root, &place("db/dbb.df", &dbb, "\"code\"", 0), "kind");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(!stderr(&out).contains(note), "{}", stderr(&out));
+    let out = rename_in(&root, &place("db/dba.df", &dba, "\"code\"", 0), "kind");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stderr(&out).contains(note), "{}", stderr(&out));
+}
+
+/// `customer name` is a record and then a variable: only a period makes a field.
+#[test]
+fn a_variable_after_an_uncertain_record_name_is_not_its_field() {
+    let ledger = dump(&[("customer", "name")]);
+    let stock = dump(&[("item", "code")]);
+    let program = "FIND FIRST customer NO-LOCK.\n\
+        DEFINE VARIABLE name AS CHARACTER NO-UNDO.\nDISPLAY customer name.\n\
+        DISPLAY customer.name.\n";
+    let (_dir, root) = project(
+        THREE,
+        &[
+            ("db/ledger.df", &ledger),
+            ("db/stock.df", &stock),
+            ("a.p", program),
+        ],
+    );
+    goes_through(&root, ("db/ledger.df", "\"name\""), "nickname");
+    assert_eq!(
+        read(&root, "a.p"),
+        program.replace("customer.name", "customer.nickname")
+    );
+}
+
+/// The database `ord` holds the table `order`, and `o` is its alias: both
+/// names start the table's name, and neither abbreviates it.
+#[test]
+fn a_qualifier_that_starts_the_table_name_is_no_abbreviation_of_it() {
+    let config = "[workspace]\nname = \"shop\"\n\
+        [workspace.sources]\ninclude_paths = [\".\"]\n\
+        [workspace.schema]\nfiles = [\"db/ord.df\", \"db/dbb.df\"]\n\
+        [workspace.preprocessor]\ndatabases = [\"ord\", \"dbb\"]\naliases = { o = \"ord\" }\n";
+    let ord = dump(&[("order", "ordnum")]);
+    let other = dump(&[("item", "code")]);
+    let program = "FIND FIRST ord.order NO-LOCK.\nDISPLAY ord.order.ordnum.\n\
+        DEFINE BUFFER b FOR o.order.\nDISPLAY o.order.ordnum.\n";
+    let (_dir, root) = project(
+        config,
+        &[("db/ord.df", &ord), ("db/dbb.df", &other), ("a.p", program)],
+    );
+    goes_through(&root, ("db/ord.df", "\"order\""), "purchase");
+    assert_eq!(read(&root, "a.p"), program.replace(".order", ".purchase"));
+    goes_through(&root, ("db/ord.df", "\"ordnum\""), "serial");
+    assert_eq!(
+        read(&root, "a.p"),
+        program
+            .replace(".order", ".purchase")
+            .replace("ordnum", "serial")
+    );
 }

@@ -777,6 +777,11 @@ fn other_database_file(
     let Some(old_ref) = object_ref(&object, names.old) else {
         return;
     };
+    let changed: Vec<DatabaseId> = names
+        .objects
+        .iter()
+        .filter_map(|object| database_of(schema, object))
+        .collect();
     let own = held.iter().all(|database| {
         let database = schema.databases().get(database.index());
         database.is_some_and(|database| {
@@ -791,12 +796,7 @@ fn other_database_file(
             .get(place.span.start as usize..place.span.end as usize)
             .unwrap_or_default()
             .trim();
-        let folded = expression.to_ascii_lowercase();
-        let qualified = names.objects.iter().any(|object| {
-            object.apart().0.is_some_and(|database| {
-                folded.contains(&format!("{}.", database.to_ascii_lowercase()))
-            })
-        });
+        let qualified = writes_qualifier_of(schema, expression, &changed);
         if qualified || !own {
             reasons.push(format!(
                 "{}:{} holds `{}` in a validation expression of another database that the rename \
@@ -807,6 +807,20 @@ fn other_database_file(
             ));
         }
     }
+}
+
+/// Whether `expression` writes a qualifier that names a database of `changed`:
+/// a logical name, an alias or `DICTDB`, as ABL source reads them.
+fn writes_qualifier_of(schema: &Schema, expression: &str, changed: &[DatabaseId]) -> bool {
+    let part_of_name = |c: char| c.is_alphanumeric() || "_-#$%&.".contains(c);
+    expression.split(|c| !part_of_name(c)).any(|word| {
+        word.rsplit_once('.').is_some_and(|(qualifiers, _)| {
+            qualifiers.split('.').any(|qualifier| {
+                let database = schema.database_named(&fold_atom(qualifier));
+                database.is_some_and(|database| changed.contains(&database))
+            })
+        })
+    })
 }
 
 /// The edit of one file that names the object. In place it is the edit of the
@@ -1346,8 +1360,7 @@ fn label_changes(schema: &Schema, object: &SchemaObject) -> bool {
     let SchemaObject::Field { table, field } = object else {
         return false;
     };
-    schema
-        .table(table)
+    find_table(schema, table)
         .and_then(|def| def.field(field))
         .is_some_and(|found| {
             found.label.as_deref().is_none_or(str::is_empty)

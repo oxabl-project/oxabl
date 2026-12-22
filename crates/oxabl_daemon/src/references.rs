@@ -871,7 +871,7 @@ impl Pending {
 
 /// Test builds only: write what the work of `label` counted, in the lines that
 /// `oxabl` prints for `OXABL_TEST_TALLY`.
-fn report_tally(label: &str) {
+pub fn report_tally(label: &str) {
     if oxabl_common::INJECTION_ENABLED
         && std::env::var_os("OXABL_TEST_TALLY").is_some()
         && let Some(counts) = oxabl_common::test_tally::counts()
