@@ -17,7 +17,11 @@ use crate::{Schema, TableId, fold_atom};
 
 mod form;
 mod of;
+mod operands;
 pub use form::{Cell, Operand, StatementForm, TriggerEvent, cell};
+pub use operands::{
+    OPERANDS_MAX, StatementOperands, TableOperand, range_operands, range_owner, statement_operands,
+};
 
 /// The most names that one unit binds, levels that one unit nests, entries of
 /// one name and marks of the main block. Past it every later lookup is
