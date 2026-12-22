@@ -549,7 +549,7 @@ fn mb13_to_mb33_abbreviations_triggers_and_members() {
     let query = analyzed("CLASS c:\nDEFINE QUERY qq FOR acct.\nEND CLASS.", &schema);
     assert!(
         matches!(
-            query.operand_resolutions.values().next(),
+            query.operand_resolutions().values().next(),
             Some((TableResolution::Ambiguous { .. }, _))
         ),
         "MB24"

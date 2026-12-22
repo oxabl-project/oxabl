@@ -301,8 +301,8 @@ fn walk(schema: &Schema, source: &str) -> (Vec<Meaning>, Vec<Diagnostic>) {
 
     let mut uses: Vec<(u32, u8, Meaning)> = Vec::new();
     for (kind, resolutions) in [
-        (0, &semantic.table_resolutions),
-        (1, &semantic.operand_resolutions),
+        (0, semantic.table_resolutions()),
+        (1, semantic.operand_resolutions()),
     ] {
         for (span, (resolution, _)) in resolutions {
             let meaning = match resolution {
@@ -318,7 +318,7 @@ fn walk(schema: &Schema, source: &str) -> (Vec<Meaning>, Vec<Diagnostic>) {
             uses.push((span.start, kind, meaning));
         }
     }
-    for (span, (resolution, _)) in &semantic.sequence_resolutions {
+    for (span, (resolution, _)) in semantic.sequence_resolutions() {
         let meaning = match resolution {
             SequenceResolution::Ambiguous { candidates, .. } => {
                 Meaning::Ambiguous(candidates.iter().map(|id| format!("{id:?}")).collect())

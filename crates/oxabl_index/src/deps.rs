@@ -944,7 +944,7 @@ fn completeness(inputs: &EdgeInputs<'_>) -> Completeness {
     if !inputs.unreadable_includes.is_empty() {
         reasons.push(DegradedReason::UnreadableInclude);
     }
-    if inputs.semantic.operands_truncated {
+    if inputs.semantic.operands_truncated() {
         reasons.push(DegradedReason::TooManyOperands);
     }
     Completeness::from_reasons(reasons)
@@ -1369,9 +1369,9 @@ fn lookup_edge(key: &LookupKey, sites: Sites) -> DependencyEdge {
 fn table_name_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
     let semantic = inputs.semantic;
     let answers = semantic
-        .table_resolutions
+        .table_resolutions()
         .iter()
-        .chain(&semantic.operand_resolutions);
+        .chain(semantic.operand_resolutions());
     for (span, (resolution, key)) in answers {
         let sites = sites_of(inputs, VirtualSpan::new(span.start, span.end));
         out.push(lookup_edge(key, sites));
@@ -1404,16 +1404,16 @@ fn table_name_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
             );
         }
     }
-    for (span, key) in &semantic.unanswered_lookups {
+    for (span, key) in semantic.unanswered_lookups() {
         let sites = sites_of(inputs, VirtualSpan::new(span.start, span.end));
         out.push(lookup_edge(key, sites));
     }
-    for qualifier in &semantic.field_qualifiers {
+    for qualifier in semantic.field_qualifiers() {
         let text = qualifier_target(qualifier.as_str());
         let target = EdgeTarget::SchemaLookup(IndexName::new(&text));
         out.push(edge(EdgeKind::SchemaLookup, target, (None, None)));
     }
-    if semantic.operands_truncated {
+    if semantic.operands_truncated() {
         let target = EdgeTarget::any_table();
         out.push(edge(EdgeKind::SchemaTable, target, (None, None)));
     }
@@ -1421,7 +1421,7 @@ fn table_name_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
 
 /// [`table_name_edges`] for the sequence names.
 fn sequence_name_edges(inputs: &EdgeInputs<'_>, out: &mut Vec<DependencyEdge>) {
-    for (span, (resolution, key)) in &inputs.semantic.sequence_resolutions {
+    for (span, (resolution, key)) in inputs.semantic.sequence_resolutions() {
         let sites = sites_of(inputs, VirtualSpan::new(span.start, span.end));
         out.push(lookup_edge(key, sites));
         let (sequences, truncated): (&[SequenceId], bool) = match resolution {

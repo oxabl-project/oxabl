@@ -199,10 +199,12 @@ impl ResolveWalker<'_> {
         let is_record = matches!(
             self.references.get(qualifier),
             Some(Resolution::Resolved(symbol)) if self.is_record(*symbol)
-        ) || self
-            .lazy
-            .as_ref()
-            .is_some_and(|lazy| lazy.records.table_resolutions.contains_key(&x_span));
+        ) || self.lazy.as_ref().is_some_and(|lazy| {
+            lazy.records
+                .databases()
+                .table_resolutions
+                .contains_key(&x_span)
+        });
         if is_record {
             self.records().field_qualifiers.insert(fold_atom(x));
         }

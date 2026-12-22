@@ -508,7 +508,7 @@ impl Navigation<'_, '_> {
         // Filled with two or more databases only.
         self.model
             .semantic
-            .table_resolutions
+            .table_resolutions()
             .iter()
             .filter(|(span, _)| is_wanted(span))
             .map(|(_, (resolution, _))| resolution)
@@ -1728,7 +1728,7 @@ impl Navigation<'_, '_> {
                 end: symbol.name_span.end,
             };
             let (SequenceResolution::One(id), _) =
-                self.model.semantic.sequence_resolutions.get(&first_use)?
+                self.model.semantic.sequence_resolutions().get(&first_use)?
             else {
                 return None;
             };

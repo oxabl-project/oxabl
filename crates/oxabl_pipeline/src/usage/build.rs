@@ -643,13 +643,13 @@ impl<'a> Builder<'a> {
     /// pass resolved, in the order of the source.
     fn resolve_names(&mut self, semantic: &'a Semantic) {
         let resolutions = semantic
-            .table_resolutions
+            .table_resolutions()
             .iter()
-            .chain(&semantic.operand_resolutions);
+            .chain(semantic.operand_resolutions());
         for (&span, (resolution, key)) in resolutions {
             let part = self.name_part(span, key);
             let dot = self.text(span).contains('.');
-            let how = match (semantic.table_bindings.get(&span), resolution) {
+            let how = match (semantic.table_bindings().get(&span), resolution) {
                 (Some(binding), TableResolution::One(id)) if binds(binding, *id) => NameHow::Bound,
                 _ if dot => NameHow::Qualified,
                 _ => NameHow::Unqualified,
@@ -718,7 +718,7 @@ impl<'a> Builder<'a> {
     /// later layout may add for a qualifier that names none.
     fn table_lookups(&mut self, effects: &FileEffects, semantic: &Semantic, name: &Name<'_>) {
         let answered = answered_table(name.resolution);
-        let binding = semantic.table_bindings.get(&name.span);
+        let binding = semantic.table_bindings().get(&name.span);
         let binding = binding.cloned().unwrap_or(Binding::None);
         let at = (name.span, name.part);
         if let TableResolution::NotKnown {
@@ -735,7 +735,7 @@ impl<'a> Builder<'a> {
     /// The lookup rows of the sequence names and of the names that nothing
     /// answered, and the doubts of the sequence names.
     fn other_lookups(&mut self, effects: &FileEffects, semantic: &Semantic) {
-        let mut sequences: Vec<_> = semantic.sequence_resolutions.iter().collect();
+        let mut sequences: Vec<_> = semantic.sequence_resolutions().iter().collect();
         sequences.sort_unstable_by_key(|(span, _)| (span.start, span.end));
         for (&span, (resolution, key)) in sequences {
             let part = self.name_part(span, key);
@@ -743,7 +743,7 @@ impl<'a> Builder<'a> {
             self.lookup_row(effects, (span, part), key, (answered, Binding::None));
             self.sequence_doubt(effects, (span, part), resolution);
         }
-        let mut unanswered: Vec<_> = semantic.unanswered_lookups.iter().collect();
+        let mut unanswered: Vec<_> = semantic.unanswered_lookups().iter().collect();
         // One span can ask in two scopes.
         unanswered.sort_unstable_by(|(a, x), (b, y)| {
             (a.start, a.end, key_order(x)).cmp(&(b.start, b.end, key_order(y)))

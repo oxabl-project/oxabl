@@ -39,7 +39,7 @@ pub(super) fn check(
     // `x.y` can have two readings, the record `x` and the record `y` of the
     // database `x`. The scope analysis binds one of them.
     let mut readings: BTreeMap<u32, Vec<_>> = BTreeMap::new();
-    for (span, found) in &semantic.table_resolutions {
+    for (span, found) in semantic.table_resolutions() {
         readings.entry(span.start).or_default().push((*span, found));
     }
     for (start, readings) in readings {
@@ -99,10 +99,10 @@ pub(super) fn check(
 /// The bindings replayed to a record name give it what the pass gave it.
 fn replayed(source: &str, schema: &Schema, semantic: &Semantic) {
     let names = semantic
-        .table_resolutions
+        .table_resolutions()
         .keys()
-        .chain(semantic.operand_resolutions.keys())
-        .chain(semantic.table_bindings.keys());
+        .chain(semantic.operand_resolutions().keys())
+        .chain(semantic.table_bindings().keys());
     for span in names {
         let written = &source[span.start as usize..span.end as usize];
         if written.contains(['.', '"', '\'']) {
@@ -116,7 +116,7 @@ fn replayed(source: &str, schema: &Schema, semantic: &Semantic) {
             Binding::None => found.shadow,
             binding => binding,
         };
-        let kept = semantic.table_bindings.get(span);
+        let kept = semantic.table_bindings().get(span);
         assert_eq!(
             &row,
             kept.unwrap_or(&Binding::None),

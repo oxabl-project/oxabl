@@ -61,8 +61,8 @@ use crate::builtin::{
 };
 use crate::call_modes::{OpenCall, may_write_back, written_node};
 use crate::database_names::{
-    ResolveRecords, SequenceResolution, TableResolution, abbreviates, certain_table,
-    could_name_a_table, runtime_table_use, sequence_use, table_use,
+    DatabaseRecords, ResolveRecords, SequenceResolution, TableResolution, abbreviates,
+    certain_table, could_name_a_table, runtime_table_use, sequence_use, table_use,
 };
 use crate::dotnet::{DotnetExpr, DotnetRole, MemberJudgement, judge_member};
 use crate::index::builtin_type_named;
@@ -9415,7 +9415,7 @@ impl<'a> ResolveWalker<'a> {
         let resolved = self
             .lazy
             .as_ref()
-            .and_then(|lazy| lazy.records.table_resolutions.get(&target.span));
+            .and_then(|lazy| lazy.records.databases().table_resolutions.get(&target.span));
         // A name that a buffer or temp-table in scope answers has none.
         let table = match resolved {
             Some((TableResolution::One(table), _)) => Some(*table),
@@ -9446,7 +9446,7 @@ impl<'a> ResolveWalker<'a> {
         let resolved = self
             .lazy
             .as_ref()
-            .and_then(|lazy| lazy.records.table_resolutions.get(&like.span));
+            .and_then(|lazy| lazy.records.databases().table_resolutions.get(&like.span));
         // A name that a temp-table in scope answers has none.
         let table = match resolved {
             Some((TableResolution::One(table), _)) => Some(*table),
@@ -10065,8 +10065,9 @@ impl<'a> ResolveWalker<'a> {
         found
     }
 
-    fn records(&mut self) -> &mut ResolveRecords {
-        &mut self.lazy.get_or_insert_with(Default::default).records
+    fn records(&mut self) -> &mut DatabaseRecords {
+        let lazy = self.lazy.get_or_insert_with(Default::default);
+        lazy.records.databases_mut()
     }
 
     /// Keep an answer that no lookup gave: the field-position order found
@@ -10116,7 +10117,11 @@ impl<'a> ResolveWalker<'a> {
             });
         if row != Binding::None {
             let lazy = self.lazy.get_or_insert_with(Default::default);
-            lazy.records.table_bindings.entry(span).or_insert(row);
+            lazy.records
+                .databases_mut()
+                .table_bindings
+                .entry(span)
+                .or_insert(row);
         }
         let includer = self.ctx.source_context.is_include_fragment() && self.in_main_block;
         let resolution = match bound_resolution(schema, written, binding) {
@@ -10258,7 +10263,7 @@ impl<'a> ResolveWalker<'a> {
         if let Some(lazy) = self.lazy.as_mut()
             && let Some(driver) = lazy.driver.as_deref_mut()
         {
-            lazy.records.binding_log = std::mem::take(&mut driver.log);
+            lazy.records.databases_mut().binding_log = std::mem::take(&mut driver.log);
         }
     }
 
@@ -10433,9 +10438,15 @@ impl<'a> ResolveWalker<'a> {
             && let Some(found) = self.multi_resolve(written, operand.span, LookupKind::Record)
         {
             let lazy = self.lazy.get_or_insert_with(Default::default);
-            lazy.records.operand_resolutions.insert(operand.span, found);
+            lazy.records
+                .databases_mut()
+                .operand_resolutions
+                .insert(operand.span, found);
             if names_a_table(form, operand.place, &operand.written) {
-                lazy.records.table_operands.insert(operand.span);
+                lazy.records
+                    .databases_mut()
+                    .table_operands
+                    .insert(operand.span);
             }
         }
         if let Some(driver) = self.driver() {

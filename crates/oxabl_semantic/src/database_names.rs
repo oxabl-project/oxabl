@@ -8,7 +8,7 @@ use oxabl_schema::{
     Binding, Candidates, DatabaseScope, KeyScope, Lookup, LookupKey, LookupKind, NotKnownReason,
     Schema, SequenceAnswer, SequenceId, TableAnswer, TableId, fold_atom,
 };
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::binding_driver::bound_resolution;
 use crate::binding_log::BindingLog;
@@ -376,6 +376,7 @@ impl QualifiedKeys {
                 .entry(id)
                 .or_insert_with(|| schema.qualified_key(id).clone());
         };
+        let records = records.databases();
         let answers = records
             .table_resolutions
             .values()
@@ -418,24 +419,62 @@ impl QualifiedKeys {
 /// The side tables that the resolve pass fills beside its per-node tables.
 #[derive(Debug, Default)]
 pub struct ResolveRecords {
+    /// [`Semantic::lookups`](crate::Semantic::lookups).
+    pub lookups: Vec<SemanticLookup>,
+    /// Made on the first write, so that a file of a schema of one database
+    /// does not pay for the maps.
+    databases: Option<Box<DatabaseRecords>>,
+}
+
+impl ResolveRecords {
+    /// Empty tables when nothing was written.
+    pub(crate) fn databases(&self) -> &DatabaseRecords {
+        self.databases.as_deref().unwrap_or(&NO_DATABASE_RECORDS)
+    }
+
+    pub(crate) fn databases_mut(&mut self) -> &mut DatabaseRecords {
+        self.databases.get_or_insert_with(Default::default)
+    }
+}
+
+/// The side tables of a schema of two or more databases.
+#[derive(Debug, Default)]
+pub(crate) struct DatabaseRecords {
     /// [`Semantic::bindings_at`](crate::Semantic::bindings_at).
     pub(crate) binding_log: BindingLog,
     /// [`Semantic::operands_truncated`](crate::Semantic::operands_truncated).
-    pub operands_truncated: bool,
-    /// [`Semantic::lookups`](crate::Semantic::lookups).
-    pub lookups: Vec<SemanticLookup>,
+    pub(crate) operands_truncated: bool,
     /// [`Semantic::table_resolutions`](crate::Semantic::table_resolutions).
-    pub table_resolutions: FxHashMap<Span, (TableResolution, LookupKey)>,
+    pub(crate) table_resolutions: FxHashMap<Span, (TableResolution, LookupKey)>,
     /// [`Semantic::operand_resolutions`](crate::Semantic::operand_resolutions).
-    pub operand_resolutions: FxHashMap<Span, (TableResolution, LookupKey)>,
+    pub(crate) operand_resolutions: FxHashMap<Span, (TableResolution, LookupKey)>,
     /// [`Semantic::table_operands`](crate::Semantic::table_operands).
-    pub table_operands: FxHashSet<Span>,
+    pub(crate) table_operands: FxHashSet<Span>,
     /// [`Semantic::table_bindings`](crate::Semantic::table_bindings).
-    pub table_bindings: FxHashMap<Span, oxabl_schema::Binding>,
+    pub(crate) table_bindings: FxHashMap<Span, oxabl_schema::Binding>,
     /// [`Semantic::sequence_resolutions`](crate::Semantic::sequence_resolutions).
-    pub sequence_resolutions: FxHashMap<Span, (SequenceResolution, LookupKey)>,
+    pub(crate) sequence_resolutions: FxHashMap<Span, (SequenceResolution, LookupKey)>,
     /// [`Semantic::unanswered_lookups`](crate::Semantic::unanswered_lookups).
-    pub unanswered_lookups: FxHashSet<(Span, LookupKey)>,
+    pub(crate) unanswered_lookups: FxHashSet<(Span, LookupKey)>,
     /// [`Semantic::field_qualifiers`](crate::Semantic::field_qualifiers).
-    pub field_qualifiers: FxHashSet<OxablAtom>,
+    pub(crate) field_qualifiers: FxHashSet<OxablAtom>,
+    /// [`Semantic::qualified_keys`](crate::Semantic::qualified_keys), made
+    /// after the passes.
+    pub(crate) qualified_keys: QualifiedKeys,
 }
+
+static NO_DATABASE_RECORDS: DatabaseRecords = DatabaseRecords {
+    binding_log: BindingLog::EMPTY,
+    operands_truncated: false,
+    table_resolutions: FxHashMap::with_hasher(FxBuildHasher),
+    operand_resolutions: FxHashMap::with_hasher(FxBuildHasher),
+    table_operands: FxHashSet::with_hasher(FxBuildHasher),
+    table_bindings: FxHashMap::with_hasher(FxBuildHasher),
+    sequence_resolutions: FxHashMap::with_hasher(FxBuildHasher),
+    unanswered_lookups: FxHashSet::with_hasher(FxBuildHasher),
+    field_qualifiers: FxHashSet::with_hasher(FxBuildHasher),
+    qualified_keys: QualifiedKeys {
+        tables: FxHashMap::with_hasher(FxBuildHasher),
+        sequences: FxHashMap::with_hasher(FxBuildHasher),
+    },
+};

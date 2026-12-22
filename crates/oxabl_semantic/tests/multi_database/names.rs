@@ -113,7 +113,7 @@ fn mn01_to_mn10_a_record_name_and_its_qualifier() {
     );
     // The table of a query is in the side table of operands.
     let query = analyzed("DEFINE QUERY q FOR acct.", &schema);
-    let found: Vec<_> = query.operand_resolutions.values().collect();
+    let found: Vec<_> = query.operand_resolutions().values().collect();
     assert!(
         matches!(found.as_slice(), [(TableResolution::Ambiguous { .. }, _)]),
         "MN10 query: {found:?}"
@@ -616,7 +616,7 @@ fn mn29_a_bare_name_of_two_tables_is_the_field_of_a_record_in_scope() {
     for source in [choose.as_str(), by] {
         let semantic = analyzed(source, &schema);
         let ambiguous = semantic
-            .operand_resolutions
+            .operand_resolutions()
             .values()
             .filter(|(found, _)| matches!(found, TableResolution::Ambiguous { .. }));
         assert_eq!(ambiguous.count(), 0, "{source}");

@@ -2021,7 +2021,7 @@ impl Navigation<'_, '_> {
             start: span.start,
             end: span.end,
         };
-        let (resolution, _) = self.model.semantic.sequence_resolutions.get(&span)?;
+        let (resolution, _) = self.model.semantic.sequence_resolutions().get(&span)?;
         let (ids, certain): (&[SequenceId], bool) = match resolution {
             SequenceResolution::One(id) => (std::slice::from_ref(id), true),
             SequenceResolution::Uncertain { best, .. } => (std::slice::from_ref(best), false),
@@ -2052,7 +2052,7 @@ impl Navigation<'_, '_> {
         oxabl_common::test_tally::count(oxabl_common::test_tally::UNSETTLED_WALK);
         let semantic = &self.model.semantic;
         let records: HashMap<u32, (TableId, bool)> = semantic
-            .table_resolutions
+            .table_resolutions()
             .iter()
             .filter_map(|(span, (resolution, _))| {
                 let TableResolution::Uncertain { best, reason } = resolution else {
@@ -2094,9 +2094,9 @@ impl Navigation<'_, '_> {
         }
         let semantic = &self.model.semantic;
         let answers = semantic
-            .table_resolutions
+            .table_resolutions()
             .iter()
-            .chain(&semantic.operand_resolutions);
+            .chain(semantic.operand_resolutions());
         let listed = answers.filter_map(|(span, (resolution, _))| {
             let candidates: &[TableId] = match resolution {
                 TableResolution::Ambiguous { candidates, .. } => candidates,

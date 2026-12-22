@@ -143,7 +143,7 @@ fn key_text(key: &LookupKey) -> String {
 
 /// Each sequence resolution as `written: answer | key`, in source order.
 fn sequences(source: &str, semantic: &Semantic, schema: &Schema) -> Vec<String> {
-    let mut entries: Vec<_> = semantic.sequence_resolutions.iter().collect();
+    let mut entries: Vec<_> = semantic.sequence_resolutions().iter().collect();
     entries.sort_by_key(|(span, _)| span.start);
     entries
         .into_iter()
@@ -363,7 +363,7 @@ fn table_names(schema: &Schema, ids: &[TableId]) -> String {
 
 /// Each table resolution as `written: answer | key`, in source order.
 fn records(source: &str, semantic: &Semantic, schema: &Schema) -> Vec<String> {
-    let mut entries: Vec<_> = semantic.table_resolutions.iter().collect();
+    let mut entries: Vec<_> = semantic.table_resolutions().iter().collect();
     entries.sort_by_key(|(span, _)| (span.start, span.end));
     entries
         .into_iter()
@@ -621,8 +621,8 @@ fn one_database_keeps_no_table_resolution() {
     );
     let source = "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nCREATE BUFFER h FOR TABLE \"acct\".";
     let semantic = analyze(source, &schema);
-    assert!(semantic.table_resolutions.is_empty());
-    assert!(semantic.unanswered_lookups.is_empty());
+    assert!(semantic.table_resolutions().is_empty());
+    assert!(semantic.unanswered_lookups().is_empty());
 }
 
 #[test]
@@ -983,7 +983,7 @@ fn a_lookup_row_records_what_the_bindings_gave() {
     let source = "FIND FIRST dbb.acct.\nFIND FIRST acct.\nFIND FIRST onlya.\nFIND FIRST onlya.";
     let semantic = analyze(source, &schema);
     let mut bound: Vec<(u32, &str)> = semantic
-        .table_bindings
+        .table_bindings()
         .iter()
         .map(|(span, binding)| match binding {
             Binding::Bound(id) => (span.start, schema.qualified_name(*id)),
@@ -1059,7 +1059,7 @@ fn an_operand_that_only_the_text_holds_names_its_table() {
     let operands = |source: &str| -> Vec<String> {
         let semantic = analyze(source, &schema);
         let mut found: Vec<_> = semantic
-            .operand_resolutions
+            .operand_resolutions()
             .iter()
             .map(|(span, (resolution, _))| {
                 let written = &source[span.start as usize..span.end as usize];
@@ -1130,7 +1130,7 @@ fn database_and_table() -> Schema {
 /// fields of records.
 fn other_keys(semantic: &Semantic) -> (Vec<String>, Vec<&str>) {
     let mut keys: Vec<String> = semantic
-        .unanswered_lookups
+        .unanswered_lookups()
         .iter()
         .map(|(_, key)| {
             let kind = if key.kind == LookupKind::FieldPosition {
@@ -1143,7 +1143,7 @@ fn other_keys(semantic: &Semantic) -> (Vec<String>, Vec<&str>) {
         .collect();
     keys.sort();
     let mut qualifiers: Vec<&str> = semantic
-        .field_qualifiers
+        .field_qualifiers()
         .iter()
         .map(|qualifier| qualifier.as_str())
         .collect();
@@ -1253,7 +1253,7 @@ fn a_dictdb_or_an_alias_qualifier_reads_a_record() {
     ] {
         let semantic = analyze(source, &schema);
         assert_eq!(records(source, &semantic, &schema), [entry], "{source}");
-        let (_, key) = semantic.table_resolutions.values().next().unwrap();
+        let (_, key) = semantic.table_resolutions().values().next().unwrap();
         assert_eq!(key.kind, LookupKind::FieldPosition, "{source}");
     }
 }
@@ -1364,7 +1364,7 @@ fn a_part_of_a_longer_chain_is_no_field_position() {
         let semantic = analyze(source, &schema);
         assert!(
             !semantic
-                .table_resolutions
+                .table_resolutions()
                 .values()
                 .any(|(_, key)| key.written.as_str() == "acct"),
             "{source}"
@@ -1382,7 +1382,7 @@ fn a_table_operand_under_a_database_is_that_record() {
     let source = "DEFINE QUERY q FOR dbb.acct.";
     let semantic = analyze(source, &schema);
     let found: Vec<_> = semantic
-        .operand_resolutions
+        .operand_resolutions()
         .values()
         .map(|(resolution, _)| resolution.clone())
         .collect();
@@ -1561,7 +1561,7 @@ fn a_literal_of_create_buffer_is_a_run_time_name() {
         let semantic = analyze(source, &schema);
         assert!(
             semantic
-                .table_resolutions
+                .table_resolutions()
                 .values()
                 .all(|(_, key)| key.kind == LookupKind::Runtime),
             "{source}"
@@ -1577,7 +1577,7 @@ fn a_literal_of_create_buffer_takes_no_abbreviation_and_no_binding() {
     assert_eq!(run_time(&schema, source), [""; 0]);
     let source = format!("DEFINE VARIABLE h AS HANDLE NO-UNDO.\n{source}");
     let semantic = analyze(&source, &schema);
-    assert_eq!(semantic.unanswered_lookups.len(), 1);
+    assert_eq!(semantic.unanswered_lookups().len(), 1);
     // The connection order answers, not the buffer that a statement bound.
     let source = "FIND FIRST dbb.acct.\nCREATE BUFFER h FOR TABLE \"acct\".\nMESSAGE acct.kb.";
     let semantic = analyze(source, &schema);

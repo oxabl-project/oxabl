@@ -43,7 +43,7 @@ fn row(span: Span, r#use: &'static str, answer: Answer<'_>) -> DatabaseResolutio
 }
 
 fn table_answer<'a>(sem: &'a Semantic, resolution: &TableResolution) -> Answer<'a> {
-    let keys = &sem.qualified_keys.tables;
+    let keys = &sem.qualified_keys().tables;
     let (answer, ids, reason, truncated) = match resolution {
         TableResolution::One(id) => ("one", std::slice::from_ref(id), None, false),
         TableResolution::Uncertain { best, reason } => (
@@ -72,7 +72,7 @@ fn table_answer<'a>(sem: &'a Semantic, resolution: &TableResolution) -> Answer<'
 }
 
 fn sequence_answer<'a>(sem: &'a Semantic, resolution: &SequenceResolution) -> Answer<'a> {
-    let keys = &sem.qualified_keys.sequences;
+    let keys = &sem.qualified_keys().sequences;
     let (answer, ids, reason, truncated) = match resolution {
         SequenceResolution::One(id) => ("one", std::slice::from_ref(id), None, false),
         SequenceResolution::Uncertain { best, reason } => (
@@ -118,15 +118,15 @@ fn reason_str(reason: NotKnownReason) -> &'static str {
 /// schema of two or more databases.
 pub(crate) fn add_database_resolutions(dump: &mut Value, sem: &Semantic) {
     let tables = sem
-        .table_resolutions
+        .table_resolutions()
         .iter()
         .map(|(span, (found, _))| row(*span, "table", table_answer(sem, found)));
     let operands = sem
-        .operand_resolutions
+        .operand_resolutions()
         .iter()
         .map(|(span, (found, _))| row(*span, "operand", table_answer(sem, found)));
     let sequences = sem
-        .sequence_resolutions
+        .sequence_resolutions()
         .iter()
         .map(|(span, (found, _))| row(*span, "sequence", sequence_answer(sem, found)));
     let mut rows: Vec<DatabaseResolutionRow> = tables.chain(operands).chain(sequences).collect();
@@ -139,7 +139,7 @@ pub(crate) fn add_database_resolutions(dump: &mut Value, sem: &Semantic) {
 
 /// The logical name of the database of a schema buffer or sequence.
 pub(crate) fn symbol_database(sem: &Semantic, symbol: &Symbol) -> Option<String> {
-    let keys = &sem.qualified_keys;
+    let keys = &sem.qualified_keys();
     let key = match symbol.kind {
         SymbolKind::Buffer => keys.tables.get(&symbol.table_id?)?,
         SymbolKind::Sequence => {
@@ -148,7 +148,7 @@ pub(crate) fn symbol_database(sem: &Semantic, symbol: &Symbol) -> Option<String>
                 start: symbol.name_span.start,
                 end: symbol.name_span.end,
             };
-            match sem.sequence_resolutions.get(&span)? {
+            match sem.sequence_resolutions().get(&span)? {
                 (SequenceResolution::One(id), _) => keys.sequences.get(id)?,
                 _ => return None,
             }

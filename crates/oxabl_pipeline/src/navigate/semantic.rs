@@ -293,12 +293,12 @@ impl Navigation<'_, '_> {
         let semantic = &self.model.semantic;
         // A table that its database lacks has a lookup and no resolution.
         let names = semantic
-            .table_resolutions
+            .table_resolutions()
             .keys()
             .map(|span| (span, true))
             .chain(
                 semantic
-                    .unanswered_lookups
+                    .unanswered_lookups()
                     .iter()
                     .map(|(span, _)| (span, false)),
             );

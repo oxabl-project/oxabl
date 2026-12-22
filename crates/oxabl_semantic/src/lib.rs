@@ -101,7 +101,9 @@ pub use types::{AblType, PrimitiveTy, ResolvedType};
 
 use oxabl_ast::{AstPools, NodeId, Span};
 use oxabl_common::{Diagnostic, FileId, LintSeverityMap, VirtualSpan};
+use oxabl_lexer::oxabl_atom::OxablAtom;
 use oxabl_schema::{LookupKey, Schema, SchemaRevision, TableId};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// What kind of source is being analyzed as the root buffer.
 ///
@@ -451,40 +453,8 @@ pub struct Semantic {
     /// The names that the source writes for tables and fields of the schema,
     /// in walk order; a name that is walked twice is listed twice.
     pub lookups: Vec<SemanticLookup>,
-    /// What each table name means in a schema of two or more databases, by the
-    /// span of the written name, with the key that a schema change reaches it
-    /// by. Empty with one database.
-    pub table_resolutions: rustc_hash::FxHashMap<Span, (TableResolution, LookupKey)>,
-    /// What each sequence use means in a schema of two or more databases, by
-    /// the span of the written name, with the key that a schema change reaches
-    /// it by. Empty with one database.
-    pub sequence_resolutions: rustc_hash::FxHashMap<Span, (SequenceResolution, LookupKey)>,
-    /// Each operand of a statement that names a table and that no node of the
-    /// AST holds, by its span. Empty with one database.
-    pub operand_resolutions: rustc_hash::FxHashMap<Span, (TableResolution, LookupKey)>,
-    /// The operands of [`operand_resolutions`](Self::operand_resolutions) that
-    /// their statement form names as a table. The others are words that may be
-    /// a table, which only a consumer that must not miss one reads.
-    pub table_operands: rustc_hash::FxHashSet<Span>,
-    /// What the bound default buffers give for each unqualified table name that
-    /// one binds. When an exact table name answered first, it is what they
-    /// would give. Empty with one database.
-    pub table_bindings: rustc_hash::FxHashMap<Span, oxabl_schema::Binding>,
-    /// The key of each lookup that answered no table or sequence, by the span
-    /// of the written name: a schema change may give it an answer. Empty with
-    /// one database.
-    pub unanswered_lookups: rustc_hash::FxHashSet<(Span, LookupKey)>,
-    /// The folded `x` of each field-position `x.y` where `x` is a record and
-    /// no database: a database or an alias `x` that a later layout adds could
-    /// take the name. Empty with one database.
-    pub field_qualifiers: rustc_hash::FxHashSet<oxabl_lexer::oxabl_atom::OxablAtom>,
-    /// A statement names more tables than oxabl reads, so the tables above are
-    /// not all that the file names. `false` with one database.
-    pub operands_truncated: bool,
-    /// The `db.name` of each id of the tables above and of the symbols. Empty
-    /// with one database.
-    pub qualified_keys: QualifiedKeys,
-    binding_log: binding_log::BindingLog,
+    /// [`ResolveRecords`], which holds the tables of several databases.
+    records: ResolveRecords,
 }
 
 /// A written name of a schema table or field, for a reader that counts uses.
@@ -519,6 +489,66 @@ pub enum Named {
 }
 
 impl Semantic {
+    /// What each table name means in a schema of two or more databases, by the
+    /// span of the written name, with the key that a schema change reaches it
+    /// by. Empty with one database.
+    pub fn table_resolutions(&self) -> &FxHashMap<Span, (TableResolution, LookupKey)> {
+        &self.records.databases().table_resolutions
+    }
+
+    /// What each sequence use means in a schema of two or more databases, by
+    /// the span of the written name, with the key that a schema change reaches
+    /// it by. Empty with one database.
+    pub fn sequence_resolutions(&self) -> &FxHashMap<Span, (SequenceResolution, LookupKey)> {
+        &self.records.databases().sequence_resolutions
+    }
+
+    /// Each operand of a statement that names a table and that no node of the
+    /// AST holds, by its span. Empty with one database.
+    pub fn operand_resolutions(&self) -> &FxHashMap<Span, (TableResolution, LookupKey)> {
+        &self.records.databases().operand_resolutions
+    }
+
+    /// The operands of [`operand_resolutions`](Self::operand_resolutions) that
+    /// their statement form names as a table. The others are words that may be
+    /// a table, which only a consumer that must not miss one reads.
+    pub fn table_operands(&self) -> &FxHashSet<Span> {
+        &self.records.databases().table_operands
+    }
+
+    /// What the bound default buffers give for each unqualified table name that
+    /// one binds. When an exact table name answered first, it is what they
+    /// would give. Empty with one database.
+    pub fn table_bindings(&self) -> &FxHashMap<Span, oxabl_schema::Binding> {
+        &self.records.databases().table_bindings
+    }
+
+    /// The key of each lookup that answered no table or sequence, by the span
+    /// of the written name: a schema change may give it an answer. Empty with
+    /// one database.
+    pub fn unanswered_lookups(&self) -> &FxHashSet<(Span, LookupKey)> {
+        &self.records.databases().unanswered_lookups
+    }
+
+    /// The folded `x` of each field-position `x.y` where `x` is a record and
+    /// no database: a database or an alias `x` that a later layout adds could
+    /// take the name. Empty with one database.
+    pub fn field_qualifiers(&self) -> &FxHashSet<OxablAtom> {
+        &self.records.databases().field_qualifiers
+    }
+
+    /// A statement names more tables than oxabl reads, so the tables above are
+    /// not all that the file names. `false` with one database.
+    pub fn operands_truncated(&self) -> bool {
+        self.records.databases().operands_truncated
+    }
+
+    /// The `db.name` of each id of the tables above and of the symbols. Empty
+    /// with one database.
+    pub fn qualified_keys(&self) -> &QualifiedKeys {
+        &self.records.databases().qualified_keys
+    }
+
     /// The bound default buffers at byte `offset` of the analyzed text, from
     /// what the file writes before it. `schema` is the one of the analysis.
     /// `None` with one database.
@@ -528,7 +558,7 @@ impl Semantic {
         offset: u32,
     ) -> Option<oxabl_schema::Bindings> {
         debug_assert_eq!(schema.revision(), self.schema_revision);
-        self.binding_log.replay(schema, offset)
+        self.records.databases().binding_log.replay(schema, offset)
     }
 
     /// The built-in types and member rows that the file uses, each sorted by id: what find
@@ -561,7 +591,7 @@ pub fn analyze_file_untyped(program: oxabl_ast::StmtList, ctx: &AnalysisContext)
 
 fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool) -> Semantic {
     let (scope_tree, mut symbols, mut diagnostics, declare_revision) = declare_pass(program, ctx);
-    let (mut references, mut types, resolve_diags, records) =
+    let (mut references, mut types, resolve_diags, mut records) =
         resolve_pass(program, ctx, &scope_tree, &mut symbols, declare_revision);
     diagnostics.extend(resolve_diags);
     if ctx.source_context.is_include_fragment() {
@@ -573,9 +603,11 @@ fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool
         diagnostics.extend(check_diags);
     }
     call_modes::settle(ctx.pools, &mut symbols, &references, &types);
-    let qualified_keys = QualifiedKeys::of(ctx.schema, &records, &symbols);
+    if ctx.schema.is_multi() {
+        let keys = QualifiedKeys::of(ctx.schema, &records, &symbols);
+        records.databases_mut().qualified_keys = keys;
+    }
     Semantic {
-        qualified_keys,
         scope_tree,
         symbols,
         references,
@@ -584,16 +616,8 @@ fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool
         index_revision: ctx.index.revision(),
         diagnostics,
         source_context: ctx.source_context,
-        lookups: records.lookups,
-        table_resolutions: records.table_resolutions,
-        sequence_resolutions: records.sequence_resolutions,
-        operand_resolutions: records.operand_resolutions,
-        table_operands: records.table_operands,
-        table_bindings: records.table_bindings,
-        unanswered_lookups: records.unanswered_lookups,
-        field_qualifiers: records.field_qualifiers,
-        operands_truncated: records.operands_truncated,
-        binding_log: records.binding_log,
+        lookups: std::mem::take(&mut records.lookups),
+        records,
     }
 }
 

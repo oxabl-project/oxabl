@@ -92,7 +92,7 @@ fn a_catalog_abbreviation_beside_a_user_table_is_not_known() {
     let schema = connected(&["dba", "dbb"], &[("dba", "_sequenx")], &[]);
     let source = "FIND FIRST _sequen.";
     let semantic = analyzed(source, &schema);
-    let found: Vec<_> = semantic.table_resolutions.values().collect();
+    let found: Vec<_> = semantic.table_resolutions().values().collect();
     let [
         (
             TableResolution::NotKnown {
@@ -122,7 +122,7 @@ fn a_long_list_of_candidates_is_cut() {
     let schema = load_texts(&[("dba", Some(many)), ("dbb", Some(other))], &[]);
     let source = "FIND FIRST xx.zz.";
     let semantic = analyzed(source, &schema);
-    let found: Vec<_> = semantic.table_resolutions.values().collect();
+    let found: Vec<_> = semantic.table_resolutions().values().collect();
     let [
         (
             TableResolution::NotKnown {
@@ -204,7 +204,7 @@ fn a_field_of_an_ambiguous_record_has_no_type() {
     let source = "FIND FIRST acct.\nDISPLAY acct.ka.";
     let semantic = analyzed(source, &schema);
     assert_eq!(answers(source, &semantic), ["acct=external", "ka=external"]);
-    let found: Vec<_> = semantic.table_resolutions.values().collect();
+    let found: Vec<_> = semantic.table_resolutions().values().collect();
     assert!(
         found
             .iter()
@@ -221,7 +221,7 @@ fn a_header_names_the_record_of_a_preselect_and_a_shared_query() {
     assert_eq!(field(&schema, preselect, "ka"), "resolved");
     let source = "DEFINE NEW SHARED QUERY qry FOR dbb.acct.";
     let semantic = analyzed(source, &schema);
-    let found: Vec<_> = semantic.operand_resolutions.values().collect();
+    let found: Vec<_> = semantic.operand_resolutions().values().collect();
     let [(TableResolution::One(id), key)] = found.as_slice() else {
         panic!("{found:?}");
     };
@@ -233,6 +233,6 @@ fn a_header_names_the_record_of_a_preselect_and_a_shared_query() {
 fn a_qualified_sequence_operand_records_no_lookup() {
     let schema = load(&[DBA, DBB], &[]);
     let semantic = analyzed("DISPLAY NEXT-VALUE(dbb.seqab).", &schema);
-    assert!(semantic.sequence_resolutions.is_empty());
-    assert!(semantic.unanswered_lookups.is_empty());
+    assert!(semantic.sequence_resolutions().is_empty());
+    assert!(semantic.unanswered_lookups().is_empty());
 }

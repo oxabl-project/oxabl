@@ -144,6 +144,11 @@ pub(crate) struct BindingLog {
 }
 
 impl BindingLog {
+    pub(crate) const EMPTY: BindingLog = BindingLog {
+        main: None,
+        entries: Vec::new(),
+    };
+
     /// Start a log and the bindings that it describes.
     pub(crate) fn start(main: UnitKind, opaque: bool) -> (Self, Bindings) {
         let log = BindingLog {

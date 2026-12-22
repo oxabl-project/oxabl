@@ -341,7 +341,7 @@ fn inherited_buffer_misses(table: &str, read: &str) -> Vec<String> {
     ctx.schema_loaded = true;
     let semantic = analyze_file(program.statements, &ctx);
 
-    assert!(semantic.table_resolutions.is_empty(), "{read}");
+    assert!(semantic.table_resolutions().is_empty(), "{read}");
     let mut misses: Vec<String> = semantic
         .references
         .iter()
@@ -523,14 +523,18 @@ fn no_fixture_fills_a_side_table_with_one_database() {
         let ctx = AnalysisContext::new(FileId::new(1), &source, &schema, &program.pools)
             .with_dropped_ranges(&program.dropped_ranges);
         let semantic = analyze_file(program.statements, &ctx);
-        assert!(semantic.table_resolutions.is_empty(), "{}", path.display());
         assert!(
-            semantic.operand_resolutions.is_empty(),
+            semantic.table_resolutions().is_empty(),
             "{}",
             path.display()
         );
         assert!(
-            semantic.sequence_resolutions.is_empty(),
+            semantic.operand_resolutions().is_empty(),
+            "{}",
+            path.display()
+        );
+        assert!(
+            semantic.sequence_resolutions().is_empty(),
             "{}",
             path.display()
         );
