@@ -447,6 +447,7 @@ export class BuildController implements vscode.Disposable {
     if (stat) {
       const stamp = `${stat.mtimeMs}:${stat.size}`;
       if (this.stamps.get(file) === stamp) {
+        this.deps.log.debug(`build: a ${origin} event changes nothing: ${file}`);
         return;
       }
       this.stamps.set(file, stamp);

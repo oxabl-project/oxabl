@@ -1359,7 +1359,9 @@ watcher is there because agents, `git` and other tools edit files without a
 save. A save is also seen by the watcher. The extension keeps the modification
 time and size of each file at its last event, so the second event of one save
 is dropped: without that, the watcher event of a save arrives while the build
-of that save runs and cancels it.
+of that save runs and cancels it. The output channel names each dropped event
+at the level `debug`; the e2e scenario `build-save-keeps-its-build` waits for
+that line.
 
 #### Coalescing
 

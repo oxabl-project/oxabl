@@ -190,13 +190,15 @@ export async function buildSaveKeepsItsBuild(ctx) {
   const name = "build-save-keeps-its-build";
   const slow = { script: [{ event: { ...started, rebuild: 1, units: 1 } }, { wait: 3_000 }] };
   const settings = { "oxabl.build.debounce": 100 };
-  await session(ctx, name, { config: { builds: [QUICK_BUILD, slow] }, settings }, async ({ page, log }) => {
+  const launchOptions = { logLevel: "oxabl-project.oxabl:debug" };
+  await session(ctx, name, { config: { builds: [QUICK_BUILD, slow] }, settings, launchOptions }, async ({ page, profile, log }) => {
     await waitForExits(`${name}: the build at open`, log, 1);
     await sleep(1_000);
     await focusEditor(page);
     await editAndSave(page);
     await waitForExits(`${name}: the build of the save to end`, log, 2, 30_000);
-    await sleep(2_000);
+    // The extension drops the watcher event, so it neither cancels the build nor pushes it back.
+    await waitForLog(profile, `build: a disk event changes nothing: ${path.join(profile.workspace, "sample.p")}`);
     const exits = buildExits(log());
     check(`${name}: the build of the save ran to its end`, exits[1]?.code === 0, JSON.stringify(exits));
     check(`${name}: no signal was sent and no second build started`, signals(log()).length === 0 && buildStarts(log()).length === 2, `${signals(log()).length} signals, ${buildStarts(log()).length} builds`);

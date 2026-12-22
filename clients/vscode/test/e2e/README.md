@@ -62,7 +62,7 @@ only; the extension is the program under test.
 | Scenario | What it checks |
 | --- | --- |
 | `build-open` | The build at open: the status bar shows `preparing`, then `done/total · N% cached`, then the check mark and hides. One notification names the units and the cache share. The build runs with `--events --yield --wait-lock 3600` in the root, after `--print-config --json`. A save builds again and shows no notification. |
-| `build-save-keeps-its-build` | The watcher event that follows a save neither cancels the build of that save nor delays it. |
+| `build-save-keeps-its-build` | The watcher event that follows a save neither cancels the build of that save nor delays it: the output channel, at the level `debug`, says that the event changes nothing, the build ends with no signal and no second build starts. |
 | `build-burst-save` | Ten saves while a build runs: one `SIGINT` to that build, one new build that completes. |
 | `build-burst-disk` | Two hundred files written on disk while a build runs: the same. Files in the output and state directories start no build. |
 | `build-beside-source` | A root whose configuration has `build.rcode = "beside-source"` and no `build.output` builds at open. Two hundred `.r` files written into the source directories (and `.R`, and below `pkg/`) start no build; a `.p` written beside them starts one. |

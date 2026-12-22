@@ -154,7 +154,7 @@ const toolBuilds = () => state.spawned.filter((run) => !run.args.includes("--yie
 /** A window whose loop has a build running, and a tool call that waits for it. */
 async function waitingCall(recheck?: () => Promise<string | undefined>): Promise<{ call: Promise<ToolBuild>; loop: Child; cancel: () => void }> {
   controller = new BuildController({
-    log: { info() {}, warn() {} } as never,
+    log: { debug() {}, info() {}, warn() {} } as never,
     prepare: async () => "/bin/oxabl",
     binary: () => "/bin/oxabl",
     storageDir: storage,
@@ -304,7 +304,7 @@ describe("a tool call that waits for the build of the loop", () => {
 describe("a run that waits for the build of the loop", () => {
   it("starts once the build that is running has ended, and at once for a root with nothing to build", async () => {
     controller = new BuildController({
-      log: { info() {}, warn() {} } as never,
+      log: { debug() {}, info() {}, warn() {} } as never,
       prepare: async () => "/bin/oxabl",
       binary: () => "/bin/oxabl",
       storageDir: storage,
@@ -330,7 +330,7 @@ describe("a run that waits for the build of the loop", () => {
 
   it("gives up after its limit, starts, and says so in a warning", async () => {
     controller = new BuildController({
-      log: { info() {}, warn() {} } as never,
+      log: { debug() {}, info() {}, warn() {} } as never,
       prepare: async () => "/bin/oxabl",
       binary: () => "/bin/oxabl",
       storageDir: storage,
@@ -354,7 +354,7 @@ describe("the compiler messages in the Problems panel", () => {
 
   async function firstBuild(): Promise<void> {
     controller = new BuildController({
-      log: { info() {}, warn() {} } as never,
+      log: { debug() {}, info() {}, warn() {} } as never,
       prepare: async () => "/bin/oxabl",
       binary: () => "/bin/oxabl",
       storageDir: storage,
