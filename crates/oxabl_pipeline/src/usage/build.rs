@@ -9,7 +9,7 @@ use oxabl_effects::{
     Access, Effect, EffectUnknown, FieldAccess, FieldList, FieldSet, FileEffects, IndexChoice,
 };
 use oxabl_index::search::normalize_lexically;
-use oxabl_schema::{Schema, TableId, fold_atom};
+use oxabl_schema::{NotKnownReason, Schema, TableId};
 use oxabl_scope::{Lock, Table};
 use oxabl_semantic::{Named, SemanticLookup};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -44,9 +44,11 @@ impl FileUsage {
             schema,
             out,
             file_ids: FxHashMap::default(),
-            tables: FxHashMap::default(),
+            table_gaps: FxHashSet::default(),
             maps: FxHashMap::default(),
         };
+        // First, so that a gap takes the place of the first use in the source.
+        builder.unanswered(effects);
         builder.units(effects);
         builder.file_gaps();
         builder.fields(effects, lookups);
@@ -89,28 +91,42 @@ struct Builder<'a> {
     schema: &'a Schema,
     out: FileUsage,
     file_ids: FxHashMap<PathBuf, u16>,
-    /// The id of each table name the effects use, resolved once.
-    tables: FxHashMap<String, Option<TableId>>,
+    /// The gaps of a table with no one answer, one for each unit and kind.
+    table_gaps: FxHashSet<(u32, GapKind)>,
     maps: FxHashMap<TableId, TableMaps<'a>>,
 }
 
 impl<'a> Builder<'a> {
-    /// The id of a database table, by its name as the effects give it. A
-    /// temp-table, and a table the schema does not have, have none.
-    fn table_id(&mut self, table: &Table) -> Option<TableId> {
-        let Table::Database { name, .. } = table else {
-            return None;
+    /// The id of a database table that `unit` uses at `at`; a temp-table and a
+    /// table the schema does not have have none. A name with no one answer is
+    /// a gap of the unit where it can hide a use.
+    fn table_id(&mut self, unit: u32, at: Span, table: &Table) -> Option<TableId> {
+        let kind = match table {
+            Table::Database { id, .. } => return Some(*id),
+            Table::Ambiguous { .. } => GapKind::AmbiguousTable,
+            Table::NotKnown {
+                reason, candidates, ..
+            } => match reason {
+                // No file of the layout can change what these names mean.
+                NotKnownReason::NoFileQualifier => return None,
+                NotKnownReason::NoFile if candidates.is_empty() => return None,
+                _ => GapKind::UnknownTable,
+            },
+            Table::TempTable { .. } | Table::Unknown(_) => return None,
         };
-        self.named_table(name)
+        if self.table_gaps.insert((unit, kind)) {
+            let place = self.place(at).unwrap_or(UsagePlace::NONE);
+            self.out.unknowns.push(UnknownRow { unit, kind, place });
+        }
+        None
     }
 
-    fn named_table(&mut self, name: &str) -> Option<TableId> {
-        if let Some(known) = self.tables.get(name) {
-            return *known;
+    /// The uses that may show in no row of the effects, for their gaps.
+    fn unanswered(&mut self, effects: &FileEffects) {
+        for found in effects.unanswered_uses() {
+            let unit = u32::try_from(found.unit.index()).unwrap_or(u32::MAX);
+            let _ = self.table_id(unit, found.at, &found.table);
         }
-        let found = self.schema.resolve_table(&fold_atom(name));
-        self.tables.insert(name.to_string(), found);
-        found
     }
 
     fn maps(&mut self, id: TableId) -> Option<&TableMaps<'a>> {
@@ -261,7 +277,7 @@ impl<'a> Builder<'a> {
     }
 
     fn effect(&mut self, unit: u32, effect: &Effect) {
-        let Some(table) = self.table_id(&effect.table) else {
+        let Some(table) = self.table_id(unit, effect.statement, &effect.table) else {
             return;
         };
         let Some(place) = self.place_or_gap(unit, effect.statement, GapKind::Unplaced) else {
@@ -321,7 +337,7 @@ impl<'a> Builder<'a> {
 
     fn joins(&mut self, unit: u32, search: u32, table: TableId, effect: &Effect) {
         for join in &effect.joins {
-            let Some(other_table) = self.table_id(&join.other_table) else {
+            let Some(other_table) = self.table_id(unit, join.at, &join.other_table) else {
                 continue;
             };
             let (Some(field), Some(other_field)) = (
@@ -363,7 +379,7 @@ impl<'a> Builder<'a> {
             if field_use.unread {
                 continue;
             }
-            let Some(table) = self.table_id(&field_use.table) else {
+            let Some(table) = self.table_id(unit, field_use.at, &field_use.table) else {
                 continue;
             };
             let Some(field) = self.field_at(table, &field_use.field) else {
@@ -500,7 +516,7 @@ impl<'a> Builder<'a> {
                 continue;
             }
             let unit = u32::try_from(record.unit.index()).unwrap_or(u32::MAX);
-            let Some(table) = self.table_id(&record.table) else {
+            let Some(table) = self.table_id(unit, record.at, &record.table) else {
                 continue;
             };
             if !self.room() {
@@ -527,16 +543,14 @@ impl<'a> Builder<'a> {
     fn table_names(&mut self, effects: &FileEffects, lookups: &[SemanticLookup]) {
         for name in effects.table_name_uses() {
             let unit = u32::try_from(name.unit.index()).unwrap_or(u32::MAX);
-            let Some(table) = self.named_table(&name.table) else {
-                continue;
-            };
             if !self.room() {
                 return;
             }
             let Some(place) = self.place_or_gap(unit, name.at, GapKind::UnplacedName) else {
                 continue;
             };
-            self.table_name((unit, table, place), name.at, &name.table, name.abbreviated);
+            let named = (unit, name.id, place);
+            self.table_name(named, name.at, &name.table, name.abbreviated);
         }
         // The names that no effect reports, one row for each place.
         let mut seen: FxHashSet<(u32, u32)> = self
