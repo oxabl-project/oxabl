@@ -4,6 +4,7 @@
 //!
 //! All fixtures are synthetic.
 
+#[cfg(unix)]
 use crate::common::wait::{self, Deadline};
 use crate::session;
 
