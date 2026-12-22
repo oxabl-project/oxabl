@@ -177,6 +177,33 @@ A case counts as decided only when a step compiled that statement, in that posit
 
 Each step needs only the two scratch databases of this section. The programs and the driver are small enough to put in the opt-in real-compiler test of task T10, which turns each step of this section into a check (see "Tasks").
 
+### What the runs of the undecided cases found
+
+The cases `U-*` of `multi_database.cases` ran these programs. "Opens" means that the statement opens the default buffer of `dba.acct`, so a later `FIND FIRST acct.` compiles. The rules above do not change: each of these cases stays a `taint` or keeps its answer, and oxabl is silent where it is not certain. No run showed a certain answer of oxabl or a `LINT0011` that the compiler contradicts. A later change can narrow the table with these facts.
+
+| Step | Program | Result |
+|---|---|---|
+| MU01 | `CAN-FIND(FIRST dba.acct)` in an `IF`, in the `WHERE` of a `FOR EACH`, and in a function, a constructor, a destructor, a property accessor and a database-event trigger; `CAN-FIND(FIRST acct)` after `FIND FIRST dba.acct.`, in the same block and in a procedure | `CAN-FIND` opens nothing (425). It reads the binding of its own unit |
+| MU02 | `FIND FIRST dba.p OF dba.q.` then `FIND FIRST q.`, in the main block and a procedure | the `OF` operand opens `dba.q` |
+| MU03 | `FIND FIRST dbb.acctx. FIND FIRST acct.` (`acctx` only in `dbb`), and with `FIND FIRST dba.acct.` between them | 425; then `dba.acct` |
+| MU04 | the `BY` and `WHILE` operand of `FOR EACH`, the `WHERE` of a join and of a `DO PRESELECT` phrase, each a field of `dba.acct`: on its own buffer, and on another table in the main block and in other units | its own buffer: 425 after the block. Another table: 232 in the main block, opens in a procedure, a function, a method, a constructor and a database-event trigger |
+| MU05 | `FOR EACH dba.acct, EACH dbb.acct: END.` then `acct` or `acct.kb`, in the main block, a procedure and a method | 425 |
+| MU06 | `DEFINE BUFFER b FOR dba.acct.` in a function, a UI trigger, a constructor and at class level; `DEFINE NEW SHARED QUERY q FOR dba.acct.`; `DEFINE PRIVATE QUERY q FOR dba.acct.` in a class, alone and with `OPEN QUERY q FOR EACH dba.acct.` in the method that reads `acct` | `DEFINE BUFFER` opens nothing. The shared query opens. The class-level query binds no name for a member (425); the `OPEN QUERY` opens |
+| MU07 | `DELETE`, `AVAILABLE`, both `BUFFER-COPY` operands, `RELEASE`, `VALIDATE`, `FIND CURRENT`, a `MESSAGE` and an `ASSIGN` of a field, each of `dba.acct` in a function, a constructor, a destructor, a property accessor and a database-event trigger | each opens |
+| MU08 | in a function, a UI trigger and a database-event trigger: `FIND`, `FOR EACH`, `CREATE`, `DELETE`, `AVAILABLE`, `BUFFER-COPY`, `RELEASE`, `BUFFER dba.acct:HANDLE`, `INSERT`, `BUFFER-COMPARE`, `RUN x.p (BUFFER dba.acct)`, `CAN-FIND`, `DEFINE BUFFER`, then `FIND FIRST acct.` in the main block; `DEFINE QUERY` in a function | each opens for the main block too, except `CAN-FIND` and `DEFINE BUFFER` (425) |
+| MU09 | `ON ASSIGN OF dba.acct.ka DO: END.` in a UI trigger, a method and a database-event trigger; a `FIND` of `dba.acct` in a field-event trigger block of `dba.onlya.x`; `DEFINE BUTTON b TRIGGERS:` and `CREATE BUTTON h TRIGGERS:` with that `FIND` | `ON ASSIGN OF` opens nothing (425). The `FIND` of each trigger block reaches the main block |
+| MU10 | `INSERT INTO`, `DELETE FROM` and `UPDATE ... SET` of `dba.acct` in a procedure, a function, a UI trigger and a method | the SQL statements open nothing (425); `DELETE FROM` and `UPDATE` are 13476 in a class |
+| MU11 | `BUFFER-GROUP-ID`, `BUFFER-GROUP-NAME`, `BUFFER-PARTITION-ID` and `BUFFER-TENANT-NAME` of `dba.acct` in a procedure, a function and a method | each opens |
+| MU12 | after `FOR EACH dba.acct: END.`: `HIDE` and `VIEW` with a frame, `ACCUMULATE` in a `REPEAT`, and eight record functions in a `REPEAT` | each raises the buffer |
+| MU13 | `UPDATE`, `SET` and `PROMPT-FOR` with `dba.acct.ka` after another operand, in a procedure and a method; a `FIND` in an `EDITING` block; the field of a `DEFINE BROWSE` in a procedure and in the main block | each opens; the browse in the main block is 232 |
+| MU14 | after `DO FOR dba.acct: END.`, each opening statement of `dba.acct` in the main block, in a plain `DO` and in a `REPEAT` | 244 in the main block and the `DO`. In the `REPEAT` the buffer ends with the block: 425 after it (5382 and 5383 for `BUFFER-COPY` and `BUFFER-COMPARE`). `CAN-FIND` and `DEFINE BUFFER` are 425 in each place |
+| MU15 | `DO FOR dictdb.acct: FIND FIRST acct. END.` then `FIND FIRST acct.`, without and with `FIND FIRST dba.acct.` between them; the same block with a declared alias; `FIND FIRST dictdb.acct. REPEAT: FIND FIRST acct. FIND FIRST dba.acct. DISPLAY acct.k. LEAVE. END.` | 425; compiles; 425; compiles |
+| MU16 | `DISPLAY dbb.inv.` where `inv` abbreviates two tables of `dbb` | 200 |
+
+`DEFINE BUTTON ... TRIGGERS:` compiles, but oxabl reports `LINT0001` on the word `TRIGGERS`, with and without databases. That is a gap of the parser, not of this design.
+
+No run covered these: the pairs of nested block kinds beyond MB49 to MB65 and the cases that those steps leave as a `taint` (two weak marks, a mark after a strong one, the reach of a strong mark).
+
 ## Uncertainty propagates
 
 Eight rounds of review found one more case each of one class: a name whose resolution goes through a fact that oxabl does not have, and a consumer that answers as if it had it. One rule covers the class. Every other section applies it, and none states a case of its own.
