@@ -75,9 +75,9 @@ impl RenameEdits {
 /// How the `.df` files change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DfMode {
-    /// One `RENAME` directive, appended to the delta file of
-    /// `[workspace.schema].delta`.
-    Delta(PathBuf),
+    /// One `RENAME` directive, appended to each delta file of
+    /// `[workspace.schema].delta` that a changed database has.
+    Delta(Vec<PathBuf>),
     /// The `ADD` directives of each file that names the object.
     InPlace,
 }
@@ -132,10 +132,17 @@ impl SchemaChange {
     pub fn summary(&self, old_name: &str) -> String {
         let new = &self.new_name;
         let mut text = match &self.mode {
-            DfMode::Delta(file) => format!(
-                "rename `{old_name}` to `{new}`: appended a RENAME directive to the delta file {}",
-                file.display()
-            ),
+            DfMode::Delta(files) => {
+                let files: Vec<String> = files
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect();
+                format!(
+                    "rename `{old_name}` to `{new}`: appended a RENAME directive to the delta \
+                     file {}",
+                    files.join(", ")
+                )
+            }
             DfMode::InPlace => {
                 let files: Vec<String> = self
                     .df
@@ -282,11 +289,11 @@ fn schema_name_at(
     answer: ReferenceAnswer,
 ) -> RenameEdits {
     use oxabl_pipeline::schema_document::SchemaObject;
-    let old_name = match object {
-        SchemaObject::Table { table } => table.clone(),
-        SchemaObject::Field { field, .. } => field.clone(),
-        SchemaObject::Index { index, .. } => index.clone(),
-        SchemaObject::Sequence { sequence } => sequence.clone(),
+    let old_name = match object.apart().1 {
+        SchemaObject::Table { table } => table,
+        SchemaObject::Field { field, .. } => field,
+        SchemaObject::Index { index, .. } => index,
+        SchemaObject::Sequence { sequence } => sequence,
     };
     let mut files: BTreeMap<PathBuf, Vec<Span>> = BTreeMap::new();
     for place in answer.locations {

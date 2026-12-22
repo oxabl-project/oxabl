@@ -21,7 +21,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use oxabl_index::calls::MAX_SITES;
-use oxabl_pipeline::schema_document::{GapSummary, SchemaObject, object_places, use_index_name};
+use oxabl_pipeline::schema_document::{
+    GapSummary, SchemaObject, object_places, object_table, request_objects, use_index_name,
+    written_in,
+};
 use oxabl_pipeline::{
     CallItem, Gap, IncomingCall, ItemKey, Occurrence, OutgoingCall, Reach, ReferenceMemo, Referent,
     RenameSubject, ReverseGraph, Search, Target, UnitIncoming, UnitReferences, dedupe_spans,
@@ -79,7 +82,8 @@ pub enum ReferenceQuery {
     /// [`answer_references`] is only the file the request is about. The edit of
     /// the `.df` files is made by [`crate::rename`].
     RenameSchema {
-        object: SchemaObject,
+        /// The object of each database that the rename changes.
+        objects: Vec<SchemaObject>,
         new_name: String,
     },
     /// The callers of an item.
@@ -310,8 +314,8 @@ pub fn answer_batch(
     // The queries whose answer a later request can change with no edit between.
     let mut unsettled: std::collections::HashSet<usize> = std::collections::HashSet::new();
     for (at, query) in queries.iter().enumerate() {
-        if let ReferenceQuery::RenameSchema { object, new_name } = query {
-            match schema_rename_local(host, session_root, object, new_name) {
+        if let ReferenceQuery::RenameSchema { objects, new_name } = query {
+            match schema_rename_local(host, session_root, objects, new_name) {
                 Ok(local) => locals[at] = local,
                 Err(error) => return every(error),
             }
@@ -1040,6 +1044,40 @@ fn df_text(
     }
 }
 
+/// The places of `objects` in the schema files, and the text of each file that
+/// writes one of them.
+fn df_places(
+    (pipeline, fs): (
+        &oxabl_pipeline::PipelineConfig,
+        &dyn oxabl_workspace::FileSystem,
+    ),
+    objects: &[SchemaObject],
+    (include_declaration, document): (bool, Option<&(PathBuf, Arc<str>)>),
+) -> (Vec<Target>, HashMap<PathBuf, Arc<str>>) {
+    let mut texts: HashMap<PathBuf, Arc<str>> = HashMap::new();
+    let mut places = Vec::new();
+    for file in &pipeline.schema_files {
+        let Some(written) = written_in(pipeline, file, objects) else {
+            continue;
+        };
+        let Some(text) = df_text(fs, file, document) else {
+            continue;
+        };
+        let tree = oxabl_pipeline::schema_document::parse(&text);
+        for place in object_places(&tree, &written) {
+            if place.declares && !include_declaration {
+                continue;
+            }
+            places.push(Target {
+                path: file.clone(),
+                span: Some(place.span),
+            });
+        }
+        texts.insert(file.clone(), text);
+    }
+    (places, texts)
+}
+
 /// What a search from a `.df` document starts from, in place of the unit that
 /// asks: the referent of a table or a field, searched over the files that read
 /// the table, and the places of the configured `.df` files that name the
@@ -1063,38 +1101,44 @@ fn schema_local(
     let Some((pipeline, fs, overlay)) = taken else {
         return Err(ReferenceError::Failed("no session".to_string()));
     };
-    let mut texts: HashMap<PathBuf, Arc<str>> = HashMap::new();
-    let mut places = Vec::new();
-    for file in &pipeline.schema_files {
-        let Some(text) = df_text(fs.as_ref(), file, document) else {
-            continue;
-        };
-        let tree = oxabl_pipeline::schema_document::parse(&text);
-        for place in object_places(&tree, object) {
-            if place.declares && !include_declaration {
-                continue;
-            }
-            places.push(Target {
-                path: file.clone(),
-                span: Some(place.span),
-            });
-        }
-        texts.insert(file.clone(), text);
-    }
+    let asked = document.map(|(path, _)| path.as_path());
+    let objects = request_objects(&pipeline, asked, object);
+    let (places, texts) = df_places(
+        (&pipeline, fs.as_ref()),
+        &objects,
+        (include_declaration, document),
+    );
     let schema = &pipeline.schema;
-    if let SchemaObject::Index { table, index } = object {
-        let found = schema
-            .table(table)
-            .and_then(|def| def.get_index(&oxabl_schema::fold_atom(index)))
-            .map(|found| (table.clone(), found.display_name.clone()));
-        let Some((table, index)) = found else {
+    if matches!(object, SchemaObject::Index { .. }) {
+        // The index of each database that holds the table.
+        let found: Vec<(&str, String)> = objects
+            .iter()
+            .filter_map(|object| {
+                let SchemaObject::Index { table, index } = object else {
+                    return None;
+                };
+                let def = schema.get_by_id(object_table(schema, table)?)?;
+                let found = def.get_index(&oxabl_schema::fold_atom(index))?;
+                Some((table.as_str(), found.display_name.clone()))
+            })
+            .collect();
+        if found.is_empty() {
             return Ok((Local::Done(ReferenceAnswer::default()), Vec::new(), false));
-        };
+        }
         let overlaid = crate::db::OverlayFs {
             overlay,
             inner: Arc::clone(&fs),
         };
-        let mut answer = index_answer(host, session_root, (&table, &index), &overlaid, stop)?;
+        let mut answer = ReferenceAnswer::default();
+        for (table, index) in found {
+            let one = index_answer(host, session_root, (table, &index), &overlaid, stop)?;
+            answer.resolved = one.resolved;
+            answer.name = one.name;
+            answer.volatile |= one.volatile;
+            answer.locations.extend(one.locations);
+            answer.gaps.extend(one.gaps);
+            answer.texts.extend(one.texts);
+        }
         answer.locations.extend(places);
         for (path, text) in texts {
             answer.texts.entry(path).or_insert(text);
@@ -1105,7 +1149,7 @@ fn schema_local(
         answer.locations.dedup();
         return Ok((Local::Done(answer), Vec::new(), false));
     }
-    let Some(mut referent) = Referent::of_schema(schema, object) else {
+    let Some(mut referent) = Referent::of_schema_objects(schema, &objects) else {
         return Ok((Local::Done(ReferenceAnswer::default()), Vec::new(), false));
     };
     let volatile = add_usage_gaps(host, session_root, object, &mut referent, stop)?;
@@ -1162,7 +1206,7 @@ fn usage_unknown(reason: &str) -> Gap {
 fn schema_rename_local(
     host: &SessionHost,
     session_root: &Path,
-    object: &SchemaObject,
+    objects: &[SchemaObject],
     new_name: &str,
 ) -> Result<Local, ReferenceError> {
     let schema = host.with(|sessions| {
@@ -1172,7 +1216,8 @@ fn schema_rename_local(
     let Some(pipeline) = schema else {
         return Err(ReferenceError::Failed("no session".to_string()));
     };
-    let Some(referent) = Referent::of_schema(&pipeline.schema, object) else {
+    let found = Referent::of_schema_objects(&pipeline.schema, objects);
+    let (Some(referent), Some(object)) = (found, objects.first()) else {
         return Ok(Local::Done(ReferenceAnswer::default()));
     };
     let kind = match object {
@@ -1260,7 +1305,7 @@ fn index_answer(
         Ok(crate::usage::Prepared::Ready(ready)) => ready,
     };
     let schema = &ready.workspace.config.schema;
-    let id = schema.table_id(&oxabl_schema::fold_atom(table));
+    let id = object_table(schema, table);
     let Some((id, usage)) = id.and_then(|id| Some((id, ready.index.index_usage(schema, id)?)))
     else {
         answer.gaps.push(Gap::of_referent(format!(

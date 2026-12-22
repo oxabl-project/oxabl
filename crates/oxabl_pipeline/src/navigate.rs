@@ -1738,7 +1738,7 @@ impl Navigation<'_, '_> {
         }
     }
 
-    fn field_target(&self, table: oxabl_schema::TableId, name: &str) -> Vec<Target> {
+    pub(crate) fn field_target(&self, table: oxabl_schema::TableId, name: &str) -> Vec<Target> {
         let Some((path, table)) = self.run.config().schema.table_source(table) else {
             return Vec::new();
         };

@@ -457,7 +457,7 @@ fn at_root(mut diagnostic: Diagnostic, id: FileId) -> Diagnostic {
 
 /// The place of `path` in the configured list, compared as written first and
 /// then by canonical path.
-fn place_of(config: &PipelineConfig, path: &Path) -> Option<usize> {
+pub(crate) fn place_of(config: &PipelineConfig, path: &Path) -> Option<usize> {
     if let Some(place) = config.schema_files.iter().position(|file| file == path) {
         return Some(place);
     }

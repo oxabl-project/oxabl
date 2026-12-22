@@ -482,6 +482,30 @@ impl Schema {
         out
     }
 
+    /// This schema with each table of `tables` named `name` in its database:
+    /// the schema that a rename is judged against. Every id keeps its object.
+    /// `None` when a database would then hold the name twice.
+    ///
+    /// The copy is for name lookups only.
+    pub fn with_table_names(&self, tables: &[TableId], name: &str) -> Option<Schema> {
+        let mut out = self.clone();
+        let multi = out.multi.take()?;
+        for &id in tables {
+            let table = out.arena.get_mut(id.index())?;
+            table.name = fold_atom(name);
+            table.display_name = name.to_owned();
+        }
+        let rebuilt = Multi::build(
+            &out.arena,
+            &out.sequences,
+            multi.databases.clone(),
+            multi.aliases.clone(),
+        );
+        out.multi = Some(Box::new(rebuilt?));
+        out.bump_revision();
+        Some(out)
+    }
+
     /// This schema without each of `tables` and `sequences`, each written
     /// `db.name`: the schema that a removal is judged against. The ids change.
     ///

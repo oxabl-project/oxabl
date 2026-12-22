@@ -24,11 +24,12 @@
 
 use std::path::PathBuf;
 
-use oxabl_schema::{Schema, TableId, fold_atom};
+use oxabl_schema::{Schema, TableId};
 use rustc_hash::FxHashMap;
 
 use super::UsageIndex;
 use super::index::{PlaceUsage, RowRef, count_row};
+use crate::schema_document::object_table;
 
 /// A name a schema change adds or removes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,20 +68,6 @@ pub struct Conflict {
     pub written: String,
     /// The name it means now.
     pub resolved: String,
-}
-
-/// The table that `name` names: `db.name` with two or more databases.
-fn field_table(schema: &Schema, name: &str) -> Option<TableId> {
-    if !schema.is_multi() {
-        return schema.table_id(&fold_atom(name));
-    }
-    let (database, table) = name.split_once('.')?;
-    let database = schema.database_named(&fold_atom(database))?;
-    let named = schema.tables_named(&fold_atom(table));
-    named
-        .iter()
-        .copied()
-        .find(|&id| schema.database_of(id) == database)
 }
 
 /// The uses that the removal of names moves, with two or more databases.
@@ -180,7 +167,7 @@ impl UsageIndex {
     ) {
         // The table of a new field is named in full: a table that a document
         // adds is no abbreviation of one of the pass.
-        let Some(table) = field_table(schema, &name.table) else {
+        let Some(table) = object_table(schema, &name.table) else {
             return;
         };
         let Some(def) = schema.get_by_id(table) else {
