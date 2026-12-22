@@ -16,7 +16,7 @@
 //! | LINT0008 | `lob-field-misuse`         | Error    | BLOB or CLOB field used where the compiler refuses it   |
 //! | LINT0009 | `class-name-mismatch`      | Error    | A `CLASS` name that the path of its file does not end with |
 //! | LINT0010 | `class-missing-package`    | Warning  | A `CLASS` name with no package in a file in a subdirectory |
-//! | LINT0011 | `database-ambiguous-table` | Warning  | A table or sequence name that two databases hold        |
+//! | LINT0011 | `database-ambiguous-table` | Error    | A table or sequence name that two databases hold        |
 //!
 //! LINT0002 and LINT0006 divide one population — symbols nothing reads — by
 //! whether anything ever wrote to them, so a symbol yields exactly one

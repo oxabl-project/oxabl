@@ -758,8 +758,7 @@ pub const BUILTIN_RULES: &[FnRule] = &[
             groups::DEFAULT,
             database_ambiguous_table::DESCRIPTION,
         )
-        .with_default_severity(database_ambiguous_table::DEFAULT_SEVERITY)
-        .with_stability(Stability::Preview),
+        .with_default_severity(database_ambiguous_table::DEFAULT_SEVERITY),
         database_ambiguous_table::run,
     ),
     calls_rule(

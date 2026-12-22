@@ -41,13 +41,12 @@ use oxabl_schema::{LookupKey, fold_atom};
 use oxabl_semantic::{AnalysisContext, Semantic, SequenceResolution, TableResolution};
 
 use super::LINT0011;
-use super::handle_support::warning;
 use super::syntactic::file_span;
 
 /// Kebab-case rule name.
 pub const NAME: &str = "database-ambiguous-table";
 /// Severity when the config does not set one.
-pub const DEFAULT_SEVERITY: Severity = Severity::Warning;
+pub const DEFAULT_SEVERITY: Severity = Severity::Error;
 /// One-line description for listings.
 pub const DESCRIPTION: &str = "A table or sequence name without a database that two databases of \
                                the project hold, which the compiler refuses (errors 425 and \
@@ -150,7 +149,8 @@ fn table_finding(
         "`{written}` is ambiguous: it is a table of database {}",
         databases(names.clone(), truncated)
     );
-    let mut diagnostic = warning(ctx, LINT0011, message, HELP_TABLE.to_owned(), at);
+    let mut diagnostic =
+        Diagnostic::error(LINT0011, message, file_span(ctx, at)).with_help(HELP_TABLE.to_owned());
     if name.is_some() && !ctx.in_include(at) {
         for name in names {
             let edit = Edit {
@@ -186,7 +186,8 @@ fn sequence_finding(
         "`{written}` is ambiguous: it is a sequence of database {}",
         databases(names.clone(), truncated)
     );
-    let mut diagnostic = warning(ctx, LINT0011, message, HELP_SEQUENCE.to_owned(), span);
+    let mut diagnostic = Diagnostic::error(LINT0011, message, file_span(ctx, span))
+        .with_help(HELP_SEQUENCE.to_owned());
     if ctx.in_include(span) {
         return Some(diagnostic);
     }
