@@ -1107,7 +1107,7 @@ impl<'a> Parser<'a> {
     }
 
     fn skip_to_next_directive(&mut self) {
-        let mut progress = Progress::new();
+        let mut progress = Progress::within(self.tokens.len());
         // The end of the tokens counts as the next directive.
         while !self.is_at_next_directive() {
             progress.at(self.idx);
