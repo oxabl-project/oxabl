@@ -367,6 +367,7 @@ impl Avm {
 /// Compiles the files of `cases.lst`, and runs those that `run.lst` names.
 const DRIVER: &str = r#"DEFINE VARIABLE cFile AS CHARACTER NO-UNDO.
 DEFINE VARIABLE cNumbers AS CHARACTER NO-UNDO.
+DEFINE VARIABLE cText AS CHARACTER NO-UNDO.
 DEFINE VARIABLE i AS INTEGER NO-UNDO.
 DEFINE STREAM sIn.
 DEFINE STREAM sOut.
@@ -376,12 +377,14 @@ REPEAT:
     IMPORT STREAM sIn UNFORMATTED cFile.
     DO ON ERROR UNDO, LEAVE ON STOP UNDO, LEAVE:
         COMPILE VALUE(cFile) XREF VALUE(cFile + ".xref") NO-ERROR.
-        cNumbers = "".
+        ASSIGN cNumbers = "" cText = "".
+        IF COMPILER:ERROR THEN
+            ASSIGN cText = REPLACE(REPLACE(COMPILER:GET-MESSAGE(1), CHR(10), " "), "|", " ").
         IF COMPILER:ERROR THEN
             DO i = 1 TO COMPILER:NUM-MESSAGES:
                 cNumbers = cNumbers + STRING(COMPILER:GET-NUMBER(i)) + ",".
             END.
-        PUT STREAM sOut UNFORMATTED cFile "|" cNumbers SKIP.
+        PUT STREAM sOut UNFORMATTED cFile "|" cNumbers "|" cText SKIP.
         IF cNumbers = "" AND SEARCH(cFile + ".run") <> ? THEN DO:
             OUTPUT TO VALUE(cFile + ".out").
             RUN VALUE(cFile) NO-ERROR.
@@ -423,6 +426,8 @@ fn xref_tables(text: &str, aliases: &BTreeMap<String, String>) -> BTreeMap<u32, 
 struct Compiled {
     /// The messages of the errors; empty when the program compiles.
     numbers: Vec<u32>,
+    /// The text of the first error message.
+    message: String,
     xref: BTreeMap<u32, BTreeSet<String>>,
     output: String,
 }
@@ -561,7 +566,10 @@ fn judge(
     resolutions: Option<(bool, Vec<String>)>,
 ) -> Vec<String> {
     let mut wrong = Vec::new();
-    let said = numbers(&compiled.numbers);
+    let said = match compiled.message.as_str() {
+        "" => numbers(&compiled.numbers),
+        message => format!("{} ({message})", numbers(&compiled.numbers)),
+    };
     match expect {
         Expect::Refused { number, silent } => {
             if compiled.numbers.first() != Some(number) {
@@ -663,8 +671,10 @@ impl Order<'_> {
                 wrong.push(format!("{} [{order}]: not compiled", case.name));
                 continue;
             };
+            let (said, message) = said.split_once('|').unwrap_or((said, ""));
             let compiled = Compiled {
                 numbers: said.split(',').filter_map(|n| n.parse().ok()).collect(),
+                message: message.trim().to_string(),
                 xref: xref_tables(&self.work.read(&format!("{file}.xref")), &aliases),
                 output: self.work.read(&format!("{file}.out")).trim().to_string(),
             };
@@ -674,12 +684,13 @@ impl Order<'_> {
                 .is_empty()
                 .then(|| project.resolutions(file, &compiled.xref));
             eprintln!(
-                "EVIDENCE {} [{order}] {} {codes:?} {:?} {:?} {}",
+                "EVIDENCE {} [{order}] {} {codes:?} {:?} {:?} {}{}",
                 case.name,
                 numbers(&compiled.numbers),
                 resolutions.as_ref().map(|(certain, _)| *certain),
                 compiled.xref.values().flatten().collect::<BTreeSet<_>>(),
-                compiled.output
+                compiled.output,
+                compiled.message
             );
             wrong.extend(
                 judge(&case.expect[order], &compiled, &codes, resolutions)
