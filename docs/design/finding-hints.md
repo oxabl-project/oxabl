@@ -56,7 +56,7 @@ Else a near spelling, from the names that the use can see:
 
 A name that is spelled as a declaration of the file, but that the use does not see, gets no near spelling: only the fact above, when there is one.
 
-A class name and a file name (`RUN x.p`) get no hint: their candidates are in the workspace, and a hint does not walk it. There is no hint in an include file checked alone, in a file with an include that did not arrive or in a file with a parse error, because a declaration can be missing.
+A class name and a file name (`RUN x.p`) get no hint: their candidates are in the workspace, and a hint does not walk it. There is no hint in a file with an include that did not arrive or in a file with a parse error, because a declaration can be missing. An include file that is checked alone reports no unresolved local name, so it has no hint.
 
 ### `unknown-table-or-field` (LINT0003)
 

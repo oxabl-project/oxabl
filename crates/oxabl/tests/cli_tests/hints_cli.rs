@@ -211,12 +211,6 @@ fn a_file_that_can_lack_a_declaration_gets_no_hint() {
     assert_no_hint(&undefined_row(CONF, &broken, "ordrTotal"));
     let missing = format!("{{absent.i}}\n{declared}");
     assert_no_hint(&undefined_row(CONF_INCLUDE, &missing, "ordrTotal"));
-    let project = project(CONF, "");
-    project.write("part.i", declared);
-    let report = project.report(&["part.i"]);
-    for row in rows(&report, "LINT0001") {
-        assert_no_hint(row);
-    }
 }
 
 #[test]
