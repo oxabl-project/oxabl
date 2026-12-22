@@ -90,7 +90,7 @@ use super::unused_symbol_shared::{declaration_span, is_skipped};
 pub fn run(program: oxabl_ast::StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diagnostic> {
     let hazards: Vec<(SymbolId, &Symbol)> = sem
         .symbols
-        .iter()
+        .file_symbols()
         .filter(|(sid, sym)| is_hazard(*sid, sym, &sem.scope_tree, &sem.symbols))
         .collect();
     if hazards.is_empty() {

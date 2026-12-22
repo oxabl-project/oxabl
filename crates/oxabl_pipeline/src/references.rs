@@ -26,7 +26,7 @@ use oxabl_index::calls::{CallKind, CallSite, CallTarget, UnknownCall};
 use oxabl_index::search;
 use oxabl_lexer::Kind;
 use oxabl_schema::{NotKnownReason, SequenceId, TableId};
-use oxabl_semantic::{SequenceResolution, SiteTarget, SymbolFlags, TableResolution};
+use oxabl_semantic::{SequenceResolution, Site, SiteTarget, SymbolFlags, TableResolution};
 use oxabl_workspace::is_include_fragment;
 
 use crate::navigate::{Key, is_member_kind};
@@ -1228,6 +1228,10 @@ pub fn includers_of(graph: &ReverseGraph, include: &Path) -> Vec<PathBuf> {
 pub struct ReferenceMemo {
     /// By site, once resolved.
     pub(crate) site_keys: Vec<Option<Option<Vec<Key>>>>,
+    /// By site, the last letter of its text ([`last_letter`]).
+    last_letters: Vec<u8>,
+    /// The sites that a built-in type or member resolves, once asked for.
+    builtin_sites: Option<Vec<Site>>,
     /// The place of each declared symbol that has one, with its name.
     declared: Option<Vec<(Target, VirtualSpan)>>,
     /// [`Navigation::unsettled_fields`], once a name that follows a dot asked.
@@ -1236,6 +1240,20 @@ pub struct ReferenceMemo {
     /// finds written like the referent and bound to another declaration.
     pub(crate) track_elsewhere: bool,
     elsewhere: Vec<Target>,
+}
+
+/// The last byte of `text` in lower case, or 0 when it is no visible ASCII
+/// character: two texts that end in different letters are not one name.
+fn last_letter(text: &str) -> u8 {
+    text.as_bytes()
+        .last()
+        .filter(|byte| byte.is_ascii_graphic())
+        .map_or(0, u8::to_ascii_lowercase)
+}
+
+/// Whether two texts with these [`last_letter`]s can end in the same letter.
+fn may_end_alike(a: u8, b: u8) -> bool {
+    a == b || a == 0 || b == 0
 }
 
 /// What makes two call items one: the file, the name's bytes, the folded name
@@ -1613,7 +1631,7 @@ impl Navigation<'_, '_> {
         } else {
             Vec::new()
         };
-        let unresolved_calls = self.unresolved_calls(referent, &occurrences, &elsewhere);
+        let unresolved_calls = self.unresolved_calls(referent, &occurrences, &elsewhere, memo);
         let mut gaps = Vec::new();
         let root = self.root_path().unwrap_or_default();
         if unplaced > 0 {
@@ -1792,9 +1810,15 @@ impl Navigation<'_, '_> {
             .reach
             .iter()
             .any(|reach| matches!(reach, Reach::Table(_)));
-        if memo.site_keys.len() != symbols.sites().len() {
+        if memo.last_letters.len() != symbols.sites().len() {
             memo.site_keys = vec![None; symbols.sites().len()];
+            memo.last_letters = symbols
+                .sites()
+                .iter()
+                .map(|site| self.text(site.span).map_or(0, last_letter))
+                .collect();
         }
+        let name_ends = last_letter(&referent.name);
         let mut found: Vec<Occurrence> = Vec::new();
         let mut unplaced = 0;
         // Names spelled like the referent, by the place they name: whether
@@ -1823,15 +1847,17 @@ impl Navigation<'_, '_> {
             // A resolved site of any kind marks its place; only a reference
             // that did not resolve can leave one unresolved. A built-in name
             // has no key, and it is resolved: it is another referent.
-            let known = resolved || self.resolves_to_builtin(&site.target);
-            if (known || matches!(site.target, SiteTarget::Reference(_)))
-                && self.spells(site.span, &referent.name)
-            {
+            let known = || resolved || self.resolves_to_builtin(&site.target);
+            // Most sites spell another name, and the last letter shows it.
+            let spells = may_end_alike(memo.last_letters[at], name_ends)
+                && self.spells(site.span, &referent.name);
+            if spells && (known() || matches!(site.target, SiteTarget::Reference(_))) {
                 let span = self.narrow(site.span, &referent.name);
-                *spelled.entry((span.start, span.end)).or_default() |= known;
+                *spelled.entry((span.start, span.end)).or_default() |= known();
             }
-            if known {
-                for place in self.qualifiers_named(site.span, &referent.name) {
+            let qualifiers = self.qualifiers_named(site.span, &referent.name);
+            if !qualifiers.is_empty() && known() {
+                for place in qualifiers {
                     spelled.insert(place, true);
                 }
             }
@@ -1842,7 +1868,7 @@ impl Navigation<'_, '_> {
                 continue;
             };
             if !named.iter().any(|key| keys.contains(key)) {
-                if memo.track_elsewhere && self.spells(site.span, &referent.name) {
+                if memo.track_elsewhere && spells {
                     let span = self.narrow(site.span, &referent.name);
                     memo.elsewhere.extend(self.place_or_site(span));
                 }
@@ -2095,8 +2121,10 @@ impl Navigation<'_, '_> {
     fn resolved_spans(&self, referent: &Referent, memo: &mut ReferenceMemo) -> Vec<(u32, u32)> {
         let symbols = &self.model.semantic.symbols;
         let mut spans = Vec::new();
+        let name_ends = last_letter(&referent.name);
         for (at, site) in symbols.sites().iter().enumerate() {
-            if !self.spells(site.span, &referent.name) {
+            let ends = memo.last_letters.get(at).copied().unwrap_or(0);
+            if !may_end_alike(ends, name_ends) || !self.spells(site.span, &referent.name) {
                 continue;
             }
             let named = memo
@@ -2225,6 +2253,7 @@ impl Navigation<'_, '_> {
         referent: &Referent,
         occurrences: &[Occurrence],
         elsewhere: &[(u32, u32)],
+        memo: &mut ReferenceMemo,
     ) -> usize {
         let reasons: &[UnknownCall] = if !referent.builtin_members().is_empty()
             || referent.reach.iter().any(|reach| {
@@ -2243,7 +2272,7 @@ impl Navigation<'_, '_> {
             .chain(elsewhere.iter().copied())
             .collect();
         if reasons == [UnknownCall::Method] {
-            covered.extend(self.resolved_to_other_symbol(referent));
+            covered.extend(self.resolved_to_other_symbol(referent, memo));
         }
         covered.sort_unstable();
         self.calls()

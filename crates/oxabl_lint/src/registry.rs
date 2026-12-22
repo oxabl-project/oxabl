@@ -1477,6 +1477,17 @@ impl fmt::Debug for Registry {
     }
 }
 
+/// The rule as the severity map names it, with its group already found.
+fn rule_ref_in<'a>(meta: &'a RuleMeta, group: Option<&'a RuleGroup>) -> LintRuleRef<'a> {
+    LintRuleRef {
+        code: meta.code,
+        name: meta.name,
+        group: group.filter(|g| g.toggleable).map(|g| g.name),
+        enabled_by_default: group.is_none_or(|g| g.enabled_by_default),
+        default_severity: meta.default_severity,
+    }
+}
+
 impl Registry {
     /// The built-in groups and no rules.
     pub fn empty() -> Self {
@@ -1601,14 +1612,7 @@ impl Registry {
 
     fn rule_ref<'a>(&'a self, rule: &'a dyn Rule) -> LintRuleRef<'a> {
         let meta = rule.meta();
-        let group = self.group(meta.group);
-        LintRuleRef {
-            code: meta.code,
-            name: meta.name,
-            group: group.filter(|g| g.toggleable).map(|g| g.name),
-            enabled_by_default: group.is_none_or(|g| g.enabled_by_default),
-            default_severity: meta.default_severity,
-        }
+        rule_ref_in(meta, self.group(meta.group))
     }
 
     /// Run every rule that `ctx.lint_severities` enables, in run order.
@@ -1643,6 +1647,9 @@ impl Registry {
         let fragment = ctx.source_context.is_include_fragment();
         // Resolve each rule's severity once: the two look-aheads below and the
         // run loop all read it, and a lookup walks the severity layers.
+        // The rules of a group stand together, so a group is looked up once for
+        // a run of them.
+        let mut last: Option<(&str, Option<&RuleGroup>)> = None;
         let severities: Vec<Option<Severity>> = self
             .rules()
             .map(|rule| {
@@ -1653,7 +1660,12 @@ impl Registry {
                 {
                     return None;
                 }
-                self.severity_for(rule, &ctx.lint_severities)
+                let group = match last {
+                    Some((name, group)) if std::ptr::eq(name, meta.group) => group,
+                    _ => self.group(meta.group),
+                };
+                last = Some((meta.group, group));
+                ctx.lint_severities.severity_for(&rule_ref_in(meta, group))
             })
             .collect();
         shared.fields_read(

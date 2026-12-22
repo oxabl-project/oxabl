@@ -74,6 +74,11 @@ static SEED: LazyLock<SeedData> = LazyLock::new(|| {
 
 /// The pre-interned atom of a system handle when `id` belongs to the base
 /// table (`0..SYSTEM_HANDLES.len()`), or `None` for any program-declared name.
+/// The symbols of the system handles, in the order of their ids.
+pub(crate) fn seeded_symbols() -> &'static [Symbol] {
+    &SEED.symbols
+}
+
 /// The symbol of the system handle `index`, which every file shares: its counts are not kept.
 pub(crate) fn seeded_symbol(index: u32) -> &'static Symbol {
     let symbol = SEED.symbols.get(index as usize);

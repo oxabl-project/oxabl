@@ -1258,7 +1258,7 @@ impl SymbolTable {
 
     /// The symbols of the arena, in the order of the ids: every symbol but the seeded system
     /// handles, which declare nothing and are shared by every file.
-    pub(crate) fn file_symbols(&self) -> impl Iterator<Item = (SymbolId, &Symbol)> {
+    pub fn file_symbols(&self) -> impl Iterator<Item = (SymbolId, &Symbol)> {
         let base = self.base;
         self.arena
             .iter()
@@ -1298,7 +1298,8 @@ impl SymbolTable {
     /// Every symbol of the table in the order of the ids: the seeded system handles, then the
     /// arena ([`Self::file_symbols`]).
     pub fn iter(&self) -> impl Iterator<Item = (SymbolId, &Symbol)> {
-        let seeded = (0..self.base).map(|i| (SymbolId::new(i), crate::builtins::seeded_symbol(i)));
+        let seeded = &crate::builtins::seeded_symbols()[..self.base as usize];
+        let seeded = (0..).map(SymbolId::new).zip(seeded);
         seeded.chain(self.file_symbols())
     }
 
@@ -2078,6 +2079,14 @@ impl SymbolTable {
         !self.block_defined.is_empty()
     }
 
+    /// Whether the declare pass made a default buffer of a table
+    /// ([`SymbolFlags::DEFAULT_RECORD`]).
+    pub(crate) fn has_default_record(&self) -> bool {
+        self.arena
+            .iter()
+            .any(|symbol| symbol.flags.contains(SymbolFlags::DEFAULT_RECORD))
+    }
+
     /// Record that the declare pass saw a declaration with an explicit class
     /// type, so the resolve pass must run its class-type upgrade walk.
     pub(crate) fn mark_has_class_typed_decl(&mut self) {
@@ -2197,6 +2206,13 @@ impl SymbolTable {
     /// The scope holding `temp_table`'s own `FIELD` symbols.
     pub fn temp_table_fields(&self, temp_table: SymbolId) -> Option<ScopeId> {
         self.records.as_deref()?.fields.get(&temp_table).copied()
+    }
+
+    /// Whether a temp-table of the file has a `LIKE` clause that names a record.
+    pub(crate) fn has_temp_table_like(&self) -> bool {
+        self.records
+            .as_deref()
+            .is_some_and(|records| !records.like.is_empty())
     }
 
     /// The record `temp_table`'s `LIKE` clause copies, when it names one.

@@ -107,7 +107,7 @@ pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diag
     // read, and not exempt. Cheap enough to do before any walking, and it
     // usually leaves nothing to walk for.
     let mut candidates: Vec<SymbolId> = Vec::new();
-    for (sid, sym) in sem.symbols.iter() {
+    for (sid, sym) in sem.symbols.file_symbols() {
         if !is_candidate(sym) || sym.read_count > 0 || sym.write_count == 0 {
             continue;
         }
