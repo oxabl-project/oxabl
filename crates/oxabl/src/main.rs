@@ -19,6 +19,7 @@ mod build_run;
 mod build_view;
 mod check_delta;
 mod check_fix;
+mod ci_output;
 mod display_path;
 mod dotnet_cmd;
 mod effects_cmd;
@@ -100,6 +101,13 @@ enum Cli {
         /// Output results as JSON
         #[arg(long)]
         json: bool,
+
+        /// What to print on stdout. `--json` is `--format json`.
+        ///
+        /// `sarif` and `github` hold the findings of the `--json` report, with
+        /// lines and columns. With `--baseline` they hold new findings only.
+        #[arg(long, value_enum, value_name = "FORMAT", conflicts_with = "json")]
+        format: Option<CheckFormat>,
 
         /// Skip preprocessing: do not expand includes or evaluate `&IF`.
         ///
@@ -1318,6 +1326,7 @@ fn dispatch(cli: Cli) -> ExitCode {
         Cli::Check {
             path,
             json,
+            format,
             no_preprocess,
             // Accepted and ignored — preprocessing is the default now.
             preprocess: _,
@@ -1338,6 +1347,19 @@ fn dispatch(cli: Cli) -> ExitCode {
             fix_only,
         } => {
             let jobs = job_count(jobs);
+            let output = format.unwrap_or(if json {
+                CheckFormat::Json
+            } else {
+                CheckFormat::Text
+            });
+            if summary && matches!(output, CheckFormat::Sarif | CheckFormat::Github) {
+                eprintln!("error: --summary prints text or JSON, not SARIF or annotations");
+                return ExitCode::from(2);
+            }
+            if watch && output != CheckFormat::Text {
+                eprintln!("error: --watch prints text only");
+                return ExitCode::from(2);
+            }
             let fix = match fix.then(|| check_fix::resolve_only(&fix_only)).transpose() {
                 Ok(only) => only.map_or(FixPhase::Off, |only| {
                     FixPhase::Fixing(check_fix::Mode { only })
@@ -1362,7 +1384,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             }
             run_check(
                 &path,
-                json,
+                output,
                 // On by default (R19): the language server always preprocesses, and a
                 // gate that does not would report every include-declared symbol as
                 // undefined.
@@ -2328,6 +2350,9 @@ struct CheckJsonDiagnostic {
     /// 6, when there are any. The baseline key does not read it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     fixes: Vec<CheckJsonFix>,
+    /// The `partialFingerprints` value of `--format sarif`.
+    #[serde(skip)]
+    fingerprint: Option<String>,
 }
 
 /// A quick fix of a finding: edits that remove it.
@@ -2674,7 +2699,7 @@ enum FixPhase {
 #[allow(clippy::too_many_arguments)]
 fn run_check(
     path: &Path,
-    json_output: bool,
+    output: CheckFormat,
     preprocess: bool,
     include_paths: &[PathBuf],
     schema_path: Option<&Path>,
@@ -2693,6 +2718,8 @@ fn run_check(
         FixPhase::Fixed(report) => (None, Some(report)),
     };
     let mut fixed = fixed;
+    // Every format but text is made from the JSON report.
+    let json_output = output != CheckFormat::Text;
     // Config once, not once per file: a resolution reads `oxabl.toml` and every
     // `.df` it names, so doing it inside the loop would re-parse the schema for
     // every file in the tree.
@@ -2907,6 +2934,7 @@ fn run_check(
     let judge = |include: &Path, result: oxabl_pipeline::LintResult| pools.judge(include, result);
     let pass = CheckPass {
         json_output,
+        fingerprints: output == CheckFormat::Sarif,
         summary: summary.is_some(),
         diagnostics: channels.diagnostics,
         no_lint,
@@ -3004,7 +3032,7 @@ fn run_check(
         let applied = check_fix::apply(&mode, &totals, &lint, config.decoding);
         return run_check(
             path,
-            json_output,
+            output,
             preprocess,
             include_paths,
             schema_path,
@@ -3102,12 +3130,25 @@ fn run_check(
             summary,
             fix: fixed.as_ref().map(check_fix::Report::json),
         };
-        match serde_json::to_string_pretty(&report) {
-            Ok(s) => println!("{s}"),
-            Err(e) => {
-                eprintln!("error: json serialize: {e}");
-                return ExitCode::from(6);
+        let printed = match output {
+            CheckFormat::Github => {
+                let root = ci_output::root_of(path);
+                print!("{}", ci_output::github(&report, &root, config.decoding));
+                Ok(())
             }
+            CheckFormat::Sarif => {
+                let root = ci_output::root_of(path);
+                let warnings: Vec<String> = warnings.iter().map(ToString::to_string).collect();
+                let log = ci_output::sarif(&report, &root, config.decoding, &warnings);
+                serde_json::to_string_pretty(&log).map(|s| println!("{s}"))
+            }
+            CheckFormat::Json | CheckFormat::Text => {
+                serde_json::to_string_pretty(&report).map(|s| println!("{s}"))
+            }
+        };
+        if let Err(e) = printed {
+            eprintln!("error: json serialize: {e}");
+            return ExitCode::from(6);
         }
         // The report owns every count now, so recompute the exit from it.
         return check_exit_code(
@@ -3193,6 +3234,19 @@ fn run_check(
         drifted.len(),
         failures.len() + stale,
     )
+}
+
+/// What `check` prints on stdout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum CheckFormat {
+    /// The findings as text.
+    Text,
+    /// The report of `--json`.
+    Json,
+    /// A SARIF 2.1.0 log.
+    Sarif,
+    /// GitHub Actions annotations.
+    Github,
 }
 
 /// What `check` was told about its baseline file.
@@ -3520,6 +3574,8 @@ struct CheckPass<'a> {
     includers: std::sync::OnceLock<Includers>,
     /// Whether a root keeps its text when its findings have fixes (`--fix`).
     keep_sources: bool,
+    /// Whether each row gets a fingerprint, for `--format sarif`.
+    fingerprints: bool,
 }
 
 impl CheckPass<'_> {
@@ -4112,8 +4168,15 @@ fn report_findings(
 ) {
     let source = root.text();
     let quiet = pass.quiet();
+    // Before the baseline filter: the number of a repeated finding counts the
+    // recorded ones too.
+    let mut prints = if pass.fingerprints {
+        baseline::fingerprints(source, &reported)
+    } else {
+        Vec::new()
+    };
     let reported = match pass.baseline {
-        Some(run) => run.filter(indexed_path, source, reported),
+        Some(run) => run.filter(indexed_path, source, reported, &mut prints),
         None => reported,
     };
     if reported.diagnostics.is_empty() {
@@ -4142,8 +4205,10 @@ fn report_findings(
             }
         }
     }
+    let mut prints = prints.into_iter();
     for collected in reported.all() {
         let mut row = check_json_diagnostic(display, root.map(), collected, Some(&places));
+        row.fingerprint = prints.next();
         row.includers = includers.cloned();
         unit.diagnostics.push(row);
     }
@@ -4724,6 +4789,7 @@ fn check_json_diagnostic(
         end: resolved.map(|r| r.end.into()),
         related: places.map(|p| p.rows(d)).unwrap_or_default(),
         includers: None,
+        fingerprint: None,
         fixes: if places.is_some() {
             check_json_fixes(path, map, d)
         } else {

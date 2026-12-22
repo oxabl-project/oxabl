@@ -46,6 +46,15 @@ oxabl check src --include-findings --json
 - `preproc`: include and preprocessor coverage warnings (no exit effect).
 - Optional keys: `related`, `includers`, `fixes` on a row; `include_files_checked`, `include_diagnostics` (`--include-findings`), `baseline` (`--baseline`; then `diagnostics` holds only new findings), `summary` (`--summary`), `fragment_roots`.
 
+### SARIF and GitHub annotations
+
+```sh
+oxabl check src --format sarif > oxabl.sarif
+oxabl check src --format github
+```
+
+`--format text|json|sarif|github`; `--json` is `--format json`. `sarif` (2.1.0) and `github` (`::error file=...` lines) hold the findings of the JSON report with the same exit code; with `--baseline`, new findings only. SARIF columns are UTF-16 code units and paths are relative to the workspace root. Neither works with `--summary` or `--watch`. Use them for CI and review tools; parse `--json` yourself otherwise.
+
 ### Fix
 
 ```sh

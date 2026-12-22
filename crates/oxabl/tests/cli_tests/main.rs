@@ -31,6 +31,7 @@ mod check_scope_search;
 mod check_sem0001;
 mod check_source_maps;
 mod check_summary_cli;
+mod ci_output_cli;
 #[cfg(unix)]
 mod class_members_cli;
 mod command_text_cli;

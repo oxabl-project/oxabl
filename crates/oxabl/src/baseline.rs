@@ -293,6 +293,9 @@ pub struct Report {
     /// The findings of this run that the file records, counted.
     #[serde(skip)]
     pub recorded: Recorded,
+    /// The directory the entry paths are relative to.
+    #[serde(skip)]
+    pub root: PathBuf,
 }
 
 /// Recorded findings by rule code and by directory.
@@ -386,23 +389,20 @@ impl Run {
     /// baseline does not cover. With `--update-baseline` nothing is kept: every
     /// finding is about to be recorded. A file outside the root has no
     /// baseline path, so all its findings are kept and none is recorded.
+    /// `prints` has one item for each finding, or none; it loses the items of
+    /// the findings that go.
     pub fn filter(
         &self,
         file: &Path,
         source: &str,
         mut reported: CollectedDiagnostics,
+        prints: &mut Vec<String>,
     ) -> CollectedDiagnostics {
         let Some(path) = relative_path(&self.root, file) else {
             self.tally().outside_root += reported.diagnostics.len();
             return reported;
         };
-        let findings: Vec<Finding> = reported
-            .all()
-            .map(|c| Finding {
-                diagnostic: &c.diagnostic,
-                whole_end: reported.whole_span(&c.diagnostic).end,
-            })
-            .collect();
+        let findings = findings_of(&reported);
         let entries = fingerprint(&path, source, &findings, Extent::Whole);
         let first = self
             .first_line
@@ -411,6 +411,8 @@ impl Run {
         let (entries, recorded) = self.matched(entries, first.as_deref());
         let mut keep = recorded.iter().map(|recorded| !recorded);
         reported.diagnostics.retain(|_| keep.next().unwrap_or(true));
+        let mut keep = recorded.iter().map(|recorded| !recorded);
+        prints.retain(|_| keep.next().unwrap_or(true));
         let new = reported.diagnostics.len();
         {
             let mut tally = self.tally();
@@ -428,6 +430,7 @@ impl Run {
         }
         if self.update {
             reported.diagnostics.clear();
+            prints.clear();
         }
         reported
     }
@@ -491,6 +494,7 @@ impl Run {
             updated: self.update,
             outside_root: tally.outside_root,
             recorded: tally.recorded,
+            root: self.root,
         })
     }
 }
@@ -500,6 +504,25 @@ impl Run {
 pub struct Finding<'a> {
     pub diagnostic: &'a Diagnostic,
     pub whole_end: u32,
+}
+
+fn findings_of(reported: &CollectedDiagnostics) -> Vec<Finding<'_>> {
+    reported
+        .all()
+        .map(|c| Finding {
+            diagnostic: &c.diagnostic,
+            whole_end: reported.whole_span(&c.diagnostic).end,
+        })
+        .collect()
+}
+
+/// What tells each finding of one file apart from the others of its rule, in
+/// the order of `reported`: the hash and the occurrence of its entry.
+pub fn fingerprints(source: &str, reported: &CollectedDiagnostics) -> Vec<String> {
+    fingerprint("", source, &findings_of(reported), Extent::Whole)
+        .into_iter()
+        .map(|entry| format!("{}:{}", entry.hash, entry.occurrence))
+        .collect()
 }
 
 /// How much of a flagged span the hash covers.
