@@ -366,7 +366,8 @@ impl Parser<'_> {
         loop {
             if self.check(Kind::Colon) || self.check(Kind::DoubleColon) {
                 // Only parse as member/method access if the next token is a valid member name
-                // AND is on the same line as the colon.
+                // AND is on the same line as the colon. After a single colon it must
+                // also follow with no white space.
                 // This avoids consuming ':' in block delimiters like "CASE x:" or "DO:"
                 // and block-headers like "FOR EACH ... cond:".
                 // DoubleColon (::) is ABL's dynamic buffer field access operator.
@@ -375,7 +376,7 @@ impl Parser<'_> {
                     !self.slice(colon_end, t.start).contains('\n')
                         && self.is_member_name(self.current + 1, colon_end)
                 });
-                if !next_is_member {
+                if !next_is_member || self.colon_terminates() {
                     break;
                 }
                 self.link(&mut links)?;
@@ -657,7 +658,12 @@ impl Parser<'_> {
             // In ABL, `:name` without a preceding expression accesses an attribute or
             // method on the currently focused widget (set by CHOOSE/UPDATE/SET).
             // Parse as an identifier and let postfix parsing handle method calls.
-            Kind::Colon => Ok(self.parse_implicit_widget_member()),
+            // `h: name` is no member: that colon ends a statement.
+            Kind::Colon
+                if !(self.colon_terminates() && Self::can_be_identifier(self.peek_at(1).kind)) =>
+            {
+                Ok(self.parse_implicit_widget_member())
+            }
             // Bare field access: .fieldname — field of the default/implicit buffer.
             // In ABL, `.fieldname` without a preceding buffer name accesses a field on the
             // default buffer in scope (e.g., inside a FOR EACH block).
@@ -688,6 +694,9 @@ impl Parser<'_> {
             | Kind::Yes
             | Kind::No
             | Kind::Question => self.parse_literal_primary(),
+            Kind::WindowMaximized => Ok(self.parse_constant_name("window-maximized")),
+            Kind::WindowMinimized => Ok(self.parse_constant_name("window-minimized")),
+            Kind::WindowNormal => Ok(self.parse_constant_name("window-normal")),
             // Include file reference in expression position: {file.i}
             Kind::IncludeReference => Ok(self.parse_include_ref_primary()),
             // Include positional argument reference in expression position: {1}
@@ -749,10 +758,7 @@ impl Parser<'_> {
             }
             // Identifiers and callable keywords (built-in functions like NOW, TRIM, etc.)
             kind if Self::can_be_identifier(kind) => self.parse_identifier_or_call_primary(),
-            kind => Err(ParseError {
-                message: format!("Unexpected token {kind:?}"),
-                span: tok_span(self.peek()),
-            }),
+            kind => Err(self.error_here(&format!("Unexpected token {kind:?}"))),
         }
     }
 
@@ -1380,6 +1386,17 @@ impl Parser<'_> {
         }
 
         Ok(self.expr(ExpressionKind::Identifier(identifier)))
+    }
+
+    /// A reserved word that names a built-in value. The name is the full
+    /// word, so an abbreviation needs no table after the parser.
+    fn parse_constant_name(&mut self, name: &str) -> ExprId {
+        let token = self.advance();
+        let identifier = Identifier {
+            span: tok_span(&token),
+            name: self.intern(name),
+        };
+        self.expr(ExpressionKind::Identifier(identifier))
     }
 
     /// One call argument: `[INPUT|OUTPUT|INPUT-OUTPUT] [TABLE|TABLE-HANDLE|DATASET|

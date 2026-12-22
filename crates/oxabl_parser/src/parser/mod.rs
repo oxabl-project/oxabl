@@ -255,6 +255,22 @@ impl Program {
     }
 }
 
+/// The `Eof` token that ends the input. A slice need not end in one, so the
+/// parser makes it then, after the last token.
+fn end_token(tokens: &[Token]) -> Token {
+    match tokens.last() {
+        Some(last) if last.kind == Kind::Eof => *last,
+        last => {
+            let at = last.map_or(0, |token| token.end);
+            Token {
+                kind: Kind::Eof,
+                start: at,
+                end: at,
+            }
+        }
+    }
+}
+
 /// A recursive-descent parser for ABL source code.
 ///
 /// Holds a borrowed token slice and the original source string, advancing a
@@ -271,6 +287,8 @@ pub struct Parser<'a> {
     /// token at the cursor, so it is kept beside the parser's other fields and
     /// not looked up, clamped and bounds-checked again for each read.
     cur: Token,
+    /// The `Eof` token that every read past `tokens` gives.
+    end: Token,
     /// True iff the remaining token stream (after the initial skip) contains at
     /// least one Comment token.  When false, `advance()` skips its comment
     /// loop entirely, eliminating the per-advance overhead in
@@ -405,7 +423,6 @@ fn covers_backslash(tokens: &[Token], source: &str) -> bool {
 
 impl<'a> Parser<'a> {
     pub fn new(tokens: &'a [Token], source: &'a str) -> Self {
-        debug_assert!(!tokens.is_empty(), "Token slice must contain at least EOF");
         assert!(
             source.len() <= u32::MAX as usize,
             "source length {} exceeds u32::MAX Span limit",
@@ -460,11 +477,13 @@ impl<'a> Parser<'a> {
         };
         let byte_cap = if tok_count >= 64 { covered / 12 } else { 0 };
         let has_backslash = covers_backslash(tokens, source);
+        let end = end_token(tokens);
         Parser {
             tokens,
             source,
             current,
-            cur: tokens[current.min(tokens.len() - 1)],
+            cur: *tokens.get(current).unwrap_or(&end),
+            end,
             has_comments,
             first_comment,
             leading_comments_end,
@@ -1703,12 +1722,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The token at `index`, or the EOF token that ends the stream when `index`
-    /// is past it, so no lookahead near the end of a file can index out of
-    /// bounds.
+    /// The token at `index`, or the EOF token when `index` is past the slice,
+    /// so no lookahead near the end of a file can index out of bounds.
     #[inline(always)]
     fn token_at(&self, index: usize) -> &Token {
-        &self.tokens[index.min(self.tokens.len() - 1)]
+        self.tokens.get(index).unwrap_or(&self.end)
     }
 
     #[inline(always)]
@@ -1728,16 +1746,13 @@ impl<'a> Parser<'a> {
     /// that token.
     pub fn advance(&mut self) -> Token {
         let token = self.cur;
-        let last = self.tokens.len() - 1;
-        let mut index = self.current + 1;
-        let mut next = self.tokens[index.min(last)];
-        // The EOF token that ends the tokens is never a comment, so the loop
-        // stops there; the bound keeps a slice that ends in a comment from
-        // reading past it.
+        // The cursor stops one past the slice, where every read is `Eof`.
+        let mut index = (self.current + 1).min(self.tokens.len());
+        let mut next = *self.token_at(index);
         if self.has_comments {
-            while next.kind == Kind::Comment && index <= last {
+            while next.kind == Kind::Comment {
                 index += 1;
-                next = self.tokens[index.min(last)];
+                next = *self.token_at(index);
             }
         }
         self.current = index;
@@ -1817,6 +1832,40 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    /// True at a `:` that white space or the end of the text follows. It
+    /// ends a statement or a block header and reads no attribute or method.
+    fn colon_terminates(&self) -> bool {
+        let colon = self.peek();
+        colon.kind == Kind::Colon
+            && self
+                .source
+                .as_bytes()
+                .get(colon.end as usize)
+                .is_none_or(u8::is_ascii_whitespace)
+    }
+
+    /// Consume the `:` that opens the body of a `DO` or `FOR` block. `head`
+    /// is the `DO` keyword or the record name: a colon that touches both `head`
+    /// and a word reads that word as an attribute to the compiler. The body is
+    /// still parsed, so the form gives one error.
+    fn expect_block_colon(&mut self, head: Span, msg: &str) -> ParseResult<()> {
+        let colon = *self.peek();
+        self.expect_kind(Kind::Colon, msg)?;
+        let word = *self.peek();
+        if colon.start == head.end
+            && word.start == colon.end
+            && word
+                .slice(self.source)
+                .starts_with(|c: char| c.is_alphabetic())
+        {
+            let partial = self.slice(head.start, word.end);
+            let message = format!("Unable to understand after -- \"{partial}\". (247)");
+            let span = tok_span(&colon);
+            self.record_error(ParseError { message, span });
+        }
+        Ok(())
+    }
+
     /// Consume a period statement terminator, or silently accept EoF.
     /// ABL allows the final statement in a file to omit the trailing `.`.
     #[inline]
@@ -1837,6 +1886,12 @@ impl<'a> Parser<'a> {
     #[cold]
     #[inline(never)]
     fn error_here(&self, msg: &str) -> ParseError {
+        // Whatever was expected here, the compiler stops at such a colon.
+        let msg = if self.colon_terminates() {
+            "Colon followed by white space terminates a statement. (199)"
+        } else {
+            msg
+        };
         ParseError {
             message: msg.to_string(),
             span: self.current_span(),
@@ -1963,6 +2018,7 @@ impl<'a> Parser<'a> {
                 // COMPILE appears as an ordinary identifier in variable names (e.g. "comp" is a
                 // valid variable name even though "comp" is the min abbreviation of COMPILE)
                 | Kind::Compile
+                | Kind::SystemHelp
                 // ENUM is a reserved keyword but appears as a field name in DEFINE TEMP-TABLE (field enum as int)
                 | Kind::KwEnum
         )

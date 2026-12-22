@@ -16,9 +16,8 @@ use oxabl_ast::{
     PersistentRunTarget, PreprocIf, PropertyDef, RunArgList, RunArgument, RunTarget, SkippedTail,
     SortDirection, Span, StatementKind, StmtId, StmtList, StreamDirection, StreamOperation,
     StreamTarget, StringLiteral, SubscribeTarget, TempTableDef, TempTableField, TempTableIndex,
-    TriggerAssignParam, TriggerProcedureDef, TriggerReferencing, TypeSource, UnknownLiteral,
-    UseIndex, UsingSource, WhenBranch, WidgetQualifier, WidgetRef, WidgetTrigger,
-    XmlSerializeOptions,
+    TriggerAssignParam, TriggerProcedureDef, TriggerReferencing, TypeSource, UseIndex, UsingSource,
+    WhenBranch, WidgetQualifier, WidgetRef, WidgetTrigger, XmlSerializeOptions,
 };
 use oxabl_lexer::{Kind, is_callable_kind};
 use smallvec::SmallVec;
@@ -547,6 +546,13 @@ impl Parser<'_> {
             Kind::Process | Kind::SystemDialog => {
                 self.advance();
                 let (_, hi) = self.skip_to_period();
+                Some(Ok(self.skipped_stmt(hi)))
+            }
+            // SYSTEM-HELP file [WINDOW-NAME name] topic-phrase. Its operands are
+            // harvested.
+            Kind::SystemHelp => {
+                self.advance();
+                let (_, hi) = self.skip_to_statement_end();
                 Some(Ok(self.skipped_stmt(hi)))
             }
             // PAGE / DISABLE / ENABLE / ACCUMULATE / DOWN / OPEN / APPLY / STATUS /
@@ -2478,7 +2484,7 @@ impl Parser<'_> {
             && !self.at_end()
             && Self::can_be_identifier(self.peek().kind)
         {
-            let buf_name = self.parse_identifier()?;
+            let buf_name = self.parse_record_name()?;
 
             // Optional KEYS clause
             let keys = if self.check(Kind::Keys) {
@@ -2623,7 +2629,7 @@ impl Parser<'_> {
     }
 
     fn parse_do_statement(&mut self) -> ParseResult<StmtId> {
-        self.advance(); // Consume DO
+        let keyword = self.advance(); // Consume DO
 
         let mut header = DoHeader::default();
 
@@ -2670,7 +2676,7 @@ impl Parser<'_> {
         if self.check(Kind::Period) {
             self.advance(); // consume '.' as body-start
         } else {
-            self.expect_kind(Kind::Colon, "Expected ':' after DO")?;
+            self.expect_block_colon(tok_span(&keyword), "Expected ':' after DO")?;
         }
 
         let body = self.parse_block_body()?;
@@ -3080,16 +3086,9 @@ impl Parser<'_> {
                 self.advance();
             }
             // table/buffer name
-            if Self::can_be_identifier(self.peek().kind) {
-                self.advance();
-            }
+            self.skip_record_name()?;
             // optional OF parent-table (buffer join: EACH child OF parent)
-            if self.check(Kind::Of) {
-                self.advance();
-                if Self::can_be_identifier(self.peek().kind) {
-                    self.advance();
-                }
-            }
+            self.skip_of_phrase()?;
             // the record phrase options may come before and after WHERE
             let mut lock = None;
             self.parse_record_options(&mut lock)?;
@@ -3290,7 +3289,7 @@ impl Parser<'_> {
         // optional OF clause
         let of_relation = if self.check(Kind::Of) {
             self.advance();
-            Some(self.parse_identifier()?)
+            Some(self.parse_record_name()?)
         } else {
             None
         };
@@ -3315,7 +3314,7 @@ impl Parser<'_> {
         self.skip_for_each_joins()?;
         let mut on_actions: SmallVec<[ExprId; 8]> = SmallVec::new();
         self.parse_for_each_trailing_clauses(&mut on_actions);
-        self.consume_for_each_opener()?;
+        self.consume_for_each_opener(buffer.span)?;
 
         let tail = self.skipped_tail((header_tail_start, self.current));
         let body = self.parse_block_body()?;
@@ -3473,27 +3472,15 @@ impl Parser<'_> {
                 self.advance();
             }
             // table/buffer name
-            if Self::can_be_identifier(self.peek().kind) {
-                self.advance();
-            }
+            self.skip_record_name()?;
             self.skip_fields_phrase();
             // optional OF clause (may appear before or after lock type)
-            if self.check(Kind::Of) {
-                self.advance();
-                if Self::can_be_identifier(self.peek().kind) {
-                    self.advance();
-                }
-            }
+            self.skip_of_phrase()?;
             // each joined table has a record phrase of its own, with one lock
             let mut lock = None;
             self.parse_record_options(&mut lock)?;
             // optional OF clause after lock type (ABL allows: table NO-LOCK OF related)
-            if self.check(Kind::Of) {
-                self.advance();
-                if Self::can_be_identifier(self.peek().kind) {
-                    self.advance();
-                }
-            }
+            self.skip_of_phrase()?;
             // optional WHERE clause
             if self.check(Kind::KwWhere) {
                 self.advance();
@@ -3543,15 +3530,11 @@ impl Parser<'_> {
     }
 
     /// Consume the `:` or `.` opening a `FOR EACH` body (skipping unexpanded preproc tokens).
-    fn consume_for_each_opener(&mut self) -> ParseResult<()> {
+    fn consume_for_each_opener(&mut self, record: Span) -> ParseResult<()> {
         // ABL accepts either ':' or '.' to start the FOR EACH body.
         // Some code uses 'FOR EACH table WHERE cond NO-LOCK.' with a period.
         // Also handle cases where a preprocessor reference expands to include the WHERE clause —
         // in unexpanded source, unrecognized tokens may appear before ':'; skip them.
-        if self.check(Kind::Period) || self.check(Kind::Colon) {
-            self.advance();
-            return Ok(());
-        }
         // Skip unrecognized tokens (e.g. condition from {&preproc} expansion) until ':' or '.'
         while !self.at_end() && !self.check(Kind::Colon) && !self.check(Kind::Period) {
             self.advance();
@@ -3560,7 +3543,7 @@ impl Parser<'_> {
             self.advance();
             Ok(())
         } else {
-            self.expect_kind(Kind::Colon, "Expected ':' after FOR EACH")?;
+            self.expect_block_colon(record, "Expected ':' after FOR EACH")?;
             Ok(())
         }
     }
@@ -3584,12 +3567,7 @@ impl Parser<'_> {
         }
 
         // Optional OF clause: FIND customer OF order — shorthand for related-record find
-        if self.check(Kind::Of) {
-            self.advance();
-            if Self::can_be_identifier(self.peek().kind) {
-                self.advance();
-            }
-        }
+        let of = self.parse_of_phrase()?;
 
         // parse optional key-value (FIND customer <key> syntax,
         // equivalent to find customer where customer.primary-index field eq 1)
@@ -3633,6 +3611,7 @@ impl Parser<'_> {
         Ok(self.stmt(StatementKind::Find {
             find_type,
             buffer,
+            of,
             key_value,
             where_clause,
             lock_type,
@@ -5807,6 +5786,7 @@ impl Parser<'_> {
             && !self.check(Kind::Set)
             && !self.check(Kind::Update)
             && !self.check(Kind::Period)
+            && !self.at_in_window()
             && !self.at_end()
         {
             // Recognize SKIP / SKIP(n) as formatting directives — don't treat as identifiers
@@ -5827,16 +5807,21 @@ impl Parser<'_> {
             items.push(self.parse_expression()?);
         }
 
-        // Parse optional VIEW-AS ALERT-BOX clause — skip over without failing
+        // Of VIEW-AS ALERT-BOX only the TITLE expression is read.
         if self.check(Kind::ViewAs) {
             self.advance();
-            // Skip tokens until we hit SET, UPDATE, or period
             while !self.check(Kind::Set)
                 && !self.check(Kind::Update)
                 && !self.check(Kind::Period)
+                && !self.at_in_window()
                 && !self.at_end()
             {
-                self.advance();
+                if self.check(Kind::Title) {
+                    self.advance();
+                    items.push(self.parse_expression()?);
+                } else {
+                    self.advance();
+                }
             }
         }
 
@@ -5845,6 +5830,11 @@ impl Parser<'_> {
         // Parse optional SET or UPDATE variable list
         if self.check(Kind::Set) || self.check(Kind::Update) {
             self.parse_message_set_or_update(&mut set_targets, &mut fields)?;
+        }
+        if self.at_in_window() {
+            self.advance();
+            self.advance();
+            items.push(self.parse_expression()?);
         }
 
         self.expect_period("Expected '.' after MESSAGE statement")?;
@@ -5855,6 +5845,10 @@ impl Parser<'_> {
             set_targets,
             fields,
         }))
+    }
+
+    fn at_in_window(&self) -> bool {
+        self.check(Kind::KwIn) && self.peek_at(1).kind == Kind::Window
     }
 
     /// `SET` / `UPDATE` target list at the end of a `MESSAGE` statement.
@@ -8369,34 +8363,24 @@ impl Parser<'_> {
         Ok(Some(StreamOperation::To { target, append }))
     }
 
-    /// `THROUGH/THRU target ...` stream I/O statement, recovering unparseable OS commands.
+    /// `THROUGH/THRU program [argument...] [options]`. The command line is text
+    /// that the operating system reads, so only `VALUE(...)` and a preprocessor
+    /// reference are expressions. The rest is a tail.
     fn parse_stream_through(
         &mut self,
         direction: StreamDirection,
         stream_name: Option<Identifier>,
     ) -> ParseResult<StmtId> {
         self.advance(); // consume THROUGH/THRU
-        // The THROUGH target may be a raw OS command (e.g. "date +%Z") that
-        // contains tokens invalid in ABL expressions (%, etc.). Try to parse
-        // as an expression; if it fails, skip to the statement end and use an
-        // Unknown placeholder so the rest of the file can still be parsed.
-        let target_start = self.current;
-        let (target, tail) = match self.parse_expression() {
-            Ok(expr) => (expr, self.skip_tail_to_statement_end()),
-            Err(_) => {
-                // The failed expression may have consumed tokens before it
-                // gave up, so the tail starts where it did.
-                let (_, hi) = self.skip_to_statement_end();
-                let tail = self.skipped_tail((target_start, hi));
-                let span = self.current_span();
-                let dummy = self.spanned_expr(
-                    span.start,
-                    span.end,
-                    ExpressionKind::Literal(Literal::Unknown(UnknownLiteral { span })),
-                );
-                (dummy, tail)
-            }
+        // One operand only: in `value(c) -l`, `-l` is an argument, not a subtraction.
+        let target = if self.stream_io_target_is_expression() || self.check(Kind::IncludeReference)
+        {
+            StreamTarget::Expression(self.parse_primary()?)
+        } else {
+            StreamTarget::FileName(self.parse_file_name())
         };
+        let arguments = self.skip_command_line();
+        let tail = self.skipped_tail(arguments);
         Ok(self.stmt_with_tail(
             StatementKind::StreamIo {
                 direction,
@@ -8405,6 +8389,21 @@ impl Parser<'_> {
             },
             tail,
         ))
+    }
+
+    /// Skip the rest of a command line and the period that ends the statement.
+    /// A period that touches the next token is part of a path, as in `./log`.
+    fn skip_command_line(&mut self) -> (usize, usize) {
+        let start = self.current;
+        while !self.at_end() {
+            let token = self.advance();
+            let (kind, end) = (token.kind, token.end);
+            let next = self.peek();
+            if kind == Kind::Period && (next.start != end || next.kind == Kind::Eof) {
+                break;
+            }
+        }
+        (start, self.current)
     }
 
     /// Parse the target of a stream I/O `TO`/`FROM` phrase.
@@ -8742,7 +8741,7 @@ impl Parser<'_> {
     fn parse_on_db_event(&mut self) -> ParseResult<StmtId> {
         let event = self.parse_db_event_kind()?;
         self.expect_kind(Kind::Of, "Expected OF after database event")?;
-        let target = self.parse_dotted_name()?;
+        let target = self.parse_trigger_target()?;
 
         let mut referencing = TriggerReferencing::default();
 
@@ -9196,6 +9195,31 @@ impl Parser<'_> {
         Ok(name)
     }
 
+    /// [`Self::parse_record_name`] for a record that no node holds, where the
+    /// header may hold no name at all.
+    fn skip_record_name(&mut self) -> ParseResult<()> {
+        if Self::can_be_identifier(self.peek().kind) {
+            self.parse_record_name()?;
+        }
+        Ok(())
+    }
+
+    /// `OF table`, when the record phrase has one.
+    fn parse_of_phrase(&mut self) -> ParseResult<Option<Identifier>> {
+        if !self.check(Kind::Of) {
+            return Ok(None);
+        }
+        self.advance();
+        if Self::can_be_identifier(self.peek().kind) {
+            return self.parse_record_name().map(Some);
+        }
+        Ok(None)
+    }
+
+    fn skip_of_phrase(&mut self) -> ParseResult<()> {
+        self.parse_of_phrase().map(drop)
+    }
+
     /// Skip `FOR b1 [, b2]...` of a `DO FOR` / `REPEAT FOR` header. A name may
     /// be qualified by its database (`sports.customer`).
     fn skip_strong_scope_buffers(&mut self) {
@@ -9218,36 +9242,37 @@ impl Parser<'_> {
         }
     }
 
-    /// Parse a dotted name like `table.field` for ASSIGN OF targets.
+    /// The target of a database event: `[db.]table`, or `[db.]table.field` of `ASSIGN`.
     /// Returns an Identifier whose name contains the full dotted form.
-    fn parse_dotted_name(&mut self) -> ParseResult<Identifier> {
-        let first = self.parse_identifier()?;
-        // Check if a period follows and the next token is an identifier-like token
-        // on the SAME LINE (not a statement-starting keyword, end of input, or a
-        // token on the next line which would be a statement terminator).
-        // This distinguishes `Customer.Name` from `Customer.` (statement terminator).
-        if self.check(Kind::Period) {
-            let period_end = self.token_at(self.current).end;
-            let next_tok = self.peek_at(1);
-            let next_kind = next_tok.kind;
-            let same_line = !self.slice(period_end, next_tok.start).contains('\n');
-            if same_line && (next_kind == Kind::Identifier || Self::can_be_identifier(next_kind)) {
-                self.advance(); // consume period
-                let second = self.parse_identifier()?;
-                let combined = format!(
-                    "{}.{}",
-                    self.names.get(first.name),
-                    self.names.get(second.name)
-                );
-                let name = self.names.intern(&combined);
-                let span = Span {
-                    start: first.span.start,
-                    end: second.span.end,
-                };
-                return Ok(Identifier { name, span });
+    fn parse_trigger_target(&mut self) -> ParseResult<Identifier> {
+        let mut target = self.parse_identifier()?;
+        // The second part may stand apart on the same line. The third part must touch, so
+        // that the period ending `OF table.field.` is not read as a separator.
+        for part in 1..3 {
+            if !self.check(Kind::Period) {
+                break;
             }
+            let period_end = self.token_at(self.current).end;
+            let next = self.peek_at(1);
+            let joins = if part == 1 {
+                !self.slice(period_end, next.start).contains('\n')
+            } else {
+                self.token_at(self.current).start == target.span.end && next.start == period_end
+            };
+            if !joins || !Self::can_be_identifier(next.kind) {
+                break;
+            }
+            self.advance(); // consume period
+            let second = self.parse_identifier()?;
+            let combined = format!(
+                "{}.{}",
+                self.names.get(target.name),
+                self.names.get(second.name)
+            );
+            target.name = self.names.intern(&combined);
+            target.span.end = second.span.end;
         }
-        Ok(first)
+        Ok(target)
     }
 
     /// Parse a TRIGGER PROCEDURE statement:
@@ -9264,7 +9289,7 @@ impl Parser<'_> {
         }
 
         self.expect_kind(Kind::Of, "Expected OF after event")?;
-        let target = self.parse_dotted_name()?;
+        let target = self.parse_trigger_target()?;
 
         let mut referencing = TriggerReferencing::default();
         // Write and replication-write triggers support NEW/OLD BUFFER clauses.
@@ -9329,7 +9354,7 @@ impl Parser<'_> {
         if self.check(Kind::Of) {
             // OF table.field form
             self.advance();
-            let target = self.parse_dotted_name()?;
+            let target = self.parse_trigger_target()?;
             self.expect_period("Expected '.' after TRIGGER PROCEDURE")?;
             return Ok(self.stmt(StatementKind::TriggerProcedure(Box::new(
                 TriggerProcedureDef {

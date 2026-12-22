@@ -607,13 +607,10 @@ impl<'a> CheckWalker<'a> {
             }
 
             StatementKind::StreamIo { operation, .. } => match operation {
-                StreamOperation::From(target) | StreamOperation::To { target, .. } => {
+                StreamOperation::From(target) | StreamOperation::To { target, .. } | StreamOperation::Through(target) => {
                     if let Some(e) = target.expression() {
                         self.check_expression(e, scope);
                     }
-                }
-                StreamOperation::Through(e) => {
-                    self.check_expression(*e, scope);
                 }
                 StreamOperation::Close => {}
             },

@@ -939,10 +939,11 @@ fn walk_statement(v: &mut impl Visitor, p: &AstPools, statement: &Statement) {
             }
         }
         StatementKind::StreamIo { operation, .. } => match operation {
-            StreamOperation::From(target) | StreamOperation::To { target, .. } => {
+            StreamOperation::From(target)
+            | StreamOperation::To { target, .. }
+            | StreamOperation::Through(target) => {
                 walk_opt(v, p, target.expression());
             }
-            StreamOperation::Through(expression) => walk_expression(v, p, *expression),
             StreamOperation::Close => {}
         },
         StatementKind::Create { target, .. } => {

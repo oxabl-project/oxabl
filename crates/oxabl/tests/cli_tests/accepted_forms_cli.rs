@@ -1,0 +1,165 @@
+//! Forms that OpenEdge accepts and that `oxabl check` must read without a
+//! finding, and what it must still see inside them.
+
+use std::fs;
+use std::process::Command;
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+/// The findings of `check` for `source`, as `line CODE message`.
+fn findings(source: &str) -> Vec<String> {
+    let tmp = TempDir::new().unwrap();
+    fs::write(tmp.path().join("t.p"), source).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+        .current_dir(tmp.path())
+        .args(["check", "--json", "--no-format", "t.p"])
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        report["failures"].as_array().is_some_and(|f| f.is_empty()),
+        "{report}"
+    );
+    report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            format!(
+                "{} {} {}",
+                d["start"]["line"],
+                d["code"].as_str().unwrap(),
+                d["message"].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+#[track_caller]
+fn no_findings(source: &str) {
+    let found = findings(source);
+    assert!(found.is_empty(), "{source}\n{found:#?}");
+}
+
+#[test]
+fn message_reads_its_title_and_its_window() {
+    no_findings(
+        "define variable cTitle as character no-undo.\n\
+         define variable lAnswer as logical no-undo.\n\
+         define variable hWin as handle no-undo.\n\
+         cTitle = \"Confirm\".\n\
+         if true then\n\
+         \x20 message \"Continue?\" view-as alert-box question buttons yes-no title cTitle update lAnswer in window hWin.\n\
+         else\n\
+         \x20 lAnswer = false.\n\
+         message lAnswer.\n",
+    );
+    for tail in [
+        "in window hWin",
+        "view-as alert-box in window hWin",
+        "view-as alert-box title \"x\" in window hWin",
+        "set lAnswer format \"yes/no\" in window hWin:handle",
+    ] {
+        no_findings(&format!(
+            "define variable lAnswer as logical no-undo.\n\
+             define variable hWin as handle no-undo.\n\
+             lAnswer = true.\n\
+             message lAnswer {tail}.\n\
+             message lAnswer.\n"
+        ));
+    }
+}
+
+#[test]
+fn the_window_state_constants_are_values() {
+    no_findings(
+        "define variable hWin as handle no-undo.\n\
+         hWin = current-window.\n\
+         if hWin:window-state = window-minimized\n\
+         \x20 or hWin:window-state = WINDOW-MAXIM\n\
+         \x20 or hWin:window-state = window-normal then\n\
+         \x20 hWin:window-state = window-maximized.\n",
+    );
+}
+
+#[test]
+fn the_command_line_of_through_is_text_except_value() {
+    for statement in [
+        "input through tty no-echo",
+        "input through who am i",
+        "input through asbman -NAME value(cName) -QUERY",
+        "output through lpr -P printer",
+        "input-output through myprog -x unbuffered no-echo no-map",
+        "input stream s through ls -l ./a/b.txt",
+        "output stream s through sort > out.txt",
+        "input through date +%Z convert target \"utf-8\" source cName",
+        "input through value(cName) -l",
+        "output through value(cName) paged",
+    ] {
+        no_findings(&format!(
+            "define variable cName as character no-undo.\n\
+             define stream s.\n\
+             cName = \"x\".\n\
+             {statement}.\n\
+             input close.\n\
+             message cName.\n"
+        ));
+    }
+}
+
+/// The program name of the command line is no read of the variable with that name.
+#[test]
+fn through_does_not_read_the_program_name() {
+    let found = findings(
+        "define variable tty as character no-undo.\n\
+         input through tty.\n\
+         input close.\n",
+    );
+    assert_eq!(found, ["1 LINT0002 unused variable `tty`"]);
+}
+
+#[test]
+fn system_help_is_a_statement() {
+    no_findings(
+        "define variable iContext as integer no-undo.\n\
+         iContext = 2.\n\
+         system-help file-info:full-pathname contents.\n\
+         system-help file-info:full-pathname context iContext.\n\
+         SYSTEM-HELP file-info:full-pathname position maximize.\n",
+    );
+}
+
+/// `system-help` is not a reserved word, so it stays a name. The value assigned
+/// to it is read like any other, which a skipped statement would not do.
+#[test]
+fn system_help_stays_a_name() {
+    let found = findings(
+        "define variable system-help as integer no-undo.\n\
+         system-help = missing.\n\
+         message system-help.\n",
+    );
+    assert_eq!(found, ["2 LINT0001 undefined symbol `missing`"]);
+}
+
+#[test]
+fn an_abbreviated_lock_mode_is_no_variable() {
+    no_findings(
+        "define variable hQuery as handle no-undo.\n\
+         hQuery:get-first(exclusive).\n\
+         hQuery:get-next(share, no-wait).\n\
+         hQuery:get-prev(EXCLUSIVE-L).\n\
+         hQuery:get-last(share-loc).\n\
+         hQuery:get-current(exclusive-lock).\n",
+    );
+}
+
+/// A word shorter than the shortest abbreviation is an ordinary name.
+#[test]
+fn a_word_short_of_a_lock_mode_is_still_a_name() {
+    let found = findings(
+        "define variable hQuery as handle no-undo.\n\
+         hQuery:get-first(exclusiv).\n",
+    );
+    assert_eq!(found, ["2 LINT0001 undefined symbol `exclusiv`"]);
+}

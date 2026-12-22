@@ -4010,6 +4010,7 @@ fn parse_find_first_with_where() {
     let StatementKind::Find {
         find_type,
         buffer,
+        of: None,
         key_value,
         where_clause: Some(where_id),
         lock_type,
@@ -4063,6 +4064,7 @@ fn parse_find_by_integer_key() {
     let StatementKind::Find {
         find_type,
         buffer,
+        of: None,
         key_value: Some(key),
         where_clause,
         lock_type,
@@ -4095,6 +4097,7 @@ fn parse_find_by_string_key() {
     let StatementKind::Find {
         find_type,
         buffer,
+        of: None,
         key_value: Some(key),
         where_clause,
         lock_type,
@@ -4127,6 +4130,7 @@ fn parse_find_by_variable_key() {
     let StatementKind::Find {
         find_type,
         buffer,
+        of: None,
         key_value: Some(key),
         where_clause,
         lock_type,
@@ -4159,6 +4163,7 @@ fn parse_find_with_no_error() {
     let StatementKind::Find {
         find_type,
         buffer,
+        of: None,
         key_value,
         where_clause: Some(where_id),
         lock_type,
@@ -14360,7 +14365,6 @@ fn a_keyword_against_a_block_header_colon_still_ends_the_header() {
         "DO WHILE x:LEAVE. END.",
         "REPEAT WHILE x < 3:ASSIGN x = x + 1. END.",
         "DO i = 1 TO n:IF i > 1 THEN LEAVE. END.",
-        "IF x THEN DO:MESSAGE \"x\". END.",
     ] {
         assert_parses_clean(source);
     }

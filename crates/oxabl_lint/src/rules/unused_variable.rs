@@ -777,6 +777,7 @@ mod tests {
         stmt(StatementKind::Find {
             find_type: oxabl_ast::FindType::First,
             buffer: id(n),
+            of: None,
             key_value: None,
             where_clause: None,
             lock_type: oxabl_ast::LockType::NoLock,

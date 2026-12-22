@@ -146,6 +146,8 @@ pub enum StatementKind {
     Find {
         find_type: FindType,
         buffer: Identifier,
+        /// The table of `FIND buffer OF table`, whole: `customer` or `sports.customer`.
+        of: Option<Identifier>,
         /// Key value for direct lookup (FIND Customer 1 syntax)
         key_value: Option<ExprId>,
         where_clause: Option<ExprId>,
@@ -234,7 +236,8 @@ pub enum StatementKind {
     /// Items are the expressions in the message body. SET/UPDATE targets are
     /// variables that receive user input (e.g., button responses).
     Message {
-        /// Expressions in the message body.
+        /// The expressions the statement evaluates, in source order: the body,
+        /// the `TITLE` of `VIEW-AS` and the window of `IN WINDOW`.
         items: ExprList,
         /// Variables bound by SET or UPDATE clauses.
         set_targets: Vec<Identifier>,
@@ -1423,8 +1426,12 @@ impl StreamTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StreamOperation {
     From(StreamTarget),
-    To { target: StreamTarget, append: bool },
-    Through(ExprId),
+    To {
+        target: StreamTarget,
+        append: bool,
+    },
+    /// The program of the command line. The words after it are text.
+    Through(StreamTarget),
     Close,
 }
 
