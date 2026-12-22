@@ -1,0 +1,215 @@
+//! `{*}`, and references inside references, read as `COMPILE ... PREPROCESS`
+//! reads them (OpenEdge 12.8.9). Each expected text is the compiler's output,
+//! without the line break and the space that the compiler writes after an
+//! included text in code.
+
+use std::path::PathBuf;
+
+use oxabl_common::FileId;
+use oxabl_preprocessor::{PreprocessedFile, Preprocessor};
+use oxabl_workspace::InMemoryFileSystem;
+
+const FILES: &[(&str, &str)] = &[
+    ("all.i", "MESSAGE <{*}>."),
+    ("quoted.i", "MESSAGE \"<{*}>\"."),
+    ("spaced.i", "MESSAGE <{* }>."),
+    ("forward.i", "{all.i {*}}"),
+    ("kept.i", "&SCOPED-DEFINE k {*}\nMESSAGE <{&k}>."),
+    (
+        "asked.i",
+        "&IF \"{*}\" = \"a b\" &THEN\nMESSAGE yes.\n&ENDIF",
+    ),
+    ("one.i", "MESSAGE <{1}>."),
+    ("named.i", "MESSAGE <{&n}>."),
+    ("built.i", "MESSAGE <{&f-{1}}>."),
+    ("x.i", "xval"),
+    ("y.i", "{x.i}"),
+    ("cycle.i", "{one.i {cycle.i}}"),
+    ("table.i", "{one.i {&t-{&b}}}"),
+];
+
+const NAMES: &str = "&SCOPED-DEFINE b br1\n&SCOPED-DEFINE f-br1 x y\n";
+
+fn preprocess(source: &str) -> PreprocessedFile {
+    let mut fs = InMemoryFileSystem::new();
+    for (name, text) in FILES {
+        fs.insert(PathBuf::from("/inc").join(name), *text);
+    }
+    let paths = vec![PathBuf::from("/inc")];
+    Preprocessor::new(&fs, &paths)
+        .process(FileId::new(1), source)
+        .unwrap()
+}
+
+/// The text of `source` without its blank lines and the space around a line.
+fn text_of(result: &PreprocessedFile) -> String {
+    let lines: Vec<String> = result
+        .to_text()
+        .lines()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect();
+    lines.join("\n")
+}
+
+fn assert_text(source: &str, expected: &str) {
+    let result = preprocess(source);
+    assert_eq!(text_of(&result), expected, "for {source:?}");
+    assert!(
+        result.diagnostics.is_empty(),
+        "for {source:?}: {:?}",
+        result.diagnostics
+    );
+    assert!(result.unresolved_includes.is_empty(), "for {source:?}");
+}
+
+fn codes(result: &PreprocessedFile) -> Vec<&'static str> {
+    result.diagnostics.iter().map(|d| d.code.0).collect()
+}
+
+#[test]
+fn a_star_is_every_argument_of_the_include() {
+    assert_text("{all.i a b c}", "MESSAGE <a b c>.");
+    assert_text("{all.i}", "MESSAGE <>.");
+    assert_text("{spaced.i a b}", "MESSAGE <a b>.");
+    assert_text("{quoted.i a b}", "MESSAGE \"<a b>\".");
+    // `""` is one `"`, so an argument written so is not empty.
+    assert_text("{all.i \"\" b \"\"}", "MESSAGE <\" b \">.");
+    assert_text(
+        "{all.i &a=1 &b=\"x y\" &c=\"\" &d=4}",
+        "MESSAGE <1 x y \" 4>.",
+    );
+    assert_text("{forward.i \"a b\" \"\" c}", "MESSAGE <a b  c>.");
+    assert_text("{kept.i a b}", "MESSAGE <a b>.");
+    assert_text("{asked.i a b}", "MESSAGE yes.");
+}
+
+#[test]
+fn a_star_outside_an_include_stays_as_written() {
+    assert_text("MESSAGE <{*}>.", "MESSAGE <{*}>.");
+}
+
+#[test]
+fn a_name_that_holds_a_reference_is_built_first() {
+    for (source, expected) in [
+        ("MESSAGE <{&f-{&b}}>.", "MESSAGE <x y>."),
+        ("MESSAGE \"<{&f-{&b}}>\".", "MESSAGE \"<x y>\"."),
+        (
+            "&SCOPED-DEFINE v {&f-{&b}}\nMESSAGE <{&v}>.",
+            "MESSAGE <x y>.",
+        ),
+        ("{one.i {&f-{&b}}}", "MESSAGE <x>."),
+        ("{built.i br1}", "MESSAGE <x y>."),
+        (
+            "&SCOPED-DEFINE c b\nMESSAGE <{&f-{&{&c}}}>.",
+            "MESSAGE <x y>.",
+        ),
+        (
+            "MESSAGE <{&f-{&none}br1}> <{&f-{&b} }>.",
+            "MESSAGE <x y> <x y>.",
+        ),
+        ("MESSAGE <{&none-{&b}}>.", "MESSAGE <>."),
+    ] {
+        assert_text(&format!("{NAMES}{source}"), expected);
+    }
+}
+
+#[test]
+fn an_include_name_that_holds_a_reference_is_built_first() {
+    let names = "&SCOPED-DEFINE a-x x\n&SCOPED-DEFINE b x\n";
+    assert_text(
+        &format!("{names}MESSAGE {{{{&a-{{&b}}}}.i}}."),
+        "MESSAGE xval.",
+    );
+    assert_text(
+        &format!("{names}MESSAGE \"{{{{&a-{{&b}}}}.i}}\"."),
+        "MESSAGE \"xval \".",
+    );
+    let include = "&SCOPED-DEFINE a-x x.i\n&SCOPED-DEFINE b x\n";
+    assert_text(
+        &format!("{include}MESSAGE \"{{{{&a-{{&b}}}}}}\"."),
+        "MESSAGE \"xval \".",
+    );
+}
+
+#[test]
+fn an_include_inside_a_reference_is_expanded_before_the_reference_is_read() {
+    assert_text("{one.i {x.i}}", "MESSAGE <xval>.");
+    assert_text("{one.i {y.i}}", "MESSAGE <xval>.");
+    assert_text("&SCOPED-DEFINE i x.i\n{one.i {{&i}}}", "MESSAGE <xval>.");
+    assert_text("{named.i &n={x.i}}", "MESSAGE <xval>.");
+    // The line break and the space after the include are in the quoted value.
+    assert_text("{one.i \"{x.i}\"}", "MESSAGE <xval\n>.");
+    assert_text("{one.i \"a {x.i} b\"}", "MESSAGE <a xval\nb>.");
+    assert_text("{one.i '{x.i}'}", "MESSAGE <'xval>.");
+    // Two levels: the outer include reads the first word of the inner text.
+    assert_text("{one.i {one.i {x.i}}}", "MESSAGE <MESSAGE>.");
+    assert_text("&SCOPED-DEFINE i {x.i}\n{one.i {&i}}", "MESSAGE <xval>.");
+}
+
+#[test]
+fn an_include_inside_a_reference_is_an_include_of_the_file() {
+    let result = preprocess("{one.i {y.i}}");
+    let mut names: Vec<&str> = result
+        .resolved_includes
+        .iter()
+        .map(|include| include.name.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["one.i", "x.i", "y.i"]);
+    assert_eq!(result.dependencies.len(), 3);
+}
+
+#[test]
+fn a_missing_include_inside_a_reference_is_reported_outside_quotes() {
+    let result = preprocess("{one.i {missing.i}}");
+    assert_eq!(codes(&result), ["PREPROC007"]);
+    // In quotes it is a string, which stays text when it names no file.
+    assert_text("{one.i \"{missing.i}\"}", "MESSAGE <{missing.i}>.");
+    assert_text("{one.i \"{ }\"}", "MESSAGE <{ }>.");
+}
+
+#[test]
+fn an_inner_reference_that_never_closes_is_reported() {
+    let result = preprocess("{one.i {x.i}");
+    assert!(codes(&result).contains(&"PREPROC008"), "{result:?}");
+}
+
+#[test]
+fn a_cycle_through_a_nested_reference_ends() {
+    let result = preprocess("{one.i {cycle.i}}");
+    assert!(codes(&result).contains(&"PREPROC006"), "{result:?}");
+}
+
+#[test]
+fn nested_references_stop_at_the_depth_limit() {
+    let deep = format!("{}a{}", "{one.i ".repeat(5000), "}".repeat(5000));
+    let result = preprocess(&deep);
+    assert!(
+        codes(&result).contains(&"PREPROC003"),
+        "{:?}",
+        codes(&result)
+    );
+
+    // A name is built in one pass over the text, with no limit of its own.
+    let names = format!("MESSAGE {}a{}.", "{&".repeat(5000), "}".repeat(5000));
+    assert_text(&names, "MESSAGE .");
+    let unclosed = format!("MESSAGE {}.", "{&a".repeat(5000));
+    assert_text(&unclosed, &unclosed);
+}
+
+#[test]
+fn a_string_include_in_a_branch_that_is_not_taken_is_still_looked_up() {
+    let source = "&IF FALSE &THEN\n\
+                  MESSAGE \"{x.i}\" \"{missing.i}\" \"{ }\" \"~{y.i}\" /* \"{one.i}\" */.\n\
+                  &ENDIF\n";
+    let result = preprocess(source);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let skipped: Vec<(&str, bool)> = result
+        .skipped_includes
+        .iter()
+        .map(|include| (include.name.as_str(), include.decided))
+        .collect();
+    // The compiler reads the file, so it is an input of this compile.
+    assert_eq!(skipped, [("x.i", false)]);
+}

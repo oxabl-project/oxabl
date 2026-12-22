@@ -92,11 +92,22 @@ fn an_argument_reference_is_known_when_the_include_has_that_argument() {
 
 #[test]
 fn a_reference_of_another_form_makes_the_name_computed() {
-    for inner in ["x", "", "1x", "&", "a.i"] {
+    for inner in ["", "1x", "&"] {
         let source = format!("{{ab{{{inner}}}.i}}");
         let found = unresolved(&[], &source);
         assert_eq!(found.len(), 1, "{source:?}");
         assert!(found[0].1, "{source:?}: {found:?}");
+    }
+}
+
+#[test]
+fn an_include_inside_a_name_is_looked_up_first() {
+    for inner in ["x", "a.i"] {
+        let source = format!("{{ab{{{inner}}}.i}}");
+        let found = unresolved(&[], &source);
+        assert_eq!(found.len(), 2, "{source:?}: {found:?}");
+        assert_eq!(found[0], (inner.to_string(), false), "{source:?}");
+        assert!(found[1].1, "{source:?}: {found:?}");
     }
 }
 
