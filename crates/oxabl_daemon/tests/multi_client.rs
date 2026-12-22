@@ -8,10 +8,13 @@
 //! transport contract. A disconnected client must not leave either peer's framing
 //! thread blocked on a socket read.
 
+mod common;
+
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, mpsc};
+
+use common::wait;
 
 use lsp_server::{Message, Request, RequestId, Response};
 use oxabl_daemon::dispatch::Dispatch;
@@ -65,23 +68,44 @@ fn with_base_dir<T>(body: impl FnOnce() -> T) -> T {
 /// The method surface these tests drive: a handshake that shares sessions, a counter
 /// of live sessions, and a deliberately slow method.
 ///
-/// The slow one sleeps **without holding the session lock**, which is the discipline
+/// The slow one answers only when the test releases it, and waits **without holding the session lock**, which is the discipline
 /// every real query handler follows — take the lock to write or to clone a snapshot,
-/// then release it. A handler that slept under the lock would serialise the daemon,
+/// then release it. A handler that waited under the lock would serialise the daemon,
 /// and the concurrency test below is what would catch it.
-fn dispatch(slow_calls: Arc<AtomicU32>) -> Arc<Dispatch> {
+fn dispatch(slow: Arc<Slow>) -> Arc<Dispatch> {
     let mut dispatch = Dispatch::new();
     register_handshake(&mut dispatch);
     dispatch.register("oxabl/sessionCount", |host: &SessionHost, _, _| {
         Ok(json!(host.with(|sessions| sessions.len())))
     });
     dispatch.register("oxabl/slow", move |_host: &SessionHost, _, _| {
-        slow_calls.fetch_add(1, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(300));
+        slow.calls.fetch_add(1, Ordering::SeqCst);
+        // A test that fails drops the sender, so the handler ends then as well.
+        let _ = slow.held.lock().unwrap().recv_timeout(wait::HANG_LIMIT);
         Ok(json!("slow done"))
     });
     dispatch.register("oxabl/boom", |_, _, _| panic!("deliberate"));
     Arc::new(dispatch)
+}
+
+/// What the slow method shares with its test.
+struct Slow {
+    calls: AtomicU32,
+    held: Mutex<mpsc::Receiver<()>>,
+    release: mpsc::Sender<()>,
+}
+
+impl Slow {
+    fn wait_until_called(&self) {
+        wait::until("the slow handler runs", || {
+            self.calls.load(Ordering::SeqCst) > 0
+        });
+    }
+
+    /// Lets one call of the slow method answer.
+    fn release(&self) {
+        self.release.send(()).unwrap();
+    }
 }
 
 /// A connected client, with the request id it will use next.
@@ -119,7 +143,7 @@ impl Client {
             match self
                 .connection
                 .receiver
-                .recv_timeout(Duration::from_secs(10))
+                .recv_timeout(wait::HANG_LIMIT)
                 .expect("a response arrives")
             {
                 Message::Response(response) if response.id == id => return response,
@@ -148,7 +172,7 @@ impl Client {
             match self
                 .connection
                 .receiver
-                .recv_timeout(Duration::from_secs(10))
+                .recv_timeout(wait::HANG_LIMIT)
                 .expect("a response arrives")
             {
                 Message::Response(response) if response.id == *id => return response,
@@ -173,14 +197,19 @@ impl Client {
 /// resolves the root a client names, and a root that is not on disk is refused
 /// (R2). It is also the root the daemon is bound to, so a client naming it is the
 /// only client this daemon will serve (R26).
-fn with_daemon<T>(body: impl FnOnce(&Path, &Path, Arc<AtomicU32>) -> T) -> T {
+fn with_daemon<T>(body: impl FnOnce(&Path, &Path, &Slow) -> T) -> T {
     with_base_dir(|| {
         let workspace = tempfile::tempdir().expect("a workspace root");
         let root = workspace.path().to_path_buf();
-        let slow_calls = Arc::new(AtomicU32::new(0));
+        let (release, held) = mpsc::channel();
+        let slow = Arc::new(Slow {
+            calls: AtomicU32::new(0),
+            held: Mutex::new(held),
+            release,
+        });
         let listener = Listener::bind(&root).expect("the socket binds");
         let socket = listener.socket_path().to_path_buf();
-        let dispatch = dispatch(Arc::clone(&slow_calls));
+        let dispatch = dispatch(Arc::clone(&slow));
         let host = Arc::new(SessionHost::new());
         let stopper = listener.stopper();
 
@@ -188,7 +217,7 @@ fn with_daemon<T>(body: impl FnOnce(&Path, &Path, Arc<AtomicU32>) -> T) -> T {
             let _ = listener.accept_loop(dispatch, host);
         });
 
-        let out = body(&root, &socket, slow_calls);
+        let out = body(&root, &socket, &slow);
 
         stopper.stop();
         let _ = serving.join();
@@ -308,38 +337,29 @@ fn a_root_other_than_the_bound_one_is_refused_over_the_socket() {
 
 /// A slow response to one client must not stall the other.
 ///
-/// The slow handler sleeps without holding the session lock, which is the discipline
+/// The slow handler waits without holding the session lock, which is the discipline
 /// every query handler follows. If a handler queried under the lock, the fast client
 /// below would wait out the slow one and this test would fail — which is the point.
 #[test]
 fn a_slow_response_to_one_client_does_not_stall_the_other() {
-    with_daemon(|_root, socket, slow_calls| {
+    with_daemon(|_root, socket, held| {
         let mut slow = Client::connect(socket);
         let mut fast = Client::connect(socket);
 
         let slow_id = slow.send("oxabl/slow", Value::Null);
-        // Wait until the slow handler is genuinely running, so the timing below is
-        // measuring concurrency rather than a race to start.
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while slow_calls.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(
-            slow_calls.load(Ordering::SeqCst),
-            1,
-            "the slow call started"
-        );
+        held.wait_until_called();
 
-        let started = Instant::now();
+        // The slow handler answers only after the release, so a fast client that
+        // waited for it would get no answer.
         let response = fast.call("oxabl/sessionCount", Value::Null);
-        let elapsed = started.elapsed();
         assert_eq!(response.result, Some(json!(0)));
         assert!(
-            elapsed < Duration::from_millis(250),
-            "the fast client waited {elapsed:?} on the slow one's answer"
+            slow.connection.receiver.is_empty(),
+            "the slow call is still held"
         );
 
         // And the slow one still gets its answer.
+        held.release();
         assert_eq!(
             slow.await_response(&slow_id).result,
             Some(json!("slow done"))
@@ -354,7 +374,7 @@ fn a_slow_response_to_one_client_does_not_stall_the_other() {
 /// session.
 #[test]
 fn a_client_disconnecting_mid_request_leaves_the_other_working() {
-    with_daemon(|root, socket, slow_calls| {
+    with_daemon(|root, socket, held| {
         let root = root.to_string_lossy().into_owned();
         let mut staying = Client::connect(socket);
         staying.call(
@@ -365,10 +385,7 @@ fn a_client_disconnecting_mid_request_leaves_the_other_working() {
 
         let mut leaving = Client::connect(socket);
         leaving.send("oxabl/slow", Value::Null);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while slow_calls.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        held.wait_until_called();
         // Gone before its response can be delivered.
         leaving.abandon();
 
@@ -377,6 +394,7 @@ fn a_client_disconnecting_mid_request_leaves_the_other_working() {
             Some(json!(1)),
             "the session survives a client vanishing mid-request"
         );
+        held.release();
         staying.abandon();
     });
 }

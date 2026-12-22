@@ -7,11 +7,13 @@
 
 use std::sync::Arc;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use oxabl_daemon::listener::stop_event_name;
 use oxabl_daemon::{Listener, SessionHost, default_dispatch};
 use oxabl_sys::named_event::NamedEvent;
+
+use crate::common::wait;
 
 /// Run `body` with the registration directory in a private temporary directory. The
 /// environment is process-wide, so the tests of this file run one at a time.
@@ -67,10 +69,10 @@ fn a_bound_daemon_has_its_stop_event_and_it_goes_with_the_daemon() {
     });
 }
 
-/// With no idle timeout and no client, only the event can end the loop. The loop would
-/// otherwise look again after one second, so the bound is below that.
+/// With no idle timeout and no client, only the event can end the loop. That a stop does
+/// not wait for the next poll of the loop is the test of `Stopper::stop` in `listener.rs`.
 #[test]
-fn a_signal_of_the_stop_event_ends_the_accept_loop_at_once() {
+fn a_signal_of_the_stop_event_ends_the_accept_loop() {
     with_base_dir(|| {
         let workspace = tempfile::tempdir().expect("a workspace root");
         let mut listener = Listener::bind(workspace.path()).expect("the pipe binds");
@@ -87,18 +89,12 @@ fn a_signal_of_the_stop_event_ends_the_accept_loop_at_once() {
         std::thread::sleep(Duration::from_millis(200));
         assert!(end.try_recv().is_err(), "the loop ended with no stop");
 
-        let signalled = Instant::now();
         event.signal().expect("a signal");
 
         let ok = end
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(wait::HANG_LIMIT)
             .expect("the daemon leaves its accept loop");
         assert!(ok, "the accept loop failed");
-        assert!(
-            signalled.elapsed() < Duration::from_millis(900),
-            "the stop waited for the next poll: {:?}",
-            signalled.elapsed()
-        );
         serving.join().expect("the serving thread");
     });
 }
