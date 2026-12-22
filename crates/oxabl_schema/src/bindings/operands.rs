@@ -142,15 +142,11 @@ fn of_operand(stmt: &Statement) -> Option<Identifier> {
 struct Names<'p> {
     records: &'p [oxabl_ast::HeaderRecord],
     joins: &'p [oxabl_ast::JoinRecord],
-    of: Option<Span>,
 }
 
 impl<'p> Names<'p> {
     fn of(stmt: &Statement, pools: &'p StmtPool) -> Self {
-        let mut names = Names {
-            of: of_operand(stmt).map(|of| of.span),
-            ..Names::default()
-        };
+        let mut names = Names::default();
         match &stmt.kind {
             StatementKind::Do { records, .. } | StatementKind::Repeat { records, .. } => {
                 names.records = pools.header_records(*records);
@@ -161,10 +157,10 @@ impl<'p> Names<'p> {
         names
     }
 
-    /// Whether the AST holds the name at `span`, so no reader of text does.
+    /// Whether `span` is the name of a header record or a join, which the AST
+    /// holds, so no reader of text does.
     fn holds(&self, span: Span) -> bool {
-        self.of == Some(span)
-            || self.records.iter().any(|record| record.name.span == span)
+        self.records.iter().any(|record| record.name.span == span)
             || self.joins.iter().any(|join| join.name.span == span)
     }
 
@@ -188,20 +184,19 @@ impl<'s> Reader<'s, '_> {
         regions.sort_unstable_by_key(|region| region.start);
         let mut read = 0;
         for region in regions.iter() {
-            let start = region.start.max(read);
-            if start < region.end {
-                self.region(start, region.end, places);
-                read = region.end;
-            }
+            // A region that has been read, and an empty one, hold no token.
+            self.region(region.start.max(read), region.end, places);
+            read = read.max(region.end);
         }
     }
 
     fn region(&mut self, start: u32, end: u32, places: &mut Places) {
-        let mut at = self.tokens.partition_point(|token| token.start < start);
+        let first = self.tokens.partition_point(|token| token.start < start);
+        let mut rest = &self.tokens[first..];
         // The end of the `:` before the next token, of `handle:attribute`.
         let mut colon_end = None;
-        while let Some(token) = self.tokens.get(at).filter(|token| token.end <= end) {
-            at += 1;
+        while let Some((token, after)) = rest.split_first().filter(|(token, _)| token.end <= end) {
+            rest = after;
             if token.kind == Kind::Comment {
                 continue;
             }
@@ -211,7 +206,7 @@ impl<'s> Reader<'s, '_> {
                 places.punctuation(token.kind);
                 continue;
             }
-            let (span, parts) = self.run(token, &mut at, end);
+            let (span, parts) = self.run(token, &mut rest, end);
             let place = places.name(token.kind, parts > 1);
             let text = &self.source[span.start as usize..span.end as usize];
             let keyword = parts == 1 && is_reserved_keyword(text);
@@ -232,22 +227,22 @@ impl<'s> Reader<'s, '_> {
         first.is_some_and(|first| first.is_alphabetic() || first == '_')
     }
 
-    /// The run that starts at `first`, and its number of names. `at` is the
-    /// token after `first`, and then the token after the run.
-    fn run(&self, first: &Token, at: &mut usize, end: u32) -> (Span, u32) {
+    /// The run that starts at `first`, and its number of names. `rest` are the
+    /// tokens after `first`, and then those after the run.
+    fn run(&self, first: &Token, rest: &mut &[Token], end: u32) -> (Span, u32) {
         let mut span = Span {
             start: first.start,
             end: first.end,
         };
         let mut parts = 1;
-        while let Some([dot, name]) = self.tokens.get(*at..*at + 2) {
+        while let Some(([dot, name], after)) = rest.split_first_chunk::<2>() {
             let adjacent = dot.start == span.end && name.start == dot.end;
             if !(adjacent && dot.kind == Kind::Period && self.is_word(name) && name.end <= end) {
                 break;
             }
             span.end = name.end;
             parts += 1;
-            *at += 2;
+            *rest = after;
         }
         (span, parts)
     }

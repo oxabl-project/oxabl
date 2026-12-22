@@ -381,7 +381,6 @@ fn table_row(form: StatementForm, operand: Operand) -> Row {
     match (form, operand) {
         (_, Operand::Record) => record_row(form),
         (_, Operand::Field) => field_row(form),
-        (S::Get | S::Close | S::Reposition, _) => same(Cell::Query),
         (S::BufferCopy, Operand::Source | Operand::Target) => OPEN,
         (S::BufferCompare, Operand::Source) => OPEN,
         (S::BufferCompare, Operand::Target) => {

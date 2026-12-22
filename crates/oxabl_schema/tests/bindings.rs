@@ -12,7 +12,7 @@ use oxabl_schema::{
     BINDINGS_MAX, Binding, Bindings, BlockKind, Buffer, Cell, DatabaseFile, DatabaseFiles,
     DatabaseId, DatabaseScope, Lookup, NotKnownReason, Operand, Place, Qualifier, Schema,
     SchemaLoader, Spelling, StatementForm, TaintAt, TriggerEvent, UnitKind, Written, cell,
-    fold_atom, spelling,
+    fold_atom, record_function_operand, spelling,
 };
 use oxabl_workspace::InMemoryFileSystem;
 
@@ -1611,6 +1611,13 @@ fn statement_kinds() -> Vec<TableRow> {
         (opening, RECORD, [P, P, P, P]),
         (&[S::Find, S::ForEach], &[O::Of], [T, T, T, T]),
         (&[S::DoFor], RECORD, [P, E, E, E]),
+        // One row covers the whole text of these forms.
+        (&[S::SqlDml], &[O::Available, O::CanFind], [N, T, T, T]),
+        (
+            &[S::Unmodelled, S::DefineWidget],
+            &[O::Available, O::CanFind],
+            [T, T, T, T],
+        ),
         (&[S::RepeatFor], RECORD, [P, E, T, T]),
         (&[S::BufferCopy], &[O::Source, O::Target], [P, P, P, P]),
         (&[S::BufferCompare], &[O::Source], [P, P, P, P]),
@@ -1690,6 +1697,50 @@ fn check_cell(schema: &Schema, form: S, operand: O, unit: UnitKind, expected: Ce
         Cell::None | Cell::Record | Cell::Query | Cell::Error => "425",
     };
     assert_eq!(script.means("acct"), meaning, "{at}");
+}
+
+/// The positions where a field may stand, so that a name which two tables
+/// answer is the field of a record in scope.
+#[test]
+fn the_positions_that_take_a_field() {
+    for operand in [O::Field, O::FieldArgument, O::Where, O::By] {
+        assert!(operand.takes_field(), "{operand:?}");
+    }
+    for operand in [
+        O::Record,
+        O::Source,
+        O::Target,
+        O::BufferArgument,
+        O::Of,
+        O::Tail,
+        O::Phrase,
+        O::Available,
+        O::CanFind,
+    ] {
+        assert!(!operand.takes_field(), "{operand:?}");
+    }
+}
+
+/// The built-ins whose one argument names a record, and the shortest spelling
+/// of each.
+#[test]
+fn the_record_functions_and_their_abbreviations() {
+    for (name, operand) in [
+        ("AVAIL", O::Available),
+        ("available", O::Available),
+        ("new", O::MarkedFunction),
+        ("Locked", O::MarkedFunction),
+        ("recid", O::MarkedFunction),
+        ("rowid", O::RecordFunction),
+        ("current-changed", O::RecordFunction),
+        ("buffer-group-name", O::BufferGroupFunction),
+    ] {
+        assert_eq!(record_function_operand(name), Some(operand), "{name}");
+    }
+    // Too short, too long, another word of a length that fits, and none.
+    for name in ["avai", "availables", "newer", "substr", "today", ""] {
+        assert_eq!(record_function_operand(name), None, "{name}");
+    }
 }
 
 #[test]

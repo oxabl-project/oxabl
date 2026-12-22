@@ -275,6 +275,43 @@ fn an_of_operand_that_the_ast_holds_is_of() {
 }
 
 #[test]
+fn a_bare_name_right_after_by_in_a_for_header_is_a_by_operand() {
+    assert_eq!(
+        operands("FOR EACH dba.acct BY ka: END."),
+        [entry("FOR", "ka", O::By)]
+    );
+}
+
+#[test]
+fn raw_transfer_names_its_fields_and_buffers() {
+    assert_eq!(
+        qualified("RAW-TRANSFER FIELD dba.acct.ka TO BUFFER dbb.acct."),
+        [
+            entry("RAW-TRANSFER", "dba.acct.ka", O::Field),
+            entry("RAW-TRANSFER", "dbb.acct", O::Target),
+        ]
+    );
+    assert_eq!(
+        qualified("RAW-TRANSFER BUFFER dba.acct TO FIELD dbb.acct.kb."),
+        [
+            entry("RAW-TRANSFER", "dba.acct", O::Source),
+            entry("RAW-TRANSFER", "dbb.acct.kb", O::Field),
+        ]
+    );
+}
+
+#[test]
+fn an_of_operand_of_open_query_is_a_phrase() {
+    assert_eq!(
+        qualified("OPEN QUERY q FOR EACH dba.p OF dba.q."),
+        [
+            entry("OPEN", "dba.p", O::Record),
+            entry("OPEN", "dba.q", O::Phrase),
+        ]
+    );
+}
+
+#[test]
 fn a_do_or_repeat_header_is_read_once_for_the_header() {
     // The range of the PRESELECT phrase lies on the FIND, and is the DO's.
     let source = "DO PRESELECT EACH dba.acct WHERE dba.acct.ka > 0: FIND FIRST dbb.acct. END.";
@@ -282,6 +319,10 @@ fn a_do_or_repeat_header_is_read_once_for_the_header() {
     for source in [
         "REPEAT i = 1 TO dba.acct.ka: DISPLAY 1. END.",
         "REPEAT i = 1 TO dba.acct.ka: END.",
+        // The AST holds these, and the header's text is read all the same.
+        "DO i = 1 TO dba.acct.ka: END.",
+        "DO WHILE dba.acct.ka > 0: END.",
+        "REPEAT WHILE dba.acct.ka > 0: END.",
         "DO STOP-AFTER dba.acct.ka: DISPLAY 1. END.",
         "DO STOP-AFTER dba.acct.ka: END.",
         "DO PRESELECT EACH dba.onlya WHILE TRUE BY dba.acct.ka: DISPLAY 1. END.",
