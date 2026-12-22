@@ -224,16 +224,13 @@ fn logical_value(text: &str, format: Option<&str>) -> Result<bool, InitialProble
         }
         None => ("yes".to_string(), "no".to_string()),
     };
-    if text.eq_ignore_ascii_case("yes")
-        || text.eq_ignore_ascii_case("true")
-        || text.eq_ignore_ascii_case(&true_text)
-    {
+    let true_words = ["yes", "true", true_text.as_str()];
+    let false_words = ["no", "false", false_text.as_str()];
+    let whole = |word: &str| word.eq_ignore_ascii_case(text);
+    if true_words.into_iter().any(whole) {
         return Ok(true);
     }
-    if text.eq_ignore_ascii_case("no")
-        || text.eq_ignore_ascii_case("false")
-        || text.eq_ignore_ascii_case(&false_text)
-    {
+    if false_words.into_iter().any(whole) {
         return Ok(false);
     }
     // OpenEdge also loads an abbreviation: a non-empty prefix of a word (H01
@@ -244,10 +241,10 @@ fn logical_value(text: &str, format: Option<&str>) -> Result<bool, InitialProble
                 && word.is_char_boundary(text.len())
                 && word[..text.len()].eq_ignore_ascii_case(text)
         };
-        if ["yes", "true", true_text.as_str()].into_iter().any(prefix) {
+        if true_words.into_iter().any(prefix) {
             return Ok(true);
         }
-        if ["no", "false", false_text.as_str()].into_iter().any(prefix) {
+        if false_words.into_iter().any(prefix) {
             return Ok(false);
         }
     }

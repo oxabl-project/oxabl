@@ -1035,3 +1035,29 @@ fn an_index_field_that_differs_only_in_case_is_the_same_field() {
     let c = "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS integer\nADD FIELD \"g\" OF \"t\" AS integer\nADD INDEX \"i\" ON \"t\"\n  INDEX-FIELD \"g\" ASCENDING\n";
     assert!(!plain(a, c).is_empty());
 }
+
+#[test]
+fn the_json_separates_the_items_of_a_list_and_escapes_control_characters() {
+    let a = [
+        "one.df".to_string(),
+        "a b\u{1}\u{1f}\t\n\r\"\\.df".to_string(),
+    ];
+    let json = plain(T, T).to_json(&a, &["two.df".to_string()]);
+    assert_eq!(
+        json,
+        r#"{"version":1,"a":["one.df","a b\u0001\u001f\t\n\r\"\\.df"],"b":["two.df"],"tables":[],"sequences":[],"hintProblems":[]}"#
+    );
+}
+
+#[test]
+fn a_hint_problem_says_whether_it_is_of_a_field_or_an_index() {
+    for (line, kind) in [("F,ghost,f,g\n", "field"), ("I,ghost,i,j\n", "index")] {
+        let d = plain_with_hints(T, T, line);
+        assert_eq!(d.hint_problems.len(), 1, "{:?}", d.hint_problems);
+        assert!(
+            d.hint_problems[0].contains(&format!("of the {kind} hint")),
+            "{:?}",
+            d.hint_problems
+        );
+    }
+}

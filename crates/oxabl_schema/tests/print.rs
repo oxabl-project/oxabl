@@ -307,6 +307,30 @@ fn an_unknown_attribute_of_a_field_is_printed_after_the_known_ones() {
 }
 
 #[test]
+fn a_length_that_is_not_digits_is_printed_as_a_string() {
+    let text = "ADD TABLE \"t\"\n\nADD FIELD \"f\" OF \"t\" AS character \n  SQL-WIDTH \"1 0\"\n  LENGTH 8\n\n";
+    assert_eq!(print(&load_clean(&[text])), text);
+}
+
+#[test]
+fn an_extra_whose_keyword_is_not_one_word_is_not_printed() {
+    let schema = load_clean(&["ADD TABLE \"t\"\n\nADD FIELD \"f\" OF \"t\" AS integer\n"]);
+    let table = schema.table("t").expect("table");
+    let mut field = table.field("f").expect("field").clone();
+    let plain = print_field(table, &field);
+    for keyword in ["a=b", "a b", "a\u{1}b"] {
+        field.extras = vec![(keyword.into(), "x".to_string())];
+        assert_eq!(print_field(table, &field), plain, "{keyword}");
+    }
+    field.extras = vec![("ab".into(), "x".to_string())];
+    assert_ne!(
+        print_field(table, &field),
+        plain,
+        "control: an extra is printed"
+    );
+}
+
+#[test]
 fn a_quoted_question_mark_initial_stays_a_string_and_a_bare_one_stays_unknown() {
     let text = "ADD TABLE \"t\"\n\nADD FIELD \"a\" OF \"t\" AS character \n  INITIAL \"?\"\n\nADD FIELD \"b\" OF \"t\" AS date \n  INITIAL ?\n\n";
     assert_eq!(print(&load_clean(&[text])), text);
@@ -556,6 +580,12 @@ fn attribute_text_writes_one_attribute_as_the_printer_does() {
             Some("LABEL \"a \"\"b\"\"\""),
         ),
         (ObjectKind::Field, "label", Text("x"), Some("LABEL \"x\"")),
+        (
+            ObjectKind::Field,
+            "LOB-SIZE",
+            Text("1_0-M"),
+            Some("LOB-SIZE 1_0-M"),
+        ),
         (ObjectKind::Field, "LABEL", Unknown, Some("LABEL ?")),
         (
             ObjectKind::Field,

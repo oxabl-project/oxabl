@@ -131,3 +131,40 @@ fn the_content_hash_follows_the_tables_the_sequences_the_files_and_the_switch() 
     on.enable_metaschema();
     assert_ne!(content_hash(&on), content_hash(&Schema::empty()));
 }
+
+#[test]
+fn a_database_is_named_by_its_df_files_or_by_dictdb() {
+    let schema = load(&[
+        ("/db/sports.df", "ADD TABLE \"a\"\n"),
+        ("/db/extra.df", "ADD TABLE \"b\"\n"),
+    ]);
+    for name in ["sports", "SPORTS", "extra", "dictdb", "DictDB"] {
+        assert!(schema.names_database(name), "{name}");
+    }
+    assert!(!schema.names_database("other"));
+    assert!(!Schema::empty().names_database("sports"));
+}
+
+#[test]
+fn stated_database_names_replace_the_names_of_the_files() {
+    let mut schema = load(&[("/db/sports.df", "ADD TABLE \"a\"\n")]);
+    schema.state_databases(&["live".to_string(), "audit".to_string()]);
+    for name in ["live", "AUDIT", "dictdb"] {
+        assert!(schema.names_database(name), "{name}");
+    }
+    assert!(!schema.names_database("sports"));
+}
+
+#[test]
+fn a_sequence_knows_the_file_that_declares_it() {
+    let schema = load(&[
+        ("/one.df", "ADD SEQUENCE \"first\"\n"),
+        ("/two.df", "ADD SEQUENCE \"second\"\n"),
+    ]);
+    for (name, path) in [("first", "/one.df"), ("second", "/two.df")] {
+        let (file, sequence) = schema.sequence_source(&fold_atom(name)).expect("a source");
+        assert_eq!(file, Path::new(path));
+        assert_eq!(sequence.display_name, name);
+    }
+    assert!(schema.sequence_source(&fold_atom("third")).is_none());
+}

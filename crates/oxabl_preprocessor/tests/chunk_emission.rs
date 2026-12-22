@@ -45,6 +45,7 @@ fn a_directive_that_follows_another_leaves_no_empty_chunk() {
         "&IF TRUE &THEN\n&ELSEIF TRUE &THEN\nX\n&ENDIF\n",
         "&GLOBAL-DEFINE n v\n{&n}X",
         "{a.i}X",
+        "\"{a.i}{a.i}\"",
     ] {
         let result = preprocess(source);
         assert_eq!(

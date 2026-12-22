@@ -66,6 +66,9 @@ fn a_table_type_takes_one_word_and_no_attribute() {
     let outcome = parse("ADD TABLE \"t\" TYPE AREA \"x\"\n");
     assert_eq!(outcome.tables[0].area, None, "AREA is the type here");
     assert_eq!(messages(&outcome), Vec::<&str>::new());
+    let outcome = parse("ADD TABLE \"t\" TYPE T LABEL \"L\"\n");
+    assert_eq!(outcome.tables[0].label.as_deref(), Some("L"));
+    assert_eq!(messages(&outcome), Vec::<&str>::new());
     let outcome = parse("ADD TABLE \"t\" TYPE FOO\n  AREA \"A\"\n");
     assert_eq!(outcome.tables[0].area.as_deref(), Some("A"));
     assert_eq!(messages(&outcome), Vec::<&str>::new());

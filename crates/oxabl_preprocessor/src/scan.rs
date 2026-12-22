@@ -2,6 +2,10 @@
 //! byte that the scan acts on with `memchr` and give the position the byte by
 //! byte scan gave.
 
+use std::iter::Peekable;
+
+use memchr::Memchr2;
+
 use crate::preprocessor::include_ref_start;
 
 /// The ASCII bytes that may continue an ABL word: `a-z`, `A-Z`, `0-9`, `_`,
@@ -52,23 +56,32 @@ impl Progress {
     }
 }
 
-/// The position of the first byte at or after `from` that the body scan of
-/// `process_source` acts on outside a comment (`&`, `{`, `/`, `'` or `"`), or
-/// `bytes.len()`. Every byte before it is plain text.
-///
-/// `next_quote` holds the first quote at or after an earlier position, so the
-/// quotes are searched for once for each quote and the other three bytes only
-/// up to it.
-pub(crate) fn next_plain_stop(bytes: &[u8], from: usize, next_quote: &mut Option<usize>) -> usize {
-    let quote = match *next_quote {
-        Some(at) if at >= from => at,
-        _ => {
-            let at = find_either(b'\'', b'"', bytes, from);
-            *next_quote = Some(at);
-            at
+/// The stops of the body scan of `process_source` outside a comment. It walks
+/// the quotes of the text once, in order, so the other three bytes are searched
+/// for only up to the next quote and a text with few quotes is not searched
+/// again from each trigger byte.
+pub(crate) struct PlainStops<'t> {
+    bytes: &'t [u8],
+    quotes: Peekable<Memchr2<'t>>,
+}
+
+impl<'t> PlainStops<'t> {
+    pub(crate) fn new(bytes: &'t [u8]) -> Self {
+        PlainStops {
+            bytes,
+            quotes: memchr::memchr2_iter(b'\'', b'"', bytes).peekable(),
         }
-    };
-    memchr::memchr3(b'&', b'{', b'/', &bytes[from..quote]).map_or(quote, |offset| from + offset)
+    }
+
+    /// The position of the first byte at or after `from` that the scan acts on
+    /// (`&`, `{`, `/`, `'` or `"`), or the length of the text. Every byte before
+    /// it is plain text. `from` never goes back between calls.
+    pub(crate) fn next(&mut self, from: usize) -> usize {
+        while self.quotes.next_if(|&at| at < from).is_some() {}
+        let quote = self.quotes.peek().copied().unwrap_or(self.bytes.len());
+        memchr::memchr3(b'&', b'{', b'/', &self.bytes[from..quote])
+            .map_or(quote, |offset| from + offset)
+    }
 }
 
 /// The position of the first byte at or after `from` that a quoted string scan
@@ -76,9 +89,9 @@ pub(crate) fn next_plain_stop(bytes: &[u8], from: usize, next_quote: &mut Option
 /// `{` that may start a reference. `bytes.len()` when there is none.
 pub(crate) fn next_string_trigger(bytes: &[u8], from: usize, quote: u8, emitting: bool) -> usize {
     let found = if emitting {
-        memchr::memchr3(b'~', quote, b'{', &bytes[from..])
+        memchr::memchr3(b'~', quote, b'{', bytes.get(from..).unwrap_or_default())
     } else {
-        memchr::memchr2(b'~', quote, &bytes[from..])
+        memchr::memchr2(b'~', quote, bytes.get(from..).unwrap_or_default())
     };
     found.map_or(bytes.len(), |offset| from + offset)
 }
@@ -114,12 +127,6 @@ pub fn string_references(string: &str) -> impl Iterator<Item = usize> + '_ {
         }
         None
     })
-}
-
-/// The position of the first `first` or `second` at or after `from`, or
-/// `bytes.len()`.
-fn find_either(first: u8, second: u8, bytes: &[u8], from: usize) -> usize {
-    memchr::memchr2(first, second, &bytes[from..]).map_or(bytes.len(), |offset| from + offset)
 }
 
 /// The position of the next `\n` at or after `from`, or `bytes.len()`.
@@ -241,9 +248,8 @@ mod tests {
         for_each_text(&ALPHABET, 5, &mut |text| {
             let bytes = text.as_bytes();
             for from in 0..=bytes.len() {
-                let mut quote = None;
                 assert_eq!(
-                    next_plain_stop(bytes, from, &mut quote),
+                    PlainStops::new(bytes).next(from),
                     plain_stop(bytes, from),
                     "{text:?} from {from}"
                 );
@@ -253,13 +259,13 @@ mod tests {
 
     #[test]
     fn plain_stop_keeps_its_quote_between_calls() {
-        // The cache must hold across calls that move forward in one text.
+        // The quote walk must hold across calls that move forward in one text.
         for_each_text(&ALPHABET, 5, &mut |text| {
             let bytes = text.as_bytes();
-            let mut quote = None;
+            let mut stops = PlainStops::new(bytes);
             for from in 0..=bytes.len() {
                 assert_eq!(
-                    next_plain_stop(bytes, from, &mut quote),
+                    stops.next(from),
                     plain_stop(bytes, from),
                     "{text:?} from {from}"
                 );

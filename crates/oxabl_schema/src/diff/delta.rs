@@ -42,7 +42,7 @@ use crate::schema::{Field, Index, Schema, Table, Trigger};
 
 /// The id the check gives the text of the delta: no file of a loaded schema
 /// has it.
-const CHECK_FILE: u32 = u32::MAX - 1;
+const CHECK_FILE: u32 = 0xFFFF_FFFE;
 
 /// A delta, and what applying it loses.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -345,19 +345,12 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// The table of the first schema that `t` stands for.
+    /// The table of the first schema that `t`, a table of both schemas,
+    /// stands for.
     fn table_a(&self, t: &TableDiff) -> Option<&'a Table> {
         match &t.change {
             ObjectChange::Renamed { from } => self.a.table(from),
-            ObjectChange::Added => None,
             _ => self.a.table(&t.name),
-        }
-    }
-
-    fn table_b(&self, t: &TableDiff) -> Option<&'a Table> {
-        match &t.change {
-            ObjectChange::Removed => None,
-            _ => self.b.table(&t.name),
         }
     }
 
@@ -478,7 +471,7 @@ impl<'a> Writer<'a> {
             if t.change != ObjectChange::Added {
                 continue;
             }
-            let Some(table) = self.table_b(t) else {
+            let Some(table) = self.b.table(&t.name) else {
                 self.refuse(format!("table {}: not in the second schema", t.name));
                 continue;
             };
@@ -497,7 +490,7 @@ impl<'a> Writer<'a> {
             if matches!(t.change, ObjectChange::Added | ObjectChange::Removed) {
                 continue;
             }
-            let (Some(ta), Some(tb)) = (self.table_a(t), self.table_b(t)) else {
+            let (Some(ta), Some(tb)) = (self.table_a(t), self.b.table(&t.name)) else {
                 self.refuse(format!("table {}: not in both schemas", t.name));
                 continue;
             };
@@ -665,10 +658,13 @@ impl CaseKind<'_> {
 
 /// A name that no object of `taken` (folded names) has.
 fn unused_name(taken: &FxHashSet<String>) -> String {
-    (1..=taken.len() + 1)
+    // `n` taken names leave one of `n + 1` candidates free.
+    let name = (1..=taken.len() + 1)
         .map(|n| format!("temp-{n}"))
         .find(|name| !taken.contains(name))
-        .unwrap_or_else(|| format!("temp-{}", taken.len() + 1))
+        .unwrap_or_default();
+    assert!(!name.is_empty(), "no free name");
+    name
 }
 
 fn has_name_change(attributes: &[AttrChange]) -> bool {
@@ -702,25 +698,19 @@ fn order_renames(
         return Err(stuck);
     }
     // Each rename has at most one blocker, so the chains are paths or cycles.
-    let mut state = vec![0u8; pairs.len()];
+    let mut seen = vec![false; pairs.len()];
     let mut order = Vec::with_capacity(pairs.len());
     for start in 0..pairs.len() {
-        let mut chain = Vec::new();
-        let mut next = Some(start);
-        while let Some(at) = next {
-            match state[at] {
-                2 => break,
-                1 => return Err(chain),
-                _ => {}
-            }
-            state[at] = 1;
-            chain.push(at);
-            next = blocker[at];
+        // The walk ends at a free name or at a rename seen before, so it ends
+        // on a cycle too.
+        let chain: Vec<usize> = std::iter::successors(Some(start), |&at| blocker[at])
+            .take_while(|&at| !std::mem::replace(&mut seen[at], true))
+            .collect();
+        let after = chain.last().and_then(|&last| blocker[last]);
+        if after.is_some_and(|at| chain.contains(&at)) {
+            return Err(chain);
         }
-        while let Some(at) = chain.pop() {
-            state[at] = 2;
-            order.push(at);
-        }
+        order.extend(chain.into_iter().rev());
     }
     Ok(order)
 }

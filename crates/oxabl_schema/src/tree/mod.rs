@@ -339,7 +339,7 @@ impl Attribute {
             if raw_at >= bytes.len() {
                 return None;
             }
-            let doubled = quoted && bytes[raw_at] == b'"' && bytes.get(raw_at + 1) == Some(&b'"');
+            let doubled = quoted && bytes[raw_at..].starts_with(b"\"\"");
             raw_at += if doubled { 2 } else { 1 };
             decoded_at += 1;
         }
@@ -352,5 +352,30 @@ impl Directive {
     #[must_use]
     pub fn keyword<'t>(&self, tree: &'t DfTree) -> &'t str {
         tree.token_text(self.tokens.start)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree() -> DfTree {
+        crate::parse_df_tree("ADD TABLE \"t\"\n", oxabl_common::FileId::new(1))
+    }
+
+    #[test]
+    #[should_panic(expected = "a token is in no directive")]
+    fn a_tree_that_leaves_a_token_out_is_refused() {
+        let mut tree = tree();
+        tree.directives.clear();
+        tree.assert_invariants();
+    }
+
+    #[test]
+    #[should_panic(expected = "the tokens leave a gap or overlap")]
+    fn a_tree_whose_tokens_leave_a_gap_is_refused() {
+        let mut tree = tree();
+        tree.tokens.remove(0);
+        tree.assert_invariants();
     }
 }
