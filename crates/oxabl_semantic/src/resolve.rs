@@ -26,11 +26,12 @@
 use std::sync::Arc;
 
 use oxabl_ast::{
-    AccessModifier, AstPools, BufferTarget, CreateHandle, CreateTarget, DataType, DisplayItem,
-    ExprId, ExprList, Expression, ExpressionKind, FoldedNameId, FoldedNames, FrameField,
-    HandleParamKind, Identifier, NodeId, OnAction, OnKind, ParameterDirection, ParameterExtent,
-    ParameterType, PersistentRunTarget, RunTarget, Span, Statement, StatementKind, StmtId,
-    StmtList, StreamOperation, SubscribeTarget, TypeArguments, TypeSource, UsingSource,
+    AccessModifier, AstPools, BufferTarget, CreateHandle, CreateTarget, DataRelation,
+    DataSourceKeys, DataType, DbTriggerEvent, DisplayItem, ExprId, ExprList, Expression,
+    ExpressionKind, FoldedNameId, FoldedNames, FrameField, HandleParamKind, Identifier, NodeId,
+    OnAction, OnKind, ParameterDirection, ParameterExtent, ParameterType, ParentIdRelation,
+    PersistentRunTarget, RunTarget, Span, Statement, StatementKind, StmtId, StmtList,
+    StreamOperation, SubscribeTarget, TempTableIndex, TypeArguments, TypeSource, UsingSource,
 };
 use oxabl_common::{Diagnostic, VirtualSpan};
 use oxabl_lexer::is_builtin_function;
@@ -55,9 +56,10 @@ use crate::symbol::{Overload, RecordSource};
 use crate::{
     AnalysisContext, BindingMap, ClassKind, ClassLookup, ClassMembers, ImportContext, IndexAnswer,
     IndexName, IndexedFileId, LocateKind, Located, MemberDescriptor, MemberParam, MemberRecord,
-    MemberType, NamespaceId, NodeIndexVec, ResolvedType, ScopeId, ScopeKind, ScopeTree, Site,
-    SiteTarget, SupertypeRef, Supertypes, Symbol, SymbolFlags, SymbolId, SymbolKind, SymbolTable,
-    UnlinkedRun, UnresolvedTypeRef, WorkspaceIndex, builtins, diagnostics, resolve_span,
+    MemberType, Named, NamespaceId, NodeIndexVec, ResolvedType, ScopeId, ScopeKind, ScopeTree,
+    SemanticLookup, Site, SiteTarget, SupertypeRef, Supertypes, Symbol, SymbolFlags, SymbolId,
+    SymbolKind, SymbolTable, UnlinkedRun, UnresolvedTypeRef, WorkspaceIndex, builtins, diagnostics,
+    resolve_span,
 };
 use oxabl_dotnet::DotnetTypeId;
 
@@ -1017,7 +1019,7 @@ impl<'a> Walker<'a> {
                         NamespaceId::Buffers,
                         SymbolKind::Buffer,
                         None,
-                        SymbolFlags::empty(),
+                        table_id.map_or(SymbolFlags::empty(), |_| SymbolFlags::DEFAULT_RECORD),
                         table_id,
                     );
                 }
@@ -1801,6 +1803,7 @@ pub fn resolve_pass(
     NodeIndexVec<Resolution>,
     NodeIndexVec<ResolvedType>,
     Vec<Diagnostic>,
+    Vec<SemanticLookup>,
 ) {
     debug_assert_eq!(
         declare_revision,
@@ -1870,7 +1873,12 @@ pub fn resolve_pass(
         }
     }
 
-    (walker.references, walker.types, walker.diagnostics)
+    (
+        walker.references,
+        walker.types,
+        walker.diagnostics,
+        walker.lazy.map(|lazy| lazy.lookups).unwrap_or_default(),
+    )
 }
 
 /// Access mode for a resolving reference — drives which counter bumps on
@@ -1981,6 +1989,8 @@ struct LazyWalkerState {
     /// between the `VAR` keyword and the first one. A list is rare, so it is
     /// kept here and not in the walker.
     var_list: Option<u32>,
+    /// [`Semantic::lookups`](crate::Semantic::lookups) as the walk makes them.
+    lookups: Vec<SemanticLookup>,
 }
 
 /// Cached entry for a temp-table field name visible in one scope.
@@ -4035,6 +4045,11 @@ impl<'a> ResolveWalker<'a> {
     fn walk_statement(&mut self, stmt: &Statement, scope: ScopeId) {
         if let Some(tail) = &stmt.skipped_tail {
             self.credit_unmodelled_names(&tail.names, scope);
+            if self.ctx.schema_loaded {
+                for id in &tail.names {
+                    self.note_skipped_table(self.ctx.pools.ident(*id), id.span, scope);
+                }
+            }
             self.note_unmodelled_span(tail.span);
             for span in &tail.dropped {
                 self.note_unmodelled_span(*span);
@@ -4115,10 +4130,15 @@ impl<'a> ResolveWalker<'a> {
             }
             StatementKind::DefineTempTable(def) => {
                 let oxabl_ast::TempTableDef {
-                    like_table, fields, ..
+                    name,
+                    like_table,
+                    fields,
+                    indexes,
+                    ..
                 } = &**def;
                 if let Some(table) = like_table {
                     self.note_like_source(table, scope, true);
+                    self.note_index_fields(name, indexes, scope);
                 }
                 for f in fields {
                     match &f.type_source {
@@ -4148,6 +4168,7 @@ impl<'a> ResolveWalker<'a> {
                     parent_id_relations,
                     ..
                 } = &**def;
+                self.note_relation_fields(data_relations, parent_id_relations, scope);
                 let relation_buffers = data_relations
                     .iter()
                     .flat_map(|r| [&r.parent_buffer, &r.child_buffer])
@@ -4168,6 +4189,11 @@ impl<'a> ResolveWalker<'a> {
                         &[NamespaceId::Buffers, NamespaceId::Tables],
                         AccessMode::Read,
                     );
+                    if let Some(DataSourceKeys::Fields(keys)) = &buffer.keys {
+                        for key in keys {
+                            self.note_listed_field(&buffer.name, key, scope);
+                        }
+                    }
                 }
             }
             StatementKind::DefineStream { .. } | StatementKind::DefineWidget { .. } => {}
@@ -4555,11 +4581,12 @@ impl<'a> ResolveWalker<'a> {
                                 &[NamespaceId::Values],
                                 AccessMode::Read,
                             );
+                            self.note_trigger_field(&widget.name, scope);
                         }
                     }
                 }
-                if let OnKind::DbEvent { target, .. } = kind {
-                    self.note_trigger_table(target, scope);
+                if let OnKind::DbEvent { event, target, .. } = kind {
+                    self.note_trigger_table(*event, target, scope);
                 }
                 match kind {
                     OnKind::UiEvent { action, .. } | OnKind::DbEvent { action, .. } => match action
@@ -4600,7 +4627,9 @@ impl<'a> ResolveWalker<'a> {
                     OnKind::KeyRemap { .. } => {}
                 }
             }
-            StatementKind::TriggerProcedure(def) => self.note_trigger_table(&def.target, scope),
+            StatementKind::TriggerProcedure(def) => {
+                self.note_trigger_table(def.event, &def.target, scope);
+            }
             StatementKind::PreprocIf(pif) => {
                 self.walk_expression(pif.condition, scope, AccessMode::Read);
                 self.walk_block(pif.then_branch, scope);
@@ -4718,6 +4747,7 @@ impl<'a> ResolveWalker<'a> {
                 for &e in self.ctx.pools.exprs(*items) {
                     self.walk_expression(e, scope, AccessMode::Read);
                 }
+                self.note_statement_fields(stmt.span, scope);
                 self.note_frame_field_sources(fields, scope);
             }
             StatementKind::Enable { items }
@@ -4989,6 +5019,7 @@ impl<'a> ResolveWalker<'a> {
                 for &e in self.ctx.pools.exprs(*operands) {
                     self.walk_expression(e, scope, AccessMode::Read);
                 }
+                self.note_statement_fields(stmt.span, scope);
             }
             StatementKind::Close {
                 target,
@@ -5219,7 +5250,11 @@ impl<'a> ResolveWalker<'a> {
                 if *may_reference_tables {
                     self.credit_unmodelled_table_names(names, scope);
                 }
-                self.note_unmodelled_schema_tables(names, scope);
+                if self.note_skipped_records(stmt.span, scope) {
+                    self.note_unmodelled_schema_buffers(names, scope);
+                } else {
+                    self.note_unmodelled_schema_tables(names, scope);
+                }
                 self.note_unmodelled_span(stmt.span);
                 self.note_unmodelled_class_runs(stmt.span, scope);
             }
@@ -5631,6 +5666,7 @@ impl<'a> ResolveWalker<'a> {
             for &ns in namespaces {
                 if let Some(sym) = self.tree.resolve(scope, ns, folded) {
                     self.references.insert(expr_id, Resolution::Resolved(sym));
+                    self.note_default_record(sym, id.span);
                     self.bump_count(sym, mode);
                     if self.track_block_vars {
                         self.note_block_var_use(sym, scope, mode);
@@ -7270,6 +7306,9 @@ impl<'a> ResolveWalker<'a> {
 
     /// [`Self::note_site`] with the access the statement makes.
     fn note_site_as(&mut self, span: Span, target: SiteTarget, mode: AccessMode) {
+        if let SiteTarget::Symbol(sym) = target {
+            self.note_default_record(sym, span);
+        }
         if self.ctx.record_sites {
             self.symbols.record_site(Site {
                 span: VirtualSpan::new(span.start, span.end),
@@ -7663,6 +7702,19 @@ impl<'a> ResolveWalker<'a> {
         span: Span,
         mode: AccessMode,
     ) -> Option<SymbolId> {
+        let (sym, table) = self.bind_schema_default_buffer(raw, span, mode)?;
+        self.note_written_table(table, span);
+        Some(sym)
+    }
+
+    /// [`Self::schema_default_buffer_named`] for a name that is not certain to
+    /// be the table, so it is no use of it.
+    fn bind_schema_default_buffer(
+        &mut self,
+        raw: &str,
+        span: Span,
+        mode: AccessMode,
+    ) -> Option<(SymbolId, TableId)> {
         if !self.ctx.schema_loaded {
             return None;
         }
@@ -7675,20 +7727,84 @@ impl<'a> ResolveWalker<'a> {
         let sym =
             self.synth_table_buffer_symbol_at(tid, &atom, VirtualSpan::new(span.start, span.end));
         self.note_site_as(span, SiteTarget::Symbol(sym), mode);
-        Some(sym)
+        Some((sym, tid))
+    }
+
+    /// The schema table that `written` names, kept as a use of it.
+    fn note_schema_table_name(&mut self, written: &str, span: Span) -> Option<TableId> {
+        if !self.ctx.schema_loaded {
+            return None;
+        }
+        let schema = self.ctx.schema;
+        let table = [Some(written), strip_db_qualifier(written)]
+            .into_iter()
+            .flatten()
+            .find_map(|name| schema.resolve_table(&fold_atom(name)))?;
+        self.note_written_table(table, span);
+        Some(table)
+    }
+
+    /// Keep the name at `span` as a use of `table`, cut to the table part.
+    fn note_written_table(&mut self, table: TableId, span: Span) {
+        let text = self.ctx.source.get(span.start as usize..span.end as usize);
+        let qualifier = text.and_then(|t| t.rfind('.')).map_or(0, |at| at + 1);
+        self.note_lookup(SemanticLookup {
+            span: Span {
+                start: span.start + byte_count(qualifier),
+                end: span.end,
+            },
+            table,
+            named: Named::Table,
+        });
+    }
+
+    /// Keep the name at `span` as a use of the table when it names the buffer
+    /// that a `FOR` statement declared for it.
+    fn note_default_record(&mut self, sym: SymbolId, span: Span) {
+        let symbol = self.symbols.get(sym);
+        if symbol.flags.contains(SymbolFlags::DEFAULT_RECORD)
+            && let Some(table) = symbol.table_id
+        {
+            self.note_written_table(table, span);
+        }
+    }
+
+    fn note_lookup(&mut self, lookup: SemanticLookup) {
+        let lazy = self.lazy.get_or_insert_with(Default::default);
+        lazy.lookups.push(lookup);
+    }
+
+    fn note_written_field(&mut self, table: TableId, name: &str, span: Span) {
+        let Some(row) = self.ctx.schema.get_by_id(table) else {
+            return;
+        };
+        let FieldResolution::Unique(found) = row.resolve_field(&fold_atom(name)) else {
+            return;
+        };
+        let position = row.fields.iter().position(|f| std::ptr::eq(f, found));
+        if let Some(position) = position.and_then(|p| u16::try_from(p).ok()) {
+            self.note_lookup(SemanticLookup {
+                span,
+                table,
+                named: Named::Field(position),
+            });
+        }
     }
 
     /// Note the temp-table, buffer or (with `schema`) schema table that a
     /// declaration names (`TABLE FOR tt`, `DEFINE DATASET ds FOR tt`), for
     /// navigation. No read is credited.
     fn note_named_table(&mut self, id: &Identifier, scope: ScopeId, schema: bool) {
-        if !self.ctx.record_sites {
+        if !self.ctx.record_sites && !schema {
             return;
         }
         match self.lookup_statement_ident(id, scope, &[NamespaceId::Buffers, NamespaceId::Tables]) {
             Some(sym) => self.note_site(id.span, SiteTarget::Symbol(sym)),
-            None if schema => {
+            None if schema && self.ctx.record_sites => {
                 self.schema_default_buffer(id);
+            }
+            None if schema => {
+                self.note_schema_table_name(self.ctx.pools.ident(*id), id.span);
             }
             None => {}
         }
@@ -7720,18 +7836,29 @@ impl<'a> ResolveWalker<'a> {
     /// not touch a record. A bare `LIKE field` names no table, and a qualifier
     /// that is a local buffer or temp-table is that symbol's own dependency.
     fn note_like_source(&mut self, source: &Identifier, scope: ScopeId, whole_table: bool) {
-        let source_name = self.ctx.pools.ident(*source);
+        let pools = self.ctx.pools;
+        self.note_named_record(pools.ident(*source), source.span, scope, whole_table);
+    }
+
+    /// [`Self::note_like_source`] for the name `written` at `source`.
+    fn note_named_record(
+        &mut self,
+        written: &str,
+        source: Span,
+        scope: ScopeId,
+        whole_table: bool,
+    ) {
         let (table_name, table_span) = if whole_table {
-            (source_name, source.span)
+            (written, source)
         } else {
-            let Some((qualifier, _field)) = source_name.rsplit_once('.') else {
+            let Some((qualifier, _field)) = written.rsplit_once('.') else {
                 return;
             };
             (
                 qualifier,
                 Span {
-                    start: source.span.start,
-                    end: source.span.start + qualifier.len() as u32,
+                    start: source.start,
+                    end: source.start + byte_count(qualifier.len()),
                 },
             )
         };
@@ -7748,30 +7875,20 @@ impl<'a> ResolveWalker<'a> {
             None => self.schema_default_buffer_named(table_name, table_span, AccessMode::Read),
         };
         if !whole_table
-            && self.ctx.record_sites
             && let Some(record) = record
+            && let Some(field) = written.get(table_name.len() + 1..)
         {
-            self.note_like_field_site(record, *source, table_name, table_span);
+            let span = Span {
+                start: table_span.end + 1,
+                end: source.end,
+            };
+            self.note_like_field(record, field, span);
         }
     }
 
-    /// Record the field of `LIKE record.field`, for navigation: the declaration
-    /// copies it, so no reference names it.
-    fn note_like_field_site(
-        &mut self,
-        record: SymbolId,
-        source: Identifier,
-        table_name: &str,
-        table_span: Span,
-    ) {
-        let pools = self.ctx.pools;
-        let Some(name) = pools.ident(source).get(table_name.len() + 1..) else {
-            return;
-        };
-        let span = Span {
-            start: table_span.end + 1,
-            end: source.span.end,
-        };
+    /// Record the field of `LIKE record.field`, for navigation and for the
+    /// uses of the field: the declaration copies it, so no reference names it.
+    fn note_like_field(&mut self, record: SymbolId, name: &str, span: Span) {
         let target = match self.symbols.record_source(record) {
             Some(RecordSource::Schema(tid)) => SiteTarget::SchemaField(tid),
             Some(RecordSource::TempTable(tt)) => match self.temp_table_field(tt, name, 0) {
@@ -7781,6 +7898,9 @@ impl<'a> ResolveWalker<'a> {
             },
             None => return,
         };
+        if let SiteTarget::SchemaField(table) = target {
+            self.note_written_field(table, name, span);
+        }
         self.note_site(span, target);
     }
 
@@ -7793,18 +7913,166 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
+    /// Note the schema fields that the indexes of the `LIKE` temp-table `name`
+    /// list: the temp-table copies them, so no reference names them.
+    fn note_index_fields(&mut self, name: &Identifier, indexes: &[TempTableIndex], scope: ScopeId) {
+        let pools = self.ctx.pools;
+        let records = [NamespaceId::Buffers, NamespaceId::Tables];
+        let Some(RecordSource::TempTable(temp_table)) = self
+            .lookup_name(pools.ident(*name), scope, &records)
+            .and_then(|record| self.symbols.record_source(record))
+        else {
+            return;
+        };
+        for field in indexes.iter().flat_map(|index| &index.fields) {
+            let written = pools.ident(field.name);
+            if let Some(FieldHit::Schema(table, _)) = self.temp_table_field(temp_table, written, 0)
+            {
+                self.note_written_field(table, written, field.name.span);
+            }
+        }
+    }
+
+    /// Note each `table.field` of the statement at `span`. The effects walk
+    /// reads a `FORM` as a declaration and passes over a `REPOSITION`, so
+    /// neither gives the field a use.
+    fn note_statement_fields(&mut self, span: Span, scope: ScopeId) {
+        use oxabl_lexer::Kind;
+        if !self.ctx.schema_loaded {
+            return;
+        }
+        let source = self.ctx.source;
+        let Some(text) = source.get(span.start as usize..span.end as usize) else {
+            return;
+        };
+        let mut tokens = oxabl_lexer::Lexer::new(text)
+            .filter(|t| !matches!(t.kind, Kind::Comment | Kind::Eof))
+            .peekable();
+        while tokens.peek().is_some() {
+            let Some(name) = next_name(&mut tokens, text) else {
+                tokens.next();
+                continue;
+            };
+            let Some((table, field)) = text[name.clone()].rsplit_once('.') else {
+                continue;
+            };
+            let records = [NamespaceId::Buffers, NamespaceId::Tables];
+            let id = match self.lookup_name(table, scope, &records) {
+                Some(record) => match self.symbols.record_source(record) {
+                    Some(RecordSource::Schema(id)) => Some(id),
+                    _ => None,
+                },
+                None => [Some(table), strip_db_qualifier(table)]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|name| self.ctx.schema.resolve_table(&fold_atom(name))),
+            };
+            if let Some(id) = id {
+                let end = span.start + byte_count(name.end);
+                let field_span = Span {
+                    start: end - byte_count(field.len()),
+                    end,
+                };
+                self.note_written_field(id, field, field_span);
+            }
+        }
+    }
+
+    /// Note `table.field` where a trigger names it. The parser keeps only a
+    /// part of the name (the record of `ON LEAVE OF t.f`, `db.table` of
+    /// `ON ASSIGN OF db.table.f`), so the whole of it is read from the text.
+    fn note_trigger_field(&mut self, named: &Identifier, scope: ScopeId) {
+        use oxabl_lexer::Kind;
+        if !self.ctx.schema_loaded {
+            return;
+        }
+        let Some(rest) = self.ctx.source.get(named.span.start as usize..) else {
+            return;
+        };
+        // A name holds no white space, so the lexer needs no more than this.
+        let text = &rest[..rest.find(char::is_whitespace).unwrap_or(rest.len())];
+        let mut tokens = oxabl_lexer::Lexer::new(text)
+            .filter(|t| !matches!(t.kind, Kind::Comment | Kind::Eof))
+            .peekable();
+        let Some(range) = next_name(&mut tokens, text) else {
+            return;
+        };
+        let span = Span {
+            start: named.span.start,
+            end: named.span.start + byte_count(range.end),
+        };
+        self.note_named_record(&text[range], span, scope, false);
+    }
+
+    /// Note a field that a declaration lists for the record `buffer`: the
+    /// effects walk gives it no use. A local temp-table of the name wins.
+    fn note_listed_field(&mut self, buffer: &Identifier, field: &Identifier, scope: ScopeId) {
+        if !self.ctx.schema_loaded {
+            return;
+        }
+        let pools = self.ctx.pools;
+        let written = pools.ident(*buffer);
+        let records = [NamespaceId::Buffers, NamespaceId::Tables];
+        let table = match self.lookup_name(written, scope, &records) {
+            Some(record) => match self.symbols.record_source(record) {
+                Some(RecordSource::Schema(table)) => Some(table),
+                _ => None,
+            },
+            None => self.ctx.schema.resolve_table(&fold_atom(written)),
+        };
+        let Some(table) = table else {
+            return;
+        };
+        // The list can write `record.field`.
+        let name = pools.ident(*field);
+        let start = name.rfind('.').map_or(0, |dot| dot + 1);
+        let span = Span {
+            start: field.span.start + byte_count(start),
+            end: field.span.end,
+        };
+        self.note_written_field(table, &name[start..], span);
+    }
+
+    fn note_relation_fields(
+        &mut self,
+        relations: &[DataRelation],
+        parent_ids: &[ParentIdRelation],
+        scope: ScopeId,
+    ) {
+        for relation in relations {
+            for (parent, child) in &relation.relation_fields {
+                self.note_listed_field(&relation.parent_buffer, parent, scope);
+                self.note_listed_field(&relation.child_buffer, child, scope);
+            }
+        }
+        for relation in parent_ids {
+            self.note_listed_field(&relation.child_buffer, &relation.id_field, scope);
+            let fields = relation
+                .parent_fields_before
+                .iter()
+                .chain(&relation.parent_fields_after);
+            for field in fields {
+                self.note_listed_field(&relation.parent_buffer, field, scope);
+            }
+        }
+    }
+
     /// Note the table a database trigger names: `ON WRITE OF table`, or the
     /// table of `ON ASSIGN OF table.field`.
-    fn note_trigger_table(&mut self, target: &Identifier, scope: ScopeId) {
+    fn note_trigger_table(&mut self, event: DbTriggerEvent, target: &Identifier, scope: ScopeId) {
         let namespaces = [NamespaceId::Buffers, NamespaceId::Tables];
         if self
             .lookup_statement_ident(target, scope, &namespaces)
             .is_some()
-            || self.schema_default_buffer(target).is_some()
         {
             return;
         }
-        self.note_like_source(target, scope, false);
+        // `ASSIGN OF table.field`: the last part must not be read as a table.
+        if event == DbTriggerEvent::Assign {
+            self.note_trigger_field(target, scope);
+        } else if self.schema_default_buffer(target).is_none() {
+            self.note_like_source(target, scope, false);
+        }
     }
 
     /// [`Self::note_unmodelled_schema_tables`] over the names in source text
@@ -7879,21 +8147,148 @@ impl<'a> ResolveWalker<'a> {
         }
     }
 
-    fn note_unmodelled_schema_table(&mut self, name: &str, span: Span, scope: ScopeId) {
-        let local = self
-            .lookup_name(
-                name,
-                scope,
-                &[
-                    NamespaceId::Values,
-                    NamespaceId::Buffers,
-                    NamespaceId::Tables,
-                ],
-            )
-            .is_some();
-        if !local {
-            self.schema_default_buffer_named(name, span, AccessMode::Read);
+    /// [`Self::note_unmodelled_schema_tables`] for a statement whose records
+    /// [`Self::note_skipped_records`] read: the other names are no use.
+    fn note_unmodelled_schema_buffers(&mut self, names: &[Identifier], scope: ScopeId) {
+        if !self.ctx.schema_loaded {
+            return;
         }
+        for id in names {
+            let name = self.ctx.pools.ident(*id);
+            if !self.is_local_name(name, scope) {
+                self.bind_schema_default_buffer(name, id.span, AccessMode::Read);
+            }
+        }
+    }
+
+    fn is_local_name(&self, name: &str, scope: ScopeId) -> bool {
+        let namespaces = [
+            NamespaceId::Values,
+            NamespaceId::Buffers,
+            NamespaceId::Tables,
+        ];
+        self.lookup_name(name, scope, &namespaces).is_some()
+    }
+
+    fn note_unmodelled_schema_table(&mut self, name: &str, span: Span, scope: ScopeId) {
+        if !self.is_local_name(name, scope) {
+            self.bind_schema_default_buffer(name, span, AccessMode::Read);
+        }
+        self.note_skipped_table(name, span, scope);
+    }
+
+    /// Keep a table that a word of skipped text names: the whole name of a
+    /// table, or the part before or after the `.` of `table.field` and
+    /// `db.table`. An abbreviation that stands alone is too often the name of
+    /// a widget or a label to say that the text uses the table.
+    fn note_skipped_table(&mut self, name: &str, span: Span, scope: ScopeId) {
+        let schema = self.ctx.schema;
+        if self.is_local_name(name, scope) || follows_object_keyword(self.ctx.source, span) {
+            return;
+        }
+        let after = self.ctx.source.get(span.end as usize..).unwrap_or_default();
+        let next = after
+            .strip_prefix('.')
+            .map(leading_name)
+            .unwrap_or_default();
+        let table = if next.is_empty() {
+            schema.table_id(&fold_atom(name))
+        } else {
+            schema
+                .resolve_table(&fold_atom(name))
+                .or_else(|| schema.table_id(&fold_atom(next)))
+        };
+        if let Some(table) = table {
+            self.note_lookup(SemanticLookup {
+                span,
+                table,
+                named: Named::SkippedTable,
+            });
+        }
+    }
+
+    /// The records of the skipped statements whose grammar puts them at a known
+    /// place: `DEFINE QUERY`, `OPEN QUERY` and `INSERT`. Returns whether the
+    /// statement can use no other table.
+    fn note_skipped_records(&mut self, span: Span, scope: ScopeId) -> bool {
+        use oxabl_lexer::Kind;
+        if !self.ctx.schema_loaded {
+            return false;
+        }
+        let source = self.ctx.source;
+        let Some(text) = source.get(span.start as usize..span.end as usize) else {
+            return false;
+        };
+        let mut tokens = oxabl_lexer::Lexer::new(text)
+            .filter(|t| !matches!(t.kind, Kind::Comment | Kind::Eof))
+            .peekable();
+        match tokens.next().map(|t| t.kind) {
+            // The effects read the records of `OPEN QUERY`.
+            Some(Kind::Open) => tokens.next().is_some_and(|t| t.kind == Kind::Query),
+            Some(Kind::Insert) => {
+                tokens.next_if(|t| t.kind == Kind::Into);
+                let Some(record) = next_name(&mut tokens, text) else {
+                    return false;
+                };
+                self.note_record_name(text, record, span.start, scope);
+                true
+            }
+            Some(Kind::Define) => {
+                // `QUERY` follows at most the sharing and access modifiers.
+                if !tokens.by_ref().take(5).any(|t| t.kind == Kind::Query)
+                    || next_name(&mut tokens, text).is_none()
+                    || tokens.next_if(|t| t.kind == Kind::KwFor).is_none()
+                {
+                    return false;
+                }
+                while let Some(record) = next_name(&mut tokens, text) {
+                    let table = self.note_record_name(text, record, span.start, scope);
+                    let mut depth = 0u32;
+                    for token in tokens.by_ref() {
+                        match token.kind {
+                            Kind::LeftParen => depth += 1,
+                            Kind::RightParen => depth = depth.saturating_sub(1),
+                            Kind::Comma if depth == 0 => break,
+                            // `FIELDS (...)` and `EXCEPT (...)` name fields.
+                            Kind::Identifier if depth > 0 => {
+                                if let Some(table) = table {
+                                    let field = Span {
+                                        start: span.start + token.start,
+                                        end: span.start + token.end,
+                                    };
+                                    self.note_written_field(table, token.slice(text), field);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Keep the record at `name`, a range of `text`, when no local buffer or
+    /// temp-table answers it.
+    fn note_record_name(
+        &mut self,
+        text: &str,
+        name: std::ops::Range<usize>,
+        base: u32,
+        scope: ScopeId,
+    ) -> Option<TableId> {
+        let span = Span {
+            start: base + byte_count(name.start),
+            end: base + byte_count(name.end),
+        };
+        let written = text.get(name)?;
+        let records = [NamespaceId::Buffers, NamespaceId::Tables];
+        if let Some(sym) = self.lookup_name(written, scope, &records) {
+            self.note_default_record(sym, span);
+            return None;
+        }
+        self.note_schema_table_name(written, span)
     }
 
     /// The namespace lookup half of [`Self::resolve_statement_ident`], with no
@@ -8043,12 +8438,21 @@ impl<'a> ResolveWalker<'a> {
     /// target resolves to the buffer being declared and credits it a read for
     /// existing — which would silence every count-gated rule for that symbol.
     fn credit_buffer_target(&mut self, buffer: &Identifier, target: &Identifier, scope: ScopeId) {
+        let target_name = self.ctx.pools.ident(*target);
         if self
             .ctx
             .pools
             .ident(*buffer)
-            .eq_ignore_ascii_case(self.ctx.pools.ident(*target))
+            .eq_ignore_ascii_case(target_name)
         {
+            // The declare pass bound the buffer under this name, so only a
+            // temp-table can answer it locally.
+            if self
+                .lookup_name(target_name, scope, &[NamespaceId::Tables])
+                .is_none()
+            {
+                self.note_schema_table_name(target_name, target.span);
+            }
             return;
         }
         let resolved = self.resolve_statement_ident(
@@ -8057,16 +8461,10 @@ impl<'a> ResolveWalker<'a> {
             &[NamespaceId::Buffers, NamespaceId::Tables],
             AccessMode::Read,
         );
-        if resolved.is_none() && self.ctx.record_sites && self.ctx.schema_loaded {
-            let schema = self.ctx.schema;
-            let target_name = self.ctx.pools.ident(*target);
-            let table = [Some(target_name), strip_db_qualifier(target_name)]
-                .into_iter()
-                .flatten()
-                .find_map(|name| schema.resolve_table(&fold_atom(name)));
-            if let Some(table) = table {
-                self.note_site(target.span, SiteTarget::Table(table));
-            }
+        if resolved.is_none()
+            && let Some(table) = self.note_schema_table_name(target_name, target.span)
+        {
+            self.note_site(target.span, SiteTarget::Table(table));
         }
     }
 
@@ -8119,6 +8517,7 @@ impl<'a> ResolveWalker<'a> {
                 // reference lives.
                 self.references
                     .insert(qualifier.id, Resolution::Resolved(qsym));
+                self.note_default_record(qsym, qid.span);
                 self.bump_count(qsym, AccessMode::Read);
 
                 let resolution = self.field_resolution(qsym, field, mode);
@@ -8203,6 +8602,12 @@ impl<'a> ResolveWalker<'a> {
                 if reason == UnresolvedReason::NotInScope {
                     self.note_miss_in_opaque_class(qualifier.id);
                     self.note_miss_in_opaque_class(expr_id);
+                    // `db.table`, the record of `AVAILABLE db.table` or
+                    // `BUFFER db.table`: the whole is the table.
+                    let written = fold_atom(self.ctx.pools.ident(*field));
+                    if let Some(table) = self.ctx.schema.resolve_table(&written) {
+                        self.note_written_table(table, field.span);
+                    }
                 }
             }
         }
@@ -9747,6 +10152,7 @@ impl<'a> ResolveWalker<'a> {
         table_atom: &OxablAtom,
         use_site: &Identifier,
     ) -> SymbolId {
+        self.note_written_table(tid, use_site.span);
         self.synth_table_buffer_symbol_at(tid, table_atom, identifier_span(use_site))
     }
 
@@ -9877,6 +10283,60 @@ fn strip_db_qualifier(name: &str) -> Option<&str> {
         return None;
     }
     Some(table)
+}
+
+/// The range of the next name of `tokens`, `db.table` as one.
+fn next_name(
+    tokens: &mut std::iter::Peekable<impl Iterator<Item = oxabl_lexer::Token>>,
+    text: &str,
+) -> Option<std::ops::Range<usize>> {
+    let starts_name =
+        |at: u32| text[at as usize..].starts_with(|c: char| c.is_alphabetic() || c == '_');
+    let first = tokens.next_if(|t| starts_name(t.start))?;
+    let mut end = first.end;
+    while tokens
+        .peek()
+        .is_some_and(|t| t.kind == oxabl_lexer::Kind::Period && t.start == end)
+        && text
+            .get(end as usize + 1..)
+            .is_some_and(|rest| !leading_name(rest).is_empty())
+    {
+        tokens.next();
+        end = tokens.next()?.end;
+    }
+    Some(first.start as usize..end as usize)
+}
+
+/// A byte count within the source, which the lexer holds to `u32`.
+fn byte_count(bytes: usize) -> u32 {
+    u32::try_from(bytes).unwrap_or(u32::MAX)
+}
+
+/// The name that `text` starts with, or nothing.
+fn leading_name(text: &str) -> &str {
+    if !text.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+        return "";
+    }
+    let end = text
+        .find(|c: char| !(c.is_alphanumeric() || "_-#$%&".contains(c)))
+        .unwrap_or(text.len());
+    &text[..end]
+}
+
+/// Whether the word before `span` makes the word at it the name of a widget or
+/// an object, as in `WITH FRAME customer` and `DEFINE BROWSE b QUERY customer`.
+fn follows_object_keyword(source: &str, span: Span) -> bool {
+    let before = source
+        .get(..span.start as usize)
+        .unwrap_or_default()
+        .trim_end();
+    let word = before
+        .rsplit(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'))
+        .next()
+        .unwrap_or_default();
+    ["frame", "query", "browse", "stream"]
+        .iter()
+        .any(|keyword| word.eq_ignore_ascii_case(keyword))
 }
 
 /// The plain identifiers in `span` of `source`, up to a `:` or `.` that opens
@@ -13044,7 +13504,7 @@ mod tests {
         let program = prog(stmts);
         with_ctx("", &schema, |ctx| {
             let (tree, mut symbols, _diags, rev) = declare_pass(program, ctx);
-            let (refs, types, _rd) = resolve_pass(program, ctx, &tree, &mut symbols, rev);
+            let (refs, types, _rd, _lookups) = resolve_pass(program, ctx, &tree, &mut symbols, rev);
             (tree, symbols, refs, types)
         })
     }
@@ -13065,7 +13525,8 @@ mod tests {
             let mut ctx = AnalysisContext::new(FileId::UNKNOWN, "", &schema, &pools);
             ctx.schema_loaded = schema_loaded;
             let (tree, mut symbols, _diags, rev) = declare_pass(program, &ctx);
-            let (refs, types, _rd) = resolve_pass(program, &ctx, &tree, &mut symbols, rev);
+            let (refs, types, _rd, _lookups) =
+                resolve_pass(program, &ctx, &tree, &mut symbols, rev);
             (tree, symbols, refs, types)
         })
     }
@@ -13088,7 +13549,7 @@ mod tests {
         let program = prog(stmts);
         with_ctx("", schema, |ctx| {
             let (tree, mut symbols, _diags, rev) = declare_pass(program, ctx);
-            let (refs, types, _rd) = resolve_pass(program, ctx, &tree, &mut symbols, rev);
+            let (refs, types, _rd, _lookups) = resolve_pass(program, ctx, &tree, &mut symbols, rev);
             (tree, symbols, refs, types)
         })
     }
@@ -14268,10 +14729,10 @@ mod tests {
         let with_skip_program = prog(&with_skip);
         with_ctx("", &schema, |ctx| {
             let (tree_a, mut sym_a, _d, rev_a) = declare_pass(baseline_program, ctx);
-            let (refs_a, _t, diags_a) =
+            let (refs_a, _t, diags_a, _l) =
                 resolve_pass(baseline_program, ctx, &tree_a, &mut sym_a, rev_a);
             let (tree_b, mut sym_b, _d, rev_b) = declare_pass(with_skip_program, ctx);
-            let (refs_b, _t, diags_b) =
+            let (refs_b, _t, diags_b, _l) =
                 resolve_pass(with_skip_program, ctx, &tree_b, &mut sym_b, rev_b);
 
             assert_eq!(refs_a.iter().count(), refs_b.iter().count());
@@ -15179,7 +15640,7 @@ mod tests {
         let program = prog(&stmts);
         with_ctx("", &schema, |ctx| {
             let (tree, mut symbols, _d, rev) = declare_pass(program, ctx);
-            let (refs, _t, diags) = resolve_pass(program, ctx, &tree, &mut symbols, rev);
+            let (refs, _t, diags, _l) = resolve_pass(program, ctx, &tree, &mut symbols, rev);
             assert_eq!(refs.iter().count(), 0);
             assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
         });
@@ -15238,7 +15699,7 @@ mod tests {
         let program = prog(&stmts);
         with_ctx("", &schema, |ctx| {
             let (tree, mut symbols, _d, rev) = declare_pass(program, ctx);
-            let (refs, _t, diags) = resolve_pass(program, ctx, &tree, &mut symbols, rev);
+            let (refs, _t, diags, _l) = resolve_pass(program, ctx, &tree, &mut symbols, rev);
             assert_eq!(refs.iter().count(), 0);
             assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
         });
@@ -15356,7 +15817,7 @@ mod tests {
             .with_index(&index);
         let stmts = program.statements;
         let (tree, mut symbols, _d, rev) = declare_pass(stmts, &ctx);
-        let (refs, _t, _diags) = resolve_pass(stmts, &ctx, &tree, &mut symbols, rev);
+        let (refs, _t, _diags, _l) = resolve_pass(stmts, &ctx, &tree, &mut symbols, rev);
 
         // Collected by walking the statements rather than by iterating `refs`, so
         // the answers come back in the order the file wrote the two `NEW`s — which

@@ -756,3 +756,380 @@ fn a_git_that_writes_a_lot_to_its_error_stream_still_gives_its_answer() {
         err(&output)
     );
 }
+
+/// Tables `acct-hist` (fields `id` and `hk`) and `keep`, as `table` names them.
+fn form_schema(tables: &[(&str, &[&str])]) -> String {
+    let mut df = String::new();
+    for (table, fields) in tables {
+        df.push_str(&format!("ADD TABLE \"{table}\"\n  AREA \"Data\"\n\n"));
+        for (at, field) in fields.iter().enumerate() {
+            let order = (at + 1) * 10;
+            df.push_str(&format!(
+                "ADD FIELD \"{field}\" OF \"{table}\" AS character\n  ORDER {order}\n\n"
+            ));
+        }
+    }
+    df.push_str(".\n");
+    df
+}
+
+const KEEP: (&str, &[&str]) = ("keep", &["id", "k"]);
+const HIST: (&str, &[&str]) = ("acct-hist", &["id", "hk"]);
+
+/// A statement form that names `acct-hist` as `acct`, the program that holds it
+/// and nothing else, and the line of the name.
+const TABLE_FORMS: &[(&str, &str, u32)] = &[
+    ("find", "FIND FIRST acct.", 1),
+    ("for each", "FOR EACH acct: END.", 1),
+    ("join", "FOR EACH keep, EACH acct: END.", 1),
+    ("do preselect", "DO PRESELECT EACH acct: END.", 1),
+    ("open query", "OPEN QUERY q FOR EACH acct.", 1),
+    ("define query", "DEFINE QUERY q FOR acct.", 1),
+    ("shared query", "DEFINE NEW SHARED QUERY q FOR acct.", 1),
+    ("query of two", "DEFINE QUERY q FOR keep, shop.acct.", 1),
+    (
+        "query with fields",
+        "DEFINE QUERY q FOR keep FIELDS (k), acct SCROLLING.",
+        1,
+    ),
+    ("create", "CREATE acct.", 1),
+    ("delete", "DELETE acct.", 1),
+    ("release", "RELEASE acct.", 1),
+    ("validate", "VALIDATE acct.", 1),
+    ("define buffer", "DEFINE BUFFER b FOR acct.", 1),
+    ("do for", "DO FOR acct: END.", 1),
+    ("repeat for", "REPEAT FOR acct: LEAVE. END.", 1),
+    ("data source", "DEFINE DATA-SOURCE ds FOR acct.", 1),
+    (
+        "data source keys",
+        "DEFINE DATA-SOURCE ds FOR acct KEYS (id).",
+        1,
+    ),
+    ("dataset", "DEFINE DATASET ds FOR acct.", 1),
+    (
+        "parameter buffer",
+        "PROCEDURE p:\n  DEFINE PARAMETER BUFFER b FOR acct.\nEND PROCEDURE.",
+        2,
+    ),
+    (
+        "function buffer",
+        "FUNCTION f RETURNS LOGICAL (BUFFER b FOR acct):\n  RETURN TRUE.\nEND FUNCTION.",
+        1,
+    ),
+    (
+        "trigger procedure",
+        "TRIGGER PROCEDURE FOR WRITE OF acct.",
+        1,
+    ),
+    ("on write", "ON WRITE OF acct DO: END.", 1),
+    ("can-find", "IF CAN-FIND(FIRST acct) THEN MESSAGE 1.", 1),
+    ("available", "IF AVAILABLE acct THEN MESSAGE 1.", 1),
+    ("available call", "IF AVAILABLE(acct) THEN MESSAGE 1.", 1),
+    ("locked", "IF LOCKED acct THEN MESSAGE 1.", 1),
+    ("ambiguous", "IF AMBIGUOUS acct THEN MESSAGE 1.", 1),
+    ("new", "IF NEW acct THEN MESSAGE 1.", 1),
+    ("rowid", "DEFINE VARIABLE r AS ROWID.\nr = ROWID(acct).", 2),
+    ("recid", "DEFINE VARIABLE r AS RECID.\nr = RECID(acct).", 2),
+    ("like a field", "DEFINE VARIABLE v LIKE acct.hk.", 1),
+    ("like a table", "DEFINE TEMP-TABLE tt LIKE acct.", 1),
+    (
+        "temp-table field like",
+        "DEFINE TEMP-TABLE tt FIELD x LIKE acct.hk.",
+        1,
+    ),
+    (
+        "parameter like",
+        "PROCEDURE p:\n  DEFINE INPUT PARAMETER x LIKE acct.hk.\nEND PROCEDURE.",
+        2,
+    ),
+    (
+        "function parameter like",
+        "FUNCTION f RETURNS LOGICAL (INPUT x LIKE acct.hk):\n  RETURN TRUE.\nEND FUNCTION.",
+        1,
+    ),
+    ("frame field like", "DEFINE FRAME fr x LIKE acct.hk.", 1),
+    ("on assign", "ON ASSIGN OF acct.hk DO: END.", 1),
+    ("user interface trigger", "ON LEAVE OF acct.hk DO: END.", 1),
+    (
+        "trigger assign",
+        "TRIGGER PROCEDURE FOR ASSIGN OF acct.hk.",
+        1,
+    ),
+    ("field", "DEFINE VARIABLE v AS CHARACTER.\nv = acct.hk.", 2),
+    ("display a record", "DISPLAY acct.", 1),
+    ("export", "EXPORT acct.", 1),
+    ("import", "IMPORT acct.", 1),
+    ("insert", "INSERT acct.", 1),
+    (
+        "buffer handle",
+        "DEFINE VARIABLE h AS HANDLE.\nh = BUFFER acct:HANDLE.",
+        2,
+    ),
+    ("buffer argument", "RUN x.p (BUFFER acct).", 1),
+    (
+        "available, db name",
+        "IF AVAILABLE shop.acct THEN MESSAGE 1.",
+        1,
+    ),
+    (
+        "available call, db name",
+        "IF AVAILABLE(shop.acct) THEN MESSAGE 1.",
+        1,
+    ),
+    (
+        "ambiguous, db name",
+        "IF AMBIGUOUS shop.acct THEN MESSAGE 1.",
+        1,
+    ),
+    (
+        "rowid, db name",
+        "DEFINE VARIABLE r AS ROWID.\nr = ROWID(shop.acct).",
+        2,
+    ),
+    (
+        "recid, db name",
+        "DEFINE VARIABLE r AS RECID.\nr = RECID(shop.acct).",
+        2,
+    ),
+    (
+        "buffer handle, db name",
+        "DEFINE VARIABLE h AS HANDLE.\nh = BUFFER shop.acct:HANDLE.",
+        2,
+    ),
+    ("buffer argument, db name", "RUN x.p (BUFFER shop.acct).", 1),
+    (
+        "on assign, db name",
+        "ON ASSIGN OF shop.acct.hk DO: END.",
+        1,
+    ),
+    (
+        "trigger assign, db name",
+        "TRIGGER PROCEDURE FOR ASSIGN OF shop.acct.hk.",
+        1,
+    ),
+    ("buffer-copy", "BUFFER-COPY acct TO keep.", 1),
+    ("update", "UPDATE acct.hk.", 1),
+];
+
+/// A form that names the field `hk` of `acct-hist` with no reference to it.
+const FIELD_FORMS: &[(&str, &str)] = &[
+    ("like a field", "DEFINE VARIABLE v LIKE acct-hist.hk."),
+    (
+        "temp-table field like",
+        "DEFINE TEMP-TABLE tt FIELD x LIKE acct-hist.hk.",
+    ),
+    (
+        "like through a temp-table",
+        "DEFINE TEMP-TABLE tt LIKE acct-hist.\nDEFINE VARIABLE v LIKE tt.hk.",
+    ),
+    (
+        "temp-table index on a copied field",
+        "DEFINE TEMP-TABLE tt LIKE acct-hist INDEX i hk.",
+    ),
+    (
+        "temp-table index through a temp-table",
+        "DEFINE TEMP-TABLE t1 LIKE acct-hist.\nDEFINE TEMP-TABLE tt LIKE t1 INDEX i hk.",
+    ),
+    ("on assign", "ON ASSIGN OF acct-hist.hk DO: END."),
+    (
+        "trigger assign",
+        "TRIGGER PROCEDURE FOR ASSIGN OF acct-hist.hk.",
+    ),
+    (
+        "user interface trigger",
+        "ON LEAVE OF acct-hist.hk DO: END.",
+    ),
+    ("form", "FORM acct-hist.hk."),
+    ("form expression", "FORM acct-hist.hk + \"a\" WITH FRAME f."),
+    (
+        "reposition",
+        "DEFINE QUERY q FOR keep.\nREPOSITION q TO ROW INTEGER(acct-hist.hk).",
+    ),
+    (
+        "data-source keys",
+        "DEFINE DATA-SOURCE ds FOR acct-hist KEYS (hk).",
+    ),
+    (
+        "relation fields",
+        "DEFINE TEMP-TABLE tt FIELD k AS CHARACTER.\n\
+         DEFINE DATASET d FOR tt, acct-hist DATA-RELATION FOR tt, acct-hist RELATION-FIELDS (k, hk).",
+    ),
+    (
+        "parent relation fields",
+        "DEFINE TEMP-TABLE tt FIELD k AS CHARACTER.\n\
+         DEFINE DATASET d FOR acct-hist, tt DATA-RELATION FOR acct-hist, tt RELATION-FIELDS (hk, k).",
+    ),
+    (
+        "on assign, db name",
+        "ON ASSIGN OF shop.acct-hist.hk DO: END.",
+    ),
+    (
+        "trigger assign, db name",
+        "TRIGGER PROCEDURE FOR ASSIGN OF shop.acct-hist.hk.",
+    ),
+    (
+        "user interface trigger, db name",
+        "ON LEAVE OF shop.acct-hist.hk DO: END.",
+    ),
+    (
+        "user interface trigger on a buffer",
+        "DEFINE BUFFER b FOR acct-hist.\nON LEAVE OF b.hk DO: END.",
+    ),
+    (
+        "user interface trigger through a temp-table",
+        "DEFINE TEMP-TABLE tt LIKE acct-hist.\nON LEAVE OF tt.hk DO: END.",
+    ),
+];
+
+impl Workspace {
+    /// The workspace of one program, `a.p`, with `old.df` as the base.
+    fn form(program: &str) -> Workspace {
+        let before = form_schema(&[KEEP, HIST]);
+        let ws = Workspace::new(&before, &[("a.p", &format!("{program}\n"))]);
+        ws.write("old.df", &before);
+        ws
+    }
+
+    fn check_against_old(&self, after: &str, args: &[&str]) -> (Option<i32>, Value) {
+        self.write("db/shop.df", after);
+        let base = self.root.join("old.df");
+        let mut all = vec!["--against", base.to_str().unwrap()];
+        all.extend_from_slice(args);
+        self.json(&all)
+    }
+}
+
+/// Why the uses row of `object` is not `places`, listed one time each, with
+/// exit code 1.
+fn missed(json: &Value, code: Option<i32>, object: &str, places: &[String]) -> Option<String> {
+    let row = json["uses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["object"] == object);
+    let found = row.map(|row| (row["places"].clone(), row["count"].clone()));
+    let wanted = (serde_json::json!(places), serde_json::json!(places.len()));
+    (found.as_ref() != Some(&wanted) || code != Some(1))
+        .then(|| format!("exit {code:?}, {found:?}"))
+}
+
+#[test]
+fn a_drop_or_a_rename_of_a_table_lists_the_use_of_every_statement_form() {
+    let mut failures = Vec::new();
+    for &(form, program, line) in TABLE_FORMS {
+        let ws = Workspace::form(program);
+        let places = [format!("a.p:{line}")];
+        let (code, json) = ws.check_against_old(&form_schema(&[KEEP]), &[]);
+        if let Some(why) = missed(&json, code, "table acct-hist", &places) {
+            failures.push(format!("drop, {form}: {why}"));
+        }
+        ws.write("renames.txt", "T,acct-hist,ledger\n");
+        let hints = ws.root.join("renames.txt");
+        let renamed = form_schema(&[KEEP, ("ledger", HIST.1)]);
+        let (code, json) = ws.check_against_old(&renamed, &["--renames", hints.to_str().unwrap()]);
+        if let Some(why) = missed(&json, code, "table acct-hist", &places) {
+            failures.push(format!("rename, {form}: {why}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn an_added_table_that_makes_a_written_prefix_ambiguous_conflicts_in_every_statement_form() {
+    let after = form_schema(&[KEEP, HIST, ("acct-type", &["id"])]);
+    let mut failures = Vec::new();
+    for &(form, program, line) in TABLE_FORMS {
+        let ws = Workspace::form(program);
+        let (code, json) = ws.check_against_old(&after, &[]);
+        let found: Vec<String> = json["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| format!("{} {} {}", row["place"], row["written"], row["kind"]))
+            .collect();
+        let wanted = vec![format!("\"a.p:{line}\" \"acct\" \"ambiguous\"")];
+        if found != wanted || code != Some(1) {
+            failures.push(format!("{form}: exit {code:?}, {found:?}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_drop_or_a_rename_of_a_field_lists_the_declaration_or_trigger_that_names_it() {
+    let dropped = form_schema(&[KEEP, ("acct-hist", &["id"])]);
+    let renamed = form_schema(&[KEEP, ("acct-hist", &["id", "code"])]);
+    let mut failures = Vec::new();
+    for &(form, program) in FIELD_FORMS {
+        let ws = Workspace::form(program);
+        let line = program.lines().count();
+        let places = [format!("a.p:{line}")];
+        let (code, json) = ws.check_against_old(&dropped, &[]);
+        if let Some(why) = missed(&json, code, "field acct-hist.hk", &places) {
+            failures.push(format!("drop, {form}: {why}"));
+        }
+        ws.write("renames.txt", "F,acct-hist,hk,code\n");
+        let hints = ws.root.join("renames.txt");
+        let (code, json) = ws.check_against_old(&renamed, &["--renames", hints.to_str().unwrap()]);
+        if let Some(why) = missed(&json, code, "field acct-hist.hk", &places) {
+            failures.push(format!("rename, {form}: {why}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_name_that_only_skipped_text_holds_is_a_gap_and_never_no_use_found() {
+    let forms = [
+        ("form", "FORM acct-hist.hk."),
+        ("underline", "UNDERLINE acct-hist.hk."),
+        (
+            "browse",
+            "DEFINE QUERY q FOR keep.\n\
+             DEFINE BROWSE br QUERY q DISPLAY acct-hist.hk WITH 5 DOWN.",
+        ),
+        ("sql select", "SELECT * FROM acct-hist."),
+        ("sql delete", "DELETE FROM acct-hist."),
+    ];
+    let drop_table = ("table acct-hist", form_schema(&[KEEP]));
+    let drop_field = (
+        "field acct-hist.hk",
+        form_schema(&[KEEP, ("acct-hist", &["id"])]),
+    );
+    // The forms that hold the field, not only its table.
+    let of_field = ["form", "underline", "browse"];
+    let mut failures = Vec::new();
+    for (form, program) in forms {
+        let ws = Workspace::form(program);
+        let field_case = of_field.contains(&form).then_some(&drop_field);
+        for (object, schema) in std::iter::once(&drop_table).chain(field_case) {
+            let (_, json) = ws.check_against_old(schema, &[]);
+            let state = row(&json, object)["state"].clone();
+            let gaps = json["gaps"].to_string();
+            let found = state == "used";
+            let named = state == "not known" && gaps.contains("skipped-statement");
+            if !found && !named {
+                failures.push(format!("{form}, {object}: {state}, gaps {gaps}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_local_record_of_the_same_name_is_no_use_of_the_table() {
+    for program in [
+        "DEFINE TEMP-TABLE acct FIELD hk AS CHARACTER.\nDEFINE DATA-SOURCE ds FOR acct.",
+        "DEFINE TEMP-TABLE acct FIELD hk AS CHARACTER.\nDEFINE QUERY q FOR acct.",
+        "DEFINE TEMP-TABLE acct FIELD hk AS CHARACTER.\nDEFINE VARIABLE v LIKE acct.hk.",
+        "DEFINE TEMP-TABLE acct FIELD hk AS CHARACTER.\nIF AVAILABLE acct THEN MESSAGE 1.",
+        "DEFINE TEMP-TABLE acct FIELD hk AS CHARACTER.\nFORM acct.hk.",
+    ] {
+        let ws = Workspace::form(program);
+        let (code, json) = ws.check_against_old(&form_schema(&[KEEP]), &[]);
+        let table = row(&json, "table acct-hist");
+        assert_eq!(table["count"], 0, "{program}: {json:#}");
+        assert_eq!(table["state"], "not used", "{program}: {json:#}");
+        assert_eq!(code, Some(0), "{program}: {json:#}");
+    }
+}

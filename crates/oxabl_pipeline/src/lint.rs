@@ -303,6 +303,7 @@ impl SharedFactsSink for UsageSlot<'_> {
         shared: &oxabl_lint::RunShared<'_>,
         program: oxabl_ast::StmtList,
         ctx: &oxabl_semantic::AnalysisContext<'_>,
+        semantic: &oxabl_semantic::Semantic,
     ) {
         // The run keeps the table level only when no enabled rule reads field
         // facts, and the usage rows are made of them: analyse again, with a
@@ -315,7 +316,13 @@ impl SharedFactsSink for UsageSlot<'_> {
                 fresh.effects(program, ctx)
             }
         };
-        let usage = FileUsage::of(self.root, self.expanded, effects, self.schema);
+        let usage = FileUsage::of(
+            self.root,
+            self.expanded,
+            effects,
+            self.schema,
+            &semantic.lookups,
+        );
         *self.kept.borrow_mut() = Some(Arc::new(usage));
     }
 }

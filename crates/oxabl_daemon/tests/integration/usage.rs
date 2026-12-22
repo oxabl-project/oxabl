@@ -808,3 +808,57 @@ fn a_cancelled_request_does_not_wait_for_the_build_of_the_index() {
     );
     assert_eq!(available(first.join().unwrap()).total_units, 3);
 }
+
+/// Programs that name `acct-hist` as `acct`, or its field `hk`, with no
+/// statement on a record.
+const NAMING: [(&str, &str); 6] = [
+    ("src/like.p", "DEFINE VARIABLE v LIKE acct.hk.\n"),
+    ("src/on.p", "ON ASSIGN OF acct.hk DO:\n  MESSAGE 1.\nEND.\n"),
+    (
+        "src/param.p",
+        "PROCEDURE p:\n  DEFINE PARAMETER BUFFER b FOR acct.\nEND PROCEDURE.\n",
+    ),
+    ("src/query.p", "DEFINE QUERY q FOR acct.\n"),
+    ("src/source.p", "DEFINE DATA-SOURCE ds FOR acct.\n"),
+    ("src/trigger.p", "TRIGGER PROCEDURE FOR WRITE OF acct.\n"),
+];
+
+fn naming_workspace() -> tempfile::TempDir {
+    let dir = tempfile::Builder::new().prefix("un-").tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("oxabl.toml"), TOML).unwrap();
+    let schema = "ADD TABLE \"acct-hist\"\n  AREA \"Data\"\n\n\
+        ADD FIELD \"hk\" OF \"acct-hist\" AS character\n  ORDER 10\n\n.\n";
+    fs::write(dir.path().join("schema.df"), schema).unwrap();
+    for (name, text) in NAMING {
+        fs::write(dir.path().join(name), text).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn a_name_with_no_statement_on_a_record_is_a_use_in_the_usage_requests() {
+    let dir = naming_workspace();
+    let mut daemon = Daemon::start(dir.path());
+    let table = daemon.table(json!({"table": "acct-hist"}));
+    let rows: Vec<(String, &str)> = table
+        .units
+        .iter()
+        .flat_map(|unit| {
+            let root = names(&daemon.root, [unit.root.clone()]).remove(0);
+            unit.effects
+                .iter()
+                .map(move |effect| (root.clone(), effect.operation.as_str()))
+        })
+        .collect();
+    let wanted: Vec<(String, &str)> = NAMING
+        .iter()
+        .map(|(name, _)| (name.to_string(), "names"))
+        .collect();
+    assert_eq!(rows, wanted, "{table:?}");
+    assert_eq!(table.unknowns, [], "{table:?}");
+
+    let field = daemon.field(json!({"table": "acct-hist", "field": "hk"}));
+    let roots = names(&daemon.root, field.rows.iter().map(|row| row.root.clone()));
+    assert_eq!(roots, ["src/like.p", "src/on.p"], "{field:?}");
+}

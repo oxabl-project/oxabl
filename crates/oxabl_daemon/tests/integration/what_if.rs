@@ -635,3 +635,97 @@ fn a_changed_format_and_label_break_nothing() {
         answer.files
     );
 }
+
+#[test]
+fn a_new_table_reaches_a_name_with_no_statement_on_a_record() {
+    let table = |name: &str| {
+        format!(
+            "ADD TABLE \"{name}\"\n  AREA \"Data\"\n\n\
+             ADD FIELD \"hk\" OF \"{name}\" AS character\n  ORDER 10\n\n"
+        )
+    };
+    let dir = tempfile::Builder::new().prefix("wn-").tempdir().unwrap();
+    let programs = [
+        ("like.p", "DEFINE VARIABLE v LIKE acct.hk.\n"),
+        (
+            "param.p",
+            "PROCEDURE p:\n  DEFINE PARAMETER BUFFER b FOR acct.\nEND PROCEDURE.\n",
+        ),
+        ("query.p", "DEFINE QUERY q FOR acct.\n"),
+        ("source.p", "DEFINE DATA-SOURCE ds FOR acct.\n"),
+        ("none.p", "MESSAGE \"nothing\".\n"),
+    ];
+    fs::write(dir.path().join("oxabl.toml"), TOML).unwrap();
+    fs::write(dir.path().join("schema.df"), table("acct-hist")).unwrap();
+    for (name, text) in programs {
+        fs::write(dir.path().join(name), text).unwrap();
+    }
+    let mut daemon = Daemon::start(dir.path());
+    let proposed = format!("{}{}", table("acct-hist"), table("acct-type"));
+    let request = daemon.replacing(&proposed);
+    let answer = daemon.answer(&request);
+    let found: Vec<String> = answer
+        .files
+        .iter()
+        .map(|file| {
+            let path = file.path.strip_prefix(&daemon.root).unwrap_or(&file.path);
+            path.to_string_lossy().replace('\\', "/")
+        })
+        .collect();
+    assert_eq!(
+        found,
+        ["like.p", "param.p", "query.p", "source.p"],
+        "{answer:?}"
+    );
+}
+
+#[test]
+fn a_dropped_table_reaches_a_name_with_no_statement_on_a_record() {
+    let table = |name: &str| {
+        format!(
+            "ADD TABLE \"{name}\"\n  AREA \"Data\"\n\n\
+             ADD FIELD \"hk\" OF \"{name}\" AS character\n  ORDER 10\n\n"
+        )
+    };
+    let dir = tempfile::Builder::new().prefix("wd-").tempdir().unwrap();
+    let programs = [
+        ("like.p", "DEFINE VARIABLE v LIKE acct.hk.\n"),
+        ("on.p", "ON ASSIGN OF acct.hk DO:\n  MESSAGE 1.\nEND.\n"),
+        (
+            "param.p",
+            "PROCEDURE p:\n  DEFINE PARAMETER BUFFER b FOR acct.\nEND PROCEDURE.\n",
+        ),
+        ("query.p", "DEFINE QUERY q FOR acct.\n"),
+        ("source.p", "DEFINE DATA-SOURCE ds FOR acct.\n"),
+        ("trigger.p", "TRIGGER PROCEDURE FOR WRITE OF acct.\n"),
+        ("none.p", "MESSAGE \"nothing\".\n"),
+    ];
+    fs::write(dir.path().join("oxabl.toml"), TOML).unwrap();
+    fs::write(dir.path().join("schema.df"), table("acct-hist")).unwrap();
+    for (name, text) in programs {
+        fs::write(dir.path().join(name), text).unwrap();
+    }
+    let mut daemon = Daemon::start(dir.path());
+    let request = daemon.replacing(&table("keep"));
+    let answer = daemon.answer(&request);
+    let found: Vec<String> = answer
+        .files
+        .iter()
+        .map(|file| {
+            let path = file.path.strip_prefix(&daemon.root).unwrap_or(&file.path);
+            path.to_string_lossy().replace('\\', "/")
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "like.p",
+            "on.p",
+            "param.p",
+            "query.p",
+            "source.p",
+            "trigger.p"
+        ],
+        "{answer:#?}"
+    );
+}

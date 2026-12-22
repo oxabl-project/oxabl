@@ -2047,13 +2047,14 @@ pub struct CollectSettings<'a> {
 /// first use and kept for the run, so a sink that asks for one the rules did
 /// not need pays for it, and one the rules needed pays nothing.
 pub trait SharedFactsSink {
-    /// Called once for each collection, after the rules ran, with the tree and
-    /// the context they read.
+    /// Called once for each collection, after the rules ran, with the tree, the
+    /// context and the semantic model they read.
     fn collect(
         &self,
         shared: &oxabl_lint::RunShared<'_>,
         program: StmtList,
         ctx: &AnalysisContext<'_>,
+        semantic: &Semantic,
     );
 }
 
@@ -2184,7 +2185,7 @@ pub fn collect_from_parsed(
         &shared,
     );
     if let Some(sink) = sink {
-        sink.collect(&shared, program.statements, &ctx);
+        sink.collect(&shared, program.statements, &ctx, &sem);
     }
     let registry = oxabl_lint::Registry::builtin_shared();
     // The registry is shared by the process, so the codes of its use-site
@@ -2675,7 +2676,12 @@ fn analyze_expanded(
             source_context,
         )
         .with_index(index);
-        sink.collect(&oxabl_lint::RunShared::default(), program.statements, &ctx);
+        sink.collect(
+            &oxabl_lint::RunShared::default(),
+            program.statements,
+            &ctx,
+            &sem,
+        );
     }
     let analyzed = timing.map(|t| t.elapsed());
     drop(program);

@@ -1136,6 +1136,8 @@ pub struct FieldSetUsage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EffectUsage {
+    /// The effect, or `names` for a name of the table that no statement on its
+    /// records holds.
     pub operation: String,
     pub lock: Option<String>,
     pub read: Option<String>,

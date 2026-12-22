@@ -90,7 +90,7 @@ pub use types::{AblType, PrimitiveTy, ResolvedType};
 
 use oxabl_ast::{AstPools, NodeId, Span};
 use oxabl_common::{Diagnostic, FileId, LintSeverityMap, VirtualSpan};
-use oxabl_schema::{Schema, SchemaRevision};
+use oxabl_schema::{Schema, SchemaRevision, TableId};
 
 /// What kind of source is being analyzed as the root buffer.
 ///
@@ -364,6 +364,31 @@ pub struct Semantic {
     pub diagnostics: Vec<Diagnostic>,
     /// The root-source classification this model was analyzed under.
     pub source_context: SourceContext,
+    /// The names that the source writes for tables and fields of the schema,
+    /// in walk order; a name that is walked twice is listed twice.
+    pub lookups: Vec<SemanticLookup>,
+}
+
+/// A written name of a schema table or field, for a reader that counts uses.
+/// A name that a local buffer or temp-table answers is none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SemanticLookup {
+    /// The table part of `db.table`, or the field part of `table.field`.
+    pub span: Span,
+    pub table: TableId,
+    pub named: Named,
+}
+
+/// What [`SemanticLookup::span`] names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Named {
+    Table,
+    /// The field at this position of `Table::fields`, in a declaration or a
+    /// trigger header that no reference stands for.
+    Field(u16),
+    /// The table, in text that no statement model reads: it is a use that the
+    /// rows of a reader cannot hold.
+    SkippedTable,
 }
 
 impl Semantic {
@@ -397,7 +422,7 @@ pub fn analyze_file_untyped(program: oxabl_ast::StmtList, ctx: &AnalysisContext)
 
 fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool) -> Semantic {
     let (scope_tree, mut symbols, mut diagnostics, declare_revision) = declare_pass(program, ctx);
-    let (mut references, mut types, resolve_diags) =
+    let (mut references, mut types, resolve_diags, lookups) =
         resolve_pass(program, ctx, &scope_tree, &mut symbols, declare_revision);
     diagnostics.extend(resolve_diags);
     if ctx.source_context.is_include_fragment() {
@@ -417,6 +442,7 @@ fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool
         index_revision: ctx.index.revision(),
         diagnostics,
         source_context: ctx.source_context,
+        lookups,
     }
 }
 

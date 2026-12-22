@@ -1083,3 +1083,19 @@ fn a_client_without_document_changes_gets_the_changes_form_and_the_summary_in_a_
     let log = answered.log();
     assert!(log.contains("edited the ADD directives in place"), "{log}");
 }
+
+#[test]
+fn a_field_rename_edits_the_name_that_a_trigger_statement_writes() {
+    for trigger in [
+        "ON ASSIGN OF shop.customer.CustName DO: END.\n",
+        "ON LEAVE OF customer.CustName DO: END.\n",
+    ] {
+        let ws = Workspace::new(&[("trigger.p", trigger)]);
+        let (files, _) = apply(&rename_field(&ws, SHOP, "ClientName").answer);
+        assert_eq!(
+            text_of(&ws, &files, "trigger.p"),
+            trigger.replace("CustName", "ClientName"),
+            "{trigger}"
+        );
+    }
+}

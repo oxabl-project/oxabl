@@ -116,7 +116,9 @@ impl UsageIndex {
     /// - An index: a search that chooses it, `USE-INDEX` included.
     ///
     /// A place is one `(file, start, end)`: a use in an include that two roots
-    /// expand is one place. A use in text that no file wrote has no place and
+    /// expand is one place. For a table, a statement that holds a written name
+    /// of it is listed at the name, and `table.field` at the table. A use in
+    /// text that no file wrote has no place and
     /// is not counted. `None` when the schema has no such object, and for a
     /// sequence (the rows hold none; the graph of the pass has them).
     pub fn object_uses(
@@ -145,11 +147,11 @@ impl UsageIndex {
                 .position(|row| row.display_name.eq_ignore_ascii_case(name))?,
         };
         let position = u16::try_from(position).ok()?;
-        let mut found: Vec<(RowRef, super::UsagePlace)> = Vec::new();
+        let mut found: Vec<FoundRow> = Vec::new();
         if let Some(slot) = self.slots.get(&id) {
             self.collect_object_rows(slot, (wanted, position), &mut found);
         }
-        Some(self.object_places(found, limit))
+        Some(self.object_places(found, matches!(wanted, Wanted::Table), limit))
     }
 
     /// The roots with a row that uses the field `table.field`: a reference to
@@ -163,9 +165,9 @@ impl UsageIndex {
         let position = u16::try_from(position).ok()?;
         let mut parts: Vec<u32> = Vec::new();
         if let Some(slot) = self.slots.get(&id) {
-            let mut found: Vec<(RowRef, super::UsagePlace)> = Vec::new();
+            let mut found: Vec<FoundRow> = Vec::new();
             self.collect_object_rows(slot, (Wanted::Field(field), position), &mut found);
-            parts.extend(found.iter().map(|(at, _)| at.part));
+            parts.extend(found.iter().map(|(at, _, _)| at.part));
         }
         parts.sort_unstable();
         parts.dedup();
@@ -183,7 +185,7 @@ impl UsageIndex {
         &self,
         slot: &super::index::TableSlot,
         (wanted, position): (Wanted<'_>, u16),
-        found: &mut Vec<(RowRef, super::UsagePlace)>,
+        found: &mut Vec<FoundRow>,
     ) {
         let table = matches!(wanted, Wanted::Table);
         if table || matches!(wanted, Wanted::Index(_)) {
@@ -194,7 +196,7 @@ impl UsageIndex {
                     Some(AccessRow::Index { index, .. }) if index == position
                 );
                 if table || chooses {
-                    found.push((*at, row.place));
+                    found.push((*at, row.place, Held::Statement));
                 }
             }
         }
@@ -202,45 +204,86 @@ impl UsageIndex {
             for (_, at) in rows(&slot.fields) {
                 let row = &self.part(*at).fields[at.row as usize];
                 if table || row.field == position {
-                    found.push((*at, row.place));
+                    found.push((*at, row.place, Held::Field));
                 }
             }
             for (_, at) in rows(&slot.records) {
                 let row = &self.part(*at).records[at.row as usize];
                 if table || row.covers(position) {
-                    found.push((*at, row.place));
+                    found.push((*at, row.place, Held::Statement));
                 }
             }
         }
         if table {
             for (_, at) in rows(&slot.tables) {
-                found.push((*at, self.part(*at).tables[at.row as usize].place));
+                let place = self.part(*at).tables[at.row as usize].place;
+                found.push((*at, place, Held::Name));
             }
         }
     }
 
     /// The distinct places of `found`, sorted by path and position; the first
     /// `limit` are made into [`PlaceUsage`]s.
-    fn object_places(&self, found: Vec<(RowRef, super::UsagePlace)>, limit: usize) -> ObjectUses {
-        let mut placed: Vec<(&Path, u32, u32, RowRef, super::UsagePlace)> = found
+    fn object_places(&self, found: Vec<FoundRow>, table: bool, limit: usize) -> ObjectUses {
+        let mut placed: Vec<(&Path, u32, u32, RowRef, super::UsagePlace, Held)> = found
             .into_iter()
-            .filter(|(_, place)| !place.is_none())
-            .filter_map(|(at, place)| {
+            .filter(|(_, place, _)| !place.is_none())
+            .filter_map(|(at, place, held)| {
                 let file = self.part(at).files.get(usize::from(place.file))?;
-                Some((file.as_path(), place.start, place.end, at, place))
+                Some((file.as_path(), place.start, place.end, at, place, held))
             })
             .collect();
         placed.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+        if table {
+            drop_around_names(&mut placed);
+        }
         placed.dedup_by(|a, b| (a.0, a.1, a.2) == (b.0, b.1, b.2));
         ObjectUses {
             total: placed.len(),
             places: placed
                 .iter()
                 .take(limit)
-                .map(|(_, _, _, at, place)| self.place(at.part, *place))
+                .map(|(_, _, _, at, place, _)| self.place(at.part, *place))
                 .collect(),
         }
     }
+}
+
+/// A row that uses an object: where it is, and what its place covers.
+type FoundRow = (RowRef, super::UsagePlace, Held);
+
+/// What the place of a [`FoundRow`] covers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// A statement or a record phrase.
+    Statement,
+    /// The written name of the table.
+    Name,
+    Field,
+}
+
+/// Drop from `placed`, sorted by path and position, the statements that hold a
+/// written name of the table and the fields of `table.field`: the name is the
+/// place of that use.
+fn drop_around_names(placed: &mut Vec<(&Path, u32, u32, RowRef, super::UsagePlace, Held)>) {
+    // Names do not overlap, so their ends are in the order of their starts.
+    let names: Vec<(&Path, u32, u32)> = placed
+        .iter()
+        .filter(|row| row.5 == Held::Name)
+        .map(|row| (row.0, row.1, row.2))
+        .collect();
+    placed.retain(|&(path, start, end, _, _, held)| match held {
+        Held::Name => true,
+        Held::Statement => {
+            let next = names.partition_point(|name| (name.0, name.1) < (path, start));
+            !matches!(names.get(next), Some(name) if name.0 == path && name.2 <= end)
+        }
+        Held::Field => {
+            let next = names.partition_point(|name| (name.0, name.1) < (path, start));
+            let before = next.checked_sub(1).and_then(|at| names.get(at));
+            !matches!(before, Some(name) if name.0 == path && name.2.checked_add(1) == Some(start))
+        }
+    });
 }
 
 /// What [`UsageIndex::object_uses`] looks for in the rows of a table.
@@ -337,13 +380,20 @@ impl SchemaUses for UsageUses<'_> {
         if let SchemaObject::Sequence(name) = object {
             return self.sequence_uses(name, limit);
         }
-        let found = self.index.object_uses(self.schema, object, limit)?;
+        let mut found = self.index.object_uses(self.schema, object, usize::MAX)?;
+        // A place is shown as `path:line`, so two names on one line are one
+        // place. With no line, the two cannot be told apart and both count.
+        found.places.dedup_by(|a, b| {
+            let line = |at: &PlaceUsage| self.lines.line(&at.path, at.start);
+            a.path == b.path && line(a).is_some() && line(a) == line(b)
+        });
         let shown = found
             .places
             .iter()
+            .take(limit)
             .map(|place| self.place(&place.path, place.start))
             .collect();
-        Some((shown, found.total))
+        Some((shown, found.places.len()))
     }
 
     fn index_chosen(&self, table: &str, index: &str) -> Option<bool> {

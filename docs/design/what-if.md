@@ -85,7 +85,8 @@ the set that `oxabl/impact` answers as `rebuildSet`), all in one walk:
 - for the new names, the uses that they make ambiguous or rebind: the files of
   the `abbreviation_conflicts` of the usage index (the daemon always has it),
   and, with no index, each table whose name starts with the first character of
-  a new table name.
+  a new table name. A use is also a name that reads and writes no record, such
+  as a data source or `LIKE` (`docs/design/schema-usage.md`).
 
 `by_name` counts the direct dependents of each changed name, not the transitive
 set.
