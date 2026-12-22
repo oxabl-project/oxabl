@@ -87,7 +87,9 @@ fn append(message: &str) {
 fn write_entry(mut file: &fs::File, message: &str) {
     let mut entry = message[..floor_char_boundary(message, ENTRY_MAX)].to_owned();
     entry.push('\n');
-    let _ = file.write_all(entry.as_bytes());
+    if let Err(error) = file.write_all(entry.as_bytes()) {
+        oxabl_common::stderr_line(format_args!("cannot write the log of the daemon: {error}"));
+    }
 }
 
 fn floor_char_boundary(text: &str, at: usize) -> usize {
@@ -115,8 +117,9 @@ pub(crate) fn take_stderr() -> bool {
 pub(crate) fn trim() {
     if let Some(log) = LOG.get()
         && let Ok(_one_at_a_time) = TRIMMING.try_lock()
+        && let Err(error) = trim_file(&log.path)
     {
-        let _ = trim_file(&log.path);
+        write_entry(&log.file, &format!("cannot trim this log: {error}"));
     }
 }
 

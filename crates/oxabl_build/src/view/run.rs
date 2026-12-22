@@ -66,14 +66,10 @@ impl Drop for StageGuard {
     fn drop(&mut self) {
         match std::fs::remove_dir_all(&self.0) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                {
-                    use std::io::Write as _;
-                    let _ = writeln!(
-                        std::io::stderr(),
-                        "warning: cannot remove {}: {error}",
-                        self.0.display()
-                    );
-                };
+                oxabl_common::stderr_line(format_args!(
+                    "warning: cannot remove {}: {error}",
+                    self.0.display()
+                ));
             }
             _ => {}
         }

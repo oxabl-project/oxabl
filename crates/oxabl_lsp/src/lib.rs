@@ -173,8 +173,8 @@ fn proxy_to_daemon(connection: &Connection) -> Result<()> {
             Ok(registration) => registration,
             Err(error) => {
                 if error.downcast_ref::<NewerBuild>().is_some() {
-                    answer_newer_build(connection, initialize.id.clone(), &init, &error);
-                    return Err(error);
+                    let id = initialize.id.clone();
+                    return answer_newer_build(connection, id, &init, &error).and(Err(error));
                 }
                 // The editor shows a server that fails to start only as a crash, so a
                 // daemon of another version this client cannot replace is named in the
@@ -228,20 +228,15 @@ fn proxy_to_daemon(connection: &Connection) -> Result<()> {
         }
     };
     drop(progress);
-    // Named now, while the root is there to name it.
-    let daemon_log = oxabl_daemon::registry::log_path_for(Path::new(&served.workspace_root)).ok();
+    let served = Served {
+        // Named now, while the root is there to name it.
+        log: oxabl_daemon::registry::log_path_for(Path::new(&served.workspace_root)).ok(),
+        root: PathBuf::from(served.workspace_root),
+        pid: served.pid,
+    };
     let over_limit = daemon_threads.over_limit();
-    let served_root = PathBuf::from(&served.workspace_root);
-    let outcome = editor_send(connection, answer).and_then(|()| {
-        proxy_messages(
-            connection,
-            daemon,
-            served_root,
-            served.pid,
-            daemon_log,
-            over_limit,
-        )
-    });
+    let outcome = editor_send(connection, answer)
+        .and_then(|()| proxy_messages(connection, daemon, served, over_limit));
     daemon_threads.shutdown();
     outcome
 }
@@ -254,7 +249,7 @@ fn answer_newer_build(
     id: RequestId,
     init: &InitializeParams,
     error: &anyhow::Error,
-) {
+) -> Result<()> {
     let shows = init
         .initialization_options
         .as_ref()
@@ -266,7 +261,7 @@ fn answer_newer_build(
             &error.to_string(),
         );
     }
-    let _ = connection.sender.send(Message::Response(Response {
+    let answer = Response {
         id,
         result: None,
         error: Some(ResponseError {
@@ -274,17 +269,17 @@ fn answer_newer_build(
             message: format!("oxabl: {error}"),
             data: Some(serde_json::json!({"oxablReason": "newerBuild"})),
         }),
-    }));
+    };
+    editor_send(connection, Message::Response(answer))?;
     // The writer takes this only once the answer is out, and the process may exit next.
-    let _ = connection
-        .sender
-        .send(Message::Notification(Notification::new(
-            "window/logMessage".to_string(),
-            lsp_types::LogMessageParams {
-                typ: lsp_types::MessageType::WARNING,
-                message: format!("oxabl lsp: {error}"),
-            },
-        )));
+    let logged = Notification::new(
+        "window/logMessage".to_string(),
+        lsp_types::LogMessageParams {
+            typ: lsp_types::MessageType::WARNING,
+            message: format!("oxabl lsp: {error}"),
+        },
+    );
+    editor_send(connection, Message::Notification(logged))
 }
 
 /// Why a daemon did not take this client at `initialize`.
@@ -1106,6 +1101,14 @@ fn build_suffix(build: &str) -> String {
     }
 }
 
+/// The daemon that serves this editor session.
+#[derive(Clone)]
+struct Served {
+    root: PathBuf,
+    pid: u32,
+    log: Option<PathBuf>,
+}
+
 /// Forward frames between the editor and the daemon until the editor sends `exit` or
 /// either side closes.
 ///
@@ -1119,9 +1122,7 @@ fn build_suffix(build: &str) -> String {
 fn proxy_messages(
     editor: &Connection,
     daemon: Connection,
-    root: PathBuf,
-    daemon_pid: u32,
-    daemon_log: Option<PathBuf>,
+    served: Served,
     over_limit: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<()> {
     let Connection {
@@ -1131,14 +1132,13 @@ fn proxy_messages(
     let (ended_tx, ended_rx) = crossbeam_channel::bounded::<Result<()>>(1);
     let to_editor = editor.sender.clone();
     let gone = over_limit.clone();
-    let log = daemon_log.clone();
-    let served = root.clone();
+    let theirs = served.clone();
     std::thread::Builder::new()
         .name("oxabl-lsp-to-editor".to_string())
         .spawn(move || {
             let outcome = (|| loop {
                 let Ok(message) = from_daemon.recv() else {
-                    return Err(daemon_gone(&served, daemon_pid, log.as_deref(), &gone));
+                    return Err(daemon_gone(&theirs, &gone));
                 };
                 to_editor
                     .send(with_null_result(message))
@@ -1153,8 +1153,7 @@ fn proxy_messages(
                 let message = message.context("the editor connection closed")?;
                 let exiting = matches!(&message, Message::Notification(notification) if notification.method == "exit");
                 if to_daemon.send(message).is_err() {
-                    let log = daemon_log.as_deref();
-                    return Err(daemon_gone(&root, daemon_pid, log, &over_limit));
+                    return Err(daemon_gone(&served, &over_limit));
                 }
                 if exiting {
                     return Ok(());
@@ -1172,12 +1171,8 @@ fn proxy_messages(
 ///
 /// A daemon that exits closes its sockets before the process is gone, so the process
 /// gets a short time to go. A zombie (an exited child not yet reaped) has exited.
-fn daemon_gone(
-    root: &Path,
-    pid: u32,
-    log: Option<&Path>,
-    over_limit: &std::sync::atomic::AtomicBool,
-) -> anyhow::Error {
+fn daemon_gone(served: &Served, over_limit: &std::sync::atomic::AtomicBool) -> anyhow::Error {
+    let pid = served.pid;
     if over_limit.load(std::sync::atomic::Ordering::SeqCst) {
         return anyhow::anyhow!(
             "oxabl lsp closed its connection to the oxabl daemon (pid {pid}) because frames \
@@ -1191,10 +1186,13 @@ fn daemon_gone(
         std::thread::sleep(std::time::Duration::from_millis(20));
         alive = running();
     }
-    if !alive && let Some(newer) = newer_build(root) {
+    if !alive && let Some(newer) = newer_build(&served.root) {
         return anyhow::anyhow!("the daemon exited during the editor session (pid {pid}): {newer}");
     }
-    let why = log.map_or_else(String::new, |log| exit_reason(log, pid));
+    let why = served
+        .log
+        .as_deref()
+        .map_or_else(String::new, |log| exit_reason(log, pid));
     if alive {
         anyhow::anyhow!(
             "the oxabl daemon (pid {pid}) closed the connection to this editor during the \

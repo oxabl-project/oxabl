@@ -136,7 +136,7 @@ fn write(path: &Path, marker: &Marker) -> io::Result<()> {
     temporary.push(format!(".{}", std::process::id()));
     let temporary = PathBuf::from(temporary);
     // Left by a process of the same id that died between the two steps.
-    let _ = fs::remove_file(&temporary);
+    remove_leftover(&temporary);
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -146,9 +146,18 @@ fn write(path: &Path, marker: &Marker) -> io::Result<()> {
         .and_then(|mut file| file.write_all(&serde_json::to_vec(marker)?))
         .and_then(|()| fs::rename(&temporary, path));
     if written.is_err() {
-        let _ = fs::remove_file(&temporary);
+        remove_leftover(&temporary);
     }
     written
+}
+
+/// Remove a file that may not be there. One that stays holds nobody back, so it is logged.
+fn remove_leftover(path: &Path) {
+    if let Err(error) = fs::remove_file(path)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        crate::stderr::log(&format!("cannot remove {}: {error}", path.display()));
+    }
 }
 
 /// Remove the marker of `workspace_root`, unless it claims the root for a build newer
@@ -158,7 +167,7 @@ pub(crate) fn release(workspace_root: &Path) {
         return;
     };
     if read(&path).is_some_and(|marker| !marker.is_newer()) {
-        let _ = fs::remove_file(path);
+        remove_leftover(&path);
     }
 }
 
