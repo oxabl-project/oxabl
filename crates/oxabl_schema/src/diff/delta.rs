@@ -42,7 +42,7 @@ use crate::schema::{Field, Index, Schema, Table, Trigger};
 
 /// The id the check gives the text of the delta: no file of a loaded schema
 /// has it.
-const CHECK_FILE: u32 = u32::MAX - 1;
+const CHECK_FILE: u32 = 0xFFFF_FFFE;
 
 /// A delta, and what applying it loses.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -345,19 +345,12 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// The table of the first schema that `t` stands for.
+    /// The table of the first schema that `t`, a table of both schemas,
+    /// stands for.
     fn table_a(&self, t: &TableDiff) -> Option<&'a Table> {
         match &t.change {
             ObjectChange::Renamed { from } => self.a.table(from),
-            ObjectChange::Added => None,
             _ => self.a.table(&t.name),
-        }
-    }
-
-    fn table_b(&self, t: &TableDiff) -> Option<&'a Table> {
-        match &t.change {
-            ObjectChange::Removed => None,
-            _ => self.b.table(&t.name),
         }
     }
 
@@ -478,7 +471,7 @@ impl<'a> Writer<'a> {
             if t.change != ObjectChange::Added {
                 continue;
             }
-            let Some(table) = self.table_b(t) else {
+            let Some(table) = self.b.table(&t.name) else {
                 self.refuse(format!("table {}: not in the second schema", t.name));
                 continue;
             };
@@ -497,7 +490,7 @@ impl<'a> Writer<'a> {
             if matches!(t.change, ObjectChange::Added | ObjectChange::Removed) {
                 continue;
             }
-            let (Some(ta), Some(tb)) = (self.table_a(t), self.table_b(t)) else {
+            let (Some(ta), Some(tb)) = (self.table_a(t), self.b.table(&t.name)) else {
                 self.refuse(format!("table {}: not in both schemas", t.name));
                 continue;
             };
