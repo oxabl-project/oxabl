@@ -278,6 +278,10 @@ pub struct ResolveRecords {
     pub lookups: Vec<SemanticLookup>,
     /// [`Semantic::table_resolutions`](crate::Semantic::table_resolutions).
     pub table_resolutions: FxHashMap<Span, (TableResolution, LookupKey)>,
+    /// [`Semantic::operand_resolutions`](crate::Semantic::operand_resolutions).
+    pub operand_resolutions: FxHashMap<Span, (TableResolution, LookupKey)>,
+    /// [`Semantic::table_bindings`](crate::Semantic::table_bindings).
+    pub table_bindings: FxHashMap<Span, oxabl_schema::Binding>,
     /// [`Semantic::sequence_resolutions`](crate::Semantic::sequence_resolutions).
     pub sequence_resolutions: FxHashMap<Span, (SequenceResolution, LookupKey)>,
 }

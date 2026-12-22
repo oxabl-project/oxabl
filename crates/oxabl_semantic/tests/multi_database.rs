@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use oxabl_common::FileId;
 use oxabl_schema::{
-    DatabaseFile, DatabaseFiles, DatabaseId, KeyScope, LookupKey, LookupSpace, LookupVia, Schema,
-    SchemaLoader, SequenceId, TableId,
+    Binding, DatabaseFile, DatabaseFiles, DatabaseId, KeyScope, LookupKey, LookupSpace, LookupVia,
+    Schema, SchemaLoader, SequenceId, TableId,
 };
 use oxabl_semantic::{
     AnalysisContext, Resolution, Semantic, SequenceResolution, SourceContext, SymbolKind,
@@ -99,7 +99,8 @@ const AUDIT: Spec = ("audit", None);
 fn analyze(source: &str, schema: &Schema) -> Semantic {
     let tokens = oxabl_lexer::tokenize(source);
     let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
-    let ctx = AnalysisContext::new(FileId::UNKNOWN, source, schema, &program.pools);
+    let ctx = AnalysisContext::new(FileId::UNKNOWN, source, schema, &program.pools)
+        .with_dropped_ranges(&program.dropped_ranges);
     analyze_file(program.statements, &ctx)
 }
 
@@ -567,18 +568,17 @@ fn the_default_buffers_of_two_tables_are_two_symbols() {
 #[test]
 fn a_database_with_no_file_could_hold_the_table() {
     let schema = tables(true);
-    check_records(
-        &schema,
-        "FIND FIRST audit.acct.\nFIND FIRST onlya.\nFIND FIRST nope.\nFIND FIRST onl.\nFIND FIRST acct.",
-        &[
-            "audit.acct: not-known NoFileQualifier [] | in(audit) acct",
-            "onlya: uncertain NoFile dba.onlya | any onlya",
-            "nope: not-known NoFile [] | any nope",
-            "onl: not-known NoFile [dba.onlya,dbb.onlyb] | any onl",
-            "acct: ambiguous dba.acct,dbb.acct | any acct",
-        ],
-        &[],
-    );
+    // Each in a file of its own: one statement binds names for the next.
+    for expected in [
+        "audit.acct: not-known NoFileQualifier [] | in(audit) acct",
+        "onlya: uncertain NoFile dba.onlya | any onlya",
+        "nope: not-known NoFile [] | any nope",
+        "onl: not-known NoFile [dba.onlya,dbb.onlyb] | any onl",
+        "acct: ambiguous dba.acct,dbb.acct | any acct",
+    ] {
+        let (name, _) = expected.split_once(':').unwrap();
+        check_records(&schema, &format!("FIND FIRST {name}."), &[expected], &[]);
+    }
     check_records(
         &schema,
         "MESSAGE onlya.x.",
@@ -698,6 +698,7 @@ fn analyze_as(context: SourceContext, source: &str, schema: &Schema) -> Semantic
     let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
     assert!(program.errors.is_empty(), "{source}: {:?}", program.errors);
     let ctx = AnalysisContext::new(FileId::UNKNOWN, source, schema, &program.pools)
+        .with_dropped_ranges(&program.dropped_ranges)
         .with_source_context(context);
     analyze_file(program.statements, &ctx)
 }
@@ -771,4 +772,298 @@ fn an_abbreviation_that_an_includer_may_bind_links_no_table() {
             .1;
         assert_eq!(buffer.table_id.is_some(), linked, "{context:?}");
     }
+}
+
+#[track_caller]
+fn check_bound(schema: &Schema, source: &str, expected: &[&str]) {
+    let tokens = oxabl_lexer::tokenize(source);
+    let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
+    assert!(program.errors.is_empty(), "{source}: {:?}", program.errors);
+    let ctx = AnalysisContext::new(FileId::UNKNOWN, source, schema, &program.pools)
+        .with_dropped_ranges(&program.dropped_ranges);
+    let semantic = analyze_file(program.statements, &ctx);
+    assert_eq!(records(source, &semantic, schema), expected, "{source}");
+}
+
+const BBB: &str = "dbb.acct: one dbb.acct | in(dbb) acct";
+const AAA: &str = "dba.acct: one dba.acct | in(dba) acct";
+const BOUND_B: &str = "acct: one dbb.acct | any acct";
+const BOTH: &str = "acct: ambiguous dba.acct,dbb.acct | any acct";
+const DOUBT: &str = "acct: not-known Binding [dba.acct,dbb.acct] | any acct";
+
+#[test]
+fn a_statement_binds_the_default_buffer_of_a_name() {
+    let schema = tables(false);
+    check_bound(
+        &schema,
+        "FIND FIRST dbb.acct.\nFIND FIRST acct.\nFIND FIRST acc.",
+        &[BBB, BOUND_B, "acc: one dbb.acct | any acc"],
+    );
+    check_records(
+        &schema,
+        "FIND FIRST dbb.acct.\nMESSAGE acct.kb.",
+        &[BBB, BOUND_B],
+        &["acct=resolved", "kb=resolved"],
+    );
+    check_bound(
+        &schema,
+        "FIND FIRST DICTDB.acct.\nFIND FIRST acct.",
+        &[
+            "DICTDB.acct: one dba.acct | in(dba) acct via dictdb",
+            "acct: one dba.acct | any acct",
+        ],
+    );
+    check_bound(
+        &schema,
+        "FIND FIRST dba.acct.\nFIND FIRST dbb.acct.\nFIND FIRST acct.",
+        &[AAA, BBB, BOTH],
+    );
+}
+
+#[test]
+fn a_routine_has_buffers_of_its_own() {
+    let schema = tables(false);
+    // A procedure starts empty, and its FIND reaches the main block.
+    check_bound(
+        &schema,
+        "FIND FIRST dbb.acct.\nPROCEDURE p:\n FIND FIRST acct.\nEND.",
+        &[BBB, BOTH],
+    );
+    check_bound(
+        &schema,
+        "PROCEDURE p:\n FIND FIRST dbb.acct.\nEND.\nFIND FIRST acct.",
+        &[BBB, BOUND_B],
+    );
+    check_bound(
+        &schema,
+        "ON CHOOSE OF b DO:\n FIND FIRST dbb.acct.\nEND.\nFIND FIRST acct.",
+        &[BBB, BOUND_B],
+    );
+    // A member of a class sees no buffer of another member.
+    check_bound(
+        &schema,
+        "CLASS c:\n METHOD PUBLIC VOID m():\n  FIND FIRST dbb.acct.\n END METHOD.\n \
+         METHOD PUBLIC VOID n():\n  FIND FIRST acct.\n END METHOD.\nEND CLASS.",
+        &[BBB, BOTH],
+    );
+}
+
+#[test]
+fn a_header_names_the_buffer_of_its_block() {
+    let schema = tables(false);
+    check_bound(
+        &schema,
+        "FOR EACH dbb.acct:\n FIND FIRST acct.\nEND.\nFIND FIRST acct.",
+        &[BBB, BOUND_B, BOTH],
+    );
+    for header in ["DO FOR", "REPEAT FOR"] {
+        check_bound(
+            &schema,
+            &format!("{header} dbb.acct:\n FIND FIRST acct.\nEND."),
+            &[BBB, BOUND_B],
+        );
+    }
+    check_records(
+        &schema,
+        "FOR EACH dba.onlya, EACH dbb.acct:\n MESSAGE acct.kb.\nEND.",
+        &["dba.onlya: one dba.onlya | in(dba) onlya", BBB, BOUND_B],
+        &["acct=resolved", "kb=resolved"],
+    );
+    // Two tables of one name that one header opens: no run decided it.
+    check_bound(
+        &schema,
+        "FOR EACH dba.acct, EACH dbb.acct:\n FIND FIRST acct.\nEND.",
+        &[AAA, BBB, DOUBT],
+    );
+    // A `FOR` record with no certain table takes the binding.
+    check_records(
+        &schema,
+        "FIND FIRST dbb.acct.\nFOR EACH acct:\n MESSAGE acct.kb.\nEND.",
+        &[BBB, BOUND_B],
+        &["acct=resolved", "kb=resolved"],
+    );
+}
+
+#[test]
+fn a_trigger_opens_its_table() {
+    let schema = tables(false);
+    check_bound(
+        &schema,
+        "TRIGGER PROCEDURE FOR WRITE OF dbb.acct.\nFIND FIRST acct.",
+        &[BBB, BOUND_B],
+    );
+    check_bound(
+        &schema,
+        "ON WRITE OF dbb.acct DO:\n FIND FIRST acct.\nEND.",
+        &[BBB, BOUND_B],
+    );
+}
+
+#[test]
+fn a_define_buffer_takes_the_bound_table() {
+    check_records(
+        &tables(false),
+        "FIND FIRST dbb.acct.\nDEFINE BUFFER b FOR acct.\nMESSAGE b.kb.",
+        &[BBB, BOUND_B],
+        &["b=resolved", "kb=resolved"],
+    );
+}
+
+#[test]
+fn a_name_that_is_not_known_leaves_the_binding_unknown() {
+    check_bound(
+        &tables(false),
+        "FIND FIRST dbb.acct.\nFIND FIRST xx.acct.\nFIND FIRST acct.",
+        &[
+            BBB,
+            "xx.acct: not-known UnknownQualifier [dba.acct,dbb.acct] | any acct + in(xx) acct",
+            DOUBT,
+        ],
+    );
+    check_bound(
+        &tables(true),
+        "FIND FIRST dba.acct.\nFIND FIRST acct.",
+        &[AAA, "acct: uncertain NoFile dba.acct | any acct"],
+    );
+}
+
+#[test]
+fn a_lookup_row_records_what_the_bindings_gave() {
+    let schema = tables(false);
+    let source = "FIND FIRST dbb.acct.\nFIND FIRST acct.\nFIND FIRST onlya.\nFIND FIRST onlya.";
+    let semantic = analyze(source, &schema);
+    let mut bound: Vec<(u32, &str)> = semantic
+        .table_bindings
+        .iter()
+        .map(|(span, binding)| match binding {
+            Binding::Bound(id) => (span.start, schema.qualified_name(*id)),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    bound.sort_unstable();
+    let second_acct = source.find("\nFIND FIRST acct").unwrap() + "\nFIND FIRST ".len();
+    let second_onlya = source.rfind("onlya").unwrap();
+    let expected = [(second_acct, "dbb.acct"), (second_onlya, "dba.onlya")]
+        .map(|(at, name)| (u32::try_from(at).unwrap(), name));
+    assert_eq!(bound, expected);
+}
+
+#[test]
+fn an_include_file_sees_the_buffers_that_it_binds() {
+    check_in(
+        SourceContext::IncludeFragment,
+        "FIND FIRST dbb.acct.\nFIND FIRST acct.",
+        &[BBB, BOUND_B],
+    );
+}
+
+#[test]
+fn a_record_function_reaches_its_record() {
+    let schema = tables(false);
+    for source in [
+        "MESSAGE AVAILABLE dbb.acct.\nFIND FIRST acct.",
+        "MESSAGE ROWID(dbb.acct).\nFIND FIRST acct.",
+        "DEFINE VARIABLE h AS HANDLE.\nh = BUFFER dbb.acct:HANDLE.\nFIND FIRST acct.",
+    ] {
+        check_bound(&schema, source, &[BBB, BOUND_B]);
+    }
+    check_records(
+        &schema,
+        "MESSAGE AVAILABLE dbb.acct AVAILABLE(dba.onlya).",
+        &[BBB, "dba.onlya: one dba.onlya | in(dba) onlya"],
+        &[
+            "acct=resolved",
+            "available=external",
+            "available=external",
+            "dba=external",
+            "dbb=external",
+            "onlya=resolved",
+        ],
+    );
+    // `CAN-FIND` opens nothing, in a routine as in the main block.
+    check_bound(
+        &schema,
+        "PROCEDURE p:\n MESSAGE CAN-FIND(FIRST dbb.acct).\nEND.\nFIND FIRST acct.",
+        &[BBB, BOTH],
+    );
+    // `BUFFER t` opens where a field of the same statement only taints.
+    check_bound(
+        &schema,
+        "PROCEDURE p:\n PUBLISH \"e\" (BUFFER onlya:HANDLE).\n FIND FIRST onl.\nEND.",
+        &[
+            "onlya: one dba.onlya | any onlya",
+            "onl: one dba.onlya | any onl",
+        ],
+    );
+    // `CAN-FIND` opens nothing for the statements after it.
+    check_bound(
+        &schema,
+        "IF CAN-FIND(FIRST dbb.acct) THEN.\nFIND FIRST acct.",
+        &[BBB, BOTH],
+    );
+}
+
+#[test]
+fn an_operand_that_only_the_text_holds_names_its_table() {
+    let schema = tables(false);
+    let operands = |source: &str| -> Vec<String> {
+        let semantic = analyze(source, &schema);
+        let mut found: Vec<_> = semantic
+            .operand_resolutions
+            .iter()
+            .map(|(span, (resolution, _))| {
+                let written = &source[span.start as usize..span.end as usize];
+                let table = match resolution {
+                    TableResolution::One(id) => schema.qualified_name(*id),
+                    _ => "?",
+                };
+                (span.start, format!("{written}={table}"))
+            })
+            .collect();
+        found.sort_unstable();
+        found.into_iter().map(|(_, text)| text).collect()
+    };
+    assert_eq!(
+        operands("FIND FIRST dbb.acct.\nDEFINE QUERY q FOR acct."),
+        ["acct=dbb.acct"]
+    );
+    assert_eq!(
+        operands("FIND FIRST dbb.acct.\nMESSAGE CAN-FIND(FIRST dba.onlya OF acct)."),
+        ["acct=dbb.acct"]
+    );
+    // The `OF` of `CAN-FIND` is in no node of the AST.
+    assert_eq!(
+        operands("FIND FIRST dbb.acct.\nIF CAN-FIND(FIRST dba.onlya OF acct) THEN."),
+        ["acct=dbb.acct"]
+    );
+}
+
+#[test]
+fn a_trigger_or_an_accessor_has_buffers_of_its_own() {
+    let schema = tables(false);
+    // A widget trigger sees no buffer of the block that creates the widget.
+    check_bound(
+        &schema,
+        "DEFINE VARIABLE h AS HANDLE.\nFIND FIRST dbb.acct.\n\
+         CREATE BUTTON h TRIGGERS:\n ON CHOOSE DO:\n  FIND FIRST acct.\n END.\nEND TRIGGERS.",
+        &[BBB, BOTH],
+    );
+    check_bound(
+        &schema,
+        "CLASS c:\n DEFINE PUBLIC PROPERTY p AS INTEGER NO-UNDO\n  GET.\n  SET(v AS INTEGER):\n\
+         FIND FIRST dbb.acct.\n   FIND FIRST acct.\n  END SET.\n\
+         METHOD PUBLIC VOID m():\n  FIND FIRST acct.\n END METHOD.\nEND CLASS.",
+        &[BBB, BOUND_B, BOTH],
+    );
+    // What a trigger block opens leaves the name not known outside it.
+    check_bound(
+        &schema,
+        "ON WRITE OF dbb.acct DO:\n FIND FIRST acct.\nEND.\nFIND FIRST acct.",
+        &[BBB, BOUND_B, DOUBT],
+    );
+    check_bound(
+        &schema,
+        "TRIGGER PROCEDURE FOR WRITE OF dbb.acct.\nFIND FIRST acct.",
+        &[BBB, BOUND_B],
+    );
 }

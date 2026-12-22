@@ -338,6 +338,7 @@ fn an_inherited_buffer_keeps_the_table_of_its_database() {
         let program = Parser::new(&tokens, &source).parse_program();
         assert!(program.errors.is_empty(), "{:?}", program.errors);
         let mut ctx = AnalysisContext::new(FileId::new(3), &source, &schema, &program.pools)
+            .with_dropped_ranges(&program.dropped_ranges)
             .with_index(&index);
         ctx.schema_loaded = true;
         let semantic = analyze_file(program.statements, &ctx);

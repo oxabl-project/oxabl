@@ -21,6 +21,7 @@
 //! reference creates no dependency edge. Member names and arity are judged by
 //! `misfit` for the opt-in rules `CL006` and `CL007`.
 
+mod binding_driver;
 pub mod builtin;
 mod builtins;
 mod check;
@@ -194,6 +195,10 @@ pub struct AnalysisContext<'a> {
     /// (`oxabl_parser::Program::unclosed_blocks`). Their scopes run to the end
     /// of the text.
     pub unclosed_blocks: &'a [NodeId],
+    /// The ranges that the parser read and kept in no node
+    /// (`oxabl_parser::Program::dropped_ranges`). A schema of two or more
+    /// databases needs them, so `None` is not an empty list.
+    pub dropped_ranges: Option<&'a [Span]>,
     /// The catalog of .NET types, when the project configured one. With none,
     /// a .NET type name resolves as it did before the catalog existed: it is
     /// never reported as undefined, and its members are never judged.
@@ -231,6 +236,7 @@ impl<'a> AnalysisContext<'a> {
             elided_includes: &[],
             record_sites: false,
             unclosed_blocks: &[],
+            dropped_ranges: None,
             dotnet: None,
             pools,
         }
@@ -239,6 +245,13 @@ impl<'a> AnalysisContext<'a> {
     /// Record the blocks that the end of the text closed (builder-style).
     pub fn with_unclosed_blocks(mut self, blocks: &'a [NodeId]) -> Self {
         self.unclosed_blocks = blocks;
+        self
+    }
+
+    /// Record the ranges that the parser kept in no node (builder-style); see
+    /// [`dropped_ranges`](Self::dropped_ranges).
+    pub fn with_dropped_ranges(mut self, ranges: &'a [Span]) -> Self {
+        self.dropped_ranges = Some(ranges);
         self
     }
 
@@ -377,6 +390,13 @@ pub struct Semantic {
     /// the span of the written name, with the key that a schema change reaches
     /// it by. Empty with one database.
     pub sequence_resolutions: rustc_hash::FxHashMap<Span, (SequenceResolution, LookupKey)>,
+    /// Each operand of a statement that names a table and that no node of the
+    /// AST holds, by its span. Empty with one database.
+    pub operand_resolutions: rustc_hash::FxHashMap<Span, (TableResolution, LookupKey)>,
+    /// What the bound default buffers give for each unqualified table name that
+    /// one binds. When an exact table name answered first, it is what they
+    /// would give. Empty with one database.
+    pub table_bindings: rustc_hash::FxHashMap<Span, oxabl_schema::Binding>,
 }
 
 /// A written name of a schema table or field, for a reader that counts uses.
@@ -455,6 +475,8 @@ fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool
         lookups: records.lookups,
         table_resolutions: records.table_resolutions,
         sequence_resolutions: records.sequence_resolutions,
+        operand_resolutions: records.operand_resolutions,
+        table_bindings: records.table_bindings,
     }
 }
 

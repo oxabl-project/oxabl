@@ -299,6 +299,7 @@ fn direct(
         .with_source_context(source_context)
         .with_tokens(tokens)
         .with_parse_recovered(!program.errors.is_empty())
+        .with_dropped_ranges(&program.dropped_ranges)
         .with_elided(expanded.elided_offsets())
         .with_elided_includes(expanded.elided_include_offsets())
         .with_index(index);

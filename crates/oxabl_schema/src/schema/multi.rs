@@ -447,7 +447,7 @@ impl Schema {
         self.multi.as_ref()?.database_names.get(name).copied()
     }
 
-    pub(crate) fn a_database_has_no_file(&self) -> bool {
+    pub fn a_database_has_no_file(&self) -> bool {
         self.multi
             .as_ref()
             .is_some_and(|multi| multi.a_database_has_no_file)
