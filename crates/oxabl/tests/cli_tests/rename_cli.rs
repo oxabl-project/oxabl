@@ -417,3 +417,30 @@ fn an_include_that_no_include_path_holds_is_skipped_by_a_rename_with_a_place_in_
             .contains("cNameZ")
     );
 }
+
+#[test]
+fn a_computed_call_in_a_trigger_or_an_editing_block_refuses_a_routine_rename() {
+    let lib: &[u8] = b"PROCEDURE total:\nEND PROCEDURE.\n";
+    let head = "DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
+        DEFINE VARIABLE h AS HANDLE NO-UNDO.\n";
+    let widget = |action: &str| format!("CREATE BUTTON h TRIGGERS:\n{action}\nEND TRIGGERS.\n");
+    let editing = |body: &str| format!("PROMPT-FOR c EDITING:\n  {body}\nEND.\n");
+    let computed = "a RUN VALUE can run it";
+    let handle = "a call through a handle that oxabl cannot follow";
+    for (call, reason) in [
+        (widget("ON CHOOSE DO: RUN VALUE(c). END."), computed),
+        (widget("ON CHOOSE PERSISTENT RUN VALUE(c)."), computed),
+        (widget("ON CHOOSE DO: RUN total IN h. END."), handle),
+        (widget("ON CHOOSE PERSISTENT RUN total IN h."), handle),
+        (editing("RUN VALUE(c)."), computed),
+        (editing("RUN total IN h."), handle),
+        (editing("RUN SUPER."), handle),
+    ] {
+        let main = format!("{head}{call}");
+        let (_dir, root) = project(&[("lib.p", lib), ("main.p", main.as_bytes())]);
+        let out = rename(&root, "lib.p:1:11", "sum2", &["--check"]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{call}: {err}");
+        assert!(err.contains(reason), "{call}: {err}");
+    }
+}

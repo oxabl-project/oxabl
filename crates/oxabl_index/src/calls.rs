@@ -18,9 +18,9 @@
 //! `docs/design/strict-analysis-open-questions.md`, section 8.
 
 use oxabl_ast::{
-    AstPools, DataType, ExprId, Expression, ExpressionKind, OnAction, OnKind, ParameterDirection,
-    ParameterType, PersistentRunTarget, RunTarget, Span, Statement, StatementKind, StmtList,
-    TypeSource,
+    AstPools, CreateTarget, DataType, ExprId, Expression, ExpressionKind, OnAction, OnKind,
+    ParameterDirection, ParameterType, PersistentRunTarget, RunTarget, Span, Statement,
+    StatementKind, StmtList, TypeSource, WidgetTrigger,
 };
 use oxabl_lexer::{Kind, Token};
 use oxabl_semantic::{IndexAnswer, IndexName, IndexedFileId, WorkspaceIndex};
@@ -310,24 +310,25 @@ impl FileCalls {
         };
         let mut dynamic = DynamicCalls::default();
         walk(program, pools, &mut |s| {
-            // `ON ... PERSISTENT RUN VALUE(expr)` runs a program by a
-            // computed name.
-            if let StatementKind::On {
-                kind:
-                    OnKind::UiEvent {
-                        action:
-                            OnAction::PersistentRun {
-                                procedure: PersistentRunTarget::Value(_),
-                                ..
-                            },
-                        ..
-                    },
-            } = &s.kind
-            {
-                dynamic.run_value = true;
+            for (target, in_handle) in persistent_runs(s) {
+                match target {
+                    // A program by a computed name.
+                    PersistentRunTarget::Value(_) => dynamic.run_value = true,
+                    PersistentRunTarget::Name(name) => out.sites.push(CallSite {
+                        at: s.span,
+                        kind: CallKind::Persistent,
+                        target: literal_target(
+                            pools.name(name.name),
+                            in_handle,
+                            pools,
+                            tokens,
+                            &decls,
+                        ),
+                    }),
+                }
             }
-            if let Some(site) = trigger_site(s, pools, tokens, &decls) {
-                out.sites.push(site);
+            if let Some(tail) = &s.skipped_tail {
+                skipped_runs(source, tokens, tail.span, &mut dynamic);
             }
             if let Some(site) = run_site(s, pools, tokens, &decls) {
                 if matches!(
@@ -675,43 +676,79 @@ fn literal_target(
     }
 }
 
-/// The call that a trigger's `PERSISTENT RUN name` makes. A computed name is
-/// [`DynamicCalls::run_value`], not a site.
-fn trigger_site(
-    s: &Statement,
-    pools: &AstPools,
-    tokens: &[Token],
-    decls: &Decls,
-) -> Option<CallSite> {
-    let StatementKind::On {
-        kind:
-            OnKind::UiEvent {
-                action:
-                    OnAction::PersistentRun {
-                        procedure: PersistentRunTarget::Name(target),
-                        in_handle,
-                        ..
-                    },
-                ..
-            }
-            | OnKind::DbEvent {
-                action:
-                    OnAction::PersistentRun {
-                        procedure: PersistentRunTarget::Name(target),
-                        in_handle,
-                        ..
-                    },
-                ..
-            },
-    } = &s.kind
-    else {
-        return None;
+/// The `PERSISTENT RUN` triggers of a statement, with the `IN handle` of each:
+/// of an `ON` statement, or of the `TRIGGERS:` of a widget `CREATE`.
+fn persistent_runs(s: &Statement) -> impl Iterator<Item = (&PersistentRunTarget, Option<ExprId>)> {
+    let (on, created): (Option<&OnAction>, &[WidgetTrigger]) = match &s.kind {
+        StatementKind::On {
+            kind: OnKind::UiEvent { action, .. } | OnKind::DbEvent { action, .. },
+        } => (Some(action), &[]),
+        StatementKind::Create {
+            target: CreateTarget::Handle(create),
+            ..
+        } => (None, &create.triggers),
+        _ => (None, &[]),
     };
-    Some(CallSite {
-        at: s.span,
-        kind: CallKind::Persistent,
-        target: literal_target(pools.name(target.name), *in_handle, pools, tokens, decls),
-    })
+    on.into_iter()
+        .chain(created.iter().map(|trigger| &trigger.action))
+        .filter_map(|action| match action {
+            OnAction::PersistentRun {
+                procedure,
+                in_handle,
+                ..
+            } => Some((procedure, *in_handle)),
+            _ => None,
+        })
+}
+
+/// The `RUN`s in a tail that the parser reads and drops, such as the body of an
+/// `EDITING:` block. No handle is followed there.
+fn skipped_runs(source: &str, tokens: &[Token], tail: Span, dynamic: &mut DynamicCalls) {
+    let mut it = tokens_in(tokens, tail).peekable();
+    while let Some(t) = it.next() {
+        if t.kind != Kind::Run {
+            continue;
+        }
+        let Some(first) = it.next() else { return };
+        if same(text(source, first), "value")
+            && it.peek().is_some_and(|n| n.kind == Kind::LeftParen)
+        {
+            dynamic.run_value = true;
+            continue;
+        }
+        // The name runs to the next white space, `(` or end of statement.
+        let mut end = first.end;
+        while let Some(next) = it
+            .next_if(|n| n.start == end && n.kind != Kind::LeftParen && !ends_statement(source, n))
+        {
+            end = next.end;
+        }
+        let name = source
+            .get(first.start as usize..end as usize)
+            .unwrap_or("")
+            .trim_matches(['"', '\''])
+            .to_ascii_lowercase();
+        let mut in_handle = false;
+        while let Some(next) = it.next_if(|n| !ends_statement(source, n) && n.kind != Kind::Run) {
+            in_handle |= next.kind == Kind::KwIn;
+        }
+        if name == "super" {
+            dynamic.unfollowed_any = true;
+        } else if in_handle {
+            dynamic.unfollowed.insert(name);
+        } else {
+            dynamic.plain_runs.insert(name);
+        }
+    }
+}
+
+/// Whether `t` is the period that ends a statement.
+fn ends_statement(source: &str, t: &Token) -> bool {
+    t.kind == Kind::Period
+        && source
+            .as_bytes()
+            .get(t.end as usize)
+            .is_none_or(u8::is_ascii_whitespace)
 }
 
 /// A `RUN name` without a handle: an internal procedure of the file, a
@@ -1052,13 +1089,7 @@ fn note_event_names(source: &str, tokens: &[Token], dynamic: &mut DynamicCalls) 
         }
         let mut named = false;
         for next in &tokens[at + 1..] {
-            let ends = next.kind == Kind::Eof
-                || (next.kind == Kind::Period
-                    && source
-                        .as_bytes()
-                        .get(next.end as usize)
-                        .is_none_or(u8::is_ascii_whitespace));
-            if ends {
+            if next.kind == Kind::Eof || ends_statement(source, next) {
                 break;
             }
             if next.kind == Kind::StringLiteral {
@@ -1337,6 +1368,16 @@ fn walk_one(s: &Statement, pools: &AstPools, f: &mut impl FnMut(&Statement)) {
             }
         }
         StatementKind::Label { body, .. } => walk_one(pools.stmt(*body), pools, f),
+        StatementKind::Create {
+            target: CreateTarget::Handle(create),
+            ..
+        } => {
+            for trigger in &create.triggers {
+                if let OnAction::Block(body) = trigger.action {
+                    walk_one(pools.stmt(body), pools, f);
+                }
+            }
+        }
         StatementKind::On {
             kind:
                 OnKind::UiEvent {
