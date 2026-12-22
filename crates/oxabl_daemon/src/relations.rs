@@ -16,11 +16,12 @@ use oxabl_daemon_protocol::{
 };
 use oxabl_pipeline::relations::{Evidence, Relation, Relations, read_overrides};
 use oxabl_pipeline::usage::UsageIndex;
+use oxabl_pipeline::usage::resolve_table_name;
 use oxabl_workspace::{RELATIONS_FILE, RealFileSystem};
 
 use crate::dispatch::{Dispatch, MethodError};
 use crate::session::{FileStamp, SessionHost, WorkspaceSnapshot};
-use crate::usage::{Prepared, WAIT_POLL, clamp_u32, hold_for_tests, lookup_table, place, prepare};
+use crate::usage::{Prepared, WAIT_POLL, clamp_u32, hold_for_tests, place, prepare};
 
 /// Relations an answer holds at most.
 const MAX_ROWS: usize = 5_000;
@@ -284,11 +285,12 @@ pub fn answer_relations(
     let rows: Vec<&Relation> = match &request.table {
         None => relations.all().iter().collect(),
         Some(name) => {
-            let Some(table) = lookup_table(schema, name).and_then(|id| schema.get_by_id(id)) else {
+            let Some(table) = resolve_table_name(schema, None, name) else {
                 return Ok(Some(Sourced::Available { value: response }));
             };
-            response.table = Some(table.display_name.clone());
-            relations.of_table(&table.display_name).collect()
+            let table = schema.qualified_name(table);
+            response.table = Some(table.to_string());
+            relations.of_table(table).collect()
         }
     };
     response.total = clamp_u32(rows.len());

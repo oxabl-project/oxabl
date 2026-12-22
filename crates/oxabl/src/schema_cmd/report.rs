@@ -45,7 +45,7 @@ impl UseRow {
 pub struct ConflictRow {
     /// `customer.CustNameAlt`, or the new table.
     pub name: String,
-    /// `ambiguous`, `rebinds` or `unsure`.
+    /// `ambiguous`, `rebinds`, `breaks` or `unsure`.
     pub kind: &'static str,
     pub place: String,
     pub written: String,
@@ -269,6 +269,7 @@ impl Report {
                     "`{}` meant `{}` and now means the new name",
                     c.written, c.resolved
                 ),
+                "breaks" => format!("`{}` names nothing after the change", c.written),
                 _ => format!(
                     "`{}` can mean `{}` or the new name: not known which",
                     c.written, c.resolved

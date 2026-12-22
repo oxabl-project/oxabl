@@ -1,11 +1,11 @@
 //! [`index_report`]: the unused, redundant and whole-index searched indexes of
 //! a schema, from the searches of a workspace.
 
-use oxabl_schema::{Schema, fold_atom};
+use oxabl_schema::Schema;
 use serde_json::{Value, json};
 
-use super::PlaceLines;
 use super::index::{IndexUsage, PlaceUsage, SearchUsage, UsageGap, UsageIndex};
+use super::{PlaceLines, resolve_table_name};
 
 /// A search that reads a whole index.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +63,7 @@ pub struct IndexReport {
 }
 
 /// The index report for the tables of `schema` that statements touch, or for
-/// `table` (its name as `Schema::resolve_table` reads it). `None` when `table`
+/// `table` (its name as [`resolve_table_name`] reads it). `None` when `table`
 /// is not in the schema.
 pub fn index_report(
     index: &UsageIndex,
@@ -71,7 +71,7 @@ pub fn index_report(
     table: Option<&str>,
 ) -> Option<IndexReport> {
     let wanted = match table {
-        Some(name) => Some(schema.resolve_table(&fold_atom(name))?),
+        Some(name) => Some(resolve_table_name(schema, None, name)?),
         None => None,
     };
     let mut tables = Vec::new();

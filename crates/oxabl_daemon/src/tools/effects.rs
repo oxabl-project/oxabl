@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use oxabl_daemon_protocol::ToolResult;
-use oxabl_pipeline::usage::{PlaceUsage, UnitUsage, UsageIndex, Window};
+use oxabl_pipeline::usage::{PlaceUsage, UnitUsage, UsageIndex, Window, resolve_table_name};
 
 use super::text::Report;
 use super::unit::Unit;
@@ -18,7 +18,6 @@ use super::usage::{
     MAX_LISTED, Places, Wait, configuration_warnings, listed, no_such, pass_files, plural,
     push_gaps, ready, table_name,
 };
-use crate::usage::lookup_table;
 
 /// The most units of the index an `effects` call reads. The routines of a table
 /// that more units touch are counted from this many, and the answer says so.
@@ -43,7 +42,7 @@ pub(super) fn effects(
         Wait::Ready(ready) => *ready,
     };
     let schema = &ready.workspace.config.schema;
-    let Some(usage) = lookup_table(schema, name).and_then(|id| {
+    let Some(usage) = resolve_table_name(schema, None, name).and_then(|id| {
         let window = Window {
             offset: 0,
             limit: MAX_UNITS_READ,

@@ -8,7 +8,7 @@
 use crate::session;
 
 use serde_json::{Value, json};
-use session::{Session, file_uri};
+use session::{Launch, Session, file_uri};
 
 const DF: &str = "ADD TABLE \"customer\"\n  AREA \"Data\"\n\n\
     ADD FIELD \"CustNum\" OF \"customer\" AS integer\n  ORDER 10\n\n\
@@ -387,4 +387,73 @@ fn a_path_outside_the_overlay_is_read_from_disk_and_an_open_buffer_from_the_edit
         json!({"line": 1, "character": 0}),
         "{unit:#}"
     );
+}
+
+#[test]
+fn with_two_databases_a_request_names_the_database_of_its_table() {
+    let dir = tempfile::Builder::new().prefix("us-2-").tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    let df = |field: &str| {
+        format!(
+            "ADD TABLE \"customer\"\n\nADD FIELD \"{field}\" OF \"customer\" AS integer\n\n\
+             ADD INDEX \"by{field}\" ON \"customer\"\n  INDEX-FIELD \"{field}\" ASCENDING\n\n"
+        )
+    };
+    write(
+        "oxabl.toml",
+        "[workspace]\nname = \"p\"\n[workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n\
+         [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n",
+    );
+    write("dba.df", &df("a"));
+    write("dbb.df", &df("b"));
+    write(
+        "p.p",
+        "FIND FIRST dbb.customer NO-LOCK.\nDISPLAY dbb.customer.b.\n",
+    );
+    let launch = Launch {
+        env: &[("OXABL_TEST_MULTI_DATABASE", "1")],
+        ..Launch::default()
+    };
+    let capabilities = json!({"capabilities": {}});
+    let (mut session, _) =
+        Session::launch_with(dir.path(), capabilities, launch, |_| {}).await_initialize();
+
+    for request in [
+        json!({"table": "customer", "database": "dbb"}),
+        json!({"table": "dbb.customer"}),
+        json!({"table": "CUST", "database": "DBB"}),
+    ] {
+        let answer = ok(&mut session, "oxabl/tableUsage", request.clone());
+        assert_eq!(answer["table"], json!("dbb.customer"), "{request}");
+        assert_eq!(unit_files(&answer), ["p.p"], "{request}: {answer:#}");
+    }
+    let other = ok(
+        &mut session,
+        "oxabl/tableUsage",
+        json!({"table": "customer", "database": "dba"}),
+    );
+    assert_eq!(other["table"], json!("dba.customer"));
+    assert_eq!(other["units"], json!([]));
+    // Two databases hold the name, and no database holds the other.
+    for request in [
+        json!({"table": "customer"}),
+        json!({"table": "customer", "database": "xx"}),
+    ] {
+        let answer = ok(&mut session, "oxabl/tableUsage", request.clone());
+        assert_eq!(answer["table"], Value::Null, "{request}");
+    }
+
+    let field = ok(
+        &mut session,
+        "oxabl/fieldUsage",
+        json!({"table": "customer", "database": "dbb", "field": "b"}),
+    );
+    assert_eq!(field["table"], json!("dbb.customer"), "{field:#}");
+    assert!(!field["rows"].as_array().unwrap().is_empty(), "{field:#}");
+    let index = ok(
+        &mut session,
+        "oxabl/indexUsage",
+        json!({"table": "customer", "database": "dbb"}),
+    );
+    assert_eq!(index["table"], json!("dbb.customer"), "{index:#}");
 }

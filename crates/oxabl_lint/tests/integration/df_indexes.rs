@@ -8,7 +8,7 @@
 //! in the module docs of the rules.
 
 use oxabl_common::{Diagnostic, Severity};
-use oxabl_lint::{DF007, DF008, DF009, DF010};
+use oxabl_lint::{DF007, DF008, DF009, DF010, SchemaObject};
 
 use super::df_engine::{at, lint};
 
@@ -582,11 +582,16 @@ fn an_ordinary_schema_has_no_finding_of_these_rules() {
 struct Chosen(Option<bool>);
 
 impl oxabl_lint::SchemaUses for Chosen {
-    fn breaking_uses(&self, _: &str, _: &str, _: bool, _: usize) -> (Vec<String>, usize) {
+    fn breaking_uses(
+        &self,
+        _: Option<&str>,
+        _: &SchemaObject<'_>,
+        _: usize,
+    ) -> (Vec<String>, usize) {
         (Vec::new(), 0)
     }
 
-    fn index_chosen(&self, table: &str, index: &str) -> Option<bool> {
+    fn index_chosen(&self, _: Option<&str>, table: &str, index: &str) -> Option<bool> {
         assert_eq!((table, index), ("t", "ix-a"));
         self.0
     }

@@ -22,6 +22,7 @@
 mod build;
 mod conflicts;
 mod index;
+mod judge;
 mod places;
 mod report;
 mod uses;
@@ -30,19 +31,22 @@ use oxabl_effects::{
     IndexReason, IndexUnknown, JoinKind, JoinOp, Op, RecordUseKind, Shape, TieBreak,
 };
 use oxabl_flow::UnitKind;
-use oxabl_schema::TableId;
+use oxabl_schema::{Binding, LookupKey, SequenceId, TableId};
 use oxabl_scope::ReadKind;
 use std::path::PathBuf;
 
 pub use conflicts::{Conflict, ConflictKind, NewName};
 pub use index::{
-    AccessUsage, EffectUsage, FieldSetUsage, FieldUsage, FieldUseRow, GAP_STEP, IndexChoice,
-    IndexRow, IndexUsage, MAX_GAPS, MAX_NAME_PLACES, MAX_SEARCHES, Page, PlaceUsage, ROW_STEP,
-    SEARCH_STEP, SearchUsage, TableUsage, UnitUsage, UsageCounts, UsageGap, UsageIndex, Window,
+    AccessUsage, DoubtCounts, EffectUsage, FieldSetUsage, FieldUsage, FieldUseRow, GAP_STEP,
+    IndexChoice, IndexRow, IndexUsage, MAX_GAPS, MAX_NAME_PLACES, MAX_SEARCHES, NAMES_OPERATION,
+    Page, PlaceUsage, ROW_STEP, SEARCH_STEP, SearchUsage, TableUsage, UnitUsage, UsageCounts,
+    UsageGap, UsageIndex, Window,
 };
 pub use places::PlaceLines;
 pub use report::{IndexReport, TableIndexReport, WholeSearch, index_report};
-pub use uses::{ObjectUses, ReadFile, ShownUses, UsageUses, add_usage_line, usage_line};
+pub use uses::{
+    ObjectUses, ReadFile, ShownUses, UsageUses, add_usage_line, resolve_table_name, usage_line,
+};
 
 /// Rows a file keeps at most. Past it the file keeps no more rows and says so
 /// with [`GapKind::Truncated`].
@@ -121,6 +125,87 @@ pub struct FieldSetRow {
     pub except: Box<[u16]>,
 }
 
+/// How a statement names its table, with two or more databases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameHow {
+    Qualified,
+    /// The name of a default buffer that a statement before it opened.
+    Bound,
+    Unqualified,
+}
+
+impl NameHow {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NameHow::Qualified => "qualified",
+            NameHow::Bound => "bound",
+            NameHow::Unqualified => "unqualified",
+        }
+    }
+}
+
+/// Why a written name is not sure to mean a table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Doubt {
+    /// A database with no schema file could hold the name.
+    NoFile,
+    /// The name can be one of several bound buffers.
+    NotCertain,
+}
+
+/// A written name that a count of doubtful uses reads, with two or more
+/// databases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DoubtRow {
+    pub unit: u32,
+    /// The table; `None` for a name that no table of a database with files
+    /// answers.
+    pub table: Option<TableId>,
+    pub place: UsagePlace,
+    /// The name is not known to mean the table: this row is the only one the
+    /// table has for it. It is information, and no reader takes it as a use
+    /// or takes its absence as "not used".
+    pub candidate: bool,
+    pub doubt: Doubt,
+    pub how: NameHow,
+    pub abbreviated: bool,
+}
+
+/// A table or a sequence of the schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaName {
+    Table(TableId),
+    Sequence(SequenceId),
+}
+
+/// What a name meant under the schema of the rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answered {
+    One(SchemaName),
+    /// The name is not sure to mean any of these.
+    Unsure(Box<[SchemaName]>),
+    /// The compiler refuses the name (425, 3589).
+    Ambiguous(Box<[SchemaName]>),
+    /// Nothing held the name.
+    None,
+}
+
+/// One name that asks the schema, with two or more databases: what a schema
+/// change reaches a use by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LookupRow {
+    pub unit: u32,
+    /// The table or sequence part of the name.
+    pub place: UsagePlace,
+    pub key: LookupKey,
+    pub answered: Answered,
+    /// What the bound default buffers gave the name, or
+    /// [`Binding::None`].
+    pub binding: Binding,
+    /// The part at `place`, as written.
+    pub written: Box<str>,
+}
+
 /// One effect of a statement on a database table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EffectRow {
@@ -133,6 +218,13 @@ pub struct EffectRow {
     pub access: Option<AccessRow>,
     pub fields: FieldSetRow,
     pub place: UsagePlace,
+    /// `None` with one database, and for a statement that names a buffer of
+    /// its own.
+    pub how: Option<NameHow>,
+    /// The written table name is a proper prefix, with two or more databases.
+    pub abbreviated: bool,
+    /// A database with no schema file could hold the name.
+    pub no_file: bool,
 }
 
 /// One reference to a field of a database table.
@@ -152,6 +244,8 @@ pub struct FieldRow {
     pub qualified: bool,
     /// The length of the written name, in bytes.
     pub written_len: u16,
+    /// A database with no schema file could hold the name of the table.
+    pub no_file: bool,
 }
 
 /// Which fields a whole-record statement names.
@@ -192,6 +286,10 @@ pub struct TableNameRow {
     pub place: UsagePlace,
     pub abbreviated: bool,
     pub written_len: u16,
+    /// `None` with one database.
+    pub how: Option<NameHow>,
+    /// A database with no schema file could hold the name.
+    pub no_file: bool,
 }
 
 /// A comparison of two fields of two tables in a phrase.
@@ -300,6 +398,11 @@ pub struct FileUsage {
     pub joins: Vec<JoinRow>,
     pub names: Vec<NameRow>,
     pub unknowns: Vec<UnknownRow>,
+    /// Empty with one database.
+    pub doubts: Vec<DoubtRow>,
+    /// One row for each name and key, in the order of the source within each
+    /// kind of name. Empty with one database.
+    pub lookups: Vec<LookupRow>,
     /// The written text of the field rows and table rows whose bytes are not
     /// the schema's spelling, by `(kind, row)`: the rows are read back with
     /// the schema's spelling cut to `written_len` unless a row is here.
@@ -330,6 +433,8 @@ impl FileUsage {
             + self.joins.len()
             + self.names.len()
             + self.unknowns.len()
+            + self.doubts.len()
+            + self.lookups.len()
     }
 
     /// The bytes the rows hold, for the memory estimate of a pass.
@@ -347,6 +452,12 @@ impl FileUsage {
             + self.joins.len() * size_of::<JoinRow>()
             + self.names.len() * size_of::<NameRow>()
             + self.unknowns.len() * size_of::<UnknownRow>()
+            + self.doubts.len() * size_of::<DoubtRow>()
+            + self
+                .lookups
+                .iter()
+                .map(|row| row.written.len() + size_of::<LookupRow>())
+                .sum::<usize>()
             + self
                 .spellings
                 .iter()

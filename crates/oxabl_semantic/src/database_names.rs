@@ -5,11 +5,12 @@
 use oxabl_ast::Span;
 use oxabl_lexer::oxabl_atom::OxablAtom;
 use oxabl_schema::{
-    Candidates, DatabaseScope, KeyScope, Lookup, LookupKey, LookupKind, NotKnownReason, Schema,
-    SequenceAnswer, SequenceId, TableAnswer, TableId, fold_atom,
+    Binding, Candidates, DatabaseScope, KeyScope, Lookup, LookupKey, LookupKind, NotKnownReason,
+    Schema, SequenceAnswer, SequenceId, TableAnswer, TableId, fold_atom,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::binding_driver::bound_resolution;
 use crate::{SemanticLookup, SequenceDatabase, SequenceOperand, SymbolTable};
 
 /// What one use of a sequence name means.
@@ -307,6 +308,51 @@ fn table_resolution(
             .no_file
             .then(|| not_known(Candidates::new(), false, unknown)),
     }
+}
+
+/// What the table name that asked with `key` means under `schema`, as the
+/// resolve pass looks it up. `binding` is what the bound default buffers gave
+/// the name, in the ids of `schema`. `None` when nothing holds the name. The
+/// judge of a schema change asks this under the schema after the change.
+pub fn relookup_table(
+    schema: &Schema,
+    key: &LookupKey,
+    binding: &Binding,
+) -> Option<TableResolution> {
+    let written = match &key.scope {
+        KeyScope::In(database) => format!("{database}.{}", key.written),
+        KeyScope::Any | KeyScope::Runtime => key.written.to_string(),
+    };
+    if key.kind == LookupKind::Runtime {
+        return runtime_table_use(schema, &written)?.0;
+    }
+    if key.scope == KeyScope::Any {
+        let binding = holding_binding(schema, &key.written, binding);
+        if let Some(bound) = bound_resolution(schema, &written, binding) {
+            return Some(bound);
+        }
+    }
+    table_use(schema, &written)?.0
+}
+
+/// The part of `binding` that holds under `schema`. An exact name of one user
+/// table is no bound name (step 0 of `Bindings::lookup`), and two exact names
+/// beside a binding of a longer one are not known (step 2).
+fn holding_binding(schema: &Schema, name: &OxablAtom, binding: &Binding) -> Binding {
+    let exact = schema.tables_named(name);
+    let one_user_table = exact.len() == 1 && !exact[0].is_builtin();
+    if one_user_table && !schema.a_database_has_no_file() {
+        return Binding::None;
+    }
+    if let Binding::Bound(id) = binding
+        && exact.len() > 1
+        && schema
+            .get_by_id(*id)
+            .is_some_and(|table| table.name != *name)
+    {
+        return Binding::Unknown;
+    }
+    binding.clone()
 }
 
 /// The `db.name`, folded, of each table and sequence that the side tables and

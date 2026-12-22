@@ -15,8 +15,8 @@ use std::sync::atomic::AtomicBool;
 use oxabl_common::SourceMap;
 use oxabl_lint::SchemaObject;
 use oxabl_pipeline::schema_impact::{ChangedNames, RETYPED_REASON, affected, changed_names};
-use oxabl_pipeline::schema_lint::{SchemaUses, lint_df_files_with};
-use oxabl_pipeline::usage::{Conflict, ConflictKind, PlaceLines, ShownUses, UsageIndex, UsageUses};
+use oxabl_pipeline::schema_lint::lint_df_files_with;
+use oxabl_pipeline::usage::{Conflict, ConflictKind, PlaceLines, UsageIndex, UsageUses};
 use oxabl_pipeline::what_if::{FileOutcome, WhatIfInput, compare};
 use oxabl_pipeline::{ConfigInputs, ConfigOverrides, ConfigWarning, PipelineConfig, Subject};
 use oxabl_schema::{
@@ -529,19 +529,12 @@ fn used_objects(uses: &UsageUses<'_>, walk: &Walk, result: &SchemaDiff) -> Vec<U
     gone_objects(result)
         .into_iter()
         .map(|gone| {
-            let object = gone.what.schema_object();
             let is_sequence = matches!(gone.what, GoneObject::Sequence(_));
-            // The graph answers for a sequence, and it has no copies.
-            let found = if is_sequence {
-                uses.object_uses(&object, PLACES_SHOWN)
-                    .map(|(places, total)| ShownUses {
-                        places,
-                        copies: Vec::new(),
-                        total,
-                    })
-            } else {
-                uses.places_and_copies(&object, PLACES_SHOWN)
-            };
+            let object = [gone.what.schema_object()];
+            let found = uses
+                .places_and_copies(None, &object, PLACES_SHOWN)
+                .pop()
+                .flatten();
             // An object that the pass does not know is not known to be unused.
             let doubt =
                 walk.index.has_gaps() || found.is_none() || (is_sequence && dynamic_sequence);
@@ -604,6 +597,7 @@ fn conflict_row(conflict: &Conflict, lines: &PlaceLines<'_>, root: &Path) -> Con
             ConflictKind::Ambiguous => "ambiguous",
             ConflictKind::Rebinds => "rebinds",
             ConflictKind::Unsure => "unsure",
+            ConflictKind::Breaks => "breaks",
         },
         place: lines.text(shown, path, conflict.place.start),
         written: conflict.written.clone(),

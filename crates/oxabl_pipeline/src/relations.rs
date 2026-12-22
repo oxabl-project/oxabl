@@ -32,7 +32,7 @@ use oxabl_workspace::{FileSystem, RELATIONS_FILE, RelationEntry, parse_relations
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::{Value, json};
 
-use crate::usage::{FileUsage, JoinRow, PlaceUsage, UsageIndex, UsagePlace};
+use crate::usage::{FileUsage, JoinRow, PlaceUsage, UsageIndex, UsagePlace, resolve_table_name};
 
 /// The test-tally event of one candidate key of the name match.
 pub const NAME_STEP: &str = "relations.name_step";
@@ -136,7 +136,8 @@ impl RelationState {
 /// A relation from table `from` to table `to`, which holds the key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Relation {
-    /// The schema's spelling of each table name.
+    /// The schema's spelling of each table name, `db.table` with two or more
+    /// databases.
     pub from: String,
     pub to: String,
     /// `(field of from, field of to)`, in the order of the key's fields.
@@ -367,7 +368,8 @@ impl Relations {
     }
 
     /// The relations between the tables `a` and `b` in either direction, the
-    /// most confident first. A name the relations do not know gives none.
+    /// most confident first. A name is written as [`Relation::from`] is. A name
+    /// the relations do not know gives none.
     pub fn between(&self, a: &str, b: &str) -> impl Iterator<Item = &Relation> {
         let ids = (self.table_named(a), self.table_named(b));
         let mut found: Vec<u32> = Vec::new();
@@ -396,15 +398,14 @@ impl Relations {
         self.names.get(&name.to_ascii_lowercase()).copied()
     }
 
-    /// The relations of `table` (its name as `Schema::resolve_table` reads
-    /// it), or all of them, for a report. `None` when the schema has no such
-    /// table.
+    /// The relations of `table` (its name as [`resolve_table_name`] reads it),
+    /// or all of them, for a report. `None` when the schema has no such table.
     pub fn view<'r>(&'r self, schema: &Schema, table: Option<&str>) -> Option<RelationsView<'r>> {
         let (table, rows) = match table {
             Some(name) => {
-                let found = schema.get_by_id(schema.resolve_table(&fold_atom(name))?)?;
-                let rows = self.of_table(&found.display_name).collect();
-                (Some(found.display_name.clone()), rows)
+                let found = schema.qualified_name(resolve_table_name(schema, None, name)?);
+                let rows = self.of_table(found).collect();
+                (Some(found.to_string()), rows)
             }
             None => (None, self.all.iter().collect()),
         };
@@ -1050,11 +1051,32 @@ impl<'s, 'a> Builder<'s, 'a> {
         }
     }
 
+    /// The table that an entry of the overrides file names, in full. With two
+    /// or more databases that is `db.table`, or a name that one database holds.
     fn table_named(&self, name: &str) -> Result<(TableId, &'s Table), String> {
         let schema: &'s Schema = self.schema;
-        let id = schema
-            .table_id(&fold_atom(name))
-            .ok_or_else(|| format!("unknown table `{name}`"))?;
+        let unknown = || format!("unknown table `{name}`");
+        let id = if !schema.is_multi() {
+            schema.table_id(&fold_atom(name)).ok_or_else(unknown)?
+        } else if let Some((database, table)) = name.split_once('.') {
+            let database = schema.database_named(&fold_atom(database));
+            *schema
+                .tables_named(&fold_atom(table))
+                .iter()
+                .find(|id| Some(schema.database_of(**id)) == database)
+                .ok_or_else(unknown)?
+        } else {
+            match schema.tables_named(&fold_atom(name)) {
+                [] => return Err(unknown()),
+                [id] => *id,
+                [first, ..] => {
+                    return Err(format!(
+                        "table `{name}` is in more than one database; write it as `{}`",
+                        schema.qualified_name(*first)
+                    ));
+                }
+            }
+        };
         let table = schema
             .get_by_id(id)
             .ok_or_else(|| format!("unknown table `{name}`"))?;
@@ -1068,18 +1090,25 @@ impl<'s, 'a> Builder<'s, 'a> {
         if entry.fields.is_empty() {
             return Err("no fields".to_string());
         }
-        let position = |table: &Table, name: &str| -> Result<u16, String> {
+        let schema: &'s Schema = self.schema;
+        let position = |id: TableId, table: &Table, name: &str| -> Result<u16, String> {
             let folded = fold_atom(name);
             table
                 .fields
                 .iter()
                 .position(|field| field.name == folded)
                 .and_then(|at| u16::try_from(at).ok())
-                .ok_or_else(|| format!("unknown field `{name}` of table `{}`", table.display_name))
+                .ok_or_else(|| {
+                    format!(
+                        "unknown field `{name}` of table `{}`",
+                        schema.qualified_name(id)
+                    )
+                })
         };
         let mut pairs: Vec<(u16, u16)> = Vec::with_capacity(entry.fields.len());
         for (own, other) in &entry.fields {
-            pairs.push((position(from_table, own)?, position(to_table, other)?));
+            let own = position(from, from_table, own)?;
+            pairs.push((own, position(to, to_table, other)?));
         }
         let covered = self.keys_of(to).iter().find_map(|key| {
             let used: Option<Vec<u16>> = key
@@ -1094,7 +1123,7 @@ impl<'s, 'a> Builder<'s, 'a> {
             Some((key, fields)) => Ok((from, to, key, fields.into_boxed_slice())),
             None => Err(format!(
                 "the fields cover no unique key of table `{}`",
-                to_table.display_name
+                self.schema.qualified_name(to)
             )),
         }
     }
@@ -1161,8 +1190,8 @@ fn relation_of(schema: &Schema, acc: &Acc<'_>) -> Option<Relation> {
         evidence.push(Evidence::NameMatch);
     }
     Some(Relation {
-        from: from.display_name.clone(),
-        to: to.display_name.clone(),
+        from: schema.qualified_name(acc.from).to_string(),
+        to: schema.qualified_name(acc.to).to_string(),
         pairs,
         key: key.display_name.clone(),
         confidence: acc.confidence(),

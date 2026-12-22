@@ -20,6 +20,7 @@ use oxabl_pipeline::Subject;
 use oxabl_pipeline::schema_impact::{
     Affected, ChangedNames, RETYPED_REASON, affected, changed_names,
 };
+use oxabl_pipeline::usage::resolve_table_name;
 use oxabl_pipeline::usage::{MAX_GAPS, Window};
 use oxabl_pipeline::what_if::{
     Found, MAX_PROPOSED_BYTES, ProposedError, WhatIfInput, compare, proposed_schema,
@@ -29,7 +30,7 @@ use oxabl_schema::{AttrChange, ObjectChange, RenameHints, Schema, SchemaDiff, di
 use crate::dispatch::{Dispatch, MethodError};
 use crate::pass::pass_file_system;
 use crate::session::SessionHost;
-use crate::usage::{Prepared, Ready, clamp_u32, lookup_table, prepare, unknown};
+use crate::usage::{Prepared, Ready, clamp_u32, prepare, unknown};
 
 /// Roots analysed when the request names no limit.
 const DEFAULT_LIMIT: u32 = 500;
@@ -288,7 +289,7 @@ fn table_gaps(ready: &Ready, changed: &ChangedNames) -> Vec<UsageUnknown> {
     let Some(table) = changed
         .tables
         .iter()
-        .find_map(|name| lookup_table(schema, name))
+        .find_map(|name| resolve_table_name(schema, None, name))
     else {
         return Vec::new();
     };

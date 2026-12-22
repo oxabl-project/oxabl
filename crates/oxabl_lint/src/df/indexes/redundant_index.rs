@@ -79,9 +79,9 @@ fn check(input: &DfInput<'_>) -> Vec<Diagnostic> {
                 continue;
             };
             let span = input.name_span(directive, 0);
-            let chosen = input
-                .uses
-                .and_then(|uses| uses.index_chosen(&table.display_name, &index.display_name));
+            let chosen = input.uses.and_then(|uses| {
+                uses.index_chosen(input.database, &table.display_name, &index.display_name)
+            });
             out.push(finding(input, (index, other, same), chosen, span));
         }
     }

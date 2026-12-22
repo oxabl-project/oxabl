@@ -54,7 +54,9 @@ pub use class_file::{ClassFile, NameFit};
 pub use coercion::{
     ClassLattice, Reach, assignable, assignable_strict, is_narrowing_warning, widen_primitive,
 };
-pub use database_names::{QualifiedKeys, ResolveRecords, SequenceResolution, TableResolution};
+pub use database_names::{
+    QualifiedKeys, ResolveRecords, SequenceResolution, TableResolution, relookup_table,
+};
 pub use diagnostics::{SEM0001, SEM0002, SEM0003, SEM0004};
 pub use dotnet::{DotnetExpr, DotnetMemberRef, DotnetRole};
 pub use index::{
