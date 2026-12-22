@@ -101,7 +101,7 @@ oxabl check src --baseline oxabl-baseline.json --update-baseline
 oxabl check src --baseline oxabl-baseline.json
 ```
 
-Only update a baseline when the person asks; it hides findings.
+Only update a baseline when the person asks; it hides findings. The one exception: after you fix baselined findings in a project with the ratchet (`--ratchet`, or `[workspace.baseline] ratchet = true`), `--update-baseline` removes their entries. Check that it added none.
 
 ## Pitfalls
 

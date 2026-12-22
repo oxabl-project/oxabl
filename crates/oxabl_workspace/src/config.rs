@@ -80,6 +80,21 @@ pub struct WorkspaceSection {
     /// Which oxabl features the project uses (`[workspace.features]`).
     #[serde(default)]
     pub features: FeaturesConfig,
+
+    /// How `oxabl check` treats its `--baseline` file
+    /// (`[workspace.baseline]`).
+    #[serde(default)]
+    pub baseline: BaselineConfig,
+}
+
+/// The `[workspace.baseline]` table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct BaselineConfig {
+    /// Fail an `oxabl check --baseline` run when the file holds an entry for a
+    /// finding that is fixed, as `--ratchet` does. A run without `--baseline`
+    /// ignores it. Default `false`.
+    pub ratchet: bool,
 }
 
 /// The schema of `[workspace.style]`: the guide's own schema with the `preset`
@@ -877,6 +892,7 @@ impl WorkspaceConfig {
                 style: StyleGuide::default_base(),
                 preprocessor: PreprocessorConfig::default(),
                 features: FeaturesConfig::default(),
+                baseline: BaselineConfig::default(),
             },
             build: BuildConfig::default(),
             run: RunConfig::default(),

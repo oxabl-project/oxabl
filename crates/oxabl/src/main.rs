@@ -19,6 +19,7 @@ mod build_run;
 mod build_view;
 mod check_delta;
 mod check_fix;
+mod ci_output;
 mod display_path;
 mod dotnet_cmd;
 mod effects_cmd;
@@ -101,6 +102,13 @@ enum Cli {
         #[arg(long)]
         json: bool,
 
+        /// What to print on stdout. `--json` is `--format json`.
+        ///
+        /// `sarif` and `github` hold the findings of the `--json` report, with
+        /// lines and columns. With `--baseline` they hold new findings only.
+        #[arg(long, value_enum, value_name = "FORMAT", conflicts_with = "json")]
+        format: Option<CheckFormat>,
+
         /// Skip preprocessing: do not expand includes or evaluate `&IF`.
         ///
         /// Preprocessing is **on by default** here, unlike `conformance` and
@@ -169,6 +177,15 @@ enum Cli {
         #[arg(long, requires = "baseline", conflicts_with = "no_lint")]
         update_baseline: bool,
 
+        /// Fail (exit 1) when the `--baseline` file holds an entry for a finding
+        /// that is fixed, and name each such entry.
+        ///
+        /// The file then only gets smaller: `--update-baseline` removes the
+        /// entries. `ratchet = true` in `[workspace.baseline]` of `oxabl.toml`
+        /// does the same for every run with `--baseline`.
+        #[arg(long, requires = "baseline", conflicts_with = "no_lint")]
+        ratchet: bool,
+
         /// Also report the semantic and lint findings that sit in an include.
         ///
         /// Each one is a finding about **one root after expansion**, never about
@@ -201,12 +218,13 @@ enum Cli {
         /// findings (`--summary-top` of them). It counts the findings that the
         /// run reports: with `--baseline`, the new ones; with
         /// `--include-findings`, those too, by the include file. The exit code
-        /// does not change. `--json` keeps `diagnostics` and adds a `summary`
-        /// object. Not combinable with `--watch`.
+        /// does not change. With `--baseline` it also counts the baselined
+        /// findings per rule and per directory. `--json` keeps `diagnostics` and
+        /// adds a `summary` object. Not combinable with `--watch`.
         #[arg(long, conflicts_with = "watch")]
         summary: bool,
 
-        /// How many files `--summary` lists.
+        /// How many files, and with `--baseline` directories, `--summary` lists.
         #[arg(
             long,
             requires = "summary",
@@ -1308,6 +1326,7 @@ fn dispatch(cli: Cli) -> ExitCode {
         Cli::Check {
             path,
             json,
+            format,
             no_preprocess,
             // Accepted and ignored — preprocessing is the default now.
             preprocess: _,
@@ -1317,6 +1336,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             no_format,
             baseline,
             update_baseline,
+            ratchet,
             include_findings,
             fail_on_encrypted,
             summary,
@@ -1327,6 +1347,19 @@ fn dispatch(cli: Cli) -> ExitCode {
             fix_only,
         } => {
             let jobs = job_count(jobs);
+            let output = format.unwrap_or(if json {
+                CheckFormat::Json
+            } else {
+                CheckFormat::Text
+            });
+            if summary && matches!(output, CheckFormat::Sarif | CheckFormat::Github) {
+                eprintln!("error: --summary prints text or JSON, not SARIF or annotations");
+                return ExitCode::from(2);
+            }
+            if watch && output != CheckFormat::Text {
+                eprintln!("error: --watch prints text only");
+                return ExitCode::from(2);
+            }
             let fix = match fix.then(|| check_fix::resolve_only(&fix_only)).transpose() {
                 Ok(only) => only.map_or(FixPhase::Off, |only| {
                     FixPhase::Fixing(check_fix::Mode { only })
@@ -1351,7 +1384,7 @@ fn dispatch(cli: Cli) -> ExitCode {
             }
             run_check(
                 &path,
-                json,
+                output,
                 // On by default (R19): the language server always preprocesses, and a
                 // gate that does not would report every include-declared symbol as
                 // undefined.
@@ -1360,7 +1393,11 @@ fn dispatch(cli: Cli) -> ExitCode {
                 schema.as_deref(),
                 no_lint,
                 no_format,
-                baseline.as_deref().map(|file| (file, update_baseline)),
+                baseline.as_deref().map(|file| BaselineArgs {
+                    file,
+                    update: update_baseline,
+                    ratchet,
+                }),
                 include_findings,
                 fail_on_encrypted,
                 summary.then_some(summary_top as usize),
@@ -2313,6 +2350,9 @@ struct CheckJsonDiagnostic {
     /// 6, when there are any. The baseline key does not read it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     fixes: Vec<CheckJsonFix>,
+    /// The `partialFingerprints` value of `--format sarif`.
+    #[serde(skip)]
+    fingerprint: Option<String>,
 }
 
 /// A quick fix of a finding: edits that remove it.
@@ -2463,6 +2503,49 @@ struct CheckJsonSummary {
     files: usize,
     by_rule: Vec<CheckJsonRuleCount>,
     by_file: Vec<CheckJsonFileCount>,
+    /// Present only with `--baseline`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    baselined: Option<CheckJsonBaselined>,
+}
+
+/// The findings that a baseline records, for a team that works through them.
+#[derive(Serialize)]
+struct CheckJsonBaselined {
+    findings: usize,
+    /// How many directories have one. `by_directory` lists only the first few.
+    directories: usize,
+    by_rule: Vec<CheckJsonRuleCount>,
+    by_directory: Vec<CheckJsonFileCount>,
+}
+
+impl CheckJsonBaselined {
+    fn new(recorded: &baseline::Recorded, top: usize) -> Self {
+        CheckJsonBaselined {
+            findings: recorded.by_rule.values().sum(),
+            directories: recorded.by_directory.len(),
+            by_rule: ranked(&recorded.by_rule)
+                .into_iter()
+                .map(|(code, count)| CheckJsonRuleCount { code, count })
+                .collect(),
+            by_directory: ranked(&recorded.by_directory)
+                .into_iter()
+                .take(top)
+                .map(|(path, count)| CheckJsonFileCount { path, count })
+                .collect(),
+        }
+    }
+}
+
+/// The rows of a count table, the largest first and then by name.
+fn ranked(
+    counts: impl IntoIterator<Item = (impl AsRef<str>, impl std::borrow::Borrow<usize>)>,
+) -> Vec<(String, usize)> {
+    let mut rows: Vec<(String, usize)> = counts
+        .into_iter()
+        .map(|(name, count)| (name.as_ref().to_string(), *count.borrow()))
+        .collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    rows
 }
 
 #[derive(Serialize)]
@@ -2616,13 +2699,13 @@ enum FixPhase {
 #[allow(clippy::too_many_arguments)]
 fn run_check(
     path: &Path,
-    json_output: bool,
+    output: CheckFormat,
     preprocess: bool,
     include_paths: &[PathBuf],
     schema_path: Option<&Path>,
     no_lint: bool,
     no_format: bool,
-    baseline_file: Option<(&Path, bool)>,
+    baseline_file: Option<BaselineArgs<'_>>,
     include_findings: bool,
     fail_on_encrypted: bool,
     summary: Option<usize>,
@@ -2635,6 +2718,8 @@ fn run_check(
         FixPhase::Fixed(report) => (None, Some(report)),
     };
     let mut fixed = fixed;
+    // Every format but text is made from the JSON report.
+    let json_output = output != CheckFormat::Text;
     // Config once, not once per file: a resolution reads `oxabl.toml` and every
     // `.df` it names, so doing it inside the loop would re-parse the schema for
     // every file in the tree.
@@ -2677,7 +2762,7 @@ fn run_check(
     };
     // Recording findings of a channel that does not run would erase the entries
     // the baseline holds for these files.
-    if !channels.diagnostics && baseline_file.is_some_and(|(_, update)| update) {
+    if !channels.diagnostics && baseline_file.is_some_and(|args| args.update) {
         eprintln!(
             "error: --update-baseline needs diagnostics, which [workspace.features] turns off \
              in oxabl.toml"
@@ -2718,8 +2803,21 @@ fn run_check(
     let (files, named_df) = split_named_df(files);
     let df_targets = df_targets(path, named_df, &config);
 
-    let baseline = match baseline_file.map(|(file, update)| baseline::Run::open(file, update, path))
-    {
+    // The ratchet counts fixed findings, so a run that collects no lint
+    // findings cannot apply it. `--ratchet` must not pass as if it had; the
+    // `oxabl.toml` key leaves a run that turned lint off as it was.
+    let lint_collected = channels.diagnostics && !no_lint;
+    if !lint_collected && baseline_file.is_some_and(|args| args.ratchet) {
+        eprintln!(
+            "error: --ratchet needs diagnostics, which [workspace.features] turns off \
+             (diagnostics = false)"
+        );
+        return ExitCode::from(2);
+    }
+    let ratchet =
+        lint_collected && baseline_file.is_some_and(|args| args.ratchet || config.baseline.ratchet);
+    let open = |args: BaselineArgs<'_>| baseline::Run::open(args.file, args.update, ratchet, path);
+    let baseline = match baseline_file.map(open) {
         None => None,
         Some(Ok(run)) => Some(run),
         Some(Err(msg)) => {
@@ -2822,7 +2920,7 @@ fn run_check(
     };
     let skip: Vec<PathBuf> = baseline_file
         .into_iter()
-        .filter_map(|(file, _)| std::path::absolute(file).ok())
+        .filter_map(|args| std::path::absolute(args.file).ok())
         .collect();
     let pools =
         oxabl_pipeline::IncluderPools::new(&indexed, &judged, jobs, workspace, &skip, || {
@@ -2836,6 +2934,7 @@ fn run_check(
     let judge = |include: &Path, result: oxabl_pipeline::LintResult| pools.judge(include, result);
     let pass = CheckPass {
         json_output,
+        fingerprints: output == CheckFormat::Sarif,
         summary: summary.is_some(),
         diagnostics: channels.diagnostics,
         no_lint,
@@ -2933,7 +3032,7 @@ fn run_check(
         let applied = check_fix::apply(&mode, &totals, &lint, config.decoding);
         return run_check(
             path,
-            json_output,
+            output,
             preprocess,
             include_paths,
             schema_path,
@@ -2971,8 +3070,6 @@ fn run_check(
     } = totals;
     let not_checked = encrypted_files + withheld_files;
 
-    let summary = summary.map(|top| summarize(&diagnostics, &include_diagnostics, top));
-
     let baseline = match baseline.map(|run| run.finish(channels.diagnostics && !no_lint)) {
         None => None,
         Some(Ok(report)) => {
@@ -2982,12 +3079,22 @@ fn run_check(
         Some(Err(msg)) => {
             eprintln!("error: {msg}");
             failures.push(CheckJsonFailure {
-                path: baseline_file.map_or_else(String::new, |(f, _)| f.display().to_string()),
+                path: baseline_file
+                    .map_or_else(String::new, |args| args.file.display().to_string()),
                 reason: msg,
             });
             None
         }
     };
+
+    let summary = summary.map(|top| {
+        let mut summary = summarize(&diagnostics, &include_diagnostics, top);
+        summary.baselined = baseline
+            .as_ref()
+            .map(|report| CheckJsonBaselined::new(&report.recorded, top));
+        summary
+    });
+    let stale = baseline.as_ref().map_or(0, |r| r.stale_entries.len());
 
     if json_output {
         let report = CheckJsonReport {
@@ -2999,7 +3106,10 @@ fn run_check(
             // is there with `--summary`.
             // 6: a diagnostic row carries its quick `fixes`, and `--fix` adds
             // the `fix` object.
-            version: 6,
+            // 7: `--ratchet` adds `baseline.ratchet` and
+            // `baseline.stale_entries`, and `summary` with `--baseline` has
+            // `baselined`.
+            version: 7,
             files_checked: files.len() - not_checked + df_files_checked,
             include_files_checked,
             encrypted_files,
@@ -3020,23 +3130,40 @@ fn run_check(
             summary,
             fix: fixed.as_ref().map(check_fix::Report::json),
         };
-        match serde_json::to_string_pretty(&report) {
-            Ok(s) => println!("{s}"),
-            Err(e) => {
-                eprintln!("error: json serialize: {e}");
-                return ExitCode::from(6);
+        let printed = match output {
+            CheckFormat::Github => {
+                let root = ci_output::root_of(path);
+                print!("{}", ci_output::github(&report, &root, config.decoding));
+                Ok(())
             }
+            CheckFormat::Sarif => {
+                let root = ci_output::root_of(path);
+                let warnings: Vec<String> = warnings.iter().map(ToString::to_string).collect();
+                let log = ci_output::sarif(&report, &root, config.decoding, &warnings);
+                serde_json::to_string_pretty(&log).map(|s| println!("{s}"))
+            }
+            CheckFormat::Json | CheckFormat::Text => {
+                serde_json::to_string_pretty(&report).map(|s| println!("{s}"))
+            }
+        };
+        if let Err(e) = printed {
+            eprintln!("error: json serialize: {e}");
+            return ExitCode::from(6);
         }
         // The report owns every count now, so recompute the exit from it.
         return check_exit_code(
             report.diagnostics.len() + report.include_diagnostics.len(),
             report.format.drifted_count,
-            report.failures.len(),
+            report.failures.len() + stale,
         );
     }
 
     if let Some(summary) = &summary {
         print!("{}", render_summary(summary));
+    }
+
+    if let Some(report) = &baseline {
+        print!("{}", render_stale(report));
     }
 
     // The drift channel: the paths first, the count as a trailing total (R14),
@@ -3066,6 +3193,7 @@ fn run_check(
         && include_diagnostics.is_empty()
         && drifted.is_empty()
         && failures.is_empty()
+        && stale == 0
     {
         let checked = files.len() - not_checked + df_files_checked;
         let plural = if checked == 1 { "file" } else { "files" };
@@ -3104,8 +3232,58 @@ fn run_check(
     check_exit_code(
         diagnostics.len() + include_diagnostics.len(),
         drifted.len(),
-        failures.len(),
+        failures.len() + stale,
     )
+}
+
+/// What `check` prints on stdout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum CheckFormat {
+    /// The findings as text.
+    Text,
+    /// The report of `--json`.
+    Json,
+    /// A SARIF 2.1.0 log.
+    Sarif,
+    /// GitHub Actions annotations.
+    Github,
+}
+
+/// What `check` was told about its baseline file.
+#[derive(Clone, Copy)]
+struct BaselineArgs<'a> {
+    file: &'a Path,
+    update: bool,
+    /// `--ratchet`; `[workspace.baseline]` can turn it on too.
+    ratchet: bool,
+}
+
+/// The entries that fail a ratcheted run, each named so that a person can find
+/// it in the file. Empty without the ratchet.
+fn render_stale(report: &baseline::Report) -> String {
+    let count = report.stale_entries.len();
+    if count == 0 {
+        return String::new();
+    }
+    let mut out = format!(
+        "\nStale baseline entries (fixed, but still in {}):\n",
+        report.path
+    );
+    for entry in &report.stale_entries {
+        let reason = entry
+            .reason
+            .as_ref()
+            .map_or_else(String::new, |reason| format!(" (reason: {reason})"));
+        out.push_str(&format!(
+            "  {}: {} {} [hash {}]{reason}\n",
+            entry.path, entry.code, entry.message, entry.hash
+        ));
+    }
+    let plural = if count == 1 { "entry" } else { "entries" };
+    out.push_str(&format!(
+        "{count} stale {plural} — run `oxabl check` with --update-baseline to remove them.\n"
+    ));
+    out
 }
 
 /// The baseline counts, on stderr: they qualify the run like the coverage notes
@@ -3125,6 +3303,7 @@ fn surface_baseline(report: &baseline::Report) {
     let stale_note = match report.stale {
         None => "stale not counted under --no-lint".to_string(),
         Some(0) => "0 stale".to_string(),
+        Some(n) if report.ratchet => format!("{n} stale (fixed; the ratchet fails the run)"),
         Some(n) => format!("{n} stale (fixed; run with --update-baseline to remove them)"),
     };
     eprintln!(
@@ -3395,6 +3574,8 @@ struct CheckPass<'a> {
     includers: std::sync::OnceLock<Includers>,
     /// Whether a root keeps its text when its findings have fixes (`--fix`).
     keep_sources: bool,
+    /// Whether each row gets a fingerprint, for `--format sarif`.
+    fingerprints: bool,
 }
 
 impl CheckPass<'_> {
@@ -3987,8 +4168,15 @@ fn report_findings(
 ) {
     let source = root.text();
     let quiet = pass.quiet();
+    // Before the baseline filter: the number of a repeated finding counts the
+    // recorded ones too.
+    let mut prints = if pass.fingerprints {
+        baseline::fingerprints(source, &reported)
+    } else {
+        Vec::new()
+    };
     let reported = match pass.baseline {
-        Some(run) => run.filter(indexed_path, source, reported),
+        Some(run) => run.filter(indexed_path, source, reported, &mut prints),
         None => reported,
     };
     if reported.diagnostics.is_empty() {
@@ -4017,8 +4205,10 @@ fn report_findings(
             }
         }
     }
+    let mut prints = prints.into_iter();
     for collected in reported.all() {
         let mut row = check_json_diagnostic(display, root.map(), collected, Some(&places));
+        row.fingerprint = prints.next();
         row.includers = includers.cloned();
         unit.diagnostics.push(row);
     }
@@ -4202,14 +4392,6 @@ fn summarize(
         files[id].1 += 1;
     }
     let files: HashMap<&str, usize> = files.into_iter().collect();
-    fn ranked(counts: HashMap<&str, usize>) -> Vec<(String, usize)> {
-        let mut rows: Vec<(String, usize)> = counts
-            .into_iter()
-            .map(|(name, count)| (name.to_string(), count))
-            .collect();
-        rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        rows
-    }
     let file_total = files.len();
     CheckJsonSummary {
         findings,
@@ -4218,6 +4400,7 @@ fn summarize(
             .into_iter()
             .map(|(code, count)| CheckJsonRuleCount { code, count })
             .collect(),
+        baselined: None,
         by_file: ranked(files)
             .into_iter()
             .take(top)
@@ -4229,8 +4412,12 @@ fn summarize(
 /// The text of `--summary`. A run with no finding prints nothing: the run's
 /// "no findings" line says so.
 fn render_summary(summary: &CheckJsonSummary) -> String {
+    let baselined = summary
+        .baselined
+        .as_ref()
+        .map_or_else(String::new, render_baselined);
     if summary.findings == 0 {
-        return String::new();
+        return baselined;
     }
     let mut out = format!(
         "{} {} in {} {}\n\nby rule:\n",
@@ -4254,6 +4441,46 @@ fn render_summary(summary: &CheckJsonSummary) -> String {
     }
     for file in &summary.by_file {
         out.push_str(&format!("  {:>7}  {}\n", file.count, file.path));
+    }
+    if !baselined.is_empty() {
+        out.push('\n');
+    }
+    out + &baselined
+}
+
+fn render_baselined(baselined: &CheckJsonBaselined) -> String {
+    if baselined.findings == 0 {
+        return String::new();
+    }
+    let mut out = format!(
+        "{} baselined {} in {} {}\n\nbaselined by rule:\n",
+        baselined.findings,
+        if baselined.findings == 1 {
+            "finding"
+        } else {
+            "findings"
+        },
+        baselined.directories,
+        if baselined.directories == 1 {
+            "directory"
+        } else {
+            "directories"
+        },
+    );
+    for rule in &baselined.by_rule {
+        out.push_str(&format!("  {:>7}  {}\n", rule.count, rule.code));
+    }
+    let shown = baselined.by_directory.len();
+    if shown < baselined.directories {
+        out.push_str(&format!(
+            "\nbaselined by directory (top {shown} of {}):\n",
+            baselined.directories
+        ));
+    } else {
+        out.push_str("\nbaselined by directory:\n");
+    }
+    for directory in &baselined.by_directory {
+        out.push_str(&format!("  {:>7}  {}\n", directory.count, directory.path));
     }
     out
 }
@@ -4562,6 +4789,7 @@ fn check_json_diagnostic(
         end: resolved.map(|r| r.end.into()),
         related: places.map(|p| p.rows(d)).unwrap_or_default(),
         includers: None,
+        fingerprint: None,
         fixes: if places.is_some() {
             check_json_fixes(path, map, d)
         } else {

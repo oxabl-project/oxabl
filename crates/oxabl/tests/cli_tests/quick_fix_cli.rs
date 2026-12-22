@@ -155,7 +155,7 @@ fn f3_the_json_report_has_a_fix_object_only_with_fix() {
         json!({"fixed": [{"path": "main.p", "fixes": 2}], "not_fixed": []})
     );
     assert!(tx006_rows(&report).is_empty(), "{report}");
-    assert_eq!(report["version"], 6);
+    assert_eq!(report["version"], 7);
     assert_eq!(run.exit, Some(0));
 }
 

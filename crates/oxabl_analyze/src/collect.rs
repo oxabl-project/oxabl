@@ -31,7 +31,7 @@
 //! has a parse error, and recovery is required to still surface semantic/lint
 //! diagnostics (R6).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -130,6 +130,9 @@ pub struct CollectedDiagnostics {
     /// here. A label in text that no file on disk wrote (a `{&name}` value) is
     /// dropped.
     pub label_files: Vec<LabelFile>,
+    /// The true end of each finding in `diagnostics` whose reported span stops
+    /// short at a `{...}` reference, by code and reported span.
+    whole_ends: BTreeMap<(&'static str, u32, u32), u32>,
 }
 
 /// A file that a label points into, with the text its byte offsets are in.
@@ -173,6 +176,39 @@ impl CollectedDiagnostics {
             include_origin: Vec::new(),
             include_findings: Vec::new(),
             label_files: Vec::new(),
+            whole_ends: BTreeMap::new(),
+        }
+    }
+
+    /// The span of `d`, a finding of this set, with its whole extent in the
+    /// root's bytes.
+    ///
+    /// A reported span ends where the first `{...}` reference in it starts,
+    /// since the bytes that reference expands to are not the root's. This span
+    /// runs on to the finding's end, each reference it reaches counted as the
+    /// text written in the root.
+    pub fn whole_span(&self, d: &Diagnostic) -> Span {
+        let reported = d.span.span;
+        let end = self
+            .whole_ends
+            .get(&(d.code.0, reported.start, reported.end));
+        Span {
+            start: reported.start,
+            end: end.copied().unwrap_or(reported.end),
+        }
+    }
+
+    /// Keep the whole end of `d`, resolved from `expanded_span`, when the
+    /// reported span is shorter.
+    fn note_whole_end(&mut self, d: &Diagnostic, expanded_span: Span, expanded: &ExpandedFile) {
+        let reported = d.span.span;
+        let Some(end) = expanded.whole_end(expanded_span) else {
+            return;
+        };
+        if end > reported.end {
+            let key = (d.code.0, reported.start, reported.end);
+            let kept = self.whole_ends.entry(key).or_insert(end);
+            *kept = (*kept).max(end);
         }
     }
 
@@ -247,6 +283,7 @@ impl CollectedDiagnostics {
                 self.include_findings.clone()
             },
             label_files: self.label_files.clone(),
+            whole_ends: self.whole_ends.clone(),
         }
     }
 }
@@ -1040,6 +1077,26 @@ impl ExpandedFile {
             file: self.root,
             span: self.real_span(span, real_start),
         })
+    }
+
+    /// Where `span` of the **expanded** buffer ends in the root's own bytes,
+    /// with each `{...}` reference it reaches into counted whole. `None` for an
+    /// empty span and for one whose last byte the root does not account for.
+    fn whole_end(&self, span: Span) -> Option<u32> {
+        if span.end <= span.start {
+            return None;
+        }
+        let last = span.end - 1;
+        let at_last = Span {
+            start: last,
+            end: span.end,
+        };
+        if let Some(site) = self.resolve_include_site(at_last) {
+            return Some(site.end);
+        }
+        let chunk = self.chunk_at(last)?;
+        (chunk.origin == ChunkOrigin::Root && FileId::new(chunk.file) == self.root)
+            .then(|| chunk.real_start + (last - chunk.virt_start) + 1)
     }
 
     /// The empty span at the end of the root buffer. When the expansion ends
@@ -2102,6 +2159,7 @@ pub fn collect_from_parsed(
     for err in program.errors.iter().filter(|_| everything).cloned() {
         let at_end = err.span.start as usize >= expanded.text.len();
         let mut d = err.into_diagnostic(root);
+        let expanded_span = d.span.span;
         let resolved = resolve_diagnostic(&mut d, expanded)
             // An error at the end of the text (a block that is not closed) has
             // no byte to map: it is reported at the end of the root buffer. An
@@ -2111,6 +2169,7 @@ pub fn collect_from_parsed(
                 true
             });
         if resolved {
+            out.note_whole_end(&d, expanded_span, expanded);
             out.diagnostics.push(CollectedDiagnostic {
                 diagnostic: d,
                 source: DiagnosticSource::Parse,
@@ -2160,8 +2219,10 @@ pub fn collect_from_parsed(
 
     for d in sem.diagnostics.iter().filter(|_| everything) {
         let mut d = d.clone();
+        let expanded_span = d.span.span;
         if resolve_diagnostic(&mut d, expanded) {
             d.fixes = fixes.map(std::mem::take(&mut d.fixes));
+            out.note_whole_end(&d, expanded_span, expanded);
             out.diagnostics.push(CollectedDiagnostic {
                 diagnostic: d,
                 source: DiagnosticSource::Semantic,
@@ -2215,8 +2276,10 @@ pub fn collect_from_parsed(
             out.include_findings.push(found);
             continue;
         }
+        let expanded_span = d.span.span;
         if resolve_diagnostic(&mut d, expanded) {
             d.fixes = fixes.map(std::mem::take(&mut d.fixes));
+            out.note_whole_end(&d, expanded_span, expanded);
             out.diagnostics.push(CollectedDiagnostic {
                 diagnostic: d,
                 source: DiagnosticSource::Lint,

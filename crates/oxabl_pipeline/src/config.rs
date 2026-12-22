@@ -45,10 +45,10 @@ use crate::dotnet::DotnetTypes;
 use oxabl_schema::{Schema, SchemaCache, SchemaLoader};
 use oxabl_style::StyleGuide;
 use oxabl_workspace::{
-    EncodedFileSystem, Excludes, FeaturesConfig, IncludeEntry, LintConfig, PreprocessorConfig,
-    SourceDecoding, WorkspaceConfig, default_root_extensions, default_run_extensions, dlc_sources,
-    dlc_sources_from_environment, find_workspace_root, include_entry, normalize_root_extensions,
-    normalize_run_extensions,
+    BaselineConfig, EncodedFileSystem, Excludes, FeaturesConfig, IncludeEntry, LintConfig,
+    PreprocessorConfig, SourceDecoding, WorkspaceConfig, default_root_extensions,
+    default_run_extensions, dlc_sources, dlc_sources_from_environment, find_workspace_root,
+    include_entry, normalize_root_extensions, normalize_run_extensions,
 };
 
 /// A non-fatal problem hit while resolving configuration.
@@ -275,6 +275,9 @@ pub struct PipelineConfig {
     /// daemon.
     pub features: FeaturesConfig,
 
+    /// How `oxabl check` treats its baseline file (`[workspace.baseline]`).
+    pub baseline: BaselineConfig,
+
     /// Whether the workspace may name .NET assemblies (`-assemblies` in a
     /// command or a parameter file it names, or an `assemblies.xml` file in the
     /// workspace root). A parameter file that cannot be read counts as one that
@@ -328,6 +331,7 @@ impl Default for PipelineConfig {
             source_excludes: Excludes::default(),
             config_root: None,
             features: FeaturesConfig::default(),
+            baseline: BaselineConfig::default(),
             has_assemblies: false,
             has_unlisted_include_paths: false,
             external_packages: Vec::new(),
@@ -873,6 +877,7 @@ fn derive(
                     source_excludes,
                     config_root,
                     features: config.workspace.features,
+                    baseline: config.workspace.baseline,
                     has_assemblies,
                     has_unlisted_include_paths,
                     external_packages,
@@ -917,6 +922,7 @@ fn derive(
             source_excludes,
             config_root,
             features: config.workspace.features,
+            baseline: config.workspace.baseline,
             has_assemblies,
             has_unlisted_include_paths,
             external_packages,

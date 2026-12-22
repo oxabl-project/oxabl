@@ -415,7 +415,7 @@ The `[workspace.features]` table in `oxabl.toml` turns oxabl features on or off 
 
 With `diagnostics = false`, the language server publishes an empty list for each open document. This clears what it published before. With `format = false`, `textDocument/formatting`, `textDocument/rangeFormatting`, `textDocument/rangesFormatting` and `textDocument/codeAction` return no edits. The server keeps the formatting capability, because the file can change while the server runs. A change to `oxabl.toml` applies at once, with no reload.
 
-`oxabl check` writes one note on stderr for each feature that is off, for example `note: diagnostics are off in oxabl.toml ([workspace.features]); not checked`. If both features are off, `check` exits 2. A gate that checks nothing must not pass. `check --no-format` with `diagnostics = false` also checks nothing, so it also exits 2. `--update-baseline` exits 2 with `diagnostics = false`, because it would erase the recorded findings. `--json`, `--watch` and `--baseline` follow the same rules.
+`oxabl check` writes one note on stderr for each feature that is off, for example `note: diagnostics are off in oxabl.toml ([workspace.features]); not checked`. If both features are off, `check` exits 2. A gate that checks nothing must not pass. `check --no-format` with `diagnostics = false` also checks nothing, so it also exits 2. `--update-baseline` exits 2 with `diagnostics = false`, because it would erase the recorded findings, and `--ratchet` exits 2 because it cannot see which ones are fixed. `--json`, `--watch` and `--baseline` follow the same rules.
 
 `oxabl format` and `oxabl fix` (also `--check` and `--stdout`) exit 2 with `format = false`. It writes nothing. `--style` skips `oxabl.toml`, so it also skips the switch. No command-line flag overrides `[workspace.features]`. `build`, `explain`, `analyze`, `lsp` and `daemon` do not read it.
 
@@ -575,24 +575,69 @@ oxabl check src --baseline oxabl-baseline.json --update-baseline   # record the 
 oxabl check src --baseline oxabl-baseline.json                     # fail only on new findings
 ```
 
-- A finding matches an entry by rule code, workspace-relative path, a hash of the flagged line and span, and an occurrence number for identical findings. Whitespace runs are collapsed and letters are folded to lower case before hashing, so a change of keyword case does not change the match. The file has no line numbers, so edits that move a finding to a different line do not change the match.
+- A finding matches an entry by rule code, workspace-relative path, a hash, and an occurrence number for identical findings. The file has no line numbers, so edits that move a finding to a different line do not change the match.
+- The hash covers the line that the finding starts on and the whole flagged span, on all of its lines. Whitespace runs are collapsed and letters are folded to lower case first, so a change of keyword case does not change the match. An edit on any line of the span makes the finding new.
+- The hashed text is the file as written. A `{&name}` or `{file.i}` reference in the span counts as the reference, so a change inside the include or to the value of the name does not change the match. A finding that is reported at the `{...}` of an include hashes that reference.
 - Paths are made relative to the workspace root (the directory with `oxabl.toml`, else the directory with the baseline file) after the file system resolves them, so `src/sub/../a.p` and `src/a.p` are one file, and a `..` that follows a symlink names the file that is read. On Windows the path also takes the case of the file system, so `SRC\A.P` and `src\a.p` are one file. A finding in a file outside the root is reported but never recorded; `check` says how many.
 - Identical findings in one file (same rule, same text) are told apart by their order only. If you add a third identical line above two baselined ones, the count of new findings is right, but the finding that `check` shows as new is the last copy, not the line that you added.
 - `check` writes the counts to stderr: `new`, `baselined`, and `stale` (fixed findings that are still in the file). With `--json`, the report has a `baseline` key with the same counts, and `diagnostics` holds only new findings.
+- An entry is stale when its file was checked and no finding matches it, or when its file was deleted or renamed and a directory above it was checked.
 - `--update-baseline` adds the new findings and removes the stale entries. It keeps the entries of files that the run did not check. It cannot be used with `--no-lint`.
-- Exit codes do not change: `1` for a new finding, format drift or a failed file, `2` for a missing or malformed baseline. Stale entries do not fail the run.
+- Exit codes: `1` for a new finding, format drift or a failed file, `2` for a missing or malformed baseline. Stale entries fail the run only with the ratchet.
+- Commit the baseline file. Review a change that adds entries as you review the code: each one is a finding that the project accepts.
 - The file is pretty-printed JSON, sorted by path, code, hash and occurrence:
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "entries": [
     { "path": "src/orders.p", "code": "LINT0002", "hash": "5f0c3a5e9d2b7c11", "occurrence": 0, "message": "..." }
   ]
 }
 ```
 
-The `message` field is only for the reader; matching does not use it. A version 1 file (which hashed the text with its case kept) is refused with an error: delete it and record the baseline again with `--update-baseline`.
+The `message` field is only for the reader; matching does not use it.
+
+**The ratchet.** With `--ratchet`, or `ratchet = true` in `oxabl.toml`, the file can only get smaller. A stale entry makes `check` exit `1`: a finding that was fixed cannot come back, or be replaced by a new one, while the file still lists it. It is the rule of a lint ratchet: a lower count fails too, until the file has it.
+
+```toml
+[workspace.baseline]
+ratchet = true
+```
+
+```sh
+oxabl check src --baseline oxabl-baseline.json --ratchet
+oxabl check src --baseline oxabl-baseline.json --update-baseline   # remove the fixed entries
+```
+
+- The run lists each stale entry with its path, rule code, message, hash and reason, and says to run `--update-baseline`. With `--json`, `baseline` has `ratchet: true` and, when there are stale entries, `stale_entries`.
+- It counts by entry, not by rule and file, so one fixed finding and one new finding of the same rule in the same file both fail.
+- It works with a version 2 file and a version 3 file.
+- `--ratchet` needs `--baseline`, and exits 2 with `--no-lint` or with `diagnostics = false`, because it cannot see which findings are fixed. The `oxabl.toml` key does nothing in such a run, or in a run without `--baseline`.
+
+**Reasons.** A person can add a `reason` to an entry, to say why the finding is accepted:
+
+```json
+{ "path": "src/orders.p", "code": "LINT0002", "hash": "5f0c3a5e9d2b7c11", "occurrence": 0, "message": "...", "reason": "set by a caller through SHARED" }
+```
+
+`--update-baseline` keeps the reason as long as the entry matches, and drops it with its entry. An edit on a line of the finding makes a new entry, which has no reason. No setting requires a reason.
+
+**Working through the file.** `--summary` with `--baseline` also counts the baselined findings of the checked files, by rule and by directory (the first `--summary-top` directories):
+
+```sh
+oxabl check src --baseline oxabl-baseline.json --summary
+```
+
+With `--json` they are in `summary.baselined`: `findings`, `directories`, `by_rule` and `by_directory`. Directories are relative to the workspace root; `.` is the root.
+
+**No inline suppression.** oxabl has no comment that hides a finding (`// lint-ignore`), and none is planned. Such comments spread the exceptions over the code base, so nobody can count or audit them in one place. The baseline is that one place.
+
+Versions of the file:
+
+- Version 3 is what `--update-baseline` writes. A release of oxabl that writes version 2 refuses a version 3 file, so upgrade every machine and CI job before you commit one.
+- Version 2 hashed only the first line of the span, up to its first `{...}` reference. `check` still reads it and matches it that way, so an upgrade of oxabl alone does not change the result of a gate. `--update-baseline` writes it as version 3, and no finding becomes new or stale because of that. An update that does not check every file keeps the other entries with `"first_line_hash": true`; they are matched the version 2 way until an update checks their file.
+- A version 1 file (which hashed the text with its case kept) is refused with an error: delete it and record the baseline again with `--update-baseline`.
 
 #### Fix
 
@@ -621,10 +666,26 @@ oxabl check src --summary --json            # the same counts in the report
 ```
 
 - The text output has no finding lines. It shows the number of findings and files, the rules by count, and the files by count (`--summary-top`, default 10; the heading says how many of all files it shows). A tie goes by name. A run with no finding prints the usual "no findings" line and no counts.
-- The counts are of the findings that the run reports. With `--baseline`, they are the new findings. With `--include-findings`, they include those findings, by the include file. A finding in an include counts for the include file, once, whatever the number of programs that include it, and also when the include's own check reports it. A file counts once, however its path is spelled.
+- The counts are of the findings that the run reports. With `--baseline`, they are the new findings, and the baselined ones have their own counts (see Baseline). With `--include-findings`, they include those findings, by the include file. A finding in an include counts for the include file, once, whatever the number of programs that include it, and also when the include's own check reports it. A file counts once, however its path is spelled.
 - The exit code does not change. Parse failures, format drift and the other output on stderr stay as they are.
-- With `--json`, `diagnostics` is not changed and the report has a `summary` object: `findings`, `files` (all files with a finding), `by_rule` (`code` and `count`) and `by_file` (`path` and `count`, the first `--summary-top`). The report `version` is 5: it adds `summary` and the `includers` of a finding in an include.
+- With `--json`, `diagnostics` is not changed and the report has a `summary` object: `findings`, `files` (all files with a finding), `by_rule` (`code` and `count`) and `by_file` (`path` and `count`, the first `--summary-top`). Report `version` 5 added `summary` and the `includers` of a finding in an include; version 7 added `summary.baselined`, `baseline.ratchet` and `baseline.stale_entries`.
 - `--summary` cannot be used with `--watch`. `--summary-top` needs `--summary`.
+
+#### Output formats
+
+`--format text|json|sarif|github` selects what `check` prints on stdout. `text` is the default, and `--json` is `--format json`.
+
+```sh
+oxabl check src --format sarif > oxabl.sarif   # for code scanning and review tools
+oxabl check src --format github                # annotations in a GitHub Actions job
+```
+
+`sarif` and `github` are made from the `--json` report, so they hold the same findings, the exit code is the same, and messages for people stay on stderr. With `--baseline` they hold new findings only. They cannot be used with `--summary` or `--watch`, and `--format` cannot be used with `--json`: each is a usage error (exit 2).
+
+- **`sarif`** is one SARIF 2.1.0 log with one run. `tool.driver.rules` lists every rule with its code, name, description and default severity, and one entry for each parse, semantic or preprocessor code that the run found. A region counts lines from 1 and columns in UTF-16 code units from 1; its end is exclusive. A path below the workspace root (the folder of `oxabl.toml`, else the current folder) is relative to `%SRCROOT%`, which `originalUriBaseIds` gives; another path is an absolute `file:` URI. `partialFingerprints.oxablFinding/v1` is the hash and the occurrence of the baseline entry, so it stays when a finding moves to another line. A finding has its related locations and quick fixes. A finding in an include (`--include-findings`) is one result for all the programs that include the file. Warnings about `oxabl.toml`, files that failed, encrypted source, format drift and stale baseline entries are `toolExecutionNotifications`.
+- **`github`** is one workflow command for each line: `::error`, `::warning` or `::notice` (`info` and `hint`), with `file`, `line`, `title` (the code and the rule name) and the message. A finding on one line also has `col` and `endColumn`; GitHub takes no columns for a longer one. A path is relative to `GITHUB_WORKSPACE`, else to the workspace root. A failed file, a file with format drift and a stale baseline entry are errors. The errors come first, because GitHub shows only a limited number of annotations of each type.
+
+GitHub code scanning limits the results of one run, so on code with many findings upload a run with `--baseline`. It reads a relative path from the root of the repository. When `oxabl.toml` is in a subfolder, upload the log with `github/codeql-action/upload-sarif` and set `checkout_path`, or use `--format github`.
 
 ### WebAssembly browser package
 

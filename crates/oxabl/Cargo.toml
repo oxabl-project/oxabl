@@ -222,3 +222,4 @@ oxabl_effects = { path = "../oxabl_effects", version = "0.6.0" }
 # The `nulls_corpus` example only.
 oxabl_nulls = { path = "../oxabl_nulls", version = "0.6.0" }
 oxabl_index = { path = "../oxabl_index", version = "11.0.0" }
+boon = "0.6"

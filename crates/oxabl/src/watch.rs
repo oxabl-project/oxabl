@@ -299,6 +299,7 @@ fn cycle(
         collect_includers: false,
         includers: std::sync::OnceLock::new(),
         keep_sources: false,
+        fingerprints: false,
     };
     let tasks: Vec<Task<'_>> = files
         .iter()
