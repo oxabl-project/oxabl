@@ -6,7 +6,7 @@ The `security` group holds rules about what a program may do to the database: sw
 
 - Every rule of the group is opt-in and in preview. `enable = ["security"]` turns the group on. `enable = ["strict"]` does not: a strict rule finds a defect in any program, and a security rule asks for a decision that the project has to make.
 - One rule can be set alone, by code or name, as in every group.
-- Every rule has a help text and a security severity in its metadata (`RuleMeta::help`, `RuleMeta::security_severity`). The severity is the value of the SARIF property `security-severity`: critical 9.5, high 8.0, medium 5.5, review 3.0. oxabl writes no SARIF yet (#904). `crates/oxabl/skill/references/rules.md` shows the value of each rule.
+- Every rule has a help text and a security severity in its metadata (`RuleMeta::help`, `RuleMeta::security_severity`). The severity is the value of the SARIF property `security-severity`: critical 9.5, high 8.0, medium 5.5, review 3.0. `oxabl check --format sarif` writes both, and code scanning then shows the finding as a security alert. `crates/oxabl/skill/references/rules.md` shows the value of each rule.
 - Every rule reports at `warning` until it is measured on real code. A rule that reports at `error` and is often wrong makes every project that adopts it record thousands of findings first.
 
 ## Codes
