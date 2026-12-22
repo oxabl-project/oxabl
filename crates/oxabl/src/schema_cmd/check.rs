@@ -687,15 +687,16 @@ fn gone_objects(parts: &[Part]) -> Vec<Gone> {
 fn used_objects(uses: &UsageUses<'_>, walk: &Walk, change: &Change) -> Vec<UseRow> {
     // `DYNAMIC-NEXT-VALUE` and `DYNAMIC-CURRENT-VALUE` can read any sequence.
     let dynamic_sequence = !walk.graph.dependents(&Subject::any_sequence()).is_empty();
-    gone_objects(&change.parts)
-        .into_iter()
-        .map(|gone| {
+    let gone = gone_objects(&change.parts);
+    // In one question: with two or more databases a name can break only when all
+    // of them are gone.
+    let objects: Vec<_> = gone.iter().map(|gone| gone.what.schema_object()).collect();
+    let found = uses.places_and_copies(None, &objects, PLACES_SHOWN);
+    drop(objects);
+    gone.into_iter()
+        .zip(found)
+        .map(|(gone, found)| {
             let is_sequence = matches!(gone.what, GoneObject::Sequence(_));
-            let object = [gone.what.schema_object()];
-            let found = uses
-                .places_and_copies(None, &object, PLACES_SHOWN)
-                .pop()
-                .flatten();
             // An object that the pass does not know is not known to be unused.
             let doubt =
                 walk.index.has_gaps() || found.is_none() || (is_sequence && dynamic_sequence);

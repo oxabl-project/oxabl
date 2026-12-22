@@ -707,3 +707,23 @@ fn a_new_database_or_alias_takes_over_a_qualifier_that_was_a_table() {
         assert_eq!(report["diagnostics"]["affected"], 1, "{report:#}");
     }
 }
+
+// `wz` means the table of `dbb`. With `dba.wzb` gone as well it names nothing,
+// so it is a use of both dropped tables.
+#[test]
+fn the_uses_of_dropped_tables_are_those_that_break_when_all_are_gone() {
+    let holds = |name: &str| table(name, &["a"], &[]);
+    let base = Side::new(
+        &["dba", "dbb"],
+        &[
+            ("dba.df", &(holds("keep") + &holds("wzb"))),
+            ("dbb.df", &(dbb() + &holds("wz"))),
+        ],
+    );
+    let head = replaced(&replaced(&base, "dba.df", holds("keep")), "dbb.df", dbb());
+    let ws = Workspace::new(&base, &head, &[("a.p", "FIND FIRST wz.\n")]);
+    let (_, report) = ws.json();
+    for object in ["table dbb.wz", "table dba.wzb"] {
+        assert_eq!(uses(&report, object)["state"], "used", "{report:#}");
+    }
+}
