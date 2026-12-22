@@ -28,7 +28,7 @@ use serde_json::Value;
 
 use super::workers::json_list;
 use crate::common::openedge::{Target, unique_name};
-use crate::common::parity::{MULTI_DATABASE, isolated};
+use crate::common::parity::isolated;
 use crate::setup;
 
 const CASES: &str = "tests/build_openedge/schema/multi_database.cases";
@@ -470,7 +470,6 @@ impl Project<'_> {
 
     fn json(&self, args: &[&str]) -> Value {
         let output = isolated(env!("CARGO_BIN_EXE_oxabl"), &self.dir.host, self.home)
-            .env(MULTI_DATABASE, "1")
             .args(args)
             .output()
             .expect("oxabl runs");
