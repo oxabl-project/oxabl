@@ -163,3 +163,16 @@ fn a_word_short_of_a_lock_mode_is_still_a_name() {
     );
     assert_eq!(found, ["2 LINT0001 undefined symbol `exclusiv`"]);
 }
+
+#[test]
+fn an_ocx_event_procedure_has_a_name_of_three_parts() {
+    no_findings(
+        "procedure CtrlFrame.PSTimer.Tick:\n\
+         \x20 message \"tick\".\n\
+         end procedure.\n\
+         procedure CtrlFrame.TreeView.NodeClick .\n\
+         \x20 define input parameter hNode as com-handle no-undo.\n\
+         \x20 message hNode:Text.\n\
+         end procedure.\n",
+    );
+}

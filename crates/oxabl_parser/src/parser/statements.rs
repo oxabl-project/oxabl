@@ -3890,10 +3890,10 @@ impl Parser<'_> {
             name.span.end = end;
         }
 
-        // Dotted method-name suffix: e.g. "Procedure Dataset.Fill:" where Dataset is a keyword.
-        // Only consume a plain identifier or can_be_identifier that touches the period. Block
-        // keywords like END/WHEN/THEN must not be consumed here.
-        if self.check(Kind::Period) && self.period_is_field_access() {
+        // Dotted suffixes, as in `Dataset.Fill` and in the `frame.control.event` of an OCX
+        // event. Only a word that touches the period is a part, so that a period which
+        // opens the body is left.
+        while self.check(Kind::Period) && self.period_is_field_access() {
             self.advance(); // consume '.'
             let seg = self.advance();
             let suffix = seg.slice(self.source);
