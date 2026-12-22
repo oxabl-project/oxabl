@@ -57,8 +57,8 @@ const MAX_DIRECTORIES: usize = 50_000;
 /// The deepest package a walk reads.
 const MAX_DEPTH: usize = 32;
 
-/// The most bytes of a class file that the header scan reads: the header is
-/// among the first statements.
+/// The most bytes of a class file that the header scan lexes: the header is
+/// among the first statements. The whole file is read from the disk first.
 const HEAD_BYTES: usize = 64 * 1024;
 
 /// The most entries the session keeps. An entry per directory of the open
