@@ -1334,6 +1334,11 @@ fn impact_with_two_databases_takes_the_table_of_the_named_one() {
         files(table("ACCT", Some("DBA"))),
         ["dba.p", "runtime.p", "xx.p"]
     );
+    // `dictdb` is the first database.
+    assert_eq!(
+        files(table("acct", Some("dictdb"))),
+        ["dba.p", "runtime.p", "xx.p"]
+    );
     // `wz` is `dbb.wzc` today: a drop of `dba.wzb` makes it ambiguous.
     assert_eq!(files(table("wzb", Some("dba"))), ["wz.p"]);
     // One database holds the name, so it needs no database.

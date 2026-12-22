@@ -1804,10 +1804,13 @@ fn edge_name<'s>(
     holders: impl FnOnce() -> Vec<&'s str>,
 ) -> Result<String, String> {
     if let Some(database) = database {
-        if schema.database_named(&fold_atom(database)).is_none() {
-            return Err(format!("this workspace has no database named `{database}`"));
-        }
-        return Ok(format!("{database}.{name}"));
+        let id = schema
+            .database_named(&fold_atom(database))
+            .ok_or_else(|| format!("this workspace has no database named `{database}`"))?;
+        // The edges have the logical name, also of an alias.
+        let logical = schema.databases()[id.index()].name.as_ref();
+        let logical = logical.map_or(database, |found| found.as_str());
+        return Ok(format!("{logical}.{name}"));
     }
     if !schema.is_multi() {
         return Ok(name.to_string());
