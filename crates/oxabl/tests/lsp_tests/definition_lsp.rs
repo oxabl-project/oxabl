@@ -8,7 +8,7 @@ use crate::session;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
-use session::{Session, file_uri};
+use session::{Launch, Session, file_uri};
 
 const CONFIG: &str = "[workspace]\nname = \"navigation\"\n\
     [workspace.sources]\ninclude_paths = [\".\", \"lib\"]\n\
@@ -567,4 +567,137 @@ fn procedures_run_in_a_handle_of_no_single_program_have_no_location() {
         let found = definition(&mut session, &sched, SCHED, needle, 0);
         assert_eq!(found, Vec::<Value>::new(), "{why}: `{needle}`");
     }
+}
+
+/// `acct` is in `dba` and in `dbb`, `onlya` in `dba` only, and `audit` is a
+/// database with no file, which could hold any name.
+const TWO_CONFIG: &str = "[workspace]\nname = \"navigation\"\n\
+    [workspace.sources]\ninclude_paths = [\".\"]\n\
+    [workspace.schema]\nfiles = [\"db/dba.df\", \"db/dbb.df\"]\n\
+    [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n";
+
+const DBA: &str = "ADD TABLE \"acct\"\n  AREA \"Data\"\n\n\
+    ADD FIELD \"kb\" OF \"acct\" AS integer\n\n\
+    ADD TABLE \"onlya\"\n  AREA \"Data\"\n\n\
+    ADD FIELD \"ka\" OF \"onlya\" AS integer\n\n";
+
+const DBB: &str = "ADD TABLE \"acct\"\n  AREA \"Data\"\n\n\
+    ADD FIELD \"kb\" OF \"acct\" AS integer\n\n";
+
+struct TwoDatabases {
+    session: Session,
+    dir: tempfile::TempDir,
+}
+
+impl TwoDatabases {
+    fn new(config: &str) -> TwoDatabases {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in [
+            ("oxabl.toml", config),
+            ("db/dba.df", DBA),
+            ("db/dbb.df", DBB),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let launch = Launch {
+            env: &[("OXABL_TEST_MULTI_DATABASE", "1")],
+            ..Launch::default()
+        };
+        let params = json!({"capabilities": {}});
+        let (session, _) =
+            Session::launch_with(dir.path(), params, launch, |_| {}).await_initialize();
+        TwoDatabases { session, dir }
+    }
+
+    /// Open `text` as `name` and return its path.
+    fn open(&mut self, name: &str, text: &str) -> PathBuf {
+        let path = self.dir.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        self.session.open(&path, text);
+        path
+    }
+
+    /// Where definition goes from the `occurrence`th `needle`, as
+    /// `(database, line)`, sorted.
+    #[track_caller]
+    fn places(
+        &mut self,
+        file: &Path,
+        text: &str,
+        needle: &str,
+        occurrence: usize,
+    ) -> Vec<(&'static str, u64)> {
+        let found = definition(&mut self.session, file, text, needle, occurrence);
+        let mut places: Vec<_> = found
+            .iter()
+            .map(|location| {
+                let uri = location["uri"].as_str().unwrap_or_default();
+                let database = ["dba", "dbb"]
+                    .into_iter()
+                    .find(|name| uri.ends_with(&format!("/db/{name}.df")))
+                    .unwrap_or_else(|| panic!("`{needle}` went to {location}"));
+                (
+                    database,
+                    location["range"]["start"]["line"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        places.sort_unstable();
+        places
+    }
+}
+
+#[test]
+fn a_table_of_two_databases_goes_to_the_files_of_its_database() {
+    let text = "DEFINE BUFFER bAcct FOR dbb.acct.\n\
+        FOR EACH dbb.acct NO-LOCK:\n\
+        \x20   DISPLAY dbb.acct.kb.\n\
+        \x20   DISPLAY acct.kb.\n\
+        END.\n\
+        FIND FIRST dba.acct NO-LOCK.\n\
+        DISPLAY dba.acct.kb bAcct.kb.\n";
+    let mut ws = TwoDatabases::new(TWO_CONFIG);
+    let file = ws.open("bound.p", text);
+    // `ADD TABLE` of `acct` is line 0, `ADD FIELD "kb"` line 3.
+    for (needle, occurrence) in [("dbb.acct", 0), ("acct", 1), ("acct", 2), ("acct", 3)] {
+        assert_eq!(
+            ws.places(&file, text, needle, occurrence),
+            [("dbb", 0)],
+            "`{needle}` {occurrence}"
+        );
+    }
+    assert_eq!(ws.places(&file, text, "dba.acct", 0), [("dba", 0)]);
+    assert_eq!(ws.places(&file, text, "kb", 0), [("dbb", 3)]);
+    assert_eq!(ws.places(&file, text, "kb", 1), [("dbb", 3)]);
+    assert_eq!(ws.places(&file, text, "kb", 2), [("dba", 3)]);
+    assert_eq!(ws.places(&file, text, "kb", 3), [("dbb", 3)]);
+}
+
+#[test]
+fn an_ambiguous_table_goes_to_every_candidate() {
+    let text = "DEFINE TEMP-TABLE ttAcct NO-UNDO LIKE acct.\n\
+        FIND FIRST acct NO-LOCK.\n\
+        DISPLAY acct.kb.\n\
+        FIND FIRST dbb.onlya NO-LOCK.\n";
+    let mut ws = TwoDatabases::new(TWO_CONFIG);
+    let file = ws.open("ambiguous.p", text);
+    let both = [("dba", 0), ("dbb", 0)];
+    assert_eq!(ws.places(&file, text, "acct", 0), both);
+    assert_eq!(ws.places(&file, text, "acct", 1), both);
+    assert_eq!(ws.places(&file, text, "acct", 2), both);
+    assert_eq!(ws.places(&file, text, "kb", 0), [("dba", 3), ("dbb", 3)]);
+    // `dbb` has no `onlya`: no place.
+    assert_eq!(ws.places(&file, text, "onlya", 0), []);
+}
+
+#[test]
+fn a_name_that_a_database_with_no_file_could_hold_goes_to_the_known_table() {
+    let text = "FIND FIRST onlya NO-LOCK.\nDISPLAY onlya.ka.\n";
+    let config = TWO_CONFIG.replace("\"dbb\"]\n", "\"dbb\", \"audit\"]\n");
+    let mut ws = TwoDatabases::new(&config);
+    let file = ws.open("uncertain.p", text);
+    assert_eq!(ws.places(&file, text, "onlya", 0), [("dba", 5)]);
+    assert_eq!(ws.places(&file, text, "ka", 0), [("dba", 8)]);
 }

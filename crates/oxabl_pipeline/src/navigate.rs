@@ -33,7 +33,8 @@ use oxabl_schema::{FieldResolution, TableId};
 use oxabl_semantic::builtin::{BuiltinMemberKind, BuiltinNameId, BuiltinTypeId, Catalog};
 use oxabl_semantic::{
     ClassResolution, ImportContext, IndexName, IndexedFileId, Resolution, ScopeKind, Semantic,
-    SiteTarget, SourceContext, SymbolFlags, SymbolId, SymbolKind, UnresolvedReason,
+    SiteTarget, SourceContext, SymbolFlags, SymbolId, SymbolKind, TableResolution,
+    UnresolvedReason,
 };
 use oxabl_workspace::is_include_fragment;
 
@@ -432,12 +433,81 @@ impl Navigation<'_, '_> {
     /// is the analysed file or an include its expansion read. Empty when the
     /// name has none, or the offset is on no name.
     pub fn definitions(&self, file: &Path, offset: u32) -> Vec<Target> {
-        dedupe(
+        let found = dedupe(
             self.keys_at(file, offset)
                 .into_iter()
                 .map(Key::into_target)
                 .collect(),
-        )
+        );
+        if found.is_empty() {
+            return self.unsettled_definitions(file, offset);
+        }
+        found
+    }
+
+    /// Where a record name that no one table answers goes, in a schema of two
+    /// or more databases: every candidate of an ambiguous name, and the table
+    /// that the known databases give for an uncertain one. A field read
+    /// through such a name goes to that field of each.
+    fn unsettled_definitions(&self, file: &Path, offset: u32) -> Vec<Target> {
+        if !self.run.config().schema.is_multi() {
+            return Vec::new();
+        }
+        let file = search::normalize_lexically(file);
+        for at in [Some(offset), offset.checked_sub(1)].into_iter().flatten() {
+            let Some(virt) = self.expanded_at(&file, at) else {
+                continue;
+            };
+            if let Some(tables) =
+                self.unsettled_tables(|span| span.start <= virt && virt < span.end)
+            {
+                return dedupe(
+                    tables
+                        .into_iter()
+                        .filter_map(|table| self.table_target(table))
+                        .collect(),
+                );
+            }
+            let sites = self.model.semantic.symbols.sites();
+            for site in self.site_index().holding(virt).map(|at| &sites[at]) {
+                // `record.field`: the record name ends just before the dot.
+                let Some(dot) = site.span.start.checked_sub(1) else {
+                    continue;
+                };
+                let (Some(name), Some(tables)) = (
+                    self.text(site.span),
+                    self.unsettled_tables(|span| span.end == dot),
+                ) else {
+                    continue;
+                };
+                return dedupe(
+                    tables
+                        .into_iter()
+                        .flat_map(|table| self.field_target(table, name))
+                        .collect(),
+                );
+            }
+        }
+        Vec::new()
+    }
+
+    /// The tables of the record name whose span `is_wanted`, when the name is
+    /// ambiguous or uncertain.
+    fn unsettled_tables(
+        &self,
+        is_wanted: impl Fn(&Span) -> bool,
+    ) -> Option<Vec<oxabl_schema::TableId>> {
+        let (_, (resolution, _)) = self
+            .model
+            .semantic
+            .table_resolutions
+            .iter()
+            .find(|(span, _)| is_wanted(span))?;
+        match resolution {
+            TableResolution::Uncertain { best, .. } => Some(vec![*best]),
+            TableResolution::Ambiguous { candidates, .. } => Some(candidates.to_vec()),
+            TableResolution::One(_) | TableResolution::NotKnown { .. } => None,
+        }
     }
 
     /// [`definitions`](Self::definitions), and for a built-in `OpenEdge.*` or `Ccs.*` type or
