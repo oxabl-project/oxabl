@@ -11,7 +11,8 @@ use crate::completion;
 use std::collections::BTreeSet;
 
 use completion::{
-    Answer, Case, FIELD, Files, List, SHOP_DF, SNIPPET, STRUCT, VARIABLE, documentation, new_text,
+    Answer, Case, FIELD, Files, List, MODULE, SHOP_DF, SNIPPET, STRUCT, VARIABLE, documentation,
+    new_text,
 };
 use serde_json::{Value, json};
 
@@ -410,4 +411,144 @@ fn the_server_snippets_offer_the_tables_up_to_thirty() {
     let text = new_text(answer.list().item(SNIPPET, "find")).to_string();
     assert!(text.contains("${1:Customer}"), "{text}");
     assert!(!text.contains("${1|"), "{text}");
+}
+
+const CRM_DF: &str = "ADD TABLE \"Customer\"
+  AREA \"Data\"
+
+ADD FIELD \"Segment\" OF \"Customer\" AS character
+
+ADD TABLE \"Lead\"
+  AREA \"Data\"
+
+ADD FIELD \"LeadNum\" OF \"Lead\" AS integer
+
+";
+
+/// Two databases that both have a table `Customer`.
+fn two_copies() -> Files {
+    Files::config_a(Case::Upper)
+        .file(
+            "oxabl.toml",
+            "[workspace]\nname = \"complete\"\n\
+             [workspace.sources]\ninclude_paths = [\".\"]\n\
+             [workspace.schema]\nfiles = [\"db/shop.df\", \"db/crm.df\"]\n\
+             [workspace.preprocessor]\ndatabases = [\"shop\", \"crm\"]\n\
+             [workspace.style]\nkeyword_case = \"Uppercase\"\n",
+        )
+        .file("db/crm.df", CRM_DF)
+}
+
+fn ask_multi(marked: &str) -> Answer {
+    two_copies().start_multi().complete("main.p", marked)
+}
+
+/// The `(detail, inserted text)` of each table item named `label`.
+fn tables_named(list: &List, label: &str) -> BTreeSet<(String, String)> {
+    list.items
+        .iter()
+        .filter(|i| i["kind"].as_u64() == Some(STRUCT) && completion::label(i) == label)
+        .map(|i| {
+            let detail = i["detail"].as_str().unwrap_or_default().to_string();
+            (detail, new_text(i).to_string())
+        })
+        .collect()
+}
+
+fn pairs(wanted: &[(&str, &str)]) -> BTreeSet<(String, String)> {
+    wanted
+        .iter()
+        .map(|(detail, insert)| (detail.to_string(), insert.to_string()))
+        .collect()
+}
+
+#[test]
+fn a_table_name_of_two_databases_is_two_items_that_insert_the_qualified_name() {
+    let answer = ask_multi("FIND FIRST |");
+    let list = answer.list();
+    assert_eq!(
+        tables_named(list, "Customer"),
+        pairs(&[
+            ("Database table, shop", "shop.Customer"),
+            ("Database table, crm", "crm.Customer"),
+        ])
+    );
+    assert_eq!(
+        tables_named(list, "Lead"),
+        pairs(&[("Database table, crm", "Lead")])
+    );
+    list.contains(MODULE, &["shop", "crm"]);
+}
+
+#[test]
+fn a_bound_table_name_is_inserted_plain_for_the_table_it_means() {
+    let answer = ask_multi("FIND FIRST crm.Customer.\nFIND NEXT |");
+    assert_eq!(
+        tables_named(answer.list(), "Customer"),
+        pairs(&[
+            ("Database table, shop", "shop.Customer"),
+            ("Database table, crm", "Customer"),
+        ])
+    );
+
+    let answer = ask_multi("FIND FIRST crm.Customer.\nDISPLAY Customer.|");
+    exactly(answer.list(), &[(FIELD, "Segment")]);
+
+    // The statement is after the cursor: the name is not bound yet.
+    let answer = ask_multi("FIND NEXT |.\nFIND FIRST crm.Customer.");
+    assert_eq!(
+        tables_named(answer.list(), "Customer"),
+        pairs(&[
+            ("Database table, shop", "shop.Customer"),
+            ("Database table, crm", "crm.Customer"),
+        ])
+    );
+}
+
+#[test]
+fn a_temp_table_of_the_name_makes_the_table_name_qualified() {
+    let answer = ask_multi("DEFINE TEMP-TABLE Lead FIELD n AS INTEGER.\nDEFINE BUFFER b FOR |");
+    assert_eq!(
+        tables_named(answer.list(), "Lead")
+            .into_iter()
+            .filter(|(detail, _)| detail.starts_with("Database"))
+            .collect::<BTreeSet<_>>(),
+        pairs(&[("Database table, crm", "crm.Lead")])
+    );
+}
+
+#[test]
+fn the_fields_after_a_table_name_of_two_databases() {
+    let answer = ask_multi("DISPLAY crm.Customer.|");
+    exactly(answer.list(), &[(FIELD, "Segment")]);
+
+    let answer = ask_multi("FIND FIRST crm.|");
+    exactly(answer.list(), &[(STRUCT, "Customer"), (STRUCT, "Lead")]);
+
+    // The plain name is ambiguous: it has no fields.
+    ask_multi("DISPLAY Customer.|").assert_null();
+}
+
+#[test]
+fn the_server_snippets_write_an_ambiguous_table_qualified() {
+    let answer = ask_multi("|");
+    let text = new_text(answer.list().item(SNIPPET, "find")).to_string();
+    assert!(
+        text.contains("${1|crm.Customer,Item,Lead,Order,shop.Customer|}"),
+        "{text}"
+    );
+}
+
+/// An unqualified metaschema name is the table of `DICTDB`, so it is never
+/// ambiguous.
+#[test]
+fn a_metaschema_table_of_two_databases_is_one_item_with_the_plain_name() {
+    let answer = ask_multi("FIND FIRST _Fil|");
+    assert_eq!(
+        tables_named(answer.list(), "_File"),
+        pairs(&[("Database table", "_File")])
+    );
+
+    let answer = ask_multi("DISPLAY crm._File.|");
+    assert!(answer.list().find(FIELD, "_File-Name").is_some());
 }
