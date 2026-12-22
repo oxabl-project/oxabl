@@ -4,15 +4,15 @@
 
 use std::path::Path;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use crate::wait::{Deadline, HANG_LIMIT};
 use lsp_server::{Connection, Message, Notification, Request, RequestId, Response};
 use lsp_types::{PublishDiagnosticsParams, Uri};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const WINDOW: Duration = Duration::from_millis(40);
-const WAIT: Duration = Duration::from_secs(5);
 
 /// One unused variable (LINT0002) and layout the formatter changes.
 const UNUSED: &str = "DO:\nDEFINE VARIABLE x AS INTEGER NO-UNDO.\nEND.\n";
@@ -100,7 +100,7 @@ impl Client {
             )))
             .unwrap();
         loop {
-            let message = self.connection.receiver.recv_timeout(WAIT).unwrap();
+            let message = self.connection.receiver.recv_timeout(HANG_LIMIT).unwrap();
             if let Some(response) = self.take(message)
                 && response.id == id
             {
@@ -126,10 +126,13 @@ impl Client {
         if !self.publishes.is_empty() {
             return Some(self.publishes.remove(0));
         }
-        let deadline = Instant::now() + timeout;
+        let deadline = Deadline::after(timeout);
         loop {
-            let left = deadline.checked_duration_since(Instant::now())?;
-            let message = self.connection.receiver.recv_timeout(left).ok()?;
+            let message = self
+                .connection
+                .receiver
+                .recv_timeout(deadline.left()?)
+                .ok()?;
             self.take(message);
             if !self.publishes.is_empty() {
                 return Some(self.publishes.remove(0));
@@ -138,7 +141,8 @@ impl Client {
     }
 
     fn publish(&mut self) -> PublishDiagnosticsParams {
-        self.publish_within(WAIT).expect("a publishDiagnostics")
+        self.publish_within(HANG_LIMIT)
+            .expect("a publishDiagnostics")
     }
 
     /// The edits `textDocument/formatting` answers with.
@@ -415,10 +419,10 @@ fn effect_lenses_follow_the_diagnostics_switch() {
     assert!(init["capabilities"].get("codeLensProvider").is_some());
     let uri = client.open(&root.path().join("main.p"), LENS_SOURCE);
     let params = json!({"textDocument": {"uri": uri.as_str()}});
-    let deadline = Instant::now() + WAIT;
+    let deadline = Deadline::after(HANG_LIMIT);
     let lenses = loop {
         let lenses = client.request("textDocument/codeLens", params.clone());
-        if lenses != json!([]) || Instant::now() >= deadline {
+        if lenses != json!([]) || deadline.left().is_none() {
             break lenses;
         }
         thread::sleep(Duration::from_millis(10));
@@ -434,8 +438,8 @@ fn effect_lenses_follow_the_diagnostics_switch() {
     );
     let uri = client.open(&root.path().join("main.p"), LENS_SOURCE);
     let params = json!({"textDocument": {"uri": uri.as_str()}});
-    let deadline = Instant::now() + Duration::from_secs(1);
-    while Instant::now() < deadline {
+    let window = Deadline::after(Duration::from_secs(1));
+    while window.left().is_some() {
         assert_eq!(
             client.request("textDocument/codeLens", params.clone()),
             json!([])

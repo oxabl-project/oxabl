@@ -14,6 +14,8 @@ use oxabl_daemon_protocol::{
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::common::wait;
+
 struct Fixture {
     root: tempfile::TempDir,
     base: PathBuf,
@@ -790,14 +792,9 @@ fn freshness(dispatch: &Dispatch, host: &SessionHost, client: &mut ClientContext
 }
 
 fn wait_for_ready(dispatch: &Dispatch, host: &SessionHost, client: &mut ClientContext) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while freshness(dispatch, host, client) != IndexState::Ready {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the pass never landed once the session settled"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    wait::until("the pass lands once the session settles", || {
+        freshness(dispatch, host, client) == IndexState::Ready
+    });
 }
 
 /// A schema change that lands while a pass runs must not be overwritten by that
@@ -927,18 +924,7 @@ fn freshness_starts_the_first_workspace_pass() {
     let first = freshness_response(&dispatch, &host, &mut client);
     assert!(matches!(first.freshness.state, IndexState::Indexing { .. }));
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    loop {
-        let current = freshness_response(&dispatch, &host, &mut client);
-        if current.freshness.state == IndexState::Ready {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the pass did not finish"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    wait_for_ready(&dispatch, &host, &mut client);
 }
 
 // ---------------------------------------------------------------------------

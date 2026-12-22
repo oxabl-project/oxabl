@@ -15,6 +15,7 @@
 //! behavior — a dropped cancelled result — can fail it.
 
 use crate::support;
+use crate::wait::{Deadline, HANG_LIMIT};
 
 use std::str::FromStr;
 use std::thread;
@@ -113,13 +114,9 @@ fn await_publish(
     version: i32,
     timeout: Duration,
 ) -> Option<PublishDiagnosticsParams> {
-    let deadline = std::time::Instant::now() + timeout;
+    let deadline = Deadline::after(timeout);
     loop {
-        let now = std::time::Instant::now();
-        if now >= deadline {
-            return None;
-        }
-        match client.receiver.recv_timeout(deadline - now) {
+        match client.receiver.recv_timeout(deadline.left()?) {
             Ok(Message::Notification(n)) if n.method == "textDocument/publishDiagnostics" => {
                 let params: PublishDiagnosticsParams = serde_json::from_value(n.params).unwrap();
                 if &params.uri == uri && params.version == Some(version) {
@@ -163,7 +160,7 @@ fn an_edit_in_another_buffer_does_not_leave_this_one_stale() {
     did_open(&client, &a, a_text);
     did_open(&client, &b, &b_clean);
     assert!(
-        await_publish(&client, &b, 1, Duration::from_secs(10)).is_some(),
+        await_publish(&client, &b, 1, HANG_LIMIT).is_some(),
         "the open of the quiet buffer publishes"
     );
 
@@ -183,7 +180,7 @@ fn an_edit_in_another_buffer_does_not_leave_this_one_stale() {
 
     // B was edited once and never touched again: it must still receive fresh
     // diagnostics for that edit.
-    let published = await_publish(&client, &b, 2, Duration::from_secs(20))
+    let published = await_publish(&client, &b, 2, HANG_LIMIT)
         .expect("the cancelled buffer must be recomputed and published without another edit");
     assert!(
         published

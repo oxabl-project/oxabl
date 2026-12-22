@@ -5,9 +5,10 @@
 //! through this crate's dev-dependencies). All fixtures are synthetic ABL.
 
 use crate::support;
+use crate::wait::{Deadline, HANG_LIMIT};
 
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use lsp_server::{Connection, Message, Notification, Request, RequestId};
 use oxabl_common::panic_sites;
@@ -32,10 +33,10 @@ fn notify(client: &Connection, method: &str, params: Value) {
     );
 }
 
-/// The next `textDocument/inactiveRegions` for `version`, or `None` in 10 s.
+/// The next `textDocument/inactiveRegions` for `version`, or `None` when the wait ends.
 fn regions_for(client: &Connection, version: i32) -> Option<Value> {
-    let end = Instant::now() + Duration::from_secs(10);
-    while let Some(left) = end.checked_duration_since(Instant::now()) {
+    let end = Deadline::after(HANG_LIMIT);
+    while let Some(left) = end.left() {
         let Ok(Message::Notification(n)) = client.receiver.recv_timeout(left) else {
             continue;
         };
@@ -202,9 +203,9 @@ fn a_root_whose_analysis_panics_clears_the_includes_regions() {
         "textDocument/didOpen",
         json!({"textDocument": {"uri": format!("{root}/root.p"), "languageId": "abl", "version": 1, "text": text}}),
     );
-    let end = Instant::now() + Duration::from_secs(10);
+    let end = Deadline::after(HANG_LIMIT);
     let mut cleared = false;
-    while let Some(left) = end.checked_duration_since(Instant::now()) {
+    while let Some(left) = end.left() {
         let Ok(Message::Notification(n)) = client.receiver.recv_timeout(left) else {
             continue;
         };

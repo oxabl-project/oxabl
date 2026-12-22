@@ -14,6 +14,7 @@
 //! `OXABL-TEST-PANIC:<site>` in a comment. All fixtures are synthetic ABL.
 
 use crate::support;
+use crate::wait::{Deadline, HANG_LIMIT};
 
 use std::str::FromStr;
 use std::thread;
@@ -29,7 +30,6 @@ use lsp_types::{
 use oxabl_common::panic_sites;
 
 const WINDOW: Duration = Duration::from_millis(80);
-const WAIT: Duration = Duration::from_secs(2);
 
 /// A buffer that panics at `site`, wrapped in an ABL block comment so the text
 /// is otherwise ordinary source. The unused variable would yield LINT0002 if
@@ -118,13 +118,9 @@ fn change(client: &Connection, uri: &Uri, version: i32, text: &str) {
 }
 
 fn recv_publish(client: &Connection, timeout: Duration) -> Option<PublishDiagnosticsParams> {
-    let deadline = std::time::Instant::now() + timeout;
+    let deadline = Deadline::after(timeout);
     loop {
-        let now = std::time::Instant::now();
-        if now >= deadline {
-            return None;
-        }
-        match client.receiver.recv_timeout(deadline - now) {
+        match client.receiver.recv_timeout(deadline.left()?) {
             Ok(Message::Notification(n)) if n.method == "textDocument/publishDiagnostics" => {
                 return Some(serde_json::from_value(n.params).unwrap());
             }
@@ -145,11 +141,10 @@ fn shutdown(client: &Connection) {
             params: serde_json::Value::Null,
         }))
         .unwrap();
-    let deadline = std::time::Instant::now() + WAIT;
+    let deadline = Deadline::after(HANG_LIMIT);
     loop {
-        let now = std::time::Instant::now();
-        assert!(now < deadline, "server never answered `shutdown`");
-        if let Ok(Message::Response(_)) = client.receiver.recv_timeout(deadline - now) {
+        let left = deadline.left().expect("server never answered `shutdown`");
+        if let Ok(Message::Response(_)) = client.receiver.recv_timeout(left) {
             break;
         }
     }
@@ -170,10 +165,9 @@ fn recv_publish_for(
     uri: &Uri,
     timeout: Duration,
 ) -> Option<PublishDiagnosticsParams> {
-    let deadline = std::time::Instant::now() + timeout;
+    let deadline = Deadline::after(timeout);
     loop {
-        let remaining = deadline.checked_duration_since(std::time::Instant::now())?;
-        let published = recv_publish(client, remaining)?;
+        let published = recv_publish(client, deadline.left()?)?;
         if &published.uri == uri {
             return Some(published);
         }
@@ -206,7 +200,7 @@ fn main_loop_survives_a_panic_during_diagnostics() {
     // notifications in order, so a publish for `bad` would mean the injected
     // panic never fired and this test proves nothing.
     let published =
-        recv_publish(&client, WAIT).expect("the server must still publish after a panic");
+        recv_publish(&client, HANG_LIMIT).expect("the server must still publish after a panic");
     assert_eq!(
         published.uri, good,
         "the panicking buffer must not publish diagnostics"
@@ -244,8 +238,8 @@ fn main_loop_survives_a_panic_in_buffer_dependencies() {
     open(&client, &good, GOOD_SOURCE);
     // A dependencies panic aborts the guarded closure before the diagnostics it
     // computed can be published, so again the first publish must be `good`'s.
-    let published =
-        recv_publish(&client, WAIT).expect("a dependencies panic must not kill the loop either");
+    let published = recv_publish(&client, HANG_LIMIT)
+        .expect("a dependencies panic must not kill the loop either");
     assert_eq!(published.uri, good);
     assert!(has_lint(&published, "LINT0002"));
 
@@ -267,7 +261,7 @@ fn worker_keeps_publishing_other_buffers_after_a_panic() {
     // debounced worker path rather than the immediate open path.
     let bad = Uri::from_str("file:///panic-worker.p").unwrap();
     open(&client, &bad, GOOD_SOURCE);
-    recv_publish_for(&client, &bad, WAIT).expect("the clean open publishes");
+    recv_publish_for(&client, &bad, HANG_LIMIT).expect("the clean open publishes");
     change(
         &client,
         &bad,
@@ -280,7 +274,7 @@ fn worker_keeps_publishing_other_buffers_after_a_panic() {
     // unaffected.
     let good = Uri::from_str("file:///worker-sibling.p").unwrap();
     open(&client, &good, GOOD_SOURCE);
-    let published = recv_publish(&client, WAIT)
+    let published = recv_publish(&client, HANG_LIMIT)
         .expect("a worker panic must not stop other buffers from publishing");
     assert_eq!(
         published.uri, good,
@@ -318,7 +312,7 @@ fn the_panicking_buffer_recovers_when_edited_back() {
 
     // Edit the marker away; the debounced recompute must now succeed.
     change(&client, &uri, 2, GOOD_SOURCE);
-    let published = recv_publish_for(&client, &uri, WAIT)
+    let published = recv_publish_for(&client, &uri, HANG_LIMIT)
         .expect("the same buffer must analyze again after its panic");
     assert!(
         has_lint(&published, "LINT0002"),
@@ -362,11 +356,10 @@ fn formatting_returns_no_edits_when_the_formatter_panics() {
         }))
         .unwrap();
 
-    let deadline = std::time::Instant::now() + WAIT;
+    let deadline = Deadline::after(HANG_LIMIT);
     let edits: Vec<TextEdit> = loop {
-        let now = std::time::Instant::now();
-        assert!(now < deadline, "no formatting response arrived");
-        match client.receiver.recv_timeout(deadline - now) {
+        let left = deadline.left().expect("no formatting response arrived");
+        match client.receiver.recv_timeout(left) {
             Ok(Message::Response(resp)) if resp.id == RequestId::from(7) => {
                 assert!(resp.error.is_none(), "formatting must not error: {resp:?}");
                 break serde_json::from_value(resp.result.unwrap_or(serde_json::Value::Null))
@@ -406,11 +399,10 @@ fn document_symbol_fails_the_request_when_the_outline_panics() {
         }))
         .unwrap();
 
-    let deadline = std::time::Instant::now() + WAIT;
+    let deadline = Deadline::after(HANG_LIMIT);
     loop {
-        let now = std::time::Instant::now();
-        assert!(now < deadline, "no documentSymbol response arrived");
-        match client.receiver.recv_timeout(deadline - now) {
+        let left = deadline.left().expect("no documentSymbol response arrived");
+        match client.receiver.recv_timeout(left) {
             Ok(Message::Response(resp)) if resp.id == RequestId::from(7) => {
                 let error = resp
                     .error
@@ -466,11 +458,10 @@ fn folding_and_selection_fail_the_request_when_the_syntax_pass_panics() {
             }))
             .unwrap();
 
-        let deadline = std::time::Instant::now() + WAIT;
+        let deadline = Deadline::after(HANG_LIMIT);
         loop {
-            let now = std::time::Instant::now();
-            assert!(now < deadline, "no {method} response arrived");
-            match client.receiver.recv_timeout(deadline - now) {
+            let left = deadline.left().expect("no {method} response arrived");
+            match client.receiver.recv_timeout(left) {
                 Ok(Message::Response(resp)) if resp.id == RequestId::from(id) => {
                     let error = resp
                         .error
