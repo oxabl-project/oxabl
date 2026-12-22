@@ -685,3 +685,25 @@ fn a_new_file_of_a_database_that_had_one_is_no_layout_change() {
     assert!(layout_paths(&report).is_empty(), "{report:#}");
     assert_eq!(report["changes"], 1, "{report:#}");
 }
+
+// `dbb.fa` is the field `fa` of the table `dbb` of `dba` until `dbb` is also a
+// database name.
+#[test]
+fn a_new_database_or_alias_takes_over_a_qualifier_that_was_a_table() {
+    let dba = dba() + &table("dbb", &["fa"], &[]);
+    let base = Side::new(
+        &["dba", "dbc"],
+        &[("dba.df", &dba), ("dbc.df", &table("other", &["o"], &[]))],
+    );
+    let mut with_file = base.clone();
+    with_file.databases = &["dba", "dbc", "dbb"];
+    with_file.files.push(("dbb.df", table("fa", &["x"], &[])));
+    let no_file = reordered(&base, &["dba", "dbc", "dbb"]);
+    let alias = base.clone().aliases("dbb = \"dbc\"");
+    for head in [with_file, no_file, alias] {
+        let ws = Workspace::new(&base, &head, &[("a.p", "DISPLAY dbb.fa.\n")]);
+        let (_, report) = ws.json();
+        assert_eq!(layout_paths(&report), ["a.p"], "{report:#}");
+        assert_eq!(report["diagnostics"]["affected"], 1, "{report:#}");
+    }
+}

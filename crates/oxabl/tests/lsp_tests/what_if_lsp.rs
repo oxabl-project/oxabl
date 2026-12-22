@@ -333,3 +333,50 @@ fn a_new_text_of_a_configured_file_needs_no_database_and_a_delta_does() {
         assert!(got.contains(message), "{answer}");
     }
 }
+
+#[test]
+fn a_change_of_a_shared_file_reaches_the_uses_of_each_of_its_databases() {
+    let dir = tempfile::Builder::new().prefix("wi-").tempdir().unwrap();
+    let write = |name: &str, text: &str| {
+        std::fs::write(dir.path().join(name), text).unwrap();
+    };
+    write(
+        "oxabl.toml",
+        "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+         [workspace.schema]\nfiles = [\"app.df\"]\n\
+         [workspace.schema.database]\n\"app.df\" = [\"live\", \"archive\"]\n\
+         [workspace.preprocessor]\ndatabases = [\"live\", \"archive\"]\n",
+    );
+    write("app.df", &one_field("acct", "ka"));
+    write("live.p", "FIND FIRST live.acct.\nDISPLAY live.acct.ka.\n");
+    write(
+        "arch.p",
+        "FIND FIRST archive.acct.\nDISPLAY archive.acct.ka.\n",
+    );
+    let root = oxabl_common::canonical_path(dir.path()).unwrap();
+    let launch = Launch {
+        env: &[("OXABL_TEST_MULTI_DATABASE", "1")],
+        ..Launch::default()
+    };
+    let capabilities = json!({"capabilities": {}});
+    let (mut session, _) =
+        Session::launch_with(&root, capabilities, launch, |_| {}).await_initialize();
+    for params in [
+        json!({"files": [{
+            "path": root.join("app.df").to_string_lossy(),
+            "text": one_field("acct", "kz"),
+        }]}),
+        json!({
+            "delta": "DROP FIELD \"ka\" OF \"acct\"\n",
+            "deltaDatabases": ["live", "archive"],
+        }),
+    ] {
+        let result = answered(&mut session, params);
+        let changed = changes(&result);
+        for name in ["live.acct.ka", "archive.acct.ka"] {
+            let dropped = (name.to_string(), "removed".to_string());
+            assert!(changed.contains(&dropped), "{result:#}");
+        }
+        assert_eq!(compared_of(&result), ["arch.p", "live.p"], "{result:#}");
+    }
+}
