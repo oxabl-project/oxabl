@@ -4,6 +4,7 @@
 //! `Invariant` advises moving the read, so it is claimed only for operands the
 //! loop visibly leaves alone. Every other shape of operand is no answer.
 
+use std::cell::RefCell;
 use std::ops::Range;
 
 use oxabl_ast::Span;
@@ -30,6 +31,11 @@ struct LoopFacts {
     positioned: Vec<(BufferId, u32)>,
     /// The `WHERE` token ranges of the reads in the loop.
     criteria: Vec<Range<usize>>,
+    /// The buffers whose record a statement of the loop may change.
+    changed: FxHashSet<BufferId>,
+    /// By folded name, whether the loop names a variable only in search
+    /// criteria. Read once for each name, because it walks the whole loop.
+    criteria_only: RefCell<FxHashMap<String, bool>>,
     /// Code the loop calls may change any variable or table.
     calls: bool,
 }
@@ -194,7 +200,12 @@ impl<'a> LoopKeys<'a> {
         {
             return (next, Operand::Fixed);
         }
-        let untouched = variable && self.only_in_criteria(facts, &name);
+        let untouched = variable
+            && *facts
+                .criteria_only
+                .borrow_mut()
+                .entry(word)
+                .or_insert_with(|| self.only_in_criteria(facts, &name));
         (
             next,
             if untouched {
@@ -217,7 +228,7 @@ impl<'a> LoopKeys<'a> {
             Operand::Fixed
         } else if positions(facts, r.buffer, search.read.at.start) {
             Operand::Row(name)
-        } else if self.changes(facts.span, r.buffer) {
+        } else if facts.changed.contains(&r.buffer) {
             Operand::Unknown
         } else {
             Operand::Fixed
@@ -228,16 +239,6 @@ impl<'a> LoopKeys<'a> {
         let refs = self.scopes.references();
         let from = refs.partition_point(|r| r.at.start < at.start);
         refs[from..].iter().find(|r| r.at.end <= at.end)
-    }
-
-    /// Whether a statement of the loop may change the record in `buffer`.
-    fn changes(&self, span: Span, buffer: BufferId) -> bool {
-        let refs = self.scopes.references();
-        let from = refs.partition_point(|r| r.at.start < span.start);
-        refs[from..]
-            .iter()
-            .take_while(|r| r.at.start < span.end)
-            .any(|r| r.buffer == buffer && (r.write.is_some() || r.passed || r.opaque))
     }
 
     /// Whether the loop names the variable only in search criteria, which
@@ -256,33 +257,36 @@ impl<'a> LoopKeys<'a> {
     fn repeats(&self, search: &Search<'_>, facts: &LoopFacts) -> bool {
         let read = search.read;
         let span = facts.span;
-        let inside = |at: u32| span.start <= at && at < span.end;
         let no_lock =
             read.kind == ReadKind::CanFind || matches!(read.lock, Lock::Explicit(LockMode::NoLock));
         let moves = matches!(search.find, Some(FindForm::Next | FindForm::Prev));
-        let writes = self.scopes.updates().iter().any(|u| {
-            inside(u.update.at.start)
-                && u.update
+        if !no_lock || moves || facts.calls {
+            return false;
+        }
+        let writes = within(self.scopes.updates(), span, |u| u.update.at.start)
+            .iter()
+            .any(|u| {
+                u.update
                     .buffer
                     .is_none_or(|b| same_table(&self.scopes.buffer(b).table, &read.table))
-        });
-        let unknown_writes = self
-            .scopes
-            .write_unknowns()
-            .iter()
-            .any(|w| inside(w.unknown.at.start));
-        let dynamic = self.dynamic.iter().any(|&at| inside(at));
-        let shared_buffer = read
-            .buffer
-            .is_some_and(|b| positions(facts, b, read.at.start) || self.changes(facts.span, b));
-        no_lock
-            && !moves
-            && !facts.calls
-            && !writes
-            && !unknown_writes
-            && !dynamic
-            && !shared_buffer
+            });
+        let unknown_writes = within(self.scopes.write_unknowns(), span, |w| w.unknown.at.start);
+        let shared_buffer = || {
+            read.buffer
+                .is_some_and(|b| positions(facts, b, read.at.start) || facts.changed.contains(&b))
+        };
+        !writes
+            && unknown_writes.is_empty()
+            && within(&self.dynamic, span, |&at| at).is_empty()
+            && !shared_buffer()
     }
+}
+
+/// The part of `items`, which are in source order, that starts in `span`.
+fn within<T>(items: &[T], span: Span, at: impl Fn(&T) -> u32) -> &[T] {
+    let from = items.partition_point(|item| at(item) < span.start);
+    let rest = &items[from..];
+    &rest[..rest.partition_point(|item| at(item) < span.end)]
 }
 
 /// Whether a read of the loop, other than the one at `except`, moves `buffer`.
@@ -306,10 +310,9 @@ fn loop_facts(
     reader: &Reader<'_>,
     calls: &FileCalls,
 ) -> LoopFacts {
-    let inside = |at: u32| span.start <= at && at < span.end;
     let mut positioned = Vec::new();
     let mut criteria = Vec::new();
-    for read in scopes.reads().iter().filter(|r| inside(r.at.start)) {
+    for read in within(scopes.reads(), span, |r| r.at.start) {
         if let Some(buffer) = read.buffer {
             positioned.push((buffer, read.at.start));
         }
@@ -323,8 +326,14 @@ fn loop_facts(
     }
     LoopFacts {
         span,
+        changed: within(scopes.references(), span, |r| r.at.start)
+            .iter()
+            .filter(|r| r.write.is_some() || r.passed || r.opaque)
+            .map(|r| r.buffer)
+            .collect(),
+        criteria_only: RefCell::default(),
         positioned,
         criteria,
-        calls: calls.truncated || calls.sites.iter().any(|c| inside(c.at.start)),
+        calls: calls.truncated || !within(&calls.sites, span, |c| c.at.start).is_empty(),
     }
 }
