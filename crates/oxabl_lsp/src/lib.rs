@@ -584,6 +584,10 @@ fn find_or_start_daemon(
                     // Described before the signal: a daemon that has exited no longer
                     // shows that its executable was replaced.
                     let described = mismatch_message(&registration, root);
+                    oxabl_common::hold_if_injected(
+                        oxabl_common::panic_sites::LSP_STOP,
+                        &root.to_string_lossy(),
+                    );
                     match oxabl_daemon::stop_daemon(&registration, false) {
                         Ok(()) => {
                             notices.push(format!(
@@ -606,6 +610,11 @@ fn find_or_start_daemon(
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             busy = Some(not_stopped(&registration, root, &error));
+                        }
+                        // Another client stopped it since it was discovered, and its
+                        // replacement listens: look again.
+                        Err(_) if oxabl_daemon::process_has_ended(registration.pid) => {
+                            quiet_until = Instant::now() + START_QUIET;
                         }
                         Err(error) => {
                             return Err(mismatch(not_stopped(&registration, root, &error)));

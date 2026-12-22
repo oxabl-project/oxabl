@@ -610,8 +610,7 @@ fn an_editor_replaces_a_daemon_of_another_build_of_the_same_version() {
 }
 
 /// Two builds of the `oxabl` binary and one root whose path holds the client of the
-/// newer build for some seconds between the stop of the older daemon and the start of
-/// its own, which is when a restarted older client can take the start lock.
+/// newer build for some seconds at one step of a take-over.
 struct TwoBuilds {
     _parent: tempfile::TempDir,
     cache: tempfile::TempDir,
@@ -622,14 +621,15 @@ struct TwoBuilds {
 }
 
 impl TwoBuilds {
-    fn new() -> Self {
+    /// `hold` is the site and the time, such as `lsp.takeover@5000`.
+    fn new(hold: &str) -> Self {
         let parent = tempfile::tempdir().expect("a parent directory");
         let cache = tempfile::tempdir().expect("a cache root");
-        let root = parent.path().join(if cfg!(windows) {
-            "ws-OXABL-TEST-HOLD=lsp.takeover@5000"
-        } else {
-            "ws-OXABL-TEST-HOLD:lsp.takeover@5000"
-        });
+        // A Windows file name cannot hold `:`.
+        let separator = if cfg!(windows) { '=' } else { ':' };
+        let root = parent
+            .path()
+            .join(format!("ws-OXABL-TEST-HOLD{separator}{hold}"));
         std::fs::create_dir(&root).expect("create the workspace root");
         let age = Duration::from_secs;
         let old_binary = binary_copy(parent.path(), "oxabl-old", b"old", age(7200));
@@ -674,7 +674,7 @@ impl TwoBuilds {
 /// newer build keeps the root, and the older client says to reload.
 #[test]
 fn a_newer_build_keeps_the_root_when_the_older_client_restarts() {
-    let builds = TwoBuilds::new();
+    let builds = TwoBuilds::new("lsp.takeover@5000");
     let (old_daemon, newer) = builds.take_over();
 
     let mut restarted = builds.editor(&builds.old_binary);
@@ -736,7 +736,7 @@ fn a_newer_build_keeps_the_root_when_the_older_client_restarts() {
 /// daemon first. The newer client stops that one too and keeps the root.
 #[test]
 fn a_newer_build_takes_over_again_from_a_client_that_knows_no_marker() {
-    let builds = TwoBuilds::new();
+    let builds = TwoBuilds::new("lsp.takeover@5000");
     let (old_daemon, newer) = builds.take_over();
     // What such a client sees: no marker.
     let _ = std::fs::remove_file(builds.registration_path.with_extension("marker"));
@@ -758,6 +758,45 @@ fn a_newer_build_takes_over_again_from_a_client_that_knows_no_marker() {
         exits_within(&mut restarted.child.0, Duration::from_secs(15)).is_some(),
         "the second older daemon is stopped"
     );
+}
+
+/// Two windows reload after an update, so two clients of the newer build find the
+/// older daemon. One replaces it before the other signals it: the other joins the new
+/// daemon and does not report the old one as one that it could not stop.
+#[test]
+fn a_second_newer_client_joins_when_the_older_daemon_is_already_replaced() {
+    let builds = TwoBuilds::new("lsp.stop@5000");
+    let mut old = builds.editor(&builds.old_binary);
+    assert!(old.answer()["result"]["capabilities"].is_object());
+    let old_daemon = wait_for_registration(&builds.registration_path);
+
+    let first = builds.editor(&builds.new_binary);
+    // The first client claims the root just before it holds.
+    let marker = builds.registration_path.with_extension("marker");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !marker.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "the newer client claims the root"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let second = builds.editor(&builds.new_binary);
+
+    let answer = first.answer();
+    assert!(answer["result"]["capabilities"].is_object(), "{answer}");
+    let replacement = wait_for_registration(&builds.registration_path);
+    let _replacement = PidGuard(replacement.pid);
+    assert_ne!(replacement.build, old_daemon.build);
+    let (_, response) = second.frames(Duration::from_secs(15));
+    let response = response.unwrap_or_else(|| {
+        panic!(
+            "the second client has no session: {}",
+            second.stderr(Duration::from_secs(5))
+        )
+    });
+    assert!(response["result"]["capabilities"].is_object(), "{response}");
+    assert!(exits_within(&mut old.child.0, Duration::from_secs(15)).is_some());
 }
 
 /// A marker of a newer build holds a start back only while its writer lives, so a
