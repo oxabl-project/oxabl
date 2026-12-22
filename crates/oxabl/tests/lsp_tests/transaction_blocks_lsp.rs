@@ -888,3 +888,27 @@ fn a_cause_that_a_preprocessor_name_writes_has_no_place() {
     let fields = block.as_object().unwrap();
     assert_eq!(fields.get("causeFile"), Some(&Value::Null), "{answer:#}");
 }
+
+/// Navigation and the cause name a file behind a link by the same URI.
+#[cfg(unix)]
+#[test]
+fn a_cause_in_an_include_behind_a_link_names_the_file_as_navigation_does() {
+    let root = workspace(
+        INCLUDES,
+        &[("loop.p", "FOR EACH customer:\n    {upd.i}\nEND.\n")],
+    );
+    std::fs::create_dir(root.path().join("real")).unwrap();
+    let real = root.path().join("real/upd.i");
+    std::fs::write(&real, "DELETE customer.\n").unwrap();
+    std::os::unix::fs::symlink(&real, root.path().join("upd.i")).unwrap();
+    let mut session = Session::start(root.path());
+    open(&mut session, root.path(), "loop.p");
+    let answer = result(&mut session, root.path(), "loop.p");
+    let block = entry(&answer, "implicit", "FOR EACH customer");
+    let canonical = std::fs::canonicalize(&real).unwrap();
+    assert_eq!(
+        block["causeFile"]["uri"],
+        json!(session::file_uri(&canonical)),
+        "{answer:#}"
+    );
+}
