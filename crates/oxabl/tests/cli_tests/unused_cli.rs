@@ -371,6 +371,27 @@ fn without_a_search_of_the_other_files_no_row_says_that_nothing_calls_it() {
     incomplete(&report, "p", "other files are not searched");
 }
 
+/// What is the same of each member is written once and holds for each: a file
+/// that oxabl cannot read can reach all of them.
+#[test]
+fn a_file_that_cannot_be_read_is_a_reason_of_every_member_it_can_reach() {
+    let dir = workspace(&[
+        (
+            "a.p",
+            "PROCEDURE p:\nEND PROCEDURE.\nPROCEDURE q:\nEND PROCEDURE.\n",
+        ),
+        ("b.p", "{gone.i}\n"),
+    ]);
+    let report = report(dir.path(), &[]);
+    incomplete(&report, "p", "a file oxabl cannot read can reach it");
+    incomplete(&report, "q", "a file oxabl cannot read can reach it");
+    let notes = report["notes"].to_string();
+    assert!(
+        notes.contains("1 file(s) of the workspace cannot be read in full"),
+        "{notes}"
+    );
+}
+
 #[test]
 fn configured_entry_points_are_left_out() {
     let dir = workspace(&[

@@ -633,6 +633,19 @@ impl Referent {
         workspace_root: Option<&Path>,
         limit: usize,
     ) -> Search {
+        let mut memo = SearchMemo::new(workspace_root);
+        self.search_with(graph, origin, limit, &mut memo)
+    }
+
+    /// [`search_in`](Self::search_in) for one of many referents of one
+    /// workspace: `memo` keeps what is the same of all of them.
+    pub fn search_with(
+        &self,
+        graph: &ReverseGraph,
+        origin: &Path,
+        limit: usize,
+        memo: &mut SearchMemo,
+    ) -> Search {
         let origin = search::normalize_lexically(origin);
         let origin_id = graph.file_id(&origin);
         let mut own: Vec<PathBuf> = Vec::new();
@@ -923,9 +936,28 @@ impl Referent {
         if handles {
             gaps.push(Gap::standing(HANDLE_GAP.to_string()));
         }
-        let (workspace_gaps, blocking_files, skipped) =
-            self.workspace_search_gaps(graph, &done, unresolved, workspace_root);
-        gaps.extend(workspace_gaps);
+        // A derived reach (a routine of a program, a member of a class) is in
+        // `done` too, so this holds only when every edge the search read is an
+        // include edge.
+        let include_only = !done.is_empty()
+            && done
+                .iter()
+                .all(|reach| matches!(reach, Reach::Included { .. }));
+        if !include_only && unresolved > 0 {
+            gaps.push(Gap::of_referent(format!(
+                "{unresolved} reference(s) in other files that may name `{}` did not resolve",
+                self.name
+            )));
+        }
+        let blockers = memo.blockers[usize::from(include_only)].get_or_insert_with(|| {
+            BlockerGaps::of(graph, include_only, memo.workspace_root.as_deref())
+        });
+        gaps.extend(blockers.gaps.iter().cloned());
+        let (blocking_files, skipped) = if memo.without_file_lists {
+            (Vec::new(), Vec::new())
+        } else {
+            (blockers.blocking_files.clone(), blockers.skipped.clone())
+        };
         // What a count notes for a member is what a rename must refuse.
         if self.is_member() {
             for short in &counts {
@@ -942,87 +974,6 @@ impl Referent {
             blocking_files,
             skipped,
         }
-    }
-
-    /// Workspace-level graph gaps for `done`, the full formatted list of the
-    /// blocking workspace files for logging, and the full list of the files
-    /// among them that oxabl knows it cannot read.
-    ///
-    /// When the search asked only which units include include files (no
-    /// program, routine, class, member or table edges), only files that can
-    /// hide an include edge count (`ReverseGraph::include_blockers`). Other
-    /// queries keep the whole-workspace counts. The files that oxabl cannot
-    /// read are one gap of their own ([`Gap::unreadable`]).
-    fn workspace_search_gaps(
-        &self,
-        graph: &ReverseGraph,
-        done: &[Reach],
-        unresolved: usize,
-        workspace_root: Option<&Path>,
-    ) -> (Vec<Gap>, Vec<String>, Vec<String>) {
-        let mut gaps = Vec::new();
-        let mut blocking_files = Vec::new();
-        // A derived reach (a routine of a program, a member of a class) is in
-        // `done` too, so this holds only when every edge the search read is an
-        // include edge.
-        let include_only = !done.is_empty()
-            && done
-                .iter()
-                .all(|reach| matches!(reach, Reach::Included { .. }));
-        let (unreadable, unanalysed, degraded) = if include_only {
-            let (unreadable, unsure) = split_unreadable(graph.include_blockers());
-            if !unsure.is_empty() {
-                let header = format!(
-                    "{} file(s) of the workspace can hide an includer",
-                    unsure.len()
-                );
-                let (summary, full) = format_blocking_files(&header, &unsure, workspace_root);
-                gaps.push(Gap::standing(summary));
-                blocking_files.extend(full);
-            }
-            (unreadable, Vec::new(), Vec::new())
-        } else {
-            if unresolved > 0 {
-                gaps.push(Gap::of_referent(format!(
-                    "{unresolved} reference(s) in other files that may name `{}` did not resolve",
-                    self.name
-                )));
-            }
-            let (mut unreadable, unanalysed) = split_unreadable(graph.unanalysed_blockers());
-            let (more, degraded) = split_unreadable(graph.degraded_blockers());
-            unreadable.extend(more);
-            unreadable.sort();
-            (unreadable, unanalysed, degraded)
-        };
-        if !unanalysed.is_empty() {
-            let header = format!(
-                "{} file(s) of the workspace could not be analysed",
-                unanalysed.len()
-            );
-            let (summary, full) = format_blocking_files(&header, &unanalysed, workspace_root);
-            gaps.push(Gap::standing(summary));
-            blocking_files.extend(full);
-        }
-        if !degraded.is_empty() {
-            let header = format!(
-                "{} file(s) of the workspace have an incomplete dependency set",
-                degraded.len()
-            );
-            let (summary, full) = format_blocking_files(&header, &degraded, workspace_root);
-            gaps.push(Gap::standing(summary));
-            blocking_files.extend(full);
-        }
-        let mut skipped = Vec::new();
-        if !unreadable.is_empty() {
-            let header = format!(
-                "{} file(s) of the workspace cannot be read in full",
-                unreadable.len()
-            );
-            let (summary, full) = format_blocking_files(&header, &unreadable, workspace_root);
-            gaps.push(Gap::unreadable(summary));
-            skipped = full;
-        }
-        (gaps, blocking_files, skipped)
     }
 }
 
@@ -1083,6 +1034,112 @@ fn mark_lost_text(
         });
     }
     0
+}
+
+/// What [`Referent::search_with`] says of every referent of a workspace: the
+/// files that can hide a use. Writing the lists costs a pass over all of them,
+/// so a caller with many referents keeps one memo. One memo belongs to one
+/// graph.
+pub struct SearchMemo {
+    /// Paths in the lists are relative to it.
+    workspace_root: Option<PathBuf>,
+    /// For a search that reads more than include edges, and for one that reads
+    /// include edges only.
+    blockers: [Option<BlockerGaps>; 2],
+    without_file_lists: bool,
+}
+
+impl SearchMemo {
+    fn new(workspace_root: Option<&Path>) -> Self {
+        SearchMemo {
+            workspace_root: workspace_root.map(Path::to_path_buf),
+            blockers: [None, None],
+            without_file_lists: false,
+        }
+    }
+
+    /// Leave [`Search::blocking_files`] and [`Search::skipped`] empty: a caller
+    /// that names no file does not pay to copy the lists for each referent.
+    pub fn without_file_lists(workspace_root: Option<&Path>) -> Self {
+        SearchMemo {
+            without_file_lists: true,
+            ..SearchMemo::new(workspace_root)
+        }
+    }
+}
+
+/// The gaps of the workspace graph, the formatted list of the blocking files
+/// for logging, and the list of the files among them that oxabl knows it cannot
+/// read.
+///
+/// When the search asked only which units include include files (no program,
+/// routine, class, member or table edges), only files that can hide an include
+/// edge count (`ReverseGraph::include_blockers`). Other searches count the
+/// whole workspace. The files that oxabl cannot read are one gap of their own
+/// ([`Gap::unreadable`]).
+struct BlockerGaps {
+    gaps: Vec<Gap>,
+    blocking_files: Vec<String>,
+    skipped: Vec<String>,
+}
+
+impl BlockerGaps {
+    fn of(graph: &ReverseGraph, include_only: bool, workspace_root: Option<&Path>) -> Self {
+        let mut gaps = Vec::new();
+        let mut blocking_files = Vec::new();
+        let (unreadable, unanalysed, degraded) = if include_only {
+            let (unreadable, unsure) = split_unreadable(graph.include_blockers());
+            if !unsure.is_empty() {
+                let header = format!(
+                    "{} file(s) of the workspace can hide an includer",
+                    unsure.len()
+                );
+                let (summary, full) = format_blocking_files(&header, &unsure, workspace_root);
+                gaps.push(Gap::standing(summary));
+                blocking_files.extend(full);
+            }
+            (unreadable, Vec::new(), Vec::new())
+        } else {
+            let (mut unreadable, unanalysed) = split_unreadable(graph.unanalysed_blockers());
+            let (more, degraded) = split_unreadable(graph.degraded_blockers());
+            unreadable.extend(more);
+            unreadable.sort();
+            (unreadable, unanalysed, degraded)
+        };
+        if !unanalysed.is_empty() {
+            let header = format!(
+                "{} file(s) of the workspace could not be analysed",
+                unanalysed.len()
+            );
+            let (summary, full) = format_blocking_files(&header, &unanalysed, workspace_root);
+            gaps.push(Gap::standing(summary));
+            blocking_files.extend(full);
+        }
+        if !degraded.is_empty() {
+            let header = format!(
+                "{} file(s) of the workspace have an incomplete dependency set",
+                degraded.len()
+            );
+            let (summary, full) = format_blocking_files(&header, &degraded, workspace_root);
+            gaps.push(Gap::standing(summary));
+            blocking_files.extend(full);
+        }
+        let mut skipped = Vec::new();
+        if !unreadable.is_empty() {
+            let header = format!(
+                "{} file(s) of the workspace cannot be read in full",
+                unreadable.len()
+            );
+            let (summary, full) = format_blocking_files(&header, &unreadable, workspace_root);
+            gaps.push(Gap::unreadable(summary));
+            skipped = full;
+        }
+        BlockerGaps {
+            gaps,
+            blocking_files,
+            skipped,
+        }
+    }
 }
 
 /// The blocking files that oxabl knows it cannot read, and the others, each

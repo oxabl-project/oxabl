@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use oxabl_pipeline::{
-    Declared, DeclaredKind, EdgeKind, Gap, ReferenceMemo, Referent, Subject, Target,
+    Declared, DeclaredKind, EdgeKind, Gap, ReferenceMemo, Referent, SearchMemo, Subject, Target,
     UnitReferences, fold_gaps,
 };
 use oxabl_workspace::Excludes;
@@ -445,15 +445,20 @@ impl Plan {
     /// The files that can name a member which its own units do not use.
     fn new(root: &Path, graph: &ReferenceGraph, members: &mut [Member]) -> Self {
         let mut units: BTreeMap<PathBuf, Vec<usize>> = BTreeMap::new();
+        let mut memo = SearchMemo::without_file_lists(Some(root));
         for (at, member) in members.iter_mut().enumerate() {
             if member.used {
                 continue;
             }
+            // Each unit that expands the include file of a declaration gave a
+            // referent with the same reach, and one search serves them all.
+            let mut searched = Vec::new();
             for (origin, referent) in &member.referents {
-                if referent.is_local() {
+                if referent.is_local() || searched.contains(&&referent.reach) {
                     continue;
                 }
-                let found = referent.search_in(&graph.graph, origin, Some(root), MAX_UNITS);
+                searched.push(&referent.reach);
+                let found = referent.search_with(&graph.graph, origin, MAX_UNITS, &mut memo);
                 member.gaps.extend(found.gaps);
                 member.reasons.extend(found.counts);
                 for unit in found.units {

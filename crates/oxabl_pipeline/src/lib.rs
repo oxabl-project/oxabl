@@ -173,8 +173,8 @@ pub use oxabl_workspace::Excludes;
 pub use oxabl_ast::Span;
 pub use references::{
     CallItem, CallItemKind, DynamicUse, Gap, HANDLE_GAP, IncomingCall, ItemKey, Occurrence,
-    OtherBinding, Outgoing, OutgoingCall, Reach, ReferenceMemo, Referent, Search, UnitIncoming,
-    UnitReferences, dedupe_spans, fold_gaps, includers_of,
+    OtherBinding, Outgoing, OutgoingCall, Reach, ReferenceMemo, Referent, Search, SearchMemo,
+    UnitIncoming, UnitReferences, dedupe_spans, fold_gaps, includers_of,
 };
 pub use rename::{RenameSubject, check_new_name};
 pub use schema_view::{
