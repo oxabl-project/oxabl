@@ -8,7 +8,10 @@ use std::sync::Arc;
 use oxabl_common::FileId;
 use oxabl_effects::{Detail, EffectOptions};
 use oxabl_index::calls::FileCalls;
-use oxabl_pipeline::usage::{FileUsage, GapKind, UsageIndex};
+use oxabl_lint::{SchemaObject, SchemaUses};
+use oxabl_pipeline::usage::{
+    FileUsage, GapKind, UsageIndex, UsageUses, index_report, resolve_table_name, usage_line,
+};
 use oxabl_schema::{DatabaseFile, DatabaseFiles, Schema, SchemaLoader, TableId, fold_atom};
 use oxabl_scope::{Inherited, InheritedKind, InheritedRecord, InheritedTable, ScopeOptions};
 use oxabl_semantic::{AnalysisContext, analyze_file};
@@ -26,6 +29,11 @@ fn df(tables: &[TableDef<'_>]) -> String {
                 "ADD FIELD \"{field}\" OF \"{table}\" AS integer\n\n"
             ));
         }
+        // An index on the first field, named after it.
+        let first = fields[0];
+        text.push_str(&format!(
+            "ADD INDEX \"{first}idx\" ON \"{table}\"\n  INDEX-FIELD \"{first}\" ASCENDING\n\n"
+        ));
     }
     text
 }
@@ -328,4 +336,66 @@ fn an_exact_name_beside_a_database_with_no_file_is_a_row_and_no_gap() {
     assert_eq!(gaps(&found), [(0, GapKind::UnknownTable)]);
     let found = usage(&schema, "DEFINE VARIABLE v LIKE audit.acct.k.\n");
     assert_eq!(gaps(&found), []);
+}
+
+/// The index of `source` as one file of a workspace.
+fn indexed(schema: &Schema, source: &str) -> UsageIndex {
+    UsageIndex::build(vec![Arc::new(usage(schema, source))], Vec::new())
+}
+
+#[test]
+fn a_use_of_a_table_is_counted_for_its_database_by_name() {
+    let schema = databases(&[]);
+    let source = "FIND FIRST dbb.acct USE-INDEX kidx NO-LOCK.\nDISPLAY dbb.acct.kb.\n";
+    let index = indexed(&schema, source);
+    let dbb = table(&schema, "dbb", "acct");
+    let dba = table(&schema, "dba", "acct");
+
+    let root = [PathBuf::from("/proj/a.p")];
+    let roots = |table: &str| index.field_roots(&schema, table, "k");
+    assert_eq!(
+        index.field_roots(&schema, "dbb.acct", "kb").as_deref(),
+        Some(&root[..])
+    );
+    assert_eq!(roots("dba.acct").as_deref(), Some(&[][..]));
+    // Two databases hold the name, and no database holds the other.
+    assert_eq!(roots("acct"), None);
+    assert_eq!(roots("xx.acct"), None);
+    // An abbreviation is not the name.
+    assert_eq!(index.field_roots(&schema, "dbb.acc", "k"), None);
+
+    let used = |table: &str| {
+        let found = index.object_uses(&schema, &SchemaObject::Table(table), 10);
+        found.map(|uses| uses.total)
+    };
+    assert_eq!(used("dbb.acct"), Some(2));
+    assert_eq!(used("dba.acct"), Some(0));
+    assert_eq!(used("onlya"), Some(0));
+    assert_eq!(used("acct"), None);
+
+    let read = |_: &Path| None;
+    let uses = UsageUses::new(&index, &schema, Path::new("/proj"), &read);
+    assert_eq!(uses.index_chosen("dbb.acct", "kidx"), Some(true));
+    assert_eq!(uses.index_chosen("acct", "kidx"), None);
+    // A `.df` document names its tables with no database.
+    let uses = uses.in_database("dbb");
+    assert_eq!(uses.index_chosen("acct", "kidx"), Some(true));
+    let field = SchemaObject::Field {
+        table: "acct",
+        name: "kb",
+    };
+    assert_eq!(uses.object_uses(&field, 10).map(|found| found.1), Some(1));
+    let other = UsageUses::new(&index, &schema, Path::new("/proj"), &read).in_database("dba");
+    assert_eq!(other.index_chosen("acct", "kidx"), Some(false));
+
+    let line = |table| usage_line(&index, &schema, table, None);
+    assert!(line(dbb).is_some_and(|line| line.starts_with("Used in 1 unit")));
+    assert!(line(dba).is_some_and(|line| line.starts_with("No use found")));
+
+    let report = index_report(&index, &schema, Some("dbb.acct")).expect("the table");
+    let named: Vec<&str> = report.tables.iter().map(|t| t.table.as_str()).collect();
+    assert_eq!(named, ["dbb.acct"]);
+    assert_eq!(index_report(&index, &schema, Some("acct")), None);
+    assert_eq!(resolve_table_name(&schema, Some("dbb"), "acc"), Some(dbb));
+    assert_eq!(resolve_table_name(&schema, Some("xx"), "acct"), None);
 }

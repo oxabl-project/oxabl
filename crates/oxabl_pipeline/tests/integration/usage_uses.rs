@@ -5,18 +5,36 @@ use std::path::Path;
 use std::sync::Arc;
 
 use oxabl_pipeline::schema_lint::SchemaUses;
-use oxabl_pipeline::usage::{GAP_STEP, SEARCH_STEP, UsageUses, usage_line};
+use oxabl_pipeline::usage::{
+    GAP_STEP, SEARCH_STEP, UsageUses, add_usage_line, resolve_table_name, usage_line,
+};
+
+use oxabl_schema::TableId;
 
 use crate::usage_index::Workspace;
 
 const READ: &str = "FIND FIRST customer NO-LOCK.\nDISPLAY customer.CustName.\n";
 const WRITE: &str = "FIND FIRST customer EXCLUSIVE-LOCK.\ncustomer.CustName = \"x\".\n";
 
+fn customer_id(ws: &Workspace) -> TableId {
+    resolve_table_name(&ws.schema, None, "customer").expect("the schema has it")
+}
+
 #[test]
 fn a_field_and_a_table_are_counted_by_the_units_that_name_them() {
     let ws = Workspace::new(&[("a.p", READ), ("b.p", WRITE)], &[]);
     let index = ws.index();
-    let line = |table: &str, field: Option<&str>| usage_line(&index, &ws.schema, table, field);
+    // The line that a hover with that title gets.
+    let line = |table: &str, field: Option<&str>| {
+        let title = match field {
+            Some(field) => format!("FIELD {table}.{field} AS CHARACTER"),
+            None => format!("TABLE {table}"),
+        };
+        let mut hover = format!("```abl\n{title}\n```");
+        let before = hover.len();
+        add_usage_line(&mut hover, &index, &ws.schema);
+        hover.get(before + 2..).map(str::to_string)
+    };
     assert_eq!(
         line("customer", Some("CustName")).as_deref(),
         Some("Used in 2 units: 1 read, 1 write (last workspace pass)")
@@ -60,7 +78,7 @@ fn a_field_that_only_a_record_statement_covers_is_used() {
     let balance = counts(2);
     assert_eq!((balance.units, balance.read, balance.write), (1, 0, 1));
     assert_eq!(
-        usage_line(&index, &ws.schema, "customer", Some("Region")).as_deref(),
+        usage_line(&index, &ws.schema, customer_id(&ws), Some("Region")).as_deref(),
         Some("Used in 2 units: 1 read, 1 write (last workspace pass)")
     );
     let window = oxabl_pipeline::usage::Window {
@@ -106,7 +124,7 @@ fn a_gap_says_that_the_absence_of_a_use_is_not_proof() {
     let index = ws.index();
     // Every file was read: the reason is the code, not a file.
     assert_eq!(
-        usage_line(&index, &ws.schema, "customer", Some("Balance")).as_deref(),
+        usage_line(&index, &ws.schema, customer_id(&ws), Some("Balance")).as_deref(),
         Some("No use found in the last workspace pass, and some code cannot be analysed")
     );
 }
@@ -122,7 +140,7 @@ fn a_file_that_the_pass_could_not_read_is_named_as_such() {
         )],
     );
     assert_eq!(
-        usage_line(&index, &ws.schema, "customer", Some("Balance")).as_deref(),
+        usage_line(&index, &ws.schema, customer_id(&ws), Some("Balance")).as_deref(),
         Some("No use found in the last workspace pass, and some files could not be read")
     );
 }

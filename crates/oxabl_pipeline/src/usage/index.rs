@@ -570,7 +570,7 @@ impl UsageIndex {
         table: TableId,
         window: Window,
     ) -> Option<TableUsage> {
-        let def = schema.get_by_id(table)?;
+        schema.get_by_id(table)?;
         let groups = self.unit_groups(table);
         let total = groups.len();
         let units = groups
@@ -589,7 +589,7 @@ impl UsageIndex {
             })
             .collect();
         Some(TableUsage {
-            table: def.display_name.clone(),
+            table: schema.qualified_name(table).to_owned(),
             units: Page { rows: units, total },
             gaps: self.gaps(MAX_GAPS),
         })
@@ -746,7 +746,7 @@ impl UsageIndex {
             .map(|&(at, record)| self.field_row(at, record, &field_def.display_name))
             .collect();
         Some(FieldUsage {
-            table: def.display_name.clone(),
+            table: schema.qualified_name(table).to_owned(),
             field: field_def.display_name.clone(),
             rows: Page { rows, total },
             named,
@@ -922,7 +922,7 @@ impl UsageIndex {
         }
         let undecided = !unknown.is_empty() || self.gaps_hold_a_search();
         Some(IndexUsage {
-            table: def.display_name.clone(),
+            table: schema.qualified_name(table).to_owned(),
             indexes: index_rows(def, &counts, undecided),
             searches,
             unknown,

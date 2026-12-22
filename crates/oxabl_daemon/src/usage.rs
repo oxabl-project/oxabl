@@ -24,8 +24,8 @@ use oxabl_daemon_protocol::{
     UsagePlace, UsageUnknown, method,
 };
 use oxabl_pipeline::usage as pipeline;
-use oxabl_pipeline::usage::{UsageIndex, Window};
-use oxabl_schema::{FieldResolution, Schema, TableId, fold_atom};
+use oxabl_pipeline::usage::{UsageIndex, Window, resolve_table_name};
+use oxabl_schema::{FieldResolution, Schema, TableId};
 
 use crate::dispatch::{Dispatch, MethodError};
 use crate::methods::{schema_identity, session_stamps, usage_graph};
@@ -707,10 +707,6 @@ fn page_size(asked: Option<u32>, default: u32, most: u32) -> usize {
     asked.unwrap_or(default).clamp(1, most) as usize
 }
 
-pub(crate) fn lookup_table(schema: &Schema, name: &str) -> Option<TableId> {
-    schema.resolve_table(&fold_atom(name))
-}
-
 /// Where each unit of `oxabl/tableUsage` writes its statements, as a client
 /// reads them.
 pub fn answer_table_usage(
@@ -728,7 +724,8 @@ pub fn answer_table_usage(
     let offset = read_cursor(request.cursor.as_deref(), ready.pass)?;
     let limit = page_size(request.limit, DEFAULT_UNITS, MAX_UNITS);
     let schema = &ready.workspace.config.schema;
-    let found = lookup_table(schema, &request.table).and_then(|table| {
+    let wanted = resolve_table_name(schema, request.database.as_deref(), &request.table);
+    let found = wanted.and_then(|table| {
         ready
             .index
             .table_usage(schema, table, Window { offset, limit })
@@ -787,7 +784,8 @@ pub fn answer_field_usage(
         no_file_uses: 0,
         not_certain_uses: 0,
     };
-    let found = lookup_table(schema, &request.table).and_then(|table| {
+    let wanted = resolve_table_name(schema, request.database.as_deref(), &request.table);
+    let found = wanted.and_then(|table| {
         let position = field_position(schema, table, &request.field)?;
         ready
             .index
@@ -801,10 +799,8 @@ pub fn answer_field_usage(
         response.field = Some(usage.field);
         response.rows = usage.rows.rows.into_iter().map(field_row).collect();
         response.gaps = usage.gaps;
-    } else if let Some(table) =
-        lookup_table(schema, &request.table).and_then(|id| schema.get_by_id(id))
-    {
-        response.table = Some(table.display_name.clone());
+    } else if let Some(table) = wanted {
+        response.table = Some(schema.qualified_name(table).to_owned());
     }
     Ok(Some(Sourced::Available { value: response }))
 }
@@ -848,7 +844,7 @@ pub fn answer_index_usage(
         no_file_uses: 0,
         not_certain_uses: 0,
     };
-    let found = lookup_table(schema, &request.table)
+    let found = resolve_table_name(schema, request.database.as_deref(), &request.table)
         .and_then(|table| ready.index.index_usage(schema, table));
     if let Some(usage) = found {
         response.table = Some(usage.table);

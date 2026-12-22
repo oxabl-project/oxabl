@@ -4,40 +4,75 @@
 //!
 //! Both read the last workspace pass and never start one.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oxabl_lint::{SchemaObject, SchemaUses};
-use oxabl_schema::{Schema, fold_atom};
+use oxabl_schema::{DatabaseScope, Lookup, Schema, TableId, fold_atom};
 
 use super::index::{PlaceUsage, RowRef, rows};
 use super::{AccessRow, ConflictKind, NewName, PlaceLines, UsageCounts, UsageIndex};
 use crate::ReverseGraph;
 use crate::reverse::Subject;
 
+/// The scope that `database` names, and the table part of `name`. With two or
+/// more databases a name with no `database` can carry it as `database.table`.
+/// `None` for a database the schema does not have.
+fn scoped<'a>(
+    schema: &Schema,
+    database: Option<&str>,
+    name: &'a str,
+) -> Option<(DatabaseScope, &'a str)> {
+    let (database, name) = match (database, name.split_once('.')) {
+        (None, Some((database, table))) if schema.is_multi() => (Some(database), table),
+        _ => (database, name),
+    };
+    let scope = match database {
+        Some(database) => DatabaseScope::In(schema.database_named(&fold_atom(database))?),
+        None => DatabaseScope::Any,
+    };
+    Some((scope, name))
+}
+
+/// The one table that `name` or a unique abbreviation of it means, in
+/// `database` when it is given. `None` when no table or more than one answers.
+#[must_use]
+pub fn resolve_table_name(schema: &Schema, database: Option<&str>, name: &str) -> Option<TableId> {
+    let (scope, name) = scoped(schema, database, name)?;
+    match schema.lookup_table(&fold_atom(name), scope).lookup {
+        Lookup::One(id) => Some(id),
+        Lookup::Ambiguous { .. } | Lookup::NotKnown { .. } | Lookup::None => None,
+    }
+}
+
+/// [`resolve_table_name`] of a name written in full: no abbreviation.
+fn exact_table(schema: &Schema, database: Option<&str>, name: &str) -> Option<TableId> {
+    let id = resolve_table_name(schema, database, name)?;
+    let (_, table) = scoped(schema, database, name)?;
+    (schema.get_by_id(id)?.name == fold_atom(table)).then_some(id)
+}
+
 /// The line a hover adds about the table `table`, or about its field `field`
 /// when it is given, from the last workspace pass `index` made with `schema`:
-/// `Used in 2 units: 1 read, 1 write (last workspace pass)`. A name that is
-/// not in the schema, exactly as written, gives no line. A name that no unit
-/// uses says so, and says why that is no proof: a file the pass could not
-/// read, or code that it cannot analyse (a dynamic query).
+/// `Used in 2 units: 1 read, 1 write (last workspace pass)`. A field that is
+/// not in the table gives no line. A name that no unit uses says so, and says
+/// why that is no proof: a file the pass could not read, or code that it cannot
+/// analyse (a dynamic query).
 #[must_use]
 pub fn usage_line(
     index: &UsageIndex,
     schema: &Schema,
-    table: &str,
+    table: TableId,
     field: Option<&str>,
 ) -> Option<String> {
-    // The names are exact: the title of a hover holds the full name, and a
-    // `.df` document can add a name that is the start of one of the pass.
-    let id = schema.table_id(&fold_atom(table))?;
-    let def = schema.get_by_id(id)?;
+    let def = schema.get_by_id(table)?;
     let counts = match field {
-        None => index.table_counts(id),
+        None => index.table_counts(table),
         Some(name) => {
             let found = def.field(name)?;
             let at = def.fields.iter().position(|f| std::ptr::eq(f, found))?;
-            index.field_counts(id, at)
+            index.field_counts(table, at)
         }
     };
     Some(describe(counts, gap_of(index)))
@@ -50,7 +85,12 @@ pub fn add_usage_line(markdown: &mut String, index: &UsageIndex, schema: &Schema
     let Some((table, field)) = crate::schema_hover::subject(markdown) else {
         return;
     };
-    if let Some(line) = usage_line(index, schema, &table, field.as_deref()) {
+    // The names are exact: the title of a hover holds the full name, and a
+    // `.df` document can add a name that is the start of one of the pass.
+    let Some(id) = exact_table(schema, None, &table) else {
+        return;
+    };
+    if let Some(line) = usage_line(index, schema, id, field.as_deref()) {
         markdown.push_str("\n\n");
         markdown.push_str(&line);
     }
@@ -107,7 +147,9 @@ pub struct ObjectUses {
 }
 
 impl UsageIndex {
-    /// The places that use `object`, read from the rows of its table only.
+    /// The places that use `object`, read from the rows of its table only. With
+    /// two or more databases the table of `object` is `database.table`, or a
+    /// name that one database holds.
     ///
     /// - A table: a statement on it, a field of it, a statement on a record of
     ///   it and a table name that stands for it.
@@ -133,7 +175,7 @@ impl UsageIndex {
             SchemaObject::Index { table, name } => (table, Wanted::Index(name)),
             SchemaObject::Sequence(_) => return None,
         };
-        let id = schema.table_id(&fold_atom(table))?;
+        let id = exact_table(schema, None, table)?;
         let def = schema.get_by_id(id)?;
         let position = match wanted {
             Wanted::Table => 0,
@@ -158,7 +200,7 @@ impl UsageIndex {
     /// it, or a statement that covers it as part of a record. In the order of
     /// the paths, each once. `None` when the schema has no such field.
     pub fn field_roots(&self, schema: &Schema, table: &str, field: &str) -> Option<Vec<PathBuf>> {
-        let id = schema.table_id(&fold_atom(table))?;
+        let id = exact_table(schema, None, table)?;
         let def = schema.get_by_id(id)?;
         let found = def.field(field)?;
         let position = def.fields.iter().position(|f| std::ptr::eq(f, found))?;
@@ -308,6 +350,9 @@ pub struct UsageUses<'a> {
     /// The dependency graph of the same pass, which holds the uses of the
     /// sequences: the usage rows have none.
     graph: Option<&'a ReverseGraph>,
+    /// The database that a name with no database is in: that of the `.df`
+    /// document, with two or more databases.
+    database: Option<&'a str>,
 }
 
 impl<'a> UsageUses<'a> {
@@ -323,6 +368,25 @@ impl<'a> UsageUses<'a> {
             root,
             lines: PlaceLines::new(read),
             graph: None,
+            database: None,
+        }
+    }
+
+    /// Answer about the tables and sequences of `database` only.
+    #[must_use]
+    pub fn in_database(mut self, database: &'a str) -> Self {
+        self.database = Some(database);
+        self
+    }
+
+    /// `name` as [`UsageIndex::object_uses`] reads it: with the database of
+    /// this adapter, when it has one and the schema has two or more.
+    fn in_full<'n>(&self, name: &'n str) -> Cow<'n, str> {
+        match self.database {
+            Some(database) if self.schema.is_multi() && !name.contains('.') => {
+                Cow::Owned(format!("{database}.{name}"))
+            }
+            _ => Cow::Borrowed(name),
         }
     }
 
@@ -380,7 +444,29 @@ impl SchemaUses for UsageUses<'_> {
         if let SchemaObject::Sequence(name) = object {
             return self.sequence_uses(name, limit);
         }
-        let mut found = self.index.object_uses(self.schema, object, usize::MAX)?;
+        let table;
+        let object = match *object {
+            SchemaObject::Table(name) => {
+                table = self.in_full(name);
+                SchemaObject::Table(&table)
+            }
+            SchemaObject::Field { table: of, name } => {
+                table = self.in_full(of);
+                SchemaObject::Field {
+                    table: &table,
+                    name,
+                }
+            }
+            SchemaObject::Index { table: of, name } => {
+                table = self.in_full(of);
+                SchemaObject::Index {
+                    table: &table,
+                    name,
+                }
+            }
+            SchemaObject::Sequence(name) => SchemaObject::Sequence(name),
+        };
+        let mut found = self.index.object_uses(self.schema, &object, usize::MAX)?;
         // A place is shown as `path:line`, so two names on one line are one
         // place. With no line, the two cannot be told apart and both count.
         found.places.dedup_by(|a, b| {
@@ -397,7 +483,7 @@ impl SchemaUses for UsageUses<'_> {
     }
 
     fn index_chosen(&self, table: &str, index: &str) -> Option<bool> {
-        let id = self.schema.table_id(&fold_atom(table))?;
+        let id = exact_table(self.schema, self.database, table)?;
         let choice = self.index.index_choice(self.schema, id, index)?;
         if choice.searches > 0 {
             return Some(true);
@@ -416,8 +502,13 @@ impl UsageUses<'_> {
     /// name the schema resolved.
     fn sequence_uses(&self, name: &str, limit: usize) -> Option<(Vec<String>, usize)> {
         let graph = self.graph?;
-        self.schema.sequence(name)?;
-        let found = graph.dependents(&Subject::sequence(name));
+        let (scope, plain) = scoped(self.schema, self.database, name)?;
+        let found = self.schema.lookup_sequence(&fold_atom(plain), scope);
+        let Lookup::One(id) = found.lookup else {
+            return None;
+        };
+        let key = self.schema.qualified_sequence_name(id);
+        let found = graph.dependents(&Subject::sequence(key));
         let mut edges: Vec<_> = found
             .all()
             .iter()

@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use oxabl_common::FileId;
+use oxabl_lint::{SchemaObject, SchemaUses};
 use oxabl_pipeline::schema_valexp::check_valexp;
+use oxabl_pipeline::usage::{UsageIndex, UsageUses};
 use oxabl_pipeline::{LintPipeline, PipelineConfig, ReferenceMemo, ReverseGraph, Subject};
 use oxabl_schema::{DatabaseFile, DatabaseFiles, Schema, SchemaLoader, fold_atom};
 use oxabl_workspace::InMemoryFileSystem;
@@ -227,4 +229,29 @@ fn a_file_cut_at_the_operand_cap_depends_on_every_table() {
     );
     let hidden: Vec<bool> = graph.degraded().iter().map(|f| f.can_hide_uses()).collect();
     assert_eq!(hidden, [true]);
+}
+
+#[test]
+fn a_sequence_is_used_where_the_graph_has_an_edge_of_its_database() {
+    let graph = graph_of(&[
+        ("a.p", "DISPLAY NEXT-VALUE(seqab, dba).\n"),
+        ("b.p", "DISPLAY NEXT-VALUE(seqab, dbb).\n"),
+    ]);
+    let schema = graph_schema();
+    let index = UsageIndex::build(Vec::new(), Vec::new());
+    let read = |_: &Path| None;
+    let uses = || UsageUses::new(&index, &schema, Path::new("/proj"), &read).with_graph(&graph);
+    let used = |uses: UsageUses<'_>, name| {
+        let found = uses.object_uses(&SchemaObject::Sequence(name), 10);
+        found.map(|(places, _)| places)
+    };
+    assert_eq!(used(uses(), "dbb.seqab"), Some(vec!["b.p".to_string()]));
+    // A `.df` document names its sequences with no database.
+    assert_eq!(
+        used(uses().in_database("dba"), "seqab"),
+        Some(vec!["a.p".to_string()])
+    );
+    // Two databases hold the name, and no database holds the other.
+    assert_eq!(used(uses(), "seqab"), None);
+    assert_eq!(used(uses(), "xx.seqab"), None);
 }

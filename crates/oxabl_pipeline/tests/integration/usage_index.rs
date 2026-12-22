@@ -860,7 +860,7 @@ fn a_table_that_a_unit_reads_only_through_a_parameter_buffer_is_used() {
         "{counts:?}"
     );
     assert_eq!(
-        usage_line(&index, &ws.schema, "customer", None).as_deref(),
+        usage_line(&index, &ws.schema, ws.table("customer"), None).as_deref(),
         Some("Used in 1 unit: 1 read, 0 write (last workspace pass)")
     );
     // A unit that also searches the table is still one unit.

@@ -18,14 +18,14 @@ use std::time::{Duration, Instant};
 use oxabl_daemon_protocol::ToolResult;
 use oxabl_pipeline::usage::{
     AccessUsage, EffectUsage, FieldSetUsage, FieldUseRow, IndexRow, IndexUsage, PlaceUsage,
-    SearchUsage, TableUsage, UnitUsage, UsageGap, Window,
+    SearchUsage, TableUsage, UnitUsage, UsageGap, Window, resolve_table_name,
 };
 use oxabl_schema::{FieldResolution, Schema, TableId};
 
 use super::text::{Lines, Report};
 use super::unit::Unit;
 use super::{CANCELLED, workspace_budget};
-use crate::usage::{Prepared, Ready, field_position, lookup_table};
+use crate::usage::{Prepared, Ready, field_position};
 
 /// The most units or rows a usage call lists, and its default.
 pub(super) const MAX_LISTED: u32 = 200;
@@ -190,7 +190,7 @@ pub(super) fn table_usage(
         Wait::Ready(ready) => *ready,
     };
     let schema = &ready.workspace.config.schema;
-    let Some(id) = lookup_table(schema, name) else {
+    let Some(id) = resolve_table_name(schema, None, name) else {
         return Ok(no_such(&format!("table `{name}`"), schema));
     };
     let window = Window { offset: 0, limit };
@@ -404,7 +404,7 @@ pub(super) fn field_usage(
         Wait::Ready(ready) => *ready,
     };
     let schema = &ready.workspace.config.schema;
-    let Some(id) = lookup_table(schema, name) else {
+    let Some(id) = resolve_table_name(schema, None, name) else {
         return Ok(no_such(&format!("table `{name}`"), schema));
     };
     let Some(position) = field_position(schema, id, field) else {
@@ -509,7 +509,7 @@ pub(super) fn index_usage(unit: &Unit<'_>, table: &str) -> Result<ToolResult, St
         Wait::Ready(ready) => *ready,
     };
     let schema = &ready.workspace.config.schema;
-    let Some(id) = lookup_table(schema, name) else {
+    let Some(id) = resolve_table_name(schema, None, name) else {
         return Ok(no_such(&format!("table `{name}`"), schema));
     };
     let Some(usage) = ready.index.index_usage(schema, id) else {

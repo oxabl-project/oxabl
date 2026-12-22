@@ -42,7 +42,7 @@ pub use index::{
 };
 pub use places::PlaceLines;
 pub use report::{IndexReport, TableIndexReport, WholeSearch, index_report};
-pub use uses::{ObjectUses, ReadFile, UsageUses, add_usage_line, usage_line};
+pub use uses::{ObjectUses, ReadFile, UsageUses, add_usage_line, resolve_table_name, usage_line};
 
 /// Rows a file keeps at most. Past it the file keeps no more rows and says so
 /// with [`GapKind::Truncated`].
