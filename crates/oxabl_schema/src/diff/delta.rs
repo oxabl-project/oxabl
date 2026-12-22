@@ -665,10 +665,13 @@ impl CaseKind<'_> {
 
 /// A name that no object of `taken` (folded names) has.
 fn unused_name(taken: &FxHashSet<String>) -> String {
-    (1..=taken.len() + 1)
+    // `n` taken names leave one of `n + 1` candidates free.
+    let name = (1..=taken.len() + 1)
         .map(|n| format!("temp-{n}"))
         .find(|name| !taken.contains(name))
-        .unwrap_or_else(|| format!("temp-{}", taken.len() + 1))
+        .unwrap_or_default();
+    assert!(!name.is_empty(), "no free name");
+    name
 }
 
 fn has_name_change(attributes: &[AttrChange]) -> bool {
