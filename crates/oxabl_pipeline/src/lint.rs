@@ -2176,6 +2176,7 @@ impl<'a> LintPipeline<'a> {
                     summaries: provider,
                     external_packages: &self.config.external_packages,
                     workspace_class_listing_opaque: self.config.class_listing_opaque(),
+                    builtin_catalog_behind: self.config.builtin_catalog_behind(),
                     sink: usage_slot.as_ref().map(|slot| slot as &dyn SharedFactsSink),
                     class_file: class_file.as_ref(),
                 };

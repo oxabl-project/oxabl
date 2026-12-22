@@ -7,6 +7,7 @@ pub mod abbreviated_schema_name;
 pub mod assigned_but_never_read;
 pub mod block_var_used_outside;
 pub mod break_group_skipped;
+pub mod class_contracts;
 pub mod class_name;
 pub mod create_misses_mandatory;
 pub mod create_misses_unique_key;
@@ -26,6 +27,7 @@ pub mod lock_upgrade_in_loop;
 pub mod locked_never_true;
 pub mod member_call_mismatch;
 pub mod memptr_not_freed;
+pub mod metaschema_write;
 pub mod missing_no_undo;
 pub mod missing_return;
 pub mod missing_widget_pool;
@@ -34,10 +36,13 @@ pub mod persistent_procedure_leak;
 pub mod procedure_wide_transaction;
 pub mod run_value;
 pub mod scope_widened;
+mod security_support;
 pub mod shared_state;
 pub mod signature_mismatch;
+pub mod table_write_policy;
 pub mod transaction_spans_call;
 pub mod transaction_spans_ui;
+pub mod triggers_disabled;
 pub mod type_mismatch_assignment;
 pub mod undefined_symbol;
 pub mod unknown_in_comparison;
@@ -104,6 +109,14 @@ pub const CL005: &str = "CL005";
 pub const CL006: &str = "CL006";
 /// Diagnostic code for `unknown-member` (CL007).
 pub const CL007: &str = "CL007";
+/// Diagnostic code for `missing-interface-member` (CL008).
+pub const CL008: &str = "CL008";
+/// Diagnostic code for `missing-abstract-member` (CL009).
+pub const CL009: &str = "CL009";
+/// Diagnostic code for `missing-override` (CL010).
+pub const CL010: &str = "CL010";
+/// Diagnostic code for `override-without-base` (CL011).
+pub const CL011: &str = "CL011";
 /// Diagnostic code for `implicit-transaction` (TX001).
 pub const TX001: &str = "TX001";
 /// Diagnostic code for `procedure-wide-transaction` (TX002).
@@ -169,6 +182,15 @@ pub const IG001: &str = "IG001";
 pub const IG002: &str = "IG002";
 /// Diagnostic code for `valexp-bypassed` (IG003).
 pub const IG003: &str = "IG003";
+
+/// Diagnostic code for `triggers-disabled` (ABLSEC017).
+pub const ABLSEC017: &str = "ABLSEC017";
+
+/// Diagnostic code for `metaschema-write` (ABLSEC018).
+pub const ABLSEC018: &str = "ABLSEC018";
+
+/// Diagnostic code for `table-write-policy` (ABLSEC019).
+pub const ABLSEC019: &str = "ABLSEC019";
 
 /// Diagnostic code for `abbreviated-schema-name` (ST001).
 pub const ST001: &str = "ST001";

@@ -53,6 +53,7 @@
 mod batch;
 pub mod calls;
 mod closure;
+pub mod contracts;
 pub mod declared;
 mod deps;
 mod expansion_scan;
@@ -705,6 +706,44 @@ fn declared_classes(
     imports: &Arc<ImportContext>,
     raw_spans: bool,
 ) -> Vec<ClassFacts> {
+    let text = ClassText {
+        file,
+        pools: &program.pools,
+        tokens,
+        source,
+        values,
+        imports,
+        raw_spans,
+    };
+    program
+        .top_level()
+        .filter_map(|stmt| class_facts(&text, stmt))
+        .collect()
+}
+
+/// A parsed text that declares classes.
+struct ClassText<'a> {
+    file: IndexedFileId,
+    pools: &'a AstPools,
+    tokens: &'a [Token],
+    source: &'a str,
+    values: Option<&'a KnownValues>,
+    imports: &'a Arc<ImportContext>,
+    raw_spans: bool,
+}
+
+/// The facts of the class or interface that `stmt` declares; `None` for another
+/// statement.
+fn class_facts(text: &ClassText<'_>, stmt: &Statement) -> Option<ClassFacts> {
+    let &ClassText {
+        file,
+        pools,
+        tokens,
+        source,
+        values,
+        imports,
+        raw_spans,
+    } = text;
     let imports_for = |has_supertype: bool, members: &[MemberDescriptor]| {
         if has_supertype || members.iter().any(names_a_class) {
             Arc::clone(imports)
@@ -712,70 +751,94 @@ fn declared_classes(
             Arc::default()
         }
     };
-    let pools = &program.pools;
-    let mut classes = Vec::new();
-    for stmt in program.top_level() {
-        if let StatementKind::Class {
+    let (name, descriptor, members) = match &stmt.kind {
+        StatementKind::Class {
             name,
             inherits,
             implements,
             body,
             is_abstract,
             ..
-        } = &stmt.kind
-        {
+        } => {
             let members = declared_members(*body, pools, tokens, source);
-            classes.push(ClassFacts {
-                descriptor: Arc::new(ClassDescriptor {
-                    name: IndexName::new(pools.ident(*name)),
-                    file,
-                    kind: ClassKind::Class,
-                    inherits: inherits.map(|id| IndexName::new(pools.ident(id))),
-                    implements: implements
-                        .iter()
-                        .map(|id| IndexName::new(pools.ident(*id)))
-                        .collect(),
-                    imports: imports_for(inherits.is_some() || !implements.is_empty(), &members),
-                    members_complete: members_readable(stmt, pools, tokens, source, values),
-                    is_abstract: *is_abstract,
-                }),
-                members,
-                name_span: raw_spans.then_some(name.span),
-            });
-        } else if let StatementKind::Interface {
+            let descriptor = ClassDescriptor {
+                name: IndexName::new(pools.ident(*name)),
+                file,
+                kind: ClassKind::Class,
+                inherits: inherits.map(|id| IndexName::new(pools.ident(id))),
+                implements: implements
+                    .iter()
+                    .map(|id| IndexName::new(pools.ident(*id)))
+                    .collect(),
+                imports: imports_for(inherits.is_some() || !implements.is_empty(), &members),
+                members_complete: members_readable(stmt, pools, tokens, source, values),
+                is_abstract: *is_abstract,
+            };
+            (name, descriptor, members)
+        }
+        StatementKind::Interface {
             name,
             inherits,
             body,
-        } = &stmt.kind
-        {
+        } => {
             let members = declared_members(*body, pools, tokens, source);
-            classes.push(ClassFacts {
-                descriptor: Arc::new(ClassDescriptor {
-                    name: IndexName::new(pools.ident(*name)),
-                    file,
-                    kind: ClassKind::Interface,
-                    // An interface may extend *several* interfaces, so its
-                    // `INHERITS` list cannot fit `inherits: Option<_>`. The list
-                    // goes to `implements`, which is already "the other
-                    // supertypes, as a set" — no information is lost and the
-                    // consumer's walk is unchanged, whereas picking a first
-                    // parent and discarding the rest would silently drop
-                    // members.
-                    inherits: None,
-                    implements: inherits
-                        .iter()
-                        .map(|id| IndexName::new(pools.ident(*id)))
-                        .collect(),
-                    imports: imports_for(!inherits.is_empty(), &members),
-                    members_complete: members_readable(stmt, pools, tokens, source, values),
-                    is_abstract: false,
-                }),
-                members,
-                name_span: raw_spans.then_some(name.span),
-            });
+            let descriptor = ClassDescriptor {
+                name: IndexName::new(pools.ident(*name)),
+                file,
+                kind: ClassKind::Interface,
+                // An interface may extend *several* interfaces, so its
+                // `INHERITS` list cannot fit `inherits: Option<_>`. The list
+                // goes to `implements`, which is already "the other
+                // supertypes, as a set" — no information is lost and the
+                // consumer's walk is unchanged, whereas picking a first
+                // parent and discarding the rest would silently drop
+                // members.
+                inherits: None,
+                implements: inherits
+                    .iter()
+                    .map(|id| IndexName::new(pools.ident(*id)))
+                    .collect(),
+                imports: imports_for(!inherits.is_empty(), &members),
+                members_complete: members_readable(stmt, pools, tokens, source, values),
+                is_abstract: false,
+            };
+            (name, descriptor, members)
         }
-    }
-    classes
+        _ => return None,
+    };
+    Some(ClassFacts {
+        descriptor: Arc::new(descriptor),
+        members,
+        name_span: raw_spans.then_some(name.span),
+    })
+}
+
+/// The facts of the class that `stmt` declares among `program`, with the
+/// imports of the file whether or not a member names a class.
+pub(crate) fn class_of(
+    program: StmtList,
+    stmt: &Statement,
+    pools: &AstPools,
+    tokens: &[Token],
+    source: &str,
+) -> Option<(Arc<ClassDescriptor>, Arc<ClassMembers>)> {
+    let imports = Arc::new(ImportContext::from_statements(program, pools));
+    // The descriptor of the analysed class is read by no index.
+    let text = ClassText {
+        file: IndexedFileId::new(0),
+        pools,
+        tokens,
+        source,
+        values: None,
+        imports: &imports,
+        raw_spans: false,
+    };
+    let facts = class_facts(&text, stmt)?;
+    let descriptor = ClassDescriptor {
+        imports: Arc::clone(&imports),
+        ..(*facts.descriptor).clone()
+    };
+    Some((Arc::new(descriptor), facts.members))
 }
 
 /// Whether a member or one of its parameters names a class, which the
@@ -991,6 +1054,8 @@ fn enum_members(
                     ty: MemberType::Named(own_type.clone()),
                     access: AccessModifier::Public,
                     is_static: true,
+                    is_abstract: false,
+                    is_final: false,
                     record: None,
                     params: None,
                 });
@@ -1085,45 +1150,24 @@ fn collect_members(
         ty,
         access: access.unwrap_or(AccessModifier::Private),
         is_static,
+        is_abstract: false,
+        is_final: false,
         record: None,
         params: None,
     };
     for stmt in pools.stmt_iter(body) {
         match &stmt.kind {
-            StatementKind::Method {
-                access,
-                is_static,
-                return_type,
-                extent,
-                name,
-                parameters,
-                ..
-            } => members.push(MemberDescriptor {
-                name: IndexName::new(pools.ident(*name)),
-                // The same kind the declare pass gives a locally declared
-                // method, so a synthesized member is indistinguishable from a
-                // local one downstream.
-                kind: SymbolKind::Function,
-                // `None` is `VOID`: the declaration names no type at all, which
-                // is a different fact from naming one the index cannot carry.
-                ty: return_type
-                    .as_ref()
-                    .map_or(MemberType::Untyped, |dt| member_type(dt, *extent)),
-                access: *access,
-                is_static: *is_static,
-                record: None,
-                params: if list_hides_params(tokens, source, name.span.end as usize) {
-                    None
-                } else {
-                    member_params(*parameters, pools).map(Into::into)
-                },
-            }),
+            StatementKind::Method { .. } => {
+                members.extend(method_member(stmt, pools, tokens, source));
+            }
             StatementKind::Property(def) => members.push(MemberDescriptor {
                 name: IndexName::new(pools.ident(def.name)),
                 kind: SymbolKind::Property,
                 ty: member_type(&def.data_type, def.extent),
                 access: def.access,
                 is_static: def.is_static,
+                is_abstract: def.is_abstract,
+                is_final: false,
                 record: None,
                 params: None,
             }),
@@ -1197,21 +1241,69 @@ fn collect_members(
             StatementKind::DefineEvent {
                 access,
                 is_static,
+                is_abstract,
                 name,
                 ..
-            } => members.push(data(
-                name,
-                SymbolKind::Event,
-                MemberType::Untyped,
-                Some(*access),
-                *is_static,
-            )),
+            } => members.push(MemberDescriptor {
+                is_abstract: *is_abstract,
+                ..data(
+                    name,
+                    SymbolKind::Event,
+                    MemberType::Untyped,
+                    Some(*access),
+                    *is_static,
+                )
+            }),
             StatementKind::Block(inner) | StatementKind::VariableDeclarationList(inner) => {
                 collect_members(*inner, pools, tokens, source, members);
             }
             _ => {}
         }
     }
+}
+
+/// The member a `METHOD` statement declares; `None` for another statement.
+pub(crate) fn method_member(
+    stmt: &Statement,
+    pools: &AstPools,
+    tokens: &[Token],
+    source: &str,
+) -> Option<MemberDescriptor> {
+    let StatementKind::Method {
+        access,
+        is_static,
+        is_abstract,
+        is_final,
+        return_type,
+        extent,
+        name,
+        parameters,
+        ..
+    } = &stmt.kind
+    else {
+        return None;
+    };
+    Some(MemberDescriptor {
+        name: IndexName::new(pools.ident(*name)),
+        // The same kind the declare pass gives a locally declared method, so a
+        // synthesized member is indistinguishable from a local one downstream.
+        kind: SymbolKind::Function,
+        // `None` is `VOID`: the declaration names no type at all, which is a
+        // different fact from naming one the index cannot carry.
+        ty: return_type
+            .as_ref()
+            .map_or(MemberType::Untyped, |dt| member_type(dt, *extent)),
+        access: *access,
+        is_static: *is_static,
+        is_abstract: *is_abstract,
+        is_final: *is_final,
+        record: None,
+        params: if list_hides_params(tokens, source, name.span.end as usize) {
+            None
+        } else {
+            member_params(*parameters, pools).map(Into::into)
+        },
+    })
 }
 
 /// Lower a declared [`DataType`] into a form that survives the file boundary.

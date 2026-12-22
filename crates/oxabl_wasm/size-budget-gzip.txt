@@ -10,4 +10,5 @@
 # that are left; two of them are decisions for the maintainer).
 # The number below also holds the strict rules and the class name rules (36 KB).
 # The number below also holds the transaction view (34 KB).
-2439933
+# The number below also holds the security and class contract rules (56 KB).
+2495703

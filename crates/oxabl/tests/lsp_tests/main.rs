@@ -102,6 +102,7 @@ mod schema_lsp;
 mod schema_rename_lsp;
 mod schema_usage_hover_lsp;
 mod schema_usage_lsp;
+mod security_lsp;
 #[cfg(unix)]
 mod semantic_tokens_lsp;
 mod signature_help_builtin_lsp;

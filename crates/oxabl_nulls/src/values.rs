@@ -3,8 +3,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use oxabl_ast::{
-    AstPools, DataType, ExprId, ExpressionKind as E, FoldedNameId, FoldedNames, Literal, NameId,
-    NodeId, OnAction, OnKind, ParameterDirection, ParameterType, Span, Statement,
+    AstPools, DataType, ExprId, ExprList, ExpressionKind as E, FoldedNameId, FoldedNames, Literal,
+    NameId, NodeId, OnAction, OnKind, ParameterDirection, ParameterType, Span, Statement,
     StatementKind as S, StmtList, TypeSource,
 };
 use oxabl_flow::dataflow::{
@@ -1351,17 +1351,10 @@ impl Problem<'_> {
             E::MethodCall {
                 object, arguments, ..
             } => {
-                for &i in &self.call_writes {
-                    f.forget(i, UNKNOWN);
-                }
                 self.forget_calls(*object, f);
-                for &a in self.pools.exprs(*arguments) {
-                    self.forget_calls(a, f);
-                    if let Some(i) = self.variable(a) {
-                        f.forget(i, UNKNOWN);
-                    }
-                }
+                self.forget_unseen_call(*arguments, f);
             }
+            E::New { arguments, .. } => self.forget_unseen_call(*arguments, f),
             E::Add(a, b)
             | E::Minus(a, b)
             | E::Multiply(a, b)
@@ -1391,6 +1384,16 @@ impl Problem<'_> {
                 self.forget_calls(*b, f);
             }
             _ => {}
+        }
+    }
+    /// A method or a constructor may write its arguments and the locals that other units write.
+    fn forget_unseen_call(&self, arguments: ExprList, f: &mut Fact) {
+        self.forget_call_writes(f);
+        for &a in self.pools.exprs(arguments) {
+            self.forget_calls(a, f);
+            if let Some(i) = self.variable(a) {
+                f.forget(i, UNKNOWN);
+            }
         }
     }
     fn forget_call_writes(&self, f: &mut Fact) {

@@ -66,12 +66,13 @@ The parser drops three facts this work needs (`crates/oxabl_parser`):
 - `EXTENT` on a property type and on a method return type. A property
   `AS CHARACTER EXTENT 3` is a `CHARACTER` in the AST today.
 - The `INPUT`, `OUTPUT` and `INPUT-OUTPUT` keywords of a method call argument.
+  It keeps them now (see "What a call does to its arguments").
 - The `TABLE`, `TABLE-HANDLE`, `DATASET`, `DATASET-HANDLE` and `DATA-SOURCE`
   keywords of a method call argument (the name after them stays as an
   argument).
 
-The first gap is fixed by this work (step 1). The second and third stay; the
-overload rules below do not depend on them.
+The first gap is fixed by this work (step 1). The second is closed later. The
+third stays; the overload rules below do not depend on it.
 
 ## Receivers
 
@@ -344,8 +345,8 @@ Each argument gets one fit against each parameter at its position:
 "No" removes a candidate, so a "No" must be sure. When oxabl is not sure, the
 fit is "Maybe", which never removes a candidate.
 
-The argument mode is not in the AST. The compiler uses the mode that the
-call writes to pick the overload: with `F(INPUT DECIMAL)` and
+The pick does not read the mode that the call states. The compiler uses that
+mode to pick the overload: with `F(INPUT DECIMAL)` and
 `F(OUTPUT INTEGER)`, the call `F(OUTPUT d)` on a `DECIMAL` reaches
 `F(OUTPUT INTEGER)`. Thus oxabl uses the parameter's mode only at a position
 where all candidates of the argument count have the same mode. A call that
@@ -414,6 +415,84 @@ documentation only and has the same type reference for its return type (the
 that type whenever a row is left, and to `Unknown` when none is: the pick
 stops at the first row that no argument rules out. The modes of the positions
 are read first, so a mixed position is fitted as rule 2 says.
+
+## What a call does to its arguments
+
+A method, a function and a constructor can write an argument. The resolve pass counts that write, so `LINT0002`, `LINT0005` and `LINT0006` see it. A variable, field or property that a call writes back gets `PASSED_AS_OUTPUT_ARG`, as for a `RUN` argument: the three rules leave it alone.
+
+The mode of an argument is, in this order:
+
+| The call | The mode |
+| --- | --- |
+| States `INPUT`, `OUTPUT` or `INPUT-OUTPUT` | The stated one. |
+| States none, and calls a built-in function, `DYNAMIC-FUNCTION`, `DYNAMIC-INVOKE`, `DYNAMIC-NEW` or a method of a handle | `INPUT`. |
+| States none, and calls a user function, a method or a constructor | The mode of the declarations that the call can reach, when they agree at that position. |
+| Anything else | Not sure: a read and a write are both counted. |
+
+The declarations that a call can reach are the ones with its argument count, that agree with each stated mode, and that no argument type rules out ("How an argument fits a parameter"). The mode is not sure when they differ at the position, when there is none, when the receiver or its superclass does not resolve, when a row is documentation only and the only one, and for a constructor of a class of the file or of the workspace, which records no parameter modes.
+
+The compiler runs behind the table (OpenEdge 12.8.9):
+
+| Case | Result |
+| --- | --- |
+| A method, a user function or `NEW` with no stated mode, to an `OUTPUT` parameter | Compiles, and writes the argument. |
+| `INPUT x` to an `OUTPUT` parameter of a method | Compiler errors 2714 and 196. |
+| `DYNAMIC-FUNCTION`, `DYNAMIC-NEW` with no stated mode, to an `OUTPUT` parameter | Passes `INPUT`; run-time error 6349. |
+| `DYNAMIC-INVOKE` with no stated mode, to an `OUTPUT` parameter | Passes `INPUT`; run-time error 14457. |
+| `OUTPUT` or `INPUT-OUTPUT` to a method of a system handle | Compiler error 12898. |
+
+The parser keeps a stated mode in a side table of the expression pool, so the AST nodes do not grow. The resolve pass applies a stated mode at once. A call with an unstated mode that could write stays open, and `call_modes::settle` closes it after the type check, which gives the argument types. A call whose candidates take only `INPUT` is never left open.
+
+## Class contracts
+
+The compiler refuses a class that does not keep the contract of its supertypes. Four rules of the group `strict.calls` report this, in preview:
+
+| Code | Name | Where | Reports | Compiler |
+| --- | --- | --- | --- | --- |
+| CL008 | `missing-interface-member` | the class name | A method, property or event of an interface in `IMPLEMENTS`, or of its parents, that no class of the chain declares | 12942, 14755 |
+| CL009 | `missing-abstract-member` | the class name | An `ABSTRACT` member of a superclass that a concrete class does not implement | 15144 |
+| CL010 | `missing-override` | the method name | A method with the signature of an inherited method and no `OVERRIDE` | 13000 |
+| CL011 | `override-without-base` | the method name | A method with `OVERRIDE` that no superclass has, with those parameters | 12952, 12954, 12956, 13001, 14605 |
+
+The compiler runs behind the rules (OpenEdge 12.8.9):
+
+| Case | Result |
+| --- | --- |
+| An `ABSTRACT` class that lacks a member of its interface | Refused, as a concrete class is. An `ABSTRACT` class need not implement an `ABSTRACT` member of its superclass. |
+| An inherited method, also an `ABSTRACT` one, that matches the interface | The interface is satisfied. |
+| A property with `GET. SET.` for a `GET` only property of the interface; other parameter names | Satisfied. |
+| Another mode, data type, `EXTENT` or `TABLE-HANDLE` against `HANDLE` in a parameter | The member is missing. |
+| A property where the interface has a method, or a method where it has a property | The member is missing. |
+| A method with the signature of a `PRIVATE` method of a superclass | Needs no `OVERRIDE`, and `OVERRIDE` on it is refused. |
+| A method with the signature of a `PACKAGE-PRIVATE` method of a superclass | Needs `OVERRIDE` in the same package only. |
+| A method with the signature of a `FINAL` method, or with narrower access | Refused with another message, so no `OVERRIDE` is asked for. |
+| A method with the signature of a method of `Progress.Lang.Object` | Needs `OVERRIDE`. |
+| A built-in supertype, such as `OpenEdge.Web.WebHandler` | Its members are required as those of a workspace class are. |
+
+`oxabl_index::contracts` reads the class of the file and, through the index and the built-in catalog, its supertypes. Signatures are compared as the type hierarchy compares them (`type-hierarchy.md`, "Methods"). A member that the class gets from an include counts as its own, and a finding on a method of an include is reported at the include reference.
+
+### When the rules are silent
+
+A rule reports only what it can read in full:
+
+- A supertype does not resolve, or it is read with an `&IF` or an include that may hold a member.
+- The preprocessor removed text in the class, for a missing member, or in the header of the method.
+- An include that did not arrive is ahead of the class.
+- The parse of the file recovered from an error.
+- A parameter type of a signature names no class that oxabl reads.
+- The chain is a cycle, or it has more than 64 supertypes.
+- No search path is configured.
+- `proversion` is later than the catalog of built-in types: CL011 reports nothing, and only the members of `Progress.Lang.Object` are read from the catalog.
+
+### Limits
+
+- CL010 and CL011 judge methods. A property or an event with a missing or wrong `OVERRIDE` gives no finding.
+- The other refusals of the compiler about members give no finding of these rules: a narrower access or another return type, a static method for an instance one, a missing `SET` accessor, and an event with another signature.
+- A row that only the documentation lists is not judged.
+
+### Fixes
+
+CL010 has the fix `Add OVERRIDE`, when nothing else in the header differs from the inherited method (static or instance, and the return type). CL008 and CL009 have the fix `Add a stub of ...`, which puts the member before the `END` of the class. It is not preferred, so `check --fix` does not write it: the stub does nothing. There is no stub for an event, for a method that returns an array, or for a signature that oxabl cannot write.
 
 ## Assignability
 
@@ -497,7 +576,7 @@ and it is the correct direction: those lines change what the member types mean.
 | LINT0004 `type-mismatch-assignment` | Judges values and targets that are members (`i = obj:Name.`, `obj:Age = "x".`). | `Unknown` is skipped; the lattice fails closed on an incomplete chain; the completeness and static rules. |
 | CL003 `signature-mismatch` | Judges a `RUN` argument that is a member, where a handle meets a type it has no conversion to. | Only `Primitive` types are compared, as today. |
 | LINT0001 `undefined-symbol` | No change. A member that is not found records `PresentButUnusable`, which the rule does not report, for every receiver kind. | The rule's reason match is exhaustive; no new reason is added. |
-| LINT0002, LINT0006 | A member resolved through `THIS-OBJECT` credits a read or a write to the local symbol. This can only remove a finding of "never read". | Counts are credited as for any reference. |
+| LINT0002, LINT0006 | A member resolved through `THIS-OBJECT` credits a read or a write to the local symbol. This can only remove a finding of "never read". A call that writes an argument back counts the write ("What a call does to its arguments"). | Counts are credited as for any reference. |
 | Hover, go to definition, highlights, references, semantic tokens | Work on the new receivers (chains, `THIS-OBJECT`, `SUPER`, `CAST`, static, enum, a local class) with no code change, because they read the member resolution and `SymbolTable::member_file`. | A name with no resolution still has no answer. |
 | `oxabl analyze` envelope | The `types` section has member types; the dependency section can name classes reached as return types. | None needed. |
 
@@ -594,4 +673,5 @@ text above, or differ from the steps document:
 The black-box tests are `crates/oxabl/tests/cli_tests/class_members_cli.rs` (through
 `oxabl check`) and `crates/oxabl/tests/lsp_tests/class_members_lsp.rs` (through
 `oxabl lsp`). They cover every acceptance criterion of #437 and every
-fail-closed case in this document.
+fail-closed case in this document. The class contracts are in
+`cli_tests/class_contracts_cli.rs` and in `lsp_tests/quick_fix_lsp.rs`.

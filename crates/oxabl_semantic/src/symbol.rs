@@ -17,7 +17,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
 
 use crate::builtin::{BuiltinMemberId, BuiltinTypeId};
+use crate::call_modes::{OpenCall, OpenCalls};
 use crate::row_types::RowRef;
+use crate::signature::ParamMode;
 use crate::{
     CallParam, ImportContext, IndexName, IndexedFileId, MemberParam, NamespaceId, ResolvedType,
     ScopeId, UnresolvedReason,
@@ -616,6 +618,9 @@ pub struct SymbolTable {
     /// `DataType::Class(_)`. When `false`, the resolve pass skips its full-AST
     /// class-type upgrade walk.
     has_class_typed_decl: bool,
+    /// The calls that the resolve pass left for [`crate::call_modes::settle`]. Inline, so that
+    /// a file with few of them allocates nothing.
+    open_calls: OpenCalls,
 }
 
 /// The record a buffer reads from: a schema table, or a temp-table this file
@@ -929,6 +934,9 @@ struct SymbolSideMaps {
     /// The parameter list of each method declaration with a known list, as
     /// the declare pass reads it. Absent means "not known".
     method_param_decls: FxHashMap<SymbolId, Arc<[MemberParam]>>,
+    /// The parameter modes of each user function that has an `OUTPUT` or `INPUT-OUTPUT`
+    /// parameter.
+    write_back_modes: FxHashMap<SymbolId, Box<[ParamMode]>>,
     /// The same lists with their class names resolved in this file, for local
     /// methods and for the candidates of a workspace method.
     method_params: FxHashMap<SymbolId, Arc<[CallParam]>>,
@@ -1305,6 +1313,27 @@ impl SymbolTable {
     /// box as an absent entry.
     fn side_mut(&mut self) -> &mut SymbolSideMaps {
         self.side.get_or_insert_with(Default::default)
+    }
+
+    pub(crate) fn record_write_back_modes(&mut self, sym: SymbolId, modes: Box<[ParamMode]>) {
+        self.side_mut().write_back_modes.insert(sym, modes);
+    }
+
+    /// The parameter modes of the user function `sym`, or `None` when it writes back none.
+    pub(crate) fn write_back_modes(&self, sym: SymbolId) -> Option<&[ParamMode]> {
+        self.side
+            .as_deref()?
+            .write_back_modes
+            .get(&sym)
+            .map(|modes| &**modes)
+    }
+
+    pub(crate) fn push_open_call(&mut self, call: OpenCall) {
+        self.open_calls.push(call);
+    }
+
+    pub(crate) fn take_open_calls(&mut self) -> OpenCalls {
+        std::mem::take(&mut self.open_calls)
     }
 
     /// Record the supertypes `sym`'s class or interface header named.

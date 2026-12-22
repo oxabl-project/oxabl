@@ -7,8 +7,9 @@
 use crate::common;
 
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::dap::{Dap, Project, frame};
@@ -368,9 +369,10 @@ fn terminate_in_a_long_statement_of_an_avm_that_the_adapter_started_confirms_the
     dap.disconnect();
 }
 
-// The thread that reads the standard output can deliver the wrapper's line after the start is
-// over. The fake writes the line only at the first resume here, so the adapter is always past its
-// start when the line comes: the line still names the AVM, and it is not shown.
+// The wrapper's line can reach the adapter after the start is over, when the adapter has waited
+// for it and connected without it. The fake writes the line only at the first resume here, so the
+// adapter is always past its start when the line comes: the line still names the AVM, and it is
+// not shown.
 #[test]
 fn the_line_with_the_process_id_names_the_avm_when_it_comes_after_the_start() {
     let project = Project::new();
@@ -378,6 +380,8 @@ fn the_line_with_the_process_id_names_the_avm_when_it_comes_after_the_start() {
     dap.ok("initialize", json!({"adapterID": "oxabl"}));
     let mut arguments = project.launch_arguments("blocked.p");
     arguments["env"] = json!({"OXABL_FAKE_AVM_LATE_PROCESS_ID": "1"});
+    // The adapter waits for the line for half of this before it connects.
+    arguments["startTimeoutSeconds"] = json!(8);
     dap.ok("launch", arguments);
     dap.event("initialized");
     dap.ok("configurationDone", Value::Null);
@@ -822,7 +826,6 @@ fn the_message_of_an_attach_that_cannot_be_stopped_names_the_failed_step() {
         .spawn()
         .expect("the fake AVM starts");
     {
-        use std::io::Write;
         let stdin = avm.stdin.as_mut().expect("stdin");
         stdin.write_all(b"\r").expect("the key");
         stdin.flush().expect("flush");
@@ -1054,7 +1057,6 @@ fn disconnect_of_an_attach_can_end_the_avm_and_the_program_runs_no_further() {
         .spawn()
         .expect("the fake AVM starts");
     {
-        use std::io::Write;
         let stdin = avm.stdin.as_mut().expect("stdin");
         stdin.write_all(b"\r").expect("the key");
         stdin.flush().expect("flush");
@@ -1365,7 +1367,6 @@ fn attach_connects_to_an_avm_that_runs_with_debug_ready() {
         .expect("the fake AVM starts");
     // The wrapper's READKEY has its key already, so the AVM stops when a client connects.
     {
-        use std::io::Write;
         let stdin = avm.stdin.as_mut().expect("stdin");
         stdin.write_all(b"\r").expect("the key");
         stdin.flush().expect("flush");
@@ -1385,6 +1386,124 @@ fn attach_connects_to_an_avm_that_runs_with_debug_ready() {
     dap.disconnect();
     let status = avm.wait().expect("the AVM ends");
     assert!(status.success(), "{status}");
+}
+
+// Two launches on one port, as two runs that reach one container make: the second AVM cannot
+// open the port, and an adapter that connected to it anyway would take the first one's AVM.
+#[test]
+fn a_launch_never_connects_to_the_avm_that_holds_its_port() {
+    let project = Project::new();
+    let port = free_port();
+    let spawned = Command::new(fake_avm())
+        .args([
+            "-p",
+            &project.path("wrap.p"),
+            "-debugReady",
+            &port.to_string(),
+            "-param",
+        ])
+        .arg(project.path("main.p"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the fake AVM starts");
+    let mut holder = KillOnDrop(spawned);
+    let mut said = BufReader::new(holder.0.stdout.take().expect("stdout"));
+    let mut line = String::new();
+    said.read_line(&mut line).expect("a line");
+    assert!(line.contains("(11725)"), "{line}");
+
+    let ended = project.path("ended.txt");
+    let mut second = Dap::spawn();
+    second.ok("initialize", json!({}));
+    let mut arguments = project.launch_arguments("main.p");
+    arguments["port"] = json!(port);
+    arguments["env"] = json!({"OXABL_FAKE_AVM_END_FILE": ended});
+    let response = second.request("launch", arguments);
+    assert_eq!(response["success"], false, "{response}");
+    let message = response["message"].as_str().unwrap_or("");
+    assert!(message.contains(&port.to_string()), "{response}");
+    assert!(message.contains("(11653)"), "{response}");
+    second.disconnect();
+    assert!(
+        !Path::new(&ended).exists(),
+        "the program of the launch that failed ran"
+    );
+
+    // The first AVM is still there for its own client.
+    holder
+        .0
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(b"\r")
+        .expect("the first AVM still waits for its key");
+    let mut first = Dap::spawn();
+    first.ok("initialize", json!({}));
+    first.ok("attach", json!({"port": port, "startTimeoutSeconds": 20}));
+    first.event("initialized");
+    assert_eq!(
+        run_to(&mut first, &project, "main.p", 17)["reason"],
+        "breakpoint"
+    );
+    first.disconnect();
+    let status = holder.0.wait().expect("the AVM ends");
+    assert!(status.success(), "{status}");
+}
+
+/// An AVM that the test started, ended with the test also when an assertion fails.
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if self.0.kill().is_err() || self.0.wait().is_err() {
+            // Ended already.
+        }
+    }
+}
+
+// The AVM gives its first stop in the wrapper to a debugger that is connected as it starts the
+// wrapper, and the launch then reads as a program that did not start.
+#[test]
+fn a_launch_connects_after_the_avm_has_started_the_wrapper() {
+    let project = Project::new();
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    let mut arguments = project.launch_arguments("main.p");
+    arguments["env"] = json!({"OXABL_FAKE_AVM_STARTUP_MS": "500"});
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    assert_eq!(
+        run_to(&mut dap, &project, "main.p", 16)["reason"],
+        "breakpoint"
+    );
+    dap.disconnect();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_launch_whose_command_hides_the_output_still_connects() {
+    let project = Project::new();
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    let mut arguments = project.launch_arguments("main.p");
+    arguments["command"] = json!([
+        "sh",
+        "-c",
+        "exec \"$0\" \"$@\" >/dev/null",
+        fake_avm().to_string_lossy(),
+        "-p",
+        "{wrapper}"
+    ]);
+    arguments["startTimeoutSeconds"] = json!(6);
+    dap.ok("launch", arguments);
+    dap.event("initialized");
+    assert_eq!(
+        run_to(&mut dap, &project, "main.p", 16)["reason"],
+        "breakpoint"
+    );
+    dap.disconnect();
 }
 
 fn free_port() -> u16 {

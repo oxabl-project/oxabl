@@ -453,3 +453,38 @@ fn a_change_of_a_class_file_on_disk_reaches_an_open_program() {
     notify_changed(&mut session, &person);
     publish_where(&session, &file, limit, |found| *found == finding);
 }
+
+#[test]
+fn a_change_of_a_supertype_file_reaches_the_contracts_of_an_open_class() {
+    let ws = Workspace::new();
+    ws.write(
+        "oxabl.toml",
+        "[workspace]\nname = \"contracts\"\n\n[workspace.sources]\ninclude_paths = [\".\"]\n\n\
+         [workspace.lint]\nenable = [\"strict.calls\"]\n",
+    );
+    ws.write("Shape.cls", "INTERFACE Shape:\nEND INTERFACE.\n");
+    let text = "CLASS Square IMPLEMENTS Shape:\nEND CLASS.\n";
+    ws.write("Square.cls", text);
+    let (file, shape) = (ws.path("Square.cls"), ws.path("Shape.cls"));
+    let mut session = Session::start(&ws.root);
+    session.open(&file, text);
+    let uri = json!(file_uri(&file));
+    let published = |session: &Session, codes: &[&str]| {
+        session.wait_for(|m| {
+            m["method"] == "textDocument/publishDiagnostics"
+                && m["params"]["uri"] == uri
+                && m["params"]["diagnostics"]
+                    .as_array()
+                    .is_some_and(|found| found.iter().map(|d| &d["code"]).eq(codes))
+        })
+    };
+    published(&session, &[]);
+
+    std::fs::write(
+        &shape,
+        "INTERFACE Shape:\n    METHOD PUBLIC DECIMAL Area().\nEND INTERFACE.\n",
+    )
+    .unwrap();
+    notify_changed(&mut session, &shape);
+    published(&session, &["CL008"]);
+}

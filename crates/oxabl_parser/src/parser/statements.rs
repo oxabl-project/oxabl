@@ -173,6 +173,7 @@ struct MethodModifiers {
     is_static: bool,
     is_abstract: bool,
     is_override: bool,
+    is_final: bool,
 }
 
 /// Parsed `SET` accessor of a `DEFINE PROPERTY` declaration.
@@ -1190,7 +1191,7 @@ impl Parser<'_> {
         let modifiers = self.parse_define_modifiers();
         if self.check(Kind::Property) {
             let access = modifiers.access.unwrap_or(AccessModifier::Public);
-            return self.parse_define_property(access, modifiers.is_static);
+            return self.parse_define_property(access, modifiers);
         }
         // DEFINE EVENT
         if self.check(Kind::Event) {
@@ -1321,7 +1322,7 @@ impl Parser<'_> {
         };
 
         // OVERRIDE restates an inherited property and may sit on either side of
-        // the access modifier or of ABSTRACT; like ABSTRACT, it is not recorded.
+        // the access modifier or of ABSTRACT; it is not recorded.
         self.skip_define_override();
         // OO-ABL: DEFINE [access] [STATIC] PROPERTY/DATASET/DATA-SOURCE ...
         // Check for access modifier before PROPERTY/VARIABLE/TEMP-TABLE
@@ -6838,6 +6839,7 @@ impl Parser<'_> {
         let mut is_static = false;
         let mut is_abstract = false;
         let mut is_override = false;
+        let mut is_final = false;
         loop {
             if self.check(Kind::KwStatic) {
                 self.advance();
@@ -6848,19 +6850,19 @@ impl Parser<'_> {
             } else if self.check(Kind::Override) {
                 self.advance();
                 is_override = true;
-            } else if self.check(Kind::Final)
-                || matches!(
-                    self.peek().kind,
-                    Kind::Public
-                        | Kind::Private
-                        | Kind::Protected
-                        | Kind::PackagePrivate
-                        | Kind::PackageProtected
-                        | Kind::Preprop
-                        | Kind::IncludeArgReference
-                )
-            {
-                // `METHOD PUBLIC FINAL ...`: no subclass may override it.
+            } else if self.check(Kind::Final) {
+                self.advance();
+                is_final = true;
+            } else if matches!(
+                self.peek().kind,
+                Kind::Public
+                    | Kind::Private
+                    | Kind::Protected
+                    | Kind::PackagePrivate
+                    | Kind::PackageProtected
+                    | Kind::Preprop
+                    | Kind::IncludeArgReference
+            ) {
                 // Re-parse access modifier that appears after qualifier flags
                 // (e.g. "METHOD OVERRIDE PROTECTED")
                 // Preprocessor reference standing in for an access modifier —
@@ -6878,6 +6880,7 @@ impl Parser<'_> {
             is_static,
             is_abstract,
             is_override,
+            is_final,
         }
     }
 
@@ -6944,6 +6947,7 @@ impl Parser<'_> {
             is_static: mods.is_static,
             is_abstract: mods.is_abstract,
             is_override: mods.is_override,
+            is_final: mods.is_final,
             return_type,
             extent,
             name,
@@ -6967,9 +6971,14 @@ impl Parser<'_> {
     fn parse_define_property(
         &mut self,
         access: AccessModifier,
-        is_static: bool,
+        modifiers: DefineModifiers,
     ) -> ParseResult<StmtId> {
         self.advance(); // consume PROPERTY
+        let DefineModifiers {
+            is_static,
+            is_abstract,
+            ..
+        } = modifiers;
 
         let name = self.parse_identifier()?;
         self.expect_kind(Kind::KwAs, "Expected AS after property name")?;
@@ -6982,6 +6991,7 @@ impl Parser<'_> {
         Ok(self.stmt(StatementKind::Property(Box::new(PropertyDef {
             access,
             is_static,
+            is_abstract,
             name,
             data_type,
             extent,

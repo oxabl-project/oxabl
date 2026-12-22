@@ -75,7 +75,11 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | CL004 | `unresolved-call` | `strict.calls` | A RUN of a name that is neither a procedure of the file nor a program on the search paths. |
 | CL005 | `shared-state` | `strict.calls` | NEW SHARED and SHARED definitions. |
 | CL006 | `member-call-mismatch` | `strict.calls` | A call of a method of a built-in class, or a NEW of a built-in class, that no overload takes. Only a built-in class that the catalog has whole is judged. |
-| CL007 | `unknown-member` | `strict.calls` | A member name that a built-in class does not have. Only a built-in class that the catalog has whole is judged. |
+| CL007 | `unknown-member` | `strict.calls` | A member name that a built-in class does not have. Only a built-in class that the catalog has whole is judged. `CL006` and `CL007` are silent when `proversion` is later than 12.8. |
+| CL008 | `missing-interface-member` | `strict.calls` | A method, property or event of an interface that the class does not implement. An `ABSTRACT` class needs them too. Has a fix that adds a stub, which `--fix` does not apply. |
+| CL009 | `missing-abstract-member` | `strict.calls` | An `ABSTRACT` member of a superclass that a concrete class does not implement. Has a fix that adds a stub, which `--fix` does not apply. |
+| CL010 | `missing-override` | `strict.calls` | A method with the signature of an inherited method and no `OVERRIDE`. Has a fix that adds `OVERRIDE`. |
+| CL011 | `override-without-base` | `strict.calls` | `OVERRIDE` on a method that no superclass has, with those parameters. |
 
 Rules on database tables skip temp-tables, and skip every table when no schema is loaded (for example LK001, LK002, TX001, DB001, DB002, DB005, DB006, NL003, NL004, IG001, IG002, IG003, ST001). The `strict.transactions`, `strict.locks`, `strict.access` and `strict.integrity` rules also report nothing in a file with a recovered parse or an include that did not expand, because the missing text can hold a block, a buffer, a transaction or a temp-table. In a class whose base class the index cannot read, they report nothing for a table that the base class may shadow with a temp-table.
 
@@ -89,6 +93,33 @@ These rules compare the fields that a statement reads and writes with the schema
 | IG002 | `create-misses-unique-key` | `strict.integrity` | warning | A `CREATE` of a record of a table with an active unique index, when no statement before the record is written assigns a field of the index and every field of the index starts at a value other than `?`. A second such record fails with error 132. Silent when any field of the index is assigned (a partial key collides only on equal data), when a field starts at `?` (records with `?` in a unique index do not collide), for a word or an inactive index, when the table has a `CREATE` trigger, and in the cases that make IG001 silent. The finding sits on the `CREATE`. |
 | IG003 | `valexp-bypassed` | `strict.integrity` | warning | An assignment (`t.f = x`, `ASSIGN`), a `BUFFER-COPY` or `RAW-TRANSFER` into the record, or an `IMPORT` of a field or of a whole record, that writes a field that has a `VALEXP` in the schema. OpenEdge runs a field `VALEXP` only for `UPDATE`, `SET` and `PROMPT-FOR`; the other statements store any value with no message. A later `VALIDATE` does not run it, so it does not silence the finding. Silent for `UPDATE`, `SET` and `PROMPT-FOR`, for the screen form `ASSIGN t.f.` (no `=`; pending OpenEdge confirmation), for the `VALEXP` of a table (the validation of a `DELETE`), and for a temp-table. The finding sits on the field, or on the buffer of a `BUFFER-COPY`, a `RAW-TRANSFER` or an `IMPORT` of a record. |
 | ST001 | `abbreviated-schema-name` | `style` | warning | A database table or field name written as a proper prefix of its schema name (`customer.CustNa` for `CustName`, `FIND FIRST cust` for `customer`). The compiler accepts it while one name has the prefix, and a new field or table with the same prefix makes it ambiguous. Has a preferred fix, `Write CustName`, so `--fix` writes the full name. With two or more databases, a table name written with no qualifier gets one (`Write ledger.customer`) where the plain full name would give another table or none. No fix for a name in an include file or in text that a preprocessor value wrote. Silent for a temp-table and its fields, for a table name when the file declares a temp-table, work-table or buffer with the full name of the table, for a name that the scope analysis does not resolve to one field or table, and for a bare word that is only a prefix of a field. |
+
+## Security rules (opt-in, preview, default warning)
+
+`enable = ["security"]` turns the group on; `enable = ["strict"]` does not. `security-severity` is the SARIF property: 9.5 critical, 8.0 high, 5.5 medium, 3.0 review.
+
+| Code | Name | Group | security-severity | Reports |
+|---|---|---|---|---|
+| ABLSEC017 | `triggers-disabled` | `security` | 5.5 | `DISABLE TRIGGERS FOR LOAD OF` or `FOR DUMP OF` a table with a schema trigger that the statement switches off, in a file that `disable-triggers` does not allow. Silent with no schema or for a table that the schema does not show. Needs a schema. |
+| ABLSEC018 | `metaschema-write` | `security` | 5.5 | A statement that creates, updates or deletes a record of `_User` or another metaschema table, also through a buffer or with a database name. With no schema, some writes of a table that no other statement names are not seen. A write through a dynamic buffer is not seen. |
+| ABLSEC019 | `table-write-policy` | `security` | 5.5 | A statement that creates, updates or deletes a record of a table that `[workspace.lint.security.writers]` lists, in a file that the list does not name. Silent with no list. With no schema, only an entry that names the table applies, not a pattern. |
+
+The policy of the group is in `[workspace.lint.security]`. Its paths are globs, relative to the `oxabl.toml` directory. They name the file that holds the statement, which for an include is the include:
+
+```toml
+[workspace]
+name = "acme"
+
+[workspace.lint.security]
+disable-triggers = ["load/**"]
+
+[workspace.lint.security.writers]
+AccountEntry = ["ledger/**"]
+"Account*" = ["ledger/**", "admin/**"]
+AuditLog = []
+```
+
+A key of `writers` is a table name or a pattern, with no database, and letter case does not matter. An entry that names the table replaces the patterns. Without one, the lists of the patterns that match are joined. An empty list allows no file. A key that matches no table of the schema gives a warning.
 
 ## Schema rules (.df files)
 

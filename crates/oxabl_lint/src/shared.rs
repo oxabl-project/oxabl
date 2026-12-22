@@ -7,6 +7,7 @@ use oxabl_effects::{Detail, EffectOptions, FileEffects};
 use oxabl_flow::{FileFlow, FileInput, FlowOptions};
 use oxabl_handles::FileHandles;
 use oxabl_index::calls::FileCalls;
+use oxabl_index::contracts::{ContractFinding, ContractInput, class_contracts};
 use oxabl_nulls::{FileNulls, NullOptions};
 use oxabl_scope::{
     FileScopes, Inherited, InheritedKind, InheritedRecord, InheritedTable, ScopeOptions,
@@ -25,6 +26,7 @@ pub struct RunShared<'a> {
     handles: OnceCell<FileHandles>,
     tokens: OnceCell<Vec<oxabl_lexer::Token>>,
     calls: OnceCell<FileCalls>,
+    contracts: OnceCell<Vec<ContractFinding>>,
     flow: OnceCell<FileFlow>,
     scopes: OnceCell<FileScopes>,
     effects: OnceCell<FileEffects>,
@@ -185,6 +187,26 @@ impl<'a> RunShared<'a> {
                 },
                 &NullOptions { elided: ctx.elided },
             )
+        })
+    }
+
+    /// The broken class contracts of the file, found once. None when the
+    /// parse recovered from an error.
+    pub(crate) fn contracts(&self, program: StmtList, ctx: &AnalysisContext) -> &[ContractFinding] {
+        self.contracts.get_or_init(|| {
+            if ctx.parse_recovered {
+                return Vec::new();
+            }
+            class_contracts(&ContractInput {
+                statements: program,
+                pools: ctx.pools,
+                tokens: self.tokens(ctx),
+                source: ctx.source,
+                elided: ctx.elided,
+                elided_includes: ctx.elided_includes,
+                index: ctx.index,
+                builtin_catalog_behind: ctx.builtin_catalog_behind,
+            })
         })
     }
 

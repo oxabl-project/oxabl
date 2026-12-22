@@ -7,6 +7,7 @@ pub mod lock;
 mod panic_guard;
 mod path;
 mod path_order;
+mod security_policy;
 mod source_map;
 pub mod stack;
 mod stderr;
@@ -37,6 +38,7 @@ pub use path::{
     strip_prefix_windows_str, strip_verbatim_prefix, strip_verbatim_prefix_str, windows_path_key,
 };
 pub use path_order::cmp_paths;
+pub use security_policy::SecurityPolicy;
 pub use source_map::SourceMap;
 pub use stderr::stderr_line;
 pub use system_handles::SYSTEM_HANDLES;

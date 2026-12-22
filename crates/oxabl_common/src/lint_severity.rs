@@ -46,8 +46,9 @@
 //! turns it on even when its group is off; setting it to *off* turns it off.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use crate::Severity;
+use crate::{SecurityPolicy, Severity};
 
 /// One layer of lint settings: per-rule severities and group toggles.
 ///
@@ -132,20 +133,41 @@ impl LintScope {
                 _ => None,
             })
             .collect();
-        // The file itself and each directory above it, so `legacy` and
-        // `legacy/` select everything under that directory.
-        (1..=parts.len()).rev().any(|n| {
-            let candidate = parts[..n].join("/");
-            self.patterns
-                .iter()
-                .any(|p| p.matches_with(&candidate, MATCH_OPTIONS))
-        })
+        selects_parts(&self.patterns, &parts)
     }
+}
+
+/// Whether a pattern names the file of these path components, or a directory
+/// above it, so `legacy` and `legacy/` select everything under that directory.
+pub(crate) fn selects_parts(patterns: &[glob::Pattern], parts: &[&str]) -> bool {
+    (1..=parts.len()).rev().any(|n| {
+        let candidate = parts[..n].join("/");
+        patterns
+            .iter()
+            .any(|p| p.matches_with(&candidate, MATCH_OPTIONS))
+    })
+}
+
+/// The globs of `patterns`, and the patterns that are not valid ones, each with
+/// the reason.
+pub(crate) fn compile_patterns(patterns: &[String]) -> (Vec<glob::Pattern>, Vec<(String, String)>) {
+    let mut compiled = Vec::new();
+    let mut rejected = Vec::new();
+    for raw in patterns {
+        let normalized = raw.trim().replace('\\', "/");
+        let normalized = normalized.trim_start_matches("./").trim_end_matches('/');
+        match glob::Pattern::new(normalized) {
+            Ok(p) if !normalized.is_empty() => compiled.push(p),
+            Ok(_) => rejected.push((raw.clone(), "empty pattern".to_string())),
+            Err(e) => rejected.push((raw.clone(), e.to_string())),
+        }
+    }
+    (compiled, rejected)
 }
 
 /// Case-insensitive because ABL file names are case-insensitive on Windows and
 /// a pattern that silently misses on case would quietly drop the override.
-const MATCH_OPTIONS: glob::MatchOptions = glob::MatchOptions {
+pub(crate) const MATCH_OPTIONS: glob::MatchOptions = glob::MatchOptions {
     case_sensitive: false,
     require_literal_separator: true,
     require_literal_leading_dot: false,
@@ -178,6 +200,10 @@ pub struct LintSeverityMap {
     scopes: Vec<LintScope>,
     /// Scoped layers already selected by [`for_path`](Self::for_path).
     applied: Vec<LintLayer>,
+    /// `[workspace.lint.security]`: one for the whole workspace, not layered.
+    security: Arc<SecurityPolicy>,
+    /// The file [`for_path`](Self::for_path) resolved the map for.
+    file: Option<PathBuf>,
 }
 
 impl LintSeverityMap {
@@ -210,17 +236,7 @@ impl LintSeverityMap {
         patterns: &[String],
         layer: LintLayer,
     ) -> Vec<(String, String)> {
-        let mut compiled = Vec::new();
-        let mut rejected = Vec::new();
-        for raw in patterns {
-            let normalized = raw.trim().replace('\\', "/");
-            let normalized = normalized.trim_start_matches("./").trim_end_matches('/');
-            match glob::Pattern::new(normalized) {
-                Ok(p) if !normalized.is_empty() => compiled.push(p),
-                Ok(_) => rejected.push((raw.clone(), "empty pattern".to_string())),
-                Err(e) => rejected.push((raw.clone(), e.to_string())),
-            }
-        }
+        let (compiled, rejected) = compile_patterns(patterns);
         if !compiled.is_empty() {
             self.scopes.push(LintScope {
                 root: root.to_path_buf(),
@@ -249,12 +265,33 @@ impl LintSeverityMap {
             base: self.base.clone(),
             scopes: Vec::new(),
             applied,
+            security: Arc::clone(&self.security),
+            file: Some(path.to_path_buf()),
         }
     }
 
-    /// True if nothing is configured (all rules at their defaults).
+    /// What the workspace allows the rules of the `security` group.
+    pub fn security_policy(&self) -> &SecurityPolicy {
+        &self.security
+    }
+
+    /// Replace the security policy.
+    pub fn set_security_policy(&mut self, policy: SecurityPolicy) {
+        self.security = Arc::new(policy);
+    }
+
+    /// The file [`for_path`](Self::for_path) resolved this map for.
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+
+    /// True if nothing is configured (all rules at their defaults, and no
+    /// security policy).
     pub fn is_empty(&self) -> bool {
-        self.base.is_empty() && self.scopes.is_empty() && self.applied.is_empty()
+        self.base.is_empty()
+            && self.scopes.is_empty()
+            && self.applied.is_empty()
+            && self.security.is_empty()
     }
 
     /// Look up the base-layer setting for a rule `code` (or name).

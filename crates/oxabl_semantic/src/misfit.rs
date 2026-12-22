@@ -68,7 +68,10 @@ pub fn builtin_call_misfit(
     ctx: &AnalysisContext,
     expr: &Expression,
 ) -> Option<CallMisfit> {
-    if ctx.source_context.is_include_fragment() || has_unexpanded_text(ctx, expr) {
+    if ctx.builtin_catalog_behind
+        || ctx.source_context.is_include_fragment()
+        || has_unexpanded_text(ctx, expr)
+    {
         return None;
     }
     match expr.kind {
@@ -168,7 +171,7 @@ pub fn unknown_builtin_member(
         ExpressionKind::MethodCall { object, method, .. } => (object, method),
         _ => return None,
     };
-    if ctx.source_context.is_include_fragment() {
+    if ctx.builtin_catalog_behind || ctx.source_context.is_include_fragment() {
         return None;
     }
     // The resolve pass records a member that no lookup reached, and nothing for a receiver whose
@@ -332,7 +335,7 @@ fn constant_arguments(ctx: &AnalysisContext, arguments: oxabl_ast::ExprList) -> 
 
 /// A constructor parameter in this file's symbol space. A catalog type that the file has no
 /// symbol for is `Unknown`, which never removes a candidate.
-fn call_param(symbols: &SymbolTable, param: BuiltinParam) -> CallParam {
+pub(crate) fn call_param(symbols: &SymbolTable, param: BuiltinParam) -> CallParam {
     let kind = match param.ty {
         BuiltinType::Shape(shape) => match shape {
             BuiltinShape::Table => CallParamKind::Table,

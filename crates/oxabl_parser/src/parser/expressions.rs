@@ -5,8 +5,8 @@
 //! > unary > postfix (member access, method calls, array/field access) > primary.
 
 use oxabl_ast::{
-    ExprId, ExprList, Expression, ExpressionKind, FindType, Identifier, Literal, NameId, Span,
-    UnknownLiteral,
+    ExprId, ExprList, Expression, ExpressionKind, FindType, Identifier, Literal, NameId,
+    ParameterDirection, Span, UnknownLiteral,
 };
 use oxabl_lexer::Kind;
 use smallvec::SmallVec;
@@ -479,8 +479,7 @@ impl Parser<'_> {
     }
 
     fn parse_optional_call_argument(&mut self) -> ParseResult<ExprId> {
-        // Skip optional direction qualifier per argument
-        self.skip_call_arg_prefixes();
+        let mode = self.parse_call_arg_prefixes();
         // Empty argument (successive commas like func(1,, "x")) — use Unknown literal
         // Empty argument (successive commas like obj:method(1,, "x")) — Unknown
         if self.check(Kind::Comma) || self.check(Kind::RightParen) {
@@ -498,17 +497,30 @@ impl Parser<'_> {
         }
         let argument = self.parse_expression()?;
         self.skip_call_arg_suffixes();
+        self.record_argument_mode(argument, mode);
         Ok(argument)
     }
 
-    fn skip_call_arg_prefixes(&mut self) {
-        // Skip optional direction qualifier (INPUT / OUTPUT / INPUT-OUTPUT)
-        if matches!(
-            self.peek().kind,
-            Kind::Input | Kind::Output | Kind::InputOutput
-        ) {
-            self.advance();
+    fn record_argument_mode(&mut self, argument: ExprId, mode: Option<ParameterDirection>) {
+        if let Some(mode) = mode {
+            self.exprs.push_argument_mode(argument, mode);
         }
+    }
+
+    fn parse_call_arg_mode(&mut self) -> Option<ParameterDirection> {
+        let mode = match self.peek().kind {
+            Kind::Input => ParameterDirection::Input,
+            Kind::Output => ParameterDirection::Output,
+            Kind::InputOutput => ParameterDirection::InputOutput,
+            _ => return None,
+        };
+        self.advance();
+        Some(mode)
+    }
+
+    /// The mode that the argument states, after consuming it and any handle keyword.
+    fn parse_call_arg_prefixes(&mut self) -> Option<ParameterDirection> {
+        let mode = self.parse_call_arg_mode();
         // Skip optional TABLE/TABLE-HANDLE/DATASET/DATASET-HANDLE/DATA-SOURCE for handle args
         if matches!(
             self.peek().kind,
@@ -520,6 +532,7 @@ impl Parser<'_> {
         ) {
             self.advance();
         }
+        mode
     }
 
     fn skip_call_arg_suffixes(&mut self) {
@@ -1011,13 +1024,7 @@ impl Parser<'_> {
         let mut arguments: SmallVec<[ExprId; 8]> = SmallVec::new();
         if !self.check(Kind::RightParen) {
             loop {
-                // Skip optional direction qualifier
-                if matches!(
-                    self.peek().kind,
-                    Kind::Input | Kind::Output | Kind::InputOutput
-                ) {
-                    self.advance();
-                }
+                let mode = self.parse_call_arg_mode();
                 // Handle TABLE/BUFFER/DATASET handle-type arguments (no expression value)
                 if matches!(
                     self.peek().kind,
@@ -1029,7 +1036,9 @@ impl Parser<'_> {
                 ) {
                     self.skip_new_handle_arg();
                 } else {
-                    arguments.push(self.parse_expression()?);
+                    let argument = self.parse_expression()?;
+                    self.record_argument_mode(argument, mode);
+                    arguments.push(argument);
                 }
                 if !self.check(Kind::Comma) {
                     break;
@@ -1386,11 +1395,12 @@ impl Parser<'_> {
 
     /// One call argument: `[INPUT|OUTPUT|INPUT-OUTPUT] [TABLE|TABLE-HANDLE|DATASET|
     /// DATASET-HANDLE|DATA-SOURCE] expr [IN FRAME|BROWSE name] [BIND|BY-VALUE|
-    /// BY-REFERENCE|APPEND]...`. Only the operand is kept, like the other call forms.
+    /// BY-REFERENCE|APPEND]...`. The operand and its stated mode are kept, like the other call forms.
     fn parse_call_argument(&mut self) -> ParseResult<ExprId> {
-        self.skip_call_arg_prefixes();
+        let mode = self.parse_call_arg_prefixes();
         let argument = self.parse_expression()?;
         self.skip_call_arg_suffixes();
+        self.record_argument_mode(argument, mode);
         Ok(argument)
     }
 

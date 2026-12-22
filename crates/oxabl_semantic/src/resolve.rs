@@ -59,6 +59,7 @@ use crate::builtin::{
     BuiltinType, BuiltinTypeId, Catalog, Extent, MemberView, Tail, hash_member_name,
     may_be_object_member,
 };
+use crate::call_modes::{OpenCall, may_write_back, written_node};
 use crate::database_names::{
     ResolveRecords, SequenceResolution, TableResolution, abbreviates, certain_table,
     could_name_a_table, runtime_table_use, sequence_use, table_use,
@@ -69,7 +70,7 @@ use crate::index::{ImportCandidate, Spelling};
 use crate::inherited::{ChainStart, InheritedBinding, InheritedRecords, chain_records};
 use crate::record_scope::RecordScope;
 use crate::row_types::{RowRef, builtin_primitive};
-use crate::signature::MemberParamShape;
+use crate::signature::{MemberParamShape, ParamMode};
 use crate::symbol::{Overload, RecordSource};
 use crate::{
     AnalysisContext, BindingMap, ClassKind, ClassLookup, ClassMembers, ImportContext, IndexAnswer,
@@ -625,6 +626,7 @@ impl<'a> Walker<'a> {
                 let oxabl_ast::PropertyDef {
                     access,
                     is_static,
+                    is_abstract: _,
                     name,
                     data_type,
                     extent,
@@ -797,7 +799,7 @@ impl<'a> Walker<'a> {
                 name,
                 return_type,
                 body,
-                ..
+                prototype_parameters,
             } => {
                 // Empty body marks FORWARD / IN … / MAP TO prototypes (#69).
                 // Full definitions (incl. signature params from #68) have
@@ -811,7 +813,7 @@ impl<'a> Walker<'a> {
                     self.symbols.mark_has_class_typed_decl();
                 }
                 // Bound like a `PROCEDURE`: to the routine, not the block.
-                self.declare(
+                let function = self.declare(
                     stmt,
                     self.tree.var_binding_scope(scope),
                     name,
@@ -821,6 +823,14 @@ impl<'a> Walker<'a> {
                     flags,
                     None,
                 );
+                let parameters = if body.is_empty() {
+                    *prototype_parameters
+                } else {
+                    *body
+                };
+                if let Some(function) = function {
+                    self.record_write_back_function(function, parameters);
+                }
                 let fn_scope =
                     self.tree
                         .push(ScopeKind::Function, scope, stmt.id, self.scope_span(stmt));
@@ -901,6 +911,7 @@ impl<'a> Walker<'a> {
                 is_static,
                 is_abstract,
                 is_override,
+                is_final: _,
                 return_type,
                 extent,
                 name,
@@ -1649,6 +1660,29 @@ impl<'a> Walker<'a> {
         Some(id)
     }
 
+    /// Keep the parameter modes of a function that writes back an argument, for the calls that
+    /// state no mode.
+    fn record_write_back_function(&mut self, function: SymbolId, parameters: StmtList) {
+        let pools = self.ctx.pools;
+        let modes = || {
+            pools
+                .stmt_iter(parameters)
+                .filter_map(|statement| match &statement.kind {
+                    StatementKind::DefineParameter { direction, .. } => match direction {
+                        ParameterDirection::Input => Some(ParamMode::Input),
+                        ParameterDirection::Output => Some(ParamMode::Output),
+                        ParameterDirection::InputOutput => Some(ParamMode::InputOutput),
+                        ParameterDirection::Return => None,
+                    },
+                    _ => None,
+                })
+        };
+        if modes().any(|mode| mode != ParamMode::Input) {
+            self.symbols
+                .record_write_back_modes(function, modes().collect());
+        }
+    }
+
     /// Declare one OO method while keeping the scope binding as the stable
     /// anchor for every overload of that name.
     fn declare_method(
@@ -1883,6 +1917,8 @@ pub fn resolve_pass(
     // `AS CLASS Foo` through them, so they have to be known before it runs.
     walker.collect_using_imports(program);
     walker.resolve_supertype_edges();
+    // A pass over a table that an earlier pass used starts with no open call.
+    walker.symbols.take_open_calls();
     walker.upgrade_class_types(program);
     walker.start_bindings(program);
     walker.walk_block(program, ScopeId::ROOT);
@@ -1954,6 +1990,14 @@ enum AccessMode {
     Read,
     Write,
     ReadWrite,
+}
+
+fn direction_access(direction: ParameterDirection) -> AccessMode {
+    match direction {
+        ParameterDirection::Input => AccessMode::Read,
+        ParameterDirection::Output => AccessMode::Write,
+        ParameterDirection::InputOutput | ParameterDirection::Return => AccessMode::ReadWrite,
+    }
 }
 
 struct ResolveWalker<'a> {
@@ -5147,13 +5191,7 @@ impl<'a> ResolveWalker<'a> {
                     }
                 }
                 for arg in self.ctx.pools.run_args(*arguments) {
-                    let mode = match arg.direction {
-                        ParameterDirection::Input => AccessMode::Read,
-                        ParameterDirection::Output => AccessMode::Write,
-                        ParameterDirection::InputOutput | ParameterDirection::Return => {
-                            AccessMode::ReadWrite
-                        }
-                    };
+                    let mode = direction_access(arg.direction);
                     let arg_expr = self.ctx.pools.expr(arg.expression);
                     let is_buffer = matches!(arg_expr.kind, ExpressionKind::Identifier(_))
                         || self.is_buffer_phrase(arg.expression);
@@ -5534,6 +5572,37 @@ impl<'a> ResolveWalker<'a> {
     // Expression walking
     // ------------------------------------------------------------------
 
+    /// Walk one argument of a call: a stated mode gives its access, else `unstated` does.
+    /// `true` when the argument states no mode and the callee could write it.
+    fn walk_argument(&mut self, argument: ExprId, scope: ScopeId, unstated: AccessMode) -> bool {
+        let Some(direction) = self.ctx.pools.argument_mode(argument) else {
+            self.walk_expression(argument, scope, unstated);
+            return written_node(self.ctx.pools, argument).is_some();
+        };
+        let mode = direction_access(direction);
+        self.walk_expression(argument, scope, mode);
+        if mode != AccessMode::Read
+            && let Some(node) = written_node(self.ctx.pools, argument)
+            && let Some(Resolution::Resolved(sym)) = self.references.get(node)
+        {
+            let sym = *sym;
+            self.output_args.insert(sym);
+        }
+        false
+    }
+
+    fn leave_call_open(&mut self, call: OpenCall) {
+        if may_write_back(
+            self.ctx.pools,
+            self.symbols,
+            &self.references,
+            &self.types,
+            &call,
+        ) {
+            self.symbols.push_open_call(call);
+        }
+    }
+
     fn walk_expression(&mut self, expr_id: ExprId, scope: ScopeId, mode: AccessMode) {
         let is_argument = matches!(
             self.driver().map(|driver| driver.at.place),
@@ -5724,6 +5793,7 @@ impl<'a> ResolveWalker<'a> {
                         && !matches!(self.references.get(expr.id), Some(Resolution::Resolved(_)))
                 });
                 let takes_record = record_operand.is_some();
+                let mut open = false;
                 // The arguments of `NEXT-VALUE` / `CURRENT-VALUE` are a sequence
                 // name and a logical database name, neither a symbol.
                 if !sequence.is_some_and(|op| op.is_static) {
@@ -5751,7 +5821,7 @@ impl<'a> ResolveWalker<'a> {
                                     Some((index, access)) if index == i => access,
                                     _ => AccessMode::Read,
                                 };
-                                self.walk_expression(a_id, scope, arg_mode);
+                                open |= self.walk_argument(a_id, scope, arg_mode);
                             }
                         }
                     }
@@ -5768,6 +5838,19 @@ impl<'a> ResolveWalker<'a> {
                     self.symbols.record_expr_class(expr.id, *class);
                 }
                 self.note_method_call(expr.id, name);
+                // A built-in function, `DYNAMIC-FUNCTION` and its siblings write back no
+                // argument that states no mode.
+                let builtin = matches!(
+                    self.references.get(expr.id),
+                    Some(Resolution::Unresolved { name, .. }) if is_builtin_function(name)
+                );
+                if open && !builtin {
+                    self.leave_call_open(OpenCall {
+                        call: expr.id,
+                        receiver: None,
+                        arguments: *arguments,
+                    });
+                }
                 if takes_record
                     && let [arg_id] = args
                     && let arg = self.ctx.pools.expr(*arg_id)
@@ -5799,8 +5882,16 @@ impl<'a> ResolveWalker<'a> {
                     &[NamespaceId::Functions],
                     AccessMode::Read,
                 );
+                let mut open = false;
                 for &a in self.ctx.pools.exprs(*arguments) {
-                    self.walk_expression(a, scope, AccessMode::Read);
+                    open |= self.walk_argument(a, scope, AccessMode::Read);
+                }
+                if open {
+                    self.leave_call_open(OpenCall {
+                        call: expr.id,
+                        receiver: Some(*object),
+                        arguments: *arguments,
+                    });
                 }
             }
             ExpressionKind::MemberAccess { object, member } => {
@@ -5933,8 +6024,16 @@ impl<'a> ResolveWalker<'a> {
                         );
                     }
                 }
+                let mut open = false;
                 for &a in self.ctx.pools.exprs(*arguments) {
-                    self.walk_expression(a, scope, AccessMode::Read);
+                    open |= self.walk_argument(a, scope, AccessMode::Read);
+                }
+                if open {
+                    self.leave_call_open(OpenCall {
+                        call: expr.id,
+                        receiver: None,
+                        arguments: *arguments,
+                    });
                 }
             }
 
@@ -13750,6 +13849,7 @@ mod tests {
                 is_static: false,
                 is_abstract: false,
                 is_override: false,
+                is_final: false,
                 return_type: None,
                 name: id("doIt"),
                 parameters: StmtList::EMPTY,
@@ -13800,6 +13900,7 @@ mod tests {
             extent: None,
             access: AccessModifier::Public,
             is_static: false,
+            is_abstract: false,
             name: id("Name"),
             data_type: DataType::Character,
             no_undo: false,
@@ -13821,6 +13922,7 @@ mod tests {
             extent: None,
             access: AccessModifier::Public,
             is_static: false,
+            is_abstract: false,
             name: id("X"),
             data_type: DataType::Integer,
             no_undo: false,
@@ -14354,6 +14456,7 @@ mod tests {
                     is_static: true,
                     is_abstract: false,
                     is_override: false,
+                    is_final: false,
                     return_type: Some(DataType::Character),
                     name: id("m"),
                     parameters: StmtList::EMPTY,
@@ -14365,6 +14468,7 @@ mod tests {
                     is_static: false,
                     is_abstract: false,
                     is_override: false,
+                    is_final: false,
                     return_type: None,
                     name: id("m"),
                     parameters: StmtList::EMPTY,
@@ -14394,6 +14498,7 @@ mod tests {
                     is_static: false,
                     is_abstract: false,
                     is_override: false,
+                    is_final: false,
                     return_type: Some(DataType::Integer),
                     name: id("m"),
                     parameters: list(vec![param_stmt(
@@ -14409,6 +14514,7 @@ mod tests {
                     is_static: true,
                     is_abstract: false,
                     is_override: false,
+                    is_final: false,
                     return_type: Some(DataType::Character),
                     name: id("m"),
                     parameters: list(vec![param_stmt(
@@ -14773,6 +14879,7 @@ mod tests {
                 is_static: false,
                 is_abstract: false,
                 is_override: false,
+                is_final: false,
                 return_type: None,
                 name: id("m"),
                 parameters: list(vec![param_stmt(
@@ -14822,6 +14929,7 @@ mod tests {
                 is_static: false,
                 is_abstract: true,
                 is_override: false,
+                is_final: false,
                 return_type: None,
                 name: id("m"),
                 parameters: StmtList::EMPTY,
@@ -14857,6 +14965,7 @@ mod tests {
                 is_static: false,
                 is_abstract: false,
                 is_override: true,
+                is_final: false,
                 return_type: None,
                 name: id("m"),
                 parameters: StmtList::EMPTY,
@@ -14890,6 +14999,7 @@ mod tests {
                 extent: None,
                 access: AccessModifier::Public,
                 is_static: true,
+                is_abstract: false,
                 name: id("Count"),
                 data_type: DataType::Integer,
                 no_undo: true,
@@ -16742,6 +16852,7 @@ mod tests {
             extent: None,
             access: AccessModifier::Public,
             is_static: false,
+            is_abstract: false,
             name: id("Name"),
             data_type: DataType::Character,
             no_undo: false,
@@ -16955,6 +17066,7 @@ mod tests {
             is_static: false,
             is_abstract: false,
             is_override: false,
+            is_final: false,
             return_type: None,
             name: id("m"),
             parameters: list(vec![param_stmt(

@@ -43,6 +43,8 @@ impl WorkspaceIndex for Base {
             ty: MemberType::Untyped,
             access: AccessModifier::Protected,
             is_static: false,
+            is_abstract: false,
+            is_final: false,
             record: Some(MemberRecord {
                 table: IndexName::new("dbb.acct"),
                 temp_table: false,

@@ -24,6 +24,7 @@
 mod binding_driver;
 pub mod builtin;
 mod builtins;
+mod call_modes;
 mod check;
 mod class_file;
 mod coercion;
@@ -124,6 +125,14 @@ impl SourceContext {
     }
 }
 
+/// Which include file wrote a part of an expanded source.
+pub trait IncludedSources: std::fmt::Debug + Sync {
+    /// The include file whose expansion holds `offset` of
+    /// [`AnalysisContext::source`], the innermost one, or `None` for the root
+    /// file's own text.
+    fn included_path(&self, offset: u32) -> Option<&std::path::Path>;
+}
+
 /// Input to [`analyze_file`] and the per-pass entry points.
 ///
 /// The context never takes ownership of any data — the caller holds the AST,
@@ -171,6 +180,9 @@ pub struct AnalysisContext<'a> {
     /// and disjoint. Empty when nothing was expanded or the source is the
     /// root's own text.
     pub include_regions: &'a [Span],
+    /// The include file that wrote each part of [`source`](Self::source), for a
+    /// rule that judges a statement by the file that holds it.
+    pub included: Option<&'a dyn IncludedSources>,
     /// Lower-cased class name prefixes from `[build.external_packages]` that
     /// external libraries may supply.
     pub external_packages: &'a [String],
@@ -209,6 +221,9 @@ pub struct AnalysisContext<'a> {
     /// Where the analysed class file sits on the include paths. `None` for a
     /// file that is no class file, or that no include path holds.
     pub class_file: Option<&'a ClassFile>,
+    /// Whether the project's OpenEdge is newer than the catalog of built-in types, so that
+    /// the absence of a member or an overload there proves nothing.
+    pub builtin_catalog_behind: bool,
     /// Interned names and flat expression arena for the parsed AST.
     pub pools: &'a AstPools,
 }
@@ -234,6 +249,7 @@ impl<'a> AnalysisContext<'a> {
             lint_severities: LintSeverityMap::new(),
             source_context: SourceContext::CompilationUnit,
             include_regions: &[],
+            included: None,
             external_packages: &[],
             workspace_class_listing_opaque: false,
             parse_recovered: false,
@@ -245,6 +261,7 @@ impl<'a> AnalysisContext<'a> {
             dropped_ranges: None,
             dotnet: None,
             class_file: None,
+            builtin_catalog_behind: false,
             pools,
         }
     }
@@ -308,6 +325,12 @@ impl<'a> AnalysisContext<'a> {
         self
     }
 
+    /// Record which include file wrote each part of the source (builder-style).
+    pub fn with_included_sources(mut self, included: &'a dyn IncludedSources) -> Self {
+        self.included = Some(included);
+        self
+    }
+
     /// Record lower-cased external package prefixes (builder-style).
     pub fn with_external_packages(mut self, prefixes: &'a [String]) -> Self {
         self.external_packages = prefixes;
@@ -318,6 +341,13 @@ impl<'a> AnalysisContext<'a> {
     /// assemblies or unlisted include paths (builder-style).
     pub fn with_workspace_class_listing_opaque(mut self, opaque: bool) -> Self {
         self.workspace_class_listing_opaque = opaque;
+        self
+    }
+
+    /// Record that the project's OpenEdge is newer than the catalog of built-in types
+    /// (builder-style).
+    pub fn with_builtin_catalog_behind(mut self, behind: bool) -> Self {
+        self.builtin_catalog_behind = behind;
         self
     }
 
@@ -503,6 +533,7 @@ fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool
         let check_diags = check_pass(program, ctx, &scope_tree, &symbols, &references, &mut types);
         diagnostics.extend(check_diags);
     }
+    call_modes::settle(ctx.pools, &mut symbols, &references, &types);
     let qualified_keys = QualifiedKeys::of(ctx.schema, &records, &symbols);
     Semantic {
         qualified_keys,

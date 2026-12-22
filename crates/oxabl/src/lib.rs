@@ -404,7 +404,8 @@ pub mod semantic {
 pub mod lint {
     pub use oxabl_lint::{
         BUILTIN_GROUPS, FnRule, LINT0001, LINT0002, LINT0003, LINT0004, LINT0005, LINT0006,
-        Registry, RegistryError, Rule, RuleFn, RuleGroup, RuleMeta, Stability, groups, lint_file,
+        Registry, RegistryError, Rule, RuleFn, RuleGroup, RuleMeta, SecuritySeverity, Stability,
+        groups, lint_file,
     };
 }
 
