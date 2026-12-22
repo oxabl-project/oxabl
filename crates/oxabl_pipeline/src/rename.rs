@@ -355,6 +355,7 @@ impl Navigation<'_, '_> {
                     declaration: true,
                     abbreviated: false,
                     write: false,
+                    uncertain: false,
                     expanded: span,
                 });
             }

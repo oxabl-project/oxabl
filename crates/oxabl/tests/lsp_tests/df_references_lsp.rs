@@ -882,3 +882,81 @@ fn a_references_request_that_waits_for_the_index_of_another_reads_its_cancel() {
     let answer = session.wait_for(|m| m["id"] == json!(builder) && m.get("method").is_none());
     assert!(answer["result"].is_array(), "{answer}");
 }
+
+/// A table `acct` with the field `ka`, as both databases declare it.
+const ACCT: &str = "ADD TABLE \"acct\"\n\nADD FIELD \"ka\" OF \"acct\" AS integer\n  ORDER 10\n\n";
+const OF_DBA: &str = "FIND FIRST dba.acct NO-LOCK.\nDISPLAY dba.acct.ka.\n";
+const OF_DBB: &str = "FIND FIRST dbb.acct NO-LOCK.\nDISPLAY dbb.acct.ka.\n";
+/// A name that two databases hold: compile error 425.
+const OF_EITHER: &str = "FIND FIRST acct NO-LOCK.\n";
+
+/// A workspace of the databases that `config` declares, and a session of it.
+fn databases(config: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = oxabl_common::canonical_path(dir.path()).unwrap();
+    std::fs::write(root.join("oxabl.toml"), config).unwrap();
+    for (name, text) in files {
+        std::fs::write(root.join(name), text).unwrap();
+    }
+    let launch = session::Launch {
+        env: &[("OXABL_TEST_MULTI_DATABASE", "1")],
+        ..session::Launch::default()
+    };
+    let params = json!({"capabilities": {}});
+    let (session, _) = Session::launch_with(&root, params, launch, |_| {}).await_initialize();
+    (dir, root, session)
+}
+
+#[test]
+fn with_two_databases_the_references_of_a_df_name_are_the_uses_of_its_database() {
+    let config = "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+        [workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n\
+        [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n";
+    let (_dir, root, mut session) = databases(
+        config,
+        &[
+            ("dba.df", ACCT),
+            ("dbb.df", ACCT),
+            ("a.p", OF_DBA),
+            ("b.p", OF_DBB),
+            ("either.p", OF_EITHER),
+        ],
+    );
+    let df = open_df(&mut session, &root.join("dba.df"), ACCT);
+
+    let at = position(ACCT, "\"acct\"", 0, 1);
+    let (found, logged) = references(&mut session, &root, &df, at, false);
+    assert_eq!(
+        only_code(&found),
+        [pair("a.p", 0), pair("a.p", 1), pair("either.p", 0)],
+        "no use of `dbb.acct`, and the ambiguous use is a place"
+    );
+    assert!(
+        found.iter().all(|(file, _)| file != "dbb.df"),
+        "the names of the other database's file are not places: {found:?}"
+    );
+    assert!(
+        logged.iter().any(|line| line.contains("not certain")),
+        "{logged:?}"
+    );
+
+    let at = position(ACCT, "\"ka\"", 0, 1);
+    let (found, _) = references(&mut session, &root, &df, at, true);
+    assert_eq!(found, [pair("a.p", 1), pair("dba.df", 2)]);
+}
+
+#[test]
+fn the_references_of_a_table_of_a_shared_file_are_the_uses_of_each_database() {
+    let config = "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+        [workspace.schema]\nfiles = [\"shared.df\"]\n\
+        [workspace.schema.database]\n\"shared.df\" = [\"dba\", \"dbb\"]\n\
+        [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n";
+    let (_dir, root, mut session) = databases(
+        config,
+        &[("shared.df", ACCT), ("a.p", OF_DBA), ("b.p", OF_DBB)],
+    );
+    let df = open_df(&mut session, &root.join("shared.df"), ACCT);
+    let at = position(ACCT, "\"ka\"", 0, 1);
+    let (found, _) = references(&mut session, &root, &df, at, false);
+    assert_eq!(found, [pair("a.p", 1), pair("b.p", 1)]);
+}

@@ -12,15 +12,16 @@ use std::path::Path;
 
 use oxabl_ast::Span;
 use oxabl_schema::{
-    AttributeValue, Directive, Index, ObjectKind, Schema, Sequence, Table, TreeTokenKind, Verb,
-    attribute_keywords, fold_atom,
+    AttributeValue, DatabaseScope, Directive, Index, Lookup, ObjectKind, Schema, Sequence,
+    SequenceId, Table, TableId, TreeTokenKind, Verb, attribute_keywords, fold_atom,
 };
 
+use crate::layout::earlier_files_of;
 use crate::navigate::{SemanticKind, SemanticModifiers, SemanticToken};
 use crate::outline_marker::LIMIT_REACHED;
 use crate::schema_hover::{code, field_markdown, inline, table_markdown};
 use crate::usage::{GapKind, PlaceUsage, UsageIndex, Window};
-use crate::{MAX_INCLUDED_SYMBOLS, ROOT_FILE_ID};
+use crate::{MAX_INCLUDED_SYMBOLS, PipelineConfig, ROOT_FILE_ID};
 
 pub use oxabl_schema::{DfFormat, DfTree, format_df};
 
@@ -358,6 +359,39 @@ impl SchemaObject {
         }
     }
 
+    /// The database that the table or sequence is written with (`db.name`),
+    /// and the object as a `.df` document writes it.
+    #[must_use]
+    pub fn apart(&self) -> (Option<&str>, SchemaObject) {
+        let mut object = self.clone();
+        let (SchemaObject::Table { table: name }
+        | SchemaObject::Field { table: name, .. }
+        | SchemaObject::Index { table: name, .. }
+        | SchemaObject::Sequence { sequence: name }) = self;
+        let Some((database, bare)) = name.split_once('.') else {
+            return (None, object);
+        };
+        match &mut object {
+            SchemaObject::Table { table: name }
+            | SchemaObject::Field { table: name, .. }
+            | SchemaObject::Index { table: name, .. }
+            | SchemaObject::Sequence { sequence: name } => *name = bare.to_string(),
+        }
+        (Some(database), object)
+    }
+
+    /// This object with its table or sequence written `database.name`.
+    fn in_database(&self, database: &str) -> SchemaObject {
+        let mut object = self.clone();
+        match &mut object {
+            SchemaObject::Table { table: name }
+            | SchemaObject::Field { table: name, .. }
+            | SchemaObject::Index { table: name, .. }
+            | SchemaObject::Sequence { sequence: name } => *name = format!("{database}.{name}"),
+        }
+        object
+    }
+
     /// Whether `other` is this object, ASCII case ignored.
     fn same_as(&self, other: &SchemaObject) -> bool {
         let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
@@ -389,6 +423,97 @@ impl SchemaObject {
             _ => false,
         }
     }
+}
+
+/// The table that `name`, the table of a [`SchemaObject`], stands for in the
+/// schema of the workspace: the name, or `db.name` with two or more databases.
+/// No abbreviation.
+#[must_use]
+pub fn object_table(schema: &Schema, name: &str) -> Option<TableId> {
+    if !schema.is_multi() {
+        return schema.table_id(&fold_atom(name));
+    }
+    let (database, table) = name.split_once('.')?;
+    let database = schema.database_named(&fold_atom(database))?;
+    let named = schema.tables_named(&fold_atom(table));
+    named
+        .iter()
+        .copied()
+        .find(|&id| schema.database_of(id) == database)
+}
+
+/// [`object_table`] for the name of a sequence.
+#[must_use]
+pub fn object_sequence(schema: &Schema, name: &str) -> Option<SequenceId> {
+    let (scope, name) = if schema.is_multi() {
+        let (database, name) = name.split_once('.')?;
+        let database = schema.database_named(&fold_atom(database))?;
+        (DatabaseScope::In(database), name)
+    } else {
+        (DatabaseScope::Any, name)
+    };
+    match schema.lookup_sequence(&fold_atom(name), scope).lookup {
+        Lookup::One(id) => Some(id),
+        Lookup::Ambiguous { .. } | Lookup::NotKnown { .. } | Lookup::None => None,
+    }
+}
+
+/// `object`, with the names that the document at `path` writes, as the schema
+/// of the workspace knows it: itself with one database. With two or more, one
+/// object for each database of the document, its table or sequence written
+/// `db.name`, and none for a document of no database.
+#[must_use]
+pub fn document_objects(
+    config: &PipelineConfig,
+    path: &Path,
+    object: &SchemaObject,
+) -> Vec<SchemaObject> {
+    if !config.schema.is_multi() {
+        return vec![object.clone()];
+    }
+    let histories = crate::schema_lint::place_of(config, path)
+        .map(|place| earlier_files_of(place, &config.schema_files, &config.schema_layout));
+    histories
+        .into_iter()
+        .flatten()
+        .filter_map(|history| history.database)
+        .map(|database| object.in_database(database))
+        .collect()
+}
+
+/// The objects that `object` of a request names: itself when it carries its
+/// database (`db.name`), and otherwise what [`document_objects`] gives for the
+/// document at `path`. With one database, itself.
+#[must_use]
+pub fn request_objects(
+    config: &PipelineConfig,
+    path: Option<&Path>,
+    object: &SchemaObject,
+) -> Vec<SchemaObject> {
+    if !config.schema.is_multi() || object.apart().0.is_some() {
+        return vec![object.clone()];
+    }
+    path.map_or_else(Vec::new, |path| document_objects(config, path, object))
+}
+
+/// The one object of `objects`, which are one name in the databases that hold
+/// it, as the document at `path` writes it: `None` when the document belongs
+/// to none of those databases. With one database, every document does.
+#[must_use]
+pub fn written_in(
+    config: &PipelineConfig,
+    path: &Path,
+    objects: &[SchemaObject],
+) -> Option<SchemaObject> {
+    let first = objects.first()?;
+    if !config.schema.is_multi() {
+        return Some(first.clone());
+    }
+    let (_, written) = first.apart();
+    document_objects(config, path, &written)
+        .iter()
+        .any(|held| objects.iter().any(|object| object.same_as(held)))
+        .then_some(written)
 }
 
 /// A name token of a `.df` document, the object it stands for, and whether it

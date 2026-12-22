@@ -747,6 +747,18 @@ impl Schema {
         Some((path, sequence))
     }
 
+    /// [`sequence_source`](Self::sequence_source) by id, which tells the
+    /// sequences of one name in two databases apart.
+    pub fn sequence_source_by_id(&self, id: SequenceId) -> Option<(&Path, &Sequence)> {
+        let sequence = self.sequence_by_id(id)?;
+        let path = self
+            .source_files
+            .iter()
+            .find(|(known, _)| *known == sequence.source.file)
+            .map(|(_, path)| path.as_path())?;
+        Some((path, sequence))
+    }
+
     /// Make the built-in OpenEdge metaschema visible to this schema's lookups.
     ///
     /// The catalog is *borrowed*, not copied: the tables stay in one shared

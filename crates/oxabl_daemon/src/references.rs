@@ -21,7 +21,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use oxabl_index::calls::MAX_SITES;
-use oxabl_pipeline::schema_document::{GapSummary, SchemaObject, object_places, use_index_name};
+use oxabl_pipeline::schema_document::{
+    GapSummary, SchemaObject, object_places, object_table, request_objects, use_index_name,
+    written_in,
+};
 use oxabl_pipeline::{
     CallItem, Gap, IncomingCall, ItemKey, Occurrence, OutgoingCall, Reach, ReferenceMemo, Referent,
     RenameSubject, ReverseGraph, Search, Target, UnitIncoming, UnitReferences, dedupe_spans,
@@ -1065,12 +1068,17 @@ fn schema_local(
     };
     let mut texts: HashMap<PathBuf, Arc<str>> = HashMap::new();
     let mut places = Vec::new();
+    let asked = document.map(|(path, _)| path.as_path());
+    let objects = request_objects(&pipeline, asked, object);
     for file in &pipeline.schema_files {
+        let Some(written) = written_in(&pipeline, file, &objects) else {
+            continue;
+        };
         let Some(text) = df_text(fs.as_ref(), file, document) else {
             continue;
         };
         let tree = oxabl_pipeline::schema_document::parse(&text);
-        for place in object_places(&tree, object) {
+        for place in object_places(&tree, &written) {
             if place.declares && !include_declaration {
                 continue;
             }
@@ -1082,19 +1090,36 @@ fn schema_local(
         texts.insert(file.clone(), text);
     }
     let schema = &pipeline.schema;
-    if let SchemaObject::Index { table, index } = object {
-        let found = schema
-            .table(table)
-            .and_then(|def| def.get_index(&oxabl_schema::fold_atom(index)))
-            .map(|found| (table.clone(), found.display_name.clone()));
-        let Some((table, index)) = found else {
+    if matches!(object, SchemaObject::Index { .. }) {
+        // The index of each database that holds the table.
+        let found: Vec<(&str, String)> = objects
+            .iter()
+            .filter_map(|object| {
+                let SchemaObject::Index { table, index } = object else {
+                    return None;
+                };
+                let def = schema.get_by_id(object_table(schema, table)?)?;
+                let found = def.get_index(&oxabl_schema::fold_atom(index))?;
+                Some((table.as_str(), found.display_name.clone()))
+            })
+            .collect();
+        if found.is_empty() {
             return Ok((Local::Done(ReferenceAnswer::default()), Vec::new(), false));
-        };
+        }
         let overlaid = crate::db::OverlayFs {
             overlay,
             inner: Arc::clone(&fs),
         };
-        let mut answer = index_answer(host, session_root, (&table, &index), &overlaid, stop)?;
+        let mut answer = ReferenceAnswer::default();
+        for (table, index) in found {
+            let one = index_answer(host, session_root, (table, &index), &overlaid, stop)?;
+            answer.resolved = one.resolved;
+            answer.name = one.name;
+            answer.volatile |= one.volatile;
+            answer.locations.extend(one.locations);
+            answer.gaps.extend(one.gaps);
+            answer.texts.extend(one.texts);
+        }
         answer.locations.extend(places);
         for (path, text) in texts {
             answer.texts.entry(path).or_insert(text);
@@ -1105,7 +1130,7 @@ fn schema_local(
         answer.locations.dedup();
         return Ok((Local::Done(answer), Vec::new(), false));
     }
-    let Some(mut referent) = Referent::of_schema(schema, object) else {
+    let Some(mut referent) = Referent::of_schema_objects(schema, &objects) else {
         return Ok((Local::Done(ReferenceAnswer::default()), Vec::new(), false));
     };
     let volatile = add_usage_gaps(host, session_root, object, &mut referent, stop)?;
@@ -1260,7 +1285,7 @@ fn index_answer(
         Ok(crate::usage::Prepared::Ready(ready)) => ready,
     };
     let schema = &ready.workspace.config.schema;
-    let id = schema.table_id(&oxabl_schema::fold_atom(table));
+    let id = object_table(schema, table);
     let Some((id, usage)) = id.and_then(|id| Some((id, ready.index.index_usage(schema, id)?)))
     else {
         answer.gaps.push(Gap::of_referent(format!(

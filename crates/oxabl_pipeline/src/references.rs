@@ -25,11 +25,12 @@ use oxabl_index::EdgeKind;
 use oxabl_index::calls::{CallKind, CallSite, CallTarget, UnknownCall};
 use oxabl_index::search;
 use oxabl_lexer::Kind;
-use oxabl_semantic::{SiteTarget, SymbolFlags};
+use oxabl_schema::SequenceId;
+use oxabl_semantic::{SequenceResolution, SiteTarget, SymbolFlags, TableResolution};
 use oxabl_workspace::is_include_fragment;
 
 use crate::navigate::{Key, is_member_kind};
-use crate::schema_document::SchemaObject;
+use crate::schema_document::{SchemaObject, object_sequence, object_table};
 
 mod builtin;
 use crate::{
@@ -91,6 +92,8 @@ enum FoldKind {
     Unmodelled(String),
     Unresolved(String),
     Unplaced(String),
+    /// Places whose name several databases can mean.
+    Uncertain(String),
     /// A reason of a rename that each unit gives, with the same words.
     InUnit(String),
 }
@@ -192,6 +195,14 @@ impl Fold {
             (FoldKind::Unplaced(name), _) => format!(
                 "{count} place(s) in {files} file(s), such as {file}, that name `{name}` \
                  come from text no file writes"
+            ),
+            (FoldKind::Uncertain(name), 1) => format!(
+                "{count} place(s) in {file} can mean `{name}` of another database: they are \
+                 not certain"
+            ),
+            (FoldKind::Uncertain(name), _) => format!(
+                "{count} place(s) in {files} file(s), such as {file}, can mean `{name}` of \
+                 another database: they are not certain"
             ),
             (FoldKind::InUnit(_), _) => String::new(),
         }
@@ -333,6 +344,9 @@ pub struct Occurrence {
     /// Whether the statement changes what the name stands for: an assignment
     /// target, a record it creates, changes or deletes.
     pub write: bool,
+    /// With two or more databases: whether the name can also mean an object of
+    /// another one, so the place is not certain.
+    pub uncertain: bool,
     pub(crate) expanded: VirtualSpan,
 }
 
@@ -524,14 +538,17 @@ impl Referent {
             SchemaObject::Table { table } => (table, None),
             SchemaObject::Field { table, field } => (table, Some(field)),
             SchemaObject::Sequence { sequence } => {
-                let (path, found) = schema.sequence_source(&oxabl_schema::fold_atom(sequence))?;
+                let id = object_sequence(schema, sequence)?;
+                let (path, found) = schema.sequence_source_by_id(id)?;
                 return Some(Referent {
                     keys: vec![Key::At(Target {
                         path: path.to_path_buf(),
                         span: Some(found.source.span),
                     })],
                     name: found.display_name.clone(),
-                    reach: vec![Reach::Sequence(found.display_name.clone())],
+                    reach: vec![Reach::Sequence(
+                        schema.qualified_sequence_key(id).to_string(),
+                    )],
                     gaps: Vec::new(),
                     whole_name: true,
                     builtin: None,
@@ -539,7 +556,7 @@ impl Referent {
             }
             SchemaObject::Index { .. } => return None,
         };
-        let id = schema.table_id(&oxabl_schema::fold_atom(table))?;
+        let id = object_table(schema, table)?;
         let (path, def) = schema.table_source(id)?;
         let (name, span) = match field {
             None => (def.name.to_string(), def.source.span),
@@ -554,38 +571,65 @@ impl Referent {
                 span: Some(span),
             })],
             name,
-            reach: vec![Reach::Table(def.name.to_string())],
+            reach: vec![Reach::Table(schema.qualified_key(id).to_string())],
             gaps: Vec::new(),
             whole_name: false,
             builtin: None,
         })
     }
 
+    /// [`of_schema`](Self::of_schema) for the objects of one name in the
+    /// databases of one document: one referent that reaches the readers of
+    /// each. `None` when no object gives one.
+    #[must_use]
+    pub fn of_schema_objects(
+        schema: &oxabl_schema::Schema,
+        objects: &[SchemaObject],
+    ) -> Option<Referent> {
+        let mut found = objects
+            .iter()
+            .filter_map(|object| Referent::of_schema(schema, object));
+        let mut referent = found.next()?;
+        for other in found {
+            for key in other.keys {
+                if !referent.keys.contains(&key) {
+                    referent.keys.push(key);
+                }
+            }
+            for reach in other.reach {
+                if !referent.reach.contains(&reach) {
+                    referent.reach.push(reach);
+                }
+            }
+        }
+        Some(referent)
+    }
+
     /// The table or field of `schema` that the referent stands for: the
-    /// inverse of [`of_schema`](Self::of_schema). `None` for any other referent.
+    /// inverse of [`of_schema`](Self::of_schema), in the first database that
+    /// the referent reaches. `None` for any other referent.
     #[must_use]
     pub fn schema_object(&self, schema: &oxabl_schema::Schema) -> Option<SchemaObject> {
         let table = self.reach.iter().find_map(|reach| match reach {
             Reach::Table(table) => Some(table),
             _ => None,
         })?;
-        let id = schema.table_id(&oxabl_schema::fold_atom(table))?;
+        let id = object_table(schema, table)?;
         let (path, def) = schema.table_source(id)?;
         let declared = self.keys.iter().find_map(|key| match key {
             Key::At(target) if target.path == path => target.span,
             _ => None,
         })?;
+        let table = schema.qualified_name(id).to_string();
         if def.source.span == declared {
-            return Some(SchemaObject::Table {
-                table: def.display_name.clone(),
-            });
+            return Some(SchemaObject::Table { table });
         }
         let field = def
             .fields
             .iter()
             .find(|field| field.source.span == declared)?;
         Some(SchemaObject::Field {
-            table: def.display_name.clone(),
+            table,
             field: field.display_name.clone(),
         })
     }
@@ -844,6 +888,11 @@ impl Referent {
                         &[EdgeKind::SchemaTable],
                         &mut units,
                     );
+                    // With two or more databases, the table of `db.table`: a
+                    // name can mean more tables than an edge lists.
+                    if table.contains('.') {
+                        add(&Subject::any_table(), &[EdgeKind::SchemaTable], &mut units);
+                    }
                 }
                 Reach::Sequence(sequence) => {
                     add(
@@ -1190,13 +1239,13 @@ impl Navigation<'_, '_> {
                         include: table.path.clone(),
                         kind: OutlineKind::Field,
                     });
-                    (name.clone(), reach)
+                    (name.clone(), reach.into_iter().collect())
                 }
                 Key::Undeclared { program, procedure } => (
                     procedure.clone(),
-                    Some(Reach::Routine {
+                    vec![Reach::Routine {
                         program: program.clone(),
-                    }),
+                    }],
                 ),
                 Key::Member { class, name } => {
                     gaps.push(Gap::of_referent(format!(
@@ -1206,9 +1255,9 @@ impl Navigation<'_, '_> {
                     )));
                     (
                         name.clone(),
-                        Some(Reach::Member {
+                        vec![Reach::Member {
                             class: class.clone(),
-                        }),
+                        }],
                     )
                 }
                 Key::At(Target { path, span: None }) => {
@@ -1220,9 +1269,9 @@ impl Navigation<'_, '_> {
                             .file_stem()
                             .map(|stem| stem.to_string_lossy().into_owned())
                             .unwrap_or_default();
-                        (stem, Some(Reach::Class(path.clone())))
+                        (stem, vec![Reach::Class(path.clone())])
                     } else {
-                        (file_name(path), Some(Reach::Program(path.clone())))
+                        (file_name(path), vec![Reach::Program(path.clone())])
                     }
                 }
                 Key::At(Target {
@@ -1244,10 +1293,10 @@ impl Navigation<'_, '_> {
                 }
             };
             name.get_or_insert(named);
-            if let Some(reached) = reached
-                && !reach.contains(&reached)
-            {
-                reach.push(reached);
+            for reached in reached {
+                if !reach.contains(&reached) {
+                    reach.push(reached);
+                }
             }
             kept.push(key);
         }
@@ -1324,10 +1373,13 @@ impl Navigation<'_, '_> {
             .then(|| (field.name.clone(), table.name.clone()))
     }
 
-    /// The database table whose `.df` declares the table or a field at `span`
-    /// of `path`, and the name declared there.
-    fn schema_declared_at(&self, path: &Path, span: Span) -> Option<(String, String)> {
+    /// The database tables whose `.df` declares the table or a field at `span`
+    /// of `path`, and the name declared there. A file that two databases share
+    /// declares one table in each.
+    fn schema_declared_at(&self, path: &Path, span: Span) -> Option<(Vec<String>, String)> {
         let schema = &self.run.config().schema;
+        let mut tables = Vec::new();
+        let mut name = None;
         for (id, table) in schema.tables() {
             let Some((source, _)) = schema.table_source(id) else {
                 continue;
@@ -1335,38 +1387,48 @@ impl Navigation<'_, '_> {
             if search::normalize_lexically(source) != path {
                 continue;
             }
-            if table.source.span == span {
-                return Some((table.name.to_string(), table.name.to_string()));
-            }
-            if let Some(field) = table.fields.iter().find(|field| field.source.span == span) {
-                return Some((table.name.to_string(), field.name.to_string()));
-            }
+            let declared = if table.source.span == span {
+                &table.name
+            } else if let Some(field) = table.fields.iter().find(|field| field.source.span == span)
+            {
+                &field.name
+            } else {
+                continue;
+            };
+            name.get_or_insert_with(|| declared.to_string());
+            tables.push(schema.qualified_key(id).to_string());
         }
-        None
+        Some((tables, name?))
     }
 
-    /// The database sequence that a `.df` declares at `span` of `path`.
-    fn sequence_declared_at(&self, path: &Path, span: Span) -> Option<String> {
+    /// The database sequences that a `.df` declares at `span` of `path`: their
+    /// qualified names, and the name declared there.
+    fn sequence_declared_at(&self, path: &Path, span: Span) -> Option<(Vec<String>, String)> {
         let schema = &self.run.config().schema;
-        schema
-            .sequences()
-            .find(|sequence| {
-                sequence.source.span == span
-                    && schema
-                        .sequence_source(&oxabl_schema::fold_atom(&sequence.display_name))
-                        .is_some_and(|(source, _)| search::normalize_lexically(source) == path)
-            })
-            .map(|sequence| sequence.display_name.clone())
+        let mut sequences = Vec::new();
+        let mut name = None;
+        for (at, sequence) in schema.sequences().enumerate() {
+            let id = SequenceId::new(u32::try_from(at).ok()?);
+            let declared = sequence.source.span == span
+                && schema
+                    .sequence_source_by_id(id)
+                    .is_some_and(|(source, _)| search::normalize_lexically(source) == path);
+            if declared {
+                name.get_or_insert_with(|| sequence.display_name.clone());
+                sequences.push(schema.qualified_sequence_key(id).to_string());
+            }
+        }
+        Some((sequences, name?))
     }
 
     /// The name declared at `span` of `path`, and which other files can name
     /// it.
-    fn classify(&self, path: &Path, span: Span) -> (String, Option<Reach>) {
-        if let Some(name) = self.sequence_declared_at(path, span) {
-            return (name.clone(), Some(Reach::Sequence(name)));
+    fn classify(&self, path: &Path, span: Span) -> (String, Vec<Reach>) {
+        if let Some((sequences, name)) = self.sequence_declared_at(path, span) {
+            return (name, sequences.into_iter().map(Reach::Sequence).collect());
         }
-        if let Some((table, name)) = self.schema_declared_at(path, span) {
-            return (name, Some(Reach::Table(table)));
+        if let Some((tables, name)) = self.schema_declared_at(path, span) {
+            return (name, tables.into_iter().map(Reach::Table).collect());
         }
         let outline = self.outline_of(path);
         let symbol = outline
@@ -1386,7 +1448,7 @@ impl Navigation<'_, '_> {
                 .unwrap_or_default(),
         };
         let Some((symbol, parent)) = symbol else {
-            return (name, None);
+            return (name, Vec::new());
         };
         // A member is a direct child of its class; a variable of a method is not.
         let in_class = matches!(
@@ -1422,7 +1484,7 @@ impl Navigation<'_, '_> {
                 _ => None,
             }
         };
-        (name, reach)
+        (name, reach.into_iter().collect())
     }
 
     /// Every place in this unit that names `referent`: the uses, and the
@@ -1468,6 +1530,14 @@ impl Navigation<'_, '_> {
                 FoldKind::Unresolved(referent.name.clone()),
                 root.clone(),
                 unresolved_names,
+            ));
+        }
+        let uncertain = occurrences.iter().filter(|found| found.uncertain).count();
+        if uncertain > 0 {
+            gaps.push(Gap::of_file(
+                FoldKind::Uncertain(referent.name.clone()),
+                root.clone(),
+                uncertain,
             ));
         }
         if let Some(gap) = self.recovered_gap() {
@@ -1633,6 +1703,8 @@ impl Navigation<'_, '_> {
         // some site there resolved. A qualified name (`tt.field`) can have a
         // resolved site and an unresolved one for one place.
         let mut spelled: HashMap<(u32, u32), bool> = HashMap::new();
+        // The places of the sites whose answer is not certain.
+        let mut doubted: Vec<(u32, u32)> = Vec::new();
         for (at, site) in symbols.sites().iter().enumerate() {
             // A site whose text does not hold the name cannot name a referent
             // that is always written whole: no resolution needed.
@@ -1644,7 +1716,10 @@ impl Navigation<'_, '_> {
                 continue;
             }
             let named = memo.site_keys[at]
-                .get_or_insert_with(|| self.site_keys(&site.target, site.span))
+                .get_or_insert_with(|| match self.sequence_of_databases(site.span) {
+                    Some((keys, _)) => Some(keys),
+                    None => self.site_keys(&site.target, site.span),
+                })
                 .as_ref();
             let resolved = named.as_ref().is_some_and(|keys| !keys.is_empty());
             // A resolved site of any kind marks its place; only a reference
@@ -1680,6 +1755,12 @@ impl Navigation<'_, '_> {
             } else {
                 self.narrow(site.span, &referent.name)
             };
+            if self
+                .sequence_of_databases(site.span)
+                .is_some_and(|(_, certain)| !certain)
+            {
+                doubted.push((span.start, span.end));
+            }
             match self.place_or_site(span) {
                 Some(place) => {
                     let declaration = keys.contains(&Key::At(place.clone()));
@@ -1693,6 +1774,7 @@ impl Navigation<'_, '_> {
                         declaration,
                         abbreviated,
                         write: table_reach && !declaration && site.write,
+                        uncertain: doubted.contains(&(span.start, span.end)),
                         expanded: span,
                     });
                 }
@@ -1719,8 +1801,26 @@ impl Navigation<'_, '_> {
                     declaration: true,
                     abbreviated: false,
                     write: false,
+                    uncertain: false,
                     expanded: *name_span,
                 });
+            }
+        }
+        if table_reach {
+            for span in self.ambiguous_tables(referent) {
+                match self.place_or_site(span) {
+                    Some(place) => found.push(Occurrence {
+                        abbreviated: self
+                            .text(span)
+                            .is_some_and(|text| is_abbreviation(text, &referent.name)),
+                        place,
+                        declaration: false,
+                        write: false,
+                        uncertain: true,
+                        expanded: span,
+                    }),
+                    None => unplaced += 1,
+                }
             }
         }
         found.sort_by(|a, b| {
@@ -1731,6 +1831,66 @@ impl Navigation<'_, '_> {
         found.dedup_by(|later, kept| later.place == kept.place);
         let unresolved = spelled.values().filter(|resolved| !**resolved).count();
         (found, unplaced, unresolved)
+    }
+
+    /// With two or more databases, the declarations that the sequence name at
+    /// `span` can mean, and whether that is certain: two databases can hold one
+    /// name, so the name alone does not say which. `None` with one database and
+    /// for a span that is no sequence name.
+    fn sequence_of_databases(&self, span: VirtualSpan) -> Option<(Vec<Key>, bool)> {
+        let schema = &self.run.config().schema;
+        if !schema.is_multi() {
+            return None;
+        }
+        let span = Span {
+            start: span.start,
+            end: span.end,
+        };
+        let (resolution, _) = self.model.semantic.sequence_resolutions.get(&span)?;
+        let (ids, certain): (&[SequenceId], bool) = match resolution {
+            SequenceResolution::One(id) => (std::slice::from_ref(id), true),
+            SequenceResolution::Uncertain { best, .. } => (std::slice::from_ref(best), false),
+            SequenceResolution::Ambiguous { candidates, .. } => (candidates, false),
+            SequenceResolution::NotKnown { .. } => (&[], false),
+        };
+        let keys = ids.iter().filter_map(|&id| {
+            let (path, sequence) = schema.sequence_source_by_id(id)?;
+            Some(Key::At(Target {
+                path: path.to_path_buf(),
+                span: Some(sequence.source.span),
+            }))
+        });
+        Some((keys.collect(), certain))
+    }
+
+    /// With two or more databases, the names of a table that the compiler
+    /// refuses as ambiguous and that can mean the table of `referent`. The
+    /// model binds no table to such a name, so no site holds it.
+    fn ambiguous_tables(&self, referent: &Referent) -> Vec<VirtualSpan> {
+        let schema = &self.run.config().schema;
+        if !schema.is_multi() {
+            return Vec::new();
+        }
+        let semantic = &self.model.semantic;
+        let answers = semantic
+            .table_resolutions
+            .iter()
+            .chain(&semantic.operand_resolutions);
+        let listed = answers.filter_map(|(span, (resolution, _))| {
+            let TableResolution::Ambiguous { candidates, .. } = resolution else {
+                return None;
+            };
+            let names_it = candidates.iter().any(|&id| {
+                schema.table_source(id).is_some_and(|(path, table)| {
+                    referent.keys.contains(&Key::At(Target {
+                        path: path.to_path_buf(),
+                        span: Some(table.source.span),
+                    }))
+                })
+            });
+            names_it.then(|| self.narrow(VirtualSpan::new(span.start, span.end), &referent.name))
+        });
+        listed.collect()
     }
 
     /// The places in this unit that spell the referent's name and that go to
