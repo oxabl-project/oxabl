@@ -329,6 +329,12 @@ pub(crate) type FillFix<'a> = dyn Fn(&oxabl_common::Fix) -> Option<oxabl_common:
 /// yet. A request never waits for a listing that is stale.
 pub(crate) const USING_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
+/// [`USING_WAIT`], or the one that a test build reads from a path below the
+/// root (`OXABL-TEST-LIMIT:lsp.using-wait@<ms>`).
+pub(crate) fn using_wait(path: &std::path::Path) -> std::time::Duration {
+    oxabl_common::injected_limit_at("lsp.using-wait", &path.to_string_lossy()).unwrap_or(USING_WAIT)
+}
+
 /// The session's bases and configuration, the watched folder, the path of the
 /// document, the text of the open buffers, and the time at which the request
 /// stops waiting: one for the whole request.
@@ -482,7 +488,7 @@ impl Server<'_> {
                     .then(|| session.root().to_path_buf()),
                 path,
                 session.buffer_overlay(),
-                std::time::Instant::now() + USING_WAIT,
+                std::time::Instant::now() + using_wait(session.root()),
             ))
         })
     }

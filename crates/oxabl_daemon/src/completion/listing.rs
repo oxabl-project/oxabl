@@ -324,6 +324,17 @@ impl ClassListings {
                             ))
                         },
                     );
+                    if oxabl_common::INJECTION_ENABLED
+                        && lock(&state)
+                            .entries
+                            .get(&entry)
+                            .is_some_and(|slot| slot.built.is_some())
+                    {
+                        oxabl_common::hold_if_injected(
+                            oxabl_common::panic_sites::DAEMON_CLASS_LISTING_REWALK,
+                            &held,
+                        );
+                    }
                     let walked =
                         oxabl_common::catch_panic(|| walk(&*fs, &entry, max_files, &exclusions));
                     let mut state = lock(&state);
@@ -902,6 +913,23 @@ mod tests {
         }
     }
 
+    /// Waits for a walk to end while the walk of `probe` is held, and releases
+    /// it. The limit of the waiter is longer than the wait of the test for it,
+    /// so only the end of the walk wakes it in time.
+    fn woken_by_the_walk(listings: &Arc<ClassListings>, probe: &Probe, seen: u64) -> u64 {
+        let (woke, waited) = std::sync::mpsc::channel();
+        let waiter = Arc::clone(listings);
+        std::thread::spawn(move || {
+            let _ = woke.send(waiter.wait_change(seen, Duration::from_secs(3600)));
+        });
+        // Lets the waiter park, so that the end of the walk has to wake it.
+        std::thread::sleep(Duration::from_millis(50));
+        *probe.gate.lock().unwrap() = false;
+        waited
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the walk ended and the waiter did not wake")
+    }
+
     fn count(answer: &ListedClasses) -> usize {
         answer.lists.iter().map(|list| list.len()).sum()
     }
@@ -1087,9 +1115,10 @@ mod tests {
     fn an_entry_with_no_list_or_a_stale_list_awaits_its_walk_and_a_waiter_wakes_when_it_ends() {
         let probe = Probe::with(&[("/w/app/Util.cls", "CLASS app.Util:\n")]);
         let fs: Arc<dyn FileSystem> = probe.clone();
-        let listings = ClassListings::default();
+        let listings = Arc::new(ClassListings::default());
         let entries = [PathBuf::from("/w")];
         let watched = Some(Path::new("/w"));
+        *probe.gate.lock().unwrap() = true;
         // No list yet: awaiting, and the walk is running.
         let seen = listings.walks_ended();
         let (first, awaiting) = listings.ask(&fs, &entries, watched);
@@ -1103,13 +1132,7 @@ mod tests {
         );
         assert!(listings.walking(&entries));
         // A waiter wakes when the walk ends, not when its limit passes.
-        let waited = Instant::now();
-        assert_ne!(listings.wait_change(seen, Duration::from_secs(20)), seen);
-        assert!(
-            waited.elapsed() < Duration::from_secs(5),
-            "{:?}",
-            waited.elapsed()
-        );
+        assert_ne!(woken_by_the_walk(&listings, &probe, seen), seen);
         assert!(!listings.walking(&entries));
         let (whole, awaiting) = listings.ask(&fs, &entries, watched);
         assert!(whole.complete && !awaiting.any());
@@ -1130,22 +1153,7 @@ mod tests {
         );
         assert_eq!(count(&stale), 1);
         assert_eq!(listings.wait_change(seen, Duration::from_millis(100)), seen);
-        let (changed, woke_after) = {
-            let listings = &listings;
-            std::thread::scope(|scope| {
-                let waiter = scope.spawn(move || {
-                    let now = listings.wait_change(seen, Duration::from_secs(20));
-                    (now, Instant::now())
-                });
-                std::thread::sleep(Duration::from_millis(50));
-                let released = Instant::now();
-                *probe.gate.lock().unwrap() = false;
-                let (now, woke) = waiter.join().unwrap();
-                (now != seen, woke.saturating_duration_since(released))
-            })
-        };
-        assert!(changed, "the walk ended and the waiter did not wake");
-        assert!(woke_after < Duration::from_secs(5), "{woke_after:?}");
+        assert_ne!(woken_by_the_walk(&listings, &probe, seen), seen);
         let (after, awaiting) = listings.ask(&fs, &entries, watched);
         assert!(after.complete && !awaiting.any());
         settle(&listings);

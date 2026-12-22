@@ -1739,7 +1739,7 @@ fn a_waiter_parks_until_the_pass_finishes() {
 /// not left parked for a wake that already happened.
 #[test]
 fn a_finished_pass_releases_a_late_waiter_immediately() {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let progress = WorkspaceProgress::default();
     // The failure path finishes without ever calling `complete`, so a waiter must
@@ -1747,12 +1747,15 @@ fn a_finished_pass_releases_a_late_waiter_immediately() {
     // than the polling this replaced.
     progress.finish();
 
-    let started = Instant::now();
-    progress.wait_until_finished(Duration::from_secs(30));
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "a waiter arriving after the signal must not block"
-    );
+    // The limit of the waiter is longer than the wait of the test for it.
+    let (returned, waited) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        progress.wait_until_finished(Duration::from_secs(3600));
+        let _ = returned.send(());
+    });
+    waited
+        .recv_timeout(Duration::from_secs(60))
+        .expect("a waiter arriving after the signal must not block");
 }
 
 /// Only one caller can claim a pass, so the loser never starts a second one.

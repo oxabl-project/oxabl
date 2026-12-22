@@ -26,6 +26,10 @@ pub const CALLEE_READ: &str = "handles.callee_read";
 /// counted for the canonical path of the node.
 pub const BUILD_ANALYSIS: &str = "build.analysis";
 
+/// The event of one byte that `oxabl build` reads to find the output line of a
+/// link of an XML XREF.
+pub const XREF_LINK_BYTE: &str = "build.xref_link_byte";
+
 #[cfg(feature = "test-panics")]
 mod armed {
     use std::cell::RefCell;
@@ -62,6 +66,12 @@ pub fn within<T>(label: impl FnOnce() -> String, work: impl FnOnce() -> T) -> T 
 /// Outside one, nothing is counted.
 #[inline]
 pub fn count(event: &'static str) {
+    count_by(event, 1);
+}
+
+/// As [`count`], for `n` events at once.
+#[inline]
+pub fn count_by(event: &'static str, n: usize) {
     #[cfg(feature = "test-panics")]
     armed::LABEL.with(|current| {
         if let Some(label) = current.borrow().as_ref() {
@@ -69,11 +79,11 @@ pub fn count(event: &'static str) {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .entry((label.clone(), event))
-                .or_default() += 1;
+                .or_default() += n;
         }
     });
     #[cfg(not(feature = "test-panics"))]
-    let _ = event;
+    let _ = (event, n);
 }
 
 /// Every count, as (label, event, count) in label order, or `None` without
