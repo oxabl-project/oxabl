@@ -1024,8 +1024,13 @@ fn a_lint_that_panics_publishes_an_empty_list_with_its_version_and_says_so() {
 fn a_request_for_an_abl_document_is_answered_while_a_df_parse_is_held() {
     let ws = Workspace::new();
     let mut session = Session::start_with(&ws.root, capabilities());
-    let hold = "OXABL-TEST-HOLD:lsp.df-parse@4000 OXABL-TEST-COUNT:lsp.df-parse";
-    let uri = open_df(&mut session, &ws.path("other/big.df"), 1, &marked(hold, 1));
+    // The hold outlasts the wait for an answer, and ends when the test makes `release`.
+    let release = ws.path("release");
+    let hold = format!(
+        "OXABL-TEST-HOLD:lsp.df-parse@120000|{}| OXABL-TEST-COUNT:lsp.df-parse",
+        release.display()
+    );
+    let uri = open_df(&mut session, &ws.path("other/big.df"), 1, &marked(&hold, 1));
     wait_for_lines(&session, PARSE_HELD, 1);
 
     // The document has no parse yet: its request waits for it.
@@ -1037,18 +1042,13 @@ fn a_request_for_an_abl_document_is_answered_while_a_df_parse_is_held() {
 
     let program = ws.path("a.p");
     session.open(&program, "PROCEDURE p:\nEND PROCEDURE.\n");
-    let started = std::time::Instant::now();
     let symbols = answer(
         &mut session,
         "textDocument/documentSymbol",
         json!({"textDocument": at(&file_uri(&program))}),
     );
-    assert!(
-        started.elapsed() < std::time::Duration::from_millis(2500),
-        "the request waited for the parse: {:?}",
-        started.elapsed()
-    );
     assert!(symbols.is_array(), "{symbols}");
+    std::fs::write(&release, "").unwrap();
 
     // When the parse ends, the waiting request is answered with the outline.
     let late = session.wait_for(|m| m["id"] == json!(waiting));
@@ -1074,10 +1074,13 @@ fn while_a_new_text_is_parsed_a_request_is_answered_from_the_last_parsed_text() 
     );
     assert_eq!(first[0]["name"], json!("before"), "{first}");
 
-    let hold = "OXABL-TEST-HOLD:lsp.df-parse@4000 OXABL-TEST-COUNT:lsp.df-parse";
-    change(&mut session, &uri, 2, &marked(hold, 2));
+    let release = ws.path("release");
+    let hold = format!(
+        "OXABL-TEST-HOLD:lsp.df-parse@120000|{}| OXABL-TEST-COUNT:lsp.df-parse",
+        release.display()
+    );
+    change(&mut session, &uri, 2, &marked(&hold, 2));
     wait_for_lines(&session, PARSE_HELD, 1);
-    let started = std::time::Instant::now();
     let stale = answer(
         &mut session,
         "textDocument/documentSymbol",
@@ -1094,11 +1097,7 @@ fn while_a_new_text_is_parsed_a_request_is_answered_from_the_last_parsed_text() 
         json!({"textDocument": at(&uri)}),
     );
     assert!(tokens["data"].is_array(), "{tokens}");
-    assert!(
-        started.elapsed() < std::time::Duration::from_millis(2500),
-        "a request waited for the parse: {:?}",
-        started.elapsed()
-    );
+    std::fs::write(&release, "").unwrap();
 
     // The tokens that the client was given are of the old text: it must ask again.
     session.wait_for(|m| m["method"] == "workspace/semanticTokens/refresh");
