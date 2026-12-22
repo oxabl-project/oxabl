@@ -202,17 +202,13 @@ impl<'h> Unit<'h> {
 
     /// Whether `file`, which [`canonical_path`] resolved, is below the workspace
     /// root or one of the include paths of its configuration. The tools read no
-    /// other file: the daemon serves one root.
+    /// other file: the daemon serves one root. `root_relative_include_paths` do
+    /// not count: they are resolved against the folder of each file that is
+    /// analysed, so they name no one directory.
     fn inside_workspace(&self, file: &Path) -> bool {
-        let pipeline = &self.config.pipeline;
-        let relative = pipeline
-            .root_relative_include_paths
-            .iter()
-            .map(|path| self.root.join(path));
-        std::iter::once(self.root.clone())
-            .chain(pipeline.include_paths.iter().cloned())
-            .chain(relative)
-            .any(|dir| file.starts_with(canonical_path(&dir)))
+        std::iter::once(&self.root)
+            .chain(&self.config.pipeline.include_paths)
+            .any(|dir| file.starts_with(canonical_path(dir)))
     }
 
     /// The text of `file` as the analysis reads it: the open buffer, else the disk.

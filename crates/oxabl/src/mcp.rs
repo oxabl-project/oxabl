@@ -703,10 +703,14 @@ mod daemon {
                     "the daemon did not answer the handshake".to_string(),
                 )),
                 Err(Failure::Cancelled) => Err(Unreachable::Refused("cancelled".to_string())),
-                Err(Failure::Refused(error)) => Err(Unreachable::Refused(format!(
-                    "the daemon refused the handshake: {}",
-                    error.message
-                ))),
+                Err(Failure::Refused(error)) => {
+                    // The daemon answers no request on a connection that it refused.
+                    self.lose();
+                    Err(Unreachable::Refused(format!(
+                        "the daemon refused the handshake: {}",
+                        error.message
+                    )))
+                }
             }
         }
 

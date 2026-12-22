@@ -1128,6 +1128,23 @@ fn a_path_outside_the_workspace_is_a_tool_error() {
 }
 
 #[test]
+fn a_refused_handshake_is_not_followed_by_a_request_on_its_connection() {
+    let workspace = Workspace::marked("OXABL-TEST-FAULT=daemon.handshake");
+    let mut mcp = Mcp::start(&workspace.root);
+    mcp.initialize();
+    for _ in 0..2 {
+        let call = json!({"name": "outline", "arguments": {"path": "main.p"}});
+        let answer = mcp.request("tools/call", call);
+        let message = answer["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("the daemon refused the handshake")
+                && message.contains("injected test refusal"),
+            "got {answer}"
+        );
+    }
+}
+
+#[test]
 fn a_message_that_is_not_utf8_is_a_parse_error_and_the_server_goes_on() {
     let workspace = Workspace::new();
     let mut mcp = Mcp::start(&workspace.root);

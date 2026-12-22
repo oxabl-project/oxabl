@@ -730,6 +730,32 @@ fn a_path_outside_the_workspace_is_refused() {
     }
 }
 
+#[test]
+fn a_root_relative_include_path_opens_nothing_beside_the_workspace() {
+    // `..` is resolved against the folder of each file, so for a file in a
+    // subfolder it stays inside the workspace.
+    let outside = workspace(&[("o.p", "MESSAGE 1.\n")]);
+    let dir = workspace(&[
+        (
+            "oxabl.toml",
+            "[workspace]\nname = \"x\"\n[workspace.sources]\n\
+             root_relative_include_paths = [\"..\"]\n",
+        ),
+        ("src/a.p", "MESSAGE 1.\n"),
+    ]);
+    let mut daemon = Daemon::start(dir.path());
+    let beside = outside.path().join("o.p").to_string_lossy().to_string();
+    let refused = daemon.tool(json!({"tool": "outline", "path": beside}));
+    assert!(refused.is_error, "got {}", refused.text);
+    assert!(
+        refused.text.contains("outside the workspace"),
+        "got {}",
+        refused.text
+    );
+    let inside = daemon.tool(json!({"tool": "outline", "path": "src/a.p"}));
+    assert!(!inside.is_error, "got {}", inside.text);
+}
+
 /// How long a tool call or an editor's edit may take in the tests below before a
 /// deadlock is the better reading. A call of the workspace takes seconds.
 const DEADLOCK_LIMIT: Duration = Duration::from_secs(45);
