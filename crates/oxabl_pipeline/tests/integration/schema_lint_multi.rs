@@ -116,6 +116,17 @@ fn a_drop_marks_a_use_that_lists_the_table_as_a_candidate() {
 }
 
 #[test]
+fn a_drop_of_a_hyphenated_table_does_not_count_the_table_it_starts_with() {
+    let tables: (&[TableDef<'_>], &[TableDef<'_>]) = (
+        &[("order", &["k"]), ("order-line", &["k"])],
+        &[("onlyb", &["k"])],
+    );
+    let drop = |source| dropped(tables, ("dba", "order-line"), source);
+    assert_eq!(drop("FIND FIRST order.\nFIND FIRST dba.order.\n"), None);
+    assert_eq!(drop("FIND FIRST order-line.\n").as_deref(), Some("a.p:1"));
+}
+
+#[test]
 fn a_drop_leaves_out_a_use_of_the_other_database() {
     let source = "FIND FIRST dbb.acct.\n";
     assert_eq!(dropped(ACCT_IN_BOTH, ("dba", "acct"), source), None);

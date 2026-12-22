@@ -6,11 +6,12 @@
 
 use std::sync::Arc;
 
+use oxabl_lint::SchemaObject;
 use oxabl_pipeline::usage::{Answered, ConflictKind, LookupRow, NewName, SchemaName, UsageIndex};
 use oxabl_schema::Schema;
 use oxabl_scope::Inherited;
 
-use crate::usage_multi_database::{TableDef, df, load, usage, usage_of};
+use crate::usage_multi_database::{TableDef, df, load_aliased, usage, usage_of};
 
 /// One database: its name, its tables and its sequences.
 type Db = (
@@ -32,11 +33,13 @@ struct Case {
     base: &'static [Db],
     added: Change,
     removed: Change,
+    /// The aliases of the first database.
+    aliases: &'static [&'static str],
     source: &'static str,
     expected: &'static [&'static str],
 }
 
-fn schema(base: &[Db], added: &Change, removed: &Change) -> Schema {
+fn schema(base: &[Db], added: &Change, removed: &Change, aliases: &[&str]) -> Schema {
     let held = |names: &[Name], database: &str, name: &str| names.contains(&(database, name));
     let texts: Vec<(&str, String)> = base
         .iter()
@@ -55,7 +58,7 @@ fn schema(base: &[Db], added: &Change, removed: &Change) -> Schema {
         })
         .collect();
     let files: Vec<(&str, &str)> = texts.iter().map(|(name, text)| (*name, &**text)).collect();
-    load(&files, &[])
+    load_aliased(&files, aliases, &[])
 }
 
 fn new_names(change: &Change) -> Vec<NewName> {
@@ -100,8 +103,9 @@ fn compare(before: (&Schema, &LookupRow), after: (&Schema, &LookupRow)) -> Optio
 }
 
 fn check(case: &Case) {
-    let before = schema(case.base, &Change::default(), &Change::default());
-    let after = schema(case.base, &case.added, &case.removed);
+    let none = Change::default();
+    let before = schema(case.base, &none, &none, case.aliases);
+    let after = schema(case.base, &case.added, &case.removed, case.aliases);
     let old = usage(&before, case.source);
     let new = usage(&after, case.source);
     let mut defined: Vec<String> = old
@@ -161,6 +165,7 @@ fn adds(base: &'static [Db], tables: &'static [Name], source: &'static str) -> C
             sequences: &[],
         },
         removed: Change::default(),
+        aliases: &[],
         source,
         expected: &[],
     }
@@ -174,6 +179,7 @@ fn removes(base: &'static [Db], tables: &'static [Name], source: &'static str) -
             tables,
             sequences: &[],
         },
+        aliases: &[],
         source,
         expected: &[],
     }
@@ -281,6 +287,71 @@ fn an_exact_name_is_not_reached_by_a_longer_one() {
     gives(removes(ORDERS, &[("dba", "order-line")], tainted), &[]);
 }
 
+const WITH_INVOICE: &[Db] = &[
+    ("dba", &[("acct", K), ("invoice", K)], &[]),
+    ("dbb", &[("onlyb", K)], &[]),
+];
+
+/// The `acct` after the loop is open at the `FOR` of the loop, not at a block
+/// that has ended.
+#[test]
+fn a_name_after_a_block_that_has_ended_is_reached_by_a_new_table() {
+    let source = "DO FOR dba.acct: FIND FIRST dba.acct. END.\n\
+                  FOR EACH dba.invoice: FIND FIRST acct. END.\n";
+    gives(
+        adds(WITH_INVOICE, &[("dbb", "acct")], source),
+        &["acct ambiguous"],
+    );
+}
+
+#[test]
+fn a_reference_that_is_only_a_taint_leaves_a_later_name_unsure() {
+    let aliased = "DO FOR app.acct: FIND FIRST acct EXCLUSIVE-LOCK. END.\nFIND FIRST acct.\n";
+    let case = adds(ONE_ACCT, &[("dbb", "acct")], aliased);
+    gives(
+        Case {
+            aliases: &["app"],
+            ..case
+        },
+        &["acct unsure"],
+    );
+    // The taint of the first block is live at the main level.
+    let repeated = "REPEAT: DEFINE NEW SHARED QUERY q FOR dba.acct. LEAVE. END.\n\
+                    REPEAT: FIND FIRST dba.acct. LEAVE. END.\nFIND FIRST acct.\n";
+    gives(
+        adds(ONE_ACCT, &[("dbb", "acct")], repeated),
+        &["acct unsure"],
+    );
+}
+
+/// A statement that names a table and holds no record row is a use of it too:
+/// a new table of the same name reaches it, and a removal breaks it.
+#[test]
+fn each_statement_that_names_a_table_is_reached_by_an_add_and_a_drop() {
+    for source in [
+        "IF AVAILABLE acct THEN MESSAGE 1.",
+        "IF CAN-FIND(FIRST acct) THEN MESSAGE 1.",
+        "DEFINE PARAMETER BUFFER b FOR acct.",
+        "DEFINE DATA-SOURCE ds FOR acct.",
+        "TRIGGER PROCEDURE FOR WRITE OF acct.",
+        "ON WRITE OF acct DO: END.",
+        "DO FOR acct: END.",
+    ] {
+        gives(
+            adds(ONE_ACCT, &[("dbb", "acct")], source),
+            &["acct ambiguous"],
+        );
+        gives(
+            removes(ONE_ACCT, &[("dba", "acct")], source),
+            &["acct breaks"],
+        );
+        let schema = schema(ONE_ACCT, &Change::default(), &Change::default(), &[]);
+        let index = UsageIndex::build(vec![Arc::new(usage(&schema, source))], Vec::new());
+        let uses = index.object_uses(&schema, &SchemaObject::Table("dba.acct"), 10);
+        assert!(uses.is_some_and(|uses| uses.total > 0), "{source}");
+    }
+}
+
 #[test]
 fn a_use_that_two_new_names_reach_is_one_conflict() {
     let added: &[Name] = &[("dba", "acc"), ("dbb", "acc")];
@@ -298,7 +369,7 @@ fn a_name_that_was_not_known_stays_unsure() {
 
 #[test]
 fn an_include_that_a_program_reads_twice_is_one_conflict() {
-    let schema = schema(ONE_ACCT, &Change::default(), &Change::default());
+    let schema = schema(ONE_ACCT, &Change::default(), &Change::default(), &[]);
     let includes = [("find.i", "FIND FIRST acc.\n")];
     let source = "{find.i}\n{find.i}\n";
     let part = usage_of(&schema, source, &Inherited::default(), &includes);
@@ -318,7 +389,7 @@ fn a_new_field_is_a_field_of_the_table_of_its_database() {
         ("dba", &[("cust", &["custname"])], &[]),
         ("dbb", &[("cust", &["custname"])], &[]),
     ];
-    let schema = schema(CUSTOMERS, &Change::default(), &Change::default());
+    let schema = schema(CUSTOMERS, &Change::default(), &Change::default(), &[]);
     let source = "FIND FIRST dbb.cust.\nDISPLAY dbb.cust.custn.\n";
     let index = UsageIndex::build(vec![Arc::new(usage(&schema, source))], Vec::new());
     for (table, expected) in [("dbb.cust", &["custn ambiguous"][..]), ("dba.cust", &[])] {

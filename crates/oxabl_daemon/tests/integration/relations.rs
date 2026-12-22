@@ -10,6 +10,7 @@ use oxabl_daemon_protocol::{
     CONTRACT_VERSION, ClientKind, HandshakeRequest, RelationsRequest, RelationsResponse, Sourced,
     TableUsageResponse, method,
 };
+use oxabl_pipeline::ConfigOverrides;
 use serde_json::{Value, json};
 
 const DF: &str = "ADD TABLE \"customer\"\n  AREA \"Data\"\n\n\
@@ -40,8 +41,11 @@ struct Daemon {
 
 impl Daemon {
     fn start(root: &Path) -> Daemon {
+        Daemon::start_on(root, SessionHost::new())
+    }
+
+    fn start_on(root: &Path, host: SessionHost) -> Daemon {
         let dispatch = default_dispatch();
-        let host = SessionHost::new();
         let mut client = ClientContext::default();
         let answer = dispatch
             .call(
@@ -361,4 +365,46 @@ fn a_request_that_waits_for_the_build_of_the_relations_ends_when_it_is_cancelled
     // The job goes on and builds them.
     let stats = ended_job(&daemon, &root);
     assert!(stats.relations_built, "{stats:?}");
+}
+
+#[test]
+fn with_two_databases_a_relation_and_the_request_name_the_database() {
+    let dir = tempfile::Builder::new().prefix("rl2-").tempdir().unwrap();
+    let write = |name: &str, text: &str| fs::write(dir.path().join(name), text).unwrap();
+    write(
+        "oxabl.toml",
+        "[workspace]\nname = \"p\"\n[workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n\
+         [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n",
+    );
+    write("dba.df", DF);
+    write("dbb.df", DF);
+    write(
+        "a.p",
+        "FOR EACH dba.customer NO-LOCK, EACH dbb.ordhead NO-LOCK\n\
+         WHERE dbb.ordhead.Ref = dba.customer.CustNum: END.\n",
+    );
+    let host = SessionHost::with_overrides(ConfigOverrides {
+        allow_multi_database: true,
+        ..ConfigOverrides::default()
+    });
+    let mut daemon = Daemon::start_on(dir.path(), host);
+
+    let answer = daemon.relations(json!({"table": "dbb.ordhead"}));
+    assert_eq!(answer.table.as_deref(), Some("dbb.ordhead"));
+    let rows = summary(&answer);
+    // The join of the program: `Ref` is no name of the key.
+    let joined = (
+        "dbb.ordhead".into(),
+        "dba.customer".into(),
+        300,
+        "inferred".into(),
+    );
+    assert!(rows.contains(&joined), "{rows:?}");
+    let either =
+        |row: &(String, String, u16, String)| row.0 == "dbb.ordhead" || row.1 == "dbb.ordhead";
+    assert!(rows.iter().all(either), "{rows:?}");
+
+    // Two databases hold the name, so it means no table.
+    let answer = daemon.relations(json!({"table": "ordhead"}));
+    assert_eq!((answer.table, answer.total), (None, 0));
 }

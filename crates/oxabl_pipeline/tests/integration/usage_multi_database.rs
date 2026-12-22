@@ -14,7 +14,7 @@ use oxabl_pipeline::usage::{
     UsageUses, Window, index_report, resolve_table_name, usage_line,
 };
 use oxabl_schema::{
-    DatabaseFile, DatabaseFiles, KeyScope, Schema, SchemaLoader, TableId, fold_atom,
+    DatabaseFile, DatabaseFiles, DatabaseId, KeyScope, Schema, SchemaLoader, TableId, fold_atom,
 };
 use oxabl_scope::{Inherited, InheritedKind, InheritedRecord, InheritedTable, ScopeOptions};
 use oxabl_semantic::{AnalysisContext, analyze_file};
@@ -58,6 +58,15 @@ fn databases(no_file: &[&str]) -> Schema {
 /// The databases of `files`, each with the text of one `.df`, and each of
 /// `no_file` listed with no file.
 pub(crate) fn load(files: &[(&str, &str)], no_file: &[&str]) -> Schema {
+    load_aliased(files, &[], no_file)
+}
+
+/// [`load`] with each of `aliases` an alias of the first database.
+pub(crate) fn load_aliased(files: &[(&str, &str)], aliases: &[&str], no_file: &[&str]) -> Schema {
+    let aliases: Vec<_> = aliases
+        .iter()
+        .map(|alias| ((*alias).to_owned(), DatabaseId::FIRST))
+        .collect();
     let mut fs = InMemoryFileSystem::new();
     let mut databases = Vec::new();
     for (at, (name, text)) in files.iter().enumerate() {
@@ -75,7 +84,7 @@ pub(crate) fn load(files: &[(&str, &str)], no_file: &[&str]) -> Schema {
         name: (*name).to_owned(),
         files: Vec::new(),
     }));
-    let (schema, diagnostics) = SchemaLoader::load_databases(&databases, &[], &fs);
+    let (schema, diagnostics) = SchemaLoader::load_databases(&databases, &aliases, &fs);
     assert_eq!(diagnostics, [], "the fixture loads cleanly");
     schema
 }
@@ -654,6 +663,95 @@ fn a_sequence_name_is_a_lookup_row() {
     );
     assert_eq!(lookups(&schema, &found), ["seqab audit unsure "]);
     assert_eq!(found.doubts.len(), 1, "a use of a database with no file");
+}
+
+/// `kb` is a field, and `kbidx` an index, of the `acct` of `dbb` only.
+#[test]
+fn a_use_that_may_be_of_either_table_is_a_gap_for_what_one_of_them_has() {
+    let schema = databases(&[]);
+    let field = SchemaObject::Field {
+        table: "dbb.acct",
+        name: "kb",
+    };
+    let index_name = SchemaObject::Index {
+        table: "dbb.acct",
+        name: "kbidx",
+    };
+    for (source, object) in [
+        ("FIND FIRST acct.\nDISPLAY acct.kb.\n", &field),
+        ("FIND FIRST acct.\nDISPLAY kb.\n", &field),
+        ("FIND FIRST acct USE-INDEX kbidx.\n", &index_name),
+    ] {
+        let used = |first: &str| {
+            let index = indexed(&schema, &format!("{first}\n{source}"));
+            let uses = index.object_uses(&schema, object, 10).expect("the object");
+            (uses.total > 0, index.has_gaps())
+        };
+        let tainted = used("DEFINE NEW SHARED QUERY q FOR dbb.acct.");
+        assert_eq!(tainted, (false, true), "{source}");
+        assert_eq!(used("FIND FIRST dbb.acct."), (true, false), "{source}");
+    }
+}
+
+/// A name that a skipped statement leaves open is every table that starts with
+/// it, not the one that a lookup would give.
+#[test]
+fn an_abbreviation_that_is_not_known_may_be_each_table_that_starts_with_it() {
+    let dba = df(&[("acct", &["k"]), ("accx", &["k"])]);
+    let dbb = df(&[("accz", &["k"])]);
+    let schema = load(&[("dba", &dba), ("dbb", &dbb)], &[]);
+    let source = "DEFINE NEW SHARED QUERY q FOR dba.acct.\nFIND FIRST acc.\n";
+    let found = usage(&schema, source);
+    let expected = [("dba", "acct"), ("dba", "accx"), ("dbb", "accz")].map(|(database, name)| {
+        let id = table(&schema, database, name);
+        (Doubt::NotCertain, Some(id), "acc".to_owned(), true)
+    });
+    let mut listed = doubts(source, &found);
+    listed.sort_by_key(|(_, id, _, _)| id.map(|id| id.raw()));
+    assert_eq!(listed, expected);
+    assert_eq!(gaps(&found), [(0, GapKind::UnknownTable)]);
+    // `DEFINE QUERY` opens its table at the main level, so the name is bound.
+    let found = usage(&schema, "DEFINE QUERY q FOR dba.acct.\nFIND FIRST acc.\n");
+    assert_eq!(gaps(&found), []);
+    assert_eq!(searched(&schema, &found), ["dba.acct"]);
+}
+
+#[test]
+fn a_longer_table_of_an_open_name_is_a_candidate_too() {
+    let dba = df(&[("acct", &["k"])]);
+    let dbb = df(&[("acct", &["k"]), ("acctx", &["k"])]);
+    let schema = load(&[("dba", &dba), ("dbb", &dbb)], &[]);
+    let source = "FIND FIRST dbb.acctx.\nFIND FIRST acct.\n";
+    let found = usage(&schema, source);
+    for (database, name) in [("dba", "acct"), ("dbb", "acct"), ("dbb", "acctx")] {
+        let id = table(&schema, database, name);
+        let index = UsageIndex::build(vec![Arc::new(found.clone())], Vec::new());
+        assert_eq!(index.doubt_counts(id).not_certain, 1, "{database}.{name}");
+    }
+    assert_eq!(gaps(&found), [(0, GapKind::UnknownTable)]);
+}
+
+/// Each source is alone in its workspace, so that no other gap hides its own.
+#[test]
+fn a_use_of_an_open_name_leaves_the_workspace_with_a_gap() {
+    for (no_file, source) in [
+        (
+            &[][..],
+            "PROCEDURE p:\n    DEFINE PARAMETER BUFFER pb FOR xx.acct.\n    ASSIGN pb.kb = 1.\n\
+             END PROCEDURE.\n",
+        ),
+        (&[], "CREATE xx.acct.\nASSIGN xx.acct.kb = 1.\n"),
+        (&[], "DEFINE VARIABLE v LIKE xx.acct.kb.\n"),
+        (
+            &["audit"],
+            "DEFINE SHARED BUFFER sb FOR cust.\nDISPLAY sb.region.\n",
+        ),
+        (&["audit"], "FIND FIRST cust.\nDISPLAY cust.custnum.\n"),
+        (&["audit"], "FIND FIRST cust USE-INDEX custnumidx.\n"),
+    ] {
+        let schema = databases(no_file);
+        assert!(indexed(&schema, source).has_gaps(), "{source}");
+    }
 }
 
 #[test]
