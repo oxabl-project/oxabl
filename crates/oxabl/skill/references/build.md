@@ -178,7 +178,7 @@ oxabl build --check-delta delta.df --json
 
 - The programs are the dependents of each changed table and sequence, and every file that oxabl could not read in full (an unresolved include, a recovered parse): such a file can use any name. More than 2,000 is exit `2`; narrow the delta.
 - With schema files that divide into databases, the run makes one scratch database for each, and `[build.scratch].command` connects them in the order of `databases`, each as `"-db", "{db:<name>}", "-ld", "<name>", "-1"`. `create` runs once for each and may use `{ldb}`. Every listed database needs a schema file.
-- The delta changes the database that its file name or `[workspace.schema.database]` gives. When neither does, name it with `--database <name>`.
+- A delta that is one of the schema files changes the databases of that file. Any other delta changes the database that its file name gives (`ledger.df`); when the name gives none, use `--database <name>`.
 - A delta that changes no object is exit `0` and compiles nothing.
 - A load that OpenEdge refuses is exit `1`, with the file and the text of the error file; nothing is compiled.
 - A compile error is exit `1`: `error <number> <file>:<line>:<column>: <text>`. `--json` has `ok` and a `roots` list with each unit's `messages`.

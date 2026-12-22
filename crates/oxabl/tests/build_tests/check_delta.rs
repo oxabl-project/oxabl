@@ -771,6 +771,46 @@ fn the_configured_delta_of_a_database_is_the_last_of_its_files() {
 }
 
 #[test]
+fn a_use_under_a_qualifier_that_is_not_known_is_compiled_for_the_compiler_to_decide() {
+    let unknown = "FIND FIRST xx.acct NO-LOCK.\n/* FAKE-FAIL no database xx */\n";
+    let workspace = two_databases(&[("src/a.p", unknown), ("src/b.p", READS_DBA)]);
+    workspace.write("dbb.df", "DROP FIELD \"kb\" OF \"acct\"\n");
+
+    let outcome = check_by_database(&workspace, "dbb.df", &[]);
+
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    assert_eq!(compiled(&workspace), ["src/a.p"], "{}", outcome.out);
+}
+
+#[test]
+fn a_delta_that_two_databases_share_changes_both() {
+    let in_dba = "FIND FIRST dba.code NO-LOCK.\n/* FAKE-FAIL dba.code is new */\n";
+    let in_dbb = "FIND FIRST dbb.code NO-LOCK.\n/* FAKE-FAIL dbb.code is new */\n";
+    let workspace = two_databases(&[("src/a.p", in_dba), ("src/b.p", in_dbb)]);
+    workspace.write(
+        "schema/both.df",
+        "ADD TABLE \"code\"\n  AREA \"Schema Area\"\n",
+    );
+    replace_config(
+        &workspace,
+        "\"schema/dbb.df\"]",
+        "\"schema/dbb.df\", \"schema/both.df\"]\n\n[workspace.schema.database]\n\"schema/both.df\" = [\"dba\", \"dbb\"]",
+    );
+
+    let outcome = check_by_database(&workspace, "schema/both.df", &[]);
+
+    assert_eq!(outcome.code, Some(1), "{}{}", outcome.out, outcome.err);
+    assert_eq!(
+        compiled(&workspace),
+        ["src/a.p", "src/b.p"],
+        "{}",
+        outcome.out
+    );
+    assert_eq!(loads(&workspace), ["dba", "dba", "dbb", "dbb"]);
+    nothing_left(&workspace);
+}
+
+#[test]
 fn a_load_that_fails_names_the_database() {
     let workspace = two_databases(&[("src/a.p", READS_DBB_KB)]);
     workspace.write(

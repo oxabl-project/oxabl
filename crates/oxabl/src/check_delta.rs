@@ -39,9 +39,9 @@ use oxabl_pipeline::schema_impact::{
 };
 use oxabl_pipeline::{
     ConfigOverrides, LintPipeline, MultiLayout, ReverseGraph, SchemaLayout, SharedFacts,
-    configured_databases_of, resolve_from_config,
+    resolve_from_config,
 };
-use oxabl_schema::{RenameHints, Schema, diff, diff_databases};
+use oxabl_schema::{DatabaseFiles, RenameHints, Schema, diff, diff_databases};
 use oxabl_workspace::discover_path_in_excluding;
 
 use crate::build_view::render;
@@ -150,9 +150,7 @@ fn check(workspace: &BuildWorkspace, options: &Options<'_>) -> Result<ExitCode, 
                 proposed,
             }]
         }
-        SchemaLayout::Multi(multi) => {
-            database_loads(workspace, multi, &files, &delta, options.database)?
-        }
+        SchemaLayout::Multi(multi) => database_loads(workspace, multi, &delta, options.database)?,
     };
     // A delta that the model sees as no change still goes to OpenEdge: the
     // model is not the loader, so only the load can say it loads.
@@ -190,7 +188,6 @@ fn with_delta(files: Vec<PathBuf>, delta: &Path) -> (Vec<PathBuf>, Vec<PathBuf>)
 fn database_loads(
     workspace: &BuildWorkspace,
     layout: &MultiLayout,
-    files: &[PathBuf],
     delta: &Path,
     named: Option<&str>,
 ) -> Result<Vec<Load>, BuildError> {
@@ -209,7 +206,7 @@ fn database_loads(
             if empty.len() == 1 { "has" } else { "have" }
         )));
     }
-    let targets = delta_databases(workspace, layout, files, delta, named)?;
+    let targets = delta_databases(layout, delta, named)?;
     let loads = layout.databases.iter().map(|database| {
         let mut own: Vec<PathBuf> = database
             .files
@@ -230,37 +227,32 @@ fn database_loads(
     Ok(loads.collect())
 }
 
-/// The databases that the delta changes: those that the layout or the
-/// configuration gives its file, or else the one that `--database` names.
+/// The databases that the delta changes: those whose files hold it, or else the
+/// one that its stem names, or else the one that `--database` names.
 fn delta_databases(
-    workspace: &BuildWorkspace,
     layout: &MultiLayout,
-    files: &[PathBuf],
     delta: &Path,
     named: Option<&str>,
 ) -> Result<Vec<String>, BuildError> {
-    let mut found: Vec<String> = layout
-        .databases
-        .iter()
-        .filter(|database| {
-            let mut held = database.files.iter();
-            held.any(|file| same_file(&file.path, delta))
-        })
-        .map(|database| database.name.clone())
-        .collect();
-    if found.is_empty() {
-        found = configured_databases_of(
-            &workspace.config,
-            &workspace.settings.root,
-            &ConfigOverrides::from_environment(),
-            files,
-            delta,
-        );
+    let names = |wanted: &dyn Fn(&DatabaseFiles) -> bool| -> Vec<String> {
+        let held = layout.databases.iter().filter(|database| wanted(database));
+        held.map(|database| database.name.clone()).collect()
+    };
+    let mut found = names(&|database| {
+        let mut held = database.files.iter();
+        held.any(|file| same_file(&file.path, delta))
+    });
+    // A file outside `[workspace.schema] files` has no entry of
+    // `[workspace.schema.database]`, so only its stem can name its database.
+    if found.is_empty()
+        && let Some(stem) = delta.file_stem().and_then(|stem| stem.to_str())
+    {
+        found = names(&|database| database.name.eq_ignore_ascii_case(stem));
     }
     let Some(named) = named else {
         if found.is_empty() {
             return Err(BuildError::Usage(format!(
-                "cannot tell which database {} changes: name it with --database <ldb>, or in [workspace.schema.database]",
+                "cannot tell which database {} changes: name it with --database <ldb>",
                 delta.display()
             )));
         }

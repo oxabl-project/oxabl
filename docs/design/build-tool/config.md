@@ -560,9 +560,9 @@ worker command. **Unix only:** elsewhere it is exit 2. It runs in the umbrella c
 - The model loads each database alone, without and with the delta, and pairs the two by name.
   The changed names are `database.name`. The configured delta of a database
   (`[workspace.schema].delta`) is the last of its files.
-- The delta belongs to the database that the configuration gives its file: the database of the
-  files that hold it, or its entry of `[workspace.schema.database]`, or its stem. When neither
-  says, `--database <ldb>` names it. `--database` that differs from the configuration, or that
+- The delta belongs to the databases whose files hold it, or else to the database that its
+  stem names. When neither says, `--database <ldb>` names it (a file outside
+  `[workspace.schema] files` has no entry of `[workspace.schema.database]`). `--database` that differs from that, or that
   names no database, is exit 2, and so is `--database` in a project whose files do not divide.
   A delta of a file with several databases loads into each of them.
 - One scratch database is made for each database, each is loaded with its files (and the delta
