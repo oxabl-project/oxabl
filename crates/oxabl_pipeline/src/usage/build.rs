@@ -11,7 +11,7 @@ use oxabl_effects::{
 use oxabl_index::search::normalize_lexically;
 use oxabl_schema::{NotKnownReason, Schema, TableId};
 use oxabl_scope::{Lock, Table};
-use oxabl_semantic::{Named, SemanticLookup};
+use oxabl_semantic::{Named, Semantic, SemanticLookup, TableResolution};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
@@ -22,8 +22,8 @@ use super::{
 
 impl FileUsage {
     /// The rows of the file at `root`, from `effects` (made over the expansion
-    /// of the file's text), the written names `lookups` of its semantic pass,
-    /// which add the names that no effect reports, and `expanded`, which places
+    /// of the file's text), the written names of its `semantic` pass, which add
+    /// the names that no effect reports, and `expanded`, which places
     /// each span in the file that wrote it. An include whose text is missing from the expansion makes
     /// a gap of the file: the missing text can use any table. A parse that
     /// recovered from an error is the same, and the caller who knows it says
@@ -33,8 +33,9 @@ impl FileUsage {
         expanded: &ExpandedFile,
         effects: &FileEffects,
         schema: &Schema,
-        lookups: &[SemanticLookup],
+        semantic: Option<&Semantic>,
     ) -> FileUsage {
+        let lookups = semantic.map_or(&[][..], |semantic| &semantic.lookups);
         let out = FileUsage {
             files: vec![root.to_path_buf()],
             ..FileUsage::default()
@@ -54,6 +55,9 @@ impl FileUsage {
         builder.fields(effects, lookups);
         builder.records(effects);
         builder.table_names(effects, lookups);
+        if let Some(semantic) = semantic {
+            builder.resolved_names(effects, semantic);
+        }
         builder.skipped_names(effects, lookups);
         builder.out
     }
@@ -76,6 +80,31 @@ impl FileUsage {
             kind,
             place: UsagePlace::NONE,
         });
+    }
+}
+
+/// What a resolved table name is to the rows.
+enum Answer {
+    Table(TableId),
+    Gap(GapKind),
+    Nothing,
+}
+
+/// The gap of a name that is not known; none when no file of the layout can
+/// change what it means.
+fn not_known_gap(reason: NotKnownReason, no_candidate: bool) -> Option<GapKind> {
+    match reason {
+        NotKnownReason::NoFileQualifier => None,
+        NotKnownReason::NoFile if no_candidate => None,
+        NotKnownReason::NoFile
+        | NotKnownReason::UnknownQualifier
+        | NotKnownReason::Binding
+        | NotKnownReason::Fragment
+        | NotKnownReason::UnreadBase
+        | NotKnownReason::MetaschemaAbbreviation
+        | NotKnownReason::TooManyCandidates
+        | NotKnownReason::FieldPositionAbbreviation
+        | NotKnownReason::UnknownSequenceDatabase => Some(GapKind::UnknownTable),
     }
 }
 
@@ -106,19 +135,19 @@ impl<'a> Builder<'a> {
             Table::Ambiguous { .. } => GapKind::AmbiguousTable,
             Table::NotKnown {
                 reason, candidates, ..
-            } => match reason {
-                // No file of the layout can change what these names mean.
-                NotKnownReason::NoFileQualifier => return None,
-                NotKnownReason::NoFile if candidates.is_empty() => return None,
-                _ => GapKind::UnknownTable,
-            },
+            } => not_known_gap(*reason, candidates.is_empty())?,
             Table::TempTable { .. } | Table::Unknown(_) => return None,
         };
+        self.table_gap(unit, at, kind);
+        None
+    }
+
+    /// The gap of a table with no one answer, once for each unit and kind.
+    fn table_gap(&mut self, unit: u32, at: Span, kind: GapKind) {
         if self.table_gaps.insert((unit, kind)) {
             let place = self.place(at).unwrap_or(UsagePlace::NONE);
             self.out.unknowns.push(UnknownRow { unit, kind, place });
         }
-        None
     }
 
     /// The uses that may show in no row of the effects, for their gaps.
@@ -553,36 +582,108 @@ impl<'a> Builder<'a> {
             self.table_name(named, name.at, &name.table, name.abbreviated);
         }
         // The names that no effect reports, one row for each place.
-        let mut seen: FxHashSet<(u32, u32)> = self
-            .out
-            .tables
-            .iter()
-            .map(|row| (row.place.file.into(), row.place.start))
-            .collect();
-        let schema = self.schema;
-        for lookup in lookups {
-            let Named::Table = lookup.named else {
-                continue;
-            };
-            let Some(row) = schema.get_by_id(lookup.table) else {
-                continue;
-            };
-            if !self.room() {
-                return;
+        // With two or more databases, `resolved_names` gives these.
+        if !self.schema.is_multi() {
+            let mut seen = self.named_places();
+            for lookup in lookups {
+                if lookup.named == Named::Table {
+                    self.written_name(effects, &mut seen, lookup.table, lookup.span);
+                }
             }
-            let unit = unit_at(effects, lookup.span);
-            let Some(place) = self.place_or_gap(unit, lookup.span, GapKind::UnplacedName) else {
-                continue;
-            };
-            if !seen.insert((place.file.into(), place.start)) {
-                continue;
-            }
-            let written = usize::try_from(lookup.span.end - lookup.span.start).unwrap_or(0);
-            let abbreviated = written < row.display_name.len();
-            let named = (unit, lookup.table, place);
-            self.table_name(named, lookup.span, &row.display_name, abbreviated);
         }
         self.out.spellings.sort();
+    }
+
+    /// The names of a schema of two or more databases that the semantic pass
+    /// resolved: a table-name row for a name with one answer that no effect
+    /// reports, and the gap of a name with none. A `LIKE`, a data source and a
+    /// trigger header show in no other input.
+    fn resolved_names(&mut self, effects: &FileEffects, semantic: &Semantic) {
+        let mut names: Vec<_> = semantic
+            .table_resolutions
+            .iter()
+            .chain(&semantic.operand_resolutions)
+            .map(|(&span, (resolution, _))| (span, resolution))
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        names.sort_unstable_by_key(|(span, _)| (span.start, span.end));
+        let mut seen = self.named_places();
+        for (span, resolution) in names {
+            let qualifier = self.text(span).rfind('.').map_or(0, |at| at + 1);
+            let part = Span {
+                start: span.start + u32::try_from(qualifier).unwrap_or(0),
+                end: span.end,
+            };
+            match self.answer(part, resolution) {
+                Answer::Table(table) => self.written_name(effects, &mut seen, table, part),
+                Answer::Gap(kind) => self.table_gap(unit_at(effects, span), part, kind),
+                Answer::Nothing => {}
+            }
+        }
+        self.out.spellings.sort();
+    }
+
+    /// What a resolved name, written `part` with no database, is to the rows.
+    fn answer(&self, part: Span, resolution: &TableResolution) -> Answer {
+        match resolution {
+            TableResolution::One(id) => Answer::Table(*id),
+            TableResolution::Uncertain { best, reason } => {
+                // An abbreviation may be the name of a table that no file
+                // describes.
+                let exact = self
+                    .schema
+                    .get_by_id(*best)
+                    .is_some_and(|table| table.display_name.eq_ignore_ascii_case(self.text(part)));
+                if exact && *reason == NotKnownReason::NoFile {
+                    Answer::Table(*best)
+                } else {
+                    Answer::Gap(GapKind::UnknownTable)
+                }
+            }
+            TableResolution::Ambiguous { .. } => Answer::Gap(GapKind::AmbiguousTable),
+            TableResolution::NotKnown {
+                reason, candidates, ..
+            } => match not_known_gap(*reason, candidates.is_empty()) {
+                Some(kind) => Answer::Gap(kind),
+                None => Answer::Nothing,
+            },
+        }
+    }
+
+    /// The `(file, start)` of each table-name row.
+    fn named_places(&self) -> FxHashSet<(u32, u32)> {
+        let rows = self.out.tables.iter();
+        rows.map(|row| (row.place.file.into(), row.place.start))
+            .collect()
+    }
+
+    /// The row of the table name at `at`, unless its place has one.
+    fn written_name(
+        &mut self,
+        effects: &FileEffects,
+        seen: &mut FxHashSet<(u32, u32)>,
+        table: TableId,
+        at: Span,
+    ) {
+        let schema = self.schema;
+        let Some(row) = schema.get_by_id(table) else {
+            return;
+        };
+        if !self.room() {
+            return;
+        }
+        let unit = unit_at(effects, at);
+        let Some(place) = self.place_or_gap(unit, at, GapKind::UnplacedName) else {
+            return;
+        };
+        if !seen.insert((place.file.into(), place.start)) {
+            return;
+        }
+        let written = usize::try_from(at.end - at.start).unwrap_or(0);
+        let abbreviated = written < row.display_name.len();
+        self.table_name((unit, table, place), at, &row.display_name, abbreviated);
     }
 
     fn table_name(

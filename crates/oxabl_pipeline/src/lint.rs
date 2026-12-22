@@ -321,7 +321,7 @@ impl SharedFactsSink for UsageSlot<'_> {
             self.expanded,
             effects,
             self.schema,
-            &semantic.lookups,
+            Some(semantic),
         );
         *self.kept.borrow_mut() = Some(Arc::new(usage));
     }

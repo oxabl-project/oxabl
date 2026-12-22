@@ -11,6 +11,7 @@ use oxabl_index::calls::FileCalls;
 use oxabl_pipeline::usage::{FileUsage, GapKind, UsageIndex};
 use oxabl_schema::{DatabaseFile, DatabaseFiles, Schema, SchemaLoader, TableId, fold_atom};
 use oxabl_scope::{Inherited, InheritedKind, InheritedRecord, InheritedTable, ScopeOptions};
+use oxabl_semantic::{AnalysisContext, analyze_file};
 use oxabl_workspace::InMemoryFileSystem;
 
 /// A table and its fields.
@@ -96,7 +97,11 @@ fn usage_inherited(schema: &Schema, source: &str, inherited: &Inherited) -> File
             ..EffectOptions::default()
         },
     );
-    FileUsage::of(Path::new("/proj/a.p"), &expanded, &effects, schema, &[])
+    let ctx = AnalysisContext::new(FileId::new(0), text, schema, &program.pools)
+        .with_dropped_ranges(&program.dropped_ranges);
+    let semantic = analyze_file(program.statements, &ctx);
+    let root = Path::new("/proj/a.p");
+    FileUsage::of(root, &expanded, &effects, schema, Some(&semantic))
 }
 
 fn usage(schema: &Schema, source: &str) -> FileUsage {
@@ -141,7 +146,8 @@ fn a_use_counts_for_the_table_of_its_database() {
     );
     assert_eq!(
         found.tables.iter().map(|t| t.table).collect::<Vec<_>>(),
-        [dba]
+        // The name of the `FIND`, and that of `dba.acct.k`.
+        [dba, dba]
     );
     let index = UsageIndex::build(vec![Arc::new(found)], Vec::new());
     assert_eq!(index.table_counts(dba).units, 1);
@@ -249,4 +255,77 @@ fn an_inherited_buffer_counts_for_the_table_of_its_database() {
     let found = usage_inherited(&schema, "FIND FIRST b NO-LOCK.\n", &inherited);
     assert_eq!(gaps(&found), []);
     assert_eq!(searched(&schema, &found), ["dbb.acct"]);
+}
+
+#[test]
+fn a_name_that_no_statement_on_records_holds_is_a_gap() {
+    for (source, kind) in [
+        (
+            "DEFINE VARIABLE v LIKE xx.acct.kb.\n",
+            GapKind::UnknownTable,
+        ),
+        ("DEFINE VARIABLE v LIKE acct.k.\n", GapKind::AmbiguousTable),
+        (
+            "DEFINE DATA-SOURCE ds FOR xx.acct.\n",
+            GapKind::UnknownTable,
+        ),
+        ("DEFINE QUERY q FOR xx.acct.\n", GapKind::UnknownTable),
+        (
+            "TRIGGER PROCEDURE FOR WRITE OF xx.acct.\n",
+            GapKind::UnknownTable,
+        ),
+        ("DO FOR xx.acct: END.\n", GapKind::UnknownTable),
+    ] {
+        let found = usage(&databases(&[]), source);
+        assert_eq!(gaps(&found), [(0, kind)], "{source}");
+    }
+}
+
+/// The qualified name of the table of each table-name row, and its text.
+fn named(schema: &Schema, usage: &FileUsage, source: &str) -> Vec<(String, String)> {
+    let rows = usage.tables.iter();
+    rows.map(|row| {
+        let written = &source[row.place.start as usize..row.place.end as usize];
+        let table = schema.qualified_name(row.table).to_owned();
+        (table, written.to_owned())
+    })
+    .collect()
+}
+
+#[test]
+fn a_like_names_the_table_of_its_database() {
+    let schema = databases(&[]);
+    let source = "DEFINE TEMP-TABLE tt LIKE dbb.acct.\n";
+    let found = usage(&schema, source);
+    assert_eq!(gaps(&found), []);
+    let expected = ("dbb.acct".to_owned(), "acct".to_owned());
+    assert_eq!(named(&schema, &found, source), [expected]);
+}
+
+#[test]
+fn a_name_that_has_one_answer_is_no_gap() {
+    let schema = databases(&[]);
+    for source in [
+        // Bound by the statement before.
+        "FIND FIRST dba.acct.\nFIND FIRST acct.\nDISPLAY acct.k.\n",
+        // A temp-table of the name of a table.
+        "DEFINE TEMP-TABLE acct FIELD k AS INTEGER.\nFIND FIRST acct.\nDISPLAY acct.k.\n",
+    ] {
+        assert_eq!(gaps(&usage(&schema, source)), [], "{source}");
+    }
+}
+
+#[test]
+fn an_exact_name_beside_a_database_with_no_file_is_a_row_and_no_gap() {
+    let schema = databases(&["audit"]);
+    let source = "DEFINE VARIABLE v LIKE onlya.x.\n";
+    let found = usage(&schema, source);
+    assert_eq!(gaps(&found), []);
+    let expected = ("dba.onlya".to_owned(), "onlya".to_owned());
+    assert_eq!(named(&schema, &found, source), [expected]);
+    // An abbreviation may be the name of a table of that database.
+    let found = usage(&schema, "DEFINE VARIABLE v LIKE cust.custnum.\n");
+    assert_eq!(gaps(&found), [(0, GapKind::UnknownTable)]);
+    let found = usage(&schema, "DEFINE VARIABLE v LIKE audit.acct.k.\n");
+    assert_eq!(gaps(&found), []);
 }
