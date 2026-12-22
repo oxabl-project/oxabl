@@ -74,7 +74,7 @@ pub(super) struct Project<'a> {
 
 /// `path` in lower case. What keeps r-code from removal ignores case on every
 /// host: keeping one file too many is the safe side.
-fn folded(path: &Path) -> PathBuf {
+pub(super) fn folded(path: &Path) -> PathBuf {
     PathBuf::from(path.to_string_lossy().to_lowercase())
 }
 
@@ -92,6 +92,13 @@ fn lower_stem(path: &Path) -> String {
     path.file_stem()
         .map(|stem| stem.to_string_lossy().to_lowercase())
         .unwrap_or_default()
+}
+
+/// Whether the file `wanted`, given with no extension, can be `unreadable` or
+/// below it. Compared as paths: on Windows `wanted` has `/` where the walk has `\`.
+fn hides(unreadable: &Path, wanted: &Path) -> bool {
+    let wanted = folded(wanted);
+    wanted.starts_with(folded(unreadable)) || folded(&unreadable.with_extension("")) == wanted
 }
 
 /// `path` below `entry`, with `/` between its parts.
@@ -312,14 +319,9 @@ impl<'a> Project<'a> {
     /// with the stem `stem` below an entry.
     pub fn may_hide_a_source(&self, stem: &str) -> bool {
         self.unreadable.iter().any(|unreadable| {
-            self.entries.keys().any(|entry| {
-                let wanted = entry.join(stem);
-                let wanted = wanted.to_string_lossy().to_lowercase();
-                let found = unreadable.to_string_lossy().to_lowercase();
-                let as_file = unreadable.with_extension("");
-                Path::new(&wanted).starts_with(&found)
-                    || as_file.to_string_lossy().to_lowercase() == wanted
-            })
+            self.entries
+                .keys()
+                .any(|entry| hides(unreadable, &entry.join(stem)))
         })
     }
 
@@ -346,5 +348,24 @@ impl<'a> Project<'a> {
     pub fn is_excluded(&self, path: &Path) -> bool {
         let canonical = self.paths.canonical(path);
         self.settings.source_excludes.excludes(&canonical)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The name below an entry has `/` between its parts on every host, and the
+    /// walk gives the separator of the host.
+    #[test]
+    fn a_path_that_cannot_be_read_hides_a_source_with_any_separator() {
+        let entry = Path::new("project");
+        let wanted = entry.join("sub/deep/a");
+        let below = |parts: [&str; 3]| entry.join(parts[0]).join(parts[1]).join(parts[2]);
+        assert!(hides(&below(["sub", "deep", "a.p"]), &wanted));
+        assert!(hides(&below(["Sub", "Deep", "A.P"]), &wanted));
+        assert!(hides(&entry.join("sub").join("deep"), &wanted));
+        assert!(!hides(&below(["sub", "deep", "b.p"]), &wanted));
+        assert!(!hides(&entry.join("sub").join("de"), &wanted));
     }
 }

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use super::Hidden;
-use super::tree::{Kind, Project, lower_extension, relative};
+use super::tree::{Kind, Project, folded, lower_extension, relative};
 use crate::paths::propath::first_holder;
 
 /// Every source and include file that a file of an earlier entry hides. A file
@@ -77,14 +77,13 @@ fn hider(
 /// The file beside `candidate` with its name and the extension `extension`,
 /// as the project finds files.
 fn file_named(project: &Project<'_>, candidate: &Path, extension: &str) -> Option<PathBuf> {
+    // Compared as paths: on Windows the candidate has `/` where the walk has `\`.
     let wanted = candidate.with_extension("");
-    let wanted = wanted.to_string_lossy();
     let matches = |path: &&PathBuf| {
         let stem = path.with_extension("");
-        let stem = stem.to_string_lossy();
         lower_extension(path) == extension
             && match project.case_insensitive {
-                true => stem.to_lowercase() == wanted.to_lowercase(),
+                true => folded(&stem) == folded(&wanted),
                 false => stem == wanted,
             }
     };
