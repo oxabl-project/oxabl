@@ -138,7 +138,7 @@ oxabl run --mode character src/orders/post.p
 
 ## Schema drift
 
-`oxabl build --schema-drift` asks whether the databases that a worker connects still match the `.df` files of `[workspace.schema]`. One worker dumps each connected database (`prodict/dump_df.p`), and oxabl compares the dumps, in connection order and as one schema, with the configured files, as one schema. It loads nothing into a database. It needs `[build.workers].command` and at least one `[workspace.schema]` file.
+`oxabl build --schema-drift` asks whether the databases that a worker connects still match the `.df` files of `[workspace.schema]`. One worker dumps each connected database (`prodict/dump_df.p`), and oxabl compares the dumps, in connection order and as one schema, with the configured files, as one schema (with schema files that divide into two or more databases, each dump with the files of its database). It loads nothing into a database. It needs `[build.workers].command` and at least one `[workspace.schema]` file.
 
 ```sh
 oxabl build --schema-drift
@@ -149,14 +149,15 @@ oxabl build --schema-drift --physical
 - The lines are those of `oxabl db diff` (`+ table t`, `- field t.f`, `~ field t.f: FORMAT "x(8)" -> "x(10)"`): the first schema is the configured files, so `+` is in a database and not in the files, and `-` is in the files and not in a database. A last block, `databases`, names the database of each reported table and sequence, or `configured files only`.
 - The default compares logical attributes. `--physical` adds areas, buffer pools, encryption and LOB storage, which a dump holds and a project's `.df` may leave out.
 - `--json` is the JSON of `oxabl db diff` with `mode` (`logical` or `physical`), `databases` and `origin` (the databases of each reported object).
-- A table of the same name in two databases is one table of the union, and the report names both databases.
+- A table of the same name in two databases cannot be compared as one schema: exit `2`, and the message names both databases.
+- With schema files that divide into databases, each table and sequence is `database.name`, a table of one name in two databases is two tables, and a database with no file is a stderr `note:` and is not compared.
 - A `HIDDEN` table of the configured files is not compared (a dump of all tables leaves it out), and a stderr `note:` says so. `CATEGORY` and the `CAN-READ` and `CAN-WRITE` permissions are not stored by a database and are never a difference.
 - Exit `0` the same, `1` a difference, `2` no `[workspace.schema]` file, a configured file that does not load whole, or a worker that connects no database, `3` a worker that could not start or could not dump a database (nothing is compared), `130` cancelled.
 - The worker start checks that the names of the configured files and the connected databases agree (set `[workspace.preprocessor].databases` when a file name differs from the database name); a disagreement is exit `2` before any dump.
 
 ## Check a delta
 
-`oxabl build --check-delta <delta.df>` asks what a delta `.df` breaks, and the compiler answers. It makes a scratch database for the run, loads the `[workspace.schema]` files and then the delta into it, and compiles against it the programs that depend on what the delta changes, with the messages of the compiler and no r-code. It needs `[build.scratch].create` and `[build.scratch].command` (both required; Unix only), a worker command and at least one `[workspace.schema]` file. It checks a project of one database: with `[workspace.preprocessor].databases` naming more than one it is exit 2, and with one the scratch worker must connect under that name (`-ld <name>` in `[build.scratch].command`).
+`oxabl build --check-delta <delta.df>` asks what a delta `.df` breaks, and the compiler answers. It makes a scratch database for the run, loads the `[workspace.schema]` files and then the delta into it, and compiles against it the programs that depend on what the delta changes, with the messages of the compiler and no r-code. It needs `[build.scratch].create` and `[build.scratch].command` (both required; Unix only), a worker command and at least one `[workspace.schema]` file. With schema files that do not divide into databases it checks a project of one database: with `[workspace.preprocessor].databases` naming more than one it is exit 2, and with one the scratch worker must connect under that name (`-ld <name>` in `[build.scratch].command`).
 
 ```toml
 [workspace]
@@ -176,6 +177,8 @@ oxabl build --check-delta delta.df --json
 ```
 
 - The programs are the dependents of each changed table and sequence, and every file that oxabl could not read in full (an unresolved include, a recovered parse): such a file can use any name. More than 2,000 is exit `2`; narrow the delta.
+- With schema files that divide into databases, the run makes one scratch database for each, and `[build.scratch].command` connects them in the order of `databases`, each as `"-db", "{db:<name>}", "-ld", "<name>", "-1"`. `create` runs once for each and may use `{ldb}`. Every listed database needs a schema file.
+- The delta changes the database that its file name or `[workspace.schema.database]` gives. When neither does, name it with `--database <name>`.
 - A delta that changes no object is exit `0` and compiles nothing.
 - A load that OpenEdge refuses is exit `1`, with the file and the text of the error file; nothing is compiled.
 - A compile error is exit `1`: `error <number> <file>:<line>:<column>: <text>`. `--json` has `ok` and a `roots` list with each unit's `messages`.

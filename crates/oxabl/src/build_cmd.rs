@@ -139,6 +139,8 @@ pub struct Options<'a> {
     /// Load this delta `.df` into a scratch database and compile what it can
     /// affect.
     pub check_delta: Option<&'a Path>,
+    /// The database of `--check-delta`'s file.
+    pub database: Option<&'a str>,
     pub file: Option<&'a Path>,
 }
 
@@ -168,6 +170,7 @@ pub fn run(options: Options<'_>) -> ExitCode {
         schema_drift,
         physical,
         check_delta,
+        database,
         file,
     } = options;
     if probe && !plan_only && !files.is_empty() {
@@ -235,7 +238,12 @@ pub fn run(options: Options<'_>) -> ExitCode {
         );
     }
     if let Some(delta) = check_delta {
-        return check_delta::run(&workspace, &check_delta::Options { delta, json });
+        let options = check_delta::Options {
+            delta,
+            database,
+            json,
+        };
+        return check_delta::run(&workspace, &options);
     }
     if schema_drift {
         return schema_drift::run(&workspace, schema_drift::Options { json, physical });

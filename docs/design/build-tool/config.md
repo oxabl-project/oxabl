@@ -468,6 +468,7 @@ Precedence for one key: CLI flag, then environment variable, then overlay, then
 | `--schema-drift` | Compare the databases that a worker connects with the `.df` files of `[workspace.schema]` ([below](#schema-drift)). |
 | `--physical` | With `--schema-drift`, compare the physical attributes too. |
 | `--check-delta <delta.df>` | Load the delta into a scratch database and compile the programs it can affect ([below](#check-delta)). |
+| `--database <ldb>` | With `--check-delta`, the database that the delta changes, when the configuration does not say. |
 | `--no-cache`, `--no-remote-cache` | Turn off caches. |
 | `--fail-fast` | Stop dispatch at the first failure. |
 | `--wait-lock <seconds>` | Wait for the workspace lock. |
@@ -523,8 +524,8 @@ It combines with `--json`, `--physical` and `--root`, `--config-overlay`; any ot
 
 ## Check delta
 
-`oxabl build --check-delta <delta.df> [--json]` asks what a delta `.df` breaks, with the compiler's
-own answer. It needs `[build.scratch]` (above), at least one `[workspace.schema]` file and a
+`oxabl build --check-delta <delta.df> [--database <ldb>] [--json]` asks what a delta `.df` breaks,
+with the compiler's own answer. It needs `[build.scratch]` (above), at least one `[workspace.schema]` file and a
 worker command. **Unix only:** elsewhere it is exit 2. It runs in the umbrella crate
 (`crates/oxabl/src/check_delta.rs`).
 
@@ -553,17 +554,38 @@ worker command. **Unix only:** elsewhere it is exit 2. It runs in the umbrella c
 5. **The end.** The worker is stopped, and the scratch directory and the schema directory are
    removed, also after a failure or a cancel.
 
+**Several databases.** When the schema files divide into databases
+([multi-database.md](../multi-database.md#the-mode)), the steps above run for each database:
+
+- The model loads each database alone, without and with the delta, and pairs the two by name.
+  The changed names are `database.name`. The configured delta of a database
+  (`[workspace.schema].delta`) is the last of its files.
+- The delta belongs to the database that the configuration gives its file: the database of the
+  files that hold it, or its entry of `[workspace.schema.database]`, or its stem. When neither
+  says, `--database <ldb>` names it. `--database` that differs from the configuration, or that
+  names no database, is exit 2, and so is `--database` in a project whose files do not divide.
+  A delta of a file with several databases loads into each of them.
+- One scratch database is made for each database, each is loaded with its files (and the delta
+  in the databases of the delta), and the one scratch worker connects all of them in the order
+  of `[workspace.preprocessor].databases` (`{db:<name>}` in `[build.scratch].command`), because
+  `DICTDB` and the names that are built at run time follow that order.
+- A listed database with no schema file is exit 2: `--check-delta needs a schema file for each
+  database of [workspace.preprocessor] databases: audit has none`. An empty scratch database in
+  its place would fail every program that names its tables, and leaving it out would move
+  `DICTDB` and the order.
+
 - **Exit codes.** 0 the delta loads and every root compiles, 1 OpenEdge refused a load or a
   root has an error, 2 no `[build.scratch]` keys, no `[workspace.schema]` file, a delta or a
-  configured file that the model does not load whole, more than one database or a scratch
-  database under another logical name than the configured one, more than 2,000 roots, or a system that is not
+  configured file that the model does not load whole, more than one database in a project whose
+  files do not divide, a refusal of "Several databases" or a scratch database under another
+  logical name than the configured one, more than 2,000 roots, or a system that is not
   Unix, 3 a worker that did not start or ended, or a scratch database that could not be made,
   130 cancelled.
 - **`--json`** has `ok` and `roots`, each with `unit`, `ok`, `unanalysed` (the reason, or
   `null`) and `messages` (`severity`, `number`, `file`, `line`, `column`, `text`); a refused
-  load has `load` (`file`, `error`) and no roots.
-- **One database.** Every file loads into one scratch database under one logical name, so the
-  command checks a project of one database. When `[workspace.preprocessor].databases` names more
+  load has `load` (`file`, `error`, and `database` when there are several) and no roots.
+- **One database.** In a project whose files do not divide, every file loads into one scratch
+  database under one logical name. When `[workspace.preprocessor].databases` names more
   than one, it is exit 2 before a scratch database is made. When it names one, the scratch worker
   must connect its database under that name (add `-ld <name>` to `[build.scratch].command`), or
   it is exit 2 before any load: a program that names `<name>.<table>` would otherwise fail to
@@ -572,7 +594,7 @@ worker command. **Unix only:** elsewhere it is exit 2. It runs in the umbrella c
   affected set misses is not found. The set fails closed for every unknown that the graph
   names, and it is the same set that `oxabl/whatIf` uses.
 
-It combines with `--json`, `--root` and `--config-overlay`; any other mode is exit 2.
+It combines with `--database`, `--json`, `--root` and `--config-overlay`; any other mode is exit 2.
 
 ## The overlay
 

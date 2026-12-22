@@ -140,8 +140,8 @@ pub mod what_if;
 pub use builtin_source::{ClassSource, class_path as builtin_class_path};
 pub use config::{
     ConfigInputs, ConfigOverrides, ConfigWarning, ConfiguredInputs, PipelineConfig,
-    configured_schema_files, configured_schema_layout, resolve_from_config,
-    resolve_from_config_deferred, set_schema_cache,
+    configured_databases_of, configured_schema_files, configured_schema_layout,
+    resolve_from_config, resolve_from_config_deferred, set_schema_cache,
 };
 pub use dotnet::DotnetTypes;
 pub use format::{FormatOutcome, FormatPipeline, NotFormatted, NotFormattedKind};

@@ -9,8 +9,13 @@
 //! delta, and one scratch worker compiles the roots with the `syntax` view. No
 //! r-code is written. The compiler, not oxabl, says what the delta breaks.
 //!
+//! In a project whose schema files divide into databases
+//! (`docs/design/multi-database.md`), the run makes a scratch database for each
+//! one, loads each with its files and the delta into its own, and the one worker
+//! connects all of them in the order of `[workspace.preprocessor] databases`.
+//!
 //! A `.df` loads only into a scratch database that this run made, in a worker
-//! that connects that database alone (`docs/design/build-tool/worker-protocol.md`,
+//! that connects those databases alone (`docs/design/build-tool/worker-protocol.md`,
 //! "Dump and load"). The scratch directory is removed when the run ends, also
 //! after a failure.
 //!
@@ -26,16 +31,21 @@ use oxabl_build::config::BuildWorkspace;
 use oxabl_build::error::BuildError;
 use oxabl_build::scratch::{self, ScratchDb};
 use oxabl_build::view::{Message, Request, Severity, View, ViewKind, ViewWorker};
-use oxabl_build::worker::{Cancel, DfError, Load, PoolSpec, SchemaDir, WorkerError, random};
-use oxabl_pipeline::schema_impact::{ChangedNames, affected, changed_names};
-use oxabl_pipeline::{
-    ConfigOverrides, LintPipeline, ReverseGraph, SharedFacts, resolve_from_config,
+use oxabl_build::worker::{
+    Cancel, DfError, Load as LoadAnswer, PoolSpec, SchemaDir, WorkerError, random,
 };
-use oxabl_schema::{RenameHints, Schema, diff};
+use oxabl_pipeline::schema_impact::{
+    ChangedNames, affected, changed_names, changed_names_of_databases,
+};
+use oxabl_pipeline::{
+    ConfigOverrides, LintPipeline, MultiLayout, ReverseGraph, SchemaLayout, SharedFacts,
+    configured_databases_of, resolve_from_config,
+};
+use oxabl_schema::{RenameHints, Schema, diff, diff_databases};
 use oxabl_workspace::discover_path_in_excluding;
 
 use crate::build_view::render;
-use crate::schema_drift::{configured_files, load_whole};
+use crate::schema_drift::{configured, load_whole, require_files};
 use crate::{build_probe, job_count};
 
 /// The most roots one run compiles. A delta that affects more is too wide for
@@ -45,7 +55,18 @@ const ROOTS_MAX: usize = 2_000;
 /// What the command line asked for.
 pub struct Options<'a> {
     pub delta: &'a Path,
+    /// The database that the delta changes, when the layout does not say.
+    pub database: Option<&'a str>,
     pub json: bool,
+}
+
+/// The `.df` files of one scratch database, without and with the delta.
+struct Load {
+    /// The logical name; `None` for the one database of a project whose files
+    /// do not divide, which takes the name that the scratch command gives it.
+    database: Option<String>,
+    base: Vec<PathBuf>,
+    proposed: Vec<PathBuf>,
 }
 
 /// A program to compile, and why it is on the list.
@@ -58,8 +79,13 @@ struct Root {
 
 /// How the scratch run ended.
 enum Outcome {
-    /// OpenEdge refused a file: its path and the text of the load's error file.
-    Rejected { file: PathBuf, text: String },
+    /// OpenEdge refused a file: its path, the database it was loaded into when
+    /// the project has several, and the text of the load's error file.
+    Rejected {
+        file: PathBuf,
+        database: Option<String>,
+        text: String,
+    },
     /// Every root compiled, in the order of the roots.
     Compiled(Vec<View>),
 }
@@ -85,16 +111,17 @@ fn check(workspace: &BuildWorkspace, options: &Options<'_>) -> Result<ExitCode, 
     if let Some(error) = unsupported() {
         return Err(error);
     }
+    let (files, layout) = configured(workspace);
     let databases = declared_databases(workspace);
-    if databases.len() > 1 {
+    if layout == SchemaLayout::Single && databases.len() > 1 {
         return Err(BuildError::Usage(format!(
             "--check-delta loads the .df files into one scratch database, and [workspace.preprocessor].databases names {} ({}): it checks a project of one database",
             databases.len(),
             databases.join(", ")
         )));
     }
-    let files = configured_files(
-        workspace,
+    require_files(
+        &files,
         "--check-delta loads the delta after the .df files of [workspace.schema]",
     )?;
     let delta = std::path::absolute(options.delta).map_err(|error| {
@@ -109,30 +136,29 @@ fn check(workspace: &BuildWorkspace, options: &Options<'_>) -> Result<ExitCode, 
             options.delta.display()
         )));
     }
-    // A delta that is one of the configured files is not applied a second
-    // time: the base is the files before it, and the files are loaded as they
-    // are listed.
-    let (base_files, proposed_files) = match position_of(&files, &delta) {
-        Some(at) => (files[..at].to_vec(), files),
-        None => {
-            let mut proposed = files.clone();
-            proposed.push(delta);
-            (files, proposed)
+    let loads = match &layout {
+        SchemaLayout::Single => {
+            if options.database.is_some() {
+                return Err(BuildError::Usage(
+                    "--database names the database that the delta changes, and the .df files of this project do not divide into databases".to_string(),
+                ));
+            }
+            let (base, proposed) = with_delta(files, &delta);
+            vec![Load {
+                database: None,
+                base,
+                proposed,
+            }]
+        }
+        SchemaLayout::Multi(multi) => {
+            database_loads(workspace, multi, &files, &delta, options.database)?
         }
     };
-    let current = if base_files.is_empty() {
-        Schema::default()
-    } else {
-        load_whole(workspace, &base_files).map_err(BuildError::Usage)?
-    };
-    let proposed = load_whole(workspace, &proposed_files).map_err(BuildError::Usage)?;
-    let changes = diff(&current, &proposed, &RenameHints::default());
     // A delta that the model sees as no change still goes to OpenEdge: the
     // model is not the loader, so only the load can say it loads.
-    let roots = if changes.is_empty() {
-        Vec::new()
-    } else {
-        select_roots(workspace, &changed_names(&changes))?
+    let roots = match changed(workspace, &loads)? {
+        Some(names) => select_roots(workspace, &names)?,
+        None => Vec::new(),
     };
     if roots.len() > ROOTS_MAX {
         return Err(BuildError::Usage(format!(
@@ -142,8 +168,170 @@ fn check(workspace: &BuildWorkspace, options: &Options<'_>) -> Result<ExitCode, 
     }
     let cancel = Cancel::new();
     build_probe::install_signal_handler(&cancel);
-    let outcome = compile_on_scratch(workspace, &proposed_files, &roots, &cancel)?;
+    let outcome = compile_on_scratch(workspace, &loads, &roots, &cancel)?;
     Ok(report(&roots, &outcome, options.json))
+}
+
+/// `files` without and with `delta`. A delta that is one of them is not applied
+/// a second time: the base is the files before it, and the files are loaded as
+/// they are listed.
+fn with_delta(files: Vec<PathBuf>, delta: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    match position_of(&files, delta) {
+        Some(at) => (files[..at].to_vec(), files),
+        None => {
+            let mut proposed = files.clone();
+            proposed.push(delta.to_path_buf());
+            (files, proposed)
+        }
+    }
+}
+
+/// What each database of `layout` loads, in connection order.
+fn database_loads(
+    workspace: &BuildWorkspace,
+    layout: &MultiLayout,
+    files: &[PathBuf],
+    delta: &Path,
+    named: Option<&str>,
+) -> Result<Vec<Load>, BuildError> {
+    // An empty scratch database would fail every program that names its tables,
+    // and leaving it out would move `DICTDB` and the order of the connections.
+    let empty: Vec<&str> = layout
+        .databases
+        .iter()
+        .filter(|database| database.files.is_empty())
+        .map(|database| database.name.as_str())
+        .collect();
+    if !empty.is_empty() {
+        return Err(BuildError::Usage(format!(
+            "--check-delta needs a schema file for each database of [workspace.preprocessor] databases: {} {} none",
+            empty.join(", "),
+            if empty.len() == 1 { "has" } else { "have" }
+        )));
+    }
+    let targets = delta_databases(workspace, layout, files, delta, named)?;
+    let loads = layout.databases.iter().map(|database| {
+        let mut own: Vec<PathBuf> = database
+            .files
+            .iter()
+            .map(|file| file.path.clone())
+            .collect();
+        configured_delta_last(workspace, &mut own);
+        let (base, proposed) = match targets.contains(&database.name) {
+            true => with_delta(own, delta),
+            false => (own.clone(), own),
+        };
+        Load {
+            database: Some(database.name.clone()),
+            base,
+            proposed,
+        }
+    });
+    Ok(loads.collect())
+}
+
+/// The databases that the delta changes: those that the layout or the
+/// configuration gives its file, or else the one that `--database` names.
+fn delta_databases(
+    workspace: &BuildWorkspace,
+    layout: &MultiLayout,
+    files: &[PathBuf],
+    delta: &Path,
+    named: Option<&str>,
+) -> Result<Vec<String>, BuildError> {
+    let mut found: Vec<String> = layout
+        .databases
+        .iter()
+        .filter(|database| {
+            let mut held = database.files.iter();
+            held.any(|file| same_file(&file.path, delta))
+        })
+        .map(|database| database.name.clone())
+        .collect();
+    if found.is_empty() {
+        found = configured_databases_of(
+            &workspace.config,
+            &workspace.settings.root,
+            &ConfigOverrides::from_environment(),
+            files,
+            delta,
+        );
+    }
+    let Some(named) = named else {
+        if found.is_empty() {
+            return Err(BuildError::Usage(format!(
+                "cannot tell which database {} changes: name it with --database <ldb>, or in [workspace.schema.database]",
+                delta.display()
+            )));
+        }
+        return Ok(found);
+    };
+    let Some(database) = layout
+        .databases
+        .iter()
+        .find(|database| database.name.eq_ignore_ascii_case(named))
+    else {
+        return Err(BuildError::Usage(format!(
+            "--database {named}: [workspace.preprocessor] databases has no such database"
+        )));
+    };
+    if !found.is_empty() && found != [database.name.clone()] {
+        return Err(BuildError::Usage(format!(
+            "--database {named} does not agree with the configuration, which gives {} to {}",
+            delta.display(),
+            found.join(", ")
+        )));
+    }
+    Ok(vec![database.name.clone()])
+}
+
+/// Moves the configured delta of a database last among its `files`. A database
+/// with two or more configured deltas has none.
+fn configured_delta_last(workspace: &BuildWorkspace, files: &mut Vec<PathBuf>) {
+    let Some(delta) = &workspace.config.workspace.schema.delta else {
+        return;
+    };
+    let deltas: Vec<PathBuf> = delta
+        .paths()
+        .iter()
+        .map(|path| workspace.settings.root.join(path))
+        .collect();
+    let found: Vec<usize> = (0..files.len())
+        .filter(|&at| deltas.iter().any(|delta| same_file(&files[at], delta)))
+        .collect();
+    if let [at] = found[..] {
+        let file = files.remove(at);
+        files.push(file);
+    }
+}
+
+/// The names that the delta changes, or `None` when the model sees no change.
+fn changed(workspace: &BuildWorkspace, loads: &[Load]) -> Result<Option<ChangedNames>, BuildError> {
+    let load = |files: &[PathBuf]| match files.is_empty() {
+        true => Ok(Schema::default()),
+        false => load_whole(workspace, files).map_err(BuildError::Usage),
+    };
+    if let [
+        Load {
+            database: None,
+            base,
+            proposed,
+        },
+    ] = loads
+    {
+        let changes = diff(&load(base)?, &load(proposed)?, &RenameHints::default());
+        return Ok((!changes.is_empty()).then(|| changed_names(&changes)));
+    }
+    let mut current = Vec::with_capacity(loads.len());
+    let mut proposed = Vec::with_capacity(loads.len());
+    for one in loads {
+        let name = one.database.clone().unwrap_or_default();
+        current.push((name.clone(), load(&one.base)?));
+        proposed.push((name, load(&one.proposed)?));
+    }
+    let changes = diff_databases(&current, &proposed);
+    let same = changes.iter().all(|database| database.diff.is_empty());
+    Ok((!same).then(|| changed_names_of_databases(&changes)))
 }
 
 /// The databases that `[workspace.preprocessor].databases` names: the ones the
@@ -160,11 +348,15 @@ fn declared_databases(workspace: &BuildWorkspace) -> Vec<String> {
 
 /// The index of `delta` in `files`, by the file it names.
 fn position_of(files: &[PathBuf], delta: &Path) -> Option<usize> {
-    let same = |file: &Path| match (file.canonicalize(), delta.canonicalize()) {
+    files.iter().position(|file| same_file(file, delta))
+}
+
+/// Whether two paths name one file.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
-        _ => file == delta,
-    };
-    files.iter().position(|file| same(file))
+        _ => a == b,
+    }
 }
 
 /// The programs to compile: the dependents of each changed name, and every
@@ -236,16 +428,20 @@ fn select_roots(
     Ok(roots)
 }
 
-/// Makes the scratch database, loads `schema_files` into it in order, and
-/// compiles each root against it. The database, its directory and the worker
-/// are gone when this returns, whatever the result.
+/// Makes the scratch databases, loads each with its proposed files in order,
+/// and compiles each root against them. The databases, their directory and the
+/// worker are gone when this returns, whatever the result.
 fn compile_on_scratch(
     workspace: &BuildWorkspace,
-    schema_files: &[PathBuf],
+    loads: &[Load],
     roots: &[Root],
     cancel: &Cancel,
 ) -> Result<Outcome, BuildError> {
-    let scratch = ScratchDb::create(workspace, cancel)?;
+    let names: Vec<String> = loads.iter().filter_map(|l| l.database.clone()).collect();
+    let scratch = match names.is_empty() {
+        true => ScratchDb::create(workspace, cancel)?,
+        false => ScratchDb::create_named(workspace, &names, cancel)?,
+    };
     for name in scratch.stale() {
         eprintln!("warning: removed the scratch directory {name} of an earlier run");
     }
@@ -263,7 +459,7 @@ fn compile_on_scratch(
     let made = load_and_compile(
         workspace,
         &mut worker,
-        (&scratch, &dir, schema_files, timeout),
+        (&scratch, &dir, loads, timeout),
         roots,
         cancel,
     );
@@ -274,43 +470,50 @@ fn compile_on_scratch(
 fn load_and_compile(
     workspace: &BuildWorkspace,
     worker: &mut ViewWorker,
-    (scratch, dir, schema_files, timeout): (&ScratchDb, &SchemaDir, &[PathBuf], Duration),
+    (scratch, dir, loads, timeout): (&ScratchDb, &SchemaDir, &[Load], Duration),
     roots: &[Root],
     cancel: &Cancel,
 ) -> Result<Outcome, BuildError> {
-    let Some(ldb) = worker.worker_mut().scratch_ldb().map(str::to_string) else {
+    let Some(first) = worker.worker_mut().scratch_ldb().map(str::to_string) else {
         return Err(BuildError::Infrastructure(
             "the scratch worker did not name its database".to_string(),
         ));
     };
     // The code names its tables as the project's database does. A scratch
     // database under another logical name makes every qualified name fail,
-    // and the report would blame the delta.
-    if let [declared] = declared_databases(workspace).as_slice()
-        && !declared.eq_ignore_ascii_case(&ldb)
+    // and the report would blame the delta. The handshake has already held
+    // several databases to their names.
+    if let [Load { database: None, .. }] = loads
+        && let [declared] = declared_databases(workspace).as_slice()
+        && !declared.eq_ignore_ascii_case(&first)
     {
         return Err(BuildError::Usage(format!(
-            "the scratch database is connected as {ldb}, and [workspace.preprocessor].databases names {declared}: add `-ld {declared}` to [build.scratch].command"
+            "the scratch database is connected as {first}, and [workspace.preprocessor].databases names {declared}: add `-ld {declared}` to [build.scratch].command"
         )));
     }
     // The worker reads each file from the schema directory of this run, a
     // path that it and oxabl both name.
-    for (index, file) in schema_files.iter().enumerate() {
+    let files = loads
+        .iter()
+        .flat_map(|load| load.proposed.iter().map(move |file| (&load.database, file)));
+    for (index, (database, file)) in files.enumerate() {
+        let ldb = database.as_deref().unwrap_or(&first);
         let name = format!("load-{index}.df");
         std::fs::copy(file, dir.host_file(&name)).map_err(|error| {
             BuildError::Infrastructure(format!("cannot copy {}: {error}", file.display()))
         })?;
         // The load reads its error from a file that other runs share.
-        let guard = scratch.lock_load(&ldb, timeout, cancel)?;
+        let guard = scratch.lock_load(ldb, timeout, cancel)?;
         let loaded = worker
             .worker_mut()
-            .load_df(&ldb, &dir.worker_file(&name), timeout);
+            .load_df(ldb, &dir.worker_file(&name), timeout);
         drop(guard);
         match loaded {
-            Ok(Load::Loaded) => {}
-            Ok(Load::Rejected(text)) => {
+            Ok(LoadAnswer::Loaded) => {}
+            Ok(LoadAnswer::Rejected(text)) => {
                 return Ok(Outcome::Rejected {
                     file: file.clone(),
+                    database: database.clone(),
                     text,
                 });
             }
@@ -367,9 +570,16 @@ fn report(roots: &[Root], outcome: &Outcome, json: bool) -> ExitCode {
 
 fn report_text(roots: &[Root], outcome: &Outcome) -> String {
     let views = match outcome {
-        Outcome::Rejected { file, text } => {
+        Outcome::Rejected {
+            file,
+            database,
+            text,
+        } => {
+            let into = database
+                .as_ref()
+                .map_or_else(String::new, |ldb| format!(" into the database {ldb}"));
             return format!(
-                "the load of {} failed, so nothing was compiled:\n{text}",
+                "the load of {}{into} failed, so nothing was compiled:\n{text}",
                 file.display()
             );
         }
@@ -416,11 +626,17 @@ fn message_json(message: &Message) -> serde_json::Value {
 
 fn report_json(roots: &[Root], outcome: &Outcome, ok: bool) -> String {
     let value = match outcome {
-        Outcome::Rejected { file, text } => serde_json::json!({
-            "ok": ok,
-            "load": { "file": file.display().to_string(), "error": text },
-            "roots": [],
-        }),
+        Outcome::Rejected {
+            file,
+            database,
+            text,
+        } => {
+            let mut load = serde_json::json!({ "file": file.display().to_string(), "error": text });
+            if let Some(ldb) = database {
+                load["database"] = serde_json::json!(ldb);
+            }
+            serde_json::json!({ "ok": ok, "load": load, "roots": [] })
+        }
         Outcome::Compiled(views) => serde_json::json!({
             "ok": ok,
             "roots": roots.iter().zip(views).map(|(root, view)| serde_json::json!({

@@ -456,6 +456,20 @@ fn position_of(names: &[String], wanted: &str) -> Option<usize> {
         .position(|name| name.eq_ignore_ascii_case(wanted))
 }
 
+/// The databases that the configuration gives `file`, which need not be one of
+/// the schema files: its entry of `[workspace.schema.database]`, or else its
+/// stem. Empty when neither names one.
+pub(crate) fn databases_named_for(input: &LayoutInput<'_>, file: &Path) -> Vec<String> {
+    let (declared, _) = declared_databases(&input.config.workspace.preprocessor);
+    let names = &declared.names;
+    let table = DatabaseTable::read(input, names, PathRules::HOST, &mut Vec::new());
+    databases_of_files(&[file.to_path_buf()], &table, names)
+        .into_iter()
+        .flatten()
+        .map(|database| names[database].clone())
+        .collect()
+}
+
 /// The names of `[workspace.preprocessor] databases` that the layout keeps, in
 /// connection order.
 pub fn database_names(preprocessor: &PreprocessorConfig) -> Vec<String> {

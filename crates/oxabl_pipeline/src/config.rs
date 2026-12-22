@@ -42,7 +42,7 @@ use oxabl_common::{Diagnostic, LintSeverityMap};
 use oxabl_dotnet::DotnetCatalog;
 
 use crate::dotnet::DotnetTypes;
-use crate::layout::{LayoutInput, SchemaLayout, declared_databases};
+use crate::layout::{LayoutInput, SchemaLayout, databases_named_for, declared_databases};
 use oxabl_schema::{Schema, SchemaCache, SchemaLoader};
 use oxabl_style::StyleGuide;
 use oxabl_workspace::{
@@ -1320,6 +1320,26 @@ pub fn configured_schema_layout(
     let (files, warnings) = configured_schema_files(config, root, overrides);
     let (layout, _) = schema_layout(config, root, overrides, &files);
     (files, layout, warnings)
+}
+
+/// The names of the databases that the configuration gives `file`, one of the
+/// schema files `files` or not. Empty when it says none.
+pub fn configured_databases_of(
+    config: &WorkspaceConfig,
+    root: &Path,
+    overrides: &ConfigOverrides,
+    files: &[PathBuf],
+    file: &Path,
+) -> Vec<String> {
+    let entries = schema_entries(config, root, overrides.schema_path.as_ref());
+    let input = LayoutInput {
+        config,
+        root,
+        files,
+        entries: &entries,
+        overrides,
+    };
+    databases_named_for(&input, file)
 }
 
 impl PipelineConfig {

@@ -130,7 +130,8 @@ const PURPOSE: &str =
     "--schema-drift compares the databases with the .df files of [workspace.schema]";
 
 fn compare(workspace: &BuildWorkspace, options: &Options) -> Result<ExitCode, BuildError> {
-    let (files, layout) = configured(workspace, PURPOSE)?;
+    let (files, layout) = configured(workspace);
+    require_files(&files, PURPOSE)?;
     let mut comparison = match &layout {
         SchemaLayout::Single => compare_union(workspace, &files)?,
         SchemaLayout::Multi(multi) => compare_by_database(workspace, multi)?,
@@ -341,12 +342,9 @@ fn leave_out(
     notes
 }
 
-/// The files of `[workspace.schema]` as [`configured_files`] gives them, and how
-/// they divide into databases.
-fn configured(
-    workspace: &BuildWorkspace,
-    purpose: &str,
-) -> Result<(Vec<PathBuf>, SchemaLayout), BuildError> {
+/// The files of `[workspace.schema]`, directories expanded, in load order, and
+/// how they divide into databases. Prints the warnings of the expansion.
+pub(crate) fn configured(workspace: &BuildWorkspace) -> (Vec<PathBuf>, SchemaLayout) {
     let (files, layout, warnings) = configured_schema_layout(
         &workspace.config,
         &workspace.settings.root,
@@ -355,22 +353,18 @@ fn configured(
     for warning in &warnings {
         eprintln!("warning: {warning}");
     }
+    (files, layout)
+}
+
+/// The refusal when no schema file is configured. `purpose` says what the
+/// command needs them for.
+pub(crate) fn require_files(files: &[PathBuf], purpose: &str) -> Result<(), BuildError> {
     if files.is_empty() {
         return Err(BuildError::Usage(format!(
             "{purpose}, and none is configured"
         )));
     }
-    Ok((files, layout))
-}
-
-/// The files of `[workspace.schema]`, directories expanded, in load order.
-/// `purpose` says what the command needs them for, for the error when none is
-/// configured.
-pub(crate) fn configured_files(
-    workspace: &BuildWorkspace,
-    purpose: &str,
-) -> Result<Vec<PathBuf>, BuildError> {
-    configured(workspace, purpose).map(|(files, _)| files)
+    Ok(())
 }
 
 /// Starts one worker, dumps each database it connects into the schema
