@@ -123,10 +123,7 @@ impl Shop {
             ("dba.df".to_string(), df(dba)),
             ("dbb.df".to_string(), df(dbb)),
         ];
-        let overrides = ConfigOverrides {
-            allow_multi_database: true,
-            ..ConfigOverrides::default()
-        };
+        let overrides = ConfigOverrides::default();
         Shop::load(&files, config, &overrides, programs, &[])
     }
 

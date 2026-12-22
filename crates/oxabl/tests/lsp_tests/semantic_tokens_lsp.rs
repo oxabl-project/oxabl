@@ -1343,6 +1343,12 @@ const TWO_CONFIG: &str = "[workspace]\nname = \"tokens\"\n\
     [workspace.schema]\nfiles = [\"db/dba.df\", \"db/dbb.df\"]\n\
     [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n";
 
+/// The same files where the project lists one database only.
+const ONE_CONFIG: &str = "[workspace]\nname = \"tokens\"\n\
+    [workspace.sources]\ninclude_paths = [\".\"]\n\
+    [workspace.schema]\nfiles = [\"db/dba.df\", \"db/dbb.df\"]\n\
+    [workspace.preprocessor]\ndatabases = [\"dba\"]\n";
+
 const ACCT: &str = "ADD TABLE \"acct\"\n  AREA \"Data\"\n\n\
     ADD FIELD \"kb\" OF \"acct\" AS integer\n\n";
 
@@ -1361,7 +1367,7 @@ const QUALIFIED: &str = "DEFINE BUFFER bAcct FOR dbb.acct.\n\
 fn two_databases(multi: bool) -> Vec<(u64, String, String, Vec<String>)> {
     let dir = tempfile::tempdir().unwrap();
     for (name, text) in [
-        ("oxabl.toml", TWO_CONFIG),
+        ("oxabl.toml", if multi { TWO_CONFIG } else { ONE_CONFIG }),
         ("db/dba.df", ACCT),
         ("db/dbb.df", ACCT),
         ("two.p", QUALIFIED),
@@ -1370,18 +1376,9 @@ fn two_databases(multi: bool) -> Vec<(u64, String, String, Vec<String>)> {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let env: &[(&str, &str)] = if multi {
-        &[("OXABL_TEST_MULTI_DATABASE", "1")]
-    } else {
-        &[]
-    };
-    let launch = Launch {
-        env,
-        ..Launch::default()
-    };
     let params = json!({"capabilities": capabilities()});
     let (mut session, _) =
-        Session::launch_with(dir.path(), params, launch, |_| {}).await_initialize();
+        Session::launch_with(dir.path(), params, Launch::default(), |_| {}).await_initialize();
     let file = dir.path().join("two.p");
     session.open(&file, QUALIFIED);
     summary(&full(&mut session, &file, QUALIFIED))

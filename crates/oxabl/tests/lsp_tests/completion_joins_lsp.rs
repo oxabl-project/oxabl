@@ -397,7 +397,7 @@ fn two_databases() -> Files {
 
 #[test]
 fn a_join_writes_the_record_names_as_the_statement_wrote_them() {
-    let ws = &mut two_databases().start_multi();
+    let ws = &mut two_databases().start();
     let answer = ws.complete(
         "main.p",
         "FOR EACH shop.customer NO-LOCK, EACH shop.ordhead WHERE |",

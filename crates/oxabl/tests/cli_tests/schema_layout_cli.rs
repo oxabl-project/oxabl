@@ -53,25 +53,16 @@ impl Workspace {
     }
 
     fn check(&self) -> Run {
-        self.run(&[], false)
+        self.run(&[])
     }
 
-    /// A check with multi-database mode on, which no release binary has.
-    fn check_gated(&self) -> Run {
-        self.run(&[], true)
-    }
-
-    fn run(&self, arguments: &[&str], gate: bool) -> Run {
+    fn run(&self, arguments: &[&str]) -> Run {
         let mut command = Command::new(env!("CARGO_BIN_EXE_oxabl"));
         command
             .args(["check", "--json"])
             .args(arguments)
             .arg(".")
-            .current_dir(self.dir.path())
-            .env_remove("OXABL_TEST_MULTI_DATABASE");
-        if gate {
-            command.env("OXABL_TEST_MULTI_DATABASE", "1");
-        }
+            .current_dir(self.dir.path());
         let output = command.output().unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
         let json = serde_json::from_slice(&output.stdout)
@@ -167,9 +158,9 @@ fn two_databases() -> String {
     preprocessor("databases = [\"ledger\", \"stock\"]")
 }
 
-/// The codes of a gated check of `files`, two databases declared.
+/// The codes of a check of `files`, two databases declared.
 fn codes_of(files: &[(&str, &str)], schema_keys: &str) -> Vec<String> {
-    let run = project(files, schema_keys, &two_databases()).check_gated();
+    let run = project(files, schema_keys, &two_databases()).check();
     run.schema_codes().into_iter().map(String::from).collect()
 }
 
@@ -183,21 +174,16 @@ fn without_two_listed_databases_every_file_is_one_name_space() {
         preprocessor("databases = [\"ledger\"]"),
     ] {
         let files = [("ledger.df", "t"), ("stock.df", "t")];
-        let run = project(&files, "", &keys).check_gated();
+        let run = project(&files, "", &keys).check();
         assert_eq!(run.schema_codes(), ["SCHEMA0010"], "{keys}: {}", run.stderr);
     }
 }
 
 #[test]
-fn files_of_two_databases_are_two_name_spaces_only_behind_the_gate() {
+fn files_of_two_databases_are_two_name_spaces() {
     let files = [("ledger.df", "t"), ("stock.df", "t")];
-    let workspace = project(&files, "", &two_databases());
-
-    let gated = workspace.check_gated();
-    assert_eq!(gated.schema_codes(), NONE, "{}", gated.stderr);
-
-    let plain = workspace.check();
-    assert_eq!(plain.schema_codes(), ["SCHEMA0010"], "{}", plain.stderr);
+    let run = project(&files, "", &two_databases()).check();
+    assert_eq!(run.schema_codes(), NONE, "{}", run.stderr);
 }
 
 #[test]
@@ -214,19 +200,14 @@ fn files_that_name_one_database_or_none_stay_one_name_space() {
 #[test]
 fn a_file_of_no_database_beside_two_databases_is_reported() {
     let files = [("ledger.df", "t"), ("stock.df", "u"), ("changes.df", "t")];
-    let workspace = project(&files, "", &two_databases());
-
-    let gated = workspace.check_gated();
+    let run = project(&files, "", &two_databases()).check();
     assert_eq!(
-        gated.schema_codes(),
+        run.schema_codes(),
         ["SCHEMA0040", "SCHEMA0010"],
         "{}",
-        gated.stderr
+        run.stderr
     );
-    assert!(gated.stderr.contains("`changes.df`"), "{}", gated.stderr);
-
-    let plain = workspace.check();
-    assert_eq!(plain.schema_codes(), ["SCHEMA0010"], "{}", plain.stderr);
+    assert!(run.stderr.contains("`changes.df`"), "{}", run.stderr);
 }
 
 #[test]
@@ -239,11 +220,11 @@ fn a_file_stem_names_its_database_with_case_ignored() {
 fn an_alias_names_no_file() {
     let files = [("ledger.df", "t"), ("stock.df", "u"), ("app.df", "v")];
     let keys = preprocessor("databases = [\"ledger\", \"stock\"]\naliases = { app = \"ledger\" }");
-    let run = project(&files, "", &keys).check_gated();
+    let run = project(&files, "", &keys).check();
     assert_eq!(run.schema_codes(), ["SCHEMA0040"], "{}", run.stderr);
 
     let entry = "database = { \"app.df\" = \"app\" }";
-    let run = project(&files, entry, &keys).check_gated();
+    let run = project(&files, entry, &keys).check();
     assert_eq!(
         run.schema_codes(),
         ["SCHEMA0041", "SCHEMA0040"],
@@ -283,7 +264,7 @@ fn an_entry_of_a_folder_gives_its_files_their_database() {
     workspace.write("ledger.df", &dump("t"));
     workspace.write("stock.df", &dump("u"));
     workspace.write("more/changes.df", &dump("t"));
-    let run = workspace.check_gated();
+    let run = workspace.check();
     assert_eq!(run.schema_codes(), ["SCHEMA0010"], "{}", run.stderr);
 }
 
@@ -332,7 +313,7 @@ fn more_databases_than_openedge_connects_are_reported_only_for_two() {
     let names: Vec<String> = (0..241).map(|n| format!("\"db{n}\"")).collect();
     let keys = preprocessor(&format!("databases = [{}]", names.join(", ")));
 
-    let two = project(&[("db0.df", "t"), ("db1.df", "t")], "", &keys).check_gated();
+    let two = project(&[("db0.df", "t"), ("db1.df", "t")], "", &keys).check();
     assert_eq!(
         two.schema_codes(),
         ["SCHEMA0043", "SCHEMA0010"],
@@ -340,7 +321,7 @@ fn more_databases_than_openedge_connects_are_reported_only_for_two() {
         two.stderr
     );
 
-    let one = project(&[("db0.df", "t"), ("db2/db0.df", "t")], "", &keys).check_gated();
+    let one = project(&[("db0.df", "t"), ("db2/db0.df", "t")], "", &keys).check();
     assert_eq!(one.schema_codes(), ["SCHEMA0010"], "{}", one.stderr);
 }
 
@@ -371,10 +352,8 @@ fn the_schema_flag_takes_the_layout_from_the_stems() {
     // Absolute, as the entries are, so a path of an entry is a path it gives.
     let other = workspace.dir.path().join("other");
     let arguments = ["--schema", other.to_str().unwrap()];
-    let gated = workspace.run(&arguments, true);
-    assert_eq!(gated.schema_codes(), NONE, "{}", gated.stderr);
-    let plain = workspace.run(&arguments, false);
-    assert_eq!(plain.schema_codes(), ["SCHEMA0010"], "{}", plain.stderr);
+    let run = workspace.run(&arguments);
+    assert_eq!(run.schema_codes(), NONE, "{}", run.stderr);
 }
 
 #[test]
@@ -426,7 +405,6 @@ fn an_analysis_dump_has_the_table_of_its_database_as_target() {
     let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
         .args(["analyze", "--format", "json", "b.p"])
         .current_dir(workspace.dir.path())
-        .env("OXABL_TEST_MULTI_DATABASE", "1")
         .output()
         .unwrap();
     let dump: Value = serde_json::from_slice(&output.stdout)

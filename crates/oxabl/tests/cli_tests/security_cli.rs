@@ -9,8 +9,6 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-use crate::common::parity::MULTI_DATABASE;
-
 const SCHEMA: &str = "ADD TABLE \"t\"\n  AREA \"Schema Area\"\n  \
                       TABLE-TRIGGER \"WRITE\" NO-OVERRIDE PROCEDURE \"wr.p\" CRC \"?\"\n\n\
                       ADD FIELD \"f\" OF \"t\" AS character\n  FORMAT \"x(8)\"\n  INITIAL \"\"\n  \
@@ -248,7 +246,7 @@ fn a_writers_key_with_a_database_applies_with_two_databases() {
     ] {
         fs::write(dir.path().join(name), text).unwrap();
     }
-    let (found, stderr) = check_with(dir.path(), &[(MULTI_DATABASE, "1")]);
+    let (found, stderr) = check_with(dir.path(), &[]);
     assert_eq!(found, ["ABLSEC019 b.p"], "{stderr}");
     assert!(!stderr.contains("without its database"), "{stderr}");
     assert_eq!(

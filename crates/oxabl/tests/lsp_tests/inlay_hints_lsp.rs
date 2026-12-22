@@ -259,7 +259,7 @@ fn the_hints_say_what_the_strict_rules_and_explain_say() {
     for name in ["billing.p", "reset.p"] {
         open(&mut session, root.path(), name);
         let found = findings(root.path(), name);
-        // The editor's database findings are the gate's.
+        // The editor's database findings are those of `oxabl check`.
         assert_eq!(
             database(&published(&session, root.path(), name)),
             database(&found),
@@ -1387,13 +1387,9 @@ fn a_scope_hint_names_the_database_of_its_buffer() {
     ] {
         std::fs::write(root.path().join(name), text).unwrap();
     }
-    let launch = Launch {
-        env: &[("OXABL_TEST_MULTI_DATABASE", "1")],
-        ..Launch::default()
-    };
     let params = json!({"capabilities": capabilities()});
     let (mut session, _) =
-        Session::launch_with(root.path(), params, launch, |_| {}).await_initialize();
+        Session::launch_with(root.path(), params, Launch::default(), |_| {}).await_initialize();
     open(&mut session, root.path(), "two.p");
 
     let mut labels: Vec<String> = hints(&mut session, root.path(), "two.p")

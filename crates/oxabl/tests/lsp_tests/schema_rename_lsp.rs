@@ -1136,12 +1136,9 @@ fn two_databases() -> (Workspace, Session) {
             ("other.p", ""),
         ],
     );
-    let launch = session::Launch {
-        env: &[("OXABL_TEST_MULTI_DATABASE", "1")],
-        ..session::Launch::default()
-    };
     let params = json!({"capabilities": capabilities()});
-    let (session, _) = Session::launch_with(&ws.root, params, launch, |_| {}).await_initialize();
+    let (session, _) = Session::launch_with(&ws.root, params, session::Launch::default(), |_| {})
+        .await_initialize();
     (ws, session)
 }
 

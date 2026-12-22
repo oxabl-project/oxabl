@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::session::{Launch, Session, file_uri};
+use crate::session::{Session, file_uri};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -209,20 +209,6 @@ impl Files {
     pub fn start_with_options(self, capabilities: Value, options: Value) -> Ws {
         let dir = self.written();
         let session = Session::start_with_options(dir.path(), capabilities, options);
-        Ws { dir, session }
-    }
-
-    /// Start with the gate of multi-database mode: the schema files of two
-    /// databases stay two databases.
-    pub fn start_multi(self) -> Ws {
-        let dir = self.written();
-        let launch = Launch {
-            env: &[("OXABL_TEST_MULTI_DATABASE", "1")],
-            ..Launch::default()
-        };
-        let params = json!({"capabilities": capabilities()});
-        let (session, _) =
-            Session::launch_with(dir.path(), params, launch, |_| {}).await_initialize();
         Ws { dir, session }
     }
 

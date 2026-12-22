@@ -45,9 +45,10 @@ fn project() -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
-fn gate(allow_multi_database: bool) -> ConfigOverrides {
+/// The overrides of a client with two name spaces (`false`: with one only).
+fn overrides(single_schema: bool) -> ConfigOverrides {
     ConfigOverrides {
-        allow_multi_database,
+        single_schema,
         ..ConfigOverrides::default()
     }
 }
@@ -59,13 +60,13 @@ fn tables(database: &SchemaDatabase) -> Vec<&str> {
 #[test]
 fn the_tree_of_a_delta_sees_the_tables_of_its_database_only() {
     let (_dir, root) = project();
-    let multi = schema_view(&root, &gate(true));
+    let multi = schema_view(&root, &overrides(false));
     let delta = &multi.databases[4];
     // `both` comes from the file that `dbb` shares with `dba`.
     assert_eq!(tables(delta), ["both"], "{:?}", delta.problems);
     assert!(!delta.complete);
 
-    let single = schema_view(&root, &gate(false));
+    let single = schema_view(&root, &overrides(true));
     let delta = &single.databases[3];
     assert_eq!(tables(delta), ["onlya", "both"], "{:?}", delta.problems);
     assert!(delta.complete);
@@ -75,21 +76,21 @@ fn the_tree_of_a_delta_sees_the_tables_of_its_database_only() {
 fn one_table_of_a_delta_is_read_after_the_files_of_its_database() {
     let (_dir, root) = project();
     let delta = root.join("delta.df");
-    let found = |multi: bool, name: &str| {
-        schema_view_table(&root, &gate(multi), &delta, None, name)
+    let found = |single: bool, name: &str| {
+        schema_view_table(&root, &overrides(single), &delta, None, name)
             .unwrap()
             .is_some()
     };
-    assert!(!found(true, "onlya"));
-    assert!(found(true, "both"));
-    assert!(found(false, "onlya"));
+    assert!(!found(false, "onlya"));
+    assert!(found(false, "both"));
+    assert!(found(true, "onlya"));
 }
 
 /// `shared.df` is not selected, and both databases still read it.
 #[test]
 fn the_lint_of_one_file_folds_a_shared_file_into_each_database() {
     let (_dir, root) = project();
-    let (config, _) = PipelineConfig::resolve(&root, &gate(true));
+    let (config, _) = PipelineConfig::resolve(&root, &overrides(false));
     let fs = config.file_system();
     let linted = lint_df_files(&config, &fs, &|file| file.ends_with("delta.df"));
     let [(_, Ok((_, lint)))] = linted.as_slice() else {
@@ -109,7 +110,7 @@ fn a_schema_path_replaces_the_configured_files() {
     fs::write(other.join("dbb.df"), table("item", "b")).unwrap();
     let overrides = ConfigOverrides {
         schema_path: Some(other.clone()),
-        ..gate(true)
+        ..overrides(false)
     };
 
     let view = schema_view(&root, &overrides);

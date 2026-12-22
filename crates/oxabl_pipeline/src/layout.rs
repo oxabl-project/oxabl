@@ -461,7 +461,7 @@ fn divide(input: &LayoutInput<'_>, diagnostics: &mut Vec<Diagnostic>) -> SchemaL
     let Some(first) = named.next() else {
         return SchemaLayout::Single;
     };
-    if named.all(|database| database == first) || !input.overrides.allow_multi_database {
+    if named.all(|database| database == first) {
         return SchemaLayout::Single;
     }
     let unmapped: Vec<&PathBuf> = input

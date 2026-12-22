@@ -1406,9 +1406,7 @@ fn a_file_cut_at_the_operand_cap_keeps_its_key() {
         &format!("DISPLAY 1 WITH FRAME f {columns}stock.item.id.\n"),
     );
     let plan = || {
-        let mut command = workspace.command(&[]);
-        command.env("OXABL_TEST_MULTI_DATABASE", "1");
-        let output = run(command);
+        let output = run(workspace.command(&[]));
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         common::keyed::Plan {
             document: serde_json::from_str(&stdout(&output)).unwrap(),

@@ -9,8 +9,8 @@ use tempfile::TempDir;
 
 use crate::common::fake_avm;
 use crate::common::parity::{
-    Config, MULTI_DATABASE, ONE_NAME, Project, SOURCES, TWO_FILES, TWO_NAMES_ONE_FILE,
-    TWO_NAMES_TWO_STEMS, isolated, mask_numbers, transcript,
+    Config, ONE_NAME, Project, SOURCES, TWO_FILES, TWO_NAMES_ONE_FILE, TWO_NAMES_TWO_STEMS,
+    isolated, mask_numbers, transcript,
 };
 
 const PARSES: &str = "oxabl-test: schema files parsed: ";
@@ -33,11 +33,7 @@ impl Cli {
     }
 
     fn command(&self, program: &str) -> Command {
-        let mut command = isolated(program, self.project.root(), self.home.path());
-        if self.project.config.multi_database {
-            command.env(MULTI_DATABASE, "1");
-        }
-        command
+        isolated(program, self.project.root(), self.home.path())
     }
 
     fn oxabl(&self, args: &[&str]) -> String {
@@ -381,24 +377,4 @@ fn two_database_names_and_the_file_of_one() {
 #[test]
 fn two_database_names_and_two_files_that_name_neither() {
     every_output(TWO_NAMES_TWO_STEMS);
-}
-
-#[test]
-fn two_schema_files_and_no_database_name_with_the_mode_allowed() {
-    every_output(TWO_FILES.with_multi_database());
-}
-
-#[test]
-fn one_database_name_and_its_file_with_the_mode_allowed() {
-    every_output(ONE_NAME.with_multi_database());
-}
-
-#[test]
-fn two_database_names_and_the_file_of_one_with_the_mode_allowed() {
-    every_output(TWO_NAMES_ONE_FILE.with_multi_database());
-}
-
-#[test]
-fn two_database_names_and_two_files_that_name_neither_with_the_mode_allowed() {
-    every_output(TWO_NAMES_TWO_STEMS.with_multi_database());
 }

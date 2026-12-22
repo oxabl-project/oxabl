@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 
 use serde_json::Value;
 
-use crate::common::parity::{MULTI_DATABASE, isolated};
+use crate::common::parity::isolated;
 
 const SCHEMA: &str = "\
 ADD TABLE \"customer\"
@@ -687,7 +687,6 @@ fn two_databases() -> tempfile::TempDir {
 fn two_database_oxabl(dir: &Path, args: &[&str]) -> Output {
     let home = tempfile::tempdir().unwrap();
     isolated(env!("CARGO_BIN_EXE_oxabl"), dir, home.path())
-        .env(MULTI_DATABASE, "1")
         .args(args)
         .output()
         .unwrap()
@@ -796,7 +795,6 @@ fn a_name_that_two_databases_hold_names_its_tables() {
             Command::new(env!("CARGO_BIN_EXE_oxabl"))
                 .current_dir(dir.path())
                 .args(["effects", report, "--table", table, "."])
-                .env(MULTI_DATABASE, "1")
                 .output()
                 .unwrap()
         };

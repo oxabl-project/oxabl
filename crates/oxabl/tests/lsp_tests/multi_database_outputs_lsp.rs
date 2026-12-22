@@ -18,7 +18,7 @@ struct Server {
 impl Server {
     fn start() -> Server {
         let project = TwoDatabases::new();
-        let editor = Editor::open(project.root(), true);
+        let editor = Editor::open(project.root());
         Server { project, editor }
     }
 

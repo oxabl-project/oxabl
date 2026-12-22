@@ -410,13 +410,10 @@ fn with_two_databases_a_request_names_the_database_of_its_table() {
         "p.p",
         "FIND FIRST dbb.customer NO-LOCK.\nDISPLAY dbb.customer.b.\n",
     );
-    let launch = Launch {
-        env: &[("OXABL_TEST_MULTI_DATABASE", "1")],
-        ..Launch::default()
-    };
     let capabilities = json!({"capabilities": {}});
     let (mut session, _) =
-        Session::launch_with(dir.path(), capabilities, launch, |_| {}).await_initialize();
+        Session::launch_with(dir.path(), capabilities, Launch::default(), |_| {})
+            .await_initialize();
 
     for request in [
         json!({"table": "customer", "database": "dbb"}),

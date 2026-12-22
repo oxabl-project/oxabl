@@ -19,22 +19,6 @@ pub struct Config {
     pub databases: &'static [&'static str],
     /// `[workspace.schema] files`.
     pub files: &'static [&'static str],
-    /// Whether the test build may read more than one database.
-    pub multi_database: bool,
-}
-
-/// The variable that lets a test build read more than one database.
-pub const MULTI_DATABASE: &str = "OXABL_TEST_MULTI_DATABASE";
-
-impl Config {
-    /// The same project with multi-database mode allowed. It still has one database,
-    /// so it has the same goldens.
-    pub fn with_multi_database(self) -> Config {
-        Config {
-            multi_database: true,
-            ..self
-        }
-    }
 }
 
 const TWO_STEMS: &[&str] = &["schema/base.df", "schema/changes.df"];
@@ -45,25 +29,21 @@ pub const TWO_FILES: Config = Config {
     name: "two-files",
     databases: &[],
     files: TWO_STEMS,
-    multi_database: false,
 };
 pub const ONE_NAME: Config = Config {
     name: "one-name",
     databases: &["ledger"],
     files: ONE_FILE,
-    multi_database: false,
 };
 pub const TWO_NAMES_ONE_FILE: Config = Config {
     name: "two-names-one-file",
     databases: &["ledger", "audit"],
     files: ONE_FILE,
-    multi_database: false,
 };
 pub const TWO_NAMES_TWO_STEMS: Config = Config {
     name: "two-names-two-stems",
     databases: &["ledger", "audit"],
     files: TWO_STEMS,
-    multi_database: false,
 };
 
 /// The ABL sources of the fixture.
@@ -190,10 +170,6 @@ impl Project {
         let actual = self.normalize(actual);
         let path = fixture().join("golden").join(self.config.name).join(name);
         if std::env::var_os("OXABL_PARITY_BLESS").is_some() {
-            // The plain run writes the golden.
-            if self.config.multi_database {
-                return;
-            }
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, actual).unwrap();
             return;
@@ -209,10 +185,8 @@ impl Project {
     pub fn finish(self) {
         assert!(
             self.differences.is_empty(),
-            "the output of the {} project changed, multi-database mode allowed: {} \
-             (OXABL_PARITY_BLESS=1 rewrites the goldens):\n{}",
+            "the output of the {} project changed (OXABL_PARITY_BLESS=1 rewrites the goldens):\n{}",
             self.config.name,
-            self.config.multi_database,
             self.differences.join("\n")
         );
     }

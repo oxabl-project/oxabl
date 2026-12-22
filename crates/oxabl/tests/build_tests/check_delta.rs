@@ -646,7 +646,6 @@ fn check_by_database(workspace: &Workspace, delta: &str, args: &[&str]) -> Outco
     let mut command = Command::new(env!("CARGO_BIN_EXE_oxabl"));
     command
         .current_dir(workspace.root())
-        .env("OXABL_TEST_MULTI_DATABASE", "1")
         .args(["build", "--check-delta", delta])
         .args(args);
     let output = run(command);

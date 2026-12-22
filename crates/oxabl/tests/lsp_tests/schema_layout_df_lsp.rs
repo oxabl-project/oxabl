@@ -9,8 +9,6 @@ use std::process::Command;
 use serde_json::{Value, json};
 use session::{Launch, Session, file_uri};
 
-const GATE: (&str, &str) = ("OXABL_TEST_MULTI_DATABASE", "1");
-
 const CONFIG: &str = "[workspace]\nname = \"p\"\n\n[workspace.schema]\n\
     files = [\"dba.df\", \"dbb.df\", \"delta.df\"]\ndatabase = { \"delta.df\" = \"dbb\" }\n\n\
     [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n";
@@ -42,7 +40,6 @@ fn check_and_the_server_give_one_finding_for_a_delta_of_the_second_database() {
     let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
         .args(["check", "--json", "."])
         .current_dir(&root)
-        .env(GATE.0, GATE.1)
         .output()
         .unwrap();
     let json: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -58,12 +55,13 @@ fn check_and_the_server_give_one_finding_for_a_delta_of_the_second_database() {
         .collect();
     assert_eq!(checked, [("DF007".to_string(), 1, 14)], "{json:#}");
 
-    let launch = Launch {
-        env: &[GATE],
-        ..Launch::default()
-    };
-    let (mut session, _) =
-        Session::launch_with(&root, json!({"capabilities": {}}), launch, |_| {}).await_initialize();
+    let (mut session, _) = Session::launch_with(
+        &root,
+        json!({"capabilities": {}}),
+        Launch::default(),
+        |_| {},
+    )
+    .await_initialize();
     let uri = file_uri(&root.join("delta.df"));
     session.send(json!({
         "jsonrpc": "2.0", "method": "textDocument/didOpen",

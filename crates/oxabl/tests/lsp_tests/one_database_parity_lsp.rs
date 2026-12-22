@@ -13,8 +13,7 @@ use oxabl_daemon_protocol::{Registration, method};
 use serde_json::{Value, json};
 
 use crate::common::parity::{
-    Config, MULTI_DATABASE, ONE_NAME, Project, SOURCES, TWO_FILES, TWO_NAMES_ONE_FILE,
-    TWO_NAMES_TWO_STEMS, stable,
+    Config, ONE_NAME, Project, SOURCES, TWO_FILES, TWO_NAMES_ONE_FILE, TWO_NAMES_TWO_STEMS, stable,
 };
 use crate::daemon_cli_smoke::{connect, send_handshake, try_read_frame, write_frame};
 use crate::session::{Launch, Session, file_uri};
@@ -106,7 +105,7 @@ pub(crate) struct Editor {
 }
 
 impl Editor {
-    pub(crate) fn open(root: &Path, multi_database: bool) -> Editor {
+    pub(crate) fn open(root: &Path) -> Editor {
         let capabilities = json!({
             "general": {"positionEncodings": ["utf-16"]},
             "textDocument": {
@@ -124,9 +123,8 @@ impl Editor {
             }
         });
         // No installation of the person's machine may add names to an answer.
-        let gate = if multi_database { "1" } else { "" };
         let launch = Launch {
-            env: &[("DLC", ""), ("PROPATH", ""), (MULTI_DATABASE, gate)],
+            env: &[("DLC", ""), ("PROPATH", "")],
             ..Launch::default()
         };
         let params = json!({
@@ -516,7 +514,7 @@ fn impact(editor: &mut Editor, project: &mut Project) {
 
 fn check(config: Config) {
     let mut project = Project::new(config);
-    let mut editor = Editor::open(project.root(), project.config.multi_database);
+    let mut editor = Editor::open(project.root());
     // The first usage request waits for the workspace pass, so every later answer
     // comes from a whole pass.
     usage(&mut editor, &mut project);
@@ -557,24 +555,4 @@ fn two_database_names_and_the_file_of_one() {
 #[test]
 fn two_database_names_and_two_files_that_name_neither() {
     check(TWO_NAMES_TWO_STEMS);
-}
-
-#[test]
-fn two_schema_files_and_no_database_name_with_the_mode_allowed() {
-    check(TWO_FILES.with_multi_database());
-}
-
-#[test]
-fn one_database_name_and_its_file_with_the_mode_allowed() {
-    check(ONE_NAME.with_multi_database());
-}
-
-#[test]
-fn two_database_names_and_the_file_of_one_with_the_mode_allowed() {
-    check(TWO_NAMES_ONE_FILE.with_multi_database());
-}
-
-#[test]
-fn two_database_names_and_two_files_that_name_neither_with_the_mode_allowed() {
-    check(TWO_NAMES_TWO_STEMS.with_multi_database());
 }

@@ -377,8 +377,7 @@ export async function schemaConfigAbove(ctx) {
 
 // Two databases, `dba` and `dbb`, that both read `shared.df`: the view has a node for
 // each, the shared file is under both, and the details page of its table lists the
-// programs of the table of that database only. The gate variable turns on the
-// multi-database mode of a test build.
+// programs of the table of that database only.
 export async function schemaDatabases(ctx) {
   const name = "schema-databases";
   const oxabl = process.env.OXABL_E2E_OXABL;
@@ -419,7 +418,7 @@ export async function schemaDatabases(ctx) {
   const server = await startFakeGitHub();
   const vs = await launch(ctx.exe, profile, {
     open: ["main.p"],
-    env: { OXABL_UPDATE_API_URL: server.url, XDG_RUNTIME_DIR: runtimeDir, OXABL_TEST_MULTI_DATABASE: "1" },
+    env: { OXABL_UPDATE_API_URL: server.url, XDG_RUNTIME_DIR: runtimeDir },
   });
   const page = vs.page;
   try {

@@ -316,12 +316,9 @@ fn two_databases(config: &str, units: &[(&str, &str)]) -> (Session, Workspace) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let launch = Launch {
-        env: &[("OXABL_TEST_MULTI_DATABASE", "1")],
-        ..Launch::default()
-    };
     let params = json!({"capabilities": {}});
-    let (session, _) = Session::launch_with(&root, params, launch, |_| {}).await_initialize();
+    let (session, _) =
+        Session::launch_with(&root, params, Launch::default(), |_| {}).await_initialize();
     (session, Workspace { _dir: dir, root })
 }
 

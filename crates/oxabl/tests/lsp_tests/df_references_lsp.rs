@@ -899,10 +899,7 @@ fn databases(config: &str, files: &[(&str, &str)]) -> (tempfile::TempDir, PathBu
         std::fs::write(root.join(name), text).unwrap();
     }
     let launch = session::Launch {
-        env: &[
-            ("OXABL_TEST_MULTI_DATABASE", "1"),
-            ("OXABL_TEST_TALLY", "1"),
-        ],
+        env: &[("OXABL_TEST_TALLY", "1")],
         ..session::Launch::default()
     };
     let params = json!({

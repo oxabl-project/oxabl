@@ -10,7 +10,7 @@ use std::process::{Command, Output};
 
 use serde_json::Value;
 
-use crate::common::parity::{MULTI_DATABASE, isolated};
+use crate::common::parity::isolated;
 
 const LAYOUT: &str = "the database layout changed";
 
@@ -142,7 +142,6 @@ impl Workspace {
             .args(["--against", against])
             .args(more)
             .env("GIT_CEILING_DIRECTORIES", self.tmp.path())
-            .env(MULTI_DATABASE, "1")
             .output()
             .unwrap()
     }

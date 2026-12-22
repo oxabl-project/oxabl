@@ -46,10 +46,7 @@ fn findings(
         ),
     )
     .unwrap();
-    let overrides = ConfigOverrides {
-        allow_multi_database: true,
-        ..ConfigOverrides::default()
-    };
+    let overrides = ConfigOverrides::default();
     let (config, warnings) = PipelineConfig::resolve(root, &overrides);
     assert!(warnings.is_empty(), "{warnings:?}");
 

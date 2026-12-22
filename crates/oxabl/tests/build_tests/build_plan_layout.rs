@@ -5,16 +5,10 @@ use crate::build_support;
 
 use build_support::Workspace;
 
-/// How many analyses one `oxabl build --plan` of a test build makes, with
-/// multi-database mode on or off.
-fn analyses(workspace: &Workspace, gate: bool) -> usize {
+/// How many analyses one `oxabl build --plan` of a test build makes.
+fn analyses(workspace: &Workspace) -> usize {
     let mut command = workspace.command(&["--plan"]);
-    command
-        .env("OXABL_TEST_TALLY", "1")
-        .env_remove("OXABL_TEST_MULTI_DATABASE");
-    if gate {
-        command.env("OXABL_TEST_MULTI_DATABASE", "1");
-    }
+    command.env("OXABL_TEST_TALLY", "1");
     let run = build_support::run_of(command.output().unwrap());
     run.succeeded();
     run.stderr
@@ -23,12 +17,16 @@ fn analyses(workspace: &Workspace, gate: bool) -> usize {
         .count()
 }
 
-fn project(databases: &str) -> Workspace {
-    let workspace = Workspace::with_config(&format!(
+fn config(databases: &str, schema_keys: &str) -> String {
+    format!(
         "[workspace]\nname = \"t\"\n\n[workspace.sources]\ndirectories = [\"src\"]\n\n\
-         [workspace.schema]\nfiles = [\"ledger.df\", \"stock.df\"]\n\n\
+         [workspace.schema]\nfiles = [\"ledger.df\", \"stock.df\"]\n{schema_keys}\n\n\
          [workspace.preprocessor]\ndatabases = [{databases}]\n"
-    ));
+    )
+}
+
+fn project(databases: &str, schema_keys: &str) -> Workspace {
+    let workspace = Workspace::with_config(&config(databases, schema_keys));
     for (file, table) in [("ledger.df", "account"), ("stock.df", "item")] {
         workspace.write(
             file,
@@ -41,18 +39,24 @@ fn project(databases: &str) -> Workspace {
     workspace
 }
 
+/// Puts `stock.df` in the database of `ledger.df`.
+const ONE_NAME_SPACE: &str = "database = { \"stock.df\" = \"ledger\" }";
+
 #[test]
 fn two_databases_give_another_analysis_identity() {
-    let workspace = project("\"ledger\", \"stock\"");
-    assert_eq!(analyses(&workspace, false), 1);
-    assert_eq!(analyses(&workspace, false), 0);
-    assert_eq!(analyses(&workspace, true), 1);
-    assert_eq!(analyses(&workspace, true), 0);
+    let both = "\"ledger\", \"stock\"";
+    let workspace = project(both, ONE_NAME_SPACE);
+    assert_eq!(analyses(&workspace), 1);
+    assert_eq!(analyses(&workspace), 0);
+    workspace.write("oxabl.toml", &config(both, ""));
+    assert_eq!(analyses(&workspace), 1);
+    assert_eq!(analyses(&workspace), 0);
 }
 
 #[test]
 fn one_database_keeps_its_analysis_identity() {
-    let workspace = project("\"ledger\"");
-    assert_eq!(analyses(&workspace, false), 1);
-    assert_eq!(analyses(&workspace, true), 0);
+    let workspace = project("\"ledger\"", "");
+    assert_eq!(analyses(&workspace), 1);
+    workspace.write("oxabl.toml", &config("\"ledger\"", ONE_NAME_SPACE));
+    assert_eq!(analyses(&workspace), 0);
 }

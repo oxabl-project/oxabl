@@ -1876,8 +1876,7 @@ fn two_databases() -> (tempfile::TempDir, std::path::PathBuf) {
 
 fn two_database_mcp(root: &Path) -> Mcp {
     let args = ["--root", &root.to_string_lossy()];
-    let envs = [("OXABL_TEST_MULTI_DATABASE", "1")];
-    let mut mcp = Mcp::start_with(root, &args, root, &envs);
+    let mut mcp = Mcp::start_with(root, &args, root, &[]);
     mcp.initialize();
     mcp
 }

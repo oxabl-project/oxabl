@@ -1283,10 +1283,7 @@ fn two_database_workspace_of(databases: &str) -> tempfile::TempDir {
 }
 
 fn two_database_host() -> SessionHost {
-    SessionHost::with_overrides(ConfigOverrides {
-        allow_multi_database: true,
-        ..ConfigOverrides::default()
-    })
+    SessionHost::with_overrides(ConfigOverrides::default())
 }
 
 fn table(name: &str, database: Option<&str>) -> Subject {

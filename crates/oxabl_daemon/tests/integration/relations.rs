@@ -383,10 +383,7 @@ fn with_two_databases_a_relation_and_the_request_name_the_database() {
         "FOR EACH dba.customer NO-LOCK, EACH dbb.ordhead NO-LOCK\n\
          WHERE dbb.ordhead.Ref = dba.customer.CustNum: END.\n",
     );
-    let host = SessionHost::with_overrides(ConfigOverrides {
-        allow_multi_database: true,
-        ..ConfigOverrides::default()
-    });
+    let host = SessionHost::with_overrides(ConfigOverrides::default());
     let mut daemon = Daemon::start_on(dir.path(), host);
 
     let answer = daemon.relations(json!({"table": "dbb.ordhead"}));

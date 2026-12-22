@@ -241,12 +241,9 @@ fn started_two() -> (tempfile::TempDir, Session) {
     write("custb.p", "FIND FIRST dbb.cust.\n");
     write("seq.p", "MESSAGE NEXT-VALUE(seqab).\n");
     let root = oxabl_common::canonical_path(dir.path()).unwrap();
-    let launch = Launch {
-        env: &[("OXABL_TEST_MULTI_DATABASE", "1")],
-        ..Launch::default()
-    };
     let capabilities = json!({"capabilities": {}});
-    let (session, _) = Session::launch_with(&root, capabilities, launch, |_| {}).await_initialize();
+    let (session, _) =
+        Session::launch_with(&root, capabilities, Launch::default(), |_| {}).await_initialize();
     (dir, session)
 }
 
@@ -354,13 +351,9 @@ fn a_change_of_a_shared_file_reaches_the_uses_of_each_of_its_databases() {
         "FIND FIRST archive.acct.\nDISPLAY archive.acct.ka.\n",
     );
     let root = oxabl_common::canonical_path(dir.path()).unwrap();
-    let launch = Launch {
-        env: &[("OXABL_TEST_MULTI_DATABASE", "1")],
-        ..Launch::default()
-    };
     let capabilities = json!({"capabilities": {}});
     let (mut session, _) =
-        Session::launch_with(&root, capabilities, launch, |_| {}).await_initialize();
+        Session::launch_with(&root, capabilities, Launch::default(), |_| {}).await_initialize();
     for params in [
         json!({"files": [{
             "path": root.join("app.df").to_string_lossy(),

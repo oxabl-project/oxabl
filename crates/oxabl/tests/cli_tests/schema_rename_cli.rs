@@ -345,7 +345,6 @@ fn dump(tables: &[(&str, &str)]) -> String {
 fn rename_in(root: &Path, place: &str, new_name: &str) -> Output {
     oxabl()
         .args(["rename", place, new_name])
-        .env("OXABL_TEST_MULTI_DATABASE", "1")
         .current_dir(root)
         .output()
         .unwrap()

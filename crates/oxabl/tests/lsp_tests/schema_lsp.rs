@@ -1211,12 +1211,13 @@ fn two_databases_name_the_database_of_each_file_and_table() {
     ] {
         std::fs::write(root.join(name), text).unwrap();
     }
-    let launch = session::Launch {
-        env: &[("OXABL_TEST_MULTI_DATABASE", "1")],
-        ..Default::default()
-    };
-    let (mut session, _) =
-        Session::launch_with(&root, json!({"capabilities": {}}), launch, |_| {}).await_initialize();
+    let (mut session, _) = Session::launch_with(
+        &root,
+        json!({"capabilities": {}}),
+        session::Launch::default(),
+        |_| {},
+    )
+    .await_initialize();
 
     let answer = schema(&mut session);
     let shown: Vec<(&str, &str)> = answer["databases"]

@@ -169,10 +169,6 @@ pub struct ConfigOverrides {
     /// variable sets this field (see [`ConfigOverrides::from_environment`]).
     pub dlc_sources: Option<PathBuf>,
 
-    /// Let schema files of two or more databases load as two or more databases.
-    /// With `false` they load as one. No flag sets it.
-    pub allow_multi_database: bool,
-
     /// Load the schema as one database, with no warning about its layout: for a
     /// client with one name space only.
     pub single_schema: bool,
@@ -185,7 +181,6 @@ impl ConfigOverrides {
     pub fn from_environment() -> Self {
         ConfigOverrides {
             dlc_sources: dlc_sources_from_environment(),
-            allow_multi_database: oxabl_common::test_hooks::multi_database_gate(),
             ..ConfigOverrides::default()
         }
     }
@@ -1774,12 +1769,7 @@ mod tests {
         );
         write(tmp.path(), "app.df", "ADD TABLE \"a\"\n");
         write(tmp.path(), "stock.df", "ADD TABLE \"s\"\n");
-        let overrides = ConfigOverrides {
-            allow_multi_database: true,
-            ..ConfigOverrides::default()
-        };
-
-        let (config, warnings) = PipelineConfig::resolve(tmp.path(), &overrides);
+        let (config, warnings) = PipelineConfig::resolve(tmp.path(), &ConfigOverrides::default());
         assert!(warnings.is_empty(), "{warnings:?}");
         let SchemaLayout::Multi(multi) = &config.schema_layout else {
             panic!("{:?}", config.schema_layout);
@@ -1807,7 +1797,7 @@ mod tests {
 
         let single = ConfigOverrides {
             single_schema: true,
-            ..overrides
+            ..ConfigOverrides::default()
         };
         let (config, warnings) = PipelineConfig::resolve(tmp.path(), &single);
         assert!(warnings.is_empty(), "{warnings:?}");

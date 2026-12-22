@@ -601,13 +601,9 @@ impl TwoDatabases {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         }
-        let launch = Launch {
-            env: &[("OXABL_TEST_MULTI_DATABASE", "1")],
-            ..Launch::default()
-        };
         let params = json!({"capabilities": {}});
         let (session, _) =
-            Session::launch_with(dir.path(), params, launch, |_| {}).await_initialize();
+            Session::launch_with(dir.path(), params, Launch::default(), |_| {}).await_initialize();
         TwoDatabases { session, dir }
     }
 

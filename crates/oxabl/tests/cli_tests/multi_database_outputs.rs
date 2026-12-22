@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::common::fake_avm;
-use crate::common::parity::{MULTI_DATABASE, isolated};
+use crate::common::parity::isolated;
 use crate::common::two_databases::{DBA, DBB, SOURCES, TwoDatabases};
 
 struct Cli {
@@ -34,7 +34,6 @@ impl Cli {
     fn command(&self, program: &str) -> Command {
         let root = self.project.root();
         let mut command = isolated(program, root, self.home.path());
-        command.env(MULTI_DATABASE, "1");
         command.env("GIT_CEILING_DIRECTORIES", root.parent().expect("a parent"));
         command
     }

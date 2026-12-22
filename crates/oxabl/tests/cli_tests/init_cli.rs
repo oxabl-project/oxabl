@@ -818,7 +818,15 @@ fn two_schema_files_give_the_database_of_each_file_and_the_aliases() {
     write_file(&root.join("oxabl.toml"), &stdout);
     let (code, _, stderr) = run_text(oxabl(root).args(["check", "."]));
     assert_ne!(code, Some(2), "{stderr}");
-    assert!(!stderr.contains("SCHEMA004"), "{stderr}");
+    // `db/bad.df` is the file of the refused connection, so it has no database.
+    let layout: Vec<&str> = (stderr.lines())
+        .filter(|line| line.contains("SCHEMA004"))
+        .collect();
+    assert_eq!(layout.len(), 1, "{stderr}");
+    assert!(
+        layout[0].contains("[SCHEMA0040] `db/bad.df` maps to no database"),
+        "{stderr}"
+    );
 }
 
 #[test]

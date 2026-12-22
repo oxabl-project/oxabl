@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::path::Path;
 use tempfile::TempDir;
 
-use crate::common::parity::{MULTI_DATABASE, isolated};
+use crate::common::parity::isolated;
 
 const DBA: &str = "ADD TABLE \"acct\"\nADD FIELD \"k\" OF \"acct\" AS integer\n\
     ADD TABLE \"onlya\"\nADD FIELD \"x\" OF \"onlya\" AS integer\n\
@@ -87,7 +87,6 @@ impl Project {
 
     fn json(&self, args: &[&str]) -> Value {
         let output = isolated(env!("CARGO_BIN_EXE_oxabl"), self.root(), self.home.path())
-            .env(MULTI_DATABASE, "1")
             .args(args)
             .output()
             .expect("oxabl runs");

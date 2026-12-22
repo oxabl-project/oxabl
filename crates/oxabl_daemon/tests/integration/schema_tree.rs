@@ -362,10 +362,7 @@ fn two_databases() -> tempfile::TempDir {
 #[test]
 fn two_databases_give_each_file_once_per_database_with_its_logical_name() {
     let dir = two_databases();
-    let host = SessionHost::with_overrides(ConfigOverrides {
-        allow_multi_database: true,
-        ..ConfigOverrides::default()
-    });
+    let host = SessionHost::with_overrides(ConfigOverrides::default());
     let mut daemon = Daemon::start_on(dir.path(), host);
     let tree = daemon.tree(json!({}));
 
@@ -425,10 +422,7 @@ fn two_databases_give_each_file_once_per_database_with_its_logical_name() {
 #[test]
 fn a_logical_name_that_does_not_read_the_file_is_invalid_params() {
     let dir = two_databases();
-    let host = SessionHost::with_overrides(ConfigOverrides {
-        allow_multi_database: true,
-        ..ConfigOverrides::default()
-    });
+    let host = SessionHost::with_overrides(ConfigOverrides::default());
     let mut daemon = Daemon::start_on(dir.path(), host);
     let base = oxabl_common::canonical_path(dir.path().join("dba.df")).unwrap();
     let error = daemon

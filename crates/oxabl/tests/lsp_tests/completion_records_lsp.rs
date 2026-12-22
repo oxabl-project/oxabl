@@ -440,7 +440,7 @@ fn two_copies() -> Files {
 }
 
 fn ask_multi(marked: &str) -> Answer {
-    two_copies().start_multi().complete("main.p", marked)
+    two_copies().start().complete("main.p", marked)
 }
 
 /// The `(detail, inserted text)` of each table item named `label`.
@@ -619,7 +619,7 @@ fn a_table_name_that_starts_like_another_table_is_still_qualified() {
     let answer = two_copies()
         .file("db/shop.df", &(table("wzc") + &table("wzd")))
         .file("db/crm.df", &table("wzc"))
-        .start_multi()
+        .start()
         .complete("main.p", "FIND FIRST wz|");
     assert_eq!(
         tables_named(answer.list(), "wzc"),
@@ -645,7 +645,7 @@ fn a_database_with_no_file_makes_every_table_name_qualified() {
              [workspace.schema]\nfiles = [\"db/shop.df\", \"db/crm.df\"]\n\
              [workspace.preprocessor]\ndatabases = [\"shop\", \"crm\", \"audit\"]\n",
         )
-        .start_multi()
+        .start()
         .complete("main.p", "FIND FIRST Lea|");
     assert_eq!(
         tables_named(answer.list(), "Lead"),
