@@ -122,11 +122,12 @@ fn verify(root: &Path, file: &Path, listed: &Stamp) -> Result<(), &'static str> 
     if !metadata.is_file() {
         return Err("not-a-regular-file");
     }
-    if below_root(root, file).is_none() {
-        return Err("outside-root");
-    }
     if stamp(file).ok().as_ref() != Some(listed) {
         return Err("changed");
+    }
+    // Last, so that little time is left to put a link in the place of a folder.
+    if below_root(root, file).is_none() {
+        return Err("outside-root");
     }
     Ok(())
 }
@@ -317,7 +318,11 @@ pub fn remove(
         .filter(|(path, _)| !listed.contains(path))
         .map(|(path, (why, _))| Candidate { path, why })
         .collect();
-    remove_file_retrying(&file).map_err(|error| cannot("remove", &file, error))?;
+    // The files are gone: the report must say so when the list stays.
+    if let Err(error) = remove_file_retrying(&file) {
+        let shown = file.to_string_lossy().into_owned();
+        removal.failed.push((shown, error.to_string()));
+    }
     Ok(removal)
 }
 

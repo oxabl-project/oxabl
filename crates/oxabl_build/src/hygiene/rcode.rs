@@ -32,6 +32,10 @@ enum Found {
     /// No source, and a file that can be one.
     Unknown,
     OffPropath,
+    /// No source, and an entry of `include_paths` that is not there.
+    EmptyEntry,
+    /// No source of its name, and one of its file name in another directory.
+    Elsewhere,
     Nothing,
 }
 
@@ -54,6 +58,8 @@ pub(super) fn judge(
                 hygiene.not_judged.push(not_judged(Reason::UnknownSource))
             }
             Found::OffPropath => hygiene.not_judged.push(not_judged(Reason::OffPropath)),
+            Found::EmptyEntry => hygiene.not_judged.push(not_judged(Reason::EmptyEntry)),
+            Found::Elsewhere => hygiene.not_judged.push(not_judged(Reason::SourceElsewhere)),
             Found::Nothing if !ask.orphans => {}
             Found::Nothing => match rcode.held {
                 Some(reason) => hygiene.not_judged.push(not_judged(reason)),
@@ -161,12 +167,16 @@ fn find_source(project: &Project<'_>, rcode: &Rcode) -> Found {
             own
         }
     };
+    let mut spellings = rcode.spellings.iter();
+    let elsewhere = spellings.any(|path| project.may_come_from_elsewhere(path));
     let mut sources = sources.into_iter();
     match (sources.next(), sources.next()) {
         (Some(source), None) => Found::Source(source),
         (Some(_), Some(_)) => Found::TwoSources,
         (None, _) if unknown => Found::Unknown,
         (None, _) if !named => Found::OffPropath,
+        (None, _) if project.entry_is_empty => Found::EmptyEntry,
+        (None, _) if elsewhere => Found::Elsewhere,
         (None, _) => Found::Nothing,
     }
 }

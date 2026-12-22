@@ -123,7 +123,7 @@ oxabl clean --remove        # remove the files of the last list
 ```
 
 - Show the person the list and ask before you run `--remove`. It deletes files, and tracked r-code is like any other.
-- The list has `candidates` (with `reason` `orphan` or `stale`, and `input` for `stale`) and `not_judged` (with the reason: `unknown-source`, `unresolved-include`, `parse-recovered`, `incomplete-preprocessing`, `off-propath`, `outside-root`, `link`, `not-unicode`, `unreadable`). A file that is not judged is never removed.
+- The list has `candidates` (with `reason` `orphan` or `stale`, and `input` for `stale`) and `not_judged` (with the reason: `unknown-source`, `unresolved-include`, `parse-recovered`, `incomplete-preprocessing`, `off-propath`, `empty-entry` (an entry of `include_paths` is not there or holds no file, so no r-code is an orphan), `source-elsewhere`, `outside-root`, `link`, `not-unicode`, `unreadable`). A file that is not judged is never removed.
 - `--remove` removes a listed file only while its reason, size, time and bytes are the listed ones. It prints what it `removed`, what it `kept` and why, and the `new` candidates, which stay. With no list it exits 2: run `oxabl clean` again.
 - Name directories of delivered r-code (r-code with no source by design) in `[workspace.sources].rcode_only`. `$DLC`, the r-code of `oxabl build` and r-code outside the root are never removed.
 - A checkout sets the times of its files, so `--stale` can be wrong after one.

@@ -36,6 +36,8 @@ fn write(path: &Path, contents: &str, age: u64) {
 fn workspace(config: &str, files: &[&str]) -> TempDir {
     let dir = TempDir::new().unwrap();
     write(&dir.path().join("ws/oxabl.toml"), config, 0);
+    // An entry of `include_paths` that holds nothing keeps all r-code.
+    write(&dir.path().join("ws/src/present.p"), "", 0);
     for file in files {
         write(&dir.path().join("ws").join(file), "r", 0);
     }
@@ -52,6 +54,7 @@ fn clean(dir: &TempDir, args: &[&str]) -> Run {
     let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
         .current_dir(dir.path().join("ws"))
         .env_remove("OXABL_DLC_SOURCES")
+        .env_remove("OXABL_BUILD_OVERLAY")
         .arg("clean")
         .args(args)
         .output()
@@ -328,4 +331,22 @@ fn a_file_that_cannot_be_removed_ends_with_exit_3() {
         run.stdout
     );
     assert!(locked.join("a.r").exists());
+}
+
+#[test]
+fn a_source_that_only_the_overlay_of_the_build_names_keeps_its_rcode() {
+    let config = CONFIG.replace("\"src\", ", "");
+    let dir = workspace(&config, &["rcode/kept.r", "rcode/tool.p"]);
+    let ws = dir.path().join("ws");
+    write(&dir.path().join("sources/kept.p"), "MESSAGE \"1\".\n", 0);
+    let overlay = "[workspace.sources]\ninclude_paths = [\"rcode\", \"../sources\"]\n";
+    write(&ws.join("ci.toml"), overlay, 0);
+    let with = report(&dir, &["--config-overlay", "ci.toml"]);
+    assert_eq!(rows(&with, "candidates"), Vec::<String>::new());
+    let without = report(&dir, &[]);
+    assert_eq!(rows(&without, "candidates"), ["rcode/kept.r orphan"]);
+    // The list was made without the overlay: the new judgment has the last word.
+    let removal = report(&dir, &["--remove", "--config-overlay", "ci.toml"]);
+    assert_eq!(removed(&removal), Vec::<String>::new());
+    assert!(ws.join("rcode/kept.r").exists());
 }

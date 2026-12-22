@@ -55,6 +55,8 @@ pub enum Reason {
     ParseRecovered,
     IncompletePreprocessing,
     OffPropath,
+    EmptyEntry,
+    SourceElsewhere,
     OutsideRoot,
     Link,
 }
@@ -68,6 +70,8 @@ impl Reason {
             Reason::ParseRecovered => "parse-recovered",
             Reason::IncompletePreprocessing => "incomplete-preprocessing",
             Reason::OffPropath => "off-propath",
+            Reason::EmptyEntry => "empty-entry",
+            Reason::SourceElsewhere => "source-elsewhere",
             Reason::OutsideRoot => "outside-root",
             Reason::Link => "link",
         }

@@ -414,3 +414,33 @@ fn a_delivered_directory_protects_its_rcode_by_any_spelling() {
     project.file("own/c.r", "r");
     assert_eq!(project.findings(), ["orphan own/c.r"]);
 }
+
+#[test]
+fn an_entry_that_is_not_there_or_is_empty_can_hold_any_source() {
+    let project = Project::new("include_paths = [\".\", \"../share\"]");
+    project.file("foo.r", "r");
+    project.file("other.p", "message 1.");
+    assert_eq!(project.findings(), ["not-judged foo.r empty-entry"]);
+    fs::create_dir(project.root().join("../share")).unwrap();
+    assert_eq!(project.findings(), ["not-judged foo.r empty-entry"]);
+    project.file("../share/other.p", "message 1.");
+    assert_eq!(project.findings(), ["orphan foo.r"]);
+}
+
+#[test]
+fn rcode_of_an_output_directory_that_no_entry_names_is_not_an_orphan() {
+    let project = Project::new("");
+    project.file("src/a/foo.p", "message 1.");
+    project.file("src/a/gone.p", "message 1.");
+    project.file("bin/a/foo.r", "r");
+    // A source that moved leaves its r-code beside other sources.
+    project.file("src/b/gone.r", "r");
+    project.file("src/b/more.p", "message 1.");
+    assert_eq!(
+        project.findings(),
+        [
+            "orphan src/b/gone.r",
+            "not-judged bin/a/foo.r source-elsewhere"
+        ]
+    );
+}

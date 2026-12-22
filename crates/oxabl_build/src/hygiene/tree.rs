@@ -1,6 +1,6 @@
 //! The files of the project and the PROPATH names that reach them.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use oxabl_index::search::normalize_lexically;
@@ -61,6 +61,11 @@ pub(super) struct Project<'a> {
     pub files: BTreeMap<PathBuf, bool>,
     /// What the walk could not list or follow.
     unreadable: Vec<PathBuf>,
+    /// Whether an entry of `include_paths` is not there or holds no file, as a
+    /// share that is not mounted: any r-code can have its source in it.
+    pub entry_is_empty: bool,
+    /// The stems of all sources, in lower case.
+    source_stems: HashSet<String>,
     /// The files with a name below an entry, by that name.
     pub by_stem: HashMap<String, Vec<Named>>,
     /// The files of each directory, by their stem in lower case.
@@ -143,6 +148,8 @@ impl<'a> Project<'a> {
             installed: installed.map(|path| folded(&root.join(path))).collect(),
             files: BTreeMap::new(),
             unreadable: Vec::new(),
+            entry_is_empty: false,
+            source_stems: HashSet::new(),
             by_stem: HashMap::new(),
             by_directory: HashMap::new(),
         };
@@ -151,6 +158,10 @@ impl<'a> Project<'a> {
         for directory in &walked {
             project.walk_one(directory);
         }
+        project.entry_is_empty = project.shared.iter().any(|entry| {
+            let next = project.files.range(entry.clone()..).next();
+            !next.is_some_and(|(path, _)| path.starts_with(entry))
+        });
         project.add_own_entries(&pipeline.root_relative_include_paths, &walked);
         project.index();
         project
@@ -174,7 +185,7 @@ impl<'a> Project<'a> {
                     let link = entry.path_is_symlink();
                     self.files.insert(entry.into_path(), link);
                 }
-                // An entry that does not exist holds nothing.
+                // `entry_is_empty` tells of an entry that does not exist.
                 Err(error) => {
                     let missing = error.depth() == 0
                         && error
@@ -227,7 +238,11 @@ impl<'a> Project<'a> {
     fn index(&mut self) {
         let mut by_stem: HashMap<String, Vec<Named>> = HashMap::new();
         let mut by_directory: HashMap<PathBuf, HashMap<String, Vec<PathBuf>>> = HashMap::new();
+        let mut source_stems = HashSet::new();
         for path in self.files.keys() {
+            if self.kind(path) == Kind::Source {
+                source_stems.insert(lower_stem(path));
+            }
             for name in self.names(path) {
                 by_stem.entry(name.stem).or_default().push(Named {
                     path: path.clone(),
@@ -244,6 +259,7 @@ impl<'a> Project<'a> {
         }
         self.by_stem = by_stem;
         self.by_directory = by_directory;
+        self.source_stems = source_stems;
     }
 
     /// The names of `path`, one for each entry that holds it.
@@ -266,6 +282,17 @@ impl<'a> Project<'a> {
             .and_then(|directory| self.by_directory.get(directory))
             .and_then(|stems| stems.get(&lower_stem(path)))
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether `path` can be the output of a compile into another directory:
+    /// a source of its file name is somewhere in the project, and none of any
+    /// name is beside it. R-code that stays where its source was has other
+    /// sources beside it.
+    pub fn may_come_from_elsewhere(&self, path: &Path) -> bool {
+        let stems = path.parent().and_then(|d| self.by_directory.get(d));
+        let mut beside = stems.into_iter().flat_map(HashMap::values).flatten();
+        self.source_stems.contains(&lower_stem(path))
+            && !beside.any(|file| self.kind(file) == Kind::Source)
     }
 
     pub fn kind(&self, path: &Path) -> Kind {

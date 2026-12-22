@@ -87,6 +87,8 @@ pub struct ClassListings {
     /// The `[workspace.sources].exclude` patterns of the session's
     /// configuration, replaced when a configuration is installed.
     exclusions: Mutex<Arc<ExcludedPaths>>,
+    /// Held through a [`refresh`](ClassListings::refresh).
+    refreshing: Mutex<()>,
     /// [`RELIST`] and [`WATCHED_RELIST`], unless a test sets another.
     relist: Option<(Duration, Duration)>,
 }
@@ -200,9 +202,7 @@ fn read_changed(
         complete: true,
         has_rcode: false,
     };
-    if fs.exists(path) {
-        list_class(fs, path, &name, &mut walked);
-    }
+    list_class(fs, path, &name, &mut walked);
     Some(Changed {
         name,
         class: walked.classes.pop(),
@@ -503,6 +503,8 @@ impl ClassListings {
     /// than [`MAX_PATCHED`] reads make the listings stale instead. A walk that
     /// runs may have read an old file, so it walks again.
     pub fn refresh(&self, paths: &[PathBuf]) {
+        // Two saves of one file reach the list in the order of their reads.
+        let _in_order = self.refreshing.lock().unwrap_or_else(|e| e.into_inner());
         let above: Vec<(PathBuf, &Path, Arc<dyn FileSystem>)> = lock(&self.state)
             .entries
             .iter()
@@ -519,7 +521,12 @@ impl ClassListings {
         }
         let exclusions = self.exclusions();
         for (entry, path, fs) in above {
-            // Read with no lock held: a request does not wait for the disk.
+            if !fs.exists(path) {
+                // R-code of the class may stay, which only a walk sees.
+                self.forget(&[path.to_path_buf()]);
+                continue;
+            }
+            // Read with the state unlocked: a request does not wait for the disk.
             let Some(changed) = read_changed(&*fs, &entry, path, &exclusions) else {
                 continue;
             };
@@ -1273,6 +1280,23 @@ mod tests {
         let unread = changed("/w/app/Util.cls", "CLASS app.Util:\n");
         assert!(!unread.complete && sorted(&unread).is_empty());
         assert_eq!(probe.lists(), 1, "the entry was walked again");
+    }
+
+    /// Its r-code can still be there, which only a walk sees.
+    #[test]
+    fn a_change_of_a_file_that_is_gone_walks_the_entry_again() {
+        let probe = Probe::with(&[("/w/app/Part.cls", "CLASS app.Part:\n")]);
+        let fs: Arc<dyn FileSystem> = probe.clone();
+        let listings = ClassListings::default();
+        let watched = Some(Path::new("/w"));
+        listed(&listings, &fs, watched, 1);
+        settle(&listings);
+        *probe.files.lock().unwrap() = InMemoryFileSystem::default();
+        probe.put("/w/app/Part.r", "r");
+        listings.refresh(&[PathBuf::from("/w/app/Part.cls")]);
+        listed(&listings, &fs, watched, 0);
+        settle(&listings);
+        assert_eq!(probe.lists(), 2, "the entry was not walked again");
     }
 
     #[test]

@@ -7,14 +7,17 @@ use std::process::ExitCode;
 use oxabl_build::clean::{self, Candidate, Listing, Removal, Why};
 use oxabl_build::config::BuildWorkspace;
 use oxabl_build::error::BuildError;
-use oxabl_pipeline::{ConfigOverrides, PipelineConfig};
+use oxabl_pipeline::{ConfigOverrides, resolve_from_config};
 use oxabl_workspace::dlc_sources_from_environment;
 use serde_json::{Value, json};
+
+use crate::build_cmd::overlay_file;
 
 pub(crate) struct Options<'a> {
     pub stale: bool,
     pub remove: bool,
     pub root: Option<&'a Path>,
+    pub config_overlay: Option<&'a Path>,
     pub json: bool,
 }
 
@@ -34,9 +37,13 @@ pub(crate) fn run(options: Options<'_>) -> ExitCode {
 
 fn report(options: &Options<'_>) -> Result<(String, ExitCode), BuildError> {
     let dlc = dlc_sources_from_environment();
-    let workspace = BuildWorkspace::open_with(options.root, None, dlc.as_deref())?;
+    let overlay = overlay_file(options.config_overlay);
+    let workspace = BuildWorkspace::open_with(options.root, overlay.as_ref(), dlc.as_deref())?;
     let overrides = ConfigOverrides::from_environment();
-    let (config, warnings) = PipelineConfig::resolve(&workspace.settings.root, &overrides);
+    // The configuration of the build, with the overlay: a source that only the
+    // overlay names keeps its r-code.
+    let (config, warnings) =
+        resolve_from_config(&workspace.config, &workspace.settings.root, &overrides);
     if let Some(message) = super::config_error(&warnings) {
         return Err(BuildError::Usage(message.to_string()));
     }

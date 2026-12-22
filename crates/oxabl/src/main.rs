@@ -906,6 +906,11 @@ enum Cli {
         #[arg(long, value_name = "DIR")]
         root: Option<PathBuf>,
 
+        /// A TOML file merged over `oxabl.toml`, as `oxabl build --config-overlay`.
+        /// Give it to both runs when the build has one.
+        #[arg(long, value_name = "FILE")]
+        config_overlay: Option<PathBuf>,
+
         /// Print one JSON document.
         #[arg(long)]
         json: bool,
@@ -1653,11 +1658,13 @@ fn dispatch(cli: Cli) -> ExitCode {
             stale,
             remove,
             root,
+            config_overlay,
             json,
         } => clean_cmd::run(clean_cmd::Options {
             stale,
             remove,
             root: root.as_deref(),
+            config_overlay: config_overlay.as_deref(),
             json,
         }),
         Cli::Build {
