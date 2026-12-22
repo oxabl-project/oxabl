@@ -37,6 +37,19 @@ const terminalText = (page) =>
 
 const dialogText = (page) => page.locator(".monaco-dialog-box").first().innerText({ timeout: 100 }).catch(() => "");
 
+/**
+ * The text of the dialog once it holds every part, or what it holds at the time limit. VS Code can show the title
+ * before the detail, so a check of the detail waits for it.
+ */
+async function dialogWith(page, ...parts) {
+  let text = "";
+  await until("the dialog", async () => {
+    text = await dialogText(page);
+    return parts.every((part) => text.includes(part));
+  });
+  return text;
+}
+
 const toastTexts = (page) => page.locator(".notifications-toasts .notification-list-item-message").allTextContents();
 
 /** `command: null` leaves the worker command out, so the session is the default `_progres` of the installation. */
@@ -104,8 +117,9 @@ export async function runProgram(ctx) {
 
     // 1. The first run asks, and shows the command.
     await runCommand(page, "oxabl: Run Program");
-    const asked = await until("the question", async () => (await dialogText(page)).includes("Run this command from oxabl.toml?"));
-    const question = await dialogText(page);
+    const title = "Run this command from oxabl.toml?";
+    const question = await dialogWith(page, title, "-b -p a.p", "PROPATH=", "TERM=dumb");
+    const asked = question.includes(title);
     check(`${name}: the first run asks before it starts the command`, asked, question);
     check(`${name}: the question shows the command with the program and the batch flag`, question.includes("oxabl_fake_avm") && question.includes("-b -p a.p"), question);
     check(`${name}: the question shows the variables the session gets`, question.includes("PROPATH=") && question.includes("TERM=dumb"), question);
@@ -163,8 +177,8 @@ export async function runProgram(ctx) {
     writeProject(profile, { "oxabl.toml": toml(fake) });
     await sleep(500);
     await runCommand(page, "oxabl: Open Data Dictionary");
-    await until("the question", async () => (await dialogText(page)).includes("Run this command from oxabl.toml?"));
-    check(`${name}: the Data Dictionary starts the character tool with the project settings`, (await dialogText(page)).includes("-p _dict.p") && !(await dialogText(page)).includes(" -b "), await dialogText(page));
+    const tools = await dialogWith(page, title, "-p _dict.p");
+    check(`${name}: the Data Dictionary starts the character tool with the project settings`, tools.includes("-p _dict.p") && !tools.includes(" -b "), tools);
     await answer(page, "Run");
     const tool = await until("the tool output", async () => (text = await terminalText(page)).includes('"_dict.p" was not found'), 60_000);
     check(`${name}: the tool session shows its output and exit code`, tool && text.includes("[oxabl] exited with code 1"), text);
