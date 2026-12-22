@@ -376,3 +376,39 @@ fn the_schema_flag_takes_the_layout_from_the_stems() {
     let plain = workspace.run(&arguments, false);
     assert_eq!(plain.schema_codes(), ["SCHEMA0010"], "{}", plain.stderr);
 }
+
+#[test]
+fn print_config_of_a_one_database_project_shows_no_new_key() {
+    let workspace = project(&[("base.df", "customer")], "", "");
+    let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
+        .args(["build", "--print-config", "--json", "--root", "."])
+        .current_dir(workspace.dir.path())
+        .output()
+        .unwrap();
+    let printed: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+    let mut keys: Vec<&str> = printed["settings"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .filter(|key| {
+            key.starts_with("workspace.schema") || key.starts_with("workspace.preprocessor")
+        })
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "workspace.preprocessor.batch-mode",
+            "workspace.preprocessor.database-types",
+            "workspace.preprocessor.databases",
+            "workspace.preprocessor.opsys",
+            "workspace.preprocessor.process-architecture",
+            "workspace.preprocessor.proversion",
+            "workspace.preprocessor.window-system",
+            "workspace.schema.delta",
+            "workspace.schema.files",
+        ]
+    );
+}
