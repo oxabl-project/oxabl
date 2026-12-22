@@ -1121,3 +1121,29 @@ fn a_variable_after_an_uncertain_record_name_is_no_use_of_its_field() {
     let (found, _) = references(&mut session, &root, &df, at, false);
     assert_eq!(only_code(&found), [], "the variable of line 2 is no field");
 }
+
+/// One place of an include is a name that two databases hold in the first
+/// expansion, and `dba.acct` in the second.
+#[test]
+fn a_place_that_one_expansion_leaves_uncertain_stays_uncertain() {
+    let config = "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+        [workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n\
+        [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n";
+    let (_dir, root, mut session) = databases(
+        config,
+        &[
+            ("dba.df", ACCT),
+            ("dbb.df", ACCT),
+            ("f.i", "FIND FIRST {1}acct NO-LOCK.\n"),
+            ("a.p", "{f.i}\n{f.i dba.}\n"),
+        ],
+    );
+    let df = open_df(&mut session, &root.join("dba.df"), ACCT);
+    let at = position(ACCT, "\"acct\"", 0, 1);
+    let (found, logged) = references(&mut session, &root, &df, at, false);
+    assert_eq!(only_code(&found), [pair("f.i", 0)]);
+    assert!(
+        logged.iter().any(|line| line.contains("not certain")),
+        "{logged:?}"
+    );
+}

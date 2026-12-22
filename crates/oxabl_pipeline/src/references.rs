@@ -1798,7 +1798,12 @@ impl Navigation<'_, '_> {
                 |o: &Occurrence| (o.place.path.clone(), o.place.span.map(|s| (s.start, s.end)));
             key(a).cmp(&key(b)).then(b.declaration.cmp(&a.declaration))
         });
-        found.dedup_by(|later, kept| later.place == kept.place);
+        // One place of an include can be certain in one expansion and not in another.
+        found.dedup_by(|later, kept| {
+            let same = later.place == kept.place;
+            kept.uncertain |= same && later.uncertain;
+            same
+        });
         let unresolved = spelled.values().filter(|resolved| !**resolved).count();
         (found, unplaced, unresolved)
     }
