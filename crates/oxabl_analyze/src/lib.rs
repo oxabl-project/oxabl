@@ -83,6 +83,9 @@ pub use oxabl_preprocessor::{
     TextLossKind, UnresolvedInclude,
 };
 
+mod databases;
+
+use databases::{add_database_resolutions, symbol_database};
 use oxabl_ast::{NodeId, StmtList};
 use oxabl_common::{Diagnostic, Severity};
 use oxabl_semantic::{
@@ -152,6 +155,10 @@ pub const ENVELOPE_VERSION: u32 = 1;
 ///   that reads a sequence has a row whose `target` is the folded sequence
 ///   name, and a file that calls `DYNAMIC-NEXT-VALUE` or
 ///   `DYNAMIC-CURRENT-VALUE` has one whose `target` is `*`, for any sequence.
+///
+/// With two or more databases, a symbol row also has `database` and the
+/// document has `database_resolutions`. Both are additions, so no version
+/// changes, and a dump of one database has neither.
 fn section_versions() -> Value {
     let mut sections = Map::new();
     sections.insert("scopes".into(), json!(1));
@@ -180,7 +187,7 @@ pub fn dump_json(
         Vec::new()
     };
 
-    json!({
+    let mut dump = json!({
         "envelope": ENVELOPE_VERSION,
         "sections": section_versions(),
         "schema_revision": sem.schema_revision.raw(),
@@ -196,7 +203,9 @@ pub fn dump_json(
         "preproc": Value::Array(Vec::new()),
         "coverage": coverage_json(sem),
         "dependencies": dependencies_json(dependencies),
-    })
+    });
+    add_database_resolutions(&mut dump, sem);
+    dump
 }
 
 /// Produce the versioned JSON document, sourcing the `diagnostics` section
@@ -219,7 +228,7 @@ pub fn dump_json_with_diagnostics(
     collected: &CollectedDiagnostics,
     dependencies: &DependencySection,
 ) -> Value {
-    json!({
+    let mut dump = json!({
         "envelope": ENVELOPE_VERSION,
         "sections": section_versions(),
         "schema_revision": sem.schema_revision.raw(),
@@ -231,7 +240,9 @@ pub fn dump_json_with_diagnostics(
         "preproc": preproc_json(collected),
         "coverage": coverage_json(sem),
         "dependencies": dependencies_json(dependencies),
-    })
+    });
+    add_database_resolutions(&mut dump, sem);
+    dump
 }
 
 /// How many symbols the count-gated lint rules could not fully judge.
@@ -526,6 +537,9 @@ struct SymbolRow {
     /// of them — a hundred built-in rows do not need the key.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     supertypes: Vec<SupertypeRow>,
+    /// The database of a schema buffer or sequence, with two or more databases.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    database: Option<String>,
 }
 
 /// One name a class or interface header listed, plus its span in the file under
@@ -561,6 +575,7 @@ fn symbols_json(sem: &Semantic) -> Value {
                 data_type_source,
                 origin: symbol_origin(sem, id, sym),
                 supertypes: supertype_rows(sem, id),
+                database: symbol_database(sem, sym),
             }
         })
         .collect();

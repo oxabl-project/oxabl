@@ -10,7 +10,7 @@ use oxabl_schema::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::{SemanticLookup, SequenceDatabase, SequenceOperand};
+use crate::{SemanticLookup, SequenceDatabase, SequenceOperand, SymbolTable};
 
 /// What one use of a sequence name means.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,6 +319,65 @@ fn table_resolution(
         Lookup::None => answer
             .no_file
             .then(|| not_known(Candidates::new(), false, unknown)),
+    }
+}
+
+/// The `db.name`, folded, of each table and sequence that the side tables and
+/// the symbols of one file give, for a reader that has no schema.
+#[derive(Debug, Default)]
+pub struct QualifiedKeys {
+    pub tables: FxHashMap<TableId, OxablAtom>,
+    pub sequences: FxHashMap<SequenceId, OxablAtom>,
+}
+
+impl QualifiedKeys {
+    /// Empty with one database.
+    pub(crate) fn of(schema: &Schema, records: &ResolveRecords, symbols: &SymbolTable) -> Self {
+        let mut keys = Self::default();
+        if !schema.is_multi() {
+            return keys;
+        }
+        let mut table = |id: TableId| {
+            keys.tables
+                .entry(id)
+                .or_insert_with(|| schema.qualified_key(id).clone());
+        };
+        let answers = records
+            .table_resolutions
+            .values()
+            .chain(records.operand_resolutions.values());
+        for (resolution, _) in answers {
+            match resolution {
+                TableResolution::One(id) | TableResolution::Uncertain { best: id, .. } => {
+                    table(*id);
+                }
+                TableResolution::Ambiguous { candidates, .. }
+                | TableResolution::NotKnown { candidates, .. } => {
+                    candidates.iter().for_each(|&id| table(id));
+                }
+            }
+        }
+        symbols
+            .iter()
+            .filter_map(|(_, symbol)| symbol.table_id)
+            .for_each(&mut table);
+        let mut sequence = |id: SequenceId| {
+            keys.sequences
+                .entry(id)
+                .or_insert_with(|| schema.qualified_sequence_key(id).clone());
+        };
+        for (resolution, _) in records.sequence_resolutions.values() {
+            match resolution {
+                SequenceResolution::One(id) | SequenceResolution::Uncertain { best: id, .. } => {
+                    sequence(*id);
+                }
+                SequenceResolution::Ambiguous { candidates, .. }
+                | SequenceResolution::NotKnown { candidates, .. } => {
+                    candidates.iter().for_each(|&id| sequence(id));
+                }
+            }
+        }
+        keys
     }
 }
 

@@ -50,7 +50,7 @@ pub use check::check_pass;
 pub use coercion::{
     ClassLattice, Reach, assignable, assignable_strict, is_narrowing_warning, widen_primitive,
 };
-pub use database_names::{ResolveRecords, SequenceResolution, TableResolution};
+pub use database_names::{QualifiedKeys, ResolveRecords, SequenceResolution, TableResolution};
 pub use diagnostics::{SEM0001, SEM0002, SEM0003, SEM0004};
 pub use dotnet::{DotnetExpr, DotnetMemberRef, DotnetRole};
 pub use index::{
@@ -405,6 +405,9 @@ pub struct Semantic {
     /// no database: a database or an alias `x` that a later layout adds could
     /// take the name. Empty with one database.
     pub field_qualifiers: rustc_hash::FxHashSet<oxabl_lexer::oxabl_atom::OxablAtom>,
+    /// The `db.name` of each id of the tables above and of the symbols. Empty
+    /// with one database.
+    pub qualified_keys: QualifiedKeys,
 }
 
 /// A written name of a schema table or field, for a reader that counts uses.
@@ -471,7 +474,9 @@ fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool
         let check_diags = check_pass(program, ctx, &scope_tree, &symbols, &references, &mut types);
         diagnostics.extend(check_diags);
     }
+    let qualified_keys = QualifiedKeys::of(ctx.schema, &records, &symbols);
     Semantic {
+        qualified_keys,
         scope_tree,
         symbols,
         references,
