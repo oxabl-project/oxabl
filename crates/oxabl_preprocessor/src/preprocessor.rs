@@ -3093,8 +3093,7 @@ impl ProcessContext<'_> {
                 b'~' => i += 1,
                 b'"' | b'\'' if quote == Some(bytes[i]) => quote = None,
                 b'"' | b'\'' if quote.is_none() => quote = Some(bytes[i]),
-                b'{' if i + 1 < bytes.len()
-                    && include_ref_start(bytes, i)
+                b'{' if include_ref_start(bytes, i)
                     && let Some(close) = braces.find(inner, i)
                     // In quotes it is a string, and a name that is itself
                     // built may be empty: either stays text when it names no

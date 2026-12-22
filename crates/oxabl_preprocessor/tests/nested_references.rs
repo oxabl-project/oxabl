@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use oxabl_common::FileId;
+use oxabl_common::{FileId, FileSpan};
 use oxabl_preprocessor::{PreprocessedFile, Preprocessor};
 use oxabl_workspace::InMemoryFileSystem;
 
@@ -26,6 +26,9 @@ const FILES: &[(&str, &str)] = &[
     ("y.i", "{x.i}"),
     ("cycle.i", "{one.i {cycle.i}}"),
     ("table.i", "{one.i {&t-{&b}}}"),
+    ("noarg.i", "nothing"),
+    ("l2.i", "second"),
+    ("remark.i", "text /* {x.i} */"),
 ];
 
 const NAMES: &str = "&SCOPED-DEFINE b br1\n&SCOPED-DEFINE f-br1 x y\n";
@@ -212,4 +215,71 @@ fn a_string_include_in_a_branch_that_is_not_taken_is_still_looked_up() {
         .collect();
     // The compiler reads the file, so it is an input of this compile.
     assert_eq!(skipped, [("x.i", false)]);
+}
+
+/// The text at `site` in `source`.
+fn written(source: &str, site: FileSpan) -> &str {
+    assert_eq!(site.file, FileId::new(1), "{site:?}");
+    &source[site.span.start as usize..site.span.end as usize]
+}
+
+#[test]
+fn a_missing_include_inside_a_reference_is_placed_where_it_is_written() {
+    for source in [
+        "MESSAGE {one.i {missing.i}}.",
+        "x = 1.\nMESSAGE { \t\n  one.i a  {missing.i} b}.",
+        "{noarg.i \"é\" {missing.i} {x.i}}",
+    ] {
+        let result = preprocess(source);
+        let places: Vec<&str> = result
+            .unresolved_includes
+            .iter()
+            .map(|include| written(source, include.site))
+            .collect();
+        assert_eq!(places, ["{missing.i}"], "for {source:?}");
+        assert_eq!(codes(&result), ["PREPROC007"], "for {source:?}");
+        assert_eq!(written(source, result.diagnostics[0].span), "{missing.i}");
+    }
+}
+
+#[test]
+fn a_line_number_in_a_nested_reference_is_the_line_of_that_reference() {
+    assert_text(
+        "MESSAGE {one.i\n{l{&LINE-NUMBER}.i}}.",
+        "MESSAGE MESSAGE <second>..",
+    );
+}
+
+#[test]
+fn a_tilde_keeps_a_nested_reference_from_being_read() {
+    // The first `{` never closes on its own, so the one after the `~` stands
+    // in the text of the reference. `noarg.i` uses no argument.
+    assert_text("{noarg.i {1 ~{missing.i}}", "nothing");
+}
+
+#[test]
+fn a_quoted_argument_ends_at_its_own_quote() {
+    // Each missing file stands outside quotes, so it is reported.
+    for source in [
+        "{noarg.i \"a\" {missing.i}}",
+        "{noarg.i 'a' {missing.i}}",
+        "{noarg.i \"it's\" {missing.i}}",
+        "{noarg.i 'say \"' {missing.i}}",
+        // `~"` is a quote of the text and ends nothing.
+        "{noarg.i \"say ~\"\" {missing.i}}",
+    ] {
+        assert_eq!(codes(&preprocess(source)), ["PREPROC007"], "for {source:?}");
+    }
+}
+
+#[test]
+fn a_comment_of_an_include_inside_a_reference_stays_a_comment() {
+    let result = preprocess("{noarg.i {remark.i}}");
+    let mut names: Vec<&str> = result
+        .resolved_includes
+        .iter()
+        .map(|include| include.name.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["noarg.i", "remark.i"]);
 }
