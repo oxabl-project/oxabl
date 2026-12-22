@@ -143,11 +143,11 @@ mod unix {
         let dir = tempfile::tempdir().unwrap();
         let workspace = open(dir.path(), &table(&["touch", "{db}.db"])).unwrap();
         let made = ScratchDb::create(&workspace, &Cancel::new()).expect("the create command works");
-        let target = made.target().clone();
+        let target = made.target().paths()[0].to_string();
         let directory = made.dir().to_path_buf();
         assert!(directory.starts_with(scratch_dir(&workspace)));
-        assert!(Path::new(&format!("{}.db", target.db)).is_file());
-        assert_eq!(Path::new(&target.db), directory.join("db"));
+        assert!(Path::new(&format!("{target}.db")).is_file());
+        assert_eq!(Path::new(&target), directory.join("db"));
         let mode = fs::metadata(&directory).unwrap().permissions();
         assert_eq!(
             std::os::unix::fs::PermissionsExt::mode(&mode) & 0o077,
@@ -261,7 +261,7 @@ mod unix {
 
         assert_eq!(second.stale(), [OLD_A], "only the abandoned directory");
         assert!(first.dir().is_dir(), "the directory of a live run stays");
-        assert!(Path::new(&format!("{}.db", first.target().db)).is_file());
+        assert!(Path::new(&format!("{}.db", first.target().paths()[0])).is_file());
         assert_ne!(first.dir(), second.dir());
         let listed = scratch::remove_stale(&workspace.settings.state_dir).unwrap();
         assert!(listed.is_empty(), "both runs are live: {listed:?}");

@@ -26,5 +26,5 @@ pub mod startup;
 pub use cancel::Cancel;
 pub use error::{PoolError, WorkerError};
 pub use pool::{Pool, PoolSpec, StartTiming, Started};
-pub use schema_dump::{DfError, Load, SchemaDir, ScratchTarget};
+pub use schema_dump::{DfError, Load, SchemaDir, ScratchDatabase, ScratchTarget};
 pub use slot::{Definitions, Job, Restart, View, Worker};

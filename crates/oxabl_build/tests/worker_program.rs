@@ -60,11 +60,11 @@ fn any_other_compile_part_stands_for_itself_in_the_key() {
 #[test]
 fn the_program_is_the_header_and_the_five_parts_in_order() {
     let text = source();
-    assert!(text.starts_with("/* oxabl-worker protocol 1 */\n"));
+    assert!(text.starts_with("/* oxabl-worker protocol 2 */\n"));
     assert_eq!(
         text,
         format!(
-            "/* oxabl-worker protocol 1 */\n{COMPILE_PART}{VIEW_PART}{STARTUP_PART}{SCHEMA_PART}{DRIVER_PART}"
+            "/* oxabl-worker protocol 2 */\n{COMPILE_PART}{VIEW_PART}{STARTUP_PART}{SCHEMA_PART}{DRIVER_PART}"
         )
     );
     assert_eq!(hash(), blake3::hash(text.as_bytes()));

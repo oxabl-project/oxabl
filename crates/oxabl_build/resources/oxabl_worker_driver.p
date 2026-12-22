@@ -19,8 +19,9 @@ DEFINE VARIABLE giPart     AS INTEGER   NO-UNDO.
 DEFINE VARIABLE giParts    AS INTEGER   NO-UNDO.
 DEFINE VARIABLE glQuit     AS LOGICAL   NO-UNDO.
 DEFINE VARIABLE giMsgs     AS INTEGER   NO-UNDO.
-/* The path of the scratch database that oxabl named this worker for with
-   SCRATCH, or empty. The schema part loads a .df file only while it is set. */
+/* The scratch databases that oxabl named this worker for with SCRATCH: the
+   logical name and the path of each, joined by tabs, or empty. The schema part
+   loads a .df file only while it is set. */
 DEFINE VARIABLE gcScratch  AS CHARACTER NO-UNDO INITIAL "".
 
 /* The canonical text of the entry being built: gcBuf collects pieces and is
@@ -341,7 +342,7 @@ PROCEDURE hello:
         RUN startup(pcStartup, pcDir, pcEntries, OUTPUT lOk).
         IF NOT lOk THEN RETURN.
     END.
-    RUN sendLine("HELLO" + gcTab + "1" + gcTab + toWire(pcToken)).
+    RUN sendLine("HELLO" + gcTab + "2" + gcTab + toWire(pcToken)).
 
     cDlc = OS-GETENV("DLC").
     IF cDlc = ? THEN cDlc = "".
@@ -1566,7 +1567,7 @@ PROCEDURE dispatch:
     cType = ENTRY(2, pcLine, gcTab).
     CASE cType:
         WHEN "HELLO" THEN DO:
-            IF fromWire(ENTRY(3, pcLine, gcTab)) <> "1" THEN
+            IF fromWire(ENTRY(3, pcLine, gcTab)) <> "2" THEN
                 RUN failWith("unsupported protocol version " + fromWire(ENTRY(3, pcLine, gcTab))).
             ELSE
                 RUN hello(fromWire(ENTRY(4, pcLine, gcTab)),
@@ -1592,7 +1593,7 @@ PROCEDURE dispatch:
         WHEN "COMPILE" THEN RUN compileRequest(pcLine).
         WHEN "VIEW" THEN RUN viewRequest(pcLine).
         WHEN "SCRATCH" THEN DO:
-            gcScratch = fromWire(ENTRY(4, pcLine, gcTab)).
+            gcScratch = wireTail(pcLine, 4).
             RUN sendLine("OK" + gcTab + toWire(fromWire(ENTRY(3, pcLine, gcTab)))).
         END.
         WHEN "DUMPDF" THEN

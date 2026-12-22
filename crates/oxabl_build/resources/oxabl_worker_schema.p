@@ -20,8 +20,8 @@
 
    A dump leaves the alias DICTDB as it found it. A load never reaches a
    database of the project: it runs only when oxabl named this worker a scratch
-   worker, and the one connected database is the one that oxabl made: its
-   physical name is the path that SCRATCH gave. */
+   worker, and each connected database is one that oxabl made: its logical and
+   physical name are a pair that SCRATCH gave. */
 
 DEFINE STREAM sSchemaErr.
 
@@ -101,23 +101,34 @@ PROCEDURE dumpDf:
     piBytes = FILE-INFO:FILE-SIZE.
 END PROCEDURE.
 
-/* Why this worker may not load a .df file, or empty when it may: oxabl did not
-   name it a scratch worker, or the connected databases are not exactly the
-   one scratch database that pcScratch names. */
+/* Why this worker may not load a .df file into pcLdb, or empty when it may:
+   oxabl did not name it a scratch worker, or the connected databases are not
+   exactly the scratch databases that pcScratch names, or pcLdb is none of
+   them. pcScratch holds the logical name and the path of each database, joined
+   by CHR(9), in the order of connection. */
 PROCEDURE scratchRefusal:
     DEFINE INPUT  PARAMETER pcLdb     AS CHARACTER NO-UNDO.
     DEFINE INPUT  PARAMETER pcScratch AS CHARACTER NO-UNDO.
     DEFINE OUTPUT PARAMETER pcText    AS CHARACTER NO-UNDO.
 
+    DEFINE VARIABLE i      AS INTEGER NO-UNDO.
+    DEFINE VARIABLE lNamed AS LOGICAL NO-UNDO.
+
     pcText = "".
     IF pcScratch = "" THEN
         pcText = "this worker is not a scratch worker".
-    ELSE IF NUM-DBS <> 1 THEN
-        pcText = "a scratch worker connects exactly one database".
-    ELSE IF LDBNAME(1) <> pcLdb THEN
-        pcText = pcLdb + " is not the connected database".
-    ELSE IF dbPlain(PDBNAME(1)) <> dbPlain(pcScratch) THEN
-        pcText = pcLdb + " is not the scratch database".
+    ELSE IF NUM-ENTRIES(pcScratch, CHR(9)) <> NUM-DBS * 2 THEN
+        pcText = "the worker does not connect exactly the databases that SCRATCH named".
+    IF pcText <> "" THEN RETURN.
+    DO i = 1 TO NUM-DBS:
+        IF LDBNAME(i) <> ENTRY(2 * i - 1, pcScratch, CHR(9))
+           OR dbPlain(PDBNAME(i)) <> dbPlain(ENTRY(2 * i, pcScratch, CHR(9))) THEN DO:
+            pcText = LDBNAME(i) + " is not the scratch database".
+            RETURN.
+        END.
+        IF LDBNAME(i) = pcLdb THEN lNamed = TRUE.
+    END.
+    IF NOT lNamed THEN pcText = pcLdb + " is not a connected database".
 END PROCEDURE.
 
 /* Where prodict/load_df.p writes its error file: <ldb>.e in the working

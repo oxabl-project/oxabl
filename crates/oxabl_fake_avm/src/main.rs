@@ -34,19 +34,19 @@
 //! A fourth form makes a database: `oxabl_fake_avm --create-db <path>` writes the
 //! empty file `<path>.db`, as `prodb <path> empty` does, and fails with exit
 //! code 1 when `FAKE_AVM_CREATE_FAIL=1` or the file is there. A worker started
-//! with `--db <path>` after its program connects that database alone (single
-//! user), under the logical name that is the last part of the path (`--ld
-//! <name>` gives another, as `-ld` does), and fails when `<path>.db` is not
-//! there. `DUMPDF <req> <ldb> <file>` writes the
+//! with `--db <path>` after its program, once or more, connects those
+//! databases in this order (single user), each under the logical name that is
+//! the last part of its path (`--ld <name>` after its `--db` gives another, as
+//! `-ld` does), and fails when a `<path>.db` is not there. `DUMPDF <req> <ldb> <file>` writes the
 //! `.df` text of a database (the `df` of the environment file, or the text of
 //! `<path>.db` for a scratch database) and answers `DUMPED`, or `FAILED` when
-//! the database has a `dump_error` or is not connected. `SCRATCH <id> <path>`
-//! names the scratch database, and `LOADDF <req> <ldb> <file>` appends the
+//! the database has a `dump_error` or is not connected. `SCRATCH <id>
+//! (<ldb> <path>)...` names the scratch databases, and `LOADDF <req> <ldb> <file>` appends the
 //! text of the file to it and answers `LOADED`, `LOADERR` with the text after
 //! the first `FAKE-LOAD-ERROR` of the file (and loads nothing), or `FAILED`
-//! when the worker is not a scratch worker: `SCRATCH` was not sent, it
-//! connects more than one database, or `<ldb>` is not the one that `SCRATCH`
-//! named. `FAKE_AVM_NO_SCRATCH_CHECK=1` leaves that check out, and
+//! when the worker is not a scratch worker: `SCRATCH` was not sent, its
+//! databases are not the ones that `SCRATCH` named, or `<ldb>` is none of
+//! them. `FAKE_AVM_NO_SCRATCH_CHECK=1` leaves that check out, and
 //! `FAKE_AVM_EXIT_ON_DF=1` ends the worker on a dump or a load. A load that
 //! happens is `load <ldb>` in `FAKE_AVM_LOG`. A worker that had a `DUMPDF`
 //! logs `quit schema-dir present` or `gone` on `QUIT`, by whether the directory
@@ -150,7 +150,7 @@ use std::path::{Path, PathBuf};
 use model::Model;
 use session::Session;
 
-const HEADER: &str = "/* oxabl-worker protocol 1 */";
+const HEADER: &str = "/* oxabl-worker protocol 2 */";
 
 /// The program must exist, start with the header line and sit in a directory
 /// named after the BLAKE3 hash of its bytes.
@@ -252,13 +252,16 @@ fn main() {
         std::process::exit(2);
     };
     let mut env_file = std::env::var_os("FAKE_AVM_ENV").map(PathBuf::from);
-    let mut scratch_db = None;
-    let mut logical_name = None;
+    let mut scratch_dbs: Vec<(String, Option<String>)> = Vec::new();
     while let Some(arg) = args.next() {
         match (arg.as_str(), args.next()) {
             ("--env", Some(file)) => env_file = Some(PathBuf::from(file)),
-            ("--db", Some(path)) => scratch_db = Some(path),
-            ("--ld", Some(name)) => logical_name = Some(name),
+            ("--db", Some(path)) => scratch_dbs.push((path, None)),
+            ("--ld", Some(name)) if !scratch_dbs.is_empty() => {
+                if let Some((_, ldb)) = scratch_dbs.last_mut() {
+                    *ldb = Some(name);
+                }
+            }
             ("--build-id", Some(id)) => note_build_id(&id),
             _ => {
                 eprintln!("unknown argument {arg}");
@@ -277,8 +280,8 @@ fn main() {
             std::process::exit(2);
         }
     };
-    if let Some(path) = scratch_db
-        && let Err(message) = schema_df::connect_scratch(&mut model, &path, logical_name.as_deref())
+    if !scratch_dbs.is_empty()
+        && let Err(message) = schema_df::connect_scratch(&mut model, &scratch_dbs)
     {
         eprintln!("{message}");
         std::process::exit(2);
@@ -293,7 +296,7 @@ fn main() {
         faults,
         compiler: compile::Compiler::default(),
         raw_requests: 0,
-        scratch: None,
+        scratch: Vec::new(),
         dump_dir: None,
     };
     let stdin = io::stdin();

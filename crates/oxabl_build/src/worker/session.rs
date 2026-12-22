@@ -56,9 +56,9 @@ pub struct Session {
     pub(super) cancel: Cancel,
     pub codec: Codec,
     next_id: u64,
-    /// The scratch database that oxabl named to this worker with `SCRATCH`:
-    /// the one place a `.df` file may be loaded into.
-    pub(super) scratch: Option<super::schema_dump::Named>,
+    /// The logical names of the scratch databases that oxabl named to this
+    /// worker with `SCRATCH`: the only places a `.df` file may be loaded into.
+    pub(super) scratch: Vec<String>,
 }
 
 fn is_hex64(text: &str) -> bool {
@@ -115,7 +115,7 @@ impl Session {
             cancel: cancel.clone(),
             codec: Codec::utf8(),
             next_id: 1,
-            scratch: None,
+            scratch: Vec::new(),
         })
     }
 

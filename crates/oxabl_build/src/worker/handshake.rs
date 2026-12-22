@@ -6,7 +6,7 @@ use oxabl_workspace::PreprocessorConfig;
 
 use super::codec::Codec;
 use super::error::WorkerError;
-use super::frame::{Reply, Request};
+use super::frame::{PROTOCOL_VERSION, Reply, Request};
 use super::session::Session;
 use super::startup::StartupSpec;
 use crate::key::predefined::{self, Disagreement};
@@ -122,9 +122,9 @@ fn expect_hello(
             version,
             token: echoed,
         } => {
-            if version != "1" {
+            if version != PROTOCOL_VERSION {
                 return Err(protocol(format!(
-                    "the worker speaks protocol version {version}, oxabl speaks 1"
+                    "the worker speaks protocol version {version}, oxabl speaks {PROTOCOL_VERSION}"
                 )));
             }
             if echoed != token {

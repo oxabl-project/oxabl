@@ -250,7 +250,7 @@ impl ScratchDb {
         };
         drop(registry);
         let mut made = ScratchDb {
-            target: ScratchTarget {
+            target: ScratchTarget::One {
                 db: dir.join("db").to_string_lossy().into_owned(),
             },
             dir,
@@ -269,7 +269,7 @@ impl ScratchDb {
     ) -> Result<(), ScratchError> {
         let argv = command::expand_values(
             &workspace.config.build.scratch.create,
-            &[("db", self.target.db.clone())],
+            &[("db", self.dir.join("db").to_string_lossy().into_owned())],
         )
         .map_err(|message| {
             ScratchError::NotConfigured(format!("[build.scratch].create {message}"))

@@ -112,7 +112,7 @@ Oxabl to the worker:
 
 | Type | Fields | Meaning |
 | --- | --- | --- |
-| `HELLO` | `version` `token` [`startup` `dir` `entry`...] | Start of the session. `version` is `1`. `token` is 32 random hex digits. `startup`, only when `[build.workers].startup` is set, is the path of the startup program as configured, ASCII. `dir` after it is the private directory for the worker's copy of the program (`<state>/startup`, as the worker spells it, ASCII; oxabl made it with mode 0700). Each `entry` after it is one entry of the PROPATH that the program runs on, ASCII, with `$DLC` as in a `PROPATH` request; none means the session's own PROPATH. The worker runs the program before it answers ([The startup program](#the-startup-program)). |
+| `HELLO` | `version` `token` [`startup` `dir` `entry`...] | Start of the session. `version` is `2`. `token` is 32 random hex digits. `startup`, only when `[build.workers].startup` is set, is the path of the startup program as configured, ASCII. `dir` after it is the private directory for the worker's copy of the program (`<state>/startup`, as the worker spells it, ASCII; oxabl made it with mode 0700). Each `entry` after it is one entry of the PROPATH that the program runs on, ASCII, with `$DLC` as in a `PROPATH` request; none means the session's own PROPATH. The worker runs the program before it answers ([The startup program](#the-startup-program)). |
 | `SCHEMA` | `ldb` `part` `parts` | Image the share `part` (from 0) of `parts` of one database ([Schema image](#schema-image)). |
 | `RAWDIGEST` | `ldb` `part` `parts` `buckets` | Make the share `part` (from 0) of `parts` of the raw digest of one database, in `buckets` pieces ([Raw digest](#raw-digest)). |
 | `FINGERPRINT` | `ldb` | Report the fingerprint of one database. |
@@ -125,7 +125,7 @@ Oxabl to the worker:
 | `COMPILE` | `req` `propath-id` `options-id` `stage` `xref` `debug-list` `listing` `count` | Start a request. `xref` is `none`, `xref` or `xref-xml` (slice 7 adds `private`, a private text `XREF` for verification). `debug-list` and `listing` are `0` or `1`. `count` `UNIT` lines follow. `stage` is relative to the worker root and starts with `./` (see [Compiling](#compiling)). |
 | `UNIT` | `req` `compile-name` | One unit of the request, in compile order. |
 | `VIEW` | `req` `propath-id` `options-id` `stage` `kind` `unit` | Compile one unit to make a view of it and no r-code ([compile-views.md](../compile-views.md)). `kind` is `listing`, `debug-list`, `xref`, `xref-xml`, `preprocess` or `syntax` (the messages only; the worker compiles it with `LISTING`, because a bare compile aborts with error 468 when the r-code of the source exists). The answer is `MSG` lines, one `DONE` and `END`, as for `COMPILE`. The output file is `<stage>/out/<kind>/<unit>.out`. `stage` starts with `./`, as for `COMPILE`. |
-| `SCRATCH` | `id` `path` | Names the scratch database of a scratch worker ([Dump and load](#dump-and-load)). Only a worker that `oxabl build` started with `[build.scratch].command` gets it. The worker keeps `path` and answers `OK <id>`. |
+| `SCRATCH` | `id` `ldb` `path` [`ldb` `path`...] | Names the scratch databases of a scratch worker ([Dump and load](#dump-and-load)): one pair of logical name and path for each, in the order of connection. Only a worker that `oxabl build` started with `[build.scratch].command` gets it. The worker keeps the pairs and answers `OK <id>`. |
 | `DUMPDF` | `req` `ldb` `file` | Dump the schema of the connected database `ldb` to the worker-side `.df` file `file`. |
 | `LOADDF` | `req` `ldb` `file` | Load the worker-side `.df` file `file` into the scratch database `ldb`. Refused unless the worker is a scratch worker. |
 | `PING` | `n` | Liveness. |
@@ -172,12 +172,12 @@ protocol line` and quits. Every family of lines that has a body ends in a count 
 
 ## Handshake
 
-1. Oxabl starts the command and sends `HELLO 1 <token>`, with the startup program as a third
+1. Oxabl starts the command and sends `HELLO 2 <token>`, with the startup program as a third
    field and its private directory as a fourth when a program is configured.
 2. With a startup program, the worker finds it (a path below its working directory first, then
    the PROPATH), copies and hashes it, answers `STARTUP begin <size> <sha256>` and runs the copy
    ([The startup program](#the-startup-program)).
-3. The worker answers `HELLO 1 <token>`, then one `ENV` line per field, then one `DB` line per
+3. The worker answers `HELLO 2 <token>`, then one `ENV` line per field, then one `DB` line per
    database, then `ENV-END`.
 4. Oxabl checks:
    - the version and the token are its own;
@@ -426,18 +426,21 @@ program ([Five parts](#five-parts)), the one part that creates an alias or runs 
   worker**: a worker that `oxabl build` started with `[build.scratch].command` for a database
   that it made in this run ([`[build.scratch]`](config.md#buildscratch)). Two checks hold it, and each
   one fails closed:
-  1. *Oxabl's.* After the handshake, oxabl reads the `DB` lines. A scratch worker must connect
-     exactly one database; otherwise the start fails with exit code 2 (`[build.scratch].command
-     is not a scratch worker`) and oxabl sends no `SCRATCH` and no `LOADDF`. Only then does it send
-     `SCRATCH <id> <path>`, with the path of the database it made. The client sends `LOADDF` only
-     on a session that got `SCRATCH`, and only for the one database that the handshake named
+  1. *Oxabl's.* After the handshake, oxabl reads the `DB` lines. A scratch worker of one database
+     must connect exactly one database, under any logical name. A scratch worker of several must
+     connect exactly them, each under its logical name (ASCII case ignored) and in the order of
+     `[workspace.preprocessor] databases`. Otherwise the start fails with exit code 2
+     (`[build.scratch].command is not a scratch worker`) and oxabl sends no `SCRATCH` and no
+     `LOADDF`. Only then does it send `SCRATCH`, with a pair of logical name and path for each
+     database it made; the logical name is the one of the `DB` line. The client sends `LOADDF`
+     only on a session that got `SCRATCH`, and only for a database of those pairs
      (`DfError::NotScratch` otherwise). A worker of a build's own pool never gets `SCRATCH`.
-  2. *The worker's.* On `LOADDF` the worker refuses, with `FAILED`, unless `SCRATCH` named a path
-     (the worker is a scratch worker), `NUM-DBS` is 1, `LDBNAME(1)` is `<ldb>` and `PDBNAME(1)`
-     is the path of `SCRATCH`, compared with slashes and without a trailing `.db`. The `DB`
-     lines carry no physical path, so this check is the one that tells a project database from
-     the scratch database: a scratch command that connects one database of the project passes
-     the first check and stops at the second.
+  2. *The worker's.* On `LOADDF` the worker refuses, with `FAILED`, unless `SCRATCH` named pairs
+     (the worker is a scratch worker), there are `NUM-DBS` pairs, each `LDBNAME(i)` and
+     `PDBNAME(i)` are those of pair `i`, and `<ldb>` is one of the names. Paths are compared with
+     slashes and without a trailing `.db`. The `DB` lines carry no physical path, so this check
+     is the one that tells a project database from a scratch database: a scratch command that
+     connects one database of the project passes the first check and stops at the second.
 - **`LOADDF <req> <ldb> <file>`.** Past both checks, the worker makes `DICTDB` for `<ldb>`, runs
   `prodict/load_df.p (<file>)`, puts `DICTDB` back, and answers `LOADED <req>`, or
   `LOADERR <req> <text>` with the text of the error file. The worker looks for the error file as
@@ -648,7 +651,7 @@ The program has these parts. Each is one internal procedure.
 ### Five parts
 
 The program is five files that oxabl joins into one text: a header line
-(`/* oxabl-worker protocol 1 */`), the **compile part**
+(`/* oxabl-worker protocol 2 */`), the **compile part**
 (`resources/oxabl_worker_compile.p`), the **view part**
 (`resources/oxabl_worker_view.p`), the **startup part**
 (`resources/oxabl_worker_startup.p`), the **schema part**

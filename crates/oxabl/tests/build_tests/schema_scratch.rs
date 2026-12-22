@@ -18,7 +18,7 @@ use oxabl::build::worker::program;
 use oxabl::build::worker::random::token;
 use oxabl::build::worker::session::{Session, SpawnSpec};
 use oxabl::build::worker::{
-    Cancel, DfError, Load, Pool, PoolError, PoolSpec, SchemaDir, ScratchTarget,
+    Cancel, DfError, Load, Pool, PoolError, PoolSpec, SchemaDir, ScratchDatabase, ScratchTarget,
 };
 
 use super::schema_workers::{
@@ -177,9 +177,16 @@ impl Raw {
         self.session.recv(Instant::now() + TIMEOUT).unwrap()
     }
 
-    fn name_scratch(&mut self, path: &str) {
+    fn name_scratch(&mut self, pairs: &[(&str, &str)]) {
+        let pairs: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(ldb, path)| (ldb.to_string(), path.to_string()))
+            .collect();
         self.session
-            .send(&Request::Scratch { id: 5, path })
+            .send(&Request::Scratch {
+                id: 5,
+                pairs: &pairs,
+            })
             .unwrap();
         let reply = self.session.recv(Instant::now() + TIMEOUT).unwrap();
         assert!(matches!(reply, Reply::Ok { .. }), "{reply:?}");
@@ -205,13 +212,13 @@ fn a_worker_refuses_a_loaddf_unless_it_is_the_scratch_worker() {
     let mut plain = raw_worker(&workspace, &config, &spec, "raw-plain", &[]);
     assert!(refusal(plain.load("ledger")).contains("not a scratch worker"));
     // SCRATCH names a path, but the worker connects two databases.
-    plain.name_scratch("/some/where/s1");
-    assert!(refusal(plain.load("ledger")).contains("exactly one database"));
+    plain.name_scratch(&[("ledger", "/some/where/s1")]);
+    assert!(refusal(plain.load("ledger")).contains("exactly the databases"));
     plain.session.kill();
 
     // A scratch worker: one database, the one that SCRATCH named.
     let scratch = ScratchDb::create(&config, &Cancel::new()).unwrap();
-    let target = scratch.target().db.clone();
+    let target = scratch.target().paths()[0].to_string();
     let mut worker = raw_worker(
         &workspace,
         &config,
@@ -220,10 +227,12 @@ fn a_worker_refuses_a_loaddf_unless_it_is_the_scratch_worker() {
         &["--db".into(), target.clone()],
     );
     assert!(refusal(worker.load("db")).contains("not a scratch worker"));
-    worker.name_scratch("/another/database");
+    worker.name_scratch(&[("db", "/another/database")]);
     assert!(refusal(worker.load("db")).contains("not the scratch database"));
-    worker.name_scratch(&target);
-    assert!(refusal(worker.load("ledger")).contains("not the connected database"));
+    worker.name_scratch(&[("ledger", &target)]);
+    assert!(refusal(worker.load("db")).contains("not the scratch database"));
+    worker.name_scratch(&[("db", &target)]);
+    assert!(refusal(worker.load("ledger")).contains("not a connected database"));
     assert!(
         !fake_log(&workspace).contains("load "),
         "no refused load happened"
@@ -234,19 +243,127 @@ fn a_worker_refuses_a_loaddf_unless_it_is_the_scratch_worker() {
     worker.session.kill();
 }
 
+/// Two empty databases below the directory of `scratch`, as `create` makes
+/// them.
+fn two_databases(scratch: &ScratchDb) -> [String; 2] {
+    ["db0", "db1"].map(|name| {
+        let path = scratch.dir().join(name).to_string_lossy().into_owned();
+        fs::write(format!("{path}.db"), b"").unwrap();
+        path
+    })
+}
+
+#[test]
+fn a_worker_with_two_scratch_databases_refuses_every_pair_that_does_not_match() {
+    let workspace = workspace("");
+    let (config, spec) = open(&workspace);
+    let scratch = ScratchDb::create(&config, &Cancel::new()).unwrap();
+    let [first, second] = two_databases(&scratch);
+    let connect = [
+        "--db", &first, "--ld", "ledger", "--db", &second, "--ld", "stock",
+    ]
+    .map(str::to_string);
+    let mut worker = raw_worker(&workspace, &config, &spec, "raw-two", &connect);
+
+    worker.name_scratch(&[("ledger", &first)]);
+    assert!(refusal(worker.load("ledger")).contains("exactly the databases"));
+    for pairs in [
+        [("stock", second.as_str()), ("ledger", first.as_str())],
+        [("ledger", second.as_str()), ("stock", first.as_str())],
+        [("ledger", first.as_str()), ("stock", "/another/database")],
+        [("ledger", first.as_str()), ("audit", second.as_str())],
+    ] {
+        worker.name_scratch(&pairs);
+        let why = refusal(worker.load("ledger"));
+        assert!(why.contains("not the scratch database"), "{pairs:?}: {why}");
+    }
+    worker.name_scratch(&[("ledger", &first), ("stock", &second)]);
+    assert!(refusal(worker.load("audit")).contains("not a connected database"));
+    assert!(
+        !fake_log(&workspace).contains("load "),
+        "no refused load happened"
+    );
+    for ldb in ["ledger", "stock"] {
+        assert!(matches!(worker.load(ldb), Reply::Loaded { .. }), "{ldb}");
+        assert!(fake_log(&workspace).contains(&format!("load {ldb}")));
+    }
+    worker.session.kill();
+}
+
+#[test]
+fn a_scratch_command_connects_each_named_database_in_the_order_of_the_target() {
+    let workspace = workspace("");
+    let (config, spec) = open(&workspace);
+    let dir = schema_dir(&config);
+    let scratch = ScratchDb::create(&config, &Cancel::new()).unwrap();
+    let [first, second] = two_databases(&scratch);
+    let target = ScratchTarget::Named(vec![
+        ScratchDatabase {
+            ldb: "ledger".into(),
+            db: first,
+        },
+        ScratchDatabase {
+            ldb: "stock".into(),
+            db: second,
+        },
+    ]);
+    let start = |databases: &[&str]| {
+        let command = command_for("env.json", databases);
+        let command: Vec<&str> = command.iter().map(String::as_str).collect();
+        start_with_command(target.clone(), &spec, &command)
+    };
+
+    // `{db:<name>}` matches a name with ASCII case ignored.
+    let mut pool = start(&[
+        "--db",
+        "{db:Ledger}",
+        "--ld",
+        "ledger",
+        "--db",
+        "{db:stock}",
+        "--ld",
+        "stock",
+    ])
+    .expect("each scratch database, in order");
+    fs::write(dir.host_file("b.df"), STOCK).unwrap();
+    let loaded = pool.workers_mut()[0].load_df("Stock", &dir.worker_file("b.df"), TIMEOUT);
+    assert_eq!(loaded, Ok(Load::Loaded));
+    pool.shutdown();
+
+    let swapped = start(&[
+        "--db",
+        "{db:stock}",
+        "--ld",
+        "stock",
+        "--db",
+        "{db:ledger}",
+        "--ld",
+        "ledger",
+    ]);
+    let Err(PoolError::Config(why)) = swapped else {
+        panic!("DICTDB would be another database");
+    };
+    assert!(why.contains("[stock, ledger]"), "{why}");
+    for unknown in ["{db:audit}", "{db}"] {
+        let Err(PoolError::Config(why)) = start(&["--db", unknown]) else {
+            panic!("{unknown} names no scratch database");
+        };
+        assert!(why.contains("is not a placeholder"), "{why}");
+        assert!(why.contains("{db:stock}"), "it names the others: {why}");
+    }
+}
+
 /// The scratch worker started with `command` in place of the configured one:
 /// the pool, or why it did not start.
 fn start_with_command(
-    scratch: &ScratchDb,
+    target: ScratchTarget,
     spec: &PoolSpec,
     command: &[&str],
 ) -> Result<Pool, PoolError> {
     let mut wrong = spec.clone();
     wrong.command = command.iter().map(|arg| arg.to_string()).collect();
     wrong.count = 1;
-    wrong.scratch = Some(ScratchTarget {
-        db: scratch.target().db.clone(),
-    });
+    wrong.scratch = Some(target);
     Pool::start_one(&wrong, &Cancel::new()).map(|(pool, _, _)| pool)
 }
 
@@ -270,7 +387,7 @@ fn a_scratch_command_that_connects_the_project_databases_never_gets_a_scratch_or
     let wrong = command_for("env.json", &[]);
 
     let started = start_with_command(
-        &scratch,
+        scratch.target().clone(),
         &spec,
         &wrong.iter().map(String::as_str).collect::<Vec<_>>(),
     );
@@ -302,8 +419,8 @@ fn a_scratch_command_that_connects_one_project_database_is_stopped_by_the_worker
     let scratch = ScratchDb::create(&config, &Cancel::new()).unwrap();
     let one = command_for("env-one.json", &[]);
     let one: Vec<&str> = one.iter().map(String::as_str).collect();
-    let mut pool =
-        start_with_command(&scratch, &spec, &one).expect("one database passes oxabl's check");
+    let mut pool = start_with_command(scratch.target().clone(), &spec, &one)
+        .expect("one database passes oxabl's check");
     let dir = schema_dir(&config);
     fs::write(dir.host_file("a.df"), STOCK).unwrap();
 
@@ -328,7 +445,7 @@ fn a_scratch_command_that_connects_one_project_database_is_stopped_by_the_worker
     let unguarded = workspace(", FAKE_AVM_NO_SCRATCH_CHECK = \"1\"");
     let (config, spec) = open(&unguarded);
     let scratch = ScratchDb::create(&config, &Cancel::new()).unwrap();
-    let mut pool = start_with_command(&scratch, &spec, &one).unwrap();
+    let mut pool = start_with_command(scratch.target().clone(), &spec, &one).unwrap();
     let dir = schema_dir(&config);
     fs::write(dir.host_file("a.df"), STOCK).unwrap();
     let loaded = pool.workers_mut()[0].load_df("ledger", &dir.worker_file("a.df"), TIMEOUT);
@@ -345,7 +462,8 @@ fn the_logical_name_of_the_scratch_database_is_what_the_command_gives_it() {
     let scratch = ScratchDb::create(&config, &Cancel::new()).unwrap();
     let named = command_for("env.json", &["--db", "{db}", "--ld", "ledger"]);
     let named: Vec<&str> = named.iter().map(String::as_str).collect();
-    let mut pool = start_with_command(&scratch, &spec, &named).expect("a scratch worker");
+    let mut pool =
+        start_with_command(scratch.target().clone(), &spec, &named).expect("a scratch worker");
     let worker = &mut pool.workers_mut()[0];
     assert_eq!(worker.scratch_ldb(), Some("ledger"));
     fs::write(dir.host_file("a.df"), LEDGER).unwrap();
