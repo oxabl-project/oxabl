@@ -174,6 +174,11 @@ fn a_name_that_two_databases_hold_is_reported() {
             ("UNDERLINE", "UNDERLINE acct.k.", &["1:acct"]),
             ("frame", "DEFINE FRAME f acct.k.", &["1:acct"]),
             (
+                "frame name",
+                "FORM dba.onlya.x WITH FRAME acct.\nVIEW FRAME acct.",
+                SILENT,
+            ),
+            (
                 "MN10 can-find",
                 "DISPLAY CAN-FIND(FIRST acct).",
                 &["1:acct"],

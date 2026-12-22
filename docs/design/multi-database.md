@@ -204,6 +204,15 @@ The cases `U-*` of `multi_database.cases` ran these programs. "Opens" means that
 
 No run covered these: the pairs of nested block kinds beyond MB49 to MB65 and the cases that those steps leave as a `taint` (two weak marks, a mark after a strong one, the reach of a strong mark).
 
+### A name of two tables that something else also carries
+
+The cases `SH-*` of `multi_database.cases` give the name of a table that two databases hold to something else in the program. A variable, a parameter, a function, a procedure, a stream, a button, a handle, a block label, a preprocessor name, a property or a method of that name changes no answer: a record position is still 425 and `LINT0011` reports it, and a use of the other thing compiles with no finding. A temp-table, a buffer or a parameter buffer of that name, defined before the use, hides the two tables.
+
+Two differences remain, and neither gives a finding on a program that compiles:
+
+- A temp-table or a buffer of that name defined after the use does not hide the tables for the compiler (425). oxabl resolves the use to the later definition, as it does in a project with one database, so `LINT0011` misses it.
+- A frame name in `FORM` or `VIEW` that is also an ambiguous table is an entry of `operand_resolutions` (`Ambiguous`), because the text reader takes every word that could be a table. `LINT0011` does not read that entry, but `analyze` lists it, and the change consumers treat it as a use that is not known.
+
 ## Uncertainty propagates
 
 Eight rounds of review found one more case each of one class: a name whose resolution goes through a fact that oxabl does not have, and a consumer that answers as if it had it. One rule covers the class. Every other section applies it, and none states a case of its own.
@@ -739,6 +748,15 @@ A use found by step 2 depends on the tables of a database named `x` too: a new t
 - An ambiguous name gives only this finding. `LINT0001` and `LINT0003` stay silent on it and on the fields of its record, as the compiler gives 425 and stops.
 - The binding rules encode compile rules that only the opt-in test T10 checks against a real compiler. So T5 ships the rule with `Stability::Preview` and severity `warn`. T11 makes it stable with severity `error`, in a pull request that records a green T10 run on a real AVM. A project that already lists two databases whose stems match its files changes mode when the gate goes (T11): the milestone's pull request is a breaking change (`feat!`), and `docs/overview.md` says so.
 - The rule is in `crates/oxabl/skill/references/rules.md` (checked by `skill_rules`), with help text that names error 425 and 3589. The configuration codes `SCHEMA0040` to `SCHEMA0045` get rows there too, next to the other `SCHEMA` codes (T2).
+
+### The record of the compiler run
+
+`LINT0011` can be stable with severity `error`. The evidence is a green run of `multi_database.rs` and `multi_database_changes.rs` on OpenEdge 12.8.9.
+
+- Each program of `multi_database.cases` ran with its databases in both connection orders. oxabl reports no `LINT0011` on a program that the compiler compiles.
+- The run found two cases in which oxabl was wrong: a bound name took an abbreviation that only another table matches, and a bare field name that two tables also have was reported. Both are corrected, and their cases (`MN28-*`, `MN29-*`) are in the table.
+- The cases marked `425~` are misses: the compiler refuses the name and oxabl says nothing. A miss does not stop a build that would pass.
+- No run compared findings on a real project, because no project that was available uses more than one database. So the rate of false findings on real code is not measured: the evidence is the programs of the table.
 
 ## Every place that keys by table name
 
