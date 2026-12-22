@@ -564,6 +564,19 @@ fn a_use_that_no_longer_resolves_is_a_conflict_of_kind_breaks_and_fails() {
 }
 
 #[test]
+fn a_use_that_a_new_name_and_a_dropped_one_both_reach_is_one_row() {
+    let holds = |name: &str| table(name, &["a"], &[]);
+    let base = Side::new(
+        &["dba", "dbb"],
+        &[("dba.df", &holds("wzba")), ("dbb.df", &dbb())],
+    );
+    let head = replaced(&base, "dba.df", holds("wzbb"));
+    let ws = Workspace::new(&base, &head, &[("a.p", "FIND FIRST wzb.\n")]);
+    let (_, report) = ws.json();
+    assert_eq!(conflicts(&report).len(), 1, "{report:#}");
+}
+
+#[test]
 fn a_table_added_to_the_first_database_lists_the_names_that_dictdb_gives() {
     for (aliases, program) in [
         ("", "IF AVAILABLE dictdb.cust THEN MESSAGE 1."),

@@ -1147,6 +1147,15 @@ fn an_added_table_that_makes_a_written_prefix_ambiguous_conflicts_in_every_state
 }
 
 #[test]
+fn two_new_names_that_reach_one_use_are_two_conflicts() {
+    let after = form_schema(&[KEEP, HIST, ("acct-log", &["id"]), ("acct-type", &["id"])]);
+    let (_, form, _) = TABLE_FORMS[0];
+    let ws = Workspace::form(form);
+    let (_, json) = ws.check_against_old(&after, &[]);
+    assert_eq!(json["conflicts"].as_array().unwrap().len(), 2, "{json:#}");
+}
+
+#[test]
 fn a_drop_or_a_rename_of_a_field_lists_the_declaration_or_trigger_that_names_it() {
     let dropped = form_schema(&[KEEP, ("acct-hist", &["id"])]);
     let renamed = form_schema(&[KEEP, ("acct-hist", &["id", "code"])]);

@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use oxabl_schema::{KeyScope, LookupKind, Schema, TableId, fold_atom};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::UsageIndex;
 use super::index::{PlaceUsage, RowRef, count_row};
@@ -86,6 +86,33 @@ fn field_table(schema: &Schema, name: &str) -> Option<TableId> {
 
 /// The uses that the removal of names moves, with two or more databases.
 impl UsageIndex {
+    /// The uses that a change of names moves: one row for each new name that
+    /// reaches a use, then one for each use that only a removed table or
+    /// sequence moves.
+    pub fn change_conflicts(
+        &self,
+        old: &Schema,
+        new: &Schema,
+        added: &[NewName],
+        removed: &[NewName],
+    ) -> Vec<Conflict> {
+        let at = |conflict: &Conflict| {
+            let place = &conflict.place;
+            let field = conflict.name.field.is_some();
+            (
+                conflict.root.clone(),
+                place.path.clone(),
+                place.start,
+                field,
+            )
+        };
+        let mut out = self.abbreviation_conflicts(old, added);
+        let mut listed: FxHashSet<_> = out.iter().map(at).collect();
+        let removal = self.removal_conflicts(old, new, removed);
+        out.extend(removal.into_iter().filter(|c| listed.insert(at(c))));
+        out
+    }
+
     /// The uses that the change from `old` to `new`, which removes the tables
     /// and sequences of `removed`, moves: a use of a removed name, and a use
     /// that a removal frees for another object or makes ambiguous. One probe of

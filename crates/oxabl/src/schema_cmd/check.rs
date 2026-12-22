@@ -21,10 +21,11 @@ use oxabl_common::SourceMap;
 use oxabl_lint::SchemaObject;
 use oxabl_pipeline::schema_impact::{
     ChangedNames, RETYPED_REASON, affected, changed_names, changed_names_of_databases,
+    removed_names_of_databases,
 };
 use oxabl_pipeline::schema_lint::lint_df_files_with;
 use oxabl_pipeline::usage::{
-    Conflict, ConflictKind, NewName, PlaceLines, UsageIndex, UsageUses, resolve_table_name,
+    Conflict, ConflictKind, PlaceLines, UsageIndex, UsageUses, resolve_table_name,
 };
 use oxabl_pipeline::what_if::{FileOutcome, WhatIfInput, compare};
 use oxabl_pipeline::{
@@ -351,46 +352,11 @@ fn gather(workspace: &Workspace, base: &Base, change: &Change, jobs: usize, repo
 /// The uses whose meaning the change moves: by a new name, and, with two or
 /// more databases, by a dropped or renamed table or sequence.
 fn conflicts(index: &UsageIndex, base: &Schema, head: &Schema, change: &Change) -> Vec<Conflict> {
-    let mut removed = Vec::new();
-    for part in &change.parts {
-        let Some(database) = &part.database else {
-            continue;
-        };
-        let qualified = |name: &str| format!("{}.{}", fold(database), fold(name));
-        for table in &part.diff.tables {
-            if change_word(&table.change, &table.name).is_some() {
-                removed.push(NewName {
-                    table: qualified(old_name(&table.change, &table.name)),
-                    field: None,
-                    sequence: false,
-                });
-            }
-        }
-        for sequence in &part.diff.sequences {
-            if change_word(&sequence.change, &sequence.name).is_some() {
-                removed.push(NewName {
-                    table: qualified(old_name(&sequence.change, &sequence.name)),
-                    field: None,
-                    sequence: true,
-                });
-            }
-        }
-    }
-    let mut found = index.abbreviation_conflicts(base, &change.names.new_names());
-    found.extend(index.removal_conflicts(base, head, &removed));
-    // A use that a new name and a dropped one both reach is one row.
-    let mut seen = HashSet::new();
-    found.retain(|conflict| {
-        let place = &conflict.place;
-        let field = conflict.name.field.is_some();
-        seen.insert((
-            conflict.root.clone(),
-            place.path.clone(),
-            place.start,
-            field,
-        ))
-    });
-    found
+    let parts = change.parts.iter();
+    let removed = removed_names_of_databases(
+        parts.filter_map(|part| Some((part.database.as_deref()?, &part.diff))),
+    );
+    index.change_conflicts(base, head, &change.names.new_names(), &removed)
 }
 
 /// For each root, the names that a change of layout can move: its lookups and
