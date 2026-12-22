@@ -1728,6 +1728,7 @@
     "schema": "cargo run -p oxabl -- schema > schemas/oxabl.schema.json",
     "check": "tsc --noEmit",
     "test": "vitest run",
+    "bench": "vitest bench --run",
     "test:grammar": "vscode-tmgrammar-test \"test/grammar/cases/**/*.{p,df}\" && vscode-tmgrammar-snap \"test/grammar/snapshots/**/*.{p,cls,i,w,df}\"",
     "test:e2e": "node test/e2e/run.mjs",
     "package": "vsce package --no-dependencies"

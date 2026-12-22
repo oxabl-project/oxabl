@@ -1,47 +1,14 @@
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, extname, join, relative, resolve, sep } from "node:path";
+import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import * as vsctm from "vscode-textmate";
 import * as onig from "vscode-oniguruma";
+import { corpusFiles, repoRoot } from "./inputs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(here, "../../../..");
 const grammarPath = process.env.OXABL_GRAMMAR ?? resolve(here, "../../syntaxes/abl.tmLanguage.json");
-
-const LINE_BUDGET_MS = 50;
-const FILE_BUDGET_MS = 2000;
-// A line or file over its budget is timed again this many times, and its fastest time counts. A
-// pause of the machine (a collection, a busy runner) does not come back on each try; a slow
-// pattern does.
-const RETRIES = 5;
-const EXTENSIONS = new Set([".p", ".w", ".cls", ".i", ".v", ".abl"]);
-const SKIP_DIRS = new Set(["target", "node_modules"]);
-
-// Every ABL file under resources/ and under a tests/ directory of a crate.
-function corpusFiles(): string[] {
-  const found: string[] = [];
-  const walk = (dir: string, inTests: boolean) => {
-    for (const name of readdirSync(dir)) {
-      if (SKIP_DIRS.has(name)) continue;
-      const path = join(dir, name);
-      const stat = statSync(path);
-      if (stat.isDirectory()) {
-        walk(path, inTests || name === "tests");
-      } else if (inTests && EXTENSIONS.has(extname(name).toLowerCase())) {
-        found.push(path);
-      }
-    }
-  };
-  walk(join(repoRoot, "resources"), true);
-  const crates = join(repoRoot, "crates");
-  for (const name of readdirSync(crates)) {
-    const path = join(crates, name);
-    if (statSync(path).isDirectory()) walk(path, false);
-  }
-  return found.sort();
-}
 
 type Rule = Record<string, unknown>;
 
@@ -115,61 +82,21 @@ describe("corpus", () => {
     expect(files.length, `no ABL files found under ${repoRoot}`).toBeGreaterThan(0);
   });
 
-  it("tokenizes every file within the time budget", () => {
-    // The engine compiles its scanners on first use; time the steady state, not that start-up.
-    let warm = vsctm.INITIAL;
-    for (const line of ["/* c */ DEFINE VARIABLE a AS INTEGER NO-UNDO.", "&SCOPED-DEFINE x 1", 'x = "s":U + {&x}.']) {
-      warm = grammar.tokenizeLine(line, warm).ruleStack;
-    }
+  it("tokenizes every file", () => {
     const failures: string[] = [];
-    let slowest = { ms: 0, where: "" };
-    // The time of one line from the stack before it: the same work on each call.
-    const timeLine = (line: string, before: vsctm.StateStack) => {
-      const start = performance.now();
-      grammar.tokenizeLine(line, before);
-      return performance.now() - start;
-    };
-    const timeFile = (lines: string[]) => {
-      let stack = vsctm.INITIAL;
-      const start = performance.now();
-      for (const line of lines) stack = grammar.tokenizeLine(line, stack).ruleStack;
-      return performance.now() - start;
-    };
-    const fastest = (first: number, again: () => number) => {
-      let best = first;
-      for (let i = 0; i < RETRIES && best > 0; i++) best = Math.min(best, again());
-      return best;
-    };
     for (const file of files) {
       const name = relative(repoRoot, file).split(sep).join("/");
       const lines = readFileSync(file, "latin1").split(/\r?\n/);
       let stack = vsctm.INITIAL;
-      let failed = false;
-      const fileStart = performance.now();
       for (let n = 0; n < lines.length; n++) {
-        const before = stack;
-        const start = performance.now();
         try {
           stack = grammar.tokenizeLine(lines[n], stack).ruleStack;
         } catch (e) {
           failures.push(`${name}:${n + 1}: exception: ${(e as Error).message}`);
-          failed = true;
           break;
         }
-        let ms = performance.now() - start;
-        if (ms > LINE_BUDGET_MS) ms = fastest(ms, () => timeLine(lines[n], before));
-        if (ms > slowest.ms) slowest = { ms, where: `${name}:${n + 1} (${lines[n].length} chars)` };
-        if (ms > LINE_BUDGET_MS) {
-          failures.push(`${name}:${n + 1}: line took ${ms.toFixed(1)} ms at best of ${RETRIES + 1}, budget ${LINE_BUDGET_MS} ms`);
-        }
-      }
-      let fileMs = performance.now() - fileStart;
-      if (!failed && fileMs > FILE_BUDGET_MS) fileMs = fastest(fileMs, () => timeFile(lines));
-      if (fileMs > FILE_BUDGET_MS) {
-        failures.push(`${name}: file took ${fileMs.toFixed(0)} ms at best of ${RETRIES + 1}, budget ${FILE_BUDGET_MS} ms`);
       }
     }
-    console.log(`corpus: ${files.length} files, slowest line ${slowest.ms.toFixed(2)} ms at ${slowest.where}`);
     expect(failures, failures.join("\n")).toEqual([]);
   }, 300_000);
 });
