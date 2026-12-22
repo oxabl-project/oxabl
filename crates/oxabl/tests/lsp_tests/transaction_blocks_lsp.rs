@@ -841,6 +841,9 @@ fn a_cause_that_an_include_writes_is_placed_in_the_include() {
         ("upd.i".to_string(), json!({"line": 1, "character": 8})),
         "{answer:#}"
     );
+    // The include path "." must not stay in the URI.
+    let uri = written["causeFile"]["uri"].as_str().unwrap();
+    assert!(!uri.contains("/./"), "{uri}");
     // A cause that the file itself writes has no other file.
     let read = entry(&answer, "implicit", "FOR EACH customer EXCLUSIVE-LOCK");
     assert_eq!(read["causeFile"], Value::Null, "{read:#}");

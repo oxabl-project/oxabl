@@ -1561,8 +1561,9 @@ pub struct TransactionBlock {
     /// transaction, when it is in this file.
     #[serde(default)]
     pub cause_span: Option<ByteSpan>,
-    /// The cause, when another file wrote it: an include of this one, or the
-    /// root of a selected include context. `cause_span` is then absent.
+    /// The cause, when another file wrote it: an include of this one, or, in a
+    /// selected include context, an include inside this one. `cause_span` is
+    /// then absent.
     #[serde(default)]
     pub cause_file: Option<FilePlace>,
     /// The index, in [`TransactionBlocksResponse::blocks`], of the closest
