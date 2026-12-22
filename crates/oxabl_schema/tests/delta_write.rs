@@ -209,7 +209,7 @@ fn the_new_primary_index_is_set_before_the_old_one_is_dropped() {
     let text = delta_text(NEW_PRIMARY_A, NEW_PRIMARY_B, "");
     assert!(
         at(&text, "UPDATE PRIMARY INDEX \"mid\" ON \"t\"")
-            < at(&text, "DROP INDEX \"old\" ON \"t\""),
+            < at(&text, "DROP INDEX \"former\" ON \"t\""),
         "{text}"
     );
     // The new index is added with no `PRIMARY` and made primary after.
@@ -284,17 +284,17 @@ fn an_index_is_dropped_before_the_field_it_uses() {
 fn a_renamed_table_is_named_by_its_new_name_after_the_rename() {
     let a = include_str!("../fixtures/delta-write/rename-change/a.df");
     let b = include_str!("../fixtures/delta-write/rename-change/b.df");
-    let text = delta_text(a, b, "T,old,renamed\n");
+    let text = delta_text(a, b, "T,former,renamed\n");
     assert!(
-        text.starts_with("RENAME TABLE \"old\" TO \"renamed\"\n"),
+        text.starts_with("RENAME TABLE \"former\" TO \"renamed\"\n"),
         "{text}"
     );
     assert!(
         text.contains("UPDATE FIELD \"amount\" OF \"renamed\""),
         "{text}"
     );
-    assert!(!text.contains("OF \"old\""), "{text}");
-    assert!(!text.contains("ON \"old\""), "{text}");
+    assert!(!text.contains("OF \"former\""), "{text}");
+    assert!(!text.contains("ON \"former\""), "{text}");
 }
 
 // `UPDATE INDEX` cannot change the fields of an index ("Cannot add index field to
@@ -773,11 +773,12 @@ fn strip_hidden(text: &str) -> String {
 fn the_reverse_delta_with_reversed_hints_renames_and_without_them_drops() {
     let a = include_str!("../fixtures/delta-write/rename-change/a.df");
     let b = include_str!("../fixtures/delta-write/rename-change/b.df");
-    let (hints, _) = read_rename_hints("T,old,renamed\n");
+    let (hints, _) = read_rename_hints("T,former,renamed\n");
     let (sa, sb) = (load(&strip_hidden(a)), load(&strip_hidden(b)));
     let with = write_delta(&diff(&sb, &sa, &hints.reversed()), &sb, &sa, &options()).unwrap();
     assert!(
-        with.text.starts_with("RENAME TABLE \"renamed\" TO \"old\""),
+        with.text
+            .starts_with("RENAME TABLE \"renamed\" TO \"former\""),
         "{}",
         with.text
     );
@@ -907,7 +908,7 @@ fn a_long_chain_of_renames_is_ordered_from_its_end() {
 fn a_changed_area_is_not_written_unless_the_delta_is_physical() {
     let a = include_str!("../fixtures/delta-write/rename-change/a.df");
     let b = include_str!("../fixtures/delta-write/rename-change/b.df");
-    let text = delta_text(a, b, "T,old,renamed\n");
+    let text = delta_text(a, b, "T,former,renamed\n");
     assert!(!text.contains("AREA"), "{text}");
     assert!(text.contains("UPDATE FIELD \"amount\""), "{text}");
     assert_applies(a, &text, b);
@@ -917,7 +918,7 @@ fn a_changed_area_is_not_written_unless_the_delta_is_physical() {
 fn with_the_physical_option_a_changed_area_is_updated() {
     let a = include_str!("../fixtures/delta-write/rename-change/a.df");
     let b = include_str!("../fixtures/delta-write/rename-change/b.df");
-    let (hints, _) = read_rename_hints("T,old,renamed\n");
+    let (hints, _) = read_rename_hints("T,former,renamed\n");
     let (schema_a, schema_b) = (load(a), load(b));
     let text = write_delta_with(
         &diff(&schema_a, &schema_b, &hints),

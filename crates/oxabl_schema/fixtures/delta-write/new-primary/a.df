@@ -10,7 +10,7 @@ ADD FIELD "f2" OF "t" AS integer
 ADD FIELD "f3" OF "t" AS integer
   FORMAT ">>9"
 
-ADD INDEX "old" ON "t"
+ADD INDEX "former" ON "t"
   AREA "Data"
   UNIQUE
   PRIMARY
