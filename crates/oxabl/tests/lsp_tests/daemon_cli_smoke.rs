@@ -799,6 +799,48 @@ fn a_second_newer_client_joins_when_the_older_daemon_is_already_replaced() {
     assert!(exits_within(&mut old.child.0, Duration::from_secs(15)).is_some());
 }
 
+/// A released client tries three times in one process, and its editor starts it four
+/// more times. So one old window can start thirteen daemons while the newer client
+/// takes over, and the newer client outlasts all of them.
+#[test]
+fn a_newer_build_outlasts_every_daemon_one_older_window_can_start() {
+    let builds = TwoBuilds::new("lsp.takeover@1500");
+    let start_old = || {
+        let daemon = ChildGuard(launch_daemon_from(
+            &builds.old_binary,
+            &builds.root,
+            builds.cache.path(),
+        ));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while std::fs::read(&builds.registration_path)
+            .ok()
+            .and_then(|body| serde_json::from_slice::<Registration>(&body).ok())
+            .is_none_or(|registration| registration.pid != daemon.0.id())
+        {
+            assert!(Instant::now() < deadline, "the older daemon registers");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        daemon
+    };
+    let mut old = start_old();
+    let newer = builds.editor(&builds.new_binary);
+    for count in 1..13 {
+        assert!(
+            exits_within(&mut old.0, Duration::from_secs(15)).is_some(),
+            "older daemon {count} is stopped"
+        );
+        old = start_old();
+    }
+    assert!(
+        exits_within(&mut old.0, Duration::from_secs(15)).is_some(),
+        "the last older daemon is stopped"
+    );
+    let answer = newer.answer();
+    assert!(answer["result"]["capabilities"].is_object(), "{answer}");
+    let replacement = wait_for_registration(&builds.registration_path);
+    let _replacement = PidGuard(replacement.pid);
+}
+
 /// A marker of a newer build holds a start back only while its writer lives, so a
 /// take-over that ended half way never locks a root.
 #[test]

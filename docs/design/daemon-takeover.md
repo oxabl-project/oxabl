@@ -39,7 +39,7 @@ A client ends with it when the daemon of its root is strictly newer, or a marker
 
 ## A client that has no marker code
 
-A released build does not read the marker. It starts a daemon after its own was stopped, and it can win the lock. It never stops a newer daemon. So the newer client does not give up at the second older daemon: it stops up to `MAX_TAKEOVERS` (8) of them in one start, inside the shared limit of 60 s. VS Code starts a crashing server again at most 4 times in 3 minutes, so one old window is outlasted. Once the newer daemon holds the lock, the old client can only fail.
+A released build does not read the marker. It starts a daemon after its own was stopped, and it can win the lock. It never stops a newer daemon. So the newer client does not give up at the second older daemon: it stops up to `MAX_TAKEOVERS` (32) of them in one start, inside the shared limit of 60 s. A released client tries 3 times in one process and can start a daemon on each try, and VS Code starts a crashing server again at most 4 times in 3 minutes. So one old window starts at most 13 daemons, and two old windows are outlasted. Once the newer daemon holds the lock, the old client can only fail.
 
 ## The guard against a loop
 

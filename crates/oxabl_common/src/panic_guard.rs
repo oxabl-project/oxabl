@@ -256,7 +256,7 @@ pub mod panic_sites {
     /// In a client that claimed a root, before it stops the daemon of an older build.
     /// The marker is read from the root's path.
     pub const LSP_STOP: &str = "lsp.stop";
-    /// In a client that stopped a daemon of an older build, before it starts its own.
+    /// In a client that stopped a daemon of an older build, before each start of its own.
     /// The marker is read from the root's path.
     pub const LSP_TAKEOVER: &str = "lsp.takeover";
     /// A tool call in the daemon, before it runs, for

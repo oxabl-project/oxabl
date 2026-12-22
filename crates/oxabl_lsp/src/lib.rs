@@ -646,7 +646,7 @@ fn find_or_start_daemon(
                 restart_interval = (restart_interval * 2).min(RESTART_MAX);
             }
             refuse_if_claimed(root)?;
-            if !started && stopping.is_some() {
+            if stopping.is_some() {
                 oxabl_common::hold_if_injected(
                     oxabl_common::panic_sites::LSP_TAKEOVER,
                     &root.to_string_lossy(),
@@ -985,9 +985,10 @@ impl Drop for StartProgress<'_> {
     }
 }
 
-/// The most daemons of older builds one start stops. An editor starts a server that
-/// failed at most four more times, so this outlasts an old window.
-const MAX_TAKEOVERS: u32 = 8;
+/// The most daemons of older builds one start stops. A released client tries three
+/// times in one process and its editor starts it at most four more times, so one old
+/// window starts at most thirteen. This outlasts two of them.
+const MAX_TAKEOVERS: u32 = 32;
 
 /// How long a daemon of another build has to exit on `SIGTERM` before `SIGKILL`.
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
