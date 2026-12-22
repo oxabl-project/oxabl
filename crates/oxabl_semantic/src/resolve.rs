@@ -576,8 +576,12 @@ impl<'a> Walker<'a> {
                 is_static,
                 is_abstract,
                 name,
+                delegate,
                 parameters,
             } => {
+                if delegate.is_some() {
+                    self.symbols.mark_has_class_typed_decl();
+                }
                 let flags = access_flag(*access)
                     | flag_if(*is_static, SymbolFlags::STATIC)
                     | flag_if(*is_abstract, SymbolFlags::ABSTRACT);
@@ -2878,9 +2882,9 @@ impl<'a> ResolveWalker<'a> {
         for (class, scope, authored) in classes {
             let mut resolved = Vec::new();
             for parent in authored {
-                let lookup =
-                    self.resolve_type_name(parent.name.as_written(), scope, parent.name_span);
-                self.note_class_site(parent.name.as_written(), lookup, parent.name_span);
+                let authored_name = parent.name.as_written();
+                let lookup = self.resolve_type_name(authored_name, scope, parent.name_span);
+                self.note_class_site(authored_name, lookup, parent.name_span);
                 match lookup {
                     TypeLookup::Local(parent)
                     | TypeLookup::Indexed(parent)
@@ -2893,7 +2897,15 @@ impl<'a> ResolveWalker<'a> {
                     // may not be the one meant leaves the chain open.
                     TypeLookup::Builtin(_) => self.symbols.record_incomplete_chain(class),
                     TypeLookup::Dotnet(_) | TypeLookup::External => {}
-                    TypeLookup::NotFound | TypeLookup::Unusable | TypeLookup::Unknowable => {
+                    TypeLookup::NotFound => {
+                        self.symbols.record_incomplete_chain(class);
+                        self.record_unresolved_declared_type(
+                            authored_name,
+                            parent.name_span,
+                            TypeSearch::Exact,
+                        );
+                    }
+                    TypeLookup::Unusable | TypeLookup::Unknowable => {
                         self.symbols.record_incomplete_chain(class)
                     }
                     // No index: nothing was searched, and a single-file
@@ -3282,6 +3294,18 @@ impl<'a> ResolveWalker<'a> {
     /// answers record nothing: a class this file declares is no dependency, an
     /// `External` (`FROM ASSEMBLY`) or unlooked-for name is not the workspace's to
     /// supply, and neither is a miss in a namespace the AVM ships.
+    /// The type of a `DEFINE ... EVENT ... DELEGATE` statement, a class name
+    /// like any other.
+    fn resolve_delegate_type(&mut self, delegate: Identifier, scope: ScopeId) {
+        let authored = self.ctx.pools.ident(delegate);
+        let site = identifier_span(&delegate);
+        let lookup = self.resolve_type_name(authored, scope, site);
+        self.note_class_site(authored, lookup, site);
+        if let TypeLookup::NotFound = lookup {
+            self.record_unresolved_declared_type(authored, site, TypeSearch::Exact);
+        }
+    }
+
     fn note_class_site(&mut self, raw: &str, lookup: TypeLookup, site: VirtualSpan) {
         self.note_class_site_at(raw, lookup, site, Some(site));
     }
@@ -3436,14 +3460,30 @@ impl<'a> ResolveWalker<'a> {
         }
         let is_word = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.');
         let slice = &text[from..to];
+        let mut quoted = None;
         for token in oxabl_lexer::Lexer::new(slice) {
             if token.kind == oxabl_lexer::Kind::Eof {
                 break;
             }
-            if matches!(
-                token.kind,
-                oxabl_lexer::Kind::Comment | oxabl_lexer::Kind::StringLiteral
-            ) {
+            if token.kind == oxabl_lexer::Kind::Comment {
+                continue;
+            }
+            // A type written as a string (`AS "ap.Base"`). A word found later
+            // wins: `LABEL "Foo" AS Foo`.
+            if token.kind == oxabl_lexer::Kind::StringLiteral {
+                let written = slice.get(token.start as usize + 1..token.end as usize);
+                let is_name = written.is_some_and(|text| {
+                    text.get(..raw.len())
+                        .is_some_and(|name| name.eq_ignore_ascii_case(raw))
+                        && text[raw.len()..].starts_with(['"', '\''])
+                });
+                if is_name && quoted.is_none() {
+                    let start = from + token.start as usize + 1;
+                    quoted = Some(Span {
+                        start: u32::try_from(start).ok()?,
+                        end: u32::try_from(start + raw.len()).ok()?,
+                    });
+                }
                 continue;
             }
             let start = token.start as usize;
@@ -3471,7 +3511,7 @@ impl<'a> ResolveWalker<'a> {
                 });
             }
         }
-        None
+        quoted
     }
 
     /// Where the declared type `raw` is written after the declared name at
@@ -4203,7 +4243,14 @@ impl<'a> ResolveWalker<'a> {
                 self.note_unmodelled_text(*raw_span, scope);
                 self.note_frame_field_sources(fields, scope);
             }
-            StatementKind::DefineEvent { parameters, .. } => {
+            StatementKind::DefineEvent {
+                delegate,
+                parameters,
+                ..
+            } => {
+                if let Some(delegate) = delegate {
+                    self.resolve_delegate_type(*delegate, scope);
+                }
                 if let Some(ev) = self.find_child_scope(scope, stmt.id, ScopeKind::Method) {
                     self.walk_block(*parameters, ev);
                 } else {
@@ -5390,9 +5437,8 @@ impl<'a> ResolveWalker<'a> {
                     if matches!(self.references.get(expr.id), Some(Resolution::Resolved(_))) {
                         None
                     } else {
-                        type_operand(name, *arguments, self.ctx.pools).and_then(|operand| {
-                            Some((operand.id, dotted_name(operand, self.ctx.pools)?))
-                        })
+                        type_operand(name, *arguments, self.ctx.pools)
+                            .map(|(operand, raw)| (operand.id, raw))
                     };
                 // The operand of `AVAILABLE` and its siblings is a record.
                 let takes_record = args.len() == 1
@@ -10914,23 +10960,26 @@ fn is_stream_operand_function(name: &str) -> bool {
         .any(|f| name.eq_ignore_ascii_case(f))
 }
 
-/// The argument of a `CAST`, `TYPE-OF` or `GET-CLASS` call that names a type.
-/// The parser models all three as ordinary calls, so the operand arrives as a
-/// value expression.
-fn type_operand<'e>(
+/// The argument of a `CAST`, `TYPE-OF` or `GET-CLASS` call that names a type,
+/// with the name as written. The parser models all three as ordinary calls, so
+/// the operand arrives as a value expression. `None` for another call, and for
+/// an operand that is not a name.
+pub fn type_operand<'e>(
     name: &Identifier,
     arguments: ExprList,
     pools: &'e AstPools,
-) -> Option<&'e Expression> {
+) -> Option<(&'e Expression, String)> {
     let callee = pools.ident(*name);
     let args = pools.exprs(arguments);
-    if callee.eq_ignore_ascii_case("cast") || callee.eq_ignore_ascii_case("type-of") {
-        args.get(1).map(|&id| pools.expr(id))
+    let operand = if callee.eq_ignore_ascii_case("cast") || callee.eq_ignore_ascii_case("type-of") {
+        pools.expr(*args.get(1)?)
     } else if callee.eq_ignore_ascii_case("get-class") {
-        args.first().map(|&id| pools.expr(id))
+        pools.expr(*args.first()?)
     } else {
-        None
-    }
+        return None;
+    };
+    let raw = dotted_name(operand, pools)?;
+    Some((operand, raw))
 }
 
 /// Project one header identifier into a [`SupertypeRef`](crate::SupertypeRef).
@@ -12086,6 +12135,7 @@ mod tests {
             is_static: false,
             is_abstract: false,
             name: id("myEvent"),
+            delegate: None,
             parameters: list(vec![]),
         })]);
         let s = find_symbol(&tree, &symbols, NamespaceId::Events, "myEvent").unwrap();

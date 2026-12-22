@@ -35,11 +35,14 @@
 //! I/O in the thin outer layer leaves that for another day.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use oxabl_common::{Diagnostic, LintSeverityMap};
 use oxabl_dotnet::DotnetCatalog;
+use oxabl_index::search::normalize_lexically;
+use oxabl_semantic::ClassFile;
 
 use crate::dotnet::DotnetTypes;
 use oxabl_schema::{Schema, SchemaCache, SchemaLoader};
@@ -294,6 +297,9 @@ pub struct PipelineConfig {
     /// libraries may supply.
     pub external_packages: Vec<String>,
 
+    /// The class files that `[build].entry_classes` lists, as absolute paths.
+    pub entry_classes: BTreeSet<PathBuf>,
+
     /// The catalog of .NET types (`[dotnet].catalog`), read once with the rest
     /// of the configuration and shared by every analysis that borrows it. `None`
     /// when none is configured or it could not be read: no .NET type is then
@@ -335,6 +341,7 @@ impl Default for PipelineConfig {
             has_assemblies: false,
             has_unlisted_include_paths: false,
             external_packages: Vec::new(),
+            entry_classes: BTreeSet::new(),
             dotnet: None,
         }
     }
@@ -403,6 +410,27 @@ impl PipelineConfig {
             }
             _ => Cow::Borrowed(&self.include_paths),
         }
+    }
+
+    /// Where the class file at `file` sits on [`include_paths`](Self::include_paths);
+    /// see [`ClassFile::new`]. The root-relative paths do not count: they
+    /// follow the file, so they would hold every file at its own name.
+    pub fn class_file(&self, file: &Path) -> Option<ClassFile> {
+        if self.include_paths.is_empty() {
+            return None;
+        }
+        let file = normalize_lexically(&std::path::absolute(file).ok()?);
+        let entries: Vec<PathBuf> = self
+            .include_paths
+            .iter()
+            .map(|entry| normalize_lexically(entry))
+            .collect();
+        let listed = self.entry_classes.contains(&file);
+        let class_file = ClassFile::new(&file, &entries)?;
+        Some(match listed {
+            true => class_file.as_entry_class(),
+            false => class_file,
+        })
     }
 
     /// Whether any file has a search path: an include path or a root-relative
@@ -793,6 +821,13 @@ fn derive(
     }
     let mut seen = std::collections::HashSet::new();
     include_paths.retain(|p| seen.insert(p.clone()));
+    let entry_classes: BTreeSet<PathBuf> = config
+        .build
+        .entry_classes
+        .iter()
+        .filter_map(|entry| std::path::absolute(root.join(entry)).ok())
+        .map(|file| normalize_lexically(&file))
+        .collect();
 
     // Style: `--style` is a whole-guide selection, so it wins outright. Absent
     // it, the config load has already laid `[workspace.style]` over its
@@ -881,6 +916,7 @@ fn derive(
                     has_assemblies,
                     has_unlisted_include_paths,
                     external_packages,
+                    entry_classes,
                     dotnet: None,
                 },
                 warnings,
@@ -926,6 +962,7 @@ fn derive(
             has_assemblies,
             has_unlisted_include_paths,
             external_packages,
+            entry_classes,
             dotnet,
         },
         warnings,

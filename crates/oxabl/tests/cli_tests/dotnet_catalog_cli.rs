@@ -411,3 +411,82 @@ fn a_class_the_catalog_lacks_in_a_known_namespace_is_not_undefined() {
         "{found:?}"
     );
 }
+
+/// `Demo.Prim`: an interface that no other assembly can name.
+fn primitives_library() -> Vec<u8> {
+    let handle = TypeSpec::interface("Demo.Prim", "IHandle`1")
+        .generic(&["T"])
+        .non_public();
+    build(&AssemblySpec::new("Demo.Prim", vec![handle])).bytes
+}
+
+/// A control as the GUI libraries write one: it implements interfaces that are
+/// not public, of its own assembly and of a sibling.
+fn forms_library() -> Vec<u8> {
+    let visible = TypeSpec::interface("Demo.Forms", "IVisible").with_method(MethodSpec::new(
+        "Ping",
+        SigType::Void,
+        vec![],
+    ));
+    let layout = TypeSpec::interface("Demo.Forms", "ILayout").non_public();
+    // Lists no `IVisible` on the class: the public interface comes through this one.
+    let hidden = TypeSpec::interface("Demo.Forms", "IHidden")
+        .implementing(SigType::class("Demo.Forms.IVisible"))
+        .non_public();
+    let native = TypeSpec::class("Demo.Forms", "Native").non_public();
+    let ole = TypeSpec::interface("", "IOle").nested_in(3);
+    let handle = || SigType::Generic("Demo.Prim.IHandle`1".to_string(), vec![SigType::Str]);
+    let control = TypeSpec::class("Demo.Forms", "Control")
+        .with_method(MethodSpec::constructor(vec![]))
+        .implementing(SigType::class("Demo.Forms.ILayout"))
+        .implementing(SigType::class("Demo.Forms.IHidden"))
+        .implementing(SigType::class("Demo.Forms.Native+IOle"))
+        .implementing(handle());
+    // The same interface name, in an assembly that nothing reads.
+    let panel = TypeSpec::class("Demo.Forms", "Panel")
+        .with_method(MethodSpec::constructor(vec![]))
+        .implementing(SigType::class("Demo.Unread.IThing"));
+    build(
+        &AssemblySpec::new(
+            "Demo.Forms",
+            vec![visible, layout, hidden, native, ole, control, panel],
+        )
+        .referencing("Demo.Prim.IHandle`1", "Demo.Prim")
+        .referencing("Demo.Unread.IThing", "Demo.Unread"),
+    )
+    .bytes
+}
+
+#[test]
+fn an_interface_that_is_not_public_leaves_the_member_check_on() {
+    let project = Project::new(
+        "DEFINE VARIABLE c AS Demo.Forms.Control NO-UNDO.\n\
+         DEFINE VARIABLE p AS Demo.Forms.Panel NO-UNDO.\n\
+         c = NEW Demo.Forms.Control().\n\
+         p = NEW Demo.Forms.Panel().\n\
+         c:Ping().\n\
+         c:NoSuchMember().\n\
+         p:NoSuchMember().\n",
+    );
+    let root = project.root();
+    write(
+        &root.join("assemblies/Demo.Prim.dll"),
+        &primitives_library(),
+    );
+    write(&root.join("assemblies/Demo.Forms.dll"), &forms_library());
+    write(
+        &root.join("assemblies.xml"),
+        br#"<references>
+  <assembly name="mscorlib"/>
+  <assembly name="Demo.Prim"/>
+  <assembly name="Demo.Forms"/>
+</references>
+"#,
+    );
+    let generated = project.generate();
+    assert_eq!(generated.code, Some(0), "{}", generated.stderr);
+
+    let (result, found) = project.findings();
+    assert_eq!(codes(&found), ["SEM0004"], "{}", result.stdout);
+    assert!(found[0].1.contains("Demo.Forms.Control"), "{}", found[0].1);
+}

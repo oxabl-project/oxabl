@@ -35,6 +35,7 @@ mod check_summary_cli;
 mod ci_output_cli;
 #[cfg(unix)]
 mod class_members_cli;
+mod class_name_cli;
 mod command_text_cli;
 mod conformance_cli;
 #[cfg(unix)]
@@ -93,6 +94,7 @@ mod quick_fix_unused_cli;
 #[cfg(unix)]
 mod quick_fix_using_cli;
 mod quick_fixes_json_cli;
+mod quoted_class_name_cli;
 mod related_cli;
 // The scripts need a POSIX shell.
 #[cfg(unix)]

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { bodyText, clickButton, runCommand, screenshot, statusTexts, toasts, waitForText, watchSpinner, watchStatus } from "../lib/editor.mjs";
+import { bodyText, clickButton, runCommand, screenshot, statusTexts, toasts, waitForText, waitForToast, watchSpinner, watchStatus } from "../lib/editor.mjs";
 import { buildExits, buildStarts, fakeOxablSource, readLog, signals, writeFakeOxabl } from "../lib/fake-oxabl.mjs";
 import { startFakeGitHub } from "../lib/fake-github.mjs";
 import { check, sleep, waitFor } from "../lib/report.mjs";
@@ -102,7 +102,7 @@ export async function buildOpen(ctx) {
   await session(ctx, name, { config }, async ({ page, profile, log }) => {
     const watcher = watchStatus(page);
     const spinner = watchSpinner(page);
-    await waitForText(page, "oxabl build finished", 60_000);
+    const text = await waitForToast(page, "oxabl build finished");
     const spins = await spinner.stop();
     // A text change re-renders a status bar item and starts its icon's rotation
     // again; the spinner must stay one element with one animation for the build.
@@ -112,7 +112,6 @@ export async function buildOpen(ctx) {
       JSON.stringify(spins),
     );
     await screenshot(page, name);
-    const text = (await toasts(page)).find((t) => t.includes("oxabl build finished")) ?? "";
     check(
       `${name}: the notification names the units, the cache share and the time`,
       /^oxabl build finished in \d+s: 10 of 12 units rebuilt, 60% from cache \(4 local, 2 remote\), 4 compiled$/.test(text),
@@ -184,8 +183,8 @@ export async function buildBurstSave(ctx) {
 }
 
 /**
- * The watcher event of a save follows the save. It must neither cancel the build of
- * that save nor push the build back by its own wait.
+ * The watcher event of a save follows the save. It must not cancel the build of that
+ * save. That it adds no wait is a case of `builds.test.ts`, which measures no time.
  */
 export async function buildSaveKeepsItsBuild(ctx) {
   const name = "build-save-keeps-its-build";
@@ -195,12 +194,9 @@ export async function buildSaveKeepsItsBuild(ctx) {
     await waitForExits(`${name}: the build at open`, log, 1);
     await sleep(1_000);
     await focusEditor(page);
-    const saved = Date.now();
     await editAndSave(page);
     await waitForExits(`${name}: the build of the save to end`, log, 2, 30_000);
     await sleep(2_000);
-    const lag = buildStarts(log())[1].t - saved;
-    check(`${name}: the build starts within 600 ms of a save with a debounce of 100 ms`, lag < 600, `${lag} ms`);
     const exits = buildExits(log());
     check(`${name}: the build of the save ran to its end`, exits[1]?.code === 0, JSON.stringify(exits));
     check(`${name}: no signal was sent and no second build started`, signals(log()).length === 0 && buildStarts(log()).length === 2, `${signals(log()).length} signals, ${buildStarts(log()).length} builds`);
@@ -274,8 +270,7 @@ export async function buildConfigRefused(ctx) {
   const stderr = "error: oxabl.toml: unknown field `rcode`, expected one of `output`, `state`";
   const config = { printConfig: { exit: 2, stderr }, builds: [QUICK_BUILD] };
   await session(ctx, name, { config }, async ({ page, log }) => {
-    await waitForText(page, "oxabl build: cannot read the build setup", 60_000);
-    const text = (await toasts(page)).find((t) => t.includes("cannot read the build setup")) ?? "";
+    const text = await waitForToast(page, "oxabl build: cannot read the build setup");
     check(`${name}: the notification gives the binary's reason`, text.includes("unknown field `rcode`"), `got "${text}"`);
     await screenshot(page, name);
     await sleep(3_000);
@@ -391,9 +386,8 @@ export async function buildUnkeyed(ctx) {
   };
   const config = { builds: [{ ...QUICK_BUILD, report }] };
   await session(ctx, name, { config }, async ({ page, log }) => {
-    await waitForText(page, "4 units have no compile key", 60_000);
+    const warning = await waitForToast(page, "4 units have no compile key");
     await screenshot(page, name);
-    const warning = (await toasts(page)).find((t) => t.includes("no compile key")) ?? "";
     check(`${name}: the warning names the reason and how to finish the setup`, warning.includes(dlc) && warning.includes("OXABL_DLC_SOURCES"), warning);
     // VS Code folds a notification into an equal one on screen: clear it, so a repeat would show.
     await runCommand(page, "Notifications: Clear All Notifications");

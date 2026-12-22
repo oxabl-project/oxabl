@@ -2534,6 +2534,20 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// A class name written as a string (`"ap.Base"`, `'ap.Base':U`), which
+    /// the compiler accepts where a type is expected. The name is the text
+    /// between the quotes, and the span covers that text.
+    fn parse_quoted_class_name(&mut self) -> Option<Identifier> {
+        let token = self.peek();
+        if token.kind != Kind::StringLiteral {
+            return None;
+        }
+        let span = quoted_name_span(self.source, token.start, token.end)?;
+        self.advance();
+        let name = self.intern(&self.source[span.start as usize..span.end as usize]);
+        Some(Identifier { span, name })
+    }
+
     /// Parses a dot-qualified class name where namespace components may be reserved keywords.
     ///
     /// ABL class files live in directories whose names often match reserved keywords
@@ -2541,6 +2555,9 @@ impl<'a> Parser<'a> {
     /// Unlike `parse_qualified_identifier()`, this accepts any word-like token as the
     /// first component (via `is_word_kind()`), not just `can_be_identifier()` tokens.
     fn parse_class_qualified_name(&mut self) -> ParseResult<Identifier> {
+        if let Some(name) = self.parse_quoted_class_name() {
+            return Ok(name);
+        }
         let token = self.peek();
         if !Self::is_word_kind(token.kind) {
             return Err(ParseError {
@@ -3332,6 +3349,18 @@ impl<'a> Parser<'a> {
             return Ok(data_type);
         }
         match token.kind {
+            // `AS "INTEGER"` is the primitive type; `AS CLASS "INTEGER"` is not.
+            Kind::StringLiteral => match self.parse_quoted_class_name() {
+                Some(name) => {
+                    let spelled = self.names.get(name.name);
+                    Ok(quoted_primitive_type(spelled)
+                        .unwrap_or_else(|| DataType::Class(spelled.to_owned())))
+                }
+                None => Err(ParseError {
+                    message: "Unknown data type: empty name".to_string(),
+                    span: self.current_span(),
+                }),
+            },
             Kind::Class => {
                 // consume CLASS
                 self.advance();
@@ -3377,6 +3406,29 @@ impl<'a> Parser<'a> {
             }),
         }
     }
+}
+
+/// The text between the quotes of the string literal at `start..end`, or
+/// `None` when there is none. Attributes such as `:U` follow the closing quote.
+fn quoted_name_span(source: &str, start: u32, end: u32) -> Option<Span> {
+    let literal = source.get(start as usize..end as usize)?;
+    let quote = literal.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let close = u32::try_from(literal.rfind(quote)?).ok()?;
+    (close > 1).then(|| Span {
+        start: start + 1,
+        end: start + close,
+    })
+}
+
+/// The primitive type that a quoted type name spells.
+fn quoted_primitive_type(text: &str) -> Option<DataType> {
+    if text.eq_ignore_ascii_case("blob") {
+        return Some(DataType::Blob);
+    }
+    if text.eq_ignore_ascii_case("clob") {
+        return Some(DataType::Clob);
+    }
+    short_data_type(text)
 }
 
 /// Data type spellings with the shortest prefix the compiler accepts, in the

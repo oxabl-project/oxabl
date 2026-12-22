@@ -2166,6 +2166,7 @@ impl<'a> LintPipeline<'a> {
                     .and_then(|s| s.file(self.file().unwrap_or(Path::new(""))))
                     .map(|f| f as &dyn oxabl_lint::CalleeSummaries);
                 let usage_slot = self.usage_slot(expanded);
+                let class_file = self.file().and_then(|file| self.config.class_file(file));
                 let settings = CollectSettings {
                     schema: &self.config.schema,
                     schema_loaded: self.config.schema_loaded,
@@ -2176,6 +2177,7 @@ impl<'a> LintPipeline<'a> {
                     external_packages: &self.config.external_packages,
                     workspace_class_listing_opaque: self.config.class_listing_opaque(),
                     sink: usage_slot.as_ref().map(|slot| slot as &dyn SharedFactsSink),
+                    class_file: class_file.as_ref(),
                 };
                 let (semantic, mut diagnostics) = self.with_run_index(|index| match unit {
                     Some((tokens, program)) => {
@@ -3989,7 +3991,7 @@ END CLASS."#;
                 &[],
             ),
             (
-                "CLASS orders.impl IMPLEMENTS orders.i-calc: END CLASS.",
+                "CLASS orders.child IMPLEMENTS orders.i-calc: END CLASS.",
                 &[],
             ),
             ("RUN init-globals.p.\n", &[]),

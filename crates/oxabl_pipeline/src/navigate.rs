@@ -150,6 +150,8 @@ pub struct NavigationModel {
     /// Where the parser first recovered from an error in the expanded text.
     pub(crate) recovered: Option<VirtualSpan>,
     calls: OnceLock<FileCalls>,
+    /// The tokens of the expanded text, for a request that reads no tree.
+    tokens: OnceLock<Vec<oxabl_lexer::Token>>,
 }
 
 /// Which sites a highlight may search the file system for.
@@ -190,6 +192,7 @@ pub struct Navigation<'s, 'a> {
     class_sources: RefCell<HashMap<BuiltinTypeId, Option<Rc<ClassSource>>>>,
     /// The navigation sites, by start.
     site_index: OnceCell<SpanIndex>,
+    declares_class: OnceCell<bool>,
     /// The declared symbols of the unit, and an index of them by the start of
     /// their name.
     declarations: OnceCell<(Vec<SymbolId>, SpanIndex)>,
@@ -350,6 +353,7 @@ impl<'a> LintPipeline<'a> {
         NavigationModel {
             semantic,
             recovered,
+            tokens: OnceLock::new(),
             calls: OnceLock::new(),
         }
     }
@@ -414,6 +418,7 @@ impl<'a> LintPipeline<'a> {
             members: RefCell::new(HashMap::new()),
             class_sources: RefCell::new(HashMap::new()),
             site_index: OnceCell::new(),
+            declares_class: OnceCell::new(),
             declarations: OnceCell::new(),
             run_sites: OnceCell::new(),
             methods: OnceCell::new(),
@@ -1013,6 +1018,18 @@ impl Navigation<'_, '_> {
             .holding(virt)
             .map(|at| (declared[at], symbols.get(declared[at])))
             .min_by_key(|(sym, symbol)| (symbol.name_span.end - symbol.name_span.start, sym.raw()))
+    }
+
+    /// The tokens of the expanded text, lexed once for the model and with no
+    /// parse. [`parsed`](Self::parsed) is for a request that reads the tree.
+    pub(crate) fn tokens(&self) -> &[oxabl_lexer::Token] {
+        match &self.parse {
+            NavigationParse::Unit(unit) => unit.tokens(),
+            NavigationParse::Lazy(_) => self
+                .model
+                .tokens
+                .get_or_init(|| oxabl_lexer::tokenize(&self.expanded.text)),
+        }
     }
 
     /// The tokens and the tree of the expanded text.

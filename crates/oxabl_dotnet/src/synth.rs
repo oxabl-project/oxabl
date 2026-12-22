@@ -368,6 +368,9 @@ pub struct AssemblySpec {
     /// Write four-byte `#Strings`, `#GUID` and `#Blob` indexes.
     pub wide_heaps: bool,
     pub types: Vec<TypeSpec>,
+    /// Referenced type names and the assembly each one is in. A name that is
+    /// not here is in `mscorlib`.
+    pub references: Vec<(String, String)>,
 }
 
 impl AssemblySpec {
@@ -377,6 +380,7 @@ impl AssemblySpec {
             pe: PeKind::Pe32Plus,
             wide_heaps: false,
             types,
+            references: Vec::new(),
         }
     }
 
@@ -387,6 +391,12 @@ impl AssemblySpec {
 
     pub fn wide_heaps(mut self) -> Self {
         self.wide_heaps = true;
+        self
+    }
+
+    pub fn referencing(mut self, type_name: &str, assembly: &str) -> Self {
+        self.references
+            .push((type_name.to_string(), assembly.to_string()));
         self
     }
 }
@@ -690,12 +700,27 @@ impl<'a> Writer<'a> {
             }
             None => {
                 let (namespace, simple) = name.rsplit_once('.').unwrap_or(("", name));
-                (Cell::Coded(Coded::ResolutionScope, 2, 1), namespace, simple)
+                let row = self.assembly_ref_row(name);
+                (
+                    Cell::Coded(Coded::ResolutionScope, 2, row),
+                    namespace,
+                    simple,
+                )
             }
         };
         let simple = self.string(simple);
         let namespace = self.string(namespace);
         self.push(TYPE_REF, vec![scope, simple, namespace])
+    }
+
+    /// The `AssemblyRef` row of the assembly of a referenced type: row 1 is
+    /// `mscorlib`, and the assemblies of the spec follow in order.
+    fn assembly_ref_row(&self, type_name: &str) -> u32 {
+        let references = &self.spec.references;
+        references
+            .iter()
+            .position(|(name, _)| name == type_name)
+            .map_or(1, |at| to_u32(at + 2))
     }
 
     fn sig_type(&mut self, ty: &SigType, out: &mut Vec<u8>) {
@@ -842,6 +867,24 @@ impl<'a> Writer<'a> {
                 Cell::Blob(0),
             ],
         );
+        let spec = self.spec;
+        for (_, assembly) in &spec.references {
+            let name = self.string(assembly);
+            self.push(
+                ASSEMBLY_REF,
+                vec![
+                    Cell::Fixed(1, 2),
+                    Cell::Fixed(0, 2),
+                    Cell::Fixed(0, 2),
+                    Cell::Fixed(0, 2),
+                    Cell::Fixed(0, 4),
+                    Cell::Blob(0),
+                    name,
+                    culture,
+                    Cell::Blob(0),
+                ],
+            );
+        }
     }
 
     /// Row 1 of `TypeDef`: the `<Module>` type that every assembly has.
