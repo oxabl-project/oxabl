@@ -512,3 +512,12 @@ fn the_trailer_count_is_made_again_for_the_bytes_of_another_encoding() {
     let odd = format!("{body}.\nPSC\ncpstream=x\n.\nabc\n");
     assert_eq!(oxabl_schema::recount_trailer(&odd, str::len), odd);
 }
+
+#[test]
+fn an_event_without_quotes_keeps_its_case_next_to_the_words_of_a_trigger() {
+    let text = "add table \"t\"\n  table-trigger Create override procedure \"p.p\" crc \"?\"\n";
+    assert_eq!(
+        formatted(text),
+        "ADD TABLE \"t\"\n  TABLE-TRIGGER Create OVERRIDE PROCEDURE \"p.p\" CRC \"?\" \n\n"
+    );
+}

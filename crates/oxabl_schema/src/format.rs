@@ -238,14 +238,10 @@ fn keywords_of(text: &str) -> Vec<Printed> {
         .collect()
 }
 
-fn text(value: &str) -> Option<String> {
-    Some(value.to_string())
-}
-
 fn probe_trigger() -> Trigger {
     Trigger {
         event: "CREATE".to_string(),
-        procedure: text("p.p"),
+        procedure: Some("p.p".into()),
         overridable: false,
         crc: None,
     }
@@ -253,36 +249,36 @@ fn probe_trigger() -> Trigger {
 
 fn probe_table() -> Table {
     let mut table = Table::new("t", zero());
-    table.area = text("a");
-    table.label = text("l");
-    table.description = text("d");
-    table.valexp = text("v");
-    table.valmsg = text("m");
+    table.area = Some("a".into());
+    table.label = Some("l".into());
+    table.description = Some("d".into());
+    table.valexp = Some("v".into());
+    table.valmsg = Some("m".into());
     table.frozen = true;
     table.hidden = true;
-    table.category = text("c");
+    table.category = Some("c".into());
     table.multitenant = true;
     table.keep_default_area = true;
-    table.buffer_pool = text("b");
+    table.buffer_pool = Some("b".into());
     table.encryption = Some(true);
-    table.cipher_name = text("n");
-    table.dump_name = text("u");
+    table.cipher_name = Some("n".into());
+    table.dump_name = Some("u".into());
     table.triggers.push(probe_trigger());
     table
 }
 
 fn probe_field() -> Field {
     let mut field = Field::new("f", SchemaType::Integer, zero());
-    field.description = text("d");
-    field.format = text("f");
-    field.initial = text("1");
-    field.label = text("l");
+    field.description = Some("d".into());
+    field.format = Some("f".into());
+    field.initial = Some("1".into());
+    field.label = Some("l".into());
     field.position = Some(1);
     field.max_width = Some(1);
-    field.column_label = text("c");
-    field.valexp = text("v");
-    field.valmsg = text("m");
-    field.help = text("h");
+    field.column_label = Some("c".into());
+    field.valexp = Some("v".into());
+    field.valmsg = Some("m".into());
+    field.help = Some("h".into());
     field.decimals = Some(1);
     field.extent = Some(1);
     field.order = Some(1);
@@ -293,18 +289,18 @@ fn probe_field() -> Field {
     }
     field.details = Some(Box::new(FieldDetails {
         triggers: vec![probe_trigger()],
-        lob_area: text("a"),
+        lob_area: Some("a".into()),
         lob_bytes: Some(1),
-        lob_size: text("1M"),
-        clob_codepage: text("c"),
-        clob_collation: text("c"),
+        lob_size: Some("1M".into()),
+        clob_codepage: Some("c".into()),
+        clob_collation: Some("c".into()),
         clob_type: Some(1),
-        label_sa: text("l"),
-        column_label_sa: text("c"),
-        format_sa: text("f"),
-        initial_sa: text("i"),
-        help_sa: text("h"),
-        valmsg_sa: text("m"),
+        label_sa: Some("l".into()),
+        column_label_sa: Some("c".into()),
+        format_sa: Some("f".into()),
+        initial_sa: Some("i".into()),
+        help_sa: Some("h".into()),
+        valmsg_sa: Some("m".into()),
     }));
     field
 }
@@ -316,8 +312,8 @@ fn probe_index() -> Index {
     index.word = true;
     index.inactive = true;
     index.is_local = true;
-    index.area = text("a");
-    index.description = text("d");
+    index.area = Some("a".into());
+    index.description = Some("d".into());
     index.fields.push(IndexField {
         name: fold_atom("a"),
         display_name: "a".to_string(),
