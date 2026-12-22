@@ -829,15 +829,21 @@ fn a_newer_build_outlasts_every_daemon_one_older_window_can_start() {
             .is_none_or(|registration| registration.pid != daemon.0.id())
         {
             assert!(Instant::now() < deadline, "the older daemon registers");
-            // Windows can release the lock of the daemon before it only after its end. A
-            // client starts its daemon again then.
             if let Some(status) = daemon.0.try_wait().expect("the state of the daemon") {
-                assert_eq!(
-                    status.code(),
-                    Some(i32::from(oxabl_daemon::listener::EXIT_START_LOCK_HELD)),
-                    "the older daemon ends only for a held start lock"
-                );
-                daemon = launch();
+                match status.code() {
+                    // Windows can release the lock of the daemon before it only after its
+                    // end. A client starts its daemon again then.
+                    Some(code)
+                        if code == i32::from(oxabl_daemon::listener::EXIT_START_LOCK_HELD) =>
+                    {
+                        daemon = launch();
+                    }
+                    // The newer client found this daemon while it still waited for the one
+                    // before, and stopped it at once. A stop ends the process with code 0
+                    // on Windows, where the registration goes too, and with a signal on Unix.
+                    Some(0) | None => return daemon,
+                    Some(code) => panic!("the older daemon ends with {code}"),
+                }
             }
             std::thread::sleep(Duration::from_millis(10));
         }
