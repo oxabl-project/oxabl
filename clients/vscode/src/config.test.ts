@@ -71,12 +71,12 @@ describe("restart-server command manifest", () => {
 });
 
 describe("inlayHintSettings", () => {
-  it("turns every kind on, and the parameter-name hints off, when nothing is set", () => {
+  it("turns the database hints on, and the transaction and parameter-name hints off, when nothing is set", () => {
     expect(inlayHintSettings(() => undefined)).toEqual({
       locks: true,
       index: true,
       scope: true,
-      transactions: true,
+      transactions: false,
       parameters: false,
     });
   });
@@ -86,7 +86,7 @@ describe("inlayHintSettings", () => {
       locks: true,
       index: false,
       scope: true,
-      transactions: true,
+      transactions: false,
       parameters: false,
     });
   });
@@ -96,7 +96,7 @@ describe("inlayHintSettings", () => {
       locks: true,
       index: true,
       scope: true,
-      transactions: true,
+      transactions: false,
       parameters: true,
     });
   });
@@ -119,6 +119,7 @@ describe("inlayHintSettings", () => {
       });
     }
     expect(props["oxabl.inlayHints.parameters"]).toMatchObject({ default: false });
+    expect(props["oxabl.inlayHints.transactions"]).toMatchObject({ default: false });
   });
 });
 

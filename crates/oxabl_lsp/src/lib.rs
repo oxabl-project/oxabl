@@ -73,6 +73,7 @@ mod schema;
 mod semantic_tokens;
 mod signature_help;
 mod tools;
+mod transaction_blocks;
 pub mod uri;
 mod usage;
 mod watch_scope;
@@ -2054,6 +2055,8 @@ impl<'c> Server<'c> {
                                 }
                             } else if req.method == InlayHintRequest::METHOD {
                                 self.handle_inlay_hint(req)?;
+                            } else if req.method == transaction_blocks::METHOD {
+                                self.handle_transaction_blocks(req)?;
                             } else if req.method == SemanticTokensFullRequest::METHOD {
                                 self.handle_semantic_tokens_full(req)?;
                             } else if req.method == SemanticTokensFullDeltaRequest::METHOD {

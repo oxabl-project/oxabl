@@ -627,6 +627,8 @@ person can set the value back in the settings.
 
 The extension does not read `oxabl.toml` itself. `package.json` has a `contributes.tomlValidation` entry, which Even Better TOML (Taplo) reads from every installed extension: each `oxabl.toml` gets completion, hover and validation from the JSON Schema at the `url`. Without that extension, oxabl reports a bad key when it reads the file.
 
+`oxabl schema` writes each table in its place and no `$ref`: the server of Even Better TOML 0.21.2 runs out of stack on a completion when a described reference is wrapped in `allOf`.
+
 Taplo takes the `url` as written, so it is an absolute `https` URL: the asset `oxabl.schema.json` of the release `oxabl-v<V>`, where `<V>` is the version in `crates/oxabl/Cargo.toml`. This is the release whose binary the platform VSIXs carry, so the schema does not run ahead of the bundled binary. A binary from another place can be older or newer than the schema.
 
 - The `binary` job of the release workflow writes the asset with `oxabl schema` of the binary that it uploads.

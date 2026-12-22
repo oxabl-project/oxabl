@@ -29,6 +29,7 @@ import { registerSnippets } from "./snippetCompletion";
 import { initProject, initSummary } from "./init";
 import { installSkill } from "./skill";
 import { goToSuperMethod } from "./superMethod";
+import { TransactionView } from "./transactionView";
 
 let clients: Clients;
 let context: vscode.ExtensionContext;
@@ -41,6 +42,7 @@ let includerContexts: IncluderContexts;
 let expandedUnits: ExpandedUnits;
 let compileViews: CompileViews;
 let inactiveRegions: InactiveRegions;
+let transactions: TransactionView;
 let schema: SchemaBrowser;
 let docs: DocsView;
 /** `path@version` of binaries known to support `--yield`. */
@@ -93,10 +95,12 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     started: (folder) => {
       includerContexts.show();
       schema.serverChanged(folder);
+      transactions.serverStarted();
     },
     stopped: (serves) => {
       includerContexts.reset(serves);
       inactiveRegions.reset(serves);
+      transactions.reset(serves);
     },
     layoutChanged: () => schema.layoutChanged(),
     loadedFolders: () => schema.loadedFolders(),
@@ -105,6 +109,7 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
   expandedUnits = new ExpandedUnits((uri) => clients.forUri(uri));
   compileViews = new CompileViews((uri) => clients.forUri(uri));
   inactiveRegions = new InactiveRegions();
+  transactions = new TransactionView((uri) => clients.forUri(uri), log);
   includerContexts = new IncluderContexts(
     (uri) => clients.forUri(uri),
     (uri) => expandedUnits.refreshSource(uri),
@@ -117,6 +122,7 @@ export async function activate(extensionContext: vscode.ExtensionContext): Promi
     expandedUnits,
     compileViews,
     inactiveRegions,
+    transactions,
     schema,
     docs,
     includerContexts,

@@ -131,6 +131,7 @@ mod schema_view;
 mod source_actions;
 mod syntax;
 pub mod tokens;
+mod transactions;
 mod unit;
 pub mod usage;
 pub mod usings;
@@ -147,7 +148,7 @@ pub use format_range::{RangeBail, RangeEdit, RangeFailure};
 pub use hierarchy::{
     ClassDecl, MethodAt, MethodDecl, MethodsAt, TypeAt, class_decl, class_name_span,
 };
-pub use hints::{HintKinds, InlayHint, InlayKind};
+pub use hints::{FactsWanted, HintKinds, InlayHint, InlayKind};
 pub use includers::{IncluderPools, PoolVerdict};
 pub use lint::{
     Expansion, LintPipeline, LintResult, NotObserving, ObservedEdges, SharedRun,
@@ -193,6 +194,7 @@ pub use reverse::{
     dependency_section, format_blocking_files,
 };
 pub use syntax::{DocumentSyntax, Fold, FoldKind, document_syntax, document_syntax_of};
+pub use transactions::{TransactionView, ViewBlock, ViewKind, ViewUnknownScope};
 pub use unit::{ExpandedUnit, LazyRawUnit, RawUnit, lex_parse_counts};
 // Re-exported so a consumer of the reverse query need not also depend on
 // `oxabl_index` to name the edge kind every answer is grouped by.

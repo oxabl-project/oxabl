@@ -82,6 +82,7 @@ pub mod session;
 pub mod stderr;
 mod subtypes;
 pub mod tools;
+pub mod transaction_blocks;
 pub mod transport;
 pub mod usage;
 pub mod what_if;

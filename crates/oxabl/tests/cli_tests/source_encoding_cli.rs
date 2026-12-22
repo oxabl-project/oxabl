@@ -186,7 +186,8 @@ fn analyze_reads_a_single_byte_file_when_configured() {
 fn schema_alternatives() -> Vec<serde_json::Value> {
     let out = oxabl().arg("schema").output().unwrap();
     let schema: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    schema["definitions"]["SourceEncoding"]["anyOf"]
+    let sources = &schema["properties"]["workspace"]["properties"]["sources"];
+    sources["properties"]["encoding"]["anyOf"]
         .as_array()
         .unwrap()
         .clone()

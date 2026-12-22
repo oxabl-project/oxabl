@@ -22,6 +22,7 @@ pub fn default_dispatch() -> Dispatch {
     crate::usage::register_usage(&mut dispatch);
     crate::relations::register_relations(&mut dispatch);
     crate::what_if::register_what_if(&mut dispatch);
+    crate::transaction_blocks::register_transaction_blocks(&mut dispatch);
     dispatch
 }
 

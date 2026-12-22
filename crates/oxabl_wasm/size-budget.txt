@@ -7,4 +7,5 @@
 # 8,901,065: met (`docs/design/builtin-data-layout.md`, "Cost").
 # The gzip size has its own file, size-budget-gzip.txt, with the same band.
 # The number below also holds the strict rules and the class name rules (89 KB).
-8685976
+# The number below also holds the transaction view (112 KB).
+8798058

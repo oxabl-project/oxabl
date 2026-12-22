@@ -16,7 +16,22 @@ pub use oxabl_lint::hints::HintKinds;
 use oxabl_semantic::SourceContext;
 use oxabl_workspace::is_include_fragment;
 
+use crate::transactions::{self, TransactionView};
 use crate::{ExpandedUnit, Expansion, LintPipeline};
+
+/// What one analysis of a file is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FactsWanted {
+    pub kinds: HintKinds,
+    /// Whether to build the transaction view.
+    pub view: bool,
+}
+
+impl FactsWanted {
+    fn hints(kinds: HintKinds) -> FactsWanted {
+        FactsWanted { kinds, view: false }
+    }
+}
 
 /// The kind of a hint, which a client can turn off on its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -86,7 +101,8 @@ impl LintPipeline<'_> {
         expansion: &Expansion,
         kinds: HintKinds,
     ) -> Vec<InlayHint> {
-        self.database_hints_over(source, expansion, None, kinds)
+        let wanted = FactsWanted::hints(kinds);
+        self.database_facts(source, expansion, None, wanted).0
     }
 
     /// [`database_hints`](Self::database_hints) over the tokens and the tree
@@ -100,18 +116,23 @@ impl LintPipeline<'_> {
         unit: &ExpandedUnit,
         kinds: HintKinds,
     ) -> Vec<InlayHint> {
-        self.database_hints_over(source, expansion, Some(unit), kinds)
+        let wanted = FactsWanted::hints(kinds);
+        self.database_facts(source, expansion, Some(unit), wanted).0
     }
 
-    fn database_hints_over(
+    /// The database hints and, when `wanted` asks for it, the transaction
+    /// view, from one analysis of this handle's file.
+    ///
+    /// **Unguarded** (KTD6), like [`collect`](Self::collect).
+    pub fn database_facts(
         &self,
         source: &str,
         expansion: &Expansion,
         unit: Option<&ExpandedUnit>,
-        kinds: HintKinds,
-    ) -> Vec<InlayHint> {
+        wanted: FactsWanted,
+    ) -> (Vec<InlayHint>, TransactionView) {
         let Some(expanded) = expansion.expanded() else {
-            return Vec::new();
+            return (Vec::new(), transactions::not_preprocessed(wanted.view));
         };
         if let Some(unit) = unit {
             assert!(
@@ -125,9 +146,12 @@ impl LintPipeline<'_> {
              example with a temp-table of the same name. Select an include context to read it \
              in a root file.",
         );
-        let placed = self.place_hints((expanded, unit), kinds, note, |span| {
-            expanded.resolve_root_span(span)
-        });
+        let site = |span| expanded.resolve_include_site(span);
+        let places = transactions::Places {
+            own: &|span| expanded.resolve_root_span(span),
+            site: Some(&site),
+        };
+        let (placed, view) = self.place_hints((expanded, unit), wanted, note, places);
         let placed = if fragment && !placed.is_empty() {
             let dependence = oxabl_lint::fragment::IncludeDependence::scan(source);
             let probe = crate::lint::ExpansionProbe::new(source, expansion, self.file_system());
@@ -144,7 +168,7 @@ impl LintPipeline<'_> {
         } else {
             placed
         };
-        order(placed)
+        (order(placed), view)
     }
 
     /// The database hints of `kinds` that this handle's file, a root, gives
@@ -160,8 +184,23 @@ impl LintPipeline<'_> {
         include: &Path,
         kinds: HintKinds,
     ) -> Vec<InlayHint> {
+        let wanted = FactsWanted::hints(kinds);
+        self.database_facts_in_include(expansion, include, wanted).0
+    }
+
+    /// [`database_hints_in_include`](Self::database_hints_in_include) with
+    /// the transaction view of the include when `wanted` asks for it.
+    ///
+    /// **Unguarded** (KTD6), like [`collect`](Self::collect).
+    pub fn database_facts_in_include(
+        &self,
+        expansion: &Expansion,
+        include: &Path,
+        wanted: FactsWanted,
+    ) -> (Vec<InlayHint>, TransactionView) {
+        let view = wanted.view;
         let Some(expanded) = expansion.expanded() else {
-            return Vec::new();
+            return (Vec::new(), transactions::not_preprocessed(view));
         };
         let include = same_file_key(include);
         let expansions = expanded
@@ -170,7 +209,8 @@ impl LintPipeline<'_> {
             .filter(|e| same_file_key(e.path) == include)
             .count();
         if expansions != 1 {
-            return Vec::new();
+            let why = "the selected root does not include this file exactly once";
+            return (Vec::new(), transactions::unavailable(view, why));
         }
         let root = self
             .file()
@@ -178,24 +218,37 @@ impl LintPipeline<'_> {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let note = format!(" Read in `{root}`, the selected include context.");
-        let placed = self.place_hints((expanded, None), kinds, Some(&note), |span| {
-            let (path, span, _) = expanded.resolve_include_span(span)?;
-            (same_file_key(path) == include).then_some(span)
+        let places = transactions::Places {
+            own: &|span| {
+                let (path, span, _) = expanded.resolve_include_span(span)?;
+                (same_file_key(path) == include).then_some(span)
+            },
+            site: None,
+        };
+        let (placed, mut view) = self.place_hints((expanded, None), wanted, Some(&note), places);
+        view.incomplete = view.incomplete.or_else(|| {
+            Some(format!(
+                "the blocks of `{root}` around this include are not shown"
+            ))
         });
-        order(placed)
+        (order(placed), view)
     }
 
-    /// The hints of `kinds` placed by `place`, which maps an expanded span to
-    /// the shown file's bytes. The index kind needs no rule; each other kind
+    /// The hints of `kinds` placed by `places.own`, which maps an expanded span
+    /// to the shown file's bytes. The index kind needs no rule; each other kind
     /// is computed only where its rule is on. `unit`, when given, holds the
     /// tokens and the tree of `expanded`.
     fn place_hints(
         &self,
         (expanded, unit): (&oxabl_analyze::ExpandedFile, Option<&ExpandedUnit>),
-        kinds: HintKinds,
+        wanted: FactsWanted,
         note: Option<&str>,
-        place: impl Fn(Span) -> Option<Span>,
-    ) -> Vec<Placed<'static>> {
+        places: transactions::Places<'_>,
+    ) -> (Vec<Placed<'static>>, TransactionView) {
+        let FactsWanted {
+            kinds,
+            view: view_wanted,
+        } = wanted;
         let registry = oxabl_lint::Registry::builtin_shared();
         let severities = self.hint_severities();
         let on = |code: &str| {
@@ -217,40 +270,53 @@ impl LintPipeline<'_> {
         } else {
             SourceContext::CompilationUnit
         };
-        let schema = &self.config().schema;
-        let loaded = self.config().schema_loaded;
+        let parsed;
+        let (tokens, program) = match unit {
+            Some(unit) => (unit.tokens(), unit.program()),
+            None => {
+                let tokens = oxabl_lexer::tokenize(&expanded.text);
+                let program = oxabl_parser::Parser::new(&tokens, &expanded.text)
+                    .without_comments()
+                    .parse_program();
+                parsed = (tokens, program);
+                (parsed.0.as_slice(), &parsed.1)
+            }
+        };
+        // The lint run reports nothing else of a unit that reaches encrypted
+        // source, so the view names no block of it.
+        let encrypted = expanded
+            .preprocessor_diagnostics()
+            .iter()
+            .any(|d| d.code.0 == oxabl_workspace::ENCRYPTED_CODE);
         // The run's index, as the lint run reads it: a class whose base class
         // it cannot read gets no hint a rule would not make.
-        let facts = self.with_run_index(|index| {
-            let settings = oxabl_analyze::HintSettings {
-                schema,
-                schema_loaded: loaded,
+        let (facts, answered) = self.with_run_index(|index| {
+            let input = transactions::Input {
+                expanded,
+                tokens,
+                program,
+                config: self.config(),
                 source_context,
                 index,
             };
-            match unit {
-                Some(unit) => oxabl_analyze::database_hints_from_parsed(
-                    oxabl_analyze::ParsedExpanded {
-                        expanded,
-                        tokens: unit.tokens(),
-                        program: unit.program(),
-                    },
-                    &settings,
-                    kinds,
-                ),
-                None => oxabl_analyze::database_hints_from_expanded(expanded, &settings, kinds),
-            }
+            transactions::analyse(&input, kinds, (view_wanted && !encrypted).then_some(places))
         });
+        let view = if encrypted {
+            let why = "the file reaches encrypted source, which is not read";
+            transactions::unavailable(view_wanted, why)
+        } else {
+            answered
+        };
         let text = expanded.text.as_str();
         let start = |span: Span| {
-            place(Span {
+            (places.own)(Span {
                 start: span.start,
                 end: span.start.saturating_add(1).min(span.end),
             })
             .map(|s| s.start)
         };
         let end = |span: Span| {
-            place(Span {
+            (places.own)(Span {
                 start: span.end.saturating_sub(1).max(span.start),
                 end: span.end,
             })
@@ -301,7 +367,7 @@ impl LintPipeline<'_> {
             match fact {
                 DatabaseHint::Lock { at, mode } => {
                     let Some(to) = end(at) else { continue };
-                    let finding = place(at).map(|s| (oxabl_lint::LK001, s));
+                    let finding = (places.own)(at).map(|s| (oxabl_lint::LK001, s));
                     let mode = mode.as_str().to_ascii_uppercase();
                     placed.push(point(
                         to,
@@ -328,7 +394,7 @@ impl LintPipeline<'_> {
                     } else {
                         oxabl_lint::DB001
                     };
-                    let finding = place(at).map(|s| (code, s));
+                    let finding = (places.own)(at).map(|s| (code, s));
                     let mut tooltip = format!(
                         "oxabl expects the compiler to use the index `{name}` for this search: {}.",
                         reason_text(reason)
@@ -361,7 +427,7 @@ impl LintPipeline<'_> {
                     let (Some(from), Some(to)) = (start(span), end(span)) else {
                         continue;
                     };
-                    let finding = place(raised_by).map(|s| (oxabl_lint::TX005, s));
+                    let finding = (places.own)(raised_by).map(|s| (oxabl_lint::TX005, s));
                     block(
                         from,
                         to,
@@ -393,7 +459,7 @@ impl LintPipeline<'_> {
                     } else {
                         oxabl_lint::TX001
                     };
-                    let finding = place(update).map(|s| (code, s));
+                    let finding = (places.own)(update).map(|s| (code, s));
                     let tooltip = if procedure {
                         format!(
                             "The main block is a transaction block because of `{}` \
@@ -422,7 +488,7 @@ impl LintPipeline<'_> {
                 }
             }
         }
-        placed
+        (placed, view)
     }
 }
 

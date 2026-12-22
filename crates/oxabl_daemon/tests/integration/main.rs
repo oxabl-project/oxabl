@@ -20,5 +20,6 @@ mod rename_index;
 mod schema_tree;
 mod threading;
 mod tools;
+mod transaction_blocks;
 mod usage;
 mod what_if;

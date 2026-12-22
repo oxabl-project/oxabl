@@ -33,6 +33,7 @@ mod run_cmd;
 mod schema_cache;
 mod schema_cmd;
 mod schema_drift;
+mod schema_inline;
 mod self_update;
 mod skill;
 mod usage_walk;
@@ -1673,6 +1674,7 @@ fn run_schema() -> ExitCode {
             return ExitCode::from(6);
         }
     };
+    schema_inline::inline_references(&mut value);
     // Self-document the artifact as generated. `$comment` is a standard JSON
     // Schema keyword (JSON has no comment syntax), so this is the equivalent of
     // the codegen "DO NOT EDIT" header for a JSON artifact.

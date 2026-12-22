@@ -107,8 +107,8 @@ use oxabl_index::hierarchy::{ClassFile, ClassFiles, LookupMemo, SubtypeIndex};
 use oxabl_index::search::{self, NameKind};
 use oxabl_index::{FileFacts, IncludeContext, index_file_at, program_signatures_at};
 use oxabl_pipeline::{
-    ExpandedUnit, Expansion, HintKinds, InlayHint, LintPipeline, NavigationModel, PipelineConfig,
-    RawUnit,
+    ExpandedUnit, Expansion, FactsWanted, HintKinds, InlayHint, LintPipeline, NavigationModel,
+    PipelineConfig, RawUnit, TransactionView,
 };
 use oxabl_semantic::{
     ClassDescriptor, ClassMembers, IndexAnswer, IndexName, IndexRevision, IndexedFileId,
@@ -1459,20 +1459,36 @@ impl HintSource {
         kinds: HintKinds,
         unit: Option<(Expansion, Arc<ExpandedUnit>)>,
     ) -> (Vec<InlayHint>, Vec<PathBuf>) {
+        let (hints, _, read) = self.facts(kinds, unit, false);
+        (hints, read)
+    }
+
+    /// [`hints_over`](Self::hints_over) and, when `view` is set, the
+    /// transaction view of the file, from one analysis of its text.
+    pub fn facts(
+        &self,
+        kinds: HintKinds,
+        unit: Option<(Expansion, Arc<ExpandedUnit>)>,
+        view: bool,
+    ) -> (Vec<InlayHint>, TransactionView, Vec<PathBuf>) {
         let config = &self.config;
         let site = oxabl_common::panic_sites::LSP_INLAY_HINTS;
+        let wanted = FactsWanted { kinds, view };
         match &self.context {
             None => {
                 hold_hints(site, &self.text);
                 let run = config.lint_pipeline();
                 let handle = run.with_file(&self.file);
-                let hints = match unit {
+                let (hints, view) = match unit {
                     Some((expansion, unit)) => {
-                        handle.database_hints_of(&self.text, &expansion, &unit, kinds)
+                        handle.database_facts(&self.text, &expansion, Some(&unit), wanted)
                     }
-                    None => handle.database_hints(&self.text, &handle.expand(&self.text), kinds),
+                    None => {
+                        let expansion = handle.expand(&self.text);
+                        handle.database_facts(&self.text, &expansion, None, wanted)
+                    }
                 };
-                (hints, Vec::new())
+                (hints, view, Vec::new())
             }
             Some((root, overlay)) => {
                 let fs = OverlayFs {
@@ -1480,7 +1496,11 @@ impl HintSource {
                     inner: Arc::clone(&config.fs),
                 };
                 let Ok(source) = fs.read(root) else {
-                    return (Vec::new(), vec![root.clone()]);
+                    let unread = TransactionView {
+                        incomplete: view.then(|| "the selected root cannot be read".to_string()),
+                        ..TransactionView::default()
+                    };
+                    return (Vec::new(), unread, vec![root.clone()]);
                 };
                 hold_hints(site, &source);
                 let run =
@@ -1489,10 +1509,9 @@ impl HintSource {
                 let expansion = handle.expand(&source);
                 let mut read = vec![root.clone()];
                 read.extend(expansion.dependency_paths().iter().cloned());
-                (
-                    handle.database_hints_in_include(&expansion, &self.file, kinds),
-                    read,
-                )
+                let (hints, view) =
+                    handle.database_facts_in_include(&expansion, &self.file, wanted);
+                (hints, view, read)
             }
         }
     }
