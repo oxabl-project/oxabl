@@ -11,8 +11,7 @@ import { addSettings, installVsix, launch, makeProfile } from "../lib/vscode.mjs
 // transaction at the cursor, the header has a hover, the ABL Transactions view lists the
 // blocks, the commands go to the start of the transaction and to the statement that began it
 // (also into an include), an edit moves the marks, an edit that begins a transaction marks its
-// header until the cursor leaves or a save, sticky scroll holds the header of a block that is
-// scrolled out, and `oxabl.transactionView.marks` turns bars off.
+// header until the cursor leaves or a save, and `oxabl.transactionView.marks` turns bars off.
 // OXABL_E2E_RUNTIME names a short directory, as for `outline`.
 
 const SCHEMA = [
@@ -41,26 +40,7 @@ const NAV = ["FOR EACH customer:", "    {upd.i}", "END."];
 
 const READ = ["FOR EACH customer NO-LOCK:", "    DISPLAY customer.name.", "END.", 'DISPLAY "done".'];
 
-/** A block that is longer than the window. */
-const body = (line) => Array.from({ length: 80 }, () => line);
-// A file with symbols, which the outline lists and its blocks are not in.
-const DEEP = [
-  "DEFINE VARIABLE n AS INTEGER NO-UNDO.",
-  "FOR EACH customer EXCLUSIVE-LOCK:",
-  ...body("    n = n + 1."),
-  "END.",
-  "PROCEDURE Touch:",
-  "    DO TRANSACTION:",
-  ...body("        n = n + 1."),
-  "    END.",
-  "END PROCEDURE.",
-];
-// A file with no symbol.
-const BARE = ["DO TRANSACTION:", ...body('    DISPLAY "x".'), "END."];
-
 const FILES = {
-  "deep.p": `${DEEP.join("\n")}\n`,
-  "bare.p": `${BARE.join("\n")}\n`,
   "oxabl.toml":
     '[workspace]\nname = "marks"\n[workspace.sources]\ninclude_paths = ["."]\n' +
     '[workspace.schema]\nfiles = ["schema.df"]\n' +
@@ -114,14 +94,6 @@ const beginningLines = (page) =>
     }
     return [...lines].sort((a, b) => a - b);
   });
-
-/** The lines that sticky scroll holds at the top of the editor. */
-const stickyLines = (page) =>
-  page.evaluate(() =>
-    [...document.querySelectorAll(".editor-group-container.active .sticky-widget .sticky-line-content")].map((e) =>
-      e.textContent.replace(/\u00a0/g, " "),
-    ),
-  );
 
 const statusItems = (page) =>
   page.evaluate(() => [...document.querySelectorAll(".statusbar-item")].map((e) => e.textContent.trim()));
@@ -325,34 +297,6 @@ export async function transactionView(ctx) {
     await page.keyboard.press("Control+S");
     const saved = await marked([]);
     check(`${name}: a save removes the mark`, saved.ok, saved.seen);
-    // Deep in a block, sticky scroll holds its header, also in a file with symbols.
-    for (const [file, line, headers] of [
-      ["bare.p", 50, ["DO TRANSACTION:"]],
-      ["deep.p", 50, ["FOR EACH customer EXCLUSIVE-LOCK:"]],
-      ["deep.p", 130, ["PROCEDURE Touch:", "    DO TRANSACTION:"]],
-    ]) {
-      await openFile(page, file);
-      await goTo(page, line);
-      const stuck = await settle(
-        `the sticky lines of ${file}:${line}`,
-        () => stickyLines(page),
-        (lines) => JSON.stringify(lines) === JSON.stringify(headers),
-        20_000,
-      );
-      check(`${name}: sticky scroll holds the headers around ${file}:${line}`, stuck.ok, stuck.seen);
-      await screenshot(page, `${name}-sticky-${file}-${line}`);
-    }
-    // Fold, from deep in the block, leaves its header and its END.
-    await openFile(page, "bare.p");
-    await goTo(page, 50);
-    await page.keyboard.press("Control+Shift+BracketLeft");
-    const folded = await settle(
-      "the folded block",
-      async () => (await readLines(page)).map((l) => l.text.trimEnd()).filter((text) => text !== ""),
-      (lines) => JSON.stringify(lines) === JSON.stringify(["DO TRANSACTION:", "END."]),
-      20_000,
-    );
-    check(`${name}: Fold inside a transaction block leaves its header and END`, folded.ok, folded.seen);
     await openFile(page, "main.p");
 
     // 7. The setting takes bars away, with no restart.

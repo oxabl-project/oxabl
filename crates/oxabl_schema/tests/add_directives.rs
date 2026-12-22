@@ -52,15 +52,24 @@ fn every_add_directive_gives_an_object_or_an_error_at_each_cut_of_a_file() {
     let mut errors_seen = 0u32;
     for text in FIXTURES {
         let tree = parse_df_tree(text, FileId::new(1));
+        let starts: Vec<usize> = tree
+            .directives()
+            .iter()
+            .map(|d| d.span.start as usize)
+            .collect();
         // The end of every token: a file cut there.
-        let ends: Vec<usize> = tree.tokens().iter().map(|t| t.span.end as usize).collect();
-        for end in ends.into_iter().step_by(3) {
-            let prefix = &text[..end];
-            let (adds, objects, errors) = counts(prefix);
+        for token in tree.tokens() {
+            let end = token.span.end as usize;
+            // A cut changes only the directive that holds it, so the text
+            // starts one directive before that one: the whole prefix each time
+            // makes the test quadratic in the size of the file.
+            let before = starts.partition_point(|&start| start < end);
+            let start = starts.get(before.saturating_sub(2)).copied().unwrap_or(0);
+            let cut = &text[start.min(end)..end];
+            let (adds, objects, errors) = counts(cut);
             assert!(
                 objects + errors >= adds,
-                "{adds} ADD directives, {objects} objects and {errors} errors for the cut:\n{}",
-                &prefix[prefix.len().saturating_sub(160)..]
+                "{adds} ADD directives, {objects} objects and {errors} errors for the cut:\n{cut}"
             );
             cuts += 1;
             errors_seen += u32::from(errors > 0);
@@ -68,7 +77,7 @@ fn every_add_directive_gives_an_object_or_an_error_at_each_cut_of_a_file() {
     }
     // The test cuts many files inside a directive, and some of them are errors.
     assert!(
-        cuts > 1000 && errors_seen > 100,
+        cuts > 3000 && errors_seen > 300,
         "{cuts} cuts, {errors_seen} with an error"
     );
 }

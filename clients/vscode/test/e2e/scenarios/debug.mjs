@@ -85,6 +85,19 @@ const SETTINGS = (oxabl) => ({
 });
 
 const dialogText = (page) => page.locator(".monaco-dialog-box").first().innerText({ timeout: 100 }).catch(() => "");
+
+/**
+ * The text of the dialog once it holds every part, or what it holds at the time limit. VS Code can show the title
+ * before the detail, so a check of the detail waits for it.
+ */
+async function dialogWith(page, ...parts) {
+  let text = "";
+  await until("the dialog", async () => {
+    text = await dialogText(page);
+    return parts.every((part) => text.includes(part));
+  });
+  return text;
+}
 const toastTexts = (page) => page.locator(".notifications-toasts .notification-list-item-message").allTextContents();
 
 async function answer(page, button) {
@@ -159,8 +172,9 @@ export async function debugProgram(ctx) {
 
     // 2. The first launch asks, and shows the command of oxabl.toml with the wrapper.
     await runCommand(page, "oxabl: Debug Program");
-    const asked = await until("the question", async () => (await dialogText(page)).includes("Debug with this command from oxabl.toml?"));
-    const question = await dialogText(page);
+    const title = "Debug with this command from oxabl.toml?";
+    const question = await dialogWith(page, title, "-debugReady", "TERM=dumb", "host (where the debugger connects)");
+    const asked = question.includes(title);
     check(`${name}: the first debug session asks before it starts the command`, asked, question);
     check(`${name}: the question shows the command as it runs, with the wrapper in place of the program`, question.includes("oxabl_fake_avm") && question.includes("-p '(a new file in a private temporary directory)'") && !question.includes("{wrapper}'"), question);
     check(`${name}: the question shows the root, the wrapper path and the host`, ["root (for {root}):", "wrapperPath (where", "wrapperAvmPath (the wrapper", "host (where the debugger connects): 127.0.0.1"].every((line) => question.includes(line)), question);

@@ -640,14 +640,15 @@ impl Bystander {
     fn start() -> Bystander {
         Bystander(
             Command::new("sleep")
-                .arg("60")
+                .arg("600")
                 .spawn()
                 .expect("sleep starts"),
         )
     }
 
-    fn runs(&mut self) -> bool {
-        self.0.try_wait().expect("try_wait").is_none()
+    /// How the process ended, or `None` while it runs.
+    fn ended(&mut self) -> Option<std::process::ExitStatus> {
+        self.0.try_wait().expect("try_wait")
     }
 }
 
@@ -695,9 +696,10 @@ fn a_marker_line_in_the_output_of_the_program_does_not_name_the_process_to_kill(
         avm.ends_within(common::wait::HANG_LIMIT),
         "the AVM still runs"
     );
-    assert!(
-        bystander.runs(),
-        "the adapter killed the process of the marker line"
+    assert_eq!(
+        bystander.ended(),
+        None,
+        "the process of the marker line ended"
     );
     let output = dap.output("stdout");
     assert!(

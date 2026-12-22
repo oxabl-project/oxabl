@@ -187,7 +187,11 @@ impl<'t> ObjectIndex<'t> {
                 table: table.clone(),
                 name: fold(&name_at(tree, token)),
             };
-            if n == 0 && matches!(directive.verb, Verb::Add | Verb::Update | Verb::Drop) {
+            // A constraint names its table and is not a directive about it.
+            if n == 0
+                && role.kind == directive.object
+                && matches!(directive.verb, Verb::Add | Verb::Update | Verb::Drop)
+            {
                 self.subjects.entry(key.clone()).or_default().push(at);
                 if matches!(role.kind, Field | IndexKind) {
                     self.children.entry(table).or_default().push(at);

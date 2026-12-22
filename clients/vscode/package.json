@@ -552,8 +552,7 @@
       "[abl]": {
         "editor.formatOnSave": true,
         "editor.defaultFormatter": "oxabl-project.oxabl",
-        "editor.suggest.selectionMode": "whenQuickSuggestion",
-        "editor.stickyScroll.defaultModel": "foldingProviderModel"
+        "editor.suggest.selectionMode": "whenQuickSuggestion"
       }
     },
     "tomlValidation": [

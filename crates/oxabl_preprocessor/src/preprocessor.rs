@@ -615,10 +615,8 @@ impl ProcessContext<'_> {
         let base_decided = self.region_decided;
         let base_key_safe = self.region_key_safe;
 
-        // The next quote at or after the scan position, kept between plain
-        // stretches so a file with few quotes is not searched again from each
-        // trigger byte.
-        let mut next_quote: Option<usize> = None;
+        // Kept between plain stretches, so the quotes are searched for once.
+        let mut plain_stops = scan::PlainStops::new(bytes);
 
         let mut progress = Progress::new();
         while i < len {
@@ -1209,7 +1207,7 @@ impl ProcessContext<'_> {
                 }
                 _ => {
                     i += 1;
-                    i = scan::next_plain_stop(bytes, i, &mut next_quote);
+                    i = plain_stops.next(i);
                 }
             }
         }

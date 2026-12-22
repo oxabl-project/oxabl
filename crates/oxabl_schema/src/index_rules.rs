@@ -33,14 +33,15 @@ pub fn redundant_to<'t>(table: &'t Table, index: &Index) -> Option<(&'t Index, b
         .iter()
         .position(|candidate| std::ptr::eq(candidate, index))?;
     for (other_at, other) in table.indexes.iter().enumerate() {
-        if at == other_at || !can_cover(other) || !is_prefix(index, other) {
+        if !can_cover(other) || !is_prefix(index, other) {
             continue;
         }
         let same = index.fields.len() == other.fields.len();
         if same {
             if index.unique == other.unique {
-                // Two equal indexes: only the later one is redundant.
-                if at < other_at {
+                // Two equal indexes: only the later one is redundant. An
+                // index is equal to itself and is not later than itself.
+                if at <= other_at {
                     continue;
                 }
             } else if index.unique {

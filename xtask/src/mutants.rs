@@ -293,6 +293,29 @@ mod tests {
         assert!(parse(&strings(&["--check-baseline", "out", "-p", "x"])).is_err());
     }
 
+    /// A shard that the matrix leaves out is a part of the crate that no job runs.
+    #[test]
+    fn the_nightly_matrix_runs_every_shard_of_its_count() {
+        let path = workspace_root().join(".github/workflows/mutants.yml");
+        let workflow = std::fs::read_to_string(path).expect("the workflow exists");
+        let list = workflow
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("shard: ["))
+            .and_then(|line| line.strip_suffix(']'))
+            .expect("the shard matrix");
+        let shards: Vec<usize> = list
+            .split(", ")
+            .map(|shard| shard.parse().expect("a shard number"))
+            .collect();
+        let count = shards.len();
+        assert_eq!(shards, (0..count).collect::<Vec<_>>());
+        // Round-robin spreads the slow files over all shards, so none runs long.
+        let call = format!("--shard \"$SHARD/{count}\" --sharding round-robin ");
+        assert!(workflow.contains(&call), "{call}");
+        // The job name and the job summary state the same count.
+        assert_eq!(workflow.matches(&format!("/{count}")).count(), 3);
+    }
+
     #[test]
     fn forwards_crate_file_and_cargo_test_arguments() {
         assert_eq!(

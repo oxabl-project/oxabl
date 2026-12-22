@@ -10,7 +10,7 @@ use oxabl_lexer::oxabl_atom::OxablAtom;
 
 use super::Fold;
 use crate::atom::fold_atom;
-use crate::patch::{Change, ChangeAction, ChangeTarget, Patch, index_bits};
+use crate::patch::{Change, ChangeAction, ChangeTarget, Patch};
 use crate::schema::{Schema, Table};
 
 /// Apply `change` to `schema`.
@@ -158,8 +158,8 @@ fn apply_to_index(table: &mut Table, name: &OxablAtom, action: ChangeAction) -> 
     match action {
         ChangeAction::Update(Patch::Index(patch)) => {
             patch.apply_to(&mut table.indexes[at]);
-            // A table has one primary index.
-            if patch.set.contains(index_bits::PRIMARY) && patch.index.primary {
+            // A table has one primary index. Only `PRIMARY` sets the flag.
+            if patch.index.primary {
                 for (i, index) in table.indexes.iter_mut().enumerate() {
                     index.primary = i == at;
                 }

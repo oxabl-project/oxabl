@@ -83,7 +83,8 @@ impl TableId {
 
     #[inline]
     const fn builtin(index: u32, database: DatabaseId) -> Self {
-        TableId(index | Self::BUILTIN | ((database.index() as u32) << Self::DATABASE_SHIFT))
+        // The three parts share no bit, so the sum sets each of them.
+        TableId(index + Self::BUILTIN + ((database.index() as u32) << Self::DATABASE_SHIFT))
     }
 
     /// The database bits of a built-in id. The database of any table of a
@@ -960,9 +961,7 @@ impl Schema {
 
     /// The tables of this schema's own arena whose name starts with `prefix`.
     fn prefix_matches(&self, prefix: &str) -> PrefixMatch {
-        let start = self
-            .by_name
-            .partition_point(|&id| self.indexed_name(id) < prefix);
+        let start = self.name_slot(prefix).unwrap_or_else(|at| at);
         let mut it = self.by_name[start..]
             .iter()
             .take_while(|&&id| self.indexed_name(id).starts_with(prefix));
@@ -986,9 +985,7 @@ impl Schema {
 
     pub(crate) fn insert_table(&mut self, table: Table) -> TableId {
         let id = TableId::new(self.arena.len() as u32);
-        let at = self
-            .by_name
-            .partition_point(|i| self.arena[i.index()].name.as_str() < table.name.as_str());
+        let at = self.name_slot(table.name.as_str()).unwrap_or_else(|at| at);
         self.by_name.insert(at, id);
         self.tables.insert(table.name.clone(), id);
         self.arena.push(table);
@@ -1022,17 +1019,18 @@ impl Schema {
         &mut self.arena[id.index()]
     }
 
+    /// The position of `name` among `by_name`, or the one where it would go.
+    fn name_slot(&self, name: &str) -> Result<usize, usize> {
+        self.by_name
+            .binary_search_by(|&id| self.indexed_name(id).cmp(name))
+    }
+
     /// The position of `id` among `by_name`. The table must still carry the
-    /// name that `by_name` was sorted by.
+    /// name that `by_name` was sorted by, and no other table has it.
     fn by_name_position(&self, id: TableId) -> Option<usize> {
         let name = self.arena.get(id.index())?.name.as_str();
-        let start = self
-            .by_name
-            .partition_point(|i| self.arena[i.index()].name.as_str() < name);
-        self.by_name[start..]
-            .iter()
-            .position(|i| *i == id)
-            .map(|at| start + at)
+        let at = self.name_slot(name).ok()?;
+        (self.by_name[at] == id).then_some(at)
     }
 
     /// Give table `id` the name `to`. The caller has checked that no other
@@ -1048,9 +1046,9 @@ impl Schema {
         table.name = fold_atom(to);
         table.display_name = to.to_string();
         self.tables.insert(table.name.clone(), id);
-        let at = self.by_name.partition_point(|i| {
-            self.arena[i.index()].name.as_str() < self.arena[id.index()].name.as_str()
-        });
+        let at = self
+            .name_slot(self.arena[id.index()].name.as_str())
+            .unwrap_or_else(|at| at);
         self.by_name.insert(at, id);
     }
 
