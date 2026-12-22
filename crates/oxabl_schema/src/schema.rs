@@ -649,12 +649,19 @@ impl Schema {
     /// The bytes of this schema and `diagnostics`, or `None` when they would
     /// not give the same schema back.
     pub(crate) fn encode(&self, diagnostics: &[oxabl_common::Diagnostic]) -> Option<Vec<u8>> {
+        // A browser keeps no schema cache, and its module has a size budget.
+        if cfg!(target_arch = "wasm32") {
+            return None;
+        }
         codec::encode(self, diagnostics)
     }
 
     /// The schema and diagnostics of bytes `encode` made, or `None` for any
     /// other bytes.
     pub(crate) fn decode(bytes: &[u8]) -> Option<(Schema, Vec<oxabl_common::Diagnostic>)> {
+        if cfg!(target_arch = "wasm32") {
+            return None;
+        }
         codec::decode(bytes)
     }
 
