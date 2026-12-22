@@ -214,7 +214,7 @@ struct Local {
 fn locals(sem: &Semantic) -> FxHashMap<(oxabl_ast::NodeId, String), Local> {
     let shared = SymbolFlags::SHARED | SymbolFlags::NEW_SHARED | SymbolFlags::NEW_GLOBAL_SHARED;
     sem.symbols
-        .iter()
+        .file_symbols()
         .filter(|(_, s)| {
             matches!(s.kind, SymbolKind::Variable | SymbolKind::Parameter)
                 && !s.flags.intersects(shared)

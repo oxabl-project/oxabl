@@ -159,7 +159,7 @@ fn collect(
     block_ends: &mut Vec<(usize, usize)>,
     head_depth: &mut HashMap<NodeId, usize>,
     accessors: &mut Vec<AccessorLines>,
-    colons: &mut Vec<usize>,
+    colons: &mut Option<Vec<usize>>,
     source: &str,
     toks: &[Token],
 ) {
@@ -173,12 +173,16 @@ fn collect(
             _ => *slot = Some((depth, fl)),
         }
     }
-    colons.extend(punctuation::header_colon(pools, stmt, source, toks));
+    if let Some(colons) = colons {
+        colons.extend(punctuation::header_colon(pools, stmt, source, toks));
+    }
     if let Some(ty) = typed_end_keyword(&stmt.kind) {
         typed_ends.push((ll, ty));
     }
     for a in property_accessors(pools, stmt, toks) {
-        colons.push(a.colon);
+        if let Some(colons) = colons {
+            colons.push(a.colon);
+        }
         accessors.push(AccessorLines {
             head: a.head,
             head_line: line_index(line_starts, a.head),
@@ -307,7 +311,8 @@ pub(crate) fn print(
     let mut block_ends: Vec<(usize, usize)> = Vec::new();
     let mut head_depth: HashMap<NodeId, usize> = HashMap::new();
     let mut accessors: Vec<AccessorLines> = Vec::new();
-    let mut colons: Vec<usize> = Vec::new();
+    // The header colons, read only when a colon has white space before it.
+    let mut colons = punctuation::has_spaced_colon(toks).then(Vec::new);
 
     for stmt in program.top_level() {
         collect(
@@ -639,7 +644,7 @@ pub(crate) fn print(
     // keyword recasing/abbreviation (U5). Both read the whole-source
     // tokenization, so a multi-line block comment stays a single comment token
     // and its interior is never mistaken for code.
-    let mut edits: Vec<Vec<(usize, usize, String)>> = vec![Vec::new(); n];
+    let mut edits: Vec<(usize, usize, usize, String)> = Vec::new();
     let mut edit = |start: usize, end: usize, new_text: String| {
         let li = line_index(&line_starts, start);
         let cs = content_starts[li];
@@ -655,10 +660,11 @@ pub(crate) fn print(
         }
         let col = start - cs;
         if col + len <= content[li].len() {
-            edits[li].push((col, len, new_text));
+            edits.push((li, col, len, new_text));
         }
     };
 
+    let mut colons = colons.unwrap_or_default();
     colons.sort_unstable();
     for gap in punctuation::joins(source, toks, &colons) {
         edit(gap.start, gap.end, String::new());
@@ -684,11 +690,9 @@ pub(crate) fn print(
     }
 
     // Applied right-to-left, to keep the offsets of a line valid.
-    for (li, es) in edits.iter_mut().enumerate() {
-        es.sort_by_key(|e| e.0);
-        for (col, len, new_text) in es.iter().rev() {
-            content[li].replace_range(*col..*col + *len, new_text);
-        }
+    edits.sort_by_key(|&(line, col, ..)| (line, col));
+    for (line, col, len, new_text) in edits.iter().rev() {
+        content[*line].replace_range(*col..*col + *len, new_text);
     }
 
     // `end_with_type`: insert the type keyword after each typed block's bare

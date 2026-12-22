@@ -84,7 +84,7 @@ pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diag
     // once per table-shaped parameter would be quadratic on a file that passes
     // several tables around. A file with no such parameter never builds it.
     let mut buffers_by_name = None;
-    for (sid, sym) in sem.symbols.iter() {
+    for (sid, sym) in sem.symbols.file_symbols() {
         if !is_candidate(sym) {
             continue;
         }
@@ -97,7 +97,7 @@ pub fn run(program: StmtList, sem: &Semantic, ctx: &AnalysisContext) -> Vec<Diag
             // inference detail rather than a dependency of this crate.
             let index = buffers_by_name.get_or_insert_with(|| {
                 let mut index: FxHashMap<_, Vec<(SymbolId, ScopeId, u32)>> = FxHashMap::default();
-                for (other_id, other) in sem.symbols.iter() {
+                for (other_id, other) in sem.symbols.file_symbols() {
                     if other.namespace == NamespaceId::Buffers {
                         index.entry(other.name.clone()).or_default().push((
                             other_id,
