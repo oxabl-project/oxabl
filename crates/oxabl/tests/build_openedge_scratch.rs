@@ -26,7 +26,7 @@ use std::time::Duration;
 
 use common::built::unit;
 use common::openedge::compile::{Compile, Options, compile_workspace_with};
-use common::openedge::mask::Masks;
+use common::openedge::oracle::Oracles;
 use common::openedge::{Target, probe};
 use serde_json::Value;
 
@@ -741,7 +741,7 @@ fn the_trigger_directory_changes_no_rcode_and_no_key() {
                 .to_string()
         })
     };
-    let masks = Masks::record(&workspace, 3);
+    let oracles = Oracles::record(&workspace, 3);
     let without = keys(&workspace);
 
     for directory in ["triggers", "broken"] {
@@ -749,7 +749,7 @@ fn the_trigger_directory_changes_no_rcode_and_no_key() {
         workspace.set_command(&scratch.target_with(&db, &db, &["-1", "-trig", &trig]));
         workspace.drop_rcode();
         workspace.build(&["--json"], 0);
-        masks.assert_equivalent(&workspace.rcode(), directory);
+        oracles.assert_equal(&workspace.rcode(), directory);
         assert_eq!(keys(&workspace), without, "-trig {directory}");
     }
 }

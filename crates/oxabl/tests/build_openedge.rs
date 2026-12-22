@@ -31,6 +31,8 @@ mod probe;
 mod propath;
 #[path = "build_openedge/rcode.rs"]
 mod rcode;
+#[path = "build_openedge/rcode_oracle.rs"]
+mod rcode_oracle;
 #[path = "build_openedge/runtime.rs"]
 mod runtime;
 #[path = "build_openedge/schema/mod.rs"]

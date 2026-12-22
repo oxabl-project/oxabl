@@ -1710,7 +1710,9 @@ will do the same, as a `v2` key, only with this proof:
    text.
 2. **An r-code equivalence oracle.** A normaliser that removes the known non-deterministic
    fields from r-code, proven on the corpus: compiling one source twice gives equal
-   normalised r-code for every unit.
+   normalised r-code for every unit. It exists (`docs/overview.md`, "Testing against a real
+   AVM"): the compile time and the memory addresses that a compiler process writes are
+   the only bytes that vary, measured on OpenEdge 12.8.9 on Linux x86-64.
 3. **A mutation campaign.** For a sample of at least 1,000 class edits that leave the
    signature unchanged (body edits, private member edits, comment edits), recompile every
    dependent with a real AVM and show equal normalised r-code. Zero counterexamples.

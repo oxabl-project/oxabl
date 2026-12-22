@@ -57,6 +57,7 @@ mod build_plan_since;
 mod build_pool_api;
 mod build_probe_cli;
 mod build_queue_api;
+mod build_rcode_oracle;
 #[cfg(not(feature = "remote-cache"))]
 mod build_remote_absent;
 mod build_run_cli;
