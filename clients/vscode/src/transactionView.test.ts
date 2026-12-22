@@ -11,11 +11,19 @@ const state = vi.hoisted(() => ({
   commands: new Map<string, () => Promise<void>>(),
   messages: [] as string[],
   shown: [] as [string, { line: number; character: number }][],
+  diagnostics: [] as ((event: unknown) => void)[],
+  selections: [] as ((event: unknown) => void)[],
+  edits: [] as ((event: unknown) => void)[],
+  saves: [] as ((event: unknown) => void)[],
 }));
 
 vi.mock("vscode", () => {
   const disposable = { dispose() {} };
   const ignored = () => disposable;
+  const heard = (listeners: ((event: unknown) => void)[]) => (listener: (event: unknown) => void) => {
+    listeners.push(listener);
+    return disposable;
+  };
   return {
     Range: class {
       constructor(public start: unknown) {}
@@ -39,6 +47,7 @@ vi.mock("vscode", () => {
     },
     Uri: { parse: (value: string) => ({ toString: () => value }) },
     StatusBarAlignment: { Right: 2 },
+    TextDocumentSaveReason: { Manual: 1, AfterDelay: 2 },
     OverviewRulerLane: { Left: 1 },
     TreeItemCollapsibleState: {},
     commands: {
@@ -48,7 +57,7 @@ vi.mock("vscode", () => {
       },
       executeCommand: async () => {},
     },
-    languages: { onDidChangeDiagnostics: ignored },
+    languages: { onDidChangeDiagnostics: heard(state.diagnostics) },
     window: {
       get visibleTextEditors() {
         return state.editors;
@@ -56,7 +65,7 @@ vi.mock("vscode", () => {
       get activeTextEditor() {
         return state.editors[0];
       },
-      createTextEditorDecorationType: () => ({ dispose() {} }),
+      createTextEditorDecorationType: (options: unknown) => ({ options, dispose() {} }),
       createStatusBarItem: () => ({
         show: () => (state.status = true),
         hide: () => (state.status = false),
@@ -74,11 +83,13 @@ vi.mock("vscode", () => {
       },
       onDidChangeActiveTextEditor: ignored,
       onDidChangeVisibleTextEditors: ignored,
-      onDidChangeTextEditorSelection: ignored,
+      onDidChangeTextEditorSelection: heard(state.selections),
     },
     workspace: {
       getConfiguration: () => ({ get: (_: string, fallback: unknown) => fallback }),
       onDidChangeConfiguration: ignored,
+      onDidChangeTextDocument: heard(state.edits),
+      onWillSaveTextDocument: heard(state.saves),
       onDidCloseTextDocument: (listener: (document: unknown) => void) => {
         state.closed.push(listener);
         return disposable;
@@ -172,5 +183,91 @@ describe("TransactionView", () => {
     await run("oxabl.goToTransactionStart");
     expect(state.messages.at(-1)).toContain("No transaction at the cursor.");
     expect(state.shown).toHaveLength(2);
+  });
+
+  it("marks the header of a transaction that an edit began, until the cursor leaves or a save", async () => {
+    for (const listeners of [state.diagnostics, state.selections, state.edits, state.saves]) {
+      listeners.length = 0;
+    }
+    const uri = { scheme: "file", toString: () => "file:///a.p" };
+    const document = { languageId: "abl", uri, version: 1 };
+    // The mark of a new transaction is the decoration with a border.
+    let marked: unknown[] = [];
+    const editor = {
+      document,
+      selection: { active: at(1, 0) },
+      setDecorations: (type: { options: { borderStyle?: string } }, ranges: unknown[]) => {
+        if (type.options.borderStyle) {
+          marked = ranges;
+        }
+      },
+    };
+    state.editors = [editor];
+    let blocks: unknown[] = [];
+    let waiting = 0;
+    let stale = false;
+    const sendRequest = async () => {
+      waiting++;
+      // An edit arrives while the server answers.
+      document.version += stale ? 1 : 0;
+      return { ...answer, blocks };
+    };
+    const view = new TransactionView(() => ({ ...client, sendRequest }) as never, { debug() {} } as never);
+    const analysed = async () => {
+      const asked = waiting;
+      state.diagnostics.forEach((listener) => listener({ uris: [uri] }));
+      await vi.waitFor(() => expect(waiting).toBeGreaterThan(asked));
+      await new Promise((r) => setImmediate(r));
+    };
+    const type = (line = 1, text = "x") => {
+      document.version++;
+      const contentChanges = [{ range: { start: at(line, 0), end: at(line, 0) }, text }];
+      state.edits.forEach((listener) => listener({ document, contentChanges }));
+    };
+    const moveTo = (line: number) => {
+      editor.selection.active = at(line, 0);
+      state.selections.forEach((listener) => listener({ textEditor: editor, selections: [editor.selection] }));
+    };
+    const save = (reason: number) => state.saves.forEach((listener) => listener({ document, reason }));
+    const begin = async () => {
+      blocks = [];
+      type();
+      await analysed();
+      blocks = answer.blocks;
+      type();
+      await analysed();
+    };
+
+    await analysed();
+    await begin();
+    expect(marked).toHaveLength(1);
+    moveTo(9);
+    expect(marked).toEqual([]);
+
+    moveTo(1);
+    await begin();
+    save(2);
+    expect(marked).toHaveLength(1);
+    save(1);
+    expect(marked).toEqual([]);
+
+    // A pasted block is new text, not a block that became a transaction.
+    blocks = [];
+    type();
+    await analysed();
+    blocks = answer.blocks;
+    type(0, "DO TRANSACTION:\n");
+    await analysed();
+    expect(marked).toEqual([]);
+
+    // An answer that an edit overtook is not compared.
+    blocks = [];
+    type();
+    await analysed();
+    blocks = answer.blocks;
+    stale = true;
+    await analysed();
+    expect(marked).toEqual([]);
+    view.dispose();
   });
 });

@@ -460,6 +460,11 @@
           "default": "all",
           "markdownDescription": "Which blocks get a bar in the gutter and a hover that says why: the transaction blocks and buffer scopes of the file, none of which moves code. The status bar and the ABL Transactions view stay."
         },
+        "oxabl.transactionView.markNewTransactions": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Mark the header of a block, and the statement that made it a transaction, when an edit begins a transaction there. No text is added and no line moves. The mark goes away when the cursor leaves the block or when you save. `#oxabl.transactionView.marks#` `off` turns this mark off too."
+        },
         "oxabl.inactiveRegions.enable": {
           "type": "boolean",
           "default": true,

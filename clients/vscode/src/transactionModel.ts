@@ -112,10 +112,10 @@ export function barsByLine(answer: Answer, marks: Marks): Map<number, BarColor[]
   return lines;
 }
 
-const before = (a: Pos, b: Pos) => a.line < b.line || (a.line === b.line && a.character < b.character);
+export const before = (a: Pos, b: Pos) => a.line < b.line || (a.line === b.line && a.character < b.character);
 const contains = (range: Region, at: Pos) => !before(at, range.start) && !before(range.end, at);
 
-const inside = (block: Block, at: Pos) =>
+export const inside = (block: Block, at: Pos) =>
   contains(block.range, at) && !block.excludedRanges.some((range) => contains(range, at));
 
 export interface Status {
@@ -157,7 +157,7 @@ export type Destination = "start" | "cause";
 /** A place to go to, in `uri` or else the file of the answer, or why there is none. */
 export type Navigation = { at: Pos; uri?: string } | { message: string };
 
-const STARTS: BlockKind[] = ["explicit", "implicit", "procedureWide"];
+export const STARTS: BlockKind[] = ["explicit", "implicit", "procedureWide"];
 
 /**
  * Where the transaction around `at` starts, or the statement that began it. An

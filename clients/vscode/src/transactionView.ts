@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import type { LanguageClient } from "vscode-languageclient/node";
 
 import type { Pos, Region } from "./regionStore";
+import { NewTransactions } from "./transactionBeginnings";
 import {
   type Answer,
   type BarColor,
@@ -39,7 +40,9 @@ const THEME_COLORS: Record<BarColor, string> = {
   tempScope: "charts.green",
 };
 
-const marks = () => vscode.workspace.getConfiguration("oxabl.transactionView").get<Marks>("marks", "all");
+const settings = () => vscode.workspace.getConfiguration("oxabl.transactionView");
+const marks = () => settings().get<Marks>("marks", "all");
+const marksNew = () => marks() !== "off" && settings().get("markNewTransactions", true);
 
 const shows = (document: vscode.TextDocument) => document.languageId === "abl" && document.uri.scheme === "file";
 
@@ -71,6 +74,13 @@ export class TransactionView implements vscode.Disposable, vscode.TreeDataProvid
   /** The newest request of each URI: an older answer that arrives late is dropped. */
   private readonly requested = new Map<string, number>();
   private requests = 0;
+  private readonly news = new Map<string, NewTransactions>();
+  private readonly begun = vscode.window.createTextEditorDecorationType({
+    backgroundColor: new vscode.ThemeColor("editor.wordHighlightStrongBackground"),
+    borderColor: new vscode.ThemeColor(THEME_COLORS.transaction),
+    borderStyle: "solid",
+    borderWidth: "1px",
+  });
   private readonly bars = new Map<string, vscode.TextEditorDecorationType>();
   private readonly ruler: Record<"transaction" | "unknown", vscode.TextEditorDecorationType>;
   private readonly hovers = vscode.window.createTextEditorDecorationType({});
@@ -97,6 +107,7 @@ export class TransactionView implements vscode.Disposable, vscode.TreeDataProvid
       this.ruler.transaction,
       this.ruler.unknown,
       this.hovers,
+      this.begun,
       this.status,
       this.changed,
       this.tree,
@@ -120,6 +131,21 @@ export class TransactionView implements vscode.Disposable, vscode.TreeDataProvid
       vscode.window.onDidChangeTextEditorSelection((event) => {
         if (event.textEditor === vscode.window.activeTextEditor) {
           this.showStatus();
+          if (this.news.get(event.textEditor.document.uri.toString())?.cursor(event.selections[0].active)) {
+            this.paint(event.textEditor);
+          }
+        }
+      }),
+      vscode.workspace.onDidChangeTextDocument(({ document, contentChanges, reason }) => {
+        if (contentChanges.length > 0) {
+          // A reason is an undo or a redo.
+          this.news.get(document.uri.toString())?.edit({ changes: contentChanges, reverts: reason !== undefined });
+        }
+      }),
+      vscode.workspace.onWillSaveTextDocument(({ document, reason }) => {
+        const key = document.uri.toString();
+        if (reason === vscode.TextDocumentSaveReason.Manual && this.news.get(key)?.save()) {
+          this.paintDocument(key);
         }
       }),
       vscode.workspace.onDidCloseTextDocument((document) => {
@@ -183,6 +209,7 @@ export class TransactionView implements vscode.Disposable, vscode.TreeDataProvid
   private forget(key: string): void {
     this.answers.delete(key);
     this.requested.delete(key);
+    this.news.delete(key);
   }
 
   private refreshVisible(wanted: (document: vscode.TextDocument) => boolean): void {
@@ -205,6 +232,7 @@ export class TransactionView implements vscode.Disposable, vscode.TreeDataProvid
     const key = document.uri.toString();
     const request = ++this.requests;
     this.requested.set(key, request);
+    const { version } = document;
     let answer: Answer | undefined;
     try {
       answer = await client.sendRequest<Answer>(METHOD, {
@@ -222,17 +250,40 @@ export class TransactionView implements vscode.Disposable, vscode.TreeDataProvid
     }
     if (answer) {
       this.answers.set(key, answer);
+      // An answer for an older text cannot be compared: another request follows the edit.
+      if (document.version === version) {
+        this.compare(document, answer);
+      }
       void vscode.commands.executeCommand("setContext", "oxabl.transactions.available", true);
     } else {
       this.answers.delete(key);
     }
+    this.paintDocument(key);
+    if (vscode.window.activeTextEditor?.document.uri.toString() === key) {
+      this.showActive();
+    }
+  }
+
+  private compare(document: vscode.TextDocument, answer: Answer): void {
+    const key = document.uri.toString();
+    let news = this.news.get(key);
+    if (!news) {
+      news = new NewTransactions();
+      this.news.set(key, news);
+    }
+    const active = vscode.window.activeTextEditor;
+    const editor =
+      active?.document === document
+        ? active
+        : vscode.window.visibleTextEditors.find((editor) => editor.document === document);
+    news.answer(answer, editor?.selection.active);
+  }
+
+  private paintDocument(key: string): void {
     for (const editor of vscode.window.visibleTextEditors) {
       if (editor.document.uri.toString() === key) {
         this.paint(editor);
       }
-    }
-    if (vscode.window.activeTextEditor?.document.uri.toString() === key) {
-      this.showActive();
     }
   }
 
@@ -343,6 +394,13 @@ export class TransactionView implements vscode.Disposable, vscode.TreeDataProvid
         range: range(hover.range),
         hoverMessage: new vscode.MarkdownString(hover.text),
       })),
+    );
+    const blocks = (marksNew() && this.news.get(editor.document.uri.toString())?.blocks) || [];
+    editor.setDecorations(
+      this.begun,
+      blocks
+        .flatMap((block) => [block.headRange, ...(block.causeRange ? [block.causeRange] : [])])
+        .map((region) => ({ range: range(region), hoverMessage: "This transaction began since the last edit." })),
     );
   }
 

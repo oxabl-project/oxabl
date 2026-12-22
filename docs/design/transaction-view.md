@@ -50,6 +50,7 @@ In an include file read alone, the main block belongs to the includer, so `incom
 - **Status bar.** The outermost transaction around the cursor: `In a transaction: FOR EACH customer (implicit, line 40)`. Else `Transaction unknown`, or `No transaction`. A click goes to the header.
 - **Tree.** "ABL Transactions" in the Explorer lists the blocks as they nest.
 - **Commands.** `oxabl: Go to Start of Transaction` and `oxabl: Go to Statement That Began the Transaction`, see "Navigation".
+- **A new transaction.** A background on the header and the update when an edit begins one, see "The moment a transaction begins".
 - **Setting.** `oxabl.transactionView.marks`: `all` (default), `transactions` (no bars for buffer scopes) or `off`. The setting hides marks; the status bar and the tree stay. It is on by default, because the view takes the place of the transaction hints, which are now off.
 
 The client asks again when the diagnostics of the file change and after the person switches to it. A cursor move reads the last answer and asks nothing.
@@ -73,6 +74,31 @@ Every other answer is a message and the cursor stays:
 
 The commands read the last answer of the file. They start no analysis.
 
+## The moment a transaction begins
+
+When an edit turns a block that started no transaction into one that does, the header of the block and the statement that made it one get a background and an outline. An explicit transaction has its header only, and so has one whose statement is not in the file. No text is added and no line moves. The hover of a mark says that the transaction began since the last edit.
+
+The comparison is `beginningsOf` in `transactionBeginnings.ts`: the last complete answer of the file, the new one, and the edits between them.
+
+- **A transaction begins** at an `explicit`, `implicit` or `procedureWide` block with no block around it. A subtransaction and a block inside an `unknown` block begin none. A subtransaction that an edit leaves with no transaction around it begins one.
+- **The same block.** A block is the block whose header starts where the new header starts, once the edits are undone. The label can change: `EXCLUSIVE-LOCK` added to a header leaves the block the same. The main block of a file is always the same block.
+- **A block that an edit wrote** is new text, not a block that turned into a transaction, and gets no mark: a typed or pasted block, or a header that a formatter replaced with the lines around it. A paste of many blocks marks none of them. It can mark the main block, when the pasted code makes the whole procedure a transaction. A replacement of the first token of a header, such as a change of its keyword case, keeps the block.
+- **Unknown.** A block that was `unknown`, or inside an `unknown` block, was not known to start no transaction, so it gets no mark when it becomes known. An answer with `incomplete` adds no mark and removes none, and the next complete answer is compared with the last complete one. So the syntax errors of code as it is typed mark nothing and lose nothing. An include file read alone is always incomplete, so it gets no mark.
+- **Open.** The first complete answer of a file marks nothing: there is nothing to compare with.
+- **Undo and redo** bring back a text that the developer had, so a comparison that spans one marks nothing.
+- **Other causes.** A block that turns into a transaction with no edit of its file, such as an edit of an include that it uses, gets its mark.
+
+A mark goes away, and does not come back for that transaction:
+
+- When the cursor leaves the block, after it was in it.
+- When the person saves the file. A save that the editor makes by itself (auto save) is not one.
+- When the block no longer starts a transaction.
+- When the file closes or its server restarts.
+
+After 1,000 edits with no complete answer, the client forgets the last one and starts again at the next.
+
+**Setting.** `oxabl.transactionView.markNewTransactions`, `true` by default. The view is on by default because it moves no code (the hints that move code are off), and the mark moves none either: it appears only after an edit that began a transaction, and it goes away by itself. It is its own setting so that a person can keep the bars and not have a background appear while they type. `oxabl.transactionView.marks: off` turns every mark of the view off, this one too.
+
 ## Not done
 
-Sticky scroll of the header, the mark at the moment an edit begins a transaction, and folding of transaction blocks (#700) are not part of this.
+Sticky scroll of the header and folding of transaction blocks (#700) are not part of this.
