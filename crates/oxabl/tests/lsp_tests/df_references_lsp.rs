@@ -1043,3 +1043,32 @@ fn a_df_file_of_two_databases_counts_each_of_them() {
         "dba: used in 1 unit, 0 writing; dbb: used in 2 units, 1 writing"
     );
 }
+
+#[test]
+fn the_reference_lens_of_a_file_that_uses_two_databases_counts_without_a_gap() {
+    let config = "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+        [workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n\
+        [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n";
+    let both = "PROCEDURE show:\n  FIND FIRST dba.acct NO-LOCK.\n  FIND FIRST dbb.acct NO-LOCK.\n\
+        END PROCEDURE.\nRUN show.\n";
+    let (_dir, root, mut session) = databases(
+        config,
+        &[("dba.df", ACCT), ("dbb.df", ACCT), ("both.p", both)],
+    );
+    let uri = file_uri(&root.join("both.p"));
+    session.send(json!({
+        "jsonrpc": "2.0", "method": "textDocument/didOpen",
+        "params": {"textDocument": {"uri": uri, "languageId": "abl", "version": 1, "text": both}}
+    }));
+    let titles = settled_titles(&mut session, &uri, both);
+    // The program and the procedure both sit on line 0, and neither title says
+    // that a name is not certain.
+    let shown: Vec<&str> = titles.iter().map(|(_, title)| title.as_str()).collect();
+    assert_eq!(
+        shown,
+        [
+            "0 references · used by 0 files",
+            "1+ references · incomplete: calls through a handle are not followed",
+        ]
+    );
+}
