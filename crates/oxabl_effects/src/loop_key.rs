@@ -200,12 +200,7 @@ impl<'a> LoopKeys<'a> {
         {
             return (next, Operand::Fixed);
         }
-        let untouched = variable
-            && *facts
-                .criteria_only
-                .borrow_mut()
-                .entry(word)
-                .or_insert_with(|| self.only_in_criteria(facts, &name));
+        let untouched = variable && self.only_in_criteria(facts, word, &name);
         (
             next,
             if untouched {
@@ -242,8 +237,15 @@ impl<'a> LoopKeys<'a> {
     }
 
     /// Whether the loop names the variable only in search criteria, which
-    /// cannot assign it.
-    fn only_in_criteria(&self, facts: &LoopFacts, name: &str) -> bool {
+    /// cannot assign it. `word` is `name` in lower case.
+    fn only_in_criteria(&self, facts: &LoopFacts, word: String, name: &str) -> bool {
+        let mut known = facts.criteria_only.borrow_mut();
+        *known
+            .entry(word)
+            .or_insert_with(|| self.walk_for_criteria(facts, name))
+    }
+
+    fn walk_for_criteria(&self, facts: &LoopFacts, name: &str) -> bool {
         let toks = self.reader.toks;
         let from = toks.partition_point(|t| t.start < facts.span.start);
         (from..toks.len())
@@ -284,6 +286,7 @@ impl<'a> LoopKeys<'a> {
 
 /// The part of `items`, which are in source order, that starts in `span`.
 fn within<T>(items: &[T], span: Span, at: impl Fn(&T) -> u32) -> &[T] {
+    debug_assert!(items.is_sorted_by_key(&at), "the items are in source order");
     let from = items.partition_point(|item| at(item) < span.start);
     let rest = &items[from..];
     &rest[..rest.partition_point(|item| at(item) < span.end)]
