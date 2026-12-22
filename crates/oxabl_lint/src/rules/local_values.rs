@@ -367,6 +367,34 @@ impl<'a, 'c> Locals<'a, 'c> {
     }
 }
 
+/// Where each stretch of text with one innermost routine starts, ascending.
+/// Routines nest or are apart.
+fn stretches_of(flow: &FileFlow) -> Vec<(u32, Option<UnitId>)> {
+    let mut spans: Vec<(Span, UnitId)> = flow
+        .units()
+        .iter()
+        .map(|cfg| (cfg.unit().span, cfg.id()))
+        .collect();
+    spans.sort_by_key(|(span, _)| (span.start, u32::MAX - span.end));
+    let mut out = Vec::with_capacity(2 * spans.len());
+    let mut open: Vec<(u32, UnitId)> = Vec::new();
+    let close_up_to = |at: u32, open: &mut Vec<(u32, UnitId)>, out: &mut Vec<_>| {
+        while let Some(&(end, _)) = open.last()
+            && end <= at
+        {
+            open.pop();
+            out.push((end, open.last().map(|&(_, unit)| unit)));
+        }
+    };
+    for &(span, unit) in &spans {
+        close_up_to(span.start, &mut open, &mut out);
+        open.push((span.end, unit));
+        out.push((span.start, Some(unit)));
+    }
+    close_up_to(u32::MAX, &mut open, &mut out);
+    out
+}
+
 /// The variables that each routine declares, where every routine that names
 /// one declares its own.
 fn followed(
@@ -375,20 +403,13 @@ fn followed(
     tokens: &[Token],
     declared: &[Declared],
 ) -> FxHashMap<UnitId, Vec<Followed>> {
-    // Routines nest, so the innermost one is the last to start.
-    let mut spans: Vec<(Span, UnitId)> = flow
-        .units()
-        .iter()
-        .map(|cfg| (cfg.unit().span, cfg.id()))
-        .collect();
-    spans.sort_by_key(|(span, _)| (span.start, u32::MAX - span.end));
+    let stretches = stretches_of(flow);
     let unit_at = |at: u32| {
-        let before = spans.partition_point(|(span, _)| span.start <= at);
-        spans[..before]
-            .iter()
-            .rev()
-            .find(|(span, _)| at < span.end)
-            .map(|(_, unit)| *unit)
+        let before = stretches.partition_point(|&(start, _)| {
+            oxabl_common::test_tally::count("local_values.unit_search");
+            start <= at
+        });
+        stretches.get(before.checked_sub(1)?)?.1
     };
     // For each name: the routines that declare it, and whether as a parameter.
     let mut owners: FxHashMap<&str, FxHashMap<Option<UnitId>, bool>> = FxHashMap::default();
