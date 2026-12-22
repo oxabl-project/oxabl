@@ -105,6 +105,27 @@ struct Slot {
     walking: bool,
 }
 
+/// The holds that a test build takes from the path of `entry` before its walk.
+fn hold_walk(state: &Mutex<State>, entry: &Path) {
+    let held = entry.to_string_lossy();
+    oxabl_common::hold_if_injected_with(
+        oxabl_common::panic_sites::DAEMON_CLASS_LISTING_WALK,
+        &held,
+        || crate::stderr::log(&format!("oxabl-test: class listing walk held {held}")),
+    );
+    if oxabl_common::INJECTION_ENABLED
+        && lock(state)
+            .entries
+            .get(entry)
+            .is_some_and(|slot| slot.built.is_some())
+    {
+        oxabl_common::hold_if_injected(
+            oxabl_common::panic_sites::DAEMON_CLASS_LISTING_REWALK,
+            &held,
+        );
+    }
+}
+
 struct Built {
     at: Instant,
     /// The walk saw r-code. No file event covers r-code (a build writes
@@ -314,27 +335,7 @@ impl ClassListings {
             .spawn(move || {
                 loop {
                     let max_files = max_files_for(&entry);
-                    let held = entry.to_string_lossy();
-                    oxabl_common::hold_if_injected_with(
-                        oxabl_common::panic_sites::DAEMON_CLASS_LISTING_WALK,
-                        &held,
-                        || {
-                            crate::stderr::log(&format!(
-                                "oxabl-test: class listing walk held {held}"
-                            ))
-                        },
-                    );
-                    if oxabl_common::INJECTION_ENABLED
-                        && lock(&state)
-                            .entries
-                            .get(&entry)
-                            .is_some_and(|slot| slot.built.is_some())
-                    {
-                        oxabl_common::hold_if_injected(
-                            oxabl_common::panic_sites::DAEMON_CLASS_LISTING_REWALK,
-                            &held,
-                        );
-                    }
+                    hold_walk(&state, &entry);
                     let walked =
                         oxabl_common::catch_panic(|| walk(&*fs, &entry, max_files, &exclusions));
                     let mut state = lock(&state);
