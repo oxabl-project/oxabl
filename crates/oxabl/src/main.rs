@@ -365,12 +365,20 @@ enum Cli {
         schema: Option<PathBuf>,
     },
     /// Show direct database effects and transitive summaries of each unit.
+    ///
+    /// `--calls` shows the call map of the file instead: for each routine, the
+    /// routines of the file that it calls and that call it, the programs it
+    /// runs and the classes it creates, and the buffers and temp-tables of the
+    /// file level that it reads, positions or writes.
     Explain {
         /// ABL file, optionally followed by a one-based root line number.
         file: String,
         /// Output a versioned JSON document.
         #[arg(long)]
         json: bool,
+        /// Show the call map of the file, not the effects.
+        #[arg(long)]
+        calls: bool,
         /// Include search path (repeatable).
         #[arg(long = "include-path", short = 'I')]
         include_paths: Vec<PathBuf>,
@@ -1456,9 +1464,10 @@ fn dispatch(cli: Cli) -> ExitCode {
         Cli::Explain {
             file,
             json,
+            calls,
             include_paths,
             schema,
-        } => explain::run(&file, json, &include_paths, schema.as_deref()),
+        } => explain::run(&file, json, calls, &include_paths, schema.as_deref()),
         Cli::Effects(args) => effects_cmd::run(&args),
         Cli::Unused(args) => unused_cmd::run(&args),
         Cli::Format {

@@ -57,6 +57,7 @@ mod dotnet_catalog_cli;
 mod effects_cli;
 mod encrypted_source_cli;
 mod exit_codes;
+mod explain_calls_cli;
 mod explain_cli;
 mod explain_fields_cli;
 mod explain_inherited_records_cli;

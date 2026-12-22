@@ -427,7 +427,21 @@ Callers outside the workspace are never known, and the report says so. `[workspa
 
 The cost is one analysis of each file that declares something, and one more of each file that can name a member which its own unit does not use, whatever the number of members. A file that declares a method or property with no use is analysed once more for the supertype question. `--json` gives `searched_files` and `analyses`.
 
+## The call map of one file
+
+`oxabl explain --calls <file>[:line] [--json]` shows how the routines of one file are connected (`oxabl_pipeline`, `call_map.rs`). It runs no search of its own and reads no other file for callers:
+
+- the routines and their calls are the units of the effect model, so a call target is the one `explain` and the call graph give;
+- the buffers are the reads and references of the scope analysis. A buffer is shared when the file level owns it. The analysis skips `EMPTY TEMP-TABLE`, so the map reads that statement from the tokens;
+- the classes are the `NEW` expressions.
+
+`Class:Method()` with the name of the file's own class is a call inside the file; the call graph leaves it unresolved. A property access and a callback that `SUBSCRIBE` names make no edge. A call by name reaches each declaration of the name in the file, and the edge says that it is one of several. A name with no body in the file, such as an abstract method, is an unresolved call. Lines are lines of the root file: text of an include counts at its reference.
+
+The map is for one file, so it has no search gaps. It says `incomplete` for the file after a recovered parse, an include that did not expand or more calls than the call extraction holds, and for a routine with the reasons of the effect model. The skill (`crates/oxabl/skill/references/explain.md`) gives the text and JSON forms.
+
 ## Tests
+
+`crates/oxabl/tests/cli_tests/explain_calls_cli.rs` tests `oxabl explain --calls` through the binary.
 
 `crates/oxabl/tests/cli_tests/unused_cli.rs` tests `oxabl unused` through the binary.
 

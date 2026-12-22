@@ -50,9 +50,12 @@ See what the program does to the database: reads, creates, updates, deletes, loc
 ```sh
 oxabl explain src/orders/post.p
 oxabl explain src/orders/post.p:120 --json
+oxabl explain --calls src/orders/Orders.cls
 ```
 
-`:120` picks the innermost procedure, function or method at that line of the file. Lines in the output are expanded lines (after includes). A unit marked `partial` may miss effects; its reasons say why. Details: `references/explain.md`.
+`:120` picks the innermost procedure, function or method at that line of the file. Lines in the output are expanded lines (after includes). A unit marked `partial` may miss effects; its reasons say why.
+
+`--calls` shows how the routines of one file are connected: what each calls, who calls it, and the shared buffers and temp-tables it touches. Use it before you split a large class or program. Details of both: `references/explain.md`.
 
 To see what a change of a `.df` schema did, compare the two versions (files or folders). Exit `1` means they differ; `references/schema.md` has the output:
 
