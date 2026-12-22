@@ -197,10 +197,18 @@ export class NewTransactions {
     return this.marks.length !== count;
   }
 
-  /** The person saved the file. True when a mark went. */
+  /**
+   * The person saved the file. True when a mark went. The saved text is what
+   * the next one is compared with: the last answer when no edit came after it,
+   * else the next answer, which then has no news.
+   */
   save(): boolean {
     const had = this.marks.length > 0;
     this.marks = [];
+    if (this.edits.length > 0) {
+      this.last = undefined;
+      this.edits = [];
+    }
     return had;
   }
 }

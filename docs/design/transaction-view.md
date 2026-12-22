@@ -91,7 +91,7 @@ The comparison is `beginningsOf` in `transactionBeginnings.ts`: the last complet
 A mark goes away, and does not come back for that transaction:
 
 - When the cursor leaves the block, after it was in it. The cursor is the one of the active editor. The mark belongs to the file, so it goes from every editor of the file. A cursor that another editor of the file holds in the block does not keep it: the person does not work there.
-- When the person saves the file. A save that the editor makes by itself (auto save) is not one.
+- When the person saves the file. A save that the editor makes by itself (auto save) is not one. A save also makes the saved text the text to compare with. When no edit came after the last complete answer, that answer is of the saved text. Else the saved text has no answer yet: the next complete answer is only what later ones are compared with, so it marks nothing, also for an edit made between the save and that answer.
 - When the block no longer starts a transaction.
 - When the file closes or its server restarts.
 

@@ -185,6 +185,21 @@ describe("NewTransactions", () => {
     expect(file.save()).toBe(false);
   });
 
+  it("adds no mark for an edit that the save holds and no answer had yet", () => {
+    const file = new NewTransactions();
+    file.answer(answer([]), at(0));
+    file.edit(typed(3, "customer.name = 1."));
+    file.save();
+    file.answer(answer([loop]), at(3));
+    expect(file.blocks).toEqual([]);
+    // With no edit since the last answer, that answer is the saved text.
+    file.answer(answer([]), at(3));
+    file.save();
+    file.edit(typed(3, "x"));
+    file.answer(answer([loop]), at(3));
+    expect(headers(file)).toEqual([2]);
+  });
+
   it("drops the mark when the block no longer starts a transaction", () => {
     const file = begun();
     file.answer(answer([]), at(3));

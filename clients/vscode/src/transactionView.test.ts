@@ -300,4 +300,29 @@ describe("TransactionView", () => {
     expect([t.marked(0), t.marked(1)]).toEqual([[], []]);
     t.view.dispose();
   });
+
+  it("adds no mark for a transaction of the saved text when the save came before its answer", async () => {
+    const t = harness();
+    await t.analysed();
+    const updateThenSave = async (reason: number) => {
+      t.server.blocks = [];
+      t.type();
+      await t.analysed();
+      t.type();
+      t.save(reason);
+      t.server.blocks = answer.blocks;
+      await t.analysed();
+    };
+
+    await updateThenSave(1);
+    expect(t.marked()).toEqual([]);
+    // The saved text is what the next edit is compared with.
+    await t.begin();
+    expect(t.marked()).toHaveLength(1);
+
+    // An auto save is not the person's.
+    await updateThenSave(2);
+    expect(t.marked()).toHaveLength(1);
+    t.view.dispose();
+  });
 });
