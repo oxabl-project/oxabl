@@ -398,9 +398,15 @@ fn with_two_databases_a_rename_edits_the_table_of_its_database_only() {
                 "b.p",
                 "FIND FIRST dbb.acct NO-LOCK.\nDISPLAY dbb.acct.code.\n",
             ),
+            ("c.p", "FOR EACH dba.acc:\n  DISPLAY dba.acc.cod.\nEND.\n"),
         ],
     );
     goes_through(&root, ("db/dba.df", "\"acct\""), "ledger");
+    // An abbreviated table gets the whole new name, after its database.
+    assert_eq!(
+        read(&root, "c.p"),
+        "FOR EACH dba.ledger:\n  DISPLAY dba.ledger.cod.\nEND.\n"
+    );
     assert_eq!(
         read(&root, "a.p"),
         "FIND FIRST dba.ledger NO-LOCK.\nDISPLAY dba.ledger.code.\n"
