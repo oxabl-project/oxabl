@@ -62,7 +62,8 @@ impl TableId {
 
     #[inline]
     const fn builtin(index: u32) -> Self {
-        TableId(index | Self::BUILTIN)
+        // An index never reaches the bit, so the sum sets it.
+        TableId(index + Self::BUILTIN)
     }
 
     #[inline]
