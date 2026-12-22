@@ -532,8 +532,7 @@ fn a_file_that_hides_a_field_through_a_handle_is_not_judged() {
 
 const STORED: &str = "ABLSEC022";
 
-const CREDENTIALS: &str =
-    "credential = [\"account.pwd\", \"account.pin\", \"account.oldpwd\", \"account.apikey\"]\n\
+const CREDENTIALS: &str = "credential = [\"account.pwd\", \"account.pin\", \"account.oldpwd\", \"account.apikey\"]\n\
      pii = [\"account.name\"]\n";
 
 /// The findings about one program that holds an `account` record.
@@ -788,4 +787,101 @@ fn an_assignment_to_a_name_of_a_table_stores_no_record() {
     let found = check(&dir, STORED);
     let files: Vec<&str> = found.iter().map(|f| f.split_once(' ').unwrap().0).collect();
     assert_eq!(files, ["b.p:1"; 3], "{found:?}");
+}
+
+/// The first word of each finding: its path and line.
+fn places(found: &[String]) -> Vec<&str> {
+    found.iter().map(|f| f.split_once(' ').unwrap().0).collect()
+}
+
+#[test]
+fn text_that_did_not_arrive_ends_what_a_variable_holds() {
+    let found = program(
+        LOGGED,
+        "DEFINE VARIABLE a AS CHARACTER NO-UNDO.\n\
+         DEFINE VARIABLE b AS CHARACTER NO-UNDO.\n\
+         DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
+         DEFINE VARIABLE d AS CHARACTER NO-UNDO.\n\
+         DEFINE VARIABLE e AS CHARACTER NO-UNDO.\n\
+         a = person.email.\n\
+         MESSAGE a.\n\
+         {mask.i a}.\n\
+         MESSAGE a.\n\
+         b = person.email {tail.i}.\n\
+         MESSAGE b.\n\
+         IF person.city = \"\" THEN DO:\n\
+           c = person.email.\n\
+           {mask.i c}.\n\
+         END.\n\
+         MESSAGE c.\n\
+         d = person.email.\n\
+         IF person.city = \"\" THEN RETURN.\n\
+         {&UNSET}\n\
+         MESSAGE d.\n\
+         MESSAGE person.ssn.\n\
+         e = person.email.\n\
+         MESSAGE e.\n\
+         IF person.city = \"\" THEN DO:\n\
+           e = person.email.\n\
+           {mask.i e}\n\
+         END.\n\
+         ELSE e = person.email.\n\
+         MESSAGE e.\n",
+    );
+    assert_eq!(places(&found), ["a.p:8", "a.p:22", "a.p:24"]);
+}
+
+#[test]
+fn text_that_did_not_arrive_ends_what_is_known_of_a_stream() {
+    let found = program(
+        LOGGED,
+        "OUTPUT TO \"x.txt\".\n\
+         {reopen.i}.\n\
+         DISPLAY person.ssn.\n\
+         OUTPUT TO TERMINAL.\n\
+         {reopen.i}.\n\
+         PUT person.ssn.\n",
+    );
+    assert_eq!(places(&found), ["a.p:7"]);
+}
+
+#[test]
+fn a_handle_is_not_known_after_text_that_did_not_arrive() {
+    let body = "DEFINE VARIABLE h AS HANDLE NO-UNDO.\n\
+                h = BUFFER person:HANDLE.\n\
+                h:WRITE-JSON(\"file\", \"a\").\n";
+    assert_eq!(places(&program(SERIALIZED, body)), ["a.p:4"]);
+    // What did not arrive could hide the field through a handle.
+    let with = format!("{body}BUFFER person:WRITE-JSON(\"file\", \"a\").\n{{hide.i}}.\n");
+    assert_eq!(program(SERIALIZED, &with), [] as [&str; 0]);
+}
+
+#[test]
+fn a_temp_table_is_no_source_when_text_did_not_arrive() {
+    let body = "DEFINE INPUT PARAMETER pPwd AS CHARACTER NO-UNDO.\n\
+                DEFINE TEMP-TABLE ttNew FIELD a AS CHARACTER.\n\
+                CREATE ttNew.\n\
+                ttNew.a = \"abc\".\n\
+                account.pwd = ttNew.a.\n\
+                account.pwd = pPwd.\n";
+    assert_eq!(places(&storing(body)), ["a.p:6", "a.p:7"]);
+    // The include could have put a digest in the temp-table.
+    let lost = format!("{body}{{hash.i}}.\n");
+    assert_eq!(places(&storing(&lost)), ["a.p:7"]);
+    let before = body.replace(
+        "account.pwd = pPwd.",
+        "{hash.i pPwd}.\naccount.pwd = pPwd.\naccount.pwd = \"abc\".",
+    );
+    assert_eq!(places(&storing(&before)), ["a.p:9"]);
+}
+
+#[test]
+fn a_file_whose_parse_recovered_is_not_judged() {
+    const BROKEN: &str = "x = ( .\n";
+    let logged = format!("MESSAGE person.ssn.\n{BROKEN}");
+    let serialized = format!("BUFFER person:WRITE-JSON(\"file\", \"a\").\n{BROKEN}");
+    let stored = format!("account.pwd = \"abc\".\n{BROKEN}");
+    assert_eq!(program(LOGGED, &logged), [] as [&str; 0]);
+    assert_eq!(program(SERIALIZED, &serialized), [] as [&str; 0]);
+    assert_eq!(storing(&stored), [] as [&str; 0]);
 }

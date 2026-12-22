@@ -153,6 +153,12 @@ A `RUN`, a call, `APPLY`, `PUBLISH` or `WAIT-FOR` may close an output, so after 
 
 `PUT` options and the items after them are not in the syntax tree, so every classified field that the statement names after its first values is taken as written.
 
+### Text that oxabl did not see
+
+An include that was not found and a `{&name}` with no value leave no text, but the compiler may see text there. Where such text stands, every fact of the flow ends: what each variable holds and where each stream goes. So after `v = cust.email. {mask.i v}.` the variable holds nothing that the rule knows, a `DISPLAY` with no stream is not reported, and a `PUT` is reported again although the routine sent the output to `TERMINAL` before. A field that the sink names itself is still reported. ABLSEC020, ABLSEC021 and ABLSEC022 use the same facts.
+
+A file whose parse recovered from an error gets no finding of these three rules. The analysis records that the parse recovered, not where, so the whole file is left unjudged, also an include that is checked alone.
+
 ## ABLSEC021 `sensitive-field-serialized` (#809)
 
 It reports `WRITE-JSON`, `WRITE-XML` and `SERIALIZE-ROW` on a buffer, temp-table or dataset that holds a classified field. With no classes it does nothing.
@@ -162,7 +168,7 @@ The object is `BUFFER b:`, `TEMP-TABLE t:` or `DATASET d:`, or a handle variable
 It is silent:
 
 - for a field that the temp-table hides (`SERIALIZE-HIDDEN`, or `XML-NODE-TYPE "HIDDEN"`), and for a temp-table, buffer or dataset that is hidden as a whole;
-- for a whole file that sets `SERIALIZE-HIDDEN` or `XML-NODE-TYPE` through a handle, because the field is not known;
+- for a whole file that sets `SERIALIZE-HIDDEN` or `XML-NODE-TYPE` through a handle, because the field is not known, and for a whole file with an include that was not found, which can do the same;
 - for a handle from elsewhere (a parameter, `CREATE`, a property), and a temp-table that the file does not define;
 - for a temp-table with two different definitions of its name, which the AVM does not compile: the rule does not guess which one is meant. ABLSEC020 and ABLSEC022 give such a temp-table no class too;
 - for a JSON or XML object of the program, whose `WRITE-JSON` writes what the program put there.
@@ -192,7 +198,8 @@ It is also silent:
 - for a whole record that the effects show at `name = value`, and for a statement where a `{...}` reference qualifies a name, as ABLSEC019: a variable or a field can have the name of a table, and an include that is checked alone does not have its declaration;
 - for a source field that is a `credential` itself: it is stored already, as in a password history;
 - for a source field of the database with no class: the rule cannot know that it holds a digest;
-- for a source field that the same file fills with a value that the rule does not know;
+- for a source field that the same file fills with a value that the rule does not know, and for every temp-table source of a file with an include that was not found, which can fill it;
+- for a variable after text that oxabl did not see (above);
 - for a field with an `ASSIGN` schema trigger, which can change the value before it is stored. A `WRITE` trigger is not read;
 - for `IMPORT`, `BUFFER-COPY` without an `ASSIGN` clause, and a dynamic write;
 - for `INPUT FRAME f name`, which the parser does not read yet.

@@ -30,7 +30,10 @@
 //! - a source field that is a `credential` itself, or that the file fills
 //!   with another value;
 //! - a field of a temp-table that the file neither fills with a known source
-//!   nor gets as a parameter;
+//!   nor gets as a parameter, or one of a file with an include that did not
+//!   arrive;
+//! - a variable after text that did not arrive, and anything in a file whose
+//!   parse recovered;
 //! - a field with an `ASSIGN` schema trigger, which can change the value;
 //! - a temp-table target: it stores nothing.
 
@@ -183,6 +186,8 @@ struct Fields<'a> {
     written: FxHashMap<FieldKey, Value>,
     /// The temp-tables whose records something else fills, folded.
     filled: FxHashSet<String>,
+    /// An include did not arrive, so something else can fill any temp-table.
+    incomplete: bool,
     parameters: FxHashSet<String>,
 }
 
@@ -201,7 +206,9 @@ impl Fields<'_> {
             // A field with no class may hold a digest, which nothing here says.
             Table::Database(_) if self.data.of(table, field).is_empty() => Value::Unknown,
             Table::Database(_) => Value::Plain(FIELD),
-            Table::TempTable { .. } if self.filled.contains(&key.0) => Value::Unknown,
+            Table::TempTable { .. } if self.incomplete || self.filled.contains(&key.0) => {
+                Value::Unknown
+            }
             Table::TempTable { .. } if self.parameters.contains(&key.0) => Value::Plain(PARAMETER),
             Table::TempTable { .. } if matches!(written, Some(Value::Plain(_))) => {
                 Value::Plain(FIELD)
@@ -452,6 +459,7 @@ fn fields_of<'a>(
         reads,
         written: FxHashMap::default(),
         filled,
+        incomplete: !ctx.elided_includes.is_empty(),
         parameters,
     }
 }
@@ -529,7 +537,7 @@ pub fn check_shared(
     ctx: &AnalysisContext,
     shared: &RunShared,
 ) -> Vec<Diagnostic> {
-    if ctx.lint_severities.field_classes().is_empty() {
+    if ctx.lint_severities.field_classes().is_empty() || ctx.parse_recovered {
         return Vec::new();
     }
     let effects = shared.effects(program, ctx);

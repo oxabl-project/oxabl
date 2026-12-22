@@ -19,6 +19,8 @@
 //!   `XML-NODE-TYPE "HIDDEN"`), and a hidden temp-table, buffer or dataset;
 //! - any call of a file that hides a field at run time, as the field is not
 //!   known;
+//! - any call of a file with an include that did not arrive, which can hide
+//!   one, and of a file whose parse recovered;
 //! - a handle that comes from elsewhere: a parameter, a `CREATE`, a property;
 //! - which entry point returns the data: oxabl does not follow that yet.
 
@@ -406,7 +408,11 @@ pub fn check_shared(
     ctx: &AnalysisContext,
     shared: &RunShared,
 ) -> Vec<Diagnostic> {
-    if ctx.lint_severities.field_classes().is_empty() {
+    // An include that did not arrive can hide a field through a handle.
+    if ctx.lint_severities.field_classes().is_empty()
+        || ctx.parse_recovered
+        || !ctx.elided_includes.is_empty()
+    {
         return Vec::new();
     }
     let tokens = shared.tokens(ctx);

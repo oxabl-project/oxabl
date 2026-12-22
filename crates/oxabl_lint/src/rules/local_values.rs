@@ -9,7 +9,8 @@
 //! A variable is followed when the routine declares it, every other routine
 //! that names it declares its own, it is `NO-UNDO`, and it is no array and not
 //! shared. Any statement that names it and is not known to only read it ends
-//! what it holds. A rule can also name a source for a parameter at the start of
+//! what it holds. Text that the preprocessor replaced with nothing ends every
+//! fact where it stands: it may have assigned or redirected. A rule can also name a source for a parameter at the start of
 //! its routine, and for a variable that the screen fills ([`Entries`]).
 
 use oxabl_ast::{
@@ -84,6 +85,11 @@ enum Shape {
 struct Stmt {
     span: Span,
     shape: Shape,
+    /// Text that did not arrive stands just before the statement or in its
+    /// head.
+    lost_before: bool,
+    /// It stands between this statement and the next one.
+    lost_after: bool,
 }
 
 #[derive(Default)]
@@ -259,6 +265,8 @@ impl Visitor for Walk<'_, '_> {
             Stmt {
                 span: stmt.span,
                 shape,
+                lost_before: false,
+                lost_after: false,
             },
         );
         true
@@ -304,6 +312,7 @@ impl<'a, 'c> Locals<'a, 'c> {
         walk_block(&mut walk, ctx.pools, program);
         let mut collect = walk.out;
         collect.starts.sort_unstable();
+        mark_lost(&mut collect, ctx.elided);
         let units = followed(ctx, flow, tokens, &collect.declared);
         Locals {
             ctx,
@@ -350,7 +359,16 @@ impl<'a, 'c> Locals<'a, 'c> {
             work: SOLVE_WORK_MAX,
         };
         let solution = solve_bounded(cfg, &problem, limits).ok()?;
-        Some(Solved { problem, solution })
+        Some(Solved {
+            problem,
+            solution,
+            cfg,
+        })
+    }
+
+    fn statement(&self, cfg: &Cfg, node: NodeIx) -> Option<&Stmt> {
+        let id = cfg.node(node).stmt?;
+        self.collect.statements.get(&id)
     }
 
     /// The tokens of a statement up to the first statement that it holds.
@@ -364,6 +382,30 @@ impl<'a, 'c> Locals<'a, 'c> {
         let from = self.tokens.partition_point(|t| t.start < span.start);
         let to = self.tokens.partition_point(|t| t.start < end);
         &self.tokens[from..to.max(from)]
+    }
+}
+
+/// Mark the statements next to each offset of `lost`, which is sorted. A fact
+/// holds only when every path gives it, so ending it next to the lost text ends
+/// it for what follows, also where a `RETURN` or a loop stands between.
+fn mark_lost(collect: &mut Collect, lost: &[u32]) {
+    if lost.is_empty() {
+        return;
+    }
+    let starts = &collect.starts;
+    let lost_from = |from: u32, before: u32| {
+        let first = lost.partition_point(|&at| at < from);
+        lost.get(first).is_some_and(|&at| at < before)
+    };
+    for stmt in collect.statements.values_mut() {
+        let Span { start, end } = stmt.span;
+        let previous = starts.partition_point(|&s| s < start);
+        let previous = previous.checked_sub(1).map(|i| starts[i]);
+        let next = starts.get(starts.partition_point(|&s| s <= start));
+        let next = next.copied().unwrap_or(u32::MAX);
+        let head_end = next.min(end);
+        stmt.lost_before = lost_from(previous.map_or(0, |p| p.saturating_add(1)), head_end);
+        stmt.lost_after = lost_from(start.saturating_add(1), next.saturating_add(1));
     }
 }
 
@@ -467,12 +509,21 @@ struct Problem<'s, 'a, 'c> {
 pub(super) struct Solved<'s, 'a, 'c> {
     problem: Problem<'s, 'a, 'c>,
     solution: Solution<Vec<SourceId>>,
+    cfg: &'s Cfg,
 }
 
 impl Solved<'_, '_, '_> {
     /// The source that the variable `name` holds just before `node`.
     pub(super) fn held(&self, node: NodeIx, name: &str) -> SourceId {
+        if self.lost_before(node) {
+            return NOTHING;
+        }
         self.problem.held(self.solution.before(node), name)
+    }
+
+    fn lost_before(&self, node: NodeIx) -> bool {
+        let stmt = self.problem.locals.statement(self.cfg, node);
+        stmt.is_some_and(|s| s.lost_before)
     }
 
     /// Whether the unnamed output goes to a file or a program just before
@@ -497,7 +548,7 @@ impl Solved<'_, '_, '_> {
 
     fn goes_to(&self, node: NodeIx, slot: usize, to: SourceId) -> bool {
         let at = self.problem.index.len() + slot;
-        self.solution.before(node).get(at) == Some(&to)
+        !self.lost_before(node) && self.solution.before(node).get(at) == Some(&to)
     }
 }
 
@@ -640,13 +691,15 @@ impl Analysis for Problem<'_, '_, '_> {
     }
 
     fn transfer(&self, cfg: &Cfg, node: NodeIx, fact: &mut Self::Fact) {
-        let node = cfg.node(node);
-        let stmt = node
-            .stmt
-            .and_then(|id| self.locals.collect.statements.get(&id));
-        if let Some(stmt) = stmt {
-            let is_end = !matches!(node.kind, NodeKind::Stmt | NodeKind::Head);
+        if let Some(stmt) = self.locals.statement(cfg, node) {
+            let is_end = !matches!(cfg.node(node).kind, NodeKind::Stmt | NodeKind::Head);
+            if stmt.lost_before {
+                fact.fill(NOTHING);
+            }
             self.step(stmt, is_end, fact);
+            if stmt.lost_after {
+                fact.fill(NOTHING);
+            }
         }
     }
 

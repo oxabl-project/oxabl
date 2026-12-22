@@ -4,9 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use oxabl_ast::Span;
-use oxabl_common::{
-    Diagnostic, FieldClass, FieldClasses, FileId, LintSeverityMap, SecurityPolicy,
-};
+use oxabl_common::{Diagnostic, FieldClass, FieldClasses, FileId, LintSeverityMap, SecurityPolicy};
 use oxabl_lexer::tokenize;
 use oxabl_lint::{Registry, SecuritySeverity, groups};
 use oxabl_parser::Parser;
@@ -583,10 +581,8 @@ fn routine_search_steps(routines: usize) -> usize {
     let mut setup = Setup::new();
     setup.classes.insert("plain", "f", FieldClass::Pii);
     let label = format!("routines-{routines}");
-    let found = oxabl_common::test_tally::within(
-        || label.clone(),
-        || run("ABLSEC020", &setup, &src),
-    );
+    let found =
+        oxabl_common::test_tally::within(|| label.clone(), || run("ABLSEC020", &setup, &src));
     assert_eq!(found.len(), 1, "the rule followed the variable");
     oxabl_common::test_tally::counts()
         .expect("a test build counts")
@@ -601,5 +597,8 @@ fn the_routine_of_a_name_is_not_searched_one_routine_after_the_other() {
     let few = routine_search_steps(100);
     let many = routine_search_steps(800);
     assert!(few > 0, "the search is counted");
-    assert!(many < 2 * few, "{few} steps for 100 routines, {many} for 800");
+    assert!(
+        many < 2 * few,
+        "{few} steps for 100 routines, {many} for 800"
+    );
 }

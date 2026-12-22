@@ -29,7 +29,9 @@
 //!   `TERMINAL` on every path, with no call after that;
 //! - what a comparison, `LENGTH` or a routine of the project returns;
 //! - a variable that another routine names, or that may hold something else;
-//! - a value that leaves the routine first: a parameter, a shared variable.
+//! - a value that leaves the routine first: a parameter, a shared variable;
+//! - a variable after text that did not arrive (an include that was not
+//!   found), and anything in a file whose parse recovered.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -101,9 +103,8 @@ struct Sites<'a, 'c> {
 impl Visitor for Sites<'_, '_> {
     fn statement(&mut self, stmt: &Statement) -> bool {
         let pools = self.ctx.pools;
-        let stream = |name: &Option<Identifier>| {
-            Some(name.map(|n| pools.name(n.name).to_ascii_lowercase()))
-        };
+        let stream =
+            |name: &Option<Identifier>| Some(name.map(|n| pools.name(n.name).to_ascii_lowercase()));
         let (sink, items, output) = match &stmt.kind {
             StatementKind::Message { items, .. } => {
                 (Sink::Message, pools.exprs(*items).to_vec(), None)
@@ -186,7 +187,7 @@ pub fn check_shared(
     ctx: &AnalysisContext,
     shared: &RunShared,
 ) -> Vec<Diagnostic> {
-    if ctx.lint_severities.field_classes().is_empty() {
+    if ctx.lint_severities.field_classes().is_empty() || ctx.parse_recovered {
         return Vec::new();
     }
     let tokens = shared.tokens(ctx);
