@@ -515,7 +515,6 @@ impl<'a> Parser<'a> {
         // statement sits in one list, so the list buffer takes the same
         // count.
         let stmt_cap = if tok_count >= 64 { tok_count / 10 } else { 0 };
-        let stmt_list_cap = stmt_cap;
         // The name text is sized from the text the tokens cover, not from the
         // whole source: a caller can parse a slice of the tokens of a file.
         let covered = match (tokens.first(), tokens.last()) {
@@ -539,7 +538,7 @@ impl<'a> Parser<'a> {
             node_ids: NodeIdAllocator::new(),
             names: NameInterner::with_capacity(name_cap, byte_cap),
             exprs: ExprPool::with_capacity(expr_cap, list_cap),
-            stmts: StmtPool::with_capacity(stmt_cap, stmt_list_cap),
+            stmts: StmtPool::with_capacity(stmt_cap, stmt_cap),
             scratch: Vec::new(),
             errors: Vec::new(),
             stmt_start_token: current,
