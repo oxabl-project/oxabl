@@ -40,7 +40,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::dap::{Dap, copy_tree, frame};
 use common::include_cases as inc;
@@ -541,14 +541,7 @@ fn listens(address: &(String, u16)) -> bool {
 }
 
 fn ends_within(address: &(String, u16), wait: Duration) -> bool {
-    let deadline = Instant::now() + wait;
-    while listens(address) {
-        if Instant::now() > deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    true
+    common::wait::poll_within(wait, || !listens(address))
 }
 
 #[test]
@@ -567,7 +560,7 @@ fn terminate_at_a_breakpoint_stops_the_avm_before_its_next_statement() {
     dap.ok("terminate", Value::Null);
     dap.event("terminated");
     assert!(
-        ends_within(&address, Duration::from_secs(10)),
+        ends_within(&address, common::wait::HANG_LIMIT),
         "the AVM still runs"
     );
     // The program had its statements ready: a program that ran on would have written the file.
@@ -583,7 +576,7 @@ fn terminate_at_a_breakpoint_stops_the_avm_before_its_next_statement() {
 #[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
 fn terminate_in_a_long_statement_ends_the_avm_with_the_terminate_command() {
     let setup = Setup::new();
-    let side = setup.side_effect_program("longstmt.p", "PAUSE 20 NO-MESSAGE.");
+    let side = setup.side_effect_program("longstmt.p", "PAUSE 600 NO-MESSAGE.");
     let arguments = setup.launch_arguments(json!({"program": setup.avm("longstmt.p")}));
     let address = debug_address(&arguments);
     let mut dap = Dap::spawn();
@@ -595,7 +588,7 @@ fn terminate_in_a_long_statement_ends_the_avm_with_the_terminate_command() {
     assert_eq!(response["success"], true, "{response}");
     dap.event("terminated");
     assert!(
-        ends_within(&address, Duration::from_secs(10)),
+        ends_within(&address, common::wait::HANG_LIMIT),
         "the AVM still runs"
     );
     std::thread::sleep(Duration::from_secs(2));
@@ -619,7 +612,7 @@ fn disconnect_that_keeps_the_debuggee_leaves_the_avm_running_to_the_end_of_its_p
     assert!(dap.wait_exit().success());
     // The AVM runs on without a debugger and ends with its program.
     common::wait::until("the AVM runs its program to the end", || side.exists());
-    assert!(ends_within(&address, Duration::from_secs(10)));
+    assert!(ends_within(&address, common::wait::HANG_LIMIT));
 }
 
 #[test]

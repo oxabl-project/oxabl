@@ -3,10 +3,11 @@
 //!
 //! All fixtures are synthetic ABL.
 
+use crate::common::wait::{self, Deadline};
 use crate::session;
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use session::{Session, file_uri};
@@ -90,9 +91,9 @@ fn assert_no_publish(
     unwanted: impl Fn(&[Value]) -> bool,
 ) {
     let uri = json!(file_uri(path));
-    let end = Instant::now() + window;
-    while let Some(left) = end.checked_duration_since(Instant::now()) {
-        let Some(message) = session.try_next(left) else {
+    let end = Deadline::after(window);
+    while !end.passed() {
+        let Some(message) = session.try_next(end.left()) else {
             return;
         };
         if message["method"] == json!("textDocument/publishDiagnostics")
@@ -277,12 +278,10 @@ fn a_later_selection_wins_over_an_earlier_one() {
     // second, so every message is read in one loop.
     let (mut first, mut second, mut settled) = (None, None, false);
     let uri = json!(file_uri(&shared));
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Deadline::after(wait::HANG_LIMIT);
     while first.is_none() || second.is_none() || !settled {
-        let left = deadline
-            .checked_duration_since(Instant::now())
-            .expect("both answers and a publish within 60 s");
-        let Some(message) = session.try_next(left) else {
+        assert!(!deadline.passed(), "no two answers and a publish, so hung");
+        let Some(message) = session.try_next(deadline.left()) else {
             continue;
         };
         if message["id"] == json!(9001) {

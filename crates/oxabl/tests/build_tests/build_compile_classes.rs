@@ -2,6 +2,7 @@
 //! ownership of the output directories. The worker is the fake AVM.
 
 use crate::common;
+use crate::common::wait;
 
 use common::built::{Built, unit};
 use serde_json::json;
@@ -322,14 +323,9 @@ fn a_foreign_r_file_in_the_managed_directory_is_deleted_and_no_unit_reads_it() {
 }
 
 fn wait_for_a_compile(workspace: &Built) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while workspace.compiled().is_empty() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
-    assert!(
-        !workspace.compiled().is_empty(),
-        "the first build never compiled"
-    );
+    wait::until("the first build compiles", || {
+        !workspace.compiled().is_empty()
+    });
 }
 
 #[test]

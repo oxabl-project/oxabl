@@ -8,6 +8,7 @@
 
 #![cfg(windows)]
 
+mod common;
 #[path = "lsp/session.rs"]
 mod session;
 

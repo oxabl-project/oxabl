@@ -8,11 +8,12 @@
 //! completion base of its file in the background, and the editor asks for a
 //! completion at once.
 
+use crate::common::wait::{self, Deadline};
 use crate::session;
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use session::{Session, file_uri};
@@ -26,7 +27,7 @@ const PROCEDURES: usize = 2000;
 
 /// The time for every answer. A deadlock shows as a missing answer at this limit,
 /// not as a test that the runner stops.
-const LIMIT: Duration = Duration::from_secs(60);
+const LIMIT: Duration = wait::HANG_LIMIT;
 
 /// The LSP error code of an answer whose document changed while it was computed.
 const CONTENT_MODIFIED: i64 = -32801;
@@ -140,12 +141,11 @@ fn burst(completes: bool) {
     }
     let _writer = session.send_detached(messages);
 
-    let deadline = Instant::now() + LIMIT;
+    let deadline = Deadline::after(LIMIT);
     while !wanted.is_empty() {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let Some(message) = session.try_next(left) else {
+        let Some(message) = session.try_next(deadline.left()) else {
             assert!(
-                Instant::now() >= deadline,
+                deadline.passed(),
                 "`oxabl lsp` closed its output with {} requests not answered",
                 wanted.len()
             );

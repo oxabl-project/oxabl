@@ -4,7 +4,7 @@
 //! from the effect lenses.
 
 #[cfg(target_os = "linux")]
-use crate::common::wait;
+use crate::common::wait::{self, Deadline};
 use crate::session;
 
 use std::path::{Path, PathBuf};
@@ -1161,9 +1161,9 @@ fn a_change_on_disk_during_a_search_is_not_kept_as_its_answer() {
 
 /// Whether the server asks for the lenses again within `wait`.
 fn refresh_comes(session: &Session, wait: std::time::Duration) -> bool {
-    let deadline = std::time::Instant::now() + wait;
-    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
-        match session.try_next(left) {
+    let deadline = Deadline::after(wait);
+    while !deadline.passed() {
+        match session.try_next(deadline.left()) {
             Some(message) if message["method"] == "workspace/codeLens/refresh" => return true,
             Some(_) => {}
             None => return false,
@@ -1180,7 +1180,6 @@ fn the_client_is_asked_for_the_lenses_again_when_another_file_can_have_changed_t
     let mut session = start(&ws);
     session.open(&util, UTIL);
     let _ = lenses(&mut session, &util);
-    let wait = std::time::Duration::from_secs(10);
     let quiet = std::time::Duration::from_millis(2500);
     // Nothing changed yet.
     assert!(!refresh_comes(&session, quiet), "a refresh with no change");
@@ -1203,7 +1202,10 @@ fn the_client_is_asked_for_the_lenses_again_when_another_file_can_have_changed_t
         "jsonrpc": "2.0", "method": "textDocument/didSave",
         "params": {"textDocument": {"uri": file_uri(&util)}}
     }));
-    assert!(refresh_comes(&session, wait), "no refresh after a save");
+    assert!(
+        refresh_comes(&session, wait::HANG_LIMIT),
+        "no refresh after a save"
+    );
 
     // A change on disk.
     std::fs::write(&other, "RUN lib/util.p.\n").unwrap();
@@ -1212,7 +1214,7 @@ fn the_client_is_asked_for_the_lenses_again_when_another_file_can_have_changed_t
         "params": {"changes": [{"uri": file_uri(&other), "type": 2}]}
     }));
     assert!(
-        refresh_comes(&session, wait),
+        refresh_comes(&session, wait::HANG_LIMIT),
         "no refresh after a disk change"
     );
 
@@ -1226,7 +1228,7 @@ fn the_client_is_asked_for_the_lenses_again_when_another_file_can_have_changed_t
         }
     }));
     assert!(
-        refresh_comes(&session, wait),
+        refresh_comes(&session, wait::HANG_LIMIT),
         "no refresh after an edit of another file"
     );
 }
@@ -1250,16 +1252,14 @@ fn a_burst_of_changes_asks_for_the_lenses_once() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     // The three saves are one burst: one request, and no second one after it.
-    let mut refreshes = 0;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(3500);
-    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
-        if let Some(message) = session.try_next(left)
-            && message["method"] == "workspace/codeLens/refresh"
-        {
-            refreshes += 1;
-        }
-    }
-    assert_eq!(refreshes, 1, "refresh requests for one burst of saves");
+    assert!(
+        refresh_comes(&session, wait::HANG_LIMIT),
+        "no refresh after a burst of saves"
+    );
+    assert!(
+        !refresh_comes(&session, std::time::Duration::from_millis(3500)),
+        "a second refresh for one burst of saves"
+    );
 }
 
 /// `Calc.cls` with markers that hold the start of each search for 1 s and
@@ -1696,12 +1696,10 @@ fn resolve_at_once(session: &mut Session, listed: &[Value]) -> (Vec<Value>, Vec<
         .collect();
     let mut answers = vec![Value::Null; ids.len()];
     let mut logged = Vec::new();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let deadline = Deadline::after(wait::HANG_LIMIT);
     while answers.iter().any(Value::is_null) {
-        let left = deadline
-            .checked_duration_since(std::time::Instant::now())
-            .expect("every resolve has an answer in 60 s");
-        let Some(message) = session.try_next(left) else {
+        assert!(!deadline.passed(), "a resolve has no answer, so hung");
+        let Some(message) = session.try_next(deadline.left()) else {
             continue;
         };
         if let Some(line) = message["params"]["message"]
@@ -1960,19 +1958,13 @@ fn send_resolve(session: &mut Session, lens: &Value) -> u64 {
     id
 }
 
-/// The messages until `done` says that all are in, or `limit` passes.
-fn messages_until(
-    session: &Session,
-    limit: std::time::Duration,
-    mut done: impl FnMut(&[Value]) -> bool,
-) -> Vec<Value> {
-    let deadline = std::time::Instant::now() + limit;
+/// The messages until `done` says that all are in.
+fn messages_until(session: &Session, mut done: impl FnMut(&[Value]) -> bool) -> Vec<Value> {
+    let deadline = Deadline::after(wait::HANG_LIMIT);
     let mut seen = Vec::new();
     while !done(&seen) {
-        let left = deadline
-            .checked_duration_since(std::time::Instant::now())
-            .unwrap_or_else(|| panic!("no end in {limit:?}: {seen:#?}"));
-        if let Some(message) = session.try_next(left) {
+        assert!(!deadline.passed(), "no end, so hung: {seen:#?}");
+        if let Some(message) = session.try_next(deadline.left()) {
             seen.push(message);
         }
     }
@@ -2036,7 +2028,7 @@ fn a_batch_whose_resolves_are_all_cancelled_stops() {
     for id in &ids {
         session.send(json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": id}}));
     }
-    let seen = messages_until(&session, std::time::Duration::from_secs(60), |seen| {
+    let seen = messages_until(&session, |seen| {
         ids.iter().all(|&id| answer_to(seen, id).is_some()) && searched_files(seen).is_some()
     });
     for &id in &ids {
@@ -2095,7 +2087,7 @@ fn a_kept_title_and_a_short_batch_do_not_wait_for_a_long_batch() {
     std::thread::sleep(std::time::Duration::from_millis(300));
     let kept = send_resolve(&mut session, &c[2]);
     let short = send_resolve(&mut session, &e[2]);
-    let seen = messages_until(&session, std::time::Duration::from_secs(60), |seen| {
+    let seen = messages_until(&session, |seen| {
         answer_to(seen, kept).is_some() && answer_to(seen, short).is_some()
     });
     for id in &long {
@@ -2111,7 +2103,7 @@ fn a_kept_title_and_a_short_batch_do_not_wait_for_a_long_batch() {
         searched_files(&seen).is_none(),
         "the kept title made a new search: {seen:#?}"
     );
-    messages_until(&session, std::time::Duration::from_secs(120), |seen| {
+    messages_until(&session, |seen| {
         long.iter().all(|&id| answer_to(seen, id).is_some())
     });
 }
@@ -2199,7 +2191,7 @@ fn a_cancel_answers_a_resolve_whose_batch_waits_for_a_runner() {
     let queued = send_resolve(&mut session, &b[2]);
     std::thread::sleep(std::time::Duration::from_millis(100));
     session.send(json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": queued}}));
-    let seen = messages_until(&session, std::time::Duration::from_secs(60), |seen| {
+    let seen = messages_until(&session, |seen| {
         answer_to(seen, long).is_some() && answer_to(seen, queued).is_some()
     });
     let answer = answer_to(&seen, queued).unwrap();
@@ -2234,7 +2226,7 @@ fn a_batch_waits_while_the_most_runners_run() {
     let long = send_resolve(&mut session, &a[0]);
     std::thread::sleep(std::time::Duration::from_millis(300));
     let next = send_resolve(&mut session, &b[2]);
-    let seen = messages_until(&session, std::time::Duration::from_secs(60), |seen| {
+    let seen = messages_until(&session, |seen| {
         answer_to(seen, long).is_some() && answer_to(seen, next).is_some()
     });
     assert!(
@@ -2298,15 +2290,13 @@ fn no_more_than_sixteen_batches_of_a_client_run_at_one_time() {
         .collect();
     std::thread::sleep(std::time::Duration::from_millis(300));
     let last = send_resolve(&mut session, &z[1]);
-    let seen = messages_until(&session, std::time::Duration::from_secs(120), |seen| {
-        answer_to(seen, last).is_some()
-    });
+    let seen = messages_until(&session, |seen| answer_to(seen, last).is_some());
     assert_eq!(title(&answer_to(&seen, last).unwrap()["result"]), exact(0));
     assert!(
         long.iter().any(|&id| answer_to(&seen, id).is_some()),
         "an eighteenth batch ran while seventeen batches were in progress: {seen:#?}"
     );
-    let more = messages_until(&session, std::time::Duration::from_secs(120), |more| {
+    let more = messages_until(&session, |more| {
         long.iter()
             .all(|&id| answer_to(&seen, id).or(answer_to(more, id)).is_some())
     });
@@ -2335,9 +2325,7 @@ fn a_cancel_answers_a_resolve_whose_kept_title_is_checked() {
     let kept = send_resolve(&mut session, &c[2]);
     std::thread::sleep(std::time::Duration::from_millis(300));
     session.send(json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": kept}}));
-    let seen = messages_until(&session, std::time::Duration::from_secs(30), |seen| {
-        answer_to(seen, kept).is_some()
-    });
+    let seen = messages_until(&session, |seen| answer_to(seen, kept).is_some());
     let answer = answer_to(&seen, kept).unwrap();
     assert_eq!(
         answer["error"]["code"],
@@ -2362,9 +2350,7 @@ fn a_runner_that_panics_answers_its_batch_and_frees_its_place() {
     let b = open_class(&mut session, &ws, "B", "");
 
     let failed = send_resolve(&mut session, &p[2]);
-    let seen = messages_until(&session, std::time::Duration::from_secs(30), |seen| {
-        answer_to(seen, failed).is_some()
-    });
+    let seen = messages_until(&session, |seen| answer_to(seen, failed).is_some());
     let answer = answer_to(&seen, failed).unwrap();
     assert_eq!(
         answer["error"]["code"],
@@ -2373,9 +2359,7 @@ fn a_runner_that_panics_answers_its_batch_and_frees_its_place() {
     );
     // The one runner of the client is free again.
     let next = send_resolve(&mut session, &b[2]);
-    let seen = messages_until(&session, std::time::Duration::from_secs(30), |seen| {
-        answer_to(seen, next).is_some()
-    });
+    let seen = messages_until(&session, |seen| answer_to(seen, next).is_some());
     assert_eq!(title(&answer_to(&seen, next).unwrap()["result"]), exact(0));
 }
 
@@ -2398,9 +2382,7 @@ fn a_checker_that_panics_answers_its_round_and_the_next_title_is_checked() {
     assert_eq!(title(&first[1]), exact(1));
 
     let failed = send_resolve(&mut session, &c[2]);
-    let seen = messages_until(&session, std::time::Duration::from_secs(30), |seen| {
-        answer_to(seen, failed).is_some()
-    });
+    let seen = messages_until(&session, |seen| answer_to(seen, failed).is_some());
     let answer = answer_to(&seen, failed).unwrap();
     assert_eq!(
         answer["error"]["code"],
@@ -2408,9 +2390,7 @@ fn a_checker_that_panics_answers_its_round_and_the_next_title_is_checked() {
         "the kept title of a checker that panicked gave {answer}"
     );
     let kept = send_resolve(&mut session, &d[2]);
-    let seen = messages_until(&session, std::time::Duration::from_secs(30), |seen| {
-        answer_to(seen, kept).is_some()
-    });
+    let seen = messages_until(&session, |seen| answer_to(seen, kept).is_some());
     assert_eq!(title(&answer_to(&seen, kept).unwrap()["result"]), exact(1));
     assert!(
         searched_files(&seen).is_none(),

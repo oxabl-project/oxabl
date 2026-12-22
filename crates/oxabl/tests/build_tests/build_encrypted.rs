@@ -4,11 +4,12 @@
 //! the files that `[build].encrypted_reads` declares.
 
 use crate::common;
+use crate::common::wait;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::built::{Built, of_kind, unit};
 use common::cache::entries;
@@ -1383,16 +1384,11 @@ fn a_class_that_only_the_build_excludes_is_still_a_class_the_compile_could_read(
 
 /// Waits until the fake logged the start of `name`.
 fn wait_for_compile(workspace: &Built, name: &str) {
-    let deadline = Instant::now() + Duration::from_secs(30);
     let suffix = format!(" {name}");
-    while Instant::now() < deadline {
+    wait::until(&format!("{name} starts to compile"), || {
         let text = std::fs::read_to_string(workspace.log()).unwrap_or_default();
-        if text.lines().any(|line| line.ends_with(&suffix)) {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    panic!("{name} never started");
+        text.lines().any(|line| line.ends_with(&suffix))
+    });
 }
 
 #[test]

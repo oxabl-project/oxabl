@@ -3,10 +3,11 @@
 //!
 //! All fixtures are synthetic ABL.
 
+use crate::common::wait::{self, Deadline};
 use crate::session;
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use session::{Session, file_uri};
@@ -559,13 +560,9 @@ fn a_value_that_names_itself_inside_a_reference_ends() {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            panic!("`oxabl check` did not finish in 20 s");
-        }
-        std::thread::sleep(Duration::from_millis(50));
+    if wait::exited_within(&mut child, wait::HANG_LIMIT).is_none() {
+        let _ = child.kill();
+        panic!("`oxabl check` did not finish, so hung");
     }
 
     let mut session = Session::start_with(dir.path(), asks());
@@ -589,11 +586,10 @@ fn a_client_that_does_not_ask_gets_no_regions() {
     };
     // The open, then an edit with its debounced analysis, then a quiet second.
     let mut publishes = 0;
-    let end = Instant::now() + Duration::from_secs(60);
+    let end = Deadline::after(wait::HANG_LIMIT);
     while publishes < 2 {
-        let left = end.saturating_duration_since(Instant::now());
         let message = session
-            .try_next(left)
+            .try_next(end.left())
             .expect("the diagnostics of the buffer");
         no_regions(&message);
         if message["method"] == json!("textDocument/publishDiagnostics")
@@ -611,9 +607,9 @@ fn a_client_that_does_not_ask_gets_no_regions() {
             }
         }
     }
-    let quiet = Instant::now() + Duration::from_secs(1);
-    while let Some(left) = quiet.checked_duration_since(Instant::now()) {
-        match session.try_next(left) {
+    let quiet = Deadline::after(Duration::from_secs(1));
+    while !quiet.passed() {
+        match session.try_next(quiet.left()) {
             Some(message) => no_regions(&message),
             None => break,
         }

@@ -6,6 +6,7 @@
 //! them with the findings of `oxabl check --json` and the index choices of
 //! `oxabl explain --json` over the same synthetic files, each a separate run.
 
+use crate::common::wait::{self, Deadline};
 use crate::session;
 
 use std::path::{Path, PathBuf};
@@ -864,9 +865,9 @@ fn a_burst_of_edits_runs_one_analysis_at_a_time() {
         send_edit_and_ask(&mut session, k);
     }
     let mut answers = std::collections::BTreeMap::new();
-    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    let deadline = Deadline::after(wait::HANG_LIMIT);
     while answers.len() < count {
-        assert!(std::time::Instant::now() < deadline, "answers: {answers:?}");
+        assert!(!deadline.passed(), "answers: {answers:?}");
         if let Some(m) = session.try_next(Duration::from_millis(100))
             && let Some(id) = m["id"]
                 .as_u64()
@@ -928,15 +929,11 @@ fn analyses(session: &Session) -> usize {
 
 #[track_caller]
 fn wait_for_analyses(session: &Session, wanted: usize) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while analyses(session) < wanted {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "no analysis {wanted} in 60 s; stderr:\n{}",
-            session.stderr()
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    assert!(
+        wait::poll(|| analyses(session) >= wanted),
+        "no analysis {wanted}, so hung; stderr:\n{}",
+        session.stderr()
+    );
 }
 
 #[test]
@@ -1105,9 +1102,9 @@ fn collect_answers(
 ) -> (std::collections::BTreeMap<u64, Value>, usize, usize) {
     let mut answers = std::collections::BTreeMap::new();
     let (mut most, mut refreshes) = (0, 0);
-    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    let deadline = Deadline::after(wait::HANG_LIMIT);
     while answers.len() < ids.clone().count() {
-        assert!(std::time::Instant::now() < deadline, "answers: {answers:?}");
+        assert!(!deadline.passed(), "answers: {answers:?}");
         most = most.max(threads_named(pid, "oxabl-inlay"));
         if let Some(m) = session.try_next(Duration::from_millis(5)) {
             if m["method"] == json!("workspace/inlayHint/refresh") {

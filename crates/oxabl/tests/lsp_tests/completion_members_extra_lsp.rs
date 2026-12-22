@@ -6,6 +6,7 @@
 //!
 //! All fixtures are synthetic ABL.
 
+use crate::common::wait;
 use crate::session;
 
 use crate::completion;
@@ -13,8 +14,6 @@ use crate::completion;
 use completion::{Case, Files, METHOD, PROPERTY, Ws, label};
 use serde_json::json;
 use session::file_uri;
-use std::thread::sleep;
-use std::time::{Duration, Instant};
 
 const ENUM_MEMBER: u64 = 20;
 const INTERFACE: &str = "INTERFACE app.IPart:
@@ -287,20 +286,17 @@ const PREWARM_ENDED: [&str; 2] = [
 /// class files again.
 fn open_and_wait_for_the_job(ws: &mut Ws, marked: &str) -> completion::Cursor {
     let cursor = ws.open_marked("main.p", &format!("{PREWARM_COUNT}{marked}"));
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !ws
-        .session
-        .stderr()
-        .lines()
-        .any(|line| PREWARM_ENDED.iter().any(|ended| line.contains(ended)))
-    {
-        assert!(
-            Instant::now() < deadline,
-            "the prewarm job did not end: {}",
-            ws.session.stderr()
-        );
-        sleep(Duration::from_millis(20));
-    }
+    let ended = wait::poll(|| {
+        ws.session
+            .stderr()
+            .lines()
+            .any(|line| PREWARM_ENDED.iter().any(|ended| line.contains(ended)))
+    });
+    assert!(
+        ended,
+        "the prewarm job did not end: {}",
+        ws.session.stderr()
+    );
     cursor
 }
 

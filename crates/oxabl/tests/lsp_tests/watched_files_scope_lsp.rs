@@ -11,6 +11,7 @@
 //! A test build of the daemon writes one line to stderr for each workspace pass
 //! when `OXABL_TEST_PASS_COUNTS` is set (see `incremental_pass_lsp.rs`).
 
+use crate::common::wait::{self, Deadline};
 use crate::session;
 
 use std::path::{Path, PathBuf};
@@ -283,9 +284,9 @@ fn an_event_for_a_file_on_an_include_path_outside_the_root_still_reaches_the_ses
 /// `limit`.
 fn next_codes_within(session: &Session, path: &Path, limit: Duration) -> Option<Vec<String>> {
     let uri = file_uri(path);
-    let deadline = std::time::Instant::now() + limit;
-    while let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) {
-        let message = session.try_next(left)?;
+    let deadline = Deadline::after(limit);
+    while !deadline.passed() {
+        let message = session.try_next(deadline.left())?;
         if message["method"] == "textDocument/publishDiagnostics"
             && message["params"]["uri"] == json!(uri)
         {
@@ -340,7 +341,7 @@ fn an_event_for_an_include_of_an_open_buffer_outside_the_root_still_reaches_the_
     folders.write("other/sub/inc.i", INCLUDE_WITH_VAR);
     changed(&mut session, &[&folders.path("other/sub/inc.i")]);
     assert_eq!(
-        next_codes_within(&session, &b, Duration::from_secs(10)),
+        next_codes_within(&session, &b, wait::HANG_LIMIT),
         Some(Vec::<String>::new()),
         "the include of an open buffer changed and the finding stays"
     );

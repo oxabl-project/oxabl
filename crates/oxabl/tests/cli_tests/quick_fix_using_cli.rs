@@ -1,6 +1,7 @@
 //! The `USING` fix of `undefined-symbol` (LINT0001), through `oxabl check
 //! --json`, `oxabl check --fix` and `oxabl lsp`. Synthetic ABL only.
 
+use crate::common::wait::{self, Deadline};
 use crate::project;
 use crate::session;
 
@@ -337,20 +338,15 @@ fn s8_a_new_class_file_is_seen() {
         "params": {"changes": [{"uri": file_uri(&project.root().join("src/app/util/Helper.cls")), "type": 1}]}
     }));
     // The listing drops on the event and the fix appears with the next request.
-    let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    loop {
+    wait::until("the USING fix appears", || {
         let actions = using_actions(&mut session, &uri, 1);
-        if let Some(action) = actions.first() {
-            assert_eq!(action["title"], "Add `USING app.util.Helper.`");
-            assert_eq!(action["isPreferred"], true);
-            return;
-        }
-        assert!(
-            std::time::Instant::now() < limit,
-            "the USING fix never appeared"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+        let Some(action) = actions.first() else {
+            return false;
+        };
+        assert_eq!(action["title"], "Add `USING app.util.Helper.`");
+        assert_eq!(action["isPreferred"], true);
+        true
+    });
 }
 
 // The type of a declaration and the class of a `NEW` that resolve to no class,
@@ -1180,15 +1176,11 @@ fn published_finding(m: &Value, uri: &str) -> bool {
 
 /// Wait until the daemon logged `line`.
 fn wait_for_log(session: &Session, line: &str) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !session.stderr().contains(line) {
-        assert!(
-            std::time::Instant::now() < end,
-            "the daemon never logged `{line}`:\n{}",
-            session.stderr()
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    assert!(
+        wait::poll(|| session.stderr().contains(line)),
+        "the daemon never logged `{line}`:\n{}",
+        session.stderr()
+    );
 }
 
 // An analysis that waits for the class listing holds no database snapshot: a
@@ -1441,10 +1433,9 @@ fn first_watch_pass(project: &Project) -> String {
         }
     });
     let mut seen = String::new();
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let end = Deadline::after(wait::HANG_LIMIT);
     loop {
-        let left = end.saturating_duration_since(std::time::Instant::now());
-        let line = lines.recv_timeout(left);
+        let line = lines.recv_timeout(end.left());
         let done = line.as_ref().map_or(true, |line| line.contains("watching"));
         if let Ok(line) = line {
             seen.push_str(&line);

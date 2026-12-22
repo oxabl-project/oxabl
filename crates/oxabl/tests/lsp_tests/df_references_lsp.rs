@@ -11,7 +11,7 @@ use crate::common::wait;
 use crate::session;
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use session::{Session, file_uri};
@@ -355,21 +355,15 @@ fn title_of(titles: &[(String, String)], line: &str) -> String {
 /// answer drops the messages before it, so the refresh is not waited for here:
 /// the test that shows it does.
 fn settled_titles(session: &mut Session, uri: &str, text: &str) -> Vec<(String, String)> {
-    let limit = Instant::now() + Duration::from_secs(60);
-    loop {
-        let titles = resolved_titles(session, uri, text);
-        if titles
+    let mut titles = Vec::new();
+    let known = wait::poll(|| {
+        titles = resolved_titles(session, uri, text);
+        titles
             .iter()
             .all(|(_, title)| title != "usage not known yet")
-        {
-            return titles;
-        }
-        assert!(
-            Instant::now() < limit,
-            "the usage never became known: {titles:?}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    });
+    assert!(known, "the usage never became known: {titles:?}");
+    titles
 }
 
 #[test]
@@ -555,18 +549,12 @@ fn a_save_that_changes_a_program_changes_the_count_after_the_refresh() {
     // resolve starts the wait for a current pass, so the title is the new one
     // as soon as that pass is built.
     session.wait_for(|m| m["method"] == "workspace/codeLens/refresh");
-    let limit = Instant::now() + Duration::from_secs(60);
-    loop {
-        let after = resolved_titles(&mut session, &uri, SHOP);
-        if title_of(&after, line) == "2 references, 0 writers" {
-            break;
-        }
-        assert!(
-            Instant::now() < limit,
-            "the count did not change: {after:?}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    let mut after = Vec::new();
+    let changed = wait::poll(|| {
+        after = resolved_titles(&mut session, &uri, SHOP);
+        title_of(&after, line) == "2 references, 0 writers"
+    });
+    assert!(changed, "the count did not change: {after:?}");
 }
 
 /// Holds the build of the usage index of `ws` until the test makes the returned file.

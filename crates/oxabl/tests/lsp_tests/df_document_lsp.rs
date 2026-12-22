@@ -6,6 +6,7 @@
 //!
 //! All fixtures are synthetic.
 
+use crate::common::wait;
 use crate::session;
 
 use std::path::{Path, PathBuf};
@@ -840,16 +841,12 @@ fn log_lines(session: &Session, needle: &str) -> Vec<String> {
 /// Wait until the server has logged `count` lines with `needle`.
 #[track_caller]
 fn wait_for_lines(session: &Session, needle: &str, count: usize) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while log_lines(session, needle).len() < count {
-        assert!(
-            std::time::Instant::now() < end,
-            "the server logged {} of {count} lines `{needle}`: {}",
-            log_lines(session, needle).len(),
-            session.stderr()
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+    assert!(
+        wait::poll(|| log_lines(session, needle).len() >= count),
+        "the server logged {} of {count} lines `{needle}`: {}",
+        log_lines(session, needle).len(),
+        session.stderr()
+    );
 }
 
 /// The versions of every publication for `uri` that arrive within `quiet` of the
@@ -1716,22 +1713,16 @@ fn a_saved_delta_that_is_configured_no_longer_names_its_uses() {
         "params": {"changes": [{"uri": uri, "type": 2}]}
     }));
     // The pass has loaded the delta when the field is no longer in its schema.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    loop {
-        let usage = answer(
+    let mut usage = Value::Null;
+    let loaded = wait::poll(|| {
+        usage = answer(
             &mut session,
             "oxabl/fieldUsage",
             json!({"table": "customer", "field": "Region"}),
         );
-        if usage["field"].is_null() {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the pass did not load the delta: {usage}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+        usage["field"].is_null()
+    });
+    assert!(loaded, "the pass did not load the delta: {usage}");
     change(&mut session, &uri, 3, delta);
     let saved = published(&session, &uri, Some(3));
     assert_eq!(
