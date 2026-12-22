@@ -30,6 +30,10 @@ pub const BUILD_ANALYSIS: &str = "build.analysis";
 /// reads.
 pub const SCHEMA_NAME_READ: &str = "schema.name-read";
 
+/// The event of one copy of the parsed records of a schema file, for a database
+/// of `oxabl_schema` that is not the last to hold the file.
+pub const SCHEMA_RECORDS_COPIED: &str = "schema.records-copied";
+
 /// The event of one copy of a schema with new names, under which
 /// `oxabl_pipeline` judges the uses that the names move.
 pub const SCHEMA_WITH_NAMES: &str = "usage.schema-with-names";

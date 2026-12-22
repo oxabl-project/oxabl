@@ -9,9 +9,10 @@ use std::sync::Mutex;
 
 use oxabl_common::{FileId, test_tally};
 use oxabl_schema::{
-    CANDIDATES_MAX, DatabaseFile, DatabaseFiles, DatabaseId, DatabaseScope, KeyScope, Lookup,
-    LookupKind, Schema, SchemaCache, SchemaLayoutKey, SchemaLoader, SchemaSource, TableId,
-    diff_databases, fold_atom,
+    CANDIDATES_MAX, DATABASES_MAX, DatabaseFile, DatabaseFiles, DatabaseId, DatabaseScope,
+    KeyScope, Lookup, LookupKind, Schema, SchemaCache, SchemaLayoutKey, SchemaLoader, SchemaSource,
+    TableId, database_hint_problems, df_files_by_database, diff_databases,
+    diff_databases_with_hints, fold_atom, read_rename_hints,
 };
 use oxabl_workspace::InMemoryFileSystem;
 
@@ -44,11 +45,16 @@ fn allocations(work: impl FnOnce()) -> usize {
 
 /// How many table names the name indexes read during `work`.
 fn name_reads(label: &str, work: impl FnOnce()) -> usize {
+    events(label, test_tally::SCHEMA_NAME_READ, work)
+}
+
+/// How many times `work` counts `event`. Each caller takes its own label.
+fn events(label: &str, event: &str, work: impl FnOnce()) -> usize {
     test_tally::within(|| label.to_owned(), work);
     test_tally::counts()
         .expect("the test build has the counts")
         .into_iter()
-        .filter(|(at, event, _)| at == label && *event == test_tally::SCHEMA_NAME_READ)
+        .filter(|(at, counted, _)| at == label && *counted == event)
         .map(|(_, _, count)| count)
         .sum()
 }
@@ -480,6 +486,132 @@ fn a_file_that_cannot_be_read_leaves_its_database_unknown() {
     assert!(schema.lookup_table(&fold_atom("u"), B).no_file);
 }
 
+/// The records of a file move to the last database that holds it, so only a
+/// file of two databases is copied, once.
+#[test]
+fn the_records_of_a_file_are_copied_for_a_second_database_only() {
+    let copies = |label: &str, databases: &[(&str, &[(&str, String)])]| {
+        let layout = layout(databases);
+        events(label, test_tally::SCHEMA_RECORDS_COPIED, || {
+            SchemaLoader::load_databases(&layout.databases, &[], &layout.fs);
+        })
+    };
+    let own = [
+        ("dba", &[("a.df", tables(&["t"]))][..]),
+        ("dbb", &[("b.df", tables(&["u"]))][..]),
+    ];
+    assert_eq!(copies("own files", &own), 0);
+    let shared = [
+        ("dba", &[("shared.df", tables(&["t"]))][..]),
+        ("dbb", &[("shared.df", tables(&["t"]))][..]),
+    ];
+    assert_eq!(copies("a shared file", &shared), 1);
+}
+
+#[test]
+fn the_sequence_cap_counts_every_database() {
+    let many = |prefix: &str, count: usize| -> String {
+        (0..count)
+            .map(|i| format!("ADD SEQUENCE \"{prefix}{i}\"\n\n"))
+            .collect()
+    };
+    let layout = layout(&[
+        ("dba", &[("a.df", many("a", 60_000))]),
+        ("dbb", &[("b.df", many("b", 40_001))]),
+    ]);
+    let (schema, diagnostics) = SchemaLoader::load_databases(&layout.databases, &[], &layout.fs);
+    assert_eq!(schema.sequence_count(), oxabl_schema::LOAD_TABLE_CAP);
+    let codes: Vec<&str> = diagnostics.iter().map(|d| d.code.0).collect();
+    assert_eq!(codes, ["SCHEMA0031"]);
+}
+
+/// A sequence is found by its id, which tells two of one name apart.
+#[test]
+fn a_sequence_of_one_name_in_two_databases_has_its_own_source() {
+    let layout = layout(&[
+        ("dba", &[("a.df", sequences(&["s"]))]),
+        ("dbb", &[("b.df", sequences(&["s"]))]),
+    ]);
+    let (schema, _) = SchemaLoader::load_databases(&layout.databases, &[], &layout.fs);
+    let Lookup::Ambiguous { candidates, .. } = schema.lookup_sequence(&fold_atom("s"), ANY).lookup
+    else {
+        panic!("two sequences");
+    };
+    let paths: Vec<&std::path::Path> = candidates
+        .iter()
+        .map(|&id| schema.sequence_source_by_id(id).unwrap().0)
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            std::path::Path::new("/schema/a.df"),
+            std::path::Path::new("/schema/b.df")
+        ]
+    );
+}
+
+/// As many databases as a schema takes come back from a cache.
+#[test]
+fn a_cached_load_of_every_database_is_a_hit() {
+    let databases: Vec<DatabaseFiles> = (0..DATABASES_MAX)
+        .map(|at| DatabaseFiles {
+            name: format!("db{at}"),
+            files: Vec::new(),
+        })
+        .collect();
+    let fs = InMemoryFileSystem::new();
+    let cache = Memory::default();
+    let load = || SchemaLoader::load_databases_cached(&databases, &[], &fs, Some(&cache)).0;
+    load();
+    assert_eq!(load().databases().len(), DATABASES_MAX);
+    assert_eq!(*cache.stored.lock().unwrap(), 1);
+}
+
+/// A cache adds the bytes of a layout to its key.
+#[test]
+fn the_key_bytes_of_a_layout_hold_all_of_it() {
+    let database = |name: &str, files: &[u32]| DatabaseFiles {
+        name: name.to_owned(),
+        files: files
+            .iter()
+            .map(|&id| DatabaseFile {
+                id: FileId::new(id),
+                path: PathBuf::from(format!("/schema/{id}.df")),
+            })
+            .collect(),
+    };
+    let alias = |name: &str, database: u8| (name.to_owned(), DatabaseId::new(database));
+    let base = [database("dba", &[1]), database("dbb", &[2])];
+    let key = |databases: &[DatabaseFiles], aliases: &[(String, DatabaseId)]| {
+        SchemaLayoutKey::new(databases, aliases)
+    };
+    assert!(
+        SchemaLayoutKey::default().bytes().is_empty(),
+        "one database"
+    );
+    let aliases = [alias("a", 0), alias("b", 1)];
+    let layouts = [
+        key(&base, &[]),
+        key(&base, &aliases),
+        key(&base, &[alias("a", 1), alias("b", 1)]),
+        key(&base, &[alias("a", 0), alias("c", 1)]),
+        key(&[database("dba", &[1]), database("dbc", &[2])], &[]),
+        key(&[database("dba", &[1, 2]), database("dbb", &[])], &[]),
+        key(&[database("dbb", &[2]), database("dba", &[1])], &[]),
+    ];
+    for (at, one) in layouts.iter().enumerate() {
+        assert!(!one.bytes().is_empty());
+        for other in &layouts[at + 1..] {
+            assert_ne!(one.bytes(), other.bytes(), "{one:?} {other:?}");
+        }
+    }
+    // The order in which the aliases are declared is no part of a layout.
+    assert_eq!(
+        key(&base, &aliases),
+        key(&base, &[alias("b", 1), alias("a", 0)])
+    );
+}
+
 #[derive(Default)]
 struct Memory {
     entries: Mutex<HashMap<String, Vec<u8>>>,
@@ -605,6 +737,45 @@ fn an_entry_of_another_layout_is_not_used() {
     assert!(!single.is_multi());
 }
 
+/// The same files split between the databases in another way, and a file under
+/// another path, are other layouts.
+#[test]
+fn an_entry_of_other_files_is_not_used() {
+    struct OneKey(Memory);
+    impl SchemaCache for OneKey {
+        fn key(&self, _: &[SchemaSource<'_>], _: &SchemaLayoutKey) -> String {
+            "one".to_owned()
+        }
+        fn fetch(&self, key: &str) -> Option<Vec<u8>> {
+            self.0.fetch(key)
+        }
+        fn store(&self, key: &str, entry: &[u8]) {
+            self.0.store(key, entry);
+        }
+    }
+    let cache = OneKey(Memory::default());
+    let load = |layout: &Layouted| {
+        SchemaLoader::load_databases_cached(&layout.databases, &[], &layout.fs, Some(&cache)).0
+    };
+    let (t, u, v) = (tables(&["t"]), tables(&["u"]), tables(&["v"]));
+    load(&layout(&[
+        ("dba", &[("a.df", t.clone()), ("b.df", u.clone())]),
+        ("dbb", &[("c.df", v.clone())]),
+    ]));
+    let split = load(&layout(&[
+        ("dba", &[("a.df", t.clone())]),
+        ("dbb", &[("b.df", u.clone()), ("c.df", v.clone())]),
+    ]));
+    assert_eq!(answer(&split, "u", ANY), "dbb.u");
+    let renamed = load(&layout(&[
+        ("dba", &[("a.df", t)]),
+        ("dbb", &[("b.df", u), ("d.df", v)]),
+    ]));
+    let id = renamed.tables_named(&fold_atom("v"))[0];
+    let (path, _) = renamed.table_source(id).unwrap();
+    assert_eq!(path, PathBuf::from("/schema/d.df"));
+}
+
 #[test]
 fn a_schema_of_one_database_has_the_names_of_today() {
     let layout = layout(&[("x", &[("a.df", tables(&["Acct"]) + &sequences(&["S"]))])]);
@@ -685,6 +856,45 @@ fn a_lookup_of_two_databases_allocates_nothing_and_scans_nothing() {
     assert_eq!(allocations(work), 0);
     let reads = name_reads("two", work);
     assert!(reads > 0 && reads <= 10 * (13 + 3), "{reads} names read");
+}
+
+/// The files of a folder by the database that each stem names, without case, in
+/// the order of the folded names.
+#[test]
+fn files_are_grouped_by_the_database_that_their_stem_names() {
+    let files = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+    assert_eq!(
+        df_files_by_database(files(&["a/Sports.df", "a/audit.df", "b/sports.df"])),
+        [
+            ("audit".to_owned(), files(&["a/audit.df"])),
+            ("Sports".to_owned(), files(&["a/Sports.df", "b/sports.df"])),
+        ]
+    );
+}
+
+/// A rename hint is a problem when no database that both layouts have holds it.
+#[test]
+fn a_hint_that_one_database_applies_is_no_problem() {
+    let one = |name: &str, table: &str| {
+        let layout = layout(&[("x", &[("a.df", tables(&[table]))])]);
+        let paths = [layout.databases[0].files[0].path.clone()];
+        (
+            name.to_owned(),
+            SchemaLoader::load_files(&paths, &layout.fs).0,
+        )
+    };
+    let (hints, problems) = read_rename_hints("T,a,b\nT,c,d\nT,no,such\n");
+    assert_eq!(problems, [] as [String; 0]);
+    let old = [one("dba", "c"), one("dbb", "a")];
+    // `dbn` is new, so the hints are not read for it.
+    let new = [one("dbn", "n"), one("dba", "d"), one("dbb", "b")];
+    let diffs = diff_databases_with_hints(&old, &new, &hints);
+    let problems = database_hint_problems(&diffs);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].starts_with("line 3: "), "{problems:?}");
+    // With no database on both sides there is none to say it of.
+    let added = diff_databases_with_hints(&[], &new, &hints);
+    assert_eq!(database_hint_problems(&added), [] as [String; 0]);
 }
 
 #[test]

@@ -104,33 +104,16 @@ impl TableId {
     #[inline]
     const fn index(self) -> usize {
         if self.is_builtin() {
-            (self.0 & !(Self::BUILTIN | Self::DATABASE)) as usize
+            (self.0 & !Self::BUILTIN & !Self::DATABASE) as usize
         } else {
             self.0 as usize
         }
     }
 }
 
-// The catalog is parsed at run time, so its size is counted here: each table
-// must fit below the database bits of its id.
-const _: () =
-    assert!(catalog_tables(crate::metaschema::METASCHEMA_DF) < 1 << TableId::DATABASE_SHIFT);
-
-const fn catalog_tables(df: &str) -> u32 {
-    let text = df.as_bytes();
-    let word = b"ADD TABLE ";
-    let mut count = 0;
-    let mut at = 0;
-    while at + word.len() <= text.len() {
-        let mut matched = 0;
-        while matched < word.len() && text[at + matched] == word[matched] {
-            matched += 1;
-        }
-        count += (matched == word.len()) as u32;
-        at += 1;
-    }
-    count
-}
+// The catalog is parsed at run time, so the bound here is by the bytes of its
+// file: each of its tables takes more than one.
+const _: () = assert!(crate::metaschema::METASCHEMA_DF.len() < 1 << TableId::DATABASE_SHIFT);
 
 /// Dense identifier of a sequence: its position in the one arena of a
 /// `Schema`, whatever its database.
@@ -141,11 +124,6 @@ impl SequenceId {
     #[inline]
     pub const fn new(value: u32) -> Self {
         SequenceId(value)
-    }
-
-    #[inline]
-    pub const fn raw(self) -> u32 {
-        self.0
     }
 
     #[inline]

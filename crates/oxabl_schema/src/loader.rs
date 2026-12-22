@@ -405,6 +405,7 @@ impl<'a> ParsedFiles<'a> {
         if known.uses == 0 {
             known.outcome.take()
         } else {
+            oxabl_common::test_tally::count(oxabl_common::test_tally::SCHEMA_RECORDS_COPIED);
             known.outcome.clone()
         }
     }
