@@ -119,7 +119,7 @@ AccountEntry = ["ledger/**"]
 AuditLog = []
 ```
 
-A key of `writers` is a table name or a pattern, with no database, and letter case does not matter. An entry that names the table replaces the patterns. Without one, the lists of the patterns that match are joined. An empty list allows no file. A key that matches no table of the schema gives a warning.
+A key of `writers` is a table name or a pattern, and letter case does not matter. With two or more databases a key may also be `db.table`, with a logical name or an alias: a key with a `.` is matched against `db.table`, one without against the table name, so `Account` covers `Account` of each database. With one database a key with a `.` is ignored with a warning. An entry that names the table replaces the patterns, and `db.table` replaces `table`. Without one, the lists of the patterns that match are joined. An empty list allows no file. A key that matches no table of the schema gives a warning.
 
 ## Schema rules (.df files)
 

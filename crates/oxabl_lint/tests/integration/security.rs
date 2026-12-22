@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use oxabl_ast::Span;
-use oxabl_common::{Diagnostic, FileId, LintSeverityMap, SecurityPolicy};
+use oxabl_common::{Diagnostic, FileId, LintSeverityMap, QUALIFIED_WRITER_KEY, SecurityPolicy};
 use oxabl_lexer::tokenize;
 use oxabl_lint::{Registry, SecuritySeverity, groups};
 use oxabl_parser::Parser;
@@ -347,7 +347,11 @@ fn writers(entries: &[(&str, &[&str])]) -> SecurityPolicy {
     let mut policy = SecurityPolicy::new(Path::new("/w"));
     for (table, files) in entries {
         let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
-        assert!(policy.allow_writers(table, &files).is_empty(), "{table}");
+        let mut rejected = policy.allow_writers(table, &files);
+        // The report of a key with a database, which a caller with two or more
+        // databases drops.
+        rejected.retain(|(_, reason)| reason != QUALIFIED_WRITER_KEY);
+        assert!(rejected.is_empty(), "{table}: {rejected:?}");
     }
     policy
 }
@@ -540,10 +544,17 @@ fn a_write_finding_covers_the_statement_and_names_the_table() {
 #[test]
 fn a_key_that_cannot_name_a_table_is_rejected() {
     let mut policy = SecurityPolicy::new(Path::new("/w"));
-    for key in ["db.audited", "", "a["] {
+    for key in ["", "a["] {
         assert_eq!(policy.allow_writers(key, &[]).len(), 1, "{key:?}");
     }
     assert!(policy.is_empty());
+    // A key with a database is reported, and names no table where the schema
+    // has one database.
+    assert_eq!(policy.allow_writers("db.audited", &[]).len(), 1);
+    assert!(policy.may_write("audited", &[], true, Some(Path::new("/w/a.p"))));
+    assert!(!policy.may_write("audited", &["db"], true, Some(Path::new("/w/a.p"))));
+    let listed: &[(&str, &[&str])] = &[("audited", &[])];
+    assert!(policy.unmatched_writer_keys(listed).is_empty());
     assert_eq!(
         policy.allow_writers("audited", &["a/[".to_string()]).len(),
         1
@@ -555,9 +566,12 @@ fn a_key_that_cannot_name_a_table_is_rejected() {
 fn a_key_that_matches_no_table_is_listed() {
     let policy = writers(&[("Audited", &[]), ("sta*", &[]), ("audit", &[]), ("x*", &[])]);
     assert_eq!(
-        policy.unmatched_writer_keys(&["audited", "stamped"]),
+        policy.unmatched_writer_keys(&[("audited", &[]), ("stamped", &[])]),
         ["audit", "x*"]
     );
+    let policy = writers(&[("db.audited", &[]), ("app.sta*", &[]), ("dbc.audited", &[])]);
+    let joined: &[(&str, &[&str])] = &[("audited", &["db"]), ("stamped", &["dbb", "app"])];
+    assert_eq!(policy.unmatched_writer_keys(joined), ["dbc.audited"]);
 }
 
 // ----- two or more databases -----
@@ -618,6 +632,79 @@ fn named(found: &[Diagnostic], lead: &str) -> Vec<String> {
             rest.split('`').next().unwrap_or_default().to_string()
         })
         .collect()
+}
+
+/// The tables that ABLSEC019 reports for `src` in `file`.
+fn written_in(entries: &[(&str, &[&str])], file: &str, src: &str) -> Vec<String> {
+    let found = run_two("ABLSEC019", writers(entries), file, src);
+    let mut tables: Vec<String> = found
+        .iter()
+        .map(|d| {
+            let (_, rest) = d.message.split_once('`').expect("a table");
+            rest.split('`').next().unwrap_or_default().to_string()
+        })
+        .collect();
+    tables.sort();
+    tables
+}
+
+/// One statement that writes each table of [`two_databases`].
+const WRITE_ALL: &str = "CREATE dba.acct.\nCREATE dbb.acct.\nCREATE onlya.\nCREATE onlyb.\n";
+
+#[test]
+fn a_writers_key_names_a_table_of_each_database_or_of_one() {
+    let cases: &[(&str, &[&str])] = &[
+        ("acct", &["dba.acct", "dbb.acct"]),
+        ("dbb.acct", &["dbb.acct"]),
+        ("DBB.Acct", &["dbb.acct"]),
+        ("app.acct", &["dba.acct"]),
+        ("ac*", &["dba.acct", "dbb.acct"]),
+        ("*.acct", &["dba.acct", "dbb.acct"]),
+        ("dbb.*", &["dbb.acct", "dbb.onlyb"]),
+        ("APP.ac*", &["dba.acct"]),
+        ("dbb.onlya", &[]),
+        ("dictdb.acct", &[]),
+        ("dbc.acct", &[]),
+    ];
+    for &(key, expected) in cases {
+        assert_eq!(
+            written_in(&[(key, &[])], "/w/src/a.p", WRITE_ALL),
+            expected,
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn a_key_with_its_database_replaces_the_name_and_a_name_the_patterns() {
+    let src = "CREATE dba.acct.\nCREATE dbb.acct.\n";
+    let entries: &[(&str, &[&str])] = &[("dba.acct", &["one/**"]), ("acct", &["two/**"])];
+    assert_eq!(written_in(entries, "/w/one/a.p", src), ["dbb.acct"]);
+    assert_eq!(written_in(entries, "/w/two/a.p", src), ["dba.acct"]);
+    let entries: &[(&str, &[&str])] = &[("dbb.*", &["one/**"]), ("acct", &["two/**"])];
+    assert_eq!(
+        written_in(entries, "/w/one/a.p", src),
+        ["dba.acct", "dbb.acct"]
+    );
+    assert!(written_in(entries, "/w/two/a.p", src).is_empty());
+    // The patterns of both forms are joined.
+    let entries: &[(&str, &[&str])] = &[("dbb.*", &["one/**"]), ("a*", &["two/**"])];
+    assert_eq!(written_in(entries, "/w/one/a.p", src), ["dba.acct"]);
+    assert!(written_in(entries, "/w/two/a.p", src).is_empty());
+}
+
+#[test]
+fn a_statement_that_writes_one_name_in_two_databases_has_two_findings() {
+    let src = "ASSIGN dba.acct.f = \"a\"\n       dbb.acct.f = \"b\".\n";
+    assert_eq!(
+        written_in(&[("acct", &[])], "/w/src/a.p", src),
+        ["dba.acct", "dbb.acct"]
+    );
+}
+
+#[test]
+fn an_ambiguous_name_is_no_write_of_a_listed_table() {
+    assert!(written_in(&[("acct", &[])], "/w/src/a.p", "CREATE acct.").is_empty());
 }
 
 #[test]

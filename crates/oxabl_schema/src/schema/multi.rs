@@ -441,6 +441,19 @@ impl Schema {
             .map_or(DatabaseId::FIRST, |table| table.database)
     }
 
+    /// The names that a configuration may write for `database`: its logical
+    /// name, then each declared alias of it. None in single mode.
+    pub fn declared_names(&self, database: DatabaseId) -> impl Iterator<Item = &str> {
+        self.multi.iter().flat_map(move |multi| {
+            let logical = multi.databases.get(database.index());
+            let aliases = multi.aliases.iter().filter(move |(_, at)| *at == database);
+            logical
+                .map(|d| d.display_name.as_str())
+                .into_iter()
+                .chain(aliases.map(|(alias, _)| alias.as_str()))
+        })
+    }
+
     /// The database that `name`, folded, qualifies: a logical name, a declared
     /// alias or `dictdb`. Single mode drops a qualifier, so it knows none.
     pub fn database_named(&self, name: &OxablAtom) -> Option<DatabaseId> {

@@ -715,7 +715,7 @@
                     },
                     "type": "array"
                   },
-                  "description": "For a table name or a pattern such as `Account*`, the files that may write it (`table-write-policy`). An empty list allows no file. Name the table without its database.",
+                  "description": "For a table name or a pattern such as `Account*`, the files that may write it (`table-write-policy`). An empty list allows no file. With two or more databases a key may also be `db.table`, with a logical name or an alias; a key with no database names the table of each database.",
                   "type": "object"
                 }
               },

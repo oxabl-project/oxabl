@@ -9,6 +9,8 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
+use crate::common::parity::MULTI_DATABASE;
+
 const SCHEMA: &str = "ADD TABLE \"t\"\n  AREA \"Schema Area\"\n  \
                       TABLE-TRIGGER \"WRITE\" NO-OVERRIDE PROCEDURE \"wr.p\" CRC \"?\"\n\n\
                       ADD FIELD \"f\" OF \"t\" AS character\n  FORMAT \"x(8)\"\n  INITIAL \"\"\n  \
@@ -38,9 +40,14 @@ fn workspace(lint: &str, files: &[(&str, &str)]) -> TempDir {
 /// `code path` of each finding of `oxabl check --json` over `dir`, sorted, and
 /// what the run wrote to stderr.
 fn check(dir: &Path) -> (Vec<String>, String) {
+    check_with(dir, &[])
+}
+
+fn check_with(dir: &Path, env: &[(&str, &str)]) -> (Vec<String>, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_oxabl"))
         .current_dir(dir)
         .args(["check", "--no-format", "--json", "."])
+        .envs(env.iter().copied())
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -219,4 +226,37 @@ fn a_pattern_that_is_not_a_glob_is_a_config_warning() {
         1,
         "{stderr}"
     );
+}
+
+#[test]
+fn a_writers_key_with_a_database_applies_with_two_databases() {
+    let dir = TempDir::new().unwrap();
+    let table = "ADD TABLE \"t\"\nADD FIELD \"f\" OF \"t\" AS character\n";
+    for (name, text) in [
+        (
+            "oxabl.toml",
+            "[workspace]\nname = \"two\"\n\n\
+             [workspace.preprocessor]\ndatabases = [\"dba\", \"dbb\"]\n\n\
+             [workspace.schema]\nfiles = [\"dba.df\", \"dbb.df\"]\n\n\
+             [workspace.lint]\nenable = [\"security\"]\n\n\
+             [workspace.lint.security.writers]\n\"dbb.t\" = []\n\"dbc.t\" = []\n",
+        ),
+        ("dba.df", table),
+        ("dbb.df", table),
+        ("a.p", "CREATE dba.t.\n"),
+        ("b.p", "CREATE dbb.t.\n"),
+    ] {
+        fs::write(dir.path().join(name), text).unwrap();
+    }
+    let (found, stderr) = check_with(dir.path(), &[(MULTI_DATABASE, "1")]);
+    assert_eq!(found, ["ABLSEC019 b.p"], "{stderr}");
+    assert!(!stderr.contains("without its database"), "{stderr}");
+    assert_eq!(
+        stderr
+            .matches("`dbc.t` matches no table of the schema")
+            .count(),
+        1,
+        "{stderr}"
+    );
+    assert!(!stderr.contains("`dbb.t`"), "{stderr}");
 }

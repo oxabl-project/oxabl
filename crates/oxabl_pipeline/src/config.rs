@@ -39,21 +39,21 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use oxabl_common::{Diagnostic, LintSeverityMap};
+use oxabl_common::{Diagnostic, LintSeverityMap, QUALIFIED_WRITER_KEY};
 use oxabl_dotnet::DotnetCatalog;
 use oxabl_index::search::normalize_lexically;
 use oxabl_semantic::ClassFile;
 
 use crate::dotnet::DotnetTypes;
 use crate::layout::{LayoutInput, SchemaLayout, declared_databases};
-use oxabl_schema::{Schema, SchemaCache, SchemaLoader};
+use oxabl_schema::{DatabaseId, Schema, SchemaCache, SchemaLoader};
 use oxabl_semantic::builtin::Catalog;
 use oxabl_style::StyleGuide;
 use oxabl_workspace::{
     BaselineConfig, EncodedFileSystem, Excludes, FeaturesConfig, IncludeEntry, LintConfig,
-    PreprocessorConfig, SourceDecoding, WorkspaceConfig, default_root_extensions,
-    default_run_extensions, dlc_sources, dlc_sources_from_environment, find_workspace_root,
-    include_entry, normalize_root_extensions, normalize_run_extensions,
+    PreprocessorConfig, RejectedLintPattern, SourceDecoding, WorkspaceConfig,
+    default_root_extensions, default_run_extensions, dlc_sources, dlc_sources_from_environment,
+    find_workspace_root, include_entry, normalize_root_extensions, normalize_run_extensions,
 };
 
 /// A non-fatal problem hit while resolving configuration.
@@ -859,16 +859,8 @@ fn derive(
         .unwrap_or_else(|| config.workspace.style.clone());
 
     let (lint_severities, rejected_patterns) = config.workspace.lint.to_severity_map_at(root);
-    warnings.extend(rejected_patterns.into_iter().map(|r| {
-        ConfigWarning::Lint(match r.security_key {
-            Some(key) => format!(
-                "ignoring `[workspace.lint.security]` `{key}` pattern `{}`: {}",
-                r.pattern, r.reason
-            ),
-            None if r.pattern.is_empty() => format!("ignoring override: {}", r.reason),
-            None => format!("ignoring override pattern `{}`: {}", r.pattern, r.reason),
-        })
-    }));
+    // Which of these hold depends on the layout of the schema, known below.
+    let rejected_at = warnings.len();
     warnings.extend(lint_name_warnings(&config.workspace.lint));
     let mut preprocessor = config.workspace.preprocessor.clone();
     let (_, name_problems) = declared_databases(&preprocessor);
@@ -917,6 +909,12 @@ fn derive(
             );
             // The load reports the problems of the layout.
             let (schema_layout, _) = schema_layout(config, root, overrides, &schema_files);
+            insert_rejected_patterns(
+                &mut warnings,
+                rejected_at,
+                rejected_patterns,
+                &schema_layout,
+            );
             return (
                 PipelineConfig {
                     include_paths,
@@ -966,6 +964,12 @@ fn derive(
         &mut preprocessor,
         decoding,
         &mut warnings,
+    );
+    insert_rejected_patterns(
+        &mut warnings,
+        rejected_at,
+        rejected_patterns,
+        &schema_layout,
     );
 
     if schema_loaded {
@@ -1546,6 +1550,33 @@ fn expand_schema_entry_from_fs(
     vec![normalized]
 }
 
+/// Put the warnings of the rejected lint patterns at `at`. A `writers` key
+/// `db.table` is rejected only where the schema has one database.
+fn insert_rejected_patterns(
+    warnings: &mut Vec<ConfigWarning>,
+    at: usize,
+    rejected: Vec<RejectedLintPattern>,
+    layout: &SchemaLayout,
+) {
+    let joined = matches!(layout, SchemaLayout::Multi(_));
+    let found = rejected
+        .into_iter()
+        .filter(|r| {
+            !(joined && r.security_key == Some("writers") && r.reason == QUALIFIED_WRITER_KEY)
+        })
+        .map(|r| {
+            ConfigWarning::Lint(match r.security_key {
+                Some(key) => format!(
+                    "ignoring `[workspace.lint.security]` `{key}` pattern `{}`: {}",
+                    r.pattern, r.reason
+                ),
+                None if r.pattern.is_empty() => format!("ignoring override: {}", r.reason),
+                None => format!("ignoring override pattern `{}`: {}", r.pattern, r.reason),
+            })
+        });
+    warnings.splice(at..at, found.collect::<Vec<_>>());
+}
+
 /// A warning for each key of `[workspace.lint.security.writers]` that names no
 /// table of the loaded schema.
 fn unmatched_writer_warnings(severities: &LintSeverityMap, schema: &Schema) -> Vec<ConfigWarning> {
@@ -1553,12 +1584,28 @@ fn unmatched_writer_warnings(severities: &LintSeverityMap, schema: &Schema) -> V
     if policy.is_empty() {
         return Vec::new();
     }
-    let builtin = oxabl_schema::metaschema();
-    let tables: Vec<&str> = schema
-        .tables()
-        .chain(builtin.tables())
-        .map(|(_, table)| table.name.as_str())
+    let names: Vec<Vec<&str>> = (0..schema.databases().len())
+        .map(|at| {
+            let database = DatabaseId::new(u8::try_from(at).unwrap_or(u8::MAX));
+            schema.declared_names(database).collect()
+        })
         .collect();
+    let builtin = oxabl_schema::metaschema();
+    let mut tables: Vec<(&str, &[&str])> = schema
+        .tables()
+        .map(|(id, table)| {
+            let database = schema.database_of(id).index();
+            (table.name.as_str(), names[database].as_slice())
+        })
+        .collect();
+    // Each database has the metaschema.
+    for (_, table) in builtin.tables() {
+        tables.extend(
+            names
+                .iter()
+                .map(|names| (table.name.as_str(), names.as_slice())),
+        );
+    }
     policy
         .unmatched_writer_keys(&tables)
         .into_iter()

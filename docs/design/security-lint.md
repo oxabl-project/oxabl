@@ -90,12 +90,16 @@ The decisions:
 | Case | Decision | Reason |
 |---|---|---|
 | An include file that holds the write | The include is judged, by its own path, not the root that includes it | The statement has one verdict, whichever program includes it. An include alone, in `oxabl check` and `oxabl lsp`, has no root. |
-| A table named with its database (`db.AccountEntry`) | It is the table `AccountEntry`. A key names no database: a key with a `.` is rejected with a warning | The effects give a table with no database, so a key with one could not be judged. Two databases with a table of one name share the entry. |
+| A table named with its database (`db.AccountEntry`), one database | It is the table `AccountEntry`. A key with a `.` is rejected with a warning | The effects give a table with no database, so a key with one could not be judged |
+| Two or more databases | A key is `table`, the table of that name in each database, or `db.table`, that one, with a logical name or a declared alias. A key with a `.`, a pattern included, is matched against `db.table`; one without against the table name. The finding names `db.table` | Two databases can hold one name, with different programs that may write each |
+| An alias and the logical name both as keys | The lists are joined | They name one table |
+| `dictdb.table` as a key | It matches no table and gives the warning, unless the project declares `dictdb` as an alias | What `DICTDB` is can change in a session |
+| Two or more databases, a name that is ambiguous or whose table is not known | Silent | The statement may write a table that the list does not cover |
 | Letter case | It does not matter, in a key, in the code and in a path | ABL names are not case sensitive |
 | A key that matches no table of the schema | One warning when the configuration is loaded with a schema. No warning with no schema | A misspelled name protects nothing, and only a schema can tell |
 | A table with an empty list | No file may write it | It freezes a table. A table with no entry is the one that every file may write |
 | A trigger procedure | It is a file like any other. A write of the trigger's own record is judged too | A trigger that writes is code that writes. A project adds its trigger directory to the list |
-| A table with a name entry and a pattern entry | The name entry replaces the patterns. Without one, the lists of the matching patterns are joined | One table can be closed inside an open family, and the result does not depend on the order of the keys |
+| A table with a name entry and a pattern entry | The name entry replaces the patterns, and a `db.table` entry replaces a `table` entry. Without one, the lists of the matching patterns are joined | One table can be closed inside an open family, and the result does not depend on the order of the keys |
 
 It is silent:
 

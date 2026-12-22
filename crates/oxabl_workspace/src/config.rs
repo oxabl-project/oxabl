@@ -453,8 +453,9 @@ pub struct SecurityConfig {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub disable_triggers: Vec<String>,
     /// For a table name or a pattern such as `Account*`, the files that may
-    /// write it (`table-write-policy`). An empty list allows no file. Name the
-    /// table without its database.
+    /// write it (`table-write-policy`). An empty list allows no file. With two
+    /// or more databases a key may also be `db.table`, with a logical name or
+    /// an alias; a key with no database names the table of each database.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub writers: BTreeMap<String, Vec<String>>,
 }
