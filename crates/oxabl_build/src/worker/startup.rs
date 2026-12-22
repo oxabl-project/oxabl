@@ -110,7 +110,14 @@ impl StartupSpec {
                     .and_then(|meta| meta.modified())
                     .is_ok_and(|time| now.duration_since(time).is_ok_and(|age| age > limit));
             if stale && let Err(error) = fs::remove_file(entry.path()) {
-                eprintln!("warning: cannot remove {}: {error}", entry.path().display());
+                {
+                    use std::io::Write as _;
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "warning: cannot remove {}: {error}",
+                        entry.path().display()
+                    );
+                };
             }
         }
         Ok(())

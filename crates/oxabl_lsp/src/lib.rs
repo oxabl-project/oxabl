@@ -34,6 +34,9 @@
 //! write is waiting (`WorkspaceIndex::checkpoint`). See
 //! `oxabl_daemon::db` and [`debounce`].
 
+// The daemon's stderr can be a file on a full disk, where `eprintln!` panics.
+#![cfg_attr(not(test), deny(clippy::print_stderr))]
+
 mod call_fill;
 pub mod capabilities;
 mod code_action;
@@ -162,7 +165,7 @@ fn proxy_to_daemon(connection: &Connection) -> Result<()> {
     // One limit for every attempt below, so the wait for a daemon never exceeds it.
     let mut progress = StartProgress::new(connection, &init, start_limit(&workspace_root));
     let initialize_limit = initialize_limit(&workspace_root);
-    let ((daemon, daemon_threads, answer), daemon_pid) = loop {
+    let ((daemon, daemon_threads, answer), served) = loop {
         let registration = match find_or_start_daemon(&workspace_root, &mut notices, &mut progress)
         {
             Ok(registration) => registration,
@@ -181,7 +184,7 @@ fn proxy_to_daemon(connection: &Connection) -> Result<()> {
             }
         };
         for notice in notices.drain(..) {
-            eprintln!("oxabl lsp: {notice}");
+            oxabl_daemon::stderr::log(&format!("oxabl lsp: {notice}"));
             let _ = connection
                 .sender
                 .send(Message::Notification(Notification::new(
@@ -193,7 +196,7 @@ fn proxy_to_daemon(connection: &Connection) -> Result<()> {
                 )));
         }
         match initialize_daemon(&registration, &first, initialize_limit) {
-            Ok(joined) => break (joined, registration.pid),
+            Ok(joined) => break (joined, registration),
             // A daemon that did not answer in time is hung, not exiting: asking
             // again would wait the limit again.
             Err(InitializeFailure::Silent(message)) => anyhow::bail!(message),
@@ -207,10 +210,10 @@ fn proxy_to_daemon(connection: &Connection) -> Result<()> {
                         stop_command(registration.pid, false)
                     );
                 }
-                eprintln!(
+                oxabl_daemon::stderr::log(&format!(
                     "oxabl lsp: {refusal} (attempt {attempt} of {ATTEMPTS}); looking for the \
                      daemon again"
-                );
+                ));
                 attempt += 1;
             }
             Err(InitializeFailure::Refused(refusal)) => {
@@ -219,9 +222,11 @@ fn proxy_to_daemon(connection: &Connection) -> Result<()> {
         }
     };
     drop(progress);
+    // Named now, while the root is there to name it.
+    let daemon_log = oxabl_daemon::registry::log_path_for(Path::new(&served.workspace_root)).ok();
     let over_limit = daemon_threads.over_limit();
     let outcome = editor_send(connection, answer)
-        .and_then(|()| proxy_messages(connection, daemon, daemon_pid, over_limit));
+        .and_then(|()| proxy_messages(connection, daemon, served.pid, daemon_log, over_limit));
     daemon_threads.shutdown();
     outcome
 }
@@ -617,10 +622,10 @@ fn detach(command: &mut Command, client: &str) -> std::io::Result<std::process::
             .spawn()
     })?;
     if !broke_away {
-        eprintln!(
+        oxabl_daemon::stderr::log(&format!(
             "{client}: the job that this process runs in does not let a process leave it, so \
              the oxabl daemon may end when that job ends"
-        );
+        ));
     }
     Ok(child)
 }
@@ -660,7 +665,7 @@ pub fn locate_daemon(
     let mut progress = StartProgress::standalone(client, start_limit(root));
     let registration = find_or_start_daemon(root, &mut notices, &mut progress);
     for notice in notices {
-        eprintln!("{client}: {notice}");
+        oxabl_daemon::stderr::log(&format!("{client}: {notice}"));
     }
     registration
 }
@@ -777,7 +782,7 @@ impl<'a> StartProgress<'a> {
             root.display(),
             self.limit.as_secs()
         );
-        eprintln!("{}: {message}", self.client);
+        oxabl_daemon::stderr::log(&format!("{}: {message}", self.client));
         let Some(connection) = self.connection else {
             return;
         };
@@ -968,6 +973,7 @@ fn proxy_messages(
     editor: &Connection,
     daemon: Connection,
     daemon_pid: u32,
+    daemon_log: Option<PathBuf>,
     over_limit: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<()> {
     let Connection {
@@ -977,12 +983,13 @@ fn proxy_messages(
     let (ended_tx, ended_rx) = crossbeam_channel::bounded::<Result<()>>(1);
     let to_editor = editor.sender.clone();
     let gone = over_limit.clone();
+    let log = daemon_log.clone();
     std::thread::Builder::new()
         .name("oxabl-lsp-to-editor".to_string())
         .spawn(move || {
             let outcome = (|| loop {
                 let Ok(message) = from_daemon.recv() else {
-                    return Err(daemon_gone(daemon_pid, &gone));
+                    return Err(daemon_gone(daemon_pid, log.as_deref(), &gone));
                 };
                 to_editor
                     .send(with_null_result(message))
@@ -997,7 +1004,7 @@ fn proxy_messages(
                 let message = message.context("the editor connection closed")?;
                 let exiting = matches!(&message, Message::Notification(notification) if notification.method == "exit");
                 if to_daemon.send(message).is_err() {
-                    return Err(daemon_gone(daemon_pid, &over_limit));
+                    return Err(daemon_gone(daemon_pid, daemon_log.as_deref(), &over_limit));
                 }
                 if exiting {
                     return Ok(());
@@ -1015,7 +1022,11 @@ fn proxy_messages(
 ///
 /// A daemon that exits closes its sockets before the process is gone, so the process
 /// gets a short time to go. A zombie (an exited child not yet reaped) has exited.
-fn daemon_gone(pid: u32, over_limit: &std::sync::atomic::AtomicBool) -> anyhow::Error {
+fn daemon_gone(
+    pid: u32,
+    log: Option<&Path>,
+    over_limit: &std::sync::atomic::AtomicBool,
+) -> anyhow::Error {
     if over_limit.load(std::sync::atomic::Ordering::SeqCst) {
         return anyhow::anyhow!(
             "oxabl lsp closed its connection to the oxabl daemon (pid {pid}) because frames \
@@ -1029,14 +1040,31 @@ fn daemon_gone(pid: u32, over_limit: &std::sync::atomic::AtomicBool) -> anyhow::
         std::thread::sleep(std::time::Duration::from_millis(20));
         alive = running();
     }
+    let why = log.map_or_else(String::new, |log| exit_reason(log, pid));
     if alive {
         anyhow::anyhow!(
             "the oxabl daemon (pid {pid}) closed the connection to this editor during the \
-             session; the daemon's stderr may say why"
+             session; the daemon's stderr may say why{why}"
         )
     } else {
-        anyhow::anyhow!("the daemon exited during the editor session (pid {pid})")
+        anyhow::anyhow!("the daemon exited during the editor session (pid {pid}){why}")
     }
+}
+
+/// What the daemon `pid` left in its log, as the rest of the message about its end.
+fn exit_reason(log: &Path, pid: u32) -> String {
+    let lines = oxabl_daemon::exit_log::tail(log, pid);
+    if lines.is_empty() {
+        return format!(
+            ". It wrote no reason to {}: a signal or a crash ended it",
+            log.display()
+        );
+    }
+    format!(
+        ". The end of its log {}:\n  {}",
+        log.display(),
+        lines.join("\n  ")
+    )
 }
 
 /// A response read back from the daemon with its `null` result restored.

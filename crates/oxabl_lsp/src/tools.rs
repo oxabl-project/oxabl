@@ -187,7 +187,7 @@ pub(crate) fn spawn(
 /// connection ends the session on its own.
 fn reply(sender: &crossbeam_channel::Sender<Message>, response: Response) {
     if sender.send(Message::Response(response)).is_err() {
-        eprintln!("oxabl-lsp: the client left before the tool call ended");
+        oxabl_daemon::stderr::log("oxabl-lsp: the client left before the tool call ended");
     }
 }
 

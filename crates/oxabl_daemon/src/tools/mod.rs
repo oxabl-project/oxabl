@@ -120,7 +120,7 @@ fn inject_for_tests(params: &Value) {
     let site = oxabl_common::panic_sites::DAEMON_TOOL;
     let text = params.to_string();
     if oxabl_common::count_requested(site, &text) {
-        eprintln!("oxabl-test: tool call started");
+        crate::stderr::log("oxabl-test: tool call started");
     }
     oxabl_common::hold_if_injected(site, &text);
     oxabl_common::abort_if_injected(site, &text);

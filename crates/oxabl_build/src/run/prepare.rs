@@ -94,10 +94,14 @@ fn stop_yielding_holder(
         return None;
     }
     *sent = true;
-    eprintln!(
-        "stopping the build (pid {}) that yields to a newer one",
-        holder.pid
-    );
+    {
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
+            "stopping the build (pid {}) that yields to a newer one",
+            holder.pid
+        );
+    };
     Some(grace + YIELD_MARGIN)
 }
 

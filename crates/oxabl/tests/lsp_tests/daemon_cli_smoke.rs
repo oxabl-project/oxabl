@@ -365,6 +365,11 @@ fn a_daemon_exit_mid_session_is_reported_by_the_editor_shim() {
         stderr.contains("daemon exited during the editor session"),
         "the failure names the daemon exit: {stderr}"
     );
+    // A killed daemon wrote nothing about it, and the report says where it looked.
+    assert!(
+        stderr.contains("It wrote no reason to") && stderr.contains(".log"),
+        "the report names the empty log: {stderr}"
+    );
 }
 
 /// No daemon can bind a socket path over the limit, so a client says so itself, with
@@ -579,6 +584,13 @@ fn an_editor_replaces_a_daemon_of_another_build_of_the_same_version() {
     assert!(
         exits_within(&mut old.0, Duration::from_secs(5)).is_some(),
         "the daemon of the old build must be stopped"
+    );
+    // The old daemon's other clients read why it ended: a signal left it no line.
+    let log = std::fs::read_to_string(registration_path.with_extension("log"))
+        .expect("the daemon keeps a log");
+    assert!(
+        log.contains("stopped this daemon"),
+        "the log names who stopped the daemon: {log}"
     );
 
     let mut stale_editor = Editor::start_binary(&old_binary, root.path(), cache.path(), &[]);

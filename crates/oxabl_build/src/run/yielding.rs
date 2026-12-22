@@ -52,9 +52,13 @@ impl Watch {
         let event = match oxabl_sys::named_event::NamedEvent::create(&name) {
             Ok(event) => Arc::new(event),
             Err(error) => {
-                eprintln!(
-                    "warning: cannot make {name}; a newer build cannot stop this one: {error}"
-                );
+                {
+                    use std::io::Write as _;
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "warning: cannot make {name}; a newer build cannot stop this one: {error}"
+                    );
+                };
                 return None;
             }
         };

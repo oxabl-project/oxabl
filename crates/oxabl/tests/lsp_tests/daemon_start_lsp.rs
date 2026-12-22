@@ -512,18 +512,19 @@ fn a_restarted_daemon_outlives_the_client_that_started_it() {
     holder.borrow_mut().take().unwrap().join().unwrap();
     let pid = first.daemon_pid().expect("a daemon serves client A");
     let _daemon = KillOnDrop(pid);
+    let log = first.registration_path().with_extension("log");
     first.end_client();
     drop(first);
-    // The daemon sees that the reader of its stderr has gone and writes to
-    // `/dev/null` from then on.
+    // The daemon sees that the reader of its stderr has gone and writes to its log
+    // from then on.
     #[cfg(target_os = "linux")]
     {
         let fd = format!("/proc/{pid}/fd/2");
         let deadline = Instant::now() + Duration::from_secs(10);
-        while std::fs::read_link(&fd).ok() != Some("/dev/null".into()) {
+        while std::fs::read_link(&fd).ok() != Some(log.clone()) {
             assert!(
                 Instant::now() < deadline,
-                "the daemon moves its stderr to /dev/null: {:?}",
+                "the daemon moves its stderr to its log: {:?}",
                 std::fs::read_link(&fd)
             );
             std::thread::sleep(Duration::from_millis(20));

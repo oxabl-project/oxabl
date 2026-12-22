@@ -269,3 +269,113 @@ fn a_test_that_panics_leaves_no_daemon() {
         "the daemon of a test that panicked still runs"
     );
 }
+
+/// A first client that starts the daemon and a second one that joins it, both under
+/// `runtime`.
+fn starter_and_joiner(root: &Path, runtime: &Path) -> (Session, Session) {
+    let launch = |stderr_pipe| Launch {
+        runtime: Some(runtime),
+        stderr_pipe,
+        ..Launch::default()
+    };
+    let (mut starter, _) =
+        Session::launch_with(root, json!({}), launch(true), |_| {}).await_initialize();
+    assert_serves(&mut starter, root);
+    let (mut joiner, _) =
+        Session::launch_with(root, json!({}), launch(false), |_| {}).await_initialize();
+    assert_serves(&mut joiner, root);
+    assert_eq!(starter.daemon_pid(), joiner.daemon_pid(), "one daemon");
+    (starter, joiner)
+}
+
+/// What the client says of its daemon's exit, once it has ended.
+fn exit_report(session: &mut Session) -> String {
+    session
+        .wait_exit(Duration::from_secs(20))
+        .expect("`oxabl lsp` ends when its daemon ends");
+    let stderr = session.stderr();
+    assert!(
+        stderr.contains("the daemon exited during the editor session"),
+        "stderr of `oxabl lsp`:\n{stderr}"
+    );
+    stderr
+}
+
+/// The stderr of the daemon is that of the client that started it. When that client
+/// has gone, a later client still says why the daemon exited.
+#[test]
+fn a_client_names_why_its_daemon_exited_after_the_starter_has_gone() {
+    let parent = tempfile::tempdir().unwrap();
+    let runtime = tempfile::tempdir().unwrap();
+    let root = workspace(parent.path(), "ws");
+    let (mut starter, mut joiner) = starter_and_joiner(&root, runtime.path());
+    starter.end_client();
+
+    std::fs::remove_dir_all(&root).unwrap();
+    let report = exit_report(&mut joiner);
+    assert!(
+        report.contains("was removed, so this daemon exits"),
+        "the report names the reason: {report}"
+    );
+}
+
+#[test]
+fn the_report_of_a_daemon_exit_holds_an_earlier_panic() {
+    let parent = tempfile::tempdir().unwrap();
+    let runtime = tempfile::tempdir().unwrap();
+    let root = workspace(parent.path(), "ws");
+    let (_starter, mut joiner) = starter_and_joiner(&root, runtime.path());
+    let path = root.join("panics.p");
+    joiner.open(&path, "/* OXABL-TEST-PANIC:outline */\n");
+    let answer = joiner.request(
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": file_uri(&path)}}),
+    );
+    assert!(
+        answer.get("error").is_some(),
+        "the request panics: {answer}"
+    );
+
+    std::fs::remove_dir_all(&root).unwrap();
+    let report = exit_report(&mut joiner);
+    assert!(
+        report.contains("panicked at") && report.contains("injected test panic at outline"),
+        "the report holds the panic: {report}"
+    );
+    // The starter still reads stderr, so this line reached the log on its own.
+    assert!(
+        report.contains("was removed, so this daemon exits"),
+        "the report names the reason: {report}"
+    );
+}
+
+/// An abort runs no code of the daemon after its message, so the message itself has
+/// to reach the log.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_client_names_the_abort_of_its_daemon_after_the_starter_has_gone() {
+    let parent = tempfile::tempdir().unwrap();
+    let runtime = tempfile::tempdir().unwrap();
+    let root = workspace(parent.path(), "ws");
+    let (mut starter, mut joiner) = starter_and_joiner(&root, runtime.path());
+    let pid = joiner.daemon_pid().expect("a daemon serves the session");
+    starter.end_client();
+    // The daemon moves its stderr when it sees that the reader has gone.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::fs::read_link(format!("/proc/{pid}/fd/2"))
+        .is_ok_and(|target| target.to_string_lossy().starts_with("pipe:"))
+    {
+        assert!(Instant::now() < deadline, "the daemon kept the dead pipe");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    joiner.open(
+        &root.join("aborts.p"),
+        "/* OXABL-TEST-ABORT:lsp.diagnostics */\n",
+    );
+    let report = exit_report(&mut joiner);
+    assert!(
+        report.contains("injected test abort at lsp.diagnostics"),
+        "the report names the abort: {report}"
+    );
+}

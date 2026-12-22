@@ -1529,6 +1529,15 @@ pub fn stop_daemon(registration: &Registration, force: bool) -> io::Result<()> {
         }
         ProbeResult::Undecided(error) => return Err(error),
     }
+    crate::exit_log::note(
+        Path::new(&registration.workspace_root),
+        &format!(
+            "oxabl daemon: an oxabl {} (pid {}) stopped this daemon, which is another \
+             build than its own",
+            crate::build_version(),
+            std::process::id()
+        ),
+    );
     end_process(pid, force)
 }
 
@@ -1614,6 +1623,20 @@ pub fn process_is_alive(pid: u32) -> bool {
 /// one root.
 pub fn lock_path_for(workspace_root: &Path) -> io::Result<PathBuf> {
     sibling_of_registration(&registration_path_for(workspace_root)?, ".lock")
+}
+
+/// The log of the daemon of `workspace_root` ([`crate::exit_log`]).
+pub fn log_path_for(workspace_root: &Path) -> io::Result<PathBuf> {
+    sibling_of_registration(&registration_path_for(workspace_root)?, ".log")
+}
+
+/// Check the registration directory that holds `path`, and create nothing.
+pub(crate) fn verify_registration_dir_of(path: &Path) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    verify_existing_dir(dir)?;
+    Ok(())
 }
 
 /// Exclusive ownership of one workspace root, held for a daemon's lifetime.
