@@ -11,7 +11,7 @@
 //! | `OXABL_OPENEDGE_WORKSPACE` | A host directory that the AVM sees; each test makes and removes a directory in it. On Windows its access list must hold only the user, `SYSTEM` and `Administrators`, not inherited (`icacls <dir> /inheritance:r /grant:r ...`): the adapter refuses a wrapper in a directory that other users can write. |
 //! | `OXABL_OPENEDGE_WORKER_ROOT` | Where the AVM sees that directory. A path with a drive letter is a Windows AVM, whose paths the tests compare as Windows paths. |
 //! | `OXABL_OPENEDGE_DEBUG_HOST` | The address of the AVM's debug port as this machine reaches it. Default `127.0.0.1`. For a container, its address on the network of the host. |
-//! | `OXABL_OPENEDGE_DEBUG_PORT` | The first port that the tests use, as the AVM sees it; each test takes the next one. Default 24700. |
+//! | `OXABL_OPENEDGE_DEBUG_PORT` | The first port that the tests use, as the AVM sees it; each launch takes the next one. Default: a block of 200 ports between 20000 and 31999 that the process id picks, so that two runs at once on one AVM host rarely share a port. |
 //! | `OXABL_OPENEDGE_PASOE_INSTANCE` | Only for the PASOE test. A host directory with `conf/openedge.properties` of a PASOE instance (a read-only copy of the file is enough: the test only reads it). |
 //! | `OXABL_OPENEDGE_PASOE_APPLICATION` | Only for the PASOE test. The ABL application of that instance. The test removes each `-pf <file>` pair from `OXABL_OPENEDGE_COMMAND`, so that only the agent's parameters connect databases. |
 //! | `OXABL_OPENEDGE_PASOE_DATABASES` | Required when the agent names a `-pf` file that this machine cannot read (it is in the container): the number of databases that its parameters connect. The test fails without it, and when it is not a number. Otherwise the test counts the connections that the reader found. |
@@ -35,8 +35,10 @@
 mod common;
 
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
@@ -70,6 +72,13 @@ impl Drop for Setup {
 }
 
 static NEXT_PORT: AtomicU16 = AtomicU16::new(0);
+
+/// The first port of this run when the environment names none. The blocks end below 32768, where
+/// the ports that Linux gives to outgoing connections start.
+fn default_first_port() -> u16 {
+    let block = u16::try_from(std::process::id() % 60).expect("below 60");
+    20_000 + block * 200
+}
 
 impl Setup {
     fn new() -> Setup {
@@ -128,7 +137,7 @@ impl Setup {
         let first: u16 = std::env::var("OXABL_OPENEDGE_DEBUG_PORT")
             .ok()
             .and_then(|port| port.parse().ok())
-            .unwrap_or(24700);
+            .unwrap_or_else(default_first_port);
         let port = first + NEXT_PORT.fetch_add(1, Ordering::Relaxed);
         let mut arguments = json!({
             "command": self.command(),
@@ -442,6 +451,54 @@ fn a_program_that_does_not_compile_fails_the_launch() {
     );
     dap.wait_for_output("stdout", "Could not understand line 2");
     dap.disconnect();
+}
+
+// Two launches on one port, as two runs of this suite on one container make. The first AVM has
+// no client yet, so it holds the port.
+#[test]
+#[ignore = "needs an OpenEdge AVM with debugging enabled: see the header"]
+fn a_launch_on_a_port_that_another_avm_holds_fails_and_runs_nothing() {
+    let setup = Setup::new();
+    fs::write(setup.host.join("hold.p"), "READKEY.\n").expect("a program");
+    let side = setup.side_effect_program("second.p", "");
+    let arguments = setup.launch_arguments(json!({"program": setup.avm("second.p")}));
+    let (_, port) = debug_address(&arguments);
+    let command: Vec<String> = setup
+        .command
+        .iter()
+        .map(|arg| {
+            arg.replace("{program}", &setup.avm("hold.p"))
+                .replace("{root}", &setup.worker)
+        })
+        .collect();
+    let mut holder = Command::new(&command[0])
+        .args(&command[1..])
+        .args(["-debugReady", &port.to_string()])
+        .current_dir(&setup.host)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the AVM starts");
+    let said = BufReader::new(holder.stdout.take().expect("stdout"));
+    assert!(
+        said.lines()
+            .any(|line| line.expect("a line").contains("(11725)")),
+        "the first AVM does not listen"
+    );
+
+    let mut dap = Dap::spawn();
+    dap.ok("initialize", json!({}));
+    let response = dap.request("launch", arguments);
+    assert_eq!(response["success"], false, "{response}");
+    let message = response["message"].as_str().unwrap_or("");
+    assert!(message.contains("(11653)"), "{response}");
+    assert!(!message.contains("was not stopped"), "{response}");
+    dap.disconnect();
+    assert!(!side.exists(), "the program of the launch that failed ran");
+
+    // The end of its input releases the first AVM.
+    drop(holder.stdin.take());
+    holder.wait().expect("the AVM ends");
 }
 
 #[test]

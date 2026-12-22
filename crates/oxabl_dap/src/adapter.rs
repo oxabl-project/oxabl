@@ -25,7 +25,7 @@ use crate::method;
 use crate::pasoe;
 use crate::pathmap::PathMap;
 use crate::session::{
-    RanBecause, Session, StartParams, Started, encoding_of, spawn_start, timeout_of,
+    AvmNotice, RanBecause, Session, StartParams, Started, encoding_of, spawn_start, timeout_of,
 };
 use crate::sources::Sources;
 use crate::stops;
@@ -65,6 +65,8 @@ pub struct Starting {
     pub runs_method: bool,
     pub outputs_open: u8,
     pub sources: Sources,
+    /// What the AVM of a launch says before the connection.
+    pub notice: Option<Arc<AvmNotice>>,
 }
 
 pub struct Over {
@@ -176,15 +178,47 @@ impl<W: Write> Adapter<W> {
     // the thread that reads the output can deliver it after the start is over. The same text
     // later, from the program, is output (`Debuggee::take_pid_line`).
     fn on_output(&mut self, category: &'static str, text: &str) {
-        if category == "stdout"
-            && self
+        if category == "stdout" {
+            if let Phase::Starting(starting) = &self.phase {
+                if let Some(notice) = &starting.notice {
+                    notice.read(text);
+                }
+            }
+            if self
                 .debuggee_mut()
                 .is_some_and(|process| process.take_pid_line(text))
-        {
-            return;
+            {
+                self.on_wrapper_line();
+                return;
+            }
         }
         let text = self.paths.rewrite_output(text);
         self.out.output(category, &text);
+    }
+
+    // The wrapper runs and will wait for its key: the start thread may connect. An AVM that could
+    // not open its port is ended instead, while its input is open, because the wrapper runs the
+    // program when the input ends.
+    fn on_wrapper_line(&mut self) {
+        let Phase::Starting(starting) = &mut self.phase else {
+            return;
+        };
+        let Some(mut text) = starting
+            .notice
+            .as_ref()
+            .filter(|notice| !notice.wrapper_runs())
+            .map(|notice| notice.taken_text())
+        else {
+            return;
+        };
+        if let Some(Ended::Unconfirmed(why)) = starting.debuggee.as_mut().map(Debuggee::kill) {
+            text = format!("{text}; the AVM was not stopped ({why}): its program may run on");
+        }
+        starting.cancel.store(true, Ordering::Relaxed);
+        let Phase::Starting(starting) = std::mem::replace(&mut self.phase, Phase::Idle) else {
+            return;
+        };
+        self.start_failed(*starting, text);
     }
 
     fn output_closed(&mut self) {
@@ -302,12 +336,14 @@ impl<W: Write> Adapter<W> {
         let (process, stdin) =
             debuggee::spawn(&plan, encoding, &self.sender).map_err(|error| error.to_string())?;
         let cancel = Arc::new(AtomicBool::new(false));
+        let notice = Arc::new(AvmNotice::new(plan.port));
         let params = StartParams {
             host: plan.host.clone(),
             port: plan.port,
             encoding,
             timeout,
             key_to: Some(stdin),
+            notice: Some(Arc::clone(&notice)),
         };
         spawn_start(params, Arc::clone(&cancel), self.sender.clone());
         self.paths = paths.clone();
@@ -320,6 +356,7 @@ impl<W: Write> Adapter<W> {
             runs_method: arguments.method_target.is_some(),
             outputs_open: 2,
             sources: Sources::new(paths, arguments.propath.clone()),
+            notice: Some(notice),
         })
     }
 
@@ -367,6 +404,7 @@ impl<W: Write> Adapter<W> {
             encoding: encoding_of(arguments.encoding.as_deref())?,
             timeout: timeout_of(arguments.start_timeout_seconds)?,
             key_to: None,
+            notice: None,
         };
         let cancel = Arc::new(AtomicBool::new(false));
         spawn_start(params, Arc::clone(&cancel), self.sender.clone());
@@ -380,6 +418,7 @@ impl<W: Write> Adapter<W> {
             runs_method: false,
             outputs_open: 0,
             sources: Sources::new(paths, arguments.propath.clone()),
+            notice: None,
         })
     }
 
