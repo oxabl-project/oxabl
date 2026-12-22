@@ -36,6 +36,7 @@ mod misfit;
 mod namespace;
 mod operators;
 mod overload;
+mod record_scope;
 mod resolve;
 mod row_types;
 mod scope;

@@ -541,3 +541,160 @@ MESSAGE ord.
         vec![Some(ResolvedType::Primitive(PrimitiveTy::Integer))]
     );
 }
+
+// ---------------------------------------------------------------------------
+// The record that an earlier statement scopes
+// ---------------------------------------------------------------------------
+
+/// Sources that OpenEdge compiles: a statement before the bare field put the
+/// default buffer of `foo` in scope.
+const SCOPED_BY_A_STATEMENT: &[&str] = &[
+    "FIND FIRST foo NO-LOCK.\nDISPLAY alpha.",
+    "FIND FIRST foo NO-LOCK.\nDISPLAY alph.",
+    "FIND FIRST foo WHERE alpha = \"a\" NO-LOCK.",
+    "CREATE foo.\nASSIGN alpha = \"a\".",
+    "RELEASE foo.\nDISPLAY alpha.",
+    "DELETE foo.\nDISPLAY alpha.",
+    "VALIDATE foo.\nDISPLAY alpha.",
+    "INSERT foo.\nDISPLAY alpha.",
+    "IF AVAILABLE foo THEN .\nDISPLAY alpha.",
+    "IF LOCKED foo THEN .\nDISPLAY alpha.",
+    "IF NEW foo THEN .\nDISPLAY alpha.",
+    "DEFINE VARIABLE r AS RECID NO-UNDO.\nr = RECID(foo).\nDISPLAY alpha.",
+    "DEFINE VARIABLE r AS ROWID NO-UNDO.\nr = ROWID(foo).\nDISPLAY alpha.",
+    "DEFINE VARIABLE h AS HANDLE NO-UNDO.\nh = BUFFER foo:HANDLE.\nDISPLAY alpha.",
+    "DEFINE QUERY q FOR foo.\nDISPLAY alpha.",
+    "DEFINE DATA-SOURCE ds FOR foo.\nDISPLAY alpha.",
+    "RUN x.p (BUFFER foo).\nDISPLAY alpha.",
+    "DO:\n  FIND FIRST foo NO-LOCK.\nEND.\nDISPLAY alpha.",
+    "REPEAT:\n  FIND FIRST foo NO-LOCK.\n  LEAVE.\nEND.\nDISPLAY alpha.",
+    "FOR EACH bar:\n  FIND FIRST foo NO-LOCK.\nEND.\nDISPLAY alpha.",
+    "FOR EACH foo NO-LOCK:\nEND.\nDISPLAY alpha.",
+    "FOR EACH bar:\n  FOR EACH foo:\n  END.\n  DISPLAY alpha.\nEND.",
+    "DO PRESELECT EACH foo:\nEND.\nDISPLAY alpha.",
+    "FOR EACH bar, EACH foo:\n  DISPLAY alpha.\nEND.",
+    "FOR EACH bar, EACH foo WHERE alpha = \"a\":\nEND.",
+    "DO FOR bar:\n  FIND FIRST foo NO-LOCK.\nEND.\nDISPLAY alpha.",
+    "DO FOR foo:\n  FIND FIRST foo NO-LOCK.\n  DISPLAY alpha.\nEND.",
+    "IF CAN-FIND(FIRST foo WHERE alpha = \"a\") THEN .",
+    "FIND FIRST sports.foo NO-LOCK.\nDISPLAY alpha.",
+    "IF AVAILABLE sports.foo THEN .\nDISPLAY alpha.",
+    "DEFINE QUERY q FOR bar, foo.\nDISPLAY alpha.",
+    "DEFINE QUERY q FOR foo.\nOPEN QUERY q FOR EACH foo WHERE alpha = \"a\".",
+    "PROCEDURE p:\n  DEFINE FRAME f foo.alpha.\n  DISPLAY alpha.\nEND PROCEDURE.",
+    "PROCEDURE p:\n  foo.alpha = \"a\".\nEND PROCEDURE.\nDISPLAY alpha.",
+    "TRIGGER PROCEDURE FOR ASSIGN OF foo.alpha.\nDISPLAY alpha.",
+    "TRIGGER PROCEDURE FOR FIND OF foo.\nDISPLAY alpha.",
+    "FOR EACH bar, EACH foo:\nEND.\nDISPLAY alpha.",
+    "DO PRESELECT EACH bar, EACH foo:\n  DISPLAY alpha.\nEND.",
+    "REPEAT PRESELECT EACH bar, EACH foo:\n  DISPLAY alpha.\n  LEAVE.\nEND.",
+    "DO FOR bar, foo:\n  DISPLAY alpha.\nEND.",
+    "PROCEDURE p:\n  FIND FIRST foo NO-LOCK.\nEND PROCEDURE.\nDISPLAY alpha.",
+    "PROCEDURE p:\n  FIND FIRST foo NO-LOCK.\n  DISPLAY alpha.\nEND PROCEDURE.",
+    "PROCEDURE p:\n  DISPLAY foo.alpha.\n  DISPLAY alpha.\nEND PROCEDURE.",
+    "PROCEDURE p:\n  FOR EACH foo:\n  END.\nEND PROCEDURE.\nDISPLAY alpha.",
+    "PROCEDURE p:\n  RELEASE foo.\nEND PROCEDURE.\nDISPLAY alpha.",
+    "FUNCTION f RETURNS LOGICAL ():\n  FIND FIRST foo NO-LOCK.\n  RETURN TRUE.\nEND FUNCTION.\nDISPLAY alpha.",
+    "DEFINE BUTTON b.\nON CHOOSE OF b DO:\n  FIND FIRST foo NO-LOCK.\nEND.\nDISPLAY alpha.",
+    "DEFINE BUTTON b.\nON CHOOSE OF b DO:\n  FIND FIRST foo NO-LOCK.\n  DISPLAY alpha.\nEND.",
+    "ON WRITE OF foo DO:\n  DISPLAY alpha.\nEND.",
+    "ON ASSIGN OF foo.alpha DO:\n  DISPLAY alpha.\nEND.",
+    "TRIGGER PROCEDURE FOR WRITE OF foo.\nDISPLAY alpha.",
+    "CLASS c:\n  METHOD PUBLIC VOID m():\n    FIND FIRST foo NO-LOCK.\n    DISPLAY alpha.\n  END METHOD.\nEND CLASS.",
+];
+
+/// Sources that OpenEdge refuses with error 232: no record of `foo` is in
+/// scope at the bare field.
+const NOT_SCOPED: &[&str] = &[
+    "DISPLAY alpha.",
+    "DISPLAY alpha.\nFIND FIRST foo NO-LOCK.",
+    "REPEAT:\n  DISPLAY alpha.\n  LEAVE.\nEND.\nFIND FIRST foo.",
+    "FIND FIRST bar NO-LOCK.\nDISPLAY alpha.",
+    "IF CAN-FIND(FIRST foo) THEN .\nDISPLAY alpha.",
+    "DISPLAY foo.alpha.\nDISPLAY alpha.",
+    "DEFINE TEMP-TABLE tt LIKE bar.\nDISPLAY alpha.",
+    "DO FOR foo:\nEND.\nDISPLAY alpha.",
+    "REPEAT FOR foo:\n  LEAVE.\nEND.\nDISPLAY alpha.",
+    "DO FOR foo:\n  FIND FIRST foo NO-LOCK.\nEND.\nDISPLAY alpha.",
+    "PROCEDURE p:\n  IF CAN-FIND(FIRST foo WHERE foo.alpha = \"a\") THEN .\n  DISPLAY alpha.\nEND.",
+    "IF CAN-FIND(FIRST foo WHERE alpha = \"a\") THEN .\nDISPLAY alpha.",
+    "ON WRITE OF foo DO:\n  FIND FIRST foo NO-LOCK.\nEND.\nDISPLAY alpha.",
+    "ON WRITE OF foo DO:\n  DISPLAY foo.alpha.\nEND.\nDISPLAY alpha.",
+    "ON ASSIGN OF foo.alpha DO:\nEND.\nDISPLAY alpha.",
+    "FIND FIRST foo NO-LOCK.\nPROCEDURE p:\n  DISPLAY alpha.\nEND.",
+    "PROCEDURE p:\n  DISPLAY alpha.\nEND.\nFIND FIRST foo NO-LOCK.",
+    "PROCEDURE p:\n  FIND FIRST foo NO-LOCK.\nEND.\nPROCEDURE q:\n  DISPLAY alpha.\nEND.",
+    "FIND FIRST foo NO-LOCK.\nFUNCTION f RETURNS CHARACTER ():\n  RETURN alpha.\nEND FUNCTION.",
+    "FIND FIRST foo NO-LOCK.\nDEFINE BUTTON b.\nON CHOOSE OF b DO:\n  DISPLAY alpha.\nEND.",
+    "FIND FIRST foo NO-LOCK.\nON WRITE OF bar DO:\n  DISPLAY alpha.\nEND.",
+    "ON WRITE OF foo DO:\nEND.\nDISPLAY alpha.",
+    "CLASS c:\n  METHOD PUBLIC VOID m():\n    FIND FIRST foo NO-LOCK.\n  END METHOD.\n  METHOD PUBLIC VOID n():\n    DISPLAY alpha.\n  END METHOD.\nEND CLASS.",
+];
+
+#[test]
+fn a_bare_field_reads_the_record_that_an_earlier_statement_scopes() {
+    let schema = schema_from_df(DF);
+    for source in SCOPED_BY_A_STATEMENT {
+        let (sem, diags) = analyze(source, &schema);
+        assert_eq!(messages(&diags, LINT0001), [""; 0], "source: {source}");
+        let name = if source.contains("alph.") {
+            "alph"
+        } else {
+            "alpha"
+        };
+        for resolution in resolutions(&sem, name) {
+            let Resolution::Resolved(sym) = resolution else {
+                panic!("`{name}` did not resolve: {resolution:?}, source: {source}");
+            };
+            assert_eq!(
+                sem.symbols.get(*sym).kind,
+                SymbolKind::Field,
+                "source: {source}"
+            );
+        }
+    }
+}
+
+/// The compiler refuses a field that two records in scope have (error 72). No
+/// rule reports it, and no record is picked.
+#[test]
+fn a_field_that_two_scoped_records_have_reads_neither() {
+    let schema = schema_from_df(
+        r#"
+ADD TABLE "foo"
+ADD FIELD "common" OF "foo" AS character
+
+ADD TABLE "bar"
+ADD FIELD "common" OF "bar" AS character
+"#,
+    );
+    for source in [
+        "FIND FIRST foo.\nFIND FIRST bar.\nDISPLAY common.",
+        "FOR EACH foo:\nEND.\nFOR EACH bar:\nEND.\nDISPLAY common.",
+        "PROCEDURE p:\n  FIND FIRST foo.\nEND.\nFIND FIRST bar.\nDISPLAY common.",
+    ] {
+        let (sem, diags) = analyze(source, &schema);
+        assert!(diags.is_empty(), "source: {source}\n{diags:#?}");
+        assert!(
+            matches!(
+                resolutions(&sem, "common")[..],
+                [Resolution::Unresolved {
+                    reason: UnresolvedReason::PresentButUnusable,
+                    ..
+                }]
+            ),
+            "source: {source}"
+        );
+    }
+}
+
+#[test]
+fn a_bare_field_with_no_record_in_scope_stays_undefined() {
+    for source in NOT_SCOPED {
+        assert_eq!(
+            messages(&lint(source), LINT0001),
+            ["undefined symbol `alpha`"],
+            "source: {source}"
+        );
+    }
+}
