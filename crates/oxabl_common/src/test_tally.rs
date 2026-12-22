@@ -26,6 +26,14 @@ pub const BUILD_ANALYSIS: &str = "build.analysis";
 /// reads.
 pub const SCHEMA_NAME_READ: &str = "schema.name-read";
 
+/// The event of one walk of a unit's record names for those that several
+/// databases leave open, in a references search of `oxabl_pipeline`.
+pub const UNSETTLED_WALK: &str = "references.unsettled";
+
+/// The event of one look for the databases of a `.df` document, which reads
+/// the path of each schema file.
+pub const DOCUMENT_DATABASES: &str = "schema.document-databases";
+
 #[cfg(feature = "test-panics")]
 mod armed {
     use std::cell::RefCell;

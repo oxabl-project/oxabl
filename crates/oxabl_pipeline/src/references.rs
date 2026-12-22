@@ -13,7 +13,7 @@
 //! complete answer.
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use rustc_hash::FxHashSet;
@@ -1138,6 +1138,8 @@ pub struct ReferenceMemo {
     pub(crate) site_keys: Vec<Option<Option<Vec<Key>>>>,
     /// The place of each declared symbol that has one, with its name.
     declared: Option<Vec<(Target, VirtualSpan)>>,
+    /// [`Navigation::unsettled_fields`], once a name that follows a dot asked.
+    unsettled: Option<HashMap<u32, (Vec<Key>, bool)>>,
     /// Set by a rename: [`Navigation::occurrences`] keeps the places that it
     /// finds written like the referent and bound to another declaration.
     pub(crate) track_elsewhere: bool,
@@ -1706,8 +1708,7 @@ impl Navigation<'_, '_> {
         // resolved site and an unresolved one for one place.
         let mut spelled: HashMap<(u32, u32), bool> = HashMap::new();
         // The places of the sites whose answer is not certain.
-        let mut doubted: Vec<(u32, u32)> = Vec::new();
-        let unsettled = self.unsettled_fields(memo.track_elsewhere);
+        let mut doubted: HashSet<(u32, u32)> = HashSet::new();
         for (at, site) in symbols.sites().iter().enumerate() {
             // A site whose text does not hold the name cannot name a referent
             // that is always written whole: no resolution needed.
@@ -1718,13 +1719,13 @@ impl Navigation<'_, '_> {
             {
                 continue;
             }
-            let named = memo.site_keys[at]
-                .get_or_insert_with(|| match self.of_databases(site.span, &unsettled) {
+            if memo.site_keys[at].is_none() {
+                memo.site_keys[at] = Some(match self.of_databases(site.span, memo) {
                     Some((keys, _)) => Some(keys),
                     None => self.site_keys(&site.target, site.span),
-                })
-                .as_ref();
-            let resolved = named.as_ref().is_some_and(|keys| !keys.is_empty());
+                });
+            }
+            let resolved = matches!(&memo.site_keys[at], Some(Some(keys)) if !keys.is_empty());
             // A resolved site of any kind marks its place; only a reference
             // that did not resolve can leave one unresolved. A built-in name
             // has no key, and it is resolved: it is another referent.
@@ -1743,7 +1744,7 @@ impl Navigation<'_, '_> {
             if !resolved {
                 continue;
             }
-            let Some(named) = named else {
+            let Some(Some(named)) = &memo.site_keys[at] else {
                 continue;
             };
             if !named.iter().any(|key| keys.contains(key)) {
@@ -1764,10 +1765,10 @@ impl Navigation<'_, '_> {
                 self.narrow(site.span, &referent.name)
             };
             if self
-                .of_databases(site.span, &unsettled)
+                .of_databases(site.span, memo)
                 .is_some_and(|(_, certain)| !certain)
             {
-                doubted.push((span.start, span.end));
+                doubted.insert((span.start, span.end));
             }
             match self.place_or_site(span) {
                 Some(place) => {
@@ -1850,10 +1851,19 @@ impl Navigation<'_, '_> {
     fn of_databases(
         &self,
         span: VirtualSpan,
-        unsettled: &HashMap<u32, (Vec<Key>, bool)>,
+        memo: &mut ReferenceMemo,
     ) -> Option<(Vec<Key>, bool)> {
-        self.sequence_of_databases(span)
-            .or_else(|| unsettled.get(&span.start).cloned())
+        self.sequence_of_databases(span).or_else(|| {
+            let before = VirtualSpan::new(span.start.checked_sub(1)?, span.start);
+            if self.text(before)? != "." {
+                return None;
+            }
+            let for_rename = memo.track_elsewhere;
+            let unsettled = memo
+                .unsettled
+                .get_or_insert_with(|| self.unsettled_fields(for_rename));
+            unsettled.get(&span.start).cloned()
+        })
     }
 
     /// Add to `found` the table names that can mean `referent` and that no site
@@ -1919,6 +1929,7 @@ impl Navigation<'_, '_> {
         if !schema.is_multi() {
             return HashMap::new();
         }
+        oxabl_common::test_tally::count(oxabl_common::test_tally::UNSETTLED_WALK);
         let semantic = &self.model.semantic;
         let records: HashMap<u32, (TableId, bool)> = semantic
             .table_resolutions
