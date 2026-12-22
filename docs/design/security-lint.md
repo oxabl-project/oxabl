@@ -168,14 +168,14 @@ The issue also asks which entry point returns the data. That needs reachability 
 
 It reports a statement that stores a value in a field of the database that has the class `credential`, where the source of the value is known and no digest or encryption function made it. The severity is high: who reads the database, a dump or a backup then has the credential. With no `credential` field it does nothing.
 
-The rule reports only a source that it knows:
+The rule reports only a source that it knows, and reports a field of a statement once, however often the statement names it:
 
 | Source | Forms |
 |---|---|
-| A literal | A string or a number. `""`, `?` and zero clear the field and are not reported |
+| A literal | A string or a number. `""`, `?` and zero (also `0.0`) clear the field and are not reported |
 | A value from the screen | `UPDATE` and `SET` of the field, `UPDATE`, `SET`, `INSERT` and `ASSIGN` of a whole record that holds it, `ASSIGN field.`, `INPUT name`, `SCREEN-VALUE` and `INPUT-VALUE` |
 | A parameter | An `INPUT` or `INPUT-OUTPUT` parameter of the routine, and a field of a temp-table that is an input parameter |
-| Another field | A field of the database that is not a `credential`, and a temp-table field that the file fills with one of the sources above |
+| Another field | A field of the database that has a class which is not `credential`, and a temp-table field that the file fills with one of the sources above |
 
 The source stays the source through a built-in function that gives a part or another form of it (as for ABLSEC020, so also `HEX-ENCODE` and `BASE64-ENCODE`), through a concatenation and `IF ... THEN ... ELSE`, and through a local variable or parameter that holds it on every path. A screen `UPDATE`, `SET` or `ASSIGN` of a variable makes the variable a screen value.
 
@@ -186,6 +186,7 @@ It is also silent:
 - for a temp-table target, which stores nothing;
 - for a whole record that the effects show at `name = value`, and for a statement where a `{...}` reference qualifies a name, as ABLSEC019: a variable or a field can have the name of a table, and an include that is checked alone does not have its declaration;
 - for a source field that is a `credential` itself: it is stored already, as in a password history;
+- for a source field of the database with no class: the rule cannot know that it holds a digest;
 - for a source field that the same file fills with a value that the rule does not know;
 - for a field with an `ASSIGN` schema trigger, which can change the value before it is stored. A `WRITE` trigger is not read;
 - for `IMPORT`, `BUFFER-COPY` without an `ASSIGN` clause, and a dynamic write;

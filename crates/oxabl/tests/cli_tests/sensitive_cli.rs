@@ -463,7 +463,8 @@ fn a_file_that_hides_a_field_through_a_handle_is_not_judged() {
 const STORED: &str = "ABLSEC022";
 
 const CREDENTIALS: &str =
-    "credential = [\"account.pwd\", \"account.pin\", \"account.oldpwd\", \"account.apikey\"]\n";
+    "credential = [\"account.pwd\", \"account.pin\", \"account.oldpwd\", \"account.apikey\"]\n\
+     pii = [\"account.name\"]\n";
 
 /// The findings about one program that holds an `account` record.
 fn storing(body: &str) -> Vec<String> {
@@ -582,6 +583,7 @@ fn a_digest_an_unjudged_call_and_an_unknown_value_are_not_reported() {
          account.pwd = \"\".\n\
          account.pwd = ?.\n\
          account.pin = 0.\n\
+         account.pin = 0.0.\n\
          account.oldpwd = account.pwd.\n\
          c = pPwd.\n\
          IF pNew <> \"\" THEN c = ENCODE(c).\n\
@@ -611,6 +613,45 @@ fn a_digest_an_unjudged_call_and_an_unknown_value_are_not_reported() {
 fn a_credential_copied_to_another_credential_is_not_reported() {
     let found = storing("account.oldpwd = account.pwd.\n");
     assert_eq!(found, [] as [&str; 0]);
+}
+
+#[test]
+fn a_copy_is_reported_only_from_a_field_with_another_class() {
+    let classes = "credential = [\"account.pwd\", \"account.oldpwd\"]\npii = [\"account.name\"]\n";
+    let text = "FIND FIRST account EXCLUSIVE-LOCK.\n\
+                DEFINE VARIABLE c AS CHARACTER NO-UNDO.\n\
+                account.pwd = account.name.\n\
+                account.pwd = account.apikey.\n\
+                account.pwd = account.oldpwd.\n\
+                c = account.apikey.\n\
+                account.pwd = c.\n\
+                c = account.name.\n\
+                account.pwd = c.\n";
+    let found = check(&workspace(classes, &[("a.p", text)]), STORED);
+    assert_eq!(
+        stored(&found),
+        [
+            "3: `account.pwd` gets another field",
+            "9: `account.pwd` gets `c`, which holds another field",
+        ]
+    );
+}
+
+#[test]
+fn a_statement_that_names_a_credential_twice_is_reported_once() {
+    let found = storing(
+        "UPDATE account.pwd VALIDATE(account.pwd <> \"\", \"no\").\n\
+         SET account.pwd account.\n",
+    );
+    assert_eq!(
+        stored(&found),
+        [
+            "2: `account.pwd` gets a value from the screen",
+            "3: `account.oldpwd` gets a value from the screen",
+            "3: `account.pin` gets a value from the screen",
+            "3: `account.pwd` gets a value from the screen",
+        ]
+    );
 }
 
 #[test]

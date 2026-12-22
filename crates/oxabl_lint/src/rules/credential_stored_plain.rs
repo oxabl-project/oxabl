@@ -17,7 +17,8 @@
 //!
 //! The sources are a literal, a value from the screen (`UPDATE`, `SET`,
 //! `INSERT`, `ASSIGN name.`, `INPUT name`, `SCREEN-VALUE`), a parameter, and
-//! another field. A part or another form of one of these that a built-in
+//! another field: a database field with a class that is not `credential`, or a
+//! field of a temp-table that the file fills with a known source. A part or another form of one of these that a built-in
 //! function gives, a concatenation, and a local variable that holds one on
 //! every path count too.
 //!
@@ -25,6 +26,7 @@
 //! or a method returns, and a variable that the rule cannot follow. So are:
 //!
 //! - an empty value, `?` and zero;
+//! - a database field with no class, which can hold a digest already;
 //! - a source field that is a `credential` itself, or that the file fills
 //!   with another value;
 //! - a field of a temp-table that the file neither fills with a known source
@@ -196,6 +198,8 @@ impl Fields<'_> {
             return Value::Unknown;
         }
         match table {
+            // A field with no class may hold a digest, which nothing here says.
+            Table::Database(_) if self.data.of(table, field).is_empty() => Value::Unknown,
             Table::Database(_) => Value::Plain(FIELD),
             Table::TempTable { .. } if self.filled.contains(&key.0) => Value::Unknown,
             Table::TempTable { .. } if self.parameters.contains(&key.0) => Value::Plain(PARAMETER),
@@ -291,7 +295,7 @@ impl<'c> Values<'_, 'c> {
                 let value = i.value;
                 value == 0
             }
-            Literal::Decimal(_) => false,
+            Literal::Decimal(d) => d.value.is_zero(),
             Literal::Boolean(_) | Literal::Date(_) | Literal::Unknown(_) => true,
         };
         if empty {
@@ -582,6 +586,15 @@ pub fn check_shared(
     };
     let mut out = judged_stores(&values, &fields, &mut flows, &stores.found, &writes);
     out.extend(whole_records(ctx, effects, &fields.data));
+    // A statement can name a field twice, alone or with its record.
+    out.sort_by(|a, b| {
+        (a.span.span.start, a.span.span.end, &a.message).cmp(&(
+            b.span.span.start,
+            b.span.span.end,
+            &b.message,
+        ))
+    });
+    out.dedup_by(|a, b| a.span == b.span && a.message == b.message);
     out
 }
 
