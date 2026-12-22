@@ -255,6 +255,10 @@ exit: 0
         "."
       ]
     },
+    "workspace.sources.rcode_only": {
+      "source": "default",
+      "value": []
+    },
     "workspace.sources.root_extensions": {
       "source": "default",
       "value": [
@@ -552,6 +556,10 @@ exit: 0
       "value": [
         "."
       ]
+    },
+    "workspace.sources.rcode_only": {
+      "source": "default",
+      "value": []
     },
     "workspace.sources.root_extensions": {
       "source": "default",
