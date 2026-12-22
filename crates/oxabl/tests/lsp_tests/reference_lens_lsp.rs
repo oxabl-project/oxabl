@@ -2674,16 +2674,20 @@ fn a_persistent_trigger_can_run_the_routine_that_it_names() {
 
 #[test]
 fn a_run_that_the_search_drops_marks_a_routine_of_its_own_file() {
-    for (what, caller) in [
+    // The statements of a `TRIGGERS:` phrase are read, so its `RUN` is counted. Those of an
+    // `EDITING:` block are not.
+    for (what, caller, dropped) in [
         (
             "TRIGGERS",
             "DEFINE BUTTON b TRIGGERS:\n    ON CHOOSE DO:\n        RUN reached.\n    END.\n\
              END TRIGGERS.\n",
+            false,
         ),
         (
             "EDITING",
             "DEFINE VARIABLE i AS INTEGER NO-UNDO.\nUPDATE i EDITING:\n    READKEY.\n    \
              RUN reached.\n    APPLY LASTKEY.\nEND.\n",
+            true,
         ),
     ] {
         let text = format!("{ROUTINES}{caller}");
@@ -2691,7 +2695,10 @@ fn a_run_that_the_search_drops_marks_a_routine_of_its_own_file() {
         let mut session = start(&ws);
         let titles = titles_of(&mut session, &ws, "lib.p", &text);
         for (name, title) in ROUTINE_NAMES.iter().zip(&titles[1..]) {
-            let marked = *name == "reached";
+            let marked = dropped && *name == "reached";
+            if !dropped && *name == "reached" {
+                assert_eq!(title, &exact(1), "{what}");
+            }
             assert_eq!(
                 title.contains("incomplete"),
                 marked,

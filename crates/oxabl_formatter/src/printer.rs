@@ -518,6 +518,21 @@ pub(crate) fn print(
             );
         }
     }
+    // A `TRIGGERS:` phrase keeps its alignment to its definition, as the phrase
+    // of a `CREATE` statement does.
+    for phrase in &program.trigger_phrases {
+        let first = line_index(&line_starts, phrase.start as usize);
+        let last = line_index(&line_starts, phrase.end.saturating_sub(1) as usize);
+        // A protected first line does not move, so no line of the phrase moves.
+        let (to, from) = match protected[first] {
+            true => (0, 0),
+            false => (indent[first], leadings[first]),
+        };
+        for l in first + 1..=last {
+            indent[l] = (leadings[l] + to).saturating_sub(from);
+            anchor[l] = Some(first);
+        }
+    }
     for c in cmap.file_trailing() {
         set_comment(
             &mut indent,

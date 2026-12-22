@@ -1369,10 +1369,11 @@ impl Parser<'_> {
         if Self::can_be_identifier(self.peek_nth_non_comment(2).kind) {
             self.advance(); // consume the widget type
             let name = self.parse_identifier()?;
-            let tail = self.skip_tail_to_statement_end();
+            let range = self.skip_definition_tail();
+            let tail = self.skipped_tail(range);
             return Ok(self.stmt_with_tail(StatementKind::DefineWidget { name }, tail));
         }
-        let (_, hi) = self.skip_to_statement_end();
+        let (_, hi) = self.skip_definition_tail();
         Ok(self.skipped_stmt(hi))
     }
 
@@ -1502,9 +1503,9 @@ impl Parser<'_> {
                 // remaining variable options are entirely UI-related.  Skip to the statement
                 // end using the field-access-aware helper so that dots inside numeric
                 // size specs (e.g. 24.4 or .62) are not mistaken for the terminator.
-                Kind::ViewAs | Kind::Size => {
+                Kind::ViewAs | Kind::Size | Kind::Triggers => {
                     // AppBuilder-style declarations put NO-UNDO after the UI options.
-                    let (lo, hi) = self.skip_to_statement_end();
+                    let (lo, hi) = self.skip_definition_tail();
                     *no_undo |= self
                         .tokens
                         .get(lo..hi)
