@@ -5,9 +5,11 @@ import type { Pos, Region } from "./regionStore";
 import {
   type Answer,
   type BarColor,
+  type Destination,
   type Marks,
   type TreeNode,
   barsByLine,
+  destinationAt,
   hoversOf,
   statusAt,
   treeOf,
@@ -16,6 +18,10 @@ import {
 const METHOD = "oxabl/transactionBlocks";
 const VIEW = "oxabl.transactions";
 const REVEAL = "oxabl.transactions.reveal";
+const GO_TO: Record<Destination, string> = {
+  start: "oxabl.goToTransactionStart",
+  cause: "oxabl.goToTransactionCause",
+};
 /** The server's answer for a text that an edit replaced; new diagnostics follow. */
 const CONTENT_MODIFIED = -32801;
 /** A glyph margin is about one character wide; deeper levels are not drawn. */
@@ -95,6 +101,8 @@ export class TransactionView implements vscode.Disposable, vscode.TreeDataProvid
       this.changed,
       this.tree,
       vscode.commands.registerCommand(REVEAL, (uri: vscode.Uri, at: Pos) => this.reveal(uri, at)),
+      vscode.commands.registerCommand(GO_TO.start, () => this.goTo("start")),
+      vscode.commands.registerCommand(GO_TO.cause, () => this.goTo("cause")),
       vscode.languages.onDidChangeDiagnostics((event) => {
         const stale = new Set(event.uris.map((uri) => uri.toString()));
         this.refreshVisible((document) => stale.has(document.uri.toString()));
@@ -258,6 +266,21 @@ export class TransactionView implements vscode.Disposable, vscode.TreeDataProvid
       arguments: [editor.document.uri, status.header],
     };
     this.status.show();
+  }
+
+  /** Go from the cursor by the last answer, or say why there is no place to go to. */
+  private async goTo(to: Destination): Promise<void> {
+    const editor = vscode.window.activeTextEditor;
+    const answer = this.activeAnswer();
+    const found =
+      editor && answer
+        ? destinationAt(answer, editor.selection.active, to)
+        : { message: "oxabl has no transaction view of this file." };
+    if ("message" in found) {
+      void vscode.window.showInformationMessage(found.message);
+    } else if (editor) {
+      await this.reveal(found.uri ? vscode.Uri.parse(found.uri) : editor.document.uri, found.at);
+    }
   }
 
   private async reveal(uri: vscode.Uri, at: Pos): Promise<void> {

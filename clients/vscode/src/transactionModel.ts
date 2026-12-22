@@ -24,6 +24,8 @@ export interface Block {
   reason: string;
   inTransaction: boolean;
   causeRange: Region | null;
+  /** The cause, when another file wrote it; absent from an older server. */
+  causeFile?: { uri: string; range: Region } | null;
   /** The index of the closest block around this one. */
   parent: number | null;
   locks: { table: string; lock: string }[];
@@ -147,6 +149,52 @@ export function statusAt(answer: Answer, at: Pos): Status {
     text: "No transaction",
     tooltip: "A transaction that a caller of this file opened is not shown.",
     header: undefined,
+  };
+}
+
+export type Destination = "start" | "cause";
+
+/** A place to go to, in `uri` or else the file of the answer, or why there is none. */
+export type Navigation = { at: Pos; uri?: string } | { message: string };
+
+const STARTS: BlockKind[] = ["explicit", "implicit", "procedureWide"];
+
+/**
+ * Where the transaction around `at` starts, or the statement that began it. An
+ * explicit transaction begins at its header.
+ */
+export function destinationAt(answer: Answer, at: Pos, to: Destination): Navigation {
+  // The outermost block: a subtransaction starts no transaction.
+  const block = answer.blocks.find((block) => !isScope(block.kind) && inside(block, at));
+  if (!block) {
+    return {
+      message:
+        answer.incomplete !== null
+          ? `oxabl does not know whether the cursor is in a transaction: ${answer.incomplete}.`
+          : "No transaction at the cursor. A transaction that a caller of this file opened is not shown.",
+    };
+  }
+  if (!STARTS.includes(block.kind)) {
+    const what = block.inTransaction
+      ? "where the transaction at the cursor starts"
+      : "whether the cursor is in a transaction";
+    // A subtransaction with no block around it: the outer one has no entry.
+    const why = block.kind === "unknown" ? block.reason : "The block that started it has no header in this file.";
+    return { message: `oxabl does not know ${what}. ${why}` };
+  }
+  if (to === "start" || block.kind === "explicit") {
+    return { at: block.headRange.start };
+  }
+  if (block.causeRange) {
+    return { at: block.causeRange.start };
+  }
+  if (block.causeFile) {
+    return { at: block.causeFile.range.start, uri: block.causeFile.uri };
+  }
+  return {
+    message:
+      "oxabl has no place for the statement that began this transaction. " +
+      "A preprocessor name or an include argument can write it.",
   };
 }
 

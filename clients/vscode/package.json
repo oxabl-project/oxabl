@@ -187,6 +187,14 @@
         "title": "oxabl: Check Syntax with the Compiler"
       },
       {
+        "command": "oxabl.goToTransactionStart",
+        "title": "oxabl: Go to Start of Transaction"
+      },
+      {
+        "command": "oxabl.goToTransactionCause",
+        "title": "oxabl: Go to Statement That Began the Transaction"
+      },
+      {
         "command": "oxabl.goToSuperMethod",
         "title": "oxabl: Go to Super Method"
       },
@@ -658,6 +666,14 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "oxabl.goToTransactionStart",
+          "when": "editorLangId == abl"
+        },
+        {
+          "command": "oxabl.goToTransactionCause",
+          "when": "editorLangId == abl"
+        },
         {
           "command": "oxabl.schema.open",
           "when": "false"

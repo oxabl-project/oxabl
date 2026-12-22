@@ -12,7 +12,7 @@ The answer has:
 - `unknownScopes`, the buffers whose scope is not known, each with the reason.
 - `incomplete`, why a line that no entry covers is not known to be outside a transaction. It is absent when the file shows every answer.
 
-Each entry has a `kind`, the `range` of the block, the `headRange` of its header, the `excludedRanges` of the routines written inside it (they are not part of the block), a `label`, a `reason`, `inTransaction` (the statements of the block run in a transaction), `causeRange` (the first update of an implicit transaction) and `locks` (the database tables that statements of the block lock, with the strongest lock). What called code locks is not listed. A `CAN-FIND` keeps no record, so it adds no lock. A buffer scope entry also names the buffer and its table.
+Each entry has a `kind`, the `range` of the block, the `headRange` of its header, the `excludedRanges` of the routines written inside it (they are not part of the block), a `label`, a `reason`, `inTransaction` (the statements of the block run in a transaction), `causeRange` (what made an implicit transaction: its first update, or a read with `EXCLUSIVE-LOCK`, which can be in the header), `causeFile` (the file and the place of that statement, when another file wrote it: an include, or in a selected include context an include inside the shown one; `causeRange` is then absent) and `locks` (the database tables that statements of the block lock, with the strongest lock). What called code locks is not listed. A `CAN-FIND` keeps no record, so it adds no lock. A buffer scope entry also names the buffer and its table.
 
 | Kind | The block |
 | --- | --- |
@@ -49,9 +49,29 @@ In an include file read alone, the main block belongs to the includer, so `incom
 - **Hover.** On the header of a block and on the update that made it a transaction: the kind, the reason and the locked tables.
 - **Status bar.** The outermost transaction around the cursor: `In a transaction: FOR EACH customer (implicit, line 40)`. Else `Transaction unknown`, or `No transaction`. A click goes to the header.
 - **Tree.** "ABL Transactions" in the Explorer lists the blocks as they nest.
+- **Commands.** `oxabl: Go to Start of Transaction` and `oxabl: Go to Statement That Began the Transaction`, see "Navigation".
 - **Setting.** `oxabl.transactionView.marks`: `all` (default), `transactions` (no bars for buffer scopes) or `off`. The setting hides marks; the status bar and the tree stay. It is on by default, because the view takes the place of the transaction hints, which are now off.
 
 The client asks again when the diagnostics of the file change and after the person switches to it. A cursor move reads the last answer and asks nothing.
+
+## Navigation
+
+Both commands act on the outermost block around the cursor, which is where the transaction starts. A subtransaction starts no transaction.
+
+| The outermost block | Start of the transaction | Statement that began it |
+| --- | --- | --- |
+| `explicit` | Its header | Its header |
+| `implicit`, `procedureWide` | Its header | `causeRange`, or `causeFile`, which opens that file |
+
+Every other answer is a message and the cursor stays:
+
+- No block around the cursor: no transaction, or, in an `incomplete` answer, oxabl does not know, with the reason.
+- An `unknown` block: it may have started the transaction of the blocks inside it, so no header is a safe start.
+- A `subtransaction` with no block around it: the block that started the transaction has no entry.
+- No place for the cause: a preprocessor name or an include argument wrote it.
+- No answer for the file (diagnostics are off, the server is older, or none arrived yet).
+
+The commands read the last answer of the file. They start no analysis.
 
 ## Not done
 

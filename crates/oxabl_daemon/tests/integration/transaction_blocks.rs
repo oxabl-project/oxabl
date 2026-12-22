@@ -119,3 +119,29 @@ fn diagnostics_off_gives_no_view_and_says_why() {
         "{answer:?}"
     );
 }
+
+#[test]
+fn a_cause_that_an_include_writes_has_a_byte_span_of_the_include() {
+    let dir = workspace(TOML);
+    let include = "/* writes */\nCREATE customer.\n";
+    fs::write(dir.path().join("add.i"), include).unwrap();
+    fs::write(
+        dir.path().join("two.p"),
+        "REPEAT:\n    {add.i}\n    LEAVE.\nEND.\n",
+    )
+    .unwrap();
+    let mut daemon = Daemon::start(dir.path());
+    let Sourced::Available { value } = daemon.ask("two.p") else {
+        panic!("the view is available");
+    };
+    let block = value
+        .blocks
+        .iter()
+        .find(|b| b.kind == TransactionBlockKind::Implicit)
+        .unwrap_or_else(|| panic!("{value:?}"));
+    assert_eq!(block.cause_span, None);
+    let place = block.cause_file.as_ref().expect("the cause is in add.i");
+    assert!(place.path.ends_with("add.i"), "{place:?}");
+    let written = &include[place.span.start as usize..place.span.end as usize];
+    assert_eq!(written, "customer");
+}

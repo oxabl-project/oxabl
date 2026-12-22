@@ -807,3 +807,82 @@ END CLASS.
         "{answer:#}"
     );
 }
+
+/// The file name and the start of `causeFile`.
+fn cause_file(block: &Value) -> (String, Value) {
+    assert_eq!(block["causeRange"], Value::Null, "{block:#}");
+    let uri = block["causeFile"]["uri"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no causeFile: {block:#}"));
+    let name = uri.rsplit('/').next().unwrap().to_string();
+    (name, block["causeFile"]["range"]["start"].clone())
+}
+
+#[test]
+fn a_cause_that_an_include_writes_is_placed_in_the_include() {
+    let root = workspace(
+        INCLUDES,
+        &[
+            // `€` is one UTF-16 unit and three bytes.
+            ("upd.i", "/* writes */\n/* € */ customer.name = \"x\".\n"),
+            (
+                "loop.p",
+                "FOR EACH customer EXCLUSIVE-LOCK:\n    DISPLAY customer.name.\nEND.\n\
+                 FOR EACH customer:\n    {upd.i}\nEND.\n",
+            ),
+        ],
+    );
+    let mut session = Session::start(root.path());
+    open(&mut session, root.path(), "loop.p");
+    let answer = result(&mut session, root.path(), "loop.p");
+    let written = entry(&answer, "implicit", "FOR EACH customer");
+    assert_eq!(
+        cause_file(written),
+        ("upd.i".to_string(), json!({"line": 1, "character": 8})),
+        "{answer:#}"
+    );
+    // A cause that the file itself writes has no other file.
+    let read = entry(&answer, "implicit", "FOR EACH customer EXCLUSIVE-LOCK");
+    assert_eq!(read["causeFile"], Value::Null, "{read:#}");
+    assert_eq!(read["causeRange"]["start"]["line"], json!(0), "{read:#}");
+}
+
+#[test]
+fn a_cause_of_a_selected_include_context_names_the_file_that_wrote_it() {
+    let root = workspace(
+        INCLUDES,
+        &[
+            ("upd.i", "DELETE customer.\n"),
+            ("body.i", "FOR EACH customer:\n    {upd.i}\nEND.\n"),
+            ("main.p", "{body.i}\n"),
+        ],
+    );
+    let mut session = Session::start(root.path());
+    let include = root.path().join("body.i");
+    open(&mut session, root.path(), "body.i");
+    let selected = session.request(
+        "oxabl/selectIncluderContext",
+        json!({"textDocument": {"uri": session::file_uri(&include)},
+               "root": root.path().join("main.p")}),
+    );
+    assert!(selected.get("error").is_none(), "{selected}");
+    let answer = result(&mut session, root.path(), "body.i");
+    let block = entry(&answer, "implicit", "FOR EACH customer");
+    assert_eq!(
+        cause_file(block),
+        ("upd.i".to_string(), json!({"line": 0, "character": 7})),
+        "{answer:#}"
+    );
+}
+
+#[test]
+fn a_cause_that_a_preprocessor_name_writes_has_no_place() {
+    let program = "&SCOPED-DEFINE KILL DELETE customer.\nFOR EACH customer:\n    {&KILL}\nEND.\n";
+    let root = workspace("", &[("named.p", program)]);
+    let mut session = Session::start(root.path());
+    open(&mut session, root.path(), "named.p");
+    let answer = result(&mut session, root.path(), "named.p");
+    let block = entry(&answer, "implicit", "FOR EACH customer");
+    assert_eq!(block["causeRange"], Value::Null, "{answer:#}");
+    assert_eq!(block["causeFile"], Value::Null, "{answer:#}");
+}

@@ -48,7 +48,8 @@ impl Server<'_> {
 }
 
 /// `view` as the daemon answers it, with `range`, `headRange`,
-/// `excludedRanges` and `causeRange` in place of the byte spans.
+/// `excludedRanges`, `causeRange` and the `uri` and `range` of `causeFile` in
+/// place of the byte spans and the path.
 pub(crate) fn render(
     view: &TransactionView,
     rope: &ropey::Rope,
@@ -64,7 +65,8 @@ pub(crate) fn render(
     let blocks: Vec<Value> = wire
         .blocks
         .iter()
-        .map(|block| {
+        .zip(&view.blocks)
+        .map(|(block, seen)| {
             let mut value = json!(block);
             if let Some(fields) = value.as_object_mut() {
                 for span in ["span", "headSpan", "excludedSpans", "causeSpan"] {
@@ -75,6 +77,15 @@ pub(crate) fn render(
                 let excluded = block.excluded_spans.iter().copied().map(range);
                 fields.insert("excludedRanges".to_string(), excluded.collect());
                 fields.insert("causeRange".to_string(), json!(block.cause_span.map(range)));
+                let elsewhere = seen.cause_file.as_ref().and_then(|place| {
+                    let rope = ropey::Rope::from_str(&place.text);
+                    let at = |byte: u32| byte_to_position(&rope, byte as usize, encoding);
+                    Some(json!({
+                        "uri": crate::path_to_uri(&place.path)?,
+                        "range": Range { start: at(place.span.start), end: at(place.span.end) },
+                    }))
+                });
+                fields.insert("causeFile".to_string(), json!(elsewhere));
             }
             value
         })

@@ -194,7 +194,7 @@ pub use reverse::{
     dependency_section, format_blocking_files,
 };
 pub use syntax::{DocumentSyntax, Fold, FoldKind, document_syntax, document_syntax_of};
-pub use transactions::{TransactionView, ViewBlock, ViewKind, ViewUnknownScope};
+pub use transactions::{TransactionView, ViewBlock, ViewKind, ViewPlace, ViewUnknownScope};
 pub use unit::{ExpandedUnit, LazyRawUnit, RawUnit, lex_parse_counts};
 // Re-exported so a consumer of the reverse query need not also depend on
 // `oxabl_index` to name the edge kind every answer is grouped by.
