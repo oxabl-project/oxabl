@@ -92,7 +92,7 @@ impl TableId {
     }
 
     #[inline]
-    const fn is_builtin(self) -> bool {
+    pub(crate) const fn is_builtin(self) -> bool {
         self.0 & Self::BUILTIN != 0
     }
 

@@ -1,0 +1,1887 @@
+//! `Bindings`: one event script for each recorded step of the design
+//! (`docs/design/multi-database.md`, the check table of "The level of a
+//! buffer") and for each bullet of "A taint only takes answers away".
+//!
+//! `dba` and `dbb` are connected in both orders, as the runs were. A script
+//! makes the calls that a driver makes for its program.
+
+use std::path::PathBuf;
+
+use oxabl_common::FileId;
+use oxabl_schema::{
+    BINDINGS_MAX, Binding, Bindings, BlockKind, Buffer, Cell, DatabaseFile, DatabaseFiles,
+    DatabaseId, DatabaseScope, Lookup, NotKnownReason, Operand, Place, Qualifier, Schema,
+    SchemaLoader, Spelling, StatementForm, TaintAt, TriggerEvent, UnitKind, Written, cell,
+    fold_atom, spelling,
+};
+use oxabl_workspace::InMemoryFileSystem;
+
+use Operand as O;
+use StatementForm as S;
+
+fn df(tables: &[(&str, &[&str])]) -> String {
+    let mut text = String::new();
+    for (table, fields) in tables {
+        text.push_str(&format!("ADD TABLE \"{table}\"\n\n"));
+        for field in *fields {
+            text.push_str(&format!(
+                "ADD FIELD \"{field}\" OF \"{table}\" AS integer\n\n"
+            ));
+        }
+    }
+    text
+}
+
+fn dba_tables() -> Vec<(&'static str, &'static [&'static str])> {
+    vec![
+        ("acct", &["k", "ka"]),
+        ("onlya", &["x"]),
+        ("invoice", &["k"]),
+        ("item", &["k"]),
+        ("p", &["c"]),
+        ("q", &["c"]),
+    ]
+}
+
+fn dbb_tables() -> Vec<(&'static str, &'static [&'static str])> {
+    vec![("acct", &["k", "kb"]), ("itemx", &["k"]), ("onlyb", &["y"])]
+}
+
+/// The schema of the databases, in connection order.
+fn load(databases: &[(&str, Option<String>)], aliases: &[(&str, &str)]) -> Schema {
+    let mut fs = InMemoryFileSystem::new();
+    let files: Vec<DatabaseFiles> = databases
+        .iter()
+        .enumerate()
+        .map(|(at, (name, text))| DatabaseFiles {
+            name: (*name).to_owned(),
+            files: text
+                .iter()
+                .map(|text| {
+                    let path = PathBuf::from(format!("/schema/{name}.df"));
+                    fs.insert(path.clone(), text.clone());
+                    DatabaseFile {
+                        id: FileId::new(at as u32 + 1),
+                        path,
+                    }
+                })
+                .collect(),
+        })
+        .collect();
+    let aliases: Vec<(String, DatabaseId)> = aliases
+        .iter()
+        .map(|(alias, database)| {
+            let at = databases.iter().position(|(name, _)| name == database);
+            let at = u8::try_from(at.expect("an alias of a listed database")).unwrap();
+            ((*alias).to_owned(), DatabaseId::new(at))
+        })
+        .collect();
+    let (schema, diagnostics) = SchemaLoader::load_databases(&files, &aliases, &fs);
+    assert_eq!(diagnostics, [], "the fixture loads cleanly");
+    schema
+}
+
+/// `dba` and `dbb` with the alias `app` of `dba`, `dba` first or second.
+fn pair(dba_first: bool) -> Schema {
+    let mut databases = vec![
+        ("dba", Some(df(&dba_tables()))),
+        ("dbb", Some(df(&dbb_tables()))),
+    ];
+    if !dba_first {
+        databases.reverse();
+    }
+    load(&databases, &[("app", "dba")])
+}
+
+/// Run `script` with `dba` connected first and then with `dbb` first.
+fn both(script: impl Fn(&mut Script)) {
+    for dba_first in [true, false] {
+        let schema = pair(dba_first);
+        script(&mut Script::new(&schema));
+    }
+}
+
+struct Script<'s> {
+    schema: &'s Schema,
+    bindings: Bindings,
+}
+
+/// A written name as a driver reads it.
+enum Named<'n> {
+    Table(Buffer<'n>),
+    NotKnown {
+        written: &'n str,
+        qualified: bool,
+        reason: NotKnownReason,
+    },
+}
+
+impl<'s> Script<'s> {
+    fn new(schema: &'s Schema) -> Self {
+        let mut bindings = Bindings::new();
+        bindings.enter_unit(UnitKind::Main, false);
+        Script { schema, bindings }
+    }
+
+    fn named<'n>(&self, name: &'n str) -> Named<'n> {
+        let (qualifier, written) = match name.split_once('.') {
+            Some((qualifier, table)) => (Some(qualifier), table),
+            None => (None, name),
+        };
+        let not_known = |reason| Named::NotKnown {
+            written,
+            qualified: qualifier.is_some(),
+            reason,
+        };
+        let scope = match qualifier {
+            Some(q) => match self.schema.database_named(&fold_atom(q)) {
+                Some(database) => DatabaseScope::In(database),
+                None => return not_known(NotKnownReason::UnknownQualifier),
+            },
+            None => DatabaseScope::Any,
+        };
+        let qualifier = match qualifier {
+            None => Qualifier::None,
+            Some("dictdb") => Qualifier::DictDb,
+            Some("app") => Qualifier::Alias("app"),
+            Some(_) => Qualifier::Logical,
+        };
+        if qualifier == Qualifier::None {
+            match self.bindings.lookup(written, self.schema).binding {
+                Binding::Bound(table) => {
+                    return Named::Table(Buffer {
+                        table,
+                        written,
+                        qualifier,
+                    });
+                }
+                Binding::Unknown => return not_known(NotKnownReason::Binding),
+                Binding::Many(_) => panic!("the compiler refuses `{name}`"),
+                Binding::None => {}
+            }
+        }
+        match self.schema.lookup_table(&fold_atom(written), scope).lookup {
+            Lookup::One(table) => Named::Table(Buffer {
+                table,
+                written,
+                qualifier,
+            }),
+            other => panic!("the compiler refuses `{name}`: {other:?}"),
+        }
+    }
+
+    /// One more table of the current statement.
+    fn with(&mut self, form: S, operand: O, name: &str) -> &mut Self {
+        match self.named(name) {
+            Named::Table(buffer) => self.bindings.reference(self.schema, form, operand, buffer),
+            Named::NotKnown {
+                written,
+                qualified,
+                reason,
+            } => self.bindings.taint_written(
+                self.schema,
+                Written {
+                    table: written,
+                    qualified,
+                    reason,
+                },
+                TaintAt::Statement,
+            ),
+        }
+        self
+    }
+
+    /// A statement of `form` that names `name` at `operand`.
+    fn stmt(&mut self, form: S, operand: O, name: &str) -> &mut Self {
+        self.bindings.begin_statement();
+        self.with(form, operand, name)
+    }
+
+    fn find(&mut self, name: &str) -> &mut Self {
+        self.stmt(S::Find, O::Record, name)
+    }
+
+    /// A block with a header that names `names`.
+    fn header(&mut self, kind: BlockKind, form: S, names: &[&str]) -> &mut Self {
+        self.bindings.begin_statement();
+        self.bindings.enter_block(kind);
+        for name in names {
+            match self.named(name) {
+                Named::Table(buffer) => self.bindings.header(self.schema, form, buffer),
+                Named::NotKnown {
+                    written,
+                    qualified,
+                    reason,
+                } => self.bindings.taint_written(
+                    self.schema,
+                    Written {
+                        table: written,
+                        qualified,
+                        reason,
+                    },
+                    TaintAt::Header,
+                ),
+            }
+        }
+        self
+    }
+
+    fn for_each(&mut self, names: &[&str]) -> &mut Self {
+        self.header(BlockKind::For, S::ForEach, names)
+    }
+
+    fn do_for(&mut self, name: &str) -> &mut Self {
+        self.header(BlockKind::DoFor, S::DoFor, &[name])
+    }
+
+    fn do_preselect(&mut self, name: &str) -> &mut Self {
+        self.header(BlockKind::DoPreselect, S::DoPreselect, &[name])
+    }
+
+    fn repeat_for(&mut self, name: &str) -> &mut Self {
+        self.header(BlockKind::Repeat, S::RepeatFor, &[name])
+    }
+
+    fn repeat_preselect(&mut self, name: &str) -> &mut Self {
+        self.header(BlockKind::Repeat, S::RepeatPreselect, &[name])
+    }
+
+    fn repeat(&mut self) -> &mut Self {
+        self.header(BlockKind::Repeat, S::Expression, &[])
+    }
+
+    fn plain(&mut self) -> &mut Self {
+        self.header(BlockKind::Plain, S::Expression, &[])
+    }
+
+    fn end(&mut self) -> &mut Self {
+        self.bindings.leave_block();
+        self
+    }
+
+    fn unit(&mut self, kind: UnitKind) -> &mut Self {
+        self.bindings.enter_unit(kind, false);
+        self
+    }
+
+    fn leave(&mut self) -> &mut Self {
+        self.bindings.leave_unit();
+        self
+    }
+
+    /// Enter the block of a trigger on `name`.
+    fn on(&mut self, event: TriggerEvent, name: &str) -> &mut Self {
+        self.bindings.begin_statement();
+        self.unit(UnitKind::TableTrigger);
+        let Named::Table(buffer) = self.named(name) else {
+            panic!("a trigger names a known table");
+        };
+        self.bindings.open_event_table(self.schema, event, buffer);
+        self
+    }
+
+    /// What the unqualified `name` means here.
+    fn means(&self, name: &str) -> &str {
+        match self.bindings.lookup(name, self.schema).binding {
+            Binding::Bound(table) => self.schema.qualified_name(table),
+            Binding::Many(_) => "many",
+            Binding::Unknown => "unknown",
+            Binding::None => {
+                let answer = self
+                    .schema
+                    .lookup_table(&fold_atom(name), DatabaseScope::Any);
+                match answer.lookup {
+                    Lookup::One(table) => self.schema.qualified_name(table),
+                    Lookup::Ambiguous { .. } => "425",
+                    Lookup::NotKnown { .. } => "not known",
+                    Lookup::None => "no table",
+                }
+            }
+        }
+    }
+
+    #[track_caller]
+    fn is(&mut self, name: &str, expected: &str) -> &mut Self {
+        assert_eq!(self.means(name), expected, "`{name}`");
+        self
+    }
+}
+
+// ----- The recorded steps -----
+
+#[test]
+fn mb01_mb02_a_find_binds_the_buffer_of_its_database() {
+    both(|s| {
+        s.is("acct", "425");
+        s.find("dba.acct").is("acct", "dba.acct");
+        s.find("acct").is("acct", "dba.acct");
+    });
+}
+
+#[test]
+fn mb03_two_finds_of_one_name_give_two_buffers() {
+    both(|s| {
+        s.find("dba.acct").find("dbb.acct").is("acct", "many");
+        // In connection order.
+        let Binding::Many(tables) = s.bindings.lookup("acct", s.schema).binding else {
+            panic!("two buffers");
+        };
+        assert!(s.schema.database_of(tables[0]) < s.schema.database_of(tables[1]));
+    });
+}
+
+#[test]
+fn mb04_mb19_mb37_each_opening_row_binds_at_the_main_level() {
+    let rows = [
+        (S::Create, O::Record),
+        (S::DefineQuery, O::Record),
+        (S::OpenQuery, O::Record),
+        (S::Delete, O::Record),
+        (S::Release, O::Record),
+        (S::Validate, O::Record),
+        (S::Insert, O::Record),
+        (S::DefineDataSource, O::Record),
+        (S::Find, O::Record),
+        (S::BufferCopy, O::Target),
+        (S::BufferCopy, O::Source),
+        (S::BufferCompare, O::Target),
+        (S::BufferCompare, O::Source),
+        (S::RawTransfer, O::Target),
+        (S::RawTransfer, O::Source),
+        (S::Run, O::BufferArgument),
+        (S::Expression, O::Available),
+        (S::Expression, O::MarkedFunction),
+        (S::Expression, O::RecordFunction),
+        (S::Expression, O::BufferAttribute),
+        (S::Expression, O::BufferGroupFunction),
+    ];
+    for (form, operand) in rows {
+        both(|s| {
+            s.stmt(form, operand, "dba.acct");
+            assert_eq!(s.means("acct"), "dba.acct", "{form:?} {operand:?}");
+        });
+    }
+}
+
+#[test]
+fn mb04_mb32_mb42_a_trigger_procedure_opens_its_table() {
+    use TriggerEvent as E;
+    let events = [E::Write, E::Create, E::Delete, E::Find, E::Assign];
+    for event in events.into_iter().chain([E::ReplicationCreate]) {
+        both(|s| {
+            let Named::Table(buffer) = s.named("dba.acct") else {
+                panic!("known");
+            };
+            s.bindings.open_event_table(s.schema, event, buffer);
+            assert_eq!(s.means("acct"), "dba.acct", "{event:?}");
+        });
+    }
+}
+
+#[test]
+fn mb04_dictdb_and_an_abbreviation_open_the_buffer() {
+    let schema = pair(true);
+    Script::new(&schema)
+        .find("dictdb.acct")
+        .is("acct", "dba.acct")
+        // An entry at the main level: the unqualified name is that buffer.
+        .find("acct")
+        .is("acct", "dba.acct");
+    both(|s| {
+        s.find("dba.acc")
+            .is("acct", "dba.acct")
+            .is("acc", "dba.acct");
+    });
+}
+
+#[test]
+fn mb05_mb36_a_none_row_binds_nothing() {
+    let rows = [
+        (S::Expression, O::CanFind),
+        (S::DefineBuffer, O::Record),
+        (S::Variable, O::Field),
+        (S::DefineTempTable, O::Record),
+        (S::DefineTempTable, O::Field),
+        (S::DefineFrame, O::Field),
+        (S::Form, O::Field),
+        (S::Enable, O::Field),
+        (S::Disable, O::Field),
+        (S::Color, O::Field),
+        (S::PromptFor, O::Field),
+        (S::Underline, O::Field),
+        (S::Choose, O::Field),
+        (S::DefineParameter, O::Field),
+        (S::DefineParameter, O::Record),
+        (S::SqlDml, O::Record),
+        (S::Select, O::Record),
+        (S::On, O::Event(TriggerEvent::Write)),
+        (S::On, O::Event(TriggerEvent::Assign)),
+    ];
+    for (form, operand) in rows {
+        both(|s| {
+            s.stmt(form, operand, "dba.acct");
+            assert_eq!(s.means("acct"), "425", "{form:?} {operand:?}");
+        });
+    }
+}
+
+#[test]
+fn mb06_mb20_mb56_a_header_and_a_repeat_end_their_buffer() {
+    both(|s| {
+        s.do_for("dba.acct")
+            .is("acct", "dba.acct")
+            .end()
+            .is("acct", "425");
+        s.for_each(&["dba.acct"])
+            .is("acct", "dba.acct")
+            .end()
+            .is("acct", "425");
+    });
+    both(|s| {
+        s.repeat_preselect("dba.acct").end().is("acct", "425");
+    });
+    both(|s| {
+        s.do_preselect("dba.acct").end().is("acct", "425");
+    });
+    both(|s| {
+        s.repeat()
+            .find("dba.acct")
+            .is("acct", "dba.acct")
+            .end()
+            .is("acct", "425");
+    });
+    both(|s| {
+        s.for_each(&["dba.acct"])
+            .find("dbb.acct")
+            .is("acct", "many")
+            .end()
+            .is("acct", "425");
+    });
+    both(|s| {
+        s.plain().find("dba.acct").end().is("acct", "dba.acct");
+    });
+    both(|s| {
+        s.repeat_preselect("dba.acct")
+            .find("dbb.acct")
+            .is("acct", "many");
+    });
+    both(|s| {
+        s.repeat_for("dba.acct")
+            .find("dbb.acct")
+            .is("acct", "many")
+            .end()
+            .is("acct", "425");
+    });
+}
+
+#[test]
+fn mb07_mb21_mb31_mb46_a_unit_has_one_level() {
+    use UnitKind as U;
+    let units = [
+        U::Procedure,
+        U::Function,
+        U::Method,
+        U::UiTrigger,
+        U::TableTrigger,
+        U::SetAccessor,
+        U::GetAccessor,
+        U::Constructor,
+        U::Destructor,
+    ];
+    for unit in units {
+        both(|s| {
+            s.unit(unit).find("dba.acct").find("acct");
+            assert_eq!(s.means("acct"), "dba.acct", "{unit:?}");
+            s.leave().unit(unit);
+            s.for_each(&["dba.acct"]).end();
+            assert_eq!(s.means("acct"), "dba.acct", "{unit:?}");
+        });
+    }
+    both(|s| {
+        s.unit(U::Procedure).repeat().find("dba.acct").end();
+        s.is("acct", "dba.acct");
+        s.do_preselect("dbb.acct").end().is("acct", "many");
+    });
+}
+
+#[test]
+fn mb08_mb22_mb24_a_unit_starts_empty() {
+    both(|s| {
+        s.find("dba.acct")
+            .unit(UnitKind::Procedure)
+            .is("acct", "425");
+        s.leave().unit(UnitKind::UiTrigger).is("acct", "425");
+    });
+    both(|s| {
+        s.unit(UnitKind::Method).find("dba.acct").leave();
+        s.unit(UnitKind::GetAccessor).is("acct", "425");
+    });
+    // The class body is no main block: a member never reaches it.
+    let schema = pair(true);
+    let mut s = Script::new(&schema);
+    s.bindings = Bindings::new();
+    s.unit(UnitKind::ClassBody)
+        .stmt(S::DefineBuffer, O::Record, "dba.acct")
+        .is("acct", "425");
+    s.unit(UnitKind::Method)
+        .find("dba.acct")
+        .leave()
+        .is("acct", "425");
+    // Every other row that names a table is a `taint` there.
+    s.stmt(S::Create, O::Record, "dba.acct")
+        .is("acct", "unknown");
+}
+
+#[test]
+fn mb09_mb39_a_reach_that_ran_binds_in_the_main_block() {
+    use UnitKind as U;
+    for unit in [U::Procedure, U::Function, U::UiTrigger] {
+        both(|s| {
+            s.unit(unit).find("dba.acct").leave();
+            assert_eq!(s.means("acct"), "dba.acct", "{unit:?}");
+        });
+    }
+    both(|s| {
+        s.unit(U::Function)
+            .stmt(S::DefineQuery, O::Record, "dba.acct")
+            .leave()
+            .is("acct", "dba.acct");
+    });
+    let procedure_rows = [
+        S::Create,
+        S::DefineFrame,
+        S::Form,
+        S::Enable,
+        S::PromptFor,
+        S::Disable,
+        S::Color,
+        S::Underline,
+        S::Choose,
+    ];
+    for form in procedure_rows {
+        both(|s| {
+            let operand = if form == S::Create {
+                O::Record
+            } else {
+                O::Field
+            };
+            s.unit(U::Procedure).stmt(form, operand, "dba.acct");
+            assert_eq!(s.means("acct"), "dba.acct", "{form:?}");
+            s.leave();
+            assert_eq!(s.means("acct"), "dba.acct", "{form:?}");
+        });
+    }
+}
+
+#[test]
+fn mb10_two_units_give_the_main_block_two_buffers() {
+    both(|s| {
+        s.unit(UnitKind::Procedure).find("dba.acct").leave();
+        s.unit(UnitKind::Procedure).find("dbb.acct").leave();
+        s.is("acct", "many");
+    });
+    both(|s| {
+        s.unit(UnitKind::Function).find("dba.acct").leave();
+        s.find("dbb.acct").is("acct", "many");
+    });
+}
+
+// MB11 reads the binding (`LIKE acct`, `FOR acct`). MB12, MB14, MB17 and MB33
+// are decided by a buffer or temp-table in scope, which `Bindings` does not
+// see (step 2 of "Name resolution").
+#[test]
+fn mb11_a_later_like_reads_the_binding() {
+    both(|s| {
+        s.find("dba.acct").is("acct", "dba.acct");
+    });
+}
+
+#[test]
+fn mb13_mb30_a_catalog_name_is_dictdb_until_a_statement_binds_it() {
+    let schema = pair(true);
+    Script::new(&schema).is("_file", "dba._File");
+    Script::new(&schema)
+        .find("dbb._file")
+        .is("_file", "dbb._File");
+    let aliased = load(
+        &[
+            ("dba", Some(df(&dba_tables()))),
+            ("dbb", Some(df(&dbb_tables()))),
+        ],
+        &[("dictdb", "dbb")],
+    );
+    Script::new(&aliased).is("_file", "dbb._File");
+}
+
+#[test]
+fn mb15_an_abbreviation_of_one_bound_name() {
+    both(|s| {
+        s.find("dba.acct")
+            .is("acc", "dba.acct")
+            .find("acc")
+            .is("acc", "dba.acct");
+    });
+    both(|s| {
+        s.is("onl", "425").find("dba.onlya").is("onl", "dba.onlya");
+    });
+}
+
+#[test]
+fn mb16_mb25_an_exact_name_wins_over_a_binding_that_it_abbreviates() {
+    both(|s| {
+        s.find("dbb.itemx").is("item", "dba.item");
+    });
+    let mut tables = dbb_tables();
+    tables.push(("acc", &["k"]));
+    let with_acc = load(
+        &[("dba", Some(df(&dba_tables()))), ("dbb", Some(df(&tables)))],
+        &[],
+    );
+    Script::new(&with_acc)
+        .find("dba.acct")
+        .is("acc", "dbb.acc")
+        .is("ac", "dba.acct");
+}
+
+#[test]
+fn an_exact_name_of_two_databases_beside_a_longer_binding_is_unknown() {
+    let schema = load(
+        &[
+            ("dba", Some(df(&[("acct", &["k"])]))),
+            ("dbb", Some(df(&[("acct", &["k"]), ("acctx", &["k"])]))),
+        ],
+        &[],
+    );
+    Script::new(&schema)
+        .is("acct", "425")
+        .find("dbb.acctx")
+        .is("acct", "unknown");
+}
+
+#[test]
+fn mb18_a_header_pushes_its_own_entry() {
+    both(|s| {
+        s.find("dba.acct")
+            .for_each(&["dba.acct"])
+            .end()
+            .is("acct", "dba.acct");
+    });
+}
+
+#[test]
+fn mb23_mb42_a_trigger_binds_its_table_inside_its_block() {
+    use TriggerEvent as E;
+    for event in [E::Write, E::Create, E::Delete, E::Find, E::Assign] {
+        both(|s| {
+            s.on(event, "dba.acct");
+            assert_eq!(s.means("acct"), "dba.acct", "{event:?}");
+            s.leave();
+            assert_eq!(s.means("acct"), "425", "{event:?}");
+        });
+        // A block that names its table is an `open` whose reach no step ran.
+        both(|s| {
+            s.on(event, "dba.acct").find("acct").is("acct", "dba.acct");
+            s.leave().is("acct", "unknown");
+        });
+    }
+    // No step ran the block of these events.
+    for event in [E::ReplicationCreate, E::Other] {
+        both(|s| {
+            s.on(event, "dba.acct");
+            assert_eq!(s.means("acct"), "unknown", "{event:?}");
+        });
+    }
+    // `ON ASSIGN OF` ran in the main block and a procedure only.
+    both(|s| {
+        s.unit(UnitKind::Method).on(E::Assign, "dba.acct");
+        s.is("acct", "unknown");
+    });
+}
+
+#[test]
+fn mb26_mb48_the_compiler_refuses_a_do_for_and_a_temp_table_in_a_routine() {
+    use UnitKind as U;
+    for unit in [U::Procedure, U::Function, U::Method] {
+        assert_eq!(cell(S::DoFor, O::Record, unit), Cell::Error, "{unit:?}");
+        assert_eq!(
+            cell(S::DefineTempTable, O::Record, unit),
+            Cell::Error,
+            "{unit:?}"
+        );
+    }
+    both(|s| {
+        s.unit(U::Procedure).do_for("dba.acct").is("acct", "425");
+    });
+}
+
+#[test]
+fn mb27_mb35_mb59_a_trigger_reaches_the_main_block_only() {
+    both(|s| {
+        s.unit(UnitKind::Procedure).unit(UnitKind::UiTrigger);
+        s.is("acct", "425").find("dba.acct").leave();
+        s.is("acct", "425").leave().is("acct", "dba.acct");
+    });
+    // Inside any block of the main block the reach goes to the main level.
+    for enter in [
+        |s: &mut Script| {
+            s.for_each(&["dba.onlya"]);
+        },
+        |s: &mut Script| {
+            s.repeat();
+        },
+        |s: &mut Script| {
+            s.plain();
+        },
+        |s: &mut Script| {
+            s.do_preselect("dba.onlya");
+        },
+        |s: &mut Script| {
+            s.do_for("dba.onlya");
+        },
+    ] {
+        both(|s| {
+            enter(s);
+            s.unit(UnitKind::UiTrigger).find("dba.acct").leave();
+            s.end().is("acct", "dba.acct");
+        });
+    }
+    both(|s| {
+        s.for_each(&["dba.acct"])
+            .unit(UnitKind::UiTrigger)
+            .is("acct", "425")
+            .find("dba.acct");
+        s.leave().end().is("acct", "dba.acct");
+    });
+    // 3508: the trigger names the buffer of a live `DO FOR`.
+    both(|s| {
+        s.do_for("dba.acct")
+            .unit(UnitKind::UiTrigger)
+            .find("dba.acct")
+            .leave()
+            .end()
+            .is("acct", "425");
+    });
+}
+
+#[test]
+fn mb28_form_and_work_table_bind_nothing_and_run_binds() {
+    both(|s| {
+        s.stmt(S::Form, O::Field, "dba.acct").is("acct", "425");
+    });
+    both(|s| {
+        s.stmt(S::DefineTempTable, O::Record, "dba.acct")
+            .is("acct", "425");
+    });
+    both(|s| {
+        s.stmt(S::Run, O::BufferArgument, "dba.acct")
+            .is("acct", "dba.acct");
+    });
+    both(|s| {
+        s.stmt(S::DefineWidget, O::Tail, "dba.acct")
+            .is("acct", "unknown");
+    });
+    for unit in [UnitKind::Main, UnitKind::Procedure] {
+        assert_eq!(cell(S::DefineDataset, O::Record, unit), Cell::Error);
+    }
+}
+
+#[test]
+fn mb29_mb47_a_later_operand_raises_the_buffer_of_an_ended_scope() {
+    let raising = [
+        (S::Display, O::Field),
+        (S::Message, O::Field),
+        (S::Put, O::Field),
+        (S::Update, O::Field),
+        (S::Set, O::Field),
+        (S::Assign, O::Field),
+        (S::Assignment, O::Field),
+        (S::If, O::Field),
+        (S::Export, O::Record),
+        (S::Publish, O::Field),
+        (S::Find, O::Where),
+        (S::ForEach, O::Where),
+    ];
+    for (form, operand) in raising {
+        both(|s| {
+            s.for_each(&["dba.acct"]).end().is("acct", "425");
+            s.stmt(form, operand, "dba.acct");
+            assert_eq!(s.means("acct"), "dba.acct", "{form:?} {operand:?}");
+        });
+    }
+    both(|s| {
+        s.repeat().find("dba.acct").end().is("acct", "425");
+        s.stmt(S::Display, O::Field, "dba.acct")
+            .is("acct", "dba.acct");
+    });
+    both(|s| {
+        s.for_each(&["dba.acct"])
+            .end()
+            .find("dba.acct")
+            .is("acct", "dba.acct");
+    });
+    // `none` rows do not raise.
+    both(|s| {
+        s.for_each(&["dba.acct"]).end();
+        s.stmt(S::DefineFrame, O::Field, "dba.acct")
+            .is("acct", "425");
+        s.stmt(S::Expression, O::CanFind, "dba.acct")
+            .is("acct", "425");
+    });
+    // A strong scope is not raised, and an operand alone has no record.
+    both(|s| {
+        s.do_for("dba.acct").end();
+        s.stmt(S::Display, O::Field, "dba.acct").is("acct", "425");
+    });
+    both(|s| {
+        s.stmt(S::Display, O::Field, "dba.acct").is("acct", "425");
+    });
+    // A `record` cell that did not run takes the answer away.
+    both(|s| {
+        s.for_each(&["dba.acct"]).end();
+        s.stmt(S::Hide, O::Field, "dba.acct").is("acct", "unknown");
+    });
+}
+
+#[test]
+fn mb32_a_trigger_procedure_main_block_scopes_as_a_main_block() {
+    both(|s| {
+        s.for_each(&["dba.acct"]).end().is("acct", "425");
+    });
+    both(|s| {
+        s.repeat().find("dba.acct").end().is("acct", "425");
+    });
+    both(|s| {
+        s.plain().find("dba.acct").end().is("acct", "dba.acct");
+    });
+    both(|s| {
+        s.for_each(&["dba.acct"]).end();
+        s.stmt(S::Display, O::Field, "dba.acct")
+            .is("acct", "dba.acct");
+    });
+}
+
+#[test]
+fn mb34_a_for_block_hides_the_buffer_of_the_main_block() {
+    both(|s| {
+        s.find("dba.acct")
+            .for_each(&["dbb.acct"])
+            .is("acct", "dbb.acct");
+        s.find("acct").is("acct", "dbb.acct");
+        s.end().is("acct", "dba.acct");
+    });
+    both(|s| {
+        s.find("dba.acct").repeat().find("dbb.acct");
+        s.is("acct", "dbb.acct").end().is("acct", "dba.acct");
+    });
+    both(|s| {
+        s.for_each(&["dba.acct"]).for_each(&["dbb.acct"]);
+        s.is("acct", "dbb.acct")
+            .end()
+            .is("acct", "dba.acct")
+            .end()
+            .is("acct", "425");
+    });
+    both(|s| {
+        s.find("dba.acct")
+            .plain()
+            .find("dbb.acct")
+            .is("acct", "many");
+    });
+    both(|s| {
+        s.unit(UnitKind::Procedure).find("dba.acct");
+        s.for_each(&["dbb.acct"]).is("acct", "many");
+    });
+}
+
+#[test]
+fn mb38_mb63_a_record_cell_with_no_record_binds_nothing() {
+    let rows = [
+        (S::Message, O::Field),
+        (S::If, O::Field),
+        (S::Put, O::Field),
+        (S::Set, O::Field),
+        (S::Update, O::Field),
+        (S::Assign, O::Field),
+        (S::Assignment, O::Field),
+        (S::Accumulate, O::Field),
+        (S::Hide, O::Field),
+        (S::View, O::Field),
+        (S::Run, O::FieldArgument),
+        (S::Publish, O::Field),
+        (S::Export, O::Record),
+        (S::Display, O::Record),
+        (S::Import, O::Record),
+    ];
+    for (form, operand) in rows {
+        both(|s| {
+            s.stmt(form, operand, "dba.acct");
+            assert_eq!(s.means("acct"), "425", "{form:?} {operand:?}");
+        });
+    }
+}
+
+#[test]
+fn mb39_the_rows_of_a_routine() {
+    use UnitKind as U;
+    let rows = [
+        (S::Create, O::Record),
+        (S::Delete, O::Record),
+        (S::Expression, O::Available),
+        (S::BufferCopy, O::Target),
+        (S::Release, O::Record),
+        (S::Validate, O::Record),
+        (S::RawTransfer, O::Target),
+        (S::Find, O::Record),
+        (S::Insert, O::Record),
+        (S::OpenQuery, O::Record),
+        (S::DefineQuery, O::Record),
+        (S::Expression, O::BufferAttribute),
+        (S::Expression, O::RecordFunction),
+        (S::DefineFrame, O::Field),
+        (S::Form, O::Field),
+        (S::Enable, O::Field),
+        (S::PromptFor, O::Field),
+        (S::Disable, O::Field),
+        (S::Underline, O::Field),
+        (S::Color, O::Field),
+    ];
+    for unit in [U::Procedure, U::UiTrigger, U::Method] {
+        for (form, operand) in rows {
+            both(|s| {
+                s.unit(unit).stmt(form, operand, "dba.acct");
+                assert_eq!(s.means("acct"), "dba.acct", "{unit:?} {form:?} {operand:?}");
+            });
+        }
+    }
+    // These bind nothing, in the routine and in the main block after it.
+    for (form, operand) in [
+        (S::Expression, O::CanFind),
+        (S::DefineBuffer, O::Record),
+        (S::Variable, O::Field),
+        (S::DefineParameter, O::Record),
+    ] {
+        both(|s| {
+            s.unit(U::Procedure).stmt(form, operand, "dba.acct");
+            assert_eq!(s.means("acct"), "425", "{form:?} {operand:?}");
+            s.leave();
+            assert_eq!(s.means("acct"), "425", "{form:?} {operand:?}");
+        });
+    }
+    both(|s| {
+        s.unit(U::Procedure).stmt(S::Get, O::Field, "dba.acct");
+        s.is("acct", "425");
+    });
+}
+
+#[test]
+fn mb40_mb41_an_operand_of_a_routine_opens() {
+    use UnitKind as U;
+    let rows = [
+        (S::Message, O::Field),
+        (S::If, O::Field),
+        (S::Display, O::Field),
+        (S::Assign, O::Field),
+        (S::Assignment, O::Field),
+        (S::Update, O::Field),
+        (S::Set, O::Field),
+        (S::Put, O::Field),
+        (S::Display, O::Record),
+        (S::Export, O::Record),
+        (S::Hide, O::Field),
+        (S::View, O::Field),
+        (S::Accumulate, O::Field),
+        (S::BufferCopy, O::Source),
+        (S::DefineDataSource, O::Record),
+    ];
+    for unit in [U::Procedure, U::UiTrigger, U::Method] {
+        for (form, operand) in rows {
+            both(|s| {
+                s.unit(unit).stmt(form, operand, "dba.acct");
+                assert_eq!(s.means("acct"), "dba.acct", "{unit:?} {form:?} {operand:?}");
+            });
+        }
+    }
+    // A procedure ran these; a UI trigger and a method did not.
+    let procedure_only = [
+        (S::Import, O::Field),
+        (S::Run, O::FieldArgument),
+        (S::Find, O::Where),
+        (S::ForEach, O::Where),
+        (S::OpenQuery, O::Where),
+        (S::BufferCompare, O::Target),
+    ];
+    for (form, operand) in procedure_only {
+        both(|s| {
+            s.unit(U::Procedure).stmt(form, operand, "dba.acct");
+            assert_eq!(s.means("acct"), "dba.acct", "{form:?} {operand:?}");
+            s.leave().unit(U::Method);
+            s.stmt(form, operand, "dba.acct");
+            assert_eq!(s.means("acct"), "unknown", "{form:?} {operand:?}");
+        });
+    }
+    // The `BY` of `FOR EACH` is in its tail.
+    both(|s| {
+        s.unit(U::Procedure).stmt(S::ForEach, O::By, "dba.acct");
+        s.is("acct", "unknown");
+    });
+    // A function ran `ENABLE` and `MESSAGE`; `DISPLAY` is a `taint` there.
+    for form in [S::Enable, S::Message] {
+        both(|s| {
+            s.unit(U::Function).stmt(form, O::Field, "dba.acct");
+            s.is("acct", "dba.acct");
+        });
+    }
+    both(|s| {
+        s.unit(U::Function)
+            .stmt(S::Display, O::Field, "dba.acct")
+            .is("acct", "unknown");
+    });
+}
+
+#[test]
+fn mb43_mb60_a_plain_block_is_no_scoping_block() {
+    both(|s| {
+        s.plain()
+            .plain()
+            .find("dba.acct")
+            .end()
+            .end()
+            .is("acct", "dba.acct");
+    });
+    // The `EDITING` body is no block: its table is a tail.
+    both(|s| {
+        s.stmt(S::Update, O::Tail, "dba.acct").is("acct", "unknown");
+    });
+    // A header holds each table that it lists.
+    both(|s| {
+        s.header(BlockKind::DoFor, S::DoFor, &["dba.onlya", "dba.acct"])
+            .is("acct", "dba.acct")
+            .end()
+            .is("acct", "425");
+    });
+}
+
+#[test]
+fn mb44_an_exact_name_of_three_databases() {
+    let dbc = df(&[
+        ("onl", &["k"]),
+        ("acct", &["k"]),
+        ("acc", &["k"]),
+        ("wz", &["k"]),
+    ]);
+    let three = |dbc_first: bool| {
+        let mut databases = vec![
+            ("dba", Some(df(&dba_tables()))),
+            ("dbb", Some(df(&dbb_tables()))),
+            ("dbc", Some(dbc.clone())),
+        ];
+        if dbc_first {
+            databases.reverse();
+        }
+        load(&databases, &[])
+    };
+    for dbc_first in [false, true] {
+        let schema = three(dbc_first);
+        Script::new(&schema)
+            .find("dba.acct")
+            .find("dbb.acct")
+            .is("acct", "many")
+            .is("acc", "dbc.acc");
+    }
+    both(|s| {
+        s.find("dba.acct").find("dbb.acct").is("acc", "many");
+    });
+    // In a function, the `taint` of a field never hides a unique table.
+    both(|s| {
+        s.unit(UnitKind::Function)
+            .stmt(S::If, O::Field, "dba.onlya")
+            .is("onlya", "dba.onlya");
+        let bound = s.bindings.lookup("onlya", s.schema);
+        assert_eq!(bound.binding, Binding::None);
+        assert_eq!(bound.shadow, Binding::Unknown);
+    });
+}
+
+#[test]
+fn mb45_a_statement_whose_table_is_not_known_binds_the_written_name() {
+    // `dbc` is connected and oxabl does not list it.
+    both(|s| {
+        s.find("dbc.acct")
+            .is("acct", "unknown")
+            .is("acc", "unknown");
+        // `onlya` could be what `dbc.acct` bound? Not by this name.
+        s.is("onlya", "dba.onlya");
+    });
+    both(|s| {
+        s.find("dba.acct").find("dbb.acct").for_each(&["dbc.acct"]);
+        s.is("acct", "unknown").end().is("acct", "many");
+    });
+    both(|s| {
+        s.find("xx.acct").is("acct", "unknown");
+    });
+    // The unknown qualifier can bind a longer name of its database.
+    both(|s| {
+        s.find("xx.only")
+            .is("onl", "unknown")
+            .is("onlyb", "unknown")
+            .is("only", "unknown")
+            .is("acct", "425");
+    });
+    // The control.
+    both(|s| {
+        s.is("onl", "425");
+    });
+}
+
+#[test]
+fn mb49_a_free_reference_goes_past_do_for_and_do_preselect() {
+    // s01 to s04.
+    for preselect in [false, true] {
+        both(|s| {
+            if preselect {
+                s.do_preselect("dba.onlya");
+            } else {
+                s.do_for("dba.onlya");
+            }
+            s.find("dba.acct").find("dbb.acct").is("acct", "many");
+            s.end().is("acct", "many");
+        });
+        both(|s| {
+            if preselect {
+                s.do_preselect("dba.onlya");
+            } else {
+                s.do_for("dba.onlya");
+            }
+            s.find("dbb.acct").end().is("acct", "dbb.acct");
+        });
+    }
+    // s05 to s08.
+    for preselect in [false, true] {
+        both(|s| {
+            s.find("dba.acct");
+            if preselect {
+                s.repeat_preselect("dba.onlya");
+            } else {
+                s.repeat_for("dba.onlya");
+            }
+            s.find("dbb.acct").is("acct", "dbb.acct");
+            s.end().is("acct", "dba.acct");
+        });
+    }
+    // s09, s10.
+    both(|s| {
+        s.do_for("dba.acct").find("dba.acct").find("dbb.acct");
+        s.is("acct", "dba.acct").end().is("acct", "dbb.acct");
+    });
+    // s11, s12.
+    both(|s| {
+        s.do_preselect("dba.acct").find("dbb.acct");
+        s.is("acct", "dba.acct");
+    });
+    // s13, s14, s16.
+    both(|s| {
+        s.do_for("dba.onlya").end().is("acct", "425");
+    });
+    both(|s| {
+        s.for_each(&["dba.onlya"])
+            .find("dbb.acct")
+            .end()
+            .is("acct", "425");
+    });
+    both(|s| {
+        s.do_for("dba.onlya")
+            .plain()
+            .find("dbb.acct")
+            .end()
+            .end()
+            .is("acct", "dbb.acct");
+    });
+    // c1 to c3p.
+    both(|s| {
+        s.find("dba.acct")
+            .for_each(&["dba.invoice"])
+            .do_for("dba.onlya");
+        s.find("dbb.acct").is("acct", "dbb.acct");
+        s.end().is("acct", "dbb.acct").end().is("acct", "dba.acct");
+    });
+}
+
+#[test]
+fn mb50_a_raise_goes_to_the_outer_for_or_repeat() {
+    // s20 to s25: an outer scoping block holds both, else the main block.
+    both(|s| {
+        s.for_each(&["dba.onlya"]).for_each(&["dba.acct"]).end();
+        s.stmt(S::Display, O::Field, "dba.acct")
+            .is("acct", "dba.acct");
+        s.end().is("acct", "425");
+    });
+    both(|s| {
+        s.repeat().for_each(&["dba.acct"]).end();
+        s.stmt(S::Display, O::Field, "dba.acct").end();
+        s.is("acct", "425");
+    });
+    both(|s| {
+        s.do_preselect("dba.onlya").for_each(&["dba.acct"]).end();
+        s.stmt(S::Display, O::Field, "dba.acct").end();
+        s.is("acct", "dba.acct");
+    });
+    // s26.
+    both(|s| {
+        s.plain().for_each(&["dba.acct"]).end();
+        s.stmt(S::Display, O::Field, "dba.acct").end();
+        s.find("dbb.acct").is("acct", "many");
+    });
+    // c4 to c8: a raise in a block after a main-level `FOR`.
+    both(|s| {
+        s.for_each(&["dba.acct"]).end().repeat();
+        s.stmt(S::Display, O::Field, "dba.acct").end();
+        s.is("acct", "dba.acct");
+    });
+}
+
+#[test]
+fn mb51_the_on_statement_binds_nothing_after_it() {
+    use TriggerEvent as E;
+    for unit in [UnitKind::Procedure, UnitKind::UiTrigger, UnitKind::Method] {
+        for event in [E::Write, E::Create, E::Delete, E::Find, E::Assign] {
+            both(|s| {
+                s.unit(unit)
+                    .stmt(S::On, O::Event(event), "dba.acct")
+                    .is("acct", "425");
+            });
+        }
+    }
+}
+
+#[test]
+fn mb52_find_of_opens_its_record() {
+    both(|s| {
+        s.unit(UnitKind::Method)
+            .stmt(S::Find, O::Record, "dba.q")
+            .is("q", "dba.q");
+        // The `OF` operand is a `taint`, which the exact name of one table
+        // does not see.
+        s.with(S::Find, O::Of, "dba.p").is("p", "dba.p");
+    });
+}
+
+#[test]
+fn mb53_a_reference_inside_a_header_block_uses_the_header_scope() {
+    type Enter = fn(&mut Script);
+    let headers: [Enter; 3] = [
+        |s| {
+            s.do_for("dba.acct");
+        },
+        |s| {
+            s.do_preselect("dba.acct");
+        },
+        |s| {
+            s.repeat_for("dba.acct");
+        },
+    ];
+    for enter in headers {
+        for name in ["dba.acct", "acct", "dba.acc"] {
+            both(|s| {
+                enter(s);
+                s.find(name).plain().find(name).end();
+                s.is("acct", "dba.acct").end().is("acct", "425");
+                s.find("dbb.acct").is("acct", "dbb.acct");
+            });
+        }
+        // A `DISPLAY` after a `FOR EACH` raises nothing: step 3 comes first.
+        both(|s| {
+            enter(s);
+            s.for_each(&["dba.acct"]).end();
+            s.stmt(S::Display, O::Field, "dba.acct")
+                .end()
+                .is("acct", "425");
+        });
+    }
+}
+
+#[test]
+fn mb54_an_alias_makes_another_buffer() {
+    both(|s| {
+        s.do_for("dba.acct").find("app.acct").end();
+        s.is("acct", "dba.acct").find("acct").is("acct", "dba.acct");
+    });
+    both(|s| {
+        s.do_preselect("dba.acct").find("app.acct").end();
+        s.is("acct", "dba.acct");
+    });
+    both(|s| {
+        s.do_for("app.acct").find("dba.acct").end();
+        s.is("acct", "dba.acct");
+    });
+}
+
+#[test]
+fn mb55_a_reference_uses_the_outer_scope_of_its_buffer() {
+    both(|s| {
+        s.find("dba.acct").for_each(&["dba.onlya"]);
+        s.find("dbb.acct").find("dba.acct").is("acct", "dbb.acct");
+        s.stmt(S::Display, O::Field, "dba.acct")
+            .is("acct", "dbb.acct");
+        s.end().is("acct", "dba.acct");
+    });
+    both(|s| {
+        s.do_for("dba.acct").for_each(&["dba.onlya"]);
+        s.find("dbb.acct").find("dba.acct").is("acct", "dbb.acct");
+    });
+}
+
+#[test]
+fn mb57_an_open_after_a_weak_scope_raises_it() {
+    for form in [S::Find, S::Create, S::Delete] {
+        both(|s| {
+            s.for_each(&["dba.acct"]).end().repeat();
+            s.stmt(form, O::Record, "dba.acct").end();
+            assert_eq!(s.means("acct"), "dba.acct", "{form:?}");
+        });
+    }
+    both(|s| {
+        s.for_each(&["dba.acct"]).end().for_each(&["dba.onlya"]);
+        s.stmt(S::Expression, O::Available, "dba.acct").end();
+        s.is("acct", "dba.acct");
+    });
+    both(|s| {
+        s.for_each(&["dba.acct"]).end().repeat();
+        s.find("dba.acct").find("dbb.acct").is("acct", "dbb.acct");
+        s.end().is("acct", "dba.acct");
+    });
+    // A header does not raise.
+    both(|s| {
+        s.for_each(&["dba.acct"]).end().repeat();
+        s.for_each(&["dba.acct"]).end().end().is("acct", "425");
+    });
+    // A weak scope inside an outer `FOR`: the target is that block.
+    both(|s| {
+        s.for_each(&["dba.onlya"]).repeat().find("dba.acct").end();
+        s.find("dba.acct").is("acct", "dba.acct").end();
+        s.is("acct", "425");
+    });
+}
+
+#[test]
+fn mb58_after_a_strong_scope() {
+    // A weak header raises.
+    for weak in [
+        |s: &mut Script| {
+            s.do_preselect("dba.acct");
+        },
+        |s: &mut Script| {
+            s.repeat_preselect("dba.acct");
+        },
+        |s: &mut Script| {
+            s.for_each(&["dba.acct"]);
+        },
+    ] {
+        both(|s| {
+            weak(s);
+            s.end().stmt(S::Display, O::Field, "dba.acct");
+            s.is("acct", "dba.acct");
+        });
+    }
+    // `REPEAT FOR` is strong: 232.
+    both(|s| {
+        s.repeat_for("dba.acct").end();
+        s.stmt(S::Display, O::Field, "dba.acct").is("acct", "425");
+    });
+    // A `REPEAT` `FIND` opens at the `REPEAT` and ends with it.
+    both(|s| {
+        s.do_for("dba.acct").end().repeat().find("dba.acct");
+        s.is("acct", "dba.acct").end().is("acct", "425");
+    });
+    // 244 at the main level and in a plain `DO`.
+    both(|s| {
+        s.do_for("dba.acct")
+            .end()
+            .find("dba.acct")
+            .is("acct", "425");
+        s.plain().find("dba.acct").end().is("acct", "425");
+    });
+    // 232 after a strong and a weak mark.
+    both(|s| {
+        s.do_for("dba.acct").end().for_each(&["dba.acct"]).end();
+        s.stmt(S::Display, O::Field, "dba.acct").is("acct", "425");
+    });
+    // 244: the innermost scoping block holds the block that ended.
+    both(|s| {
+        s.for_each(&["dba.onlya"]).do_for("dba.acct").end();
+        s.find("dba.acct").is("acct", "425");
+    });
+    // A row that did not run after a strong mark takes the answer away.
+    both(|s| {
+        s.do_for("dba.acct").end();
+        s.stmt(S::Create, O::Record, "dba.acct")
+            .is("acct", "unknown");
+    });
+}
+
+#[test]
+fn mb61_a_row_goes_to_its_innermost_scoping_block() {
+    let rows = [
+        (S::Create, O::Record),
+        (S::Delete, O::Record),
+        (S::Release, O::Record),
+        (S::Validate, O::Record),
+        (S::BufferCopy, O::Source),
+        (S::BufferCopy, O::Target),
+        (S::BufferCompare, O::Target),
+        (S::RawTransfer, O::Target),
+        (S::Run, O::BufferArgument),
+        (S::DefineDataSource, O::Record),
+        (S::DefineQuery, O::Record),
+        (S::Insert, O::Record),
+        (S::Expression, O::BufferAttribute),
+        (S::Expression, O::Available),
+        (S::Expression, O::MarkedFunction),
+    ];
+    for (form, operand) in rows {
+        both(|s| {
+            s.stmt(form, operand, "dba.acct");
+            assert_eq!(s.means("acct"), "dba.acct", "{form:?} {operand:?}");
+        });
+        both(|s| {
+            s.plain().stmt(form, operand, "dba.acct").end();
+            assert_eq!(s.means("acct"), "dba.acct", "{form:?} {operand:?}");
+        });
+        both(|s| {
+            s.for_each(&["dba.onlya"]).stmt(form, operand, "dba.acct");
+            s.end();
+            assert_eq!(s.means("acct"), "425", "{form:?} {operand:?}");
+        });
+        both(|s| {
+            s.repeat().stmt(form, operand, "dba.acct").end();
+            assert_eq!(s.means("acct"), "425", "{form:?} {operand:?}");
+        });
+    }
+    // A row that MB61 did not run is a `taint` inside a `REPEAT`.
+    for (form, operand) in [
+        (S::OpenQuery, O::Record),
+        (S::Expression, O::RecordFunction),
+        (S::Expression, O::BufferGroupFunction),
+    ] {
+        both(|s| {
+            s.repeat().stmt(form, operand, "dba.acct").end();
+            assert_eq!(s.means("acct"), "unknown", "{form:?} {operand:?}");
+        });
+    }
+}
+
+#[test]
+fn mb62_mb63_the_find_in_a_second_repeat_ends_with_it() {
+    for (form, operand) in [(S::DefineParameter, O::Record), (S::Import, O::Record)] {
+        both(|s| {
+            s.repeat().stmt(form, operand, "dba.acct").end();
+            s.repeat().find("dba.acct").end().is("acct", "425");
+        });
+    }
+}
+
+#[test]
+fn mb64_an_entry_at_the_main_level_is_the_buffer_of_the_name() {
+    let schema = pair(true);
+    for alias in ["dictdb.acct", "app.acct"] {
+        for read in [false, true] {
+            let mut s = Script::new(&schema);
+            s.find(alias);
+            if read {
+                s.find("acct");
+            }
+            s.repeat().find("dbb.acct").find("dba.acct");
+            s.is("acct", "many").end().is("acct", "dba.acct");
+        }
+    }
+    // The control.
+    Script::new(&schema)
+        .find("dba.acct")
+        .repeat()
+        .find("dbb.acct")
+        .find("dba.acct")
+        .is("acct", "dbb.acct");
+}
+
+#[test]
+fn mb65_a_for_header_through_an_alias_is_the_buffer_of_the_name() {
+    let schema = pair(true);
+    for alias in ["dictdb.acct", "app.acct"] {
+        for inside in ["acct", alias] {
+            let mut s = Script::new(&schema);
+            s.for_each(&[alias]).find(inside).end();
+            s.is("acct", "425");
+        }
+        // `dba.acct` is another buffer, which the `FOR` holds.
+        Script::new(&schema)
+            .for_each(&[alias])
+            .find("dba.acct")
+            .is("acct", "dba.acct")
+            .end()
+            .is("acct", "425");
+    }
+}
+
+// ----- MP05: each case that no run decided is a `taint` -----
+
+#[test]
+fn mp05_an_undecided_cell_takes_the_answer_away() {
+    let rows = [
+        (S::Find, O::Of),
+        (S::ForEach, O::Of),
+        (S::Unmodelled, O::Record),
+        (S::DefineWidget, O::Tail),
+        (S::Expression, O::Field),
+        (S::CreateHandle, O::Record),
+        (S::Display, O::Tail),
+        (S::ForEach, O::Phrase),
+        (S::Close, O::ForeignQuery),
+    ];
+    for (form, operand) in rows {
+        both(|s| {
+            s.stmt(form, operand, "dba.acct");
+            assert_eq!(s.means("acct"), "unknown", "{form:?} {operand:?}");
+            // It never creates a binding, and ends with no `open`.
+            assert_eq!(s.means("acc"), "unknown", "{form:?} {operand:?}");
+        });
+    }
+    // A statement kind that names a query only takes nothing away.
+    both(|s| {
+        s.stmt(S::Get, O::Field, "dba.acct").is("acct", "425");
+    });
+    // A trigger in a field event.
+    both(|s| {
+        s.unit(UnitKind::FieldTrigger)
+            .find("dba.acct")
+            .is("acct", "unknown");
+    });
+}
+
+#[test]
+fn mp05_an_undecided_block_and_a_preprocessor_branch_are_taints() {
+    both(|s| {
+        s.header(BlockKind::Undecided, S::Expression, &[]);
+        s.find("dba.acct").is("acct", "unknown").end();
+        s.is("acct", "unknown");
+    });
+    // A plain block inside it is no way out.
+    both(|s| {
+        s.header(BlockKind::Undecided, S::Expression, &[]);
+        s.plain().find("dba.acct").end().is("acct", "unknown");
+    });
+    both(|s| {
+        s.bindings.enter_preproc_if();
+        s.find("dba.acct");
+        s.bindings.leave_preproc_if();
+        s.bindings.enter_preproc_if();
+        s.find("dbb.acct");
+        s.bindings.leave_preproc_if();
+        s.is("acct", "unknown");
+    });
+}
+
+// ----- "A taint only takes answers away" -----
+
+fn taint(s: &mut Script, name: &str) {
+    s.stmt(S::Unmodelled, O::Record, name);
+}
+
+/// Where a taint goes: each scoping level up to the main block.
+#[test]
+fn a_taint_goes_to_each_scoping_level() {
+    let schema = load(
+        &[
+            ("dba", Some(df(&[("acct", &["k"])]))),
+            ("dbb", Some(df(&[("other", &["k"])]))),
+        ],
+        &[],
+    );
+    let mut s = Script::new(&schema);
+    s.repeat();
+    taint(&mut s, "dba.acct");
+    s.end().repeat().find("dba.acct").end();
+    let bound = s.bindings.lookup("acct", &schema);
+    assert_eq!(bound.binding, Binding::None, "one table of the name");
+    assert_eq!(bound.shadow, Binding::Unknown);
+}
+
+#[test]
+fn step_three_reads_no_taint_and_a_later_open_ends_one_of_one_level() {
+    // One level: the `open` ends it.
+    both(|s| {
+        taint(s, "dba.acct");
+        s.is("acct", "unknown").find("dba.acct");
+        s.is("acct", "dba.acct");
+    });
+    both(|s| {
+        s.unit(UnitKind::Procedure);
+        taint(s, "dba.acct");
+        s.find("dba.acct").is("acct", "dba.acct");
+    });
+    // The `open` is at another level: it is a `taint` too.
+    both(|s| {
+        taint(s, "dba.acct");
+        s.repeat().find("dba.acct").end().is("acct", "unknown");
+    });
+    // Two levels: no `open` ends it.
+    both(|s| {
+        s.repeat();
+        taint(s, "dba.acct");
+        s.find("dba.acct").is("acct", "unknown");
+        s.end().is("acct", "unknown");
+    });
+    // A `record` cell beside a live taint is a `taint` too.
+    both(|s| {
+        taint(s, "dba.acct");
+        s.repeat().stmt(S::Display, O::Field, "dba.acct").end();
+        s.is("acct", "unknown");
+    });
+    // A `taint_written` never ends.
+    both(|s| {
+        s.find("dbc.acct").find("dba.acct").is("acct", "unknown");
+    });
+}
+
+#[test]
+fn a_reference_that_meets_an_unknown_mark_is_a_taint() {
+    both(|s| {
+        s.for_each(&["xx.acct"]).end().is("acct", "425");
+        s.stmt(S::Display, O::Field, "dba.acct")
+            .is("acct", "unknown");
+    });
+    both(|s| {
+        s.for_each(&["xx.acct"]).end();
+        s.find("dba.acct").is("acct", "unknown");
+    });
+}
+
+/// Steps 1 and 2: a header opens whatever is marked, and a reach of a buffer
+/// with a strong mark is a `taint`.
+#[test]
+fn a_header_reads_no_taint_and_a_reach_after_a_strong_mark_is_one() {
+    both(|s| {
+        taint(s, "dba.acct");
+        s.for_each(&["dba.acct"]).is("acct", "dba.acct");
+        s.end().is("acct", "unknown");
+    });
+    both(|s| {
+        s.do_for("dba.acct").end();
+        s.unit(UnitKind::Procedure).find("dba.acct").leave();
+        s.is("acct", "unknown");
+    });
+    // A reach that no step ran.
+    both(|s| {
+        s.unit(UnitKind::Procedure)
+            .stmt(S::Release, O::Record, "dba.acct")
+            .is("acct", "dba.acct");
+        s.leave().is("acct", "unknown");
+    });
+    // A trigger beside a live `REPEAT FOR` was not run.
+    both(|s| {
+        s.repeat_for("dba.acct");
+        s.unit(UnitKind::UiTrigger).find("dba.acct").leave();
+        s.end().is("acct", "unknown");
+    });
+}
+
+/// Steps 4 to 6 where no step ran: two raise targets, and another `via`.
+#[test]
+fn steps_that_no_run_decided_are_taints() {
+    both(|s| {
+        s.for_each(&["dba.onlya"])
+            .for_each(&["dba.acct"])
+            .end()
+            .end();
+        s.for_each(&["dba.acct"]).end();
+        s.stmt(S::Display, O::Field, "dba.acct")
+            .is("acct", "dba.acct");
+    });
+    // The mark inside the `REPEAT` raises to it, the main-level one to the
+    // main block.
+    both(|s| {
+        s.repeat().for_each(&["dba.acct"]).end();
+        s.end().for_each(&["dba.acct"]).end();
+        s.repeat().stmt(S::Display, O::Field, "dba.acct").end();
+        s.is("acct", "dba.acct");
+    });
+    both(|s| {
+        s.for_each(&["dba.acct"]).end();
+        s.find("app.acct").is("acct", "unknown");
+    });
+    // An undecided reference through an alias keeps the answer.
+    both(|s| {
+        s.do_for("app.acct");
+        s.find("acct").is("acct", "dba.acct").end();
+        s.is("acct", "unknown");
+    });
+}
+
+#[test]
+fn a_taint_beside_one_real_entry_of_its_table_keeps_the_answer() {
+    both(|s| {
+        s.for_each(&["dba.acct"]);
+        taint(s, "dba.acct");
+        s.is("acct", "dba.acct").end().is("acct", "unknown");
+    });
+    // Another table: unknown.
+    both(|s| {
+        s.for_each(&["dba.acct"]);
+        taint(s, "dbb.acct");
+        s.is("acct", "unknown");
+    });
+}
+
+/// MN12: two tables of one name in one statement.
+#[test]
+fn two_tables_of_one_name_in_one_statement_are_unknown_while_live() {
+    both(|s| {
+        s.for_each(&["dba.acct", "dbb.acct"])
+            .is("acct", "unknown")
+            .end()
+            .is("acct", "425");
+    });
+}
+
+#[test]
+fn a_narrow_written_name_covers_only_what_it_starts_with() {
+    let schema = load(
+        &[
+            (
+                "dba",
+                Some(df(&[("order", &["k"]), ("order-line", &["k"])])),
+            ),
+            ("dbb", Some(df(&[("other", &["k"])]))),
+        ],
+        &[],
+    );
+    let written = |reason| {
+        let mut s = Script::new(&schema);
+        s.bindings.taint_written(
+            &schema,
+            Written {
+                table: "order",
+                qualified: false,
+                reason,
+            },
+            TaintAt::Statement,
+        );
+        assert_eq!(s.means("ord"), "unknown");
+        assert_eq!(s.means("order-line"), "dba.order-line");
+        s.bindings.lookup("order", &schema)
+    };
+    let bound = written(NotKnownReason::Binding);
+    assert_eq!(
+        (bound.binding, bound.shadow),
+        (Binding::None, Binding::Unknown)
+    );
+    // An unknown candidate: the exact name of one table is not safe.
+    let unknown = written(NotKnownReason::NoFile);
+    assert_eq!(unknown.binding, Binding::Unknown);
+}
+
+#[test]
+fn an_opaque_main_block_answers_an_exact_name_of_one_table_only() {
+    let schema = pair(true);
+    let mut s = Script::new(&schema);
+    s.bindings = Bindings::new();
+    s.bindings.enter_unit(UnitKind::Main, true);
+    s.is("acct", "unknown")
+        .is("onl", "unknown")
+        .is("onlya", "dba.onlya")
+        .is("_file", "dba._File")
+        .is("nothing", "no table");
+    s.unit(UnitKind::Procedure).is("acct", "425");
+}
+
+#[test]
+fn past_the_bound_every_lookup_is_unknown() {
+    let names: Vec<String> = (0..=BINDINGS_MAX).map(|at| format!("t{at}")).collect();
+    let text = names
+        .iter()
+        .map(|name| format!("ADD TABLE \"{name}\"\n\n"))
+        .collect::<String>();
+    let schema = load(
+        &[("dba", Some(text)), ("dbb", Some(df(&[("onlyb", &["y"])])))],
+        &[],
+    );
+    let mut s = Script::new(&schema);
+    for name in &names[..BINDINGS_MAX] {
+        s.find(name);
+    }
+    s.is("onlyb", "dbb.onlyb");
+    s.find(&names[BINDINGS_MAX]).is("onlyb", "unknown");
+    // And so is a schema that a statement names too many tables of.
+    let mut s = Script::new(&schema);
+    s.bindings.give_up();
+    s.is("onlyb", "unknown");
+}
+
+#[test]
+fn a_block_that_ends_leaves_nothing_behind() {
+    let schema = pair(true);
+    let mut s = Script::new(&schema);
+    for _ in 0..BINDINGS_MAX * 2 {
+        s.for_each(&["dba.acct"]).end();
+    }
+    s.is("acct", "425");
+}
+
+// ----- `spelling` -----
+
+#[test]
+fn spelling_is_plain_only_where_the_plain_name_gives_the_table() {
+    let schema = pair(true);
+    let id = |name: &str| {
+        let (database, table) = name.split_once('.').unwrap();
+        let database = schema.database_named(&fold_atom(database)).unwrap();
+        let answer = schema.lookup_table(&fold_atom(table), DatabaseScope::In(database));
+        let Lookup::One(id) = answer.lookup else {
+            panic!("{name}");
+        };
+        id
+    };
+    let spelled = |bindings: &Bindings, name: &str, in_scope: &str| {
+        let place = Place {
+            bindings,
+            in_scope: &|written: &str| written == in_scope,
+        };
+        spelling(&schema, id(name), &place)
+    };
+    let mut s = Script::new(&schema);
+    assert_eq!(spelled(&s.bindings, "dba.onlya", ""), Spelling::Plain);
+    assert_eq!(
+        spelled(&s.bindings, "dba.onlya", "onlya"),
+        Spelling::Qualified
+    );
+    assert_eq!(spelled(&s.bindings, "dba.acct", ""), Spelling::Qualified);
+    s.find("dba.acct");
+    assert_eq!(spelled(&s.bindings, "dba.acct", ""), Spelling::Plain);
+    assert_eq!(spelled(&s.bindings, "dbb.acct", ""), Spelling::Qualified);
+    taint(&mut s, "dbb.acct");
+    assert_eq!(spelled(&s.bindings, "dba.acct", ""), Spelling::Qualified);
+    let mut opaque = Bindings::new();
+    opaque.enter_unit(UnitKind::Main, true);
+    assert_eq!(spelled(&opaque, "dba.onlya", ""), Spelling::Qualified);
+}
+
+#[test]
+fn spelling_is_qualified_beside_a_database_with_no_file_and_plain_with_one_database() {
+    let schema = load(&[("dba", Some(df(&dba_tables()))), ("audit", None)], &[]);
+    let answer = schema.lookup_table(&fold_atom("onlya"), DatabaseScope::Any);
+    let Lookup::One(id) = answer.lookup else {
+        panic!("onlya");
+    };
+    let mut bindings = Bindings::new();
+    bindings.enter_unit(UnitKind::Main, false);
+    let place = Place {
+        bindings: &bindings,
+        in_scope: &|_: &str| false,
+    };
+    assert_eq!(spelling(&schema, id, &place), Spelling::Qualified);
+
+    let mut fs = InMemoryFileSystem::new();
+    let path = PathBuf::from("/schema/one.df");
+    fs.insert(path.clone(), df(&dba_tables()));
+    let (one, _) = SchemaLoader::load_files(&[path], &fs);
+    let id = one.table_id(&fold_atom("onlya")).unwrap();
+    assert_eq!(spelling(&one, id, &place), Spelling::Plain);
+}

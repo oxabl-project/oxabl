@@ -24,6 +24,7 @@
 //! ```
 
 mod atom;
+mod bindings;
 mod database;
 mod diagnostics;
 mod grammar;
@@ -36,12 +37,17 @@ mod parser;
 mod patch;
 mod progress;
 mod schema;
+mod spelling;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 mod token;
 mod tree;
 
 pub use atom::fold_atom;
+pub use bindings::{
+    BINDINGS_MAX, Binding, Bindings, BlockKind, BoundName, Buffer, Cell, Operand, Qualifier,
+    StatementForm, TaintAt, TriggerEvent, UnitKind, Written, cell,
+};
 pub use database::{
     CANDIDATES_MAX, Candidates, DATABASES_MAX, Database, DatabaseId, DatabaseScope, KeyScope,
     Lookup, LookupAnswer, LookupKey, LookupKind, LookupSpace, LookupVia, NotKnownReason,
@@ -63,6 +69,7 @@ pub use schema::{
     Field, FieldDetails, FieldResolution, Index, IndexField, Schema, SchemaRevision, SchemaType,
     Sequence, SequenceId, Table, TableId, Trigger,
 };
+pub use spelling::{InScope, Place, Spelling, spelling};
 pub use tree::{
     Attribute, AttributeValue, DfTree, Directive, IndexFieldTokens, Inventory, ObjectKind, Trailer,
     TreeToken, TreeTokenKind, TriggerTokens, Verb, inventory, parse_df_tree,
