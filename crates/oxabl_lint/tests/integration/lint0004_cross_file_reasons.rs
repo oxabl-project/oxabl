@@ -233,7 +233,8 @@ RUN some-external.p.
     let schema = Schema::empty();
     let ctx = AnalysisContext::new(FileId::UNKNOWN, src, &schema, &program.pools);
     let (scope_tree, mut symbols, _diags, rev) = oxabl_semantic::declare_pass(stmts, &ctx);
-    let (references, _types, _rd) = resolve_pass(stmts, &ctx, &scope_tree, &mut symbols, rev);
+    let (references, _types, _rd, _lookups) =
+        resolve_pass(stmts, &ctx, &scope_tree, &mut symbols, rev);
     for (_, res) in references.iter() {
         if let Resolution::Unresolved { reason, .. } = res {
             assert!(

@@ -305,6 +305,9 @@ bitflags! {
         /// through the class. Other files may use it, so the unused-symbol rules
         /// skip it.
         const INHERITED = 1 << 23;
+        /// The buffer that a `FOR` statement declares for a schema table: its
+        /// name stands for the table, so each use of it is a use of the table.
+        const DEFAULT_RECORD = 1 << 24;
     }
 }
 

@@ -171,7 +171,7 @@ impl EffectFile {
         let Some(expanded) = expansion.expanded() else {
             return Relations::default();
         };
-        let usage = FileUsage::of(root, expanded, &self.effects, schema);
+        let usage = FileUsage::of(root, expanded, &self.effects, schema, &[]);
         Relations::infer_touching(
             schema,
             usage.join_evidence(0),

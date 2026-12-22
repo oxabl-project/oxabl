@@ -84,6 +84,7 @@ mod panic_containment_cli;
 mod parity_cli;
 mod preprocessor_limits;
 mod publish_from_cli;
+mod qualified_record_cli;
 mod quick_fix_cli;
 #[cfg(unix)]
 mod quick_fix_lock_cli;
@@ -110,10 +111,12 @@ mod skill_rules;
 mod skill_toml;
 mod source_encoding_cli;
 mod strict_calls_probe_cli;
+mod string_include_cli;
 #[cfg(unix)]
 mod strip_appbuilder_cli;
 #[cfg(unix)]
 mod substitution_includes;
+mod trigger_buffers_cli;
 mod undefined_macro_expansion;
 mod unjudged_symbols_reporting;
 mod unused_in_skipped_branch_cli;

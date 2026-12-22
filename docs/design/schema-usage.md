@@ -1,23 +1,31 @@
 # Schema usage
 
-This document says where a workspace reads and writes each table, field and index of the schema, and how a client asks. The facts come from the database effects of each file (`docs/design/field-effects.md`). The code is `oxabl_pipeline::usage`, the daemon methods `oxabl/tableUsage`, `oxabl/fieldUsage` and `oxabl/indexUsage` (`crates/oxabl_daemon/src/usage.rs`), and the command `oxabl effects --index-report`.
+This document says where a workspace reads and writes each table, field and index of the schema, and how a client asks. The facts come from the database effects of each file (`docs/design/field-effects.md`) and from the names that its semantic pass binds (`Semantic::lookups`). The code is `oxabl_pipeline::usage`, the daemon methods `oxabl/tableUsage`, `oxabl/fieldUsage` and `oxabl/indexUsage` (`crates/oxabl_daemon/src/usage.rs`), and the command `oxabl effects --index-report`.
 
 ## The rows of a file
 
-A `FileUsage` is what one root file keeps. It is built from the `FileEffects` of the analysis and the `ExpandedFile`, which places each span of the expanded text in the file that wrote it (`FileUsage::of`). A row keeps ids and byte places, no names:
+A `FileUsage` is what one root file keeps. It is built from the `FileEffects` of the analysis, the lookups of its semantic pass and the `ExpandedFile`, which places each span of the expanded text in the file that wrote it (`FileUsage::of`). A row keeps ids and byte places, no names:
 
 | List | Row |
 |---|---|
 | `effects` | The table, the operation, the lock, the read kind, the shape, the access (index, reason, tie break, whole index), the fields of the statement, and the place of the statement. |
 | `fields` | One reference to a field: table, field position, place of the written name, write or read, abbreviated, qualified, and the length of the written name. |
 | `records` | A statement that covers a whole record or a field list (`BUFFER-COPY`, `EXPORT`, ...). |
-| `tables` | A table named in the text, such as `FIND cus`. |
+| `tables` | A table named in the text, such as `FIND cus` or `DEFINE DATA-SOURCE ds FOR customer`. |
 | `joins` | A comparison of two fields of two tables in a phrase. |
 | `unknowns` | A gap (below). |
 
 A table is its `TableId` of the schema and a field or index is its position in the table. The ids hold for one schema revision. A change of the schema makes the next workspace pass a full pass, so a kept row never meets another schema. A temp-table has no row: the index is about database tables.
 
 A place is a file (the root, or an include that holds a row) and a byte span in the text of that file. A span that no file writes (the value of a preprocessor name) has no place. The row is dropped and the unit gets a gap: `unplaced` for a search (an effect row), `unplaced-name` for a field, a table name, a record statement or a join.
+
+### Names with no effect
+
+Many statements name a table or a field and read or write no record: `DEFINE DATA-SOURCE`, `DEFINE QUERY`, `LIKE`, `ON ASSIGN OF`, `TRIGGER PROCEDURE`, `IF AVAILABLE`. The effects have no row for them, so semantic resolution keeps each place where it binds a schema table or a field of one. `FileUsage::of` makes a `tables` row or a `fields` row for each such place that no row from the effects holds. A local temp-table or buffer of the same name is no use of the schema table. The effects walk also gives no field use for a field of a `FORM` or a `REPOSITION`, a field that a data source lists in `KEYS`, a field of `RELATION-FIELDS` or `PARENT-ID-RELATION`, a field that an index of a `LIKE` temp-table lists, and the field of `ON event OF table.field`. Their rows come from the lookups too.
+
+A table with a database qualifier (`db.table`) that resolution reads as a field of an unknown record, as in `AVAILABLE db.table` and `BUFFER db.table`, is a use of the table. The parser keeps only a part of the name in `ON ASSIGN OF db.table.field`, `TRIGGER PROCEDURE FOR ASSIGN OF db.table.field` and `ON event OF table.field`, so resolution reads the whole name from the text.
+
+A statement that the parser skips, or whose text it does not keep, binds nothing. A table name in that text that no row holds at that place is a gap `skipped-statement`.
 
 A file keeps at most 262,144 rows. Past that it keeps no more and gets a gap `truncated`. A root keeps places in at most 65,000 files.
 
@@ -33,7 +41,7 @@ A row cannot show everything. A gap is a unit or a file that can touch any table
 |---|---|
 | `dynamic` | A dynamic query or buffer can name any table. |
 | `dynamic-field` | A field is named at run time. |
-| `skipped-statement` | The parser skipped a statement that can name a table. |
+| `skipped-statement` | The parser skipped a statement that can name a table, or did not keep a part of a statement that names one. |
 | `unexpanded-include` | An include did not expand. |
 | `recovered-parse` | The parse recovered from an error. |
 | `too-complex` | The file is past the analysis limit. |
@@ -50,7 +58,7 @@ A row cannot show everything. A gap is a unit or a file that can touch any table
 
 The answers:
 
-- `table_usage`: the units that touch the table, in the order of their root path and position, each with its effects. A window (`offset`, `limit`) cuts the list. The gaps come with it.
+- `table_usage`: the units that touch the table, in the order of their root path and position, each with its effects. A unit that only names the table has one effect of operation `names` for each of those places. A window (`offset`, `limit`) cuts the list. The gaps come with it.
 - `field_usage`: each reference to the field, and each record statement whose list covers it (`whole_record`). The gaps come as one line for each kind: the number of files and the first three.
 - `index_usage`: for each index, the known searches that chose it, the searches that read it whole, `unused`, `use_unknown` and `redundant_to`. `unused` means that no search chose it and that every search of the pass is known: the table has no search with an access the model cannot name, no gap can hold a search (a dynamic query, a skipped statement, an include that did not expand, a recovered parse) and every file was analysed. When no known search chose an index but one of those exists, `use_unknown` is true and `unused` is false: the index is not known to be unused. A search with an unknown access is listed apart, and so is each gap that can hold a search (`GapKind::can_hold_search`: not `dynamic-field` and not `unplaced-name`, which name no search, so `index_report` lists neither). An unknown search is never a use and never a non-use. An inactive index and a word index are neither: no search can choose them. The gaps as searches of any index are made once for each index (`GAP_STEP` counts them), and `index_choice`, which the `.df` rule DF008 asks through `SchemaUses::index_chosen`, counts the effect rows of the table and makes no `SearchUsage`.
 - `index_report`: the unused, the redundant, the whole-index searches and the indexes of unknown use of each table that a statement touches. A table that no statement touches is counted, not listed. The report counts each known search and makes a row only for a search that reads a whole index (`UsageIndex::index_usage_whole`), so a large workspace pays no path and unit label for the searches it does not list; `usage_scaling` counts `SEARCH_STEP` over the report. The text and JSON renderers are in `report.rs`.
@@ -70,7 +78,7 @@ ABL accepts a unique leading part of a table or field name. A new name can chang
 
 For a new table `cust`, `FIND cus` is refused (725) and `FIND cust` means the new table. An unqualified use of a field of another table, in a unit that also reads the new field's table, can mean either: the compiler's answer for a prefix that is also a table abbreviation decides nothing, so the use is `Unsure`.
 
-`UsageIndex::abbreviation_conflicts` finds them from the written text of each use. For a new field it reads the field rows of one table, and then the field rows of the units that read that table. For a new table it reads the table-name rows. A reference with a qualifier that is an abbreviation of a table is not a table-name row, so a new table can change it with no conflict listed. The analysis resolves an unqualified field only when it is written in full, so an `Unsure` use is a field whose full name the new field takes.
+`UsageIndex::abbreviation_conflicts` finds them from the written text of each use. For a new field it reads the field rows of one table, and then the field rows of the units that read that table. For a new table it reads the table-name rows, and the qualifier of a field (`cus.CustName`) is one of them. The analysis resolves an unqualified field only when it is written in full, so an `Unsure` use is a field whose full name the new field takes.
 
 `Occurrence::abbreviated` and `Occurrence::write` of the references search (`docs/design/references.md`) tell the same facts for one referent.
 
@@ -156,7 +164,7 @@ The completion of joins (`docs/design/completion.md`, "Joins") reads the relatio
 
 Three things in the editor read the last workspace pass. None starts a pass or waits for one (`oxabl_daemon::usage::latest`); each is silent while no client asked for usage, because the pass then kept no rows.
 
-- **Hover.** The hover of a table or a field of the schema, in ABL and in a `.df` document, ends with a line from the counts that the index keeps for each table and each field (made in `UsageIndex::build`, so a lookup is one hash lookup): `Used in 2 units: 1 read, 1 write (last workspace pass)`. A unit is a main block, procedure, function or method of a root file. The table counts its effects and the units that name one of its fields (a unit that reads a field of a parameter buffer uses the table); the field counts the units that name it and the units with a statement that covers it as part of a record (`BUFFER-COPY`, `EXPORT`), the same statements that `fieldUsage` lists; a unit counts once. A field that a record statement covers makes `field_counts` walk the rows of its table, so the other fields keep the one hash lookup. `No use found in the last workspace pass` is the line for a name no unit uses, with `, and some files could not be read` when the pass could not analyse a file, or `, and some code cannot be analysed` when it has another gap (a dynamic query, a skipped statement): a name is not proved unused by code that was not read. The names are exact (`Schema::table_id`, `Table::field`): a `.df` document that adds `CustNa` or `cust` gets no line from `CustName` or `customer` of the pass. The line is made by `usage_line` from the title line of the hover text (`schema_hover::subject`), so one function serves both hovers. Neither hover builds the index, and neither waits for a build: both read an index that a request or the job of the pass already built (`usage::latest_built`), so the line is missing until then, as the completion's join items are.
+- **Hover.** The hover of a table or a field of the schema, in ABL and in a `.df` document, ends with a line from the counts that the index keeps for each table and each field (made in `UsageIndex::build`, so a lookup is one hash lookup): `Used in 2 units: 1 read, 1 write (last workspace pass)`. A unit is a main block, procedure, function or method of a root file. The table counts its effects and the units that name it or one of its fields (a unit that reads a field of a parameter buffer uses the table); the field counts the units that name it and the units with a statement that covers it as part of a record (`BUFFER-COPY`, `EXPORT`), the same statements that `fieldUsage` lists; a unit counts once. A field that a record statement covers makes `field_counts` walk the rows of its table, so the other fields keep the one hash lookup. `No use found in the last workspace pass` is the line for a name no unit uses, with `, and some files could not be read` when the pass could not analyse a file, or `, and some code cannot be analysed` when it has another gap (a dynamic query, a skipped statement): a name is not proved unused by code that was not read. The names are exact (`Schema::table_id`, `Table::field`): a `.df` document that adds `CustNa` or `cust` gets no line from `CustName` or `customer` of the pass. The line is made by `usage_line` from the title line of the hover text (`schema_hover::subject`), so one function serves both hovers. Neither hover builds the index, and neither waits for a build: both read an index that a request or the job of the pass already built (`usage::latest_built`), so the line is missing until then, as the completion's join items are.
 - **DF008.** `SchemaUses::index_chosen` says whether a search of the workspace chooses an index. A search that chooses it adds `; a search of the workspace chooses it, so check the access before you drop it` to the message. No such search, with no unknown search or gap in the pass, adds `, and no search of the workspace chooses it`. With an unknown search or a gap the answer is not known and the message is the plain one.
 - **DF012.** `SchemaUses::breaking_uses` gives the uses that a new name makes ambiguous or rebinds, as `path:line` (`1 use would break, such as a.p:3`). It is `UsageUses`, an adapter over the index and the schema of the pass, which reads each file once to place a use on a line. An `Unsure` use is not counted. The conflicts of a new table name come from the table-name rows indexed by the text that was written (made on the first call, one walk over the rows): a name reads its own prefixes and the rows written so, never every row, so a document that adds many tables costs the walk and a lookup for each name. A new field reads the uses of its table, which it names in full (`index_chosen` names its table in full too): a table that the document adds is no abbreviation of a table of the pass.
 
@@ -172,6 +180,6 @@ The `.df` lint runs on its worker with the usage of the last pass at the time it
 - `crates/oxabl/tests/lsp_tests/schema_usage_hover_lsp.rs` and the cases of `df_document_lsp.rs`: the hover line in ABL and in a `.df` document, DF012 with the place of a use, and DF008 with the choice of a search.
 - `crates/oxabl_daemon/tests/integration/relations.rs`: `oxabl/relations` over a pass (the evidence with its places, the stamps), the table filter, an edit of `oxabl-relations.toml` that changes the next answer while the cursor of the pass stays good, and that a session that never asks keeps no usage.
 - `crates/oxabl/tests/cli_tests/effects_cli.rs` and `explain_fields_cli.rs`: `oxabl effects --relations` (JSON and text, one table, the overrides file) and the `relations` of `oxabl explain`.
-- `crates/oxabl_daemon/tests/integration/usage.rs`: the three answers as data, the cursor, the cancel, the cross-check with the `effects` tool (the same routines) and with find references (the same places for a field), and that a session that never asks keeps no rows.
+- `crates/oxabl_daemon/tests/integration/usage.rs`: the three answers as data, the cursor, the cancel, the cross-check with the `effects` tool (the same routines) and with find references (the same places for a field), that a name with no statement on a record is a use, and that a session that never asks keeps no rows.
 - `crates/oxabl/tests/lsp_tests/schema_usage_lsp.rs`: the same through `oxabl lsp`, with the locations, the bound of four requests and the cancel.
 - `crates/oxabl/tests/cli_tests/effects_cli.rs`: the report on a fixture with a used index, an unused index, a redundant index, a whole-index search and a dynamic query.

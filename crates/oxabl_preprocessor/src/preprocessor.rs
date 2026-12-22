@@ -1102,12 +1102,10 @@ impl ProcessContext<'_> {
                     i += 1;
                 }
                 b'\'' | b'"' => {
-                    // String literal — skip to matching quote so `{file.i}`
-                    // include refs inside strings stay literal text, but still
-                    // expand `{&name}` preprocessor references: the AVM
-                    // preprocessor substitutes inside quotes too, and an
-                    // undefined {&name} expands to empty (#64). A literal
-                    // `{` must be written as `~{` in ABL strings.
+                    // String literal. The AVM substitutes inside quotes as it
+                    // does in code: `{&name}`, `{N}` and `{file}`; an undefined
+                    // {&name} expands to empty (#64). A literal `{` must be
+                    // written as `~{` in ABL strings.
                     let quote = bytes[i];
                     i += 1;
                     let mut in_string = Progress::new();
@@ -1163,6 +1161,27 @@ impl ProcessContext<'_> {
                             // `{N}` include args expand inside strings too
                             // (e.g. `"{1}":U` in ADM2 fn/fnarg).
                             i = next;
+                        } else if emitting
+                            && i + 1 < len
+                            && bytes[i] == b'{'
+                            && include_ref_start(bytes, i)
+                            && let Some(close) = braces.find(source, i)
+                            && self.string_include_names_a_file(source, i, close, positional_args)
+                        {
+                            self.expand_string_include(
+                                Place {
+                                    file,
+                                    source,
+                                    at: i,
+                                },
+                                close + 1,
+                                Expansion {
+                                    depth,
+                                    args: positional_args,
+                                },
+                                (&mut chunk_start, &mut nodes),
+                            );
+                            i = close + 1;
                         } else {
                             i += 1;
                         }
@@ -2627,6 +2646,130 @@ impl ProcessContext<'_> {
         false
     }
 
+    /// Whether the reference `{`..`}` at `open`..`close` of a string names a
+    /// file that can be read. A string with braces often holds no include (a
+    /// JSON text, a regular expression), so one that names no file stays text
+    /// and is not reported, and so does `\{`. Changes nothing in the run.
+    fn string_include_names_a_file(
+        &self,
+        source: &str,
+        open: usize,
+        close: usize,
+        args: &[String],
+    ) -> bool {
+        let backslashes = source.as_bytes()[..open]
+            .iter()
+            .rev()
+            .take_while(|&&b| b == b'\\')
+            .count();
+        if backslashes % 2 == 1 {
+            return false;
+        }
+        let mut name = written_include_name(source[open + 1..close].trim_start());
+        if name.contains('{') {
+            if positional_expansion_len(&name, args) > MAX_STRING_INCLUDE_NAME {
+                return false;
+            }
+            let filled = expand_positional_refs(&name, args);
+            let Some(filled) = self.fill_include_name(&filled) else {
+                return false;
+            };
+            name = parse_include_name(&filled);
+        }
+        // Nothing, `.`, `..` or `/`: no file, and a read of a directory.
+        if std::path::Path::new(&name).file_name().is_none() {
+            return false;
+        }
+        let Some(path) = self.fs.resolve_include(self.include_paths, &name) else {
+            return false;
+        };
+        // A directory resolves too, and cannot be read.
+        match self.fs.read(&path) {
+            Ok(_) => true,
+            Err(error) => oxabl_workspace::is_encrypted(&error),
+        }
+    }
+
+    /// `name` with each defined `{&name}` filled in and each other one empty.
+    /// `None` when it grows past any file name.
+    fn fill_include_name(&self, name: &str) -> Option<String> {
+        let mut out = String::new();
+        let mut rest = name;
+        while let Some(open) = rest.find("{&") {
+            let Some(close) = rest[open..].find('}') else {
+                break;
+            };
+            out.push_str(&rest[..open]);
+            let variable = rest[open + 2..open + close].trim_ascii_end();
+            if let Some(value) = self.vars.get(variable) {
+                out.push_str(value);
+            }
+            if out.len() > MAX_STRING_INCLUDE_NAME {
+                return None;
+            }
+            rest = &rest[open + close + 1..];
+        }
+        out.push_str(rest);
+        Some(out)
+    }
+
+    /// Expand the include that a string writes from `at` to `ref_end`. The
+    /// compiler writes a line break and a space after the text of an include.
+    /// Its lexer drops the line break from a string, so only the space is part
+    /// of the value, and only the space is added here, inside the node of the
+    /// include.
+    fn expand_string_include(
+        &mut self,
+        Place { file, source, at }: Place<'_>,
+        ref_end: usize,
+        expansion: Expansion<'_>,
+        (chunk_start, nodes): (&mut u32, &mut Vec<SpanNode>),
+    ) {
+        let start = u32::try_from(at).unwrap_or(u32::MAX);
+        let end = u32::try_from(ref_end).unwrap_or(u32::MAX);
+        if start > *chunk_start {
+            nodes.push(SpanNode::Chunk {
+                file,
+                start: *chunk_start,
+                end: start,
+            });
+        }
+        *chunk_start = end;
+        let site = FileSpan {
+            file,
+            span: Span { start, end },
+        };
+        let reference = IncludeReference {
+            site,
+            raw_inner: source[at + 1..ref_end - 1].trim_start(),
+            place: (source, at),
+            keep_as_text: None,
+        };
+        let before = nodes.len();
+        self.expand_include_reference(reference, expansion, nodes);
+        if let Some(SpanNode::Include {
+            path: Some(_),
+            children,
+            ..
+        }) = nodes[before..].last_mut()
+        {
+            let space = self.next_file_id();
+            self.sources.push((space, Arc::from(" ")));
+            children.push(SpanNode::Include {
+                site: FileSpan {
+                    file: space,
+                    span: Span { start: 0, end: 0 },
+                },
+                path: None,
+                children: vec![SpanNode::Chunk {
+                    file: space,
+                    start: 0,
+                    end: 1,
+                }],
+            });
+        }
+    }
+
     /// Expand the include reference `reference` and push its node.
     fn expand_include_reference(
         &mut self,
@@ -2930,6 +3073,9 @@ impl ProcessContext<'_> {
         Some((path, children))
     }
 }
+
+/// No include name that a string writes is longer.
+const MAX_STRING_INCLUDE_NAME: usize = 4096;
 
 /// State for tracking `&IF`/`&ELSEIF`/`&ELSE`/`&ENDIF` nesting.
 struct IfState {
@@ -4004,7 +4150,7 @@ fn open_depth(tail: &str) -> usize {
 ///
 /// `{&name}` and `{1}` are decided before this is asked, and a `{` followed by
 /// whitespace and then `&` or a digit is neither.
-fn include_ref_start(bytes: &[u8], open: usize) -> bool {
+pub(crate) fn include_ref_start(bytes: &[u8], open: usize) -> bool {
     let first = bytes[open + 1..]
         .iter()
         .find(|b| !b.is_ascii_whitespace())
@@ -4774,14 +4920,14 @@ mod tests {
     }
 
     #[test]
-    fn spaced_include_reference_in_string_stays_literal() {
+    fn spaced_include_reference_in_string_is_expanded() {
         let fs = make_fs(&[("/inc/a.i", "A")]);
         let include_paths = vec![PathBuf::from("/inc")];
         let pp = Preprocessor::new(&fs, &include_paths);
         let source = "MESSAGE '{ a.i }'.";
         let result = pp.process(FileId::new(1), source).unwrap();
 
-        assert_eq!(&*result.to_text(), source);
+        assert_eq!(&*result.to_text(), "MESSAGE 'A '.");
     }
 
     #[test]
@@ -5915,16 +6061,15 @@ mod tests {
     }
 
     #[test]
-    fn include_ref_in_string_not_expanded() {
-        // Include references inside string literals stay literal text.
+    fn include_ref_in_string_is_expanded() {
         let fs = make_fs(&[("/inc/foo.i", "EXPANDED")]);
         let include_paths = vec![PathBuf::from("/inc")];
         let pp = Preprocessor::new(&fs, &include_paths);
         let source = "MESSAGE '{foo.i}'.";
         let result = pp.process(FileId::new(1), source).unwrap();
 
-        assert_eq!(&*result.to_text(), "MESSAGE '{foo.i}'.");
-        assert!(result.dependencies.is_empty());
+        assert_eq!(&*result.to_text(), "MESSAGE 'EXPANDED '.");
+        assert_eq!(result.dependencies.len(), 1);
     }
 
     #[test]

@@ -268,6 +268,11 @@ struct SeenUnits {
 }
 
 impl SeenUnits {
+    /// Count `unit` as a unit that names `table`, with no read and no write.
+    fn name(&mut self, counts: &mut UsageCounts, key: (TableId, Option<u16>, u32)) {
+        counts.units += u32::from(self.any.insert(key));
+    }
+
     /// Count the use of `table` (and `field`) by `unit` in `counts`.
     fn count(&mut self, counts: &mut UsageCounts, key: (TableId, Option<u16>, u32), write: bool) {
         counts.units += u32::from(self.any.insert(key));
@@ -275,6 +280,29 @@ impl SeenUnits {
             counts.write += u32::from(self.write.insert(key));
         } else {
             counts.read += u32::from(self.read.insert(key));
+        }
+    }
+}
+
+/// The [`EffectUsage::operation`] of a name of a table that no statement on
+/// its records holds: a data source, a parameter buffer, `LIKE`.
+pub const NAMES_OPERATION: &str = "names";
+
+/// The rows of one unit of one part that use one table.
+struct UnitGroup {
+    part: u32,
+    unit: u32,
+    effects: Vec<RowRef>,
+    names: Vec<RowRef>,
+}
+
+impl UnitGroup {
+    fn new(part: u32, unit: u32) -> UnitGroup {
+        UnitGroup {
+            part,
+            unit,
+            effects: Vec::new(),
+            names: Vec::new(),
         }
     }
 }
@@ -339,7 +367,9 @@ impl UsageIndex {
                 slots.entry(row.table).or_default().records.push(at_row(at));
             }
             for (at, row) in rows(&part.tables) {
-                slots.entry(row.table).or_default().tables.push(at_row(at));
+                let slot = slots.entry(row.table).or_default();
+                slot.tables.push(at_row(at));
+                seen.name(&mut slot.counts, (row.table, None, row.unit));
             }
             for (at, _) in rows(&part.unknowns) {
                 unknowns.push(at_row(at));
@@ -355,8 +385,8 @@ impl UsageIndex {
         }
     }
 
-    /// How many units use `table`: the units that have an effect on it or name
-    /// one of its fields. Zero for a table no statement touches.
+    /// How many units use `table`: the units that have an effect on it, name it
+    /// or name one of its fields. Zero for a table no unit uses.
     pub fn table_counts(&self, table: TableId) -> UsageCounts {
         self.slots
             .get(&table)
@@ -541,29 +571,20 @@ impl UsageIndex {
         window: Window,
     ) -> Option<TableUsage> {
         let def = schema.get_by_id(table)?;
-        let rows: &[RowRef] = self.slots.get(&table).map_or(&[], |slot| &slot.effects);
-        // The effects of one unit are next to each other: a part lists them
-        // unit by unit.
-        let mut groups: Vec<(u32, u32, usize, usize)> = Vec::new();
-        for (at, row) in rows.iter().enumerate() {
-            let unit = self.part(*row).effects[row.row as usize].unit;
-            match groups.last_mut() {
-                Some((part, held, _, end)) if *part == row.part && *held == unit => *end = at + 1,
-                _ => groups.push((row.part, unit, at, at + 1)),
-            }
-        }
-        groups.sort_by(|a, b| self.compare_units((a.0, a.1), (b.0, b.1)));
+        let groups = self.unit_groups(table);
         let total = groups.len();
         let units = groups
             .iter()
             .skip(window.offset)
             .take(window.limit)
-            .map(|&(part, unit, from, to)| UnitUsage {
-                root: self.root_of(part).to_path_buf(),
-                unit: self.unit_label(part, unit),
-                effects: rows[from..to]
+            .map(|group| UnitUsage {
+                root: self.root_of(group.part).to_path_buf(),
+                unit: self.unit_label(group.part, group.unit),
+                effects: group
+                    .effects
                     .iter()
                     .map(|row| self.effect_usage(schema, table, *row))
+                    .chain(group.names.iter().map(|row| self.name_usage(*row)))
                     .collect(),
             })
             .collect();
@@ -572,6 +593,92 @@ impl UsageIndex {
             units: Page { rows: units, total },
             gaps: self.gaps(MAX_GAPS),
         })
+    }
+
+    /// The units that use `table` with a statement or with its name, in the
+    /// order of [`Self::compare_units`].
+    fn unit_groups(&self, table: TableId) -> Vec<UnitGroup> {
+        let Some(slot) = self.slots.get(&table) else {
+            return Vec::new();
+        };
+        let place = |row: RowRef| self.part(row).effects[row.row as usize].place;
+        let name_row = |row: RowRef| &self.part(row).tables[row.row as usize];
+        let mut groups: Vec<UnitGroup> = Vec::new();
+        let mut group_of: FxHashMap<(u32, u32), usize> = FxHashMap::default();
+        // The effects of one unit are next to each other: a part lists them
+        // unit by unit.
+        for row in &slot.effects {
+            let unit = self.part(*row).effects[row.row as usize].unit;
+            match groups.last_mut() {
+                Some(group) if group.part == row.part && group.unit == unit => {
+                    group.effects.push(*row);
+                }
+                _ => {
+                    group_of.insert((row.part, unit), groups.len());
+                    let mut group = UnitGroup::new(row.part, unit);
+                    group.effects.push(*row);
+                    groups.push(group);
+                }
+            }
+        }
+        // The spans of the statements of each unit, by file and start, with the
+        // furthest end so far: a name inside one is that statement's use.
+        let spans: Vec<Vec<(u16, u32, u32)>> = groups
+            .iter()
+            .map(|group| {
+                let mut spans: Vec<(u16, u32, u32)> = group
+                    .effects
+                    .iter()
+                    .map(|row| place(*row))
+                    .map(|p| (p.file, p.start, p.end))
+                    .collect();
+                spans.sort_unstable();
+                for at in 1..spans.len() {
+                    if spans[at - 1].0 == spans[at].0 {
+                        spans[at].2 = spans[at].2.max(spans[at - 1].2);
+                    }
+                }
+                spans
+            })
+            .collect();
+        for row in &slot.tables {
+            let name = name_row(*row);
+            let key = (row.part, name.unit);
+            if let Some(&at) = group_of.get(&key)
+                && let Some(spans) = spans.get(at)
+            {
+                let next =
+                    spans.partition_point(|s| (s.0, s.1) <= (name.place.file, name.place.start));
+                let held = next.checked_sub(1).and_then(|at| spans.get(at));
+                if matches!(held, Some(s) if s.0 == name.place.file && s.2 >= name.place.end) {
+                    continue;
+                }
+            }
+            let at = *group_of.entry(key).or_insert_with(|| {
+                groups.push(UnitGroup::new(row.part, name.unit));
+                groups.len() - 1
+            });
+            groups[at].names.push(*row);
+        }
+        for group in &mut groups {
+            group.names.sort_by_key(|row| name_row(*row).place.start);
+        }
+        groups.sort_by(|a, b| self.compare_units((a.part, a.unit), (b.part, b.unit)));
+        groups
+    }
+
+    /// A name of the table that no statement on its records holds.
+    fn name_usage(&self, at: RowRef) -> EffectUsage {
+        let row = &self.part(at).tables[at.row as usize];
+        EffectUsage {
+            operation: NAMES_OPERATION,
+            lock: None,
+            read: None,
+            shape: String::new(),
+            access: None,
+            fields: None,
+            place: self.place(at.part, row.place),
+        }
     }
 
     /// The order of two units: root path, then position of the unit.

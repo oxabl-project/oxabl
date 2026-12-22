@@ -1507,7 +1507,7 @@ END CLASS.
         s = s + \"<script>~{~{~{TEMPLATE_gridsetup~}~}~}</script>\".
         s = s + \"<style> #x ~{ max-width:980px; ~} </style>\".
         s = s + '~{~{REPEAT_periods~}~}'.
-        s = s + \"{file.i} { {\".
+        s = s + \"~{file.i} {} { =\".
         RETURN s.
     END METHOD.
 END CLASS.
@@ -1515,6 +1515,20 @@ END CLASS.
         );
         assert_eq!(member_names(&facts, "orders.built"), ["y"]);
         assert!(members_complete(&facts, "orders.built"));
+    }
+
+    #[test]
+    fn an_include_in_a_string_leaves_the_list_open() {
+        let facts = index_file(
+            FILE,
+            "CLASS orders.built:
+    METHOD PRIVATE VOID y():
+        MESSAGE \"{file.i}\".
+    END METHOD.
+END CLASS.
+",
+        );
+        assert!(!members_complete(&facts, "orders.built"));
     }
 
     #[test]

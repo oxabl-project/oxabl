@@ -1,7 +1,8 @@
 //! Include references read as `COMPILE ... PREPROCESS` reads them (OpenEdge
 //! 12.8.9). Each expected text is the compiler's output for the source. The
-//! compiler also writes a line break and a space after the text of an include;
-//! oxabl does not, so the expected texts leave them out.
+//! compiler also writes a line break and a space after the text of an include.
+//! oxabl writes only the space, and only after an include in a string, so the
+//! other expected texts leave both out.
 //!
 //! The reference ends at the first `}`, also inside double or single quotes,
 //! and a `~` escapes the next byte, so `~}` does not end it. In the arguments,
@@ -16,7 +17,7 @@ use std::path::PathBuf;
 
 use oxabl_common::FileId;
 use oxabl_preprocessor::{PreprocessedFile, Preprocessor, TextLossKind};
-use oxabl_workspace::InMemoryFileSystem;
+use oxabl_workspace::{FileSystem, InMemoryFileSystem, ObservingFileSystem, RealFileSystem};
 
 const PROBE: &str = "LINE-{1}: one=<{2}> two=<{3}> three=<{4}>";
 const NAMED: &str = "n=<{&n}> 1=<{1}> 2=<{2}>";
@@ -800,4 +801,107 @@ fn defined_is_3_for_the_scoped_name_below_an_argument() {
         "&SCOPED-DEFINE x s\n{/inc/p19.i &x=zzz}",
         "MESSAGE \"B-D3[s]\".\nMESSAGE \"P-D2[zzz]\".\n",
     );
+}
+
+const IN_STRING: [(&str, &str); 4] = [
+    ("/inc/x.i", "abc"),
+    ("/inc/p.i", "<{1}|{2}>"),
+    ("/inc/q.i", "a\". c = \"b"),
+    ("/inc/e.i", ""),
+];
+
+/// A string keeps the space the compiler writes after an include, because it
+/// is part of the value there.
+#[test]
+fn an_include_reference_in_a_string_is_expanded() {
+    for (source, expected) in [
+        ("c = \"<{x.i}>\".", "c = \"<abc >\"."),
+        ("c = '<{x.i}>'.", "c = '<abc >'."),
+        ("c = \"<{ x.i }>\".", "c = \"<abc >\"."),
+        ("c = \"<{  x.i}>\".", "c = \"<abc >\"."),
+        ("c = \"<{x.i /* c */}>\".", "c = \"<abc >\"."),
+        ("c = '{\"x.i\"}'.", "c = 'abc '."),
+        ("c = \"<{x.i}{x.i}>\".", "c = \"<abc abc >\"."),
+        ("c = \"<{e.i}>\".", "c = \"< >\"."),
+        ("c = \"<{p.i one two}>\".", "c = \"<<one|two> >\"."),
+        ("c = '<{p.i \"one two\" z}>'.", "c = '<<one two|z> >'."),
+        ("c = \"<{p.i \"one two\" z}>\".", "c = \"<<one two|z> >\"."),
+        ("c = \"<{p.i one\ntwo}>\".", "c = \"<<one|two> >\"."),
+        ("c = \"<~~{x.i}>\".", "c = \"<~~abc >\"."),
+        ("c = \"{q.i}\".", "c = \"a\". c = \"b \"."),
+        ("c = \"<{x.i /*}>\".\n/* */", "c = \"<abc >\".\n/* */"),
+        ("c = \"<{x.i // c}>\".", "c = \"<abc >\"."),
+        ("c = \"<{x.i /* } */}>\".", "c = \"<abc  */}>\"."),
+        ("c = \"<{p.i a'b}>\".", "c = \"<<a'b|> >\"."),
+        ("c = \"<{p.i &n=1}>\".", "c = \"<<1|> >\"."),
+        ("&SCOPED-DEFINE f x\nc = \"<{{&f}.i}>\".", "c = \"<abc >\"."),
+        ("&SCOPED-DEFINE Y def\nc = \"<{&Y}>\".", "c = \"<def>\"."),
+    ] {
+        let result = preprocess_with(source, &IN_STRING);
+        assert_eq!(&*result.to_text(), expected, "for {source:?}");
+        assert!(result.diagnostics.is_empty(), "for {source:?}");
+    }
+}
+
+#[test]
+fn an_include_in_a_string_is_a_dependency_of_the_file() {
+    let result = preprocess_with("c = \"{x.i}\".", &IN_STRING);
+    let paths: Vec<_> = result.resolved_includes.iter().map(|i| &i.path).collect();
+    assert_eq!(paths, [&PathBuf::from("/inc/x.i")]);
+}
+
+/// The compiler rejects most of these (error 293 or 374) and reads `{}` as
+/// nothing; `~{` and `\{` it keeps. oxabl reads no include in any of them, so
+/// none of them is a new finding.
+#[test]
+fn a_string_with_braces_that_name_no_file_stays_as_written() {
+    for string in [
+        "\"<~{x.i}>\"",
+        "\"<\\{x.i}>\"",
+        "'{\"a\":1}'",
+        "\"{\"\"a\"\":1}\"",
+        "'{ \"a\": 1 }'",
+        "'{\"\":1}'",
+        "\"[a-z]{2,3}\"",
+        "\"[a-z]{,3}\"",
+        "\"a{0}b\"",
+        "\"body { color: red; }\"",
+        "\"{3F2504E0-4F89}\"",
+        "\"a { b\"",
+        "\"{\"",
+        "\"{}\"",
+        "\"{ }\"",
+        "\"{{name}}\"",
+        "\"{nosuch.i}\"",
+    ] {
+        let source = format!("c = {string}.");
+        let result = preprocess_with(&source, &IN_STRING);
+        assert_eq!(&*result.to_text(), source);
+        assert!(result.diagnostics.is_empty(), "for {source:?}");
+        assert!(result.unresolved_includes.is_empty(), "for {source:?}");
+        assert!(result.resolved_includes.is_empty(), "for {source:?}");
+    }
+}
+
+#[test]
+fn an_include_in_a_string_of_a_branch_not_taken_is_not_read() {
+    let source = "&IF FALSE &THEN\nc = \"{x.i}\".\n&ENDIF\n";
+    let result = preprocess_with(source, &IN_STRING);
+    assert_eq!(&*result.to_text(), "");
+    assert!(result.resolved_includes.is_empty());
+}
+
+/// A directory read would be kept as an input of the result.
+#[test]
+fn a_string_that_can_only_name_a_directory_reads_nothing() {
+    let fs = ObservingFileSystem::new(RealFileSystem);
+    let paths = [PathBuf::from(env!("CARGO_MANIFEST_DIR"))];
+    let seen = fs
+        .observe(&mut || {
+            Preprocessor::new(&fs, &paths)
+                .process(FileId::new(1), "c = \"{.} {..} {/}\".")
+                .unwrap();
+        })
+        .unwrap();
+    assert!(seen.read().is_empty(), "{:?}", seen.read());
 }

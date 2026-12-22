@@ -93,12 +93,13 @@ fn bench_passes(c: &mut Criterion, name: &str, source: &str) {
     // passes before them, after one warm-up run of all three.
     {
         let (tree, mut symbols, _d, rev) = declare_pass(program, &ctx);
-        let (refs, mut types, _rd) = resolve_pass(program, &ctx, &tree, &mut symbols, rev);
+        let (refs, mut types, _rd, _lookups) =
+            resolve_pass(program, &ctx, &tree, &mut symbols, rev);
         drop(check_pass(
             program, &ctx, &tree, &symbols, &refs, &mut types,
         ));
         let (tree, mut symbols, _d, rev) = declare_pass(program, &ctx);
-        let ((refs, mut types, _rd), usage) =
+        let ((refs, mut types, _rd, _lookups), usage) =
             alloc::measure(|| resolve_pass(program, &ctx, &tree, &mut symbols, rev));
         report(&format!("semantic/large/{name}/resolve"), usage);
         let (_, usage) =
@@ -130,7 +131,8 @@ fn bench_passes(c: &mut Criterion, name: &str, source: &str) {
         b.iter_batched(
             || {
                 let (tree, mut symbols, _d, rev) = declare_pass(program, &ctx);
-                let (refs, types, _rd) = resolve_pass(program, &ctx, &tree, &mut symbols, rev);
+                let (refs, types, _rd, _lookups) =
+                    resolve_pass(program, &ctx, &tree, &mut symbols, rev);
                 (tree, symbols, refs, types)
             },
             |(tree, symbols, refs, mut types)| {

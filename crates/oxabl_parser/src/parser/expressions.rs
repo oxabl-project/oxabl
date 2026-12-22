@@ -714,15 +714,12 @@ impl Parser<'_> {
             // CAN-FIND([FIRST|LAST] table [WHERE expr] [lock] [NO-ERROR])
             // Boolean expression that checks if a record matching the phrase exists.
             Kind::CanFind => self.parse_can_find_primary(),
-            // LOCKED [table] / LOCKED(table) — checks if a record is exclusively locked.
-            // ABL allows both parenthesized and bare forms.
-            Kind::Locked => self.parse_locked_primary(),
             // AVAILABLE [table] / AVAILABLE(table) — built-in record-availability predicate.
             // ABL allows both parenthesized and bare forms, e.g.:
             //   IF AVAILABLE order THEN ...
             //   IF AVAILABLE(order) THEN ...
-            // CURRENT-CHANGED takes its record the same way.
-            Kind::Available | Kind::Ambiguous | Kind::CurrentChanged => {
+            // AMBIGUOUS, LOCKED and CURRENT-CHANGED take their record the same way.
+            Kind::Available | Kind::Ambiguous | Kind::Locked | Kind::CurrentChanged => {
                 self.parse_record_predicate_primary()
             }
             // TEMP-TABLE name[:attr] / BUFFER name[:attr] / FRAME name[:attr] / BROWSE name[:attr]
@@ -1214,31 +1211,6 @@ impl Parser<'_> {
             where_clause,
             no_error,
         ))
-    }
-
-    fn parse_locked_primary(&mut self) -> ParseResult<ExprId> {
-        let token = self.advance();
-        let name = Identifier {
-            span: tok_span(&token),
-            name: self.intern(token.slice(self.source)),
-        };
-        if self.check(Kind::LeftParen) {
-            return self.parse_function_call(name);
-        }
-        // Bare form: LOCKED table — parse the table name as the sole argument
-        let arg_token = self.advance();
-        let arg_span = tok_span(&arg_token);
-        let arg_name = Identifier {
-            span: arg_span,
-            name: self.intern(arg_token.slice(self.source)),
-        };
-        let arg_expr = self.spanned_expr(
-            arg_span.start,
-            arg_span.end,
-            ExpressionKind::Identifier(arg_name),
-        );
-        let arguments = self.push_expr_list(&[arg_expr]);
-        Ok(self.expr(ExpressionKind::FunctionCall { name, arguments }))
     }
 
     fn parse_record_predicate_primary(&mut self) -> ParseResult<ExprId> {

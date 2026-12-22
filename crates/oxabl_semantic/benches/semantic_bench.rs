@@ -60,14 +60,14 @@ fn bench_fixture_with(
         b.iter_batched(
             || declare_pass(program, &ctx),
             |(tree, mut symbols, _diags, rev)| {
-                let (refs, types, rd) = resolve_pass(
+                let (refs, types, rd, lookups) = resolve_pass(
                     black_box(program),
                     black_box(&ctx),
                     &tree,
                     &mut symbols,
                     rev,
                 );
-                black_box((tree, symbols, refs, types, rd));
+                black_box((tree, symbols, refs, types, rd, lookups));
             },
             criterion::BatchSize::SmallInput,
         )
@@ -78,7 +78,8 @@ fn bench_fixture_with(
         b.iter_batched(
             || {
                 let (tree, mut symbols, _d, rev) = declare_pass(program, &ctx);
-                let (refs, types, _rd) = resolve_pass(program, &ctx, &tree, &mut symbols, rev);
+                let (refs, types, _rd, _lookups) =
+                    resolve_pass(program, &ctx, &tree, &mut symbols, rev);
                 (tree, symbols, refs, types)
             },
             |(tree, symbols, refs, mut types)| {
@@ -162,14 +163,14 @@ fn bench_schema_heavy(
         b.iter_batched(
             || declare_pass(program, &ctx),
             |(tree, mut symbols, _diags, rev)| {
-                let (refs, types, rd) = resolve_pass(
+                let (refs, types, rd, lookups) = resolve_pass(
                     black_box(program),
                     black_box(&ctx),
                     &tree,
                     &mut symbols,
                     rev,
                 );
-                black_box((tree, symbols, refs, types, rd));
+                black_box((tree, symbols, refs, types, rd, lookups));
             },
             criterion::BatchSize::SmallInput,
         )

@@ -11,7 +11,8 @@ use oxabl_effects::{
 use oxabl_index::search::normalize_lexically;
 use oxabl_schema::{Schema, TableId, fold_atom};
 use oxabl_scope::{Lock, Table};
-use rustc_hash::FxHashMap;
+use oxabl_semantic::{Named, SemanticLookup};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
     AccessRow, EffectRow, FieldListRow, FieldRow, FieldSetRow, FileUsage, GapKind, JoinRow,
@@ -21,8 +22,9 @@ use super::{
 
 impl FileUsage {
     /// The rows of the file at `root`, from `effects` (made over the expansion
-    /// of the file's text) and `expanded`, which places each span in the file
-    /// that wrote it. An include whose text is missing from the expansion makes
+    /// of the file's text), the written names `lookups` of its semantic pass,
+    /// which add the names that no effect reports, and `expanded`, which places
+    /// each span in the file that wrote it. An include whose text is missing from the expansion makes
     /// a gap of the file: the missing text can use any table. A parse that
     /// recovered from an error is the same, and the caller who knows it says
     /// so with [`FileUsage::note_recovered_parse`].
@@ -31,6 +33,7 @@ impl FileUsage {
         expanded: &ExpandedFile,
         effects: &FileEffects,
         schema: &Schema,
+        lookups: &[SemanticLookup],
     ) -> FileUsage {
         let out = FileUsage {
             files: vec![root.to_path_buf()],
@@ -46,9 +49,10 @@ impl FileUsage {
         };
         builder.units(effects);
         builder.file_gaps();
-        builder.fields(effects);
+        builder.fields(effects, lookups);
         builder.records(effects);
-        builder.table_names(effects);
+        builder.table_names(effects, lookups);
+        builder.skipped_names(effects, lookups);
         builder.out
     }
 
@@ -349,7 +353,7 @@ impl<'a> Builder<'a> {
 
     /// The field uses, grouped by unit with the order of the source kept
     /// within a unit.
-    fn fields(&mut self, effects: &FileEffects) {
+    fn fields(&mut self, effects: &FileEffects, lookups: &[SemanticLookup]) {
         let mut found: Vec<FieldRow> = Vec::new();
         let mut spellings: Vec<(u32, Box<str>)> = Vec::new();
         for field_use in effects.field_uses() {
@@ -388,7 +392,58 @@ impl<'a> Builder<'a> {
                 written_len: u16::try_from(written.len()).unwrap_or(u16::MAX),
             });
         }
+        self.field_names(effects, lookups, &mut found, &mut spellings);
         self.group_fields(found, spellings);
+    }
+
+    /// Add to `found` the fields that a declaration or a trigger header names.
+    fn field_names(
+        &mut self,
+        effects: &FileEffects,
+        lookups: &[SemanticLookup],
+        found: &mut Vec<FieldRow>,
+        spellings: &mut Vec<(u32, Box<str>)>,
+    ) {
+        let mut seen: FxHashSet<(u32, u32)> = found
+            .iter()
+            .map(|row| (row.place.file.into(), row.place.start))
+            .collect();
+        let schema = self.schema;
+        for lookup in lookups {
+            let Named::Field(field) = lookup.named else {
+                continue;
+            };
+            let Some(row) = schema
+                .get_by_id(lookup.table)
+                .and_then(|table| table.fields.get(usize::from(field)))
+            else {
+                continue;
+            };
+            if !self.room_for(found.len()) {
+                break;
+            }
+            let unit = unit_at(effects, lookup.span);
+            let Some(place) = self.place_or_gap(unit, lookup.span, GapKind::UnplacedName) else {
+                continue;
+            };
+            if !seen.insert((place.file.into(), place.start)) {
+                continue;
+            }
+            let written = self.text(lookup.span);
+            if Some(written) != row.display_name.get(..written.len()) {
+                spellings.push((row_id(found.len()), Box::from(written)));
+            }
+            found.push(FieldRow {
+                unit,
+                table: lookup.table,
+                field,
+                place,
+                write: false,
+                abbreviated: written.len() < row.display_name.len(),
+                qualified: place_text_before(self.expanded.text.as_bytes(), lookup.span) == b'.',
+                written_len: u16::try_from(written.len()).unwrap_or(u16::MAX),
+            });
+        }
     }
 
     /// Whether another row fits when `pending` rows are not yet counted.
@@ -469,7 +524,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn table_names(&mut self, effects: &FileEffects) {
+    fn table_names(&mut self, effects: &FileEffects, lookups: &[SemanticLookup]) {
         for name in effects.table_name_uses() {
             let unit = u32::try_from(name.unit.index()).unwrap_or(u32::MAX);
             let Some(table) = self.named_table(&name.table) else {
@@ -481,22 +536,110 @@ impl<'a> Builder<'a> {
             let Some(place) = self.place_or_gap(unit, name.at, GapKind::UnplacedName) else {
                 continue;
             };
-            let written: Box<str> = Box::from(self.text(name.at));
-            let written_len = u16::try_from(written.len()).unwrap_or(u16::MAX);
-            if *written != *name.table.get(..written.len()).unwrap_or_default() {
-                let row = row_id(self.out.tables.len());
-                self.out.spellings.push((Spelling::Table(row), written));
+            self.table_name((unit, table, place), name.at, &name.table, name.abbreviated);
+        }
+        // The names that no effect reports, one row for each place.
+        let mut seen: FxHashSet<(u32, u32)> = self
+            .out
+            .tables
+            .iter()
+            .map(|row| (row.place.file.into(), row.place.start))
+            .collect();
+        let schema = self.schema;
+        for lookup in lookups {
+            let Named::Table = lookup.named else {
+                continue;
+            };
+            let Some(row) = schema.get_by_id(lookup.table) else {
+                continue;
+            };
+            if !self.room() {
+                return;
             }
-            self.out.tables.push(TableNameRow {
-                unit,
-                table,
-                place,
-                abbreviated: name.abbreviated,
-                written_len,
-            });
+            let unit = unit_at(effects, lookup.span);
+            let Some(place) = self.place_or_gap(unit, lookup.span, GapKind::UnplacedName) else {
+                continue;
+            };
+            if !seen.insert((place.file.into(), place.start)) {
+                continue;
+            }
+            let written = usize::try_from(lookup.span.end - lookup.span.start).unwrap_or(0);
+            let abbreviated = written < row.display_name.len();
+            let named = (unit, lookup.table, place);
+            self.table_name(named, lookup.span, &row.display_name, abbreviated);
         }
         self.out.spellings.sort();
     }
+
+    fn table_name(
+        &mut self,
+        (unit, table, place): (u32, TableId, UsagePlace),
+        at: Span,
+        schema_name: &str,
+        abbreviated: bool,
+    ) {
+        let written: Box<str> = Box::from(self.text(at));
+        let written_len = u16::try_from(written.len()).unwrap_or(u16::MAX);
+        if *written != *schema_name.get(..written.len()).unwrap_or_default() {
+            let row = row_id(self.out.tables.len());
+            self.out.spellings.push((Spelling::Table(row), written));
+        }
+        self.out.tables.push(TableNameRow {
+            unit,
+            table,
+            place,
+            abbreviated,
+            written_len,
+        });
+    }
+
+    /// A gap for each table that only skipped text names and no row places
+    /// there: the rows cannot say how the table is used. A row of the part
+    /// after the `.` places `table.field` and `db.table`.
+    fn skipped_names(&mut self, effects: &FileEffects, lookups: &[SemanticLookup]) {
+        let skipped = lookups
+            .iter()
+            .filter(|lookup| lookup.named == Named::SkippedTable);
+        let mut seen: Option<FxHashSet<(u32, u32)>> = None;
+        for lookup in skipped {
+            let seen = seen.get_or_insert_with(|| {
+                let tables = self.out.tables.iter().map(|row| row.place);
+                let fields = self.out.fields.iter().map(|row| row.place);
+                tables
+                    .chain(fields)
+                    .map(|place| (place.file.into(), place.start))
+                    .collect()
+            });
+            if !self.room() {
+                return;
+            }
+            let place = self.place(lookup.span);
+            let dotted = self.expanded.text.as_bytes().get(lookup.span.end as usize) == Some(&b'.');
+            let covered = place.is_some_and(|p| {
+                (dotted && seen.contains(&(p.file.into(), p.end.saturating_add(1))))
+                    || !seen.insert((p.file.into(), p.start))
+            });
+            if covered {
+                continue;
+            }
+            self.out.unknowns.push(UnknownRow {
+                unit: unit_at(effects, lookup.span),
+                kind: GapKind::SkippedStatement,
+                place: place.unwrap_or(UsagePlace::NONE),
+            });
+        }
+    }
+}
+
+/// The innermost unit of `effects` that holds `span`, or the first one.
+fn unit_at(effects: &FileEffects, span: Span) -> u32 {
+    let holding = effects
+        .units()
+        .iter()
+        .enumerate()
+        .filter(|(_, unit)| unit.span.start <= span.start && span.end <= unit.span.end)
+        .min_by_key(|(_, unit)| unit.span.end - unit.span.start);
+    holding.map_or(0, |(at, _)| row_id(at))
 }
 
 /// The byte before `span` in `text`, or 0 at the start.

@@ -148,7 +148,7 @@ fn print_usage(fixture: &Fixture, pass: Pass, used: Usage) {
 #[inline(never)]
 fn warm_resolve(program: oxabl_ast::StmtList, ctx: &AnalysisContext<'_>) {
     let (tree, mut symbols, _diagnostics, revision) = declare_pass(program, ctx);
-    let (references, types, _) = resolve_pass(program, ctx, &tree, &mut symbols, revision);
+    let (references, types, ..) = resolve_pass(program, ctx, &tree, &mut symbols, revision);
     std::hint::black_box((&references, &types, &symbols));
 }
 
