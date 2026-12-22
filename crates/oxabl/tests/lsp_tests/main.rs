@@ -86,6 +86,7 @@ mod open_burst_lsp;
 mod outline_includes_lsp;
 mod outline_lsp;
 mod quick_fix_lsp;
+mod quoted_class_name_lsp;
 mod range_formatting_lsp;
 mod read_only_lsp;
 mod reference_lens_lsp;

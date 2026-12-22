@@ -7233,20 +7233,25 @@ impl Parser<'_> {
     fn parse_using(&mut self) -> ParseResult<StmtId> {
         self.advance(); // consume USING
 
-        // Build the type name from dotted identifiers
-        if !Self::can_be_identifier(self.peek().kind) {
+        // Build the type name from dotted identifiers. The whole name or its
+        // first part can be quoted: `USING "ap.*".`, `USING "ap".*.`.
+        let quoted = self.parse_quoted_class_name();
+        if quoted.is_none() && !Self::can_be_identifier(self.peek().kind) {
             return Err(ParseError {
                 message: "Expected type name after USING".to_string(),
                 span: self.current_span(),
             });
         }
 
-        let first_token = self.advance();
-        let mut type_name = first_token.slice(self.source).to_string();
+        let first_span = match quoted {
+            Some(name) => name.span,
+            None => tok_span(&self.advance()),
+        };
+        let mut type_name = self.slice(first_span.start, first_span.end).to_string();
         // Tracks the end of the name itself, so the recorded span stops before
         // any `FROM PROPATH` clause and the statement terminator.
-        let mut name_end = first_token.end;
-        let mut short_start = first_token.start;
+        let mut name_end = first_span.end;
+        let mut short_start = first_span.start;
 
         // Consume .segment parts, including .* wildcard
         while self.check(Kind::Period) {
@@ -7303,7 +7308,7 @@ impl Parser<'_> {
             id,
             type_name,
             name_span: Span {
-                start: first_token.start,
+                start: first_span.start,
                 end: name_end,
             },
             source,
@@ -8132,6 +8137,7 @@ impl Parser<'_> {
     }
 
     /// `DEFINE [access] [STATIC] [ABSTRACT] EVENT event-name SIGNATURE VOID (params...).`
+    /// or `DEFINE ... EVENT event-name DELEGATE [CLASS] type-name.`
     fn parse_define_event(
         &mut self,
         access: AccessModifier,
@@ -8142,11 +8148,24 @@ impl Parser<'_> {
 
         let name = self.parse_identifier()?;
 
-        self.expect_kind(Kind::Signature, "Expected SIGNATURE after event name")?;
-        self.expect_kind(Kind::Void, "Expected VOID after SIGNATURE")?;
-
-        // Parse parameter list using existing helper
-        let parameters = self.parse_parenthesized_params()?;
+        let delegate = if self.is_identifier_text_at(0, "delegate") {
+            self.advance(); // consume DELEGATE
+            if self.check(Kind::Class) && self.peek_at(1).kind != Kind::Period {
+                self.advance();
+            }
+            let delegate = self.parse_class_qualified_name()?;
+            self.parse_generic_type_args(); // not modelled
+            Some(delegate)
+        } else {
+            None
+        };
+        let parameters = if delegate.is_some() {
+            StmtList::EMPTY
+        } else {
+            self.expect_kind(Kind::Signature, "Expected SIGNATURE after event name")?;
+            self.expect_kind(Kind::Void, "Expected VOID after SIGNATURE")?;
+            self.parse_parenthesized_params()?
+        };
 
         self.expect_period("Expected '.' after DEFINE EVENT statement")?;
 
@@ -8155,6 +8174,7 @@ impl Parser<'_> {
             is_static,
             is_abstract,
             name,
+            delegate,
             parameters,
         }))
     }

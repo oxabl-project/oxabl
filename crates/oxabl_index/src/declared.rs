@@ -88,6 +88,20 @@ pub fn declared_header(source: &str) -> Option<Header> {
     scan(source).ok()
 }
 
+/// The header of a name written as a string (`CLASS "ap.Thing":`). The name
+/// and its span are the text between the quotes.
+fn quoted_header(source: &str, keyword: Kind, literal: Token) -> Option<Header> {
+    let written = literal.slice(source);
+    let quote = written.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let close = u32::try_from(written.rfind(quote)?).ok()?;
+    let span = literal.start + 1..literal.start + close;
+    (close > 1).then(|| Header {
+        keyword,
+        name: source[span.start as usize..span.end as usize].to_string(),
+        span,
+    })
+}
+
 /// The header, or what the source says in place of one.
 fn scan(source: &str) -> Result<Header, Declared> {
     // A lexer that starts at 0 counts the bytes it read, not the whole source,
@@ -150,10 +164,13 @@ fn scan(source: &str) -> Result<Header, Declared> {
         if is_directive(first.kind) {
             return Err(Declared::Conditional);
         }
+        let keyword = token.kind;
+        if first.kind == Kind::StringLiteral {
+            return quoted_header(source, keyword, first).ok_or(Declared::Absent);
+        }
         if !is_word(text(first)) {
             return Err(Declared::Absent);
         }
-        let keyword = token.kind;
         let start = first.start;
         let first = text(first);
         let mut name = first.to_string();
