@@ -70,7 +70,7 @@ fn a_baselined_tree_passes_and_only_a_new_finding_fails() {
     );
     let written = fs::read_to_string(root.join("b.json")).unwrap();
     let doc = json(&written);
-    assert_eq!(doc["version"], 2);
+    assert_eq!(doc["version"], 3);
     let paths: Vec<_> = doc["entries"]
         .as_array()
         .unwrap()
@@ -378,4 +378,146 @@ fn a_version_1_baseline_is_refused_with_the_fix() {
     let (exit, _, stderr) = check(root, &["src", "--baseline", "old.json"]);
     assert_eq!(exit, Some(2), "{stderr}");
     assert!(stderr.contains("--update-baseline"), "{stderr}");
+}
+
+/// A copy of `fixtures/baseline_v2`. Its `baseline.json` is a version 2 file
+/// that the released `oxabl 11.0.0` wrote over the sources beside it.
+fn version_2_workspace() -> TempDir {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/baseline_v2");
+    let dir = TempDir::new().unwrap();
+    for file in [
+        "oxabl.toml",
+        "baseline.json",
+        "inc/suffix.i",
+        "src/a.p",
+        "src/b.p",
+    ] {
+        // A checkout may turn the line ends into CRLF; the edits below match LF.
+        let text = fs::read_to_string(fixture.join(file)).unwrap();
+        write(&dir.path().join(file), &text.replace("\r\n", "\n"));
+    }
+    dir
+}
+
+const GATE: &[&str] = &["src", "--baseline", "baseline.json"];
+const UPDATE: &[&str] = &["src", "--baseline", "baseline.json", "--update-baseline"];
+
+/// Replace the one occurrence of `from` in `file`.
+fn edit(root: &Path, file: &str, from: &str, to: &str) {
+    let text = fs::read_to_string(root.join(file)).unwrap();
+    assert_eq!(text.matches(from).count(), 1, "{from:?} in {text}");
+    write(&root.join(file), &text.replace(from, to));
+}
+
+fn recorded(root: &Path) -> serde_json::Value {
+    json(&fs::read_to_string(root.join("baseline.json")).unwrap())
+}
+
+/// The run exits with `exit` and reports `want` on stderr.
+fn gate(root: &Path, args: &[&str], exit: i32, want: &str) {
+    let (got, stdout, stderr) = check(root, args);
+    assert_eq!(got, Some(exit), "{stdout}{stderr}");
+    assert!(stderr.contains(want), "want {want:?}: {stdout}{stderr}");
+}
+
+#[test]
+fn a_version_2_file_of_a_released_binary_matches_and_is_not_rewritten() {
+    let dir = version_2_workspace();
+    let root = dir.path();
+    let before = fs::read_to_string(root.join("baseline.json")).unwrap();
+    assert_eq!(recorded(root)["version"], 2);
+    gate(root, GATE, 0, "baseline: 0 new, 8 baselined, 0 stale");
+    let after = fs::read_to_string(root.join("baseline.json")).unwrap();
+    assert_eq!(after, before);
+
+    // A version 2 entry keeps matching by its own hash of the first line.
+    edit(root, "src/a.p", "\"-summary\"", "\"-totals\"");
+    gate(root, GATE, 0, "baseline: 0 new, 8 baselined, 0 stale");
+}
+
+#[test]
+fn an_update_of_a_version_2_file_keeps_every_finding_baselined() {
+    let dir = version_2_workspace();
+    let root = dir.path();
+    gate(root, UPDATE, 0, "(0 added, 0 removed)");
+    assert_eq!(recorded(root)["version"], 3);
+    assert_eq!(recorded(root)["entries"].as_array().unwrap().len(), 8);
+    gate(root, GATE, 0, "baseline: 0 new, 8 baselined, 0 stale");
+}
+
+#[test]
+fn an_edit_on_a_later_line_of_a_finding_makes_it_new() {
+    for (from, to) in [
+        // The second line of a span.
+        ("\"-summary\"", "\"-totals\""),
+        // The second of two spans that share a first line.
+        ("\"-second\"", "\"-third\""),
+        // After a `{&name}` reference.
+        ("{&folder} +\n          cKind", "{&folder} +\n          cName"),
+        // After an include reference.
+        ("{suffix.i} +\n          cKind", "{suffix.i} +\n          cName"),
+    ] {
+        let dir = version_2_workspace();
+        let root = dir.path();
+        gate(root, UPDATE, 0, "baseline: updated");
+        gate(root, GATE, 0, "baseline: 0 new, 8 baselined, 0 stale");
+        edit(root, "src/a.p", from, to);
+        gate(root, GATE, 1, "baseline: 1 new, 7 baselined, 1 stale");
+    }
+}
+
+#[test]
+fn a_partial_update_keeps_the_version_2_entries_of_other_files_matching() {
+    let dir = version_2_workspace();
+    let root = dir.path();
+    let one = ["src/a.p", "--baseline", "baseline.json", "--update-baseline"];
+    gate(root, &one, 0, "baseline: updated");
+    assert_eq!(recorded(root)["version"], 3);
+    gate(root, GATE, 0, "baseline: 0 new, 8 baselined, 0 stale");
+
+    // A second update over the same file leaves the other entry as it was.
+    gate(root, &one, 0, "(0 added, 0 removed)");
+    gate(root, GATE, 0, "baseline: 0 new, 8 baselined, 0 stale");
+}
+
+#[test]
+fn a_change_at_or_after_a_reference_makes_a_finding_new() {
+    let source = "&SCOPED-DEFINE one \"a\"\n&SCOPED-DEFINE two \"b\"\n&SCOPED-DEFINE empty\n\
+                  DEFINE VARIABLE cName AS CHARACTER NO-UNDO.\n\
+                  RUN VALUE(cName +\n  {&one}).\n\
+                  RUN VALUE(cName + {&empty}\n  \"tail\").\n\
+                  RUN VALUE(cName +\n  {tail.i}).\n";
+    for (from, to) in [
+        // The reference that ends the span.
+        ("  {&one})", "  {&two})"),
+        // After a reference that expands to nothing.
+        ("\"tail\"", "\"head\""),
+        // The include reference that ends the span.
+        ("{tail.i}", "{other.i}"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let config = "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\"inc\"]\n\
+                      [workspace.lint]\nenable = [\"strict.calls\"]\n";
+        write(&root.join("oxabl.toml"), config);
+        write(&root.join("inc/tail.i"), "\".p\"\n");
+        write(&root.join("inc/other.i"), "\".p\"\n");
+        write(&root.join("src/a.p"), source);
+        gate(root, UPDATE, 0, "(3 added, 0 removed)");
+        gate(root, GATE, 0, "baseline: 0 new, 3 baselined, 0 stale");
+        edit(root, "src/a.p", from, to);
+        gate(root, GATE, 1, "baseline: 1 new, 2 baselined, 1 stale");
+    }
+}
+
+#[test]
+fn a_crlf_checkout_matches_spans_over_several_lines() {
+    let dir = version_2_workspace();
+    let root = dir.path();
+    gate(root, UPDATE, 0, "baseline: updated");
+    for file in ["inc/suffix.i", "src/a.p", "src/b.p"] {
+        let text = fs::read_to_string(root.join(file)).unwrap();
+        write(&root.join(file), &text.replace('\n', "\r\n"));
+    }
+    gate(root, GATE, 0, "baseline: 0 new, 8 baselined, 0 stale");
 }

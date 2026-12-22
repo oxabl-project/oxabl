@@ -1,0 +1,8 @@
+[workspace]
+name = "baseline-v2"
+
+[workspace.sources]
+include_paths = ["inc"]
+
+[workspace.lint]
+enable = ["strict.calls"]

@@ -275,9 +275,9 @@ fn a_new_baseline_has_no_includers_and_the_same_version() {
     assert_eq!(exit, Some(0), "{stderr}");
     let written = fs::read_to_string(dir.path().join("new.json")).unwrap();
     assert!(!written.contains("includers"), "{written}");
-    assert_eq!(json(&written)["version"], 2);
-    // The file that an old binary wrote is the file that this one writes.
-    assert_eq!(json(&written), json(OLD_BASELINE));
+    assert_eq!(json(&written)["version"], 3);
+    // A finding on one line has the entry that an old binary wrote.
+    assert_eq!(json(&written)["entries"], json(OLD_BASELINE)["entries"]);
 }
 
 #[test]

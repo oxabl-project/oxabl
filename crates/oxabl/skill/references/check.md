@@ -75,7 +75,8 @@ oxabl check src --baseline oxabl-baseline.json
 
 - `--update-baseline` writes every current finding (it creates the file), drops fixed ones, keeps entries for files outside this run.
 - A gated run reports only new findings and prints `baseline: N new, N baselined, N stale` on stderr. Stale entries do not fail.
-- Matching uses rule code, workspace-relative path and a hash of the flagged line, so moving code does not unmatch it.
+- Matching uses rule code, workspace-relative path and a hash of the first flagged line and the whole flagged span, so moving code does not unmatch it and an edit on any line of the span does.
+- A version 2 file is still read. `--update-baseline` writes version 3, which an older oxabl refuses.
 - A missing baseline file is exit 2. Update the baseline only when asked.
 
 ### .NET types

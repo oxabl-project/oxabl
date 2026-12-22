@@ -1,0 +1,61 @@
+{
+  "version": 2,
+  "entries": [
+    {
+      "path": "src/a.p",
+      "code": "CL001",
+      "hash": "0ea3770df77dc44b",
+      "occurrence": 0,
+      "message": "`RUN VALUE(...)` calls a procedure chosen at run time"
+    },
+    {
+      "path": "src/a.p",
+      "code": "CL001",
+      "hash": "0ea3770df77dc44b",
+      "occurrence": 1,
+      "message": "`RUN VALUE(...)` calls a procedure chosen at run time"
+    },
+    {
+      "path": "src/a.p",
+      "code": "CL001",
+      "hash": "862dc3b2f79c6e47",
+      "occurrence": 0,
+      "message": "`RUN VALUE(...)` calls a procedure chosen at run time"
+    },
+    {
+      "path": "src/a.p",
+      "code": "CL001",
+      "hash": "862dc3b2f79c6e47",
+      "occurrence": 1,
+      "message": "`RUN VALUE(...)` calls a procedure chosen at run time"
+    },
+    {
+      "path": "src/a.p",
+      "code": "CL001",
+      "hash": "e412d2dede67e3fa",
+      "occurrence": 0,
+      "message": "`RUN VALUE(...)` calls a procedure chosen at run time"
+    },
+    {
+      "path": "src/a.p",
+      "code": "CL001",
+      "hash": "e62909ef40c77af8",
+      "occurrence": 0,
+      "message": "`RUN VALUE(...)` calls a procedure chosen at run time"
+    },
+    {
+      "path": "src/a.p",
+      "code": "CL001",
+      "hash": "e62909ef40c77af8",
+      "occurrence": 1,
+      "message": "`RUN VALUE(...)` calls a procedure chosen at run time"
+    },
+    {
+      "path": "src/b.p",
+      "code": "CL001",
+      "hash": "00d9478fc480ce27",
+      "occurrence": 0,
+      "message": "`RUN VALUE(...)` calls a procedure chosen at run time"
+    }
+  ]
+}

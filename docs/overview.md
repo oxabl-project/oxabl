@@ -575,7 +575,9 @@ oxabl check src --baseline oxabl-baseline.json --update-baseline   # record the 
 oxabl check src --baseline oxabl-baseline.json                     # fail only on new findings
 ```
 
-- A finding matches an entry by rule code, workspace-relative path, a hash of the flagged line and span, and an occurrence number for identical findings. Whitespace runs are collapsed and letters are folded to lower case before hashing, so a change of keyword case does not change the match. The file has no line numbers, so edits that move a finding to a different line do not change the match.
+- A finding matches an entry by rule code, workspace-relative path, a hash, and an occurrence number for identical findings. The file has no line numbers, so edits that move a finding to a different line do not change the match.
+- The hash covers the line that the finding starts on and the whole flagged span, on all of its lines. Whitespace runs are collapsed and letters are folded to lower case first, so a change of keyword case does not change the match. An edit on any line of the span makes the finding new.
+- The hashed text is the file as written. A `{&name}` or `{file.i}` reference in the span counts as the reference, so a change inside the include or to the value of the name does not change the match. A finding that is reported at the `{...}` of an include hashes that reference.
 - Paths are made relative to the workspace root (the directory with `oxabl.toml`, else the directory with the baseline file) after the file system resolves them, so `src/sub/../a.p` and `src/a.p` are one file, and a `..` that follows a symlink names the file that is read. On Windows the path also takes the case of the file system, so `SRC\A.P` and `src\a.p` are one file. A finding in a file outside the root is reported but never recorded; `check` says how many.
 - Identical findings in one file (same rule, same text) are told apart by their order only. If you add a third identical line above two baselined ones, the count of new findings is right, but the finding that `check` shows as new is the last copy, not the line that you added.
 - `check` writes the counts to stderr: `new`, `baselined`, and `stale` (fixed findings that are still in the file). With `--json`, the report has a `baseline` key with the same counts, and `diagnostics` holds only new findings.
@@ -585,14 +587,20 @@ oxabl check src --baseline oxabl-baseline.json                     # fail only o
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "entries": [
     { "path": "src/orders.p", "code": "LINT0002", "hash": "5f0c3a5e9d2b7c11", "occurrence": 0, "message": "..." }
   ]
 }
 ```
 
-The `message` field is only for the reader; matching does not use it. A version 1 file (which hashed the text with its case kept) is refused with an error: delete it and record the baseline again with `--update-baseline`.
+The `message` field is only for the reader; matching does not use it.
+
+Versions of the file:
+
+- Version 3 is what `--update-baseline` writes. A release of oxabl that writes version 2 refuses a version 3 file, so upgrade every machine and CI job before you commit one.
+- Version 2 hashed only the first line of the span, up to its first `{...}` reference. `check` still reads it and matches it that way, so an upgrade of oxabl alone does not change the result of a gate. `--update-baseline` writes it as version 3, and no finding becomes new or stale because of that. An update that does not check every file keeps the other entries with `"first_line_hash": true`; they are matched the version 2 way until an update checks their file.
+- A version 1 file (which hashed the text with its case kept) is refused with an error: delete it and record the baseline again with `--update-baseline`.
 
 #### Fix
 

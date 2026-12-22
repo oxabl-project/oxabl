@@ -8,7 +8,7 @@
 //!
 //! ```json
 //! {
-//!   "version": 2,
+//!   "version": 3,
 //!   "entries": [
 //!     {
 //!       "path": "src/orders.p",
@@ -37,13 +37,16 @@
 //!   has no path: it is reported but never recorded. A file below the root
 //!   only through a symlink that points out of it keeps its walk path, unless
 //!   the path given has a `..`.
-//! - `hash` is a 64-bit FNV-1a hash, in hex, of the flagged line and the first
-//!   line of the flagged span, each with whitespace runs collapsed and ASCII
+//! - `hash` is a 64-bit FNV-1a hash, in hex, of the line the finding starts on
+//!   and the whole flagged span, each with whitespace runs collapsed and ASCII
 //!   letters folded to lower case, so a change of keyword case (`DEFINE` to
-//!   `define`) keeps the match. A finding reported inside an include has no
-//!   text in the root file, so its message is hashed instead. A finding in an
-//!   include file that was checked as a file of its own (strict rules that are
-//!   context-free) is keyed by that include's path like any other file.
+//!   `define`) keeps the match. The text is the root file's as written: a
+//!   `{&name}` or `{file.i}` reference in the span counts as the reference, not
+//!   as what it expands to. A finding at the `{...}` of an include hashes that
+//!   reference. A finding reported inside an include has no text in the root
+//!   file, so its message is hashed instead. A finding in an include file that
+//!   was checked as a file of its own (strict rules that are context-free) is
+//!   keyed by that include's path like any other file.
 //! - `occurrence` numbers findings that share `path`, `code` and `hash`, in
 //!   source order, from 0.
 //!
@@ -59,10 +62,15 @@
 //!
 //! # Versions
 //!
-//! Version 2 folds the case of the hashed text. A version 1 file hashes it
-//! with case kept, so its entries cannot match and are not read: `check`
-//! reports an error that names the fix, which is to delete the file and record
-//! it again with `--update-baseline`.
+//! Version 3 hashes the whole flagged span. Version 2 hashed only its first
+//! line, up to the first `{...}` reference. A version 2 file is matched by that
+//! hash until `--update-baseline` writes it as version 3. An update that does
+//! not check every file keeps the other entries under `first_line_hash: true`,
+//! and they are matched the version 2 way until an update checks their file.
+//!
+//! A version 1 file hashes the text with case kept, so its entries cannot match
+//! and are not read: `check` reports an error that names the fix, which is to
+//! delete the file and record it again with `--update-baseline`.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -73,8 +81,11 @@ use oxabl_common::Diagnostic;
 use oxabl_pipeline::ROOT_FILE_ID;
 use serde::{Deserialize, Serialize};
 
-/// The format version this build reads and writes.
-const VERSION: u32 = 2;
+/// The format version this build writes. It also reads [`FIRST_LINE_VERSION`].
+const VERSION: u32 = 3;
+
+/// The version whose every hash covers only the first line of the span.
+const FIRST_LINE_VERSION: u32 = 2;
 
 /// One recorded finding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +94,9 @@ pub struct Entry {
     pub code: String,
     pub hash: String,
     pub occurrence: u32,
+    /// The hash is a version 2 one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_line_hash: bool,
     #[serde(default)]
     pub message: String,
 }
@@ -95,12 +109,13 @@ impl Entry {
             self.code.clone(),
             self.hash.clone(),
             self.occurrence,
+            self.first_line_hash,
         )
     }
 }
 
-/// `(path, code, hash, occurrence)`.
-pub type Key = (String, String, String, u32);
+/// `(path, code, hash, occurrence, first_line_hash)`.
+pub type Key = (String, String, String, u32, bool);
 
 #[derive(Serialize, Deserialize)]
 struct BaselineFile {
@@ -127,17 +142,21 @@ impl Baseline {
                     .to_string(),
             );
         }
-        if file.version != VERSION {
+        if file.version != VERSION && file.version != FIRST_LINE_VERSION {
             return Err(format!(
-                "baseline version {} is not supported (expected {VERSION})",
+                "baseline version {} is not supported (expected {FIRST_LINE_VERSION} or {VERSION})",
                 file.version
             ));
         }
+        let all_first_line = file.version == FIRST_LINE_VERSION;
         Ok(Baseline {
             entries: file
                 .entries
                 .into_iter()
-                .map(|e| (e.key(), e.message))
+                .map(|mut e| {
+                    e.first_line_hash |= all_first_line;
+                    (e.key(), e.message)
+                })
                 .collect(),
         })
     }
@@ -149,11 +168,12 @@ impl Baseline {
             entries: self
                 .entries
                 .iter()
-                .map(|((path, code, hash, occurrence), message)| Entry {
+                .map(|((path, code, hash, occurrence, first), message)| Entry {
                     path: path.clone(),
                     code: code.clone(),
                     hash: hash.clone(),
                     occurrence: *occurrence,
+                    first_line_hash: *first,
                     message: message.clone(),
                 })
                 .collect(),
@@ -161,6 +181,11 @@ impl Baseline {
         let mut text = serde_json::to_string_pretty(&file).expect("a baseline serializes");
         text.push('\n');
         text
+    }
+
+    /// Whether any entry is matched the version 2 way.
+    fn has_first_line_entries(&self) -> bool {
+        self.entries.keys().any(|k| k.4)
     }
 
     /// Whether `entry` is recorded.
@@ -227,6 +252,8 @@ pub struct Run {
     update: bool,
     root: PathBuf,
     baseline: Baseline,
+    /// Whether findings must also be matched by their version 2 hash.
+    first_line: bool,
     tally: Mutex<Tally>,
 }
 
@@ -234,6 +261,8 @@ pub struct Run {
 struct Tally {
     checked: HashSet<String>,
     current: Vec<Entry>,
+    /// The keys the findings have, by either hash.
+    found: HashSet<Key>,
     new: usize,
     baselined: usize,
     outside_root: usize,
@@ -264,6 +293,7 @@ impl Run {
             file: file.to_path_buf(),
             update,
             root,
+            first_line: baseline.has_first_line_entries(),
             baseline,
             tally: Mutex::new(Tally::default()),
         })
@@ -283,15 +313,32 @@ impl Run {
             self.tally().outside_root += reported.diagnostics.len();
             return reported;
         };
-        let entries = fingerprint(&path, source, reported.all().map(|c| &c.diagnostic));
-        let mut keep = entries.iter().map(|e| !self.baseline.contains(e));
+        let findings: Vec<Finding> = reported
+            .all()
+            .map(|c| Finding {
+                diagnostic: &c.diagnostic,
+                whole_end: reported.whole_span(&c.diagnostic).end,
+            })
+            .collect();
+        let entries = fingerprint(&path, source, &findings, Extent::Whole);
+        let first = self
+            .first_line
+            .then(|| fingerprint(&path, source, &findings, Extent::FirstLine));
+        drop(findings);
+        let mut keep = entries.iter().enumerate().map(|(i, entry)| {
+            let by_first_line = |f: &Vec<Entry>| self.baseline.contains(&f[i]);
+            !self.baseline.contains(entry) && !first.as_ref().is_some_and(by_first_line)
+        });
         reported.diagnostics.retain(|_| keep.next().unwrap_or(true));
+        drop(keep);
         let new = reported.diagnostics.len();
         {
             let mut tally = self.tally();
             tally.new += new;
             tally.baselined += entries.len() - new;
             tally.checked.insert(path);
+            tally.found.extend(first.iter().flatten().map(Entry::key));
+            tally.found.extend(entries.iter().map(Entry::key));
             tally.current.extend(entries);
         }
         if self.update {
@@ -308,8 +355,7 @@ impl Run {
     /// write the file.
     pub fn finish(self, lint_collected: bool) -> Result<Report, String> {
         let tally = self.tally.into_inner().unwrap_or_else(|e| e.into_inner());
-        let found: HashSet<Key> = tally.current.iter().map(Entry::key).collect();
-        let stale = lint_collected.then(|| self.baseline.stale(&tally.checked, &found));
+        let stale = lint_collected.then(|| self.baseline.stale(&tally.checked, &tally.found));
         if self.update {
             let updated = self.baseline.updated(&tally.checked, &tally.current);
             std::fs::write(&self.file, updated.render())
@@ -326,30 +372,41 @@ impl Run {
     }
 }
 
-/// One entry per diagnostic, in the order given, for the file at `path` with
+/// A diagnostic and the end of its whole span
+/// ([`CollectedDiagnostics::whole_span`]).
+pub struct Finding<'a> {
+    pub diagnostic: &'a Diagnostic,
+    pub whole_end: u32,
+}
+
+/// How much of a flagged span the hash covers.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Extent {
+    /// Version 2: the first line of the reported span.
+    FirstLine,
+    /// Version 3: the whole span.
+    Whole,
+}
+
+/// One entry per finding, in the order given, for the file at `path` with
 /// text `source`.
-pub fn fingerprint<'a>(
-    path: &str,
-    source: &str,
-    diagnostics: impl IntoIterator<Item = &'a Diagnostic>,
-) -> Vec<Entry> {
-    let diagnostics: Vec<&Diagnostic> = diagnostics.into_iter().collect();
-    let mut order: Vec<usize> = (0..diagnostics.len()).collect();
+pub fn fingerprint(path: &str, source: &str, findings: &[Finding], extent: Extent) -> Vec<Entry> {
+    let mut order: Vec<usize> = (0..findings.len()).collect();
     // Occurrences count in source order, whatever order the rules reported in.
     order.sort_by_key(|&i| {
-        let d = diagnostics[i];
+        let d = findings[i].diagnostic;
         (
             d.span.file != ROOT_FILE_ID,
             d.span.span.start,
             d.span.span.end,
         )
     });
-    let mut entries: Vec<Option<Entry>> = vec![None; diagnostics.len()];
+    let mut entries: Vec<Option<Entry>> = vec![None; findings.len()];
     let mut seen: Vec<(String, String, u32)> = Vec::new();
     for i in order {
-        let d = diagnostics[i];
+        let d = findings[i].diagnostic;
         let code = d.code.0.to_string();
-        let hash = format!("{:016x}", fnv1a(&content(source, d)));
+        let hash = format!("{:016x}", fnv1a(&content(source, &findings[i], extent)));
         let occurrence = match seen.iter_mut().find(|(c, h, _)| *c == code && *h == hash) {
             Some(slot) => {
                 slot.2 += 1;
@@ -365,6 +422,7 @@ pub fn fingerprint<'a>(
             code,
             hash,
             occurrence,
+            first_line_hash: extent == Extent::FirstLine,
             message: d.message.clone(),
         });
     }
@@ -457,20 +515,28 @@ fn lexical(path: &Path) -> PathBuf {
     out
 }
 
-/// The text a diagnostic's hash is taken over.
-fn content(source: &str, d: &Diagnostic) -> String {
+/// The text a finding's hash is taken over.
+fn content(source: &str, finding: &Finding, extent: Extent) -> String {
+    let d = finding.diagnostic;
     if d.span.file != ROOT_FILE_ID {
         return normalize(&d.message);
     }
     let start = (d.span.span.start as usize).min(source.len());
-    let end = (d.span.span.end as usize).clamp(start, source.len());
+    let end = match extent {
+        Extent::FirstLine => d.span.span.end,
+        Extent::Whole => finding.whole_end,
+    };
+    let end = (end as usize).clamp(start, source.len());
     let line_start = source[..start].rfind('\n').map_or(0, |i| i + 1);
     let line_end = source[start..]
         .find('\n')
         .map_or(source.len(), |i| start + i);
     let line = source.get(line_start..line_end).unwrap_or_default();
     let flagged = source.get(start..end).unwrap_or_default();
-    let flagged = flagged.lines().next().unwrap_or_default();
+    let flagged = match extent {
+        Extent::FirstLine => flagged.lines().next().unwrap_or_default(),
+        Extent::Whole => flagged,
+    };
     format!("{}\0{}", normalize(line), normalize(flagged))
 }
 
@@ -496,6 +562,17 @@ mod tests {
     use oxabl_ast::Span;
     use oxabl_common::FileSpan;
 
+    fn entries_of(path: &str, source: &str, diagnostics: &[Diagnostic]) -> Vec<Entry> {
+        let findings: Vec<Finding> = diagnostics
+            .iter()
+            .map(|diagnostic| Finding {
+                diagnostic,
+                whole_end: diagnostic.span.span.end,
+            })
+            .collect();
+        fingerprint(path, source, &findings, Extent::Whole)
+    }
+
     fn diag(code: &'static str, source: &str, needle: &str, nth: usize) -> Diagnostic {
         let start = source.match_indices(needle).nth(nth).unwrap().0 as u32;
         Diagnostic::warning(
@@ -517,7 +594,7 @@ mod tests {
 
     #[test]
     fn a_fingerprint_survives_moved_lines_and_whitespace() {
-        let before = fingerprint(
+        let before = entries_of(
             "src/a.p",
             BEFORE,
             &[
@@ -525,7 +602,7 @@ mod tests {
                 diag("LINT0002", BEFORE, "b ", 0),
             ],
         );
-        let after = fingerprint(
+        let after = entries_of(
             "src/a.p",
             AFTER,
             &[
@@ -542,7 +619,7 @@ mod tests {
     fn identical_findings_get_successive_occurrences_in_source_order() {
         let source = "x = 1.\nx = 1.\nx = 1.\n";
         let d = |n| diag("LINT0006", source, "x", n);
-        let entries = fingerprint("a.p", source, &[d(2), d(0), d(1)]);
+        let entries = entries_of("a.p", source, &[d(2), d(0), d(1)]);
         let occurrences: Vec<u32> = entries.iter().map(|e| e.occurrence).collect();
         assert_eq!(occurrences, [2, 0, 1]);
         assert!(entries.iter().all(|e| e.hash == entries[0].hash));
@@ -551,14 +628,14 @@ mod tests {
     #[test]
     fn an_edit_on_the_flagged_line_unmatches_it() {
         let changed = BEFORE.replace("a AS INTEGER", "a AS DECIMAL");
-        let before = fingerprint("a.p", BEFORE, &[diag("LINT0002", BEFORE, "a AS", 0)]);
-        let after = fingerprint("a.p", &changed, &[diag("LINT0002", &changed, "a AS", 0)]);
+        let before = entries_of("a.p", BEFORE, &[diag("LINT0002", BEFORE, "a AS", 0)]);
+        let after = entries_of("a.p", &changed, &[diag("LINT0002", &changed, "a AS", 0)]);
         assert_ne!(before[0].hash, after[0].hash);
     }
 
     #[test]
     fn a_baseline_round_trips_sorted() {
-        let entries = fingerprint(
+        let entries = entries_of(
             "b.p",
             BEFORE,
             &[
@@ -578,7 +655,7 @@ mod tests {
 
     #[test]
     fn matching_ignores_the_message() {
-        let mut entry = fingerprint("a.p", BEFORE, &[diag("LINT0002", BEFORE, "b ", 0)]).remove(0);
+        let mut entry = entries_of("a.p", BEFORE, &[diag("LINT0002", BEFORE, "b ", 0)]).remove(0);
         let baseline = Baseline::default().updated(&HashSet::new(), std::slice::from_ref(&entry));
         entry.message = "reworded".to_string();
         assert!(baseline.contains(&entry));
@@ -586,8 +663,8 @@ mod tests {
 
     #[test]
     fn an_update_keeps_entries_for_files_not_checked_and_stale_counts_only_checked() {
-        let a = fingerprint("a.p", BEFORE, &[diag("LINT0002", BEFORE, "a AS", 0)]);
-        let b = fingerprint("b.p", BEFORE, &[diag("LINT0002", BEFORE, "b ", 0)]);
+        let a = entries_of("a.p", BEFORE, &[diag("LINT0002", BEFORE, "a AS", 0)]);
+        let b = entries_of("b.p", BEFORE, &[diag("LINT0002", BEFORE, "b ", 0)]);
         let all: Vec<Entry> = a.iter().chain(&b).cloned().collect();
         let baseline = Baseline::default().updated(&HashSet::new(), &all);
 
@@ -607,7 +684,7 @@ mod tests {
 
     #[test]
     fn a_wrong_version_or_shape_is_an_error() {
-        assert!(Baseline::parse("{\"version\": 3, \"entries\": []}").is_err());
+        assert!(Baseline::parse("{\"version\": 4, \"entries\": []}").is_err());
         assert!(Baseline::parse("[]").is_err());
     }
 
@@ -740,8 +817,8 @@ mod tests {
     fn a_fingerprint_survives_a_keyword_case_change() {
         let upper = "DEFINE VARIABLE c AS CHARACTER.\nRUN VALUE(c).\n";
         let lower = "define variable c as character.\nrun value(c).\n";
-        let before = fingerprint("a.p", upper, &[diag("CL001", upper, "RUN VALUE", 0)]);
-        let after = fingerprint("a.p", lower, &[diag("CL001", lower, "run value", 0)]);
+        let before = entries_of("a.p", upper, &[diag("CL001", upper, "RUN VALUE", 0)]);
+        let after = entries_of("a.p", lower, &[diag("CL001", lower, "run value", 0)]);
         assert_eq!(before[0].hash, after[0].hash);
         assert_eq!(before[0].key(), after[0].key());
     }
@@ -758,13 +835,13 @@ mod tests {
     fn identical_findings_match_by_order_so_a_line_added_above_shifts_the_report() {
         let old = "x = 1.\nx = 1.\n";
         let new = "x = 1.\nx = 1.\nx = 1.\n";
-        let recorded = fingerprint(
+        let recorded = entries_of(
             "a.p",
             old,
             &[diag("LINT0006", old, "x", 0), diag("LINT0006", old, "x", 1)],
         );
         let baseline = Baseline::default().updated(&HashSet::new(), &recorded);
-        let now = fingerprint(
+        let now = entries_of(
             "a.p",
             new,
             &(0..3)
