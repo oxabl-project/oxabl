@@ -630,7 +630,7 @@ impl<'a> Builder<'a> {
             .filter_map(|buffer| {
                 let why = self.scopes_of(buffer, class, entries)?;
                 Some(ViewUnknownScope {
-                    buffer: buffer.name.clone(),
+                    buffer: buffer.label().into_owned(),
                     table: table_name(&buffer.table).into_owned(),
                     temp_table: buffer.table.is_temp_table(),
                     reason: format!("Not known: {why}."),
@@ -677,7 +677,7 @@ impl<'a> Builder<'a> {
             let unit = self.scopes.unit(scope.unit);
             let found = (kind, why.to_string(), false);
             if let Some(mut entry) = self.entry(scope.unit.index(), unit, scope.block, found) {
-                entry.block.buffer = Some(buffer.name.clone());
+                entry.block.buffer = Some(buffer.label().into_owned());
                 entry.block.table = Some(table_name(&buffer.table).into_owned());
                 entries.push(entry);
             }

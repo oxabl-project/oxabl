@@ -192,6 +192,18 @@ fn every_document_has_its_answers_and_findings() {
 }
 
 #[test]
+fn the_transaction_view_names_the_buffer_of_each_database() {
+    let mut server = Server::start();
+    server.open_all();
+    let document = json!({"uri": server.uri("src/write.p")});
+    let view = server.ask("oxabl/transactionBlocks", json!({"textDocument": document}));
+    contains(&view, r#""buffer":"dbb.acct""#);
+    contains(&view, r#""table":"dbb.acct""#);
+    let text = view.to_string();
+    assert!(!text.contains(r#""buffer":"acct""#), "{text}");
+}
+
+#[test]
 fn the_schema_what_if_and_impact_requests_name_the_databases() {
     let mut server = Server::start();
     let tree = server.ask("oxabl/schema", json!({"attributes": true}));
