@@ -180,9 +180,9 @@ impl<'a> Parser<'a> {
                     let keyword = String::from_utf8_lossy(word.bytes()).into_owned();
                     self.parse_change(keyword);
                 }
+                // This token starts no directive, so the skip passes it.
                 _ => {
                     self.emit_unexpected();
-                    self.idx += 1;
                     self.skip_to_next_directive();
                 }
             }
@@ -199,10 +199,6 @@ impl<'a> Parser<'a> {
         }
         let Some(kind) = self.peek_word_upper() else {
             self.emit_unexpected();
-            // The footer or an annotation after a lone `ADD` is not part of it.
-            if !self.is_at_next_directive() {
-                self.idx += 1;
-            }
             self.skip_to_next_directive();
             return;
         };
@@ -1046,30 +1042,24 @@ impl<'a> Parser<'a> {
             self.emit_end_of_file();
             return None;
         };
-        match t.kind {
-            TokKind::QuotedString => {
-                let v = self.quoted_string_contents(t).into_owned();
-                self.idx += 1;
-                Some(v)
-            }
+        let value = match t.kind {
+            TokKind::QuotedString => self.quoted_string_contents(t).into_owned(),
             TokKind::Word if self.is_at_next_directive() => {
                 // The attribute has no value: the next directive is not it.
                 self.emit_missing_value();
-                None
+                return None;
             }
-            TokKind::Word => {
-                let v = self.word_text(t).to_string();
-                self.idx += 1;
-                Some(v)
-            }
+            TokKind::Word => self.word_text(t).to_string(),
             _ => {
                 self.emit_at(
                     self.idx,
                     format!("expected string or word, got `{}`", self.raw_slice(t)),
                 );
-                None
+                return None;
             }
-        }
+        };
+        self.idx += 1;
+        Some(value)
     }
 
     fn expect_u32(&mut self) -> Option<u32> {
@@ -1119,8 +1109,9 @@ impl<'a> Parser<'a> {
     }
 
     fn skip_to_next_directive(&mut self) {
-        let mut progress = Progress::new();
-        while self.idx < self.tokens.len() && !self.is_at_next_directive() {
+        let mut progress = Progress::within(self.tokens.len());
+        // The end of the tokens counts as the next directive.
+        while !self.is_at_next_directive() {
             progress.at(self.idx);
             self.idx += 1;
         }

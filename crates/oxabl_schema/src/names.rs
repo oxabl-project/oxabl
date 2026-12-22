@@ -32,6 +32,11 @@ pub enum NameProblem {
 /// The Data Dictionary accepts a leading underscore. Every object kind refuses
 /// an ABL reserved word and every legal abbreviation of one.
 pub fn check_schema_name(_kind: SchemaNameKind, name: &str) -> Result<(), NameProblem> {
+    check_name(name)
+}
+
+/// The rules of [`check_schema_name`], which are the same for every kind.
+pub(crate) fn check_name(name: &str) -> Result<(), NameProblem> {
     if name.is_empty() {
         return Err(NameProblem::Empty);
     }

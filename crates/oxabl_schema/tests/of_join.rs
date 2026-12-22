@@ -1,7 +1,9 @@
-//! The fields of an `OF` join: the unique index of one table that the other
-//! table has all fields of, and nothing when the compiler would refuse the
-//! join (more than one such index).
+//! The fields and indexes of an [`EffectiveTable`]: what a `DEFINE TEMP-TABLE`
+//! takes from its `LIKE` source, and the fields of an `OF` join. A join is by
+//! the unique index of one table that the other table has all fields of, and
+//! by nothing when the compiler would refuse it (more than one such index).
 
+use oxabl_ast::StatementKind;
 use oxabl_schema::{EffectiveTable, Schema, of_join_fields};
 
 const DF: &str = r#"
@@ -116,4 +118,108 @@ fn a_unique_index_on_each_side_is_not_decided() {
 fn an_inactive_unique_index_is_not_decided() {
     assert_eq!(of_join_fields(&table("ordhead"), &table("inact")), None);
     assert_eq!(of_join_fields(&table("inact"), &table("ordhead")), None);
+}
+
+/// The source of the `LIKE` of the temp-tables below.
+const SOURCE: &str = r#"
+ADD TABLE "s"
+ADD FIELD "k" OF "s" AS integer
+ADD FIELD "n" OF "s" AS character
+ADD INDEX "pk" ON "s"
+  PRIMARY
+  UNIQUE
+  INDEX-FIELD "k" ASCENDING
+ADD INDEX "byName" ON "s"
+  INDEX-FIELD "n" ASCENDING
+ADD INDEX "both" ON "s"
+  INDEX-FIELD "k" ASCENDING
+  INDEX-FIELD "n" ASCENDING
+"#;
+
+/// The fields of the temp-table that `clauses` declare `LIKE` the source, and
+/// its indexes by name, each with whether it is the primary one.
+fn temp_table(clauses: &str) -> (Vec<String>, Vec<(String, bool)>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("a.df"), SOURCE).expect("write");
+    let (schema, diags) = Schema::from_df_dir(dir.path());
+    assert!(diags.is_empty(), "{diags:?}");
+    let source = EffectiveTable::from_schema(schema.table("s").expect("table"));
+    let code = format!("DEFINE TEMP-TABLE tt LIKE s {clauses}.");
+    let program = oxabl_parser::try_parse(&code).expect("parses");
+    assert!(program.errors.is_empty(), "{:?}", program.errors);
+    let pools = &program.pools;
+    let Some(StatementKind::DefineTempTable(def)) =
+        program.top_level().next().map(|statement| &statement.kind)
+    else {
+        panic!("not a temp-table: {code}");
+    };
+    let table = EffectiveTable::declare(
+        Some(source),
+        &def.use_indexes,
+        def.fields.iter().map(|field| pools.ident(field.name)),
+        &def.indexes,
+        &pools.names,
+    );
+    let indexes = table
+        .indexes
+        .into_iter()
+        .map(|index| (index.name, index.primary))
+        .collect();
+    (table.fields, indexes)
+}
+
+fn indexes_of(clauses: &str) -> Vec<(String, bool)> {
+    temp_table(clauses).1
+}
+
+fn named(indexes: &[(&str, bool)]) -> Vec<(String, bool)> {
+    indexes
+        .iter()
+        .map(|&(name, primary)| (name.to_string(), primary))
+        .collect()
+}
+
+#[test]
+fn a_temp_table_takes_the_fields_and_indexes_of_its_source() {
+    let (fields, indexes) = temp_table("FIELD extra AS integer");
+    assert_eq!(fields, ["k", "n", "extra"]);
+    assert_eq!(
+        indexes,
+        named(&[("pk", true), ("byName", false), ("both", false)])
+    );
+}
+
+#[test]
+fn an_own_index_without_use_index_replaces_the_inherited_ones() {
+    assert_eq!(indexes_of("INDEX own n"), named(&[("own", true)]));
+}
+
+#[test]
+fn use_index_takes_the_named_indexes_in_the_order_of_the_source() {
+    assert_eq!(
+        indexes_of("USE-INDEX BOTH AS PRIMARY USE-INDEX byname"),
+        named(&[("byName", false), ("both", true)])
+    );
+    // With none marked, the primary index of the source stays primary.
+    assert_eq!(
+        indexes_of("USE-INDEX byName USE-INDEX pk"),
+        named(&[("pk", true), ("byName", false)])
+    );
+    // When the primary index of the source is not taken, the first one is.
+    assert_eq!(
+        indexes_of("USE-INDEX both USE-INDEX byName"),
+        named(&[("byName", true), ("both", false)])
+    );
+}
+
+#[test]
+fn an_own_primary_index_replaces_the_inherited_primary_index() {
+    assert_eq!(
+        indexes_of("USE-INDEX pk INDEX own IS PRIMARY n"),
+        named(&[("pk", false), ("own", true)])
+    );
+    assert_eq!(
+        indexes_of("USE-INDEX pk INDEX own n"),
+        named(&[("pk", true), ("own", false)])
+    );
 }

@@ -103,22 +103,6 @@ After 1,000 edits with no complete answer, the client forgets the last one and s
 
 **Setting.** `oxabl.transactionView.markNewTransactions`, `true` by default. The view is on by default because it moves no code (the hints that move code are off), and the mark moves none either: it appears only after an edit that began a transaction, and it goes away by itself. It is its own setting so that a person can keep the bars and not have a background appear while they type. `oxabl.transactionView.marks: off` turns every mark of the view off, this one too.
 
-## Sticky header and folding
+## Not done
 
-The header of the block at the top of the window is the header of its transaction, so a developer deep in a block can see where it starts.
-
-VS Code builds sticky scroll from the outline first (`editor.stickyScroll.defaultModel`, `outlineModel`). Measured in VS Code with the outline model, a cursor deep in a block that is longer than the window had:
-
-| File | Cursor in | Sticky lines |
-| --- | --- | --- |
-| No symbol | `DO TRANSACTION:` | the header (VS Code does not use an empty outline) |
-| With symbols | a `FOR EACH` of the main block | none |
-| With symbols | a `DO TRANSACTION:` of a procedure | the `PROCEDURE` line only |
-
-The outline holds no blocks (`docs/design/document-outline.md`), and this view does not put them there. So the extension sets `editor.stickyScroll.defaultModel` to `foldingProviderModel` for `[abl]` in `configurationDefaults`. The folding ranges of oxabl hold the blocks and the procedures (`docs/design/folding-selection.md`), so all three cases hold their headers. A person who wants the outline model back sets it for `[abl]` in the settings.
-
-Sticky scroll now also holds the first line of the other ranges that are longer than one line: a long statement, a block comment, an `&IF` branch and a region. The outline and the breadcrumbs do not change.
-
-The main block of a procedure has no header line. When it is the transaction block, the status bar and the tree name it.
-
-A transaction block folds with those ranges, as every block does. The `transaction-view` scenario checks the sticky lines and one fold.
+Sticky scroll of the header (#700). VS Code builds sticky scroll from the outline first, and the outline holds no blocks (`docs/design/document-outline.md`), so in a file with symbols a `FOR EACH` or a `DO TRANSACTION:` above the window is not shown. A transaction block folds with the folding ranges of oxabl, as every block does (`docs/design/folding-selection.md`).
