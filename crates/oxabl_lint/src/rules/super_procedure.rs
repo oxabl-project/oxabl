@@ -2,7 +2,8 @@
 //!
 //! Fires on `ADD-SUPER-PROCEDURE`. A super procedure can then supply a routine
 //! that a program runs and does not declare, so a rename of a routine refuses
-//! when a `RUN` of its name has no declaration in its program.
+//! when a `RUN` of its name has no declaration in its program, or goes through
+//! the handle of another program.
 //!
 //! The places come from [`FileCalls::blockers`](oxabl_index::calls::FileCalls),
 //! the facts that the rename reads.

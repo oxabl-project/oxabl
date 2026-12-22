@@ -151,22 +151,22 @@ follow. A bare number would let a user delete a procedure, a program or a class
 that such a call still reaches. So a count is marked when a call of the
 workspace can reach that kind of declaration.
 
-Every procedure and function lens is marked. A call can reach an internal
-procedure with no static trace in the caller: a `RUN` through a handle, a
-shared variable or a super procedure (`SESSION:ADD-SUPER-PROCEDURE`, then a
-plain `RUN name`), `PUBLISH` and `SUBSCRIBE`, a persistent trigger
-(`ON ... PERSISTENT RUN`), a callback (`SET-CALLBACK-PROCEDURE`), a CALL
-object, `RUN VALUE`, `DYNAMIC-FUNCTION`. The lens does not follow these, and
-the calls index does not show all of them. So no routine has an exact count.
+A call can reach an internal procedure or a function with no static trace in the caller: a `RUN` through a handle, a super procedure (`SESSION:ADD-SUPER-PROCEDURE`, then a plain `RUN name`), `PUBLISH` and `SUBSCRIBE`, a persistent trigger, a callback, a CALL object, `RUN VALUE`, `DYNAMIC-FUNCTION`. So a routine lens is marked when a call of the workspace can reach its name, and has an exact count otherwise. The rule is the one that makes a rename of the routine refuse (`docs/design/rename.md`): `Referent::search` builds one list of reasons for both.
 
-The other declarations are marked only when the calls index shows a call that
-can reach them. Each workspace pass reads the calls of every file
+A declaration is marked only when the calls index shows a call that
+can reach it. Each workspace pass reads the calls of every file
 (`FileCalls::dynamic`, `DynamicCalls` in `crates/oxabl_index/src/calls.rs`)
 and keeps which of these exist:
 
 | Declaration | Marked when the workspace has | Text |
 | --- | --- | --- |
-| Procedure, function | Always | `calls through a handle are not followed` |
+| Procedure, function | A call of its name through a handle that is not followed (`RUN p IN hParameter`, `ON ... PERSISTENT RUN p IN h`), a `RUN SUPER` outside a class (every routine), or a `RUN` of its name that no statement reads (a `TRIGGERS:` phrase of a definition, an `EDITING:` block) | `a call through a handle can call it` |
+| Procedure, function | `ADD-SUPER-PROCEDURE`, and a `RUN` of its name that names no program or, through a handle, another program | `a super procedure can supply it` |
+| Procedure, function | A string that is its name, with or without a suffix such as `:U`: a callback, `PUBLISH`, `SUBSCRIBE`, `RUN-PROCEDURE`, a `DYNAMIC-FUNCTION` with a literal name, or any other string | `a string that is its name can run it` |
+| Procedure, function | A `SUBSCRIBE`, `RUN-PROCEDURE`, `EVENT-PROCEDURE` or callback whose name is computed | `a computed event or callback name can run it` |
+| Function | A `DYNAMIC-FUNCTION` whose name is not one string. A procedure is not marked | `a DYNAMIC-FUNCTION can call it` |
+| Procedure, function | A `RUN VALUE`, an `ON ... PERSISTENT RUN VALUE(...)` or a `CREATE CALL` | `a RUN VALUE can run it` |
+| Procedure, function | A `RUN` of r-code with the stem of the routine's program | `a RUN of r-code can run it` |
 | Program | A `RUN VALUE`, an `ON ... PERSISTENT RUN VALUE(...)` or a `CREATE CALL` | `a RUN VALUE can run it` |
 | Program | A `RUN` of r-code with the stem of the program's file (`RUN dir/x.r` marks `x.p` and `x.w`, also `RUN x.r PERSISTENT SET h`) | `a RUN of r-code can run it` |
 | Class, interface | A `DYNAMIC-NEW` | `a DYNAMIC-NEW can create it` |
@@ -179,12 +179,12 @@ and keeps which of these exist:
 | Method, property | A `Subscribe` or `Unsubscribe` of a class event with the method name as a string (`Subscribe(THIS-OBJECT, "OnChanged")`): marks the method of that name, or every member when the name is computed. A call with three or more arguments is a method of another class: a class event's `Subscribe` takes one or two | `a class event Subscribe can call it` |
 | Method | It overrides a method (`OVERRIDE`, also of a `Progress.Lang.Object` method such as `ToString`) or implements an interface method, or oxabl cannot tell (a supertype that it cannot resolve or read, an overload it cannot match) | `calls through a supertype are not counted` |
 | Property | Its class names a parent or an interface | `calls through a supertype are not counted` |
-| Program, class, interface, method, property | A file that oxabl cannot analyse, or that has an include that does not resolve or cannot be read, a parse error, or text that the preprocessor drops without the facts to decide (an `&IF` on `PROVERSION` with no `proversion` set) | `a file oxabl cannot read can reach it` |
+| Every declaration | A file that oxabl cannot analyse, or that has an include that does not resolve or cannot be read, a parse error, or text that the preprocessor drops without the facts to decide (an `&IF` on `PROVERSION` with no `proversion` set) | `a file oxabl cannot read can reach it` |
 
 A static `ON ... PERSISTENT RUN x.p` of a trigger is a use of the program, so it is in the count. Only the stem is compared for r-code: the runtime finds the r-code on the PROPATH, which the search does not read, so the lens of any program with that stem is marked and never shows an exact count.
 
 ```text
-2+ references · incomplete: calls through a handle are not followed
+2+ references · incomplete: a call through a handle can call it (+1 more)
 1+ references · used by 1+ files · incomplete: a RUN VALUE can run it
 ```
 
@@ -197,8 +197,8 @@ server asks the same question as go to super method
 each member and marks the count when it finds a super-member or cannot tell.
 A better count would add the places of the super-member to the search.
 
-A workspace with none of these shows exact counts for programs, classes and
-members that override nothing. A `DYNAMIC-NEW` alone does not mark a member: an object that it makes
+A workspace with none of these shows exact counts for programs, routines,
+classes and members that override nothing. A `DYNAMIC-NEW` alone does not mark a member: an object that it makes
 is used through a typed variable, and that use is a reference. A file that
 oxabl cannot read can hold any of these calls, so one such file marks every
 count that a dynamic call decides.
@@ -326,8 +326,8 @@ cache (a second resolve runs no search; a change in another open file, a
 change of a file on disk with and with no watcher event, and a change that
 comes while a search runs, run a new one; an answer that a later request can
 change is not kept); the counts for each kind of call that a search cannot
-follow (a super procedure, `PUBLISH`, a trigger, a callback and a `RUN VALUE`
-for routines; `RUN VALUE`, a computed persistent trigger and `CREATE CALL` for
+follow (for routines, each row of the table above with a routine that it
+reaches and one that it cannot, and a rename of both that agrees with the lens; `RUN VALUE`, a computed persistent trigger and `CREATE CALL` for
 programs; an override, an implementation and a property of a derived class;
 text that the preprocessor cannot decide; the dynamic and
 reflection calls for classes and members; a file that oxabl cannot read), and
