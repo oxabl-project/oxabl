@@ -25,6 +25,7 @@ pub mod builtin;
 mod builtins;
 mod check;
 mod coercion;
+mod database_names;
 mod diagnostics;
 mod dotnet;
 mod index;
@@ -48,6 +49,7 @@ pub use check::check_pass;
 pub use coercion::{
     ClassLattice, Reach, assignable, assignable_strict, is_narrowing_warning, widen_primitive,
 };
+pub use database_names::{ResolveRecords, SequenceResolution};
 pub use diagnostics::{SEM0001, SEM0002, SEM0003, SEM0004};
 pub use dotnet::{DotnetExpr, DotnetMemberRef, DotnetRole};
 pub use index::{
@@ -71,7 +73,7 @@ pub use resolve::{
 };
 pub use row_types::{RowParams, RowRef};
 pub use scope::{BindingIter, BindingMap, Scope, ScopeBindings, ScopeId, ScopeKind, ScopeTree};
-pub use sequence::{SequenceOperand, sequence_operand};
+pub use sequence::{SequenceDatabase, SequenceOperand, sequence_operand};
 pub use signature::{
     CallParam, CallParamKind, MemberParam, MemberParamShape, Param, ParamMode, ParamShape,
     ProgramSignatures, Signature, call_param_of, member_params,
@@ -90,7 +92,7 @@ pub use types::{AblType, PrimitiveTy, ResolvedType};
 
 use oxabl_ast::{AstPools, NodeId, Span};
 use oxabl_common::{Diagnostic, FileId, LintSeverityMap, VirtualSpan};
-use oxabl_schema::{Schema, SchemaRevision, TableId};
+use oxabl_schema::{LookupKey, Schema, SchemaRevision, TableId};
 
 /// What kind of source is being analyzed as the root buffer.
 ///
@@ -367,6 +369,10 @@ pub struct Semantic {
     /// The names that the source writes for tables and fields of the schema,
     /// in walk order; a name that is walked twice is listed twice.
     pub lookups: Vec<SemanticLookup>,
+    /// What each sequence use means in a schema of two or more databases, by
+    /// the span of the written name, with the key that a schema change reaches
+    /// it by. Empty with one database.
+    pub sequence_resolutions: rustc_hash::FxHashMap<Span, (SequenceResolution, LookupKey)>,
 }
 
 /// A written name of a schema table or field, for a reader that counts uses.
@@ -422,7 +428,7 @@ pub fn analyze_file_untyped(program: oxabl_ast::StmtList, ctx: &AnalysisContext)
 
 fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool) -> Semantic {
     let (scope_tree, mut symbols, mut diagnostics, declare_revision) = declare_pass(program, ctx);
-    let (mut references, mut types, resolve_diags, lookups) =
+    let (mut references, mut types, resolve_diags, records) =
         resolve_pass(program, ctx, &scope_tree, &mut symbols, declare_revision);
     diagnostics.extend(resolve_diags);
     if ctx.source_context.is_include_fragment() {
@@ -442,7 +448,8 @@ fn analyze(program: oxabl_ast::StmtList, ctx: &AnalysisContext, type_check: bool
         index_revision: ctx.index.revision(),
         diagnostics,
         source_context: ctx.source_context,
-        lookups,
+        lookups: records.lookups,
+        sequence_resolutions: records.sequence_resolutions,
     }
 }
 

@@ -46,6 +46,7 @@ use crate::builtin::{
     BuiltinType, BuiltinTypeId, Catalog, Extent, MemberView, Tail, hash_member_name,
     may_be_object_member,
 };
+use crate::database_names::{ResolveRecords, SequenceResolution, sequence_use};
 use crate::dotnet::{DotnetExpr, DotnetRole, MemberJudgement, judge_member};
 use crate::index::builtin_type_named;
 use crate::index::{ImportCandidate, Spelling};
@@ -1803,7 +1804,7 @@ pub fn resolve_pass(
     NodeIndexVec<Resolution>,
     NodeIndexVec<ResolvedType>,
     Vec<Diagnostic>,
-    Vec<SemanticLookup>,
+    ResolveRecords,
 ) {
     debug_assert_eq!(
         declare_revision,
@@ -1877,7 +1878,7 @@ pub fn resolve_pass(
         walker.references,
         walker.types,
         walker.diagnostics,
-        walker.lazy.map(|lazy| lazy.lookups).unwrap_or_default(),
+        walker.lazy.map(|lazy| lazy.records).unwrap_or_default(),
     )
 }
 
@@ -1989,8 +1990,8 @@ struct LazyWalkerState {
     /// between the `VAR` keyword and the first one. A list is rare, so it is
     /// kept here and not in the walker.
     var_list: Option<u32>,
-    /// [`Semantic::lookups`](crate::Semantic::lookups) as the walk makes them.
-    lookups: Vec<SemanticLookup>,
+    /// The side tables as the walk makes them.
+    records: ResolveRecords,
 }
 
 /// Cached entry for a temp-table field name visible in one scope.
@@ -7776,7 +7777,7 @@ impl<'a> ResolveWalker<'a> {
 
     fn note_lookup(&mut self, lookup: SemanticLookup) {
         let lazy = self.lazy.get_or_insert_with(Default::default);
-        lazy.lookups.push(lookup);
+        lazy.records.lookups.push(lookup);
     }
 
     fn note_written_field(&mut self, table: TableId, name: &str, span: Span) {
@@ -8881,6 +8882,9 @@ impl<'a> ResolveWalker<'a> {
     /// `NoSchema` rather than a claim that the name is undefined.
     fn resolve_sequence_operand(&mut self, op: &crate::SequenceOperand) {
         self.note_site(op.span, SiteTarget::Reference(op.expr.id));
+        if self.ctx.schema_loaded && self.ctx.schema.is_multi() {
+            return self.resolve_sequence_of_databases(op);
+        }
         let atom = fold_atom(op.name);
         let resolution = if !self.ctx.schema_loaded {
             Resolution::Unresolved {
@@ -8888,25 +8892,7 @@ impl<'a> ResolveWalker<'a> {
                 reason: UnresolvedReason::NoSchema,
             }
         } else if self.ctx.schema.get_sequence(&atom).is_some() {
-            let cache = &mut self
-                .lazy
-                .get_or_insert_with(Default::default)
-                .synth_sequences;
-            let sym = match cache.get(&atom) {
-                Some(&sym) => sym,
-                None => {
-                    let sym = self.symbols.insert(Symbol::synthesized(
-                        atom.clone(),
-                        NamespaceId::Values,
-                        SymbolKind::Sequence,
-                        VirtualSpan::new(op.span.start, op.span.end),
-                    ));
-                    cache.insert(atom, sym);
-                    sym
-                }
-            };
-            self.bump_count(sym, AccessMode::Read);
-            Resolution::Resolved(sym)
+            Resolution::Resolved(self.read_sequence(atom.clone(), atom, op.span))
         } else {
             Resolution::Unresolved {
                 name: atom,
@@ -8914,6 +8900,64 @@ impl<'a> ResolveWalker<'a> {
             }
         };
         self.references.insert(op.expr.id, resolution);
+    }
+
+    fn resolve_sequence_of_databases(&mut self, op: &crate::SequenceOperand) {
+        let schema = self.ctx.schema;
+        let name = fold_atom(op.name);
+        let external = Resolution::Unresolved {
+            name: name.clone(),
+            reason: UnresolvedReason::External,
+        };
+        let resolution = match sequence_use(schema, op) {
+            None => external,
+            Some((None, _)) => Resolution::Unresolved {
+                name,
+                reason: UnresolvedReason::NotInScope,
+            },
+            Some((Some(found), key)) => {
+                let resolution = match found {
+                    SequenceResolution::One(id) => {
+                        let cached = schema.qualified_sequence_key(id).clone();
+                        Resolution::Resolved(self.read_sequence(cached, name, op.span))
+                    }
+                    SequenceResolution::Uncertain { .. }
+                    | SequenceResolution::Ambiguous { .. }
+                    | SequenceResolution::NotKnown { .. } => external,
+                };
+                self.lazy
+                    .get_or_insert_with(Default::default)
+                    .records
+                    .sequence_resolutions
+                    .insert(op.span, (found, key));
+                resolution
+            }
+        };
+        self.references.insert(op.expr.id, resolution);
+    }
+
+    /// The symbol of one sequence of the schema, which `cached` tells from
+    /// every other, with one more read of it.
+    fn read_sequence(&mut self, cached: OxablAtom, name: OxablAtom, span: Span) -> SymbolId {
+        let cache = &mut self
+            .lazy
+            .get_or_insert_with(Default::default)
+            .synth_sequences;
+        let sym = match cache.get(&cached) {
+            Some(&sym) => sym,
+            None => {
+                let sym = self.symbols.insert(Symbol::synthesized(
+                    name,
+                    NamespaceId::Values,
+                    SymbolKind::Sequence,
+                    VirtualSpan::new(span.start, span.end),
+                ));
+                cache.insert(cached, sym);
+                sym
+            }
+        };
+        self.bump_count(sym, AccessMode::Read);
+        sym
     }
 
     /// Return the synthesized `Field` symbol for `(tid, field_atom)`,
