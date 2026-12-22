@@ -18,7 +18,7 @@ const MAIN = [
   "RUN tally.",
   "",
   "PROCEDURE tally:",
-  "    MESSAGE \"tally\".",
+  "    MESSAGE \"counted\".",
   "END PROCEDURE.",
   "",
 ].join("\n");
