@@ -2,12 +2,13 @@
 //! and its fix, and IG001 to IG003 (`docs/design/multi-database.md`, "Every
 //! place that keys by table name").
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use oxabl_common::{Diagnostic, FileId};
 use oxabl_lint::Registry;
 use oxabl_schema::{DatabaseFile, DatabaseFiles, Schema, SchemaLoader};
-use oxabl_semantic::{AnalysisContext, analyze_file};
+use oxabl_semantic::{AnalysisContext, SequenceResolution, TableResolution, analyze_file};
 use oxabl_workspace::InMemoryFileSystem;
 
 use super::integrity::all_on;
@@ -247,4 +248,136 @@ fn a_trigger_of_the_file_is_for_the_table_it_names() {
                   DO: CREATE dba.acct. dba.acct.x = 1. END.\n\
                   DO: CREATE dbb.acct. dbb.acct.x = 1. END.\n";
     assert_eq!(named("IG001", source, ["ma", "mb"]), ["3 mb"]);
+}
+
+/// What the record names, the record operands and the sequence names of
+/// `source` mean, in source order, and the diagnostics of every rule.
+fn walk(schema: &Schema, source: &str) -> (Vec<Meaning>, Vec<Diagnostic>) {
+    let tokens = oxabl_lexer::tokenize(source);
+    let program = oxabl_parser::Parser::new(&tokens, source).parse_program();
+    assert!(program.errors.is_empty(), "{source}: {:?}", program.errors);
+    let mut severities = all_on();
+    for rule in Registry::builtin_shared().rules() {
+        severities.set(rule.meta().code, Some(rule.meta().default_severity));
+    }
+    let mut ctx = AnalysisContext::new(FileId::UNKNOWN, source, schema, &program.pools)
+        .with_tokens(&tokens)
+        .with_dropped_ranges(&program.dropped_ranges)
+        .with_lint_severities(severities);
+    ctx.schema_loaded = true;
+    let semantic = analyze_file(program.statements, &ctx);
+    let found = Registry::builtin_shared().run(program.statements, &semantic, &ctx);
+
+    let mut uses: Vec<(u32, u8, Meaning)> = Vec::new();
+    for (kind, resolutions) in [
+        (0, &semantic.table_resolutions),
+        (1, &semantic.operand_resolutions),
+    ] {
+        for (span, (resolution, _)) in resolutions {
+            let meaning = match resolution {
+                TableResolution::Ambiguous { candidates, .. } => Meaning::Ambiguous(
+                    candidates
+                        .iter()
+                        .map(|&id| schema.qualified_name(id).to_owned())
+                        .collect(),
+                ),
+                TableResolution::One(id) => Meaning::One(schema.qualified_name(*id).to_owned()),
+                other => Meaning::Other(format!("{other:?}")),
+            };
+            uses.push((span.start, kind, meaning));
+        }
+    }
+    for (span, (resolution, _)) in &semantic.sequence_resolutions {
+        let meaning = match resolution {
+            SequenceResolution::Ambiguous { candidates, .. } => {
+                Meaning::Ambiguous(candidates.iter().map(|id| format!("{id:?}")).collect())
+            }
+            SequenceResolution::One(id) => Meaning::One(format!("{id:?}")),
+            other => Meaning::Other(format!("{other:?}")),
+        };
+        uses.push((span.start, 2, meaning));
+    }
+    uses.sort_by_key(|(start, kind, _)| (*start, *kind));
+    (uses.into_iter().map(|(_, _, m)| m).collect(), found)
+}
+
+#[derive(Debug, PartialEq)]
+enum Meaning {
+    One(String),
+    Ambiguous(Vec<String>),
+    Other(String),
+}
+
+impl Meaning {
+    /// Whether an edit may turn `self` into `after`: an ambiguous name may
+    /// take one of its candidates, and every other name keeps its meaning.
+    fn allows(&self, after: &Meaning) -> bool {
+        match (self, after) {
+            (Meaning::Ambiguous(candidates), Meaning::One(chosen)) => candidates.contains(chosen),
+            _ => self == after,
+        }
+    }
+}
+
+/// Every fix of every rule, applied alone, leaves each name with the table or
+/// sequence that it had ("Every edit that writes a table name").
+#[test]
+fn every_fix_keeps_the_table_of_every_name() {
+    let dba = "wzc:k wzd:k acct:k,kaa zulu:x dbb:fxc";
+    let dbb = "wzc:k acct:k onlyb:y";
+    let sequence = "ADD SEQUENCE \"seqab\"\n\n";
+    let mut two = [tables("dba", dba), tables("dbb", dbb)];
+    for (_, text) in &mut two {
+        *text.as_mut().expect("a file") += sequence;
+    }
+    let with_no_file = [two[0].clone(), two[1].clone(), ("audit", None)];
+    let programs = [
+        // Ambiguous names, and abbreviations that one database decides.
+        "DEFINE VARIABLE v AS INTEGER.\n\
+         DEFINE VARIABLE unused AS INTEGER NO-UNDO.\n\
+         FIND FIRST acct.\n\
+         FIND FIRST wz.\n\
+         v = NEXT-VALUE(seqab).\n\
+         DISPLAY v wz.k.\n\
+         FIND FIRST zul.\n",
+        // Bound names.
+        "FIND FIRST dba.acct.\n\
+         FIND NEXT acc.\n\
+         DISPLAY acct.ka acc.k.\n",
+        "DEFINE BUFFER b FOR dba.acc.\n\
+         FIND FIRST dbb.onl.\n\
+         DISPLAY dbb.fx onlyb.y.\n",
+    ];
+    let mut fixed: BTreeMap<String, usize> = BTreeMap::new();
+    for databases in [&two[..], &with_no_file[..]] {
+        let schema = schema(databases);
+        for source in programs {
+            let (before, found) = walk(&schema, source);
+            for d in &found {
+                for fix in d.fixes.iter().filter(|f| f.deferred.is_none()) {
+                    let mut text = source.to_owned();
+                    for edit in fix.edits.iter().rev() {
+                        let span = edit.span.span;
+                        text.replace_range(span.start as usize..span.end as usize, &edit.new_text);
+                    }
+                    let (after, _) = walk(&schema, &text);
+                    let kept = before.len() == after.len()
+                        && before.iter().zip(&after).all(|(b, a)| b.allows(a));
+                    assert!(
+                        kept,
+                        "{} `{}`\n{source}\n{text}\n{before:?}\n{after:?}",
+                        d.code.0, fix.title
+                    );
+                    *fixed.entry(d.code.0.to_string()).or_default() += 1;
+                }
+            }
+        }
+    }
+    // Each rule that has a fix in a file with no workspace offered one.
+    let codes: Vec<&str> = fixed.keys().map(String::as_str).collect();
+    assert_eq!(
+        codes,
+        ["LINT0002", "LINT0011", "LK001", "ST001", "TX006"],
+        "{fixed:?}"
+    );
 }

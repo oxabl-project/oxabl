@@ -744,6 +744,15 @@ fn unbound<'n>(
         None
     };
     match bindings.lookup(name, schema).binding {
+        // The database with no file may hold the name of an abbreviation, and
+        // the exact name takes it from the binding.
+        Binding::Bound(id)
+            if schema.a_database_has_no_file() && schema.tables_named(&atom).is_empty() =>
+        {
+            let candidates = Candidates::from_slice(&[id]);
+            let written = unqualified(name, NotKnownReason::NoFile);
+            not_known(schema, written, candidates, answer.key)
+        }
         Binding::Bound(id) => {
             let buffer = Buffer {
                 table: id,

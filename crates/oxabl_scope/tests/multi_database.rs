@@ -266,6 +266,24 @@ fn a_database_with_no_file_leaves_open_only_the_names_it_could_hold() {
 }
 
 #[test]
+fn a_database_with_no_file_can_take_an_abbreviation_from_a_binding() {
+    let schema = databases(&["audit"]);
+    let second = |source: &str| {
+        let buffers = scopes_in(&schema, source).reads().to_vec();
+        assert_eq!(buffers.len(), 2, "{source}");
+        buffers[1].table.clone()
+    };
+    // MB25: a table `cust` of `audit` would win over the bound `customer`.
+    let abbreviated = second("FIND FIRST dba.customer.\nFIND FIRST cust.\n");
+    assert_eq!(table(&abbreviated), "not known NoFile");
+    // The exact name keeps the bound table, which is that one or no compile.
+    let exact = second("FIND FIRST dba.onlya.\nFIND FIRST onlya.\n");
+    assert_eq!(table(&exact), "dba.onlya");
+    let two = second("FIND FIRST dbb.acct.\nFIND FIRST acct.\n");
+    assert_eq!(table(&two), "dbb.acct");
+}
+
+#[test]
 fn the_block_of_a_database_event_is_not_a_ui_trigger() {
     let body = "DISPLAY dba.acct.ka.\nFIND FIRST acct.\nEND.\n";
     let ui = format!("ON CHOOSE OF btn DO:\n{body}");
