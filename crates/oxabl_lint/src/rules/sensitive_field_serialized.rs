@@ -39,7 +39,7 @@ use rustc_hash::FxHashMap;
 use super::ABLSEC021;
 use super::handle_support::warning;
 use super::local_values::{Entries, Locals, NOTHING, Solved, SourceId};
-use super::sensitive_support::{Classified, LIKE_CHAIN_MAX};
+use super::sensitive_support::{Classified, LIKE_CHAIN_MAX, define_once};
 use super::syntactic::{Visitor, walk_block};
 use crate::groups;
 use crate::shared::RunShared;
@@ -71,7 +71,7 @@ impl Object {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct TempDef {
     like: Option<String>,
     hidden_fields: Vec<String>,
@@ -87,8 +87,8 @@ struct BufferDef {
 
 #[derive(Default)]
 struct Declared {
-    temp_tables: FxHashMap<String, TempDef>,
-    /// `None` for a name that two definitions give different tables.
+    /// `None` for a name with two different definitions, here and in `buffers`.
+    temp_tables: FxHashMap<String, Option<TempDef>>,
     buffers: FxHashMap<String, Option<BufferDef>>,
     datasets: FxHashMap<String, (Vec<String>, bool)>,
 }
@@ -160,18 +160,6 @@ impl Found<'_, '_> {
         tokens.iter().any(|t| t.kind == Kind::SerializeHidden) || tokens.windows(2).any(hidden_node)
     }
 
-    fn add_buffer(&mut self, name: String, buffer: BufferDef) {
-        self.declared
-            .buffers
-            .entry(name)
-            .and_modify(|held| {
-                if held.as_ref() != Some(&buffer) {
-                    *held = None;
-                }
-            })
-            .or_insert(Some(buffer));
-    }
-
     fn define(&mut self, stmt: &Statement) {
         match &stmt.kind {
             StatementKind::DefineTempTable(def) => {
@@ -186,7 +174,7 @@ impl Found<'_, '_> {
                     hidden: hidden(def.xml_options.as_deref()),
                 };
                 let name = self.folded(def.name.name);
-                self.declared.temp_tables.insert(name, table);
+                define_once(&mut self.declared.temp_tables, name, table);
             }
             StatementKind::DefineBuffer {
                 name,
@@ -199,7 +187,8 @@ impl Found<'_, '_> {
                     table: self.folded(table.name),
                     hidden: hidden(xml_options.as_deref()),
                 };
-                self.add_buffer(self.folded(name.name), buffer);
+                let name = self.folded(name.name);
+                define_once(&mut self.declared.buffers, name, buffer);
             }
             StatementKind::DefineParameter {
                 param_type: ParameterType::Buffer { name, target },
@@ -209,7 +198,8 @@ impl Found<'_, '_> {
                     table: self.folded(target.name),
                     hidden: false,
                 };
-                self.add_buffer(self.folded(name.name), buffer);
+                let name = self.folded(name.name);
+                define_once(&mut self.declared.buffers, name, buffer);
             }
             StatementKind::DefineDataset(def) => {
                 let buffers = def.buffers.iter().map(|b| self.folded(b.name)).collect();
@@ -325,7 +315,7 @@ fn source_of(
 
 impl Declared {
     /// The fields that the temp-table `name` and those it is `LIKE` hide, or
-    /// `None` when one of them is hidden as a whole.
+    /// `None` when one of them is hidden as a whole or has two definitions.
     fn hidden_fields(&self, name: &str) -> Option<BTreeSet<&str>> {
         let mut out = BTreeSet::new();
         let mut name = name;
@@ -333,6 +323,7 @@ impl Declared {
             let Some(table) = self.temp_tables.get(name) else {
                 break;
             };
+            let table = table.as_ref()?;
             if table.hidden {
                 return None;
             }

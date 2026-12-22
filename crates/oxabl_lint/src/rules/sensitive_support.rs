@@ -25,8 +25,24 @@ pub(super) struct Field {
     pub classes: ClassSet,
 }
 
+/// Keep the definition of a name, or `None` once two definitions of it differ.
+pub(super) fn define_once<T: PartialEq>(
+    definitions: &mut FxHashMap<String, Option<T>>,
+    name: String,
+    definition: T,
+) {
+    definitions
+        .entry(name)
+        .and_modify(|held| {
+            if held.as_ref() != Some(&definition) {
+                *held = None;
+            }
+        })
+        .or_insert(Some(definition));
+}
+
 /// What a temp-table takes from the schema.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct TempTable {
     /// `LIKE t`, folded.
     like: Option<String>,
@@ -35,7 +51,7 @@ struct TempTable {
 }
 
 #[derive(Default)]
-struct TempTables(FxHashMap<String, TempTable>);
+struct TempTables(FxHashMap<String, Option<TempTable>>);
 
 struct Declarations<'a> {
     pools: &'a AstPools,
@@ -66,9 +82,8 @@ impl Visitor for Declarations<'_> {
                     Some((name(field.name.name), table.to_string(), of.to_string()))
                 })
                 .collect();
-            self.tables
-                .0
-                .insert(name(def.name.name), TempTable { like, fields });
+            let table = TempTable { like, fields };
+            define_once(&mut self.tables.0, name(def.name.name), table);
         }
         true
     }
@@ -132,7 +147,7 @@ impl<'a> Classified<'a> {
         let mut name = name.to_ascii_lowercase();
         let field = field.to_ascii_lowercase();
         for _ in 0..LIKE_CHAIN_MAX {
-            let Some(table) = self.temp_tables.0.get(&name) else {
+            let Some(table) = self.temp_tables.0.get(&name).and_then(Option::as_ref) else {
                 break;
             };
             if let Some((_, source, of)) = table.fields.iter().find(|(f, ..)| *f == field) {
@@ -170,7 +185,7 @@ impl<'a> Classified<'a> {
             Table::TempTable { name, .. } => {
                 let mut name = name.to_ascii_lowercase();
                 for _ in 0..LIKE_CHAIN_MAX {
-                    let Some(temp) = self.temp_tables.0.get(&name) else {
+                    let Some(temp) = self.temp_tables.0.get(&name).and_then(Option::as_ref) else {
                         break;
                     };
                     for (field, source, of) in &temp.fields {

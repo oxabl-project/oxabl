@@ -160,6 +160,7 @@ It is silent:
 - for a field that the temp-table hides (`SERIALIZE-HIDDEN`, or `XML-NODE-TYPE "HIDDEN"`), and for a temp-table, buffer or dataset that is hidden as a whole;
 - for a whole file that sets `SERIALIZE-HIDDEN` or `XML-NODE-TYPE` through a handle, because the field is not known;
 - for a handle from elsewhere (a parameter, `CREATE`, a property), and a temp-table that the file does not define;
+- for a temp-table with two different definitions of its name, which the AVM does not compile: the rule does not guess which one is meant. ABLSEC020 and ABLSEC022 give such a temp-table no class too;
 - for a JSON or XML object of the program, whose `WRITE-JSON` writes what the program put there.
 
 The issue also asks which entry point returns the data. That needs reachability across files, which the group does not have yet (#942), so a record that an entry point returns as an `OUTPUT` parameter is not reported.

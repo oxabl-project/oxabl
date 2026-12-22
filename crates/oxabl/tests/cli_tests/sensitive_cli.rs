@@ -329,6 +329,37 @@ fn a_temp_table_like_the_table_holds_its_classes() {
     );
 }
 
+/// The AVM refuses such a file, so the rules do not guess which one is meant.
+#[test]
+fn a_temp_table_name_with_two_definitions_holds_no_class() {
+    let body = "PROCEDURE one:\n\
+                  DEFINE TEMP-TABLE tt FIELD ssn AS CHARACTER.\n\
+                  DEFINE TEMP-TABLE same LIKE person.\n\
+                END PROCEDURE.\n\
+                PROCEDURE two:\n\
+                  DEFINE TEMP-TABLE tt LIKE person.\n\
+                  DEFINE TEMP-TABLE same LIKE person.\n\
+                  FIND FIRST tt.\n\
+                  MESSAGE tt.ssn.\n\
+                  EXPORT tt.\n\
+                  TEMP-TABLE tt:WRITE-JSON(\"file\", \"a\").\n\
+                  FIND FIRST same.\n\
+                  MESSAGE same.ssn.\n\
+                  TEMP-TABLE same:WRITE-JSON(\"file\", \"a\").\n\
+                END PROCEDURE.\n";
+    assert_eq!(
+        program(LOGGED, body),
+        ["a.p:14 This `MESSAGE` writes the classified field `same.ssn` (pii)"]
+    );
+    assert_eq!(
+        program(SERIALIZED, body),
+        [format!(
+            "a.p:15 `WRITE-JSON` writes temp-table `same` with the classified fields {}",
+            ALL.replace("person.", "same.")
+        )]
+    );
+}
+
 #[test]
 fn a_sink_in_an_include_is_reported_once_in_the_include() {
     let dir = workspace(
