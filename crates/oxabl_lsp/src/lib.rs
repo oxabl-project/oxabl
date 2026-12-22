@@ -2529,7 +2529,7 @@ impl<'c> Server<'c> {
                     // An event that the filter empties costs nothing: no cache
                     // invalidated, no refresh asked of the client.
                     let mut params = params;
-                    self.drop_events_of_other_folders(&mut params);
+                    self.drop_unread_events(&mut params);
                     if !params.changes.is_empty() {
                         self.lenses.invalidate();
                         self.handle_watched_files(params);
@@ -2858,7 +2858,7 @@ impl<'c> Server<'c> {
     /// expansion memo recomputes and re-reads the changed file.
     ///
     /// The caller has dropped the events for files the session does not read
-    /// (`drop_events_of_other_folders`, see [`watch_scope`]): another workspace
+    /// (`drop_unread_events`, see [`watch_scope`]): another workspace
     /// folder's files, which the client's globs also match, cost nothing.
     fn handle_watched_files(&mut self, params: DidChangeWatchedFilesParams) {
         self.outlines.invalidate_includes();
@@ -2976,7 +2976,10 @@ impl<'c> Server<'c> {
     /// Keep the events for files the session reads (see [`watch_scope`]). The
     /// client's globs match every workspace folder, so the others' events reach
     /// this server too.
-    fn drop_events_of_other_folders(&self, params: &mut DidChangeWatchedFilesParams) {
+    fn drop_unread_events(&self, params: &mut DidChangeWatchedFilesParams) {
+        params.changes.retain(|event| {
+            uri_to_path(&event.uri).is_none_or(|path| !self.watch_scope.is_unread_toml(&path))
+        });
         if self.watch_scope.keeps_all() {
             return;
         }

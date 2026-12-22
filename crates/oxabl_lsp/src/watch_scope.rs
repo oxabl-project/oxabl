@@ -56,6 +56,14 @@ impl Watched {
                 .as_ref()
                 .is_some_and(|file| file.is(&Place::new(path)))
     }
+
+    /// Whether `path` is a `.toml` file that no configuration names. The client
+    /// watches `*.toml` for the configuration, so it sends these too.
+    pub(crate) fn is_unread_toml(&self, path: &Path) -> bool {
+        path.extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("toml"))
+            && !self.is_config(path)
+    }
 }
 
 impl std::ops::Deref for Watched {
