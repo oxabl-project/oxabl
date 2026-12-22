@@ -44,3 +44,23 @@ fn a_buffer_is_judged_by_the_path_it_will_be_saved_at() {
     }));
     assert_eq!(codes(&session, untitled), Vec::<Value>::new());
 }
+
+#[test]
+fn an_entry_class_of_the_build_is_silent_in_the_editor() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("oxabl.toml"),
+        format!("{CONFIG}[build]\nentry_classes = [\"web/Handler.cls\"]\n"),
+    )
+    .unwrap();
+    std::fs::create_dir(dir.path().join("web")).unwrap();
+    let mut session = Session::start(dir.path());
+
+    let listed = dir.path().join("web/Handler.cls");
+    session.open(&listed, "CLASS Handler:\nEND CLASS.\n");
+    assert_eq!(codes(&session, &file_uri(&listed)), Vec::<Value>::new());
+
+    let other = dir.path().join("web/Other.cls");
+    session.open(&other, "CLASS Other:\nEND CLASS.\n");
+    assert_eq!(codes(&session, &file_uri(&other)), [json!("LINT0010")]);
+}

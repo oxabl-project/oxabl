@@ -39,8 +39,9 @@ pub fn missing_package(_: StmtList, _: &Semantic, ctx: &AnalysisContext) -> Vec<
         header.name
     );
     let help = format!(
-        "Write `{statement} {expected}`, or add the directory of the file to \
-         `[workspace.sources].include_paths`."
+        "Write `{statement} {expected}`, add the directory of the file to \
+         `[workspace.sources].include_paths`, or list the file in `[build].entry_classes` when \
+         no code names it."
     );
     vec![Diagnostic::warning(LINT0010, message, name_span(ctx, &header)).with_help(help)]
 }

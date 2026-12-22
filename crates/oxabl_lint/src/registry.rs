@@ -656,8 +656,8 @@ pub const BUILTIN_RULES: &[FnRule] = &[
             "class-missing-package",
             groups::DEFAULT,
             "A CLASS, INTERFACE or ENUM name with no package, in a file below a directory of an \
-             include path. It compiles only with the file's own directory on the PROPATH. Needs \
-             include paths.",
+             include path. It compiles only with the file's own directory on the PROPATH. A class that \
+             [build].entry_classes lists is not reported. Needs include paths.",
         )
         .requiring_compilation_unit(),
         class_name::missing_package,

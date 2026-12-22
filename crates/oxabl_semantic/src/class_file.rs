@@ -11,6 +11,8 @@ pub struct ClassFile {
     /// For each include path that holds the file, in search order, the number
     /// of components it covers. Never empty, and each is below the file.
     held_at: Vec<usize>,
+    /// See [`ClassFile::as_entry_class`].
+    entry_class: bool,
 }
 
 /// How a class name fits the path of its file. `expected` is the name that the
@@ -23,7 +25,7 @@ pub enum NameFit {
     Fits,
     /// The file is below a directory of each include path that holds it, and
     /// the name has no package: the compiler accepts it only when the file's
-    /// own directory is on the PROPATH.
+    /// own directory is on the PROPATH. Never for an entry class.
     NoPackage { expected: String },
     /// The path does not end with the path of the name.
     Differs { expected: String },
@@ -49,7 +51,15 @@ impl ClassFile {
         (!held_at.is_empty()).then_some(ClassFile {
             components,
             held_at,
+            entry_class: false,
         })
+    }
+
+    /// The file of a `[build].entry_classes` class: the build compiles it with
+    /// its own directory first on the PROPATH, so it needs no package.
+    pub fn as_entry_class(mut self) -> Self {
+        self.entry_class = true;
+        self
     }
 
     pub fn fit(&self, name: &str) -> NameFit {
@@ -63,7 +73,7 @@ impl ClassFile {
                 expected: expected(),
             };
         }
-        if parts.len() > 1 || self.held_at.contains(&(len - 1)) {
+        if parts.len() > 1 || self.entry_class || self.held_at.contains(&(len - 1)) {
             return NameFit::Fits;
         }
         NameFit::NoPackage {

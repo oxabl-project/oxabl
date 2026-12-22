@@ -223,3 +223,26 @@ fn a_project_can_turn_the_warning_off() {
     let found = project.one("ap/Other.cls", "CLASS ap.TestClass:\nEND CLASS.\n");
     assert_eq!(found.code, "LINT0009");
 }
+
+/// A listed entry class compiles from its own directory, as `oxabl build`
+/// compiles it. The path in the list is exact and relative to the root.
+#[test]
+fn a_class_that_the_build_lists_as_an_entry_class_is_silent() {
+    let project = Project::new("[\".\"]");
+    project.write(
+        "oxabl.toml",
+        "[workspace]\nname = \"t\"\n\n[workspace.sources]\ninclude_paths = [\".\"]\n\n\
+         [build]\nentry_classes = [\"web/Handler.cls\", \"web/Misnamed.cls\"]\n",
+    );
+    project.silent("web/Handler.cls", "CLASS Handler:\nEND CLASS.\n");
+    let found = project.one("web/Other.cls", "CLASS Other:\nEND CLASS.\n");
+    assert_eq!(found.code, "LINT0010");
+    assert!(
+        found.message.contains("`web.Other`"),
+        "message: {}",
+        found.message
+    );
+    // The list does not change what the file name must be.
+    let found = project.one("web/Misnamed.cls", "CLASS Else:\nEND CLASS.\n");
+    assert_eq!(found.code, "LINT0009");
+}
