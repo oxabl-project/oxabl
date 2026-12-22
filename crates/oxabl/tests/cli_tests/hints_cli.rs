@@ -229,3 +229,72 @@ fn two_equal_names_are_both_named_and_no_near_name_gets_no_hint() {
     let text = format!("{declared}DISPLAY balance.\n");
     assert_no_hint(&undefined_row(CONF, &text, "balance"));
 }
+
+const CONF_CALLS: &str =
+    "[workspace]\nname = \"hints\"\n\n[workspace.lint]\nenable = [\"strict.calls\"]\n";
+
+/// The one CL007 row of `use_` after the declaration of `o` as `class`.
+#[track_caller]
+fn member_row(class: &str, use_: &str) -> Value {
+    let text = format!("DEFINE VARIABLE o AS {class} NO-UNDO.\nMESSAGE {use_}.\n");
+    let report = project(CONF_CALLS, &text).report(&["main.p"]);
+    let found = rows(&report, "CL007");
+    assert_eq!(found.len(), 1, "{report}");
+    found[0].clone()
+}
+
+const CHECK: &str = "Check the name in the Progress documentation.";
+
+#[test]
+fn an_unknown_member_gets_the_near_member_that_the_use_can_reach() {
+    let error = "Progress.Lang.AppError";
+    for (use_, near) in [
+        // A method of the type, one of every object, and a property.
+        ("o:GetMesage(1)", "GetMessage"),
+        ("o:GetClas()", "GetClass"),
+        ("o:ReturnValu", "ReturnValue"),
+        // A value of an enum, written after its type name.
+        ("Progress.Reflect.AccessMode:Publc", "Public"),
+    ] {
+        let row = member_row(error, use_);
+        assert_eq!(
+            row["help"],
+            json!(format!("did you mean `{near}`? {CHECK}")),
+            "{use_}"
+        );
+        assert_eq!(
+            fix_titles(&row),
+            vec![(format!("Change to `{near}`").as_str(), false)],
+            "{use_}"
+        );
+    }
+    // A method is no candidate for a use with no parentheses, and nothing is near.
+    for use_ in ["o:GetMesage", "o:Recalculate()"] {
+        let row = member_row(error, use_);
+        assert_eq!(row["help"], json!(CHECK), "{use_}");
+        assert_eq!(fix_titles(&row), Vec::<(&str, bool)>::new(), "{use_}");
+    }
+}
+
+#[test]
+fn a_near_protected_member_is_named_as_one_and_gets_no_fix() {
+    let runner = "OpenEdge.ABLUnit.Runner.ABLRunner";
+    let row = member_row(runner, "o:RecursDir()");
+    assert_eq!(
+        row["help"],
+        json!(format!(
+            "did you mean `RecurseDir`, which is `PROTECTED`? {CHECK}"
+        ))
+    );
+    assert_eq!(fix_titles(&row), Vec::<(&str, bool)>::new());
+
+    let list = "OpenEdge.ABLUnit.Results.TestResultList";
+    let row = member_row(list, "o:InsertElementz()");
+    assert_eq!(
+        row["help"],
+        json!(format!(
+            "did you mean `InsertElement` (`PROTECTED`) or `InsertElements` (`PROTECTED`)? {CHECK}"
+        ))
+    );
+    assert_eq!(fix_titles(&row), Vec::<(&str, bool)>::new());
+}

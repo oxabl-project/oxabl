@@ -57,6 +57,10 @@ pub struct UnknownBuiltinMember {
     pub class: BuiltinTypeId,
     /// The member name in the source.
     pub span: Span,
+    /// The member is written with parentheses.
+    pub call: bool,
+    /// The receiver is the name of the type, not a value of it.
+    pub by_type_name: bool,
 }
 
 /// The misfit of the call or `NEW` at `expr`, when every fact it needs is known: the receiver
@@ -166,9 +170,9 @@ pub fn unknown_builtin_member(
     ctx: &AnalysisContext,
     expr: &Expression,
 ) -> Option<UnknownBuiltinMember> {
-    let (object, member): (_, Identifier) = match expr.kind {
-        ExpressionKind::MemberAccess { object, member } => (object, member),
-        ExpressionKind::MethodCall { object, method, .. } => (object, method),
+    let (object, member, call): (_, Identifier, bool) = match expr.kind {
+        ExpressionKind::MemberAccess { object, member } => (object, member, false),
+        ExpressionKind::MethodCall { object, method, .. } => (object, method, true),
         _ => return None,
     };
     if ctx.builtin_catalog_behind || ctx.source_context.is_include_fragment() {
@@ -199,9 +203,15 @@ pub fn unknown_builtin_member(
             return None;
         }
     }
+    let by_type_name = matches!(
+        sem.references.get(ctx.pools.expr(object).id),
+        Some(Resolution::Resolved(sym)) if sem.symbols.builtin_class(*sym).is_some()
+    );
     Some(UnknownBuiltinMember {
         class,
         span: member.span,
+        call,
+        by_type_name,
     })
 }
 
