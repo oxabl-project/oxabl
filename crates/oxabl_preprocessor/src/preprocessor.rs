@@ -1469,17 +1469,18 @@ impl ProcessContext<'_> {
     ) {
         let bytes = source.as_bytes();
         let mut braces = BraceMatches::default();
-        let mut open = at;
-        while open < end
-            && let Some(found) = memchr::memchr2(b'~', b'{', &bytes[open..end])
-        {
-            open += found;
-            if bytes[open] == b'~' {
-                open += 2;
+        // Past the last `~` escape or include.
+        let mut resume = at;
+        for found in memchr::memchr2_iter(b'~', b'{', &bytes[at..end]) {
+            let open = at + found;
+            if open < resume {
                 continue;
             }
-            if open + 1 < end
-                && include_ref_start(bytes, open)
+            if bytes[open] == b'~' {
+                resume = open + 2;
+                continue;
+            }
+            if include_ref_start(bytes, open)
                 && let Some(close) = braces.find(source, open)
                 && close < end
                 && self.string_include_names_a_file(source, open, close, args)
@@ -1495,9 +1496,8 @@ impl ProcessContext<'_> {
                     // The compiler reads it whatever the branch.
                     decided: false,
                 });
-                open = close;
+                resume = close + 1;
             }
-            open += 1;
         }
     }
 

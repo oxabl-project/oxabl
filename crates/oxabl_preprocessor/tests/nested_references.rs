@@ -296,3 +296,27 @@ fn the_length_of_a_string_include_name_counts_the_space_between_arguments() {
         &format!("MESSAGE \"{{x.i {longer}}}\"."),
     );
 }
+
+#[test]
+fn each_string_include_of_a_branch_that_is_not_taken_has_its_own_place() {
+    for (string, expected) in [
+        ("\"{x.i}\"", &["{x.i}"][..]),
+        ("\"ab {x.i} cd { y.i a} ef\"", &["{x.i}", "{ y.i a}"]),
+        // A `~` escapes one byte, and the string goes on after it.
+        ("\"~{one.i} {x.i} ~~{y.i}\"", &["{x.i}", "{y.i}"]),
+        ("\"é~\" {x.i}{y.i}\"", &["{x.i}", "{y.i}"]),
+        // A `{` that starts no file name, at the end of the string too.
+        ("\"{ } {x.i} {\"", &["{x.i}"]),
+        // A brace after the string does not close an include of the string.
+        ("\"{x.i\"}", &[]),
+    ] {
+        let source = format!("&IF FALSE &THEN\nMESSAGE {string}.\n&ENDIF\n");
+        let result = preprocess(&source);
+        let places: Vec<&str> = result
+            .skipped_includes
+            .iter()
+            .map(|include| written(&source, include.site))
+            .collect();
+        assert_eq!(places, expected, "for {string:?}");
+    }
+}
