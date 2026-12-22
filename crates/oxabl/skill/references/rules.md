@@ -34,6 +34,8 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | LINT0006 | `assigned-but-never-read` | warning | A variable that is written but never read. Silent when an `&IF` branch that the preprocessor did not take names it. |
 | LINT0007 | `extent-out-of-range` | error | A constant subscript of a database field that is 0, negative, above its `EXTENT` (compile error 367), or on a field with no `EXTENT` (compile error 13809). A non-constant subscript and a dynamic extent are not judged. Needs a schema. |
 | LINT0008 | `lob-field-misuse` | error | A BLOB or CLOB field used where the compiler refuses it: a CLOB compared (`=`, `>`, `BEGINS`, `MATCHES`) to a character value, joined with `+`, or given to `SUBSTRING`; a character value assigned to a BLOB; a BLOB assigned to a CLOB; a large object in the `WHERE` of `FOR EACH` or `FIND`; one shown with `DISPLAY`, `MESSAGE` or `PUT`. Each context was refused by an OpenEdge compile. Move the data with `COPY-LOB`. Database fields; a temp-table field only when written without its table name. |
+| LINT0009 | `class-name-mismatch` | error | A `CLASS`, `INTERFACE` or `ENUM` name that the path of its file does not end with (`CLASS ap.Other` in `ap/Thing.cls`). The compiler refuses it: errors 12629, 12855 and 17951. Letter case does not count. Judged only for a `.cls` file that an include path holds. |
+| LINT0010 | `class-missing-package` | warning | A `CLASS`, `INTERFACE` or `ENUM` name with no package, in a file below a directory of an include path (`CLASS Thing` in `ap/Thing.cls`). The compiler refuses the relative name, and accepts the file only with its own directory on the PROPATH. A class that the runtime loads that way is legal: add its directory to `[workspace.sources].include_paths`, list its file in `[build].entry_classes` when no code names it (the rule is then silent for it), or turn the rule off for it. |
 | LINT0011 | `database-ambiguous-table` | warning | In a project with two or more databases: a table name or abbreviation without its database that two of them hold and no default buffer decides, or that two default buffers bind (compile error 425), and a `NEXT-VALUE` or `CURRENT-VALUE` sequence that two of them hold (compile error 3589). Silent wherever a name that oxabl cannot know could change the answer. Has one fix for each database (`Write ledger.customer`, `Write NEXT-VALUE(seq, ledger)`); `--fix` applies none. Preview. |
 
 `LINT0001` from symbols an include declares usually means the include was not found: look for `PREPROC007` on the same file first.
@@ -49,15 +51,17 @@ Severities: `off`, `hint`, `info`, `warn` (or `warning`), `error`. Any finding t
 | TX005 | `scope-widened` | `strict.transactions` | A reference outside a FOR block that raises the block's buffer scope to the procedure. |
 | TX006 | `missing-no-undo` | `strict.transactions` | A variable, parameter, temp-table or property without NO-UNDO. Has a fix (not for a shared definition). |
 | LK001 | `default-lock` | `strict.locks` | A database read with no lock phrase, which takes SHARE-LOCK. Has two fixes, `Add NO-LOCK` and `Add EXCLUSIVE-LOCK`; `--fix` applies the one that the help names, and neither when the help names no lock. A `CAN-FIND` has `Add NO-LOCK` only. |
-| LK002 | `lock-outlives-transaction` | `strict.locks` | A record still locked after its transaction, because the buffer scope is wider. |
+| LK002 | `lock-outlives-transaction` | `strict.locks` | A record still locked after its transaction, because the buffer scope is wider: the main block, or in a class the class (a method's default buffer). |
 | LK003 | `lock-upgrade-in-loop` | `strict.locks` | A NO-LOCK read upgraded to EXCLUSIVE-LOCK on every iteration of a loop. |
-| DB001 | `find-in-loop` | `strict.access` | A FIND or CAN-FIND that runs once per row of a FOR EACH or query loop (N+1). |
+| LK004 | `locked-never-true` | `strict.locks` | A LOCKED test after a FIND that takes a lock without NO-WAIT, which waits and so is never locked. |
+| DB001 | `find-in-loop` | `strict.access` | A FIND or CAN-FIND that runs once per row of a FOR EACH or query loop, or once per iteration of a counted loop whose counter it searches by (N+1). The finding says when the key is invariant in the loop and when it is keyed on a row. |
 | DB002 | `whole-index-scan` | `strict.access` | A search with a condition that brackets no index, so it reads the whole index. |
 | DB005 | `find-not-unique` | `strict.access` | A FIND with no FIRST, LAST, NEXT or PREV whose condition does not match a unique index in full. |
 | DB006 | `unknown-use-index` | `strict.access` | A USE-INDEX that names no index of the table, or an inactive index. |
+| DB007 | `break-group-skipped` | `strict.access` | A FIRST-OF or LAST-OF test in a BREAK BY loop that a NEXT or a condition on the row can skip, so the group's work never runs. |
 | HD001 | `handle-not-deleted` | `strict.handles` | A dynamic object that some path loses without deleting it. |
 | HD002 | `delete-not-in-finally` | `strict.handles` | A delete that an error between the create and the delete skips. |
-| HD003 | `persistent-procedure-leak` | `strict.handles` | A persistent procedure that nothing deletes. |
+| HD003 | `persistent-procedure-leak` | `strict.handles` | A persistent procedure that nothing deletes, or that a public method runs into the same private field again on every call. |
 | HD004 | `memptr-not-freed` | `strict.handles` | A MEMPTR given a size and never set back to 0. |
 | HD005 | `missing-widget-pool` | `strict.handles` | Dynamic objects created with no widget pool scoped to the procedure. |
 | NL001 | `unknown-in-comparison` | `strict.nulls` | A possibly unknown variable in an ordering comparison or condition. |

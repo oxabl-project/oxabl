@@ -157,7 +157,8 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
     if ("error" in target) {
       return this.refuse(target.error);
     }
-    const why = "program" in target ? notDebuggable(programFile(target.program, folder?.uri.fsPath)) : undefined;
+    const runsMethodOfClass = "program" in target && target.method !== undefined && /\.cls$/i.test(target.program);
+    const why = "program" in target && !runsMethodOfClass ? notDebuggable(programFile(target.program, folder?.uri.fsPath)) : undefined;
     if (why) {
       return this.refuse(why);
     }
@@ -312,7 +313,7 @@ export class Debugger implements vscode.DebugConfigurationProvider, vscode.Debug
     if (!(await this.deps.settled(root))) {
       return undefined;
     }
-    const file = "program" in target ? programFile(target.program, root) : PLACEHOLDER_PROGRAM;
+    const file = "program" in target && target.method === undefined ? programFile(target.program, root) : PLACEHOLDER_PROGRAM;
     const extra = vscode.workspace.getConfiguration("oxabl.build").get<string[]>("args", []);
     const { launch, error } = await readLaunch(binary, runArgs(root, extra, { file }, "batch"));
     if (!launch) {

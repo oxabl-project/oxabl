@@ -5,7 +5,7 @@ use std::process::Command;
 
 const TOML: &str = "[package]\nname = \"alpha\"\nversion = \"1.0.0\"\n\n[dependencies]\nbeta = { path = \"../beta\", version = \"1.0.0\" }\nserde = { version = \"1\" }\n";
 const LOCK: &str = "version = 4\n\n[[package]]\nname = \"alpha\"\nversion = \"1.0.0\"\ndependencies = [\n \"beta\",\n]\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.1\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"abc\"\n";
-const JSON: &str = "{\n  \"name\": \"ext\",\n  \"version\": \"1.0.0\",\n  \"main\": \"a.js\"\n}\n";
+const JSON: &str = "{\n  \"name\": \"ext\",\n  \"version\": \"1.0.0\",\n  \"main\": \"a.js\",\n  \"tomlValidation\": [\n    {\n      \"fileMatch\": \"oxabl.toml\",\n      \"url\": \"https://github.com/oxabl-project/oxabl/releases/download/oxabl-v1.0.0/oxabl.schema.json\"\n    }\n  ]\n}\n";
 
 struct Repo(PathBuf);
 
@@ -86,6 +86,11 @@ impl Repo {
             "clients/vscode/package.json",
             "\"version\": \"1.0.0\"",
             "\"version\": \"1.1.0\"",
+        );
+        self.edit(
+            "clients/vscode/package.json",
+            "download/oxabl-v1.0.0/",
+            "download/oxabl-v1.1.0/",
         );
         self.edit(
             "crates/alpha/CHANGELOG.md",
@@ -210,6 +215,20 @@ fn a_package_json_change_other_than_the_version_is_not_version_only() {
     let repo = Repo::new("vo-json");
     repo.edit("clients/vscode/package.json", "a.js", "b.js");
     assert!(!repo.is_version_only());
+}
+
+#[test]
+fn a_schema_address_that_changes_more_than_its_version_is_not_version_only() {
+    for (from, to) in [
+        ("oxabl-v1.0.0/oxabl.schema.json", "oxabl-v1.1.0/other.json"),
+        ("github.com/oxabl-project", "example.com/oxabl-project"),
+        ("oxabl-v1.0.0", "oxabl-v1.1.0/../x"),
+        ("oxabl-v1.0.0", "main"),
+    ] {
+        let repo = Repo::new("vo-schema-url");
+        repo.edit("clients/vscode/package.json", from, to);
+        assert!(!repo.is_version_only(), "{from} -> {to}");
+    }
 }
 
 #[test]

@@ -548,9 +548,11 @@ A comment line above the statement stays.
 
 Title ``Add `USING pkg.Name.` `` (the qualified name as the class header writes it), preferred.
 
-**The finding.** `undefined-symbol` reports a class name that resolves to no class, with the reason `AbsentFromWorkspace`. The rule is the same as for every other name: the meaning is "this name is undefined", and the compiler gives errors 5638 (`Invalid datatype specified`) and 12886 (`Could not find class or interface`) for the same programs. The rule reports the name at these places:
+**The finding.** `undefined-symbol` reports a class name that resolves to no class, with the reason `AbsentFromWorkspace`. The rule is the same as for every other name: the meaning is "this name is undefined", and the compiler rejects the same programs (OpenEdge 12.8): error 5638 (`Invalid datatype specified`) for a declared type, 12886 (`Could not find class or interface`) for a type that a built-in names, 12918 for a missing super class, 12937 for a missing interface of a class, and 16469 for a missing super interface. The rule reports the name at these places:
 
 - the class of a `NEW Name()`;
+- the names after `INHERITS` and `IMPLEMENTS` in a `CLASS` or `INTERFACE` header;
+- the type that `CAST`, `TYPE-OF` or `GET-CLASS` names;
 - the type of `DEFINE VARIABLE`, `DEFINE PARAMETER`, `DEFINE PROPERTY`, `DEFINE TEMP-TABLE ... FIELD`, `VAR`, `FUNCTION ... RETURNS`, `METHOD` (return and parameter types), `CATCH ... AS`, and the type arguments of a generic type;
 - the name of a `USING` (a class that no file declares).
 

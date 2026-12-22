@@ -15,6 +15,7 @@ pub mod console;
 pub mod file_facts;
 pub mod filesystem;
 pub mod process;
+pub mod random;
 pub mod security;
 
 #[cfg(windows)]

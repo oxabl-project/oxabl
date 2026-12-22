@@ -20,6 +20,12 @@ pub struct LaunchArguments {
     pub program: Option<String>,
     /// The type name of a class to start with `NEW`.
     pub class: Option<String>,
+    /// A `PUBLIC` method with no parameters of the `.cls` file that `program` names: a static
+    /// method is run by its class, any other on a new object.
+    pub method: Option<String>,
+    /// The wrapper's target of `method`, which the adapter sets after its check.
+    #[serde(skip)]
+    pub(crate) method_target: Option<String>,
     /// The directory the AVM process starts in, on this machine. Default: the adapter's own.
     pub cwd: Option<String>,
     /// The work directory as the AVM sees it, for `{root}`. Default: `cwd`.

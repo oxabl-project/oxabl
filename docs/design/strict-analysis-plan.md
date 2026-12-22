@@ -93,10 +93,12 @@ becomes an error only after its false-positive rate on a large real corpus is un
 | LK001 | default-lock | `FIND`, `FOR EACH` or `CAN-FIND` without an explicit lock (defaults to `SHARE-LOCK`) | Yes, `NO-LOCK` when the buffer is never written in scope |
 | LK002 | lock-outlives-transaction | Record still held `SHARE-LOCK` after its transaction ends because the buffer scope is wider | No |
 | LK003 | lock-upgrade-in-loop | `NO-LOCK` read followed by `FIND CURRENT EXCLUSIVE-LOCK` on every iteration | No |
+| LK004 | locked-never-true | `LOCKED` tested after a `FIND` without `NO-WAIT`, which waits for the lock | No |
 | DB001 | find-in-loop | `FIND` or `CAN-FIND` per iteration of a `FOR EACH` or query (N+1) | No |
 | DB002 | whole-index-scan | `WHERE` clause not bracketed by any index | No |
 | DB003 | order-from-index | `FOR EACH` without `BY` where the order is consumed (output, `FIRST-OF`, `FIRST`/`LAST`) | No |
 | DB004 | missing-fields-list | Query without `FIELDS` in client/server code paths | Yes, from fields used in scope |
+| DB007 | break-group-skipped | `FIRST-OF` or `LAST-OF` that a `NEXT` or a condition on the row can skip | No |
 | DB005 | find-not-unique | `FIND` with no `FIRST` or `LAST` whose condition does not match a unique index in full | No |
 | DB006 | unknown-use-index | `USE-INDEX` that names no index of the table, or an inactive index | No |
 | HD001 | handle-not-deleted | Dynamic object not deleted on every path and not escaping | No |

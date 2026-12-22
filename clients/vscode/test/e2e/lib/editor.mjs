@@ -194,6 +194,23 @@ export const toasts = (page) =>
   page.locator(".notifications-toasts .notification-list-item-message", { hasText: "oxabl" }).allTextContents();
 
 /**
+ * Waits for the oxabl toast that holds `text` and returns its message. The same
+ * words can be in the window before the toast is, so `waitForText` and then one
+ * read of `toasts` can miss it.
+ */
+export async function waitForToast(page, text, timeout = 60_000) {
+  let seen = [];
+  try {
+    return await waitFor(`an oxabl toast with "${text}"`, async () => (seen = await toasts(page)).find((t) => t.includes(text)), {
+      timeout,
+      interval: 300,
+    });
+  } catch (error) {
+    throw new Error(`${error.message}; the oxabl toasts: ${JSON.stringify(seen)}`);
+  }
+}
+
+/**
  * Samples the spinning icons of the oxabl status bar items until `stop()`. Each
  * icon element and each of its CSS animations gets a tag the first time it is
  * seen, so `elements` and `animations` count how often the spinner was rebuilt

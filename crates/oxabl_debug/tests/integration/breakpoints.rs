@@ -6,7 +6,9 @@ use std::time::Duration;
 use oxabl_debug::{BreakpointRequest, BreakpointStatus, Event, Resume, SessionError};
 
 use crate::fake_avm::{expect, send};
-use crate::rig::{ENTER, Rig, W, listing, listing_titled, must, stopped_status};
+use crate::rig::{
+    ENTER, Rig, W, listing, listing_titled, must, procedure_stack, stack_of, stopped_status,
+};
 
 fn request(file: &str, line: u32) -> BreakpointRequest {
     BreakpointRequest {
@@ -53,6 +55,8 @@ fn a_breakpoint_in_an_include_is_pending_until_the_stop_in_it_refuses_one() {
             ENTER,
             &listing("inc1.i", 14829, 2, &[(2, 3), (-11, 2)]),
         ]),
+        expect("show stack-ide"),
+        send(&[&procedure_stack()]),
     ]);
     must(rig.client.set_breakpoints(&[
         request("dbg1.p", 36),
@@ -203,6 +207,8 @@ fn a_refused_entry_is_paired_by_id_with_the_request_that_it_stands_for() {
     let (mut rig, _) = Rig::started(vec![
         expect("break B;1;E;/work/inc1.i;2; ;B;2;E;/work/inc1.i;1; ;B;3;E;/work/inc1.i;9; ;"),
         send(&[&listing("inc1.i", 14829, 0, &[(2, 1), (-11, 2), (4, 3)])]),
+        expect("show stack-ide"),
+        send(&[&procedure_stack()]),
     ]);
     must(rig.client.set_breakpoints(&[
         request("inc1.i", 2),
@@ -227,6 +233,8 @@ fn a_moved_line_of_an_include_is_never_taken_for_a_line_of_the_include() {
     let (mut rig, _) = Rig::started(vec![
         expect("break B;1;E;/work/inc1.i;2; ;B;2;E;/work/inc1.i;4; ;"),
         send(&[&listing("inc1.i", 14829, 0, &[(2, 1), (6, 2)])]),
+        expect("show stack-ide"),
+        send(&[&procedure_stack()]),
     ]);
     must(
         rig.client
@@ -311,8 +319,12 @@ fn an_entry_that_one_breakpoint_took_is_not_given_to_another_at_the_next_stop() 
         send(&[&listing("dbg1.p", 44151, 0, &[(36, 1)])]),
         expect("cont"),
         send(&[&stopped_status(46, "dbg1.p"), ENTER, &listing_of_include]),
+        expect("show stack-ide"),
+        send(&[&procedure_stack()]),
         expect("cont"),
         send(&[&stopped_status(48, "dbg1.p"), ENTER, &listing_of_include]),
+        expect("show stack-ide"),
+        send(&[&procedure_stack()]),
     ]);
     must(rig.client.set_breakpoints(&[
         request("dbg1.p", 36),
@@ -397,6 +409,8 @@ fn an_include_that_the_avm_lists_twice_does_not_give_a_dropped_line_to_the_repea
             ENTER,
             &listing("inc1.i", 14829, 3, &[(2, 2), (2, 2), (-11, 3)]),
         ]),
+        expect("show stack-ide"),
+        send(&[&procedure_stack()]),
     ]);
     must(rig.client.set_breakpoints(&[
         request("dbg1.p", 36),
@@ -429,6 +443,8 @@ fn a_repeated_entry_that_is_not_the_line_of_a_request_is_not_taken_for_the_unpla
             ENTER,
             &listing("inc1.i", 14829, 2, &[(2, 1), (2, 1)]),
         ]),
+        expect("show stack-ide"),
+        send(&[&procedure_stack()]),
     ]);
     must(
         rig.client
@@ -498,7 +514,7 @@ fn a_class_title_of_another_class_is_not_the_unit_of_the_file() {
     // A listing of Mv.cls under the title of another type, or a type name with a path in it:
     // not understood, so nothing in it is trusted.
     for title in ["Other", "app.Mv", "x/Mv"] {
-        let (mut rig, _) = Rig::started(vec![
+        let mut steps = vec![
             expect("break B;1;E;/work/Mv.cls;4; ;B;2;E;/work/Mv.cls;7; ;"),
             send(&[&listing_titled(
                 "Mv.cls",
@@ -507,7 +523,13 @@ fn a_class_title_of_another_class_is_not_the_unit_of_the_file() {
                 0,
                 &[(6, 1), (7, 2)],
             )]),
-        ]);
+        ];
+        // A title with no dot and no folder cannot name a procedure, so no stack is asked for.
+        if title != "Other" {
+            steps.push(expect("show stack-ide"));
+            steps.push(send(&[&stack_of(&[("/work/Mv.cls", "Mv", "Peek")])]));
+        }
+        let (mut rig, _) = Rig::started(steps);
         must(
             rig.client
                 .set_breakpoints(&[request("Mv.cls", 4), request("Mv.cls", 7)]),
@@ -556,6 +578,8 @@ fn a_line_after_the_last_statement_of_an_include_is_listed_past_its_end() {
     let (mut rig, _) = Rig::started(vec![
         expect("break B;1;E;/work/inc1.i;2; ;B;2;E;/work/inc1.i;4; ;"),
         send(&[&listing("inc1.i", 12451, 0, &[(2, 1), (6, 2)])]),
+        expect("show stack-ide"),
+        send(&[&procedure_stack()]),
     ]);
     must(
         rig.client
@@ -567,6 +591,81 @@ fn a_line_after_the_last_statement_of_an_include_is_listed_past_its_end() {
             BreakpointStatus::Verified { id: 1 },
             BreakpointStatus::Unclear
         ]
+    );
+    assert_eq!(rig.finish(), Ok(()));
+}
+
+/// The unit, program and procedure of the rows of a stack, the selected one last.
+type Rows = &'static [(&'static str, &'static str, &'static str)];
+
+/// What the stack says of a listing whose title may be a procedure file or a type name (real
+/// AVM: a class runs from a `.cls` file or a debug list with its type name as the program).
+#[test]
+fn an_exact_line_of_an_include_is_set_only_where_the_frame_runs_a_procedure() {
+    const MAIN: &str = "*NO_LABEL*";
+    let set = BreakpointStatus::Verified { id: 1 };
+    let not_set = BreakpointStatus::Unclear;
+    let cases: [(&str, Rows, _); 9] = [
+        ("app.R", &[("/work/app/R.cls", "app.R", "Peek")], not_set),
+        ("app.R", &[("app/R.cls", "app.R", "Peek")], not_set),
+        (
+            "app.R",
+            &[
+                ("./a.p", "a.p", MAIN),
+                ("/work/rc/app/R.dbg", "app.R", "Peek"),
+            ],
+            not_set,
+        ),
+        ("x.t", &[("./x.t", "x.t", MAIN)], set),
+        ("t1.p", &[("/work/rc/t1.dbg", "t1.p", MAIN)], set),
+        (
+            "t1.p",
+            &[
+                ("/work/rc/t1.dbg", "t1.p", MAIN),
+                ("/work/rc/t1.dbg", "t1.p", "p1"),
+            ],
+            set,
+        ),
+        // The procedure ran on as persistent: nothing tells it from a class.
+        ("t1.p", &[("/work/rc/t1.dbg", "t1.p", "p1")], not_set),
+        (
+            "/work/rc/t1.r",
+            &[("/work/rc/t1.dbg", "/work/rc/t1.r", "p1")],
+            set,
+        ),
+        // The frame runs another program than the title names.
+        ("t2.p", &[("/work/t1.p", "/work/t1.p", MAIN)], not_set),
+    ];
+    for (title, rows, expected) in cases {
+        let (mut rig, _) = Rig::started(vec![
+            expect("break B;1;E;/work/inc1.i;2; ;"),
+            send(&[&listing_titled("inc1.i", title, 14829, 0, &[(2, 1)])]),
+            expect("show stack-ide"),
+            send(&[&stack_of(rows)]),
+        ]);
+        must(rig.client.set_breakpoints(&[request("inc1.i", 2)]));
+        assert_eq!(statuses(&rig), [expected], "{title}: {rows:?}");
+        assert_eq!(rig.finish(), Ok(()));
+    }
+}
+
+/// Real AVM: a comment before a nested include is listed at a line of the outer include that the
+/// program does not stop at. The request for that line has no entry of its own.
+#[test]
+fn an_entry_of_an_include_is_not_taken_by_a_request_that_the_order_does_not_give_it_to() {
+    let (mut rig, _) = Rig::started(vec![
+        expect("break B;1;E;/work/inc1.i;1; ;B;2;E;/work/inc1.i;8; ;"),
+        send(&[&listing("inc1.i", 60246, 4, &[(8, 1)])]),
+        expect("show stack-ide"),
+        send(&[&procedure_stack()]),
+    ]);
+    must(
+        rig.client
+            .set_breakpoints(&[request("inc1.i", 1), request("inc1.i", 8)]),
+    );
+    assert_eq!(
+        statuses(&rig),
+        [BreakpointStatus::Unclear, BreakpointStatus::Unclear]
     );
     assert_eq!(rig.finish(), Ok(()));
 }

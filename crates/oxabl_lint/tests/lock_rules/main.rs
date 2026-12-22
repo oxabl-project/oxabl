@@ -1,11 +1,11 @@
 //! End-to-end coverage for the rules over `oxabl_scope`: the `strict.locks`
 //! rules `default-lock` (LK001), `lock-outlives-transaction` (LK002) and
-//! `lock-upgrade-in-loop` (LK003), and the `strict.transactions` rules
+//! `lock-upgrade-in-loop` (LK003) and `locked-never-true` (LK004), and the `strict.transactions` rules
 //! `implicit-transaction` (TX001), `procedure-wide-transaction` (TX002),
 //! `transaction-spans-ui` (TX003), `transaction-spans-call` (TX004) and
 //! `scope-widened` (TX005), the `strict.access` rules `find-in-loop`
 //! (DB001), `whole-index-scan` (DB002), `find-not-unique` (DB005) and
-//! `unknown-use-index` (DB006) over `oxabl_effects`, and the `strict.nulls` rule
+//! `unknown-use-index` (DB006) over `oxabl_effects`, `break-group-skipped` (DB007), and the `strict.nulls` rule
 //! `field-after-failed-find` (NL003) and `nullable-db-field` (NL004) over
 //! `oxabl_nulls`.
 //!
@@ -16,11 +16,14 @@ mod db001_find_in_loop;
 mod db002_whole_index_scan;
 mod db005_find_not_unique;
 mod db006_unknown_use_index;
+mod db007_break_group_skipped;
 mod doc_examples;
 mod gate;
 mod lk001_default_lock;
+mod lk002_class_buffer;
 mod lk002_lock_outlives_transaction;
 mod lk003_lock_upgrade_in_loop;
+mod lk004_locked_never_true;
 mod nl003_field_after_failed_find;
 mod nl004_nullable_db_field;
 mod registry_run;

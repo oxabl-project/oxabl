@@ -1,0 +1,331 @@
+import * as vscode from "vscode";
+import type { LanguageClient } from "vscode-languageclient/node";
+
+import type { Pos, Region } from "./regionStore";
+import {
+  type Answer,
+  type BarColor,
+  type Marks,
+  type TreeNode,
+  barsByLine,
+  hoversOf,
+  statusAt,
+  treeOf,
+} from "./transactionModel";
+
+const METHOD = "oxabl/transactionBlocks";
+const VIEW = "oxabl.transactions";
+const REVEAL = "oxabl.transactions.reveal";
+/** The server's answer for a text that an edit replaced; new diagnostics follow. */
+const CONTENT_MODIFIED = -32801;
+/** A glyph margin is about one character wide; deeper levels are not drawn. */
+const MAX_BARS = 5;
+
+const COLORS: Record<"light" | "dark", Record<BarColor, string>> = {
+  light: { transaction: "#b35900", unknown: "#767676", scope: "#0066cc", tempScope: "#267f5e" },
+  dark: { transaction: "#d18616", unknown: "#9a9a9a", scope: "#3794ff", tempScope: "#4ec9b0" },
+};
+
+const THEME_COLORS: Record<BarColor, string> = {
+  transaction: "charts.orange",
+  unknown: "disabledForeground",
+  scope: "charts.blue",
+  tempScope: "charts.green",
+};
+
+const marks = () => vscode.workspace.getConfiguration("oxabl.transactionView").get<Marks>("marks", "all");
+
+const shows = (document: vscode.TextDocument) => document.languageId === "abl" && document.uri.scheme === "file";
+
+const range = (r: Region) => new vscode.Range(r.start.line, r.start.character, r.end.line, r.end.character);
+
+/** One full-height bar for each level, dashed for an unknown block. */
+function barsIcon(bars: BarColor[], colors: Record<BarColor, string>): vscode.Uri {
+  const marksOfBars = bars.map((bar, level) => {
+    const x = 2 + level * 3;
+    const dashes = bar === "unknown" ? " stroke-dasharray='4 2'" : "";
+    return `<line x1='${x}' y1='0' x2='${x}' y2='16' stroke='${colors[bar]}' stroke-width='2'${dashes}/>`;
+  });
+  const svg =
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' width='16' height='16' preserveAspectRatio='none'>" +
+    `${marksOfBars.join("")}</svg>`;
+  return vscode.Uri.parse(`data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`);
+}
+
+/**
+ * The transaction view (docs/design/transaction-view.md): bars in the gutter
+ * and marks in the overview ruler, a hover, the transaction at the cursor in
+ * the status bar and a tree. Nothing here puts text in a line. The answer of a
+ * file is asked for when its diagnostics change and when the person switches
+ * to it; a cursor move reads the last one.
+ */
+export class TransactionView implements vscode.Disposable, vscode.TreeDataProvider<TreeNode> {
+  /** The last answer of each open file, by URI. */
+  private readonly answers = new Map<string, Answer>();
+  /** The newest request of each URI: an older answer that arrives late is dropped. */
+  private readonly requested = new Map<string, number>();
+  private requests = 0;
+  private readonly bars = new Map<string, vscode.TextEditorDecorationType>();
+  private readonly ruler: Record<"transaction" | "unknown", vscode.TextEditorDecorationType>;
+  private readonly hovers = vscode.window.createTextEditorDecorationType({});
+  private readonly status: vscode.StatusBarItem;
+  private readonly changed = new vscode.EventEmitter<void>();
+  readonly onDidChangeTreeData = this.changed.event;
+  private readonly tree: vscode.TreeView<TreeNode>;
+  private readonly subscriptions: vscode.Disposable[];
+
+  constructor(
+    private readonly clientFor: (uri: vscode.Uri) => LanguageClient | undefined,
+    private readonly log: vscode.LogOutputChannel,
+  ) {
+    const ruler = (color: BarColor) =>
+      vscode.window.createTextEditorDecorationType({
+        overviewRulerColor: new vscode.ThemeColor(THEME_COLORS[color]),
+        overviewRulerLane: vscode.OverviewRulerLane.Left,
+      });
+    this.ruler = { transaction: ruler("transaction"), unknown: ruler("unknown") };
+    this.status = vscode.window.createStatusBarItem("oxabl.transaction", vscode.StatusBarAlignment.Right, 100);
+    this.status.name = "oxabl: Transaction at the Cursor";
+    this.tree = vscode.window.createTreeView(VIEW, { treeDataProvider: this, showCollapseAll: true });
+    this.subscriptions = [
+      this.ruler.transaction,
+      this.ruler.unknown,
+      this.hovers,
+      this.status,
+      this.changed,
+      this.tree,
+      vscode.commands.registerCommand(REVEAL, (uri: vscode.Uri, at: Pos) => this.reveal(uri, at)),
+      vscode.languages.onDidChangeDiagnostics((event) => {
+        const stale = new Set(event.uris.map((uri) => uri.toString()));
+        this.refreshVisible((document) => stale.has(document.uri.toString()));
+      }),
+      vscode.window.onDidChangeActiveTextEditor((editor) => {
+        this.showActive();
+        if (editor) {
+          void this.refresh(editor.document);
+        }
+      }),
+      vscode.window.onDidChangeVisibleTextEditors(() => {
+        this.paintAll();
+        this.refreshVisible((document) => !this.answers.has(document.uri.toString()));
+      }),
+      vscode.window.onDidChangeTextEditorSelection((event) => {
+        if (event.textEditor === vscode.window.activeTextEditor) {
+          this.showStatus();
+        }
+      }),
+      vscode.workspace.onDidCloseTextDocument((document) => {
+        this.forget(document.uri.toString());
+        // A change of the language mode closes the document and keeps its editor.
+        this.paintAll();
+        this.showActive();
+      }),
+      vscode.workspace.onDidChangeConfiguration((event) => {
+        if (event.affectsConfiguration("oxabl.transactionView")) {
+          this.paintAll();
+        }
+      }),
+    ];
+  }
+
+  /** A client started: ask for the files on screen. */
+  serverStarted(): void {
+    this.refreshVisible(() => true);
+  }
+
+  /** Forget the answers of the documents that `serves` accepts: their client stopped. */
+  reset(serves: (uri: vscode.Uri) => boolean): void {
+    for (const key of [...this.answers.keys(), ...this.requested.keys()]) {
+      if (serves(vscode.Uri.parse(key))) {
+        this.forget(key);
+      }
+    }
+    this.paintAll();
+    this.showActive();
+  }
+
+  getTreeItem(node: TreeNode): vscode.TreeItem {
+    const state = node.children.length
+      ? vscode.TreeItemCollapsibleState.Expanded
+      : vscode.TreeItemCollapsibleState.None;
+    const item = new vscode.TreeItem(node.label, state);
+    item.description = node.description;
+    item.tooltip = new vscode.MarkdownString(node.tooltip);
+    item.iconPath = new vscode.ThemeIcon("circle-filled", new vscode.ThemeColor(THEME_COLORS[node.color]));
+    const uri = vscode.window.activeTextEditor?.document.uri;
+    if (node.header && uri) {
+      item.command = { command: REVEAL, title: "Go to the Header", arguments: [uri, node.header] };
+    }
+    return item;
+  }
+
+  getChildren(node?: TreeNode): TreeNode[] {
+    if (node) {
+      return node.children;
+    }
+    const answer = this.activeAnswer();
+    return answer ? treeOf(answer) : [];
+  }
+
+  private activeAnswer(): Answer | undefined {
+    const document = vscode.window.activeTextEditor?.document;
+    return document && this.answers.get(document.uri.toString());
+  }
+
+  private forget(key: string): void {
+    this.answers.delete(key);
+    this.requested.delete(key);
+  }
+
+  private refreshVisible(wanted: (document: vscode.TextDocument) => boolean): void {
+    const documents = new Set(vscode.window.visibleTextEditors.map((editor) => editor.document));
+    for (const document of documents) {
+      if (wanted(document)) {
+        void this.refresh(document);
+      }
+    }
+  }
+
+  private async refresh(document: vscode.TextDocument): Promise<void> {
+    if (!shows(document)) {
+      return;
+    }
+    const client = this.clientFor(document.uri);
+    if (!client?.isRunning()) {
+      return;
+    }
+    const key = document.uri.toString();
+    const request = ++this.requests;
+    this.requested.set(key, request);
+    let answer: Answer | undefined;
+    try {
+      answer = await client.sendRequest<Answer>(METHOD, {
+        textDocument: { uri: client.code2ProtocolConverter.asUri(document.uri) },
+      });
+    } catch (error) {
+      if ((error as { code?: number }).code === CONTENT_MODIFIED) {
+        return;
+      }
+      // Diagnostics are off, or the server is older than the request.
+      this.log.debug(`no transaction view for ${key}: ${String(error)}`);
+    }
+    if (this.requested.get(key) !== request) {
+      return;
+    }
+    if (answer) {
+      this.answers.set(key, answer);
+      void vscode.commands.executeCommand("setContext", "oxabl.transactions.available", true);
+    } else {
+      this.answers.delete(key);
+    }
+    for (const editor of vscode.window.visibleTextEditors) {
+      if (editor.document.uri.toString() === key) {
+        this.paint(editor);
+      }
+    }
+    if (vscode.window.activeTextEditor?.document.uri.toString() === key) {
+      this.showActive();
+    }
+  }
+
+  /** The status bar and the tree of the active editor. */
+  private showActive(): void {
+    this.showStatus();
+    const answer = this.activeAnswer();
+    this.tree.message = !answer
+      ? "No view of the active file."
+      : answer.incomplete !== null
+        ? `Not all transactions are shown: ${answer.incomplete}.`
+        : answer.blocks.length === 0 && answer.unknownScopes.length === 0
+          ? "No transaction blocks or buffer scopes."
+          : undefined;
+    this.changed.fire();
+  }
+
+  private showStatus(): void {
+    const editor = vscode.window.activeTextEditor;
+    const answer = this.activeAnswer();
+    if (!editor || !answer) {
+      this.status.hide();
+      return;
+    }
+    const status = statusAt(answer, editor.selection.active);
+    this.status.text = `$(lock) ${status.text}`;
+    this.status.tooltip = status.tooltip;
+    this.status.command = status.header && {
+      command: REVEAL,
+      title: "Go to the Header",
+      arguments: [editor.document.uri, status.header],
+    };
+    this.status.show();
+  }
+
+  private async reveal(uri: vscode.Uri, at: Pos): Promise<void> {
+    const position = new vscode.Position(at.line, at.character);
+    const editor = await vscode.window.showTextDocument(uri, {
+      selection: new vscode.Range(position, position),
+    });
+    editor.revealRange(editor.selection, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+  }
+
+  private barType(bars: BarColor[]): vscode.TextEditorDecorationType {
+    const key = bars.join(" ");
+    let type = this.bars.get(key);
+    if (!type) {
+      type = vscode.window.createTextEditorDecorationType({
+        gutterIconSize: "100% 100%",
+        light: { gutterIconPath: barsIcon(bars, COLORS.light) },
+        dark: { gutterIconPath: barsIcon(bars, COLORS.dark) },
+      });
+      this.bars.set(key, type);
+    }
+    return type;
+  }
+
+  private paintAll(): void {
+    for (const editor of vscode.window.visibleTextEditors) {
+      this.paint(editor);
+    }
+  }
+
+  private paint(editor: vscode.TextEditor): void {
+    const answer = this.answers.get(editor.document.uri.toString());
+    const setting = marks();
+    const lines = new Map<vscode.TextEditorDecorationType, vscode.Range[]>();
+    const rulers = { transaction: [] as vscode.Range[], unknown: [] as vscode.Range[] };
+    for (const [line, bars] of answer ? barsByLine(answer, setting) : []) {
+      const at = new vscode.Range(line, 0, line, 0);
+      const type = this.barType(bars.slice(0, MAX_BARS));
+      const ranges = lines.get(type);
+      if (ranges) {
+        ranges.push(at);
+      } else {
+        lines.set(type, [at]);
+      }
+      if (bars.includes("transaction")) {
+        rulers.transaction.push(at);
+      } else if (bars.includes("unknown")) {
+        rulers.unknown.push(at);
+      }
+    }
+    // Every type, so a combination that is gone is cleared.
+    for (const type of this.bars.values()) {
+      editor.setDecorations(type, lines.get(type) ?? []);
+    }
+    editor.setDecorations(this.ruler.transaction, rulers.transaction);
+    editor.setDecorations(this.ruler.unknown, rulers.unknown);
+    editor.setDecorations(
+      this.hovers,
+      (answer ? hoversOf(answer, setting) : []).map((hover) => ({
+        range: range(hover.range),
+        hoverMessage: new vscode.MarkdownString(hover.text),
+      })),
+    );
+  }
+
+  dispose(): void {
+    for (const subscription of [...this.subscriptions, ...this.bars.values()]) {
+      subscription.dispose();
+    }
+  }
+}

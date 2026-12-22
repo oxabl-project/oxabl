@@ -812,8 +812,8 @@ fn members_readable(
 }
 
 /// The offsets of the references in the text of `stmt` that the preprocessor
-/// expands: a token that starts with `{`, and in a quoted string the `{&name}`
-/// and `{N}` that no `~` escapes ([`oxabl_preprocessor::string_references`]).
+/// expands: a token that starts with `{`, and in a quoted string the `{&name}`,
+/// `{N}` and `{*}` that no `~` escapes ([`oxabl_preprocessor::string_references`]).
 /// A `~{` is text, so a class that writes one stays whole.
 fn references<'t>(
     stmt: &Statement,

@@ -429,13 +429,28 @@
         },
         "oxabl.inlayHints.transactions": {
           "type": "boolean",
-          "default": true,
-          "markdownDescription": "Show where a transaction starts and ends when a block becomes a transaction only because it updates the database (`implicit-transaction`, TX001, and `procedure-wide-transaction`, TX002). Shown where `oxabl.toml` turns on the rule that reports the block."
+          "default": false,
+          "markdownDescription": "Show where a transaction starts and ends when a block becomes a transaction only because it updates the database (`implicit-transaction`, TX001, and `procedure-wide-transaction`, TX002). Shown where `oxabl.toml` turns on the rule that reports the block. Off by default: these hints push code to the right, and the transaction view (`oxabl.transactionView.marks`) shows the blocks without them."
         },
         "oxabl.inlayHints.parameters": {
           "type": "boolean",
           "default": false,
           "markdownDescription": "Show the name of the parameter before each argument of a call to a function, a method, a constructor or a procedure that oxabl resolves to one declaration. Off by default: it adds about one hint for each line of code. An argument that already says the name (`cName` for `pcName`) gets no hint, and a call whose overloads the arguments do not pick between gets none. Needs no strict rule; it shows when `diagnostics` is on in `[workspace.features]`."
+        },
+        "oxabl.transactionView.marks": {
+          "type": "string",
+          "enum": [
+            "all",
+            "transactions",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Mark the lines of transaction blocks and buffer scopes.",
+            "Mark the lines of transaction blocks only.",
+            "No marks and no hover."
+          ],
+          "default": "all",
+          "markdownDescription": "Which blocks get a bar in the gutter and a hover that says why: the transaction blocks and buffer scopes of the file, none of which moves code. The status bar and the ABL Transactions view stay."
         },
         "oxabl.inactiveRegions.enable": {
           "type": "boolean",
@@ -525,11 +540,14 @@
         "editor.formatOnSave": true,
         "editor.defaultFormatter": "oxabl-project.oxabl",
         "editor.suggest.selectionMode": "whenQuickSuggestion"
-      },
-      "evenBetterToml.schema.associations": {
-        "**/oxabl.toml": "./schemas/oxabl.schema.json"
       }
     },
+    "tomlValidation": [
+      {
+        "fileMatch": "oxabl.toml",
+        "url": "https://github.com/oxabl-project/oxabl/releases/download/oxabl-v11.0.0/oxabl.schema.json"
+      }
+    ],
     "views": {
       "explorer": [
         {
@@ -538,6 +556,14 @@
           "icon": "$(database)",
           "contextualTitle": "oxabl",
           "when": "oxabl.schema.available"
+        },
+        {
+          "id": "oxabl.transactions",
+          "name": "ABL Transactions",
+          "icon": "$(lock)",
+          "contextualTitle": "oxabl",
+          "when": "oxabl.transactions.available",
+          "visibility": "collapsed"
         },
         {
           "id": "oxabl.docs",
@@ -1318,12 +1344,16 @@
             "properties": {
               "program": {
                 "type": "string",
-                "description": "The procedure to debug: a file below the workspace, or a name on the PROPATH. oxabl.toml gives the command, the PROPATH and the databases (`oxabl run --print-command`). Exactly one of `program` and `class`.",
+                "description": "The procedure to debug: a file below the workspace, or a name on the PROPATH. With `method`, the `.cls` file of the class. oxabl.toml gives the command, the PROPATH and the databases (`oxabl run --print-command`). Exactly one of `program` and `class`.",
                 "default": "${file}"
               },
               "class": {
                 "type": "string",
                 "description": "The type name of a class to start with NEW, for example `app.Main`. Exactly one of `program` and `class`."
+              },
+              "method": {
+                "type": "string",
+                "description": "A PUBLIC method with no parameters of the class in `program` (a `.cls` file). A static method runs on its class; any other runs on a NEW object."
               },
               "command": {
                 "type": "array",

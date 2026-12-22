@@ -12,9 +12,9 @@
 //! `cargo test -p oxabl_bench --test builtin_catalog_alloc -- --nocapture` after a toolchain
 //! change.
 //!
-//! The counters are global, so the measurements run in one test, one after the other.
+//! Each measure counts its own thread, because the harness allocates on another one.
 
-use oxabl_bench::alloc::{Counting, Usage, measure};
+use oxabl_bench::alloc::{Counting, Usage, measure_here};
 use oxabl_common::FileId;
 use oxabl_lexer::tokenize;
 use oxabl_parser::Parser;
@@ -36,7 +36,7 @@ fn reads_of_the_shipped_catalog_allocate_nothing() {
     let name = catalog.member_name("Add").expect("a member name");
     let mut text = String::with_capacity(4096);
 
-    let (reads, usage) = measure(|| {
+    let (reads, usage) = measure_here(|| {
         let mut reads = 0u64;
         reads += lookups(catalog);
         reads += walks(catalog);
@@ -51,12 +51,12 @@ fn reads_of_the_shipped_catalog_allocate_nothing() {
     assert_eq!(usage.allocations, 0, "a read of the catalog allocated");
     assert_eq!(usage.bytes, 0);
 
-    let (valid, usage) = measure(|| Catalog::decode(shipped_bytes()).is_some());
+    let (valid, usage) = measure_here(|| Catalog::decode(shipped_bytes()).is_some());
     assert!(valid);
     assert_eq!(usage.allocations, 0, "the decode allocated");
 
     // A read that makes an owned string is a read that allocates: the measure can fail.
-    let (_, control) = measure(|| catalog.ty(list).name().to_string());
+    let (_, control) = measure_here(|| catalog.ty(list).name().to_string());
     assert!(control.allocations > 0, "the guard counts allocations");
 
     resolve_of_files_with_no_built_in_stays_in_budget();
@@ -225,7 +225,7 @@ fn resolve_usage(source: &str) -> Usage {
     let ctx = AnalysisContext::new(FileId::new(1), source, &schema, &parsed.pools);
     let run = || {
         let (tree, mut symbols, _diags, revision) = declare_pass(program, &ctx);
-        measure(|| {
+        measure_here(|| {
             let out = resolve_pass(program, &ctx, &tree, &mut symbols, revision);
             std::hint::black_box(out)
         })
@@ -291,10 +291,7 @@ fn resolve_of_built_in_members_stays_in_budget() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
-/// The fixtures that the budgets count are the fixtures that `semantic_bench` measures. It runs
-/// at the start of the one test: a test of its own would run beside the measures, and the
-/// harness allocates when a test ends, so the global counter would sometimes count it (the guard
-/// failed in 9 runs of 60 before this).
+/// The fixtures that the budgets count are the fixtures that `semantic_bench` measures.
 fn the_fixtures_are_those_of_the_bench() {
     let bench = include_str!("../../oxabl_semantic/benches/semantic_fixtures/mod.rs");
     for budget in BUDGETS.iter().chain([&MEMBERS_BUDGET]) {

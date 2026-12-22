@@ -1,0 +1,4 @@
+DEFINE VARIABLE o AS app.R NO-UNDO.
+DEFINE VARIABLE iBack AS INTEGER NO-UNDO.
+o = NEW app.R().
+iBack = o:Peek().

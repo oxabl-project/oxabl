@@ -14,9 +14,9 @@
 use std::path::{Path, PathBuf};
 
 use oxabl_ast::{
-    AccessModifier, AstPools, BufferTarget, DataType, HandleParamKind, Identifier, ParameterType,
-    PropertyDef, Span, Statement, StatementKind, StmtId, StmtList, TempTableDef, TempTableField,
-    TypeSource,
+    AccessModifier, AstPools, BufferTarget, DataType, HandleParamKind, Identifier, OnKind,
+    ParameterType, PropertyDef, Span, Statement, StatementKind, StmtId, StmtList, TempTableDef,
+    TempTableField, TypeSource,
 };
 use oxabl_common::VirtualSpan;
 use oxabl_flow::UnitKind;
@@ -663,6 +663,7 @@ impl Navigation<'_, '_> {
                     statement: member,
                     routine: None,
                     field: None,
+                    trigger_buffer: None,
                 })?;
                 if let Some(shape) = self.temp_table_shape(member, view.pools, None) {
                     text.push_str("\n\n");
@@ -748,6 +749,16 @@ pub(super) struct Declaration<'a> {
     pub(super) statement: &'a Statement,
     routine: Option<&'a Statement>,
     field: Option<&'a TempTableField>,
+    trigger_buffer: Option<TriggerBuffer<'a>>,
+}
+
+/// A `NEW BUFFER` or `OLD BUFFER` name of a database trigger.
+#[derive(Clone, Copy)]
+struct TriggerBuffer<'a> {
+    /// `NEW` or `OLD`.
+    which: &'static str,
+    name: &'a Identifier,
+    table: &'a Identifier,
 }
 
 impl Declaration<'_> {
@@ -827,7 +838,33 @@ fn declares<'a>(
         statement,
         routine,
         field,
+        trigger_buffer: None,
     };
+    let trigger = match &statement.kind {
+        StatementKind::On {
+            kind:
+                OnKind::DbEvent {
+                    target,
+                    referencing,
+                    ..
+                },
+        } => Some((target, &**referencing)),
+        StatementKind::TriggerProcedure(def) => Some((&def.target, &def.referencing)),
+        _ => None,
+    };
+    if let Some((table, referencing)) = trigger {
+        let names = [
+            ("NEW", &referencing.new_buffer),
+            ("OLD", &referencing.old_buffer),
+        ];
+        return names.into_iter().find_map(|(which, name)| {
+            let name = name.as_ref().filter(|name| name.span == span)?;
+            Some(Declaration {
+                trigger_buffer: Some(TriggerBuffer { which, name, table }),
+                ..found(None)
+            })
+        });
+    }
     let name = match &statement.kind {
         StatementKind::VariableDeclaration { name, .. }
         | StatementKind::Procedure { name, .. }
@@ -1302,6 +1339,18 @@ impl<'t> Source<'t> {
     fn declaration(&self, found: &Declaration) -> Option<String> {
         let statement = found.statement;
         let span = statement.span;
+        if let Some(buffer) = found.trigger_buffer {
+            let line = format!(
+                "DEFINE BUFFER {} FOR {}",
+                self.name(buffer.name),
+                self.name(buffer.table)
+            );
+            return Some(format!(
+                "{}\n\nThe `{} BUFFER` of a trigger.",
+                code(&line),
+                buffer.which
+            ));
+        }
         if let (Some(field), StatementKind::DefineTempTable(def)) = (found.field, &statement.kind) {
             let options = (field.name.span.end, field.span.end.max(field.name.span.end));
             let mut line = format!(

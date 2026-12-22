@@ -9,6 +9,7 @@ mod path;
 mod path_order;
 mod source_map;
 pub mod stack;
+mod stderr;
 mod system_handles;
 mod test_counts;
 pub mod test_hooks;
@@ -37,6 +38,7 @@ pub use path::{
 };
 pub use path_order::cmp_paths;
 pub use source_map::SourceMap;
+pub use stderr::stderr_line;
 pub use system_handles::SYSTEM_HANDLES;
 pub use test_counts::{schema_file_parsed, schema_files_parsed};
 pub use virtual_span::VirtualSpan;

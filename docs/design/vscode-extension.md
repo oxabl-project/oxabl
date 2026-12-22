@@ -623,6 +623,20 @@ a word, or with `Ctrl+Space`, still has one. The end-to-end scenario
 `completion` fails when Enter after `display Customer.` writes a field. A
 person can set the value back in the settings.
 
+## Completion and validation of oxabl.toml
+
+The extension does not read `oxabl.toml` itself. `package.json` has a `contributes.tomlValidation` entry, which Even Better TOML (Taplo) reads from every installed extension: each `oxabl.toml` gets completion, hover and validation from the JSON Schema at the `url`. Without that extension, oxabl reports a bad key when it reads the file.
+
+`oxabl schema` writes each table in its place and no `$ref`: the server of Even Better TOML 0.21.2 runs out of stack on a completion when a described reference is wrapped in `allOf`.
+
+Taplo takes the `url` as written, so it is an absolute `https` URL: the asset `oxabl.schema.json` of the release `oxabl-v<V>`, where `<V>` is the version in `crates/oxabl/Cargo.toml`. This is the release whose binary the platform VSIXs carry, so the schema does not run ahead of the bundled binary. A binary from another place can be older or newer than the schema.
+
+- The `binary` job of the release workflow writes the asset with `oxabl schema` of the binary that it uploads.
+- Release Please writes the version into the URL when it releases the `oxabl` crate (`extra-files` of `crates/oxabl` in `release-please-config.json`).
+- `release-vsix.sh` stops when the pinned release has no `oxabl.schema.json`, or when `package.json` names another release. `src/tomlValidation.test.ts` compares the URL with the crate version.
+
+The VSIX also carries `schemas/oxabl.schema.json`, but no entry points at it: the `url` of `tomlValidation` cannot be a path inside an extension.
+
 ## Releases
 
 - Release Please releases the extension as the component `oxabl_vscode`
@@ -931,12 +945,12 @@ provider runs `oxabl run --root <root> --print-command --json --mode batch [--co
 the adapter keeps the standard input of the AVM for its start key, so a character session cannot
 be debugged. It replaces the word that `oxabl run` placed after `-p` (`program_at`) by `{wrapper}`
 and gives the adapter `command`, `cwd`, `propath`, `env` (without `PROPATH`, which the adapter sets
-from `propath`) and `program` (the name as the AVM sees it). A command in which the program is not
+from `propath`) and `program` (the name as the AVM sees it). When `oxabl run` reports a `worker_root` that is an absolute path and is not `cwd`, the provider also gives `root` (that path) and `pathMappings` (the project directory to it), so the editor's files and the AVM's files match with no hand-written map. A configuration with its own `localRoot` and `remoteRoot` gets no derived `pathMappings`. A command in which the program is not
 a single word after `-p` (a `[run].command` in another form) gives an error that asks for a
 `command` in `launch.json`, so a wrong word is never replaced. For `docker exec` and `podman exec`
 the provider adds `-e PROPATH={propath}` after `exec`: the variable of the process does not reach
 the container. A class has no `-p` form, so the provider asks `oxabl run` for a placeholder program
-and replaces it by the wrapper. The adapter ends an AVM behind `docker exec` with `kill -KILL`
+and replaces it by the wrapper. A launch with `method` does the same and keeps `program`, the `.cls` file, for the adapter to read ("Launch a class method" in the debugger design). The adapter ends an AVM behind `docker exec` with `kill -KILL`
 (its default terminate command); `terminateCommand` in `launch.json` sets another. The wait for
 the build of the project (`BuildController.settled`) is the same as for a run, because the AVM runs
 the r-code that it finds first.
@@ -970,10 +984,10 @@ After the person agrees, the extension gives the adapter the hash of the instanc
 **The path map.** `pathMappings` (a list of `{localRoot, remoteRoot}`), or one pair as `localRoot` and
 `remoteRoot`, maps the paths of this machine to the paths of the AVM for a launch and an attach; with
 none, the editor names the files as the AVM sees them, and `cwd` and `root` make no pair. The derived
-configuration adds no map, so a project whose AVM runs in a container (the paths differ) needs
-`pathMappings` in `launch.json`: the snippet **oxabl: Launch in a container** has
-`[{"localRoot": "${workspaceFolder}", "remoteRoot": "<root>"}]`. A derived map, from a container worker
-root that `oxabl run` reports, is not done.
+configuration has the map when `oxabl.toml` sets `[build.workers].root` ("The CLI resolves the command,
+the adapter starts it"), so a container needs no hand-written map. The snippet **oxabl: Launch in a
+container** writes its own `command`, so it has `[{"localRoot": "${workspaceFolder}", "remoteRoot":
+"<root>"}]` itself.
 
 **A derived container command.** A command from `oxabl.toml` that is `docker exec` or `podman exec`
 has no `wrapperPath`: the adapter would write the wrapper in a temporary directory of this machine,
@@ -994,10 +1008,10 @@ directory and the terminate command, with the same written-out characters as the
 person approves exactly what runs, so the question shows the command as the adapter expands it
 (`expandPlaceholders`, one pass, so a value is never expanded again, as in
 `oxabl_dap::debuggee::expand`), the variables that the process gets (`propath` wins over a `PROPATH`
-of `env`), and the values `root`, `wrapperPath`, `wrapperAvmPath`, `host`, `propath` and the path
+of `env`), and the values `method`, `root`, `wrapperPath`, `wrapperAvmPath`, `host`, `propath` and the path
 map (`pathMappings`, or `localRoot` and `remoteRoot`: it changes the file that the AVM runs for a
 `program`, so a changed map asks again). The
-key (`debugApprovalKey`) holds the command, the variables, the directory, `root`, `wrapperPath`,
+key (`debugApprovalKey`) holds the command, the variables, the directory, `method`, `root`, `wrapperPath`,
 `wrapperAvmPath`, `host`, the path map, the terminate command and the content of the `-pf` files. The PROPATH is
 in the key when a command word uses `{propath}`, when `env` names a `PROPATH`, and for a command in
 `launch.json`. One word is excepted: the `PROPATH={propath}` word that `derivedFields` added to a
@@ -1295,9 +1309,16 @@ a daemon whose executable was replaced on disk is found by `/proc/<pid>/exe` on
 Linux. `oxabl lsp` replaces such a daemon when its executable is older than its
 own binary, and a daemon of a replaced executable always. The other clients of
 the stopped daemon (a second window, the desktop app) lose their connection and
-start again. A daemon that is newer, or that has the same time, is not
-stopped: `oxabl lsp` shows a warning that names both versions and the `kill`
-command that stops it, then exits. A replaced daemon is written to the output
+start again. The client of an older build does not start a daemon again: it
+ends with a message that says to reload the window
+(`docs/design/daemon-takeover.md`). A daemon that is newer, or that has the
+same time, is not stopped: `oxabl lsp` shows a warning that names both versions
+and the `kill` command that stops it, then exits. For a newer daemon that
+warning is also the error of `initialize`. The extension sends
+`initializationOptions.showsNewerBuild`, so the server sends no warning of its
+own for that error. The extension shows it once in a window, with a **Reload
+Window** button, and does not start that server again (`src/newerBuild.ts`);
+**oxabl: Restart Server** tries again. A replaced daemon is written to the output
 channel (`window/logMessage`). A daemon also exits 10 minutes
 after its last client (`OXABL_DAEMON_IDLE_TIMEOUT`, see `docs/overview.md`), so
 a closed window does not keep it. The extension also checks once per binary
@@ -1340,7 +1361,9 @@ watcher is there because agents, `git` and other tools edit files without a
 save. A save is also seen by the watcher. The extension keeps the modification
 time and size of each file at its last event, so the second event of one save
 is dropped: without that, the watcher event of a save arrives while the build
-of that save runs and cancels it.
+of that save runs and cancels it. The output channel names each dropped event
+at the level `debug`; the e2e scenario `build-save-keeps-its-build` waits for
+that line.
 
 #### Coalescing
 

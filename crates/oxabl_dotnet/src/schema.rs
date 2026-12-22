@@ -24,6 +24,7 @@ pub(crate) const PROPERTY_MAP: u8 = 0x15;
 pub(crate) const PROPERTY: u8 = 0x17;
 pub(crate) const METHOD_SEMANTICS: u8 = 0x18;
 pub(crate) const ASSEMBLY: u8 = 0x20;
+pub(crate) const ASSEMBLY_REF: u8 = 0x23;
 pub(crate) const NESTED_CLASS: u8 = 0x29;
 pub(crate) const GENERIC_PARAM: u8 = 0x2A;
 

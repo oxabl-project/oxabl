@@ -356,7 +356,8 @@ fn get_class_on_an_object_keeps_nothing_and_on_the_class_keeps_every_using() {
 fn a_cast_to_a_plain_name_does_not_keep_anything() {
     let text = "USING app.util.Helper.\n\no = CAST(x, Order).\n";
     let (after, _) = organized(text);
-    assert_eq!(after, "o = CAST(x, Order).\n");
+    // `Helper` goes, and the class that the cast names gets its own `USING`.
+    assert_eq!(after, "USING app.model.Order.\n\no = CAST(x, Order).\n");
 }
 
 #[test]

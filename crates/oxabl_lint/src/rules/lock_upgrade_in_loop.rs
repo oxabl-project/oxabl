@@ -55,7 +55,7 @@
 //! shows it, else at the `{...}` site in the including file.
 
 use oxabl_ast::{
-    AstPools, ExprId, ExpressionKind, FindType, LockType, NodeId, Span, Statement, StatementKind,
+    AstPools, ExprId, ExpressionKind, FindType, LockType, NodeId, Statement, StatementKind,
     StmtList,
 };
 use oxabl_common::{Diagnostic, Severity};
@@ -63,14 +63,14 @@ use oxabl_flow::{
     BlockId, BlockKind, Cfg, EdgeKind, FlowOptions, ForQualifier, NodeIx, NodeKind, UnitBuilder,
     UnitId, dataflow::BitSet,
 };
-use oxabl_lexer::{Kind, Lexer};
+use oxabl_lexer::Kind;
 use oxabl_scope::{BufferId, FileScopes, Lock, LockMode, ReadKind, RecordRead};
 use oxabl_semantic::AnalysisContext;
 use rustc_hash::FxHashMap;
 
 use super::LK003;
 use super::handle_support::{quote, warning};
-use super::lock_support::{describe_block, names_buffer, not_judged, read_form};
+use super::lock_support::{describe_block, names_buffer, no_wait, not_judged, read_form};
 use super::syntactic::{Visitor, leading_tokens, walk_block};
 
 /// Kebab-case rule name.
@@ -257,18 +257,6 @@ fn every_iteration(cfg: &Cfg, lp: BlockId, stmt: NodeId) -> bool {
         false
     };
     reaches_end(false) && !reaches_end(true)
-}
-
-/// Whether the statement at `span` has `NO-WAIT`: the loop then skips the
-/// records another session holds, which a locking loop cannot do.
-fn no_wait(source: &str, span: Span) -> bool {
-    source
-        .get(span.start as usize..span.end as usize)
-        .is_some_and(|text| {
-            Lexer::new(text)
-                .take_while(|t| t.kind != Kind::Eof)
-                .any(|t| t.kind == Kind::NoWait)
-        })
 }
 
 /// Every `FIND ... EXCLUSIVE-LOCK` that locks a record again, by statement.

@@ -63,6 +63,10 @@ tempfile = "3"
 oxabl_lexer = { path = "../oxabl_lexer", version = "6.0.0", features = [
     "test-counters",
 ] }
+# The same for parses, so a test shows that a request parses no file again.
+oxabl_parser = { path = "../oxabl_parser", version = "9.0.0", features = [
+    "test-counters",
+] }
 criterion = { version = "4.3.0", package = "codspeed-criterion-compat" }
 # NOTE: no self `oxabl_pipeline = { path = "." }` entry here. Feature-enabling a
 # crate for its own `tests/` target needs one, and Cargo accepts it, but

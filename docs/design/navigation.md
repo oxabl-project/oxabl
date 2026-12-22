@@ -89,6 +89,7 @@ name is declared when that helps.
 | A variable, parameter or property | `DEFINE ... VARIABLE x AS t EXTENT n INITIAL v NO-UNDO`; a parameter also names its procedure, function or method; a table or dataset parameter keeps `APPEND`, `BIND`, `BY-VALUE` and `BY-REFERENCE`; a property gives its `GET` and `SET` with their access modifier; a `LIKE` type also gives the type it resolves to |
 | A temp-table field | `FIELD f AS t ...` and its temp-table; a field that `LIKE` inherited shows the table that declares it |
 | A temp-table | `DEFINE TEMP-TABLE t ...`, the number of fields and indexes it has (inherited and own), and its indexes with the primary one named (see below) |
+| A `NEW BUFFER` or `OLD BUFFER` of a database trigger | `DEFINE BUFFER nb FOR t`, and which of the two it is |
 | An internal procedure, function or method | Its signature with each parameter (a method always with its `()`); a declaration without a body keeps what follows its parameters (`IN SUPER`, `IN h`, `FORWARD`, `MAP TO`, `EXTERNAL`); an inherited method gives each overload and the class that declares it |
 | `RUN p IN h` | The signature of `p` in the program the handle runs, when its text declares `p` once |
 | A program (`RUN x.p`) | `RUN x.p`, the path relative to its include path entry |

@@ -7,8 +7,10 @@ use std::fs;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use common::process_exists;
 use common::{
-    Workspace, env_with_schema, identity, probe_json, process_exists, run, schema_identity,
+    Workspace, assert_gone, env_with_schema, identity, probe_json, run, schema_identity,
     started_pids, stderr, stdout,
 };
 use serde_json::{Value, json};
@@ -169,9 +171,9 @@ fn a_slow_start_past_the_start_timeout_is_retried_killed_and_exit_3() {
     );
     let pids = started_pids(&log);
     assert_eq!(pids.len(), 3, "one start and two restarts");
-    for pid in pids {
-        assert!(!process_exists(pid), "worker {pid} is still alive");
-    }
+    // Windows soon gives the id of an ended worker to a process of another test. A worker
+    // that was not killed sleeps for longer than this wait.
+    assert_gone(&pids, Duration::from_secs(10));
 }
 
 #[test]

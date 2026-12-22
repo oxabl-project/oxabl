@@ -89,6 +89,7 @@ See all of oxabl's major features with screenshots at [oxabl.org/vscode](https:/
     - The lock a read takes by default
     - Transaction and buffer scope
     - Tables each routine reads and writes
+- Transaction view that moves no code: bars in the gutter over each transaction block and buffer scope, the reason on hover, the transaction at the cursor in the status bar and an **ABL Transactions** view (`oxabl.transactionView.marks` picks the bars)
 - Hover hints
     - Signatures of procedures, functions, and methods
     - Tables read, written and locked
@@ -129,6 +130,7 @@ See all of oxabl's major features with screenshots at [oxabl.org/vscode](https:/
 - Debugger
     - F5 to debug a file
     - `launch.json` is supported for custom setups
+    - Run a class method with no parameters (`program` is the `.cls` file, `method` its name)
     - Requires debugging to be enabled for the OpenEdge installation (`proDebugEnable -enable-all`)
     - Breakpoints in programs, include files, and classes
     - Locals, parameters, buffers, temp-tables and objects
@@ -173,6 +175,8 @@ Install oxabl from the Visual Studio Marketplace or Open VSX (VSCodium, Cursor a
 ## Configuration
 
 [The complete `oxabl.toml` reference can be found here.](https://docs.oxabl.org/toolchain/configure/oxabl-toml/)
+
+With the Even Better TOML extension installed, `oxabl.toml` has completion, hover and validation while you type.
 
 ## Known Issues
 

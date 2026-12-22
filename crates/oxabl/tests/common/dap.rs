@@ -315,6 +315,12 @@ impl Dap {
         }
     }
 
+    /// Ends the adapter from outside, as an editor that kills it does: no handler of it runs.
+    pub fn kill(&mut self) {
+        self.child.kill().expect("the adapter runs");
+        self.child.wait().expect("the adapter ends");
+    }
+
     /// Closes the input of the adapter and waits for it to exit.
     pub fn close_input(&mut self) -> ExitStatus {
         self.stdin = None;
@@ -332,6 +338,20 @@ impl Dap {
                 self.fail("the adapter did not exit");
             }
             thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Whether the output of the adapter ends within `wait`, as the editor sees it. A process
+    /// that holds a copy of that pipe keeps it open after the adapter has exited.
+    pub fn output_ends(&mut self, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.messages.recv_timeout(left) {
+                Ok(message) => self.pending.push_back(message),
+                Err(RecvTimeoutError::Disconnected) => return true,
+                Err(RecvTimeoutError::Timeout) => return false,
+            }
         }
     }
 

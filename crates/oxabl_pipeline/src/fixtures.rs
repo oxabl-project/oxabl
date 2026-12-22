@@ -1230,6 +1230,21 @@ macro_rules! run_target_row {
     };
 }
 
+/// A class that a sibling declares: with the sibling withheld, the searched path
+/// lacks it and the name is reported at `start..end`.
+const fn class_miss(name: &'static str, start: u32, end: u32) -> CrossFileResolution {
+    CrossFileResolution {
+        name,
+        effect: CrossFileEffect::ResolvedFromWorkspaceMiss(ExpectedDiagnostic {
+            code: "LINT0001",
+            severity: Severity::Error,
+            source: DiagnosticSource::Lint,
+            start,
+            end,
+        }),
+    }
+}
+
 /// No finding either way: the site's resolution shows only in the edge set.
 const SILENT: &[CrossFileResolution] = &[CrossFileResolution {
     name: "orders.calc-base",
@@ -1765,8 +1780,7 @@ pub const FIXTURES: &[ParityFixture] = &[
     // --- Cross-file rows (R7) ---------------------------------------------
     //
     // The parent class below supplies the inherited call. Withheld, the parent
-    // is unread and the call is unknowable rather than undefined, so the
-    // diagnostics agree either way and the edges carry the difference.
+    // is reported as missing, and the call is unknowable rather than undefined.
     ParityFixture {
         name: "cross_file_inheritance",
         root_file: "orders/child.cls",
@@ -1774,10 +1788,13 @@ pub const FIXTURES: &[ParityFixture] = &[
             path: "orders/calc-base.cls",
             source: CALC_BASE,
         }],
-        resolutions: &[CrossFileResolution {
-            name: "calc-total",
-            effect: CrossFileEffect::ResolvedSilently,
-        }],
+        resolutions: &[
+            CrossFileResolution {
+                name: "calc-total",
+                effect: CrossFileEffect::ResolvedSilently,
+            },
+            class_miss("orders.calc-base", 28, 44),
+        ],
         source: "CLASS orders.child INHERITS orders.calc-base:\n    \
                  METHOD PUBLIC VOID run-it():\n        \
                  DEFINE VARIABLE v-total AS INTEGER NO-UNDO.\n        \
@@ -1927,16 +1944,19 @@ pub const FIXTURES: &[ParityFixture] = &[
         // With the sibling withheld the call is unknowable and has no type; with
         // it supplied the call is typed and the mismatch appears. A resolver that
         // resolved without typing would miss the finding.
-        resolutions: &[CrossFileResolution {
-            name: "calc-total",
-            effect: CrossFileEffect::Judged(ExpectedDiagnostic {
-                code: "LINT0004",
-                severity: Severity::Warning,
-                source: DiagnosticSource::Lint,
-                start: 141,
-                end: 147,
-            }),
-        }],
+        resolutions: &[
+            CrossFileResolution {
+                name: "calc-total",
+                effect: CrossFileEffect::Judged(ExpectedDiagnostic {
+                    code: "LINT0004",
+                    severity: Severity::Warning,
+                    source: DiagnosticSource::Lint,
+                    start: 141,
+                    end: 147,
+                }),
+            },
+            class_miss("orders.calc-base", 31, 47),
+        ],
         source: "CLASS orders.mismatch INHERITS orders.calc-base:\n    \
                  METHOD PUBLIC VOID run-it():\n        \
                  DEFINE VARIABLE v-flag AS LOGICAL NO-UNDO.\n        \
@@ -1995,8 +2015,7 @@ pub const FIXTURES: &[ParityFixture] = &[
     },
     // A parent no supplied file declares. A sibling *is* supplied — a different
     // class in the same package — and must not be taken for the parent. The
-    // parent is unread either way, so the inherited call is unknowable, not
-    // undefined.
+    // parent is reported, and the inherited call is unknowable, not undefined.
     ParityFixture {
         name: "cross_file_absent_parent",
         root_file: "orders/orphan.cls",
@@ -2006,7 +2025,13 @@ pub const FIXTURES: &[ParityFixture] = &[
         }],
         resolutions: &[CrossFileResolution {
             name: "orders.no-such-base",
-            effect: CrossFileEffect::Unresolvable,
+            effect: CrossFileEffect::UnresolvableSearched(ExpectedDiagnostic {
+                code: "LINT0001",
+                severity: Severity::Error,
+                source: DiagnosticSource::Lint,
+                start: 29,
+                end: 48,
+            }),
         }],
         source: "CLASS orders.orphan INHERITS orders.no-such-base:\n    \
                  METHOD PUBLIC VOID run-it():\n        \
@@ -2014,7 +2039,13 @@ pub const FIXTURES: &[ParityFixture] = &[
                  v-total = calc-total().\n        \
                  MESSAGE v-total.\n    \
                  END METHOD.\nEND CLASS.\n",
-        diagnostics: &[],
+        diagnostics: &[ExpectedDiagnostic {
+            code: "LINT0001",
+            severity: Severity::Error,
+            source: DiagnosticSource::Lint,
+            start: 29,
+            end: 48,
+        }],
         format: ExpectedFormat::Unchanged,
         needs: &[],
         // No supplied file declares the parent, so the gap stands either way. A
@@ -2934,7 +2965,7 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_bare_inherits",
         root_file: "orders/child.cls",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[class_miss("orders.calc-base", 28, 44)],
         source: "CLASS orders.child INHERITS orders.calc-base:\nEND CLASS.\n",
         diagnostics: &[],
         needs: &[],
@@ -2947,7 +2978,7 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_inherits_using",
         root_file: "orders/child.cls",
         siblings: CALC_BASE_SIBLING,
-        resolutions: &[CrossFileResolution {
+        resolutions: &[class_miss("calc-base", 44, 53), CrossFileResolution {
             name: "calc-total",
             effect: CrossFileEffect::ResolvedSilently,
         }],
@@ -2971,10 +3002,7 @@ pub const FIXTURES: &[ParityFixture] = &[
             path: "orders/i-calc.cls",
             source: I_CALC,
         }],
-        resolutions: &[CrossFileResolution {
-            name: "orders.i-calc",
-            effect: CrossFileEffect::ResolvedSilently,
-        }],
+        resolutions: &[class_miss("orders.i-calc", 34, 47)],
         source: "CLASS orders.calc-impl IMPLEMENTS orders.i-calc:\n    \
                  METHOD PUBLIC INTEGER calc-total():\n        \
                  RETURN 1.\n    \
@@ -2989,7 +3017,7 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_cast",
         root_file: "report.p",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[class_miss("orders.calc-base", 88, 104)],
         source: "DEFINE VARIABLE v-obj AS Progress.Lang.Object NO-UNDO.\n\
                  MESSAGE VALID-OBJECT(CAST(v-obj, orders.calc-base)).\n",
         diagnostics: &[],
@@ -3002,7 +3030,7 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_type_of",
         root_file: "report.p",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[class_miss("orders.calc-base", 78, 94)],
         source: "DEFINE VARIABLE v-obj AS Progress.Lang.Object NO-UNDO.\n\
                  MESSAGE TYPE-OF(v-obj, orders.calc-base).\n",
         diagnostics: &[],
@@ -3015,7 +3043,7 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_get_class",
         root_file: "report.p",
         siblings: CALC_BASE_SIBLING,
-        resolutions: SILENT,
+        resolutions: &[class_miss("orders.calc-base", 31, 47)],
         source: "MESSAGE VALID-OBJECT(GET-CLASS(orders.calc-base)).\n",
         diagnostics: &[],
         needs: &[],
@@ -3952,6 +3980,7 @@ pub const FIXTURES: &[ParityFixture] = &[
         root_file: "orders/my-calc.cls",
         siblings: PRICE_RULE_CHAIN_SIBLINGS,
         resolutions: &[
+            class_miss("orders.calc-mid", 30, 45),
             CrossFileResolution {
                 name: "rule-total",
                 effect: CrossFileEffect::ResolvedSilently,
@@ -4120,10 +4149,7 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_receiver_inherited_from_unusable_parent",
         root_file: "orders/my-child.cls",
         siblings: BROKEN_CLASS_SIBLING,
-        resolutions: &[CrossFileResolution {
-            name: "orders.broken",
-            effect: CrossFileEffect::ResolvedSilently,
-        }],
+        resolutions: &[class_miss("orders.broken", 47, 60)],
         source: "USING orders.*.\n\
                  CLASS orders.my-child INHERITS orders.broken:\n    \
                  METHOD PUBLIC VOID run-it():\n        \
@@ -4287,10 +4313,7 @@ pub const FIXTURES: &[ParityFixture] = &[
         name: "class_site_dotted_receiver_unusable_parent",
         root_file: "orders/my-child.cls",
         siblings: BROKEN_CLASS_SIBLING,
-        resolutions: &[CrossFileResolution {
-            name: "orders.broken",
-            effect: CrossFileEffect::ResolvedSilently,
-        }],
+        resolutions: &[class_miss("orders.broken", 47, 60)],
         source: "USING orders.*.\n\
                  CLASS orders.my-child INHERITS orders.broken:\n    \
                  METHOD PUBLIC VOID run-it():\n        \
@@ -4391,10 +4414,13 @@ pub const FIXTURES: &[ParityFixture] = &[
                          METHOD PUBLIC INTEGER base-total().\nEND INTERFACE.\n",
             },
         ],
-        resolutions: &[CrossFileResolution {
-            name: "rules.i-price",
-            effect: CrossFileEffect::ResolvedSilently,
-        }],
+        resolutions: &[
+            class_miss("orders.calc-mid", 47, 62),
+            CrossFileResolution {
+                name: "rules.i-price",
+                effect: CrossFileEffect::ResolvedSilently,
+            },
+        ],
         source: CHAIN_RECEIVER_CHILD,
         diagnostics: &[],
         format: ExpectedFormat::Unchanged,
@@ -4432,10 +4458,13 @@ pub const FIXTURES: &[ParityFixture] = &[
             source: "USING rules.price-base.\n\
                      CLASS orders.calc-mid INHERITS price-base:\nEND CLASS.\n",
         }],
-        resolutions: &[CrossFileResolution {
-            name: "rules.price-base",
-            effect: CrossFileEffect::Unresolvable,
-        }],
+        resolutions: &[
+            class_miss("orders.calc-mid", 47, 62),
+            CrossFileResolution {
+                name: "rules.price-base",
+                effect: CrossFileEffect::Unresolvable,
+            },
+        ],
         source: "USING orders.*.\n\
                  CLASS orders.my-child INHERITS orders.calc-mid:\n    \
                  METHOD PUBLIC VOID run-it():\n        \
@@ -4472,10 +4501,13 @@ pub const FIXTURES: &[ParityFixture] = &[
             path: "orders/calc-mid.cls",
             source: "{rules/usings.i}\nCLASS orders.calc-mid INHERITS price-base:\nEND CLASS.\n",
         }],
-        resolutions: &[CrossFileResolution {
-            name: "price-base",
-            effect: CrossFileEffect::Unresolvable,
-        }],
+        resolutions: &[
+            class_miss("orders.calc-mid", 47, 62),
+            CrossFileResolution {
+                name: "price-base",
+                effect: CrossFileEffect::Unresolvable,
+            },
+        ],
         source: CHAIN_RECEIVER_CHILD,
         diagnostics: &[],
         format: ExpectedFormat::Unchanged,
@@ -4537,10 +4569,7 @@ pub const FIXTURES: &[ParityFixture] = &[
             path: "orders/calc-mid.cls",
             source: "USING OpenEdge.Web.*.\nCLASS orders.calc-mid INHERITS WebHandler:\nEND CLASS.\n",
         }],
-        resolutions: &[CrossFileResolution {
-            name: "orders.calc-mid",
-            effect: CrossFileEffect::ResolvedSilently,
-        }],
+        resolutions: &[class_miss("orders.calc-mid", 47, 62)],
         source: CHAIN_RECEIVER_CHILD,
         diagnostics: &[],
         format: ExpectedFormat::Unchanged,
@@ -4555,10 +4584,7 @@ pub const FIXTURES: &[ParityFixture] = &[
             path: "orders/calc-mid.cls",
             source: "CLASS orders.calc-mid INHERITS AppError:\nEND CLASS.\n",
         }],
-        resolutions: &[CrossFileResolution {
-            name: "orders.calc-mid",
-            effect: CrossFileEffect::ResolvedSilently,
-        }],
+        resolutions: &[class_miss("orders.calc-mid", 47, 62)],
         source: CHAIN_RECEIVER_CHILD,
         diagnostics: &[],
         format: ExpectedFormat::Unchanged,
@@ -4894,10 +4920,13 @@ const CHAIN_EXPLICIT_SIBLINGS: &[SiblingFile] = &[
 
 /// The call `CHAIN_CHILD` makes resolves once the grandparent is found, and is
 /// unknowable while the parent is unread.
-const CHAIN_BASE_TOTAL: &[CrossFileResolution] = &[CrossFileResolution {
-    name: "base-total",
-    effect: CrossFileEffect::ResolvedSilently,
-}];
+const CHAIN_BASE_TOTAL: &[CrossFileResolution] = &[
+    CrossFileResolution {
+        name: "base-total",
+        effect: CrossFileEffect::ResolvedSilently,
+    },
+    class_miss("orders.calc-mid", 47, 62),
+];
 
 /// What `CHAIN_CHILD` claims over a parent that reaches the grandparent: the
 /// parent and the grandparent, and the receiver that no class supplies.

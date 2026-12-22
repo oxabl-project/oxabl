@@ -97,6 +97,8 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("LINT0006", "assigned-but-never-read", "default", warning),
             ("LINT0007", "extent-out-of-range", "default", error),
             ("LINT0008", "lob-field-misuse", "default", error),
+            ("LINT0009", "class-name-mismatch", "default", error),
+            ("LINT0010", "class-missing-package", "default", warning),
             ("LINT0011", "database-ambiguous-table", "default", warning),
             ("CL001", "run-value", "strict.calls", warning),
             ("CL002", "dynamic-invoke", "strict.calls", warning),
@@ -124,6 +126,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
                 warning
             ),
             ("LK003", "lock-upgrade-in-loop", "strict.locks", warning),
+            ("LK004", "locked-never-true", "strict.locks", warning),
             (
                 "TX001",
                 "implicit-transaction",
@@ -153,6 +156,7 @@ fn the_builtin_registry_enumerates_every_rule_with_metadata() {
             ("DB002", "whole-index-scan", "strict.access", warning),
             ("DB005", "find-not-unique", "strict.access", warning),
             ("DB006", "unknown-use-index", "strict.access", warning),
+            ("DB007", "break-group-skipped", "strict.access", warning),
             ("NL001", "unknown-in-comparison", "strict.nulls", warning),
             ("NL002", "unknown-propagation", "strict.nulls", warning),
             ("NL003", "field-after-failed-find", "strict.nulls", warning),

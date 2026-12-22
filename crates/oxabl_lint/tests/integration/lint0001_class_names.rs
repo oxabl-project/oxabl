@@ -123,7 +123,10 @@ END CLASS.";
 
 #[test]
 fn a_name_under_a_parent_no_file_supplies_is_unknowable() {
-    assert!(lint0001_with_index(ORPHAN, &[]).is_empty());
+    // The parent is reported; the members it may declare are not.
+    let found = lint0001_with_index(ORPHAN, &[]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].message.contains("`Foo.MissingParent`"));
     assert!(lint0001_without_index(ORPHAN).is_empty());
     let (program, sem) = with_index(ORPHAN, &[]);
     let _stmts = program.statements;
@@ -176,10 +179,10 @@ END CLASS.";
 fn a_missing_interface_or_the_root_class_hides_no_member() {
     // A class declares its interfaces' members itself, and every class has
     // `Progress.Lang.Object` as its root whether it names it or not.
-    for header in [
-        "CLASS orders.impl IMPLEMENTS orders.i-gone:",
-        "CLASS orders.impl INHERITS Progress.Lang.Object:",
-        "CLASS orders.impl:",
+    for (header, missing_types) in [
+        ("CLASS orders.impl IMPLEMENTS orders.i-gone:", 1),
+        ("CLASS orders.impl INHERITS Progress.Lang.Object:", 0),
+        ("CLASS orders.impl:", 0),
     ] {
         let source = format!(
             "{header}
@@ -188,7 +191,12 @@ fn a_missing_interface_or_the_root_class_hides_no_member() {
     END METHOD.
 END CLASS."
         );
-        assert_eq!(lint0001_with_index(&source, &[]).len(), 1, "{header}");
+        let found = lint0001_with_index(&source, &[]);
+        assert_eq!(found.len(), 1 + missing_types, "{header}: {found:?}");
+        let members = found
+            .iter()
+            .filter(|d| d.message.contains("no-such-method"));
+        assert_eq!(members.count(), 1, "{header}");
         assert_eq!(lint0001_without_index(&source).len(), 1, "{header}");
     }
 }
@@ -205,5 +213,7 @@ END CLASS.";
     let (program, sem) = with_index(source, &workspace);
     let _stmts = program.statements;
     assert_eq!(resolved_to(&sem, "orders.calc-base").len(), 1);
-    assert!(lint0001_with_index(source, &workspace).is_empty());
+    let found = lint0001_with_index(source, &workspace);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].message.contains("`orders.gone`"));
 }

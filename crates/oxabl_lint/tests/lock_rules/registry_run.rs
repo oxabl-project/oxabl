@@ -11,6 +11,7 @@ use super::schema;
 
 const SRC: &str = "\
 FIND FIRST Customer.
+IF LOCKED Customer THEN.
 DO TRANSACTION:
     FIND FIRST Item EXCLUSIVE-LOCK.
     Item.Price = 1.
@@ -67,7 +68,7 @@ fn nothing_runs_until_the_group_is_enabled() {
 fn the_group_enables_the_lock_rules() {
     let mut map = LintSeverityMap::new();
     map.base_mut().enable_group(groups::STRICT_LOCKS);
-    assert_eq!(codes(map), ["LK001", "LK002", "LK003"]);
+    assert_eq!(codes(map), ["LK001", "LK002", "LK003", "LK004"]);
 }
 
 #[test]
@@ -100,7 +101,7 @@ fn the_rules_are_preview_warnings_routed_like_the_handle_rules() {
     assert_eq!(
         codes,
         [
-            "LK001", "LK002", "LK003", "TX001", "TX002", "TX003", "TX004", "TX005"
+            "LK001", "LK002", "LK003", "LK004", "TX001", "TX002", "TX003", "TX004", "TX005"
         ]
     );
     for m in found {

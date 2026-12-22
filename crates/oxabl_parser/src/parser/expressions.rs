@@ -5,7 +5,7 @@
 //! > unary > postfix (member access, method calls, array/field access) > primary.
 
 use oxabl_ast::{
-    ExprId, ExprList, Expression, ExpressionKind, FindType, Identifier, Literal, Span,
+    ExprId, ExprList, Expression, ExpressionKind, FindType, Identifier, Literal, NameId, Span,
     UnknownLiteral,
 };
 use oxabl_lexer::Kind;
@@ -930,33 +930,14 @@ impl Parser<'_> {
             };
             return self.parse_function_call(name);
         }
-        // Parse dotted class name (e.g., "app.Widget", "api.text", "Progress.Lang.Error").
-        // Use is_word_kind() so keyword-named namespaces/types (e.g. api.text) are accepted.
-        if !Self::is_word_kind(self.peek().kind) {
-            return Err(ParseError {
-                message: "Expected class name after NEW".to_string(),
-                span: self.current_span(),
-            });
-        }
-        let start = self.peek().start;
-        // consume first name component
-        self.advance();
-        // A qualified name has no space around its periods: in
-        // `l = NEW customer.` the period ends the statement.
-        while self.check(Kind::Period)
-            && self.token_at(self.current - 1).end == self.peek().start
-            && self
-                .tokens
-                .get(self.current + 1)
-                .is_some_and(|t| Self::is_word_kind(t.kind) && t.start == self.peek().end)
-        {
-            // consume '.'
-            self.advance();
-            // consume next component
-            self.advance();
-        }
-        let end = self.token_at(self.current - 1).end;
-        let class_name = self.intern(self.slice(start, end));
+        // `NEW "app.Widget"()`; a record name cannot be quoted.
+        let quoted = (self.peek_at(1).kind == Kind::LeftParen)
+            .then(|| self.parse_quoted_class_name())
+            .flatten();
+        let (start, end, class_name) = match quoted {
+            Some(name) => (name.span.start, name.span.end, name.name),
+            None => self.parse_new_class_name()?,
+        };
 
         // Optional generic type args — `NEW List<String>(...)`.
         let type_arguments = self.parse_generic_type_args();
@@ -991,6 +972,38 @@ impl Parser<'_> {
             type_arguments,
             arguments,
         }))
+    }
+
+    /// The dotted class name after `NEW`, with its span.
+    fn parse_new_class_name(&mut self) -> ParseResult<(u32, u32, NameId)> {
+        // Parse dotted class name (e.g., "app.Widget", "api.text", "Progress.Lang.Error").
+        // Use is_word_kind() so keyword-named namespaces/types (e.g. api.text) are accepted.
+        if !Self::is_word_kind(self.peek().kind) {
+            return Err(ParseError {
+                message: "Expected class name after NEW".to_string(),
+                span: self.current_span(),
+            });
+        }
+        let start = self.peek().start;
+        // consume first name component
+        self.advance();
+        // A qualified name has no space around its periods: in
+        // `l = NEW customer.` the period ends the statement.
+        while self.check(Kind::Period)
+            && self.token_at(self.current - 1).end == self.peek().start
+            && self
+                .tokens
+                .get(self.current + 1)
+                .is_some_and(|t| Self::is_word_kind(t.kind) && t.start == self.peek().end)
+        {
+            // consume '.'
+            self.advance();
+            // consume next component
+            self.advance();
+        }
+        let end = self.token_at(self.current - 1).end;
+        let class_name = self.intern(self.slice(start, end));
+        Ok((start, end, class_name))
     }
 
     fn parse_new_arguments(&mut self) -> ParseResult<ExprList> {

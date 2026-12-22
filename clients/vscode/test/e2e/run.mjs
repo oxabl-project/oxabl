@@ -46,6 +46,7 @@ import {
   multiRootRouting,
 } from "./scenarios/multi-root.mjs";
 import { definition } from "./scenarios/definition.mjs";
+import { newerBuild } from "./scenarios/newer-build.mjs";
 import { references } from "./scenarios/references.mjs";
 import { hierarchy } from "./scenarios/hierarchy.mjs";
 import { referenceLenses } from "./scenarios/reference-lenses.mjs";
@@ -58,6 +59,7 @@ import { expandedUnit } from "./scenarios/expanded-unit.mjs";
 import { includeContext } from "./scenarios/include-context.mjs";
 import { lmTools } from "./scenarios/lm-tools.mjs";
 import { inlayHints } from "./scenarios/inlay-hints.mjs";
+import { transactionView } from "./scenarios/transaction-view.mjs";
 import { semanticTokens } from "./scenarios/semantic-tokens.mjs";
 import { diffView, diffViewOldServer } from "./scenarios/diff-view.mjs";
 import { inactiveRegions } from "./scenarios/inactive-regions.mjs";
@@ -84,6 +86,7 @@ const SCENARIOS = [
   ["debug-untrusted", debugUntrusted],
   ["inactive-regions", inactiveRegions],
   ["definition", definition],
+  ["newer-build", newerBuild],
   ["multi-root-routing", multiRootRouting],
   ["multi-root-removal", multiRootRemoval],
   ["multi-root-order-restart", multiRootOrderRestart],
@@ -92,6 +95,7 @@ const SCENARIOS = [
   ["hierarchy", hierarchy],
   ["reference-lenses", referenceLenses],
   ["inlay-hints", inlayHints],
+  ["transaction-view", transactionView],
   ["semantic-tokens", semanticTokens],
   ["diff-view", diffView],
   ["diff-view-old-server", diffViewOldServer],

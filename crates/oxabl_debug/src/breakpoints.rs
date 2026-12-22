@@ -7,7 +7,7 @@
 //! state of each breakpoint from it.
 
 use crate::command::BreakpointRequest;
-use crate::reply::{ListedBreakpoint, Listing};
+use crate::reply::{ListedBreakpoint, Listing, StackFrame};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BreakpointStatus {
@@ -75,26 +75,35 @@ pub fn table_of(requests: &[BreakpointRequest]) -> Vec<Breakpoint> {
 ///   that the AVM dropped would shift every pair after it, and the shift cannot be seen. A pair
 ///   is `Moved`, or `Refused` for the entry `REFUSED_LINE`.
 /// - In an include, a move is never accepted: the AVM moves a line of an include to a line of the
-///   unit as well as to a line of the include, and the line looks the same.
+///   unit as well as to a line of the include, and the line looks the same. An exact match needs
+///   the id that the order expects: a comment before a nested include is listed at a line of the
+///   include that the program does not stop at.
 /// - An include that a class expands, or a listing with a title that is not understood, gives
 ///   nothing: its entries are not in the lines of the include (`Kind::Foreign`).
 ///
 /// What is left is `Unclear` when the listing has entries that it cannot trust, and otherwise
 /// `Refused` for the reply to `break` and `Pending` for the listing of a stop (a stop in r-code
 /// lists no breakpoint at all).
-pub fn apply_listing(table: &mut [Breakpoint], listing: &Listing, authority: Authority) {
-    let mut candidates: Vec<usize> = table
-        .iter()
-        .enumerate()
-        .filter(|(_, breakpoint)| {
-            breakpoint.status == BreakpointStatus::Pending
-                && same_file(&breakpoint.path, &listing.file)
-        })
-        .map(|(index, _)| index)
-        .collect();
+///
+/// The listing of an include does not say whether a procedure or a class expands it, so it needs
+/// `stack`, the stack of the stop (`needs_stack`). Without its selected frame nothing changes.
+pub fn apply_listing(
+    table: &mut [Breakpoint],
+    listing: &Listing,
+    authority: Authority,
+    stack: &[StackFrame],
+) {
+    let mut candidates = pending_in(table, listing);
     if candidates.is_empty() {
         return;
     }
+    let kind = match stack.iter().find(|frame| frame.current) {
+        _ if is_unit(listing) => Kind::Unit,
+        _ if !may_be_procedure(title_of(listing)) => Kind::Foreign,
+        Some(frame) if is_procedure_frame(title_of(listing), frame, stack) => Kind::Include,
+        Some(_) => Kind::Foreign,
+        None => return,
+    };
     let claimed: Vec<u32> = table
         .iter()
         .filter(|breakpoint| same_file(&breakpoint.path, &listing.file))
@@ -104,10 +113,9 @@ pub fn apply_listing(table: &mut [Breakpoint], listing: &Listing, authority: Aut
         })
         .collect();
     let mut entries = Entries::of(listing, &claimed);
-    let kind = kind_of(listing);
 
     if kind != Kind::Foreign {
-        pair_exact(table, &mut candidates, &mut entries);
+        pair_exact(table, &mut candidates, &mut entries, kind);
     }
     if candidates.is_empty() {
         return;
@@ -132,6 +140,26 @@ pub fn apply_listing(table: &mut [Breakpoint], listing: &Listing, authority: Aut
             table[index].status = BreakpointStatus::Refused;
         }
     }
+}
+
+/// Whether `apply_listing` needs the stack of the stop to read this listing.
+#[must_use]
+pub fn needs_stack(table: &[Breakpoint], listing: &Listing) -> bool {
+    !is_unit(listing)
+        && may_be_procedure(title_of(listing))
+        && !pending_in(table, listing).is_empty()
+}
+
+fn pending_in(table: &[Breakpoint], listing: &Listing) -> Vec<usize> {
+    table
+        .iter()
+        .enumerate()
+        .filter(|(_, breakpoint)| {
+            breakpoint.status == BreakpointStatus::Pending
+                && same_file(&breakpoint.path, &listing.file)
+        })
+        .map(|(index, _)| index)
+        .collect()
 }
 
 /// The entries of a listing that no other breakpoint of the table has taken, by id.
@@ -174,15 +202,15 @@ impl Entries {
     }
 }
 
-/// What a listing is the listing of, from its file and its title.
+/// What a listing is the listing of, from its file, its title and the frame of the stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     /// The unit itself: the title is its file, or the type name of its class.
     Unit,
-    /// An include of a procedure: the title is the procedure file that expanded it, and the
-    /// entries are in the lines of the include (observed).
+    /// An include of a procedure: the title is the program of the frame, which runs a procedure,
+    /// and the entries are in the lines of the include (observed).
     Include,
-    /// Any other title, such as the type name of the class that expands an include. An include
+    /// Any other listing, such as one of an include that a class expands. An include
     /// in a class method is listed in lines that are not its own (a request for line 6 of a
     /// 10-line include got an entry for line 6 that was the class's line 6, and the program never
     /// stopped at line 6 of the include), so no entry of it is a place where the breakpoint
@@ -190,18 +218,40 @@ enum Kind {
     Foreign,
 }
 
-fn kind_of(listing: &Listing) -> Kind {
-    let title = listing
+fn title_of(listing: &Listing) -> &str {
+    listing
         .title
         .strip_suffix(" (LOCAL)")
-        .unwrap_or(&listing.title);
-    if same_file(title, &listing.file) || is_class_unit(title, &listing.file) {
-        Kind::Unit
-    } else if is_procedure_file(title) {
-        Kind::Include
-    } else {
-        Kind::Foreign
+        .unwrap_or(&listing.title)
+}
+
+fn is_unit(listing: &Listing) -> bool {
+    let title = title_of(listing);
+    same_file(title, &listing.file) || is_class_unit(title, &listing.file)
+}
+
+/// Whether a title can name a procedure file. A type name with no package has no dot.
+fn may_be_procedure(title: &str) -> bool {
+    title.contains(['.', '/', '\\'])
+}
+
+/// The selected frame runs the procedure that the title names. The title alone cannot tell: the
+/// class `app.R` and a procedure file have titles of one form.
+///
+/// A procedure runs from its own file, and a class from a `.cls` file with its type name as the
+/// program. R-code with a debug list names the debug list for both. Its title must then look like
+/// a procedure file, and a bare name needs a main block of that program on the stack: a class has
+/// none.
+fn is_procedure_frame(title: &str, frame: &StackFrame, stack: &[StackFrame]) -> bool {
+    if !same_file(title, &frame.program) || frame.unit.to_ascii_lowercase().ends_with(".cls") {
+        return false;
     }
+    same_file(&frame.unit, &frame.program)
+        || (is_procedure_file(title)
+            && (title.contains(['/', '\\'])
+                || stack.iter().any(|row| {
+                    row.procedure == "*NO_LABEL*" && same_file(&row.program, &frame.program)
+                })))
 }
 
 /// The title of the listing of a class is its type name (`Mv`, `app.Mv`), not its file: the file
@@ -226,7 +276,12 @@ fn is_procedure_file(title: &str) -> bool {
 
 // Pairs the breakpoints that the AVM kept on their line, and takes them and their entries out of
 // `candidates` and `entries`.
-fn pair_exact(table: &mut [Breakpoint], candidates: &mut Vec<usize>, entries: &mut Entries) {
+fn pair_exact(
+    table: &mut [Breakpoint],
+    candidates: &mut Vec<usize>,
+    entries: &mut Entries,
+    kind: Kind,
+) {
     let mut left = Vec::with_capacity(candidates.len());
     for (rank, &index) in candidates.iter().enumerate() {
         let line = i64::from(table[index].requested_line);
@@ -238,7 +293,7 @@ fn pair_exact(table: &mut [Breakpoint], candidates: &mut Vec<usize>, entries: &m
             .iter()
             .copied()
             .find(|&at| Some(entries.single[at].id) == expected_id)
-            .or_else(|| on_line.first().copied());
+            .or_else(|| on_line.first().copied().filter(|_| kind == Kind::Unit));
         let Some(at) = chosen else {
             left.push(index);
             continue;

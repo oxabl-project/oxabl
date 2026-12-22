@@ -33,6 +33,7 @@ mod run_cmd;
 mod schema_cache;
 mod schema_cmd;
 mod schema_drift;
+mod schema_inline;
 mod self_update;
 mod skill;
 mod usage_walk;
@@ -630,6 +631,11 @@ enum Cli {
         /// A value for a `${NAME}` reference in the file, as `NAME=VALUE`. Repeat it.
         #[arg(long = "variable", value_name = "NAME=VALUE", requires = "read_pasoe")]
         variables: Vec<String>,
+
+        /// Read the standard input to its end and drop it. The adapter starts
+        /// this for the output of an AVM that it leaves running.
+        #[arg(long, hide = true, conflicts_with = "read_pasoe")]
+        discard_output: bool,
     },
 
     /// Check for a newer oxabl release and install it.
@@ -1507,13 +1513,23 @@ fn dispatch(cli: Cli) -> ExitCode {
             application,
             avm_instance,
             variables,
+            ..
         } => run_read_pasoe(
             &instance,
             application.as_deref().unwrap_or_default(),
             avm_instance.as_deref(),
             &variables,
         ),
-        Cli::DebugAdapter { .. } => run_debug_adapter(),
+        Cli::DebugAdapter {
+            discard_output: true,
+            ..
+        } => run_discard_output(),
+        Cli::DebugAdapter { .. } => {
+            // A process that outlives the adapter must not hold the pipes of the editor.
+            #[cfg(windows)]
+            oxabl_sys::console::clear_stdio_inherit();
+            run_debug_adapter()
+        }
         Cli::SelfUpdate {
             check,
             json,
@@ -1665,6 +1681,7 @@ fn run_schema() -> ExitCode {
             return ExitCode::from(6);
         }
     };
+    schema_inline::inline_references(&mut value);
     // Self-document the artifact as generated. `$comment` is a standard JSON
     // Schema keyword (JSON has no comment syntax), so this is the equivalent of
     // the codegen "DO NOT EDIT" header for a JSON artifact.
@@ -1745,6 +1762,13 @@ fn run_read_pasoe(
     }
 }
 
+fn run_discard_output() -> ExitCode {
+    match std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink()) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
 fn run_debug_adapter() -> ExitCode {
     let input = std::io::BufReader::new(std::io::stdin());
     if oxabl_dap::serve(input, std::io::stdout()) {
@@ -1790,7 +1814,10 @@ fn run_daemon(
         }
     };
     // From here the daemon may outlive the process that started it and reads its
-    // stderr.
+    // stderr. It holds the start lock, so the log of the root is its own.
+    if let Err(error) = oxabl_daemon::exit_log::start(listener.workspace_root()) {
+        eprintln!("oxabl daemon: it keeps no log: {error}");
+    }
     if let Err(error) = oxabl_daemon::stderr::watch() {
         eprintln!("oxabl daemon: stderr is not watched for a closed reader: {error}");
     }
@@ -1810,12 +1837,10 @@ fn run_daemon(
                         request,
                         host.clone(),
                     ) {
-                        use std::io::Write as _;
                         // A closed stderr must not end the other clients' sessions.
-                        let _ = writeln!(
-                            std::io::stderr(),
+                        oxabl_daemon::stderr::log(&format!(
                             "oxabl daemon: LSP client failed: {error}"
-                        );
+                        ));
                     }
                 }
                 first => {
@@ -1827,7 +1852,7 @@ fn run_daemon(
     match listener.accept_loop_with(serve, host) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("oxabl daemon: {error}");
+            oxabl_daemon::stderr::log(&format!("oxabl daemon: {error}"));
             ExitCode::FAILURE
         }
     }

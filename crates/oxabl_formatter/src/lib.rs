@@ -15,7 +15,8 @@
 //! # What v1 does and does not do
 //!
 //! v1 is **layout only**: it fixes structural indentation, normalizes blank-line
-//! runs, re-places comments by span, and — only when the [`StyleGuide`] opts in
+//! runs, removes the white space before a period, a comma and a block colon,
+//! re-places comments by span, and — only when the [`StyleGuide`] opts in
 //! — recases and expands/abbreviates keywords. It emits identifiers, literals,
 //! and comment bodies **verbatim from the source by span**; it never renames or
 //! rewrites them.
@@ -53,6 +54,7 @@ mod keyword_spelling;
 mod keywords;
 mod name_rules;
 mod printer;
+mod punctuation;
 mod range;
 mod tree;
 

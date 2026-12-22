@@ -4,7 +4,7 @@
 //! procedures, functions, methods, triggers), what it does to the database:
 //! each record read with its lock (from `oxabl_scope`), each create, update
 //! and delete, the access shape of each (once, or per row of the record loops
-//! around it), and for each search the index the compiler is expected to use
+//! and counted loops around it), and for each search the index the compiler is expected to use
 //! with the reason, `WHOLE-INDEX` when no criterion brackets it, or Unknown
 //! with a reason. It also places the file's calls (`oxabl_index::calls`) in
 //! their units and shapes.
@@ -31,6 +31,7 @@ mod dump;
 mod dump_fields;
 mod fields;
 mod join;
+mod loop_key;
 mod model;
 mod phrase;
 mod select;
@@ -41,8 +42,9 @@ pub mod xref_xml;
 pub use fields::MAX_FIELD_USES;
 pub use model::{
     Access, Effect, EffectUnknown, FieldAccess, FieldList, FieldSet, FieldUse, FindForm,
-    IndexChoice, IndexReason, IndexUnknown, Join, JoinKind, JoinOp, Op, RecordUse, RecordUseKind,
-    RowidKey, Shape, TableNameUse, TieBreak, UnansweredUse, UnitCall, UnitEffects, UseIndexFault,
+    IndexChoice, IndexReason, IndexUnknown, Join, JoinKind, JoinOp, LoopKey, Op, RecordUse,
+    RecordUseKind, RowidKey, Shape, TableNameUse, TieBreak, UnansweredUse, UnitCall, UnitEffects,
+    UseIndexFault,
 };
 
 use oxabl_ast::{
@@ -56,6 +58,7 @@ use oxabl_scope::{FileScopes, ReadKind, Table, UnknownReason, UpdateKind};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::rc::Rc;
 
+use loop_key::LoopKeys;
 use phrase::Reader;
 use select::{Context, Idx, Search, TableInfo};
 
@@ -298,6 +301,9 @@ pub fn analyze_file(
     // Reads of a table the loaded schema does not have: the table is not
     // known, so the unit's effects are not established, as for a write.
     let mut unknown_reads: Vec<(UnitId, Span, EffectUnknown)> = Vec::new();
+    let dynamic = dynamic_access(&reader);
+    let mut keys =
+        LoopKeys::new(flow, scopes, &reader, calls, &decls.variables).with_dynamic(&dynamic);
     for read in scopes.reads() {
         if schema.is_some() && matches!(read.table, Table::Unknown(_)) {
             let reason = if read.unplaced {
@@ -382,7 +388,33 @@ pub fn analyze_file(
                 let info = table_info(&read.table, schema, &decls, &mut tables).ok()?;
                 select::use_index_fault(&info, p)
             });
+        // A counted loop repeats this search only when the search uses its
+        // counter; a retry loop asks for the same record again.
+        while let Some(b) = per_row_of
+            && let Some(counter) = loops.counter(read.unit, b)
+            && !phrase.as_ref().is_some_and(|p| reader.names(p, counter))
+        {
+            per_row_of = loops.innermost_outside(flow, read.unit, b);
+        }
+        let per_row_of = per_row_of.filter(|_| depth > 0);
         let shape = Shape::from_depth(depth);
+        let find = find_form(&reader, read, name_tok);
+        let loop_key = match (read.kind, per_row_of, &phrase) {
+            (ReadKind::Find | ReadKind::CanFind, Some(lp), Some(p))
+                if !hidden && matches!(read.table, Table::Database { .. }) =>
+            {
+                let info = table_info(&read.table, schema, &decls, &mut tables).ok();
+                keys.of(&loop_key::Search {
+                    read,
+                    phrase: p,
+                    find,
+                    lp,
+                    counter: loops.counter(read.unit, lp),
+                    table: info.as_deref(),
+                })
+            }
+            _ => None,
+        };
         let (fields, joins) = match phrase
             .as_ref()
             .filter(|_| with_fields && searches && !hidden)
@@ -435,14 +467,17 @@ pub fn analyze_file(
             block: read.block,
             at: read.at,
             statement: statement.unwrap_or(read.at),
+            stmt: Some(read.stmt),
             table: read.table.clone(),
             op: Op::Read,
             read: Some(read.kind),
             lock: Some(read.lock),
             shape,
-            per_row_of: per_row_of.filter(|_| depth > 0),
+            per_row_of,
+            counted_loop: per_row_of.is_some_and(|b| loops.counter(read.unit, b).is_some()),
+            loop_key,
             access,
-            find: find_form(&reader, read, name_tok),
+            find,
             use_index: phrase.as_ref().and_then(|p| p.use_index.clone()),
             use_index_fault,
             buffer: read.buffer,
@@ -452,6 +487,11 @@ pub fn analyze_file(
     }
 
     // Writes.
+    let write_stmts: FxHashMap<u32, oxabl_ast::NodeId> = scopes
+        .references()
+        .iter()
+        .filter_map(|r| Some((r.at.start, r.stmt?)))
+        .collect();
     for u in scopes.updates() {
         let op = match u.update.kind {
             UpdateKind::Create => Op::Create,
@@ -463,18 +503,22 @@ pub fn analyze_file(
             continue;
         };
         let depth = loops.depth(flow, u.unit, u.block);
+        let per_row_of = loops.innermost(flow, u.unit, u.block).filter(|_| depth > 0);
         units[u.unit.index()].effects.push(effects.len() as u32);
         effects.push(Effect {
             unit: u.unit,
             block: u.block,
             at: u.update.at,
             statement: u.update.at,
+            stmt: write_stmts.get(&u.update.at.start).copied(),
             table: scopes.buffer(b).table.clone(),
             op,
             read: None,
             lock: None,
             shape: Shape::from_depth(depth),
-            per_row_of: loops.innermost(flow, u.unit, u.block).filter(|_| depth > 0),
+            per_row_of,
+            counted_loop: per_row_of.is_some_and(|b| loops.counter(u.unit, b).is_some()),
+            loop_key: None,
             access: None,
             find: None,
             use_index: None,
@@ -514,7 +558,7 @@ pub fn analyze_file(
             unknown(w.unit, r, w.unknown.at);
         }
     }
-    for (at, unit) in dynamic_access(&reader)
+    for (at, unit) in dynamic
         .into_iter()
         .filter_map(|at| locate(flow, at.start).map(|(u, _)| (at, u)))
     {
@@ -831,16 +875,19 @@ fn dynamic_field_access(reader: &Reader<'_>) -> Vec<Span> {
     out
 }
 
-/// The record loops of each unit (section 8.3): `FOR` blocks with an `EACH`
-/// phrase, and iterating blocks that `GET NEXT`/`PREV` or `FIND NEXT`/`PREV`
-/// drive (query loops).
-struct Loops {
+/// The loops of each unit (section 8.3): record loops, which are `FOR` blocks
+/// with an `EACH` phrase and iterating blocks that `GET NEXT`/`PREV` or
+/// `FIND NEXT`/`PREV` drive (query loops), and counted loops (`DO` or `REPEAT`
+/// `i = a TO b`).
+struct Loops<'a> {
     loops: FxHashSet<(UnitId, BlockId)>,
     query_loops: FxHashSet<(UnitId, BlockId)>,
+    /// The counter of each counted loop that is not also a query loop.
+    counted: FxHashMap<(UnitId, BlockId), &'a str>,
 }
 
-impl Loops {
-    fn find(flow: &FileFlow, scopes: &FileScopes, reader: &Reader<'_>) -> Loops {
+impl<'a> Loops<'a> {
+    fn find(flow: &FileFlow, scopes: &FileScopes, reader: &Reader<'a>) -> Loops<'a> {
         let mut loops = FxHashSet::default();
         let mut query_loops = FxHashSet::default();
         for cfg in flow.units() {
@@ -883,19 +930,43 @@ impl Loops {
                 mark(unit, block);
             }
         }
-        Loops { loops, query_loops }
+        let mut counted = FxHashMap::default();
+        for cfg in flow.units() {
+            for (id, b) in cfg.blocks() {
+                if b.iterating
+                    && matches!(b.kind, BlockKind::Do | BlockKind::Repeat)
+                    && !loops.contains(&(cfg.id(), id))
+                    && let Some(counter) = reader.loop_counter(b.span)
+                {
+                    counted.insert((cfg.id(), id), counter);
+                }
+            }
+        }
+        Loops {
+            loops,
+            query_loops,
+            counted,
+        }
     }
 
-    /// Record loops among `block` and the blocks around it in the unit.
+    fn is_loop(&self, unit: UnitId, block: BlockId) -> bool {
+        self.loops.contains(&(unit, block)) || self.counted.contains_key(&(unit, block))
+    }
+
+    fn counter(&self, unit: UnitId, block: BlockId) -> Option<&'a str> {
+        self.counted.get(&(unit, block)).copied()
+    }
+
+    /// Loops among `block` and the blocks around it in the unit.
     fn depth(&self, flow: &FileFlow, unit: UnitId, block: BlockId) -> u8 {
         let cfg = flow.unit(unit);
         std::iter::successors(Some(block), |b| cfg.block(*b).parent)
-            .filter(|b| self.loops.contains(&(unit, *b)))
+            .filter(|b| self.is_loop(unit, *b))
             .count()
             .min(u8::MAX as usize) as u8
     }
 
-    /// Record loops around `block`, not counting it.
+    /// Loops around `block`, not counting it.
     fn depth_outside(&self, flow: &FileFlow, unit: UnitId, block: BlockId) -> u8 {
         match flow.unit(unit).block(block).parent {
             Some(p) => self.depth(flow, unit, p),
@@ -906,7 +977,7 @@ impl Loops {
     fn innermost(&self, flow: &FileFlow, unit: UnitId, block: BlockId) -> Option<BlockId> {
         let cfg = flow.unit(unit);
         std::iter::successors(Some(block), |b| cfg.block(*b).parent)
-            .find(|b| self.loops.contains(&(unit, *b)))
+            .find(|b| self.is_loop(unit, *b))
     }
 
     fn innermost_outside(&self, flow: &FileFlow, unit: UnitId, block: BlockId) -> Option<BlockId> {

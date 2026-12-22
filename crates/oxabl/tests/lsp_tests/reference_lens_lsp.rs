@@ -492,7 +492,7 @@ fn a_count_that_can_be_short_says_so() {
 
 #[test]
 fn a_searched_file_with_a_parse_error_makes_the_count_incomplete() {
-    let damaged = "RUN lib/util.p.\nFIND FIRST Item. Item.ItemNum = 2.\n";
+    let damaged = "RUN lib/util.p.\nFIND FIRST Item. Item.ItemNum = (2.\n";
     let ws = Workspace::new(&[
         ("oxabl.toml", CONFIG),
         ("lib/util.p", UTIL),
@@ -2533,11 +2533,23 @@ const NEW_CALLER: &str = "DEFINE VARIABLE hNew AS HANDLE NO-UNDO.\n\
     RUN doWork IN hNew.\n";
 
 /// A file that the client reports within the interval of the last walk is in
-/// the next search, and the lens count of the search before is not kept.
-/// The time limit shows that the test is inside the interval: a walk is
-/// reused for one second.
+/// the next search, and the lens count of the search before is not kept. A walk
+/// is reused for one second, so only a run inside that second shows it: on a
+/// loaded machine the test runs again.
 #[test]
 fn a_file_created_within_the_walk_interval_is_searched() {
+    const ATTEMPTS: usize = 10;
+    let inside =
+        (0..ATTEMPTS).any(|_| a_created_file_is_searched_in() < std::time::Duration::from_secs(1));
+    assert!(
+        inside,
+        "no run of {ATTEMPTS} stayed inside the walk interval"
+    );
+}
+
+/// Creates a file after a search, checks the next search and the lens, and gives the
+/// time from the walk to the last answer.
+fn a_created_file_is_searched_in() -> std::time::Duration {
     let ws = Workspace::standard();
     let util = ws.path("lib/util.p");
     let mut session = start_watching(&ws);
@@ -2555,10 +2567,6 @@ fn a_file_created_within_the_walk_interval_is_searched() {
     let after = find_places(&mut session, &util, UTIL, "doWork:");
     let counted = count_of(&title(&resolve(&mut session, &lens)));
     let elapsed = start.elapsed();
-    assert!(
-        elapsed < std::time::Duration::from_secs(1),
-        "the test left the walk interval: {elapsed:?}"
-    );
     let new_uri = file_uri(&ws.path("new.p"));
     assert!(
         after.iter().any(|(uri, _)| *uri == new_uri),
@@ -2566,4 +2574,5 @@ fn a_file_created_within_the_walk_interval_is_searched() {
     );
     assert_eq!(after.len(), before.len() + 1);
     assert_eq!(counted, after.len(), "the lens keeps the short count");
+    elapsed
 }

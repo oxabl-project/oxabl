@@ -31,6 +31,10 @@ says that oxabl does not read the `-NL` startup option. The transaction tooltip
 says that a transaction starts at the block only when none is active yet: a
 block that runs inside the caller's transaction is a subtransaction.
 
+The VS Code extension turns the `transactions` hints off by default: each pushes
+code to the right, and its transaction view marks the same blocks without that
+(`docs/design/transaction-view.md`).
+
 When two block pairs start and end at the same place (a raised scope and a
 procedure-wide transaction both cover the main block), the end hints come in
 the reverse order of the start hints, so the pairs nest.
@@ -155,7 +159,8 @@ hints. A file that does not show hints gets an empty list, so a change of
 The client turns each kind off on its own. The server reads an `inlayHints`
 object with the boolean keys `locks`, `index`, `scope`, `transactions` and
 `parameters`. A key that is absent keeps its value; at the start every kind is
-on, except `parameters`, which is off.
+on, except `parameters`, which is off. The VS Code extension always sends the
+five keys, with `transactions` off unless its setting is on.
 
 - At the start: `initializationOptions.inlayHints`.
 - After a change: `workspace/didChangeConfiguration` with
@@ -181,7 +186,10 @@ request returns only the hints in its range.
   `ContentModified` with no analysis. VS Code asks again for the new text,
   because the document changed. For an include in a context, an edit of the
   open root does the same, and the debounced refresh makes the client ask
-  again. An edit, an open or a close of any other file does not.
+  again. An edit, an open or a close of any other file does not, except when
+  it changes a parameter list that the parameter-name hints were read from.
+- A request that the client cancels while it waits in the queue answers
+  `RequestCancelled` with no analysis.
 - The analysis of the database hints holds no snapshot of the session
   database. A write to the database waits for every snapshot to drop, so an
   analysis that held one would delay the next keystroke, and an edit of any
@@ -198,9 +206,9 @@ request returns only the hints in its range.
   write cancels the analysis. The worker then runs it again on a new snapshot,
   with the open buffers read again, while the text of the file is the same, up
   to four times. When the text changed, the request answers `ContentModified`,
-  and the client asks again. An edit of an open file, or the close of a buffer
-  with unsaved edits, sends no refresh, so the parameter-name hints of other
-  open files can be stale (`signature-help.md`, "Known limit").
+  and the client asks again. An edit of an open file, or the close of a buffer,
+  refreshes the parameter-name hints of other open files only when it changes a
+  parameter list that they were read from (`signature-help.md`).
 - The server keeps the hints of each open file until its text, its include
   context, the configuration, the schema, a file on disk (a watched-file
   event) or the kinds change. In a context it also keeps the files the root's
@@ -213,8 +221,8 @@ request returns only the hints in its range.
 - A kind that is off, or whose rule is off, is not computed. When no kind
   is wanted (the index setting is off and no strict rule is on), the file is
   not analysed. The parameter-name hints are computed apart from the database
-  hints, once for each version of the text, and they are kept only while no
-  open buffer or file on disk changes, because they read other files.
+  hints, once for each version of the text, and they are kept while no file on
+  disk changes and no open buffer that they read changes a parameter list.
 - Only the index needs the effects analysis. It needs the scope analysis, the
   flow analysis and the call facts too, so a project with no strict rule pays
   for these when the editor asks for hints. The analysis is for the requested

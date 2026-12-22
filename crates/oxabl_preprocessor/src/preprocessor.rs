@@ -10,8 +10,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::PreprocVarTable;
 use crate::condition::{
-    Environment, Gap, ends_in_else, evaluate, find_var_ref, last_var_ref, skip_comment,
-    visit_ref_names,
+    Environment, Gap, ends_in_else, evaluate, expand_refs_with, find_var_ref, last_var_ref,
+    skip_comment, visit_ref_names,
 };
 use crate::scan::{self, Progress, WORD_BYTES};
 use crate::span_tree::{
@@ -1013,6 +1013,7 @@ impl ProcessContext<'_> {
                                 },
                                 &mut chunk_start,
                                 &mut nodes,
+                                &mut braces,
                                 true,
                             ) {
                                 i = next;
@@ -1078,8 +1079,8 @@ impl ProcessContext<'_> {
                                 &mut chunk_start,
                                 &mut nodes,
                             );
-                        } else if bytes[i + 1].is_ascii_digit() {
-                            // Positional argument reference {0}, {1}, etc.
+                        } else if starts_arg_ref(bytes[i + 1]) {
+                            // Argument reference {0}, {1}, {*}, etc.
                             if let Some(next) = self.expand_positional_ref_at(
                                 file,
                                 source,
@@ -1107,6 +1108,7 @@ impl ProcessContext<'_> {
                     // {&name} expands to empty (#64). A literal `{` must be
                     // written as `~{` in ABL strings.
                     let quote = bytes[i];
+                    let string_start = i;
                     i += 1;
                     let mut in_string = Progress::new();
                     while i < len {
@@ -1137,6 +1139,7 @@ impl ProcessContext<'_> {
                                 },
                                 &mut chunk_start,
                                 &mut nodes,
+                                &mut braces,
                                 false,
                             )
                         {
@@ -1145,7 +1148,7 @@ impl ProcessContext<'_> {
                         } else if emitting
                             && i + 1 < len
                             && bytes[i] == b'{'
-                            && bytes[i + 1].is_ascii_digit()
+                            && starts_arg_ref(bytes[i + 1])
                             && let Some(next) = self.expand_positional_ref_at(
                                 file,
                                 source,
@@ -1185,6 +1188,19 @@ impl ProcessContext<'_> {
                         } else {
                             i += 1;
                         }
+                    }
+                    if !emitting {
+                        let string = (string_start, i.min(len));
+                        self.note_skipped_string_includes(
+                            Place {
+                                file,
+                                source,
+                                at: string.0,
+                            },
+                            string.1,
+                            &if_stack,
+                            positional_args,
+                        );
                     }
                 }
                 _ => {
@@ -1422,6 +1438,50 @@ impl ProcessContext<'_> {
             decided: self.tracking && self.region_decided && self.region_key_safe && !computed_name,
         });
         Some(close)
+    }
+
+    /// Record the includes of the string from `at` to `end` in a branch that
+    /// is not taken. The compiler expands an include in a string there too, and
+    /// stops when the file is missing, so the file is an input of the compile.
+    fn note_skipped_string_includes(
+        &mut self,
+        Place { file, source, at }: Place<'_>,
+        end: usize,
+        if_stack: &[IfState],
+        args: &[String],
+    ) {
+        let bytes = source.as_bytes();
+        let mut braces = BraceMatches::default();
+        let mut open = at;
+        while open < end
+            && let Some(found) = memchr::memchr2(b'~', b'{', &bytes[open..end])
+        {
+            open += found;
+            if bytes[open] == b'~' {
+                open += 2;
+                continue;
+            }
+            if open + 1 < end
+                && include_ref_start(bytes, open)
+                && let Some(close) = braces.find(source, open)
+                && close < end
+                && self.string_include_names_a_file(source, open, close, args)
+            {
+                let name = written_include_name(source[open + 1..close].trim());
+                let computed_name = name.contains('{');
+                self.skipped_includes.push(SkippedInclude {
+                    name,
+                    site: file_span(file, open, close + 1),
+                    via: self.site_stack.clone(),
+                    branches: skipped_branches(if_stack),
+                    computed_name,
+                    // The compiler reads it whatever the branch.
+                    decided: false,
+                });
+                open = close;
+            }
+            open += 1;
+        }
     }
 
     /// The value of `{&name}` at byte offset `at` of `source`: a defined name
@@ -1917,11 +1977,22 @@ impl ProcessContext<'_> {
         }: Expansion<'_>,
         chunk_start: &mut u32,
         nodes: &mut Vec<SpanNode>,
+        braces: &mut BraceMatches,
         code: bool,
     ) -> Option<usize> {
-        let close = source[i..].find('}')?;
-        let ref_end = i + close + 1;
-        let var_name = &source[i + 2..i + close];
+        let opened = file_span(file, i, i + 1);
+        let (var_name, close) = self.read_name_ref(
+            source,
+            i,
+            braces,
+            NameRead {
+                place: (source, i),
+                site: opened,
+                args: positional_args,
+            },
+        )?;
+        let ref_end = close + 1;
+        let var_name = var_name.as_ref();
 
         // Emit chunk before the reference
         if i as u32 > *chunk_start {
@@ -2264,17 +2335,7 @@ impl ProcessContext<'_> {
         chunk_start: &mut u32,
         nodes: &mut Vec<SpanNode>,
     ) -> Option<usize> {
-        let bytes = source.as_bytes();
-        let len = bytes.len();
-        if i + 1 >= len || !bytes[i + 1].is_ascii_digit() {
-            return None;
-        }
-        let j = scan::skip_while(bytes, i + 1, |b| b.is_ascii_digit());
-        if j >= len || bytes[j] != b'}' {
-            return None;
-        }
-        let ref_end = j + 1;
-        let index: usize = source[i + 1..j].parse().unwrap_or(usize::MAX);
+        let (reference, ref_end) = arg_ref(source.as_bytes(), i)?;
 
         let in_include = !positional_args.is_empty();
         let site = FileSpan {
@@ -2284,7 +2345,8 @@ impl ProcessContext<'_> {
                 end: ref_end as u32,
             },
         };
-        let mut arg_val = positional_args.get(index).map(|s| s.as_str());
+        let value = reference.value(positional_args);
+        let mut arg_val = value.as_deref();
         if let Some(val) = arg_val
             && !val.is_empty()
             && !self.admit(val.len() + NODE_COST, site)
@@ -2484,6 +2546,7 @@ impl ProcessContext<'_> {
         let mut i = 0;
         let mut copied = 0;
         let mut changed = false;
+        let mut braces = BraceMatches::default();
         let mut progress = Progress::new();
         while i < bytes.len() {
             progress.at(i);
@@ -2496,13 +2559,20 @@ impl ProcessContext<'_> {
             if i + 1 < bytes.len()
                 && bytes[i] == b'{'
                 && bytes[i + 1] == b'&'
-                && let Some(close_rel) = text[i..].find('}')
+                && let Some((name, end)) = self.read_name_ref(
+                    text,
+                    i,
+                    &mut braces,
+                    NameRead {
+                        place: (source, at),
+                        site,
+                        args: &[],
+                    },
+                )
             {
                 out.push_str(&text[copied..i]);
-                let end = i + close_rel;
-                let name = &text[i + 2..end];
                 // ABL expands undefined {&name} to empty; do not preserve (#64).
-                if let Some(val) = self.lookup_ref(name, source, at)
+                if let Some(val) = self.lookup_ref(&name, source, at)
                     && !self.over_limit
                     && self.admit(val.len(), site)
                 {
@@ -2550,17 +2620,26 @@ impl ProcessContext<'_> {
         let mut i = 0;
         let mut copied = 0;
         let mut changed = false;
+        let mut braces = BraceMatches::default();
         let mut progress = Progress::new();
         while i < bytes.len() {
             progress.at(i);
             if i + 1 < bytes.len()
                 && bytes[i] == b'{'
                 && bytes[i + 1] == b'&'
-                && let Some(close_rel) = text[i..].find('}')
+                && let Some((name, end)) = self.read_name_ref(
+                    text,
+                    i,
+                    &mut braces,
+                    NameRead {
+                        place: (source, at),
+                        site,
+                        args: &[],
+                    },
+                )
             {
-                let end = i + close_rel;
                 out.push_str(&text[copied..i]);
-                let name = text[i + 2..end].trim_ascii_end();
+                let name = name.trim_ascii_end();
                 // A computed name is read where the define is written, as the
                 // AVM does, rather than where the define is later used.
                 let val = self.vars.get(name).cloned().or_else(|| {
@@ -2586,6 +2665,57 @@ impl ProcessContext<'_> {
         }
         out.push_str(&text[copied..]);
         if changed { Some(out) } else { None }
+    }
+
+    /// The name of the `{&name}` whose `{` is at `open` of `text`, and the
+    /// offset of its `}`. `None` when no `}` follows. A name that holds a
+    /// reference (`{&a-{&b}}`, `{&a-{1}}`) is built first, as the compiler
+    /// builds it.
+    #[inline(always)]
+    fn read_name_ref<'t>(
+        &mut self,
+        text: &'t str,
+        open: usize,
+        braces: &mut BraceMatches,
+        read: NameRead<'_>,
+    ) -> Option<(Cow<'t, str>, usize)> {
+        let from = open + 2;
+        let first = from + text.get(from..)?.find('}')?;
+        let written = &text[from..first];
+        // The usual name holds no `{`, and ends at the first `}`. So does one
+        // that never closes, which no compiler accepts.
+        if written.as_bytes().contains(&b'{')
+            && let Some(close) = braces.find(text, open)
+        {
+            let name = self.build_name(&text[from..close], read);
+            return Some((Cow::Owned(name), close));
+        }
+        Some((Cow::Borrowed(written), first))
+    }
+
+    /// The name that `written`, a name with references inside it, reads.
+    #[cold]
+    fn build_name(&mut self, written: &str, read: NameRead<'_>) -> String {
+        let NameRead {
+            place: (source, at),
+            site,
+            args,
+        } = read;
+        if self.reads_unknown(written) {
+            // Another value builds another name.
+            self.missed_expansion = true;
+        }
+        let args = if self.admit(positional_expansion_len(written, args), site) {
+            args
+        } else {
+            &[]
+        };
+        let filled = expand_positional_refs(written, args);
+        expand_refs_with(&filled, |name| {
+            self.lookup_ref(name, source, at)
+                .filter(|value| self.admit(value.len(), site))
+        })
+        .into_owned()
     }
 
     /// Whether `name` has a defined value in the current preprocessor state
@@ -2631,6 +2761,10 @@ impl ProcessContext<'_> {
             let inner = &written[i + 1..end];
             if let Some(var) = inner.strip_prefix('&') {
                 if !self.has_defined_ref(var) {
+                    return true;
+                }
+            } else if inner.trim_ascii_end() == "*" {
+                if args.is_empty() {
                     return true;
                 }
             } else if !inner.is_empty() && inner.bytes().all(|b| b.is_ascii_digit()) {
@@ -2693,24 +2827,13 @@ impl ProcessContext<'_> {
     /// `name` with each defined `{&name}` filled in and each other one empty.
     /// `None` when it grows past any file name.
     fn fill_include_name(&self, name: &str) -> Option<String> {
-        let mut out = String::new();
-        let mut rest = name;
-        while let Some(open) = rest.find("{&") {
-            let Some(close) = rest[open..].find('}') else {
-                break;
-            };
-            out.push_str(&rest[..open]);
-            let variable = rest[open + 2..open + close].trim_ascii_end();
-            if let Some(value) = self.vars.get(variable) {
-                out.push_str(value);
-            }
-            if out.len() > MAX_STRING_INCLUDE_NAME {
-                return None;
-            }
-            rest = &rest[open + close + 1..];
-        }
-        out.push_str(rest);
-        Some(out)
+        let mut spent = 0usize;
+        let out = expand_refs_with(name, |variable| {
+            let value = self.vars.get(variable.trim_ascii_end())?;
+            spent = spent.saturating_add(value.len());
+            (spent <= MAX_STRING_INCLUDE_NAME).then_some(value)
+        });
+        (spent <= MAX_STRING_INCLUDE_NAME).then(|| out.into_owned())
     }
 
     /// Expand the include that a string writes from `at` to `ref_end`. The
@@ -2770,6 +2893,70 @@ impl ProcessContext<'_> {
         }
     }
 
+    /// The text of the include reference `raw_inner` as the compiler reads it:
+    /// with the includes inside it, the `{N}` and the `{&name}` filled in.
+    fn read_reference_text<'r, 'a>(
+        &mut self,
+        raw_inner: &'r str,
+        written: Written<'_>,
+        outer: Expansion<'a>,
+        nodes: &mut Vec<SpanNode>,
+    ) -> ReadText<'r, 'a> {
+        let Written {
+            source, site, at, ..
+        } = written;
+        let Expansion { depth, args } = outer;
+        // The compiler expands an include inside a reference before it reads
+        // the reference. Most hold no `{`, which one search rules out.
+        let spliced = if raw_inner.contains('{') {
+            let written = Written {
+                offset: raw_inner_offset(source, at, raw_inner),
+                ..written
+            };
+            self.splice_nested_includes(raw_inner, written, Expansion { depth, args }, nodes)
+        } else {
+            None
+        };
+        let mut changed = spliced.is_some();
+        let text = spliced.map_or(Cow::Borrowed(raw_inner), Cow::Owned);
+
+        // The arguments of this include (none at the top
+        // level of a unit) fill any `{N}` in the reference,
+        // as the compiler reads it: a missing one is empty.
+        let filling = if self.admit(positional_expansion_len(&text, args), site) {
+            args
+        } else {
+            &[]
+        };
+        let positional = match expand_positional_refs(&text, filling) {
+            Cow::Owned(filled) => Some(filled),
+            Cow::Borrowed(_) => None,
+        };
+        let brought_by_argument = positional.is_some();
+        changed |= brought_by_argument;
+        let filled = positional.map_or(text, Cow::Owned);
+
+        // Pre-expand any `{&var}` references inside the
+        // inner content to support dynamic include names.
+        let mut expanded = self.baking(|run| run.expand_preproc_vars(&filled, source, at, site));
+
+        // A value or an argument may bring an include reference of its own.
+        let inner: &str = expanded.as_deref().unwrap_or(&filled);
+        if (brought_by_argument || expanded.is_some()) && inner.contains('{') {
+            let inner = inner.to_string();
+            let nested = Expansion { depth, args };
+            if let Some(again) = self.splice_nested_includes(&inner, written, nested, nodes) {
+                expanded = Some(again);
+            }
+        }
+        ReadText {
+            filled,
+            expanded,
+            args: filling,
+            changed,
+        }
+    }
+
     /// Expand the include reference `reference` and push its node.
     fn expand_include_reference(
         &mut self,
@@ -2786,21 +2973,23 @@ impl ProcessContext<'_> {
             place: (source, at),
             keep_as_text,
         } = reference;
-        // The arguments of this include (none at the top
-        // level of a unit) fill any `{N}` in the reference,
-        // as the compiler reads it: a missing one is empty.
-        let args = if self.admit(positional_expansion_len(raw_inner, outer_args), site) {
-            outer_args
-        } else {
-            &[]
+        let written = Written {
+            source,
+            offset: None,
+            site,
+            at,
         };
-        let filled_inner = expand_positional_refs(raw_inner, args);
-
-        // Pre-expand any `{&var}` references inside the
-        // inner content to support dynamic include names.
-        let expanded_inner =
-            self.baking(|run| run.expand_preproc_vars(&filled_inner, source, at, site));
-        let inner: &str = expanded_inner.as_deref().unwrap_or(&filled_inner);
+        let outer = Expansion {
+            depth,
+            args: outer_args,
+        };
+        let ReadText {
+            filled: filled_inner,
+            expanded,
+            args,
+            changed,
+        } = self.read_reference_text(raw_inner, written, outer, nodes);
+        let inner: &str = expanded.as_deref().unwrap_or(&filled_inner);
 
         // Parse the include name (first token before space or &)
         let include_name = parse_include_name(inner);
@@ -2811,7 +3000,7 @@ impl ProcessContext<'_> {
         // that ends in `~` or holds an unclosed `{` takes
         // the closing `}` (error 374). oxabl does not model
         // either.
-        if matches!(filled_inner, Cow::Owned(_)) && fill_moves_reference_end(&filled_inner) {
+        if changed && fill_moves_reference_end(&filled_inner) {
             self.report_escaped_reference_end(site);
             self.knowledge.all_uncertain = true;
             self.missed_expansion = true;
@@ -2850,6 +3039,92 @@ impl ProcessContext<'_> {
             keep_as_text,
         };
         self.splice_include(spliced, nodes);
+    }
+
+    /// `inner`, the text of an include reference, with each include reference
+    /// in it replaced by the text of that include, as the compiler reads it.
+    /// `None` when `inner` holds none to expand. `outer` is the expansion of the
+    /// reference around them. The includes go to `nodes` with no text.
+    fn splice_nested_includes(
+        &mut self,
+        inner: &str,
+        Written {
+            source,
+            offset,
+            site,
+            at,
+        }: Written<'_>,
+        Expansion { depth, args }: Expansion<'_>,
+        nodes: &mut Vec<SpanNode>,
+    ) -> Option<String> {
+        // At the depth limit the reference around them is reported.
+        if depth >= MAX_INCLUDE_DEPTH || !holds_include_ref(inner) {
+            return None;
+        }
+        let bytes = inner.as_bytes();
+        let mut braces = BraceMatches::default();
+        let mut out = String::new();
+        let mut copied = 0;
+        let mut quote = None;
+        let mut i = 0;
+        let mut progress = Progress::new();
+        while i < bytes.len() {
+            progress.at(i);
+            match bytes[i] {
+                // `~{` opens a reference that is read where the argument is used.
+                b'~' => i += 1,
+                b'"' | b'\'' if quote == Some(bytes[i]) => quote = None,
+                b'"' | b'\'' if quote.is_none() => quote = Some(bytes[i]),
+                b'{' if i + 1 < bytes.len()
+                    && include_ref_start(bytes, i)
+                    && let Some(close) = braces.find(inner, i)
+                    // In quotes it is a string, and a name that is itself
+                    // built may be empty: either stays text when it names no
+                    // file.
+                    && ((quote.is_none() && !inner[i + 1..].trim_start().starts_with('{'))
+                        || self.string_include_names_a_file(inner, i, close, args)) =>
+                {
+                    let nested_site = offset.map_or(site, |offset| {
+                        file_span(site.file, offset + i, offset + close + 1)
+                    });
+                    let reference = IncludeReference {
+                        site: nested_site,
+                        raw_inner: inner[i + 1..close].trim_start(),
+                        place: (source, offset.map_or(at, |offset| offset + i)),
+                        keep_as_text: None,
+                    };
+                    let expansion = Expansion {
+                        depth: depth + 1,
+                        args,
+                    };
+                    let mut read = Vec::new();
+                    self.expand_include_reference(reference, expansion, &mut read);
+                    let text = self.nodes_text(&read);
+                    out.push_str(&inner[copied..i]);
+                    if self.admit(text.len(), site) {
+                        out.push_str(&text);
+                    }
+                    // The compiler writes a line break and a space after the
+                    // text of an include, which a quoted argument keeps.
+                    if read
+                        .iter()
+                        .any(|node| matches!(node, SpanNode::Include { path: Some(_), .. }))
+                    {
+                        out.push_str("\n ");
+                    }
+                    nodes.extend(include_skeleton(read));
+                    copied = close + 1;
+                    i = close;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        if copied == 0 {
+            return None;
+        }
+        out.push_str(&inner[copied..]);
+        Some(out)
     }
 
     /// Resolve the include of `spliced` and push its node. A resolved include
@@ -3072,6 +3347,25 @@ impl ProcessContext<'_> {
 
         Some((path, children))
     }
+}
+
+/// Where the text of an include reference stands.
+#[derive(Clone, Copy)]
+struct Written<'a> {
+    source: &'a str,
+    /// Where the text starts in `source`, when it is a slice of it.
+    offset: Option<usize>,
+    /// The reference, and the offset of its `{` in `source`.
+    site: FileSpan,
+    at: usize,
+}
+
+/// Where a `{&name}` is read, and the arguments of the include around it.
+#[derive(Clone, Copy)]
+struct NameRead<'a> {
+    place: (&'a str, usize),
+    site: FileSpan,
+    args: &'a [String],
 }
 
 /// No include name that a string writes is longer.
@@ -3738,7 +4032,66 @@ fn skip_after_if_keyword(source: &str, from: usize) -> usize {
     i
 }
 
-/// Expand `{N}` positional include-argument references in `text`.
+/// What an argument reference of an include names.
+#[derive(Clone, Copy)]
+enum ArgRef {
+    /// `{N}`: one argument. The include name is argument 0.
+    At(usize),
+    /// `{*}`: every argument, with one space between two.
+    All,
+}
+
+impl ArgRef {
+    /// The value for `args`, or `None` when there is none.
+    fn value(self, args: &[String]) -> Option<Cow<'_, str>> {
+        match self {
+            ArgRef::At(index) => args.get(index).map(|arg| Cow::Borrowed(arg.as_str())),
+            ArgRef::All => args.get(1..).map(|rest| Cow::Owned(rest.join(" "))),
+        }
+    }
+
+    /// The length of [`ArgRef::value`], without building it.
+    fn value_len(self, args: &[String]) -> usize {
+        match self {
+            ArgRef::At(index) => args.get(index).map_or(0, String::len),
+            ArgRef::All => args.get(1..).map_or(0, |rest| {
+                let spaces = rest.len().saturating_sub(1);
+                rest.iter().map(String::len).sum::<usize>() + spaces
+            }),
+        }
+    }
+}
+
+/// The `{N}` or `{*}` whose `{` is at `open`, and the offset past its `}`.
+/// The compiler allows white space before the `}` of `{*}`.
+#[inline]
+fn arg_ref(bytes: &[u8], open: usize) -> Option<(ArgRef, usize)> {
+    let first = *bytes.get(open + 1)?;
+    if first == b'*' {
+        let close = scan::skip_while(bytes, open + 2, |b| b.is_ascii_whitespace());
+        return (bytes.get(close) == Some(&b'}')).then_some((ArgRef::All, close + 1));
+    }
+    if !first.is_ascii_digit() {
+        return None;
+    }
+    // An index past `usize::MAX` names no argument, as `usize::MAX` does.
+    let mut index = 0usize;
+    let mut close = open + 1;
+    while let Some(digit) = bytes.get(close).filter(|b| b.is_ascii_digit()) {
+        index = index
+            .saturating_mul(10)
+            .saturating_add(usize::from(digit - b'0'));
+        close += 1;
+    }
+    (bytes.get(close) == Some(&b'}')).then_some((ArgRef::At(index), close + 1))
+}
+
+/// Whether the byte after a `{` may start a `{N}` or a `{*}`.
+fn starts_arg_ref(byte: u8) -> bool {
+    byte.is_ascii_digit() || byte == b'*'
+}
+
+/// Expand `{N}` and `{*}` include-argument references in `text`.
 ///
 /// Missing indices become the empty string (ABL include-arg semantics). Used
 /// when evaluating `&IF`/`&ELSEIF` conditions that contain `"{3}"`-style refs
@@ -3753,17 +4106,15 @@ fn expand_positional_refs<'t>(text: &'t str, positional_args: &[String]) -> Cow<
     let mut progress = Progress::new();
     while i < bytes.len() {
         progress.at(i);
-        if bytes[i] == b'{' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
-            let j = scan::skip_while(bytes, i + 1, |b| b.is_ascii_digit());
-            if j < bytes.len() && bytes[j] == b'}' {
-                let index: usize = text[i + 1..j].parse().unwrap_or(usize::MAX);
-                if let Some(val) = positional_args.get(index) {
-                    out.push_str(val);
-                }
-                // missing index → empty
-                i = j + 1;
-                continue;
+        if bytes[i] == b'{'
+            && let Some((reference, end)) = arg_ref(bytes, i)
+        {
+            // A missing argument is empty.
+            if let Some(value) = reference.value(positional_args) {
+                out.push_str(&value);
             }
+            i = end;
+            continue;
         }
         let c = text[i..].chars().next().expect("i is a char boundary");
         out.push(c);
@@ -3783,14 +4134,12 @@ fn positional_expansion_len(text: &str, args: &[String]) -> usize {
     let mut progress = Progress::new();
     while i < bytes.len() {
         progress.at(i);
-        if bytes[i] == b'{' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
-            let j = scan::skip_while(bytes, i + 1, |b| b.is_ascii_digit());
-            if j < bytes.len() && bytes[j] == b'}' {
-                let index: usize = text[i + 1..j].parse().unwrap_or(usize::MAX);
-                total = total.saturating_add(args.get(index).map_or(0, String::len));
-                i = j + 1;
-                continue;
-            }
+        if bytes[i] == b'{'
+            && let Some((reference, end)) = arg_ref(bytes, i)
+        {
+            total = total.saturating_add(reference.value_len(args));
+            i = end;
+            continue;
         }
         i += 1;
     }
@@ -3826,7 +4175,7 @@ fn fill_moves_reference_end(text: &str) -> bool {
 fn has_positional_ref(text: &str) -> bool {
     text.as_bytes()
         .windows(2)
-        .any(|pair| pair[0] == b'{' && pair[1].is_ascii_digit())
+        .any(|pair| pair[0] == b'{' && starts_arg_ref(pair[1]))
 }
 
 /// Find an uppercase keyword in `text`, ignoring ASCII case, ensuring it's at a
@@ -3938,6 +4287,19 @@ struct IncludeReference<'a> {
     keep_as_text: Option<SpanNode>,
 }
 
+/// The text of an include reference as the compiler reads it.
+struct ReadText<'r, 'a> {
+    /// The written text with the includes and the `{N}` in it filled in.
+    filled: Cow<'r, str>,
+    /// `filled` with its `{&name}` values and the includes those bring, when
+    /// that differs.
+    expanded: Option<String>,
+    /// The arguments that filled it.
+    args: &'a [String],
+    /// Whether filling may have moved the end of the reference.
+    changed: bool,
+}
+
 /// An include to resolve, with the reference as written (`raw_inner`) and the
 /// arguments that filled it.
 struct SplicedInclude<'a> {
@@ -3945,6 +4307,18 @@ struct SplicedInclude<'a> {
     raw_inner: &'a str,
     args: &'a [String],
     keep_as_text: Option<SpanNode>,
+}
+
+/// The span of the bytes `start..end` of `file`. A source is read only when its
+/// offsets fit in `u32`.
+fn file_span(file: FileId, start: usize, end: usize) -> FileSpan {
+    FileSpan {
+        file,
+        span: Span {
+            start: u32::try_from(start).unwrap_or(u32::MAX),
+            end: u32::try_from(end).unwrap_or(u32::MAX),
+        },
+    }
 }
 
 /// A byte of a source: the file, its text and the offset.
@@ -4179,7 +4553,16 @@ fn count_markers(bytes: &[u8]) -> (usize, usize) {
     (refs, directives)
 }
 
+/// The offset in `source` of `inner`, the text of the reference whose `{` is at
+/// `at`. `None` when `inner` is not written there.
+fn raw_inner_offset(source: &str, at: usize, inner: &str) -> Option<usize> {
+    let after = source.get(at + 1..)?;
+    let offset = at + 1 + (after.len() - after.trim_start().len());
+    (source.get(offset..offset + inner.len()) == Some(inner)).then_some(offset)
+}
+
 /// Whether `text` holds a `{` that starts a file include reference.
+#[inline]
 fn holds_include_ref(text: &str) -> bool {
     let bytes = text.as_bytes();
     (0..bytes.len().saturating_sub(1)).any(|i| bytes[i] == b'{' && include_ref_start(bytes, i))

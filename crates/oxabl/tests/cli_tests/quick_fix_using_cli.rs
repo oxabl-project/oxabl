@@ -463,6 +463,118 @@ fn a_member_of_a_class_file_with_an_unknown_type_is_checked() {
     }
 }
 
+// The compiler rejects a class header that names a missing super class or
+// interface (12918, 12937, 16469 on OpenEdge 12.8).
+#[test]
+fn a_supertype_with_no_class_gets_a_finding() {
+    let project = project();
+    let files = [
+        (
+            "src/Base.cls",
+            "CLASS Base INHERITS app.Nope:\nEND CLASS.\n",
+            "app.Nope",
+        ),
+        (
+            "src/Impl.cls",
+            "CLASS Impl IMPLEMENTS Progress.Lang.IComparable, Nope:\nEND CLASS.\n",
+            "Nope",
+        ),
+        (
+            "src/IFace.cls",
+            "INTERFACE IFace INHERITS app.Nope:\nEND INTERFACE.\n",
+            "app.Nope",
+        ),
+    ];
+    for (file, text, name) in files {
+        project.write(file, text);
+        let report = project.report(&[file]);
+        let found = rows_for(&report, name);
+        assert_eq!(lines_of(&found), [1], "{file}: {report}");
+        assert!(!has_fix(found[0]), "{}", found[0]);
+    }
+}
+
+#[test]
+fn a_supertype_with_one_class_of_its_name_gets_the_using_fix() {
+    let project = project();
+    project.write(
+        "src/Child.cls",
+        "CLASS Child INHERITS Helper:\nEND CLASS.\n",
+    );
+    fix_main(&project, "src/Child.cls");
+    assert_eq!(
+        project.read("src/Child.cls"),
+        "USING app.util.Helper.\nCLASS Child INHERITS Helper:\nEND CLASS.\n"
+    );
+}
+
+// 12886 on OpenEdge 12.8 for each of the three.
+#[test]
+fn a_type_operand_with_no_class_gets_a_finding() {
+    let project = project();
+    project.write(
+        "src/main.p",
+        "\
+DEFINE VARIABLE o AS Progress.Lang.Object NO-UNDO.
+DEFINE VARIABLE c AS Progress.Lang.Class NO-UNDO.
+o = CAST(o, app.Nope1).
+MESSAGE TYPE-OF(o, app.Nope2).
+c = GET-CLASS(app.Nope3).
+MESSAGE STRING(c).
+",
+    );
+    let report = project.report(&["src/main.p"]);
+    for (name, line) in [("app.Nope1", 3), ("app.Nope2", 4), ("app.Nope3", 5)] {
+        assert_eq!(
+            lines_of(&rows_for(&report, name)),
+            [line],
+            "{name}: {report}"
+        );
+    }
+}
+
+#[test]
+fn a_type_operand_gets_the_using_fix() {
+    let project = project();
+    project.write(
+        "src/main.p",
+        "DEFINE VARIABLE o AS Progress.Lang.Object NO-UNDO.\no = CAST(o, Helper).\nMESSAGE STRING(o).\n",
+    );
+    fix_main(&project, "src/main.p");
+    assert_eq!(
+        project.read("src/main.p"),
+        "USING app.util.Helper.\nDEFINE VARIABLE o AS Progress.Lang.Object NO-UNDO.\no = CAST(o, Helper).\nMESSAGE STRING(o).\n"
+    );
+}
+
+#[test]
+fn a_supertype_or_operand_that_may_exist_gets_no_finding() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "src/main.p",
+            "DEFINE VARIABLE o AS Progress.Lang.Object NO-UNDO.\no = CAST(o, app.util.Helper).\no = CAST(o, Progress.Lang.AppError).\nMESSAGE TYPE-OF(o, System.Windows.Forms.Form) TYPE-OF(o, Object).\n",
+        ),
+        (
+            "src/Net.cls",
+            "CLASS Net INHERITS System.Windows.Forms.Form:\nEND CLASS.\n",
+        ),
+        (
+            "src/Mac.cls",
+            "&SCOPED-DEFINE B app.Nope\nCLASS Mac INHERITS {&B}:\nEND CLASS.\n",
+        ),
+        (
+            "src/Asm.cls",
+            "USING Vendor.Tools.* FROM ASSEMBLY.\nCLASS Asm INHERITS Nope:\nEND CLASS.\n",
+        ),
+    ];
+    for (file, text) in cases {
+        let project = project();
+        project.write(file, text);
+        let report = project.report(&[file]);
+        assert!(rows(&report, "LINT0001").is_empty(), "{file}: {report}");
+    }
+}
+
 #[test]
 fn a_shared_simple_name_gets_a_finding_and_no_fix() {
     let project = Project::new(CONF_USING);
@@ -555,6 +667,12 @@ fn a_class_of_the_package_of_the_file_still_needs_its_using() {
 }
 
 fn silent_with(project: &Project, name: &str) {
+    project.write(
+        "src/operand.p",
+        "DEFINE VARIABLE o AS Progress.Lang.Object NO-UNDO.\no = CAST(o, Nope).\nMESSAGE STRING(o).\n",
+    );
+    let operand = project.report(&["src/operand.p"]);
+    assert!(rows(&operand, "LINT0001").is_empty(), "{name}: {operand}");
     project.write("src/main.p", J1);
     project.write("src/control.p", "MESSAGE STRING(TODAY).\n");
     let report = project.report(&["src/main.p"]);

@@ -11112,6 +11112,7 @@ fn parse_define_event_minimal() {
             is_static,
             is_abstract,
             name,
+            delegate: _,
             parameters,
         } => {
             assert_eq!(access, AccessModifier::Public);

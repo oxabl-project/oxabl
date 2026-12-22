@@ -16,7 +16,7 @@
 
 use std::path::PathBuf;
 
-use oxabl_bench::alloc::{Counting, measure};
+use oxabl_bench::alloc::{Counting, measure, measure_here};
 use oxabl_pipeline::{LintPipeline, PipelineConfig};
 use oxabl_schema::SchemaLoader;
 use oxabl_workspace::InMemoryFileSystem;
@@ -121,6 +121,7 @@ fn retained(files: usize) -> (u64, usize) {
     let pipeline = LintPipeline::new(&config, &fs);
     // One build first, so the lazy statics are not counted.
     drop(pipeline.build_run_effect_summaries(&known, 1));
+    // The build runs on a thread of its own, which `measure_here` leaves out.
     let (summaries, usage) = measure(|| pipeline.build_run_effect_summaries(&known, 1));
     let reached = known.iter().filter(|p| summaries.file(p).is_some()).count();
     drop(summaries);
@@ -149,7 +150,7 @@ fn allocations(uses: usize) -> u64 {
     // One run first, so the lazy statics and the rule registry are not
     // counted.
     drop(pipeline.run(&source));
-    let (result, usage) = measure(|| pipeline.run(&source));
+    let (result, usage) = measure_here(|| pipeline.run(&source));
     assert!(!result.failed_run());
     usage.allocations
 }

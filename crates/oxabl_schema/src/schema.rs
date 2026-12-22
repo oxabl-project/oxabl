@@ -598,6 +598,9 @@ pub struct Schema {
     metaschema: bool,
     /// The `.df` file behind each [`FileId`] a `source` span carries.
     source_files: Vec<(FileId, PathBuf)>,
+    /// The logical database names that the configuration states. `None` leaves
+    /// the names of the `.df` files.
+    databases: Option<Vec<String>>,
     /// Arena slots of tables a `DROP TABLE` removed, until [`Schema::compact`]
     /// closes them. No name leads to such a slot.
     tombstones: Vec<TableId>,
@@ -625,6 +628,7 @@ impl Schema {
             sequence_index: FxHashMap::default(),
             metaschema: false,
             source_files: Vec::new(),
+            databases: None,
             tombstones: Vec::new(),
             dead_sequences: Vec::new(),
             single: Database::default(),
@@ -675,11 +679,34 @@ impl Schema {
         self.arena.hash(state);
         self.sequences.hash(state);
         self.source_files.hash(state);
+        self.databases.hash(state);
         self.metaschema.hash(state);
         if let Some(multi) = &self.multi {
             multi.databases.hash(state);
             multi.aliases.hash(state);
         }
+    }
+
+    /// The logical names of the connected databases, from the configuration.
+    /// They replace the names of the `.df` files.
+    pub fn state_databases(&mut self, names: &[String]) {
+        self.databases = Some(names.to_vec());
+    }
+
+    /// Whether `name` is a logical database name: one that the configuration
+    /// states, else the name of a `.df` file, or `DICTDB`.
+    pub fn names_database(&self, name: &str) -> bool {
+        let is_name = |known: &str| known.eq_ignore_ascii_case(name);
+        is_name("dictdb")
+            || self.database_named(&fold_atom(name)).is_some()
+            || match &self.databases {
+                Some(stated) => stated.iter().any(|known| is_name(known)),
+                None => self
+                    .source_files
+                    .iter()
+                    .filter_map(|(_, path)| path.file_stem()?.to_str())
+                    .any(is_name),
+            }
     }
 
     /// Record that `file` is the `.df` at `path`. The loader calls this.

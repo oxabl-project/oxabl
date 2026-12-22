@@ -1479,6 +1479,15 @@ impl<'a> Parser<'a> {
             .is_some_and(|t| t.start == period_end && Self::can_be_identifier(t.kind))
     }
 
+    /// Whether a word touches the period at the cursor, so that it is the next part of a
+    /// dotted class name.
+    fn word_touches_period(&self) -> bool {
+        let period_end = self.token_at(self.current).end;
+        self.tokens
+            .get(self.current + 1)
+            .is_some_and(|t| t.start == period_end && Self::is_word_kind(t.kind))
+    }
+
     /// The half-open token range a skip helper consumed, `[start, self.current)`.
     ///
     /// The `debug_assert!` is the skip-loop hazard guard from
@@ -2564,18 +2573,7 @@ impl<'a> Parser<'a> {
         let mut end = first.span.end;
         let mut joined: Option<String> = None;
 
-        // Consume .qualifier parts (same-line only — the period must not be a statement terminator)
-        while self.check(Kind::Period) {
-            // Peek past the period to see if there's an identifier on the same line
-            let period_end = self.token_at(self.current).end;
-            let Some(next_tok) = self.tokens.get(self.current + 1) else {
-                break;
-            };
-            if !Self::can_be_identifier(next_tok.kind)
-                || self.slice(period_end, next_tok.start).contains('\n')
-            {
-                break;
-            }
+        while self.check(Kind::Period) && self.period_is_field_access() {
             self.advance(); // consume '.'
             let next = self.advance();
             let buf = joined.get_or_insert_with(|| self.names.get(first.name).to_owned());
@@ -2594,6 +2592,20 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// A class name written as a string (`"ap.Base"`, `'ap.Base':U`), which
+    /// the compiler accepts where a type is expected. The name is the text
+    /// between the quotes, and the span covers that text.
+    fn parse_quoted_class_name(&mut self) -> Option<Identifier> {
+        let token = self.peek();
+        if token.kind != Kind::StringLiteral {
+            return None;
+        }
+        let span = quoted_name_span(self.source, token.start, token.end)?;
+        self.advance();
+        let name = self.intern(&self.source[span.start as usize..span.end as usize]);
+        Some(Identifier { span, name })
+    }
+
     /// Parses a dot-qualified class name where namespace components may be reserved keywords.
     ///
     /// ABL class files live in directories whose names often match reserved keywords
@@ -2601,6 +2613,9 @@ impl<'a> Parser<'a> {
     /// Unlike `parse_qualified_identifier()`, this accepts any word-like token as the
     /// first component (via `is_word_kind()`), not just `can_be_identifier()` tokens.
     fn parse_class_qualified_name(&mut self) -> ParseResult<Identifier> {
+        if let Some(name) = self.parse_quoted_class_name() {
+            return Ok(name);
+        }
         let token = self.peek();
         if !Self::is_word_kind(token.kind) {
             return Err(ParseError {
@@ -2614,17 +2629,7 @@ impl<'a> Parser<'a> {
         let first_name = self.intern_ident(start_tok.start, start_tok.end);
         let mut joined: Option<String> = None;
 
-        // Consume .qualifier parts (same-line only)
-        while self.check(Kind::Period) {
-            let period_end = self.token_at(self.current).end;
-            let Some(next_tok) = self.tokens.get(self.current + 1) else {
-                break;
-            };
-            if !Self::is_word_kind(next_tok.kind)
-                || self.slice(period_end, next_tok.start).contains('\n')
-            {
-                break;
-            }
+        while self.check(Kind::Period) && self.word_touches_period() {
             self.advance(); // consume '.'
             let next = self.advance();
             let buf = joined.get_or_insert_with(|| self.names.get(first_name).to_owned());
@@ -3315,8 +3320,7 @@ impl<'a> Parser<'a> {
             Kind::Period => {
                 // Same rule as `parse_class_qualified_name`.
                 let word = self.peek_at(offset + 2);
-                let qualified = Self::is_word_kind(word.kind)
-                    && !self.slice(next.end, word.start).contains('\n');
+                let qualified = Self::is_word_kind(word.kind) && word.start == next.end;
                 (!qualified).then_some(data_type)
             }
             _ => Some(data_type),
@@ -3392,6 +3396,18 @@ impl<'a> Parser<'a> {
             return Ok(data_type);
         }
         match token.kind {
+            // `AS "INTEGER"` is the primitive type; `AS CLASS "INTEGER"` is not.
+            Kind::StringLiteral => match self.parse_quoted_class_name() {
+                Some(name) => {
+                    let spelled = self.names.get(name.name);
+                    Ok(quoted_primitive_type(spelled)
+                        .unwrap_or_else(|| DataType::Class(spelled.to_owned())))
+                }
+                None => Err(ParseError {
+                    message: "Unknown data type: empty name".to_string(),
+                    span: self.current_span(),
+                }),
+            },
             Kind::Class => {
                 // consume CLASS
                 self.advance();
@@ -3437,6 +3453,29 @@ impl<'a> Parser<'a> {
             }),
         }
     }
+}
+
+/// The text between the quotes of the string literal at `start..end`, or
+/// `None` when there is none. Attributes such as `:U` follow the closing quote.
+fn quoted_name_span(source: &str, start: u32, end: u32) -> Option<Span> {
+    let literal = source.get(start as usize..end as usize)?;
+    let quote = literal.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let close = u32::try_from(literal.rfind(quote)?).ok()?;
+    (close > 1).then(|| Span {
+        start: start + 1,
+        end: start + close,
+    })
+}
+
+/// The primitive type that a quoted type name spells.
+fn quoted_primitive_type(text: &str) -> Option<DataType> {
+    if text.eq_ignore_ascii_case("blob") {
+        return Some(DataType::Blob);
+    }
+    if text.eq_ignore_ascii_case("clob") {
+        return Some(DataType::Clob);
+    }
+    short_data_type(text)
 }
 
 /// Data type spellings with the shortest prefix the compiler accepts, in the

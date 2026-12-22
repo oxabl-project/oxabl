@@ -13,6 +13,7 @@ A `FileUsage` is what one root file keeps. It is built from the `FileEffects` of
 | `records` | A statement that covers a whole record or a field list (`BUFFER-COPY`, `EXPORT`, ...). |
 | `tables` | A table named in the text, such as `FIND cus` or `DEFINE DATA-SOURCE ds FOR customer`. |
 | `joins` | A comparison of two fields of two tables in a phrase. |
+| `names` | A name of a field that is no access of it: in an `EXCEPT` list, or through a temp-table that copies the field with `LIKE`. |
 | `unknowns` | A gap (below). |
 
 A table is its `TableId` of the schema and a field or index is its position in the table. The ids hold for one schema revision. A change of the schema makes the next workspace pass a full pass, so a kept row never meets another schema. A temp-table has no row: the index is about database tables.
@@ -21,7 +22,11 @@ A place is a file (the root, or an include that holds a row) and a byte span in 
 
 ### Names with no effect
 
-Many statements name a table or a field and read or write no record: `DEFINE DATA-SOURCE`, `DEFINE QUERY`, `LIKE`, `ON ASSIGN OF`, `TRIGGER PROCEDURE`, `IF AVAILABLE`. The effects have no row for them, so semantic resolution keeps each place where it binds a schema table or a field of one. `FileUsage::of` makes a `tables` row or a `fields` row for each such place that no row from the effects holds. A local temp-table or buffer of the same name is no use of the schema table. The effects walk also gives no field use for a field of a `FORM` or a `REPOSITION`, a field that a data source lists in `KEYS`, a field of `RELATION-FIELDS` or `PARENT-ID-RELATION`, a field that an index of a `LIKE` temp-table lists, and the field of `ON event OF table.field`. Their rows come from the lookups too.
+Many statements name a table or a field and read or write no record: `DEFINE DATA-SOURCE`, `DEFINE QUERY`, `LIKE`, `ON ASSIGN OF`, `TRIGGER PROCEDURE`, `IF AVAILABLE`. The effects have no row for them, so semantic resolution keeps each place where it binds a schema table or a field of one. `FileUsage::of` makes a `tables` row or a `fields` row for each such place that no row from the effects holds. A local temp-table or buffer of the same name is no use of the schema table. The effects walk also gives no field use for a field of a `FORM`, a `DEFINE FRAME`, a column of a `DEFINE BROWSE` or a `REPOSITION`, a field that a data source lists in `KEYS`, a field of `RELATION-FIELDS` or `PARENT-ID-RELATION`, a field that an index of a `LIKE` temp-table lists, and the field of `ON event OF table.field`. Their rows come from the lookups too.
+
+A bare name in a `FORM` or a `DEFINE FRAME` takes its field as the compiler chooses it: from a record of an enclosing block, else from a record that the code used before, else from any table or temp-table. A column of a browse takes it from the records of its query. When two records have the name, no field is named and the unit gets a gap `unknown-table`: the compiler refuses such a program, so the records that oxabl saw are not the records that the compiler sees.
+
+A name in an `EXCEPT` list and a name through a temp-table that is `LIKE` a table make no `fields` row: the program does not access the field, and hover, `fieldUsage` and find references do not count them. The program does not compile without the field, so they are `names` rows, which only a change of the schema reads (`UsageUses`, DF013 and `oxabl db check`).
 
 A table with a database qualifier (`db.table`) that resolution reads as a field of an unknown record, as in `AVAILABLE db.table` and `BUFFER db.table`, is a use of the table. The parser keeps only a part of the name in `ON ASSIGN OF db.table.field`, `TRIGGER PROCEDURE FOR ASSIGN OF db.table.field` and `ON event OF table.field`, so resolution reads the whole name from the text.
 

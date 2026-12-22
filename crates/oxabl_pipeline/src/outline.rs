@@ -13,7 +13,8 @@ use std::collections::HashSet;
 use oxabl_ast::{
     AccessModifier, AstPools, BufferTarget, CreateTarget, DataType, DatasetDef, HandleParamKind,
     Identifier, OnAction, OnKind, ParameterDirection, ParameterType, PropertyDef, Span, Statement,
-    StatementKind, StmtId, StmtList, TempTableDef, TempTableField, TypeSource, WidgetTrigger,
+    StatementKind, StmtId, StmtList, TempTableDef, TempTableField, TriggerReferencing, TypeSource,
+    WidgetTrigger,
 };
 use oxabl_common::{InternalPanic, catch_panic, panic_if_injected, panic_sites};
 use oxabl_lexer::{Kind, Token};
@@ -462,7 +463,18 @@ impl<'a> Walker<'a> {
                     return;
                 };
                 if let OnAction::Block(block) = action {
-                    let symbol = self.trigger(span, self.pools.stmt(*block).span.start);
+                    let mut symbol = self.trigger(span, self.pools.stmt(*block).span.start);
+                    if let (
+                        Some(symbol),
+                        OnKind::DbEvent {
+                            target,
+                            referencing,
+                            ..
+                        },
+                    ) = (symbol.as_mut(), kind)
+                    {
+                        self.trigger_buffers(symbol, target, referencing);
+                    }
                     self.open_container(symbol, statement, stack);
                 }
             }
@@ -471,7 +483,10 @@ impl<'a> Walker<'a> {
                 ..
             } => stack.push(Frame::Triggers(create.triggers.iter())),
             StatementKind::TriggerProcedure(def) => {
-                let symbol = self.trigger_procedure(span, &def.target);
+                let mut symbol = self.trigger_procedure(span, &def.target);
+                if let Some(symbol) = symbol.as_mut() {
+                    self.trigger_buffers(symbol, &def.target, &def.referencing);
+                }
                 self.emit(symbol);
             }
             StatementKind::IncludeReference { path_and_args, .. } => {
@@ -953,6 +968,24 @@ impl<'a> Walker<'a> {
             end,
         };
         self.make(OutlineKind::Trigger, &name, detail, span, Some(selection))
+    }
+
+    /// The `NEW BUFFER` and `OLD BUFFER` names of a database trigger, as buffers
+    /// of its table, in the order the header writes them.
+    fn trigger_buffers(
+        &self,
+        trigger: &mut OutlineSymbol,
+        target: &Identifier,
+        referencing: &TriggerReferencing,
+    ) {
+        let mut names = [&referencing.new_buffer, &referencing.old_buffer];
+        names.sort_by_key(|name| name.as_ref().map(|name| name.span.start));
+        for name in names.into_iter().flatten() {
+            let detail = Some(format!("FOR {}", self.name(target)));
+            if let Some(buffer) = self.named(OutlineKind::Buffer, name, detail, name.span) {
+                push_child(trigger, buffer);
+            }
+        }
     }
 
     /// `{file.i arg}`: the name is the file, as written.

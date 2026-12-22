@@ -319,6 +319,8 @@ pub(super) struct Loaded {
     pub text: Arc<str>,
     pub parsed: Parsed,
     unfolded: OnceCell<Option<Unfolded>>,
+    /// The includes that an expansion read, also when its result is not whole.
+    included: OnceCell<Vec<PathBuf>>,
     scan: OnceCell<Option<ClassScan>>,
 }
 
@@ -343,8 +345,13 @@ impl Loaded {
             text,
             parsed,
             unfolded: OnceCell::new(),
+            included: OnceCell::new(),
             scan: OnceCell::new(),
         }
+    }
+
+    pub fn included(&self) -> &[PathBuf] {
+        self.included.get().map_or(&[], Vec::as_slice)
     }
 
     /// The scan of the first class or interface of the file, as written.
@@ -385,7 +392,7 @@ impl Loaded {
         }
         let unfolded = self
             .unfolded
-            .get_or_init(|| unfold(nav, path, &self.text))
+            .get_or_init(|| unfold(nav, path, &self.text, &self.included))
             .as_ref()?;
         let expanded = unfolded.expanded();
         let root = Arc::clone(&self.text);
@@ -402,9 +409,15 @@ impl Loaded {
     }
 }
 
-fn unfold(nav: &Navigation, path: &Path, text: &str) -> Option<Unfolded> {
+fn unfold(
+    nav: &Navigation,
+    path: &Path,
+    text: &str,
+    included: &OnceCell<Vec<PathBuf>>,
+) -> Option<Unfolded> {
     let pipeline = LintPipeline::new(nav.run.config(), nav.run.file_system());
     let expansion = pipeline.with_file(path).expand(text);
+    included.get_or_init(|| expansion.dependency_paths().to_vec());
     let parsed = {
         let expanded = expansion.expanded()?;
         if expanded.lost_include_text() {

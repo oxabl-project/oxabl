@@ -12,7 +12,8 @@ use std::collections::VecDeque;
 
 use oxabl_ast::{Identifier, NodeId};
 use oxabl_flow::{
-    BlockKind, Cfg, EdgeKind, ExitKind, NodeIx, NodeKind, OpaqueReason as FlowOpaque,
+    BlockId, BlockKind, Cfg, EdgeKind, ExitKind, ForQualifier, NodeIx, NodeKind,
+    OpaqueReason as FlowOpaque,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
@@ -489,6 +490,7 @@ impl<'c, 'i, 'a> UnitWalk<'c, 'i, 'a> {
             leaks: Vec::new(),
             opaque: Vec::new(),
             verdict: Verdict::Collected,
+            overwritten_on_next_call: false,
         };
         if obj.kind.is_collected() {
             return out;
@@ -506,6 +508,44 @@ impl<'c, 'i, 'a> UnitWalk<'c, 'i, 'a> {
             return out;
         }
         Walker::new(self, o, out).run()
+    }
+
+    /// Whether every call of the unit that raises nothing reaches `create`,
+    /// with no test deciding it and nothing before it that names `holder`. A
+    /// `FOR EACH` or `REPEAT` around it is taken to run.
+    fn every_call_runs(&self, create: NodeIx, holder: &str) -> bool {
+        let cfg = self.cfg;
+        let loops: SmallVec<[BlockId; 4]> =
+            std::iter::successors(Some(cfg.node(create).block), |&b| cfg.block(b).parent)
+                .filter(|&b| {
+                    matches!(
+                        cfg.block(b).kind,
+                        BlockKind::Repeat | BlockKind::For(ForQualifier::Each)
+                    )
+                })
+                .collect();
+        let mut seen = vec![false; cfg.node_count()];
+        let mut stack = vec![cfg.entry()];
+        while let Some(n) = stack.pop() {
+            if n == create || std::mem::replace(&mut seen[n.index()], true) {
+                continue;
+            }
+            let node = cfg.node(n);
+            if node.kind == NodeKind::Exit(ExitKind::Return)
+                || node.opaque == Some(FlowOpaque::UnexpandedInclude)
+                || (matches!(node.kind, NodeKind::Stmt | NodeKind::Head)
+                    && events::names_variable(self.src, node.span, holder))
+            {
+                return false;
+            }
+            for e in cfg.successors(n) {
+                let skips_loop = e.kind == EdgeKind::LoopDone && loops.contains(&node.block);
+                if !is_abnormal(e.kind) && !skips_loop {
+                    stack.push(e.to);
+                }
+            }
+        }
+        true
     }
 
     fn calls(&self, n: NodeIx) -> bool {
@@ -572,6 +612,9 @@ struct Walker<'w, 'c, 'i, 'a> {
     normal_leaks: FxHashMap<(LeakKind, u32), Leak>,
     abnormal_leaks: FxHashMap<(LeakKind, u32), Leak>,
     escaped: bool,
+    /// Some path that raises nothing returns with the object in the variable
+    /// the create stored it in.
+    returns_held: bool,
     pool_freed: bool,
     freed: bool,
     /// The bit of each unit variable in a walk state's holder set, assigned
@@ -599,6 +642,7 @@ impl<'w, 'c, 'i, 'a> Walker<'w, 'c, 'i, 'a> {
             normal_leaks: FxHashMap::default(),
             abnormal_leaks: FxHashMap::default(),
             escaped: false,
+            returns_held: false,
             pool_freed: false,
             freed: false,
             local: vec![u8::MAX; u.vars.len()],
@@ -961,6 +1005,13 @@ impl<'w, 'c, 'i, 'a> Walker<'w, 'c, 'i, 'a> {
     }
 
     fn at_exit(&mut self, i: u32, st: State, kind: ExitKind) {
+        if let Into::Var(v) = self.u.objs[self.o as usize].into
+            && kind == ExitKind::Return
+            && st.flags & ABNORMAL == 0
+            && st.holders & self.bit(v) != 0
+        {
+            self.returns_held = true;
+        }
         if st.flags & ESCAPED != 0 {
             self.escaped = true;
             return;
@@ -1130,6 +1181,27 @@ impl<'w, 'c, 'i, 'a> Walker<'w, 'c, 'i, 'a> {
         }
     }
 
+    /// See [`Object::overwritten_on_next_call`].
+    fn overwritten_on_next_call(&self) -> bool {
+        let obj = &self.u.objs[self.o as usize];
+        let Some(name) = obj.holder.as_deref() else {
+            return false;
+        };
+        self.returns_held
+            && obj.kind == ObjectKind::PersistentProcedure
+            && self.out.opaque.is_empty()
+            && self
+                .out
+                .escapes
+                .iter()
+                .all(|e| e.kind == EscapeKind::Member && e.site.stmt == obj.site.stmt)
+            && self
+                .u
+                .index
+                .field_kept_between_calls(self.u.unit_stmt, name)
+            && obj.nodes.iter().all(|&c| self.u.every_call_runs(c, name))
+    }
+
     fn finish(mut self) -> Object {
         let mut leaks: Vec<(LeakKind, u32, Leak)> = Vec::new();
         for ((kind, at), leak) in self.normal_leaks.drain() {
@@ -1149,6 +1221,7 @@ impl<'w, 'c, 'i, 'a> Walker<'w, 'c, 'i, 'a> {
         self.out
             .opaque
             .sort_by_key(|e| (e.site.span.start, e.reason));
+        self.out.overwritten_on_next_call = self.overwritten_on_next_call();
         self.out.verdict = if !self.out.leaks.is_empty() {
             if self.out.opaque.is_empty() {
                 Verdict::Leaks

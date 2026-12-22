@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::assemblies_xml::{
     AssemblyReference, read_assemblies_xml, windows_framework_dirs, windows_gac_dirs,
 };
-use crate::assembly::read_assembly;
+use crate::assembly::{leave_out_hidden_interfaces, read_assembly};
 use crate::catalog::{DotnetCatalog, DotnetType};
 use crate::error::CatalogError;
 
@@ -81,18 +81,21 @@ pub fn generate_catalog_with_report(
         None => walk_assembly_files(assembly_dirs),
     };
     let mut skipped = Vec::new();
-    let mut names = Vec::new();
-    let mut types: Vec<DotnetType> = Vec::new();
+    let mut assemblies = Vec::new();
     for path in files.into_iter().take(MAX_ASSEMBLY_FILES) {
         match read_file(&path)
             .and_then(|bytes| read_assembly(&bytes).map_err(|error| error.to_string()))
         {
-            Ok(assembly) => {
-                names.push(assembly.name);
-                types.extend(assembly.types);
-            }
+            Ok(assembly) => assemblies.push(assembly),
             Err(reason) => skipped.push(SkippedFile { path, reason }),
         }
+    }
+    leave_out_hidden_interfaces(&mut assemblies);
+    let mut names = Vec::new();
+    let mut types: Vec<DotnetType> = Vec::new();
+    for assembly in assemblies {
+        names.push(assembly.name);
+        types.extend(assembly.types);
     }
     missing.sort();
     missing.dedup();

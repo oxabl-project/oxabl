@@ -281,9 +281,14 @@ impl<W: Write> Adapter<W> {
         };
         if stops::is_wrapper(&stop.listing.file, session.wrapper.as_deref()) {
             // The program left its last line and is back in the wrapper: let it end. A pause that
-            // was asked for is lost with it, and must not mark the next stop.
+            // was asked for is lost with it, and must not mark the next stop. The wrapper of a
+            // method launch may still have the method to call, so a step goes on into it.
             session.pause_requested = false;
-            if let Err(error) = session.client.resume(Resume::Continue) {
+            let how = match (session.ran_because, session.runs_method) {
+                (RanBecause::Step, true) => Resume::Step,
+                _ => Resume::Continue,
+            };
+            if let Err(error) = session.client.resume(how) {
                 self.fail(error);
             }
             return;
@@ -487,7 +492,7 @@ mod tests {
     #[test]
     fn a_pause_that_is_lost_in_the_wrapper_does_not_stay_requested() {
         let (address, avm) = scripted_avm();
-        let link = TcpLink::connect(address, Duration::from_secs(5)).unwrap();
+        let link = TcpLink::connect(address, Duration::from_secs(5), || false).unwrap();
         let mut client = Client::new(link, Config::new(Encoding::Utf8));
         let stop = client.start(|| Ok(())).unwrap();
         let (sender, receiver) = sync_channel(4);
@@ -498,6 +503,7 @@ mod tests {
             stdin: None,
             wrapper: Some("oxabl_debug_wrapper.p".to_string()),
             stop_on_entry: false,
+            runs_method: false,
             book: Book::default(),
             ran_because: RanBecause::Step,
             pause_requested: true,
@@ -522,7 +528,7 @@ mod tests {
     #[test]
     fn a_stack_that_cannot_be_read_at_a_stop_in_rcode_ends_the_session() {
         let (address, avm) = scripted_avm();
-        let link = TcpLink::connect(address, Duration::from_secs(5)).unwrap();
+        let link = TcpLink::connect(address, Duration::from_secs(5), || false).unwrap();
         let mut config = Config::new(Encoding::Utf8);
         config.reply_timeout = Duration::from_millis(200);
         let mut client = Client::new(link, config);
@@ -535,6 +541,7 @@ mod tests {
             stdin: None,
             wrapper: Some("oxabl_debug_wrapper.p".to_string()),
             stop_on_entry: false,
+            runs_method: false,
             book: Book::default(),
             ran_because: RanBecause::Continue,
             pause_requested: false,

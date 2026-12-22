@@ -681,8 +681,7 @@ END CLASS."#
             .to_string(),
     ];
     // Everything else: type-matched assignments, a private ancestor member, a
-    // self-inheriting class, an unresolvable parent, and the
-    // twenty-reference fixture. Each stays exactly as silent as it was — resolving
+    // self-inheriting class, and the twenty-reference fixture. Each stays exactly as silent as it was — resolving
     // a name across files is not, on its own, a reason to say anything.
     let silent = [
         // Every type-matched fixture the tests above use, so a future change that
@@ -762,8 +761,6 @@ PROCEDURE elsewhere:
     v-other = calc-total().
 END PROCEDURE."#
             .to_string(),
-        // An unresolvable parent.
-        "CLASS orders.child INHERITS orders.no-such-base: END CLASS.".to_string(),
         many_references,
     ];
 
@@ -782,10 +779,12 @@ END PROCEDURE."#
         );
     }
 
-    // A typo, and a name no class in a two-class cycle declares. With no index
+    // An unresolvable parent, which only a search can call missing. A typo, and
+    // a name no class in a two-class cycle declares. With no index
     // the parent is unread and the name may be one of its members; with one the
     // whole chain is read, and the name is undefined.
     let found = [
+        "CLASS orders.child INHERITS orders.no-such-base: END CLASS.",
         r#"CLASS orders.child INHERITS orders.calc-base:
     METHOD PUBLIC VOID run-it():
         DEFINE VARIABLE v-total AS INTEGER NO-UNDO.

@@ -503,6 +503,34 @@ fn a_breakpoint_in_an_include_of_a_class_is_never_shown_as_set() {
 }
 
 #[test]
+fn an_include_of_a_class_named_like_a_procedure_file_is_never_shown_as_set() {
+    let (mut dap, project) = session(cases::CLASS_R_INCLUDE);
+    cases::a_breakpoint_in_an_include_of_a_class_is_never_shown_as_set(&mut dap, &|f| {
+        project.path(f)
+    });
+    dap.disconnect();
+}
+
+#[test]
+fn a_breakpoint_in_an_include_of_a_unit_with_another_extension_is_shown_as_set() {
+    let (mut dap, project) = session(cases::OTHER_EXTENSION_UNIT);
+    cases::a_breakpoint_in_an_include_of_a_unit_with_another_extension_is_shown_as_set(
+        &mut dap,
+        &|f| project.path(f),
+    );
+    dap.disconnect();
+}
+
+#[test]
+fn a_leading_comment_of_an_include_never_shows_another_line_as_set() {
+    let (mut dap, project) = session(cases::LEADING_COMMENTS);
+    cases::a_leading_comment_of_an_include_never_shows_another_line_as_set(&mut dap, &|f| {
+        project.path(f)
+    });
+    dap.disconnect();
+}
+
+#[test]
 fn a_moved_breakpoint_in_a_class_of_a_package_is_shown_where_it_stops() {
     let (mut dap, project) = session(cases::PACKAGE_CLASS_MOVE);
     cases::a_moved_breakpoint_in_a_class_of_a_package_is_shown_where_it_stops(&mut dap, &|f| {

@@ -929,6 +929,13 @@ const TABLE_FORMS: &[(&str, &str, u32)] = &[
     ),
     ("buffer-copy", "BUFFER-COPY acct TO keep.", 1),
     ("update", "UPDATE acct.hk.", 1),
+    ("do for, db name", "DO FOR shop.acct: END.", 1),
+    (
+        "repeat for, db name",
+        "REPEAT FOR shop.acct: LEAVE. END.",
+        1,
+    ),
+    ("do for two", "DO FOR keep, acct: END.", 1),
 ];
 
 /// A form that names the field `hk` of `acct-hist` with no reference to it.
@@ -998,6 +1005,70 @@ const FIELD_FORMS: &[(&str, &str)] = &[
     (
         "user interface trigger through a temp-table",
         "DEFINE TEMP-TABLE tt LIKE acct-hist.\nON LEAVE OF tt.hk DO: END.",
+    ),
+    (
+        "export except",
+        "FIND FIRST acct-hist NO-LOCK. EXPORT acct-hist EXCEPT hk.",
+    ),
+    (
+        "export except, qualified",
+        "EXPORT acct-hist EXCEPT acct-hist.hk.",
+    ),
+    (
+        "export except through a buffer",
+        "DEFINE BUFFER b FOR acct-hist.\nEXPORT b EXCEPT hk.",
+    ),
+    ("import except", "IMPORT acct-hist EXCEPT hk."),
+    (
+        "buffer-copy except",
+        "DEFINE BUFFER b FOR acct-hist.\nBUFFER-COPY acct-hist EXCEPT hk TO b.",
+    ),
+    (
+        "buffer-compare except",
+        "DEFINE BUFFER b FOR acct-hist.\nDEFINE VARIABLE l AS LOGICAL.\n\
+         BUFFER-COMPARE acct-hist EXCEPT hk TO b SAVE RESULT IN l.",
+    ),
+    ("assign except", "ASSIGN acct-hist EXCEPT hk."),
+    ("update except", "UPDATE acct-hist EXCEPT hk."),
+    ("set except", "SET acct-hist EXCEPT hk."),
+    ("prompt-for except", "PROMPT-FOR acct-hist EXCEPT hk."),
+    ("insert except", "INSERT acct-hist EXCEPT hk."),
+    ("display except", "DISPLAY acct-hist EXCEPT hk."),
+    ("form except", "FORM acct-hist EXCEPT hk WITH FRAME f."),
+    ("frame except", "DEFINE FRAME f acct-hist EXCEPT hk."),
+    (
+        "browse except",
+        "DEFINE QUERY q FOR acct-hist.\n\
+         DEFINE BROWSE br QUERY q DISPLAY acct-hist EXCEPT hk WITH 5 DOWN.",
+    ),
+    ("form, no table", "FORM hk WITH FRAME f."),
+    (
+        "form, no table, after a find",
+        "FIND FIRST acct-hist.\nFORM hk.",
+    ),
+    (
+        "form, no table, in a for each",
+        "FOR EACH acct-hist: FORM hk WITH FRAME g. END.",
+    ),
+    (
+        "form, no table, with options",
+        "FORM hk LABEL \"Code\" FORMAT \"x(8)\" WITH FRAME f.",
+    ),
+    ("frame, no table", "DEFINE FRAME f hk WITH DOWN."),
+    (
+        "browse, no table",
+        "DEFINE QUERY q FOR acct-hist.\n\
+         DEFINE BROWSE br QUERY q DISPLAY hk WITH 5 DOWN.",
+    ),
+    (
+        "browse, one column qualified",
+        "DEFINE QUERY q FOR acct-hist.\n\
+         DEFINE BROWSE br QUERY q DISPLAY acct-hist.id hk WIDTH 10 WITH 5 DOWN.",
+    ),
+    (
+        "browse, qualified",
+        "DEFINE QUERY q FOR acct-hist.\n\
+         DEFINE BROWSE br QUERY q DISPLAY acct-hist.hk WITH 5 DOWN.",
     ),
 ];
 
@@ -1151,5 +1222,150 @@ fn a_local_record_of_the_same_name_is_no_use_of_the_table() {
         assert_eq!(table["count"], 0, "{program}: {json:#}");
         assert_eq!(table["state"], "not used", "{program}: {json:#}");
         assert_eq!(code, Some(0), "{program}: {json:#}");
+    }
+}
+
+#[test]
+fn the_forms_that_the_parser_skips_in_part_leave_no_gap() {
+    let dropped = form_schema(&[KEEP, ("acct-hist", &["id"])]);
+    let mut failures = Vec::new();
+    for program in [
+        "EXPORT acct-hist EXCEPT acct-hist.hk.",
+        "UPDATE acct-hist EXCEPT hk.",
+        "DO FOR shop.acct-hist: FIND FIRST acct-hist. DISPLAY acct-hist.hk. END.",
+        "REPEAT FOR shop.acct-hist: FIND NEXT acct-hist. DISPLAY hk. LEAVE. END.",
+        "DEFINE QUERY q FOR acct-hist.\n\
+         DEFINE BROWSE br QUERY q DISPLAY acct-hist.hk WITH 5 DOWN.",
+        "DEFINE QUERY q FOR acct-hist.\n\
+         DEFINE BROWSE br QUERY q DISPLAY acct-hist EXCEPT hk WITH 5 DOWN.",
+        "DEFINE FRAME f acct-hist EXCEPT hk.",
+    ] {
+        let ws = Workspace::form(program);
+        let (_, json) = ws.check_against_old(&dropped, &[]);
+        let count = row(&json, "field acct-hist.hk")["count"].clone();
+        if count != 1 || json["gaps"] != serde_json::json!([]) {
+            failures.push(format!("{program}: count {count}, gaps {}", json["gaps"]));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A program that names a field through a temp-table that is `LIKE` the table,
+/// and the line of the name.
+const COPY_FORMS: &[(&str, u32)] = &[
+    (
+        "DEFINE TEMP-TABLE tt LIKE acct-hist.\nFIND FIRST tt.\nDISPLAY tt.hk.",
+        3,
+    ),
+    (
+        "DEFINE TEMP-TABLE tt LIKE acct-hist.\nDEFINE BUFFER u FOR tt.\nFIND FIRST u.\n\
+         DISPLAY u.hk.",
+        4,
+    ),
+    (
+        "DEFINE TEMP-TABLE tt LIKE acct-hist.\nFOR EACH tt: DISPLAY hk. END.",
+        2,
+    ),
+    (
+        "DEFINE TEMP-TABLE tt LIKE acct-hist.\nASSIGN tt.hk = \"a\".",
+        2,
+    ),
+    (
+        "DEFINE TEMP-TABLE tt LIKE acct-hist.\nEXPORT tt EXCEPT hk.",
+        2,
+    ),
+    ("DEFINE TEMP-TABLE tt LIKE acct-hist.\nFORM tt.hk.", 2),
+    (
+        "DEFINE TEMP-TABLE tt LIKE acct-hist.\nFIND FIRST tt.\nFORM hk.",
+        3,
+    ),
+    (
+        "DEFINE TEMP-TABLE t1 LIKE acct-hist.\nDEFINE TEMP-TABLE tt LIKE t1.\n\
+         FIND FIRST tt.\nDISPLAY tt.hk.",
+        4,
+    ),
+];
+
+#[test]
+fn a_field_that_a_temp_table_copies_is_its_own_kind_of_use() {
+    let dropped = form_schema(&[KEEP, ("acct-hist", &["id"])]);
+    let mut failures = Vec::new();
+    for &(program, line) in COPY_FORMS {
+        let ws = Workspace::form(program);
+        let (code, json) = ws.check_against_old(&dropped, &[]);
+        let found = row(&json, "field acct-hist.hk");
+        let wanted = serde_json::json!([format!("a.p:{line}")]);
+        if found["copies"] != wanted
+            || found["places"] != serde_json::json!([])
+            || found["count"] != 1
+            || found["state"] != "used"
+            || code != Some(1)
+        {
+            failures.push(format!("{program}: exit {code:?}, {found}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn the_text_marks_a_copied_field_and_counts_it_with_the_uses_of_the_database_field() {
+    let ws = Workspace::form(
+        "DEFINE TEMP-TABLE tt LIKE acct-hist.\n\
+         FIND FIRST acct-hist.\n\
+         DISPLAY acct-hist.hk.\n\
+         FIND FIRST tt.\n\
+         DISPLAY tt.hk.",
+    );
+    ws.write("db/shop.df", &form_schema(&[KEEP, ("acct-hist", &["id"])]));
+    let base = ws.root.join("old.df");
+    let output = ws.check(&["--against", base.to_str().unwrap()]);
+    let text = out(&output);
+    let wanted = "  field acct-hist.hk (dropped): used in 2 places\n    a.p:3\n    \
+                  a.p:5 (a field that the temp-table copies)\n";
+    assert!(text.contains(wanted), "{text}");
+}
+
+#[test]
+fn a_name_in_a_form_that_is_no_database_field_is_no_use() {
+    for program in [
+        "DEFINE VARIABLE hk AS CHARACTER.\nFORM hk.",
+        "DEFINE BUTTON hk.\nDEFINE FRAME f hk.",
+        "DEFINE TEMP-TABLE tt FIELD hk AS CHARACTER.\nFIND FIRST tt.\nFORM hk.",
+        "DEFINE TEMP-TABLE tt FIELD hk AS CHARACTER.\nDISPLAY tt.hk.",
+        "DEFINE TEMP-TABLE tt LIKE acct-hist.\nFIND FIRST tt.\nDISPLAY tt.id.",
+        "DEFINE VARIABLE v AS CHARACTER.\nFORM v LABEL \"hk\" WITH FRAME hk.",
+        "DEFINE VARIABLE hk AS CHARACTER.\nDEFINE QUERY q FOR acct-hist.\n\
+         DEFINE BROWSE br QUERY q DISPLAY hk WITH 5 DOWN.",
+    ] {
+        let ws = Workspace::form(program);
+        let (_, json) = ws.check_against_old(&form_schema(&[KEEP, ("acct-hist", &["id"])]), &[]);
+        let found = row(&json, "field acct-hist.hk");
+        assert_eq!(found["count"], 0, "{program}: {json:#}");
+    }
+}
+
+#[test]
+fn a_bare_name_that_two_tables_have_takes_the_named_one_or_is_not_known() {
+    // Both tables have `id`.
+    let dropped = form_schema(&[KEEP, ("acct-hist", &["hk"])]);
+    for (program, state) in [
+        ("FIND FIRST acct-hist.\nFORM id.", "used"),
+        ("FIND FIRST keep.\nFORM id.", "not used"),
+        // The compiler refuses the last two: error 72, `id` is ambiguous.
+        ("FORM id.", "not known"),
+        (
+            "FIND FIRST keep.\nFIND FIRST acct-hist.\nFORM id.",
+            "not known",
+        ),
+        (
+            "DEFINE QUERY q FOR keep.\nDEFINE BROWSE br QUERY q DISPLAY id WITH 5 DOWN.\n\
+             FIND FIRST acct-hist.",
+            "not used",
+        ),
+    ] {
+        let ws = Workspace::form(program);
+        let (_, json) = ws.check_against_old(&dropped, &[]);
+        let found = row(&json, "field acct-hist.id");
+        assert_eq!(found["state"], state, "{program}: {json:#}");
     }
 }

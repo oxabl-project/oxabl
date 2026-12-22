@@ -62,6 +62,7 @@ enclosing block early.
 | `ON ... DO:` (an `ON` statement with a trigger action: a block or one statement) | `Trigger` | The event phrase with its whitespace collapsed to one space, for example `CHOOSE OF btnOk`, at most 80 characters | none |
 | `ON ... DO:` in the `TRIGGERS:` phrase of a `CREATE` widget statement | `Trigger` | The event list, as for `ON` | none |
 | `TRIGGER PROCEDURE FOR WRITE OF Customer` | `Trigger` | `WRITE OF Customer` | `TRIGGER PROCEDURE` |
+| `NEW BUFFER nb`, `OLD BUFFER ob` of a database trigger (`ON ... OF` or `TRIGGER PROCEDURE`) | `Buffer`, a child of its trigger | The name | `FOR Customer` |
 | A statement-level `{file.i}`. `~{file.i}` has an escaped brace and gives no symbol | `Include` | The file name as written | none. With the include files on: the path of the file that the symbol shows, or a [marker](#markers) |
 | `&SCOPED-DEFINE`, `&GLOBAL-DEFINE` | `PreprocessorDefine` | The macro name | `SCOPED` or `GLOBAL` |
 | A labelled block, `main-loop: DO:` | `Label` | The label | none |

@@ -11,6 +11,8 @@ use oxabl_workspace::InMemoryFileSystem;
 fn run(source: &str) -> (String, Vec<&'static str>) {
     let mut fs = InMemoryFileSystem::new();
     fs.insert(PathBuf::from("/inc/chk.i"), "C".to_string());
+    // The compiler includes an `{x}` inside the reference, and stops without it.
+    fs.insert(PathBuf::from("/inc/x"), String::new());
     let paths = vec![PathBuf::from("/inc")];
     let result = Preprocessor::new(&fs, &paths)
         .process_named(FileId::new(1), "main.p", source)

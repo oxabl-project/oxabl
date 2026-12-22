@@ -22,6 +22,9 @@ fn a_stop_in_an_include_reads_its_file_and_line_from_the_last_two_fields() {
             ENTER,
             &listing("inc1.i", 14829, 2, &[(2, 1)]),
         ]),
+        // Once to read the listing of the include, once for the caller.
+        expect("show stack-ide"),
+        send(&[STACK_IN_INCLUDE]),
         expect("show stack-ide"),
         send(&[STACK_IN_INCLUDE]),
     ]);

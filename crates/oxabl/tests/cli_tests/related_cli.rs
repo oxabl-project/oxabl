@@ -1,5 +1,5 @@
-//! `oxabl check` and the related locations of the unknown-value and
-//! dynamic-handle findings: a `note:` line for each in the text output, and a
+//! `oxabl check` and the related locations of the unknown-value,
+//! dynamic-handle and break-group findings: a `note:` line for each in the text output, and a
 //! `related` array in `--json`, with the place in an include in the include
 //! file.
 //!
@@ -154,4 +154,75 @@ fn a_main_block_that_starts_with_an_include_relates_no_place_in_it() {
         }]),
         "{field:#}"
     );
+}
+
+const BREAKS: &str = "[workspace]\nname = \"p\"\n[workspace.sources]\ninclude_paths = [\".\"]\n\
+     [workspace.lint]\nenable = [\"strict.access\"]\n";
+const SKIP: &str = "/* skip */\nIF ttLine.qty = 0 THEN NEXT.\n";
+const TEST: &str = "/* test */\n\nIF FIRST-OF(ttLine.item) THEN.\n";
+
+/// A `FOR ... BREAK BY` loop whose lines 3 and 4 are `body`.
+fn breaking(body: [&str; 2]) -> String {
+    format!(
+        "DEFINE TEMP-TABLE ttLine FIELD item AS INTEGER FIELD qty AS INTEGER.\n\
+         FOR EACH ttLine BREAK BY ttLine.item:\n{}\n{}\nEND.\n",
+        body[0], body[1]
+    )
+}
+
+/// The DB007 finding of `program`: its line, message and related places.
+fn break_finding(body: [&str; 2]) -> (u64, String, Vec<(String, u64)>) {
+    let dir = TempDir::new().unwrap();
+    for (name, text) in [
+        ("oxabl.toml", BREAKS.to_string()),
+        ("skip.i", SKIP.to_string()),
+        ("test.i", TEST.to_string()),
+        ("p.p", breaking(body)),
+    ] {
+        fs::write(dir.path().join(name), text).unwrap();
+    }
+    let out = check(dir.path(), &["--json", "p.p"]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let found = finding(&report, "DB007");
+    let related = found["related"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no related place in {found:#}"))
+        .iter()
+        .map(|r| {
+            let path = r["path"].as_str().unwrap();
+            let name = Path::new(path).file_name().unwrap();
+            (
+                name.to_str().unwrap().to_string(),
+                r["start"]["line"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    (
+        found["start"]["line"].as_u64().unwrap(),
+        found["message"].as_str().unwrap().to_string(),
+        related,
+    )
+}
+
+#[test]
+fn a_break_finding_relates_the_next_in_the_file_that_holds_it() {
+    let next = "IF ttLine.qty = 0 THEN NEXT.";
+    let test = "IF FIRST-OF(ttLine.item) THEN.";
+    for (body, line, place) in [
+        (["{skip.i}", test], 4, ("skip.i", 2)),
+        ([next, "{test.i}"], 4, ("p.p", 3)),
+        (["{skip.i}", "{test.i}"], 4, ("skip.i", 2)),
+    ] {
+        let (at, message, related) = break_finding(body);
+        assert_eq!(at, line, "{body:?}: {message}");
+        assert_eq!(
+            related,
+            [(place.0.to_string(), place.1)],
+            "{body:?}: {message}"
+        );
+        assert!(!message.contains("at line"), "{message}");
+        if body[1] == "{test.i}" {
+            assert!(message.contains("test.i:3"), "{message}");
+        }
+    }
 }

@@ -25,8 +25,8 @@ import {
 
 /** The JSON of `oxabl run --print-command --json` for a launch. */
 function document(value: Launch): string {
-  const { programAt, parameterFiles, ...rest } = value;
-  return JSON.stringify({ ...rest, program_at: programAt, parameter_files: parameterFiles }) + "\n";
+  const { programAt, parameterFiles, workerRoot, ...rest } = value;
+  return JSON.stringify({ ...rest, program_at: programAt, parameter_files: parameterFiles, worker_root: workerRoot }) + "\n";
 }
 
 const launch: Launch = {
@@ -37,6 +37,7 @@ const launch: Launch = {
   program: "a.p",
   tool: null,
   propath: ["/w/build/r", "/w/src"],
+  workerRoot: "/work",
   programAt: [5],
   parameterFiles: ["/w/my dir/db.pf"],
   warnings: [],
@@ -56,7 +57,7 @@ describe("parseLaunch", () => {
     const text = JSON.stringify({ ...launch, program_at: [5, 7], parameter_files: ["/w/a.pf"], warnings: ["stale"] });
     expect(parseLaunch(text)).toMatchObject({ programAt: [5, 7], parameterFiles: ["/w/a.pf"], warnings: ["stale"] });
     const { programAt: _at, parameterFiles: _files, warnings: _warnings, ...old } = launch;
-    expect(parseLaunch(JSON.stringify(old))).toMatchObject({ programAt: [], parameterFiles: [], warnings: [] });
+    expect(parseLaunch(JSON.stringify(old))).toMatchObject({ programAt: [], parameterFiles: [], warnings: [], workerRoot: null });
   });
 
   it("refuses any other shape", () => {

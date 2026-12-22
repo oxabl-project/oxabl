@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use oxabl_bench::alloc::{Counting, measure};
+use oxabl_bench::alloc::{Counting, measure_here};
 use oxabl_pipeline::{ConfigOverrides, schema_view};
 
 #[global_allocator]
@@ -62,7 +62,7 @@ fn view_bytes(root: &Path, files: usize) -> u64 {
     // One view first, so the lazy statics are not counted.
     let overrides = ConfigOverrides::default();
     let _ = schema_view(&anchor, &overrides);
-    let (view, usage) = measure(|| schema_view(&anchor, &overrides));
+    let (view, usage) = measure_here(|| schema_view(&anchor, &overrides));
     assert_eq!(view.databases.len(), files, "the view lost files");
     assert!(
         view.databases

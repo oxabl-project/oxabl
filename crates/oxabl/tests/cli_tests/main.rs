@@ -35,12 +35,15 @@ mod check_summary_cli;
 mod ci_output_cli;
 #[cfg(unix)]
 mod class_members_cli;
+mod class_name_cli;
 mod command_text_cli;
+mod config_schema_cli;
 mod conformance_cli;
 #[cfg(unix)]
 mod create_triggers;
 mod database_ambiguous_table_cli;
 mod debug_adapter_cli;
+mod debug_method_cli;
 mod debug_pasoe_cli;
 mod debug_paths_cli;
 mod debug_rules_cli;
@@ -95,6 +98,7 @@ mod quick_fix_unused_cli;
 #[cfg(unix)]
 mod quick_fix_using_cli;
 mod quick_fixes_json_cli;
+mod quoted_class_name_cli;
 mod related_cli;
 // The scripts need a POSIX shell.
 #[cfg(unix)]
@@ -122,6 +126,7 @@ mod substitution_includes;
 mod trigger_buffers_cli;
 mod undefined_macro_expansion;
 mod unjudged_symbols_reporting;
+mod unseen_qualifier_cli;
 mod unused_in_skipped_branch_cli;
 mod user_text_cli;
 mod var_modifiers_cli;

@@ -8,4 +8,6 @@
 # 2,288,088, so the budget is MISSED by 32,525 bytes. This number is a guard against growth, not a
 # claim that the budget is met (`docs/design/builtin-data-layout.md`, "Cost", lists the levers
 # that are left; two of them are decisions for the maintainer).
-2370613
+# The number below also holds the strict rules and the class name rules (36 KB).
+# The number below also holds the transaction view (34 KB).
+2439933

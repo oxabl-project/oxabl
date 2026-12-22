@@ -6,6 +6,8 @@
 pub mod abbreviated_schema_name;
 pub mod assigned_but_never_read;
 pub mod block_var_used_outside;
+pub mod break_group_skipped;
+pub mod class_name;
 pub mod create_misses_mandatory;
 pub mod create_misses_unique_key;
 pub mod database_ambiguous_table;
@@ -21,6 +23,7 @@ pub mod implicit_transaction;
 pub mod lob_field_misuse;
 pub mod lock_outlives_transaction;
 pub mod lock_upgrade_in_loop;
+pub mod locked_never_true;
 pub mod member_call_mismatch;
 pub mod memptr_not_freed;
 pub mod missing_no_undo;
@@ -53,6 +56,7 @@ mod call_support;
 // Wording and anchoring for the handle rules.
 mod handle_support;
 // Shared queries over the scope analysis for the lock and transaction rules.
+mod lock_class_buffer;
 pub(crate) mod lock_support;
 // The window of a created record, shared by the integrity rules.
 mod integrity_support;
@@ -79,6 +83,10 @@ pub const LINT0006: &str = "LINT0006";
 pub const LINT0007: &str = "LINT0007";
 /// Diagnostic code for `lob-field-misuse` (LINT0008).
 pub const LINT0008: &str = "LINT0008";
+/// Diagnostic code for `class-name-mismatch` (LINT0009).
+pub const LINT0009: &str = "LINT0009";
+/// Diagnostic code for `class-name-short-of-path` (LINT0010).
+pub const LINT0010: &str = "LINT0010";
 /// Diagnostic code for `database-ambiguous-table` (LINT0011).
 pub const LINT0011: &str = "LINT0011";
 
@@ -126,6 +134,8 @@ pub const LK001: &str = "LK001";
 pub const LK002: &str = "LK002";
 /// Diagnostic code for `lock-upgrade-in-loop` (LK003).
 pub const LK003: &str = "LK003";
+/// Diagnostic code for `locked-never-true` (LK004).
+pub const LK004: &str = "LK004";
 
 /// Diagnostic code for `find-in-loop` (DB001).
 pub const DB001: &str = "DB001";
@@ -135,6 +145,8 @@ pub const DB002: &str = "DB002";
 pub const DB005: &str = "DB005";
 /// Diagnostic code for `unknown-use-index` (DB006).
 pub const DB006: &str = "DB006";
+/// Diagnostic code for `break-group-skipped` (DB007).
+pub const DB007: &str = "DB007";
 
 /// Diagnostic code for `field-after-failed-find` (NL003).
 pub const NL003: &str = "NL003";

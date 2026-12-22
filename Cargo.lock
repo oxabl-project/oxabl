@@ -3035,8 +3035,12 @@ dependencies = [
 name = "oxabl_dap"
 version = "0.3.0"
 dependencies = [
+ "oxabl_ast",
  "oxabl_debug",
+ "oxabl_index",
+ "oxabl_semantic",
  "oxabl_sys",
+ "oxabl_workspace",
  "rustix",
  "serde",
  "serde_json",

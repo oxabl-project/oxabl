@@ -901,6 +901,7 @@ pub enum StatementKind {
     },
 
     /// `DEFINE [access] [STATIC] [ABSTRACT] EVENT event-name SIGNATURE VOID (params...).`
+    /// or `... EVENT event-name DELEGATE [CLASS] type-name.`
     DefineEvent {
         /// Access modifier (defaults to PUBLIC).
         access: AccessModifier,
@@ -910,6 +911,8 @@ pub enum StatementKind {
         is_abstract: bool,
         /// Event name.
         name: Identifier,
+        /// The type of a `DELEGATE` event, which has no parameters.
+        delegate: Option<Identifier>,
         /// Signature parameters (`DefineParameter` statements).
         parameters: StmtList,
     },

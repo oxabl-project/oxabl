@@ -25,6 +25,7 @@ mod binding_driver;
 pub mod builtin;
 mod builtins;
 mod check;
+mod class_file;
 mod coercion;
 mod database_names;
 mod diagnostics;
@@ -48,6 +49,7 @@ mod types;
 
 pub use builtins::SYSTEM_HANDLES;
 pub use check::check_pass;
+pub use class_file::{ClassFile, NameFit};
 pub use coercion::{
     ClassLattice, Reach, assignable, assignable_strict, is_narrowing_warning, widen_primitive,
 };
@@ -71,7 +73,7 @@ pub use operators::{binary_op_result, unary_negate_result, unary_not_result};
 pub use overload::{CallReach, reachable_overloads};
 pub use resolve::{
     Resolution, UnresolvedReason, declare_pass, resolve_pass, run_miss_is_reported,
-    run_target_climbs_out,
+    run_target_climbs_out, type_operand,
 };
 pub use row_types::{RowParams, RowRef};
 pub use scope::{BindingIter, BindingMap, Scope, ScopeBindings, ScopeId, ScopeKind, ScopeTree};
@@ -204,6 +206,9 @@ pub struct AnalysisContext<'a> {
     /// a .NET type name resolves as it did before the catalog existed: it is
     /// never reported as undefined, and its members are never judged.
     pub dotnet: Option<&'a oxabl_dotnet::DotnetCatalog>,
+    /// Where the analysed class file sits on the include paths. `None` for a
+    /// file that is no class file, or that no include path holds.
+    pub class_file: Option<&'a ClassFile>,
     /// Interned names and flat expression arena for the parsed AST.
     pub pools: &'a AstPools,
 }
@@ -239,6 +244,7 @@ impl<'a> AnalysisContext<'a> {
             unclosed_blocks: &[],
             dropped_ranges: None,
             dotnet: None,
+            class_file: None,
             pools,
         }
     }
@@ -260,6 +266,12 @@ impl<'a> AnalysisContext<'a> {
     /// [`record_sites`](Self::record_sites).
     pub fn with_sites(mut self, record: bool) -> Self {
         self.record_sites = record;
+        self
+    }
+
+    /// Attach the file's place on the include paths (builder-style).
+    pub fn with_class_file(mut self, class_file: Option<&'a ClassFile>) -> Self {
+        self.class_file = class_file;
         self
     }
 
@@ -438,6 +450,15 @@ pub enum Named {
     /// The table, in text that no statement model reads: it is a use that the
     /// rows of a reader cannot hold.
     SkippedTable,
+    /// `held.table` where `held` may be a record that the file does not show,
+    /// so the name may be a field: no use of the table is established.
+    UnplacedTable,
+    /// The field at this position of `Table::fields`, in an `EXCEPT` list:
+    /// the program names it and does not access it.
+    ExceptedField(u16),
+    /// The field at this position of `Table::fields`, named through a
+    /// temp-table that copies it with `LIKE`: no access of the database field.
+    CopiedField(u16),
 }
 
 impl Semantic {

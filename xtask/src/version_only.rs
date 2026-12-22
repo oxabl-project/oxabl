@@ -15,6 +15,9 @@ use std::path::Path;
 use std::process::Command;
 
 const MANIFEST: &str = ".release-please-manifest.json";
+const SCHEMA_URL_HEAD: &str =
+    "\"url\": \"https://github.com/oxabl-project/oxabl/releases/download/oxabl-v";
+const SCHEMA_URL_TAIL: &str = "/oxabl.schema.json\"";
 /// The bound on the lines that one run reads.
 const LINES_MAX: usize = 2_000_000;
 
@@ -212,10 +215,10 @@ impl Hunk {
     }
 }
 
-/// `line` with the value of its first `<key>"<semver>"` replaced by `@`.
-fn mask(line: &str, key: &str) -> Option<String> {
+/// `line` with the version between its first `key` and the next `end` replaced by `@`.
+fn mask(line: &str, key: &str, end: char) -> Option<String> {
     let start = line.find(key)? + key.len();
-    let end = start + line.get(start..)?.find('"')?;
+    let end = start + line.get(start..)?.find(end)?;
     let value = line.get(start..end)?;
     let semver = !value.is_empty()
         && value.as_bytes()[0].is_ascii_digit()
@@ -225,18 +228,22 @@ fn mask(line: &str, key: &str) -> Option<String> {
     semver.then(|| format!("{}@{}", &line[..start], &line[end..]))
 }
 
-fn same_but_version(old: &str, new: &str, key: &str) -> Option<String> {
-    let (old, new) = (mask(old, key)?, mask(new, key)?);
+fn same_but_version(old: &str, new: &str, key: &str, end: char) -> Option<String> {
+    let (old, new) = (mask(old, key, end)?, mask(new, key, end)?);
     (old == new).then_some(new)
 }
 
+/// The version of the extension, or that of the `oxabl` release whose `oxabl.schema.json` the
+/// `tomlValidation` entry names: Release Please writes both.
 fn package_json_pair(old: &str, new: &str) -> bool {
-    same_but_version(old, new, "\"version\": \"")
+    same_but_version(old, new, "\"version\": \"", '"')
         .is_some_and(|masked| masked.trim() == "\"version\": \"@\",")
+        || same_but_version(old, new, SCHEMA_URL_HEAD, '/')
+            .is_some_and(|masked| masked.trim() == format!("{SCHEMA_URL_HEAD}@{SCHEMA_URL_TAIL}"))
 }
 
 fn cargo_toml_pair(old: &str, new: &str, lines: &[&str], index: usize) -> bool {
-    let Some(masked) = same_but_version(old, new, "version = \"") else {
+    let Some(masked) = same_but_version(old, new, "version = \"", '"') else {
         return false;
     };
     if masked.trim() == "version = \"@\"" {
@@ -250,7 +257,7 @@ fn cargo_toml_pair(old: &str, new: &str, lines: &[&str], index: usize) -> bool {
 }
 
 fn cargo_lock_pair(old: &str, new: &str, lines: &[&str], index: usize) -> bool {
-    let Some(masked) = same_but_version(old, new, "version = \"") else {
+    let Some(masked) = same_but_version(old, new, "version = \"", '"') else {
         return false;
     };
     if masked != "version = \"@\"" {
@@ -302,10 +309,10 @@ mod tests {
     #[test]
     fn a_version_is_masked_only_when_it_is_a_semver() {
         assert_eq!(
-            mask("a = { version = \"1.2.3-rc.1\" }", "version = \"").as_deref(),
+            mask("a = { version = \"1.2.3-rc.1\" }", "version = \"", '"').as_deref(),
             Some("a = { version = \"@\" }")
         );
-        assert_eq!(mask("version = \"*\"", "version = \""), None);
-        assert_eq!(mask("version = 4", "version = \""), None);
+        assert_eq!(mask("version = \"*\"", "version = \"", '"'), None);
+        assert_eq!(mask("version = 4", "version = \"", '"'), None);
     }
 }

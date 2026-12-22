@@ -5,10 +5,10 @@ use std::ops::Range;
 use std::path::Path;
 
 use oxabl_ast::{NodeId, ParameterType, Statement, StatementKind};
-use oxabl_semantic::{Overload, ParamMode, SymbolId, SymbolKind};
+use oxabl_semantic::{Overload, ParamMode, ScopeKind, SymbolId, SymbolKind};
 
-use super::super::hover::{Source, find_declaration, find_doc, full_function_name};
-use super::{CalleeKind, Resolver, Sig, builtin_table_sigs, class_of};
+use super::super::hover::{find_declaration, find_doc, full_function_name};
+use super::{CalleeKind, Resolver, Sig, builtin_table_sigs};
 use crate::keyword_docs::DocKind;
 use crate::navigate::Navigation;
 
@@ -132,6 +132,18 @@ pub(super) fn argument_keyword(statement: &Statement) -> ArgumentKeyword {
 }
 
 impl Navigation<'_, '_> {
+    /// Whether the unit declares a class or an interface. Read from the
+    /// analysis: a parse of the unit is too slow for a completion request.
+    fn declares_class(&self) -> bool {
+        *self.declares_class.get_or_init(|| {
+            self.model
+                .semantic
+                .scope_tree
+                .iter()
+                .any(|(_, scope)| matches!(scope.kind(), ScopeKind::Class | ScopeKind::Interface))
+        })
+    }
+
     /// The declarations that the call around byte `offset` of `file` may
     /// reach, read as [`Self::signature_help`] reads them, for the call fill.
     pub fn callees_at(&self, file: &Path, offset: u32) -> Option<CallAt> {
@@ -241,15 +253,7 @@ impl Navigation<'_, '_> {
                     .file()
                     .is_some_and(oxabl_workspace::is_include_fragment)
                 || self.expanded.lost_include_text()
-                || {
-                    let parsed = self.parsed();
-                    let source = Source::new(
-                        self.expanded.text.as_str(),
-                        parsed.tokens,
-                        &parsed.program.pools,
-                    );
-                    class_of(&source, parsed.program.statements).is_some()
-                }
+                || self.declares_class()
             {
                 return None;
             }

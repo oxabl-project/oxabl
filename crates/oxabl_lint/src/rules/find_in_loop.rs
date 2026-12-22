@@ -1,8 +1,10 @@
 //! `find-in-loop` lint (DB001), group `strict.access`.
 //!
 //! Fires on a `FIND` or `CAN-FIND` of a database table that runs once per row
-//! of a record loop of its routine: a `FOR EACH` block, or a `REPEAT` or
-//! `DO WHILE` block that `GET NEXT` or `FIND NEXT` drives.
+//! of a record loop of its routine (a `FOR EACH` block, or a `REPEAT` or
+//! `DO WHILE` block that `GET NEXT` or `FIND NEXT` drives), and once per
+//! iteration of a counted loop (`DO` or `REPEAT` `i = a TO b`) whose counter
+//! the search uses.
 //!
 //! # Why
 //!
@@ -28,12 +30,20 @@
 //! END.
 //! ```
 //!
-//! A join drops the rows that have no match; `OUTER-JOIN` keeps them. When the
-//! record does not depend on the row, read it once before the loop.
+//! A join drops the rows that have no match; `OUTER-JOIN` keeps them.
+//!
+//! The finding says which kind of search it is, when `oxabl_effects` can tell
+//! (`Effect::loop_key`), since the two need different fixes:
+//!
+//! - **invariant**: the search names nothing that the loop changes, the loop
+//!   does not write the table or move the buffer, the read takes no lock and
+//!   the loop calls nothing. Read the record once before the loop;
+//! - **keyed on a row**: the key uses a record the loop reads, or the counter.
+//!   The message names it (`` keyed on `OrderLine.ItemNum` ``).
 //!
 //! # What is and is not reported
 //!
-//! One diagnostic per `FIND` or `CAN-FIND`, naming the innermost record loop
+//! One diagnostic per `FIND` or `CAN-FIND`, naming the innermost such loop
 //! around it. The model is the access shape of `oxabl_effects`
 //! (`docs/design/strict-analysis-open-questions.md`, section 8.3).
 //!
@@ -51,8 +61,12 @@
 //!   model places in the block around the loop;
 //! - a read in another routine that the loop calls (`RUN`, a function): the
 //!   transitive summaries that would show it are a later slice;
-//! - a loop that only counts (`DO i = 1 TO n`, `REPEAT` with no `GET NEXT` or
-//!   `FIND NEXT`), and `FOR FIRST` / `FOR LAST`, which read one record;
+//! - a counted loop whose counter the `WHERE` does not use (a retry loop asks
+//!   for the same record again), also when the loop derives another variable
+//!   from the counter and searches by that;
+//! - a counted loop whose constant bounds allow one pass at most;
+//! - a `DO WHILE` or `REPEAT` with no counter that drives no query, and
+//!   `FOR FIRST` / `FOR LAST`, which read one record;
 //! - a table that a base class the index cannot read may shadow with a
 //!   temp-table or buffer of the same name;
 //! - a file the scope analysis cannot judge: a recovered parse, an unexpanded
@@ -65,7 +79,7 @@
 
 use oxabl_ast::StmtList;
 use oxabl_common::{Diagnostic, Severity};
-use oxabl_effects::{Access, FileEffects, Op, RowidKey};
+use oxabl_effects::{Access, FileEffects, LoopKey, Op, RowidKey};
 use oxabl_scope::{FileScopes, ReadKind};
 use oxabl_semantic::AnalysisContext;
 
@@ -81,7 +95,7 @@ pub const GROUP: &str = "strict.access";
 pub const DEFAULT_SEVERITY: Severity = Severity::Warning;
 /// One-line description for listings.
 pub const DESCRIPTION: &str =
-    "A FIND or CAN-FIND that runs once per row of a FOR EACH or query loop (N+1)";
+    "A FIND or CAN-FIND that runs once per row of a FOR EACH, query or counted loop (N+1)";
 
 /// Entry point: analyse the file, then [`check`].
 pub fn run(
@@ -137,20 +151,44 @@ pub fn check(
             ReadKind::CanFind => "an existence check",
             _ => "a database request",
         };
-        diags.push(warning(
-            ctx,
-            DB001,
-            format!(
-                "{form} of `{}` runs once per row of {}: {what} for every row (N+1)",
-                quote(ctx.source, e.at),
-                describe_block(ctx.source, unit, lp),
+        let each = if e.counted_loop { "iteration" } else { "row" };
+        let head = format!(
+            "{form} of `{}` runs once per {each} of {}",
+            quote(ctx.source, e.at),
+            describe_block(ctx.source, unit, lp),
+        );
+        let (message, help) = match &e.loop_key {
+            Some(LoopKey::Invariant) => (
+                format!(
+                    "{head}, but its key does not depend on any {each} of the loop: \
+                     {what} repeated for every {each}"
+                ),
+                "Read the record once before the loop.",
             ),
-            "Join the table into the loop's query (`FOR EACH a NO-LOCK, FIRST b WHERE ... \
-             NO-LOCK:`; `OUTER-JOIN` keeps rows with no match), or read it once before the \
-             loop when it does not depend on the row."
-                .to_string(),
-            e.at,
-        ));
+            key => {
+                let keyed = match key {
+                    Some(LoopKey::Row(names)) => format!("keyed on `{}`, ", names.join("`, `")),
+                    _ => String::new(),
+                };
+                let help = if e.counted_loop {
+                    "Read the whole range with one `FOR EACH` before the loop, or load the \
+                     records into a temp-table once and search that."
+                } else if key.is_some() {
+                    "Join the table into the loop's query (`FOR EACH a NO-LOCK, FIRST b \
+                     WHERE ... NO-LOCK:`; `OUTER-JOIN` keeps rows with no match), or load the \
+                     records into a temp-table once and search that."
+                } else {
+                    "Join the table into the loop's query (`FOR EACH a NO-LOCK, FIRST b \
+                     WHERE ... NO-LOCK:`; `OUTER-JOIN` keeps rows with no match), or read it \
+                     once before the loop when it does not depend on the row."
+                };
+                (
+                    format!("{head}: {keyed}{what} for every {each} (N+1)"),
+                    help,
+                )
+            }
+        };
+        diags.push(warning(ctx, DB001, message, help.to_string(), e.at));
     }
     diags
 }

@@ -132,6 +132,7 @@ mod schema_view;
 mod source_actions;
 mod syntax;
 pub mod tokens;
+mod transactions;
 mod unit;
 pub mod usage;
 pub mod usings;
@@ -149,7 +150,7 @@ pub use format_range::{RangeBail, RangeEdit, RangeFailure};
 pub use hierarchy::{
     ClassDecl, MethodAt, MethodDecl, MethodsAt, TypeAt, class_decl, class_name_span,
 };
-pub use hints::{HintKinds, InlayHint, InlayKind};
+pub use hints::{FactsWanted, HintKinds, InlayHint, InlayKind};
 pub use includers::{IncluderPools, PoolVerdict};
 pub use layout::{MultiLayout, SchemaLayout, database_names};
 pub use lint::{
@@ -160,7 +161,7 @@ pub use navigate::{
     ArgumentKeyword, CallAt, Callee, CalleeParameter, DocBundle, DocEntry, DocEntryKind, DocMember,
     DocMemberKind, Highlight, Hover, Link, Navigation, NavigationModel, SemanticKind,
     SemanticModifiers, SemanticToken, SignatureHelp, SignatureInfo, Target, close_open_call,
-    member_doc_entry,
+    member_doc_entry, same_declarations,
 };
 pub use outline::{OutlineKind, OutlineSymbol, outline, outline_of};
 pub use outline_includes::{
@@ -196,6 +197,7 @@ pub use reverse::{
     dependency_section, format_blocking_files,
 };
 pub use syntax::{DocumentSyntax, Fold, FoldKind, document_syntax, document_syntax_of};
+pub use transactions::{TransactionView, ViewBlock, ViewKind, ViewUnknownScope};
 pub use unit::{ExpandedUnit, LazyRawUnit, RawUnit, lex_parse_counts};
 // Re-exported so a consumer of the reverse query need not also depend on
 // `oxabl_index` to name the edge kind every answer is grouped by.

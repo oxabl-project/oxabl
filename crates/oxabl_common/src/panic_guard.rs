@@ -253,6 +253,12 @@ pub mod panic_sites {
     /// [`injected_limit_at`](super::injected_limit_at). The marker is in the
     /// workspace root path.
     pub const LSP_INITIALIZE_LIMIT: &str = "lsp.initialize";
+    /// In a client that claimed a root, before it stops the daemon of an older build.
+    /// The marker is read from the root's path.
+    pub const LSP_STOP: &str = "lsp.stop";
+    /// In a client that stopped a daemon of an older build, before each start of its own.
+    /// The marker is read from the root's path.
+    pub const LSP_TAKEOVER: &str = "lsp.takeover";
     /// A tool call in the daemon, before it runs, for
     /// [`hold_if_injected`](super::hold_if_injected),
     /// [`abort_if_injected`](super::abort_if_injected) and
@@ -449,6 +455,9 @@ pub const HOLD_TIME: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Sleep [`HOLD_TIME`] when `source` carries this `site`'s hold marker, or the
 /// milliseconds that follow an `@` after it (`OXABL-TEST-HOLD:<site>@600`). A
+/// path between two `|` after the milliseconds ends the hold as soon as a file
+/// is there (`OXABL-TEST-HOLD:<site>@60000|/tmp/x|`): a test then makes the
+/// order of two threads certain, and the milliseconds are only the bound. A
 /// no-op unless the test-only `test-panics` feature is enabled.
 #[inline]
 pub fn hold_if_injected(site: &str, source: &str) {
@@ -467,11 +476,31 @@ pub fn hold_if_injected_with(site: &str, source: &str, started: impl FnOnce()) {
             rest[..digits].parse::<u64>().ok()
         });
         started();
-        std::thread::sleep(millis.map_or(HOLD_TIME, std::time::Duration::from_millis));
+        let time = millis.map_or(HOLD_TIME, std::time::Duration::from_millis);
+        match release_file(rest) {
+            None => std::thread::sleep(time),
+            Some(release) => {
+                let end = std::time::Instant::now() + time;
+                while std::time::Instant::now() < end && !release.exists() {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        }
     }
 
     #[cfg(not(feature = "test-panics"))]
     let _ = (site, source, started);
+}
+
+/// The path between two `|` that follows the milliseconds of a hold marker.
+#[cfg(feature = "test-panics")]
+fn release_file(rest: &str) -> Option<&std::path::Path> {
+    let digits = rest.strip_prefix('@')?;
+    let path = digits
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .strip_prefix('|')?;
+    let (path, _) = path.split_once('|')?;
+    Some(std::path::Path::new(path))
 }
 
 /// As [`hold_if_injected_with`], but the wait ends as soon as `interrupted`
