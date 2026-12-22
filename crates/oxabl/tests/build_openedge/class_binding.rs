@@ -634,7 +634,7 @@ type Cycle = (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>);
 type Placed<'a> = Vec<(&'a str, &'a [u8])>;
 
 /// The r-code of a cycle member against what the compile bound for the other
-/// class, under the r-code oracle (masks from clean compiles of the cycle).
+/// class, under the r-code oracle (a baseline of clean compiles of the cycle).
 /// Pass 1 compiles both into `$OUT`, pass 2 compiles both again into another
 /// directory. With r-code first that an older compile made from a compatible
 /// `B` (one more method), beside the source or in `$OUT`, pass 1 gives an
@@ -649,7 +649,7 @@ type Placed<'a> = Vec<(&'a str, &'a [u8])>;
 #[test]
 #[ignore = "needs a real AVM; see the module docs"]
 fn a_second_pass_after_a_propath_reset_binds_only_this_builds_rcode() {
-    use crate::common::openedge::mask::Mask;
+    use crate::common::openedge::oracle::{Oracle, Verdict};
     let lab = Lab::new();
     let read = |path: &str| fs::read(lab.workspace.path(path)).unwrap();
     // A compatible B' with one more method, as r-code.
@@ -713,31 +713,28 @@ fn a_second_pass_after_a_propath_reset_binds_only_this_builds_rcode() {
         )
     };
     let samples: Vec<_> = (0..4).map(|_| case(&[], &[], true, "")).collect();
-    let mask = |pick: &dyn Fn(&Cycle) -> Vec<u8>| {
-        let first = pick(&samples[0]);
-        let others: Vec<Vec<u8>> = samples[1..].iter().map(pick).collect();
-        let refs: Vec<&[u8]> = others.iter().map(Vec::as_slice).collect();
-        (first.clone(), Mask::from_samples(&first, &refs))
+    let oracle = |pick: &dyn Fn(&Cycle) -> Vec<u8>| {
+        let picked: Vec<Vec<u8>> = samples.iter().map(pick).collect();
+        let refs: Vec<&[u8]> = picked.iter().map(Vec::as_slice).collect();
+        Oracle::new(&refs).unwrap_or_else(|why| panic!("not comparable: {why}"))
     };
-    let (a1, ma1) = mask(&|s| s.0.clone());
-    let (b1, mb1) = mask(&|s| s.1.clone());
-    let (a2, ma2) = mask(&|s| s.2.clone());
-    let (b2, mb2) = mask(&|s| s.3.clone());
-    assert!(ma1.equivalent(&a1, &a2).is_ok() && mb1.equivalent(&b1, &b2).is_ok());
+    let (ma1, mb1) = (oracle(&|s| s.0.clone()), oracle(&|s| s.1.clone()));
+    let (ma2, mb2) = (oracle(&|s| s.2.clone()), oracle(&|s| s.3.clone()));
+    let (a1, b1) = (ma1.reference(), mb1.reference());
+    assert_eq!(ma1.verdict(ma2.reference()), Verdict::Equal);
+    assert_eq!(mb1.verdict(mb2.reference()), Verdict::Equal);
     eprintln!(
-        "EVIDENCE clean: pass 2 vs pass 1 A {:?} B {:?}; mask sizes {} {}",
-        ma1.equivalent(&a1, &a2),
-        mb1.equivalent(&b1, &b2),
-        ma1.len(),
-        ma2.len()
+        "EVIDENCE clean: pass 2 equals pass 1; ignored bytes {} {}",
+        ma1.ignored(),
+        ma2.ignored()
     );
     let multi = "COMPILER:MULTI-COMPILE = FALSE.\nCOMPILER:MULTI-COMPILE = TRUE.\n";
     let propath = "DEFINE VARIABLE cKeep AS CHARACTER NO-UNDO.\ncKeep = PROPATH.\nPROPATH = \"\".\nPROPATH = cKeep.\n";
     let cases: [(&str, Placed, Placed); 3] = [
-        ("current stray", vec![("A", &a1), ("B", &b1)], vec![]),
+        ("current stray", vec![("A", a1), ("B", b1)], vec![]),
         (
             "compatible stray B",
-            vec![("A", &a1), ("B", &bprime)],
+            vec![("A", a1), ("B", &bprime)],
             vec![],
         ),
         ("compatible B in out", vec![], vec![("B", &bprime)]),
@@ -753,29 +750,31 @@ fn a_second_pass_after_a_propath_reset_binds_only_this_builds_rcode() {
             let current = matches!(*name, "current stray");
             let stays = *name == "compatible stray B" && matches!(session, "same" | "same+reset");
             assert_eq!(
-                ma1.equivalent(&a1, &got.0).is_ok(),
+                ma1.verdict(&got.0) == Verdict::Equal,
                 current,
                 "{name} {session}: pass 1 A"
             );
-            assert!(
-                mb1.equivalent(&b1, &got.1).is_ok(),
+            assert_eq!(
+                mb1.verdict(&got.1),
+                Verdict::Equal,
                 "{name} {session}: pass 1 B"
             );
             assert_eq!(
-                ma2.equivalent(&a2, &got.2).is_ok(),
+                ma2.verdict(&got.2) == Verdict::Equal,
                 !stays,
                 "{name} {session}: pass 2 A"
             );
-            assert!(
-                mb2.equivalent(&b2, &got.3).is_ok(),
+            assert_eq!(
+                mb2.verdict(&got.3),
+                Verdict::Equal,
                 "{name} {session}: pass 2 B"
             );
             eprintln!(
                 "EVIDENCE {name} / pass 2 {session}: pass 1 A {:?} B {:?}; pass 2 A {:?} B {:?}",
-                ma1.equivalent(&a1, &got.0),
-                mb1.equivalent(&b1, &got.1),
-                ma2.equivalent(&a2, &got.2),
-                mb2.equivalent(&b2, &got.3)
+                ma1.verdict(&got.0),
+                mb1.verdict(&got.1),
+                ma2.verdict(&got.2),
+                mb2.verdict(&got.3)
             );
         }
     }
@@ -783,12 +782,12 @@ fn a_second_pass_after_a_propath_reset_binds_only_this_builds_rcode() {
 
 /// `oxabl build` over a cycle of class units with r-code beside both sources
 /// that an older compile made: `A.r` current, `B.r` from a compatible `B` with
-/// one more method. The job compiles in passes, so every r-code is equivalent
+/// one more method. The job compiles in passes, so every r-code is equal
 /// to a clean build's, and every unit is keyed.
 #[test]
 #[ignore = "needs a real AVM; see the module docs"]
 fn build_cycle_with_stray_rcode_gives_clean_rcode() {
-    use crate::common::openedge::mask::Masks;
+    use crate::common::openedge::oracle::Oracles;
     let write = |lab: &Lab| {
         lab.workspace
             .write("src/pkg/A.cls", &cycle_class("A", "B", false));
@@ -801,7 +800,7 @@ fn build_cycle_with_stray_rcode_gives_clean_rcode() {
     };
     let clean = Lab::new();
     write(&clean);
-    let masks = Masks::record(&clean.workspace, 4);
+    let oracles = Oracles::record(&clean.workspace, 4);
 
     let lab = Lab::new();
     write(&lab);
@@ -821,7 +820,11 @@ fn build_cycle_with_stray_rcode_gives_clean_rcode() {
         lab.workspace.path("src/pkg/B.r"),
     )
     .unwrap();
-    fs::write(lab.workspace.path("src/pkg/A.r"), &masks.first["pkg/A.r"]).unwrap();
+    fs::write(
+        lab.workspace.path("src/pkg/A.r"),
+        oracles.units["pkg/A.r"].reference(),
+    )
+    .unwrap();
 
     let plan = lab.workspace.plan();
     for path in ["src/pkg/A.cls", "src/pkg/B.cls", "src/user.p"] {
@@ -832,7 +835,7 @@ fn build_cycle_with_stray_rcode_gives_clean_rcode() {
     assert_eq!(statuses, ["ok", "ok", "ok"], "{report}");
     fs::remove_file(lab.workspace.path("src/pkg/A.r")).unwrap();
     fs::remove_file(lab.workspace.path("src/pkg/B.r")).unwrap();
-    masks.assert_equivalent(&lab.workspace.rcode(), "stray r-code beside a cycle");
+    oracles.assert_equal(&lab.workspace.rcode(), "stray r-code beside a cycle");
 }
 
 /// A class `wsobj` with no package on the PROPATH, with a static method

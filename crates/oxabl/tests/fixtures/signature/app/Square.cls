@@ -1,0 +1,16 @@
+CLASS app.Square IMPLEMENTS pkg.IShape:
+    /*@M*/
+    DEFINE TEMP-TABLE ttPoint NO-UNDO
+        FIELD px AS INTEGER
+        FIELD py AS INTEGER.
+    DEFINE PUBLIC PROPERTY Sides AS INTEGER NO-UNDO INITIAL 4 GET.
+    DEFINE PUBLIC EVENT Drawn SIGNATURE VOID (INPUT what AS CHARACTER).
+    METHOD PUBLIC DECIMAL Area():
+        RETURN 1.
+    END METHOD.
+    METHOD PUBLIC VOID Points(OUTPUT TABLE ttPoint):
+        /*@B*/
+        CREATE ttPoint.
+        ttPoint.px = 1.
+    END METHOD.
+END CLASS.

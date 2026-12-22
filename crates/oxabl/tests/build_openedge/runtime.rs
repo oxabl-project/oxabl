@@ -19,7 +19,7 @@ use crate::class_binding::cycle_class;
 use crate::common::built::unit;
 use crate::common::cache;
 use crate::common::openedge::compile::{Compile, Options, compile_workspace_with};
-use crate::common::openedge::mask::Mask;
+use crate::common::openedge::oracle::{Oracle, Verdict};
 use crate::common::openedge::worker::{expand, line_ends};
 use crate::common::openedge::{Opened, Target, avm_position, opened_below, propath_ini};
 use crate::common::runtime_cases::{CASES, Case, Made, Start, class_of};
@@ -202,21 +202,16 @@ impl Runtime {
     }
 
     /// The r-code oracle for `file` compiled on `propath` into `into`: four
-    /// compiles 1.2 s apart, each with no r-code at `rcode` before it. Returns
-    /// the first r-code and the mask.
-    fn masked(&self, propath: &[&str], file: &str, into: &str, rcode: &str) -> (Vec<u8>, Mask) {
+    /// compiles, each with no r-code at `rcode` before it.
+    fn oracle(&self, propath: &[&str], file: &str, into: &str, rcode: &str) -> Oracle {
         let mut samples = Vec::new();
-        for index in 0..4 {
-            if index > 0 {
-                std::thread::sleep(Duration::from_millis(1200));
-            }
+        for _ in 0..4 {
             let _ = fs::remove_file(self.workspace.path(rcode));
             self.compile(propath, file, into);
             samples.push(self.workspace.bytes(rcode));
         }
-        let others: Vec<&[u8]> = samples[1..].iter().map(Vec::as_slice).collect();
-        let mask = Mask::from_samples(&samples[0], &others);
-        (samples[0].clone(), mask)
+        let samples: Vec<&[u8]> = samples.iter().map(Vec::as_slice).collect();
+        Oracle::new(&samples).unwrap_or_else(|why| panic!("{file} is not comparable: {why}"))
     }
 
     /// Compiles `file` into `into` in a fresh session with the `FileID` log on,
@@ -609,7 +604,7 @@ fn class_rcode_beside_a_newer_source_runs() {
 /// E7: `u.p` runs `v.p`, and files of random bytes sit at `u.r` and `v.r`
 /// beside the sources. The compile of `u.p` by name opens `u.r`, the r-code
 /// that the PROPATH search finds first for that name, but not `v.r`, and its
-/// r-code is equivalent to a compile without those files under the r-code
+/// r-code is equal to a compile without those files under the r-code
 /// oracle. So the r-code of a `RUN` target is no compile input, and r-code at
 /// the unit's own place is opened but changes nothing. On Windows the log also
 /// names the r-code at the output path that the compile writes, `out/u.r`:
@@ -620,7 +615,7 @@ fn the_compiler_opens_no_procedure_rcode() {
     let runtime = Runtime::new();
     runtime.workspace.write("src/u.p", "RUN v.p.\n");
     runtime.workspace.write("src/v.p", &says("v"));
-    let (clean, mask) = runtime.masked(&["src"], "u.p", "out", "out/u.r");
+    let clean = runtime.oracle(&["src"], "u.p", "out", "out/u.r");
     let opened = runtime.opened(&["src"], "u.p", "out");
     let output = match runtime.target.rule().is_windows() {
         true => Some(runtime.workspace.rule().key("out/u.r")),
@@ -646,27 +641,23 @@ fn the_compiler_opens_no_procedure_rcode() {
     assert!(opened.contains("src/u.r"), "{opened:?}");
     assert!(!opened.contains("src/v.r"), "{opened:?}");
     let noisy = runtime.workspace.bytes("out/u.r");
-    assert!(
-        mask.equivalent(&clean, &noisy).is_ok(),
-        "{:?}",
-        mask.equivalent(&clean, &noisy)
-    );
+    assert_eq!(clean.verdict(&noisy), Verdict::Equal);
 }
 
 /// E9: `COMPILE x.p SAVE` by name, with stale r-code of another version at
 /// `a/x.r`, where the compile writes. The compile opens the stale file, as in
-/// E7, succeeds, and gives r-code equivalent to a compile without it; the
+/// E7, succeeds, and gives r-code equal to a compile without it; the
 /// program then runs the new text.
 #[test]
 #[ignore = "needs a real AVM; see the module docs"]
 fn stale_rcode_beside_a_procedure_changes_no_compile() {
     let runtime = Runtime::new();
     runtime.workspace.write("a/x.p", &says("new"));
-    let (clean, mask) = runtime.masked(&["a"], "x.p", "", "a/x.r");
+    let clean = runtime.oracle(&["a"], "x.p", "", "a/x.r");
     runtime.rcode_of("a/x.r", &says("old"));
     let stale = runtime.workspace.bytes("a/x.r");
     assert!(
-        mask.equivalent(&clean, &stale).is_err(),
+        matches!(clean.verdict(&stale), Verdict::Different(_)),
         "the stale r-code is another program"
     );
     std::thread::sleep(Duration::from_millis(1200));
@@ -675,11 +666,7 @@ fn stale_rcode_beside_a_procedure_changes_no_compile() {
 
     assert!(opened.contains("a/x.r"), "{opened:?}");
     let compiled = runtime.workspace.bytes("a/x.r");
-    assert!(
-        mask.equivalent(&clean, &compiled).is_ok(),
-        "{:?}",
-        mask.equivalent(&clean, &compiled)
-    );
+    assert_eq!(clean.verdict(&compiled), Verdict::Equal);
     let printed = runtime.session(&["a"], "RUN x.p.");
     assert_eq!(said(&printed), ["new"], "{printed}");
 }
@@ -816,7 +803,7 @@ impl Runtime {
 /// E8, a cycle: `pkg.A` and `pkg.B` call each other, compiled in place with
 /// only the source entry on the PROPATH, two passes in fresh sessions. With
 /// stale r-code beside both from a compatible older version (`A.r` current,
-/// `B.r` with one more method), the r-code after pass 2 is equivalent to a
+/// `B.r` with one more method), the r-code after pass 2 is equal to a
 /// clean build's under the r-code oracle. With stale r-code of versions that
 /// lack the members the other calls, every compile of both passes fails with
 /// error 12927 and the stale files stay: a failed compile writes no r-code,
@@ -830,14 +817,14 @@ fn a_cycle_in_place_after_two_passes() {
         assert_eq!(one.matches(".cls OK").count(), 2, "{one}");
         assert_eq!(two.matches(".cls OK").count(), 2, "{two}");
     }
-    let mask = |pick: &dyn Fn(&Passes) -> Vec<u8>| {
-        let first = pick(&samples[0]);
-        let others: Vec<Vec<u8>> = samples[1..].iter().map(pick).collect();
-        let refs: Vec<&[u8]> = others.iter().map(Vec::as_slice).collect();
-        (first.clone(), Mask::from_samples(&first, &refs))
+    let oracle = |pick: &dyn Fn(&Passes) -> Vec<u8>| {
+        let picked: Vec<Vec<u8>> = samples.iter().map(pick).collect();
+        let refs: Vec<&[u8]> = picked.iter().map(Vec::as_slice).collect();
+        Oracle::new(&refs).unwrap_or_else(|why| panic!("not comparable: {why}"))
     };
-    let (a, mask_a) = mask(&|s| s.2.clone());
-    let (b, mask_b) = mask(&|s| s.3.clone());
+    let oracle_a = oracle(&|s| s.2.clone());
+    let oracle_b = oracle(&|s| s.3.clone());
+    let a = oracle_a.reference();
 
     runtime.workspace.write(
         "bp/pkg/B.cls",
@@ -851,19 +838,11 @@ fn a_cycle_in_place_after_two_passes() {
         .write("bp/pkg/A.cls", &cycle_class("A", "B", false));
     runtime.compile(&["bp"], "bp/pkg/B.cls", "bp-r");
     let bprime = runtime.workspace.bytes("bp-r/pkg/B.r");
-    let (one, two, got_a, got_b) = runtime.cycle_in_place(&[("A", &a), ("B", &bprime)]);
+    let (one, two, got_a, got_b) = runtime.cycle_in_place(&[("A", a), ("B", &bprime)]);
     eprintln!("EVIDENCE compatible: {one} / {two}");
     assert_eq!(two.matches(".cls OK").count(), 2, "{two}");
-    assert!(
-        mask_a.equivalent(&a, &got_a).is_ok(),
-        "{:?}",
-        mask_a.equivalent(&a, &got_a)
-    );
-    assert!(
-        mask_b.equivalent(&b, &got_b).is_ok(),
-        "{:?}",
-        mask_b.equivalent(&b, &got_b)
-    );
+    assert_eq!(oracle_a.verdict(&got_a), Verdict::Equal);
+    assert_eq!(oracle_b.verdict(&got_b), Verdict::Equal);
 
     let mut stale = Vec::new();
     for me in ["A", "B"] {
