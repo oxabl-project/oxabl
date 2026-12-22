@@ -131,8 +131,9 @@ export class TransactionView implements vscode.Disposable, vscode.TreeDataProvid
       vscode.window.onDidChangeTextEditorSelection((event) => {
         if (event.textEditor === vscode.window.activeTextEditor) {
           this.showStatus();
-          if (this.news.get(event.textEditor.document.uri.toString())?.cursor(event.selections[0].active)) {
-            this.paint(event.textEditor);
+          const key = event.textEditor.document.uri.toString();
+          if (this.news.get(key)?.cursor(event.selections[0].active)) {
+            this.paintDocument(key);
           }
         }
       }),

@@ -90,7 +90,7 @@ The comparison is `beginningsOf` in `transactionBeginnings.ts`: the last complet
 
 A mark goes away, and does not come back for that transaction:
 
-- When the cursor leaves the block, after it was in it.
+- When the cursor leaves the block, after it was in it. The cursor is the one of the active editor. The mark belongs to the file, so it goes from every editor of the file. A cursor that another editor of the file holds in the block does not keep it: the person does not work there.
 - When the person saves the file. A save that the editor makes by itself (auto save) is not one.
 - When the block no longer starts a transaction.
 - When the file closes or its server restarts.

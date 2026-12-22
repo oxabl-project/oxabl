@@ -130,6 +130,77 @@ const client = {
   sendRequest: async () => answer,
 };
 
+/**
+ * A view of `a.p` in `count` editors, the first of them active. `server` is
+ * what the next request answers.
+ */
+function harness(count = 1) {
+  for (const listeners of [state.diagnostics, state.selections, state.edits, state.saves]) {
+    listeners.length = 0;
+  }
+  state.messages.length = 0;
+  state.shown.length = 0;
+  const uri = { scheme: "file", toString: () => "file:///a.p" };
+  const document = { languageId: "abl", uri, version: 1 };
+  const editors = Array.from({ length: count }, () => {
+    // The mark of a new transaction is the decoration with a border.
+    const editor = {
+      document,
+      selection: { active: at(1, 0) },
+      marked: [] as unknown[],
+      setDecorations: (type: { options: { borderStyle?: string } }, ranges: unknown[]) => {
+        if (type.options.borderStyle) {
+          editor.marked = ranges;
+        }
+      },
+    };
+    return editor;
+  });
+  state.editors = editors;
+  const [active] = editors;
+  const server = { blocks: [] as unknown[], asked: 0, overtaken: false };
+  const sendRequest = async () => {
+    server.asked++;
+    // An edit arrives while the server answers.
+    document.version += server.overtaken ? 1 : 0;
+    return { ...answer, blocks: server.blocks };
+  };
+  const view = new TransactionView(() => ({ ...client, sendRequest }) as never, { debug() {} } as never);
+  const analysed = async () => {
+    const asked = server.asked;
+    state.diagnostics.forEach((listener) => listener({ uris: [uri] }));
+    await vi.waitFor(() => expect(server.asked).toBeGreaterThan(asked));
+    await new Promise((r) => setImmediate(r));
+  };
+  const type = (line = 1, text = "x") => {
+    document.version++;
+    const contentChanges = [{ range: { start: at(line, 0), end: at(line, 0) }, text }];
+    state.edits.forEach((listener) => listener({ document, contentChanges }));
+  };
+  return {
+    view,
+    server,
+    editors,
+    analysed,
+    type,
+    marked: (editor = 0) => editors[editor].marked,
+    moveTo(line: number) {
+      active.selection.active = at(line, 0);
+      state.selections.forEach((listener) => listener({ textEditor: active, selections: [active.selection] }));
+    },
+    save: (reason: number) => state.saves.forEach((listener) => listener({ document, reason })),
+    /** An edit after which the block is a transaction that it was not before. */
+    async begin() {
+      server.blocks = [];
+      type();
+      await analysed();
+      server.blocks = answer.blocks;
+      type();
+      await analysed();
+    },
+  };
+}
+
 describe("TransactionView", () => {
   it("clears its marks and its status when the document of an editor closes", async () => {
     const document = { languageId: "abl", uri: { scheme: "file", toString: () => "file:///a.p" } };
@@ -186,88 +257,47 @@ describe("TransactionView", () => {
   });
 
   it("marks the header of a transaction that an edit began, until the cursor leaves or a save", async () => {
-    for (const listeners of [state.diagnostics, state.selections, state.edits, state.saves]) {
-      listeners.length = 0;
-    }
-    const uri = { scheme: "file", toString: () => "file:///a.p" };
-    const document = { languageId: "abl", uri, version: 1 };
-    // The mark of a new transaction is the decoration with a border.
-    let marked: unknown[] = [];
-    const editor = {
-      document,
-      selection: { active: at(1, 0) },
-      setDecorations: (type: { options: { borderStyle?: string } }, ranges: unknown[]) => {
-        if (type.options.borderStyle) {
-          marked = ranges;
-        }
-      },
-    };
-    state.editors = [editor];
-    let blocks: unknown[] = [];
-    let waiting = 0;
-    let stale = false;
-    const sendRequest = async () => {
-      waiting++;
-      // An edit arrives while the server answers.
-      document.version += stale ? 1 : 0;
-      return { ...answer, blocks };
-    };
-    const view = new TransactionView(() => ({ ...client, sendRequest }) as never, { debug() {} } as never);
-    const analysed = async () => {
-      const asked = waiting;
-      state.diagnostics.forEach((listener) => listener({ uris: [uri] }));
-      await vi.waitFor(() => expect(waiting).toBeGreaterThan(asked));
-      await new Promise((r) => setImmediate(r));
-    };
-    const type = (line = 1, text = "x") => {
-      document.version++;
-      const contentChanges = [{ range: { start: at(line, 0), end: at(line, 0) }, text }];
-      state.edits.forEach((listener) => listener({ document, contentChanges }));
-    };
-    const moveTo = (line: number) => {
-      editor.selection.active = at(line, 0);
-      state.selections.forEach((listener) => listener({ textEditor: editor, selections: [editor.selection] }));
-    };
-    const save = (reason: number) => state.saves.forEach((listener) => listener({ document, reason }));
-    const begin = async () => {
-      blocks = [];
-      type();
-      await analysed();
-      blocks = answer.blocks;
-      type();
-      await analysed();
-    };
+    const t = harness();
+    await t.analysed();
+    await t.begin();
+    expect(t.marked()).toHaveLength(1);
+    t.moveTo(9);
+    expect(t.marked()).toEqual([]);
 
-    await analysed();
-    await begin();
-    expect(marked).toHaveLength(1);
-    moveTo(9);
-    expect(marked).toEqual([]);
-
-    moveTo(1);
-    await begin();
-    save(2);
-    expect(marked).toHaveLength(1);
-    save(1);
-    expect(marked).toEqual([]);
+    t.moveTo(1);
+    await t.begin();
+    t.save(2);
+    expect(t.marked()).toHaveLength(1);
+    t.save(1);
+    expect(t.marked()).toEqual([]);
 
     // A pasted block is new text, not a block that became a transaction.
-    blocks = [];
-    type();
-    await analysed();
-    blocks = answer.blocks;
-    type(0, "DO TRANSACTION:\n");
-    await analysed();
-    expect(marked).toEqual([]);
+    t.server.blocks = [];
+    t.type();
+    await t.analysed();
+    t.server.blocks = answer.blocks;
+    t.type(0, "DO TRANSACTION:\n");
+    await t.analysed();
+    expect(t.marked()).toEqual([]);
 
     // An answer that an edit overtook is not compared.
-    blocks = [];
-    type();
-    await analysed();
-    blocks = answer.blocks;
-    stale = true;
-    await analysed();
-    expect(marked).toEqual([]);
-    view.dispose();
+    t.server.blocks = [];
+    t.type();
+    await t.analysed();
+    t.server.blocks = answer.blocks;
+    t.server.overtaken = true;
+    await t.analysed();
+    expect(t.marked()).toEqual([]);
+    t.view.dispose();
+  });
+
+  it("removes the mark from every editor of the file when the active cursor leaves the block", async () => {
+    const t = harness(2);
+    await t.analysed();
+    await t.begin();
+    expect([t.marked(0).length, t.marked(1).length]).toEqual([1, 1]);
+    t.moveTo(9);
+    expect([t.marked(0), t.marked(1)]).toEqual([[], []]);
+    t.view.dispose();
   });
 });
