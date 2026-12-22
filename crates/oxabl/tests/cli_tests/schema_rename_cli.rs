@@ -864,3 +864,17 @@ fn a_validation_expression_that_writes_an_alias_of_the_database_refuses() {
     goes_through(&root, ("a.p", "acct"), "ledger");
     assert_eq!(read(&root, "db/dbb.df"), dbb);
 }
+
+#[test]
+fn with_two_databases_a_field_with_no_label_gets_the_note_about_it() {
+    let dba = dump(&[("acct", "code")]);
+    let dbb = dump(&[("acct", "code")]).replace("  ORDER 10\n", "  LABEL \"Code\"\n  ORDER 10\n");
+    let (_dir, root) = project(TWO, &[("db/dba.df", &dba), ("db/dbb.df", &dbb)]);
+    let note = "the field has no label, so a widget shows `kind` as its label";
+    let out = rename_in(&root, &place("db/dbb.df", &dbb, "\"code\"", 0), "kind");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(!stderr(&out).contains(note), "{}", stderr(&out));
+    let out = rename_in(&root, &place("db/dba.df", &dba, "\"code\"", 0), "kind");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stderr(&out).contains(note), "{}", stderr(&out));
+}

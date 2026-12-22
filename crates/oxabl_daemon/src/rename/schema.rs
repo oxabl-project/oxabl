@@ -1360,8 +1360,7 @@ fn label_changes(schema: &Schema, object: &SchemaObject) -> bool {
     let SchemaObject::Field { table, field } = object else {
         return false;
     };
-    schema
-        .table(table)
+    find_table(schema, table)
         .and_then(|def| def.field(field))
         .is_some_and(|found| {
             found.label.as_deref().is_none_or(str::is_empty)
