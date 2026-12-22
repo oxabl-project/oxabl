@@ -186,7 +186,7 @@ fn change(workspace: &Workspace, base: &Base, hints: &RenameHints) -> Change {
             kept: BTreeSet::new(),
         };
     }
-    let databases = base::database_schemas(&config.schema_layout, &config.file_system());
+    let databases = config.schema_layout.database_schemas(&config.file_system());
     let diffs = diff_databases_with_hints(&base.databases, &databases, hints);
     let layout = layout_changes(
         (&base.layout, &base.root),

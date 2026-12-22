@@ -15,7 +15,7 @@ server request).
 ## The request
 
 ```text
-WhatIfRequest { files: [ProposedFile { path, text }], delta?: text, limit?: u32 }
+WhatIfRequest { files: [ProposedFile { path, text }], delta?: text, deltaDatabases?: [name], limit?: u32 }
 ```
 
 - `files` replace the configured schema files of the same paths. A path that
@@ -23,6 +23,11 @@ WhatIfRequest { files: [ProposedFile { path, text }], delta?: text, limit?: u32 
   as they are on disk (or in an open buffer).
 - `delta` is the text of a `.df` of changes (`ADD`, `UPDATE`, `DROP`,
   `RENAME`), read after every configured file.
+- `deltaDatabases` are the databases that `delta` changes, with two or more
+  databases (`docs/design/multi-database.md`). The text of `delta` does not say
+  its database, so a `delta` without them is `-32602`, and so is a name that the
+  project does not have. A new text in `files` needs none: its path says its
+  databases. With one database the field is not read.
 - The texts are at most 64 MiB together (`-32602` beyond).
 - `limit` is the most roots to analyse: 500, at most 5000.
 
@@ -55,6 +60,17 @@ A finding is a code, a severity, a message and a span. A finding in an include
 file has the include's `path` and its span in that file. The language server
 writes each file as `uri`, each span as `range` in the position encoding of the
 session, each place as `location` and each root as `rootUri`.
+
+## Two or more databases
+
+The proposed schema loads database by database, with the `delta` text as the
+last file of each database of `deltaDatabases`. The diff is per database
+(`diff_databases`), never a diff of two joined schemas, which would pair the
+tables of different databases by name. The names of `changes`, and the names
+that reach the roots, are `database.name`. A removed or renamed table or
+sequence is probed in the usage index as a new one is, because a removal can
+free a use for another object or make it ambiguous. With no usage index the
+lookup keys of the graph find the uses of an added or removed name.
 
 ## The affected roots
 
@@ -219,7 +235,7 @@ check` lists them in `notKnown`.
   reader of another sequence), a new table with and without the usage index, a
   file the pass could not read; `compare` for a dropped field and for a change
   of no name; the cancel before the next file; the proposed schema from texts
-  and from a delta.
+  and from a delta; the roots of two databases with no usage index.
 - `crates/oxabl_index/tests/deps.rs` and `crates/oxabl_pipeline/tests/integration/reverse.rs`:
   the sequence edges.
 - `crates/oxabl_daemon/tests/integration/what_if.rs`: each case of the table

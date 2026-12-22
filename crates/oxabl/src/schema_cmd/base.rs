@@ -18,7 +18,7 @@ use oxabl_common::{Diagnostic, Severity};
 use oxabl_pipeline::{
     ConfigOverrides, PipelineConfig, SchemaLayout, layout_of_base_files, layout_of_files,
 };
-use oxabl_schema::{DatabaseId, SCHEMA0020, Schema, SchemaLoader, df_files_in_dir};
+use oxabl_schema::{SCHEMA0020, Schema, SchemaLoader, df_files_in_dir};
 use oxabl_workspace::{FileSystem, InMemoryFileSystem, WorkspaceConfig};
 
 /// A schema file is a few hundred kilobytes at most. A blob over this size is
@@ -216,7 +216,7 @@ fn from_files(source: Source, division: Division) -> Result<Base, String> {
             source.label
         ));
     }
-    let databases = database_schemas(&division.layout, fs);
+    let databases = division.layout.database_schemas(fs);
     Ok(Base {
         label: source.label,
         schema,
@@ -226,20 +226,6 @@ fn from_files(source: Source, division: Division) -> Result<Base, String> {
         mode_changed: division.mode_changed,
         note: division.note,
     })
-}
-
-/// Each database of `layout` alone, under its name. Empty with one database.
-pub fn database_schemas(layout: &SchemaLayout, fs: &dyn FileSystem) -> Vec<(String, Schema)> {
-    let SchemaLayout::Multi(multi) = layout else {
-        return Vec::new();
-    };
-    (0..=u8::MAX)
-        .zip(&multi.databases)
-        .filter_map(|(at, database)| {
-            let (schema, _) = layout.database_schema(DatabaseId::new(at), fs)?;
-            Some((database.name.clone(), schema))
-        })
-        .collect()
 }
 
 /// Whether a load diagnostic makes the schema untrue to its files.

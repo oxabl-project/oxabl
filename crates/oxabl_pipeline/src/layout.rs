@@ -571,6 +571,22 @@ impl SchemaLayout {
         Some(SchemaLoader::load_files(&paths, fs))
     }
 
+    /// [`database_schema`](Self::database_schema) of every database, each with
+    /// its name, in connection order. Empty in single mode.
+    #[must_use]
+    pub fn database_schemas(&self, fs: &dyn FileSystem) -> Vec<(String, Schema)> {
+        let SchemaLayout::Multi(multi) = self else {
+            return Vec::new();
+        };
+        (0..=u8::MAX)
+            .zip(&multi.databases)
+            .filter_map(|(at, database)| {
+                let (schema, _) = self.database_schema(DatabaseId::new(at), fs)?;
+                Some((database.name.clone(), schema))
+            })
+            .collect()
+    }
+
     /// The layout of the schema files of `input`, and its problems.
     pub(crate) fn resolve(input: &LayoutInput<'_>) -> (SchemaLayout, Vec<Diagnostic>) {
         let mut diagnostics = Vec::new();
