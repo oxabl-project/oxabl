@@ -17,6 +17,8 @@
 //! The semantics, with confidence marks, are in
 //! `docs/design/strict-analysis-open-questions.md`, section 8.
 
+use std::path::Path;
+
 use oxabl_ast::{
     AstPools, CreateTarget, DataType, ExprId, Expression, ExpressionKind, Literal, OnAction,
     OnKind, ParameterDirection, ParameterType, PersistentRunTarget, RunTarget, Span, Statement,
@@ -230,6 +232,9 @@ pub struct DynamicCalls {
     /// `DYNAMIC-FUNCTION`: any user-defined function, by a name that the call
     /// computes or writes in a string.
     pub dynamic_function: bool,
+    /// A `DYNAMIC-FUNCTION` whose name is not one string. A name in one string
+    /// is in [`name_strings`](Self::name_strings).
+    pub dynamic_function_computed: bool,
     /// The folded names of the routines that a call names through a handle
     /// that the file does not follow or a super procedure (`RUN p IN
     /// hParameter`).
@@ -237,10 +242,12 @@ pub struct DynamicCalls {
     /// A call of that kind with no name (`RUN SUPER`), or a list of calls cut
     /// at [`MAX_SITES`]: any routine can be called.
     pub unfollowed_any: bool,
-    /// The folded names that a `RUN` names with no handle and that the file
-    /// does not declare: a program, or a routine that a super procedure
-    /// supplies.
-    pub plain_runs: std::collections::BTreeSet<String>,
+    /// The `RUN`s whose routine a super procedure can supply, as folded name
+    /// and program. A `RUN` with no handle of a name that the file does not
+    /// declare has an empty program: the name is a program, or a routine that a
+    /// super procedure supplies. A `RUN p IN h` whose handle is followed has
+    /// the program of the handle.
+    pub plain_runs: std::collections::BTreeSet<(String, String)>,
     /// The folded stems of the programs that a `RUN` names as r-code
     /// (`RUN dir/prog.r` gives `prog`), also through a handle. The runtime
     /// runs the compiled program, and no search follows that to its source.
@@ -281,6 +288,7 @@ impl DynamicCalls {
         self.subscribed.extend(other.subscribed.iter().cloned());
         self.subscribed_computed |= other.subscribed_computed;
         self.dynamic_function |= other.dynamic_function;
+        self.dynamic_function_computed |= other.dynamic_function_computed;
         self.unfollowed.extend(other.unfollowed.iter().cloned());
         self.unfollowed_any |= other.unfollowed_any;
         self.plain_runs.extend(other.plain_runs.iter().cloned());
@@ -303,10 +311,25 @@ impl DynamicCalls {
         self.rcode_runs.contains(&stem.to_ascii_lowercase())
     }
 
-    /// Whether a super procedure that the workspace adds can supply a routine
-    /// named `name` to a program that runs it with no declaration.
-    pub fn supplied_by_super(&self, name: &str) -> bool {
-        self.adds_super_procedure && self.plain_runs.contains(&name.to_ascii_lowercase())
+    /// Whether a super procedure that the workspace adds can supply the
+    /// routine `name` of `program` to a `RUN` that does not name that program:
+    /// one with no declaration, or one through a handle of another program.
+    pub fn supplied_by_super(&self, name: &str, program: &Path) -> bool {
+        if !self.adds_super_procedure {
+            return false;
+        }
+        let name = name.to_ascii_lowercase();
+        let program = program_key(&program.to_string_lossy());
+        self.plain_runs
+            .range((name.clone(), String::new())..)
+            .take_while(|(routine, _)| *routine == name)
+            .any(|(_, written)| {
+                let written = program_key(written);
+                let run_of_it = program
+                    .strip_suffix(written.as_str())
+                    .is_some_and(|dir| dir.is_empty() || dir.ends_with('/'));
+                written.is_empty() || !run_of_it
+            })
     }
 
     /// Whether an event statement of the workspace can run a routine named
@@ -330,6 +353,19 @@ impl DynamicCalls {
     pub fn subscribes(&self, name: &str) -> bool {
         self.subscribed_computed || self.subscribed.contains(&name.to_ascii_lowercase())
     }
+}
+
+/// A program name or path as two spellings of one program compare: folded, with
+/// `/`, without the extension.
+fn program_key(program: &str) -> String {
+    let mut key = program.to_ascii_lowercase().replace('\\', "/");
+    for extension in [".p", ".w", ".r"] {
+        if let Some(stem) = key.strip_suffix(extension) {
+            key.truncate(stem.len());
+            break;
+        }
+    }
+    key
 }
 
 impl FileCalls {
@@ -824,7 +860,7 @@ fn skipped_runs(source: &str, tokens: &[Token], tail: Span, facts: &mut Facts) {
             });
             dynamic.unfollowed.insert(name);
         } else {
-            dynamic.plain_runs.insert(name);
+            dynamic.plain_runs.insert((name, String::new()));
         }
     }
 }
@@ -1067,7 +1103,7 @@ fn note_name_facts(source: &str, tokens: &[Token], facts: &mut Facts) {
     for (at, token) in tokens.iter().enumerate() {
         match token.kind {
             Kind::StringLiteral => {
-                let content = text(source, token).trim_matches(['"', '\'']);
+                let content = token.text(source).unwrap_or_default();
                 if is_name_list(content) {
                     for part in content.split(',').filter(|part| !part.is_empty()) {
                         dynamic.name_strings.insert(part.to_ascii_lowercase());
@@ -1169,13 +1205,16 @@ fn note_site_names(sites: &[CallSite], class: bool, facts: &mut Facts) {
                 });
             }
             CallTarget::Program(name) => {
-                dynamic
-                    .plain_runs
-                    .insert(name.trim_matches(['"', '\'']).to_ascii_lowercase());
+                let folded = name.trim_matches(['"', '\'']).to_ascii_lowercase();
+                dynamic.plain_runs.insert((folded, String::new()));
                 dynamic.rcode_runs.extend(rcode_stem(name));
             }
-            CallTarget::InProgram { program, .. } => {
+            CallTarget::InProgram { program, procedure } => {
                 dynamic.rcode_runs.extend(rcode_stem(program));
+                dynamic.plain_runs.insert((
+                    procedure.trim_matches(['"', '\'']).to_ascii_lowercase(),
+                    program.trim_matches(['"', '\'']).to_ascii_lowercase(),
+                ));
             }
             _ => {}
         }
@@ -1230,7 +1269,7 @@ fn note_event_names(source: &str, tokens: &[Token], facts: &mut Facts) {
             // a string says the name.
             match tokens.get(at + 1) {
                 Some(next) if next.kind == Kind::StringLiteral => {
-                    let name = text(source, next).trim_matches(['"', '\'']);
+                    let name = next.text(source).unwrap_or_default();
                     dynamic.event_names.insert(name.to_ascii_lowercase());
                 }
                 _ => {
@@ -1247,7 +1286,7 @@ fn note_event_names(source: &str, tokens: &[Token], facts: &mut Facts) {
             }
             if next.kind == Kind::StringLiteral {
                 named = true;
-                let name = text(source, next).trim_matches(['"', '\'']);
+                let name = next.text(source).unwrap_or_default();
                 dynamic.event_names.insert(name.to_ascii_lowercase());
             }
         }
@@ -1291,7 +1330,7 @@ fn note_subscribe(source: &str, toks: &[&Token], from: usize, dynamic: &mut Dyna
     match second.as_slice() {
         [] => {}
         [only] if only.kind == Kind::StringLiteral => {
-            let name = text(source, only).trim_matches(['"', '\'']);
+            let name = only.text(source).unwrap_or_default();
             dynamic.subscribed.insert(name.to_ascii_lowercase());
         }
         _ => dynamic.subscribed_computed = true,
@@ -1324,6 +1363,17 @@ fn is_member_reflection(word: &str) -> bool {
     ]
     .iter()
     .any(|name| word.eq_ignore_ascii_case(name))
+}
+
+/// Whether the arguments of a `DYNAMIC-FUNCTION`, from the token after its
+/// `(`, begin with a name in one string.
+fn names_one_string(source: &str, arguments: &[&Token]) -> bool {
+    let [name, after, ..] = arguments else {
+        return false;
+    };
+    name.kind == Kind::StringLiteral
+        && name.text(source).is_some_and(is_name_list)
+        && matches!(after.kind, Kind::RightParen | Kind::Comma | Kind::KwIn)
 }
 
 /// Function and method calls in expressions, found in the tokens: a name of
@@ -1367,6 +1417,7 @@ fn expression_calls(
                         at: span,
                         cause: Cause::DynamicFunction,
                     });
+                    dynamic.dynamic_function_computed |= !names_one_string(source, &toks[i + 2..]);
                 }
                 out.push(unknown(UnknownCall::Dynamic));
                 continue;

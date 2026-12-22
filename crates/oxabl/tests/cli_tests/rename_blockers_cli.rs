@@ -131,7 +131,6 @@ fn each_call_that_blocks_a_rename_has_a_finding() {
             2,
             RUN_VALUE,
         ),
-        case("c = DYNAMIC-FUNCTION(c).", "CL002", 1, "dynamic-invoke"),
         case("SUBSCRIBE TO VALUE(c) ANYWHERE.", "CL012", 1, EVENT),
         case(
             "SUBSCRIBE \"e\" ANYWHERE RUN-PROCEDURE c.",
@@ -192,6 +191,25 @@ fn each_call_that_blocks_a_rename_has_a_finding() {
         assert!(found.is_empty(), "without {}: {found:?}", case.with);
         assert!(!was_refused, "without {}: {message}", case.with);
     }
+}
+
+/// `DYNAMIC-FUNCTION` calls functions only, so a procedure is renamed past it.
+#[test]
+fn a_computed_dynamic_function_blocks_the_rename_of_a_function_only() {
+    let main = format!("{PRELUDE}c = DYNAMIC-FUNCTION(c).\n");
+    let finding = format!("CL002 main.p:{}", PRELUDE.lines().count() + 1);
+    let function = "FUNCTION total RETURNS INTEGER ():\nRETURN 1.\nEND FUNCTION.\n";
+    let dir = project(&[("lib.p", function), ("main.p", &main)]);
+    let out = oxabl(dir.path(), &["rename", "--check", "lib.p:1:10", "sum2"]);
+    let message = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{message}");
+    assert!(message.contains("(rule `dynamic-invoke`)"), "{message}");
+    assert_eq!(findings(dir.path()), [finding.as_str()]);
+
+    let dir = project(&[("lib.p", LIB), ("main.p", &main)]);
+    let (refused, message) = refused(dir.path());
+    assert!(!refused, "{message}");
+    assert_eq!(findings(dir.path()), [finding.as_str()]);
 }
 
 #[test]

@@ -426,7 +426,10 @@ fn a_dynamic_call_that_can_reach_the_name_makes_the_rename_refuse() {
             "RUN VALUE",
             "DEFINE VARIABLE cN AS CHARACTER NO-UNDO.\nRUN VALUE(cN).\n",
         ),
-        ("DYNAMIC-FUNCTION", "MESSAGE DYNAMIC-FUNCTION(\"x\").\n"),
+        (
+            "DYNAMIC-FUNCTION",
+            "DEFINE VARIABLE cF AS CHARACTER NO-UNDO.\nMESSAGE DYNAMIC-FUNCTION(cF).\n",
+        ),
     ] {
         let f = format!("{FUNCTIONS}{own}");
         let message = refused_in(&[("f.p", &f)], "f.p", "fnTwice(3)", 0, "fnDouble");
@@ -2195,13 +2198,14 @@ fn a_run_value_of_an_external_program_in_another_unit_makes_the_rename_of_a_proc
         "doStuff",
     );
     assert!(message.contains("RUN VALUE"), "{message}");
-    let other = "MESSAGE DYNAMIC-FUNCTION(\"fn\").\n";
+    // A computed `DYNAMIC-FUNCTION` calls a function only.
+    let other = "DEFINE VARIABLE cF AS CHARACTER NO-UNDO.\nMESSAGE DYNAMIC-FUNCTION(cF).\n";
     let message = refused_in(
-        &[("a.p", a), ("other.p", other)],
-        "a.p",
-        "doWork:",
+        &[("f.p", FUNCTIONS), ("other.p", other)],
+        "f.p",
+        "fnTwice(3)",
         0,
-        "doStuff",
+        "fnDouble",
     );
     assert!(message.contains("DYNAMIC-FUNCTION"), "{message}");
 }

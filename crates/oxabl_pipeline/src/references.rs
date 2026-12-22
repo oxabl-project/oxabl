@@ -264,17 +264,18 @@ fn bindings_of(
     (elsewhere, bound_here)
 }
 
-/// What a count shows when a call that no search follows can reach the
-/// referent. Any procedure or function can be run by a call that no search
-/// follows (through a handle or a super procedure, `PUBLISH`, a trigger or a
-/// callback), so each of them always shows the first.
 /// The standing gap of every routine: calls through a handle that a file gets
 /// from elsewhere are not followed. A rename does not refuse on it, because it
 /// refuses on the named calls of that kind that the index records
 /// ([`oxabl_index::calls::DynamicCalls::unfollowed_names`]).
 pub const HANDLE_GAP: &str = "a RUN ... IN a handle that a file gets from elsewhere (a parameter, a shared variable, SESSION) is not followed";
 
-const HANDLE_SHORT: &str = "calls through a handle are not followed";
+// What a count shows when a call that no search follows can reach the referent.
+const HANDLE_SHORT: &str = "a call through a handle can call it";
+const SUPER_SHORT: &str = "a super procedure can supply it";
+const STRING_SHORT: &str = "a string that is its name can run it";
+const EVENT_SHORT: &str = "a computed event or callback name can run it";
+const DYNAMIC_FUNCTION_SHORT: &str = "a DYNAMIC-FUNCTION can call it";
 const RUN_VALUE_SHORT: &str = "a RUN VALUE can run it";
 const RCODE_SHORT: &str = "a RUN of r-code can run it";
 const DYNAMIC_NEW_SHORT: &str = "a DYNAMIC-NEW can create it";
@@ -302,7 +303,7 @@ pub enum Reach {
     Program(PathBuf),
     /// An internal procedure or user-defined function of a program: the files
     /// that `RUN` the program, through a handle it sets.
-    Routine { program: PathBuf },
+    Routine { program: PathBuf, procedure: bool },
     /// A class: the files that name it.
     Class(PathBuf),
     /// A member of a class: the files that name the class or a class that
@@ -679,7 +680,7 @@ impl Referent {
             done.push(reach.clone());
             // The declaring file can name it too: a recursive call, a local one.
             if let Reach::Program(file)
-            | Reach::Routine { program: file }
+            | Reach::Routine { program: file, .. }
             | Reach::Class(file)
             | Reach::Member { class: file } = &reach
             {
@@ -705,49 +706,76 @@ impl Referent {
                         &mut units,
                     );
                 }
-                Reach::Routine { program } => {
+                Reach::Routine { program, procedure } => {
                     handles = true;
-                    note(HANDLE_SHORT);
+                    // Each call that no search follows and that can reach the
+                    // name: the lens shows the short text, and a rename refuses
+                    // with the long one.
+                    let mut reached_by: Vec<(&str, String)> = Vec::new();
+                    let mut by = |short, long: &str| reached_by.push((short, long.to_string()));
                     if dynamic.run_value {
-                        hide(&format!("{RUN_VALUE_SHORT} (rule `run-value`)"));
+                        by(
+                            RUN_VALUE_SHORT,
+                            &format!("{RUN_VALUE_SHORT} (rule `run-value`)"),
+                        );
                     }
                     if runs_rcode(dynamic, &program) {
-                        hide(
+                        by(
+                            RCODE_SHORT,
                             "a RUN of r-code can run the program, and a handle that it sets \
                              can call the routine",
                         );
                     }
-                    if dynamic.dynamic_function {
-                        hide("a DYNAMIC-FUNCTION can call it (rule `dynamic-invoke`)");
+                    // It calls functions only.
+                    if !procedure && dynamic.dynamic_function_computed {
+                        by(
+                            DYNAMIC_FUNCTION_SHORT,
+                            "a DYNAMIC-FUNCTION can call it (rule `dynamic-invoke`)",
+                        );
                     }
                     if dynamic.unfollowed_names(&self.name) {
-                        hide(
+                        by(
+                            HANDLE_SHORT,
                             "a call through a handle that oxabl cannot follow, or a super \
                              procedure, can call it (rule `unfollowed-handle-call`)",
                         );
                     }
-                    if dynamic.supplied_by_super(&self.name) {
-                        hide(
-                            "a program runs `RUN` of this name with no declaration and the workspace \
-                             adds a super procedure, which can supply the routine (rule \
-                             `super-procedure`)",
+                    if dynamic.supplied_by_super(&self.name, &program) {
+                        by(
+                            SUPER_SHORT,
+                            "a program runs `RUN` of this name with no declaration or through \
+                             the handle of another program, and the workspace adds a super \
+                             procedure, which can supply the routine (rule `super-procedure`)",
                         );
                     }
                     if dynamic.event_computed {
-                        hide(
+                        by(
+                            EVENT_SHORT,
                             "a SUBSCRIBE, RUN-PROCEDURE, EVENT-PROCEDURE or callback with a \
                              computed name can run any routine (rule `computed-event-name`)",
                         );
                     }
                     // A string that is the name: a callback, an event statement
-                    // (`SUBSCRIBE`, `PUBLISH`, `RUN-PROCEDURE`) or a computed
-                    // `RUN` reads it as a routine name.
+                    // (`SUBSCRIBE`, `PUBLISH`, `RUN-PROCEDURE`), a
+                    // `DYNAMIC-FUNCTION` or a computed `RUN` reads it as a
+                    // routine name.
                     if dynamic.string_names(&self.name) || dynamic.names_event_string(&self.name) {
-                        hide(&format!(
-                            "a string of the workspace is the name `{}`: a callback, an event \
-                             or a `RUN VALUE` can run the routine by it",
-                            self.name
-                        ));
+                        by(
+                            STRING_SHORT,
+                            &format!(
+                                "a string of the workspace is the name `{}`: a callback, an \
+                                 event, a DYNAMIC-FUNCTION or a `RUN VALUE` can run the routine \
+                                 by it",
+                                self.name
+                            ),
+                        );
+                    }
+                    for (short, long) in reached_by {
+                        note(short);
+                        hide(&long);
+                    }
+                    if unknown_calls {
+                        note(UNKNOWN_FILE_SHORT);
                     }
                     if unsure_calls {
                         hide(UNKNOWN_FILE_SHORT);
@@ -830,7 +858,10 @@ impl Referent {
                             OutlineKind::Procedure | OutlineKind::Function
                                 if !is_class_file(&includer) =>
                             {
-                                Some(Reach::Routine { program: includer })
+                                Some(Reach::Routine {
+                                    program: includer,
+                                    procedure: kind == OutlineKind::Procedure,
+                                })
                             }
                             kind if is_member_kind(kind) && is_class_file(&includer) => {
                                 Some(Reach::Member { class: includer })
@@ -898,7 +929,7 @@ impl Referent {
         // What a count notes for a member is what a rename must refuse.
         if self.is_member() {
             for short in &counts {
-                if short != HANDLE_SHORT && (short != UNKNOWN_FILE_SHORT || unsure_calls) {
+                if short != UNKNOWN_FILE_SHORT || unsure_calls {
                     hide(short);
                 }
             }
@@ -1198,6 +1229,7 @@ impl Navigation<'_, '_> {
                     procedure.clone(),
                     Some(Reach::Routine {
                         program: program.clone(),
+                        procedure: true,
                     }),
                 ),
                 Key::Member { class, name } => {
@@ -1409,6 +1441,7 @@ impl Navigation<'_, '_> {
                 {
                     Some(Reach::Routine {
                         program: path.to_path_buf(),
+                        procedure: symbol.kind == OutlineKind::Procedure,
                     })
                 }
                 OutlineKind::Class | OutlineKind::Interface | OutlineKind::Enum

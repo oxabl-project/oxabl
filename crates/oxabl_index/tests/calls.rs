@@ -1,7 +1,7 @@
 //! The static call graph: what each call of a file calls, resolution over the
 //! search path through the run index, and the components of the graph.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use oxabl_index::BatchIndex;
 use oxabl_index::calls::{
@@ -219,6 +219,10 @@ fn components_come_callees_first() {
 #[test]
 fn dynamic_calls_are_read_by_kind() {
     let dynamic = |src: &str| calls(src).dynamic;
+    // `SUPER` in a class calls a superclass, which runs no procedure.
+    let child = "CLASS a.Child INHERITS a.Base:\n  CONSTRUCTOR Child():\n    SUPER().\n  \
+                 END CONSTRUCTOR.\nEND CLASS.\n";
+    assert!(!dynamic(child).unfollowed_any);
     assert!(dynamic("PROCEDURE p:\nEND PROCEDURE.\nRUN p.\nRUN a.p.\n").is_empty());
     // A call through a handle or a super procedure is no fact of this kind:
     // it can reach only a routine.
@@ -269,10 +273,27 @@ fn dynamic_calls_are_read_by_kind() {
     assert!(invoke.dynamic_invoke && !invoke.dynamic_new);
     let property = dynamic("x = DYNAMIC-PROPERTY(o, \"Total\").\n");
     assert!(property.dynamic_property && !property.dynamic_invoke);
-    // A DYNAMIC-FUNCTION can reach only a function, and every routine is
-    // marked anyway. A rename counts it.
+    // A DYNAMIC-FUNCTION reaches only a function. A name in one string is that
+    // function's; any other name is computed.
     let function = dynamic("x = DYNAMIC-FUNCTION(\"f\", 1).\n");
     assert!(function.dynamic_function && !function.run_value && !function.dynamic_invoke);
+    for literal in [
+        "x = DYNAMIC-FUNCTION(\"f\").\n",
+        "x = DYNAMIC-FUNCTION(\"f\":U, 1).\n",
+        "x = DYNAMIC-FUNCTION(\"f\" IN h).\n",
+    ] {
+        let found = dynamic(literal);
+        assert!(!found.dynamic_function_computed, "{literal}");
+        assert!(found.string_names("F"), "{literal}");
+    }
+    for computed in [
+        "x = DYNAMIC-FUNCTION(c).\n",
+        "x = DYNAMIC-FUNCTION(c IN h).\n",
+        "x = DYNAMIC-FUNCTION(\"f\" + c).\n",
+        "x = DYNAMIC-FUNCTION(\"not a name\").\n",
+    ] {
+        assert!(dynamic(computed).dynamic_function_computed, "{computed}");
+    }
 
     // A reflection call, by any method that gives a class or a member.
     for call in [
@@ -371,17 +392,87 @@ fn event_statements_and_super_procedures_are_read_for_a_rename() {
     // A super procedure supplies a routine that a program runs and does not
     // declare.
     let supers = dynamic("SESSION:ADD-SUPER-PROCEDURE(h).\nRUN doWork.\n");
-    assert!(supers.supplied_by_super("DOWORK") && !supers.supplied_by_super("other"));
-    assert!(!dynamic("RUN doWork.\n").supplied_by_super("doWork"));
-    assert!(!dynamic("SESSION:ADD-SUPER-PROCEDURE(h).\n").supplied_by_super("doWork"));
+    assert!(
+        supers.supplied_by_super("DOWORK", Path::new("lib.p"))
+            && !supers.supplied_by_super("other", Path::new("lib.p"))
+    );
+    assert!(!dynamic("RUN doWork.\n").supplied_by_super("doWork", Path::new("lib.p")));
+    assert!(
+        !dynamic("SESSION:ADD-SUPER-PROCEDURE(h).\n")
+            .supplied_by_super("doWork", Path::new("lib.p"))
+    );
     // A routine that the file declares is no plain program run.
     let declared = dynamic(
         "SESSION:ADD-SUPER-PROCEDURE(h).\nPROCEDURE doWork:\nEND PROCEDURE.\nRUN doWork.\n",
     );
-    assert!(!declared.supplied_by_super("doWork"));
+    assert!(!declared.supplied_by_super("doWork", Path::new("lib.p")));
     let mut joined = dynamic("SESSION:ADD-SUPER-PROCEDURE(h).\n");
     joined.absorb(&dynamic("RUN doWork.\nPUBLISH \"x\".\n"));
-    assert!(joined.supplied_by_super("doWork") && joined.names_event("x"));
+    assert!(joined.supplied_by_super("doWork", Path::new("lib.p")) && joined.names_event("x"));
+}
+
+#[test]
+fn a_string_with_a_suffix_is_its_content() {
+    let dynamic = |src: &str| calls(src).dynamic;
+    let published = dynamic("PUBLISH \"Fired\":U.\n");
+    assert!(published.names_event_string("fired") && published.string_names("fired"));
+    let local = calls_recovered("SUBSCRIBE TO \"evt\" IN h RUN-PROCEDURE \"OnOther\":U.\n").dynamic;
+    assert!(local.names_event_string("onother"));
+    let method = dynamic("p:Changed:Subscribe(THIS-OBJECT, \"OnChanged\":U).\n");
+    assert!(method.subscribes("onchanged"));
+}
+
+#[test]
+fn a_run_that_no_statement_reads_is_not_followed() {
+    let dynamic = |src: &str| calls(src).dynamic;
+    let trigger = |action: &str| {
+        dynamic(&format!(
+            "DEFINE BUTTON b TRIGGERS:\n  ON CHOOSE {action}\nEND TRIGGERS.\n"
+        ))
+    };
+    for action in ["PERSISTENT RUN go IN h.", "DO:\n    RUN go IN h.\n  END."] {
+        let found = trigger(action);
+        assert!(found.unfollowed_names("GO"), "{action}: {found:?}");
+        assert!(
+            !found.unfollowed_names("other") && !found.run_value,
+            "{action}"
+        );
+    }
+    assert!(trigger("PERSISTENT RUN VALUE(c).").run_value);
+    assert!(trigger("DO:\n    RUN SUPER.\n  END.").unfollowed_any);
+    // A `RUN` that a statement reads is a call site, and a member of that
+    // name is none.
+    let read = dynamic(
+        "DEFINE BUTTON b.\nPROCEDURE go:\nEND PROCEDURE.\nRUN go.\n\
+         ON CHOOSE OF b PERSISTENT RUN go.\nx = o:Run(1).\n",
+    );
+    assert!(
+        !read.unfollowed_names("go") && !read.unfollowed_any,
+        "{read:?}"
+    );
+}
+
+#[test]
+fn a_super_procedure_can_supply_a_run_through_another_handle() {
+    let through = |program: &str| {
+        calls(&format!(
+            "DEFINE VARIABLE o AS HANDLE NO-UNDO.\nRUN {program} PERSISTENT SET o.\n\
+             o:ADD-SUPER-PROCEDURE(h).\nRUN go IN o.\n"
+        ))
+        .dynamic
+    };
+    let supplied = |program: &str, routine_of: &str| {
+        through(program).supplied_by_super("GO", Path::new(routine_of))
+    };
+    assert!(supplied("other.p", "/ws/lib.p"));
+    assert!(supplied("sub/lib.p", "/ws/lib.p"));
+    assert!(supplied("lib.p", "/ws/mylib.p"));
+    // The handle runs the program of the routine itself.
+    assert!(!supplied("lib.p", "/ws/lib.p"));
+    assert!(!supplied("LIB", "/ws/lib.p"));
+    assert!(!supplied("sub\\lib.r", "/ws/sub/lib.p"));
+    assert!(through("other.p").supplied_by_super("go", Path::new("lib.p")));
+    assert!(!through("other.p").supplied_by_super("gone", Path::new("lib.p")));
 }
 
 #[test]
