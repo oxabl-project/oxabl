@@ -4235,11 +4235,11 @@ impl<'a> ResolveWalker<'a> {
                     ..
                 } = &**def;
                 if let Some(table) = like_table {
-                    // The `LIKE` of a temp-table skips the default buffers.
-                    self.in_place(Place::Schema, |walker| {
-                        walker.note_like_source(table, scope, true);
-                        walker.note_index_fields(name, indexes, scope);
-                    });
+                    self.note_like_source(table, scope, true);
+                    if self.ctx.schema.is_multi() {
+                        self.link_temp_table_to_bound_table(name, table, scope);
+                    }
+                    self.note_index_fields(name, indexes, scope);
                 }
                 for f in fields {
                     match &f.type_source {
@@ -8842,6 +8842,34 @@ impl<'a> ResolveWalker<'a> {
             if table.is_none() {
                 self.symbols.record_not_known(symbol);
             }
+        }
+    }
+
+    /// Point the `LIKE` of a temp-table at the table that its name means
+    /// here. The declare pass knows no default buffer.
+    fn link_temp_table_to_bound_table(
+        &mut self,
+        temp_table: &Identifier,
+        like: &Identifier,
+        scope: ScopeId,
+    ) {
+        let resolved = self
+            .lazy
+            .as_ref()
+            .and_then(|lazy| lazy.records.table_resolutions.get(&like.span));
+        // A name that a temp-table in scope answers has none.
+        let table = match resolved {
+            Some((TableResolution::One(table), _)) => Some(*table),
+            Some(_) => None,
+            None => return,
+        };
+        let symbol = self
+            .fid(temp_table)
+            .and_then(|folded| self.tree.resolve(scope, NamespaceId::Buffers, folded));
+        if let Some(symbol) = symbol
+            && self.symbols.get(symbol).name_span == identifier_span(temp_table)
+        {
+            self.symbols.relink_temp_table(symbol, table);
         }
     }
 

@@ -2098,6 +2098,29 @@ impl SymbolTable {
             .is_some_and(|records| records.unlinked.contains(&sym))
     }
 
+    /// Replace the schema table that the `LIKE` of `temp_table` names, with
+    /// `None` when it is not known.
+    pub(crate) fn relink_temp_table(
+        &mut self,
+        temp_table: SymbolId,
+        table: Option<oxabl_schema::TableId>,
+    ) {
+        assert!(self.get(temp_table).kind == SymbolKind::TempTable);
+        let records = self.records_mut();
+        match table {
+            Some(table) => {
+                records.like.insert(temp_table, RecordSource::Schema(table));
+                records.unlinked.remove(&temp_table);
+                records.not_known.remove(&temp_table);
+            }
+            None => {
+                records.like.remove(&temp_table);
+                records.unlinked.insert(temp_table);
+                records.not_known.insert(temp_table);
+            }
+        }
+    }
+
     /// Record that the table of `sym` is not known.
     pub(crate) fn record_not_known(&mut self, sym: SymbolId) {
         self.records_mut().not_known.insert(sym);

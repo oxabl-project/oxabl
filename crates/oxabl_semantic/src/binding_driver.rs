@@ -27,8 +27,6 @@ pub(crate) enum Place {
     Event(TriggerEvent),
     /// The name of a trigger's table in a form that opens nothing.
     Unread,
-    /// The schema alone answers, as for `DEFINE TEMP-TABLE ... LIKE`.
-    Schema,
 }
 
 /// The statement that a walk is inside.
@@ -178,7 +176,7 @@ impl Driver {
     /// What the bound names give for the unqualified `written`: the answer and,
     /// for a lookup row, the answer or else the shadow.
     pub(crate) fn lookup(&self, schema: &Schema, written: &str) -> (Binding, Binding) {
-        if written.contains('.') || matches!(self.at.place, Place::Schema) {
+        if written.contains('.') {
             return (Binding::None, Binding::None);
         }
         let found = self.bindings.lookup(written, schema);
@@ -233,7 +231,7 @@ impl Driver {
         };
         let form = self.at.form;
         match (self.at.place, bound) {
-            (Place::Schema | Place::Unread, _) => {}
+            (Place::Unread, _) => {}
             (Place::Operand(operand, _), Ok(id)) => {
                 self.bindings.reference(schema, form, operand, buffer(id));
             }
