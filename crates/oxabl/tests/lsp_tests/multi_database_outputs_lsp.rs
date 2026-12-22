@@ -203,6 +203,26 @@ fn the_transaction_view_names_the_buffer_of_each_database() {
     assert!(!text.contains(r#""buffer":"acct""#), "{text}");
 }
 
+/// An include that does not expand leaves the scope of each buffer unknown.
+#[test]
+fn the_transaction_view_names_an_unknown_scope_of_each_database() {
+    let mut server = Server::start();
+    server.open_all();
+    let path = server.project.path("src/unsure.p");
+    let source = "{nothere.i}\nFIND FIRST dba.acct NO-LOCK.\nFIND FIRST dbb.acct NO-LOCK.\n";
+    std::fs::write(&path, source).expect("write the source");
+    server.editor.show(&path, source);
+    let document = json!({"uri": server.uri("src/unsure.p")});
+    let view = server.ask("oxabl/transactionBlocks", json!({"textDocument": document}));
+    let unknown = view["unknownScopes"].as_array().expect("unknown scopes");
+    let mut buffers: Vec<&str> = unknown
+        .iter()
+        .filter_map(|s| s["buffer"].as_str())
+        .collect();
+    buffers.sort_unstable();
+    assert_eq!(buffers, ["dba.acct", "dbb.acct"], "{view}");
+}
+
 #[test]
 fn the_schema_what_if_and_impact_requests_name_the_databases() {
     let mut server = Server::start();
